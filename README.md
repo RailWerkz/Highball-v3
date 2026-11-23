@@ -47,7 +47,7 @@ commands through `EditorContext.Submit`, so every player sees the change, and re
 1. ~~Skeleton, the session foundation, splash~~ (done)
 2. ~~Main menu, settings, credits, multiplayer host/join and the session lobby~~ (done)
 3. ~~Route format, and the importer for v2's route~~ (done: `Highball.RouteTool import`, checked against v2's own code)
-4. ~~Route editor on the session: terrain and the route in 3D and 2D, the tool frame, Look; edit alone, host or join~~ (done)
+4. ~~Route editor (one player, a dev tool): terrain and the route in 3D and 2D, the tool frame, Look~~ (done)
 5. Saving
 6. Editing tools (see `docs/v2-tool-inventory.md` for everything v2 had)
 7. Exporting
