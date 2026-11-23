@@ -12,7 +12,6 @@ public sealed class LookTool : EditorTool
     public override string Group => "Look";
     public override ImGuiKey? Key => ImGuiKey._1;
     public override ToolIcon Icon => ToolIcon.Look;
-    public override string Hint => "Point at a line to see what it is; click to pick it.";
     public override (string Key, string Action)[] Hints => [("CLICK", "Pick a line"), ("ESC", "Let go")];
 
     private Way? _hovered;
@@ -84,13 +83,9 @@ public sealed class LookTool : EditorTool
         var picked = editor.PickedWay != 0 ? editor.Route.FindWay(editor.PickedWay) : null;
         var shown = picked ?? _hovered;
         if (shown is null)
-        {
-            ImGui.TextWrapped("Point at a line to see what it is. Click to pick it.");
             return;
-        }
 
-        ImGui.TextDisabled(picked is not null ? "PICKED" : "UNDER THE POINTER");
-        ImGui.Text(Describe(shown));
+        ImGui.SeparatorText(Describe(shown));
         ImGui.Separator();
         var length = 0.0;
         var count = Math.Min(shown.Lat.Length, shown.Lon.Length);
@@ -109,7 +104,6 @@ public sealed class LookTool : EditorTool
         if (shown.Tags.Count > 0)
         {
             ImGui.Spacing();
-            ImGui.TextDisabled("TAGS");
             foreach (var (key, value) in shown.Tags)
                 ImGui.Text($"{key} = {value}");
         }

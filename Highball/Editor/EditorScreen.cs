@@ -34,7 +34,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     private readonly Outliner _outliner = new();
     private readonly ContentBrowser _content = new();
-    private bool _showTools = true, _showOutliner = true, _showDetails = true, _showContent = true, _resetLayout, _showControls;
+    private bool _showTools = true, _showOutliner = true, _showContent = true, _resetLayout, _showControls;
 
     private string _notice = string.Empty;
     private double _noticeAt = -10.0;
@@ -271,7 +271,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     // --- The interface. ---
 
-    private const string ToolsWindow = "Tools", OutlinerWindow = "Outliner", DetailsWindow = "Details", ContentWindow = "Content Browser";
+    private const string ToolsWindow = "Tools", OutlinerWindow = "Outliner", ContentWindow = "Content Browser";
 
     /// The private ImGuiDockNodeFlags_DockSpace, which a node made with DockBuilderAddNode needs to be a dockspace.
     private const ImGuiDockNodeFlags DockSpaceNode = (ImGuiDockNodeFlags)(1 << 10);
@@ -300,8 +300,6 @@ public sealed class EditorScreen : Screen, IWorldScreen
             DrawTools();
         if (_showOutliner)
             DrawOutliner(session);
-        if (_showDetails)
-            DrawDetails();
         if (_showContent)
             DrawContent();
         ImGui.PopStyleVar();
@@ -322,19 +320,8 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
         if (ImGui.BeginMenu("File"))
         {
-            ImGui.MenuItem("Save", "Ctrl+S", false, false);
-            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                ImGui.SetTooltip("Saving comes with the editing tools.");
-            ImGui.Separator();
             if (ImGui.MenuItem("Exit Editor", "Esc"))
                 Game.Instance.Pop();
-            ImGui.EndMenu();
-        }
-
-        if (ImGui.BeginMenu("Edit"))
-        {
-            ImGui.MenuItem("Undo", "Ctrl+Z", false, false);
-            ImGui.MenuItem("Redo", "Ctrl+Y", false, false);
             ImGui.EndMenu();
         }
 
@@ -351,11 +338,10 @@ public sealed class EditorScreen : Screen, IWorldScreen
         {
             ImGui.MenuItem(ToolsWindow, "", ref _showTools);
             ImGui.MenuItem(OutlinerWindow, "", ref _showOutliner);
-            ImGui.MenuItem(DetailsWindow, "", ref _showDetails);
             ImGui.MenuItem(ContentWindow, "", ref _showContent);
             ImGui.Separator();
             if (ImGui.MenuItem("Reset Layout"))
-                (_resetLayout, _showTools, _showOutliner, _showDetails, _showContent) = (true, true, true, true, true);
+                (_resetLayout, _showTools, _showOutliner, _showContent) = (true, true, true, true);
             ImGui.EndMenu();
         }
 
@@ -393,12 +379,10 @@ public sealed class EditorScreen : Screen, IWorldScreen
             ImGui.Internal.DockBuilderAddNode(dock, DockSpaceNode);
             ImGui.Internal.DockBuilderSetNodeSize(dock, size);
             ImGui.Internal.DockBuilderSplitNode(dock, ImGuiDir.Left, 0.12f, out var left, out var rest);
-            ImGui.Internal.DockBuilderSplitNode(rest, ImGuiDir.Right, 0.22f, out var right, out var middle);
-            ImGui.Internal.DockBuilderSplitNode(right, ImGuiDir.Up, 0.5f, out var outliner, out var details);
-            ImGui.Internal.DockBuilderSplitNode(middle, ImGuiDir.Down, 0.26f, out var bottom, out _);
+            ImGui.Internal.DockBuilderSplitNode(rest, ImGuiDir.Right, 0.2f, out var right, out var middle);
+            ImGui.Internal.DockBuilderSplitNode(middle, ImGuiDir.Down, 0.22f, out var bottom, out _);
             ImGui.Internal.DockBuilderDockWindow(ToolsWindow, left);
-            ImGui.Internal.DockBuilderDockWindow(OutlinerWindow, outliner);
-            ImGui.Internal.DockBuilderDockWindow(DetailsWindow, details);
+            ImGui.Internal.DockBuilderDockWindow(OutlinerWindow, right);
             ImGui.Internal.DockBuilderDockWindow(ContentWindow, bottom);
             ImGui.Internal.DockBuilderFinish(dock);
             _resetLayout = false;
@@ -445,10 +429,12 @@ public sealed class EditorScreen : Screen, IWorldScreen
                 float2 min = ImGui.GetItemRectMin(), max = ImGui.GetItemRectMax();
                 ToolIcons.Draw(draw, tool.Icon, (min + max) * 0.5f, button * 0.28f, on ? Text : TextDim, S(1.6f));
                 if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip(tool.Key is { } key ? $"{tool.Name} ({KeyName(key)})\n{tool.Hint}" : $"{tool.Name}\n{tool.Hint}");
+                    ImGui.SetTooltip(tool.Key is { } key ? $"{tool.Name} ({KeyName(key)})" : tool.Name);
             }
         }
 
+        ImGui.Spacing();
+        _tool.Panel(_context);
         ImGui.End();
     }
 
@@ -461,19 +447,6 @@ public sealed class EditorScreen : Screen, IWorldScreen
             FlyTo(entry.At);
             if (entry.Way != 0)
                 PickedWay = entry.Way;
-        }
-
-        ImGui.End();
-    }
-
-    private void DrawDetails()
-    {
-        if (ImGui.Begin(DetailsWindow, ref _showDetails))
-        {
-            ImGui.TextDisabled(_tool.Group);
-            ImGui.Text(_tool.Name);
-            ImGui.Separator();
-            _tool.Panel(_context);
         }
 
         ImGui.End();

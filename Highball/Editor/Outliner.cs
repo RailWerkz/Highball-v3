@@ -29,7 +29,7 @@ public sealed class Outliner
         }
 
         ImGui.SetNextItemWidth(-1f);
-        ImGui.InputTextWithHint("##search"u8, "Search by name, id or kind"u8, _search, ImGuiInputTextFlags.None, null, IntPtr.Zero);
+        ImGui.InputTextWithHint("##search"u8, "Search"u8, _search, ImGuiInputTextFlags.None, null, IntPtr.Zero);
         ImGui.Spacing();
 
         Entry? clicked = null;
@@ -48,7 +48,7 @@ public sealed class Outliner
             }
 
             if (matches.Count > MaxShown)
-                ImGui.TextDisabled($"{matches.Count - MaxShown:N0} more: search to narrow");
+                ImGui.TextDisabled($"+{matches.Count - MaxShown:N0}");
             ImGui.TreePop();
         }
 

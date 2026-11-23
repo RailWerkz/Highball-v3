@@ -42,12 +42,7 @@ public sealed class ContentBrowser
         ImGui.InputTextWithHint("##contentsearch"u8, "Search"u8, _search, ImGuiInputTextFlags.None, null, IntPtr.Zero);
         var search = _search.ToString().Trim();
         var files = FilesOf(Categories[_category]).Where(f => search.Length == 0 || f.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (files.Count == 0)
-        {
-            ImGui.Spacing();
-            ImGui.TextDisabled($"Nothing in {Categories[_category].ToLowerInvariant()} yet. Models come across from v2 with the Place tool.");
-        }
-        else
+        if (files.Count > 0)
         {
             var tile = Style.S(110f);
             var perRow = Math.Max(1, (int)(ImGui.GetContentRegionAvail().X / (tile + Style.S(8f))));

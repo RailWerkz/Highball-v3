@@ -21,9 +21,6 @@ public abstract class EditorTool
     /// Its key, or null for none.
     public virtual Brutal.ImGuiApi.ImGuiKey? Key => null;
 
-    /// One line on what it does, for the button's tooltip.
-    public abstract string Hint { get; }
-
     /// Keys and clicks it takes, shown along the bottom while it's in hand.
     public virtual (string Key, string Action)[] Hints => [];
 
