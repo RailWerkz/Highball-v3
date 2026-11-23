@@ -11,9 +11,8 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The route editor, laid out like an engine's: a menu bar; the tools on the left; the outliner and the details of what's
-/// in hand on the right; the content browser along the bottom; the viewport in the middle; the status bar under it all.
-/// The panels dock and can be moved, closed (Window menu) and put back (Window > Reset Layout). One player. Underneath, the
+/// The route editor: a menu bar, the tools on the left (docked: movable, closable, put back by Window > Reset Layout), the
+/// viewport, the status bar. One player. Underneath, the
 /// route is kept and changed exactly as the server and players run it (a local session, edits as commands), so what's
 /// built here is what multiplayer gets.
 public sealed class EditorScreen : Screen, IWorldScreen
@@ -32,9 +31,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
     private (float2 Min, float2 Max) _viewport = (new float2(0f, 0f), new float2(1f, 1f));
     private float2 ViewportSize => new(MathF.Max(1f, _viewport.Max.X - _viewport.Min.X), MathF.Max(1f, _viewport.Max.Y - _viewport.Min.Y));
 
-    private readonly Outliner _outliner = new();
-    private readonly ContentBrowser _content = new();
-    private bool _showTools = true, _showOutliner = true, _showContent = true, _resetLayout, _showControls;
+    private bool _showTools = true, _resetLayout, _showControls;
 
     private string _notice = string.Empty;
     private double _noticeAt = -10.0;
@@ -202,23 +199,6 @@ public sealed class EditorScreen : Screen, IWorldScreen
         _tool.Enter(_context);
     }
 
-    /// Moves the camera to look at a place (from the outliner), keeping the view it's in.
-    private void FlyTo(RoutePoint at)
-    {
-        var ground = Ground(at.East, -at.North);
-        if (_camera.View == EditorCamera.Mode.TwoD)
-        {
-            (_camera.X, _camera.Z) = (at.East, -at.North);
-            _camera.Height2D = Math.Min(_camera.Height2D, 800f);
-            return;
-        }
-
-        // Back and up from it, looking at it the way the camera already faces.
-        var (sy, cy) = MathF.SinCos(_camera.Yaw);
-        (_camera.X, _camera.Z, _camera.Y) = (at.East - sy * 300.0, -at.North + cy * 300.0, ground + 220.0);
-        _camera.Pitch = -0.6f;
-    }
-
     /// Where the pointer's ray meets the ground: stepped out until it's under the terrain, then halved down to it.
     /// mouse: in viewport pixels.
     private void FindPointer(float2 mouse, bool pointerFree)
@@ -271,7 +251,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     // --- The interface. ---
 
-    private const string ToolsWindow = "Tools", OutlinerWindow = "Outliner", ContentWindow = "Content Browser";
+    private const string ToolsWindow = "Tools";
 
     /// The private ImGuiDockNodeFlags_DockSpace, which a node made with DockBuilderAddNode needs to be a dockspace.
     private const ImGuiDockNodeFlags DockSpaceNode = (ImGuiDockNodeFlags)(1 << 10);
@@ -298,10 +278,6 @@ public sealed class EditorScreen : Screen, IWorldScreen
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(10f)));
         if (_showTools)
             DrawTools();
-        if (_showOutliner)
-            DrawOutliner(session);
-        if (_showContent)
-            DrawContent();
         ImGui.PopStyleVar();
 
         DrawViewSwitch(draw);
@@ -337,11 +313,9 @@ public sealed class EditorScreen : Screen, IWorldScreen
         if (ImGui.BeginMenu("Window"))
         {
             ImGui.MenuItem(ToolsWindow, "", ref _showTools);
-            ImGui.MenuItem(OutlinerWindow, "", ref _showOutliner);
-            ImGui.MenuItem(ContentWindow, "", ref _showContent);
             ImGui.Separator();
             if (ImGui.MenuItem("Reset Layout"))
-                (_resetLayout, _showTools, _showOutliner, _showContent) = (true, true, true, true);
+                (_resetLayout, _showTools) = (true, true);
             ImGui.EndMenu();
         }
 
@@ -378,12 +352,8 @@ public sealed class EditorScreen : Screen, IWorldScreen
             ImGui.Internal.DockBuilderRemoveNode(dock);
             ImGui.Internal.DockBuilderAddNode(dock, DockSpaceNode);
             ImGui.Internal.DockBuilderSetNodeSize(dock, size);
-            ImGui.Internal.DockBuilderSplitNode(dock, ImGuiDir.Left, 0.12f, out var left, out var rest);
-            ImGui.Internal.DockBuilderSplitNode(rest, ImGuiDir.Right, 0.2f, out var right, out var middle);
-            ImGui.Internal.DockBuilderSplitNode(middle, ImGuiDir.Down, 0.22f, out var bottom, out _);
+            ImGui.Internal.DockBuilderSplitNode(dock, ImGuiDir.Left, 0.12f, out var left, out _);
             ImGui.Internal.DockBuilderDockWindow(ToolsWindow, left);
-            ImGui.Internal.DockBuilderDockWindow(OutlinerWindow, right);
-            ImGui.Internal.DockBuilderDockWindow(ContentWindow, bottom);
             ImGui.Internal.DockBuilderFinish(dock);
             _resetLayout = false;
         }
@@ -439,25 +409,6 @@ public sealed class EditorScreen : Screen, IWorldScreen
     }
 
     private static string KeyName(ImGuiKey key) => key.ToString().TrimStart('_');
-
-    private void DrawOutliner(SessionClient session)
-    {
-        if (ImGui.Begin(OutlinerWindow, ref _showOutliner) && _outliner.Draw(session.View.Route, _pickedWay) is { } entry)
-        {
-            FlyTo(entry.At);
-            if (entry.Way != 0)
-                PickedWay = entry.Way;
-        }
-
-        ImGui.End();
-    }
-
-    private void DrawContent()
-    {
-        if (ImGui.Begin(ContentWindow, ref _showContent))
-            _content.Draw();
-        ImGui.End();
-    }
 
     /// 3D / 2D, floating at the top middle of the viewport.
     private void DrawViewSwitch(ImDrawListPtr draw)
