@@ -23,6 +23,7 @@ public sealed class LobbyScreen : MenuScreen
         Menu.Add(new MenuItem { Label = "Status", Value = Status })
             .Add(new MenuItem { Label = "Server", Value = () => _where.ToUpperInvariant() })
             .Add(new MenuItem { Label = "Route title", Value = () => _editing ? _buffer + "_" : Client?.View.RouteTitle.ToUpperInvariant() ?? "", OnSelect = BeginEdit, Enabled = () => Client?.Joined == true })
+            .Add(new MenuItem { Label = "Track", Value = Track })
             .Add(new MenuItem { Label = "In agreement", Value = Agreement, SeparatorAfter = true })
             .Add(new MenuItem { Label = "Leave", OnSelect = Back });
         Menu.Selected = 2;
@@ -51,6 +52,25 @@ public sealed class LobbyScreen : MenuScreen
         if (client is null || !client.Joined)
             return "-";
         return client.Desyncs == 0 ? $"YES, {client.ChecksumsMatched} CHECKS" : $"{client.Desyncs} DESYNCS (RESYNCED)";
+    }
+
+    private Highball.Session.Route.RouteState? _counted;
+    private string _track = "-";
+
+    /// What the shared route holds (counted again only when it's a different route).
+    private string Track()
+    {
+        var route = Client is { Joined: true } client ? client.Confirmed.Route : null;
+        if (route is null)
+            return "-";
+        if (!ReferenceEquals(route, _counted))
+        {
+            _counted = route;
+            var rails = route.AllWays.Where(w => w.Rail).ToList();
+            _track = route.IsEmpty ? "NO ROUTE" : $"{rails.Count(w => w.Id < 0):N0} LAID OF {rails.Count:N0} LINES";
+        }
+
+        return _track;
     }
 
     private void BeginEdit()

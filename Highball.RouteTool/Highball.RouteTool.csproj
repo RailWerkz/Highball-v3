@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <!-- Route work from the command line: bringing a v2 route across, and checking a route.  Highball.RouteTool help -->
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <RootNamespace>Highball.RouteTool</RootNamespace>
+        <AssemblyName>Highball.RouteTool</AssemblyName>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="../Highball.Session/Highball.Session.csproj" />
+    </ItemGroup>
+</Project>

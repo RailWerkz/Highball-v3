@@ -40,6 +40,14 @@ public sealed class SplashScreen : Screen
                 Sfx.Register();
                 return new(Startup.Status.Ok, AudioEngine.Available ? "Loaded" : "Silent");
             }),
+            new("Routes", _ =>
+            {
+                var routes = Routes.All();
+                if (routes.Count == 0)
+                    return new(Startup.Status.Warn, "None yet: bring v2's across with Highball.RouteTool");
+                var world = Highball.Session.Route.RouteFiles.Exists(Routes.World) ? " (World among them)" : "";
+                return new(Startup.Status.Ok, $"{routes.Count} found{world}");
+            }),
             new("Session", CheckSession, Patience: 5.0),
         ]);
     }

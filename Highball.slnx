@@ -7,6 +7,7 @@
   </Folder>
   <Project Path="Highball.Session/Highball.Session.csproj" />
   <Project Path="Highball.Server/Highball.Server.csproj" />
+  <Project Path="Highball.RouteTool/Highball.RouteTool.csproj" />
   <Project Path="Highball/Highball.csproj" />
   <Project Path="Highball.Tests/Highball.Tests.csproj" />
 </Solution>

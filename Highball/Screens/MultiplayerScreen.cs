@@ -42,7 +42,9 @@ public sealed class MultiplayerScreen : MenuScreen
     private void Host()
     {
         Settings.Save();
-        var hosted = HostedSession.Start(PlayerName, Port, new SessionState { RouteTitle = "Untitled" }, out var error);
+        var route = Routes.LoadWorld();
+        var state = new SessionState { RouteTitle = route.Info.Name.Length > 0 ? route.Info.Name : "Untitled", Route = route };
+        var hosted = HostedSession.Start(PlayerName, Port, state, out var error);
         if (hosted is null)
         {
             Log.Warn($"Host: {error}");

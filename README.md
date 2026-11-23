@@ -16,9 +16,18 @@ thread of the game (`LocalSession`). Nothing else changes the shared state.
 |---|---|
 | `RailWerkz.Core`, `.Vulkan`, `.UI`, `.Network` | The engine, from v2 as it was: logging, settings, audio, Vulkan, the menu look, RakNet. |
 | `Highball.Session` | The one simulation and its multiplayer: `SessionState`, commands, `SessionServer`, `SessionClient`, the links (RakNet, Loopback). No window, no GPU. |
+| `Highball.RouteTool` | Route work from the command line: `import V2_ROUTE V3_ROUTE --canon V2CANON.txt`, `info`, `session`. |
+| `Tools/V2Canon` | Not in the solution: v2's own code reading a v2 route, written out to check the importer against. Needs `../Highball_v2` built. |
 | `Highball.Server` | The dedicated server: the session with no window. `Highball.Server --port 27960 --title "Route"` |
 | `Highball` | The game: window, screens, tools. Only shows the session and sends it commands. |
 | `Highball.Tests` | The multiplayer checks: servers and players in one process, under lag and packet loss, and over real UDP. `dotnet test` |
+
+## Routes
+
+`Content/Routes/NAME/`: `Route.json`, `Cells/I_J.cell` (one per 2 km cell, the same bytes a joining player is sent),
+`Terrain/I_J/` (tiles as v2 built them). The route is part of the session's shared state; copies share cells, and its
+checksum is put together from each cell's. Signals, objects, circuits, junction markers, trains and bridges are carried
+exactly as v2 wrote them (`CarriedItem`) until their tools come back and give them proper types.
 
 ## Adding a command
 
@@ -31,7 +40,7 @@ thread of the game (`LocalSession`). Nothing else changes the shared state.
 
 1. ~~Skeleton, the session foundation, splash~~ (done)
 2. ~~Main menu, settings, credits, multiplayer host/join and the session lobby~~ (done)
-3. Route format, and the importer for v2's route
+3. ~~Route format, and the importer for v2's route~~ (done: `Highball.RouteTool import`, checked against v2's own code)
 4. Route editor UI, on the session
 5. Saving
 6. Editing tools (see `docs/v2-tool-inventory.md` for everything v2 had)

@@ -1,3 +1,4 @@
+using Highball.Session.Route;
 using RailWerkz.Network;
 
 namespace Highball.Session;
@@ -21,7 +22,17 @@ public sealed class SessionState
     /// The players in the session, by id.
     public SortedDictionary<int, PlayerInfo> Players { get; } = [];
 
+    /// The route being played or edited: its track, switches and everything placed on it, cell by cell.
+    public RouteState Route { get; set; } = RouteState.Empty();
+
     public void Write(NetWriter w)
+    {
+        WriteHead(w);
+        Route.Write(w);
+    }
+
+    /// Everything but the route.
+    private void WriteHead(NetWriter w)
     {
         w.U64(Seq).LongStr(RouteTitle);
         w.I32(Players.Count);
@@ -39,6 +50,7 @@ public sealed class SessionState
             state.Players[player.Id] = player;
         }
 
+        state.Route = RouteState.Read(ref r);
         return state;
     }
 
@@ -58,10 +70,24 @@ public sealed class SessionState
         return state;
     }
 
-    public SessionState Clone() => FromBytes(ToBytes());
+    /// A copy sharing the route's cells (never changed in place), so it costs nothing like the route's size.
+    public SessionState Clone()
+    {
+        var copy = new SessionState { Seq = Seq, RouteTitle = RouteTitle, Route = Route.Clone() };
+        foreach (var (id, player) in Players)
+            copy.Players[id] = player;
+        return copy;
+    }
 
-    /// FNV-1a over the state's bytes: equal on two machines exactly when their states are.
-    public ulong Hash() => Fnv(ToBytes());
+    /// Equal on two machines exactly when their states are: the head's bytes and the route's hash (put together from
+    /// each cell's, worked out once per cell), so it stays cheap however big the route.
+    public ulong Hash()
+    {
+        var w = new NetWriter().Reset();
+        WriteHead(w);
+        w.U64(Route.Hash());
+        return Fnv(w.Span);
+    }
 
     internal static ulong Fnv(ReadOnlySpan<byte> bytes)
     {
