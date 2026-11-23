@@ -177,6 +177,9 @@ static int Track(string folder, string output, string? against)
     var tiles = new System.Collections.Concurrent.ConcurrentDictionary<CellId, string>();
     build.ShapeGround((id, raw, track, _) => tiles[id] = TrackCanon.Tile(id.ToString(), raw, track, terrain.Samples));
     Stage("ground shaped");
+    var details = new System.Collections.Concurrent.ConcurrentDictionary<(int, int), string>();
+    build.ShapeDetails((region, heights, samples) => details[(region.Cx, region.Cz)] = TrackCanon.Detail(region.Cx, region.Cz, region.Sub, heights, samples));
+    Stage("detail ground shaped");
     var buildMs = total.ElapsedMilliseconds;
 
     var lines = build.Lines;
@@ -187,10 +190,13 @@ static int Track(string folder, string output, string? against)
         foreach (var id in terrain.Tiles.OrderBy(t => t.I).ThenBy(t => t.J))
             if (tiles.TryGetValue(id, out var text))
                 o.Write(text);
+        o.WriteLine($"details {details.Count}");
+        foreach (var (_, text) in details.OrderBy(d => d.Key))
+            o.Write(text);
     }
 
     Console.WriteLine($"v3: {lines.Lines.Count} lines ({lines.Lines.Count(l => l.Rail)} rail), {lines.Turnouts.Count} turnouts, {lines.Layouts.Count} layouts, " +
-                      $"{lines.CrossingAssemblies.Count} diamonds, {lines.Pads.Count} pads, {lines.Bridges?.Count} bridges, {tiles.Count} tiles shaped");
+                      $"{lines.CrossingAssemblies.Count} diamonds, {lines.Pads.Count} pads, {lines.Bridges?.Count} bridges, {tiles.Count} tiles shaped, {details.Count} detail regions");
     Console.WriteLine($"v3 build {buildMs} ms: {string.Join(", ", stages)}");
     return against is null ? 0 : TrackDiff.Compare(against, output);
 }

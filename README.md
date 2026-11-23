@@ -16,8 +16,10 @@ thread of the game (`LocalSession`). Nothing else changes the shared state.
 |---|---|
 | `RailWerkz.Core`, `.Vulkan`, `.UI`, `.Network` | The engine, from v2 as it was: logging, settings, audio, Vulkan, the menu look, RakNet. |
 | `Highball.Session` | The one simulation and its multiplayer: `SessionState`, commands, `SessionServer`, `SessionClient`, the links (RakNet, Loopback). No window, no GPU. |
-| `Highball.RouteTool` | Route work from the command line: `import V2_ROUTE V3_ROUTE --canon V2CANON.txt`, `info`, `session`. |
+| `Highball.Track` | The track built from the route, whole: the ways solved into finished lines (plan and heights), switches, crossovers, diamonds and their layouts, bridges, and the ground shaped to carry them (`TrackBuild`). No window, no GPU. From v2's `World/`, without its cells, local rebuilds and meshes. |
+| `Highball.RouteTool` | Route work from the command line: `import V2_ROUTE V3_ROUTE --canon V2CANON.txt`, `info`, `session`, `track V3_ROUTE OUT.txt --against V2TRACK.txt`. |
 | `Tools/V2Canon` | Not in the solution: v2's own code reading a v2 route, written out to check the importer against. Needs `../Highball_v2` built. |
+| `Tools/V2TrackCanon` | Not in the solution: v2's own whole-route track build, written as the same text `track` writes, to check `Highball.Track` against. Run it on a copy of the v2 route. |
 | `Highball.Server` | The dedicated server: the session with no window. `Highball.Server --port 27960 --title "Route"` |
 | `Highball` | The game: window, screens, tools. Only shows the session and sends it commands. |
 | `Highball.Tests` | The multiplayer checks: servers and players in one process, under lag and packet loss, and over real UDP. `dotnet test` |

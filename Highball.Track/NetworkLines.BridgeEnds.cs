@@ -428,7 +428,7 @@ public sealed partial class NetworkLines
     }
 
     /// Floor division (a / b rounded down, b positive).
-    internal static int FloorDiv(int a, int b) => a >= 0 ? a / b : -((-a + b - 1) / b);
+    public static int FloorDiv(int a, int b) => a >= 0 ? a / b : -((-a + b - 1) / b);
 
     /// Lets down the strip each wall's body covers, beside each line in the tile, to the road's level.
     private void TrenchWalls(List<int> list, float[] heights, int samples, int gx0, int gz0)

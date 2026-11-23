@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-    <!-- The multiplayer checks: servers and players in one process under bad network conditions. dotnet test -->
+    <!-- The multiplayer checks (servers and players in one process under bad network conditions), the route's and the track build's. dotnet test -->
     <PropertyGroup>
         <IsPackable>false</IsPackable>
         <IsTestProject>true</IsTestProject>
@@ -11,5 +11,6 @@
     </ItemGroup>
     <ItemGroup>
         <ProjectReference Include="../Highball.Session/Highball.Session.csproj" />
+        <ProjectReference Include="../Highball.Track/Highball.Track.csproj" />
     </ItemGroup>
 </Project>

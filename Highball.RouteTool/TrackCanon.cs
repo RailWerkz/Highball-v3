@@ -123,6 +123,29 @@ public static class TrackCanon
     // v2's FindLayouts lists TrackQuality's defects as layouts too; that report isn't part of v3's build.
     private static bool IsQualityIssue(string? issue) => issue is not null && (issue.StartsWith("Sharp bend:", StringComparison.Ordinal) || issue.StartsWith("Height step:", StringComparison.Ordinal));
 
+    /// One detail region of finer ground: its cell and how much finer, a hash of every sample to the millimetre, and every 16th.
+    public static string Detail(int cx, int cz, int sub, float[] heights, int samples)
+    {
+        var hash = 14695981039346656037UL;
+        foreach (var h in heights)
+        {
+            var mm = (long)Math.Round(h * 1000.0);
+            for (var b = 0; b < 8; b++)
+                hash = (hash ^ (byte)(mm >> (8 * b))) * 1099511628211UL;
+        }
+
+        var o = new StringBuilder($"detail {cx}_{cz} sub {sub} hash {hash:x16}\n");
+        for (var z = 0; z < samples; z += 16)
+        {
+            o.Append(' ');
+            for (var x = 0; x < samples; x += 16)
+                o.Append(' ').Append(M(heights[z * samples + x]));
+            o.Append('\n');
+        }
+
+        return o.ToString();
+    }
+
     /// One shaped tile: how much of it the lines changed, a hash of every sample to the millimetre, and every 50th sample.
     public static string Tile(string id, float[] raw, float[] shaped, int samples)
     {

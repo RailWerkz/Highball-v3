@@ -56,6 +56,62 @@ public sealed class TrackBuild
         });
     }
 
+    /// The ground round the bridge ends shaped finer than the tiles' (NetworkLines.DetailRegions), side by side: each region's
+    /// heights (CellQuads times its Sub, plus one, a side, from its Gx0, Gz0), the ground as built drawn between the tiles' samples and
+    /// shaped to the lines (without the hand sculpting, which is added where it's drawn), handed to shaped.
+    public void ShapeDetails(Action<NetworkLines.DetailRegion, float[], int> shaped)
+    {
+        var quads = _terrain.Samples - 1;
+        var tiles = _terrain.Tiles;
+        var (minGx, maxGx) = (tiles.Min(t => t.I) * quads, (tiles.Max(t => t.I) + 1) * quads);
+        var (minGz, maxGz) = (-(tiles.Max(t => t.J) + 1) * quads, -tiles.Min(t => t.J) * quads);
+        var raw = new System.Collections.Concurrent.ConcurrentDictionary<CellId, Lazy<float[]>>();
+
+        // The ground as built at a sample of the tiles' grid (gx east, gz south): from the tile it's in, or on an edge two tiles
+        // share, the first built one of the tile to the west, to the north, to the north-west.
+        float Raw(int gx, int gz)
+        {
+            gx = Math.Clamp(gx, minGx, maxGx);
+            gz = Math.Clamp(gz, minGz, maxGz);
+            var (i, k) = (NetworkLines.FloorDiv(gx, quads), NetworkLines.FloorDiv(gz, quads));
+            var (sx, sz) = (gx - i * quads, gz - k * quads);
+            CellId id;
+            if (tiles.Contains(id = new CellId(i, -k - 1)))
+            {
+            }
+            else if (sx == 0 && tiles.Contains(id = new CellId(i - 1, -k - 1)))
+                sx = quads;
+            else if (sz == 0 && tiles.Contains(id = new CellId(i, -k)))
+                sz = quads;
+            else if (sx == 0 && sz == 0 && tiles.Contains(id = new CellId(i - 1, -k)))
+                (sx, sz) = (quads, quads);
+            else
+                return 0f;
+            return raw.GetOrAdd(id, t => new Lazy<float[]>(() => _terrain.Load(t))).Value[sz * _terrain.Samples + sx];
+        }
+
+        Parallel.ForEach(Lines.DetailRegions, region =>
+        {
+            var sub = region.Sub;
+            var n = NetworkLines.CellQuads * sub + 1;
+            var heights = new float[n * n];
+            for (var v = 0; v < n; v++)
+                for (var u = 0; u < n; u++)
+                {
+                    var (gx, tx) = Math.DivRem(u, sub);
+                    var (gz, tz) = Math.DivRem(v, sub);
+                    var (fx, fz) = (tx / (float)sub, tz / (float)sub);
+                    var (x, z) = (region.Gx0 + gx, region.Gz0 + gz);
+                    var top = Raw(x, z) + (Raw(x + 1, z) - Raw(x, z)) * fx;
+                    var bottom = Raw(x, z + 1) + (Raw(x + 1, z + 1) - Raw(x, z + 1)) * fx;
+                    heights[v * n + u] = top + (bottom - top) * fz;
+                }
+
+            Lines.ConformFine(heights, n, region.Gx0 * (double)_terrain.Spacing, region.Gz0 * (double)_terrain.Spacing, _terrain.Spacing / sub);
+            shaped(region, heights, n);
+        });
+    }
+
     /// A tile's hand sculpting: an offset per sample, gzipped floats (v2's Edits.bin.gz); null if it's not one a sample.
     private static float[]? Sculpt(byte[] data, int samples)
     {
