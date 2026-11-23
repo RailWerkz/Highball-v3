@@ -1,0 +1,44 @@
+# Highball v3
+
+The train game, rebuilt around multiplayer. v2 (`../Highball_v2`) is the reference and the fallback; pieces come across
+from it one at a time, deliberately.
+
+## The one rule
+
+**Everything players share goes through the session.** Placing track, shaping it, roads, terrain, switches, trains:
+each change is a command (`Highball.Session/Commands.cs`). The player's game shows it at once, the server checks it,
+applies it and gives it a number, and every game applies it in that one order. Single player is the same server on a
+thread of the game (`LocalSession`). Nothing else changes the shared state.
+
+## Projects
+
+| Project | What it is |
+|---|---|
+| `RailWerkz.Core`, `.Vulkan`, `.UI`, `.Network` | The engine, from v2 as it was: logging, settings, audio, Vulkan, the menu look, RakNet. |
+| `Highball.Session` | The one simulation and its multiplayer: `SessionState`, commands, `SessionServer`, `SessionClient`, the links (RakNet, Loopback). No window, no GPU. |
+| `Highball.Server` | The dedicated server: the session with no window. `Highball.Server --port 24190 --title "Route"` |
+| `Highball` | The game: window, screens, tools. Only shows the session and sends it commands. |
+| `Highball.Tests` | The multiplayer checks: servers and players in one process, under lag and packet loss, and over real UDP. `dotnet test` |
+
+## Adding a command
+
+1. A record implementing `ICommand<T>`: its `Id` (never reused), `Read`, `Write`, `Check` (why not, or null) and
+   `Apply` (the same on every machine: no clocks, no random numbers, no hash-ordered loops).
+2. Its line in `Commands.All`'s static constructor.
+3. Any new state it changes goes in `SessionState.Write`/`Read`, in a fixed order, and `Protocol.Version` goes up.
+
+## Build order
+
+1. ~~Skeleton, the session foundation, splash~~ (done)
+2. Main menu
+3. Route format, and the importer for v2's route
+4. Route editor UI, on the session
+5. Saving
+6. Editing tools (see `docs/v2-tool-inventory.md` for everything v2 had)
+7. Exporting
+8. Single player driving
+9. Multiplayer hosting and joining
+
+## Testing without a keyboard
+
+`Highball.exe --skipsplash --shot SECONDS PATH --quit SECONDS --novsync --validation`; `HB_LOGFILE=path` moves the log.

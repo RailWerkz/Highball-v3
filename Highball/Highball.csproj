@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <!-- Highball: the game's window, screens and tools. Everything shared between players lives in Highball.Session;
+         this project only shows it and sends commands to it. -->
+    <PropertyGroup>
+        <OutputType>WinExe</OutputType>
+        <RootNamespace>Highball</RootNamespace>
+        <AssemblyName>Highball</AssemblyName>
+        <ServerGarbageCollection>false</ServerGarbageCollection>
+        <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+        <TieredPGO>true</TieredPGO>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="../RailWerkz.Core/RailWerkz.Core.csproj" />
+        <ProjectReference Include="../RailWerkz.Vulkan/RailWerkz.Vulkan.csproj" />
+        <ProjectReference Include="../RailWerkz.UI/RailWerkz.UI.csproj" />
+        <ProjectReference Include="../Highball.Session/Highball.Session.csproj" />
+    </ItemGroup>
+    <ItemGroup>
+        <PackageReference Include="Ahwoo.Brutal.Glfw" />
+        <PackageReference Include="Ahwoo.Brutal.ImGui.Backends" />
+    </ItemGroup>
+    <!-- Content travels with the build, so the game runs from bin/ as well as from the repository. -->
+    <ItemGroup>
+        <None Include="$(RwRoot)Content/**/*" Exclude="$(RwRoot)Content/Routes/**" LinkBase="Content" CopyToOutputDirectory="PreserveNewest" />
+        <!-- BRUTAL's logo, shown at startup as its licence requires. -->
+        <None Include="$(RwRoot)Vendor/Brutal/*.png" LinkBase="Content/Vendor/Brutal" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+</Project>

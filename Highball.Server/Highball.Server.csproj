@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <!-- The dedicated server: the session with no window, run on any machine. -->
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <RootNamespace>Highball.Server</RootNamespace>
+        <AssemblyName>Highball.Server</AssemblyName>
+        <ServerGarbageCollection>false</ServerGarbageCollection>
+        <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="../Highball.Session/Highball.Session.csproj" />
+    </ItemGroup>
+</Project>

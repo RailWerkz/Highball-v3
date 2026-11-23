@@ -1,0 +1,22 @@
+using Brutal.ImGuiApi;
+
+namespace Highball.App;
+
+/// One page of the game: the splash, a menu, the route editor. The top of the stack updates and draws; screens under an
+/// overlay (a pause menu, a dialog) still draw.
+public abstract class Screen
+{
+    /// Screens under this one keep drawing (it only covers part of the picture).
+    public virtual bool IsOverlay => false;
+
+    public virtual void Enter() { }
+    public virtual void Exit() { }
+
+    /// Back on top after the screen above it closed.
+    public virtual void Resume() { }
+
+    public abstract void Update(float dt);
+
+    /// Draws the screen's interface on the deck's draw list.
+    public abstract void Draw(ImDrawListPtr draw, float2 size);
+}
