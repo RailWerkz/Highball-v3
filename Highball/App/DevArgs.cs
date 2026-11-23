@@ -11,7 +11,7 @@ namespace Highball.App;
 ///   --quit SECONDS        closes the game that long after starting
 ///   --novsync             frames as fast as they come
 ///   --validation          Vulkan's validation layers
-///   --open SCREEN         after the splash: main, settings, credits, multiplayer, host, join or editor (editing alone)
+///   --open SCREEN         after the splash: main, settings, credits, multiplayer, host, join or editor
 ///   --name NAME / --server ADDRESS / --port N   for host and join (not saved)
 /// With --quit the settings are only read, never saved, so test runs leave the player's alone.
 public static class DevArgs

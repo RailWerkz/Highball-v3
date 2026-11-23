@@ -11,13 +11,11 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The route editor: the route in 3D (or 2D) with the tools down the left, the tool's panel on the right and the session
-/// along the bottom. It only ever shows the session's route and sends it edits, so editing alone, hosting and joining
-/// someone else's are the same editor.
+/// The route editor: the route in 3D (or 2D) with the tools down the left and the tool's panel on the right. One player.
+/// Underneath, the route is kept and changed exactly as the server and players run it (a local session, edits as
+/// commands), so what's built here is what multiplayer gets.
 public sealed class EditorScreen : Screen, IWorldScreen
 {
-    private readonly string _where;
-    private readonly bool _ownsSession;
     private readonly EditorTool[] _tools = EditorTools.All();
     private EditorTool _tool;
     private EditorContext _context = null!;
@@ -33,14 +31,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
     private double _noticeAt = -10.0;
     private long _pickedWay;
 
-    /// where: shown in the session box ("Editing alone", "Hosting on UDP 27960", "server:port"). ownsSession: leaving the
-    /// editor ends the session (editing alone, hosting from here), else it goes back to the screen before, still in it.
-    public EditorScreen(string where, bool ownsSession)
-    {
-        _where = where;
-        _ownsSession = ownsSession;
-        _tool = _tools[0];
-    }
+    public EditorScreen() => _tool = _tools[0];
 
     public SessionClient Session => Game.Instance.Session ?? throw new InvalidOperationException("The editor has no session.");
 
@@ -85,11 +76,10 @@ public sealed class EditorScreen : Screen, IWorldScreen
         _lines.Dispose();
         _terrain?.Dispose();
         _view?.Dispose();
-        if (_ownsSession)
-            Game.Instance.LeaveSession();
+        Game.Instance.LeaveSession();
     }
 
-    private void OnRejected(ICommand command, string why) => Notice($"The server refused that: {why}");
+    private void OnRejected(ICommand command, string why) => Notice($"Refused: {why}");
 
     private float Ground(double x, double z)
     {
@@ -260,9 +250,9 @@ public sealed class EditorScreen : Screen, IWorldScreen
         if (session is not { Joined: true })
         {
             draw.AddRectFilled(new float2(0f, 0f), size, Background);
-            var text = session is null ? "NO SESSION"
-                : session.State is SessionClient.Phase.Refused or SessionClient.Phase.Disconnected ? $"COULDN'T JOIN: {session.Reason?.ToUpperInvariant()}"
-                : "JOINING THE SESSION...";
+            var text = session is null || session.State is SessionClient.Phase.Refused or SessionClient.Phase.Disconnected
+                ? $"COULDN'T OPEN THE ROUTE: {session?.Reason?.ToUpperInvariant()}"
+                : "OPENING THE ROUTE...";
             Canvas.Spaced(draw, Bold, S(16f), new float2(size.X * 0.5f, size.Y * 0.5f), Text, text, 0.2f, Align.Center);
             Canvas.Hints(draw, new float2(S(110f), size.Y - S(40f)), ("ESC", "Back"));
             return;
@@ -318,17 +308,6 @@ public sealed class EditorScreen : Screen, IWorldScreen
         ImGui.Separator();
         _tool.Panel(_context);
 
-        // The session, at the foot of the inspector.
-        ImGui.SetCursorPosY(height - S(150f));
-        ImGui.Separator();
-        ImGui.TextDisabled("SESSION");
-        ImGui.Text(_where);
-        ImGui.Text(session.View.RouteTitle);
-        foreach (var player in session.Confirmed.Players.Values)
-            ImGui.BulletText(player.Id == session.PlayerId ? $"{player.Name} (you)" : player.Name);
-        ImGui.TextDisabled(session.Desyncs == 0 ? $"In agreement: {session.ChecksumsMatched} checks" : $"{session.Desyncs} desyncs (resynced)");
-        if (session.PendingCount > 0)
-            ImGui.TextDisabled($"{session.PendingCount} edits on their way");
         ImGui.End();
     }
 

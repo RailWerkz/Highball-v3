@@ -25,7 +25,6 @@ public sealed class LobbyScreen : MenuScreen
             .Add(new MenuItem { Label = "Route title", Value = () => _editing ? _buffer + "_" : Client?.View.RouteTitle.ToUpperInvariant() ?? "", OnSelect = BeginEdit, Enabled = () => Client?.Joined == true })
             .Add(new MenuItem { Label = "Track", Value = Track })
             .Add(new MenuItem { Label = "In agreement", Value = Agreement, SeparatorAfter = true })
-            .Add(new MenuItem { Label = "Open the editor", OnSelect = () => Game.Instance.Push(new Highball.Editor.EditorScreen(_where, ownsSession: false)), Enabled = () => Client?.Joined == true })
             .Add(new MenuItem { Label = "Leave", OnSelect = Back });
         Menu.Selected = 2;
     }

@@ -108,9 +108,7 @@ public sealed class SplashScreen : Screen
                 case "multiplayer": Game.Instance.Push(new MultiplayerScreen()); break;
                 case "host": Game.Instance.Push(new MultiplayerScreen(MultiplayerScreen.Start.Host)); break;
                 case "join": Game.Instance.Push(new MultiplayerScreen(MultiplayerScreen.Start.Join)); break;
-                case "editor": RouteEditorMenuScreen.EditAlone(); break;
-                case "hosteditor": Game.Instance.Push(new RouteEditorMenuScreen(RouteEditorMenuScreen.Start.Host)); break;
-                case "joineditor": Game.Instance.Push(new RouteEditorMenuScreen(RouteEditorMenuScreen.Start.Join)); break;
+                case "editor": Highball.Editor.EditorLauncher.Open(); break;
             }
         }
     }
