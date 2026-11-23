@@ -168,16 +168,6 @@ public sealed class BridgeEndShape
         return MathF.Min(ConeTop(a, x, z) + WallProud, (a < 0f ? TrackY(a) : DeckY) + 0.05f);
     }
 
-    /// Whether a place is out of sight inside the structure: a wing wall, a corner block, or the back wall and seat.
-    public bool Hidden(float a, float c)
-    {
-        var u = MathF.Abs(c);
-        if (u >= DeckHalf - 0.05f && u <= DeckHalf + WallThick + 0.05f && a >= WallFrom && a <= WallEnd(c) + 0.25f)
-            return true;
-        if (a >= -BlockBehind && a <= BlockAhead && u >= DeckHalf - BlockIn && u <= DeckHalf + WallThick + BlockOut)
-            return true;
-        return u <= DeckHalf && a >= -BackWall && a <= Seat;
-    }
 
     /// The ground here as the end has it, and how wholly (1 inside, easing to 0 at the outline's edges); null outside it.
     /// least and most: what the ground's brought up to, and cut down to, from what it is (h) and was before any shaping (natural).

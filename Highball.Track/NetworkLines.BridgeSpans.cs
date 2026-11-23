@@ -24,19 +24,17 @@ public sealed partial class NetworkLines
     /// Track laid where there should be a bridge, but laid as plain track, gets one: wherever it runs along a guide's bridge (the
     /// mapped railway it was laid over), and wherever track laid by hand crosses a highway on the ground with no crossing mapped (no
     /// train crosses a freeway at grade). The bridge is then lengthened and lifted as any other.
-    private void BridgeTracks(Dictionary<long, int> uses)
+    private void BridgeTracks()
     {
         // The guides' bridged segments and the highways' segments on the ground, filed by the grid cells they cross, so each track
         // segment only looks at those near it.
         var guideCells = Cells(_lines.Where(l => l.Mark && l.Structures.Contains(Structure.Bridge)), Structure.Bridge);
         var highwayCells = Cells(_lines.Where(l => !l.Rail && !l.Mark && (RoadClass)l.Class == RoadClass.Highway), Structure.Ground);
         var joins = new Dictionary<NetworkLine, bool>();
-        var bridged = 0;
         foreach (var track in _lines.Where(l => l.Rail && !l.Mark && l.Count >= 2))
         {
             var shared = track.Nodes.Select(n => n.Node).ToHashSet();
             joins.Clear();
-            var changed = false;
             for (var p = 0; p + 1 < track.Count; p++)
             {
                 if (track.Structures[p] != Structure.Ground)
@@ -77,18 +75,9 @@ public sealed partial class NetworkLines
                     }
 
                 if (over)
-                {
                     track.Structures[p] = Structure.Bridge;
-                    changed = true;
-                }
             }
-
-            if (changed)
-                bridged++;
         }
-
-        if (bridged > 0)
-            RailWerkz.Core.Logging.Log.Info($"Bridges: {bridged} tracks given the bridges they were laid over");
     }
 
     /// The segments of these lines that are of one kind (on the ground, a bridge; null, any), filed by the grid cells they cross (CellsOf).
@@ -113,7 +102,7 @@ public sealed partial class NetworkLines
 
     private void StretchBridges(Dictionary<long, int> uses)
     {
-        BridgeTracks(uses);
+        BridgeTracks();
         var lines = _lines.Where(l => !l.Mark && l.Count >= 2).ToList();
 
         // Every line's segments on the ground, filed by the grid cells they cross, so a bridge only looks at what's near it. (A long
@@ -123,8 +112,6 @@ public sealed partial class NetworkLines
         var cells = Cells(lines, Structure.Ground);
         var looked = new HashSet<(NetworkLine, int)>();
         var joins = new Dictionary<NetworkLine, bool>();
-        var stretched = 0;
-        var most = 0f;
         foreach (var line in lines)
         {
             var junctions = line.Nodes.Where(n => uses.GetValueOrDefault(n.Node) > 1).Select(n => n.Point).ToHashSet();
@@ -199,19 +186,16 @@ public sealed partial class NetworkLines
                     continue;
                 for (var k = newFirst; k < newLast; k++)
                     line.Structures[k] = Structure.Bridge;
-                stretched++;
-                most = MathF.Max(most, MathF.Max(from - line.S[newFirst], line.S[newLast] - until));
                 p = newLast - 1;
             }
         }
 
-        var lined = LineUpBridges(lines, uses);
-        RailWerkz.Core.Logging.Log.Info($"Bridges: {stretched} lengthened to clear what's under them (most {most:0} m at one end), {_sideBySide.Count} pairs side by side");
+        LineUpBridges(lines);
     }
 
     /// Bridges side by side over the same gap (a divided road's carriageways, a slip road beside them) start and end together, as one
     /// structure would: each is lengthened to reach as far as any of them, measured square across, up to BridgeStretch each end.
-    private int LineUpBridges(List<NetworkLine> lines, Dictionary<long, int> uses)
+    private void LineUpBridges(List<NetworkLine> lines)
     {
         _sideBySide.Clear();
         var runs = new List<(NetworkLine Line, int First, int Last)>();
@@ -290,8 +274,6 @@ public sealed partial class NetworkLines
             }
         }
 
-        var lined = 0;
-
         // The pairs, by where each now reaches.
         foreach (var (ia, ib) in pairs)
         {
@@ -308,8 +290,6 @@ public sealed partial class NetworkLines
             var ((a0, a1), (b0, b1)) = (Reach(ia), Reach(ib));
             _sideBySide.Add((runs[ia].Line, a0, a1, runs[ib].Line, b0, b1));
         }
-
-        return lined;
     }
 
     /// Where segment i of one line crosses segment q of another: how far along q's segment, and the sine and cosine of the angle.

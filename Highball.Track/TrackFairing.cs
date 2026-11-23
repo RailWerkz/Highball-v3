@@ -1,12 +1,10 @@
-using RailWerkz.Core.Logging;
-
 namespace Highball.Track;
 
 /// Takes the kinks out of the track, whatever put them there, knowing what's around it. After the switches are laid out,
 /// every place a rail line bends sharper than real track could is re-curved: the shortest stretch either side that lets
 /// one smooth curve (two arcs, from the position and heading at one end to those at the other) stay gentle enough. A stretch never
 /// runs over what can't move, a switch's model or a node other lines meet at, and a curve that would bring the track
-/// closer to a neighbouring one than two trains could pass isn't taken. What it can't repair TrackQuality still reports.
+/// closer to a neighbouring one than two trains could pass isn't taken.
 ///
 /// It runs twice: before the switches are laid out (Prepare), so a switch is laid along a smooth track, and after (Fair), to
 /// clean up what's left around them, which can't move.
@@ -19,20 +17,12 @@ public static class TrackFairing
     private static readonly float[] Reaches = [6f, 10f, 15f, 22f, 32f, 45f, 65f, 90f, 130f];
 
     /// Fairs the mapped track before the switches are laid out. fixedNodes: nodes other lines meet at.
-    public static (int Found, int Repaired) Prepare(IReadOnlyList<NetworkLine> lines, IReadOnlySet<long> fixedNodes)
+    public static void Prepare(IReadOnlyList<NetworkLine> lines, IReadOnlySet<long> fixedNodes)
     {
         var rails = lines.Where(l => l.Rail && !l.Disused).ToList();
         var cells = Cells(rails);
-        var (found, repaired) = (0, 0);
         foreach (var line in rails.Where(l => !l.Exact))
-        {
-            var (f, r) = FairLine(line, null, fixedNodes, cells);
-            found += f;
-            repaired += r;
-        }
-
-        Log.Info($"Track fairing, mapped track: {repaired} of {found} sharp bends repaired");
-        return (found, repaired);
+            FairLine(line, null, fixedNodes, cells);
     }
 
     private static Dictionary<(int, int), List<(double X, double Z, NetworkLine Line)>> Cells(IEnumerable<NetworkLine> rails)
@@ -51,20 +41,12 @@ public static class TrackFairing
     }
 
     /// anchors: the stretches of each line (point ranges) that can't move; fixedNodes: nodes other lines meet at.
-    public static (int Found, int Repaired) Fair(IReadOnlyList<NetworkLine> lines, IReadOnlyDictionary<NetworkLine, List<(float From, float To)>> anchors,
+    public static void Fair(IReadOnlyList<NetworkLine> lines, IReadOnlyDictionary<NetworkLine, List<(float From, float To)>> anchors,
         IReadOnlySet<long> fixedNodes)
     {
         var rails = lines.Where(l => l.Rail && !l.Disused).ToList();
         var cells = Cells(rails);
-        var (found, repaired) = (0, 0);
-        Parallel.ForEach(rails, line =>
-        {
-            var (f, r) = FairLine(line, anchors.GetValueOrDefault(line), fixedNodes, cells);
-            Interlocked.Add(ref found, f);
-            Interlocked.Add(ref repaired, r);
-        });
-        Log.Info($"Track fairing: {repaired} of {found} sharp bends repaired");
-        return (found, repaired);
+        Parallel.ForEach(rails, line => FairLine(line, anchors.GetValueOrDefault(line), fixedNodes, cells));
     }
 
     private static (int X, int Z) Cell(double x, double z) => ((int)Math.Floor(x / CellSize), (int)Math.Floor(z / CellSize));
@@ -83,10 +65,9 @@ public static class TrackFairing
         return Math.Sqrt(best);
     }
 
-    private static (int Found, int Repaired) FairLine(NetworkLine line, List<(float From, float To)>? anchors, IReadOnlySet<long> fixedNodes,
+    private static void FairLine(NetworkLine line, List<(float From, float To)>? anchors, IReadOnlySet<long> fixedNodes,
         Dictionary<(int, int), List<(double X, double Z, NetworkLine Line)>> cells)
     {
-        var (found, repaired) = (0, 0);
         var stuck = new HashSet<int>();
         for (var round = 0; round < 24; round++)
         {
@@ -114,16 +95,9 @@ public static class TrackFairing
 
             if (worst < 0)
                 break;
-            if (round == 0 || !stuck.Contains(worst))
-                found++;
-
-            if (Repair(line, worst, held, sharpest, cells))
-                repaired++;
-            else
+            if (!Repair(line, worst, held, sharpest, cells))
                 stuck.Add(worst);
         }
-
-        return (found, repaired);
     }
 
     /// The best curve round a bend, over the shortest reach that makes it gentle enough, or else the gentlest there is.

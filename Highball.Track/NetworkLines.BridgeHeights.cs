@@ -188,7 +188,6 @@ public sealed partial class NetworkLines
         Carry(lifts);
 
         // Each line lifted (or dipped) to the tent of what it must clear, never more than so much above (or below) the ground.
-        var (lifted, most) = (0, 0f);
         bool Lift(NetworkLine line, List<(float S, float Height, float Half)> needs)
         {
             var changed = false;
@@ -204,7 +203,6 @@ public sealed partial class NetworkLines
                 wanted[p] = want;
                 if (want <= line.Y[p] + 0.01f)
                     continue;
-                most = MathF.Max(most, want - line.Y[p]);
                 line.Y[p] = want;
                 raised[p] = true;
                 changed = true;
@@ -249,17 +247,13 @@ public sealed partial class NetworkLines
             var any = false;
             foreach (var (line, needs) in lifts)
                 if (Lift(line, needs))
-                {
-                    lifted++;
                     any = true;
-                }
 
             if (!any)
                 break;
         }
 
         // Decks side by side over the same gap come out level with each other: the lower lifted to the higher.
-        var levelled = 0;
         float Highest(NetworkLine line, float from, float to)
         {
             var top = float.MinValue;
@@ -288,12 +282,10 @@ public sealed partial class NetworkLines
 
         Carry(level);
         foreach (var (line, needs) in level)
-            if (Lift(line, needs))
-                levelled++;
+            Lift(line, needs);
 
         CrestDecks();
 
-        var dipped = 0;
         foreach (var (line, needs) in dips)
         {
             var changed = false;
@@ -309,13 +301,9 @@ public sealed partial class NetworkLines
             }
 
             if (changed)
-            {
                 Smooth(line, 12f);
-                dipped++;
-            }
         }
 
-        RailWerkz.Core.Logging.Log.Info($"Bridges: {lifted} roads lifted to clear what they cross (most {most:0.0} m), {levelled} levelled with the deck beside them, {dipped} roads dipped under railways");
     }
 
     /// Every road deck one profile from end to end: straight, or a single crest, never a wave.

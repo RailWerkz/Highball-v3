@@ -14,6 +14,7 @@
         <ProjectReference Include="../RailWerkz.Vulkan/RailWerkz.Vulkan.csproj" />
         <ProjectReference Include="../RailWerkz.UI/RailWerkz.UI.csproj" />
         <ProjectReference Include="../Highball.Session/Highball.Session.csproj" />
+        <ProjectReference Include="../Highball.Track/Highball.Track.csproj" />
     </ItemGroup>
     <ItemGroup>
         <PackageReference Include="Ahwoo.Brutal.Glfw" />

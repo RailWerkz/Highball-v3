@@ -423,27 +423,6 @@ public static class TrackShaping
         return sum / h;
     }
 
-    /// x for a symmetric tridiagonal system, middle all diagonal and -1 either side (Thomas's algorithm).
-    private static double[] SolveTridiagonal(int n, double diagonal, double[] rhs)
-    {
-        var c = new double[n];
-        var d = new double[n];
-        var m = diagonal;
-        c[0] = -1.0 / m;
-        d[0] = rhs[0] / m;
-        for (var i = 1; i < n; i++)
-        {
-            m = diagonal + c[i - 1];
-            c[i] = -1.0 / m;
-            d[i] = (rhs[i] + d[i - 1]) / m;
-        }
-
-        var x = new double[n];
-        x[n - 1] = d[n - 1];
-        for (var i = n - 2; i >= 0; i--)
-            x[i] = d[i] - c[i] * x[i + 1];
-        return x;
-    }
 
     /// x for a small square system, given as its matrix with the right-hand side as a last column (Gaussian elimination).
     private static double[]? Solve(double[,] m)

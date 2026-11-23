@@ -1,5 +1,3 @@
-using RailWerkz.Core.Logging;
-
 namespace Highball.Track;
 
 /// Lays every crossover out as one standard design, before the ways become lines. OpenStreetMap draws a crossover as a
@@ -394,13 +392,9 @@ public static class CrossoverFitting
         // Switches one after another along a diverging track (a ladder): OpenStreetMap often has the next one too close,
         // where the two routes of this one haven't parted enough for its frog. Each is slid on along its track to where
         // this one's frog fits; the switches after it make room in turn over a few passes.
-        var spaced = 0;
         for (var pass = 0; pass < 3; pass++)
             foreach (var node in degree.Keys.Where(n => Junction(n) && !done.Contains(n)).OrderBy(n => n).ToList())
-                if (Space(node))
-                    spaced++;
-        if (spaced > 0)
-            Log.Info($"Ladders: {spaced} switches slid along their tracks to make room");
+                Space(node);
 
         // A switch's three legs, each way leaving the node with its points outward: its two heels (the straighter on
         // from the toe first) and its toe.
@@ -574,8 +568,6 @@ public static class CrossoverFitting
 
         foreach (var node in forced.Keys)
             problems.Remove(node);
-        if (forced.Count > 0)
-            Log.Info($"Crossovers and ladder links: {forced.Count / 2} laid out to a standard design ({forced.Keys.Count(links.Contains) / 2} links)");
         return new Result(Join(ways.All, pieces), forced, options, problems, links);
     }
 

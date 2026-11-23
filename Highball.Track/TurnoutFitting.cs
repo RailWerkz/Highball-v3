@@ -26,8 +26,7 @@ public static class TurnoutFitting
     private const float EndClearance = 3f;
     /// Over how much of a leg its heading at a node is read.
     private const float HeadingReach = 6f;
-    /// A curve gentler than this counts as straight, when judging whether a curve doubles back.
-    private const double StraightRadius = 3000.0;
+
 
     /// Fits every switch in the lines, and returns the size each came out nearest: by its node and its diverging line's
     /// index. chosen: sizes picked by hand, by node, each a tightest curve to keep to; options, if given, gets what each

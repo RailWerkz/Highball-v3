@@ -29,7 +29,6 @@ public sealed partial class NetworkLines
                 list.Add((line, point));
             }
 
-        var eased = 0;
         foreach (var (node, list) in ends)
         {
             if (list.Count != 2 || uses[node] != 2 || list[0].Line == list[1].Line || list.Any(e => e.Line.Count < 3))
@@ -50,11 +49,7 @@ public sealed partial class NetworkLines
 
             Ease(a.Line, a.Point, u, (-tx, -tz));
             Ease(b.Line, b.Point, v, (tx, tz));
-            eased++;
         }
-
-        if (eased > 0)
-            RailWerkz.Core.Logging.Log.Info($"Track: {eased} joins eased");
     }
 
     /// The way into a line from its end at point: along its first segment, which is what the rails at the join follow.

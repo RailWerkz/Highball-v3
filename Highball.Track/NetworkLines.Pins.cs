@@ -15,8 +15,6 @@ public sealed partial class NetworkLines
     /// Every node's pinned height, and those taken on from spans (see above); for the junctions to hold.
     private Dictionary<long, float> _nodePins = [];
 
-    /// The heights pinned at nodes, as the editor shows them.
-    public IReadOnlyDictionary<long, float> NodePins => _nodePins;
 
     private Dictionary<long, (NetworkLine Line, int Point)>? _railAt;
 
@@ -90,7 +88,6 @@ public sealed partial class NetworkLines
             _pinnedPoints[line] = fixedAt;
         }
 
-        RailWerkz.Core.Logging.Log.Info($"Profiles: {pins.Count} heights pinned on {_linePins.Count} lines");
     }
 
     private static (int Point, float Y)[] Pins(NetworkLine line, Dictionary<long, float> pins) =>

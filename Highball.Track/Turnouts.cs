@@ -102,8 +102,7 @@ public sealed class Turnout
     /// A size's frog, from the point of switch: where the routes' centrelines are two rail spacings apart.
     public static float FrogOf(int number) => MathF.Sqrt(4f * RadiusOf(number) * RailOffset);
 
-    /// A size's blades: to where the routes' rails are HeelSpread apart, so an open blade clears its stock rail.
-    public static float BladeOf(int number) => Math.Clamp(MathF.Sqrt(2f * RadiusOf(number) * HeelSpread), 3f, 16f);
+
 
     public double X => Normal.Line.X[Normal.Point];
     public double Z => Normal.Line.Z[Normal.Point];
@@ -118,10 +117,8 @@ public sealed class Turnout
     /// Every turnout in the lines: nodes where exactly three legs meet, two leaving close together and the third
     /// opposite, all single standard-gauge track on the ground (multiple tracks, street track and the rest are left
     /// as they are). Marks each one's rails and ties on its lines (NetworkLine.TurnoutZones).
-    /// sizes: the standard size each fitted switch was laid out to (TurnoutFitting); skipped, if given, counts why each
-    /// three-legged junction that didn't become a turnout was left.
-    public static List<Turnout> Find(IReadOnlyList<NetworkLine> lines, IReadOnlyDictionary<(long Node, int Line), int>? sizes = null,
-        Dictionary<string, int>? skipped = null)
+    /// sizes: the standard size each fitted switch was laid out to (TurnoutFitting).
+    public static List<Turnout> Find(IReadOnlyList<NetworkLine> lines, IReadOnlyDictionary<(long Node, int Line), int>? sizes = null)
     {
         var uses = new Dictionary<long, List<(NetworkLine Line, int Point)>>();
         foreach (var line in lines)
@@ -165,27 +162,13 @@ public sealed class Turnout
 
             if (legs.Count != 3)
                 continue;
-            var odd = legs.FindIndex(l => !Plain(l));
-            var why = odd >= 0 ? Why(legs[odd]) : null;
-            if (why is null && Make(node, legs, sizes, out why) is { } turnout)
+            if (legs.All(Plain) && Make(node, legs, sizes, out _) is { } turnout)
                 turnouts.Add(turnout);
-            else if (skipped is not null)
-                skipped[why!] = skipped.GetValueOrDefault(why!) + 1;
         }
 
         return turnouts;
     }
 
-    /// Why three legs at a node make no turnout, for the audit.
-    internal static string Diagnose(long node, List<Leg> legs, IReadOnlyDictionary<(long Node, int Line), int>? sizes)
-    {
-        var zones = legs.Select(l => l.Line.TurnoutZones.Count).ToList();
-        var made = Make(node, legs, sizes, out var why);
-        for (var k = 0; k < legs.Count && made is not null; k++)
-            if (legs[k].Line.TurnoutZones.Count > zones[k])
-                legs[k].Line.TurnoutZones.RemoveRange(zones[k], legs[k].Line.TurnoutZones.Count - zones[k]);
-        return made is not null ? "would make one" : why ?? "unknown";
-    }
 
     /// Four legs as two tracks each running through the node dead straight: a crossing however shallow, which two switches
     /// point to point would only be if their diverging routes happened to line up exactly.

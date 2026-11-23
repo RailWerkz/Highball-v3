@@ -8,8 +8,8 @@ namespace Highball.Track;
 /// a little towards its neighbours along the track, through the nodes it shares with other lines as well as along its own
 /// line, many times over: a diffusion, so a kink spreads into an even change of grade over some tens of metres while a constant
 /// grade stays exactly as it is. A node is one height shared by every line through it, so junctions still meet exactly. Pinned
-/// spans, bridges and tunnels (whose decks are straight between their ends and lifted clear) and lines kept from the last
-/// rebuild are held, and the track round them eases onto them.
+/// spans, bridges and tunnels (whose decks are straight between their ends and lifted clear) are held, and the track round them
+/// eases onto them.
 public sealed partial class NetworkLines
 {
     /// How many times every point is drawn towards its neighbours, and how far each time. The kinks spread over about

@@ -119,7 +119,6 @@ public sealed class NetworkLine
         return Sink[at - 1] + (Sink[at] - Sink[at - 1]) * (s - S[at - 1]) / MathF.Max(S[at] - S[at - 1], 1e-5f);
     }
     public const float BallastSlope = 1.5f;
-    public const float BallastToe = 0.15f;
     /// How much longer a bed's flank runs than the plain slope (1: a straight cut at BallastSlope), and how far out from its toe
     /// it fades into the ground (none: the bed stops at its toe).
     public const float BedRun = 1f;
@@ -237,7 +236,7 @@ public sealed partial class NetworkLines
     /// Why a crossover couldn't be laid out to a standard design, by both its switches' nodes.
     public Dictionary<long, string> CrossoverProblems { get; private set; } = [];
 
-    /// What each switch could be fitted to, by its node (for the Editor's switch picker).
+    /// What each switch could be fitted to, by its node.
     public Dictionary<long, SwitchOptions> SwitchOptions { get; } = [];
 
     /// The standard size each fitted switch was laid out to, by its node and its diverging line's index.
@@ -246,10 +245,6 @@ public sealed partial class NetworkLines
     /// Lines whose reshaping reaches into this tile, in the order they're applied.
     public IReadOnlyList<int> LinesIn(CellId tile) => _byTile.TryGetValue(tile, out var list) ? list : [];
 
-    public IEnumerable<CellId> TilesWithPoints => _pointsByTile.Keys;
-
-    /// The points (line, point) that fall in a tile.
-    internal IReadOnlyList<(int Line, int Point)>? PointsIn(CellId tile) => _pointsByTile.GetValueOrDefault(tile);
 
     private NetworkLines(float spacing, int quads)
     {
@@ -624,7 +619,7 @@ public sealed partial class NetworkLines
     }
 
     /// Classes count up from the biggest, so lower numbers go later; the name keeps the order the same in every tile, whatever
-    /// place the line has in the set (a rebuild of some cells moves lines' places, not their order).
+    /// place the line has in the set.
     private static (int, long) Priority(NetworkLine line) => ((line.Rail ? 100 : 0) + 10 - line.Class, line.Name);
 
     private static IEnumerable<Chain> Chains(IEnumerable<Way> network)
@@ -1366,7 +1361,6 @@ public sealed partial class NetworkLines
             foreach (var node in line.Nodes.Select(n => n.Node).Distinct())
                 touching[node] = touching.GetValueOrDefault(node) + 1;
 
-        var joined = 0;
         foreach (var (node, list) in ends)
         {
             if (list.Count != 2 || through.Contains(node) || list[0].Line == list[1].Line)
@@ -1424,12 +1418,7 @@ public sealed partial class NetworkLines
                 var weight = 0.5f * (1f + MathF.Cos(MathF.PI * MathF.Min(MathF.Abs(at) / reach, 1f)));
                 line.Y[p] += weight * (float)(Fit(at) - line.Y[p]);
             }
-
-            joined++;
         }
-
-        if (joined > 0)
-            RailWerkz.Core.Logging.Log.Info($"Profiles: {joined} joins between rail lines smoothed over {JoinReach:0} m");
     }
 
     /// A switch's rails meet at its frog and its long timbers carry both routes, so its diverging route runs at the normal
@@ -1566,8 +1555,6 @@ public sealed partial class NetworkLines
                 line.Y[p] -= mine * LayerStep * Ease(near / LayerEase);
             }
         }
-
-        RailWerkz.Core.Logging.Log.Info($"Profiles: {layers.Values.Count(l => l > 0)} of {rails.Count} rail lines layered, {(layers.Count > 0 ? layers.Values.Max() + 1 : 0)} layers");
     }
 
     /// Straight across every run of bridge or tunnel segments, from the ground at one end to the other.
@@ -2482,16 +2469,6 @@ public sealed partial class NetworkLines
 
     // --- Marks on the ground. ---
 
-    /// Takes the drape of every mark that came out the same as one of the previous lines, for those in tiles that aren't reshaped again.
-    public void AdoptDrapes(IEnumerable<NetworkLine> previous)
-    {
-        var known = new Dictionary<long, NetworkLine>();
-        foreach (var line in previous.Where(l => l.Mark))
-            known.TryAdd(line.Key, line);
-        foreach (var line in _lines.Where(l => l.Mark))
-            if (known.TryGetValue(line.Key, out var same) && same.Drape.Length == line.Drape.Length)
-                Array.Copy(same.Drape, line.Drape, line.Drape.Length);
-    }
 
     /// Lays the marks with points in a tile on its finished heights (Samples x Samples, rows north to south).
     public void DrapeMarks(CellId tile, float[] heights, int samples)
@@ -2808,7 +2785,7 @@ public sealed partial class NetworkLines
         Array.Fill(deck, float.MaxValue);
         foreach (var index in list)
             if (Array.IndexOf(_lines[index].Structures, Structure.Bridge) >= 0)
-                ClearBridges(index, heights, natural, least, most, deck, samples, gx0, gz0);
+                ClearBridges(index, most, deck, samples, gx0, gz0);
         for (var sample = 0; sample < heights.Length; sample++)
             heights[sample] = MathF.Min(MathF.Max(heights[sample], least[sample]), most[sample]);
         // Each slope end's ground as its shape has it, over all of that.
@@ -2830,7 +2807,7 @@ public sealed partial class NetworkLines
     /// Keeps the ground below a bridge's deck: it may rise from under the deck at the cut slope outward, and the requirement
     /// eases off over the last few metres to each end, where a deck meets the ground anyway. Mapped ends and lidar rarely agree
     /// to the metre, so a deck drawn between its ends can otherwise have the ground come up through it.
-    private void ClearBridges(int index, float[] heights, float[] natural, float[] least, float[] most, float[] deck, int samples, int gx0, int gz0)
+    private void ClearBridges(int index, float[] most, float[] deck, int samples, int gx0, int gz0)
     {
         var line = _lines[index];
         var (half, depth) = line.Rail ? (line.BallastHalfTop + 0.9f, 1.8f) : (line.Width * 0.5f + 0.4f, 1.4f);
@@ -2919,13 +2896,11 @@ public sealed partial class NetworkLines
     public static float PavedHalf(NetworkLine line, int point) => line.Width * 0.5f + (point < line.Shift.Length ? MathF.Abs(line.Shift[point]) : 0f);
 
     private const float BridgeClearance = 0.3f;
-    /// How far past a deck's side a slope end's plane carries on before the ground may rise from it.
-    private const float SlopeCarriesOn = 4f;
+
     private const float BridgeClearReach = 8f;
     /// How far, at the edge of what a slope end's bank shapes beside its deck, it eases back to the ground as it was.
     private const float ConeEase = 6f;
-    /// How thick a slope end's wing walls are, standing just outside the deck's edge.
-    public const float SlopeWingThick = 0.6f;
+
     /// How far short of YardGap the ground between two tracks is graded wholly, easing off to none at it.
     private const float YardFade = 6f;
     private const float BridgeEndEase = 3f;

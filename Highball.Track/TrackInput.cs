@@ -146,9 +146,9 @@ public sealed class TrackInput
 
             using var doc = JsonDocument.Parse(item.Json);
             var o = doc.RootElement;
-            if (o.TryGetProperty("Kind", out var kind) && kind.GetInt32() == GradeCrossingKind)
-                crossings.Add(new GradeCrossing(o.GetProperty("Id").GetInt64(), o.GetProperty("Lat").GetDouble(), o.GetProperty("Lon").GetDouble(),
-                    o.GetProperty("Heading").GetDouble(), o.TryGetProperty("Width", out var width) ? width.GetSingle() : 0f));
+            if (o.TryGetProperty("Kind"u8, out var kind) && kind.GetInt32() == GradeCrossingKind)
+                crossings.Add(new GradeCrossing(o.GetProperty("Id"u8).GetInt64(), o.GetProperty("Lat"u8).GetDouble(), o.GetProperty("Lon"u8).GetDouble(),
+                    o.GetProperty("Heading"u8).GetDouble(), o.TryGetProperty("Width"u8, out var width) ? width.GetSingle() : 0f));
         }
 
         return new TrackInput

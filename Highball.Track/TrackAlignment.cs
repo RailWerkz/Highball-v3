@@ -1,5 +1,3 @@
-using RailWerkz.Core.Logging;
-
 namespace Highball.Track;
 
 /// Fits the mapped track to what track really is: straights joined by circular curves. OpenStreetMap's points are clicked
@@ -90,7 +88,6 @@ public static class TrackAlignment
         foreach (var line in lines.Where(l => l.Rail))
             line.Alignment = Alignment.FromPoints(line.X, line.Z);
 
-        var (fitted, refused, tooFar, tooClose) = (0, 0, 0, 0);
         void FitLine(NetworkLine line, bool holdOwn = false)
         {
             if (line.Exact)
@@ -129,21 +126,10 @@ public static class TrackAlignment
                     return;
                 foreach (var tolerance in Tolerances)
                 {
-                    if (Fit(line, from, to, tolerance, straights, joined) is not { } fit)
-                    {
-                        tooFar++;
+                    if (Fit(line, from, to, tolerance, straights, joined) is not { } fit || !Clear(line, from, fit.Points, joined, cells))
                         continue;
-                    }
-
-                    if (!Clear(line, from, fit.Points, joined, cells))
-                    {
-                        tooClose++;
-                        continue;
-                    }
-
                     line.Alignment!.Splice(from, to, fit.Pieces, fit.Along);
                     line.Alignment.Sample(line, from, to);
-                    fitted++;
                     return;
                 }
 
@@ -152,8 +138,6 @@ public static class TrackAlignment
                     Stretch(from, (from + to) / 2, depth - 1);
                     Stretch((from + to) / 2, to, depth - 1);
                 }
-                else
-                    refused++;
             }
 
             for (var i = 0; i + 1 < ends.Count; i++)
@@ -196,10 +180,8 @@ public static class TrackAlignment
             Math.Abs(owner.X[owner.Nodes.First(o => o.Node == n.Node).Point] - line.X[n.Point]) + Math.Abs(owner.Z[owner.Nodes.First(o => o.Node == n.Node).Point] - line.Z[n.Point]) > 1e-6);
         foreach (var line in rails.Where(Apart).ToList())
             FitLine(line, true);
-        var joinedUp = 0;
         foreach (var line in rails.Where(Apart).ToList())
         {
-            joinedUp++;
             foreach (var (node, point) in line.Nodes)
                 if (owners.TryGetValue(node, out var owner) && owner != line)
                 {
@@ -210,8 +192,6 @@ public static class TrackAlignment
             TurnoutFitting.Measure(line);
         }
 
-        Log.Info($"Alignment: {joinedUp} lines brought together at a junction; refused {tooFar} tries as too far off, {tooClose} as too close to another track");
-        Log.Info($"Alignment: {fitted} stretches of track fitted to straights and curves, {refused} left as mapped");
         return crossings;
     }
 

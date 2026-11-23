@@ -49,8 +49,7 @@ public sealed partial class NetworkLines
     public const float SpillRun = 1.5f;
     /// How far under the deck the seat at a slope's top reaches, before the slope falls away.
     public const float SeatWidth = 1.5f;
-    /// How far into the gap a wall's face stands from the deck's end.
-    public const float WallFace = 1.5f;
+
     /// Room kept between an end's slope or wall and the edge of a road or track running underneath.
     private const float UnderShoulder = 1.0f;
     public const float UnderShoulderOf = UnderShoulder;
@@ -245,7 +244,7 @@ public sealed partial class NetworkLines
     /// the ground behind it both go by this, so the bank meets the top.
     public float WallTop(BridgeEnd end, float s)
     {
-        if (end.Deck is not { } deck)
+        if (end.Deck is null)
             return end.Floor + 0.3f - WallBeyond(end, s) / SpillRun;
         var (x, z, _, _, _) = WallFaceAt(end, s);
         return EmbankmentAt(end, x, z);
@@ -607,8 +606,6 @@ public sealed partial class NetworkLines
         return setAt;
     }
 
-    private int _handSet;
-
     /// The hand settings of the bridge end at a line's point (other: the stretch's far end): those kept by the nearest node on its side
     /// that has any (the track's nodes may be far apart: a long straight has them only at its ends).
     private static (BridgeEndKind? Kind, float Setback, float? Wing, float Extend) SettingsAt(NetworkLine line, int point, int other,
@@ -648,7 +645,6 @@ public sealed partial class NetworkLines
         foreach (var line in _lines.Where(l => !l.Mark))
             foreach (var (node, _) in line.Nodes)
                 uses[node] = uses.GetValueOrDefault(node) + 1;
-        var extended = 0;
         var stretches = new List<Stretch>();
         foreach (var line in _lines.Where(l => !l.Mark && l.Structures.Contains(Structure.Bridge)))
         {
@@ -695,11 +691,7 @@ public sealed partial class NetworkLines
             // (Known by its ends as mapped, though lengthened twice.)
             var mapped = _extended.Remove((line, first, last), out var was) ? was : (first, last);
             _extended[(line, newFirst, newLast)] = mapped;
-            extended++;
         }
-
-        if (extended > 0)
-            RailWerkz.Core.Logging.Log.Info($"Bridges: {extended} lengthened (by hand, or to fit a slope)");
     }
 
     /// A bridged stretch being lengthened: its points as it is, and as it will be.
@@ -862,8 +854,6 @@ public sealed partial class NetworkLines
                     // (What's been set on this end by hand, if anything.)
                     var set = SettingsAt(line, point, start ? last : first, setAt);
                     var isSet = set != default;
-                    if (isSet)
-                        Interlocked.Increment(ref _handSet);
 
                     var joined = line.Nodes.Where(n => n.Point == point).Any(n => atNode.TryGetValue(n.Node, out var users) && users.Any(u => u.Line != line && Bridged(u.Line, u.Point)));
                     if (joined)
@@ -900,10 +890,6 @@ public sealed partial class NetworkLines
 
             found[line] = ends;
         });
-
-        var counts = found.Values.SelectMany(e => e).GroupBy(e => e.Kind).ToDictionary(g => g.Key, g => g.Count());
-        RailWerkz.Core.Logging.Log.Info($"Bridge ends: {string.Join(", ", counts.OrderBy(c => c.Key).Select(c => $"{c.Value} {c.Key.ToString().ToLowerInvariant()}"))}; " +
-                                        $"{_handSet} found settings set by hand (of {setAt.Count} nodes set)");
         return new Dictionary<NetworkLine, List<BridgeEnd>>(found);
     }
 }

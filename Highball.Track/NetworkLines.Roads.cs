@@ -3,8 +3,7 @@ namespace Highball.Track;
 
 /// Roads laid as roads are built rather than as they're mapped: each road smoothed along its whole run between junctions
 /// (NetworkLines.RoadSmoothing.cs, so the jitter in its mapped points goes), and a divided road's two carriageways kept a steady
-/// median apart, never closer than their edges allow. Done to the road lines whenever the lines are made (the saved track is
-/// rails only in what it decides), so the rails can't move for it.
+/// median apart, never closer than their edges allow. Done to the road lines once the rails are laid, so the rails can't move for it.
 public sealed partial class NetworkLines
 {
     /// The least median between two carriageways' edges, how far apart their middles may be to count as a pair, how far along
@@ -39,7 +38,7 @@ public sealed partial class NetworkLines
                 list.Add((line, point));
             }
 
-        SpreadPairs(roads, uses, users);
+        SpreadPairs(roads, uses);
         KeepCarriagewaysApart(roads, uses, users);
         // What moving the carriageways and their ends left uneven, smoothed out lightly.
         SmoothRoads(roads, uses, FinalSmoothing);
@@ -151,7 +150,7 @@ public sealed partial class NetworkLines
     /// and a little apart where there isn't. Each runs straight on from there, easing onto its mapped way.
     private readonly HashSet<long> _spreadNodes = [];
 
-    private void SpreadPairs(List<NetworkLine> roads, Dictionary<long, int> uses, Dictionary<long, List<(NetworkLine Line, int Point)>> users)
+    private void SpreadPairs(List<NetworkLine> roads, Dictionary<long, int> uses)
     {
         _spreadNodes.Clear();
         var railNodes = RailNodes();
