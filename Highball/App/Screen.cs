@@ -10,6 +10,9 @@ public abstract class Screen
     /// Screens under this one keep drawing (it only covers part of the picture).
     public virtual bool IsOverlay => false;
 
+    /// Drawn in the editor's look (Style.UseEditor: plain greys, the mono face, sentence case) instead of the menus'.
+    public virtual bool EditorTheme => false;
+
     public virtual void Enter() { }
     public virtual void Exit() { }
 

@@ -302,6 +302,7 @@ public sealed class Game : IDisposable
             Session?.Update();
 
             var top = Top;
+            Style.UseEditor(top?.EditorTheme == true);
             top?.Update(Time.RealDelta);
 
             // The deck: one transparent window over the whole display that every screen draws on.

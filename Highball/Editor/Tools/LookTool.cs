@@ -11,6 +11,7 @@ public sealed class LookTool : EditorTool
     public override string Name => "Look";
     public override string Group => "Look";
     public override ImGuiKey? Key => ImGuiKey._1;
+    public override ToolIcon Icon => ToolIcon.Look;
     public override string Hint => "Point at a line to see what it is; click to pick it.";
     public override (string Key, string Action)[] Hints => [("CLICK", "Pick a line"), ("ESC", "Let go")];
 

@@ -15,6 +15,9 @@ public abstract class EditorTool
     /// Which group of the rail it's in (by what it does: "Look", "Lay track", "Shape track", "Junctions", ...).
     public abstract string Group { get; }
 
+    /// Its icon on the tools panel.
+    public virtual ToolIcon Icon => ToolIcon.Look;
+
     /// Its key, or null for none.
     public virtual Brutal.ImGuiApi.ImGuiKey? Key => null;
 

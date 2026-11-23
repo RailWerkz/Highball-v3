@@ -11,9 +11,11 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The route editor: the route in 3D (or 2D) with the tools down the left and the tool's panel on the right. One player.
-/// Underneath, the route is kept and changed exactly as the server and players run it (a local session, edits as
-/// commands), so what's built here is what multiplayer gets.
+/// The route editor, laid out like an engine's: a menu bar; the tools on the left; the outliner and the details of what's
+/// in hand on the right; the content browser along the bottom; the viewport in the middle; the status bar under it all.
+/// The panels dock and can be moved, closed (Window menu) and put back (Window > Reset Layout). One player. Underneath, the
+/// route is kept and changed exactly as the server and players run it (a local session, edits as commands), so what's
+/// built here is what multiplayer gets.
 public sealed class EditorScreen : Screen, IWorldScreen
 {
     private readonly EditorTool[] _tools = EditorTools.All();
@@ -25,7 +27,14 @@ public sealed class EditorScreen : Screen, IWorldScreen
     private TerrainTiles? _terrain;
     private readonly TrackLines _lines = new();
     private bool _placedCamera;
-    private float2 _screen;
+
+    /// The viewport: the dockspace's middle, where the world shows (screen pixels).
+    private (float2 Min, float2 Max) _viewport = (new float2(0f, 0f), new float2(1f, 1f));
+    private float2 ViewportSize => new(MathF.Max(1f, _viewport.Max.X - _viewport.Min.X), MathF.Max(1f, _viewport.Max.Y - _viewport.Min.Y));
+
+    private readonly Outliner _outliner = new();
+    private readonly ContentBrowser _content = new();
+    private bool _showTools = true, _showOutliner = true, _showDetails = true, _showContent = true, _resetLayout, _showControls;
 
     private string _notice = string.Empty;
     private double _noticeAt = -10.0;
@@ -33,10 +42,22 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     public EditorScreen() => _tool = _tools[0];
 
+    public override bool EditorTheme => true;
+
     public SessionClient Session => Game.Instance.Session ?? throw new InvalidOperationException("The editor has no session.");
 
     public RoutePoint? PointerOnGround { get; private set; }
-    public bool PointerFree => !Keyboard.PointerBlocked;
+
+    /// The pointer is over the viewport and nothing's in front of it.
+    public bool PointerFree
+    {
+        get
+        {
+            var m = ImGui.GetIO().MousePos;
+            return !Keyboard.PointerBlocked && m.X >= _viewport.Min.X && m.Y >= _viewport.Min.Y && m.X < _viewport.Max.X && m.Y < _viewport.Max.Y;
+        }
+    }
+
     public bool KeysFree => !Keyboard.KeysBlocked;
     public float MetresPerPixel { get; private set; } = 1f;
 
@@ -62,7 +83,6 @@ public sealed class EditorScreen : Screen, IWorldScreen
     {
         _context = new EditorContext(this);
         _view = new RouteView();
-        // The terrain is the route's own files on this machine (a player joining needs the same route installed).
         _terrain = new TerrainTiles(Routes.World, 2000.0);
         Session.Rejected += OnRejected;
         _tool.Enter(_context);
@@ -87,9 +107,8 @@ public sealed class EditorScreen : Screen, IWorldScreen
         return float.IsNaN(h) ? _terrain?.Fallback ?? 0f : h;
     }
 
-    private int _debugTick;
-
-    /// First time the route's there: over the track laid by hand (the middle of it), else the middle of the terrain.
+    /// First time the route's there: over the track laid by hand (the laid point nearest the middle of it all), else the
+    /// middle of the terrain.
     private void PlaceCamera(RouteState route)
     {
         var laid = route.AllWays.Where(w => w.Rail && w.Id < 0 && w.Lat.Length > 0).ToList();
@@ -98,11 +117,9 @@ public sealed class EditorScreen : Screen, IWorldScreen
             .Where(p => _terrain?.IsBuilt(p.East, p.North) != false).ToList();
         if (points.Count > 0)
         {
-            // The laid point nearest the middle of them all: always on track, never in a gap between lines.
             var (me, mn) = (points.Average(p => p.East), points.Average(p => p.North));
             var best = points.MinBy(p => (p.East - me) * (p.East - me) + (p.North - mn) * (p.North - mn));
             at = (best.East, best.North);
-            RailWerkz.Core.Logging.Log.Info($"Editor: camera over laid track at {best.East:0}, {best.North:0} ({points.Count} laid lines on built ground of {laid.Count})");
         }
 
         if (DevArgs.Pick is { } wanted)
@@ -154,8 +171,9 @@ public sealed class EditorScreen : Screen, IWorldScreen
             PlaceCamera(route);
 
         var io = ImGui.GetIO();
-        _screen = io.DisplaySize;
-        _camera.Update(dt, _screen, PointerFree, KeysFree, Ground);
+        var pointerFree = PointerFree;
+        var mouse = (float2)io.MousePos - _viewport.Min;
+        _camera.Update(dt, ViewportSize, pointerFree, KeysFree, Ground, mouse);
 
         // Keys every tool shares.
         if (KeysFree)
@@ -169,13 +187,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
                 Game.Instance.Pop();
         }
 
-        FindPointer(io.MousePos);
-        if (Environment.GetEnvironmentVariable("HB_EDITORDEBUG") == "1" && (int)(Tween.Now * 2) != _debugTick)
-        {
-            _debugTick = (int)(Tween.Now * 2);
-            var near = _terrain!.Loaded.OrderBy(t => Math.Abs((t.Id.I + 0.5) * 2000 - _camera.X) + Math.Abs((t.Id.J + 0.5) * 2000 + _camera.Z)).Take(3).Select(t => t.Id.ToString());
-            RailWerkz.Core.Logging.Log.Info($"Editor debug: camera east {_camera.X:0} north {-_camera.Z:0} up {_camera.Y:0}; ground {Ground(_camera.X, _camera.Z):0.0}; nearest loaded {string.Join(" ", near)}; loaded {_terrain.Loaded.Count}");
-        }
+        FindPointer(mouse, pointerFree);
         _terrain!.Update(_camera.X, -_camera.Z);
         _lines.Update(route, _terrain, _camera.X, -_camera.Z, _pickedWay);
         _tool.Update(_context);
@@ -190,13 +202,32 @@ public sealed class EditorScreen : Screen, IWorldScreen
         _tool.Enter(_context);
     }
 
+    /// Moves the camera to look at a place (from the outliner), keeping the view it's in.
+    private void FlyTo(RoutePoint at)
+    {
+        var ground = Ground(at.East, -at.North);
+        if (_camera.View == EditorCamera.Mode.TwoD)
+        {
+            (_camera.X, _camera.Z) = (at.East, -at.North);
+            _camera.Height2D = Math.Min(_camera.Height2D, 800f);
+            return;
+        }
+
+        // Back and up from it, looking at it the way the camera already faces.
+        var (sy, cy) = MathF.SinCos(_camera.Yaw);
+        (_camera.X, _camera.Z, _camera.Y) = (at.East - sy * 300.0, -at.North + cy * 300.0, ground + 220.0);
+        _camera.Pitch = -0.6f;
+    }
+
     /// Where the pointer's ray meets the ground: stepped out until it's under the terrain, then halved down to it.
-    private void FindPointer(float2 mouse)
+    /// mouse: in viewport pixels.
+    private void FindPointer(float2 mouse, bool pointerFree)
     {
         PointerOnGround = null;
-        if (_screen.X <= 0 || !PointerFree)
+        if (!pointerFree)
             return;
-        var ray = _camera.RayThrough(mouse, _screen);
+        var size = ViewportSize;
+        var ray = _camera.RayThrough(mouse, size);
         double x = _camera.X, y = _camera.Y, z = _camera.Z;
         var step = 2.0;
         double before = 0, t = 0;
@@ -204,8 +235,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
         for (var i = 0; i < 400 && t < 40000; i++)
         {
             t += step;
-            var h = Ground(x + ray.X * t, z + ray.Z * t);
-            if (y + ray.Y * t <= h)
+            if (y + ray.Y * t <= Ground(x + ray.X * t, z + ray.Z * t))
             {
                 found = true;
                 break;
@@ -228,92 +258,264 @@ public sealed class EditorScreen : Screen, IWorldScreen
         }
 
         PointerOnGround = new RoutePoint(x + ray.X * hi, -(z + ray.Z * hi));
-        MetresPerPixel = (float)(hi * 2.0 * Math.Tan(_camera.FieldOfView * 0.5) / Math.Max(_screen.Y, 1f));
+        MetresPerPixel = (float)(hi * 2.0 * Math.Tan(_camera.FieldOfView * 0.5) / Math.Max(size.Y, 1f));
     }
 
     public void RenderWorld(CommandBuffer cmd, int width, int height)
     {
         if (_view is null || _terrain is null || Game.Instance.Session is not { Joined: true } session)
             return;
-        _view.Render(cmd, new int2(width, height), _camera, _terrain, _lines, session.View.Route.Info.CellSize);
+        var size = ViewportSize;
+        _view.Render(cmd, new int2((int)size.X, (int)size.Y), _camera, _terrain, _lines, session.View.Route.Info.CellSize);
     }
 
     // --- The interface. ---
 
-    private const float RailWidth = 150f;
-    private const float InspectorWidth = 340f;
-    private const float StatusHeight = 30f;
+    private const string ToolsWindow = "Tools", OutlinerWindow = "Outliner", DetailsWindow = "Details", ContentWindow = "Content Browser";
+
+    /// The private ImGuiDockNodeFlags_DockSpace, which a node made with DockBuilderAddNode needs to be a dockspace.
+    private const ImGuiDockNodeFlags DockSpaceNode = (ImGuiDockNodeFlags)(1 << 10);
 
     public override void Draw(ImDrawListPtr draw, float2 size)
     {
+        draw.AddRectFilled(new float2(0f, 0f), size, Background);
         var session = Game.Instance.Session;
         if (session is not { Joined: true })
         {
-            draw.AddRectFilled(new float2(0f, 0f), size, Background);
             var text = session is null || session.State is SessionClient.Phase.Refused or SessionClient.Phase.Disconnected
-                ? $"COULDN'T OPEN THE ROUTE: {session?.Reason?.ToUpperInvariant()}"
-                : "OPENING THE ROUTE...";
-            Canvas.Spaced(draw, Bold, S(16f), new float2(size.X * 0.5f, size.Y * 0.5f), Text, text, 0.2f, Align.Center);
-            Canvas.Hints(draw, new float2(S(110f), size.Y - S(40f)), ("ESC", "Back"));
+                ? $"Couldn't open the route: {session?.Reason}"
+                : "Opening the route...";
+            Canvas.Text(draw, Medium, S(18f), new float2(size.X * 0.5f, size.Y * 0.5f), Text, text, Align.Center);
             return;
         }
 
-        _view?.Show(draw, size);
-        DrawRail(size);
-        DrawInspector(size, session);
-        DrawStatus(size, session);
-        DrawNotice(draw, size);
+        var top = DrawMenuBar();
+        var statusHeight = S(30f);
+        DrawDockSpace(new float2(0f, top), new float2(size.X, size.Y - top - statusHeight));
+        _view?.Show(draw, _viewport.Min, _viewport.Max);
+
+        // Every panel padded the same, whatever pushed what before.
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(10f)));
+        if (_showTools)
+            DrawTools();
+        if (_showOutliner)
+            DrawOutliner(session);
+        if (_showDetails)
+            DrawDetails();
+        if (_showContent)
+            DrawContent();
+        ImGui.PopStyleVar();
+
+        DrawViewSwitch(draw);
+        DrawStatus(size, statusHeight, session);
+        DrawNotice(draw);
+        if (_showControls)
+            DrawControls();
     }
 
-    private static void BeginPanel(string id, float2 pos, float2 size)
+    /// The menu bar; returns its height.
+    private float DrawMenuBar()
     {
-        ImGui.SetNextWindowPos(pos);
-        ImGui.SetNextWindowSize(size);
-        ImGui.Begin(id, ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing);
-    }
+        if (!ImGui.BeginMainMenuBar())
+            return 0f;
+        var height = ImGui.GetWindowSize().Y;
 
-    private void DrawRail(float2 size)
-    {
-        BeginPanel("##rail", new float2(0f, 0f), new float2(S(RailWidth), size.Y - S(StatusHeight)));
-        foreach (var group in _tools.GroupBy(t => t.Group))
+        if (ImGui.BeginMenu("File"))
         {
-            ImGui.TextDisabled(group.Key.ToUpperInvariant());
-            foreach (var tool in group)
-            {
-                var label = tool.Key is { } key ? $"{tool.Name}  ({KeyName(key)})" : tool.Name;
-                if (ImGui.Selectable(label, tool == _tool))
-                    Use(tool);
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip(tool.Hint);
-            }
-
-            ImGui.Spacing();
+            ImGui.MenuItem("Save", "Ctrl+S", false, false);
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip("Saving comes with the editing tools.");
+            ImGui.Separator();
+            if (ImGui.MenuItem("Exit Editor", "Esc"))
+                Game.Instance.Pop();
+            ImGui.EndMenu();
         }
 
-        ImGui.Separator();
-        ImGui.TextDisabled("VIEW");
-        if (ImGui.Selectable(_camera.View == EditorCamera.Mode.ThreeD ? "3D  (Tab: 2D)" : "2D  (Tab: 3D)"))
-            _camera.Toggle(Ground);
+        if (ImGui.BeginMenu("Edit"))
+        {
+            ImGui.MenuItem("Undo", "Ctrl+Z", false, false);
+            ImGui.MenuItem("Redo", "Ctrl+Y", false, false);
+            ImGui.EndMenu();
+        }
+
+        if (ImGui.BeginMenu("View"))
+        {
+            if (ImGui.MenuItem("3D", "Tab", _camera.View == EditorCamera.Mode.ThreeD) && _camera.View != EditorCamera.Mode.ThreeD)
+                _camera.Toggle(Ground);
+            if (ImGui.MenuItem("2D", "Tab", _camera.View == EditorCamera.Mode.TwoD) && _camera.View != EditorCamera.Mode.TwoD)
+                _camera.Toggle(Ground);
+            ImGui.EndMenu();
+        }
+
+        if (ImGui.BeginMenu("Window"))
+        {
+            ImGui.MenuItem(ToolsWindow, "", ref _showTools);
+            ImGui.MenuItem(OutlinerWindow, "", ref _showOutliner);
+            ImGui.MenuItem(DetailsWindow, "", ref _showDetails);
+            ImGui.MenuItem(ContentWindow, "", ref _showContent);
+            ImGui.Separator();
+            if (ImGui.MenuItem("Reset Layout"))
+                (_resetLayout, _showTools, _showOutliner, _showDetails, _showContent) = (true, true, true, true, true);
+            ImGui.EndMenu();
+        }
+
+        if (ImGui.BeginMenu("Help"))
+        {
+            ImGui.MenuItem("Controls", "", ref _showControls);
+            ImGui.EndMenu();
+        }
+
+        // The route's name on the right of the bar.
+        var title = Session.View.RouteTitle;
+        ImGui.SameLine(ImGui.GetWindowSize().X - ImGui.CalcTextSize(title).X - S(16f));
+        ImGui.TextDisabled(title);
+        ImGui.EndMainMenuBar();
+        return height;
+    }
+
+    /// The dockspace between the menu bar and the status bar, its middle kept clear and see-through for the viewport.
+    private void DrawDockSpace(float2 min, float2 size)
+    {
+        ImGui.SetNextWindowPos(min, ImGuiCond.Always);
+        ImGui.SetNextWindowSize(size, ImGuiCond.Always);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 0f);
+        ImGui.Begin("##dockhost"u8, ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
+                                    ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoNavFocus | ImGuiWindowFlags.NoBackground |
+                                    ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        ImGui.PopStyleVar(3);
+
+        var dock = ImGui.GetID("EditorDock");
+        if (_resetLayout || ImGui.Internal.DockBuilderGetNode(dock).IsNull())
+        {
+            ImGui.Internal.DockBuilderRemoveNode(dock);
+            ImGui.Internal.DockBuilderAddNode(dock, DockSpaceNode);
+            ImGui.Internal.DockBuilderSetNodeSize(dock, size);
+            ImGui.Internal.DockBuilderSplitNode(dock, ImGuiDir.Left, 0.12f, out var left, out var rest);
+            ImGui.Internal.DockBuilderSplitNode(rest, ImGuiDir.Right, 0.22f, out var right, out var middle);
+            ImGui.Internal.DockBuilderSplitNode(right, ImGuiDir.Up, 0.5f, out var outliner, out var details);
+            ImGui.Internal.DockBuilderSplitNode(middle, ImGuiDir.Down, 0.26f, out var bottom, out _);
+            ImGui.Internal.DockBuilderDockWindow(ToolsWindow, left);
+            ImGui.Internal.DockBuilderDockWindow(OutlinerWindow, outliner);
+            ImGui.Internal.DockBuilderDockWindow(DetailsWindow, details);
+            ImGui.Internal.DockBuilderDockWindow(ContentWindow, bottom);
+            ImGui.Internal.DockBuilderFinish(dock);
+            _resetLayout = false;
+        }
+
+        float2? dockSize = size;
+        ImGui.DockSpace(dock, ref dockSize, ImGuiDockNodeFlags.PassthruCentralNode, default);
+        var central = ImGui.Internal.DockBuilderGetCentralNode(dock);
+        if (central.IsNull())
+            _viewport = (min, min + size);
+        else
+        {
+            float2 at = central.Pos, extent = central.Size;
+            _viewport = (at, at + extent);
+        }
+
+        ImGui.End();
+    }
+
+    private void DrawTools()
+    {
+        if (!ImGui.Begin(ToolsWindow, ref _showTools))
+        {
+            ImGui.End();
+            return;
+        }
+
+        var draw = ImGui.GetWindowDrawList();
+        var button = S(44f);
+        foreach (var group in _tools.GroupBy(t => t.Group))
+        {
+            ImGui.SeparatorText(group.Key);
+            var perRow = Math.Max(1, (int)((ImGui.GetContentRegionAvail().X + S(6f)) / (button + S(6f))));
+            var i = 0;
+            foreach (var tool in group)
+            {
+                if (i++ % perRow != 0)
+                    ImGui.SameLine();
+                var on = tool == _tool;
+                ImGui.PushStyleColor(ImGuiCol.Button, on ? Accent.WithAlpha(0.35f).Float4 : Raised.Float4);
+                if (ImGui.Button($"##{tool.Name}", new float2(button, button)))
+                    Use(tool);
+                ImGui.PopStyleColor();
+                float2 min = ImGui.GetItemRectMin(), max = ImGui.GetItemRectMax();
+                ToolIcons.Draw(draw, tool.Icon, (min + max) * 0.5f, button * 0.28f, on ? Text : TextDim, S(1.6f));
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(tool.Key is { } key ? $"{tool.Name} ({KeyName(key)})\n{tool.Hint}" : $"{tool.Name}\n{tool.Hint}");
+            }
+        }
+
         ImGui.End();
     }
 
     private static string KeyName(ImGuiKey key) => key.ToString().TrimStart('_');
 
-    private void DrawInspector(float2 size, SessionClient session)
+    private void DrawOutliner(SessionClient session)
     {
-        var height = size.Y - S(StatusHeight);
-        BeginPanel("##inspector", new float2(size.X - S(InspectorWidth), 0f), new float2(S(InspectorWidth), height));
-        ImGui.TextDisabled(_tool.Group.ToUpperInvariant());
-        ImGui.Text(_tool.Name);
-        ImGui.Separator();
-        _tool.Panel(_context);
+        if (ImGui.Begin(OutlinerWindow, ref _showOutliner) && _outliner.Draw(session.View.Route, _pickedWay) is { } entry)
+        {
+            FlyTo(entry.At);
+            if (entry.Way != 0)
+                PickedWay = entry.Way;
+        }
 
         ImGui.End();
     }
 
-    private void DrawStatus(float2 size, SessionClient session)
+    private void DrawDetails()
     {
-        BeginPanel("##status", new float2(0f, size.Y - S(StatusHeight)), new float2(size.X, S(StatusHeight)));
+        if (ImGui.Begin(DetailsWindow, ref _showDetails))
+        {
+            ImGui.TextDisabled(_tool.Group);
+            ImGui.Text(_tool.Name);
+            ImGui.Separator();
+            _tool.Panel(_context);
+        }
+
+        ImGui.End();
+    }
+
+    private void DrawContent()
+    {
+        if (ImGui.Begin(ContentWindow, ref _showContent))
+            _content.Draw();
+        ImGui.End();
+    }
+
+    /// 3D / 2D, floating at the top middle of the viewport.
+    private void DrawViewSwitch(ImDrawListPtr draw)
+    {
+        string[] labels = ["3D", "2D"];
+        var width = S(56f);
+        var height = S(28f);
+        var at = new float2((_viewport.Min.X + _viewport.Max.X) * 0.5f - width, _viewport.Min.Y + S(10f));
+        draw.AddRectFilled(at - new float2(S(3f), S(3f)), at + new float2(width * 2f + S(3f), height + S(3f)), Surface, S(5f));
+        float2 mouse = ImGui.GetIO().MousePos;
+        for (var i = 0; i < 2; i++)
+        {
+            var min = at + new float2(i * width, 0f);
+            var max = min + new float2(width, height);
+            var on = (i == 0) == (_camera.View == EditorCamera.Mode.ThreeD);
+            var hovered = mouse.X >= min.X && mouse.X < max.X && mouse.Y >= min.Y && mouse.Y < max.Y;
+            if (on || hovered)
+                draw.AddRectFilled(min, max, on ? Accent.WithAlpha(0.45f) : RaisedHover, S(4f));
+            Canvas.Text(draw, Bold, S(14f), new float2((min.X + max.X) * 0.5f, min.Y + S(5f)), on ? Text : TextDim, labels[i], Align.Center);
+            if (hovered && !on && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                _camera.Toggle(Ground);
+        }
+    }
+
+    private void DrawStatus(float2 size, float height, SessionClient session)
+    {
+        ImGui.SetNextWindowPos(new float2(0f, size.Y - height));
+        ImGui.SetNextWindowSize(new float2(size.X, height));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(6f)));
+        ImGui.Begin("##status", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoFocusOnAppearing);
+        ImGui.PopStyleVar();
         var c = CultureInfo.InvariantCulture;
         var parts = new List<string>();
         if (PointerOnGround is { } p)
@@ -328,22 +530,52 @@ public sealed class EditorScreen : Screen, IWorldScreen
         parts.Add(_camera.View == EditorCamera.Mode.ThreeD ? string.Create(c, $"3D, {_camera.Speed:0} m/s") : string.Create(c, $"2D, {_camera.Height2D:0} m up"));
         parts.Add($"{_terrain?.Loaded.Count ?? 0} of {_terrain?.BuiltCount ?? 0} tiles loaded");
         parts.Add($"{_lines.CellsDrawn} cells of track drawn");
-        ImGui.Text(string.Join("   ·   ", parts));
-        var hints = string.Join("   ", _tool.Hints.Concat([("RMB", _camera.View == EditorCamera.Mode.ThreeD ? "Look" : "Pan"), ("WASD", "Move"), ("TAB", "2D/3D")]).Select(h => $"{h.Item1} {h.Item2}"));
-        ImGui.SameLine(size.X - ImGui.CalcTextSize(hints).X - S(12f));
+        ImGui.Text(string.Join("    ", parts));
+        var hints = string.Join("    ", _tool.Hints.Concat([("RMB", _camera.View == EditorCamera.Mode.ThreeD ? "Look" : "Pan"), ("WASD", "Move"), ("Tab", "2D / 3D")]).Select(h => $"{h.Item1} {h.Item2}"));
+        ImGui.SameLine(size.X - ImGui.CalcTextSize(hints).X - S(14f));
         ImGui.TextDisabled(hints);
         ImGui.End();
     }
 
-    private void DrawNotice(ImDrawListPtr draw, float2 size)
+    private void DrawNotice(ImDrawListPtr draw)
     {
         var age = (float)(Tween.Now - _noticeAt);
         if (age > 4f || _notice.Length == 0)
             return;
         var alpha = Math.Clamp((4f - age) / 0.4f, 0f, 1f);
         var width = Canvas.TextSize(Medium, S(15f), _notice).X + S(40f);
-        var min = new float2((size.X - width) * 0.5f, S(24f));
+        var min = new float2((_viewport.Min.X + _viewport.Max.X - width) * 0.5f, _viewport.Max.Y - S(70f));
         Canvas.Plate(draw, min, min + new float2(width, S(40f)), alpha);
         Canvas.Text(draw, Medium, S(15f), min + new float2(S(20f), S(11f)), Text.Fade(alpha), _notice);
+    }
+
+    private void DrawControls()
+    {
+        ImGui.SetNextWindowSize(new float2(S(440f), 0f), ImGuiCond.FirstUseEver);
+        if (ImGui.Begin("Controls", ref _showControls, ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoCollapse))
+        {
+            var rows = new List<(string, string)>
+            {
+                ("Right mouse (3D)", "Look around"), ("W A S D", "Move"), ("Q / E", "Down / up"), ("Shift", "Four times as fast"),
+                ("Wheel (3D)", "Speed"), ("Right or middle drag (2D)", "Pan"), ("Wheel (2D)", "Zoom about the pointer"), ("Tab", "3D / 2D"),
+                ("Esc", "Drop what's in hand, then leave"),
+            };
+            rows.AddRange(_tools.Where(t => t.Key is not null).Select(t => (KeyName(t.Key!.Value), t.Name)));
+            if (ImGui.BeginTable("##controls", 2))
+            {
+                foreach (var (key, action) in rows)
+                {
+                    ImGui.TableNextRow();
+                    ImGui.TableNextColumn();
+                    ImGui.TextDisabled(key);
+                    ImGui.TableNextColumn();
+                    ImGui.Text(action);
+                }
+
+                ImGui.EndTable();
+            }
+        }
+
+        ImGui.End();
     }
 }

@@ -69,7 +69,8 @@ public sealed class EditorCamera
     }
 
     /// Moves it by this frame's input. ground: the ground's height under a point (x, z), to keep it above.
-    public void Update(float dt, float2 screen, bool pointerFree, bool keysFree, Func<double, double, float> ground)
+    /// mouse: the pointer in viewport pixels.
+    public void Update(float dt, float2 screen, bool pointerFree, bool keysFree, Func<double, double, float> ground, float2 mouse)
     {
         var io = ImGui.GetIO();
         var fast = keysFree && ImGui.IsKeyDown(ImGuiKey.LeftShift) ? 4f : 1f;
@@ -111,8 +112,8 @@ public sealed class EditorCamera
                 // About the pointer: what's under it stays under it.
                 Height2D = Math.Clamp(Height2D * MathF.Pow(0.8f, io.MouseWheel), 30f, 60000f);
                 var shrink = metresPerPixel - 2f * Height2D * MathF.Tan(FieldOfView * 0.5f) / MathF.Max(screen.Y, 1f);
-                X += (io.MousePos.X - screen.X * 0.5f) * shrink;
-                Z += (io.MousePos.Y - screen.Y * 0.5f) * shrink;
+                X += (mouse.X - screen.X * 0.5f) * shrink;
+                Z += (mouse.Y - screen.Y * 0.5f) * shrink;
             }
 
             Y = ground(X, Z) + Height2D;

@@ -82,8 +82,8 @@ public sealed unsafe class RouteView : IDisposable
         _target.End(cmd);
     }
 
-    /// Puts the last frame drawn at the back of the screen.
-    public void Show(ImDrawListPtr draw, float2 size)
+    /// Puts the frame at the back of the screen, in the viewport.
+    public void Show(ImDrawListPtr draw, float2 min, float2 max)
     {
         if (_target.Size.X <= 0)
             return;
@@ -95,7 +95,7 @@ public sealed unsafe class RouteView : IDisposable
             _imageVersion = _target.Version;
         }
 
-        draw.AddImage(_image, new float2(0f, 0f), size);
+        draw.AddImage(_image, min, max);
     }
 
     public void Dispose()
