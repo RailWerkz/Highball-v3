@@ -11,6 +11,9 @@ namespace Highball.App;
 ///   --quit SECONDS        closes the game that long after starting
 ///   --novsync             frames as fast as they come
 ///   --validation          Vulkan's validation layers
+///   --open SCREEN         after the splash: main, settings, credits, multiplayer, host or join
+///   --name NAME / --server ADDRESS / --port N   for host and join (not saved)
+/// With --quit the settings are only read, never saved, so test runs leave the player's alone.
 public static class DevArgs
 {
     private static readonly List<(double At, string Path)> Shots = [];
@@ -19,6 +22,10 @@ public static class DevArgs
     public static bool SkipSplash { get; private set; }
     public static bool NoVSync { get; private set; }
     public static bool Validation { get; private set; }
+    public static string? Open { get; private set; }
+    public static string? Name { get; private set; }
+    public static string? Server { get; private set; }
+    public static int? Port { get; private set; }
 
     public static void Parse(string[] args)
     {
@@ -42,6 +49,19 @@ public static class DevArgs
                     break;
                 case "--quit" when i + 1 < args.Length:
                     _quitAt = double.Parse(args[++i], culture);
+                    RailWerkz.Core.Settings.Settings.ReadOnly = true;
+                    break;
+                case "--open" when i + 1 < args.Length:
+                    Open = args[++i].ToLowerInvariant();
+                    break;
+                case "--name" when i + 1 < args.Length:
+                    Name = args[++i];
+                    break;
+                case "--server" when i + 1 < args.Length:
+                    Server = args[++i];
+                    break;
+                case "--port" when i + 1 < args.Length:
+                    Port = int.Parse(args[++i], culture);
                     break;
                 default:
                     Log.Warn($"Unknown argument {args[i]}");

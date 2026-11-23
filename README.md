@@ -16,7 +16,7 @@ thread of the game (`LocalSession`). Nothing else changes the shared state.
 |---|---|
 | `RailWerkz.Core`, `.Vulkan`, `.UI`, `.Network` | The engine, from v2 as it was: logging, settings, audio, Vulkan, the menu look, RakNet. |
 | `Highball.Session` | The one simulation and its multiplayer: `SessionState`, commands, `SessionServer`, `SessionClient`, the links (RakNet, Loopback). No window, no GPU. |
-| `Highball.Server` | The dedicated server: the session with no window. `Highball.Server --port 24190 --title "Route"` |
+| `Highball.Server` | The dedicated server: the session with no window. `Highball.Server --port 27960 --title "Route"` |
 | `Highball` | The game: window, screens, tools. Only shows the session and sends it commands. |
 | `Highball.Tests` | The multiplayer checks: servers and players in one process, under lag and packet loss, and over real UDP. `dotnet test` |
 
@@ -30,7 +30,7 @@ thread of the game (`LocalSession`). Nothing else changes the shared state.
 ## Build order
 
 1. ~~Skeleton, the session foundation, splash~~ (done)
-2. Main menu
+2. ~~Main menu, settings, credits, multiplayer host/join and the session lobby~~ (done)
 3. Route format, and the importer for v2's route
 4. Route editor UI, on the session
 5. Saving

@@ -70,7 +70,13 @@ public sealed class Game : IDisposable
 
         Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
         Glfw.WindowHint(GlfwWindowHint.ScaleToMonitor, 1);
-        _window = Glfw.CreateWindow(new GlfwWindow.CreateInfo { Title = Title, Size = new int2(1600, 900) });
+        // (Hidden until it's where it was left.)
+        var restore = !Settings.ReadOnly && Settings.Current.WindowWidth > 0;
+        if (restore)
+            Glfw.WindowHint(GlfwWindowHint.Visible, 0);
+        _window = Glfw.CreateWindow(new GlfwWindow.CreateInfo { Title = Title, Size = _windowedSize });
+        if (restore)
+            RestoreWindow();
 
         var names = Glfw.GetRequiredInstanceExtensions(out var count);
         var extensions = new List<string>();
@@ -84,6 +90,7 @@ public sealed class Game : IDisposable
         }, _window.FramebufferSize, VSyncWanted, DevArgs.Validation);
 
         _window.OnClose += _ => _quit = true;
+        _window.OnChar += (_, codepoint) => Keyboard.Feed(codepoint);
 
         _imgui = ImGui.CreateContext();
         ImGui.GetIO().IniFilename = default;
@@ -103,14 +110,110 @@ public sealed class Game : IDisposable
         };
         _vulkanBackend = new VulkanBackend(in backend);
         Style.LoadFonts();
-        Style.SetAccent(Settings.Current.Accent);
-        Tween.ReduceMotion = Settings.Current.ReduceMotion;
+        ApplyTheme();
+        if (Settings.Current.Fullscreen)
+            SetFullscreen(true);
 
         AudioEngine.Init();
         Push(DevArgs.SkipSplash ? new SplashScreen() : new BrutalScreen());
     }
 
     private static bool VSyncWanted => Settings.Current.VSync && !DevArgs.NoVSync;
+
+    public void ApplyVSync() => Gpu.VSync = VSyncWanted;
+
+    public void ApplyTheme()
+    {
+        Style.SetAccent(Settings.Current.Accent);
+        Tween.ReduceMotion = Settings.Current.ReduceMotion;
+    }
+
+    // The window: where it was left, and fullscreen as a borderless window over the monitor (clicking onto another
+    // window leaves it where it is instead of minimising it).
+    private const int MinWindow = 200;
+    private int2 _windowedSize = new(1600, 900);
+    private int2 _windowedPosition = new(100, 100);
+    private bool _borderless;
+    private bool _maximizedBeforeFullscreen;
+
+    private void RestoreWindow()
+    {
+        var s = Settings.Current;
+        _windowedSize = new int2(Math.Max(s.WindowWidth, MinWindow), Math.Max(s.WindowHeight, MinWindow));
+        _window.Size = _windowedSize;
+        if (OnAScreen(s.WindowX, s.WindowY))
+        {
+            _windowedPosition = new int2(s.WindowX, s.WindowY);
+            _window.Position = _windowedPosition;
+        }
+
+        if (s.WindowMaximized)
+            _window.Maximize();
+        _window.Visible = true;
+    }
+
+    private static unsafe bool OnAScreen(int x, int y)
+    {
+        foreach (var monitor in Glfw.GetMonitors())
+        {
+            monitor.GetMonitorWorkArea(out var at, out var size);
+            if (x + MinWindow > at.X && x < at.X + size.X - MinWindow && y >= at.Y - MinWindow && y < at.Y + size.Y - MinWindow)
+                return true;
+        }
+
+        return false;
+    }
+
+    private void TrackWindow()
+    {
+        if (_borderless || _window.IsFullscreen || _window.IsMaximised || _window.IsIconified)
+            return;
+        (_windowedSize, _windowedPosition) = (_window.Size, _window.Position);
+    }
+
+    private void SaveWindow()
+    {
+        var s = Settings.Current;
+        (s.WindowWidth, s.WindowHeight, s.WindowX, s.WindowY) = (_windowedSize.X, _windowedSize.Y, _windowedPosition.X, _windowedPosition.Y);
+        s.WindowMaximized = _borderless ? _maximizedBeforeFullscreen : _window.IsMaximised;
+    }
+
+    public void SetFullscreen(bool fullscreen)
+    {
+        if (fullscreen && !_borderless && MonitorUnderWindow() is { } monitor)
+        {
+            _maximizedBeforeFullscreen = _window.IsMaximised;
+            if (_maximizedBeforeFullscreen)
+                _window.Restore();
+            _borderless = true;
+            _window.SetAttribute(GlfwWindowAttribute.Decorated, 0);
+            var mode = monitor.VideoMode;
+            _window.SetWindowed(monitor.Position, new int2(mode.Width, mode.Height));
+        }
+        else if (!fullscreen && _borderless)
+        {
+            _borderless = false;
+            _window.SetAttribute(GlfwWindowAttribute.Decorated, 1);
+            _window.SetWindowed(_windowedPosition, _windowedSize);
+            if (_maximizedBeforeFullscreen)
+                _window.Maximize();
+        }
+
+        ApplyVSync();
+    }
+
+    private GlfwMonitor? MonitorUnderWindow()
+    {
+        var middle = _window.Position + _window.Size / 2;
+        foreach (var monitor in Glfw.GetMonitors())
+        {
+            var (at, mode) = (monitor.Position, monitor.VideoMode);
+            if (middle.X >= at.X && middle.X < at.X + mode.Width && middle.Y >= at.Y && middle.Y < at.Y + mode.Height)
+                return monitor;
+        }
+
+        return Glfw.PrimaryMonitor;
+    }
 
     /// A texture for ImGui to draw. Remove it with RemoveTexture before disposing the texture.
     public ImTextureRef AddTexture(Texture2D texture) =>
@@ -173,6 +276,7 @@ public sealed class Game : IDisposable
         while (!_quit && !_window.ShouldClose)
         {
             Glfw.PollEvents();
+            TrackWindow();
             Time.Tick();
 
             var size = _window.FramebufferSize;
@@ -224,6 +328,7 @@ public sealed class Game : IDisposable
                 ImGui.GetForegroundDrawList().AddRectFilled(new float2(0f, 0f), display, Style.Background.WithAlpha(fade * 0.6f));
 
             ImGui.Render();
+            Keyboard.EndFrame();
 
             if (Gpu.BeginFrame(size))
             {
@@ -247,6 +352,7 @@ public sealed class Game : IDisposable
 
     public void Dispose()
     {
+        SaveWindow();
         foreach (var screen in _screens)
             screen.Exit();
         LeaveSession();

@@ -23,7 +23,7 @@ public static class Protocol
     public const int Version = 1;
 
     /// The port a server listens on unless told otherwise.
-    public const int DefaultPort = 24190;
+    public const int DefaultPort = 27960;
 
     /// The server's fixed step: everything shared moves on these ticks, the same on every machine.
     public const int TicksPerSecond = 30;

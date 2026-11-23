@@ -93,6 +93,14 @@ public sealed class SplashScreen : Screen
         {
             _leaving = true;
             Game.Instance.Replace(new MainMenuScreen());
+            switch (DevArgs.Open)
+            {
+                case "settings": Game.Instance.Push(new SettingsScreen()); break;
+                case "credits": Game.Instance.Push(new CreditsScreen()); break;
+                case "multiplayer": Game.Instance.Push(new MultiplayerScreen()); break;
+                case "host": Game.Instance.Push(new MultiplayerScreen(MultiplayerScreen.Start.Host)); break;
+                case "join": Game.Instance.Push(new MultiplayerScreen(MultiplayerScreen.Start.Join)); break;
+            }
         }
     }
 
