@@ -84,6 +84,24 @@ public static unsafe class Gpu
     private static VkSurfaceKHR _surface;
     private static VkDebugUtilsMessengerEXT _messenger;
     private static VkSwapchainKHR _swapchain;
+    private static bool _noExclusiveFullscreen;
+    private static bool _surfaceCapabilities2;
+
+    private static bool InstanceSupports(string name)
+    {
+        var count = Brutal.VulkanApi.Vulkan.EnumerateInstanceExtensionProperties_Count(null);
+        var properties = new VkExtensionProperties[count];
+        Brutal.VulkanApi.Vulkan.EnumerateInstanceExtensionProperties_Write(null, properties);
+        foreach (var p in properties)
+        {
+            var bytes = new ReadOnlySpan<byte>(p.ExtensionName, 256);
+            var end = bytes.IndexOf((byte)0);
+            if (System.Text.Encoding.UTF8.GetString(end < 0 ? bytes : bytes[..end]) == name)
+                return true;
+        }
+
+        return false;
+    }
     private static VkImage[] _images = [];
     private static VkImageView[] _views = [];
     private static VkFramebuffer[] _framebuffers = [];
@@ -129,6 +147,11 @@ public static unsafe class Gpu
         var extensions = new HashSet<string>(instanceExtensions);
         var layers = new HashSet<string>();
         VulkanHelpers.AddPlatformRequiredExtensions(extensions);
+
+        // Needed for VK_EXT_full_screen_exclusive (see CreateDevice), where there is one.
+        _surfaceCapabilities2 = InstanceSupports("VK_KHR_get_surface_capabilities2");
+        if (_surfaceCapabilities2)
+            extensions.Add("VK_KHR_get_surface_capabilities2");
 
         validation &= VulkanHelpers.Validation.IsSupported;
         if (validation)
@@ -226,6 +249,14 @@ public static unsafe class Gpu
         var extensions = new HashSet<string>();
         VulkanHelpers.AddSwapchainExtensions(extensions);
         VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(extensions, PhysicalDevice);
+
+        // Windows: told nothing, the driver may take a window covering the whole monitor into exclusive fullscreen
+        // behind our back, and switching out of it when the window loses focus blanks every monitor for a moment.
+        // With this the game is only ever a borderless window.
+        _noExclusiveFullscreen = _surfaceCapabilities2 && PhysicalDevice.SupportsExtension("VK_EXT_full_screen_exclusive"u8);
+        if (_noExclusiveFullscreen)
+            extensions.Add("VK_EXT_full_screen_exclusive");
+        RailWerkz.Core.Logging.Log.Info(_noExclusiveFullscreen ? "Fullscreen: borderless only (exclusive disallowed)" : "Fullscreen: the driver can't be told to stay borderless");
 
         var supported = PhysicalDevice.GetFeatures();
         var has12 = new VkPhysicalDeviceVulkan12Features();
@@ -341,8 +372,10 @@ public static unsafe class Gpu
             imageCount = Math.Min(imageCount, caps.MaxImageCount);
 
         var old = _swapchain;
+        var noExclusive = new Brutal.VulkanApi.Win32.VkSurfaceFullScreenExclusiveInfoEXT { FullScreenExclusive = Brutal.VulkanApi.Win32.VkFullScreenExclusiveEXT.DisallowedEXT };
         var info = new VkSwapchainCreateInfoKHR
         {
+            Next = _noExclusiveFullscreen ? &noExclusive : null,
             Surface = _surface,
             MinImageCount = imageCount,
             ImageFormat = format.Format,
