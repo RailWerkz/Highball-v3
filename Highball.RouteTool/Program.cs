@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Highball.Session;
+using Highball.RouteTool;
 using Highball.Session.Route;
 
 // Route work from the command line.
@@ -11,6 +12,15 @@ using Highball.Session.Route;
 //       what's in a v3 route
 //   session V3_ROUTE
 //       serves the route in a session (in this process, then over real UDP) and checks players joining get all of it
+//   track V3_ROUTE OUT.txt [--against V2_TRACK.txt]
+//       builds the whole route's track (Highball.Track) and writes it as TrackCanon's text; with --against, compares it with
+//       Tools/V2TrackCanon's text of v2's own build, numbers within a millimetre counting as the same
+//   trackdiff A.txt B.txt
+//       compares two such texts
+if (args.Length >= 3 && args[0] == "track")
+    return Track(args[1], args[2], Option("--against"));
+if (args.Length >= 3 && args[0] == "trackdiff")
+    return TrackDiff.Compare(args[1], args[2]);
 if (args.Length >= 3 && args[0] == "import")
     return Import(args[1], args[2], Option("--canon"), args.Contains("--replace"));
 if (args.Length >= 2 && args[0] == "info")
@@ -144,6 +154,45 @@ static int Import(string v2, string v3, string? canon, bool replace)
     foreach (var problem in problems.Take(40))
         Console.WriteLine($"  {problem}");
     return 2;
+}
+
+static int Track(string folder, string output, string? against)
+{
+    folder = Path.GetFullPath(folder);
+    var watch = Stopwatch.StartNew();
+    var route = RouteFiles.Load(folder);
+    var terrain = new Highball.Track.TerrainTiles(folder);
+    Console.WriteLine($"Route read in {watch.ElapsedMilliseconds} ms: {route.AllWays.Count():N0} ways, {terrain.Tiles.Count} terrain tiles");
+
+    var stages = new List<string>();
+    var total = Stopwatch.StartNew();
+    watch.Restart();
+    void Stage(string name)
+    {
+        stages.Add($"{name} {watch.ElapsedMilliseconds} ms");
+        watch.Restart();
+    }
+
+    var build = Highball.Track.TrackBuild.Run(route, terrain, Stage);
+    var tiles = new System.Collections.Concurrent.ConcurrentDictionary<CellId, string>();
+    build.ShapeGround((id, raw, track, _) => tiles[id] = TrackCanon.Tile(id.ToString(), raw, track, terrain.Samples));
+    Stage("ground shaped");
+    var buildMs = total.ElapsedMilliseconds;
+
+    var lines = build.Lines;
+    using (var o = new StreamWriter(output) { NewLine = "\n" })
+    {
+        TrackCanon.WriteLines(o, lines);
+        o.WriteLine($"tiles {tiles.Count}");
+        foreach (var id in terrain.Tiles.OrderBy(t => t.I).ThenBy(t => t.J))
+            if (tiles.TryGetValue(id, out var text))
+                o.Write(text);
+    }
+
+    Console.WriteLine($"v3: {lines.Lines.Count} lines ({lines.Lines.Count(l => l.Rail)} rail), {lines.Turnouts.Count} turnouts, {lines.Layouts.Count} layouts, " +
+                      $"{lines.CrossingAssemblies.Count} diamonds, {lines.Pads.Count} pads, {lines.Bridges?.Count} bridges, {tiles.Count} tiles shaped");
+    Console.WriteLine($"v3 build {buildMs} ms: {string.Join(", ", stages)}");
+    return against is null ? 0 : TrackDiff.Compare(against, output);
 }
 
 static string Cut(string? line) => line is null ? "(none)" : line.Length > 300 ? line[..300] + "..." : line;
