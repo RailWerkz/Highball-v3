@@ -14,7 +14,7 @@ public sealed class MainMenuScreen : MenuScreen
         Menu.ShowHeader = false;
         Menu.Add(new MenuItem { Label = "SINGLE PLAYER", OnSelect = () => Notify("Driving comes in step 8, once routes and the editor are in") })
             .Add(new MenuItem { Label = "MULTIPLAYER", OnSelect = () => Game.Instance.Push(new MultiplayerScreen()) })
-            .Add(new MenuItem { Label = "ROUTE EDITOR", OnSelect = () => Notify("The route editor comes in step 4, your route in step 3"), SeparatorAfter = true })
+            .Add(new MenuItem { Label = "ROUTE EDITOR", OnSelect = () => Game.Instance.Push(new RouteEditorMenuScreen()), SeparatorAfter = true })
             .Add(new MenuItem { Label = "SETTINGS", OnSelect = () => Game.Instance.Push(new SettingsScreen()) })
             .Add(new MenuItem { Label = "CREDITS", OnSelect = () => Game.Instance.Push(new CreditsScreen()) })
             .Add(new MenuItem { Label = "QUIT", OnSelect = () => Game.Instance.Quit() });

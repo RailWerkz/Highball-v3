@@ -1,4 +1,5 @@
 using Brutal.ImGuiApi;
+using Brutal.VulkanApi;
 
 namespace Highball.App;
 
@@ -19,4 +20,11 @@ public abstract class Screen
 
     /// Draws the screen's interface on the deck's draw list.
     public abstract void Draw(ImDrawListPtr draw, float2 size);
+}
+
+/// A screen with a 3D world behind its interface (the route editor, driving): drawn offscreen before the interface, and
+/// put on the screen by the screen itself (as an image at the back of its draw list).
+public interface IWorldScreen
+{
+    void RenderWorld(CommandBuffer cmd, int width, int height);
 }

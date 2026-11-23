@@ -221,6 +221,9 @@ public sealed class Game : IDisposable
 
     public void RemoveTexture(ImTextureRef texture) => Gpu.Defer(() => _vulkanBackend.RemoveTexture(texture));
 
+    /// An image ImGui can draw that isn't a Texture2D (a world drawn offscreen).
+    public ImTextureRef AddTexture(VkSampler sampler, VkImageView view) => _vulkanBackend.AddTexture(sampler, view, VkImageLayout.ShaderReadOnlyOptimal);
+
     /// Joins this game to a session; the one before (if any) is left. owner is what shuts it down (a LocalSession).
     public void UseSession(SessionClient client, IDisposable owner)
     {
@@ -332,6 +335,7 @@ public sealed class Game : IDisposable
 
             if (Gpu.BeginFrame(size))
             {
+                (top as IWorldScreen)?.RenderWorld(Gpu.Cmd, size.X, size.Y);
                 Gpu.BeginPresentPass(new float4(Style.Background.R, Style.Background.G, Style.Background.B, 1f));
                 _vulkanBackend.RenderDrawData(ImGui.GetDrawData(), Gpu.Cmd);
                 Gpu.EndPresentPass();

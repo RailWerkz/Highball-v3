@@ -11,7 +11,7 @@ namespace Highball.App;
 ///   --quit SECONDS        closes the game that long after starting
 ///   --novsync             frames as fast as they come
 ///   --validation          Vulkan's validation layers
-///   --open SCREEN         after the splash: main, settings, credits, multiplayer, host or join
+///   --open SCREEN         after the splash: main, settings, credits, multiplayer, host, join or editor (editing alone)
 ///   --name NAME / --server ADDRESS / --port N   for host and join (not saved)
 /// With --quit the settings are only read, never saved, so test runs leave the player's alone.
 public static class DevArgs
@@ -26,6 +26,15 @@ public static class DevArgs
     public static string? Name { get; private set; }
     public static string? Server { get; private set; }
     public static int? Port { get; private set; }
+
+    /// --camera EAST NORTH HEIGHT YAW PITCH: where the editor's camera starts (plane metres, metres up, degrees).
+    public static (double East, double North, double Height, float Yaw, float Pitch)? Camera { get; private set; }
+
+    /// --view2d: the editor starts looking straight down.
+    public static bool View2D { get; private set; }
+
+    /// --pick LAT LON: the editor's Look tool picks the line nearest there once the route's in.
+    public static (double Lat, double Lon)? Pick { get; private set; }
 
     public static void Parse(string[] args)
     {
@@ -59,6 +68,18 @@ public static class DevArgs
                     break;
                 case "--server" when i + 1 < args.Length:
                     Server = args[++i];
+                    break;
+                case "--camera" when i + 5 < args.Length:
+                    Camera = (double.Parse(args[i + 1], culture), double.Parse(args[i + 2], culture), double.Parse(args[i + 3], culture),
+                        float.Parse(args[i + 4], culture), float.Parse(args[i + 5], culture));
+                    i += 5;
+                    break;
+                case "--view2d":
+                    View2D = true;
+                    break;
+                case "--pick" when i + 2 < args.Length:
+                    Pick = (double.Parse(args[i + 1], culture), double.Parse(args[i + 2], culture));
+                    i += 2;
                     break;
                 case "--port" when i + 1 < args.Length:
                     Port = int.Parse(args[++i], culture);

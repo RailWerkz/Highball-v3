@@ -29,6 +29,12 @@ thread of the game (`LocalSession`). Nothing else changes the shared state.
 checksum is put together from each cell's. Signals, objects, circuits, junction markers, trains and bridges are carried
 exactly as v2 wrote them (`CarriedItem`) until their tools come back and give them proper types.
 
+## Adding an editor tool
+
+One class deriving from `EditorTool` (`Highball/Editor/Tools/`): its name, group, key, hint, `Update` (pointer and keys),
+`Panel` (its inspector) and `Cancel` (Esc). Add its line to `EditorTools.All`. It changes the route only by sending
+commands through `EditorContext.Submit`, so every player sees the change, and refusals come back as notices.
+
 ## Adding a command
 
 1. A record implementing `ICommand<T>`: its `Id` (never reused), `Read`, `Write`, `Check` (why not, or null) and
@@ -41,7 +47,7 @@ exactly as v2 wrote them (`CarriedItem`) until their tools come back and give th
 1. ~~Skeleton, the session foundation, splash~~ (done)
 2. ~~Main menu, settings, credits, multiplayer host/join and the session lobby~~ (done)
 3. ~~Route format, and the importer for v2's route~~ (done: `Highball.RouteTool import`, checked against v2's own code)
-4. Route editor UI, on the session
+4. ~~Route editor on the session: terrain and the route in 3D and 2D, the tool frame, Look; edit alone, host or join~~ (done)
 5. Saving
 6. Editing tools (see `docs/v2-tool-inventory.md` for everything v2 had)
 7. Exporting

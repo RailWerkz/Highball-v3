@@ -44,6 +44,7 @@ public sealed class RouteState
     /// Puts a cell in (or takes it out, if it's empty), replacing the one there.
     public void SetCell(RouteCell cell)
     {
+        _wayCells = null;
         if (cell.IsEmpty)
             _cells.Remove(cell.Key);
         else
@@ -53,6 +54,23 @@ public sealed class RouteState
     public void SetInfo(RouteInfo info) => Info = info;
 
     public RouteState Clone() => new(Info.Clone(), _cells.Values);
+
+    private Dictionary<long, CellKey>? _wayCells;
+
+    /// A way by its id, wherever it's kept (the index is made the first time it's asked for, and again after an edit).
+    public Way? FindWay(long id)
+    {
+        if (_wayCells is null)
+        {
+            var index = new Dictionary<long, CellKey>();
+            foreach (var cell in _cells.Values)
+                foreach (var key in cell.Ways.Keys)
+                    index[key] = cell.Key;
+            _wayCells = index;
+        }
+
+        return _wayCells.TryGetValue(id, out var at) && _cells.TryGetValue(at, out var c) ? c.Ways.GetValueOrDefault(id) : null;
+    }
 
     // Every way, node and the rest across all cells: for checks and tools, not for anything that runs every frame.
     public IEnumerable<Way> AllWays => _cells.Values.SelectMany(c => c.Ways.Values);
