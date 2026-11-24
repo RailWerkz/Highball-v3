@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 
-namespace Highball.RouteTool;
+namespace Highball.Track;
 
 /// Two TrackCanon texts compared: record by record (a line, a switch, a bridge, a tile...), each line's words exactly and its
 /// numbers within a millimetre (the texts are rounded to the millimetre, so 0.001 apart is anything up to 1.5 mm).
@@ -121,6 +121,25 @@ public static partial class TrackDiff
             if (by > Tolerance)
                 return null;
             most = Math.Max(most, by);
+        }
+
+        return most;
+    }
+
+    /// How far apart two records' numbers are at most (lines of them, a line each), if their words are the same; null if they aren't.
+    public static double? Apart(string a, string b)
+    {
+        var (la, lb) = (a.Split('\n'), b.Split('\n'));
+        if (la.Length != lb.Length)
+            return null;
+        var most = 0.0;
+        for (var l = 0; l < la.Length; l++)
+        {
+            var (ma, mb) = (Number().Matches(la[l]), Number().Matches(lb[l]));
+            if (ma.Count != mb.Count || Number().Replace(la[l], "#") != Number().Replace(lb[l], "#"))
+                return null;
+            for (var i = 0; i < ma.Count; i++)
+                most = Math.Max(most, Math.Abs(double.Parse(ma[i].Value, CultureInfo.InvariantCulture) - double.Parse(mb[i].Value, CultureInfo.InvariantCulture)));
         }
 
         return most;

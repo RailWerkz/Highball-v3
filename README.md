@@ -16,7 +16,7 @@ thread of the game (`LocalSession`). Nothing else changes the shared state.
 |---|---|
 | `RailWerkz.Core`, `.Vulkan`, `.UI`, `.Network` | The engine, from v2 as it was: logging, settings, audio, Vulkan, the menu look, RakNet. |
 | `Highball.Session` | The one simulation and its multiplayer: `SessionState`, commands, `SessionServer`, `SessionClient`, the links (RakNet, Loopback). No window, no GPU. |
-| `Highball.Track` | The track built from the route, whole: the ways solved into finished lines (plan and heights), switches, crossovers, diamonds and their layouts, bridges, and the ground shaped to carry them (`TrackBuild`). No window, no GPU. From v2's `World/`, without its cells, local rebuilds and meshes. |
+| `Highball.Track` | The track built from the route, whole: the ways solved into finished lines (plan and heights), switches, crossovers, diamonds and their layouts, bridges, and the ground shaped to carry them (`TrackBuild`). No window, no GPU. From v2's `World/`, without its cells, local rebuilds and meshes. After an edit only what it touches is built again (`LocalTrack`): the ways round it built as the route was and as it is, the difference taken where the window's build of the route as it was matches the full build's print (`TrackPrint`, hash for hash at every point), the window grown where it doesn't. |
 | `Highball.RouteTool` | Route work from the command line: `import V2_ROUTE V3_ROUTE --canon V2CANON.txt`, `info`, `session`, `track V3_ROUTE OUT.txt --against V2TRACK.txt`. |
 | `Tools/V2Canon` | Not in the solution: v2's own code reading a v2 route, written out to check the importer against. Needs `../Highball_v2` built. |
 | `Tools/V2TrackCanon` | Not in the solution: v2's own whole-route track build, written as the same text `track` writes, to check `Highball.Track` against. Run it on a copy of the v2 route. |
@@ -27,8 +27,9 @@ thread of the game (`LocalSession`). Nothing else changes the shared state.
 ## Routes
 
 `Content/Routes/NAME/`: `Route.json`, `Cells/I_J.cell` (one per 2 km cell, the same bytes a joining player is sent),
-`Terrain/I_J/` (tiles as v2 built them), `Cache/Track.bin` (the finished track as drawn, made the first time the editor opens the route
-and read on later opens while the route's hash and `TrackStore.Version` match; git-ignored with the routes). The route is part of the session's shared state; copies share cells, and its
+`Terrain/I_J/` (tiles as v2 built them), `Cache/Track.bin` (the finished track as drawn, its print and the route it's built from: made the first time the editor opens the route,
+brought up to date after each edit by adding what changed, and read on later opens while `TrackStore.Version` matches, rebuilt round what
+differs if the route does; git-ignored with the routes). The route is part of the session's shared state; copies share cells, and its
 checksum is put together from each cell's. Signals, objects, circuits, junction markers, trains and bridges are carried
 exactly as v2 wrote them (`CarriedItem`) until their tools come back and give them proper types.
 
@@ -65,3 +66,4 @@ git-ignored; only their small text files (`material.json`, `Content/Presets/Trac
 ## Testing without a keyboard
 
 `Highball.exe --skipsplash --shot SECONDS PATH --quit SECONDS --novsync --validation`; `HB_LOGFILE=path` moves the log.
+`HB_TRACKCHECK=1` builds the route whole after each rebuild round an edit and logs how far apart the two are (`TrackCheck`).

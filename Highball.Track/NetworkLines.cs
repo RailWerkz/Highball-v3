@@ -192,6 +192,9 @@ public sealed partial class NetworkLines
     /// The sample spacing the ground's being shaped at: the tiles' own, or a finer grid's while ConformFine shapes one (this thread only).
     [ThreadStatic] private static float t_fineSpacing;
     private float Sp => t_fineSpacing > 0f ? t_fineSpacing : _spacing;
+
+    /// The tiles' sample spacing, metres.
+    public float Spacing => _spacing;
     private readonly int _quads;
 
     public IReadOnlyList<NetworkLine> Lines => _lines;
@@ -461,7 +464,7 @@ public sealed partial class NetworkLines
                 lost--;
             }
 
-        if (lost > 0)
+        if (lost > 0 && !_input.Partial)
             RailWerkz.Core.Logging.Log.Warn($"Track edits: {lost} hand-shaped lines no longer match the map data, and are as solved");
 
         var places = new Dictionary<long, (double X, double Z)>();
@@ -1181,6 +1184,9 @@ public sealed partial class NetworkLines
     }
 
     // --- Profiles. ---
+
+    /// Whether any line has a point in this tile (only those tiles' ground is sampled).
+    public bool HasPoints(CellId tile) => _pointsByTile.ContainsKey(tile);
 
     /// The points that fall in a tile, to have their ground height filled in while its heights are loaded.
     public void SampleGround(CellId tile, float[] heights, int samples)

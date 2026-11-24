@@ -127,10 +127,13 @@ public sealed class TrackInput
     public required IReadOnlyDictionary<long, Alignment> Shapes { get; init; }
     public required IReadOnlyDictionary<long, BridgeEdit> BridgeEdits { get; init; }
     public required IReadOnlyList<GradeCrossing> Crossings { get; init; }
+    /// Only the ways round an edit (LocalTrack): a hand shape whose line isn't among them is elsewhere, not lost.
+    public bool Partial { get; init; }
 
     private static readonly JsonSerializerOptions Json = new();
 
-    public static TrackInput From(RouteState route, ITerrainHeights terrain)
+    /// ways: only those it takes (round an edit, LocalTrack); every one if null.
+    public static TrackInput From(RouteState route, ITerrainHeights terrain, Func<Way, bool>? ways = null)
     {
         var bridges = new Dictionary<long, BridgeEdit>();
         var crossings = new List<GradeCrossing>();
@@ -158,13 +161,14 @@ public sealed class TrackInput
             Samples = terrain.Samples,
             Spacing = terrain.Spacing,
             Built = [.. terrain.Tiles],
-            Ways = [.. route.AllWays.OrderBy(w => w.Id)],
+            Ways = [.. route.AllWays.Where(w => ways?.Invoke(w) ?? true).OrderBy(w => w.Id)],
             Nodes = route.AllNodes.ToDictionary(n => n.Id),
             SwitchSizes = route.AllSwitchSizes.ToDictionary(s => s.Key, s => s.Value),
             SwitchCurves = route.AllSwitchCurves.ToDictionary(s => s.Key, s => s.Value),
             Shapes = route.AllShapes.ToDictionary(s => s.Key, s => Alignment.Restored(s.Pieces, s.U)),
             BridgeEdits = bridges,
             Crossings = crossings,
+            Partial = ways is not null,
         };
     }
 

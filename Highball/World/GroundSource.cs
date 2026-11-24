@@ -31,6 +31,8 @@ public sealed class GroundSource : IGroundHeights
         /// What the heights held were read for: the track's store they're shaped by (null: the ground as built).
         public TrackStore? CoarseOf, FullOf;
         public bool LoadingCoarse, LoadingFull;
+        /// Goes up each time the track's rebuilt over it, so heights read before that are let go when they come.
+        public int Shaping;
         public long Used;
         public required Lazy<byte[]> Cover { get; init; }
     }
@@ -40,7 +42,7 @@ public sealed class GroundSource : IGroundHeights
     private readonly string _folder;
     private readonly Highball.Track.TerrainTiles _raw;
     private readonly Dictionary<CellId, Tile> _tiles = [];
-    private readonly ConcurrentQueue<(Tile Tile, float[] Heights, bool Full, TrackStore? Of)> _loaded = new();
+    private readonly ConcurrentQueue<(Tile Tile, float[] Heights, bool Full, TrackStore? Of, int Shaping)> _loaded = new();
     private readonly List<(int X0, int Z0, int X1, int Z1)> _changes = [];
     private readonly Dictionary<CellId, float[]> _sculpt = [];
     private long _clock;
@@ -158,6 +160,41 @@ public sealed class GroundSource : IGroundHeights
         ChangedAll();
     }
 
+    /// The track rebuilt round an edit (TrackWork.Change): those tiles' ground taken again (the coarse copy at once, the full samples
+    /// once they're read; till then, what was), and those regions of finer ground.
+    public void Refresh(IEnumerable<CellId> tiles, IEnumerable<NetworkLines.DetailRegion> regions)
+    {
+        if (_track is not { } track)
+            return;
+        foreach (var id in tiles)
+        {
+            if (!_tiles.TryGetValue(id, out var tile))
+                continue;
+            tile.Shaping++;
+            if (track.Coarse(id) is { } coarse)
+            {
+                (tile.Coarse, tile.CoarseOf) = (coarse, track);
+                (tile.MinHeight, tile.MaxHeight) = (MathF.Min(tile.MinHeight, coarse.Min()), MathF.Max(tile.MaxHeight, coarse.Max()));
+            }
+
+            if (tile.Full is not null || tile.LoadingFull)
+            {
+                tile.LoadingFull = true;
+                var shaping = tile.Shaping;
+                Task.Run(() => Read(tile, track, true, shaping));
+            }
+
+            _changes.Add(RectOf(id));
+        }
+
+        _detailSubs = track.Details.ToDictionary(r => (r.Cx, r.Cz), r => r.Sub);
+        foreach (var region in regions)
+        {
+            _details.TryRemove(region, out _);
+            _changes.Add((region.Gx0, region.Gz0, region.Gx1, region.Gz1));
+        }
+    }
+
     /// The finer ground round the bridge ends has come in: the ground at the full samples round them is drawn again with it.
     public void DetailsArrived()
     {
@@ -211,6 +248,13 @@ public sealed class GroundSource : IGroundHeights
         _clock++;
         while (_loaded.TryDequeue(out var done))
         {
+            // (Read before the track was rebuilt over it: a full read's been asked for again since.)
+            if (done.Shaping != done.Tile.Shaping)
+            {
+                done.Tile.LoadingCoarse &= done.Full;
+                continue;
+            }
+
             if (done.Full)
             {
                 done.Tile.LoadingFull = false;
@@ -244,13 +288,15 @@ public sealed class GroundSource : IGroundHeights
             {
                 tile.LoadingCoarse = true;
                 loads++;
-                Task.Run(() => Read(tile, track, false));
+                var shaping = tile.Shaping;
+                Task.Run(() => Read(tile, track, false, shaping));
             }
             else if (near && (tile.Full is null || tile.FullOf != track) && !tile.LoadingFull)
             {
                 tile.LoadingFull = true;
                 loads++;
-                Task.Run(() => Read(tile, track, true));
+                var shaping = tile.Shaping;
+                Task.Run(() => Read(tile, track, true, shaping));
             }
         }
 
@@ -264,7 +310,7 @@ public sealed class GroundSource : IGroundHeights
     }
 
     /// Reads a tile's ground (a worker): as built, the track's change on top, the hand sculpting on that; whole, or its coarse copy.
-    private void Read(Tile tile, TrackStore? track, bool full)
+    private void Read(Tile tile, TrackStore? track, bool full, int shaping)
     {
         try
         {
@@ -277,10 +323,10 @@ public sealed class GroundSource : IGroundHeights
                 for (var k = 0; k < heights.Length; k++)
                     heights[k] += offsets[k];
             if (full)
-                _loaded.Enqueue((tile, heights, true, track));
+                _loaded.Enqueue((tile, heights, true, track, shaping));
             // (Shaped, its coarse copy's in the store.)
             if (track?.Coarse(tile.Id) is null)
-                _loaded.Enqueue((tile, Coarsen(heights, Samples), false, track));
+                _loaded.Enqueue((tile, Coarsen(heights, Samples), false, track, shaping));
             _ = tile.Cover.Value;
         }
         catch (Exception e)

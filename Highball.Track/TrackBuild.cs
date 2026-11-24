@@ -20,9 +20,15 @@ public sealed class TrackBuild
     {
         var input = TrackInput.From(route, terrain);
         stage?.Invoke("input");
+        return Run(input, route.AllTerrainEdits, terrain, stage);
+    }
+
+    /// The track of the ways in input alone (the whole route's, or those round an edit: LocalTrack), with the route's hand sculpting.
+    public static TrackBuild Run(TrackInput input, IEnumerable<TerrainEdit> sculpting, ITerrainHeights terrain, Action<string>? stage = null)
+    {
         var lines = NetworkLines.Build(input);
         stage?.Invoke("lines");
-        var tiles = terrain.Tiles.ToArray();
+        var tiles = terrain.Tiles.Where(lines.HasPoints).ToArray();
         Parallel.For(0, tiles.Length, i => lines.SampleGround(tiles[i], terrain.Load(tiles[i]), terrain.Samples));
         stage?.Invoke("ground sampled");
         lines.FinishProfiles();
@@ -31,16 +37,17 @@ public sealed class TrackBuild
         lines.Bridges = BridgePlanner.Find(lines);
         stage?.Invoke("layouts and bridges");
         var sculpt = new Dictionary<CellId, byte[]>();
-        foreach (var edit in route.AllTerrainEdits)
+        foreach (var edit in sculpting)
             sculpt[edit.Tile] = edit.Data;
         return new TrackBuild(lines, terrain, sculpt);
     }
 
     /// Every tile the lines reach shaped to carry them, side by side; each tile is handed to shaped as the ground was built (raw), as
     /// the lines shape it, and with the hand sculpting on top (what's drawn). The mapped tracks' marks are draped over the last.
-    public void ShapeGround(Action<CellId, float[], float[], float[]> shaped)
+    /// only: just these tiles, lines or none.
+    public void ShapeGround(Action<CellId, float[], float[], float[]> shaped, IReadOnlySet<CellId>? only = null)
     {
-        var tiles = _terrain.Tiles.Where(t => Lines.LinesIn(t).Count > 0).ToArray();
+        var tiles = _terrain.Tiles.Where(t => only?.Contains(t) ?? Lines.LinesIn(t).Count > 0).ToArray();
         Parallel.For(0, tiles.Length, i =>
         {
             var id = tiles[i];
@@ -58,8 +65,8 @@ public sealed class TrackBuild
 
     /// The ground round the bridge ends shaped finer than the tiles' (NetworkLines.DetailRegions), side by side: each region's
     /// heights (CellQuads times its Sub, plus one, a side, from its Gx0, Gz0), the ground as built drawn between the tiles' samples and
-    /// shaped to the lines (without the hand sculpting, which is added where it's drawn), handed to shaped.
-    public void ShapeDetails(Action<NetworkLines.DetailRegion, float[], int> shaped)
+    /// shaped to the lines (without the hand sculpting, which is added where it's drawn), handed to shaped. only: just the regions it takes.
+    public void ShapeDetails(Action<NetworkLines.DetailRegion, float[], int> shaped, Func<NetworkLines.DetailRegion, bool>? only = null)
     {
         var quads = _terrain.Samples - 1;
         var tiles = _terrain.Tiles;
@@ -90,7 +97,7 @@ public sealed class TrackBuild
             return raw.GetOrAdd(id, t => new Lazy<float[]>(() => _terrain.Load(t))).Value[sz * _terrain.Samples + sx];
         }
 
-        Parallel.ForEach(Lines.DetailRegions, region =>
+        Parallel.ForEach(Lines.DetailRegions.Where(r => only?.Invoke(r) ?? true), region =>
         {
             var sub = region.Sub;
             var n = NetworkLines.CellQuads * sub + 1;
