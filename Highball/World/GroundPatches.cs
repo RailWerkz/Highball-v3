@@ -86,8 +86,6 @@ public sealed class GroundPatches : IDisposable
     /// How far off, in metres, ground stops being drawn or built.
     public double ViewLimit { get; set; } = 12000.0;
 
-    public GroundSource Source => _source;
-    public int DrawnPatches => _drawList.Count;
 
     /// How far round the camera every tile's full samples are wanted (the finest levels' reach, and some).
     public double FullReach => DetailFactor * SpacingOf(FullLevels) * 1.6;

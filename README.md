@@ -21,13 +21,14 @@ thread of the game (`LocalSession`). Nothing else changes the shared state.
 | `Tools/V2Canon` | Not in the solution: v2's own code reading a v2 route, written out to check the importer against. Needs `../Highball_v2` built. |
 | `Tools/V2TrackCanon` | Not in the solution: v2's own whole-route track build, written as the same text `track` writes, to check `Highball.Track` against. Run it on a copy of the v2 route. |
 | `Highball.Server` | The dedicated server: the session with no window. `Highball.Server --port 27960 --title "Route"` |
-| `Highball` | The game: window, screens, tools. Only shows the session and sends it commands. |
+| `Highball` | The game: window, screens, tools. Only shows the session and sends it commands. `World/` draws the route: the finished track's meshes (`TrackMeshes`, from v2's `NetworkMeshes`), the ground it shapes (`GroundSource`, `GroundPatches`), their materials and the sky's light. |
 | `Highball.Tests` | The multiplayer checks: servers and players in one process, under lag and packet loss, and over real UDP. `dotnet test` |
 
 ## Routes
 
 `Content/Routes/NAME/`: `Route.json`, `Cells/I_J.cell` (one per 2 km cell, the same bytes a joining player is sent),
-`Terrain/I_J/` (tiles as v2 built them). The route is part of the session's shared state; copies share cells, and its
+`Terrain/I_J/` (tiles as v2 built them), `Cache/Track.bin` (the finished track as drawn, made the first time the editor opens the route
+and read on later opens while the route's hash and `TrackStore.Version` match; git-ignored with the routes). The route is part of the session's shared state; copies share cells, and its
 checksum is put together from each cell's. Signals, objects, circuits, junction markers, trains and bridges are carried
 exactly as v2 wrote them (`CarriedItem`) until their tools come back and give them proper types.
 
@@ -55,6 +56,11 @@ commands through `EditorContext.Submit`, so every player sees the change, and re
 7. Exporting
 8. Single player driving
 9. Multiplayer hosting and joining
+
+## Art
+
+Textures (`Content/Materials`), models (`Content/Meshes`) and the terrain's maps (`Content/Terrain`) are v2's, hard-linked in and
+git-ignored; only their small text files (`material.json`, `Content/Presets/Track.json`) are kept in git.
 
 ## Testing without a keyboard
 

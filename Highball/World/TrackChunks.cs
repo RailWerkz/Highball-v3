@@ -53,6 +53,8 @@ public sealed class TrackChunks : IDisposable
     private readonly Mesh _plateFar;
     private readonly Texture2D _fallback = Texture2D.Solid(new byte4(40, 32, 26, 255));
     private long _frame;
+    private readonly System.Diagnostics.Stopwatch _opened = System.Diagnostics.Stopwatch.StartNew();
+    private bool _filled;
 
     public TrackTextures Textures { get; }
 
@@ -135,6 +137,12 @@ public sealed class TrackChunks : IDisposable
             }
             else if (chunk is not null && distance > NearRadius * 1.5)
                 DropNear(chunk);
+        }
+
+        if (!_filled && wanted.Count == 0 && _drawList.Count > 0)
+        {
+            _filled = true;
+            RailWerkz.Core.Logging.Log.Info($"Track: the {_drawList.Count} chunks round the camera drawn {_opened.ElapsedMilliseconds} ms after the track was ready");
         }
 
         foreach (var (key, near, _) in wanted.Where(w => !_reading.Contains((w.Key, w.Near)) && _store.HasChunk(w.Key, w.Near)).OrderBy(w => w.Priority)

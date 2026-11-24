@@ -86,8 +86,6 @@ public sealed class TrackStore : IDisposable
 
     public float[]? Coarse(CellId tile) => _coarse.GetValueOrDefault(tile);
 
-    public IEnumerable<CellId> CoarseTiles => _coarse.Keys;
-
     /// A shaped tile's change from the ground as built, at every sample; null where the track doesn't shape it.
     public float[]? Shaped(CellId tile) => Read(new Key(Kind.Shaped, tile.I, tile.J, 0)) is { } bytes ? MemoryMarshal.Cast<byte, float>(bytes).ToArray() : null;
 

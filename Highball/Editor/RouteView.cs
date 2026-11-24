@@ -9,8 +9,8 @@ using RailWerkz.Vulkan;
 namespace Highball.Editor;
 
 /// Draws the editor's world offscreen and hands it to ImGui to put at the back of the screen: the ground (GroundPatches), the track
-/// (TrackChunks: the beds, roads and bridges, the rails, then the ties and plates), or until the track's built the route's plain
-/// lines over the ground (TrackLines), then the sky behind it all. Lit by the sun and the sky (SkyLight) and fitted to the screen as
+/// (TrackChunks: the beds, roads and bridges, the rails, then the ties and plates), the route's plain lines (TrackLines: until the
+/// track's built, all of them; then the one picked), then the sky behind it all. Lit by the sun and the sky (SkyLight) and fitted to the screen as
 /// v2's world is. Everything is drawn relative to the camera, each piece with its own origin, so precision never runs out.
 public sealed unsafe class RouteView : IDisposable
 {
@@ -105,7 +105,7 @@ public sealed unsafe class RouteView : IDisposable
     public int Height => _target.Size.Y;
 
     /// Draws the world for the camera. ground: the ground's patches; track: the finished track, once it's there; lines: the route's
-    /// plain lines, drawn while it isn't.
+    /// plain lines.
     public void Render(CommandBuffer cmd, int2 size, EditorCamera camera, GroundPatches ground, TrackChunks? track, TrackLines lines, double cellSize)
     {
         if (size.X <= 0 || size.Y <= 0)
@@ -165,22 +165,20 @@ public sealed unsafe class RouteView : IDisposable
             push.Camera.W = TrackChunks.TieReach;
             track.DrawParts(cmd, cx, cy, cz, InView, offset => Push(_partLayout, offset), textures => textures.BindAt(cmd, _partLayout, 1));
         }
-        else
+
+        cmd.BindPipeline(VkPipelineBindPoint.Graphics, _editor);
+        var editor = new EditorPush
         {
-            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _editor);
-            var editor = new EditorPush
-            {
-                ViewProjection = viewProjection,
-                Sun = new float4(0.35f, 0.8f, -0.45f, 0f),
-                Haze = new float4(0.55f, 0.66f, 0.78f, camera.View == EditorCamera.Mode.TwoD ? 0.000015f : 0.00009f),
-            };
-            foreach (var (key, mesh) in lines.Meshes)
-            {
-                var (ox, oz) = TrackLines.Origin(key, cellSize);
-                editor.Offset = new float4((float)(ox - cx), (float)-cy, (float)(oz - cz), 0.0012f);
-                cmd.PushConstants(_editorLayout, Stages, 0, MemoryMarshal.AsBytes(new ReadOnlySpan<EditorPush>(ref editor)));
-                mesh.Draw(cmd);
-            }
+            ViewProjection = viewProjection,
+            Sun = new float4(0.35f, 0.8f, -0.45f, 0f),
+            Haze = new float4(0.55f, 0.66f, 0.78f, camera.View == EditorCamera.Mode.TwoD ? 0.000015f : 0.00009f),
+        };
+        foreach (var (key, mesh) in lines.Meshes)
+        {
+            var (ox, oz) = TrackLines.Origin(key, cellSize);
+            editor.Offset = new float4((float)(ox - cx), (float)-cy, (float)(oz - cz), 0.0012f);
+            cmd.PushConstants(_editorLayout, Stages, 0, MemoryMarshal.AsBytes(new ReadOnlySpan<EditorPush>(ref editor)));
+            mesh.Draw(cmd);
         }
 
         var skyPush = new SkyPush { Right = new float4(right * tanX, 0f), Up = new float4(up * tanY, 0f), Forward = new float4(forward, 0f), Sun = sun };

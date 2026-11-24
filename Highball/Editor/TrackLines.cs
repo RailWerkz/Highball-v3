@@ -8,10 +8,26 @@ namespace Highball.Editor;
 /// (what's still to be laid) dim, roads grey, switches and diamonds marked. A cell's mesh is made again only when its cell
 /// changed (cells are never changed in place, so a different object means an edit) or the ground under it arrived.
 ///
-/// Each line through its points as v2 kept them: what's drawn until the finished track (TrackWork) is ready.
+/// Each line through its points as v2 kept them: what's drawn until the finished track (TrackWork) is ready; once it is, only the
+/// line picked (PickedOnly), over it.
 public sealed class TrackLines : IDisposable
 {
     public float Reach = 7000f;
+
+    /// Only the picked line's drawn (the finished track's there).
+    public bool PickedOnly
+    {
+        get => _pickedOnly;
+        set
+        {
+            if (_pickedOnly == value)
+                return;
+            _pickedOnly = value;
+            _pickChanged = true;
+        }
+    }
+
+    private bool _pickedOnly;
 
     private sealed class CellMesh
     {
@@ -51,7 +67,7 @@ public sealed class TrackLines : IDisposable
             if (built++ >= 8)
                 break;
             Drop(cell.Key);
-            var (mesh, missing) = Build(route, cell, terrain, picked);
+            var (mesh, missing) = Build(route, cell, terrain, picked, _pickedOnly);
             _meshes[cell.Key] = new CellMesh { Cell = cell, TerrainVersion = terrain.Version, MissingGround = missing, Mesh = mesh };
         }
 
@@ -79,7 +95,7 @@ public sealed class TrackLines : IDisposable
     /// The cell's origin in world metres (its south-west corner: x east, z south).
     public static (double X, double Z) Origin(CellKey key, double size) => (key.I * size, -key.J * size);
 
-    private static (Mesh?, bool MissingGround) Build(RouteState route, RouteCell cell, GroundSource terrain, long picked)
+    private static (Mesh?, bool MissingGround) Build(RouteState route, RouteCell cell, GroundSource terrain, long picked, bool pickedOnly)
     {
         var size = route.Info.CellSize;
         var (ox, oz) = Origin(cell.Key, size);
@@ -111,6 +127,8 @@ public sealed class TrackLines : IDisposable
 
         foreach (var way in cell.Ways.Values)
         {
+            if (pickedOnly && way.Id != picked)
+                continue;
             var count = Math.Min(way.Lat.Length, way.Lon.Length);
             if (count < 2)
                 continue;
@@ -138,7 +156,7 @@ public sealed class TrackLines : IDisposable
             }
         }
 
-        foreach (var node in cell.Nodes.Values)
+        foreach (var node in pickedOnly ? [] : cell.Nodes.Values)
         {
             var p = route.Projection.Forward(new GeoPoint(node.Lat, node.Lon));
             var centre = new float3((float)(p.East - ox), Ground(p.East, p.North) + 0.6f, (float)(-p.North - oz));

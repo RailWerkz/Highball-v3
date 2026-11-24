@@ -222,15 +222,14 @@ public sealed class EditorScreen : Screen, IWorldScreen
         {
             _terrain!.Use(store);
             _chunks = new TrackChunks(store);
-            _lines.Dispose();
+            _lines.PickedOnly = true;
         }
 
         if (_track.DetailsDone)
             _terrain!.DetailsArrived();
         _ground!.Update(_camera.X, _camera.Y, _camera.Z);
         _chunks?.Update(_camera.X, _camera.Z);
-        if (_chunks is null)
-            _lines.Update(route, _terrain!, _camera.X, -_camera.Z, _pickedWay);
+        _lines.Update(route, _terrain!, _camera.X, -_camera.Z, _pickedWay);
 
         // The land round the camera, for the light it sends back up.
         var spacing = _terrain!.Spacing;
