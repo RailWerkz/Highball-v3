@@ -4,7 +4,6 @@ using Brutal.ImGuiApi;
 using Brutal.ImGuiApi.Backends;
 using Brutal.VulkanApi;
 using Highball.Screens;
-using Highball.Session;
 using RailWerkz.Core.Audio;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
@@ -17,8 +16,7 @@ using RailWerkz.Vulkan;
 namespace Highball.App;
 
 /// The program: a GLFW window drawn with Vulkan 1.3, Dear ImGui for the interface, OpenAL for sound, and a stack of
-/// screens. Whatever players share goes through a session (Highball.Session): the game only shows it and sends
-/// commands to it, whether its server is on a thread here (single player) or across the internet.
+/// screens.
 public sealed class Game : IDisposable
 {
     public const string Title = "Highball";
@@ -39,14 +37,9 @@ public sealed class Game : IDisposable
 
     public Screen? Top => _screens.Count > 0 ? _screens[^1] : null;
 
-    /// The session this game is in (single player's local one, or one joined over the network), if any.
-    public SessionClient? Session { get; private set; }
-    private IDisposable? _sessionOwner;
-
     public static void Run(string[] args)
     {
         ContentPath.AppName = Title;
-        DevArgs.Parse(args);
         using var game = new Game();
         Instance = game;
         game.Init();
@@ -57,7 +50,7 @@ public sealed class Game : IDisposable
     {
         Log.Init();
         Settings.Load();
-        Log.Info($"{Title} {typeof(Game).Assembly.GetName().Version}, session protocol {Protocol.Version}");
+        Log.Info($"{Title} {typeof(Game).Assembly.GetName().Version}");
 
         if (!Glfw.Init())
         {
@@ -71,7 +64,7 @@ public sealed class Game : IDisposable
         Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
         Glfw.WindowHint(GlfwWindowHint.ScaleToMonitor, 1);
         // (Hidden until it's where it was left.)
-        var restore = !Settings.ReadOnly && Settings.Current.WindowWidth > 0;
+        var restore = Settings.Current.WindowWidth > 0;
         if (restore)
             Glfw.WindowHint(GlfwWindowHint.Visible, 0);
         _window = Glfw.CreateWindow(new GlfwWindow.CreateInfo { Title = Title, Size = _windowedSize });
@@ -87,7 +80,7 @@ public sealed class Game : IDisposable
         {
             var result = Glfw.CreateWindowSurface(instance, _window, out var surface);
             return result == 0 ? surface : throw new InvalidOperationException($"Vulkan: no window surface ({result})");
-        }, _window.FramebufferSize, VSyncWanted, DevArgs.Validation);
+        }, _window.FramebufferSize, VSyncWanted, false);
 
         _window.OnClose += _ => _quit = true;
         _window.OnChar += (_, codepoint) => Keyboard.Feed(codepoint);
@@ -116,10 +109,11 @@ public sealed class Game : IDisposable
             SetFullscreen(true);
 
         AudioEngine.Init();
-        Push(DevArgs.SkipSplash ? new SplashScreen() : new BrutalScreen());
+        Sfx.Register();
+        Push(new BrutalScreen());
     }
 
-    private static bool VSyncWanted => Settings.Current.VSync && !DevArgs.NoVSync;
+    private static bool VSyncWanted => Settings.Current.VSync;
 
     public void ApplyVSync() => Gpu.VSync = VSyncWanted;
 
@@ -225,21 +219,6 @@ public sealed class Game : IDisposable
     /// An image ImGui can draw that isn't a Texture2D (a world drawn offscreen).
     public ImTextureRef AddTexture(VkSampler sampler, VkImageView view) => _vulkanBackend.AddTexture(sampler, view, VkImageLayout.ShaderReadOnlyOptimal);
 
-    /// Joins this game to a session; the one before (if any) is left. owner is what shuts it down (a LocalSession).
-    public void UseSession(SessionClient client, IDisposable owner)
-    {
-        LeaveSession();
-        Session = client;
-        _sessionOwner = owner;
-    }
-
-    public void LeaveSession()
-    {
-        _sessionOwner?.Dispose();
-        _sessionOwner = null;
-        Session = null;
-    }
-
     // Screens. Changes wait for the end of the frame so a screen can replace itself mid-update.
     public void Push(Screen screen) => _deferred.Add(() =>
     {
@@ -322,10 +301,8 @@ public sealed class Game : IDisposable
             Style.Scale = Math.Clamp(display.Y / 1080f, 0.6f, 2.5f) * Settings.Current.UiScale;
 
             AudioEngine.Update();
-            Session?.Update();
 
             var top = Top;
-            Style.UseEditor(top?.EditorTheme == true);
             SetCursorCaptured(top?.CapturesMouse == true && _window.IsFocused);
             top?.Update(Time.RealDelta);
 
@@ -363,14 +340,12 @@ public sealed class Game : IDisposable
             {
                 _frameClock.Restart();
                 var span = GpuTimers.Begin(Gpu.Cmd, FrameSpan);
-                (top as IWorldScreen)?.RenderWorld(Gpu.Cmd, size.X, size.Y);
                 Gpu.BeginPresentPass(new float4(Style.Background.R, Style.Background.G, Style.Background.B, 1f));
                 _vulkanBackend.RenderDrawData(ImGui.GetDrawData(), Gpu.Cmd);
                 Gpu.EndPresentPass();
                 GpuTimers.End(Gpu.Cmd, span);
                 cpu += _frameClock.Elapsed.TotalMilliseconds;
                 GpuTimers.Drain((_, ms) => GpuMs += (ms - GpuMs) * 0.1f);
-                DevArgs.AfterRender(this, Time.Now);
                 Gpu.EndFrame();
             }
 
@@ -392,7 +367,6 @@ public sealed class Game : IDisposable
         SaveWindow();
         foreach (var screen in _screens)
             screen.Exit();
-        LeaveSession();
 
         AudioEngine.Shutdown();
         Gpu.Flush();

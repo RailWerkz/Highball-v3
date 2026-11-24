@@ -123,9 +123,6 @@ public sealed class Settings
 
     public static Settings Current { get; private set; } = new();
 
-    /// Test runs (dev flags) never write the player's settings.
-    public static bool ReadOnly { get; set; }
-
     public static void Load()
     {
         try
@@ -142,9 +139,6 @@ public sealed class Settings
 
     public static void Save()
     {
-        if (ReadOnly)
-            return;
-
         try
         {
             File.WriteAllText(FilePath, JsonSerializer.Serialize(Current, Options));

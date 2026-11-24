@@ -1,14 +1,8 @@
 <Solution>
   <Folder Name="/Engine/">
     <Project Path="RailWerkz.Core/RailWerkz.Core.csproj" />
-    <Project Path="RailWerkz.Network/RailWerkz.Network.csproj" />
     <Project Path="RailWerkz.Vulkan/RailWerkz.Vulkan.csproj" />
     <Project Path="RailWerkz.UI/RailWerkz.UI.csproj" />
   </Folder>
-  <Project Path="Highball.Session/Highball.Session.csproj" />
-  <Project Path="Highball.Server/Highball.Server.csproj" />
-  <Project Path="Highball.RouteTool/Highball.RouteTool.csproj" />
-  <Project Path="Highball.Track/Highball.Track.csproj" />
   <Project Path="Highball/Highball.csproj" />
-  <Project Path="Highball.Tests/Highball.Tests.csproj" />
 </Solution>

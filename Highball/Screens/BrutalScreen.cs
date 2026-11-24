@@ -46,7 +46,7 @@ public sealed class BrutalScreen : Screen
         if (!_leaving && Tween.Now - _start >= Duration)
         {
             _leaving = true;
-            Game.Instance.Replace(new SplashScreen());
+            Game.Instance.Replace(new MainMenuScreen());
         }
     }
 
