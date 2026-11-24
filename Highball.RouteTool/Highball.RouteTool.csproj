@@ -7,5 +7,6 @@
     </PropertyGroup>
     <ItemGroup>
         <ProjectReference Include="../Highball.Session/Highball.Session.csproj" />
+        <ProjectReference Include="../Highball.Track/Highball.Track.csproj" />
     </ItemGroup>
 </Project>
