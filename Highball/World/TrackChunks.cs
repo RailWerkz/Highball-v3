@@ -38,13 +38,20 @@ public sealed class TrackChunks : IDisposable
         public BufferEx Plates;
         public int[] TieCells = [];
         public int[] PlateCells = [];
+        /// Which build of the chunk (Built) each mesh is.
+        public int FarBuilt, NearBuilt;
         public long Used;
     }
+
+    /// How many times each chunk's been built again since the store was opened (Refresh).
+    private readonly Dictionary<TrackMeshes.ChunkKey, int> _built = [];
+
+    private int Built(TrackMeshes.ChunkKey key) => _built.GetValueOrDefault(key);
 
     private readonly TrackStore _store;
     private readonly Dictionary<TrackMeshes.ChunkKey, Chunk> _chunks = [];
     private readonly HashSet<(TrackMeshes.ChunkKey, bool)> _reading = [];
-    private readonly ConcurrentQueue<(TrackMeshes.ChunkKey Key, bool Near, ChunkMesh? Mesh)> _read = new();
+    private readonly ConcurrentQueue<(TrackMeshes.ChunkKey Key, bool Near, int Built, ChunkMesh? Mesh)> _read = new();
     private readonly List<(TrackMeshes.ChunkKey Key, bool Near)> _drawList = [];
     private readonly Model _tie;
     private readonly Model _tieFar;
@@ -89,6 +96,9 @@ public sealed class TrackChunks : IDisposable
         for (var n = 0; n < MaxUploadsPerFrame && _read.TryDequeue(out var read); n++)
         {
             _reading.Remove((read.Key, read.Near));
+            // (Read before the chunk was built again: it's asked for again.)
+            if (read.Built != Built(read.Key))
+                continue;
             if (!_chunks.TryGetValue(read.Key, out var chunk))
                 _chunks[read.Key] = chunk = new Chunk { Used = _frame };
             var built = read.Mesh;
@@ -105,6 +115,7 @@ public sealed class TrackChunks : IDisposable
                 chunk.TieCells = built?.TieCells ?? [];
                 chunk.PlateCells = built?.PlateCells ?? [];
                 chunk.HasNear = true;
+                chunk.NearBuilt = read.Built;
             }
             else
             {
@@ -112,6 +123,7 @@ public sealed class TrackChunks : IDisposable
                 chunk.Far = mesh;
                 chunk.FarFades = built?.Fades ?? 0;
                 chunk.HasFar = true;
+                chunk.FarBuilt = read.Built;
             }
         }
 
@@ -126,16 +138,18 @@ public sealed class TrackChunks : IDisposable
             if (chunk is not null)
                 chunk.Used = _frame;
 
-            if (chunk is not { HasFar: true })
+            // (One built again is drawn as it was until it's read again.)
+            var built = Built(key);
+            if (chunk is not { HasFar: true } || chunk.FarBuilt != built)
                 wanted.Add((key, false, distance + NearRadius));
-            else if (distance < FarRadius)
+            if (chunk is { HasFar: true } && distance < FarRadius)
                 _drawList.Add((key, false));
 
             if (distance < NearRadius * 1.2)
             {
-                if (chunk is not { HasNear: true })
+                if (chunk is not { HasNear: true } || chunk.NearBuilt != built)
                     wanted.Add((key, true, distance));
-                else if (distance < NearRadius)
+                if (chunk is { HasNear: true } && distance < NearRadius)
                     _drawList.Add((key, true));
             }
             else if (chunk is not null && distance > NearRadius * 1.5)
@@ -152,6 +166,7 @@ public sealed class TrackChunks : IDisposable
                      .Take(Math.Max(0, MaxReading - _reading.Count)).ToList())
         {
             _reading.Add((key, near));
+            var built = Built(key);
             Task.Run(() =>
             {
                 ChunkMesh? mesh = null;
@@ -164,7 +179,7 @@ public sealed class TrackChunks : IDisposable
                     RailWerkz.Core.Logging.Log.Warn($"Track chunk {key}: {e.Message}");
                 }
 
-                _read.Enqueue((key, near, mesh));
+                _read.Enqueue((key, near, built, mesh));
             });
         }
 
@@ -175,6 +190,24 @@ public sealed class TrackChunks : IDisposable
             DropNear(chunk);
             _chunks.Remove(key);
         }
+    }
+
+    /// Chunks built again round an edit: each read again, and drawn as it was till then.
+    public void Refresh(IEnumerable<TrackMeshes.ChunkKey> keys)
+    {
+        foreach (var key in keys)
+            _built[key] = Built(key) + 1;
+    }
+
+    /// Whether a chunk's drawn as it's built now, as far as it's drawn from there (or isn't anything any more).
+    public bool Current(TrackMeshes.ChunkKey key, double cx, double cz)
+    {
+        if (!_store.HasChunk(key, false))
+            return true;
+        var distance = Distance(key, cx, cz);
+        var chunk = _chunks.GetValueOrDefault(key);
+        return (distance >= FarRadius || chunk is { HasFar: true } && chunk.FarBuilt == Built(key)) &&
+               (distance >= NearRadius || chunk is { HasNear: true } && chunk.NearBuilt == Built(key));
     }
 
     private static void DropNear(Chunk chunk)

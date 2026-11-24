@@ -44,8 +44,45 @@ public sealed class LocalTrack
 
     private readonly TrackPrint _before;
     private readonly TrackPrint _after;
+    private readonly ITerrainHeights _terrain;
 
-    private LocalTrack(TrackPrint before, TrackPrint after) => (_before, _after) = (before, after);
+    private LocalTrack(TrackPrint before, TrackPrint after, ITerrainHeights terrain) => (_before, _after, _terrain) = (before, after, terrain);
+
+    /// The tiles any of the ground's taken from in.
+    public IReadOnlySet<CellId> Tiles => _tiles ??= _terrain.Tiles.Where(t =>
+    {
+        var size = (_terrain.Samples - 1) * (double)_terrain.Spacing;
+        return Chunks.Any(c => c.X * ChunkSize - Taken < (t.I + 1) * size && (c.X + 1) * ChunkSize + Taken > t.I * size &&
+                               c.Z * ChunkSize - Taken < -t.J * size && (c.Z + 1) * ChunkSize + Taken > -(t.J + 1) * size);
+    }).ToHashSet();
+
+    private IReadOnlySet<CellId>? _tiles;
+
+    /// The ground of each of Tiles, side by side, handed to shaped as the ground as built and the track's change to it (what the full
+    /// build hands TrackBuild.ShapeGround's caller, less the one from the other): the window's where it's taken (Takes), as it was
+    /// elsewhere (was: the change kept, or null where the track didn't shape the tile and it was as built, with the hand sculpting).
+    public void ShapeGround(Func<CellId, float[]?> was, Action<CellId, float[], float[]> shaped)
+    {
+        var samples = _terrain.Samples;
+        var (quads, spacing) = (samples - 1, (double)_terrain.Spacing);
+        Build.ShapeGround((id, raw, track, ground) =>
+        {
+            var old = was(id);
+            var change = new float[ground.Length];
+            var (gx0, gz0) = (id.I * quads, -(id.J + 1) * quads);
+            for (var sz = 0; sz < samples; sz++)
+                for (var sx = 0; sx < samples; sx++)
+                {
+                    var k = sz * samples + sx;
+                    change[k] = Takes((gx0 + sx) * spacing, (gz0 + sz) * spacing) ? ground[k] - raw[k] : old?[k] ?? ground[k] - track[k];
+                }
+
+            shaped(id, raw, change);
+        }, Tiles);
+    }
+
+    /// Whether a detail region's taken from the window's build (its middle is).
+    public bool Takes(NetworkLines.DetailRegion r) => Takes((r.Gx0 + r.Gx1) * 0.5 * _terrain.Spacing, (r.Gz0 + r.Gz1) * 0.5 * _terrain.Spacing);
 
     /// Whether the ground at a place (world metres) is to be taken from the window's build.
     public bool Takes(double x, double z) => Near(Chunks, ChunkSize, x, z, Taken);
@@ -191,7 +228,7 @@ public sealed class LocalTrack
             }
 
             var summary = $"{Said()}; {clock.ElapsedMilliseconds} ms";
-            return new LocalTrack(p0, p1) { Build = built, Chunks = chunks, ChunkSize = chunkSize, Gone = gone, Changed = changed, Summary = summary };
+            return new LocalTrack(p0, p1, tiles) { Build = built, Chunks = chunks, ChunkSize = chunkSize, Gone = gone, Changed = changed, Summary = summary };
         }
 
         log?.Invoke($"Local track: still growing after {MostRounds} rounds; the whole route's built");

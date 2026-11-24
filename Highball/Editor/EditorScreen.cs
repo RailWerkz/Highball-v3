@@ -78,13 +78,13 @@ public sealed class EditorScreen : Screen, IWorldScreen
     private GroundSource? _terrain;
     private GroundPatches? _ground;
     private TrackWork? _track;
+    /// The store shown (TrackWork's, till the route's built whole again).
+    private TrackStore? _shown;
     private TrackChunks? _chunks;
+    /// Rebuilds round edits taken in and not all drawn yet, with when they were taken in.
+    private readonly List<(TrackWork.Change Change, long TakenAt)> _showing = [];
     private readonly TrackLines _lines = new();
     private bool _placedCamera;
-
-    /// The route's next id when the finished track was built: anything with an id from below it was laid since.
-    private long _builtNextId;
-
 
     /// The viewport: the dockspace's middle, where the world shows (screen pixels).
     private (float2 Min, float2 Max) _viewport = (new float2(0f, 0f), new float2(1f, 1f));
@@ -226,8 +226,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
         _sky = new SkyLight(geo.Lat, geo.Lon, route.Projection.GridNorth(geo));
         _view = new RouteView(_sky);
         PlaceCamera(route);
-        _track = new TrackWork(Routes.World, route.Clone(), (_camera.X, _camera.Z));
-        _builtNextId = route.Info.NextId;
+        _track = new TrackWork(Routes.World, route, (_camera.X, _camera.Z));
     }
 
     /// First time the route's there: over the track laid by hand (the laid point nearest the middle of it all), else the
@@ -335,20 +334,43 @@ public sealed class EditorScreen : Screen, IWorldScreen
     private void UpdateWorld(RouteState route)
     {
         _track!.Focus = (_camera.X, _camera.Z);
-        if (_chunks is null && _track.Store is { } store)
+        _track.Want(route);
+        if (_track.Store is { } store && store != _shown)
         {
+            _shown = store;
             _terrain!.Use(store);
+            _chunks?.Dispose();
             _chunks = new TrackChunks(store);
             _lines.PickedOnly = true;
+            _lines.Repaint();
+        }
+
+        // What's been rebuilt round an edit, taken in.
+        while (_track.TakeChange() is { } change)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            _terrain!.Refresh(change.Tiles, change.Details);
+            _chunks?.Refresh(change.Chunks);
+            _lines.Repaint();
+            _selectionFor = default;
+            _showing.Add((change, System.Diagnostics.Stopwatch.GetTimestamp()));
+            RailWerkz.Core.Logging.Log.Info($"Track: rebuilt round an edit, taken in on the main thread in {clock.Elapsed.TotalMilliseconds:0.00} ms");
         }
 
         if (_track.DetailsDone)
             _terrain!.DetailsArrived();
         _ground!.Update(_camera.X, _camera.Y, _camera.Z);
         _chunks?.Update(_camera.X, _camera.Z);
-        // Laid since the finished track was built: ids below the route's next id as it was then.
-        var builtBelow = _builtNextId;
-        _lines.Update(route, _terrain!, _camera.X, -_camera.Z, _pickedWay, _track.Store is not null ? id => id > builtBelow : null);
+        foreach (var (change, takenAt) in _showing.Where(s => s.Change.Chunks.All(k => _chunks?.Current(k, _camera.X, _camera.Z) != false)).ToList())
+        {
+            _showing.Remove((change, takenAt));
+            RailWerkz.Core.Logging.Log.Info($"Track: the edit's finished track on screen {System.Diagnostics.Stopwatch.GetElapsedTime(change.Since).TotalMilliseconds:0} ms after it was made " +
+                                            $"({System.Diagnostics.Stopwatch.GetElapsedTime(takenAt).TotalMilliseconds:0} ms after it was taken in)");
+        }
+
+        // Laid since the finished track was built: what it's not built from.
+        var from = _track.Built;
+        _lines.Update(route, _terrain!, _camera.X, -_camera.Z, _pickedWay, from is not null ? id => from.FindWay(id) is not null : null);
 
         // The picked line's tint, once the finished track's there to lay it over.
         var built = _track.Store;

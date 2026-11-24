@@ -126,6 +126,25 @@ public static partial class TrackDiff
         return most;
     }
 
+    /// How far apart two records' numbers are at most (lines of them, a line each), if their words are the same; null if they aren't.
+    public static double? Apart(string a, string b)
+    {
+        var (la, lb) = (a.Split('\n'), b.Split('\n'));
+        if (la.Length != lb.Length)
+            return null;
+        var most = 0.0;
+        for (var l = 0; l < la.Length; l++)
+        {
+            var (ma, mb) = (Number().Matches(la[l]), Number().Matches(lb[l]));
+            if (ma.Count != mb.Count || Number().Replace(la[l], "#") != Number().Replace(lb[l], "#"))
+                return null;
+            for (var i = 0; i < ma.Count; i++)
+                most = Math.Max(most, Math.Abs(double.Parse(ma[i].Value, CultureInfo.InvariantCulture) - double.Parse(mb[i].Value, CultureInfo.InvariantCulture)));
+        }
+
+        return most;
+    }
+
     private static (string A, string B) FirstDiffering(List<string> a, List<string> b)
     {
         for (var i = 0; i < Math.Min(a.Count, b.Count); i++)

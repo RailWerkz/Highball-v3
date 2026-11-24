@@ -110,6 +110,8 @@ public sealed partial class NetworkLines
     /// The wall ends standing beside each line (that line their Under).
     private Dictionary<NetworkLine, List<BridgeEnd>> WallsBeside()
     {
+        if (_lines.Count == 0)
+            return _wallsBeside ??= [];
         if (_wallsBeside is null)
         {
             BridgeEndsOf(_lines[0]);
