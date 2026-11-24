@@ -18,7 +18,7 @@ namespace Highball.World;
 public sealed class TrackStore : IDisposable
 {
     /// Goes up whenever what's built or how it's kept changes, so an older cache is built again.
-    public const int Version = 4;
+    public const int Version = 5;
 
     private const ulong Magic = 0x3356_4B43_5254_4248; // "HBTRCKV3"
     private const int HeaderLength = 8 + 4 + 8 + 8 + 4;

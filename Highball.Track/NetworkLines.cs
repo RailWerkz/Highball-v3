@@ -1502,7 +1502,9 @@ public sealed partial class NetworkLines
     private void Layer()
     {
         const double cell = 4.0;
-        var rails = _lines.Where(l => l.Rail && !l.Disused).OrderBy(l => l.Class).ThenBy(l => l.Index).ToList();
+        // (In an order of their own, by where they lie, not where they come in the build's list, which an edit anywhere reorders.)
+        var rails = _lines.Where(l => l.Rail && !l.Disused && l.Count > 0).OrderBy(l => l.Class).ThenBy(l => l.X[0]).ThenBy(l => l.Z[0])
+            .ThenBy(l => l.X[^1]).ThenBy(l => l.Z[^1]).ThenBy(l => l.Count).ToList();
         var cells = new Dictionary<(long, long), List<(NetworkLine Line, int Point)>>();
         foreach (var line in rails)
             for (var p = 0; p < line.Count; p++)
@@ -1525,40 +1527,61 @@ public sealed partial class NetworkLines
                     ending.Add(node);
             }
 
-        var layers = new Dictionary<NetworkLine, int>();
+        // Each point's layer: the first none of the points of lines already layered that its ballast overlaps has. (Point by point,
+        // not one for the whole line: a line's layer, taken for all of it, would follow from every overlap kilometres along it, and
+        // an edit at one would lower or raise the whole line.)
+        var layers = new Dictionary<NetworkLine, int[]>();
         foreach (var line in rails)
         {
+            var mine = new int[line.Count];
             var taken = new HashSet<int>();
             for (var p = 0; p < line.Count; p++)
             {
+                taken.Clear();
                 var (cx, cz) = ((long)Math.Floor(line.X[p] / cell), (long)Math.Floor(line.Z[p] / cell));
                 for (var dz = -1; dz <= 1; dz++)
                     for (var dx = -1; dx <= 1; dx++)
                         if (cells.TryGetValue((cx + dx, cz + dz), out var list))
                             foreach (var (other, q) in list)
                             {
-                                if (other == line || !layers.TryGetValue(other, out var layer))
+                                if (other == line || !layers.TryGetValue(other, out var theirs))
                                     continue;
                                 var reach = line.BallastHalfTop + other.BallastHalfTop;
                                 var (ex, ez) = (other.X[q] - line.X[p], other.Z[q] - line.Z[p]);
                                 if (ex * ex + ez * ez < reach * reach)
-                                    taken.Add(layer);
+                                    taken.Add(theirs[q]);
                             }
+
+                while (taken.Contains(mine[p]))
+                    mine[p]++;
             }
 
-            var mine = 0;
-            while (taken.Contains(mine))
-                mine++;
             layers[line] = mine;
-            if (mine == 0)
+            if (mine.All(m => m == 0))
                 continue;
+
+            // Lowered as far as its deepest layer within LayerEase, eased off with distance from it: right through where it overlaps,
+            // easing back up to its own height clear of it.
             var joins = line.Nodes.Where(n => ending.Contains(n.Node) && touching[n.Node] > 1).Select(n => line.S[n.Point]).ToArray();
+            var lowered = new float[line.Count];
             for (var p = 0; p < line.Count; p++)
             {
+                if (mine[p] == 0)
+                    continue;
+                for (var q = p; q >= 0 && line.S[p] - line.S[q] < LayerEase; q--)
+                    lowered[q] = MathF.Max(lowered[q], mine[p] * LayerStep * Ease(1f - (line.S[p] - line.S[q]) / LayerEase));
+                for (var q = p + 1; q < line.Count && line.S[q] - line.S[p] < LayerEase; q++)
+                    lowered[q] = MathF.Max(lowered[q], mine[p] * LayerStep * Ease(1f - (line.S[q] - line.S[p]) / LayerEase));
+            }
+
+            for (var p = 0; p < line.Count; p++)
+            {
+                if (lowered[p] == 0f)
+                    continue;
                 var near = LayerEase;
                 foreach (var at in joins)
                     near = MathF.Min(near, MathF.Abs(line.S[p] - at));
-                line.Y[p] -= mine * LayerStep * Ease(near / LayerEase);
+                line.Y[p] -= lowered[p] * Ease(near / LayerEase);
             }
         }
     }
@@ -1926,7 +1949,9 @@ public sealed partial class NetworkLines
             {
                 var id = (cz - minZ) * _columns + (cx - minX);
                 _cells[id] = (k, k + list.Count);
-                foreach (var (line, p) in list)
+                // (Each cell's points summed in an order of their own, by where they are: in the order the lines came, an edit anywhere
+                // that reorders them would change sums far off in their last bits.)
+                foreach (var (line, p) in list.OrderBy(e => e.Item1.X[e.Item2]).ThenBy(e => e.Item1.Z[e.Item2]).ThenBy(e => e.Item1.Y[e.Item2]))
                 {
                     (_points[k], _x[k], _z[k], _cell[k]) = ((line, p), line.X[p], line.Z[p], id);
                     k++;
@@ -2099,8 +2124,24 @@ public sealed partial class NetworkLines
             {
                 var (from, to) = (nodes[i].Point, nodes[i + 1].Point);
                 var span = MathF.Max(line.S[to] - line.S[from], 1e-3f);
+                // (Between nodes close together, eased from one's change to the other's; further apart, each node's eased out over
+                // reach and the line between left as it was: drawn the whole way, a change at one node would move the track as far as
+                // the next junction, kilometres off, and no edit could be built again without everything that far.)
+                if (span <= 2f * reach)
+                {
+                    for (var p = from + 1; p < to; p++)
+                        line.Y[p] += deltas[i] + (deltas[i + 1] - deltas[i]) * Ease((line.S[p] - line.S[from]) / span);
+                    continue;
+                }
+
                 for (var p = from + 1; p < to; p++)
-                    line.Y[p] += deltas[i] + (deltas[i + 1] - deltas[i]) * Ease((line.S[p] - line.S[from]) / span);
+                {
+                    var (fromA, fromB) = (line.S[p] - line.S[from], line.S[to] - line.S[p]);
+                    if (fromA < reach)
+                        line.Y[p] += deltas[i] * Ease(1f - fromA / reach);
+                    else if (fromB < reach)
+                        line.Y[p] += deltas[i + 1] * Ease(1f - fromB / reach);
+                }
             }
 
             foreach (var (node, point) in nodes)

@@ -171,7 +171,15 @@ public sealed class TrackWork
         var details = clock.ElapsedMilliseconds;
 
         // The chunks, as the window's lines make them, on the ground as it is now.
-        var meshes = new TrackMeshes(local.Build.Lines, new ShapedGround(_raw, store), Crossings(target), target.Projection);
+        // (Only the crossings near what's built again: each one's deck takes a while to lay out, and it reaches no further than that.)
+        var crossings = Crossings(target).Where(c =>
+        {
+            var p = target.Projection.Forward(new GeoPoint(c.Lat, c.Lon));
+            var (x, z) = (p.East, -p.North);
+            return local.Chunks.Any(k => x > k.X * TrackMeshes.ChunkSize - CrossingReach && x < (k.X + 1) * TrackMeshes.ChunkSize + CrossingReach &&
+                                         z > k.Z * TrackMeshes.ChunkSize - CrossingReach && z < (k.Z + 1) * TrackMeshes.ChunkSize + CrossingReach);
+        });
+        var meshes = new TrackMeshes(local.Build.Lines, new ShapedGround(_raw, store), crossings, target.Projection);
         var laidOut = clock.ElapsedMilliseconds;
         var made = meshes.Chunks.Where(k => local.Chunks.Contains((k.X, k.Z))).ToHashSet();
         var chunks = local.Chunks.Select(c => new TrackMeshes.ChunkKey(c.X, c.Z)).ToList();
@@ -323,6 +331,9 @@ public sealed class TrackWork
         var dz = Math.Max(0.0, Math.Max(z0 - z, z - (z0 + TrackMeshes.ChunkSize)));
         return dx * dx + dz * dz;
     }
+
+    /// How far from a chunk a crossing's deck can reach into it, metres (well past any deck's road gap and track cover).
+    private const double CrossingReach = 200.0;
 
     /// v2's PlacedKind.GradeCrossing, as its objects carry it.
     private const int GradeCrossingKind = 2;
