@@ -16,11 +16,13 @@ namespace Highball.App;
 ///   --name NAME / --server ADDRESS / --port N   for host and join (not saved)
 ///   --tool NAME           the editor starts with this tool in hand
 ///   --click SECONDS X Y   a left click at that place on the window, that long after starting
+///   --key SECONDS KEY     a key pressed that long after starting (an ImGuiKey name; ctrl+ in front holds Ctrl)
 /// With --quit the settings are only read, never saved, so test runs leave the player's alone.
 public static class DevArgs
 {
     private static readonly List<(double At, string Path)> Shots = [];
     private static readonly List<(double At, float X, float Y)> Clicks = [];
+    private static readonly List<(double At, string Key)> Keys = [];
 
     public static string? Tool { get; private set; }
     private static double _quitAt = double.MaxValue;
@@ -90,6 +92,10 @@ public static class DevArgs
                 case "--tool" when i + 1 < args.Length:
                     Tool = args[++i];
                     break;
+                case "--key" when i + 2 < args.Length:
+                    Keys.Add((double.Parse(args[i + 1], culture), args[i + 2]));
+                    i += 2;
+                    break;
                 case "--click" when i + 3 < args.Length:
                     Clicks.Add((double.Parse(args[i + 1], culture), float.Parse(args[i + 2], culture), float.Parse(args[i + 3], culture)));
                     i += 3;
@@ -127,6 +133,9 @@ public static class DevArgs
 
         for (var i = Clicks.Count - 1; i >= 0; i--)
         {
+            // The pointer goes there a moment before the button, as a hand would move it, so what it's over is known by then.
+            if (Clicks[i].At - 0.25 <= now && Clicks[i].At > now)
+                ImGui.GetIO().AddMousePosEvent(Clicks[i].X, Clicks[i].Y);
             if (Clicks[i].At > now)
                 continue;
             var io = Brutal.ImGuiApi.ImGui.GetIO();
@@ -135,6 +144,27 @@ public static class DevArgs
             io.AddMouseButtonEvent(0, false);
             Log.Info($"Click: {Clicks[i].X}, {Clicks[i].Y}");
             Clicks.RemoveAt(i);
+        }
+
+        for (var i = Keys.Count - 1; i >= 0; i--)
+        {
+            if (Keys[i].At > now)
+                continue;
+            var io = ImGui.GetIO();
+            var name = Keys[i].Key;
+            var ctrl = name.StartsWith("ctrl+", StringComparison.OrdinalIgnoreCase);
+            if (Enum.TryParse<ImGuiKey>(ctrl ? name[5..] : name, true, out var key))
+            {
+                if (ctrl)
+                    io.AddKeyEvent(ImGuiKey.LeftCtrl, true);
+                io.AddKeyEvent(key, true);
+                io.AddKeyEvent(key, false);
+                if (ctrl)
+                    io.AddKeyEvent(ImGuiKey.LeftCtrl, false);
+                Log.Info($"Key: {name}");
+            }
+
+            Keys.RemoveAt(i);
         }
 
         if (now > _quitAt)

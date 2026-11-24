@@ -190,3 +190,27 @@ public sealed class TrackEndTests
         Assert.NotNull(moved.Check(new SessionState { Route = route }, Protocol.ServerAuthor));
     }
 }
+
+public sealed class RemoveTests
+{
+    [Fact]
+    public void RemovingAndRestoringALineReachesEveryPlayer()
+    {
+        var rig = new Rig(new LinkConditions(Latency: 0.1, Jitter: 0.05, Loss: 0.2, Seed: 3), new SessionState { Route = RouteTests.Sample() });
+        var a = rig.Join("Ann");
+        var b = rig.Join("Bob");
+        rig.Run(2.0);
+
+        var way = a.View.Route.FindWay(-3)!;
+        var hash = a.Confirmed.Route.Hash();
+        Assert.True(a.Submit(new RemoveWay(-3), out _));
+        rig.Run(2.0);
+        Assert.Null(b.Confirmed.Route.FindWay(-3));
+
+        Assert.True(a.Submit(new RestoreWay(way), out _));
+        rig.Run(2.0);
+        Assert.Equal(way.Lat, b.Confirmed.Route.FindWay(-3)!.Lat);
+        Assert.Equal(hash, b.Confirmed.Route.Hash());
+        rig.AssertAgree();
+    }
+}

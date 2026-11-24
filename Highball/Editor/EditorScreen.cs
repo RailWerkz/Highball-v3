@@ -141,6 +141,41 @@ public sealed class EditorScreen : Screen, IWorldScreen
         }
     }
 
+    /// What undoes each edit made here, newest last.
+    private readonly List<ICommand> _undo = [];
+
+    /// Sends an edit (shown at once, taken back with a notice if the server refuses it) and remembers what undoes it.
+    public bool Submit(ICommand command)
+    {
+        var undo = command switch
+        {
+            AddWay add => new RemoveWay(add.Way.Id),
+            RestoreWay restore => new RemoveWay(restore.Way.Id),
+            RemoveWay remove when Session.View.Route.FindWay(remove.WayId) is { } way => new RestoreWay(way),
+            _ => (ICommand?)null,
+        };
+        if (!Session.Submit(command, out var why))
+        {
+            Notice(why ?? "Refused");
+            return false;
+        }
+
+        if (undo is not null)
+            _undo.Add(undo);
+        return true;
+    }
+
+    /// Ctrl+Z: the last edit made here taken back.
+    private void Undo()
+    {
+        if (_undo.Count == 0)
+            return;
+        var undo = _undo[^1];
+        _undo.RemoveAt(_undo.Count - 1);
+        if (!Session.Submit(undo, out var why))
+            Notice($"Can't undo: {why}");
+    }
+
     public void Notice(string text)
     {
         RailWerkz.Core.Logging.Log.Info($"Editor: {text}");
@@ -282,6 +317,10 @@ public sealed class EditorScreen : Screen, IWorldScreen
                     Use(tool);
             if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !_tool.Cancel(_context))
                 Game.Instance.Pop();
+            if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Z))
+                Undo();
+            if (ImGui.IsKeyPressed(ImGuiKey.Delete, false) && _pickedWay != 0 && Submit(new RemoveWay(_pickedWay)))
+                PickedWay = 0;
         }
 
         FindPointer(mouse, pointerFree);

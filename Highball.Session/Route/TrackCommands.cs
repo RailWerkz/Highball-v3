@@ -78,3 +78,52 @@ public sealed record AddWay(Way Way) : ICommand<AddWay>
         return new AddWay(new Way(next, true, 0, [first, next - 2], [a.Lat, b.Lat], [a.Lon, b.Lon], tags));
     }
 }
+
+/// Takes a line out of the route.
+public sealed record RemoveWay(long WayId) : ICommand<RemoveWay>
+{
+    public static ushort Id => 11;
+
+    public static RemoveWay Read(ref NetReader r) => new(r.I64());
+
+    public void Write(NetWriter w) => w.I64(WayId);
+
+    public string? Check(SessionState state, int author) =>
+        author != Protocol.ServerAuthor && !state.Players.ContainsKey(author) ? "Not a player here."
+        : state.Route.FindWay(WayId) is null ? "That line's already gone."
+        : null;
+
+    public void Apply(SessionState state, int author)
+    {
+        var route = state.Route;
+        var cell = route.Cells.Values.First(c => c.Ways.ContainsKey(WayId));
+        route.SetCell(new RouteCell(cell.Key, cell.Ways.Values.Where(w => w.Id != WayId), cell.Nodes.Values, cell.SwitchSizes, cell.SwitchCurves,
+            cell.Shapes.Values, cell.Items, cell.TerrainEdits));
+    }
+}
+
+/// Puts a line back exactly as it was (undoing its removal): its own ids, which must still be free.
+public sealed record RestoreWay(Way Way) : ICommand<RestoreWay>
+{
+    public static ushort Id => 12;
+
+    public static RestoreWay Read(ref NetReader r) => new(Route.Way.Read(ref r));
+
+    public void Write(NetWriter w) => Way.Write(w);
+
+    public string? Check(SessionState state, int author) =>
+        author != Protocol.ServerAuthor && !state.Players.ContainsKey(author) ? "Not a player here."
+        : state.Route.FindWay(Way.Id) is not null ? "That line's back already."
+        : Way.Nodes.Length < 2 || Way.Lat.Length != Way.Nodes.Length || Way.Lon.Length != Way.Nodes.Length ? "A line needs two points or more."
+        : null;
+
+    public void Apply(SessionState state, int author)
+    {
+        var route = state.Route;
+        var key = route.CellOf(Way.Lat[0], Way.Lon[0]);
+        var cell = route.Cells.GetValueOrDefault(key);
+        route.SetCell(cell is null
+            ? new RouteCell(key, [Way], [], [], [], [], [], [])
+            : new RouteCell(key, [.. cell.Ways.Values, Way], cell.Nodes.Values, cell.SwitchSizes, cell.SwitchCurves, cell.Shapes.Values, cell.Items, cell.TerrainEdits));
+    }
+}

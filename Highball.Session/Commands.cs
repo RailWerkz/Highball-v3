@@ -47,6 +47,8 @@ public static class Commands
         Add<PlayerLeft>();
         Add<SetRouteTitle>();
         Add<Route.AddWay>();
+        Add<Route.RemoveWay>();
+        Add<Route.RestoreWay>();
     }
 
     private static readonly Dictionary<ushort, Type> Types = [];

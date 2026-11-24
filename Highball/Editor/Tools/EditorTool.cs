@@ -76,13 +76,7 @@ public sealed class EditorContext(EditorScreen screen)
     public void Label(RoutePoint at, string text) => screen.AddLabel(at, text);
 
     /// Sends an edit; shown at once, and taken back if the server refuses it (with a notice saying why).
-    public bool Submit(ICommand command)
-    {
-        if (screen.Session.Submit(command, out var why))
-            return true;
-        screen.Notice(why ?? "Refused");
-        return false;
-    }
+    public bool Submit(ICommand command) => screen.Submit(command);
 
     public void Notice(string text) => screen.Notice(text);
 }
