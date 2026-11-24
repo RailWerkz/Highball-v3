@@ -314,7 +314,9 @@ public sealed class EditorScreen : Screen, IWorldScreen
             foreach (var tool in _tools)
                 if (tool.Key is { } key && ImGui.IsKeyPressed(key, false))
                     Use(tool);
-            if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !_tool.Cancel(_context))
+            if (ImGui.IsKeyPressed(ImGuiKey.Backspace, false))
+                _tool.Cancel(_context);
+            if (ImGui.IsKeyPressed(ImGuiKey.Escape, false))
                 Game.Instance.Pop();
             if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Z))
                 Undo();
@@ -772,10 +774,10 @@ public sealed class EditorScreen : Screen, IWorldScreen
         draw.PopClipRect();
     }
 
-    /// 3D / 2D, floating at the top middle of the viewport.
+    ///  2D / 3D , floating at the top middle of the viewport.
     private void DrawViewSwitch(ImDrawListPtr draw)
     {
-        string[] labels = ["3D", "2D"];
+        string[] labels = ["2D", "3D"];
         var width = S(48f);
         var height = S(26f);
         var at = new float2((_viewport.Min.X + _viewport.Max.X) * 0.5f - width, _viewport.Min.Y + S(10f));
@@ -785,7 +787,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
         {
             var min = at + new float2(i * width, 0f);
             var max = min + new float2(width, height);
-            var on = (i == 0) == (_camera.View == EditorCamera.Mode.ThreeD);
+            var on = (i != 0) == (_camera.View == EditorCamera.Mode.ThreeD);
             var hovered = mouse.X >= min.X && mouse.X < max.X && mouse.Y >= min.Y && mouse.Y < max.Y;
             if (on || hovered)
                 draw.AddRectFilled(min, max, on ? Accent.WithAlpha(0.45f) : RaisedHover, S(4f));
