@@ -7,11 +7,11 @@ namespace Highball.World;
 /// normals, bare earth albedo and normals, cliff albedo and normals, then the grass, bare earth and cliff maps of ambient
 /// occlusion (red) and roughness (green), then desert mountain and beach albedo, normals and those maps, then grass and earth
 /// displacement, for blending them by height. The albedos are detail to multiply the land cover's colour by (the shader divides
-/// out each one's average), except the beach's, which is its own colour; the normals relief for the light. Then the ballast's
-/// three maps, and last the broad noise (BroadNoise).
+/// out each one's average), except the beach's, which is its own colour; the normals relief for the light. Last the broad noise
+/// (BroadNoise).
 public sealed class GroundTextures : IDisposable
 {
-    public const int Count = 21;
+    public const int Count = 18;
 
     /// How many of the noise's lattice cells the broad noise texture holds across before it repeats (terrain.frag's NoisePeriod).
     public const int NoisePeriod = 32;
@@ -40,21 +40,8 @@ public sealed class GroundTextures : IDisposable
         ]),
         Texture2D.LoadDds("Terrain/Grass/Grass_Displacement.dds", srgb: false, skip),
         Texture2D.LoadDds("Terrain/BareSand/BareSand_Displacement.dds", srgb: false, skip),
-        .. BallastMaps(), BroadNoise()];
+        BroadNoise()];
         Binding = new TextureBinding(_textures);
-    }
-
-    /// The ballast's rock (TrackMaterials' ballast texture: colour, normal, and the packed maps with its height), for the stones
-    /// run out over the ground beside the track.
-    private static Texture2D[] BallastMaps()
-    {
-        if (TrackMaterials.Decode(TrackMaterials.Current.TextureOf(TrackMaterials.Slot.Ballast), "1K") is { } d)
-            return [
-                Texture2D.FromPixels(d.Width, d.Height, d.Color, repeat: true, mipmaps: true, srgb: true, name: "ground.ballast.color"),
-                Texture2D.FromPixels(d.Width, d.Height, d.Normal, repeat: true, mipmaps: true, name: "ground.ballast.normal"),
-                Texture2D.FromPixels(d.Width, d.Height, d.Packed, repeat: true, mipmaps: true, name: "ground.ballast.packed"),
-            ];
-        return [Texture2D.Solid(new byte4(110, 105, 100, 255)), Texture2D.Solid(new byte4(128, 128, 255, 255)), Texture2D.Solid(new byte4(200, 230, 0, 128))];
     }
 
     /// fbm of value noise (noise.glsl's, five octaves, each half the size and half the weight of the last) that repeats every
