@@ -4,8 +4,7 @@ using RailWerkz.Vulkan;
 
 namespace Highball.Editor;
 
-/// The route's lines drawn on the ground, one mesh per cell near the camera: track laid by hand bright, mapped track
-/// (what's still to be laid) dim, roads grey, switches and diamonds marked. A cell's mesh is made again only when its cell
+/// Track laid by hand drawn on the ground, one mesh per cell near the camera. Map data (mapped track, roads) isn't drawn. A cell's mesh is made again only when its cell
 /// changed (cells are never changed in place, so a different object means an edit) or the ground under it arrived.
 ///
 /// Each line through its points as v2 kept them: what's drawn until the finished track (TrackWork) is ready; once it is, only the
@@ -42,10 +41,6 @@ public sealed class TrackLines : IDisposable
     private readonly Dictionary<CellKey, CellMesh> _meshes = [];
 
     public static readonly float4 Laid = new(1.00f, 0.62f, 0.12f, 2f);
-    public static readonly float4 Mapped = new(0.36f, 0.55f, 0.85f, 2f);
-    public static readonly float4 Road = new(0.30f, 0.30f, 0.32f, 1f);
-    public static readonly float4 SwitchMark = new(1.0f, 0.95f, 0.35f, 2f);
-    public static readonly float4 CrossingMark = new(0.95f, 0.35f, 0.85f, 2f);
     public static readonly float4 Picked = new(0.3f, 1.0f, 0.6f, 2f);
 
     public IEnumerable<(CellKey Key, Mesh Mesh)> Meshes => _meshes.Where(m => m.Value.Mesh is not null).Select(m => (m.Key, m.Value.Mesh!));
@@ -132,12 +127,13 @@ public sealed class TrackLines : IDisposable
 
         foreach (var way in cell.Ways.Values)
         {
-            if (built is not null && built(way.Id))
+            // Only track laid since the finished track was built; none till there's finished track.
+            if (built is null || !IsLaid(way) || built(way.Id))
                 continue;
             var count = Math.Min(way.Lat.Length, way.Lon.Length);
             if (count < 2)
                 continue;
-            var (color, width, lift) = Style(way);
+            var (color, width, lift) = (Laid, 3.2f, 0.45f);
             if (way.Id == picked)
                 (color, width) = (Picked, width + 1.5f);
 
@@ -175,37 +171,13 @@ public sealed class TrackLines : IDisposable
             }
         }
 
-        foreach (var node in built is not null ? [] : cell.Nodes.Values)
-        {
-            var p = route.Projection.Forward(new GeoPoint(node.Lat, node.Lon));
-            var centre = new float3((float)(p.East - ox), Ground(p.East, p.North) + 0.6f, (float)(-p.North - oz));
-            var crossing = node.Tags.TryGetValue("railway", out var kind) && kind == "railway_crossing";
-            var r = crossing ? 3.5f : 3f;
-            Quad(centre + new float3(0f, 0f, -r), centre + new float3(-r, 0f, 0f), centre + new float3(r, 0f, 0f), centre + new float3(0f, 0f, r), crossing ? CrossingMark : SwitchMark);
-        }
-
         if (indices.Count == 0)
             return (null, missing);
         return (Mesh.Create<EditorVertex>(vertices.ToArray(), EditorVertex.Layout, indices.ToArray()), missing);
     }
 
-    /// How a line's drawn: colour, width in metres, and how far above the ground.
-    public static (float4 Color, float Width, float Lift) Style(Way way)
-    {
-        if (way.Rail)
-            return way.Id < 0 || way.Tags.ContainsKey("highball:exact") ? (Laid, 3.2f, 0.45f) : (Mapped, 2.2f, 0.35f);
-
-        var lanes = way.Tags.TryGetValue("lanes", out var l) && int.TryParse(l, out var n) ? Math.Clamp(n, 1, 8) : 2;
-        var highway = way.Tags.GetValueOrDefault("highway", "");
-        var width = highway switch
-        {
-            "motorway" or "trunk" => 3.6f * Math.Max(lanes, 2),
-            "primary" or "secondary" => 3.4f * lanes,
-            "service" or "track" => 3.5f,
-            _ => 3.2f * lanes,
-        };
-        return (Road, width, 0.2f);
-    }
+    /// Track laid by hand (not map data).
+    public static bool IsLaid(Way way) => way.Rail && (way.Id < 0 || way.Tags.ContainsKey("highball:exact"));
 
     public void Dispose()
     {

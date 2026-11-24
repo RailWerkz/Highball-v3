@@ -122,17 +122,21 @@ public sealed class EditorScreen : Screen, IWorldScreen
         get
         {
             var m = ImGui.GetIO().MousePos;
-            return !Keyboard.PointerBlocked && m.X >= _viewport.Min.X && m.Y >= _viewport.Min.Y && m.X < _viewport.Max.X && m.Y < _viewport.Max.Y;
+            var onSwitch = m.X >= _switch.Min.X && m.Y >= _switch.Min.Y && m.X < _switch.Max.X && m.Y < _switch.Max.Y;
+            return !Keyboard.PointerBlocked && !onSwitch && m.X >= _viewport.Min.X && m.Y >= _viewport.Min.Y && m.X < _viewport.Max.X && m.Y < _viewport.Max.Y;
         }
     }
 
     public bool KeysFree => !Keyboard.KeysBlocked;
+
+    /// Where the 2D / 3D switch is on the screen (clicks there aren't the world's).
+    private (float2 Min, float2 Max) _switch;
     public float MetresPerPixel { get; private set; } = 1f;
 
-    /// Once there's finished track, a line it's built from shows only as what it became: none (a road, mapped rail it drops) and
-    /// it isn't there to pick. Lines laid since are drawn on the ground till they're built.
+    /// Whether a line's there to pick: track laid by hand, or what finished track was built from. Map data (mapped track, roads) isn't
+    /// shown, so it isn't picked.
     public bool Shown(Way way) =>
-        _track?.Built is not { } built || _shown is not { } store || built.FindWay(way.Id) is null || store.LinesOf(way.Id).Length > 0;
+        TrackLines.IsLaid(way) || (_track?.Built is { } built && _shown is { } store && built.FindWay(way.Id) is not null && store.LinesOf(way.Id).Length > 0);
 
     public long PickedWay
     {
@@ -786,7 +790,8 @@ public sealed class EditorScreen : Screen, IWorldScreen
         var width = S(48f);
         var height = S(26f);
         var at = new float2((_viewport.Min.X + _viewport.Max.X) * 0.5f - width, _viewport.Min.Y + S(10f));
-        draw.AddRectFilled(at - new float2(S(3f), S(3f)), at + new float2(width * 2f + S(3f), height + S(3f)), Surface, S(5f));
+        _switch = (at - new float2(S(3f), S(3f)), at + new float2(width * 2f + S(3f), height + S(3f)));
+        draw.AddRectFilled(_switch.Min, _switch.Max, Surface, S(5f));
         float2 mouse = ImGui.GetIO().MousePos;
         for (var i = 0; i < 2; i++)
         {
