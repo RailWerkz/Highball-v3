@@ -99,7 +99,27 @@ public sealed partial class TrackMeshes
     private readonly Dictionary<ChunkKey, List<PlacedAt>> _crossingsByChunk = [];
 
     /// The switch kit's parts, right and left hand (Tools/Blender/turnouts.py); none if the files aren't there.
-    private readonly Dictionary<int, Dictionary<string, Model.Part>> _kits = [];
+    private readonly Dictionary<int, Dictionary<string, Model.Part>> _kits;
+
+    /// The switch kits and the bridge kit, read once for every build (a rebuild round an edit makes its own TrackMeshes).
+    private static readonly Lazy<(Dictionary<int, Dictionary<string, Model.Part>>, Dictionary<string, Model.Part>?)> Kits = new(() =>
+    {
+        var kits = new Dictionary<int, Dictionary<string, Model.Part>>();
+        Dictionary<string, Model.Part>? bridge = null;
+        try
+        {
+            kits[1] = Model.LoadParts("Track/switch_kit_r.glb");
+            kits[-1] = Model.LoadParts("Track/switch_kit_l.glb");
+            if (File.Exists(RailWerkz.Core.IO.ContentPath.Model("Track/bridge_kit.glb")))
+                bridge = Model.LoadParts("Track/bridge_kit.glb");
+        }
+        catch (Exception e)
+        {
+            RailWerkz.Core.Logging.Log.Warn($"Track kits: {e.Message}; switches and bridges are built without their castings and parts");
+        }
+
+        return (kits, bridge);
+    });
 
     /// A grade crossing where it is (world metres), and its deck.
     private sealed record PlacedAt(CrossingObject Object, double X, double Z, CrossingDeck Deck);
@@ -128,18 +148,7 @@ public sealed partial class TrackMeshes
     {
         _lines = lines;
         _source = ground;
-        try
-        {
-            _kits[1] = Model.LoadParts("Track/switch_kit_r.glb");
-            _kits[-1] = Model.LoadParts("Track/switch_kit_l.glb");
-            if (File.Exists(RailWerkz.Core.IO.ContentPath.Model("Track/bridge_kit.glb")))
-                _bridgeKit = Model.LoadParts("Track/bridge_kit.glb");
-        }
-        catch (Exception e)
-        {
-            RailWerkz.Core.Logging.Log.Warn($"Track kits: {e.Message}; switches and bridges are built without their castings and parts");
-        }
-
+        (_kits, _bridgeKit) = Kits.Value;
         FindRuns();
         PlaceCrossings(crossings, projection);
     }
