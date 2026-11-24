@@ -29,7 +29,7 @@ public sealed unsafe class SkyLight : IDisposable
 
     /// v2's auto exposure aims the picture's measured brightness at this; a scene of the land in daylight measures about Measured.
     private const float MeasuredBrightness = 0.42f;
-    private const float Measured = 0.3f;
+    private const float Measured = 0.4f;
 
     private readonly double _latitude, _longitude, _gridNorth;
     private VkDescriptorPool _pool;
