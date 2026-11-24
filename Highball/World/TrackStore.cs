@@ -15,11 +15,11 @@ namespace Highball.World;
 public sealed class TrackStore : IDisposable
 {
     /// Goes up whenever what's built or how it's kept changes, so an older cache is built again.
-    public const int Version = 1;
+    public const int Version = 2;
 
     private const ulong Magic = 0x3156_4B43_5254_4248; // "HBTRCKV1"
 
-    private enum Kind : byte { Shaped, Detail, Chunk }
+    private enum Kind : byte { Shaped, Detail, Chunk, Line, WayLines }
 
     private readonly record struct Key(Kind Kind, int A, int B, int C);
 
@@ -74,6 +74,46 @@ public sealed class TrackStore : IDisposable
         Put(new Key(Kind.Chunk, key.X, key.Z, near ? 1 : 0), bytes.GetBuffer().AsSpan(0, (int)bytes.Length));
     }
 
+    /// A finished line's shape (plan and formation height at each point) and how wide its top is, for drawing it picked.
+    public void PutLine(NetworkLine line)
+    {
+        var n = line.X.Length;
+        var raw = new byte[8 + 8 + 4 + 4 + n * 12];
+        var (ox, oz) = (n > 0 ? line.X[0] : 0.0, n > 0 ? line.Z[0] : 0.0);
+        BitConverter.TryWriteBytes(raw.AsSpan(0), ox);
+        BitConverter.TryWriteBytes(raw.AsSpan(8), oz);
+        BitConverter.TryWriteBytes(raw.AsSpan(16), line.Rail ? line.BallastHalfTop : Math.Max(line.Width * 0.5f, 2f));
+        BitConverter.TryWriteBytes(raw.AsSpan(20), n);
+        var at = 24;
+        for (var i = 0; i < n; i++, at += 12)
+        {
+            BitConverter.TryWriteBytes(raw.AsSpan(at), (float)(line.X[i] - ox));
+            BitConverter.TryWriteBytes(raw.AsSpan(at + 4), (float)(line.Z[i] - oz));
+            BitConverter.TryWriteBytes(raw.AsSpan(at + 8), line.Y[i]);
+        }
+
+        Put(new Key(Kind.Line, line.Index, 0, 0), raw);
+    }
+
+    /// Which finished lines each way of the route became.
+    public void PutWayLines(Dictionary<long, int[]> map)
+    {
+        using var bytes = new MemoryStream();
+        using (var w = new BinaryWriter(bytes, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            w.Write(map.Count);
+            foreach (var (way, lines) in map)
+            {
+                w.Write(way);
+                w.Write(lines.Length);
+                foreach (var line in lines)
+                    w.Write(line);
+            }
+        }
+
+        Put(new Key(Kind.WayLines, 0, 0, 0), bytes.GetBuffer().AsSpan(0, (int)bytes.Length));
+    }
+
     private void Put(Key key, ReadOnlySpan<byte> raw)
     {
         using var packed = new MemoryStream();
@@ -114,6 +154,45 @@ public sealed class TrackStore : IDisposable
         var fades = BitConverter.ToInt32(bytes, at);
         at += 4;
         return new ChunkMesh(vertices, indices, fades, Take<TieInstance>(), Take<TieInstance>(), Take<int>(), Take<int>());
+    }
+
+    public readonly record struct LineShape(double OriginX, double OriginZ, float HalfWidth, float[] Points);
+
+    /// A finished line's shape (Points: x, z relative to the origin, then height, at each point).
+    public LineShape? Line(int index)
+    {
+        if (Read(new Key(Kind.Line, index, 0, 0)) is not { } raw)
+            return null;
+        var n = BitConverter.ToInt32(raw, 20);
+        return new LineShape(BitConverter.ToDouble(raw, 0), BitConverter.ToDouble(raw, 8), BitConverter.ToSingle(raw, 16),
+            MemoryMarshal.Cast<byte, float>(raw.AsSpan(24, n * 12)).ToArray());
+    }
+
+    private Dictionary<long, int[]>? _wayLines;
+
+    /// The finished lines a way became (read the first time it's asked).
+    public int[] LinesOf(long way)
+    {
+        if (_wayLines is null)
+        {
+            var map = new Dictionary<long, int[]>();
+            if (Read(new Key(Kind.WayLines, 0, 0, 0)) is { } raw)
+            {
+                using var r = new BinaryReader(new MemoryStream(raw));
+                for (var n = r.ReadInt32(); n > 0; n--)
+                {
+                    var id = r.ReadInt64();
+                    var lines = new int[r.ReadInt32()];
+                    for (var i = 0; i < lines.Length; i++)
+                        lines[i] = r.ReadInt32();
+                    map[id] = lines;
+                }
+            }
+
+            _wayLines = map;
+        }
+
+        return _wayLines.GetValueOrDefault(way) ?? [];
     }
 
     private byte[]? Read(Key key)

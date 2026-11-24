@@ -21,18 +21,12 @@ public abstract class EditorTool
     /// Its key, or null for none.
     public virtual Brutal.ImGuiApi.ImGuiKey? Key => null;
 
-    /// Keys and clicks it takes, shown along the bottom while it's in hand.
-    public virtual (string Key, string Action)[] Hints => [];
-
     public virtual void Enter(EditorContext editor) { }
 
     public virtual void Exit(EditorContext editor) { }
 
     /// Every frame it's in hand: the pointer, the keys. Changes go through editor.Submit.
     public virtual void Update(EditorContext editor) { }
-
-    /// Its panel in the inspector (ImGui).
-    public virtual void Panel(EditorContext editor) { }
 
     /// Esc: drops what's in progress. False when there was nothing to drop (the editor then does its own Esc).
     public virtual bool Cancel(EditorContext editor) => false;

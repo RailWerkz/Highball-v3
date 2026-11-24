@@ -275,6 +275,13 @@ public sealed class Game : IDisposable
 
     public void Quit() => _quit = true;
 
+    /// What a frame costs the CPU (everything but waiting for the GPU) and the GPU itself, in milliseconds, smoothed.
+    public float CpuMs { get; private set; }
+    public float GpuMs { get; private set; }
+
+    private static readonly object FrameSpan = new();
+    private readonly System.Diagnostics.Stopwatch _frameClock = new();
+
     private bool _cursorCaptured;
 
     private void SetCursorCaptured(bool captured)
@@ -293,6 +300,7 @@ public sealed class Game : IDisposable
         while (!_quit && !_window.ShouldClose)
         {
             Glfw.PollEvents();
+            _frameClock.Restart();
             MouseInput.BeginFrame();
             TrackWindow();
             Time.Tick();
@@ -350,15 +358,23 @@ public sealed class Game : IDisposable
             ImGui.Render();
             Keyboard.EndFrame();
 
+            var cpu = _frameClock.Elapsed.TotalMilliseconds;
             if (Gpu.BeginFrame(size))
             {
+                _frameClock.Restart();
+                var span = GpuTimers.Begin(Gpu.Cmd, FrameSpan);
                 (top as IWorldScreen)?.RenderWorld(Gpu.Cmd, size.X, size.Y);
                 Gpu.BeginPresentPass(new float4(Style.Background.R, Style.Background.G, Style.Background.B, 1f));
                 _vulkanBackend.RenderDrawData(ImGui.GetDrawData(), Gpu.Cmd);
                 Gpu.EndPresentPass();
+                GpuTimers.End(Gpu.Cmd, span);
+                cpu += _frameClock.Elapsed.TotalMilliseconds;
+                GpuTimers.Drain((_, ms) => GpuMs += (ms - GpuMs) * 0.1f);
                 DevArgs.AfterRender(this, Time.Now);
                 Gpu.EndFrame();
             }
+
+            CpuMs += ((float)cpu - CpuMs) * 0.1f;
 
             // Changes can queue more changes (a screen pushing another as it enters); run until there are none.
             while (_deferred.Count > 0)

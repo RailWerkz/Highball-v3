@@ -12,7 +12,6 @@ public sealed class LookTool : EditorTool
     public override string Group => "Look";
     public override ImGuiKey? Key => ImGuiKey._1;
     public override ToolIcon Icon => ToolIcon.Look;
-    public override (string Key, string Action)[] Hints => [("CLICK", "Pick a line"), ("ESC", "Let go")];
 
     private Way? _hovered;
 
@@ -78,44 +77,4 @@ public sealed class LookTool : EditorTool
         return Math.Sqrt(ex * ex + ey * ey);
     }
 
-    public override void Panel(EditorContext editor)
-    {
-        var picked = editor.PickedWay != 0 ? editor.Route.FindWay(editor.PickedWay) : null;
-        var shown = picked ?? _hovered;
-        if (shown is null)
-            return;
-
-        ImGui.SeparatorText(Describe(shown));
-        ImGui.Separator();
-        var length = 0.0;
-        var count = Math.Min(shown.Lat.Length, shown.Lon.Length);
-        for (var k = 1; k < count; k++)
-        {
-            var a = editor.Route.Projection.Forward(new GeoPoint(shown.Lat[k - 1], shown.Lon[k - 1]));
-            var b = editor.Route.Projection.Forward(new GeoPoint(shown.Lat[k], shown.Lon[k]));
-            length += Math.Sqrt((b.East - a.East) * (b.East - a.East) + (b.North - a.North) * (b.North - a.North));
-        }
-
-        var c = CultureInfo.InvariantCulture;
-        ImGui.Text(string.Create(c, $"Id {shown.Id}"));
-        ImGui.Text(string.Create(c, $"{count} points, {length:0} m ({length / 1609.344:0.00} mi)"));
-        if (editor.Route.AllSwitchSizes.Where(s => shown.Nodes.Contains(s.Key)).ToList() is { Count: > 0 } switches)
-            ImGui.Text($"Switches sized: {string.Join(", ", switches.Select(s => s.Value == 0 ? "as mapped" : $"No. {s.Value}"))}");
-        if (shown.Tags.Count > 0)
-        {
-            ImGui.Spacing();
-            foreach (var (key, value) in shown.Tags)
-                ImGui.Text($"{key} = {value}");
-        }
-    }
-
-    public static string Describe(Way way)
-    {
-        var name = way.Tags.GetValueOrDefault("name") ?? way.Tags.GetValueOrDefault("ref");
-        var kind = way.Rail
-            ? way.Id < 0 || way.Tags.ContainsKey("highball:exact") ? "Track laid by hand" : "Mapped track (not laid yet)"
-            : $"Road ({way.Tags.GetValueOrDefault("highway", "road")})";
-        var service = way.Tags.GetValueOrDefault("service") ?? way.Tags.GetValueOrDefault("usage");
-        return string.Join(" · ", new[] { kind, service, name }.Where(s => !string.IsNullOrEmpty(s)));
-    }
 }

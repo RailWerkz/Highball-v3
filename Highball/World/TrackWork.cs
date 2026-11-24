@@ -38,6 +38,31 @@ public sealed class TrackWork
         Task.Run(Run);
     }
 
+    /// Which finished lines each way became: those through two or more of its nodes (or both, for a way of two), so the
+    /// lines it only touches at a junction aren't counted.
+    private Dictionary<long, int[]> WayLines(NetworkLines lines)
+    {
+        var byNode = new Dictionary<long, List<int>>();
+        foreach (var line in lines.Lines)
+            foreach (var (node, _) in line.Nodes)
+                (byNode.TryGetValue(node, out var list) ? list : byNode[node] = []).Add(line.Index);
+
+        var map = new Dictionary<long, int[]>();
+        foreach (var way in _route.AllWays)
+        {
+            var counts = new Dictionary<int, int>();
+            foreach (var node in way.Nodes.Distinct())
+                if (byNode.TryGetValue(node, out var on))
+                    foreach (var line in on)
+                        counts[line] = counts.GetValueOrDefault(line) + 1;
+            var found = counts.Where(c => c.Value >= Math.Min(2, way.Nodes.Length)).Select(c => c.Key).ToArray();
+            if (found.Length > 0)
+                map[way.Id] = found;
+        }
+
+        return map;
+    }
+
     private void Run()
     {
         try
@@ -97,6 +122,9 @@ public sealed class TrackWork
         var rest = raw.Tiles.Where(t => store.Coarse(t) is null).ToArray();
         Parallel.ForEach(rest, t => store.PutCoarse(t, GroundSource.Coarsen(raw.Load(t), samples)));
         store.Details = build.Lines.DetailRegions;
+        foreach (var line in build.Lines.Lines)
+            store.PutLine(line);
+        store.PutWayLines(WayLines(build.Lines));
         var shaped = clock.Elapsed.TotalSeconds;
         _store = store;
 

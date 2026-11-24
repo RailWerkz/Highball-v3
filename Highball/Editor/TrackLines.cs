@@ -53,6 +53,14 @@ public sealed class TrackLines : IDisposable
     /// Brings the meshes up to date with the route round the camera. At most a few made a frame, nearest first.
     public void Update(RouteState route, GroundSource terrain, double east, double north, long picked)
     {
+        // The finished track's there: it's drawn instead, and what's picked is tinted over it.
+        if (_pickedOnly)
+        {
+            foreach (var key in _meshes.Keys.ToList())
+                Drop(key);
+            return;
+        }
+
         var size = route.Info.CellSize;
         var near = route.Cells.Values.Where(c => !c.Key.IsLoose && Distance(c.Key, size, east, north) <= Reach).ToDictionary(c => c.Key);
 

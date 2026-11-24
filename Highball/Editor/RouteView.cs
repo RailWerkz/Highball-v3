@@ -51,7 +51,7 @@ public sealed unsafe class RouteView : IDisposable
     private readonly SkyLight _sky;
     private readonly GroundTextures _ground = new();
     private readonly VkPipelineLayout _editorLayout, _lineLayout, _partLayout, _terrainLayout, _skyLayout;
-    private readonly VkPipeline _editor, _line, _lineFade, _part, _terrain, _skyPipeline;
+    private readonly VkPipeline _editor, _tint, _line, _lineFade, _part, _terrain, _skyPipeline;
     private ImTextureRef _image;
     private int _imageVersion = -1;
 
@@ -74,10 +74,17 @@ public sealed unsafe class RouteView : IDisposable
         using var terrainFrag = Shader.Load("terrain.frag");
         using var fullscreen = Shader.Load("fullscreen.vert");
         using var skyFrag = Shader.Load("sky.frag");
+        using var tintFrag = Shader.Load("tint.frag");
 
         _editor = Pipelines.Create(new PipelineDesc
         {
             Vertex = editorVert, Fragment = editorFrag, Layout = _editorLayout, Attributes = EditorVertex.Layout, Stride = EditorVertex.Stride, Cull = VkCullModeFlags.None,
+        });
+        // The picked thing's tint: over what's there, seen through, writing no depth.
+        _tint = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = editorVert, Fragment = tintFrag, Layout = _editorLayout, Attributes = EditorVertex.Layout, Stride = EditorVertex.Stride,
+            Cull = VkCullModeFlags.None, Blend = true, DepthWrite = false,
         });
         _terrain = Pipelines.Create(new PipelineDesc
         {
@@ -187,8 +194,19 @@ public sealed unsafe class RouteView : IDisposable
         cmd.PushConstants(_skyLayout, Stages, 0, MemoryMarshal.AsBytes(new ReadOnlySpan<SkyPush>(ref skyPush)));
         cmd.Draw(3, 1, 0, 0);
 
+        if (Selection is { Mesh: { } picked } selection)
+        {
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _tint);
+            editor.Offset = new float4((float)(selection.OriginX - cx), (float)-cy, (float)(selection.OriginZ - cz), 0.0004f);
+            cmd.PushConstants(_editorLayout, Stages, 0, MemoryMarshal.AsBytes(new ReadOnlySpan<EditorPush>(ref editor)));
+            picked.Draw(cmd);
+        }
+
         _target.End(cmd);
     }
+
+    /// What's picked, drawn tinted over the track (world metres: x east, z south; its origin's height is 0).
+    public SelectionMesh? Selection { get; set; }
 
     /// Puts the frame at the back of the screen, in the viewport.
     public void Show(ImDrawListPtr draw, float2 min, float2 max)
@@ -210,7 +228,7 @@ public sealed unsafe class RouteView : IDisposable
     {
         if (_imageVersion >= 0)
             Game.Instance.RemoveTexture(_image);
-        foreach (var pipeline in (VkPipeline[])[_editor, _line, _lineFade, _part, _terrain, _skyPipeline])
+        foreach (var pipeline in (VkPipeline[])[_editor, _tint, _line, _lineFade, _part, _terrain, _skyPipeline])
             Pipelines.Destroy(pipeline, default);
         foreach (var layout in (VkPipelineLayout[])[_editorLayout, _lineLayout, _partLayout, _terrainLayout, _skyLayout])
             Pipelines.Destroy(default, layout);
@@ -218,3 +236,6 @@ public sealed unsafe class RouteView : IDisposable
         _target.Dispose();
     }
 }
+
+/// The picked thing's tint as a mesh, and where its origin is in world metres.
+public sealed record SelectionMesh(Mesh? Mesh, double OriginX, double OriginZ);
