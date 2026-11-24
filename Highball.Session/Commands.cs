@@ -49,6 +49,7 @@ public static class Commands
         Add<Route.AddWay>();
         Add<Route.RemoveWay>();
         Add<Route.RestoreWay>();
+        Add<Route.SetTrack>();
     }
 
     private static readonly Dictionary<ushort, Type> Types = [];

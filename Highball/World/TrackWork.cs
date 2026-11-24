@@ -43,6 +43,11 @@ public sealed class TrackWork
     /// The route the track shown (Store) is built from.
     public RouteState? Built => _built;
 
+    /// The finished track's centre lines (made again after each build).
+    public CentreLines? Centres => _centres;
+
+    private volatile CentreLines? _centres;
+
     /// Where the camera is (world metres, x east, z south): the chunks nearest it are built first.
     public (double X, double Z) Focus { get; set; }
 
@@ -124,6 +129,7 @@ public sealed class TrackWork
         var opened = clock.ElapsedMilliseconds;
         _status = "Reading the track's lines";
         _solved = cached.Print();
+        _centres = CentreLines.Of(_solved, from);
         _status = "";
         Log.Info($"Track: read from {path} in {opened} ms ({cached.ChunkKeys.Count} chunks, {cached.Details.Count} detail regions), its lines in " +
                  $"{clock.ElapsedMilliseconds - opened} ms ({_solved.Lines.Count} lines, {_solved.Lines.Values.Sum(l => l.Count)} points)" +
@@ -195,6 +201,7 @@ public sealed class TrackWork
 
         store.PutRoute(target, _built);
         _built = target;
+        _centres = CentreLines.Of(_solved!, target);
         _changes.Enqueue(new Change([.. local.Tiles], [.. gone, .. regions], chunks, since));
         var saving = clock.ElapsedMilliseconds;
         _status = "Saving track";
@@ -302,6 +309,7 @@ public sealed class TrackWork
         _status = "Building track: saving";
         var path = TrackStore.PathFor(_folder);
         store.Save(path, route.Hash());
+        _centres = CentreLines.Of(solved, route);
         (_solved, _built, _store, _detailsDone) = (solved, route, store, true);
         Log.Info($"Track: built in {clock.Elapsed.TotalSeconds:0.0} s ({string.Join(", ", stages)}; ground shaped {shaped:0.0} s; " +
                  $"{keys.Count} chunks {chunked:0.0} s; {store.Details.Count} detail regions {detailed:0.0} s), saved to {path}, {store.Bytes / 1048576} MB");

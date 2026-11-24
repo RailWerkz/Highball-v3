@@ -161,6 +161,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
             AddWay add => new RemoveWay(add.Way.Id),
             RestoreWay restore => new RemoveWay(restore.Way.Id),
             RemoveWay remove when Session.View.Route.FindWay(remove.WayId) is { } way => new RestoreWay(way),
+            SetTrack set => set.Undo(Session.View.Route),
             _ => (ICommand?)null,
         };
         if (!Session.Submit(command, out var why))
@@ -603,14 +604,63 @@ public sealed class EditorScreen : Screen, IWorldScreen
             ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(8f), S(6f)));
             var stay = true;
             if (ImGui.Begin(open.Name, ref stay, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking))
+            {
                 foreach (var tool in open.Tools)
                     if (ToolRow(tool))
                         Use(tool);
+                if (_tool is PrefabsTool prefabs && open.Tools.Contains(_tool))
+                    PrefabsPanel(prefabs);
+            }
+
             ImGui.End();
             ImGui.PopStyleVar(4);
             if (!stay)
                 _open = null;
         }
+    }
+
+    /// Under the tools, what prefab's laid: the kind, then which of it (a switch's size, and its side).
+    private void PrefabsPanel(PrefabsTool prefabs)
+    {
+        var width = S(176f);
+        ImGui.Dummy(new float2(width, S(4f)));
+        float2 line = ImGui.GetCursorScreenPos();
+        ImGui.GetWindowDrawList().AddLine(line, line + new float2(width, 0f), Stroke, S(1f));
+        ImGui.Dummy(new float2(width, S(6f)));
+
+        Chip("Switch", true, width);
+        ImGui.Dummy(new float2(width, S(2f)));
+        var perRow = 3;
+        var chip = (width - S(4f) * (perRow - 1)) / perRow;
+        for (var i = 0; i < PrefabsTool.Sizes.Length; i++)
+        {
+            if (i % perRow != 0)
+                ImGui.SameLine(0f, S(4f));
+            if (Chip($"No. {PrefabsTool.Sizes[i]}", prefabs.Size == PrefabsTool.Sizes[i], chip))
+                prefabs.Size = PrefabsTool.Sizes[i];
+        }
+
+        ImGui.Dummy(new float2(width, S(2f)));
+        var half = (width - S(4f)) / 2f;
+        if (Chip("Left", !prefabs.Right, half))
+            prefabs.Right = false;
+        ImGui.SameLine(0f, S(4f));
+        if (Chip("Right", prefabs.Right, half))
+            prefabs.Right = true;
+    }
+
+    /// A small choice button, lit when it's the one chosen.
+    private bool Chip(string label, bool on, float width)
+    {
+        var pressed = ImGui.InvisibleButton($"##chip{label}", new float2(width, S(26f)), ImGuiButtonFlags.None);
+        var hovered = ImGui.IsItemHovered();
+        float2 min = ImGui.GetItemRectMin(), max = ImGui.GetItemRectMax();
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(min, max, on ? Accent.WithAlpha(0.28f) : hovered ? RaisedHover : Raised, S(4f));
+        if (on)
+            draw.AddRect(min, max, Accent.WithAlpha(0.7f), S(4f), ImDrawFlags.None, S(1f));
+        Canvas.Text(draw, Medium, S(13f), new float2((min.X + max.X) * 0.5f, min.Y + S(6f)), on || hovered ? Text : TextDim, label, Align.Center);
+        return pressed;
     }
 
     /// A tool in a group's window: its icon, its name, and its key on the right; the one in hand marked with a bar.
@@ -760,6 +810,25 @@ public sealed class EditorScreen : Screen, IWorldScreen
     private void DrawPreviews(ImDrawListPtr draw)
     {
         draw.PushClipRect(_viewport.Min, _viewport.Max, false);
+        if (_tool.Group == "Track" && _track?.Centres is { } centres)
+        {
+            // The finished track's centre lines within a mile, to see what a tool will snap onto.
+            const double reach = 1609.344;
+            var color = Rgba.White.WithAlpha(0.7f);
+            foreach (var run in centres.Near(_camera.X, _camera.Z, reach))
+            {
+                float2? last = null;
+                foreach (var (x, y, z) in run)
+                {
+                    var (dx, dz) = (x - _camera.X, z - _camera.Z);
+                    var here = dx * dx + dz * dz <= reach * reach ? ToScreen(x, y + 0.3, z) : null;
+                    if (last is { } a && here is { } b)
+                        draw.AddLine(a, b, color, S(2f));
+                    last = here;
+                }
+            }
+        }
+
         if (_showEnds.Show)
         {
             // Loose ends near the camera: a ring each, the one taken filled.
