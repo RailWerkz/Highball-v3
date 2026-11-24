@@ -1,3 +1,4 @@
+using Brutal.ImGuiApi;
 using System.Globalization;
 using Brutal.StbApi;
 using RailWerkz.Core.Logging;
@@ -13,10 +14,15 @@ namespace Highball.App;
 ///   --validation          Vulkan's validation layers
 ///   --open SCREEN         after the splash: main, settings, credits, multiplayer, host, join or editor
 ///   --name NAME / --server ADDRESS / --port N   for host and join (not saved)
+///   --tool NAME           the editor starts with this tool in hand
+///   --click SECONDS X Y   a left click at that place on the window, that long after starting
 /// With --quit the settings are only read, never saved, so test runs leave the player's alone.
 public static class DevArgs
 {
     private static readonly List<(double At, string Path)> Shots = [];
+    private static readonly List<(double At, float X, float Y)> Clicks = [];
+
+    public static string? Tool { get; private set; }
     private static double _quitAt = double.MaxValue;
 
     public static bool SkipSplash { get; private set; }
@@ -81,6 +87,13 @@ public static class DevArgs
                     Pick = (double.Parse(args[i + 1], culture), double.Parse(args[i + 2], culture));
                     i += 2;
                     break;
+                case "--tool" when i + 1 < args.Length:
+                    Tool = args[++i];
+                    break;
+                case "--click" when i + 3 < args.Length:
+                    Clicks.Add((double.Parse(args[i + 1], culture), float.Parse(args[i + 2], culture), float.Parse(args[i + 3], culture)));
+                    i += 3;
+                    break;
                 case "--port" when i + 1 < args.Length:
                     Port = int.Parse(args[++i], culture);
                     break;
@@ -110,6 +123,18 @@ public static class DevArgs
                 Log.Info($"Screenshot: {path}");
             });
             break;
+        }
+
+        for (var i = Clicks.Count - 1; i >= 0; i--)
+        {
+            if (Clicks[i].At > now)
+                continue;
+            var io = Brutal.ImGuiApi.ImGui.GetIO();
+            io.AddMousePosEvent(Clicks[i].X, Clicks[i].Y);
+            io.AddMouseButtonEvent(0, true);
+            io.AddMouseButtonEvent(0, false);
+            Log.Info($"Click: {Clicks[i].X}, {Clicks[i].Y}");
+            Clicks.RemoveAt(i);
         }
 
         if (now > _quitAt)

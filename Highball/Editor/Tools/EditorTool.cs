@@ -60,6 +60,12 @@ public sealed class EditorContext(EditorScreen screen)
         set => screen.PickedWay = value;
     }
 
+    /// A line on the ground drawn over the world this frame (what a tool's about to lay).
+    public void Preview(RoutePoint from, RoutePoint to) => screen.AddPreview(from, to);
+
+    /// A short label by a place on the ground this frame (a length while laying).
+    public void Label(RoutePoint at, string text) => screen.AddLabel(at, text);
+
     /// Sends an edit; shown at once, and taken back if the server refuses it (with a notice saying why).
     public bool Submit(ICommand command)
     {
@@ -72,11 +78,15 @@ public sealed class EditorContext(EditorScreen screen)
     public void Notice(string text) => screen.Notice(text);
 }
 
+/// A button on the tool rail: one tool, or a group of them opened beside the rail.
+public sealed record ToolGroup(string Name, ToolIcon Icon, EditorTool[] Tools);
+
 public static class EditorTools
 {
-    /// Every tool, in rail order. A new tool: its class, and a line here.
-    public static EditorTool[] All() =>
+    /// The rail, top to bottom. A new tool: its class, and its place here.
+    public static ToolGroup[] Rail() =>
     [
-        new LookTool(),
+        new("Look", ToolIcon.Look, [new LookTool()]),
+        new("Track", ToolIcon.Track, [new StraightTool()]),
     ];
 }

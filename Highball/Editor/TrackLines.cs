@@ -28,6 +28,7 @@ public sealed class TrackLines : IDisposable
     }
 
     private bool _pickedOnly;
+    private Func<long, bool>? _built;
 
     private sealed class CellMesh
     {
@@ -51,31 +52,26 @@ public sealed class TrackLines : IDisposable
     public int CellsDrawn => _meshes.Count(m => m.Value.Mesh is not null);
 
     /// Brings the meshes up to date with the route round the camera. At most a few made a frame, nearest first.
-    public void Update(RouteState route, GroundSource terrain, double east, double north, long picked)
+    /// built: whether a way's in the finished track (null: there's no finished track yet). Once there is, only ways that aren't
+    /// (laid since) are drawn here.
+    public void Update(RouteState route, GroundSource terrain, double east, double north, long picked, Func<long, bool>? built = null)
     {
-        // The finished track's there: it's drawn instead, and what's picked is tinted over it.
-        if (_pickedOnly)
-        {
-            foreach (var key in _meshes.Keys.ToList())
-                Drop(key);
-            return;
-        }
-
+        _built = built;
         var size = route.Info.CellSize;
         var near = route.Cells.Values.Where(c => !c.Key.IsLoose && Distance(c.Key, size, east, north) <= Reach).ToDictionary(c => c.Key);
 
         foreach (var key in _meshes.Keys.Where(k => !near.ContainsKey(k)).ToList())
             Drop(key);
 
-        var built = 0;
+        var made = 0;
         foreach (var cell in near.Values.OrderBy(c => Distance(c.Key, size, east, north)))
         {
             if (_meshes.TryGetValue(cell.Key, out var have) && ReferenceEquals(have.Cell, cell) && !(have.MissingGround && have.TerrainVersion != terrain.Version) && !_pickChanged)
                 continue;
-            if (built++ >= 8)
+            if (made++ >= 8)
                 break;
             Drop(cell.Key);
-            var (mesh, missing) = Build(route, cell, terrain, picked, _pickedOnly);
+            var (mesh, missing) = Build(route, cell, terrain, picked, _pickedOnly ? _built : null);
             _meshes[cell.Key] = new CellMesh { Cell = cell, TerrainVersion = terrain.Version, MissingGround = missing, Mesh = mesh };
         }
 
@@ -103,7 +99,7 @@ public sealed class TrackLines : IDisposable
     /// The cell's origin in world metres (its south-west corner: x east, z south).
     public static (double X, double Z) Origin(CellKey key, double size) => (key.I * size, -key.J * size);
 
-    private static (Mesh?, bool MissingGround) Build(RouteState route, RouteCell cell, GroundSource terrain, long picked, bool pickedOnly)
+    private static (Mesh?, bool MissingGround) Build(RouteState route, RouteCell cell, GroundSource terrain, long picked, Func<long, bool>? built)
     {
         var size = route.Info.CellSize;
         var (ox, oz) = Origin(cell.Key, size);
@@ -135,7 +131,7 @@ public sealed class TrackLines : IDisposable
 
         foreach (var way in cell.Ways.Values)
         {
-            if (pickedOnly && way.Id != picked)
+            if (built is not null && built(way.Id))
                 continue;
             var count = Math.Min(way.Lat.Length, way.Lon.Length);
             if (count < 2)
@@ -164,7 +160,7 @@ public sealed class TrackLines : IDisposable
             }
         }
 
-        foreach (var node in pickedOnly ? [] : cell.Nodes.Values)
+        foreach (var node in built is not null ? [] : cell.Nodes.Values)
         {
             var p = route.Projection.Forward(new GeoPoint(node.Lat, node.Lon));
             var centre = new float3((float)(p.East - ox), Ground(p.East, p.North) + 0.6f, (float)(-p.North - oz));

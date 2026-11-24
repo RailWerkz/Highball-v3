@@ -46,6 +46,7 @@ public static class Commands
         Add<PlayerJoined>();
         Add<PlayerLeft>();
         Add<SetRouteTitle>();
+        Add<Route.AddWay>();
     }
 
     private static readonly Dictionary<ushort, Type> Types = [];

@@ -19,7 +19,19 @@ namespace Highball.Editor;
 /// built here is what multiplayer gets.
 public sealed class EditorScreen : Screen, IWorldScreen
 {
-    private readonly EditorTool[] _tools = EditorTools.All();
+    private readonly ToolGroup[] _rail = EditorTools.Rail();
+    private readonly EditorTool[] _tools;
+
+    /// The group whose tools are open beside the rail, if any.
+    private ToolGroup? _open;
+
+    /// What tools ask drawn over the world this frame.
+    private readonly List<(RoutePoint From, RoutePoint To)> _previews = [];
+    private readonly List<(RoutePoint At, string Text)> _labels = [];
+
+    public void AddPreview(RoutePoint from, RoutePoint to) => _previews.Add((from, to));
+
+    public void AddLabel(RoutePoint at, string text) => _labels.Add((at, text));
     private EditorTool _tool;
     private EditorContext _context = null!;
 
@@ -32,6 +44,9 @@ public sealed class EditorScreen : Screen, IWorldScreen
     private TrackChunks? _chunks;
     private readonly TrackLines _lines = new();
     private bool _placedCamera;
+
+    /// The route's next id when the finished track was built: anything with an id from below it was laid since.
+    private long _builtNextId;
 
 
     /// The viewport: the dockspace's middle, where the world shows (screen pixels).
@@ -50,7 +65,11 @@ public sealed class EditorScreen : Screen, IWorldScreen
     private double _noticeAt = -10.0;
     private long _pickedWay;
 
-    public EditorScreen() => _tool = _tools[0];
+    public EditorScreen()
+    {
+        _tools = [.. _rail.SelectMany(g => g.Tools)];
+        _tool = _tools[0];
+    }
 
     public override bool EditorTheme => true;
 
@@ -96,6 +115,8 @@ public sealed class EditorScreen : Screen, IWorldScreen
         _context = new EditorContext(this);
         Session.Rejected += OnRejected;
         _tool.Enter(_context);
+        if (DevArgs.Tool is { } wanted && _tools.FirstOrDefault(t => t.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase)) is { } tool)
+            Use(tool);
     }
 
     public override void Exit()
@@ -133,6 +154,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
         _view = new RouteView(_sky);
         PlaceCamera(route);
         _track = new TrackWork(Routes.World, route.Clone(), (_camera.X, _camera.Z));
+        _builtNextId = route.Info.NextId;
     }
 
     /// First time the route's there: over the track laid by hand (the laid point nearest the middle of it all), else the
@@ -226,6 +248,8 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
         FindPointer(mouse, pointerFree);
         UpdateWorld(route);
+        _previews.Clear();
+        _labels.Clear();
         _tool.Update(_context);
     }
 
@@ -244,7 +268,9 @@ public sealed class EditorScreen : Screen, IWorldScreen
             _terrain!.DetailsArrived();
         _ground!.Update(_camera.X, _camera.Y, _camera.Z);
         _chunks?.Update(_camera.X, _camera.Z);
-        _lines.Update(route, _terrain!, _camera.X, -_camera.Z, _pickedWay);
+        // Laid since the finished track was built: ids below the route's next id as it was then.
+        var builtBelow = _builtNextId;
+        _lines.Update(route, _terrain!, _camera.X, -_camera.Z, _pickedWay, _track.Store is not null ? id => id > builtBelow : null);
 
         // The picked line's tint, once the finished track's there to lay it over.
         var built = _track.Store;
@@ -267,6 +293,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     private void Use(EditorTool tool)
     {
+        _open = _rail.First(g => g.Tools.Contains(tool)) is { Tools.Length: > 1 } or { Name: "Track" } ? _rail.First(g => g.Tools.Contains(tool)) : null;
         if (tool == _tool)
             return;
         _tool.Exit(_context);
@@ -355,6 +382,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
             DrawContent();
         ImGui.PopStyleVar();
 
+        DrawPreviews(draw);
         DrawViewSwitch(draw);
         DrawStatus(size, statusHeight, session);
         DrawNotice(draw);
@@ -426,7 +454,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
         : _chunks?.Loading == true ? "Loading meshes"
         : "";
 
-    /// The tools, a column of small buttons down the left edge.
+    /// The tools, a column of small buttons down the left edge; a group's tools open in a column beside it.
     private void DrawRail(float top, float height)
     {
         ImGui.SetNextWindowPos(new float2(0f, top));
@@ -435,23 +463,59 @@ public sealed class EditorScreen : Screen, IWorldScreen
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(6f), S(6f)));
         ImGui.Begin("##rail", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking);
         ImGui.PopStyleVar();
-        var draw = ImGui.GetWindowDrawList();
-        var button = RailWidth - S(12f);
-        foreach (var tool in _tools)
+        float? openAt = null;
+        foreach (var group in _rail)
         {
-            var on = tool == _tool;
-            ImGui.PushStyleColor(ImGuiCol.Button, on ? Accent.WithAlpha(0.35f).Float4 : new float4(0f, 0f, 0f, 0f));
-            if (ImGui.Button($"##{tool.Name}", new float2(button, button)))
-                Use(tool);
-            ImGui.PopStyleColor();
-            float2 min = ImGui.GetItemRectMin(), max = ImGui.GetItemRectMax();
-            ToolIcons.Draw(draw, tool.Icon, (min + max) * 0.5f, button * 0.3f, on ? Text : TextDim, S(1.5f));
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(tool.Key is { } key ? $"{tool.Name} ({KeyName(key)})" : tool.Name);
+            var on = group.Tools.Contains(_tool);
+            if (IconButton(group.Name, group.Icon, on || _open == group, group.Tools.Length == 1 && group.Tools[0].Key is { } key ? $"{group.Name} ({KeyName(key)})" : group.Name))
+            {
+                if (group.Tools.Length == 1 && group.Name != "Track")
+                    Use(group.Tools[0]);
+                else
+                    _open = _open == group ? null : group;
+            }
+
+            if (_open == group)
+                openAt = ImGui.GetItemRectMin().Y;
         }
 
         ImGui.End();
         ImGui.PopStyleColor();
+
+        if (_open is { } open && openAt is { } y)
+        {
+            ImGui.SetNextWindowPos(new float2(RailWidth, y - S(6f)));
+            ImGui.SetNextWindowSize(new float2(RailWidth, S(6f) * 2f + open.Tools.Length * (RailWidth - S(12f) + ImGui.GetStyle().ItemSpacing.Y) - ImGui.GetStyle().ItemSpacing.Y));
+            ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.Float4);
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(6f), S(6f)));
+            ImGui.Begin("##flyout", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking);
+            ImGui.PopStyleVar();
+            foreach (var tool in open.Tools)
+                if (IconButton(tool.Name, tool.Icon, tool == _tool, tool.Key is { } key ? $"{tool.Name} ({KeyName(key)})" : tool.Name))
+                    Use(tool);
+            ImGui.End();
+            ImGui.PopStyleColor();
+        }
+    }
+
+    private bool IconButton(string id, ToolIcon icon, bool on, string tip)
+    {
+        var size = RailWidth - S(12f);
+        ImGui.PushStyleColor(ImGuiCol.Button, on ? Accent.WithAlpha(0.35f).Float4 : new float4(0f, 0f, 0f, 0f));
+        var pressed = ImGui.Button($"##{id}", new float2(size, size));
+        ImGui.PopStyleColor();
+        float2 min = ImGui.GetItemRectMin(), max = ImGui.GetItemRectMax();
+        ToolIcons.Draw(ImGui.GetWindowDrawList(), icon, (min + max) * 0.5f, size * 0.3f, on ? Text : TextDim, S(1.5f));
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(6f)));
+            ImGui.BeginTooltip();
+            ImGui.Text(tip);
+            ImGui.EndTooltip();
+            ImGui.PopStyleVar();
+        }
+
+        return pressed;
     }
 
     /// The dockspace right of the tools, between the menu bar and the status bar, its middle kept clear for the viewport.
@@ -540,6 +604,57 @@ public sealed class EditorScreen : Screen, IWorldScreen
     }
 
     private static string KeyName(ImGuiKey key) => key.ToString().TrimStart('_');
+
+    /// Where a place on the world (metres: x east, y up, z south) lands on the screen, or null behind the camera.
+    private float2? ToScreen(double x, double y, double z)
+    {
+        var size = ViewportSize;
+        var m = _camera.ViewProjection(size.X / size.Y);
+        var (rx, ry, rz) = ((float)(x - _camera.X), (float)(y - _camera.Y), (float)(z - _camera.Z));
+        var cx = rx * m.M11 + ry * m.M21 + rz * m.M31 + m.M41;
+        var cy = rx * m.M12 + ry * m.M22 + rz * m.M32 + m.M42;
+        var cw = rx * m.M14 + ry * m.M24 + rz * m.M34 + m.M44;
+        if (cw <= 0.01f)
+            return null;
+        return new float2(_viewport.Min.X + (cx / cw * 0.5f + 0.5f) * size.X, _viewport.Min.Y + (0.5f - cy / cw * 0.5f) * size.Y);
+    }
+
+    private float2? ToScreen(RoutePoint p) => ToScreen(p.East, Ground(p.East, -p.North) + 0.6, -p.North);
+
+    /// What the tool in hand is about to lay: lines on the ground, followed over its rises and falls, and their labels.
+    private void DrawPreviews(ImDrawListPtr draw)
+    {
+        draw.PushClipRect(_viewport.Min, _viewport.Max, false);
+        foreach (var (from, to) in _previews)
+        {
+            var (dx, dy) = (to.East - from.East, to.North - from.North);
+            var steps = Math.Clamp((int)(Math.Sqrt(dx * dx + dy * dy) / 10.0), 1, 200);
+            float2? last = null;
+            for (var i = 0; i <= steps; i++)
+            {
+                var t = i / (double)steps;
+                var here = ToScreen(new RoutePoint(from.East + dx * t, from.North + dy * t));
+                if (last is { } a && here is { } b)
+                    draw.AddLine(a, b, Accent, S(3f));
+                last = here;
+            }
+
+            foreach (var end in new[] { from, to })
+                if (ToScreen(end) is { } at)
+                    draw.AddCircleFilled(at, S(5f), Accent);
+        }
+
+        foreach (var (at, text) in _labels)
+            if (ToScreen(at) is { } p)
+            {
+                var size = ImGui.CalcTextSize(text);
+                var min = p + new float2(S(14f), -size.Y - S(10f));
+                draw.AddRectFilled(min - new float2(S(6f), S(3f)), min + size + new float2(S(6f), S(3f)), Chrome.WithAlpha(0.9f), S(3f));
+                draw.AddText(min, Text, text);
+            }
+
+        draw.PopClipRect();
+    }
 
     /// 3D / 2D, floating at the top middle of the viewport.
     private void DrawViewSwitch(ImDrawListPtr draw)

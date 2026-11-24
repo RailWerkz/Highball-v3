@@ -108,3 +108,54 @@ public sealed class RouteTests
         rig.AssertAgree();
     }
 }
+
+public sealed class TrackCommandTests
+{
+    [Fact]
+    public void LayingStraightTrackReachesEveryPlayer()
+    {
+        var route = RouteTests.Sample();
+        var rig = new Rig(new LinkConditions(Latency: 0.1, Jitter: 0.05, Loss: 0.2, Seed: 5), new SessionState { Route = route });
+        var a = rig.Join("Ann");
+        var b = rig.Join("Bob");
+        rig.Run(2.0);
+
+        var from = a.View.Route.Projection.Forward(new GeoPoint(42.381, -83.489));
+        var to = new RoutePoint(from.East + 300, from.North + 40);
+        var lay = AddWay.Straight(a.View.Route, from, to);
+        Assert.True(a.Submit(lay, out var why), why);
+        Assert.NotNull(a.View.Route.FindWay(lay.Way.Id));
+        rig.Run(2.0);
+
+        var laid = b.Confirmed.Route.FindWay(lay.Way.Id);
+        Assert.NotNull(laid);
+        Assert.True(laid!.Rail);
+        Assert.Equal(lay.Way.Lat, laid.Lat);
+        Assert.True(b.Confirmed.Route.Info.NextId < lay.Way.Nodes.Min());
+        rig.AssertAgree();
+    }
+
+    [Fact]
+    public void TwoPlayersLayingAtOnceBothGetTrackWithoutSharingIds()
+    {
+        var rig = new Rig(new LinkConditions(Latency: 0.15, Jitter: 0.1, Seed: 9), new SessionState { Route = RouteTests.Sample() });
+        var a = rig.Join("Ann");
+        var b = rig.Join("Bob");
+        rig.Run(2.0);
+
+        var p = a.View.Route.Projection.Forward(new GeoPoint(42.381, -83.489));
+        var refused = 0;
+        a.Rejected += (_, _) => refused++;
+        b.Rejected += (_, _) => refused++;
+        // Both take the same next id; the server takes the first and refuses the other, who lays it again with a fresh one.
+        Assert.True(a.Submit(AddWay.Straight(a.View.Route, p, new RoutePoint(p.East + 100, p.North)), out _));
+        Assert.True(b.Submit(AddWay.Straight(b.View.Route, p, new RoutePoint(p.East, p.North + 100)), out _));
+        rig.Run(2.0);
+        Assert.Equal(1, refused);
+        var loser = a.PendingCount == 0 && b.Confirmed.Route.AllWays.Count(w => w.Id < 0) == RouteTests.Sample().AllWays.Count(w => w.Id < 0) + 1 ? b : a;
+        Assert.True(loser.Submit(AddWay.Straight(loser.View.Route, p, new RoutePoint(p.East - 100, p.North)), out _));
+        rig.Run(2.0);
+        Assert.Equal(RouteTests.Sample().AllWays.Count(w => w.Id < 0) + 2, a.Confirmed.Route.AllWays.Count(w => w.Id < 0));
+        rig.AssertAgree();
+    }
+}
