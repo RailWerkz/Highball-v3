@@ -101,7 +101,8 @@ public sealed class TrackWork
         var clock = Stopwatch.StartNew();
         var route = _wanted;
         var path = TrackStore.PathFor(_folder);
-        if (TrackStore.Open(path, route.Hash()) is not { } cached)
+        // (A cache of another route, which the editor doesn't save yet, is built round what differs, from the route it holds.)
+        if (TrackStore.Open(path) is not { } cached || (cached.Hash == route.Hash() ? route : cached.Route()) is not { } from)
         {
             BuildWhole(route, clock);
             return;
@@ -110,13 +111,14 @@ public sealed class TrackWork
         foreach (var (owner, number) in cached.Surfaces)
             SurfaceTextures.Use(owner, number);
         _detailsDone = true;
-        (_store, _built) = (cached, route);
+        (_store, _built) = (cached, from);
         var opened = clock.ElapsedMilliseconds;
         _status = "Reading the track's lines";
         _solved = cached.Print();
         _status = "";
         Log.Info($"Track: read from {path} in {opened} ms ({cached.ChunkKeys.Count} chunks, {cached.Details.Count} detail regions), its lines in " +
-                 $"{clock.ElapsedMilliseconds - opened} ms ({_solved.Lines.Count} lines, {_solved.Lines.Values.Sum(l => l.Count)} points)");
+                 $"{clock.ElapsedMilliseconds - opened} ms ({_solved.Lines.Count} lines, {_solved.Lines.Values.Sum(l => l.Count)} points)" +
+                 (ReferenceEquals(from, route) ? "" : "; built from another route, rebuilt round what differs"));
     }
 
     /// Built round what's changed since the track was last built; whole again if that reaches too far.
@@ -155,6 +157,7 @@ public sealed class TrackWork
 
         // The chunks, as the window's lines make them, on the ground as it is now.
         var meshes = new TrackMeshes(local.Build.Lines, new ShapedGround(_raw, store), Crossings(target), target.Projection);
+        var laidOut = clock.ElapsedMilliseconds;
         var made = meshes.Chunks.Where(k => local.Chunks.Contains((k.X, k.Z))).ToHashSet();
         var chunks = local.Chunks.Select(c => new TrackMeshes.ChunkKey(c.X, c.Z)).ToList();
         Parallel.ForEach(chunks, key =>
@@ -181,13 +184,14 @@ public sealed class TrackWork
         store.PutThings(_solved!);
         store.PutWayLines(_solved!.WayLines(target.AllWays));
 
+        store.PutRoute(target, _built);
         _built = target;
         _changes.Enqueue(new Change([.. local.Tiles], [.. gone, .. regions], chunks, since));
         var saving = clock.ElapsedMilliseconds;
         _status = "Saving track";
         store.SaveChanges(TrackStore.PathFor(_folder), target.Hash());
         Log.Info($"Track: rebuilt round the edit in {saving} ms (lines {solve}, ground {ground - solve} over {local.Tiles.Count} tiles, {regions.Count} detail regions " +
-                 $"{details - ground}, {chunks.Count} chunks {meshed - details}, print {saving - meshed}), saved in {clock.ElapsedMilliseconds - saving} ms; {local.Summary}");
+                 $"{details - ground}, {chunks.Count} chunks {meshed - details} (laid out {laidOut - details}), print {saving - meshed}), saved in {clock.ElapsedMilliseconds - saving} ms; {local.Summary}");
         _status = "";
 
         if (Check)
@@ -237,6 +241,7 @@ public sealed class TrackWork
             store.PutLine(line);
         store.PutThings(solved);
         store.PutWayLines(solved.WayLines(route.AllWays));
+        store.PutRoute(route, null);
         var shaped = clock.Elapsed.TotalSeconds;
         if (first)
             (_store, _built) = (store, route);

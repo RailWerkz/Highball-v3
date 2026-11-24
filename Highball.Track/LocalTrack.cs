@@ -246,7 +246,7 @@ public sealed class LocalTrack
             var (a, b) = (before.Cells.GetValueOrDefault(key), after.Cells.GetValueOrDefault(key));
             if (ReferenceEquals(a, b))
                 continue;
-            if (!Rest(a).AsSpan().SequenceEqual(Rest(b)))
+            if (!Rest(key, a).AsSpan().SequenceEqual(Rest(key, b)))
                 return null;
             var (wa, wb) = (a?.Ways ?? new Dictionary<long, Way>(), b?.Ways ?? new Dictionary<long, Way>());
             foreach (var (id, way) in wa)
@@ -259,7 +259,9 @@ public sealed class LocalTrack
 
         return edited;
 
-        static byte[] Rest(RouteCell? c) => c is null ? [] : new RouteCell(c.Key, [], c.Nodes.Values, c.SwitchSizes, c.SwitchCurves, c.Shapes.Values, c.Items, c.TerrainEdits).Bytes;
+        // (All but its ways; a cell that isn't there, as one with nothing in it.)
+        static byte[] Rest(CellKey key, RouteCell? c) =>
+            new RouteCell(key, [], c?.Nodes.Values ?? [], c?.SwitchSizes ?? new Dictionary<long, int>(), c?.SwitchCurves ?? new Dictionary<long, float>(), c?.Shapes.Values ?? [], c?.Items ?? [], c?.TerrainEdits ?? []).Bytes;
     }
 
     private static bool Same(Way a, Way b)

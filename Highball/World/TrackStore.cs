@@ -2,17 +2,18 @@ using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using RailWerkz.Network;
 
 namespace Highball.World;
 
 /// What the track build makes that's drawn, kept: the ground shaped to carry the track (every tile's coarse heights, and the shaped
 /// tiles' change from the ground as built, at every sample), the ground round the bridge ends shaped finer (DetailRegions), each
 /// chunk's meshes (TrackMeshes), which paved surfaces the crossings are laid with, and the finished track's print (TrackPrint: each
-/// line's shape, for drawing it picked and for rebuilding round an edit). Everything but the coarse heights is held compressed, and
+/// line's shape, for drawing it picked and for rebuilding round an edit), and the route it's all built from. Everything but the coarse heights is held compressed, and
 /// read (out of memory, or out of the cache file) only when it's asked for, on any thread.
 ///
-/// Kept in the route's Cache/Track.bin with the route's hash and Version, and read back on a later open of the same route (Open): the
-/// entries, then their index, which the header points to. A rebuild round an edit adds the entries it changed to the end with a new
+/// Kept in the route's Cache/Track.bin with the route's hash and Version, and read back on a later open (Open; of another route, it's
+/// rebuilt round what differs, from the route it holds): the entries, then their index, which the header points to. A rebuild round an edit adds the entries it changed to the end with a new
 /// index after them (SaveChanges); the file's written again whole once more of it is old than kept.
 public sealed class TrackStore : IDisposable
 {
@@ -22,7 +23,7 @@ public sealed class TrackStore : IDisposable
     private const ulong Magic = 0x3356_4B43_5254_4248; // "HBTRCKV3"
     private const int HeaderLength = 8 + 4 + 8 + 8 + 4;
 
-    private enum Kind : byte { Shaped, Detail, Chunk, Line, WayLines, Coarse, Things }
+    private enum Kind : byte { Shaped, Detail, Chunk, Line, WayLines, Coarse, Things, Cell, Info }
 
     private readonly record struct Key(Kind Kind, int A, int B, int C);
 
@@ -123,6 +124,29 @@ public sealed class TrackStore : IDisposable
 
     /// The print's things (TrackPrint.Things).
     public void PutThings(TrackPrint print) => Put(new Key(Kind.Things, 0, 0, 0), print.WriteThings());
+
+    /// The route it's built from: its facts, and the cells that aren't those of had (the route it was built from before), by key.
+    public void PutRoute(RouteState route, RouteState? had)
+    {
+        var w = new NetWriter().Reset();
+        route.Info.Write(w);
+        Put(new Key(Kind.Info, 0, 0, 0), w.Span);
+        foreach (var (key, cell) in route.Cells)
+            if (!ReferenceEquals(had?.Cells.GetValueOrDefault(key), cell))
+                Put(new Key(Kind.Cell, key.I, key.J, 0), cell.Bytes);
+        foreach (var key in had?.Cells.Keys.Where(k => !route.Cells.ContainsKey(k)) ?? [])
+            Remove(new Key(Kind.Cell, key.I, key.J, 0));
+    }
+
+    /// The route it's built from, read back.
+    public RouteState? Route()
+    {
+        if (Read(new Key(Kind.Info, 0, 0, 0)) is not { } info)
+            return null;
+        var r = NetReader.Raw(info);
+        var cells = _entries.Keys.Where(k => k.Kind == Kind.Cell).Select(k => RouteCell.Decode(Read(k))).ToList();
+        return new RouteState(RouteInfo.Read(ref r), cells);
+    }
 
     private void Put(Key key, ReadOnlySpan<byte> raw)
     {
@@ -361,6 +385,7 @@ public sealed class TrackStore : IDisposable
         BitConverter.TryWriteBytes(header.AsSpan(28), (int)head.Length);
         RandomAccess.Write(file, header, 0);
         RandomAccess.FlushToDisk(file);
+        Hash = routeHash;
     }
 
     /// The route's hash and the index's place and length, if the file's this Version's.
@@ -372,15 +397,18 @@ public sealed class TrackStore : IDisposable
         return (BitConverter.ToUInt64(header, 12), BitConverter.ToInt64(header, 20), BitConverter.ToInt32(header, 28));
     }
 
-    /// The cache at path, if it's there and was made from a route with this hash by this Version; null otherwise.
-    public static TrackStore? Open(string path, ulong routeHash)
+    /// The hash of the route it's built from, as last saved.
+    public ulong Hash { get; private set; }
+
+    /// The cache at path, if it's there and was made by this Version; null otherwise.
+    public static TrackStore? Open(string path)
     {
         if (!File.Exists(path))
             return null;
         var file = OpenFile(path);
         try
         {
-            if (ReadHeader(file) is not { } header || header.Hash != routeHash)
+            if (ReadHeader(file) is not { } header)
             {
                 file.Dispose();
                 return null;
@@ -388,7 +416,7 @@ public sealed class TrackStore : IDisposable
 
             var headBytes = new byte[header.HeadLength];
             RandomAccess.Read(file, headBytes, header.HeadAt);
-            var store = new TrackStore { _file = file };
+            var store = new TrackStore { _file = file, Hash = header.Hash };
             store._files.Add(file);
             using var h = new BinaryReader(new ZLibStream(new MemoryStream(headBytes), CompressionMode.Decompress));
             for (var count = h.ReadInt32(); count > 0; count--)
