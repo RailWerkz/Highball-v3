@@ -1,6 +1,5 @@
 using Brutal.ImGuiApi;
 using Highball.App;
-using Highball.Session;
 using RailWerkz.Core.Audio;
 using RailWerkz.UI;
 using RailWerkz.UI.Anim;
@@ -21,8 +20,6 @@ public sealed class SplashScreen : Screen
     private double _enteredAt;
     private bool _leaving;
 
-    private LocalSession? _check;
-    private double _checkStart;
 
     public override void Enter()
     {
@@ -48,46 +45,9 @@ public sealed class SplashScreen : Screen
                 var world = Highball.Session.Route.RouteFiles.Exists(Routes.World) ? " (World among them)" : "";
                 return new(Startup.Status.Ok, $"{routes.Count} found{world}");
             }),
-            new("Session", CheckSession, Patience: 5.0),
         ]);
     }
 
-    /// Starts a local server, joins it, renames its route and waits for the server to confirm it and its checksum to
-    /// agree: the whole multiplayer path, on this machine, before the menu opens.
-    private Startup.Result CheckSession(bool last)
-    {
-        if (_check is null)
-        {
-            _check = LocalSession.Start("Startup check", new SessionState { RouteTitle = "Check" });
-            _checkStart = Tween.Now;
-        }
-
-        var client = _check.Client;
-        client.Update();
-
-        if (client.State is SessionClient.Phase.Refused or SessionClient.Phase.Disconnected)
-            return Finish(new(Startup.Status.Fail, client.Reason ?? "Closed"));
-
-        if (client.Joined && client.Confirmed.RouteTitle == "Check")
-            client.Submit(new SetRouteTitle("Checked"), out _);
-
-        if (client.Joined && client.Confirmed.RouteTitle == "Checked" && client.ChecksumsMatched > 0)
-        {
-            var ms = (Tween.Now - _checkStart) * 1000.0;
-            return Finish(new(Startup.Status.Ok, $"Protocol {Protocol.Version}, server answered in {ms:0} ms"));
-        }
-
-        return last ? Finish(new(Startup.Status.Fail, "The local server didn't answer")) : new(Startup.Status.Wait, string.Empty);
-    }
-
-    private Startup.Result Finish(Startup.Result result)
-    {
-        _check?.Dispose();
-        _check = null;
-        return result;
-    }
-
-    public override void Exit() => _check?.Dispose();
 
     public override void Update(float dt)
     {

@@ -31,6 +31,13 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     public void AddPreview(RoutePoint from, RoutePoint to) => _previews.Add((from, to));
 
+    private readonly List<IReadOnlyList<RoutePoint>> _paths = [];
+    private readonly List<(RoutePoint From, RoutePoint To)> _guides = [];
+
+    public void AddPath(IReadOnlyList<RoutePoint> points) => _paths.Add(points);
+
+    public void AddGuide(RoutePoint from, RoutePoint to) => _guides.Add((from, to));
+
     private RouteState? _endsFor;
     private List<TrackEnd> _ends = [];
     private (bool Show, TrackEnd? Marked, TrackEnd? Also) _showEnds;
@@ -337,6 +344,8 @@ public sealed class EditorScreen : Screen, IWorldScreen
         FindPointer(mouse, pointerFree);
         UpdateWorld(route);
         _previews.Clear();
+        _paths.Clear();
+        _guides.Clear();
         _labels.Clear();
         _showEnds = default;
         _tool.Update(_context);
@@ -408,6 +417,8 @@ public sealed class EditorScreen : Screen, IWorldScreen
         _open = _rail.First(g => g.Tools.Contains(tool)) is { Tools.Length: > 1 } or { Name: "Track" } ? _rail.First(g => g.Tools.Contains(tool)) : null;
         if (tool == _tool)
             return;
+        if (!Laying.Lays(tool))
+            Laying.Current.Clear();
         _tool.Exit(_context);
         _tool = tool;
         _tool.Enter(_context);
@@ -814,7 +825,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
         {
             // The finished track's centre lines within a mile, to see what a tool will snap onto.
             const double reach = 1609.344;
-            var color = Rgba.White.WithAlpha(0.7f);
+            var color = Rgba.Hex(0x3DDC84, 0.8f);
             foreach (var run in centres.Near(_camera.X, _camera.Z, reach))
             {
                 float2? last = null;
@@ -862,6 +873,39 @@ public sealed class EditorScreen : Screen, IWorldScreen
             foreach (var end in new[] { from, to })
                 if (ToScreen(end) is { } at)
                     draw.AddCircleFilled(at, S(5f), Accent);
+        }
+
+        // A tool's path: one line through its points, followed over the ground, dotted at its ends.
+        foreach (var path in _paths)
+        {
+            float2? last = null;
+            foreach (var point in path)
+            {
+                var here = ToScreen(point);
+                if (last is { } a && here is { } b)
+                    draw.AddLine(a, b, Accent, S(3f));
+                last = here;
+            }
+
+            foreach (var end in (ReadOnlySpan<RoutePoint>)[path[0], path[^1]])
+                if (ToScreen(end) is { } at)
+                    draw.AddCircleFilled(at, S(5f), Accent);
+        }
+
+        // Guides: which way laid track will run on.
+        foreach (var (from, to) in _guides)
+        {
+            var (dx, dy) = (to.East - from.East, to.North - from.North);
+            var steps = Math.Clamp((int)(Math.Sqrt(dx * dx + dy * dy) / 10.0), 1, 200);
+            float2? last = null;
+            for (var i = 0; i <= steps; i++)
+            {
+                var t = i / (double)steps;
+                var here = ToScreen(new RoutePoint(from.East + dx * t, from.North + dy * t));
+                if (last is { } a && here is { } b)
+                    draw.AddLine(a, b, Rgba.Hex(0x4D8DFF), S(2f));
+                last = here;
+            }
         }
 
         foreach (var (at, text) in _labels)

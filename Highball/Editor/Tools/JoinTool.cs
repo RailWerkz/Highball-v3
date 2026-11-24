@@ -11,7 +11,7 @@ public sealed class JoinTool : EditorTool
     public override string Name => "Join";
     public override string Group => "Track";
     public override ToolIcon Icon => ToolIcon.Join;
-    public override ImGuiKey? Key => ImGuiKey._3;
+    public override ImGuiKey? Key => ImGuiKey._4;
 
     /// How far back along each track its heading and curvature are read from, metres.
     private const double Sample = 60.0;

@@ -75,6 +75,12 @@ public sealed class EditorContext(EditorScreen screen)
     /// A line on the ground drawn over the world this frame (what a tool's about to lay).
     public void Preview(RoutePoint from, RoutePoint to) => screen.AddPreview(from, to);
 
+    /// A line through points on the ground drawn this frame (what a tool's about to lay), dotted only at its ends.
+    public void Path(IReadOnlyList<RoutePoint> points) => screen.AddPath(points);
+
+    /// A blue guide line on the ground this frame (which way laid track will run on).
+    public void Guide(RoutePoint from, RoutePoint to) => screen.AddGuide(from, to);
+
     /// A short label by a place on the ground this frame (a length while laying).
     public void Label(RoutePoint at, string text) => screen.AddLabel(at, text);
 
@@ -93,6 +99,6 @@ public static class EditorTools
     public static ToolGroup[] Rail() =>
     [
         new("Look", ToolIcon.Look, [new LookTool()]),
-        new("Track", ToolIcon.Track, [new StraightTool(), new JoinTool(), new PrefabsTool()]),
+        new("Track", ToolIcon.Track, [new StraightTool(), new CurveTool(), new JoinTool(), new PrefabsTool()]),
     ];
 }

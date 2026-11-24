@@ -12,7 +12,7 @@ public sealed class PrefabsTool : EditorTool
     public override string Name => "Prefabs";
     public override string Group => "Track";
     public override ToolIcon Icon => ToolIcon.Pieces;
-    public override ImGuiKey? Key => ImGuiKey._4;
+    public override ImGuiKey? Key => ImGuiKey._5;
 
     /// The switch sizes there are (frog numbers).
     public static readonly int[] Sizes = [.. TurnoutSizes.Sizes.Select(s => s.Number)];
