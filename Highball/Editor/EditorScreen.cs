@@ -621,6 +621,8 @@ public sealed class EditorScreen : Screen, IWorldScreen
                         Use(tool);
                 if (_tool is PrefabsTool prefabs && open.Tools.Contains(_tool))
                     PrefabsPanel(prefabs);
+                if (_tool is SidingTool siding && open.Tools.Contains(_tool))
+                    SidingPanel(siding);
             }
 
             ImGui.End();
@@ -639,7 +641,12 @@ public sealed class EditorScreen : Screen, IWorldScreen
         ImGui.GetWindowDrawList().AddLine(line, line + new float2(width, 0f), Stroke, S(1f));
         ImGui.Dummy(new float2(width, S(6f)));
 
-        Chip("Switch", true, width);
+        var kind = (width - S(4f)) / 2f;
+        if (Chip("Switch", !prefabs.Crossover, kind))
+            prefabs.Crossover = false;
+        ImGui.SameLine(0f, S(4f));
+        if (Chip("Crossover", prefabs.Crossover, kind))
+            prefabs.Crossover = true;
         ImGui.Dummy(new float2(width, S(2f)));
         var perRow = 3;
         var chip = (width - S(4f) * (perRow - 1)) / perRow;
@@ -660,6 +667,46 @@ public sealed class EditorScreen : Screen, IWorldScreen
             prefabs.Right = true;
     }
 
+    /// Under the tools, what siding's laid: passing or stub, its switches' size, and its side.
+    private void SidingPanel(SidingTool siding)
+    {
+        var width = S(176f);
+        ImGui.Dummy(new float2(width, S(4f)));
+        float2 line = ImGui.GetCursorScreenPos();
+        ImGui.GetWindowDrawList().AddLine(line, line + new float2(width, 0f), Stroke, S(1f));
+        ImGui.Dummy(new float2(width, S(6f)));
+
+        var half = (width - S(4f)) / 2f;
+        if (Chip("Passing", !siding.Stub, half))
+            siding.Stub = false;
+        ImGui.SameLine(0f, S(4f));
+        if (Chip("Stub", siding.Stub, half))
+            siding.Stub = true;
+        ImGui.Dummy(new float2(width, S(2f)));
+        var chip = (width - S(4f) * 2) / 3;
+        for (var i = 0; i < PrefabsTool.Sizes.Length; i++)
+        {
+            if (i % 3 != 0)
+                ImGui.SameLine(0f, S(4f));
+            if (Chip($"No. {PrefabsTool.Sizes[i]}##siding", siding.Size == PrefabsTool.Sizes[i], chip))
+                siding.Size = PrefabsTool.Sizes[i];
+        }
+
+        ImGui.Dummy(new float2(width, S(2f)));
+        if (Chip("Left##siding", !siding.Right, half))
+            siding.Right = false;
+        ImGui.SameLine(0f, S(4f));
+        if (Chip("Right##siding", siding.Right, half))
+            siding.Right = true;
+
+        // How far off the track, in tenths of a metre.
+        ImGui.Dummy(new float2(width, S(2f)));
+        ImGui.SetNextItemWidth(width);
+        var spacing = siding.Spacing;
+        if (ImGui.SliderFloat("##sidingspacing", ref spacing, SidingTool.MinSpacing, SidingTool.MaxSpacing, "%.1f m apart", ImGuiSliderFlags.AlwaysClamp))
+            siding.Spacing = MathF.Round(spacing * 10f) / 10f;
+    }
+
     /// A small choice button, lit when it's the one chosen.
     private bool Chip(string label, bool on, float width)
     {
@@ -670,7 +717,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
         draw.AddRectFilled(min, max, on ? Accent.WithAlpha(0.28f) : hovered ? RaisedHover : Raised, S(4f));
         if (on)
             draw.AddRect(min, max, Accent.WithAlpha(0.7f), S(4f), ImDrawFlags.None, S(1f));
-        Canvas.Text(draw, Medium, S(13f), new float2((min.X + max.X) * 0.5f, min.Y + S(6f)), on || hovered ? Text : TextDim, label, Align.Center);
+        Canvas.Text(draw, Medium, S(13f), new float2((min.X + max.X) * 0.5f, min.Y + S(6f)), on || hovered ? Text : TextDim, label.Split("##")[0], Align.Center);
         return pressed;
     }
 

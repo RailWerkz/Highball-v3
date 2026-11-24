@@ -129,7 +129,7 @@ public static class CrossoverFitting
             return (p.East, p.North);
         }
 
-        var nextId = Math.Min(-1_000_000_000L, ways.Values.SelectMany(w => w.Nodes).DefaultIfEmpty(0).Min() - 1);
+        var fresh = new NodeIds();
         var done = new HashSet<long>();
         var links = new HashSet<long>();
 
@@ -271,9 +271,10 @@ public static class CrossoverFitting
             // Slide both switch points to the design's, and draw the crossover between them.
             var total = Length(number2, spacing);
             var start = (X: f.Item1 + u.X * (middle - total / 2), Z: f.Item2 + u.Z * (middle - total / 2));
-            var atA = Move(a, u, middle - total / 2, ways, ref nextId, projection);
+            fresh.From(first, last);
+            var atA = Move(a, u, middle - total / 2, ways, fresh, projection);
             // (Read again: the two tracks may share a way, which the first move just changed.)
-            var atB = Move(TrackAt(ways.At(last).Where(Usable), last, mine, P) ?? b, u, middle + total / 2 - along, ways, ref nextId, projection);
+            var atB = Move(TrackAt(ways.At(last).Where(Usable), last, mine, P) ?? b, u, middle + total / 2 - along, ways, fresh, projection);
 
             var designEnd = (X: start.X + u.X * total + n.X * spacing, Z: start.Z + u.Z * total + n.Z * spacing);
             var lat = new List<double>();
@@ -292,7 +293,7 @@ public static class CrossoverFitting
                 var g = projection.Inverse(new RoutePoint(x, z));
                 lat.Add(g.Lat);
                 lon.Add(g.Lon);
-                nodes.Add(k == 0 ? first : k == steps ? last : nextId--);
+                nodes.Add(k == 0 ? first : k == steps ? last : fresh.Next());
             }
 
             // The crossover becomes its first way, redrawn (first switch to last); the rest of its ways go.
@@ -544,13 +545,14 @@ public static class CrossoverFitting
                     return false;
             }
 
-            var moved = Move(track, u, distance, ways, ref nextId, projection);
+            fresh.From(at, next);
+            var moved = Move(track, u, distance, ways, fresh, projection);
             var ids = other.Way.Nodes[0] == next ? other.Way.Nodes.AsEnumerable() : other.Way.Nodes.Reverse();
             var nodes = new[] { next }.Concat(ids.Skip(other.Points.Count - kept.Count)).ToList();
             var geo = new[] { moved }.Concat(kept.Select(q => (q.X, q.Z))).ToList();
             if (joinAt is { } join)
             {
-                nodes.Insert(1, nextId--);
+                nodes.Insert(1, fresh.Next());
                 geo.Insert(1, join);
             }
 
@@ -738,9 +740,29 @@ public static class CrossoverFitting
         return null;
     }
 
+    /// New nodes' ids for what fitting makes, each from the junctions it's made between and how many it's made there before: the
+    /// same however much of the route's built (a count across the whole route made a crossover's ids, and so the names of the
+    /// lines through it, depend on every crossover fitted before it anywhere). Far below any id a route has.
+    private sealed class NodeIds
+    {
+        private long _a, _b;
+        private int _made;
+
+        public void From(long a, long b) => (_a, _b, _made) = (a, b, 0);
+
+        public long Next()
+        {
+            var hash = new StableHash();
+            hash.Add(_a);
+            hash.Add(_b);
+            hash.Add(_made++);
+            return -(1L << 52) - (long)(hash.Value & ((1UL << 51) - 1));
+        }
+    }
+
     /// Moves a track's switch node along it by distance: the old point stays (under a new id, so the shape is kept),
     /// the node goes in at the new point, and where the track is two ways, they now meet there. Returns where it went.
-    private static (double X, double Z) Move(Track t, (double X, double Z) u, double distance, WayTable ways, ref long nextId,
+    private static (double X, double Z) Move(Track t, (double X, double Z) u, double distance, WayTable ways, NodeIds fresh,
         RouteProjection projection)
     {
         if (Math.Abs(distance) < 0.05 || Slide(t, u, distance) is not { } slid)
@@ -748,7 +770,7 @@ public static class CrossoverFitting
 
         var node = t.Points[t.Index].Node;
         var run = t.Points.ToList();
-        run[t.Index] = (nextId--, run[t.Index].X, run[t.Index].Z);
+        run[t.Index] = (fresh.Next(), run[t.Index].X, run[t.Index].Z);
         run.Insert(slid.After + 1, (node, slid.At.X, slid.At.Z));
         var cut = slid.After + 1;
 

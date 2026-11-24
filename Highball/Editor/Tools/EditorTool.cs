@@ -99,6 +99,6 @@ public static class EditorTools
     public static ToolGroup[] Rail() =>
     [
         new("Look", ToolIcon.Look, [new LookTool()]),
-        new("Track", ToolIcon.Track, [new StraightTool(), new CurveTool(), new JoinTool(), new PrefabsTool()]),
+        new("Track", ToolIcon.Track, [new StraightTool(), new CurveTool(), new JoinTool(), new SidingTool(), new PrefabsTool()]),
     ];
 }

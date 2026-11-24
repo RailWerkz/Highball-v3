@@ -151,13 +151,13 @@ public sealed class LocalTrack
         Cover(window, chunks, chunkSize, Checked + Context);
         var grid = Grid.Of(solved);
         var grow = Grow;
+        int? wrongBefore = null;
 
         for (var round = 1; round <= MostRounds; round++)
         {
             if (window.Count > MostSquares)
             {
-                log?.Invoke($"Local track: the window's grown to {window.Count} squares; the whole route's built");
-                return null;
+                return Whole(solved, after, tiles, chunkSize, clock, $"the window's grown to {window.Count} squares", log);
             }
 
             var (wasWays, nowWays) = (was.Ways(window), now.Ways(window));
@@ -172,34 +172,7 @@ public sealed class LocalTrack
 
             // What the edit changed: every point the two builds differ at, every thing in one and not the other.
             places.Clear();
-            var (gone, changed) = (new List<long>(), new List<long>());
-            foreach (var (name, a) in p0.Lines)
-                if (!p1.Lines.ContainsKey(name))
-                {
-                    gone.Add(name);
-                    AddPoints(places, a, null);
-                }
-
-            foreach (var (name, b) in p1.Lines)
-            {
-                if (!p0.Lines.TryGetValue(name, out var a) || a.Count != b.Count)
-                {
-                    changed.Add(name);
-                    AddPoints(places, b, null);
-                    if (a is not null)
-                        AddPoints(places, a, null);
-                    continue;
-                }
-
-                if (a.Hash.AsSpan().SequenceEqual(b.Hash))
-                    continue;
-                changed.Add(name);
-                AddPoints(places, a, b);
-                AddPoints(places, b, a);
-            }
-
-            foreach (var thing in p0.Things.Values.Where(t => !p1.Things.ContainsKey(t.Text)).Concat(p1.Things.Values.Where(t => !p0.Things.ContainsKey(t.Text))))
-                AddBox(places, thing.X0, thing.Z0, thing.X1, thing.Z1);
+            var (gone, changed) = Diff(p0, p1, places);
 
             chunks = ChunksRound(places, chunkSize);
             string Said() => $"round {round}: window {window.Count} squares ({wasWays.Count}/{nowWays.Count} ways, {p1.Lines.Count} lines), " +
@@ -219,6 +192,11 @@ public sealed class LocalTrack
             var wrong = Mismatches(solved, grid, p0, chunks, chunkSize);
             if (wrong.Count > 0)
             {
+                // (Growing the window only helps while it takes the differences down: where they stay, what's there depends on track
+                // further off than a window goes, so the whole route's lines are built at once instead of round after round.)
+                if (wrongBefore is { } last && wrong.Count > last * 2 / 3)
+                    return Whole(solved, after, tiles, chunkSize, clock, $"{Said()}; {wrong.Count} places still differ (from {last})", log);
+                wrongBefore = wrong.Count;
                 log?.Invoke($"Local track: {Said()}; {wrong.Count} places differ from the whole route's build, the window's grown round them");
                 // (As far as it takes to reach somewhere it hasn't.)
                 for (var had = window.Count; window.Count == had; grow *= 2.0)
@@ -231,8 +209,7 @@ public sealed class LocalTrack
             return new LocalTrack(p0, p1, tiles) { Build = built, Chunks = chunks, ChunkSize = chunkSize, Gone = gone, Changed = changed, Summary = summary };
         }
 
-        log?.Invoke($"Local track: still growing after {MostRounds} rounds; the whole route's built");
-        return null;
+        return Whole(solved, after, tiles, chunkSize, clock, $"still growing after {MostRounds} rounds", log);
     }
 
     /// The ways that differ between the two routes (as they were and as they are), or null if anything else does but the size of a
@@ -285,6 +262,61 @@ public sealed class LocalTrack
     private static (int, int) FineOf(double x, double z) => ((int)Math.Floor(x / Fine), (int)Math.Floor(z / Fine));
 
     /// A line's points (only those where it differs from other, if other's given) as changed places.
+    /// The lines gone from one print to the other, and made or changed; every place they differ at (and every thing in one and not the
+    /// other) added to places.
+    private static (List<long> Gone, List<long> Changed) Diff(TrackPrint p0, TrackPrint p1, HashSet<(int, int)> places)
+    {
+        var (gone, changed) = (new List<long>(), new List<long>());
+        foreach (var (name, a) in p0.Lines)
+            if (!p1.Lines.ContainsKey(name))
+            {
+                gone.Add(name);
+                AddPoints(places, a, null);
+            }
+
+        foreach (var (name, b) in p1.Lines)
+        {
+            if (!p0.Lines.TryGetValue(name, out var a) || a.Count != b.Count)
+            {
+                changed.Add(name);
+                AddPoints(places, b, null);
+                if (a is not null)
+                    AddPoints(places, a, null);
+                continue;
+            }
+
+            if (a.Hash.AsSpan().SequenceEqual(b.Hash))
+                continue;
+            changed.Add(name);
+            AddPoints(places, a, b);
+            AddPoints(places, b, a);
+        }
+
+        foreach (var thing in p0.Things.Values.Where(t => !p1.Things.ContainsKey(t.Text)).Concat(p1.Things.Values.Where(t => !p0.Things.ContainsKey(t.Text))))
+            AddBox(places, thing.X0, thing.Z0, thing.X1, thing.Z1);
+        return (gone, changed);
+    }
+
+    /// Where the window won't do: the whole route's lines built (exact by definition), and only what differs from before taken, so the
+    /// ground and the chunks are still built again only round the edit.
+    private static LocalTrack Whole(TrackPrint solved, RouteState after, ITerrainHeights tiles, double chunkSize, Stopwatch clock, string why, Action<string>? log)
+    {
+        var build = TrackBuild.Run(TrackInput.From(after, tiles, _ => true), after.AllTerrainEdits, tiles);
+        var p1 = TrackPrint.Of(build.Lines);
+        // (A copy to compare with: solved itself is what the changes are made to.)
+        var before = new TrackPrint();
+        foreach (var (name, line) in solved.Lines)
+            before.Lines[name] = line;
+        foreach (var (text, thing) in solved.Things)
+            before.Things[text] = thing;
+        var places = new HashSet<(int, int)>();
+        var (gone, changed) = Diff(before, p1, places);
+        var chunks = ChunksRound(places, chunkSize);
+        var summary = $"{why}; the whole route's lines built, {gone.Count} lines gone, {changed.Count} made or changed, {chunks.Count} chunks; {clock.ElapsedMilliseconds} ms";
+        log?.Invoke($"Local track: {summary}");
+        return new LocalTrack(before, p1, tiles) { Build = build, Chunks = chunks, ChunkSize = chunkSize, Gone = gone, Changed = changed, Summary = summary };
+    }
+
     private static void AddPoints(HashSet<(int, int)> places, TrackPrint.Line line, TrackPrint.Line? other)
     {
         for (var p = 0; p < line.Count; p++)
@@ -478,8 +510,10 @@ public sealed class LocalTrack
             while (open.TryDequeue(out var way))
             {
                 var guide = way.Rail && TrackTags.IsGuide(way);
+                // (Two lines ending at a node can be one line in the build: one chain, where nothing else uses the node, or joined after
+                // through a switch, where track laid by hand carries on; either way its name comes from all of it, so all of it is taken.)
                 foreach (var node in (long[])[way.Nodes[0], way.Nodes[^1]])
-                    if (_uses.GetValueOrDefault((guide, node)) == 2 && _ends.TryGetValue((guide, node), out var ends) && ends.Count == 2)
+                    if (_ends.TryGetValue((guide, node), out var ends) && ends.Count == 2)
                         Take(ends[0] == way ? ends[1] : ends[0]);
             }
 

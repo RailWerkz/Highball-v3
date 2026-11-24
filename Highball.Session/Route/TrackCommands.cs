@@ -192,11 +192,23 @@ public sealed record SetTrack(Way[] Put, long[] Drop, (long Node, int Size)[] Si
             for (var i = 0; i < way.Nodes.Length; i++)
                 if (route.RailNodeAt(way.Nodes[i]) is { } at)
                 {
-                    if (at.Lat != way.Lat[i] || at.Lon != way.Lon[i])
+                    // (Where any of the lines put in had it before will do too: a node shared by lines that don't quite agree on it, as
+                    // mapped data has, keeps the place its own line gave it.)
+                    if ((at.Lat != way.Lat[i] || at.Lon != way.Lon[i]) && !Had(way.Nodes[i], way.Lat[i], way.Lon[i]))
                         return "A joined point isn't where the track it joins is.";
                 }
                 else if (way.Nodes[i] >= 0)
                     return "Those ids are already taken.";
+        }
+
+        bool Had(long node, double lat, double lon)
+        {
+            foreach (var put in Put)
+                if (route.FindWay(put.Id) is { } old)
+                    for (var k = 0; k < old.Nodes.Length; k++)
+                        if (old.Nodes[k] == node && old.Lat[k] == lat && old.Lon[k] == lon)
+                            return true;
+            return false;
         }
 
         return Sizes.Any(s => s.Size < 0) ? "A switch can't be that size." : null;

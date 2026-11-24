@@ -7,17 +7,20 @@ namespace Highball.Editor.Tools;
 
 /// Lays premade track onto track that's there. A switch: point at a track (its centre line's shown) and click, and the diverging
 /// route leaves it there, the switch sized as picked. R turns it to face the other way along the track; F to the other side.
+/// A crossover (as v2's): point at a track with another beside it, on the side the pointer's on, and click; centred there, leaning
+/// left or right going forward.
 public sealed class PrefabsTool : EditorTool
 {
     public override string Name => "Prefabs";
     public override string Group => "Track";
     public override ToolIcon Icon => ToolIcon.Pieces;
-    public override ImGuiKey? Key => ImGuiKey._5;
+    public override ImGuiKey? Key => ImGuiKey._0;
 
     /// The switch sizes there are (frog numbers).
     public static readonly int[] Sizes = [.. TurnoutSizes.Sizes.Select(s => s.Number)];
 
-    /// The switch picked: its size, and whether it leaves to the right.
+    /// The prefab picked: a switch or a crossover, its size, and whether it leaves (or leans) to the right.
+    public bool Crossover;
     public int Size = 8;
     public bool Right = true;
 
@@ -39,8 +42,14 @@ public sealed class PrefabsTool : EditorTool
 
         if (!editor.PointerFree || editor.Pointer is not { } pointer)
             return;
-        if (Near(editor, pointer, Math.Max(4f, editor.MetresPerPixel * 12f)) is not { } on)
+        if (TrackPlace.Near(editor, pointer, Math.Max(4f, editor.MetresPerPixel * 12f)) is not { } on)
             return;
+        if (Crossover)
+        {
+            CrossoverAt(editor, on, pointer);
+            return;
+        }
+
         var plan = Plan(editor.Route, on);
         for (var i = 1; i < plan.Branch.Count; i++)
             editor.Preview(plan.Branch[i - 1], plan.Branch[i]);
@@ -59,46 +68,96 @@ public sealed class PrefabsTool : EditorTool
         editor.Submit(Lay(editor.Route, on, plan));
     }
 
-    /// A place on a track: its line, the stretch (from point Index to the next), and how far along that stretch.
-    private readonly record struct OnTrack(Way Way, int Index, double T, RoutePoint At);
+    /// The least and most tracks a crossover joins can be apart, metres.
+    private const double MinSpacing = 3.5;
+    private const double MaxSpacing = 12.0;
+    private const double OnTrackReach = 2.5;
 
-    private sealed record SwitchPlan(RoutePoint At, (double E, double N) Forward, List<RoutePoint> Branch, int? Node, string? Problem);
-
-    /// The track nearest the pointer within reach (metres), of the lines shown.
-    private static OnTrack? Near(EditorContext editor, RoutePoint p, float reach)
+    /// A crossover from the track pointed at to the one beside it: shown, and laid on a click.
+    private void CrossoverAt(EditorContext editor, OnTrack on, RoutePoint pointer)
     {
         var route = editor.Route;
-        var size = route.Info.CellSize;
-        var (ci, cj) = ((int)Math.Floor(p.East / size), (int)Math.Floor(p.North / size));
-        OnTrack? best = null;
-        var bestDistance = (double)reach;
-        for (var j = cj - 2; j <= cj + 2; j++)
-        for (var i = ci - 2; i <= ci + 2; i++)
+        var line = TrackPlace.Of(route, on.Way);
+        var (a, ue, un) = line.At(line.S(on));
+        var right = (E: un, N: -ue);
+        double[] sides = (pointer.East - a.East) * right.E + (pointer.North - a.North) * right.N >= 0.0 ? [1.0, -1.0] : [-1.0, 1.0];
+
+        // The track beside it, nearest first, on the pointer's side first.
+        (double Side, double Spacing)? beside = null;
+        foreach (var side in sides)
         {
-            if (!route.Cells.TryGetValue(new CellKey(i, j), out var cell))
-                continue;
-            foreach (var way in cell.Ways.Values)
+            for (var off = MinSpacing; off <= MaxSpacing && beside is null; off += 0.25)
+                if (TrackPlace.Near(editor, new RoutePoint(a.East + right.E * side * off, a.North + right.N * side * off), 0.3, on.Way.Id) is not null)
+                    beside = (side, off);
+            if (beside is not null)
+                break;
+        }
+
+        string? problem = null;
+        List<RoutePoint>? points = null;
+        OnTrack? first = null, last = null;
+        if (beside is not { } found)
+            problem = string.Create(CultureInfo.InvariantCulture, $"No track beside this one within {MaxSpacing:0} m");
+        else
+        {
+            var spacing = found.Spacing;
+            var n = (E: right.E * found.Side, N: right.N * found.Side);
+            // Leaning its way: going forward, the other track is on the side it leans to.
+            var w = found.Side == (Right ? 1.0 : -1.0) ? (E: ue, N: un) : (E: -ue, N: -un);
+            var total = (double)CrossoverFitting.Length(Size, (float)spacing);
+            var start = new RoutePoint(a.East - w.E * total / 2.0, a.North - w.N * total / 2.0);
+            var end = new RoutePoint(start.East + w.E * total + n.E * spacing, start.North + w.N * total + n.N * spacing);
+            var far = new RoutePoint(start.East + n.E * spacing, start.North + n.N * spacing);
+            RoutePoint On(RoutePoint p, double s) => new(p.East + w.E * s, p.North + w.N * s);
+            bool Track(RoutePoint p) => TrackPlace.Near(editor, p, OnTrackReach) is not null;
+            double frog = Turnout.FrogOf(Size);
+
+            first = TrackPlace.Near(editor, start, OnTrackReach);
+            last = first is { } f ? TrackPlace.Near(editor, end, OnTrackReach, f.Way.Id) : null;
+            if (first is null || last is null || !Track(On(start, -ShortestStub)) || !Track(On(start, frog + JunctionClearance)) ||
+                !Track(On(far, total + ShortestStub)) || !Track(On(far, total - frog - JunctionClearance)))
+                problem = $"A track ends too soon for a No. {Size}";
+            else
             {
-                if (!way.Rail || way.Nodes.Length < 2 || way.Lat.Length != way.Nodes.Length || !editor.Shown(way))
-                    continue;
-                var last = route.Projection.Forward(new GeoPoint(way.Lat[0], way.Lon[0]));
-                for (var k = 1; k < way.Nodes.Length; k++)
+                var steps = Math.Max(4, (int)Math.Ceiling(total / Step));
+                points = [first.Value.At];
+                for (var k = 1; k < steps; k++)
                 {
-                    var next = route.Projection.Forward(new GeoPoint(way.Lat[k], way.Lon[k]));
-                    var (dx, dy) = (next.East - last.East, next.North - last.North);
-                    var lengthSquared = dx * dx + dy * dy;
-                    var t = lengthSquared < 1e-9 ? 0.0 : Math.Clamp(((p.East - last.East) * dx + (p.North - last.North) * dy) / lengthSquared, 0.0, 1.0);
-                    var at = new RoutePoint(last.East + dx * t, last.North + dy * t);
-                    var d = Math.Sqrt((at.East - p.East) * (at.East - p.East) + (at.North - p.North) * (at.North - p.North));
-                    if (d < bestDistance)
-                        (best, bestDistance) = (new OnTrack(way, k - 1, t, at), d);
-                    last = next;
+                    var s = total * k / steps;
+                    var off = CrossoverFitting.Offset(Size, (float)spacing, (float)s);
+                    var share = (double)k / steps;
+                    points.Add(new RoutePoint(
+                        start.East + w.E * s + n.E * off + (first.Value.At.East - start.East) * (1.0 - share) + (last.Value.At.East - end.East) * share,
+                        start.North + w.N * s + n.N * off + (first.Value.At.North - start.North) * (1.0 - share) + (last.Value.At.North - end.North) * share));
                 }
+
+                points.Add(last.Value.At);
             }
         }
 
-        return best;
+        if (points is not null)
+            editor.Path(points);
+        editor.Label(points?[^1] ?? on.At, problem ?? string.Create(CultureInfo.InvariantCulture,
+            $"No. {Size} crossover {(Right ? "right" : "left")}, {beside?.Spacing:0.0} m apart"));
+
+        if (!Keyboard.Clicked())
+            return;
+        if (problem is not null || points is null || first is not { } from || last is not { } to)
+        {
+            editor.Notice(problem ?? "Can't lay a crossover here");
+            return;
+        }
+
+        var next = route.Info.NextId;
+        var fromLine = TrackPlace.Of(route, from.Way);
+        var toLine = TrackPlace.Of(route, to.Way);
+        var (a1, at1) = TrackPlace.Insert(route, fromLine, [fromLine.S(from)], ref next);
+        var (a2, at2) = TrackPlace.Insert(route, toLine, [toLine.S(to)], ref next);
+        var link = TrackPlace.Through(route, points, at1[0], at2[0], ref next);
+        editor.Submit(new SetTrack([a1, a2, link], [], [(at1[0].Node, Size), (at2[0].Node, Size)]));
     }
+
+    private sealed record SwitchPlan(RoutePoint At, (double E, double N) Forward, List<RoutePoint> Branch, int? Node, string? Problem);
 
     /// The switch here: which way it faces, the diverging route's points (from the points of switch), and why it can't go, if it can't.
     private SwitchPlan Plan(RouteState route, OnTrack on)
