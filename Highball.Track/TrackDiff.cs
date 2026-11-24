@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 
-namespace Highball.RouteTool;
+namespace Highball.Track;
 
 /// Two TrackCanon texts compared: record by record (a line, a switch, a bridge, a tile...), each line's words exactly and its
 /// numbers within a millimetre (the texts are rounded to the millimetre, so 0.001 apart is anything up to 1.5 mm).
