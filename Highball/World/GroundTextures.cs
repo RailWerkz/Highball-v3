@@ -30,16 +30,16 @@ public sealed class GroundTextures : IDisposable
     {
         var skip = Math.Clamp(RailWerkz.Core.Settings.Settings.Current.TerrainTextureDetail, 0, 2);
         _textures = [.. Materials.SelectMany(m => (Texture2D[])[
-            Texture2D.LoadDds($"Terrain/{m}/{m}_Albedo.dds", srgb: true, skip),
-            Texture2D.LoadDds($"Terrain/{m}/{m}_Normal.dds", srgb: false, skip),
-        ]), .. Materials.Select(m => Texture2D.LoadDds($"Terrain/{m}/{m}_AoRoughMetal.dds", srgb: false, skip)),
+            Texture2D.LoadDds($"Materials/Terrain/{m}/{m}_Albedo.dds", srgb: true, skip),
+            Texture2D.LoadDds($"Materials/Terrain/{m}/{m}_Normal.dds", srgb: false, skip),
+        ]), .. Materials.Select(m => Texture2D.LoadDds($"Materials/Terrain/{m}/{m}_AoRoughMetal.dds", srgb: false, skip)),
         .. ((string[])["DesertMountains", "Beach"]).SelectMany(m => (Texture2D[])[
-            Texture2D.LoadDds($"Terrain/{m}/{m}_Albedo.dds", srgb: true, skip),
-            Texture2D.LoadDds($"Terrain/{m}/{m}_Normal.dds", srgb: false, skip),
-            Texture2D.LoadDds($"Terrain/{m}/{m}_AoRoughMetal.dds", srgb: false, skip),
+            Texture2D.LoadDds($"Materials/Terrain/{m}/{m}_Albedo.dds", srgb: true, skip),
+            Texture2D.LoadDds($"Materials/Terrain/{m}/{m}_Normal.dds", srgb: false, skip),
+            Texture2D.LoadDds($"Materials/Terrain/{m}/{m}_AoRoughMetal.dds", srgb: false, skip),
         ]),
-        Texture2D.LoadDds("Terrain/Grass/Grass_Displacement.dds", srgb: false, skip),
-        Texture2D.LoadDds("Terrain/BareSand/BareSand_Displacement.dds", srgb: false, skip),
+        Texture2D.LoadDds("Materials/Terrain/Grass/Grass_Displacement.dds", srgb: false, skip),
+        Texture2D.LoadDds("Materials/Terrain/BareSand/BareSand_Displacement.dds", srgb: false, skip),
         BroadNoise()];
         Binding = new TextureBinding(_textures);
     }

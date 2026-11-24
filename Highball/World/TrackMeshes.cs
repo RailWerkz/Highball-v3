@@ -29,7 +29,7 @@ public struct TieInstance(float4 positionRandom, float4 forward)
 }
 
 /// The materials line.frag knows.
-public enum LineMaterial { Ballast, Rail, Asphalt, Gravel, Concrete, Painted, Steel }
+public enum LineMaterial { Ballast, Rail, Asphalt, Gravel, Concrete, Painted, Steel, Mat }
 
 /// One grade crossing placed on the route, as v2 carried it (its PlacedObject, Kind 2): where (degrees), the way its road runs
 /// (degrees from +X towards +Z), the road's width, its surface (CrossingStyle) and that surface's texture (and a planked one's
@@ -181,7 +181,8 @@ public sealed partial class TrackMeshes
         FindCrossovers();
     }
 
-    /// Every segment goes to the chunk its midpoint is in; consecutive ones in the same chunk make a run.
+    /// Every segment goes to the chunk its midpoint is in; consecutive ones in the same chunk, and of the same look (NetworkLines.LooksOf),
+    /// make a run.
     private void FindRuns()
     {
         FindTurnoutChunks();
@@ -189,10 +190,11 @@ public sealed partial class TrackMeshes
         {
             Run? run = null;
             ChunkKey runKey = default;
+            var looks = _lines.LooksOf(line);
             for (var i = 0; i < line.Count - 1; i++)
             {
                 var key = KeyAt((line.X[i] + line.X[i + 1]) * 0.5, (line.Z[i] + line.Z[i + 1]) * 0.5);
-                if (run is { } r && key == runKey)
+                if (run is { } r && key == runKey && (looks is null || looks[i] == looks[i - 1]))
                 {
                     run = r with { Last = i };
                     continue;
@@ -354,9 +356,34 @@ public sealed partial class TrackMeshes
 
     private static float Code(LineMaterial material, int style = 0) => (int)material + 8 * style;
 
+    /// A rail's code: its look's materials for its sides and its top, if it has its own (each a surface code, SurfaceTextures.UseTrack: the
+    /// side's in bits 0 to 5, the top's above).
+    private static float RailCode(TrackLook look) =>
+        Code(LineMaterial.Rail, SurfaceTextures.UseTrack(look.RailSide) + (SurfaceTextures.UseTrack(look.RailTop) << 6));
+
+    /// The oil absorbent mat's texture.
+    private const string MatTexture = "Track/OilMat";
+
+    /// How far either side of its track the oil absorbent mat reaches, and how far over the ties it lies.
+    private const float MatHalf = 1.226f;
+    private const float MatRise = 0.004f;
+
+    /// An oil absorbent mat over the ties of one track of a line, from first to last: its Data.w how far across it from its track's middle.
+    private static void Mat(Builder builder, NetworkLine line, int first, int last, float offset)
+    {
+        var code = Code(LineMaterial.Mat, TrackSurfaceBits(SurfaceTextures.UseTrack(MatTexture)));
+        Sweep(builder, line, first, last, [(-MatHalf, 0f), (MatHalf, 0f)], _ => code, (_, u, _) => u, offset,
+            NetworkLine.BallastHeight + TieRise + MatRise);
+    }
+
     /// An asphalt code's surface texture (line.frag): 0 the roads' asphalt, 1 their dirt, otherwise 2 + its number (SurfaceTextures.All). Above the
     /// markings' lanes, way, marks and half width (bits 0 to 13); kept under 2^20 so the code's exact as a float.
     private static int SurfaceBits(int surface) => surface << 14;
+
+    /// A ballast's or mat's material (SurfaceTextures.UseTrack's code), above the ballast's own style bits (0 to 4). Low, so
+    /// the whole code stays small: it rides in a float the GPU interpolates across each triangle, and up past 2^22 it came out a whole
+    /// number out in places, turning pixels of one material into another (as SurfaceTextures.RoadDirtCode says of dirt).
+    private static int TrackSurfaceBits(int surface) => surface << 6;
 
     /// Sweeps a cross-section (u across, y up from the formation; listed so the solid is on the right) along points
     /// first..last, flat-shaded across and smooth along. material(edge) picks each edge's material; value(edge, u, y)
@@ -557,7 +584,9 @@ public sealed partial class TrackMeshes
         var h = NetworkLine.BallastHeight;
         var railOffset = line.Gauge * 0.5f + RailHeadHalf;
         // (A bed this low lies on the ground: it's told to cast no shadow, see shadow_line.vert.)
-        var ballast = Code(LineMaterial.Ballast, line.Tracks + (line.Disused ? 8 : 0) + (!bridge && line.BedHeight < 0.12f ? 16 : 0));
+        // (Its look's ballast texture, if it has one of its own: SurfaceBits, as an asphalt code carries its surface.)
+        var ballast = Code(LineMaterial.Ballast, line.Tracks + (line.Disused ? 8 : 0) + (!bridge && line.BedHeight < 0.12f ? 16 : 0) +
+                                                 TrackSurfaceBits(SurfaceTextures.UseTrack(lines.LookAt(line, first).Ballast)));
 
         if (!bridge)
         {
@@ -566,7 +595,8 @@ public sealed partial class TrackMeshes
             // (A straight cut, BedSection: its slopes go on straight to just under the ground.)
             const int curve = BedCurve;
             const int edges = curve * 2 + 5;
-            var gravel = Code(LineMaterial.Gravel);
+            // (The fade in the ballast's own material, if it has one: drawn under the bed's edge, a different one showed through it.)
+            var gravel = Code(LineMaterial.Gravel, TrackSurfaceBits(SurfaceTextures.UseTrack(lines.LookAt(line, first).Ballast)));
             float Edge(int e) => e == 0 || e == edges - 1 ? gravel : ballast;
 
             (float U, float Y)[] Section(float left, float right, float drop, float sink) => NetworkLines.BedSection(line, bridge, left, right, drop, sink);
@@ -685,7 +715,7 @@ public sealed partial class TrackMeshes
                 // (Not the fade past the toe: the ground has that, terrain.frag.)
                 var count = section.Length - 2;
                 // (No tracks to paint on it from afar, unlike the bed.)
-                var rock = Code(LineMaterial.Ballast, (line.Disused ? 8 : 0) + (line.BedHeight < 0.12f ? 16 : 0));
+                var rock = Code(LineMaterial.Ballast, (line.Disused ? 8 : 0) + (line.BedHeight < 0.12f ? 16 : 0) + TrackSurfaceBits(SurfaceTextures.UseTrack(lines.LookAt(line, first).Ballast)));
                 foreach (var hand in (float[])[-1f, 1f])
                 {
                     var first2 = (uint)builder.Vertices.Count;
@@ -725,7 +755,7 @@ public sealed partial class TrackMeshes
                 var (centre, side) = FrameAt(line, at, builder.Origin);
                 var ahead = new float3(side.Z, 0f, -side.X) * way;
                 var profile = Section(0f, 0f, 0f, line.SinkAt(at));
-                var rock = Code(LineMaterial.Ballast, (line.Disused ? 8 : 0) + (line.BedHeight < 0.12f ? 16 : 0));
+                var rock = Code(LineMaterial.Ballast, (line.Disused ? 8 : 0) + (line.BedHeight < 0.12f ? 16 : 0) + TrackSurfaceBits(SurfaceTextures.UseTrack(lines.LookAt(line, first).Ballast)));
                 // (Both ways round: it's seen from under the bridge and from beside the bank.)
                 foreach (var facing in (float[])[1f, -1f])
                 {
@@ -1137,7 +1167,11 @@ public sealed partial class TrackMeshes
 
                 var railOffset = line.Gauge * 0.5f + RailHeadHalf;
                 var baseY = line.Embedded ? RoadRise + 0.005f - RailTop : NetworkLine.BallastHeight + TieRise + PlateDepth;
-                var rail = Code(LineMaterial.Rail);
+                var look = _lines.LookAt(line, first);
+                var rail = RailCode(look);
+                if (look.Mat && !line.Embedded)
+                    for (var track = 0; track < line.Tracks; track++)
+                        Mat(builder, line, first, last, line.TrackOffset(track));
                 for (var track = 0; track < line.Tracks; track++)
                 {
                     var o = line.TrackOffset(track);
@@ -1150,7 +1184,7 @@ public sealed partial class TrackMeshes
                             Sweep(builder, line, first, last, RailProfile, _ => rail, (_, _, y) => y, o + side * railOffset, baseY);
                         else
                             foreach (var (from, to) in Pieces(line.S[first], line.S[last], cuts))
-                                SweepLine(builder, line, from, to, o + side * railOffset, baseY);
+                                SweepLine(builder, line, from, to, o + side * railOffset, baseY, rail);
                     }
 
                     if (!line.Embedded)
@@ -1204,7 +1238,7 @@ public sealed partial class TrackMeshes
     }
 
     /// A rail from one distance along a line to another, offset across it, the ends exactly where asked.
-    private static void SweepLine(Builder builder, NetworkLine line, float from, float to, float offset, float rise)
+    private static void SweepLine(Builder builder, NetworkLine line, float from, float to, float offset, float rise, float rail)
     {
         var rings = new List<(float3, float3, float, float, (float, float)[])>();
         void Ring(float s)
@@ -1218,7 +1252,7 @@ public sealed partial class TrackMeshes
             if (s > from + 0.01f && s < to - 0.01f)
                 Ring(s);
         Ring(to);
-        SweepRings(builder, rings, Code(LineMaterial.Rail), rise);
+        SweepRings(builder, rings, rail, rise);
     }
 
     /// Sweeps a section through rings: each its centre (relative to the origin), right, distance along (for the

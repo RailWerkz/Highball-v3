@@ -25,7 +25,7 @@ public sealed class TrackMaterials
 
     public static readonly (Slot Slot, string Default)[] Slots =
     [
-        (Slot.Ballast, "Ground/Rocks022"), (Slot.RailTop, "Metal/Metal021"), (Slot.RailSide, "Metal/Metal025"), (Slot.Ties, "Wood/Wood062"),
+        (Slot.Ballast, "Track/BallastClean"), (Slot.RailTop, "Metal/Metal021"), (Slot.RailSide, "Metal/Metal025"), (Slot.Ties, "Wood/Wood062"),
         (Slot.Plates, "Metal/Metal025"), (Slot.PoleWood, "Wood/Wood062"), (Slot.BridgeSteel, "Metal/Metal024"),
     ];
 
@@ -44,7 +44,7 @@ public sealed class TrackMaterials
     /// What roads are laid with: paved roads' asphalt (a material under Content/Materials/Asphalt), and unpaved roads' dirt (any texture,
     /// as the track's are named).
     public const string DefaultRoadAsphalt = "Asphalt/Road012C";
-    public const string DefaultRoadDirt = "Ground/Ground079S";
+    public const string DefaultRoadDirt = "Terrain/Ground079S";
     public string? RoadAsphalt { get; set; }
     public string? RoadDirt { get; set; }
 
@@ -70,11 +70,17 @@ public sealed class TrackMaterials
     private static TrackMaterials? _current;
     public static TrackMaterials Current => _current ??= Load();
 
-    /// A material's id as it's named now: the ground textures were under Textures/Terrain/Rocks before they were materials.
+    /// A material's id as it's named now: the ground textures were under Textures/Terrain/Rocks before they were materials, then under
+    /// Materials/Ground (the default ballast, Ground/rocks_ground_09) before that was Materials/Terrain.
     public static string Canonical(string id)
     {
         id = id.Trim().Replace('\\', '/');
-        return id.StartsWith("Terrain/Rocks/", StringComparison.OrdinalIgnoreCase) ? "Ground/" + id["Terrain/Rocks/".Length..] : id;
+        if (string.Equals(id, "Ground/rocks_ground_09", StringComparison.OrdinalIgnoreCase))
+            return "Track/BallastClean";
+        foreach (var old in (string[])["Terrain/Rocks/", "Ground/"])
+            if (id.StartsWith(old, StringComparison.OrdinalIgnoreCase))
+                return "Terrain/" + id[old.Length..];
+        return id;
     }
 
     public string TextureOf(Slot slot) =>

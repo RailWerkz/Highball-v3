@@ -1,10 +1,10 @@
 {
   "roadAsphalt": null,
-  "roadDirt": "Ground/Ground085",
+  "roadDirt": "Terrain/Ground085",
   "roadAsphaltTexture": "Asphalt/Road012C",
-  "roadDirtTexture": "Ground/Ground085",
+  "roadDirtTexture": "Terrain/Ground085",
   "textures": {
-    "Ballast": "Ground/rocks_ground_09",
+    "Ballast": "Track/BallastClean",
     "RailTop": "Metal/Metal053B",
     "RailSide": "Metal/Rust004",
     "Ties": "Wood/Wood062",

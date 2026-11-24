@@ -122,6 +122,15 @@ public sealed class TrackWork
             return;
         }
 
+        // (Built when there were other materials: its chunks would be drawn in the wrong ones.)
+        if (cached.Materials != SurfaceTextures.ListHash)
+        {
+            cached.Dispose();
+            Log.Info("Track: the materials have changed since the track was built, so it's built again");
+            BuildWhole(route, clock);
+            return;
+        }
+
         foreach (var (owner, number) in cached.Surfaces)
             SurfaceTextures.Use(owner, number);
         _detailsDone = true;
@@ -196,6 +205,7 @@ public sealed class TrackWork
         });
         store.ChunkKeys = [.. store.ChunkKeys.Where(k => !local.Chunks.Contains((k.X, k.Z))), .. made];
         store.Surfaces = SurfaceTextures.InUse();
+        store.Materials = SurfaceTextures.ListHash;
         var meshed = clock.ElapsedMilliseconds;
 
         // The print, and the lines' shapes for drawing them picked.
@@ -281,6 +291,7 @@ public sealed class TrackWork
         _status = "Building track: meshes";
         var meshes = new TrackMeshes(build.Lines, new ShapedGround(_raw, store), Crossings(route), route.Projection);
         store.Surfaces = SurfaceTextures.InUse();
+        store.Materials = SurfaceTextures.ListHash;
         var keys = meshes.Chunks.ToList();
         store.ChunkKeys = keys;
         var left = new HashSet<TrackMeshes.ChunkKey>(keys);

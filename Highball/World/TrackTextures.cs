@@ -152,7 +152,8 @@ public sealed class TrackTextures : IDisposable
             lines.AddRange(id.Length > 0 ? Maps(id, SizeOf(null)) : [_neutral, _neutral, _neutral]);
         var lookupPixels = new byte[SurfaceTextures.Max * 4];
         for (var i = 0; i < lookup.Length; i++)
-            (lookupPixels[i * 4], lookupPixels[i * 4 + 1]) = (lookup[i].Slot, lookup[i].Kind);
+            (lookupPixels[i * 4], lookupPixels[i * 4 + 1], lookupPixels[i * 4 + 2], lookupPixels[i * 4 + 3]) =
+                (lookup[i].Slot, lookup[i].Kind, lookup[i].Across, lookup[i].Along);
         var surfaceLookup = Texture2D.FromPixels(SurfaceTextures.Max, 1, lookupPixels, repeat: false, mipmaps: false, linear: false, name: "surfaces");
         lines.Add(surfaceLookup);
 

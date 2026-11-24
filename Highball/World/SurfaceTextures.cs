@@ -11,11 +11,15 @@ namespace Highball.World;
 /// (TrackMeshes.SurfaceBits): 0 for the roads' asphalt, 1 for their dirt, otherwise 2 + its number.
 public static class SurfaceTextures
 {
-    public enum Kind { Asphalt, Concrete, Wood }
+    /// (Track: every other material, in any folder under Content/Materials, for the track's looks chosen by hand (TrackTags.Ballast,
+    /// RailSide, RailTop, and the oil mat's). Last, so the others' numbers stay what the track's cache has them as.)
+    public enum Kind { Asphalt, Concrete, Wood, Track }
+
+    private const int Kinds = 4;
 
     /// How many are bound at once, and how many there can be in all (the lookup's width, and what the code's bits hold).
-    public const int Slots = 16;
-    public const int Max = 61;
+    public const int Slots = 32;
+    public const int Max = 62;
 
     /// The surface code (TrackMeshes.SurfaceBits) of unpaved roads' dirt, which is always in the second slot (TrackMaterials.RoadDirt);
     /// the roads' asphalt is 0, always in the first; a texture's is FirstNumberCode + its number. (Kept small: the code rides in a
@@ -34,6 +38,7 @@ public static class SurfaceTextures
     private static readonly Dictionary<long, int> _used = [];
     private static int[] _bound = [];
     private static readonly object Gate = new();
+    private static bool _full;
 
     /// Moves on whenever another texture comes into use.
     public static int Version { get; private set; }
@@ -42,7 +47,43 @@ public static class SurfaceTextures
     public static IReadOnlyList<string> Of(Kind kind) => (_found ??= Find())[(int)kind];
 
     /// Every kind's, one after the other: a texture's number is its place here.
-    public static IReadOnlyList<string> All => _all ??= [.. Enumerable.Range(0, 3).SelectMany(k => Of((Kind)k))];
+    public static IReadOnlyList<string> All => _all ??= [.. Enumerable.Range(0, Kinds).SelectMany(k => Of((Kind)k))];
+
+    /// A hash of every material's id in order (All): a texture's number is its place there, so it changes when one's added or taken away.
+    public static ulong ListHash
+    {
+        get
+        {
+            // (FNV-1a over the ids, each ended with a zero.)
+            var hash = 14695981039346656037UL;
+            foreach (var id in All)
+                foreach (var c in id.ToLowerInvariant() + "\0")
+                    hash = (hash ^ c) * 1099511628211UL;
+            return hash;
+        }
+    }
+
+    /// The number of a track texture by its id ("Terrain/Rocks022"), or null if there's no such texture.
+    public static int? TrackNumber(string? id)
+    {
+        if (id is null)
+            return null;
+        var index = Of(Kind.Track).ToList().FindIndex(i => string.Equals(i, id, StringComparison.OrdinalIgnoreCase));
+        return index < 0 ? null : Math.Min(Enumerable.Range(0, (int)Kind.Track).Sum(k => Of((Kind)k).Count) + index, Max - 1);
+    }
+
+    /// Marks a track texture in use for as long as the program runs (there are only a few, and a look's chunks can be built again at any
+    /// time), and gives its surface code (FirstNumberCode + its number), or 0 if there's no such texture.
+    public static int UseTrack(string? id)
+    {
+        if (TrackNumber(id) is not { } number)
+            return 0;
+        Use(TrackOwner - number, number);
+        return FirstNumberCode + number;
+    }
+
+    /// The owners track textures are used under (Use): far below any crossing's id.
+    private const long TrackOwner = -(1L << 50);
 
     /// The number of a kind's texture, by its id (the first of the kind if it isn't there any more).
     public static int Number(Kind kind, string? id)
@@ -65,6 +106,12 @@ public static class SurfaceTextures
             foreach (var n in used.Order())
                 if (!bound.Contains(n) && bound.Count < Slots - RoadSlots)
                     bound.Add(n);
+            // (One left out is drawn with the roads' asphalt, in the first slot: said, so it isn't taken for the texture itself.)
+            if (used.Count > bound.Count && !_full)
+            {
+                _full = true;
+                RailWerkz.Core.Logging.Log.Warn($"Surface textures: {used.Count} in use, more than the {Slots - RoadSlots} slots; the rest are drawn as the roads' asphalt");
+            }
             if (!bound.SequenceEqual(_bound))
             {
                 _bound = [.. bound];
@@ -75,12 +122,12 @@ public static class SurfaceTextures
 
     /// What's bound in each slot: the roads' asphalt and dirt, then the rest in use, in the order they came into use ("" for none). And by
     /// each texture's number, its slot and its kind, for line.frag to look up.
-    public static string[] Bound(out (byte Slot, byte Kind)[] lookup)
+    public static string[] Bound(out (byte Slot, byte Kind, byte Across, byte Along)[] lookup)
     {
         var all = All;
         var slots = new string[Slots];
         Array.Fill(slots, "");
-        lookup = new (byte, byte)[Max];
+        lookup = new (byte, byte, byte, byte)[Max];
         var materials = TrackMaterials.Current;
         slots[0] = materials.RoadAsphaltTexture;
         slots[1] = materials.RoadDirtTexture;
@@ -92,11 +139,56 @@ public static class SurfaceTextures
                 if (number < 0 || number >= all.Count || number >= Max)
                     continue;
                 slots[s + RoadSlots] = all[number];
-                lookup[number] = ((byte)(s + RoadSlots), (byte)KindOf(number));
+                var (across, along) = LayoutOf(all[number]);
+                // (Its kind, and in the top bit whether it has a height map for line.frag's parallax.)
+                lookup[number] = ((byte)(s + RoadSlots), (byte)((int)KindOf(number) | (HasHeight(all[number]) ? 128 : 0)), across, along);
             }
         }
 
         return slots;
+    }
+
+    /// Whether a material has a height map (a file named height or displacement in it, or in one of its sizes).
+    private static bool HasHeight(string id)
+    {
+        foreach (var root in (string[])[RailWerkz.Core.IO.ContentPath.Root, RailWerkz.Core.IO.ContentPath.SourceRoot])
+        {
+            var dir = Path.Combine(root, "Materials", id);
+            if (!Directory.Exists(dir))
+                continue;
+            return Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+                .Select(f => Path.GetFileNameWithoutExtension(f).ToLowerInvariant())
+                .Any(n => n.EndsWith("height") || n.Contains("displacement"));
+        }
+
+        return false;
+    }
+
+    /// How a material's laid along track, from its material.json ("across" and "along", metres): once across one track's bed and once
+    /// every so far along it (a ballast stained between and under the rails), in tenths of a metre; or 0, 0, laid by where it is.
+    private static (byte Across, byte Along) LayoutOf(string id)
+    {
+        foreach (var root in (string[])[RailWerkz.Core.IO.ContentPath.Root, RailWerkz.Core.IO.ContentPath.SourceRoot])
+        {
+            var file = Path.Combine(root, "Materials", id, "material.json");
+            if (!File.Exists(file))
+                continue;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+                var json = doc.RootElement;
+                static byte Tenths(System.Text.Json.JsonElement e) => (byte)Math.Clamp((int)Math.Round(e.GetDouble() * 10.0), 1, 255);
+                if (json.TryGetProperty("across", out var across) && json.TryGetProperty("along", out var along))
+                    return (Tenths(across), Tenths(along));
+            }
+            catch (Exception e) when (e is IOException or System.Text.Json.JsonException or InvalidOperationException)
+            {
+            }
+
+            break;
+        }
+
+        return (0, 0);
     }
 
     /// Which texture each crossing's laid with, by its id, as Use was told.
@@ -109,7 +201,7 @@ public static class SurfaceTextures
     /// Which kind a texture's number is.
     public static Kind KindOf(int number)
     {
-        for (var k = 0; k < 3; k++)
+        for (var k = 0; k < Kinds; k++)
         {
             if (number < Of((Kind)k).Count)
                 return (Kind)k;
@@ -121,20 +213,28 @@ public static class SurfaceTextures
 
     private static string[][] Find()
     {
-        var found = new string[3][];
-        for (var k = 0; k < 3; k++)
+        var found = new string[Kinds][];
+        for (var k = 0; k < Kinds; k++)
         {
-            var folder = ((Kind)k).ToString();
             var ids = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var root in (string[])[Path.Combine(RailWerkz.Core.IO.ContentPath.Root, "Materials"), Path.Combine(RailWerkz.Core.IO.ContentPath.SourceRoot, "Materials")])
             {
-                var dir = Path.Combine(root, folder);
-                if (!Directory.Exists(dir))
+                if (!Directory.Exists(root))
                     continue;
-                // Each material of the kind: a folder of its own with a material.json (Content/Materials/Asphalt/Road012C).
-                foreach (var material in Directory.EnumerateDirectories(dir))
-                    if (File.Exists(Path.Combine(material, "material.json")))
-                        ids.Add(folder + "/" + Path.GetFileName(material));
+                // The kind's folder; for Track, every folder the others aren't.
+                var folders = (Kind)k == Kind.Track
+                    ? Directory.EnumerateDirectories(root).Select(Path.GetFileName).Where(f => !Enum.TryParse<Kind>(f, true, out var other) || other == Kind.Track)
+                    : [((Kind)k).ToString()];
+                foreach (var folder in folders)
+                {
+                    var dir = Path.Combine(root, folder!);
+                    if (!Directory.Exists(dir))
+                        continue;
+                    // Each material: a folder of its own with a material.json (Content/Materials/Asphalt/Road012C).
+                    foreach (var material in Directory.EnumerateDirectories(dir))
+                        if (File.Exists(Path.Combine(material, "material.json")))
+                            ids.Add(folder + "/" + Path.GetFileName(material));
+                }
             }
 
             found[k] = [.. ids];

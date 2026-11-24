@@ -25,6 +25,14 @@ public static class TrackTags
     /// Heights pinned by hand at a rail way's nodes: "node=metres;node=metres" (NetworkLines.Pins.cs).
     public const string Heights = "highball:heights";
 
+    /// How a track looks, chosen by hand (the editor's Inspector): the materials its ballast, its rails' sides and their tops are laid
+    /// with (any under Content/Materials, by id: "Terrain/Rocks022"), and whether an oil absorbent mat lies on it ("yes"). None of them
+    /// changes where the track runs.
+    public const string Ballast = "highball:ballast";
+    public const string RailSide = "highball:railside";
+    public const string RailTop = "highball:railtop";
+    public const string Mat = "highball:mat";
+
     /// Put on a mapped track's mark on the ground (a road-like line drawn where the track would go until it's laid by hand).
     public const string TrackMark = "highball:trackmark";
 

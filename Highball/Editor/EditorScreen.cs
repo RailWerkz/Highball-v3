@@ -287,9 +287,21 @@ public sealed class EditorScreen : Screen, IWorldScreen
             _camera.Height2D = (float)Math.Max(_camera.Y, 200.0);
         }
 
-        if (DevArgs.Pick is { } pick && LookTool.Nearest(route, route.Projection.Forward(new GeoPoint(pick.Lat, pick.Lon)), 50f) is { } way)
+        if (DevArgs.Pick is { } pick && LookTool.Nearest(route, route.Projection.Forward(new GeoPoint(pick.Lat, pick.Lon)), 50f, Shown) is { } way)
         {
             PickedWay = way.Id;
+            // (A test look on it, in this session only: Inspector's choices, as --look gives them, "-" for none.)
+            if (DevArgs.Look is { } look)
+            {
+                var tags = new SortedDictionary<string, string>(way.Tags, StringComparer.Ordinal);
+                foreach (var (key, value) in (ReadOnlySpan<(string, string)>)[(Highball.Track.TrackTags.Ballast, look.Ballast), (Highball.Track.TrackTags.RailSide, look.RailSide), (Highball.Track.TrackTags.RailTop, look.RailTop), (Highball.Track.TrackTags.Mat, look.Mat)])
+                    if (value == "-")
+                        tags.Remove(key);
+                    else
+                        tags[key] = value;
+                Submit(new SetTrack([way with { Tags = tags }], [], []));
+            }
+
             // A test pick with no camera given: low and close over it.
             if (DevArgs.Camera is null && !DevArgs.View2D && at is { } p1)
             {
@@ -819,7 +831,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
     private void DrawInspector(SessionClient session)
     {
         if (ImGui.Begin(InspectorWindow, ref _showInspector))
-            Inspector.Draw(session.View.Route, _pickedWay);
+            Inspector.Draw(session.View.Route, _pickedWay, Submit);
         ImGui.End();
     }
 

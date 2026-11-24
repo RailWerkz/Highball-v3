@@ -159,7 +159,7 @@ public sealed class LocalTrack
         {
             if (window.Count > MostSquares)
             {
-                return Whole(solved, after, tiles, chunkSize, clock, $"the window's grown to {window.Count} squares", log);
+                return Whole(solved, after, edited, tiles, chunkSize, clock, $"the window's grown to {window.Count} squares", log);
             }
 
             var (wasWays, nowWays) = (was.Ways(window), now.Ways(window));
@@ -175,6 +175,7 @@ public sealed class LocalTrack
             // What the edit changed: every point the two builds differ at, every thing in one and not the other.
             places.Clear();
             var (gone, changed) = Diff(p0, p1, places);
+            Relooked(places, edited, before.Projection);
 
             chunks = ChunksRound(places, chunkSize);
             string Said() => $"round {round}: window {window.Count} squares ({wasWays.Count}/{nowWays.Count} ways, {p1.Lines.Count} lines), " +
@@ -197,7 +198,7 @@ public sealed class LocalTrack
                 // (Growing the window only helps while it takes the differences down: where they stay, what's there depends on track
                 // further off than a window goes, so the whole route's lines are built at once instead of round after round.)
                 if (wrongBefore is { } last && wrong.Count > last * 2 / 3)
-                    return Whole(solved, after, tiles, chunkSize, clock, $"{Said()}; {wrong.Count} places still differ (from {last})", log);
+                    return Whole(solved, after, edited, tiles, chunkSize, clock, $"{Said()}; {wrong.Count} places still differ (from {last})", log);
                 wrongBefore = wrong.Count;
                 log?.Invoke($"Local track: {Said()}; {wrong.Count} places differ from the whole route's build, the window's grown round them");
                 // (As far as it takes to reach somewhere it hasn't.)
@@ -211,7 +212,7 @@ public sealed class LocalTrack
             return new LocalTrack(p0, p1, tiles) { Build = built, Chunks = chunks, ChunkSize = chunkSize, Gone = gone, Changed = changed, Summary = summary };
         }
 
-        return Whole(solved, after, tiles, chunkSize, clock, $"still growing after {MostRounds} rounds", log);
+        return Whole(solved, after, edited, tiles, chunkSize, clock, $"still growing after {MostRounds} rounds", log);
     }
 
     /// The ways that differ between the two routes (as they were and as they are), or null if anything else does but the size of a
@@ -261,6 +262,19 @@ public sealed class LocalTrack
         return wa.Span.SequenceEqual(wb.Span);
     }
 
+    /// Where the ways whose look changed (TrackTags.Ballast, Rails, Mat) are, as changed places: a look changes no line, so nothing else
+    /// would say their chunks are to be built again.
+    private static void Relooked(HashSet<(int, int)> places, List<Way> edited, RouteProjection projection)
+    {
+        static string Look(Way w) => $"{w.Tags.GetValueOrDefault(TrackTags.Ballast)}|{w.Tags.GetValueOrDefault(TrackTags.RailSide)}|" +
+                                     $"{w.Tags.GetValueOrDefault(TrackTags.RailTop)}|{w.Tags.GetValueOrDefault(TrackTags.Mat)}";
+        foreach (var group in edited.GroupBy(w => w.Id))
+            if (group.Select(Look).Distinct().Count() > 1 || group.Count() == 1 && Look(group.First()) != "|||")
+                foreach (var way in group)
+                    foreach (var key in Index.SquaresOf(way, projection, Fine))
+                        places.Add(key);
+    }
+
     private static (int, int) FineOf(double x, double z) => ((int)Math.Floor(x / Fine), (int)Math.Floor(z / Fine));
 
     /// A line's points (only those where it differs from other, if other's given) as changed places.
@@ -301,7 +315,7 @@ public sealed class LocalTrack
 
     /// Where the window won't do: the whole route's lines built (exact by definition), and only what differs from before taken, so the
     /// ground and the chunks are still built again only round the edit.
-    private static LocalTrack Whole(TrackPrint solved, RouteState after, ITerrainHeights tiles, double chunkSize, Stopwatch clock, string why, Action<string>? log)
+    private static LocalTrack Whole(TrackPrint solved, RouteState after, List<Way> edited, ITerrainHeights tiles, double chunkSize, Stopwatch clock, string why, Action<string>? log)
     {
         var build = TrackBuild.Run(TrackInput.From(after, tiles, _ => true), after.AllTerrainEdits, tiles);
         var p1 = TrackPrint.Of(build.Lines);
@@ -313,6 +327,7 @@ public sealed class LocalTrack
             before.Things[text] = thing;
         var places = new HashSet<(int, int)>();
         var (gone, changed) = Diff(before, p1, places);
+        Relooked(places, edited, after.Projection);
         var chunks = ChunksRound(places, chunkSize);
         var summary = $"{why}; the whole route's lines built, {gone.Count} lines gone, {changed.Count} made or changed, {chunks.Count} chunks; {clock.ElapsedMilliseconds} ms";
         log?.Invoke($"Local track: {summary}");

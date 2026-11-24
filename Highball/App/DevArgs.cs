@@ -15,6 +15,7 @@ namespace Highball.App;
 ///   --open SCREEN         after the splash: main, settings, credits, multiplayer, host, join or editor
 ///   --name NAME / --server ADDRESS / --port N   for host and join (not saved)
 ///   --tool NAME           the editor starts with this tool in hand
+///   --look B S T M        with --pick, the picked track given that ballast, rail side, rail top and mat (in the session only)
 ///   --click SECONDS X Y   a left click at that place on the window, that long after starting
 ///   --key SECONDS KEY     a key pressed that long after starting (an ImGuiKey name; ctrl+ in front holds Ctrl)
 /// With --quit the settings are only read, never saved, so test runs leave the player's alone.
@@ -43,6 +44,10 @@ public static class DevArgs
 
     /// --pick LAT LON: the editor's Look tool picks the line nearest there once the route's in.
     public static (double Lat, double Lon)? Pick { get; private set; }
+
+    /// --look BALLAST SIDE TOP MAT: with --pick, the picked track given that look in the session (TrackTags.Ballast, RailSide, RailTop, Mat;
+    /// "-" for none).
+    public static (string Ballast, string RailSide, string RailTop, string Mat)? Look { get; private set; }
 
     public static void Parse(string[] args)
     {
@@ -88,6 +93,10 @@ public static class DevArgs
                 case "--pick" when i + 2 < args.Length:
                     Pick = (double.Parse(args[i + 1], culture), double.Parse(args[i + 2], culture));
                     i += 2;
+                    break;
+                case "--look" when i + 4 < args.Length:
+                    Look = (args[i + 1], args[i + 2], args[i + 3], args[i + 4]);
+                    i += 4;
                     break;
                 case "--tool" when i + 1 < args.Length:
                     Tool = args[++i];

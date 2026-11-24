@@ -18,7 +18,7 @@ namespace Highball.World;
 public sealed class TrackStore : IDisposable
 {
     /// Goes up whenever what's built or how it's kept changes, so an older cache is built again.
-    public const int Version = 5;
+    public const int Version = 6;
 
     private const ulong Magic = 0x3356_4B43_5254_4248; // "HBTRCKV3"
     private const int HeaderLength = 8 + 4 + 8 + 8 + 4;
@@ -41,6 +41,10 @@ public sealed class TrackStore : IDisposable
 
     /// Which paved surface each crossing's laid with (SurfaceTextures.Use), by its id.
     public Dictionary<long, int> Surfaces { get; set; } = [];
+
+    /// Which materials there were when it was built (SurfaceTextures.ListHash): the chunks' meshes carry each one's number, its place
+    /// in that list, so with one added or taken away they'd be drawn in the wrong ones.
+    public ulong Materials { get; set; }
 
     /// Every chunk anything's built in (some may not be built yet, while the build's running).
     public IReadOnlyCollection<TrackMeshes.ChunkKey> ChunkKeys { get; set; } = [];
@@ -339,6 +343,7 @@ public sealed class TrackStore : IDisposable
         using (var deflate = new ZLibStream(head, CompressionLevel.Fastest, leaveOpen: true))
         using (var h = new BinaryWriter(deflate))
         {
+            h.Write(Materials);
             h.Write(Surfaces.Count);
             foreach (var (owner, number) in Surfaces)
             {
@@ -419,6 +424,7 @@ public sealed class TrackStore : IDisposable
             var store = new TrackStore { _file = file, Hash = header.Hash };
             store._files.Add(file);
             using var h = new BinaryReader(new ZLibStream(new MemoryStream(headBytes), CompressionMode.Decompress));
+            store.Materials = h.ReadUInt64();
             for (var count = h.ReadInt32(); count > 0; count--)
                 store.Surfaces[h.ReadInt64()] = h.ReadInt32();
             var keys = new List<TrackMeshes.ChunkKey>();

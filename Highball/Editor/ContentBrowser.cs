@@ -20,6 +20,41 @@ public sealed class ContentBrowser : IDisposable
 
     public string? Picked { get; private set; }
 
+    /// The material being dragged (its id under Content/Materials, "Terrain/Rocks022"), for a drop target to take (AcceptMaterial).
+    private static string? _dragged;
+    private const string MaterialPayload = "MATERIAL";
+
+    /// The material dropped on the item just drawn, if one was.
+    public static string? AcceptMaterial() =>
+        _dragged is not null && !ImGui.AcceptDragDropPayload(MaterialPayload, ImGuiDragDropFlags.None).IsNull() ? _dragged : null;
+
+    /// The material a folder or file is part of (the folder with a material.json it's in, or that one of its sizes is in), by its id.
+    private static string? MaterialOf(string path)
+    {
+        var root = Path.GetFullPath(Path.Combine(ContentPath.SourceRoot, "Materials"));
+        var dir = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+        for (var k = 0; k < 2 && dir is not null; k++, dir = Path.GetDirectoryName(dir))
+            if (File.Exists(Path.Combine(dir, "material.json")))
+            {
+                var full = Path.GetFullPath(dir);
+                return full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                    ? full[(root.Length + 1)..].Replace(Path.DirectorySeparatorChar, '/') : null;
+            }
+
+        return null;
+    }
+
+    /// The item just drawn dragged as its material, if it's part of one.
+    private static void DragMaterial(string path)
+    {
+        if (MaterialOf(path) is not { } material || !ImGui.BeginDragDropSource(ImGuiDragDropFlags.None))
+            return;
+        _dragged = material;
+        ImGui.SetDragDropPayload(MaterialPayload, default, 0, ImGuiCond.None);
+        ImGui.Text(material);
+        ImGui.EndDragDropSource();
+    }
+
     public void Draw()
     {
         _loadsThisFrame = 0;
@@ -58,6 +93,7 @@ public sealed class ContentBrowser : IDisposable
             else if (ImGui.Button($"{Path.GetExtension(name).TrimStart('.').ToUpperInvariant()}##{name}", new float2(tile + Style.S(8f), tile + Style.S(6f))))
                 Picked = file;
 
+            DragMaterial(file);
             if (picked)
                 ImGui.GetWindowDrawList().AddRect(ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), Style.Accent, 3f, ImDrawFlags.None, 2f);
             ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + tile);
@@ -87,6 +123,7 @@ public sealed class ContentBrowser : IDisposable
         var open = ImGui.TreeNodeEx($"{label}###{path}", flags);
         if (ImGui.IsItemClicked() && !ImGui.IsItemToggledOpen())
             _folder = path;
+        DragMaterial(path);
         if (!open)
             return;
         foreach (var child in children)

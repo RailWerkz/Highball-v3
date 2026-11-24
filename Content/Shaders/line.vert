@@ -30,6 +30,10 @@ void main()
     // coarseness would otherwise cut it off with a hard line, somewhere else at each level of detail. It writes no depth to matter.
     if ((int(inData.z + 0.5) & 7) == 3 && inData.w < 0.0)
         nearer += min(0.3, 30.0 / max(length(relative), 1.0));
+    // An oil absorbent mat (Mat) a little nearer again: it lies only millimetres over the ties and the ballast between them, and further
+    // off than a few tens of metres the depth buffer couldn't tell them apart (the stone came through it in specks).
+    if ((int(inData.z + 0.5) & 7) == 7)
+        nearer += 0.0002;
     gl_Position = pc.viewProjection * vec4(relative * (1.0 - nearer), 1.0);
     // Rails and painted parts stop at the detail reach (past it the ballast paints them): clipped there by the hardware, each
     // triangle cut exactly where it crosses, so the fragment shader needn't discard (which would cost every pixel it draws its
