@@ -67,6 +67,7 @@ public sealed class TrackWork
     {
         try
         {
+            _status = "Loading track";
             var clock = Stopwatch.StartNew();
             var hash = _route.Hash();
             var path = TrackStore.PathFor(_folder);
@@ -75,6 +76,7 @@ public sealed class TrackWork
                 foreach (var (owner, number) in cached.Surfaces)
                     SurfaceTextures.Use(owner, number);
                 _detailsDone = true;
+                _status = "";
                 _store = cached;
                 Finished = true;
                 Log.Info($"Track: read from {path} in {clock.ElapsedMilliseconds} ms ({cached.ChunkKeys.Count} chunks, {cached.Details.Count} detail regions)");

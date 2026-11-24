@@ -26,8 +26,13 @@ public static class Style
 
     /// The working screens' neutrals (the Route Builder, the Consist Editor, driving): flat greys, like any editor.
     private static readonly (Rgba Background, Rgba Surface, Rgba Raised, Rgba RaisedHover, Rgba Stroke, Rgba StrokeStrong, Rgba Text, Rgba TextDim, Rgba TextFaint) Work =
-        (Rgba.Hex(0x161616), Rgba.Hex(0x1E1E1F), Rgba.Hex(0x2B2B2D), Rgba.Hex(0x3A3A3D), new(1f, 1f, 1f, 0.06f), new(1f, 1f, 1f, 0.11f),
+        (Rgba.Hex(0x0E0F11), Rgba.Hex(0x1C1D21), Rgba.Hex(0x2A2C31), Rgba.Hex(0x363940), new(1f, 1f, 1f, 0.07f), new(1f, 1f, 1f, 0.13f),
          Rgba.Hex(0xDEDEDE), Rgba.Hex(0x9C9C9F), Rgba.Hex(0x68686C));
+
+    /// The editor's chrome, set apart from its panels: the bars round the edge (menu, status, tools, panel tabs) a step darker,
+    /// panels the surface, the gaps between them darkest.
+    public static readonly Rgba Chrome = Rgba.Hex(0x141518);
+    public static readonly Rgba Sunken = Rgba.Hex(0x17181B);
 
     /// Whether the working screens' look is on: their greys and a plain sans face, sentence case, no spaced capitals.
     public static bool Editor { get; private set; }
@@ -160,6 +165,27 @@ public static class Style
         Set(ImGuiCol.TableRowBg, clear);
         Set(ImGuiCol.TableRowBgAlt, Stroke);
         Set(ImGuiCol.TextSelectedBg, Accent.WithAlpha(0.3f));
+
+        if (editor)
+        {
+            Set(ImGuiCol.MenuBarBg, Chrome);
+            Set(ImGuiCol.TitleBg, Chrome);
+            Set(ImGuiCol.TitleBgActive, Chrome);
+            Set(ImGuiCol.TitleBgCollapsed, Chrome);
+            Set(ImGuiCol.ChildBg, Sunken);
+            Set(ImGuiCol.Border, Rgba.Hex(0x2C2E34));
+            Set(ImGuiCol.Separator, Rgba.Hex(0x2C2E34));
+            Set(ImGuiCol.DockingEmptyBg, Background);
+            Set(ImGuiCol.Tab, Chrome);
+            Set(ImGuiCol.TabHovered, RaisedHover);
+            Set(ImGuiCol.TabSelected, Surface);
+            Set(ImGuiCol.TabSelectedOverline, Accent);
+            Set(ImGuiCol.TabDimmed, Chrome);
+            Set(ImGuiCol.TabDimmedSelected, Surface);
+            Set(ImGuiCol.Header, Raised);
+            Set(ImGuiCol.HeaderHovered, RaisedHover);
+            Set(ImGuiCol.HeaderActive, Accent.WithAlpha(0.35f));
+        }
     }
 
     /// Text drawn on the accent: dark on light accents, white on dark ones.

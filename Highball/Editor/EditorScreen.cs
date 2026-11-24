@@ -177,7 +177,14 @@ public sealed class EditorScreen : Screen, IWorldScreen
         }
 
         if (DevArgs.Pick is { } pick && LookTool.Nearest(route, route.Projection.Forward(new GeoPoint(pick.Lat, pick.Lon)), 50f) is { } way)
+        {
             PickedWay = way.Id;
+            // A test pick with no camera given: low and close over it.
+            if (DevArgs.Camera is null && !DevArgs.View2D && at is { } p1)
+            {
+                (_camera.X, _camera.Z, _camera.Y, _camera.Pitch) = (p1.East, -p1.North + 45.0, Ground(p1.East, -p1.North + 45.0) + 22.0, -0.45f);
+            }
+        }
         _placedCamera = true;
     }
 
@@ -401,16 +408,30 @@ public sealed class EditorScreen : Screen, IWorldScreen
             ImGui.EndMenu();
         }
 
+        if (Activity() is { Length: > 0 } activity)
+        {
+            ImGui.SameLine(ImGui.GetWindowSize().X - ImGui.CalcTextSize(activity).X - S(14f));
+            ImGui.TextDisabled(activity);
+        }
+
         ImGui.EndMainMenuBar();
         ImGui.PopStyleVar(3);
         return height;
     }
+
+    /// What's being worked on, if anything.
+    private string Activity() =>
+        _track?.Status is { Length: > 0 } status ? status
+        : _track is { DetailsDone: false } ? "Shaping the ground round the bridges"
+        : _chunks?.Loading == true ? "Loading meshes"
+        : "";
 
     /// The tools, a column of small buttons down the left edge.
     private void DrawRail(float top, float height)
     {
         ImGui.SetNextWindowPos(new float2(0f, top));
         ImGui.SetNextWindowSize(new float2(RailWidth, height));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, Chrome.Float4);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(6f), S(6f)));
         ImGui.Begin("##rail", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking);
         ImGui.PopStyleVar();
@@ -430,6 +451,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
         }
 
         ImGui.End();
+        ImGui.PopStyleColor();
     }
 
     /// The dockspace right of the tools, between the menu bar and the status bar, its middle kept clear for the viewport.
@@ -547,23 +569,31 @@ public sealed class EditorScreen : Screen, IWorldScreen
     {
         ImGui.SetNextWindowPos(new float2(0f, size.Y - height));
         ImGui.SetNextWindowSize(new float2(size.X, height));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, Chrome.Float4);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(5f)));
         ImGui.Begin("##status", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoFocusOnAppearing);
         ImGui.PopStyleVar();
         var c = CultureInfo.InvariantCulture;
+        var left = new List<string>();
         if (PointerOnGround is { } p)
         {
             var geo = session.View.Route.Projection.Inverse(p);
             var h = _terrain?.HeightAt(p.East, -p.North) ?? float.NaN;
-            ImGui.Text(float.IsNaN(h)
-                ? string.Create(c, $"{geo.Lat:0.000000}, {geo.Lon:0.000000}")
-                : string.Create(c, $"{geo.Lat:0.000000}, {geo.Lon:0.000000}    {h:0.0} m"));
+            left.Add(string.Create(c, $"{geo.Lat:0.000000}, {geo.Lon:0.000000}"));
+            if (!float.IsNaN(h))
+                left.Add(string.Create(c, $"{h:0.0} m"));
         }
+
+        // How fast WASD moves it: set by the wheel in 3D, by how high it hangs in 2D.
+        var speed = _camera.View == EditorCamera.Mode.ThreeD ? _camera.Speed : _camera.Height2D;
+        left.Add(string.Create(c, $"{speed:0} m/s"));
+        ImGui.Text(string.Join("    ", left));
 
         var cost = string.Create(c, $"CPU {Game.Instance.CpuMs:0.0} ms    GPU {Game.Instance.GpuMs:0.0} ms");
         ImGui.SameLine(size.X - ImGui.CalcTextSize(cost).X - S(12f));
         ImGui.Text(cost);
         ImGui.End();
+        ImGui.PopStyleColor();
     }
 
     private void DrawNotice(ImDrawListPtr draw)

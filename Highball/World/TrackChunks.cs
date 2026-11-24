@@ -60,6 +60,9 @@ public sealed class TrackChunks : IDisposable
 
     public int DrawnChunks => _drawList.Count;
 
+    /// Some chunks round the camera are still being read or put on the GPU.
+    public bool Loading => !_read.IsEmpty || _reading.Count > 0;
+
     public TrackChunks(TrackStore store)
     {
         _store = store;

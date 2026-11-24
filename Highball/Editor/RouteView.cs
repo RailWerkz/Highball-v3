@@ -197,7 +197,7 @@ public sealed unsafe class RouteView : IDisposable
         if (Selection is { Mesh: { } picked } selection)
         {
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _tint);
-            editor.Offset = new float4((float)(selection.OriginX - cx), (float)-cy, (float)(selection.OriginZ - cz), 0.0004f);
+            editor.Offset = new float4((float)(selection.OriginX - cx), (float)-cy, (float)(selection.OriginZ - cz), 0.0015f);
             cmd.PushConstants(_editorLayout, Stages, 0, MemoryMarshal.AsBytes(new ReadOnlySpan<EditorPush>(ref editor)));
             picked.Draw(cmd);
         }
