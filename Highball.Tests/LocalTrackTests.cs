@@ -86,6 +86,45 @@ public sealed class LocalTrackTests
         return AddWay.Straight(route, end.At, new RoutePoint(end.At.East + 200.0, end.At.North + 3.0), end);
     }
 
+    /// A No. 8 switch laid onto the main line 4.5 km along, leaving to the north: the main line with the switch's point put in, the
+    /// diverging track from it, and the switch sized (as the editor's Prefabs lays one).
+    private static ICommand Switch(RouteState route)
+    {
+        var main = route.FindWay(-1)!;
+        var (a, b) = (At(4000, 40 * Math.Sin(4)), At(5000, 40 * Math.Sin(5)));
+        var at = new RoutePoint(a.East + (b.East - a.East) * 0.5, a.North + (b.North - a.North) * 0.5);
+        var length = Math.Sqrt((b.East - a.East) * (b.East - a.East) + (b.North - a.North) * (b.North - a.North));
+        var (ue, un) = ((b.East - a.East) / length, (b.North - a.North) / length);
+        var (le, ln) = (-un, ue);
+        var angle = Math.Atan(1.0 / 8);
+        var radius = 4.0 * Turnout.RailOffset / (angle * angle);
+        var points = new List<RoutePoint>();
+        for (var k = 0; k <= 12; k++)
+        {
+            var t = angle * k / 12;
+            var (along, off) = (radius * Math.Sin(t), radius * (1.0 - Math.Cos(t)));
+            points.Add(new RoutePoint(at.East + ue * along + le * off, at.North + un * along + ln * off));
+        }
+
+        for (var k = 1; k <= 10; k++)
+        {
+            var (along, off) = (radius * Math.Sin(angle) + Math.Cos(angle) * 2.5 * k, radius * (1.0 - Math.Cos(angle)) + Math.Sin(angle) * 2.5 * k);
+            points.Add(new RoutePoint(at.East + ue * along + le * off, at.North + un * along + ln * off));
+        }
+
+        var geo = points.Select(p => route.Projection.Inverse(p)).ToArray();
+        var through = main with
+        {
+            Nodes = [.. main.Nodes[..5], -5000, .. main.Nodes[5..]],
+            Lat = [.. main.Lat[..5], geo[0].Lat, .. main.Lat[5..]],
+            Lon = [.. main.Lon[..5], geo[0].Lon, .. main.Lon[5..]],
+        };
+        var tags = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["railway"] = "rail", [TrackTags.Exact] = "yes" };
+        var branch = new Way(-5100, true, (int)RailClass.Yard, [-5000, .. Enumerable.Range(1, points.Count - 1).Select(i => -5000L - i)],
+            [.. geo.Select(g => g.Lat)], [.. geo.Select(g => g.Lon)], tags);
+        return new SetTrack([through, branch], [], [(-5000, 8)]);
+    }
+
     private static TrackPrint Full(RouteState route, ITerrainHeights ground) => TrackPrint.Of(TrackBuild.Run(route, ground).Lines);
 
     /// The print rebuilt round the edit from before to after, from before's full build.
@@ -135,7 +174,7 @@ public sealed class LocalTrackTests
         var kept = new Dictionary<CellId, float[]>();
         full.ShapeGround((id, raw, _, shaped) => kept[id] = [.. shaped.Select((h, k) => h - raw[k])]);
 
-        foreach (var edit in new Func<RouteState, ICommand>[] { Beside, OnFromSiding, _ => new RemoveWay(-2) })
+        foreach (var edit in new Func<RouteState, ICommand>[] { Beside, OnFromSiding, _ => new RemoveWay(-2), Switch })
         {
             var after = With(route, edit(route));
             var (print, local) = Local(TrackPrint.Of(full.Lines), route, after, ground);

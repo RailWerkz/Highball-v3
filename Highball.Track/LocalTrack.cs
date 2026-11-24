@@ -235,12 +235,14 @@ public sealed class LocalTrack
         return null;
     }
 
-    /// The ways that differ between the two routes (as they were and as they are), or null if anything else does.
+    /// The ways that differ between the two routes (as they were and as they are), or null if anything else does but the size of a
+    /// switch at a point of one of those ways (as a switch laid with its track is).
     private static List<Way>? Edited(RouteState before, RouteState after)
     {
         if (before.Info.Zone != after.Info.Zone || before.Info.CellSize != after.Info.CellSize)
             return null;
         var edited = new List<Way>();
+        var sized = new HashSet<long>();
         foreach (var key in before.Cells.Keys.Union(after.Cells.Keys))
         {
             var (a, b) = (before.Cells.GetValueOrDefault(key), after.Cells.GetValueOrDefault(key));
@@ -248,6 +250,10 @@ public sealed class LocalTrack
                 continue;
             if (!Rest(key, a).AsSpan().SequenceEqual(Rest(key, b)))
                 return null;
+            var (sa, sb) = (a?.SwitchSizes ?? new Dictionary<long, int>(), b?.SwitchSizes ?? new Dictionary<long, int>());
+            foreach (var node in sa.Keys.Union(sb.Keys))
+                if (sa.GetValueOrDefault(node) != sb.GetValueOrDefault(node))
+                    sized.Add(node);
             var (wa, wb) = (a?.Ways ?? new Dictionary<long, Way>(), b?.Ways ?? new Dictionary<long, Way>());
             foreach (var (id, way) in wa)
                 if (!wb.TryGetValue(id, out var other) || !Same(way, other))
@@ -257,11 +263,13 @@ public sealed class LocalTrack
                     edited.Add(way);
         }
 
-        return edited;
+        // (A switch sized anywhere but on the edited track: the whole route's built.)
+        var onEdited = edited.SelectMany(w => w.Nodes).ToHashSet();
+        return sized.All(onEdited.Contains) ? edited : null;
 
-        // (All but its ways; a cell that isn't there, as one with nothing in it.)
+        // (All but its ways and switch sizes; a cell that isn't there, as one with nothing in it.)
         static byte[] Rest(CellKey key, RouteCell? c) =>
-            new RouteCell(key, [], c?.Nodes.Values ?? [], c?.SwitchSizes ?? new Dictionary<long, int>(), c?.SwitchCurves ?? new Dictionary<long, float>(), c?.Shapes.Values ?? [], c?.Items ?? [], c?.TerrainEdits ?? []).Bytes;
+            new RouteCell(key, [], c?.Nodes.Values ?? [], new Dictionary<long, int>(), c?.SwitchCurves ?? new Dictionary<long, float>(), c?.Shapes.Values ?? [], c?.Items ?? [], c?.TerrainEdits ?? []).Bytes;
     }
 
     private static bool Same(Way a, Way b)
