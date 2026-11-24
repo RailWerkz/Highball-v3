@@ -49,6 +49,8 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     public override bool EditorTheme => true;
 
+    public override bool CapturesMouse => _camera.Grabbing;
+
     public SessionClient Session => Game.Instance.Session ?? throw new InvalidOperationException("The editor has no session.");
 
     public RoutePoint? PointerOnGround { get; private set; }

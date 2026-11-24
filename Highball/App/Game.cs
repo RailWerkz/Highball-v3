@@ -91,6 +91,7 @@ public sealed class Game : IDisposable
 
         _window.OnClose += _ => _quit = true;
         _window.OnChar += (_, codepoint) => Keyboard.Feed(codepoint);
+        MouseInput.Attach(_window);
 
         _imgui = ImGui.CreateContext();
         ImGui.GetIO().IniFilename = default;
@@ -274,11 +275,25 @@ public sealed class Game : IDisposable
 
     public void Quit() => _quit = true;
 
+    private bool _cursorCaptured;
+
+    private void SetCursorCaptured(bool captured)
+    {
+        if (captured == _cursorCaptured)
+            return;
+        _cursorCaptured = captured;
+        Glfw.PInvoke.SetInputMode(_window, Glfw.Constants.GLFW_CURSOR, captured ? Glfw.Constants.GLFW_CURSOR_DISABLED : Glfw.Constants.GLFW_CURSOR_NORMAL);
+        if (Glfw.PInvoke.RawMouseMotionSupported() != 0)
+            Glfw.PInvoke.SetInputMode(_window, Glfw.Constants.GLFW_RAW_MOUSE_MOTION, captured ? 1 : 0);
+        MouseInput.SetCaptured();
+    }
+
     private void Loop()
     {
         while (!_quit && !_window.ShouldClose)
         {
             Glfw.PollEvents();
+            MouseInput.BeginFrame();
             TrackWindow();
             Time.Tick();
 
@@ -303,6 +318,7 @@ public sealed class Game : IDisposable
 
             var top = Top;
             Style.UseEditor(top?.EditorTheme == true);
+            SetCursorCaptured(top?.CapturesMouse == true && _window.IsFocused);
             top?.Update(Time.RealDelta);
 
             // The deck: one transparent window over the whole display that every screen draws on.

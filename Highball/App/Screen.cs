@@ -13,6 +13,9 @@ public abstract class Screen
     /// Drawn in the editor's look (Style.UseEditor: plain greys, the mono face, sentence case) instead of the menus'.
     public virtual bool EditorTheme => false;
 
+    /// The window holds the cursor (hidden, with no edge), for looking round or panning.
+    public virtual bool CapturesMouse => false;
+
     public virtual void Enter() { }
     public virtual void Exit() { }
 
