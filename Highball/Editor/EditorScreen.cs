@@ -33,7 +33,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     private RouteState? _endsFor;
     private List<TrackEnd> _ends = [];
-    private (bool Show, TrackEnd? Marked) _showEnds;
+    private (bool Show, TrackEnd? Marked, TrackEnd? Also) _showEnds;
 
     public IReadOnlyList<TrackEnd> Ends
     {
@@ -66,7 +66,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
         return best;
     }
 
-    public void ShowEnds(TrackEnd? marked) => _showEnds = (true, marked);
+    public void ShowEnds(TrackEnd? marked, TrackEnd? also) => _showEnds = (true, marked, also);
 
     public void AddLabel(RoutePoint at, string text) => _labels.Add((at, text));
     private EditorTool _tool;
@@ -593,19 +593,18 @@ public sealed class EditorScreen : Screen, IWorldScreen
         ImGui.End();
         ImGui.PopStyleColor();
 
+        // A group's tools in a small window beside the rail.
         if (_open is { } open && openAt is { } y)
         {
-            ImGui.SetNextWindowPos(new float2(RailWidth, y - S(6f)));
-            ImGui.SetNextWindowSize(new float2(RailWidth, S(6f) * 2f + open.Tools.Length * (RailWidth - S(12f) + ImGui.GetStyle().ItemSpacing.Y) - ImGui.GetStyle().ItemSpacing.Y));
-            ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.Float4);
-            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(6f), S(6f)));
-            ImGui.Begin("##flyout", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking);
-            ImGui.PopStyleVar();
-            foreach (var tool in open.Tools)
-                if (IconButton(tool.Name, tool.Icon, tool == _tool, tool.Key is { } key ? $"{tool.Name} ({KeyName(key)})" : tool.Name))
-                    Use(tool);
+            ImGui.SetNextWindowPos(new float2(RailWidth + S(4f), y), ImGuiCond.Appearing);
+            var stay = true;
+            if (ImGui.Begin(open.Name, ref stay, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking))
+                foreach (var tool in open.Tools)
+                    if (ImGui.Selectable(tool.Name, tool == _tool, ImGuiSelectableFlags.None, new float2(S(140f), 0f)))
+                        Use(tool);
             ImGui.End();
-            ImGui.PopStyleColor();
+            if (!stay)
+                _open = null;
         }
     }
 
@@ -745,7 +744,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
                 var (dx, dz) = (end.At.East - _camera.X, -end.At.North - _camera.Z);
                 if (dx * dx + dz * dz > reach * reach || ToScreen(end.At) is not { } at)
                     continue;
-                if (_showEnds.Marked == end)
+                if (_showEnds.Marked == end || _showEnds.Also == end)
                     draw.AddCircleFilled(at, S(7f), Accent);
                 else
                     draw.AddCircle(at, S(6f), Rgba.White.WithAlpha(0.85f), 0, S(2f));

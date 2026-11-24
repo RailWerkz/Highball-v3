@@ -57,17 +57,27 @@ public sealed record AddWay(Way Way) : ICommand<AddWay>
 
     /// A straight line of track between two places, with ids from the route's next one down; carrying on from a track's end if
     /// one's given (its node joined, from exactly where it is).
-    public static AddWay Straight(RouteState route, RoutePoint from, RoutePoint to, TrackEnd? end = null)
+    public static AddWay Straight(RouteState route, RoutePoint from, RoutePoint to, TrackEnd? end = null) => Through(route, [from, to], end, null);
+
+    /// A line of track through places, with ids from the route's next one down; either end joined to a track's end if one's given
+    /// (its node, from exactly where it is).
+    public static AddWay Through(RouteState route, IReadOnlyList<RoutePoint> points, TrackEnd? start, TrackEnd? end)
     {
         var next = route.Info.NextId;
-        var a = route.Projection.Inverse(from);
-        var b = route.Projection.Inverse(to);
-        var first = next - 1;
-        if (end is { } e && route.RailNodeAt(e.Node) is { } joined)
+        var n = points.Count;
+        var nodes = new long[n];
+        var lat = new double[n];
+        var lon = new double[n];
+        for (var i = 0; i < n; i++)
         {
-            a = new GeoPoint(joined.Lat, joined.Lon);
-            first = e.Node;
+            var g = route.Projection.Inverse(points[i]);
+            (nodes[i], lat[i], lon[i]) = (next - 1 - i, g.Lat, g.Lon);
         }
+
+        if (start is { } s && route.RailNodeAt(s.Node) is { } first)
+            (nodes[0], lat[0], lon[0]) = (s.Node, first.Lat, first.Lon);
+        if (end is { } e && route.RailNodeAt(e.Node) is { } last)
+            (nodes[n - 1], lat[n - 1], lon[n - 1]) = (e.Node, last.Lat, last.Lon);
 
         var tags = new SortedDictionary<string, string>(StringComparer.Ordinal)
         {
@@ -75,7 +85,7 @@ public sealed record AddWay(Way Way) : ICommand<AddWay>
             ["highball:edited"] = "yes",
             ["highball:exact"] = "yes",
         };
-        return new AddWay(new Way(next, true, 0, [first, next - 2], [a.Lat, b.Lat], [a.Lon, b.Lon], tags));
+        return new AddWay(new Way(next, true, 0, nodes, lat, lon, tags));
     }
 }
 

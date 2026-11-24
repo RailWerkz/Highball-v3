@@ -69,8 +69,8 @@ public sealed class EditorContext(EditorScreen screen)
     /// The loose end nearest the pointer on the screen, within snapping reach, if any.
     public TrackEnd? EndUnderPointer => screen.EndUnderPointer();
 
-    /// Draws the loose ends this frame, the one given marked.
-    public void ShowEnds(TrackEnd? marked) => screen.ShowEnds(marked);
+    /// Draws the loose ends this frame, those given marked.
+    public void ShowEnds(TrackEnd? marked, TrackEnd? also = null) => screen.ShowEnds(marked, also);
 
     /// A line on the ground drawn over the world this frame (what a tool's about to lay).
     public void Preview(RoutePoint from, RoutePoint to) => screen.AddPreview(from, to);
@@ -93,6 +93,6 @@ public static class EditorTools
     public static ToolGroup[] Rail() =>
     [
         new("Look", ToolIcon.Look, [new LookTool()]),
-        new("Track", ToolIcon.Track, [new StraightTool()]),
+        new("Track", ToolIcon.Track, [new StraightTool(), new JoinTool(), new AssemblyTool()]),
     ];
 }

@@ -84,7 +84,16 @@ public sealed class TrackWork
                 else if (target.Hash() == _built!.Hash())
                     _built = target;
                 else
-                    Rebuild(target, since);
+                    try
+                    {
+                        Rebuild(target, since);
+                    }
+                    catch (Exception e)
+                    {
+                        // (A rebuild round the edit that fails is no reason to stop building: the whole route's built instead.)
+                        Log.Error($"Track: the rebuild round the edit failed, so the whole route's built: {e}");
+                        BuildWhole(target, Stopwatch.StartNew());
+                    }
             }
         }
         catch (Exception e)

@@ -348,6 +348,9 @@ public sealed partial class NetworkLines
 
     private List<DetailRegion> FindDetailRegions()
     {
+        // (No lines, no bridges: as a rebuild round an edit finds, where there was no track before it.)
+        if (_lines.Count == 0)
+            return [];
         {
             var boxes = new List<(int X0, int Z0, int X1, int Z1)>();
             foreach (var end in WallsBeside().Values.SelectMany(e => e))
