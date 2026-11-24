@@ -13,6 +13,8 @@ public sealed class MainMenuScreen : MenuScreen
         Menu.ShowHeader = false;
         Menu.Add(new MenuItem { Label = "SINGLEPLAYER", OnSelect = () => Game.Instance.Quit()} );
         Menu.Add(new MenuItem { Label = "MULTIPLAYER", OnSelect = () => Game.Instance.Quit() });
+        Menu.Add(new MenuItem { Label = "EDITOR", OnSelect = () => Game.Instance.Push(new Editor.EditorScreen()), SeparatorAfter = true });
+        Menu.Add(new MenuItem { Label = "SETTINGS", OnSelect = () => Game.Instance.Quit() });
         Menu.Add(new MenuItem { Label = "QUIT", OnSelect = () => Game.Instance.Quit() });
     }
 

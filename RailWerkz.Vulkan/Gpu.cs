@@ -256,7 +256,6 @@ public static unsafe class Gpu
         _noExclusiveFullscreen = _surfaceCapabilities2 && PhysicalDevice.SupportsExtension("VK_EXT_full_screen_exclusive"u8);
         if (_noExclusiveFullscreen)
             extensions.Add("VK_EXT_full_screen_exclusive");
-        RailWerkz.Core.Logging.Log.Info(_noExclusiveFullscreen ? "Fullscreen: borderless only (exclusive disallowed)" : "Fullscreen: the driver can't be told to stay borderless");
 
         var supported = PhysicalDevice.GetFeatures();
         var has12 = new VkPhysicalDeviceVulkan12Features();
