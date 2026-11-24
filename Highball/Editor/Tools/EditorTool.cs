@@ -53,6 +53,9 @@ public sealed class EditorContext(EditorScreen screen)
     /// How many metres one pixel covers where the pointer is (for "near enough to pick").
     public float MetresPerPixel => screen.MetresPerPixel;
 
+    /// Whether a line's on show to be picked: its finished track, or its line on the ground till it's built.
+    public bool Shown(Way way) => screen.Shown(way);
+
     /// The line picked by whatever tool is in hand (drawn highlighted), or 0.
     public long PickedWay
     {

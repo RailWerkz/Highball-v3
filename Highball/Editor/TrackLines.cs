@@ -23,7 +23,7 @@ public sealed class TrackLines : IDisposable
             if (_pickedOnly == value)
                 return;
             _pickedOnly = value;
-            _pickChanged = true;
+            _paint++;
         }
     }
 
@@ -35,6 +35,7 @@ public sealed class TrackLines : IDisposable
         public required RouteCell Cell;
         public required int TerrainVersion;
         public required bool MissingGround;
+        public required int Paint;
         public Mesh? Mesh;
     }
 
@@ -66,22 +67,22 @@ public sealed class TrackLines : IDisposable
         var made = 0;
         foreach (var cell in near.Values.OrderBy(c => Distance(c.Key, size, east, north)))
         {
-            if (_meshes.TryGetValue(cell.Key, out var have) && ReferenceEquals(have.Cell, cell) && !(have.MissingGround && have.TerrainVersion != terrain.Version) && !_pickChanged)
+            if (_meshes.TryGetValue(cell.Key, out var have) && ReferenceEquals(have.Cell, cell) && !(have.MissingGround && have.TerrainVersion != terrain.Version) && have.Paint == _paint)
                 continue;
             if (made++ >= 8)
                 break;
             Drop(cell.Key);
             var (mesh, missing) = Build(route, cell, terrain, picked, _pickedOnly ? _built : null);
-            _meshes[cell.Key] = new CellMesh { Cell = cell, TerrainVersion = terrain.Version, MissingGround = missing, Mesh = mesh };
+            _meshes[cell.Key] = new CellMesh { Cell = cell, TerrainVersion = terrain.Version, MissingGround = missing, Paint = _paint, Mesh = mesh };
         }
 
-        _pickChanged = false;
     }
 
-    private bool _pickChanged;
+    /// Bumped when every mesh is to be made again; a mesh made before is, in its turn (a few a frame).
+    private int _paint;
 
-    /// Makes every mesh again (the picked line changed colour).
-    public void Repaint() => _pickChanged = true;
+    /// Makes every mesh again (the picked line changed colour, or the finished track did).
+    public void Repaint() => _paint++;
 
     private static double Distance(CellKey key, double size, double east, double north)
     {

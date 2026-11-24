@@ -129,6 +129,11 @@ public sealed class EditorScreen : Screen, IWorldScreen
     public bool KeysFree => !Keyboard.KeysBlocked;
     public float MetresPerPixel { get; private set; } = 1f;
 
+    /// Once there's finished track, a line it's built from shows only as what it became: none (a road, mapped rail it drops) and
+    /// it isn't there to pick. Lines laid since are drawn on the ground till they're built.
+    public bool Shown(Way way) =>
+        _track?.Built is not { } built || _shown is not { } store || built.FindWay(way.Id) is null || store.LinesOf(way.Id).Length > 0;
+
     public long PickedWay
     {
         get => _pickedWay;

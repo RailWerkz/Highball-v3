@@ -17,7 +17,7 @@ public sealed class LookTool : EditorTool
 
     public override void Update(EditorContext editor)
     {
-        _hovered = editor.PointerFree && editor.Pointer is { } p ? Nearest(editor.Route, p, Math.Max(4f, editor.MetresPerPixel * 8f)) : null;
+        _hovered = editor.PointerFree && editor.Pointer is { } p ? Nearest(editor.Route, p, Math.Max(4f, editor.MetresPerPixel * 8f), editor.Shown) : null;
         if (editor.PointerFree && Keyboard.Clicked())
             editor.PickedWay = _hovered?.Id ?? 0;
     }
@@ -30,8 +30,8 @@ public sealed class LookTool : EditorTool
         return true;
     }
 
-    /// The line nearest a place within reach (metres), searching only the cells round it.
-    public static Way? Nearest(RouteState route, RoutePoint at, float reach)
+    /// The line nearest a place within reach (metres), searching only the cells round it; of those shown, if that's given.
+    public static Way? Nearest(RouteState route, RoutePoint at, float reach, Func<Way, bool>? shown = null)
     {
         var size = route.Info.CellSize;
         var (ci, cj) = ((int)Math.Floor(at.East / size), (int)Math.Floor(at.North / size));
@@ -45,6 +45,8 @@ public sealed class LookTool : EditorTool
                 continue;
             foreach (var way in cell.Ways.Values)
             {
+                if (shown is not null && !shown(way))
+                    continue;
                 var count = Math.Min(way.Lat.Length, way.Lon.Length);
                 RoutePoint? last = null;
                 for (var k = 0; k < count; k++)
