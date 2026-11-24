@@ -25,7 +25,7 @@ public sealed class TrackMaterials
 
     public static readonly (Slot Slot, string Default)[] Slots =
     [
-        (Slot.Ballast, "Track/BallastClean"), (Slot.RailTop, "Metal/Metal021"), (Slot.RailSide, "Metal/Metal025"), (Slot.Ties, "Wood/Wood062"),
+        (Slot.Ballast, "Track/CleanBallast"), (Slot.RailTop, "Metal/Metal021"), (Slot.RailSide, "Metal/Metal025"), (Slot.Ties, "Wood/Wood062"),
         (Slot.Plates, "Metal/Metal025"), (Slot.PoleWood, "Wood/Wood062"), (Slot.BridgeSteel, "Metal/Metal024"),
     ];
 
@@ -71,12 +71,15 @@ public sealed class TrackMaterials
     public static TrackMaterials Current => _current ??= Load();
 
     /// A material's id as it's named now: the ground textures were under Textures/Terrain/Rocks before they were materials, then under
-    /// Materials/Ground (the default ballast, Ground/rocks_ground_09) before that was Materials/Terrain.
+    /// Materials/Ground (the default ballast, Ground/rocks_ground_09) before that was Materials/Terrain; and the ballasts were named
+    /// Track/BallastClean and Track/BallastDirtyLight at first.
     public static string Canonical(string id)
     {
         id = id.Trim().Replace('\\', '/');
-        if (string.Equals(id, "Ground/rocks_ground_09", StringComparison.OrdinalIgnoreCase))
-            return "Track/BallastClean";
+        if (string.Equals(id, "Ground/rocks_ground_09", StringComparison.OrdinalIgnoreCase) || string.Equals(id, "Track/BallastClean", StringComparison.OrdinalIgnoreCase))
+            return "Track/CleanBallast";
+        if (string.Equals(id, "Track/BallastDirtyLight", StringComparison.OrdinalIgnoreCase))
+            return "Track/DirtyBallastLight";
         foreach (var old in (string[])["Terrain/Rocks/", "Ground/"])
             if (id.StartsWith(old, StringComparison.OrdinalIgnoreCase))
                 return "Terrain/" + id[old.Length..];

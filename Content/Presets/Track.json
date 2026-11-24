@@ -4,7 +4,7 @@
   "roadAsphaltTexture": "Asphalt/Road012C",
   "roadDirtTexture": "Terrain/Ground085",
   "textures": {
-    "Ballast": "Track/BallastClean",
+    "Ballast": "Track/CleanBallast",
     "RailTop": "Metal/Metal053B",
     "RailSide": "Metal/Rust004",
     "Ties": "Wood/Wood062",
