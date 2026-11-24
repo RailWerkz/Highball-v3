@@ -96,7 +96,8 @@ public sealed class EditorCamera
     {
         var io = ImGui.GetIO();
         var fast = keysFree && ImGui.IsKeyDown(ImGuiKey.LeftShift) ? 4f : 1f;
-        float Axis(ImGuiKey plus, ImGuiKey minus) => !keysFree ? 0f : (ImGui.IsKeyDown(plus) ? 1f : 0f) - (ImGui.IsKeyDown(minus) ? 1f : 0f);
+        // (Not with Ctrl down: Ctrl+S, Ctrl+Z and the like are commands, not moves.)
+        float Axis(ImGuiKey plus, ImGuiKey minus) => !keysFree || ImGui.GetIO().KeyCtrl ? 0f : (ImGui.IsKeyDown(plus) ? 1f : 0f) - (ImGui.IsKeyDown(minus) ? 1f : 0f);
         var delta = Highball.App.MouseInput.Delta;
 
         if (View == Mode.ThreeD)

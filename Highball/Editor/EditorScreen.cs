@@ -596,16 +596,41 @@ public sealed class EditorScreen : Screen, IWorldScreen
         // A group's tools in a small window beside the rail.
         if (_open is { } open && openAt is { } y)
         {
-            ImGui.SetNextWindowPos(new float2(RailWidth + S(4f), y), ImGuiCond.Appearing);
+            ImGui.SetNextWindowPos(new float2(RailWidth + S(6f), y), ImGuiCond.Appearing);
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(6f), S(6f)));
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(6f));
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(0f, S(2f)));
+            ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(8f), S(6f)));
             var stay = true;
             if (ImGui.Begin(open.Name, ref stay, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking))
                 foreach (var tool in open.Tools)
-                    if (ImGui.Selectable(tool.Name, tool == _tool, ImGuiSelectableFlags.None, new float2(S(140f), 0f)))
+                    if (ToolRow(tool))
                         Use(tool);
             ImGui.End();
+            ImGui.PopStyleVar(4);
             if (!stay)
                 _open = null;
         }
+    }
+
+    /// A tool in a group's window: its icon, its name, and its key on the right; the one in hand marked with a bar.
+    private bool ToolRow(EditorTool tool)
+    {
+        var on = tool == _tool;
+        var (width, height) = (S(176f), S(30f));
+        var pressed = ImGui.InvisibleButton($"##{tool.Name}", new float2(width, height), ImGuiButtonFlags.None);
+        var hovered = ImGui.IsItemHovered();
+        float2 min = ImGui.GetItemRectMin(), max = ImGui.GetItemRectMax();
+        var draw = ImGui.GetWindowDrawList();
+        if (on || hovered)
+            draw.AddRectFilled(min, max, on ? Accent.WithAlpha(0.22f) : RaisedHover, S(4f));
+        if (on)
+            draw.AddRectFilled(min + new float2(0f, S(6f)), new float2(min.X + S(3f), max.Y - S(6f)), Accent, S(2f));
+        ToolIcons.Draw(draw, tool.Icon, new float2(min.X + S(20f), (min.Y + max.Y) * 0.5f), S(8f), on ? Text : TextDim, S(1.5f));
+        Canvas.Text(draw, Medium, S(14f), new float2(min.X + S(38f), min.Y + S(7f)), on || hovered ? Text : TextDim, tool.Name);
+        if (tool.Key is { } key)
+            Canvas.Text(draw, Medium, S(12f), new float2(max.X - S(10f), min.Y + S(8f)), TextFaint, KeyName(key), Align.Right);
+        return pressed;
     }
 
     private bool IconButton(string id, ToolIcon icon, bool on, string tip)
