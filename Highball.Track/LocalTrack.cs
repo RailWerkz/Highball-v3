@@ -148,7 +148,9 @@ public sealed class LocalTrack
 
         var chunks = ChunksRound(places, chunkSize);
         var window = new HashSet<(int, int)>();
-        Cover(window, chunks, chunkSize, Checked + Context);
+        // (Further than the edit's own places need at first: what it changes reaches past them, and a round to find that out costs
+        // more than a window a little wider does.)
+        Cover(window, chunks, chunkSize, Checked + Context + Grow);
         var grid = Grid.Of(solved);
         var grow = Grow;
         int? wrongBefore = null;
