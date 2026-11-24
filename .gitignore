@@ -16,3 +16,11 @@ Desktop.ini
 # Routes are working data, kept on each machine, not in git
 Content/Routes/
 Logs/
+
+# Big binary art (textures, models, terrain maps): too big for git, kept on each machine (linked from v2's) and backed up elsewhere
+Content/Materials/**/*.jpg
+Content/Materials/**/*.png
+Content/Meshes/**/*.glb
+Content/Meshes/**/*.jpg
+Content/Meshes/**/*.png
+Content/Terrain/**/*.dds
