@@ -45,6 +45,7 @@ public sealed class RouteState
     public void SetCell(RouteCell cell)
     {
         _wayCells = null;
+        _railNodes = null;
         if (cell.IsEmpty)
             _cells.Remove(cell.Key);
         else
@@ -70,6 +71,24 @@ public sealed class RouteState
         }
 
         return _wayCells.TryGetValue(id, out var at) && _cells.TryGetValue(at, out var c) ? c.Ways.GetValueOrDefault(id) : null;
+    }
+
+    private Dictionary<long, (double Lat, double Lon)>? _railNodes;
+
+    /// Where a node on a rail line is, or null if no rail line goes through it (made the first time it's asked for).
+    public (double Lat, double Lon)? RailNodeAt(long node)
+    {
+        if (_railNodes is null)
+        {
+            var index = new Dictionary<long, (double, double)>();
+            foreach (var way in AllWays)
+                if (way.Rail)
+                    for (var i = 0; i < way.Nodes.Length && i < way.Lat.Length && i < way.Lon.Length; i++)
+                        index.TryAdd(way.Nodes[i], (way.Lat[i], way.Lon[i]));
+            _railNodes = index;
+        }
+
+        return _railNodes.TryGetValue(node, out var at) ? at : null;
     }
 
     // Every way, node and the rest across all cells: for checks and tools, not for anything that runs every frame.

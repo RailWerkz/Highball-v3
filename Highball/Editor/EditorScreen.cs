@@ -31,6 +31,43 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     public void AddPreview(RoutePoint from, RoutePoint to) => _previews.Add((from, to));
 
+    private RouteState? _endsFor;
+    private List<TrackEnd> _ends = [];
+    private (bool Show, TrackEnd? Marked) _showEnds;
+
+    public IReadOnlyList<TrackEnd> Ends
+    {
+        get
+        {
+            var route = Session.View.Route;
+            if (!ReferenceEquals(route, _endsFor))
+                (_endsFor, _ends) = (route, TrackEnds.Find(route));
+            return _ends;
+        }
+    }
+
+    /// How near the pointer has to come to a track's end to take it (pixels).
+    private float SnapReach => S(16f);
+
+    public TrackEnd? EndUnderPointer()
+    {
+        float2 mouse = ImGui.GetIO().MousePos;
+        TrackEnd? best = null;
+        var reach = SnapReach * SnapReach;
+        foreach (var end in Ends)
+        {
+            if (ToScreen(end.At) is not { } at)
+                continue;
+            var (dx, dy) = (at.X - mouse.X, at.Y - mouse.Y);
+            if (dx * dx + dy * dy < reach)
+                (best, reach) = (end, dx * dx + dy * dy);
+        }
+
+        return best;
+    }
+
+    public void ShowEnds(TrackEnd? marked) => _showEnds = (true, marked);
+
     public void AddLabel(RoutePoint at, string text) => _labels.Add((at, text));
     private EditorTool _tool;
     private EditorContext _context = null!;
@@ -106,6 +143,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     public void Notice(string text)
     {
+        RailWerkz.Core.Logging.Log.Info($"Editor: {text}");
         _notice = text;
         _noticeAt = Tween.Now;
     }
@@ -250,6 +288,7 @@ public sealed class EditorScreen : Screen, IWorldScreen
         UpdateWorld(route);
         _previews.Clear();
         _labels.Clear();
+        _showEnds = default;
         _tool.Update(_context);
     }
 
@@ -625,6 +664,22 @@ public sealed class EditorScreen : Screen, IWorldScreen
     private void DrawPreviews(ImDrawListPtr draw)
     {
         draw.PushClipRect(_viewport.Min, _viewport.Max, false);
+        if (_showEnds.Show)
+        {
+            // Loose ends near the camera: a ring each, the one taken filled.
+            var reach = _camera.View == EditorCamera.Mode.TwoD ? _camera.Height2D * 3.0 : 4000.0;
+            foreach (var end in Ends)
+            {
+                var (dx, dz) = (end.At.East - _camera.X, -end.At.North - _camera.Z);
+                if (dx * dx + dz * dz > reach * reach || ToScreen(end.At) is not { } at)
+                    continue;
+                if (_showEnds.Marked == end)
+                    draw.AddCircleFilled(at, S(7f), Accent);
+                else
+                    draw.AddCircle(at, S(6f), Rgba.White.WithAlpha(0.85f), 0, S(2f));
+            }
+        }
+
         foreach (var (from, to) in _previews)
         {
             var (dx, dy) = (to.East - from.East, to.North - from.North);

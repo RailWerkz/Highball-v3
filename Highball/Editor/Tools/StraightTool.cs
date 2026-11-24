@@ -4,7 +4,8 @@ using RailWerkz.UI;
 
 namespace Highball.Editor.Tools;
 
-/// Lays straight track: click where it starts, then where it ends.
+/// Lays straight track: click where it starts, then where it ends. Started on a track's loose end (they're marked), it carries on from
+/// it: joined to it, and straight on in the way it runs.
 public sealed class StraightTool : EditorTool
 {
     public override string Name => "Straight";
@@ -13,20 +14,35 @@ public sealed class StraightTool : EditorTool
     public override ImGuiKey? Key => ImGuiKey._2;
 
     private RoutePoint? _start;
+    private TrackEnd? _from;
 
-    public override void Exit(EditorContext editor) => _start = null;
+    public override void Exit(EditorContext editor) => (_start, _from) = (null, null);
 
     public override bool Cancel(EditorContext editor)
     {
         if (_start is null)
             return false;
-        _start = null;
+        (_start, _from) = (null, null);
         return true;
+    }
+
+    /// Where the straight ends for the pointer here: carried on from a track's end, as far along its way as the pointer's come.
+    private RoutePoint? EndFor(RoutePoint? pointer)
+    {
+        if (pointer is not { } p || _start is not { } s)
+            return pointer;
+        if (_from is not { } end)
+            return p;
+        var (hx, hy) = (Math.Sin(end.Heading), Math.Cos(end.Heading));
+        var along = Math.Max(0.0, (p.East - s.East) * hx + (p.North - s.North) * hy);
+        return new RoutePoint(s.East + hx * along, s.North + hy * along);
     }
 
     public override void Update(EditorContext editor)
     {
-        if (_start is { } start && editor.Pointer is { } end)
+        var snap = _start is null ? editor.EndUnderPointer : null;
+        editor.ShowEnds(snap ?? _from);
+        if (_start is { } start && EndFor(editor.Pointer) is { } end)
         {
             editor.Preview(start, end);
             var (dx, dy) = (end.East - start.East, end.North - start.North);
@@ -38,12 +54,12 @@ public sealed class StraightTool : EditorTool
 
         if (_start is not { } from)
         {
-            _start = at;
+            (_start, _from) = snap is { } taken ? (taken.At, (TrackEnd?)taken) : (at, null);
             return;
         }
 
-        if (Math.Abs(at.East - from.East) + Math.Abs(at.North - from.North) > 1.0)
-            editor.Submit(AddWay.Straight(editor.Route, from, at));
-        _start = null;
+        if (EndFor(at) is { } to && Math.Abs(to.East - from.East) + Math.Abs(to.North - from.North) > 1.0)
+            editor.Submit(AddWay.Straight(editor.Route, from, to, _from));
+        (_start, _from) = (null, null);
     }
 }

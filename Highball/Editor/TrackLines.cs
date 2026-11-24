@@ -140,14 +140,28 @@ public sealed class TrackLines : IDisposable
             if (way.Id == picked)
                 (color, width) = (Picked, width + 1.5f);
 
-            var points = new float3[count];
+            // Its points, and more every few metres between them, each on the ground, so it follows the land between its points.
+            var points = new List<float3>();
+            RoutePoint? last = null;
             for (var i = 0; i < count; i++)
             {
                 var p = route.Projection.Forward(new GeoPoint(way.Lat[i], way.Lon[i]));
-                points[i] = new float3((float)(p.East - ox), Ground(p.East, p.North) + lift, (float)(-p.North - oz));
+                if (last is { } q)
+                {
+                    var steps = Math.Clamp((int)(Math.Sqrt((p.East - q.East) * (p.East - q.East) + (p.North - q.North) * (p.North - q.North)) / 8.0), 1, 500);
+                    for (var k = 1; k < steps; k++)
+                    {
+                        var t = k / (double)steps;
+                        var (e, n) = (q.East + (p.East - q.East) * t, q.North + (p.North - q.North) * t);
+                        points.Add(new float3((float)(e - ox), Ground(e, n) + lift, (float)(-n - oz)));
+                    }
+                }
+
+                points.Add(new float3((float)(p.East - ox), Ground(p.East, p.North) + lift, (float)(-p.North - oz)));
+                last = p;
             }
 
-            for (var i = 0; i + 1 < count; i++)
+            for (var i = 0; i + 1 < points.Count; i++)
             {
                 var (a, b) = (points[i], points[i + 1]);
                 var dx = b.X - a.X;

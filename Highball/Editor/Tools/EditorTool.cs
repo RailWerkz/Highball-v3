@@ -60,6 +60,15 @@ public sealed class EditorContext(EditorScreen screen)
         set => screen.PickedWay = value;
     }
 
+    /// The loose ends of track, to carry on from (worked out again only when the route changes).
+    public IReadOnlyList<TrackEnd> Ends => screen.Ends;
+
+    /// The loose end nearest the pointer on the screen, within snapping reach, if any.
+    public TrackEnd? EndUnderPointer => screen.EndUnderPointer();
+
+    /// Draws the loose ends this frame, the one given marked.
+    public void ShowEnds(TrackEnd? marked) => screen.ShowEnds(marked);
+
     /// A line on the ground drawn over the world this frame (what a tool's about to lay).
     public void Preview(RoutePoint from, RoutePoint to) => screen.AddPreview(from, to);
 

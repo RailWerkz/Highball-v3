@@ -159,3 +159,34 @@ public sealed class TrackCommandTests
         rig.AssertAgree();
     }
 }
+
+public sealed class TrackEndTests
+{
+    [Fact]
+    public void CarryingOnFromAnEndJoinsItAndMovesTheEnd()
+    {
+        var route = RouteTests.Sample();
+        var ends = TrackEnds.Find(route);
+        var end = ends.First(e => e.Way == -3);
+        var state = new SessionState { Route = route };
+        var to = new RoutePoint(end.At.East + Math.Sin(end.Heading) * 200, end.At.North + Math.Cos(end.Heading) * 200);
+        var lay = AddWay.Straight(route, end.At, to, end);
+        Assert.Null(lay.Check(state, Protocol.ServerAuthor));
+        Assert.Equal(end.Node, lay.Way.Nodes[0]);
+        lay.Apply(state, Protocol.ServerAuthor);
+
+        var after = TrackEnds.Find(state.Route);
+        Assert.DoesNotContain(after, e => e.Node == end.Node);
+        Assert.Contains(after, e => e.Node == lay.Way.Nodes[1]);
+    }
+
+    [Fact]
+    public void AJoinedEndMustBeWhereTheTrackEnds()
+    {
+        var route = RouteTests.Sample();
+        var end = TrackEnds.Find(route).First(e => e.Way == -3);
+        var lay = AddWay.Straight(route, end.At, new RoutePoint(end.At.East + 50, end.At.North), end);
+        var moved = lay with { Way = lay.Way with { Lat = [lay.Way.Lat[0] + 1e-5, lay.Way.Lat[1]] } };
+        Assert.NotNull(moved.Check(new SessionState { Route = route }, Protocol.ServerAuthor));
+    }
+}
