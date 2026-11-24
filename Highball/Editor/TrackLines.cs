@@ -1,4 +1,5 @@
-using Highball.Session.Route;
+using System.Runtime.InteropServices;
+using Highball.World;
 using RailWerkz.Vulkan;
 
 namespace Highball.Editor;
@@ -7,11 +8,26 @@ namespace Highball.Editor;
 /// (what's still to be laid) dim, roads grey, switches and diamonds marked. A cell's mesh is made again only when its cell
 /// changed (cells are never changed in place, so a different object means an edit) or the ground under it arrived.
 ///
-/// This draws each line through its points as v2 kept them, not yet the finished track (eased curves, switch geometry,
-/// sleepers and rails): that comes with the track tools.
+/// Each line through its points as v2 kept them: what's drawn until the finished track (TrackWork) is ready; once it is, only the
+/// line picked (PickedOnly), over it.
 public sealed class TrackLines : IDisposable
 {
     public float Reach = 7000f;
+
+    /// Only the picked line's drawn (the finished track's there).
+    public bool PickedOnly
+    {
+        get => _pickedOnly;
+        set
+        {
+            if (_pickedOnly == value)
+                return;
+            _pickedOnly = value;
+            _pickChanged = true;
+        }
+    }
+
+    private bool _pickedOnly;
 
     private sealed class CellMesh
     {
@@ -35,7 +51,7 @@ public sealed class TrackLines : IDisposable
     public int CellsDrawn => _meshes.Count(m => m.Value.Mesh is not null);
 
     /// Brings the meshes up to date with the route round the camera. At most a few made a frame, nearest first.
-    public void Update(RouteState route, TerrainTiles terrain, double east, double north, long picked)
+    public void Update(RouteState route, GroundSource terrain, double east, double north, long picked)
     {
         var size = route.Info.CellSize;
         var near = route.Cells.Values.Where(c => !c.Key.IsLoose && Distance(c.Key, size, east, north) <= Reach).ToDictionary(c => c.Key);
@@ -51,7 +67,7 @@ public sealed class TrackLines : IDisposable
             if (built++ >= 8)
                 break;
             Drop(cell.Key);
-            var (mesh, missing) = Build(route, cell, terrain, picked);
+            var (mesh, missing) = Build(route, cell, terrain, picked, _pickedOnly);
             _meshes[cell.Key] = new CellMesh { Cell = cell, TerrainVersion = terrain.Version, MissingGround = missing, Mesh = mesh };
         }
 
@@ -79,7 +95,7 @@ public sealed class TrackLines : IDisposable
     /// The cell's origin in world metres (its south-west corner: x east, z south).
     public static (double X, double Z) Origin(CellKey key, double size) => (key.I * size, -key.J * size);
 
-    private static (Mesh?, bool MissingGround) Build(RouteState route, RouteCell cell, TerrainTiles terrain, long picked)
+    private static (Mesh?, bool MissingGround) Build(RouteState route, RouteCell cell, GroundSource terrain, long picked, bool pickedOnly)
     {
         var size = route.Info.CellSize;
         var (ox, oz) = Origin(cell.Key, size);
@@ -89,11 +105,11 @@ public sealed class TrackLines : IDisposable
 
         float Ground(double east, double north)
         {
-            var h = terrain.HeightAt(east, north);
+            var h = terrain.HeightAt(east, -north);
             if (!float.IsNaN(h))
                 return h;
             // Ground that's coming (built, not loaded yet): made again when it arrives. None ever built: the land's level.
-            if (terrain.IsBuilt(east, north) || terrain.Loaded.Count == 0)
+            if (terrain.IsBuilt(east, north))
                 missing = true;
             return terrain.Fallback;
         }
@@ -111,6 +127,8 @@ public sealed class TrackLines : IDisposable
 
         foreach (var way in cell.Ways.Values)
         {
+            if (pickedOnly && way.Id != picked)
+                continue;
             var count = Math.Min(way.Lat.Length, way.Lon.Length);
             if (count < 2)
                 continue;
@@ -138,7 +156,7 @@ public sealed class TrackLines : IDisposable
             }
         }
 
-        foreach (var node in cell.Nodes.Values)
+        foreach (var node in pickedOnly ? [] : cell.Nodes.Values)
         {
             var p = route.Projection.Forward(new GeoPoint(node.Lat, node.Lon));
             var centre = new float3((float)(p.East - ox), Ground(p.East, p.North) + 0.6f, (float)(-p.North - oz));
@@ -175,4 +193,17 @@ public sealed class TrackLines : IDisposable
         foreach (var key in _meshes.Keys.ToList())
             Drop(key);
     }
+}
+
+/// A vertex of the editor's lines: where, which way the surface faces, its colour (alpha over 1: not shaded).
+[StructLayout(LayoutKind.Sequential)]
+public readonly struct EditorVertex(float3 position, float3 normal, float4 color)
+{
+    public readonly float3 Position = position;
+    public readonly float3 Normal = normal;
+    public readonly float4 Color = color;
+
+    public const int Stride = 40;
+
+    public static readonly VertexAttribute[] Layout = [new(0, 3, 0), new(1, 3, 12), new(2, 4, 24)];
 }

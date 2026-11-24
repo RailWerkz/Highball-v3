@@ -5,6 +5,7 @@ using Highball.App;
 using Highball.Editor.Tools;
 using Highball.Session;
 using Highball.Session.Route;
+using Highball.World;
 using RailWerkz.UI;
 using RailWerkz.UI.Anim;
 using static RailWerkz.UI.Style;
@@ -23,9 +24,16 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     private readonly EditorCamera _camera = new();
     private RouteView? _view;
-    private TerrainTiles? _terrain;
+    private SkyLight? _sky;
+    private GroundSource? _terrain;
+    private GroundPatches? _ground;
+    private TrackWork? _track;
+    private TrackChunks? _chunks;
     private readonly TrackLines _lines = new();
     private bool _placedCamera;
+
+    /// The frame's time, smoothed, for the status bar (milliseconds).
+    private float _frameMs;
 
     /// The viewport: the dockspace's middle, where the world shows (screen pixels).
     private (float2 Min, float2 Max) _viewport = (new float2(0f, 0f), new float2(1f, 1f));
@@ -79,8 +87,6 @@ public sealed class EditorScreen : Screen, IWorldScreen
     public override void Enter()
     {
         _context = new EditorContext(this);
-        _view = new RouteView();
-        _terrain = new TerrainTiles(Routes.World, 2000.0);
         Session.Rejected += OnRejected;
         _tool.Enter(_context);
     }
@@ -91,8 +97,10 @@ public sealed class EditorScreen : Screen, IWorldScreen
         if (Game.Instance.Session is { } session)
             session.Rejected -= OnRejected;
         _lines.Dispose();
-        _terrain?.Dispose();
+        _chunks?.Dispose();
+        _ground?.Dispose();
         _view?.Dispose();
+        _sky?.Dispose();
         Game.Instance.LeaveSession();
     }
 
@@ -100,8 +108,22 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     private float Ground(double x, double z)
     {
-        var h = _terrain?.HeightAt(x, -z) ?? float.NaN;
+        var h = _terrain?.HeightAt(x, z) ?? float.NaN;
         return float.IsNaN(h) ? _terrain?.Fallback ?? 0f : h;
+    }
+
+    /// The first time the route's there: its ground, the sky over it, and its finished track started (built in the background, or
+    /// read from its cache).
+    private void OpenWorld(RouteState route)
+    {
+        _terrain = new GroundSource(Routes.World, route.AllTerrainEdits);
+        _ground = new GroundPatches(_terrain);
+        var middle = _terrain.Middle() ?? (0.0, 0.0);
+        var geo = route.Projection.Inverse(new RoutePoint(middle.East, middle.North));
+        _sky = new SkyLight(geo.Lat, geo.Lon, route.Projection.GridNorth(geo));
+        _view = new RouteView(_sky);
+        PlaceCamera(route);
+        _track = new TrackWork(Routes.World, route.Clone(), (_camera.X, _camera.Z));
     }
 
     /// First time the route's there: over the track laid by hand (the laid point nearest the middle of it all), else the
@@ -164,8 +186,11 @@ public sealed class EditorScreen : Screen, IWorldScreen
             return;
 
         var route = session.View.Route;
-        if (!_placedCamera)
+        if (_view is null)
+            OpenWorld(route);
+        else if (!_placedCamera)
             PlaceCamera(route);
+        _frameMs += (dt * 1000f - _frameMs) * Math.Min(1f, dt * 4f);
 
         var io = ImGui.GetIO();
         var pointerFree = PointerFree;
@@ -185,9 +210,33 @@ public sealed class EditorScreen : Screen, IWorldScreen
         }
 
         FindPointer(mouse, pointerFree);
-        _terrain!.Update(_camera.X, -_camera.Z);
-        _lines.Update(route, _terrain, _camera.X, -_camera.Z, _pickedWay);
+        UpdateWorld(route);
         _tool.Update(_context);
+    }
+
+    /// The ground, the track and the sky brought up to date round the camera.
+    private void UpdateWorld(RouteState route)
+    {
+        _track!.Focus = (_camera.X, _camera.Z);
+        if (_chunks is null && _track.Store is { } store)
+        {
+            _terrain!.Use(store);
+            _chunks = new TrackChunks(store);
+            _lines.PickedOnly = true;
+        }
+
+        if (_track.DetailsDone)
+            _terrain!.DetailsArrived();
+        _ground!.Update(_camera.X, _camera.Y, _camera.Z);
+        _chunks?.Update(_camera.X, _camera.Z);
+        _lines.Update(route, _terrain!, _camera.X, -_camera.Z, _pickedWay);
+
+        // The land round the camera, for the light it sends back up.
+        var spacing = _terrain!.Spacing;
+        var (cover, _) = _terrain.Ground((int)Math.Round(_camera.X / spacing), (int)Math.Round(_camera.Z / spacing), 150f);
+        if (cover.X + cover.Y + cover.Z > 0f)
+            _sky!.SetGround(new float3(cover.X, cover.Y, cover.Z));
+        _sky!.Update(_camera.View == EditorCamera.Mode.TwoD ? 0f : (float)_ground.ViewLimit);
     }
 
     private void Use(EditorTool tool)
@@ -243,10 +292,10 @@ public sealed class EditorScreen : Screen, IWorldScreen
 
     public void RenderWorld(CommandBuffer cmd, int width, int height)
     {
-        if (_view is null || _terrain is null || Game.Instance.Session is not { Joined: true } session)
+        if (_view is null || _ground is null || Game.Instance.Session is not { Joined: true } session)
             return;
         var size = ViewportSize;
-        _view.Render(cmd, new int2((int)size.X, (int)size.Y), _camera, _terrain, _lines, session.View.Route.Info.CellSize);
+        _view.Render(cmd, new int2((int)size.X, (int)size.Y), _camera, _ground, _chunks, _lines, session.View.Route.Info.CellSize);
     }
 
     // --- The interface. ---
@@ -445,15 +494,18 @@ public sealed class EditorScreen : Screen, IWorldScreen
         if (PointerOnGround is { } p)
         {
             var geo = session.View.Route.Projection.Inverse(p);
-            var h = _terrain?.HeightAt(p.East, p.North) ?? float.NaN;
+            var h = _terrain?.HeightAt(p.East, -p.North) ?? float.NaN;
             parts.Add(string.Create(c, $"{geo.Lat:0.000000}, {geo.Lon:0.000000}"));
             if (!float.IsNaN(h))
                 parts.Add(string.Create(c, $"{h:0.0} m ({h * 3.28084f:0} ft)"));
         }
 
         parts.Add(_camera.View == EditorCamera.Mode.ThreeD ? string.Create(c, $"3D, {_camera.Speed:0} m/s") : string.Create(c, $"2D, {_camera.Height2D:0} m up"));
-        parts.Add($"{_terrain?.Loaded.Count ?? 0} of {_terrain?.BuiltCount ?? 0} tiles loaded");
-        parts.Add($"{_lines.CellsDrawn} cells of track drawn");
+        parts.Add(string.Create(c, $"{_frameMs:0.0} ms"));
+        if (_track?.Status is { Length: > 0 } status)
+            parts.Add(status);
+        else if (_chunks is not null)
+            parts.Add($"{_chunks.DrawnChunks} chunks of track drawn");
         ImGui.Text(string.Join("    ", parts));
         var hints = string.Join("    ", _tool.Hints.Concat([("RMB", _camera.View == EditorCamera.Mode.ThreeD ? "Look" : "Pan"), ("WASD", "Move"), ("Tab", "2D / 3D")]).Select(h => $"{h.Item1} {h.Item2}"));
         ImGui.SameLine(size.X - ImGui.CalcTextSize(hints).X - S(14f));
