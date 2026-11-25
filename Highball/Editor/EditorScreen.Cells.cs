@@ -19,7 +19,7 @@ public sealed partial class EditorScreen
     private static readonly Rgba AreaFill = Rgba.Hex(0x3B82C4, 0.14f);
     private static readonly Rgba AreaEdge = Rgba.Hex(0x3B82C4, 0.95f);
 
-    /// The grid's drawn once a cell's at least this many pixels across; picking works only then too.
+    /// The grid's drawn (with the Cells tool open) once a cell's at least this many pixels across; picking works only then too.
     private const float GridShownAt = 6f;
 
     /// How far the pointer may move during a click and still be a click (pixels), not a drag.
@@ -57,7 +57,7 @@ public sealed partial class EditorScreen
     {
         var (min, max) = _viewport;
         draw.PushClipRect(min, max, true);
-        if (CellPixels >= GridShownAt)
+        if (_showCells && CellPixels >= GridShownAt)
             DrawGrid(draw);
         foreach (var cell in _picked)
         {

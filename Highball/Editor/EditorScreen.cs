@@ -266,7 +266,7 @@ public sealed partial class EditorScreen : Screen
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, Accent.Float4);
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, Accent.WithAlpha(0.7f).Float4);
         ImGui.PushStyleColor(ImGuiCol.Text, OnAccent.Float4);
-        ImGui.Button("Download selected", full);
+        ImGui.Button(_picked.Count == 0 ? "Download selected" : $"Download selected  ·  {SizeText(EstimatedBytes())}", full);
         ImGui.PopStyleColor(4);
         ImGui.EndDisabled();
 
@@ -278,6 +278,35 @@ public sealed partial class EditorScreen : Screen
         ImGui.PopStyleVar(2);
         ImGui.End();
     }
+
+    /// A rough guess at what a cell takes to download, for the size on Download selected: its 10 m terrain everywhere (16-bit, 205
+    /// samples a side), OpenStreetMap's ways of each kind ticked, and the 1 m terrain along them (16-bit, compressed to about half), each
+    /// kind covering about so much of a cell with its corridor. Averages for cells along rail corridors; a city's local streets weigh far
+    /// more, open country less.
+    private const double TerrainBytes = 205.0 * 205.0 * 2.0;
+    private const double FineBytes = 2048.0 * 2048.0 * 2.0 * 0.5;
+    private static readonly (double Osm, double Fine)[] RoadWeights = [(6e3, 0.04), (8e3, 0.05), (15e3, 0.08), (60e3, 0.25), (30e3, 0.10)];
+    private static readonly (double Osm, double Fine)[] TrackWeights = [(4e3, 0.12), (3e3, 0.08), (3e3, 0.05), (8e3, 0.06), (5e3, 0.04), (2e3, 0.03)];
+
+    private double EstimatedBytes()
+    {
+        var (osm, fine) = (0.0, 0.0);
+        for (var i = 0; i < _roads.Length; i++)
+            if (_roads[i])
+                (osm, fine) = (osm + RoadWeights[i].Osm, fine + RoadWeights[i].Fine);
+        for (var i = 0; i < _track.Length; i++)
+            if (_track[i])
+                (osm, fine) = (osm + TrackWeights[i].Osm, fine + TrackWeights[i].Fine);
+        return _picked.Count * (TerrainBytes + osm + Math.Min(fine, 1.0) * FineBytes);
+    }
+
+    /// A number of bytes as KB, MB or GB.
+    private static string SizeText(double bytes) => bytes switch
+    {
+        < 1024.0 * 1024.0 => $"{bytes / 1024.0:0} KB",
+        < 1024.0 * 1024.0 * 1024.0 => $"{bytes / (1024.0 * 1024.0):0.0} MB",
+        _ => $"{bytes / (1024.0 * 1024.0 * 1024.0):0.00} GB",
+    };
 
     /// A section's heading, with room above it.
     private static void Section(string title)
