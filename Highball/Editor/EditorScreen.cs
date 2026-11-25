@@ -579,13 +579,13 @@ public sealed partial class EditorScreen : Screen
     }
 
     /// Each region's colour on the Regions layer, after the railroad that runs most of it: the West in Union Pacific's yellow, the Midwest
-    /// in BNSF's orange, the South in CSX's blue, the Northeast in Norfolk Southern's black and white (drawn light, to show on the map).
+    /// in BNSF's orange, the South in CSX's blue, the Northeast in purple (Norfolk Southern's own black wouldn't show).
     private static readonly Dictionary<string, Rgba> RegionColors = new()
     {
         ["West"] = Rgba.Hex(0xFFC72C),
         ["Midwest"] = Rgba.Hex(0xF26722),
         ["South"] = Rgba.Hex(0x2C6BD6),
-        ["Northeast"] = Rgba.Hex(0xE4E6EA),
+        ["Northeast"] = Rgba.Hex(0xA66BE8),
     };
 
     private static Rgba RegionColor(string name) => RegionColors.TryGetValue(name, out var color) ? color : Rgba.Hex(0x9AA0A6);
