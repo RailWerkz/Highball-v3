@@ -24,3 +24,6 @@ Content/Meshes/**/*.glb
 Content/Meshes/**/*.jpg
 Content/Meshes/**/*.png
 Content/Materials/**/*.dds
+
+# Downloaded tiles (terrain, OpenStreetMap), rebuilt from the sources
+Content/Route/**/Tiles/

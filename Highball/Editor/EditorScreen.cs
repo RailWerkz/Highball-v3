@@ -73,12 +73,15 @@ public sealed partial class EditorScreen : Screen
     public override void Enter()
     {
         UseEditor(true);
+        _regions = Regions.Load(TileFiles.RouteFolder);
+        _downloaded = TileFiles.Downloaded();
         (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
     }
 
     public override void Exit()
     {
         UseEditor(false);
+        _download?.Cancel();
         _osm.Dispose();
         foreach (var map in _railway)
             map.Dispose();
@@ -124,6 +127,7 @@ public sealed partial class EditorScreen : Screen
 
         if (_showLayers)
             DrawLayers();
+        PollDownload();
         if (_showTiles)
             DrawTilesWindow();
 
@@ -253,6 +257,7 @@ public sealed partial class EditorScreen : Screen
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
         var half = new float2((width - S(8f)) * 0.5f, 0f);
+        ImGui.BeginDisabled(_download is not null);
         if (Segment("Select", !_removeMode, half, FineEdge))
             SetRemoveMode(false);
         ImGui.SameLine();
@@ -284,6 +289,7 @@ public sealed partial class EditorScreen : Screen
         Checkboxes("##roads", RoadKinds, _roads, (list, min, max, i) => RoadSample(list, min, max, RoadLooks[i]));
         Section("Track");
         Checkboxes("##track", TrackKinds, _track, (list, min, max, i) => TrackSample(list, min, max, TrackLooks[i]));
+        ImGui.EndDisabled();
 
         ImGui.Dummy(new float2(0f, S(6f)));
         ImGui.Separator();
@@ -291,18 +297,33 @@ public sealed partial class EditorScreen : Screen
         ImGui.TextColored(TextDim.Float4, SelectedText());
 
         var full = new float2(width, 0f);
-        ImGui.BeginDisabled(_picked.Count == 0);
-        ImGui.PushStyleColor(ImGuiCol.Button, Accent.WithAlpha(0.85f).Float4);
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, Accent.Float4);
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, Accent.WithAlpha(0.7f).Float4);
-        ImGui.PushStyleColor(ImGuiCol.Text, OnAccent.Float4);
-        ImGui.Button(_picked.Count == 0 ? "Download selected" : $"Download selected  ·  {SizeText(EstimatedBytes())}", full);
-        ImGui.PopStyleColor(4);
-        ImGui.EndDisabled();
+        if (_download is { } download)
+        {
+            DownloadProgress(download, width);
+            ImGui.BeginDisabled(download.Cancelled);
+            if (ImGui.Button(download.Cancelled ? "Cancelling" : "Cancel", full))
+                download.Cancel();
+            ImGui.EndDisabled();
+        }
+        else
+        {
+            if (_downloadNote is { } note)
+                ImGui.TextColored(RemoveEdge.Float4, note);
+            ImGui.BeginDisabled(_picked.Count == 0);
+            ImGui.PushStyleColor(ImGuiCol.Button, Accent.WithAlpha(0.85f).Float4);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, Accent.Float4);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, Accent.WithAlpha(0.7f).Float4);
+            ImGui.PushStyleColor(ImGuiCol.Text, OnAccent.Float4);
+            if (ImGui.Button(_picked.Count == 0 ? "Download selected" : $"Download selected  ·  {SizeText(EstimatedBytes())}", full))
+                StartDownload();
+            ImGui.PopStyleColor(4);
+            ImGui.EndDisabled();
+        }
 
-        // (Deletes the downloaded data of the tiles selected, once there's any to delete.)
-        ImGui.BeginDisabled(true);
-        ImGui.Button("Delete selected", full);
+        // (Sends the downloaded data of the tiles selected to the Recycle Bin.)
+        ImGui.BeginDisabled(_download is not null || !_picked.Keys.Any(_downloaded.ContainsKey));
+        if (ImGui.Button("Delete selected", full))
+            DeleteSelected();
         ImGui.EndDisabled();
 
         ImGui.PopStyleVar(2);

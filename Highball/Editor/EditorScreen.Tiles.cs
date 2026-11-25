@@ -38,6 +38,15 @@ public sealed partial class EditorScreen
 
     private readonly Dictionary<Tile, Detail> _picked = [];
 
+    /// The tiles downloaded (read from the route's Tiles folder on opening), each at its detail; the download going on, if one is, and
+    /// why the last one stopped short, if it did.
+    private Dictionary<Tile, TileDetail> _downloaded = [];
+    private Regions _regions = new();
+    private TileDownload? _download;
+    private bool _workedOut;
+    private readonly HashSet<Tile> _written = [];
+    private string? _downloadNote;
+
     /// Auto: what's selected is worked out from the track in it; Custom: Select makes tiles what's chosen (1 m or 8 m).
     private bool _customDetail;
     private Detail _customAs = Detail.Fine;
@@ -71,6 +80,8 @@ public sealed partial class EditorScreen
         draw.PushClipRect(min, max, true);
         if (_showTiles && TilePixels >= GridShownAt)
             DrawGrid(draw);
+        foreach (var (tile, detail) in _downloaded)
+            DrawDownloaded(draw, tile, detail);
         foreach (var (tile, detail) in _picked)
         {
             if (_removing.Contains(tile))
@@ -183,6 +194,111 @@ public sealed partial class EditorScreen
         draw.AddQuad(a, b, d, e, edge, S(1.5f));
     }
 
+    /// A downloaded tile: faintly filled in its detail's colour, with a thin edge, and hatched once it's big enough on screen to tell from
+    /// one only selected.
+    private void DrawDownloaded(ImDrawListPtr draw, Tile tile, TileDetail detail)
+    {
+        var c = Tiles.CornersOf(tile);
+        var (a, b, d, e) = (ToScreen(c[0].Lat, c[0].Lon), ToScreen(c[1].Lat, c[1].Lon), ToScreen(c[2].Lat, c[2].Lon), ToScreen(c[3].Lat, c[3].Lon));
+        var (min, max) = _viewport;
+        if (Math.Max(Math.Max(a.X, b.X), Math.Max(d.X, e.X)) < min.X || Math.Min(Math.Min(a.X, b.X), Math.Min(d.X, e.X)) > max.X ||
+            Math.Max(Math.Max(a.Y, b.Y), Math.Max(d.Y, e.Y)) < min.Y || Math.Min(Math.Min(a.Y, b.Y), Math.Min(d.Y, e.Y)) > max.Y)
+            return;
+        var color = detail == TileDetail.Fine ? FineEdge : CoarseEdge;
+        draw.AddQuadFilled(a, b, d, e, color.WithAlpha(0.12f));
+        draw.AddQuad(a, b, d, e, color.WithAlpha(0.6f), S(1f));
+        if ((b - a).X * (b - a).X + (b - a).Y * (b - a).Y < S(16f) * S(16f))
+            return;
+
+        // (Lines across it corner to corner: u + v the same along each, u east and v north across the tile.)
+        float2 At(float u, float v) => a * ((1f - u) * (1f - v)) + b * (u * (1f - v)) + d * (u * v) + e * ((1f - u) * v);
+        const int Lines = 8;
+        for (var k = 1; k < Lines; k++)
+        {
+            var t = 2f * k / Lines;
+            var (from, to) = t <= 1f ? (At(t, 0f), At(0f, t)) : (At(1f, t - 1f), At(t - 1f, 1f));
+            draw.AddLine(from, to, color.WithAlpha(0.4f), S(1f));
+        }
+    }
+
+    /// The selection downloaded: each tile at its detail, or (Auto) left to be worked out.
+    private void StartDownload()
+    {
+        (_downloadNote, _workedOut) = (null, false);
+        _written.Clear();
+        _removing.Clear();
+        _download = new TileDownload(
+            _picked.Select(p => new TileDownload.Ask(p.Key, p.Value switch { Detail.Fine => TileDetail.Fine, Detail.Coarse => TileDetail.Coarse, _ => null })),
+            _roads, _track, RoadKinds, TrackKinds, _regions, MostSelected, _downloaded.Keys);
+    }
+
+    /// Once a frame: what Auto worked the selection out as made the selection, and the tiles written shown as downloaded (and no
+    /// longer selected).
+    private void PollDownload()
+    {
+        if (_download is not { } download)
+            return;
+        var finished = download.Finished;
+        if (!_workedOut && download.Worked is { } worked)
+        {
+            _workedOut = true;
+            _picked.Clear();
+            foreach (var (tile, detail) in worked)
+                if (!_written.Contains(tile))
+                    _picked[tile] = detail == TileDetail.Fine ? Detail.Fine : Detail.Coarse;
+        }
+
+        while (download.Written.TryDequeue(out var done))
+        {
+            _downloaded[done.Tile] = done.Detail;
+            _written.Add(done.Tile);
+            _picked.Remove(done.Tile);
+        }
+
+        if (!finished)
+            return;
+        _downloadNote = download.Cancelled ? null : download.Error;
+        _download = null;
+    }
+
+    /// The progress of a download: how many tiles are done of how many, and how much has come in, on one line over a thin bar.
+    private void DownloadProgress(TileDownload download, float width)
+    {
+        var list = ImGui.GetWindowDrawList();
+        var at = ImGui.GetCursorScreenPos();
+        var total = download.Total > 0 ? download.Total : _picked.Count;
+        var (left, right) = ($"{download.Done} of {total} tiles", $"{download.Bytes / (1024.0 * 1024.0):0.0} MB");
+        var height = ImGui.CalcTextSize(left).Y;
+        list.AddText(at, TextDim, left);
+        list.AddText(new float2(at.X + width - ImGui.CalcTextSize(right).X, at.Y), TextDim, right);
+        ImGui.Dummy(new float2(width, height));
+
+        var bar = ImGui.GetCursorScreenPos();
+        var thick = S(4f);
+        var part = total > 0 ? Math.Clamp((download.Done + download.Failed) / (float)total, 0f, 1f) : 0f;
+        list.AddRectFilled(bar, bar + new float2(width, thick), Rgba.Hex(0x34373E), thick * 0.5f);
+        if (part > 0f)
+            list.AddRectFilled(bar, bar + new float2(width * part, thick), Accent, thick * 0.5f);
+        ImGui.Dummy(new float2(width, thick));
+    }
+
+    /// The downloaded data of the tiles selected sent to the Recycle Bin.
+    private void DeleteSelected()
+    {
+        foreach (var tile in _picked.Keys.Where(_downloaded.ContainsKey).ToList())
+        {
+            try
+            {
+                TileFiles.Delete(tile);
+                _downloaded.Remove(tile);
+            }
+            catch (Exception e) when (e is IOException or OperationCanceledException or UnauthorizedAccessException)
+            {
+                RailWerkz.Core.Logging.Log.Warn($"Tile {TileFiles.NameOf(tile)}: {e.Message}");
+            }
+        }
+    }
+
     private static bool Dragged(float2 from)
     {
         var d = ImGui.GetIO().MousePos - from;
@@ -194,6 +310,12 @@ public sealed partial class EditorScreen
     private void TileInput(bool over)
     {
         var io = ImGui.GetIO();
+        if (_download is not null)
+        {
+            _dragFrom = null;
+            return;
+        }
+
         if (over && _showTiles && TilePixels >= GridShownAt && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             _dragFrom = io.MousePos;
         if (_dragFrom is { } from && ImGui.IsMouseReleased(ImGuiMouseButton.Left))
