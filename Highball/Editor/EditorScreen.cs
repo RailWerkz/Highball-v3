@@ -211,39 +211,82 @@ public sealed partial class EditorScreen : Screen
         }
     }
 
-    /// The Cells window: adding cells or removing them (a left click takes one, a left drag a block; removal waits for Delete), and which of
-    /// OpenStreetMap's roads and track come in with them.
+    /// The Cells window: selecting cells or deselecting them (a left click takes one, a left drag a block; deselecting waits for Delete),
+    /// which of OpenStreetMap's roads and track come in with them, how many are selected, and downloading or deleting what's selected.
     private void DrawCellsWindow()
     {
+        var width = S(300f);
         ImGui.SetNextWindowPos(new float2(RailWidth + S(12f), S(60f)), ImGuiCond.FirstUseEver);
-        if (!ImGui.Begin("Cells", ref _showCells, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.AlwaysAutoResize))
+        ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
+        var open = ImGui.Begin("Cells", ref _showCells, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
+        ImGui.PopStyleVar();
+        if (!open)
         {
             ImGui.End();
             return;
         }
 
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(6f)));
-        var half = new float2(S(110f), 0f);
-        if (Segment("Add", !_removeMode, half, PickedEdge))
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        var half = new float2((width - S(8f)) * 0.5f, 0f);
+        if (Segment("Select", !_removeMode, half, PickedEdge))
             SetRemoveMode(false);
         ImGui.SameLine();
-        if (Segment("Remove", _removeMode, half, RemoveEdge))
+        if (Segment("Deselect", _removeMode, half, RemoveEdge))
             SetRemoveMode(true);
 
-        ImGui.Dummy(new float2(0f, S(4f)));
-        ImGui.SeparatorText("Roads"u8);
-        for (var i = 0; i < RoadKinds.Length; i++)
-            ImGui.Checkbox(RoadKinds[i], ref _roads[i]);
+        Section("Roads");
+        Checkboxes("##roads", RoadKinds, _roads);
+        Section("Track");
+        Checkboxes("##track", TrackKinds, _track);
 
-        ImGui.Dummy(new float2(0f, S(4f)));
-        ImGui.SeparatorText("Track"u8);
-        for (var i = 0; i < TrackKinds.Length; i++)
-            ImGui.Checkbox(TrackKinds[i], ref _track[i]);
-        ImGui.PopStyleVar();
+        ImGui.Dummy(new float2(0f, S(6f)));
+        ImGui.Separator();
+        ImGui.Dummy(new float2(0f, S(2f)));
+        ImGui.TextColored(TextDim.Float4, _picked.Count == 1 ? "1 cell selected" : $"{_picked.Count:N0} cells selected");
+
+        var full = new float2(width, 0f);
+        ImGui.BeginDisabled(_picked.Count == 0);
+        ImGui.PushStyleColor(ImGuiCol.Button, Accent.WithAlpha(0.85f).Float4);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, Accent.Float4);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, Accent.WithAlpha(0.7f).Float4);
+        ImGui.PushStyleColor(ImGuiCol.Text, OnAccent.Float4);
+        ImGui.Button("Download selected", full);
+        ImGui.PopStyleColor(4);
+        ImGui.EndDisabled();
+
+        // (Deletes the downloaded data of the cells selected, once there's any to delete.)
+        ImGui.BeginDisabled(true);
+        ImGui.Button("Delete selected", full);
+        ImGui.EndDisabled();
+
+        ImGui.PopStyleVar(2);
         ImGui.End();
     }
 
-    /// Adding or removing; back to adding, nothing stays marked.
+    /// A section's heading, with room above it.
+    private static void Section(string title)
+    {
+        ImGui.Dummy(new float2(0f, S(4f)));
+        ImGui.SeparatorText(title);
+    }
+
+    /// Checkboxes in two columns.
+    private static void Checkboxes(string id, string[] labels, bool[] values)
+    {
+        if (!ImGui.BeginTable(id, 2, ImGuiTableFlags.SizingStretchSame))
+            return;
+        for (var i = 0; i < labels.Length; i++)
+        {
+            ImGui.TableNextColumn();
+            ImGui.Checkbox(labels[i], ref values[i]);
+        }
+
+        ImGui.EndTable();
+    }
+
+    /// Selecting or deselecting; back to selecting, nothing stays marked.
     private void SetRemoveMode(bool on)
     {
         _removeMode = on;

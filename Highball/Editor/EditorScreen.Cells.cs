@@ -5,8 +5,8 @@ using static RailWerkz.UI.Style;
 namespace Highball.Editor;
 
 /// The cells on the map: the grid of 2048 m squares of the route's projection, and picking them. With the Cells tool open, a left click
-/// takes the cell under the pointer, a left drag every cell from the one it started in to the one it's in now. Adding, they're picked;
-/// removing, the picked ones among them are marked, and Delete takes the marked cells out.
+/// takes the cell under the pointer, a left drag every cell from the one it started in to the one it's in now. Selecting, they're
+/// selected; deselecting, the selected ones among them are marked, and Delete deselects the marked cells.
 public sealed partial class EditorScreen
 {
     /// How the cells are drawn: the grid's lines, the cells picked in green, those marked for removal in red, the block being dragged in the
@@ -32,7 +32,7 @@ public sealed partial class EditorScreen
     private readonly HashSet<Cell> _removing = [];
     private float2? _dragFrom;
 
-    /// Whether clicks and drags add cells or mark them for removal (the Cells window's Add and Remove).
+    /// Whether clicks and drags select cells or mark them to be deselected (the Cells window's Select and Deselect).
     private bool _removeMode;
 
     /// A cell's width on screen at the middle of the view, pixels.
@@ -190,7 +190,7 @@ public sealed partial class EditorScreen
         }
     }
 
-    /// A block of cells added, or (removing) the picked ones in it marked for removal.
+    /// A block of cells selected, or (deselecting) the selected ones in it marked.
     private void Take((int I0, int I1, int J0, int J1) block)
     {
         var count = 0;
