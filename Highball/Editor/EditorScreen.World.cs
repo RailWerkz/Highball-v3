@@ -38,8 +38,9 @@ public sealed partial class EditorScreen
     /// moving at 8 takes about a third of a second to get going or stop.
     private const float LookSharpness = 30f, MoveSharpness = 8f;
 
-    /// Whether the camera's kept above the ground as it flies.
-    private bool _keepAboveGround;
+    /// Whether the camera's kept above the ground as it flies, and how far above (a foot).
+    private bool _keepAboveGround = true;
+    private const double GroundClearance = 0.3048;
     private (int2 At, int2 Size) _worldRect;
 
     private const float MinFlySpeed = 2f, MaxFlySpeed = 2000f, WheelStep = 1.25f;
@@ -144,7 +145,7 @@ public sealed partial class EditorScreen
 
     /// Flown as v2's Route Builder: the right button held (started over the viewport) looks round, the view easing after the mouse; the
     /// keys move, the camera gathering speed and gliding to a stop; the wheel (over the viewport) sets the speed, and with Alt held
-    /// zooms the lens, 1 to 10 times, easing after it. It goes through the ground unless _keepAboveGround says otherwise; the ground under the pointer
+    /// zooms the lens, 1 to 10 times, easing after it. It's kept a foot above the ground (_keepAboveGround); the ground under the pointer
     /// is found for the status bar.
     private void Fly(float2 origin, float2 size, TerrainSource source)
     {
@@ -206,7 +207,7 @@ public sealed partial class EditorScreen
         _camera.Z += _velocity.Z * dt;
 
         if (_keepAboveGround)
-            _camera.Y = Math.Max(_camera.Y, source.HeightAt(_camera.X, _camera.Z) + 1.8);
+            _camera.Y = Math.Max(_camera.Y, source.HeightAt(_camera.X, _camera.Z) + GroundClearance);
 
         if (over && Pick(mouse, origin, size, source) is { } ground)
         {
