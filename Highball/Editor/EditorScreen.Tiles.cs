@@ -80,7 +80,8 @@ public sealed partial class EditorScreen
         draw.PushClipRect(min, max, true);
         if (_showTiles && TilePixels >= GridShownAt)
             DrawGrid(draw);
-        foreach (var (tile, detail) in _downloaded)
+        // (8 m first, so a 1 m tile's edge is drawn over its neighbours'.)
+        foreach (var (tile, detail) in _downloaded.OrderBy(d => d.Value == TileDetail.Fine))
             DrawDownloaded(draw, tile, detail);
         foreach (var (tile, detail) in _picked)
         {
@@ -194,8 +195,8 @@ public sealed partial class EditorScreen
         draw.AddQuad(a, b, d, e, edge, S(1.5f));
     }
 
-    /// A downloaded tile: faintly filled in its detail's colour, with a thin edge, and hatched once it's big enough on screen to tell from
-    /// one only selected.
+    /// A downloaded tile: filled in its resolution's colour (1 m green, 8 m blue), its edge drawn a little inside its own square so
+    /// neighbours' edges don't cover it, and hatched once it's big enough on screen, to tell it from one only selected.
     private void DrawDownloaded(ImDrawListPtr draw, Tile tile, TileDetail detail)
     {
         var c = Tiles.CornersOf(tile);
@@ -205,9 +206,18 @@ public sealed partial class EditorScreen
             Math.Max(Math.Max(a.Y, b.Y), Math.Max(d.Y, e.Y)) < min.Y || Math.Min(Math.Min(a.Y, b.Y), Math.Min(d.Y, e.Y)) > max.Y)
             return;
         var color = detail == TileDetail.Fine ? FineEdge : CoarseEdge;
-        draw.AddQuadFilled(a, b, d, e, color.WithAlpha(0.12f));
-        draw.AddQuad(a, b, d, e, color.WithAlpha(0.6f), S(1f));
-        if ((b - a).X * (b - a).X + (b - a).Y * (b - a).Y < S(16f) * S(16f))
+        draw.AddQuadFilled(a, b, d, e, color.WithAlpha(0.22f));
+        var side = (b - a).X * (b - a).X + (b - a).Y * (b - a).Y;
+        var middle = (a + b + d + e) * 0.25f;
+        float2 In(float2 p)
+        {
+            var toward = middle - p;
+            var length = MathF.Sqrt(toward.X * toward.X + toward.Y * toward.Y);
+            return length > S(4f) ? p + toward * (S(1.5f) / length) : p;
+        }
+
+        draw.AddQuad(In(a), In(b), In(d), In(e), color, S(1.5f));
+        if (side < S(16f) * S(16f))
             return;
 
         // (Lines across it corner to corner: u + v the same along each, u east and v north across the tile.)
@@ -217,7 +227,7 @@ public sealed partial class EditorScreen
         {
             var t = 2f * k / Lines;
             var (from, to) = t <= 1f ? (At(t, 0f), At(0f, t)) : (At(1f, t - 1f), At(t - 1f, 1f));
-            draw.AddLine(from, to, color.WithAlpha(0.4f), S(1f));
+            draw.AddLine(from, to, color.WithAlpha(0.55f), S(1f));
         }
     }
 
