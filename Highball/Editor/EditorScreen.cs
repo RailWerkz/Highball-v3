@@ -1,3 +1,4 @@
+using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.App;
 using RailWerkz.UI;
@@ -5,35 +6,331 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The route editor: for now, OpenStreetMap's map of the route (NorthAmerica), opening on the middle of the contiguous United States
-/// with all of it in view. Dragging pans it, the wheel zooms it about the pointer, Escape goes back to the main menu.
+/// The route editor (NorthAmerica): the menu bar across the top, the tools down the left, the panels docked round the
+/// viewport (rearranged by dragging their tabs), and the status bar along the bottom. The viewport shows the layers that are on: for
+/// now, OpenStreetMap's map, opening on the middle of the contiguous United States with all of it in view.
 public sealed class EditorScreen : Screen
 {
+    private const string OutlinerWindow = "Outliner", InspectorWindow = "Inspector", ContentWindow = "Content Browser";
+
+    /// The private ImGuiDockNodeFlags_DockSpace, which a node made with DockBuilderAddNode needs to be a dockspace.
+    private const ImGuiDockNodeFlags DockSpaceNode = (ImGuiDockNodeFlags)(1 << 10);
+
     /// The geographic centre of the contiguous United States (near Lebanon, Kansas), and how far it reaches either way.
     private const double CentreLat = 39.8283, CentreLon = -98.5795;
     private const double WestLon = -125.0, EastLon = -66.9, SouthLat = 24.4, NorthLat = 49.4;
-
     private const double MinZoom = 2.0;
 
     private readonly MapTiles _tiles = new();
+    private readonly ContentBrowser _content = new();
+
+    private bool _showOutliner = true, _showInspector = true, _showContent = true, _resetLayout;
+    private bool _osmLayer = true, _showLayers, _showCells;
+
+    /// The Cells window's choices: which of OpenStreetMap's roads and track to bring in with a cell.
+
+    private static readonly string[] RoadKinds = ["Highways", "Major roads", "Collectors", "Local streets", "Service roads"];
+    private static readonly string[] TrackKinds = ["Main lines", "Branch lines", "Industrial", "Yards", "Sidings and spurs", "Disused"];
+    private readonly bool[] _roads = [true, true, true, true, true];
+    private readonly bool[] _track = [true, true, true, true, true, false];
+    private float _osmOpacity = 1f;
+    private (float2 Min, float2 Max) _viewport;
 
     /// Where the view's middle is, in the map's own units at zoom 0 (the whole world 256 across, Web Mercator), and how far it's
     /// zoomed in (a fraction between OpenStreetMap's whole-number zooms).
     private double _x, _y, _zoom;
     private bool _fitted;
 
-    public override void Enter() => (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
+    /// The frame in two tones, so its parts don't run together: the chrome (menu bar, tools, status bar) darkest, the toolbar and the
+    /// panels a step lighter; a hairline along every edge between them, and a gap of the background between docked panels.
+    private static readonly Rgba Panel = Rgba.Hex(0x1C1E23);
+    private static readonly Rgba Edge = Rgba.Hex(0x2E3138);
 
-    public override void Exit() => _tiles.Dispose();
+    private float RailWidth => S(48f);
+    private float StatusHeight => S(28f);
+
+    public override void Enter()
+    {
+        UseEditor(true);
+        (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
+    }
+
+    public override void Exit()
+    {
+        UseEditor(false);
+        _tiles.Dispose();
+        _content.Dispose();
+    }
 
     public override void Update(float dt)
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false))
+        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !ImGui.GetIO().WantTextInput)
             Game.Instance.Pop();
     }
 
     public override void Draw(ImDrawListPtr draw, float2 size)
     {
+        draw.AddRectFilled(new float2(0f, 0f), size, Background);
+        var top = DrawMenuBar();
+        DrawRail(top, size.Y - top - StatusHeight);
+        DrawDockSpace(new float2(RailWidth, top), new float2(size.X - RailWidth, size.Y - top - StatusHeight));
+        DrawViewport(draw);
+
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, Panel.Float4);
+        ImGui.PushStyleColor(ImGuiCol.Border, Edge.Float4);
+        if (_showOutliner)
+        {
+            ImGui.Begin(OutlinerWindow, ref _showOutliner);
+            ImGui.End();
+        }
+
+        if (_showInspector)
+        {
+            ImGui.Begin(InspectorWindow, ref _showInspector);
+            ImGui.End();
+        }
+
+        if (_showContent)
+        {
+            if (ImGui.Begin(ContentWindow, ref _showContent))
+                _content.Draw();
+            ImGui.End();
+        }
+
+        if (_showLayers)
+            DrawLayers();
+        if (_showCells)
+            DrawCells();
+
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar(2);
+        DrawStatus(size);
+    }
+
+    // --- The frame. ---
+
+    /// ImGui's own menu bar, with room round its items and in its menus; returns its height.
+    private float DrawMenuBar()
+    {
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(12f), S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.PopupBorderSize, 1f);
+        if (!ImGui.BeginMainMenuBar())
+        {
+            ImGui.PopStyleVar(4);
+            return 0f;
+        }
+
+        var height = ImGui.GetWindowSize().Y;
+        if (ImGui.BeginMenu("File"))
+        {
+            if (ImGui.MenuItem("Exit editor", "Esc"))
+                Game.Instance.Pop();
+            ImGui.EndMenu();
+        }
+
+        if (ImGui.BeginMenu("Window"))
+        {
+            ImGui.MenuItem(OutlinerWindow, "", ref _showOutliner);
+            ImGui.MenuItem(InspectorWindow, "", ref _showInspector);
+            ImGui.MenuItem(ContentWindow, "", ref _showContent);
+            ImGui.Separator();
+            if (ImGui.MenuItem("Reset layout"))
+                (_resetLayout, _showOutliner, _showInspector, _showContent) = (true, true, true, true);
+            ImGui.EndMenu();
+        }
+
+        ImGui.EndMainMenuBar();
+        ImGui.PopStyleVar(4);
+        return height;
+    }
+
+    /// The tools, down the left edge.
+    private void DrawRail(float top, float height)
+    {
+        ImGui.SetNextWindowPos(new float2(0f, top));
+        ImGui.SetNextWindowSize(new float2(RailWidth, height));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, Chrome.Float4);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(6f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        ImGui.Begin("##rail", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
+                              ImGuiWindowFlags.NoBringToFrontOnFocus);
+        ImGui.GetWindowDrawList().AddLine(new float2(RailWidth - 1f, top), new float2(RailWidth - 1f, top + height), Edge, 1f);
+        if (RailButton("##layers", _showLayers, LayersIcon))
+            _showLayers = !_showLayers;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Layers");
+        if (RailButton("##cells", _showCells, CellsIcon))
+            _showCells = !_showCells;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Cells");
+        ImGui.End();
+        ImGui.PopStyleVar();
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor();
+    }
+
+    /// A square button on the rail, lit while what it opens is open; icon draws its picture in the box given.
+    private bool RailButton(string id, bool on, Action<ImDrawListPtr, float2, float2, Rgba> icon)
+    {
+        var side = RailWidth - S(12f);
+        var clicked = ImGui.InvisibleButton(id, new float2(side, side));
+        var (min, max) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
+        var list = ImGui.GetWindowDrawList();
+        var hovered = ImGui.IsItemHovered();
+        if (on || hovered)
+            list.AddRectFilled(min, max, on ? Accent.WithAlpha(0.22f) : RaisedHover, S(4f));
+        var inset = S(9f);
+        icon(list, min + new float2(inset, inset), max - new float2(inset, inset), on ? Accent : hovered ? Text : TextDim);
+        return clicked;
+    }
+
+    /// Layers: three sheets stacked, seen edge on.
+    private static void LayersIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    {
+        var (w, h) = (max.X - min.X, max.Y - min.Y);
+        for (var k = 0; k < 3; k++)
+        {
+            var y = min.Y + h * (0.25f + 0.25f * k);
+            var (left, middle, right) = (new float2(min.X, y), new float2(min.X + w * 0.5f, y), new float2(max.X, y));
+            list.AddQuad(left, middle - new float2(0f, h * 0.22f), right, middle + new float2(0f, h * 0.22f), color, S(1.5f));
+        }
+    }
+
+    /// Cells: a grid of three by three.
+    private static void CellsIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    {
+        var (w, h) = ((max.X - min.X) / 3f, (max.Y - min.Y) / 3f);
+        for (var i = 0; i <= 3; i++)
+        {
+            list.AddLine(new float2(min.X + w * i, min.Y), new float2(min.X + w * i, max.Y), color, S(1.5f));
+            list.AddLine(new float2(min.X, min.Y + h * i), new float2(max.X, min.Y + h * i), color, S(1.5f));
+        }
+    }
+
+    /// The Cells window: which of OpenStreetMap's roads and track come in with the cells picked (a left click picks one, a left drag an
+    /// area).
+    private void DrawCells()
+    {
+        ImGui.SetNextWindowPos(new float2(RailWidth + S(12f), S(60f)), ImGuiCond.FirstUseEver);
+        if (!ImGui.Begin("Cells", ref _showCells, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.AlwaysAutoResize))
+        {
+            ImGui.End();
+            return;
+        }
+
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(6f)));
+        ImGui.SeparatorText("Roads"u8);
+        for (var i = 0; i < RoadKinds.Length; i++)
+            ImGui.Checkbox(RoadKinds[i], ref _roads[i]);
+
+        ImGui.Dummy(new float2(0f, S(4f)));
+        ImGui.SeparatorText("Track"u8);
+        for (var i = 0; i < TrackKinds.Length; i++)
+            ImGui.Checkbox(TrackKinds[i], ref _track[i]);
+        ImGui.PopStyleVar();
+        ImGui.End();
+    }
+
+    /// The Layers window: what the viewport shows, and how.
+    private void DrawLayers()
+    {
+        ImGui.SetNextWindowSize(new float2(S(260f), 0f), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowPos(new float2(RailWidth + S(12f), S(60f)), ImGuiCond.FirstUseEver);
+        if (ImGui.Begin("Layers", ref _showLayers, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.AlwaysAutoResize))
+        {
+            ImGui.Checkbox("OpenStreetMap"u8, ref _osmLayer);
+            ImGui.BeginDisabled(!_osmLayer);
+            ImGui.Text("Opacity");
+            ImGui.SetNextItemWidth(S(220f));
+            ImGui.SliderFloat("##osmopacity"u8, ref _osmOpacity, 0f, 1f, "%.2f");
+            ImGui.EndDisabled();
+        }
+
+        ImGui.End();
+    }
+
+    /// The dockspace right of the tools, between the menu bar and the status bar, its middle kept clear for the viewport.
+    private void DrawDockSpace(float2 min, float2 size)
+    {
+        ImGui.SetNextWindowPos(min, ImGuiCond.Always);
+        ImGui.SetNextWindowSize(size, ImGuiCond.Always);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 0f);
+        ImGui.Begin("##dockhost"u8, ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
+                                    ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoNavFocus | ImGuiWindowFlags.NoBackground |
+                                    ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        ImGui.PopStyleVar(3);
+
+        var dock = ImGui.GetID("EditorDock");
+        if (_resetLayout || ImGui.Internal.DockBuilderGetNode(dock).IsNull())
+        {
+            ImGui.Internal.DockBuilderRemoveNode(dock);
+            ImGui.Internal.DockBuilderAddNode(dock, DockSpaceNode);
+            ImGui.Internal.DockBuilderSetNodeSize(dock, size);
+            ImGui.Internal.DockBuilderSplitNode(dock, ImGuiDir.Right, 0.2f, out var right, out var middle);
+            ImGui.Internal.DockBuilderSplitNode(right, ImGuiDir.Up, 0.45f, out var outliner, out var inspector);
+            ImGui.Internal.DockBuilderSplitNode(middle, ImGuiDir.Down, 0.25f, out var bottom, out _);
+            ImGui.Internal.DockBuilderDockWindow(OutlinerWindow, outliner);
+            ImGui.Internal.DockBuilderDockWindow(InspectorWindow, inspector);
+            ImGui.Internal.DockBuilderDockWindow(ContentWindow, bottom);
+            ImGui.Internal.DockBuilderFinish(dock);
+            _resetLayout = false;
+        }
+
+        float2? dockSize = size;
+        ImGui.PushStyleVar(ImGuiStyleVar.DockingSeparatorSize, S(4f));
+        ImGui.PushStyleColor(ImGuiCol.Separator, Background.Float4);
+        ImGui.PushStyleColor(ImGuiCol.SeparatorHovered, Accent.WithAlpha(0.6f).Float4);
+        ImGui.PushStyleColor(ImGuiCol.SeparatorActive, Accent.Float4);
+        ImGui.DockSpace(dock, ref dockSize, ImGuiDockNodeFlags.PassthruCentralNode, default);
+        ImGui.PopStyleColor(3);
+        ImGui.PopStyleVar();
+        var central = ImGui.Internal.DockBuilderGetCentralNode(dock);
+        _viewport = central.IsNull() ? (min, min + size) : (central.Pos, central.Pos + central.Size);
+        ImGui.End();
+    }
+
+    /// The pointer's place on the left; the zoom, and what a frame costs the CPU and the GPU, on the right.
+    private void DrawStatus(float2 size)
+    {
+        ImGui.SetNextWindowPos(new float2(0f, size.Y - StatusHeight));
+        ImGui.SetNextWindowSize(new float2(size.X, StatusHeight));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, Chrome.Float4);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        ImGui.Begin("##status", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
+                                ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoBringToFrontOnFocus);
+        ImGui.PopStyleVar();
+        HorizontalEdge(size.Y - StatusHeight);
+        var c = CultureInfo.InvariantCulture;
+        if (PointerOnMap is { } at)
+            ImGui.Text(string.Create(c, $"{at.Lat:0.00000}, {at.Lon:0.00000}"));
+        var right = string.Create(c, $"Zoom {_zoom:0.0}      CPU {Game.Instance.CpuMs:0.0} ms      GPU {Game.Instance.GpuMs:0.0} ms");
+        ImGui.SameLine(size.X - ImGui.CalcTextSize(right).X - S(12f));
+        ImGui.Text(right);
+        ImGui.End();
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor();
+    }
+
+    /// A hairline right across the window at a height.
+    private static void HorizontalEdge(float y) =>
+        ImGui.GetWindowDrawList().AddLine(new float2(0f, y), new float2(ImGui.GetIO().DisplaySize.X, y), Edge, 1f);
+
+    // --- The viewport. ---
+
+    /// The layers that are on, in the viewport: OpenStreetMap's map, for now.
+    private void DrawViewport(ImDrawListPtr draw)
+    {
+        var (min, max) = _viewport;
+        var size = max - min;
+        if (size.X < 1f || size.Y < 1f)
+            return;
         if (!_fitted)
         {
             // (All of the contiguous states in view, with a little room round them.)
@@ -43,17 +340,26 @@ public sealed class EditorScreen : Screen
             _fitted = true;
         }
 
-        Input(size);
+        ViewportInput(min, size);
         _tiles.BeginFrame();
-        draw.AddRectFilled(new float2(0f, 0f), size, Background);
+        draw.PushClipRect(min, max, true);
+        if (_osmLayer)
+            DrawMap(draw, min, size);
+        draw.PopClipRect();
+        if (_osmLayer)
+            Canvas.Text(draw, Mono, S(12f), new float2(max.X - S(10f), max.Y - S(22f)), TextFaint, MapTiles.Attribution, Align.Right);
+    }
 
-        // The tiles of the whole-number zoom just under the view's, drawn as big as the fraction over it makes them.
+    /// OpenStreetMap's tiles of the whole-number zoom just under the view's, drawn as big as the fraction over it makes them; one not in
+    /// yet stands in for by the part of the closest bigger tile that's in.
+    private void DrawMap(ImDrawListPtr draw, float2 origin, float2 size)
+    {
         var z = Math.Clamp((int)Math.Floor(_zoom), 0, MapTiles.MaxZoom);
         var scale = Math.Pow(2.0, _zoom);
         var count = 1 << z;
         var tile = MapTiles.TileSize / (double)count;
-        double ScreenX(double x) => size.X * 0.5 + (x - _x) * scale;
-        double ScreenY(double y) => size.Y * 0.5 + (y - _y) * scale;
+        double ScreenX(double x) => origin.X + size.X * 0.5 + (x - _x) * scale;
+        double ScreenY(double y) => origin.Y + size.Y * 0.5 + (y - _y) * scale;
         var (x0, x1) = ((int)Math.Floor((_x - size.X * 0.5 / scale) / tile), (int)Math.Floor((_x + size.X * 0.5 / scale) / tile));
         var (y0, y1) = (Math.Max(0, (int)Math.Floor((_y - size.Y * 0.5 / scale) / tile)), Math.Min(count - 1, (int)Math.Floor((_y + size.Y * 0.5 / scale) / tile)));
         var (middleX, middleY) = (_x / tile, _y / tile);
@@ -68,40 +374,40 @@ public sealed class EditorScreen : Screen
                 var priority = (tx + 0.5 - middleX) * (tx + 0.5 - middleX) + (ty + 0.5 - middleY) * (ty + 0.5 - middleY);
                 if (_tiles.Get(z, wrapped, ty, priority) is { } texture)
                 {
-                    draw.AddImage(texture, min, max);
+                    draw.AddImage(texture, min, max, null, null, Rgba.White.WithAlpha(_osmOpacity));
                     continue;
                 }
 
-                // Until it's in, the part of the closest bigger tile that's in that covers it, stretched.
                 for (var up = 1; up <= z; up++)
                 {
                     if (_tiles.Peek(z - up, wrapped >> up, ty >> up) is not { } parent)
                         continue;
                     var part = 1.0 / (1 << up);
                     var uv = new float2((float)((wrapped - ((wrapped >> up) << up)) * part), (float)((ty - ((ty >> up) << up)) * part));
-                    draw.AddImage(parent, min, max, uv, uv + new float2((float)part, (float)part));
+                    draw.AddImage(parent, min, max, uv, uv + new float2((float)part, (float)part), Rgba.White.WithAlpha(_osmOpacity));
                     break;
                 }
             }
 
         _tiles.EndFrame();
-        Canvas.Text(draw, Mono, S(12f), new float2(size.X - S(12f), size.Y - S(22f)), TextFaint, MapTiles.Attribution, Align.Right);
     }
 
-    /// Dragging with either button pans; the wheel zooms about the pointer, keeping the place under it where it is.
-    private void Input(float2 size)
+    /// With the pointer over the viewport (not a panel): dragging with the right button pans, the wheel zooms about the pointer.
+    private void ViewportInput(float2 origin, float2 size)
     {
         var io = ImGui.GetIO();
+        var mouse = io.MousePos;
+        var over = !Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y;
         var scale = Math.Pow(2.0, _zoom);
-        if (ImGui.IsMouseDown(ImGuiMouseButton.Left) || ImGui.IsMouseDown(ImGuiMouseButton.Right))
+        if (over && ImGui.IsMouseDown(ImGuiMouseButton.Right))
         {
             _x -= io.MouseDelta.X / scale;
             _y -= io.MouseDelta.Y / scale;
         }
 
-        if (io.MouseWheel != 0f)
+        if (over && io.MouseWheel != 0f)
         {
-            var (px, py) = (io.MousePos.X - size.X * 0.5, io.MousePos.Y - size.Y * 0.5);
+            var (px, py) = (mouse.X - origin.X - size.X * 0.5, mouse.Y - origin.Y - size.Y * 0.5);
             var (ux, uy) = (_x + px / scale, _y + py / scale);
             _zoom = Math.Clamp(_zoom + io.MouseWheel * 0.25, MinZoom, MapTiles.MaxZoom);
             var after = Math.Pow(2.0, _zoom);
@@ -109,9 +415,15 @@ public sealed class EditorScreen : Screen
         }
 
         _y = Math.Clamp(_y, 0.0, MapTiles.TileSize);
+        _pointer = over ? ((_x + (mouse.X - origin.X - size.X * 0.5) / scale), (_y + (mouse.Y - origin.Y - size.Y * 0.5) / scale)) : null;
     }
 
-    /// A longitude's and a latitude's place on the map at zoom 0 (Web Mercator, as OpenStreetMap's tiles are).
+    private (double X, double Y)? _pointer;
+
+    /// Where the pointer is on the map, if it's over the viewport.
+    private (double Lat, double Lon)? PointerOnMap => _pointer is { } p ? (Lat(p.Y), Lon(p.X)) : null;
+
+    /// A longitude's and a latitude's place on the map at zoom 0 (Web Mercator, as OpenStreetMap's tiles are), and back.
     private static double MapX(double lon) => (lon + 180.0) / 360.0 * MapTiles.TileSize;
 
     private static double MapY(double lat)
@@ -119,4 +431,8 @@ public sealed class EditorScreen : Screen
         var phi = lat * Math.PI / 180.0;
         return (1.0 - Math.Log(Math.Tan(phi) + 1.0 / Math.Cos(phi)) / Math.PI) / 2.0 * MapTiles.TileSize;
     }
+
+    private static double Lon(double x) => x / MapTiles.TileSize * 360.0 - 180.0;
+
+    private static double Lat(double y) => Math.Atan(Math.Sinh(Math.PI * (1.0 - 2.0 * y / MapTiles.TileSize))) * 180.0 / Math.PI;
 }
