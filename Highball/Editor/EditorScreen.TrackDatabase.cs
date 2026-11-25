@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
 using Highball.World;
@@ -86,7 +86,7 @@ public sealed partial class EditorScreen
             // (The ends exactly on the nodes.)
             part = part.Curve ? part with { From = (at.X, at.Z), To = (next.X, next.Z) } : Part.Straight((at.X, at.Z), (next.X, next.Z));
             var middle = part.At(0.5);
-            var segment = new TrackSegment { Id = _nextSegmentId++, From = at, To = next, Part = part, Region = _regions.Nearest(middle.X, -middle.Z) };
+            var segment = new TrackSegment { Id = _nextSegmentId++, From = at, To = next, Part = part, TrackType = _trackType, Region = _regions.Nearest(middle.X, -middle.Z) };
             _segments[segment.Id] = segment;
             at.Segments.Add(segment);
             next.Segments.Add(segment);

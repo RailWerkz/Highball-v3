@@ -23,8 +23,25 @@ namespace Highball.Editor;
 /// in one tile (and so one region), and saved to its region's TrackDatabase.xml straight away.
 public sealed partial class EditorScreen
 {
+    private enum TrackPage { Lay, Junctions, Edit }
     private enum TrackMode { Straight, Curve, Join }
+    private enum EditMode { Select, Move }
+    private enum Junction { TurnoutLeft, Wye, TurnoutRight, Crossover, DoubleCrossover, Diamond }
+    private TrackPage _trackPage = TrackPage.Lay;
     private TrackMode _trackMode = TrackMode.Straight;
+    private EditMode _editMode = EditMode.Select;
+    private Junction _junction = Junction.TurnoutLeft;
+    private int _turnoutNumber = 10;
+
+    /// The kinds of track a segment can be, and which new track's laid as.
+    private static readonly string[] TrackTypes = ["Main", "Branch", "Siding", "Yard", "Industry"];
+    private string _trackType = "Main";
+
+    /// Turnout numbers (the frog's 1 in N).
+    private static readonly int[] TurnoutNumbers = [6, 8, 9, 10, 11, 12, 15, 20];
+
+    /// The part to the pointer last drawn, for the window to show a curve's degrees and radius.
+    private Part? _preview;
 
     /// A segment's shape: a straight from From to To, or a curve round Centre at Radius from angle Start turning Sweep (radians, the
     /// angle of x east, z south from the centre; signed the way it turns), Degrees of curvature. The route's metres: x east, z south
@@ -126,7 +143,7 @@ public sealed partial class EditorScreen
 
     private bool Laying => _layStart is not null;
 
-    /// The Track window: Straight, Curve and Join across the top, in thirds (Join not while a line's being laid).
+    /// The Track window: Lay, Junctions and Edit across the top (not to be left while a line's being laid), then the page chosen.
     private void DrawTrackWindow()
     {
         var width = S(340f);
@@ -147,16 +164,93 @@ public sealed partial class EditorScreen
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
         var third = new float2((width - S(16f)) / 3f, 0f);
-        if (Segment("Straight", _trackMode == TrackMode.Straight, third, Accent))
-            _trackMode = TrackMode.Straight;
-        ImGui.SameLine();
-        if (Segment("Curve", _trackMode == TrackMode.Curve, third, Accent))
-            _trackMode = TrackMode.Curve;
-        ImGui.SameLine();
+        var half = new float2((width - S(8f)) * 0.5f, 0f);
         ImGui.BeginDisabled(Laying);
-        if (Segment("Join", _trackMode == TrackMode.Join, third, Accent))
-            _trackMode = TrackMode.Join;
+        if (Segment("Lay", _trackPage == TrackPage.Lay, third, Accent))
+            _trackPage = TrackPage.Lay;
+        ImGui.SameLine();
+        if (Segment("Junctions", _trackPage == TrackPage.Junctions, third, Accent))
+            _trackPage = TrackPage.Junctions;
+        ImGui.SameLine();
+        if (Segment("Edit", _trackPage == TrackPage.Edit, third, Accent))
+            _trackPage = TrackPage.Edit;
         ImGui.EndDisabled();
+
+        switch (_trackPage)
+        {
+            case TrackPage.Lay:
+                Section("Method");
+                if (Segment("Straight", _trackMode == TrackMode.Straight, third, Accent))
+                    _trackMode = TrackMode.Straight;
+                ImGui.SameLine();
+                if (Segment("Curve", _trackMode == TrackMode.Curve, third, Accent))
+                    _trackMode = TrackMode.Curve;
+                ImGui.SameLine();
+                ImGui.BeginDisabled(Laying);
+                if (Segment("Join", _trackMode == TrackMode.Join, third, Accent))
+                    _trackMode = TrackMode.Join;
+                ImGui.EndDisabled();
+
+                Section("Track type");
+                ImGui.SetNextItemWidth(width);
+                if (ImGui.BeginCombo("##tracktype", _trackType))
+                {
+                    foreach (var type in TrackTypes)
+                        if (ImGui.Selectable(type, type == _trackType))
+                            _trackType = type;
+                    ImGui.EndCombo();
+                }
+
+                // (While a curve's being drawn to the pointer: its degrees and radius.)
+                if (_trackMode == TrackMode.Curve && Laying && _preview is { Curve: true } curve)
+                {
+                    var imperial = RailWerkz.Core.Settings.Settings.Current.Units == RailWerkz.Core.Settings.UnitSystem.Imperial;
+                    var c = CultureInfo.InvariantCulture;
+                    Section("Curve");
+                    ImGui.TextColored(TextDim.Float4, imperial ? string.Create(c, $"{curve.Degrees}°   R {curve.Radius / 0.3048:0} ft") : string.Create(c, $"{curve.Degrees}°   R {curve.Radius:0} m"));
+                }
+                break;
+
+            case TrackPage.Edit:
+                Section("Mode");
+                if (Segment("Select", _editMode == EditMode.Select, half, Accent))
+                    _editMode = EditMode.Select;
+                ImGui.SameLine();
+                if (Segment("Move", _editMode == EditMode.Move, half, Accent))
+                    _editMode = EditMode.Move;
+                break;
+
+            case TrackPage.Junctions:
+                Section("Turnouts");
+                if (Segment("Left", _junction == Junction.TurnoutLeft, third, Accent))
+                    _junction = Junction.TurnoutLeft;
+                ImGui.SameLine();
+                if (Segment("Wye", _junction == Junction.Wye, third, Accent))
+                    _junction = Junction.Wye;
+                ImGui.SameLine();
+                if (Segment("Right", _junction == Junction.TurnoutRight, third, Accent))
+                    _junction = Junction.TurnoutRight;
+                ImGui.SetNextItemWidth(width);
+                if (ImGui.BeginCombo("##turnoutnumber", $"No. {_turnoutNumber}"))
+                {
+                    foreach (var number in TurnoutNumbers)
+                        if (ImGui.Selectable($"No. {number}", number == _turnoutNumber))
+                            _turnoutNumber = number;
+                    ImGui.EndCombo();
+                }
+
+                Section("Crossovers");
+                if (Segment("Single", _junction == Junction.Crossover, third, Accent))
+                    _junction = Junction.Crossover;
+                ImGui.SameLine();
+                if (Segment("Double", _junction == Junction.DoubleCrossover, third, Accent))
+                    _junction = Junction.DoubleCrossover;
+                ImGui.SameLine();
+                if (Segment("Diamond", _junction == Junction.Diamond, third, Accent))
+                    _junction = Junction.Diamond;
+                break;
+        }
+
         ImGui.PopStyleVar(2);
         ImGui.End();
     }
@@ -166,8 +260,11 @@ public sealed partial class EditorScreen
     private void TrackInput(bool over)
     {
         var io = ImGui.GetIO();
-        if (_tool != Tool.Track || !_world3D || _terrain is not { } terrain)
+        if (_tool != Tool.Track || _trackPage != TrackPage.Lay || !_world3D || _terrain is not { } terrain)
+        {
+            _joinEnds.Clear();
             return;
+        }
         var source = terrain.Source;
         if (_trackMode == TrackMode.Join)
         {
@@ -473,7 +570,7 @@ public sealed partial class EditorScreen
             if (Project(Ground(source, (node.X, node.Z)), origin, size) is { } at)
                 draw.AddCircleFilled(at, S(2.5f), node.Segments.Any(lit.Contains) ? Rgba.White : Accent);
 
-        if (_tool == Tool.Track)
+        if (_tool == Tool.Track && _trackPage == TrackPage.Lay)
         {
             // (Every free end marked, to snap to or pick; the one under the pointer bigger; the ones picked to join filled.)
             var hovered = EndUnderPointer(ImGui.GetIO().MousePos, source, origin, size);
@@ -493,6 +590,7 @@ public sealed partial class EditorScreen
                     DrawPart(draw, source, part, origin, size, Rgba.Hex(0xB4B6BA, 0.85f), S(3f));
         }
 
+        _preview = null;
         if (_layStart is not { } start)
             return;
         foreach (var part in _laying)
@@ -505,6 +603,7 @@ public sealed partial class EditorScreen
 
         if (_pointerGround is not { } pointer || _trackMode == TrackMode.Join || Next(ToRoute(source, pointer.X, pointer.Z)) is not { } next)
             return;
+        _preview = next;
         DrawPart(draw, source, next, origin, size, Rgba.White.WithAlpha(0.55f), S(2f));
         if (next.Curve && Project(Ground(source, next.To), origin, size) is { } label)
         {

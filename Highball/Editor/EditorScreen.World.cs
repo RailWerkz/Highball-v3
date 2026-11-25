@@ -226,7 +226,7 @@ public sealed partial class EditorScreen
         if (over && Pick(mouse, origin, size, source) is { } ground)
         {
             // (Close enough to a guide, on screen, and it's on the guide.)
-            if (_tool == Tool.Track && _trackMode != TrackMode.Join && _trackGuides && _renderer is { } renderer &&
+            if (_tool == Tool.Track && _trackPage == TrackPage.Lay && _trackMode != TrackMode.Join && _trackGuides && _renderer is { } renderer &&
                 renderer.Guides.Nearest(ground.X, ground.Z, SnapPixels * Along(ground) * 2.0 * tanY / size.Y) is { } snapped &&
                 Project(snapped, origin, size) is { } at)
             {
