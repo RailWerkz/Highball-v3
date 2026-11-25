@@ -369,24 +369,50 @@ public sealed partial class EditorScreen : Screen
         ImGui.End();
     }
 
-    /// The pointer's place on the left; the zoom, and what a frame costs the CPU and the GPU, on the right.
+    /// The status bar: where the pointer is (or was last, over the map) on the left; the zoom, and what a frame costs the CPU and the GPU,
+    /// on the right; each its own segment, a divider between, the text centred up and down.
     private void DrawStatus(float2 size)
     {
-        ImGui.SetNextWindowPos(new float2(0f, size.Y - StatusHeight));
+        var top = size.Y - StatusHeight;
+        ImGui.SetNextWindowPos(new float2(0f, top));
         ImGui.SetNextWindowSize(new float2(size.X, StatusHeight));
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Chrome.Float4);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(5f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
         ImGui.Begin("##status", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
-                                ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoBringToFrontOnFocus);
-        ImGui.PopStyleVar();
-        HorizontalEdge(size.Y - StatusHeight);
+                                ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoInputs);
+        var list = ImGui.GetWindowDrawList();
+        HorizontalEdge(top);
+
         var c = CultureInfo.InvariantCulture;
-        if (PointerOnMap is { } at)
-            ImGui.Text(string.Create(c, $"{at.Lat:0.00000}, {at.Lon:0.00000}"));
-        var right = string.Create(c, $"Zoom {_zoom:0.0}      CPU {Game.Instance.CpuMs:0.0} ms      GPU {Game.Instance.GpuMs:0.0} ms");
-        ImGui.SameLine(size.X - ImGui.CalcTextSize(right).X - S(12f));
-        ImGui.Text(right);
+        var fontSize = S(12f);
+        var textY = top + (StatusHeight - Canvas.TextSize(Mono, fontSize, "0").Y) * 0.5f;
+        var (pad, gap) = (S(12f), S(12f));
+        void Divider(float x) => list.AddLine(new float2(x, top + StatusHeight * 0.22f), new float2(x, top + StatusHeight * 0.78f), Edge, 1f);
+
+        if (_lastPointer is { } at)
+        {
+            var left = pad;
+            foreach (var part in (string[])[string.Create(c, $"Lat: {at.Lat:0.00000}"), string.Create(c, $"Lon: {at.Lon:0.00000}")])
+            {
+                Canvas.Text(list, Mono, fontSize, new float2(left, textY), TextDim, part);
+                left += Canvas.TextSize(Mono, fontSize, part).X + gap;
+                Divider(left);
+                left += gap;
+            }
+        }
+
+        string[] right = [string.Create(c, $"Zoom {_zoom:0.0}"), string.Create(c, $"CPU {Game.Instance.CpuMs:0.0} ms"), string.Create(c, $"GPU {Game.Instance.GpuMs:0.0} ms")];
+        var x = size.X - pad;
+        for (var k = right.Length - 1; k >= 0; k--)
+        {
+            var w = Canvas.TextSize(Mono, fontSize, right[k]).X;
+            x -= w;
+            Canvas.Text(list, Mono, fontSize, new float2(x, textY), TextDim, right[k]);
+            x -= gap;
+            Divider(x);
+            x -= gap;
+        }
+
         ImGui.End();
         ImGui.PopStyleVar();
         ImGui.PopStyleColor();
@@ -492,9 +518,14 @@ public sealed partial class EditorScreen : Screen
         _y = Math.Clamp(_y, 0.0, MapTiles.TileSize);
         CellInput(over);
         _pointer = over ? ((_x + (mouse.X - origin.X - size.X * 0.5) / scale), (_y + (mouse.Y - origin.Y - size.Y * 0.5) / scale)) : null;
+        if (PointerOnMap is { } place)
+            _lastPointer = place;
     }
 
     private (double X, double Y)? _pointer;
+
+    /// Where the pointer was last over the map.
+    private (double Lat, double Lon)? _lastPointer;
 
     /// Where the pointer is on the map, if it's over the viewport.
     private (double Lat, double Lon)? PointerOnMap => _pointer is { } p ? (Lat(p.Y), Lon(p.X)) : null;
