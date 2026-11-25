@@ -58,6 +58,8 @@ public sealed class WorldRenderer : IDisposable
     private readonly MotionVectors _motion = new();
     private readonly TerrainHorizon _horizon = new();
     private readonly TerrainCover _cover = new();
+    private readonly TrackGuides _guides = new();
+    private VkPipeline _guide;
     private VkPipeline _sky;
     private VkPipeline _terrain;
     private VkSampleCountFlags _pipelineSamples;
@@ -86,6 +88,8 @@ public sealed class WorldRenderer : IDisposable
         using var sky = Shader.Load("sky.frag");
         using var terrainVert = Shader.Load("terrain.vert");
         using var terrainFrag = Shader.Load("terrain.frag");
+        using var guideVert = Shader.Load("guide.vert");
+        using var guideFrag = Shader.Load("guide.frag");
 
         // Drawn after what's solid, at the far plane against its depth: only where nothing else is, so it isn't worked out for
         // pixels the ground covers.
@@ -94,12 +98,19 @@ public sealed class WorldRenderer : IDisposable
         {
             Vertex = terrainVert, Fragment = terrainFrag, Layout = _terrainLayout, Attributes = TerrainVertex.Layout, Stride = Marshal.SizeOf<TerrainVertex>(),
         });
+        // Painted over the ground, seen from either side, hiding nothing drawn after.
+        _guide = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = guideVert, Fragment = guideFrag, Layout = _terrainLayout, Attributes = GuideVertex.Layout, Stride = Marshal.SizeOf<GuideVertex>(),
+            Cull = VkCullModeFlags.None, DepthWrite = false,
+        });
     }
 
     private void DestroyWorldPipelines()
     {
         Pipelines.Destroy(_sky, default);
         Pipelines.Destroy(_terrain, default);
+        Pipelines.Destroy(_guide, default);
     }
 
     private TerrainSource? _groundLightSource;
@@ -116,7 +127,8 @@ public sealed class WorldRenderer : IDisposable
     }
 
     /// Records the world into the HDR target, at WorldSize(output), and the finished picture at output. Outside any render pass.
-    public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain)
+    /// guides: the tiles' OpenStreetMap track drawn on the ground (TrackGuides).
+    public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain, bool guides)
     {
         var size = WorldSize(output);
         if (_pipelineSamples != RenderTarget.Samples)
@@ -156,6 +168,17 @@ public sealed class WorldRenderer : IDisposable
                 push.Offset = new float4(offset, 0f);
                 cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
             });
+
+            if (guides)
+            {
+                _guides.Update(terrain.Source);
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _guide);
+                _guides.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
+                });
+            }
         }
 
         var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
@@ -227,6 +250,7 @@ public sealed class WorldRenderer : IDisposable
         _motion.Dispose();
         _horizon.Dispose();
         _cover.Dispose();
+        _guides.Dispose();
         Pipelines.Destroy(default, _layout);
         Sky.Dispose();
     }

@@ -1,0 +1,67 @@
+#version 450
+#include "atmosphere.glsl"
+#include "lighting.glsl"
+#include "shadows.glsl"
+
+// The track guides, as the Tiles window's Track legend draws each kind (EditorScreen.TrackSample): main and branch lines dark (near
+// black, grey) with white dashes down the middle; service track a lighter grey, thinner; disused a faint dash. Painted on the ground,
+// lit as it is.
+
+layout(location = 0) in vec3 vRelative;
+layout(location = 1) in vec3 vPattern; // along (metres), across (-1 to 1), look: 0 main, 1 branch, 2 service, 3 disused
+layout(location = 0) out vec4 outColor;
+
+layout(push_constant) uniform Push
+{
+    mat4 viewProjection;
+    vec4 offset;
+    vec4 camera;
+    vec4 sun;
+} pc;
+
+const float Dash = 6.0; // metres of white, and of dark, down a main or branch line
+const float DisusedDash = 6.0;
+
+vec3 linear(vec3 srgb)
+{
+    return pow(srgb, vec3(2.2));
+}
+
+void main()
+{
+    int look = int(vPattern.z + 0.5);
+    float along = vPattern.x;
+    float across = abs(vPattern.y);
+    vec3 albedo;
+    if (look <= 1)
+    {
+        albedo = look == 0 ? linear(vec3(0.18)) : linear(vec3(0.44));
+        // (The white dash a third of the width, down the middle.)
+        if (across < 0.33 && fract(along / (Dash * 2.0)) < 0.5)
+            albedo = linear(vec3(1.0));
+    }
+    else if (look == 2)
+        albedo = linear(vec3(0.667));
+    else
+    {
+        if (fract(along / (DisusedDash * 2.0)) >= 0.5)
+            discard;
+        albedo = linear(vec3(0.6));
+    }
+
+    float dist = length(vRelative);
+    vec3 view = vRelative / max(dist, 1e-3);
+    vec3 n = vec3(0.0, 1.0, 0.0);
+    vec3 sun = pc.sun.xyz;
+
+    Surface s;
+    s.albedo = albedo;
+    s.metallic = 0.0;
+    s.roughness = 0.9;
+    s.normal = n;
+    s.view = -view;
+    s.occlusion = 1.0;
+    s.specular = 0.25;
+    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun);
+    outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun), 1.0);
+}

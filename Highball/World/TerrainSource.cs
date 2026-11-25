@@ -39,6 +39,8 @@ public sealed class TerrainSource
         public volatile uint[]? Splat;
         public Task? Loading;
         public long Used;
+        /// Goes up whenever its full heights come or go, so what's draped on it (the track guides) is draped again.
+        public volatile int HeightsVersion;
     }
 
     public int Quads { get; } = (int)Tiles.Size;
@@ -216,6 +218,7 @@ public sealed class TerrainSource
         while (_loaded.TryDequeue(out var done))
         {
             done.Tile.Full = done.Heights;
+            done.Tile.HeightsVersion++;
             done.Tile.Loading = null;
         }
 
@@ -255,7 +258,10 @@ public sealed class TerrainSource
         if (held.Count <= MaxFull)
             return;
         foreach (var tile in held.Where(t => t.Used != _clock).OrderBy(t => t.Used).Take(held.Count - MaxFull))
+        {
             tile.Full = null;
+            tile.HeightsVersion++;
+        }
     }
 
     /// Whether every 1 m tile whose samples [gx0, gx1] x [gz0, gz1] touch has its full heights in memory. (An 8 m tile has no more

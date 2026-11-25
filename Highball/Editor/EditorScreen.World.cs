@@ -273,7 +273,7 @@ public sealed partial class EditorScreen
     public override void RenderWorld(CommandBuffer cmd)
     {
         if (_world3D && _terrain is { } terrain && _renderer is { } renderer && _worldRect.Size.X > 0 && _worldRect.Size.Y > 0)
-            renderer.Render(cmd, _worldRect.Size, _camera, terrain);
+            renderer.Render(cmd, _worldRect.Size, _camera, terrain, _trackGuides);
     }
 
     public override void CompositeWorld(CommandBuffer cmd)

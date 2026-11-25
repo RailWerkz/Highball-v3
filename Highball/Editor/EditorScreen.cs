@@ -32,7 +32,14 @@ public sealed partial class EditorScreen : Screen
     private readonly ContentBrowser _content = new();
 
     private bool _showOutliner = true, _showInspector = true, _showContent = true, _resetLayout;
-    private bool _osmLayer = true, _showLayers, _showTiles;
+    private bool _osmLayer = true, _showLayers;
+
+    /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
+    private enum Tool { Look, Track, Tiles }
+    private Tool _tool = Tool.Look;
+
+    /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
+    private bool _trackGuides = true;
     private bool _regionsLayer;
     private float _regionsOpacity = 1f;
 
@@ -132,8 +139,10 @@ public sealed partial class EditorScreen : Screen
         if (_showLayers)
             DrawLayers();
         PollDownload();
-        if (_showTiles)
+        if (_tool == Tool.Tiles)
             DrawTilesWindow();
+        if (_tool == Tool.Track)
+            DrawTrackWindow();
 
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar(2);
@@ -160,6 +169,12 @@ public sealed partial class EditorScreen : Screen
         {
             if (ImGui.MenuItem("Exit editor", "Esc"))
                 Game.Instance.Pop();
+            ImGui.EndMenu();
+        }
+
+        if (ImGui.BeginMenu("View"))
+        {
+            ImGui.MenuItem("Track guides", "", ref _trackGuides);
             ImGui.EndMenu();
         }
 
@@ -195,12 +210,22 @@ public sealed partial class EditorScreen : Screen
         ImGui.Begin("##rail", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
                               ImGuiWindowFlags.NoBringToFrontOnFocus);
         ImGui.GetWindowDrawList().AddLine(new float2(RailWidth - 1f, top), new float2(RailWidth - 1f, top + height), Edge, 1f);
+        if (RailButton("##look", _tool == Tool.Look, LookIcon))
+            _tool = Tool.Look;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Look");
+        RailSeparator();
+        if (RailButton("##track", _tool == Tool.Track, TrackIcon))
+            _tool = _tool == Tool.Track ? Tool.Look : Tool.Track;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Track");
+        RailSeparator();
         if (RailButton("##layers", _showLayers, LayersIcon))
             _showLayers = !_showLayers;
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Layers");
-        if (RailButton("##tiles", _showTiles, TilesIcon))
-            _showTiles = !_showTiles;
+        if (RailButton("##tiles", _tool == Tool.Tiles, TilesIcon))
+            _tool = _tool == Tool.Tiles ? Tool.Look : Tool.Tiles;
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Tiles");
         ImGui.End();
@@ -222,6 +247,42 @@ public sealed partial class EditorScreen : Screen
         var inset = S(9f);
         icon(list, min + new float2(inset, inset), max - new float2(inset, inset), on ? Accent : hovered ? Text : TextDim);
         return clicked;
+    }
+
+    /// A hairline across the rail between groups of tools, with room either side.
+    private void RailSeparator()
+    {
+        ImGui.Dummy(new float2(0f, S(2f)));
+        var at = ImGui.GetCursorScreenPos();
+        ImGui.GetWindowDrawList().AddLine(new float2(at.X + S(4f), at.Y), new float2(at.X + RailWidth - S(16f), at.Y), Edge, 1f);
+        ImGui.Dummy(new float2(0f, S(3f)));
+    }
+
+    /// Look: a mouse, its buttons split from its body, and its wheel.
+    private static void LookIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    {
+        var (w, h) = (max.X - min.X, max.Y - min.Y);
+        var (bodyMin, bodyMax) = (new float2(min.X + w * 0.2f, min.Y), new float2(max.X - w * 0.2f, max.Y));
+        list.AddRect(bodyMin, bodyMax, color, w * 0.3f, ImDrawFlags.None, S(1.5f));
+        var split = min.Y + h * 0.42f;
+        list.AddLine(new float2(bodyMin.X, split), new float2(bodyMax.X, split), color, S(1.5f));
+        var middle = min.X + w * 0.5f;
+        list.AddLine(new float2(middle, min.Y), new float2(middle, split), color, S(1.5f));
+        list.AddLine(new float2(middle, min.Y + h * 0.16f), new float2(middle, min.Y + h * 0.3f), color, S(2.5f));
+    }
+
+    /// Track: two rails up the box, three ties across them.
+    private static void TrackIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    {
+        var (w, h) = (max.X - min.X, max.Y - min.Y);
+        var (left, right) = (min.X + w * 0.25f, max.X - w * 0.25f);
+        list.AddLine(new float2(left, min.Y), new float2(left, max.Y), color, S(1.5f));
+        list.AddLine(new float2(right, min.Y), new float2(right, max.Y), color, S(1.5f));
+        for (var k = 0; k < 3; k++)
+        {
+            var y = min.Y + h * (0.2f + 0.3f * k);
+            list.AddLine(new float2(min.X, y), new float2(max.X, y), color, S(1.5f));
+        }
     }
 
     /// Layers: three sheets stacked, seen edge on.
@@ -255,8 +316,11 @@ public sealed partial class EditorScreen : Screen
         ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(56f)), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
-        var open = ImGui.Begin("Tiles", ref _showTiles, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
+        var shown = true;
+        var open = ImGui.Begin("Tiles", ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
         ImGui.PopStyleVar();
+        if (!shown)
+            _tool = Tool.Look;
         if (!open)
         {
             ImGui.End();

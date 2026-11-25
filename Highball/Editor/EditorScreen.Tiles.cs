@@ -78,7 +78,7 @@ public sealed partial class EditorScreen
     {
         var (min, max) = _viewport;
         draw.PushClipRect(min, max, true);
-        if (_showTiles && TilePixels >= GridShownAt)
+        if (_tool == Tool.Tiles && TilePixels >= GridShownAt)
             DrawGrid(draw);
         // (8 m first, so a 1 m tile's edge is drawn over its neighbours'.)
         foreach (var (tile, detail) in _downloaded.OrderBy(d => d.Value == TileDetail.Fine))
@@ -326,7 +326,7 @@ public sealed partial class EditorScreen
             return;
         }
 
-        if (over && _showTiles && TilePixels >= GridShownAt && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (over && _tool == Tool.Tiles && TilePixels >= GridShownAt && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             _dragFrom = io.MousePos;
         if (_dragFrom is { } from && ImGui.IsMouseReleased(ImGuiMouseButton.Left))
         {
@@ -334,7 +334,7 @@ public sealed partial class EditorScreen
             _dragFrom = null;
         }
 
-        if (_showTiles && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && !io.WantTextInput)
+        if (_tool == Tool.Tiles && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && !io.WantTextInput)
             DeselectMarked();
     }
 
