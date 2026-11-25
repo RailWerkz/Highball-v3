@@ -5,7 +5,7 @@ using RailWerkz.Core.Logging;
 
 namespace Highball.World;
 
-/// The heights of the route's downloaded tiles (Content/Route/NorthAmerica/Tiles), addressed by global sample: 1 m apart, gx east
+/// The heights and land cover of the route's downloaded tiles (Content/Route/NorthAmerica/Tiles), addressed by global sample: 1 m apart, gx east
 /// and gz south (minus north) from a tile corner chosen when it's opened (Origin), so the world's coordinates stay small enough for
 /// floats wherever on the continent the tiles are. Tile (I, J), in the route's tiles, covers gx 2048 (I - Origin.I) to 2048 (I + 1 -
 /// Origin.I) and gz -2048 (J + 1 - Origin.J) to -2048 (J - Origin.J), its rows running north to south.
@@ -30,11 +30,22 @@ public sealed class TerrainSource
         public required float MaxHeight { get; init; }
         /// The full 1 m heights (a 1 m tile's, while loaded), rows north to south.
         public volatile float[]? Full;
+        /// Its land cover: a WorldCover class for each 8 m cell (CoverCells a side), rows north to south; null where it was downloaded
+        /// without it (taken for grassland).
+        public byte[]? Cover { get; init; }
+        /// The ground's look worked out from the cover round it (Splat), for each 16 m cell (SplatCells a side), rows north to south,
+        /// two words each: the ground's colour (linear, square-rooted, in RGB; how much is tree canopy in A) and how much of each texture
+        /// it calls for (grass, bare earth, water), each a byte. Worked out again when the tiles round it change.
+        public volatile uint[]? Splat;
         public Task? Loading;
         public long Used;
     }
 
     public int Quads { get; } = (int)Tiles.Size;
+
+    /// Cells of land cover a tile has a side (8 m), and of its splat (16 m).
+    public const int CoverCells = WorldCover.Cells;
+    public const int SplatCells = 128;
     public int Samples => Quads + 1;
     public int CoarseSamples => Quads / CoarseStride + 1;
     public float Spacing { get; } = 1f;
@@ -52,7 +63,7 @@ public sealed class TerrainSource
     public IReadOnlyDictionary<Editor.Tile, Tile> TilesHeld => _tiles;
     public IReadOnlySet<Editor.Tile> Built => _built;
 
-    /// Goes up whenever a tile comes or goes.
+    /// Goes up whenever a tile comes or goes (and its splats, and its neighbours', have been worked out).
     public int Version { get; private set; }
 
     private TerrainSource(Editor.Tile origin) => Origin = origin;
@@ -106,6 +117,17 @@ public sealed class TerrainSource
         lock (_changes)
             foreach (var id in gone.Concat(read.OfType<Tile>().Select(t => t.Id)))
                 _changes.Add((id.I * Quads, -(id.J + 1) * Quads, (id.I + 1) * Quads, -id.J * Quads));
+
+        // (The splats of the tiles that came, and of those round anything that came or went: the cover's blended across their edges.)
+        var touched = new HashSet<Editor.Tile>();
+        foreach (var id in gone.Concat(read.OfType<Tile>().Select(t => t.Id)))
+            for (var dj = -1; dj <= 1; dj++)
+                for (var di = -1; di <= 1; di++)
+                    if (tiles.ContainsKey(new Editor.Tile(id.I + di, id.J + dj)))
+                        touched.Add(new Editor.Tile(id.I + di, id.J + dj));
+        var list = touched.ToList();
+        Parallel.For(0, list.Count, n => tiles[list[n]].Splat = Splat(tiles, list[n]));
+
         _built = [.. tiles.Keys];
         _tiles = tiles;
         Version++;
@@ -146,10 +168,30 @@ public sealed class TerrainSource
         foreach (var h in full)
             (min, max) = (MathF.Min(min, h), MathF.Max(max, h));
 
-        var tile = new Tile { Id = id, Detail = detail, Coarse = coarse, MinHeight = min, MaxHeight = max };
+        var tile = new Tile { Id = id, Detail = detail, Coarse = coarse, MinHeight = min, MaxHeight = max, Cover = ReadCover(folder) };
         if (detail != TileDetail.Fine)
             full = [];
         return tile;
+    }
+
+    /// A tile's land cover from its Cover.bin (rows north to south), or null if it has none.
+    private static byte[]? ReadCover(string folder)
+    {
+        var path = Path.Combine(folder, "Cover.bin");
+        if (!File.Exists(path))
+            return null;
+        using var file = File.OpenRead(path);
+        using var inflate = new ZLibStream(file, CompressionMode.Decompress);
+        using var r = new BinaryReader(inflate);
+        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBC1"u8) || r.ReadInt32() != CoverCells)
+            throw new InvalidDataException("not a cover file");
+        var stored = r.ReadBytes(CoverCells * CoverCells);
+        if (stored.Length != CoverCells * CoverCells)
+            throw new InvalidDataException("cut short");
+        var cover = new byte[stored.Length];
+        for (var row = 0; row < CoverCells; row++)
+            Array.Copy(stored, (CoverCells - 1 - row) * CoverCells, cover, row * CoverCells, CoverCells);
+        return cover;
     }
 
     /// The sample rectangles of the tiles that have come or gone since last asked, for the terrain to build the patches over them
@@ -357,11 +399,131 @@ public sealed class TerrainSource
         return top + (bottom - top) * tz;
     }
 
-    /// Grass, everywhere, until the land cover's downloaded with the tiles: its colour (linear; alpha, how much is tree canopy) and
-    /// how much of each ground texture (grass, bare earth, water).
-    private static readonly float4 GrassCover = new(0.078f, 0.100f, 0.044f, 0f);
-    private static readonly float4 GrassMaterials = new(1f, 0f, 0f, 0f);
+    /// The ground's colour (linear; alpha, how much is tree canopy) and how much of each ground texture it calls for (grass, bare
+    /// earth, water) at a sample, from its tile's splat (nearest cell).
+    public (float4 Cover, float4 Materials) Ground(int gx, int gz, float radius)
+    {
+        if (!Locate(_built, gx, gz, out var id, out var sx, out var sz) || !_tiles.TryGetValue(id, out var tile) || tile.Splat is not { } splat)
+            return default;
+        var (cx, cz) = (Math.Min(sx * SplatCells / Quads, SplatCells - 1), Math.Min(sz * SplatCells / Quads, SplatCells - 1));
+        var (color, materials) = (splat[(cz * SplatCells + cx) * 2], splat[(cz * SplatCells + cx) * 2 + 1]);
+        float Byte(uint word, int k) => ((word >> (k * 8)) & 0xFF) / 255f;
+        float Square(float v) => v * v;
+        return (new float4(Square(Byte(color, 0)), Square(Byte(color, 1)), Square(Byte(color, 2)), Byte(color, 3)),
+            new float4(Byte(materials, 0), Byte(materials, 1), Byte(materials, 2), Byte(materials, 3)));
+    }
 
-    public (float4 Cover, float4 Materials) Ground(int gx, int gz, float radius) =>
-        Locate(_built, gx, gz, out _, out _, out _) ? (GrassCover, GrassMaterials) : default;
+    // How the land cover is blended into the ground (v2's): biomes rather than the cells it comes in. Each class's patch is softened
+    // over LocalRadius, its edges pushed about by noise so they wander instead of stepping, and the result drawn part way to the
+    // average over RegionalRadius, so a town or a stretch of farmland reads as one place.
+    private const float LocalRadius = 26f;
+    private const float RegionalRadius = 160f;
+    private const float RegionalShare = 0.35f;
+    private const float WarpLarge = 22f;
+    private const float WarpSmall = 7f;
+
+    /// A tile's splat (Tile.Splat), from the cover of the tiles given (its own and those round it).
+    private uint[] Splat(Dictionary<Editor.Tile, Tile> tiles, Editor.Tile id)
+    {
+        var splat = new uint[SplatCells * SplatCells * 2];
+        var cell = Quads / (float)SplatCells;
+        var (x0, z0) = (id.I * Quads, -(id.J + 1) * Quads);
+        for (var row = 0; row < SplatCells; row++)
+            for (var column = 0; column < SplatCells; column++)
+            {
+                var x = x0 + (column + 0.5f) * cell;
+                var z = z0 + (row + 0.5f) * cell;
+                x += WarpLarge * (ValueNoise(x / 140f, z / 140f) * 2f - 1f) + WarpSmall * (ValueNoise(x / 35f + 17.3f, z / 35f) * 2f - 1f);
+                z += WarpLarge * (ValueNoise(x / 140f + 41.7f, z / 140f + 9.1f) * 2f - 1f) + WarpSmall * (ValueNoise(x / 35f, z / 35f + 63.2f) * 2f - 1f);
+                var (localCover, localMaterials) = Blend(tiles, x, z, LocalRadius, 3);
+                var (regionalCover, regionalMaterials) = Blend(tiles, x, z, RegionalRadius, 2);
+                var cover = localCover + (regionalCover - localCover) * RegionalShare;
+                var materials = localMaterials + (regionalMaterials - localMaterials) * RegionalShare;
+                static uint B(float v) => (uint)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
+                splat[(row * SplatCells + column) * 2] = B(MathF.Sqrt(cover.X)) | B(MathF.Sqrt(cover.Y)) << 8 | B(MathF.Sqrt(cover.Z)) << 16 | B(cover.W) << 24;
+                splat[(row * SplatCells + column) * 2 + 1] = B(materials.X) | B(materials.Y) << 8 | B(materials.Z) << 16 | B(materials.W) << 24;
+            }
+
+        return splat;
+    }
+
+    /// Tent-weighted averages of the cover's colour and textures around (x, z) world metres, over (2n + 1)^2 points out to radius,
+    /// read across tile edges; points off the tiles don't count.
+    private (float4 Cover, float4 Materials) Blend(Dictionary<Editor.Tile, Tile> tiles, float x, float z, float radius, int n)
+    {
+        var cover = default(float4);
+        var materials = default(float4);
+        var weights = 0f;
+        for (var j = -n; j <= n; j++)
+            for (var i = -n; i <= n; i++)
+            {
+                var (u, v) = ((float)i / n, (float)j / n);
+                var w = MathF.Max(0f, 1f - MathF.Sqrt(u * u + v * v) * 0.8f);
+                if (w <= 0f || CoverAt(tiles, x + u * radius, z + v * radius) is not { } c)
+                    continue;
+                cover += Palette(c) * w;
+                materials += MaterialsOf(c) * w;
+                weights += w;
+            }
+
+        return weights > 0f ? (cover / weights, materials / weights) : (Palette(30), MaterialsOf(30));
+    }
+
+    /// The cover class of the 8 m cell under a point (world metres), from whichever tile it's in (grassland in one downloaded without
+    /// its cover); null off the tiles.
+    private byte? CoverAt(Dictionary<Editor.Tile, Tile> tiles, float x, float z)
+    {
+        var size = Quads / (float)CoverCells;
+        var (cx, cz) = ((int)MathF.Floor(x / size), (int)MathF.Floor(z / size));
+        var (i, k) = (FloorDiv(cx, CoverCells), FloorDiv(cz, CoverCells));
+        if (!tiles.TryGetValue(new Editor.Tile(i, -k - 1), out var tile))
+            return null;
+        return tile.Cover is { } cover ? cover[(cz - k * CoverCells) * CoverCells + (cx - i * CoverCells)] : (byte)30;
+    }
+
+    /// Smooth value noise in 0..1, for warping the cover's edges.
+    private static float ValueNoise(float x, float z)
+    {
+        var (x0, z0) = (MathF.Floor(x), MathF.Floor(z));
+        var (tx, tz) = (x - x0, z - z0);
+        tx = tx * tx * (3f - 2f * tx);
+        tz = tz * tz * (3f - 2f * tz);
+        var (ix, iz) = ((int)x0, (int)z0);
+        static float H(int a, int b)
+        {
+            var h = (uint)(a * 374761393 + b * 668265263);
+            h = (h ^ (h >> 13)) * 1274126177u;
+            return (h ^ (h >> 16)) / (float)uint.MaxValue;
+        }
+
+        var top = H(ix, iz) + (H(ix + 1, iz) - H(ix, iz)) * tx;
+        var bottom = H(ix, iz + 1) + (H(ix + 1, iz + 1) - H(ix, iz + 1)) * tx;
+        return top + (bottom - top) * tz;
+    }
+
+    /// Each class's ground texture: x grass (and the forest floor), y bare earth, z water.
+    private static float4 MaterialsOf(byte cover) => cover switch
+    {
+        50 => new float4(0.35f, 0.65f, 0f, 0f), // built-up: yards and verges between the hard ground
+        60 or 70 => new float4(0f, 1f, 0f, 0f),
+        80 => new float4(0f, 0f, 1f, 0f),
+        _ => new float4(1f, 0f, 0f, 0f),
+    };
+
+    /// Linear albedo for each ESA WorldCover class; alpha is how much of it is tree canopy.
+    private static float4 Palette(byte cover) => cover switch
+    {
+        10 => new float4(0.040f, 0.062f, 0.026f, 1f),   // tree cover
+        20 => new float4(0.072f, 0.082f, 0.044f, 0.3f), // shrubland
+        30 => new float4(0.078f, 0.100f, 0.044f, 0f),   // grassland
+        40 => new float4(0.100f, 0.100f, 0.054f, 0f),   // cropland
+        50 => new float4(0.062f, 0.074f, 0.048f, 0.2f), // built-up: roofs and roads among lawns and street trees
+        60 => new float4(0.110f, 0.100f, 0.082f, 0f),   // bare
+        70 => new float4(0.700f, 0.720f, 0.750f, 0f),   // snow and ice
+        80 => new float4(0.015f, 0.030f, 0.040f, 0f),   // water
+        90 => new float4(0.050f, 0.074f, 0.040f, 0.2f), // wetland
+        95 => new float4(0.032f, 0.058f, 0.030f, 0.8f), // mangroves
+        100 => new float4(0.090f, 0.095f, 0.060f, 0f),  // moss and lichen
+        _ => new float4(0.078f, 0.100f, 0.044f, 0f),
+    };
 }

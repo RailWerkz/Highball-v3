@@ -9,16 +9,13 @@ using RailWerkz.Vulkan;
 namespace Highball.World;
 
 [StructLayout(LayoutKind.Sequential)]
-public struct TerrainVertex(float3 position, float3 normal, float4 cover, float4 materials)
+public struct TerrainVertex(float3 position, float3 normal)
 {
     public float3 Position = position;
     public float3 Normal = normal;
-    /// Ground colour from the land cover (linear) and how much of it is tree canopy.
-    public float4 Cover = cover;
-    /// How much of each ground texture: grass, bare earth, water.
-    public float4 Materials = materials;
 
-    public static readonly VertexAttribute[] Layout = [new(0, 3, 0), new(1, 3, 12), new(2, 4, 24), new(3, 4, 40)];
+    // (The ground's colour and textures come from the land cover's splats, per pixel: TerrainCover.)
+    public static readonly VertexAttribute[] Layout = [new(0, 3, 0), new(1, 3, 12)];
 }
 
 /// The route's ground as a quadtree of patches over the global sample grid. Every patch is 64 x 64 quads; a patch at
@@ -431,8 +428,7 @@ public sealed class Terrain : IDisposable
                 var hd = _source.TryHeight(gx, gz + step, out var d) ? d : h;
                 var normal = Normalize(new float3(hl - hr, 2f * spacing, hu - hd));
 
-                var (cover, materials) = _source.Ground(gx, gz, spacing);
-                vertices[z * width + x] = new TerrainVertex(new float3(x * spacing, h, z * spacing), normal, cover, materials);
+                vertices[z * width + x] = new TerrainVertex(new float3(x * spacing, h, z * spacing), normal);
             }
         }
 

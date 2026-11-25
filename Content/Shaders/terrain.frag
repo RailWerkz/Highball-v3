@@ -6,30 +6,82 @@
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
-layout(location = 2) in vec4 vCover;
-layout(location = 3) in vec4 vMaterials; // grass, bare earth, water
 layout(location = 0) out vec4 outColor;
 
-// GroundTextures, in its order.
-layout(set = 0, binding = 0) uniform sampler2D grassAlbedo;
-layout(set = 0, binding = 1) uniform sampler2D grassNormal;
-layout(set = 0, binding = 2) uniform sampler2D earthAlbedo;
-layout(set = 0, binding = 3) uniform sampler2D earthNormal;
-layout(set = 0, binding = 4) uniform sampler2D cliffAlbedo;
-layout(set = 0, binding = 5) uniform sampler2D cliffNormal;
-layout(set = 0, binding = 6) uniform sampler2D grassSurface; // ambient occlusion in red, roughness in green
-layout(set = 0, binding = 7) uniform sampler2D earthSurface;
-layout(set = 0, binding = 8) uniform sampler2D cliffSurface;
-layout(set = 0, binding = 9) uniform sampler2D desertAlbedo;
-layout(set = 0, binding = 10) uniform sampler2D desertNormal;
-layout(set = 0, binding = 11) uniform sampler2D desertSurface;
-layout(set = 0, binding = 12) uniform sampler2D beachAlbedo;
-layout(set = 0, binding = 13) uniform sampler2D beachNormal;
-layout(set = 0, binding = 14) uniform sampler2D beachSurface;
-layout(set = 0, binding = 15) uniform sampler2D grassHeight;
-layout(set = 0, binding = 16) uniform sampler2D earthHeight;
+// GroundTextures, in its order: each map an array with a layer for each material (its Materials' order).
+layout(set = 0, binding = 0) uniform sampler2DArray albedoMaps;
+layout(set = 0, binding = 1) uniform sampler2DArray normalMaps;
+layout(set = 0, binding = 2) uniform sampler2DArray surfaceMaps; // ambient occlusion in red, roughness in green
+layout(set = 0, binding = 3) uniform sampler2DArray heightMaps;
 // fbm (noise.glsl's) that repeats every NoisePeriod cells, two unlike ones in red and green (GroundTextures.BroadNoise).
-layout(set = 0, binding = 17) uniform sampler2D broadNoise;
+layout(set = 0, binding = 4) uniform sampler2D broadNoise;
+// The land cover's splats (TerrainCover): which layer each tile of a window round the origin is (0: none), and every layer's cells,
+// SplatCells a side, rows north to south, two words each: the ground's colour (square-rooted, in RGB; tree canopy in A) and how much of
+// each texture (grass, bare earth, water).
+layout(std430, set = 3, binding = 0) readonly buffer CoverTiles { uint coverTile[]; };
+layout(std430, set = 3, binding = 1) readonly buffer CoverCells { uint coverCell[]; };
+const int CoverWindow = 256;
+const int SplatCells = 128;
+const float SplatCell = 16.0; // metres
+const float TileSize = 2048.0;
+
+// A cell of the splats (cells east, and south, from the origin), if its tile has one.
+bool splatAt(ivec2 c, out vec4 cover, out vec4 materials)
+{
+    ivec2 t = ivec2(floor(vec2(c) / float(SplatCells)));
+    ivec2 w = ivec2(t.x + CoverWindow / 2, -t.y - 1 + CoverWindow / 2);
+    cover = vec4(0.0);
+    materials = vec4(0.0);
+    if (w.x < 0 || w.y < 0 || w.x >= CoverWindow || w.y >= CoverWindow)
+        return false;
+    uint layer = coverTile[w.y * CoverWindow + w.x];
+    if (layer == 0u)
+        return false;
+    ivec2 l = c - t * SplatCells;
+    uint at = ((layer - 1u) * uint(SplatCells * SplatCells) + uint(l.y * SplatCells + l.x)) * 2u;
+    cover = unpackUnorm4x8(coverCell[at]);
+    cover.rgb *= cover.rgb;
+    materials = unpackUnorm4x8(coverCell[at + 1u]);
+    return true;
+}
+
+// The ground's colour and textures at a place (world metres: x east, z south), blended between the four cells round it.
+void groundAt(vec2 p, out vec4 cover, out vec4 materials)
+{
+    vec2 q = p / SplatCell - 0.5;
+    ivec2 c = ivec2(floor(q));
+    vec2 f = q - vec2(c);
+    cover = vec4(0.0);
+    materials = vec4(0.0);
+    float total = 0.0;
+    for (int k = 0; k < 4; k++)
+    {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        vec4 cc, mm;
+        if (!splatAt(c + o, cc, mm))
+            continue;
+        float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        cover += cc * w;
+        materials += mm * w;
+        total += w;
+    }
+    if (total > 1e-4)
+    {
+        cover /= total;
+        materials /= total;
+    }
+    else
+    {
+        cover = vec4(0.078, 0.100, 0.044, 0.0); // grassland
+        materials = vec4(1.0, 0.0, 0.0, 0.0);
+    }
+}
+
+const int Grass = 0;
+const int Earth = 1;
+const int Cliff = 2;
+const int Desert = 3;
+const int Beach = 4;
 const float NoisePeriod = 32.0;
 
 // fbm for the broad patterns, read rather than worked out: one read for twenty hashes, its mips fading the finer octaves out with
@@ -71,10 +123,10 @@ const float Unused = 0.001;
 const mat2 Turn = mat2(0.8, 0.6, -0.6, 0.8);
 
 // A detail map's colour over its average (its last, 1 x 1 mip): around 1, to multiply the land cover's colour by.
-vec3 detail(sampler2D map, vec2 uv)
+vec3 detail(int layer, vec2 uv)
 {
-    vec3 average = max(textureLod(map, vec2(0.5), 16.0).rgb, vec3(0.01));
-    return texture(map, uv).rgb / average;
+    vec3 average = max(textureLod(albedoMaps, vec3(0.5, 0.5, layer), 16.0).rgb, vec3(0.01));
+    return texture(albedoMaps, vec3(uv, layer)).rgb / average;
 }
 
 // How much a scale of a texture is worth reading, by how much of its repeat a pixel covers (pixel, in metres): once a pixel is past
@@ -168,21 +220,21 @@ vec2 turned(vec2 cs, vec2 v)
     return vec2(cs.x * v.x - cs.y * v.y, cs.y * v.x + cs.x * v.y);
 }
 
-vec4 hexRead(sampler2D map, Hex h)
+vec4 hexRead(sampler2DArray map, int layer, Hex h)
 {
     vec4 sum = vec4(0.0);
     for (int i = 0; i < 3; i++)
-        sum += textureGrad(map, h.uv[i], turned(h.turn[i], h.dx), turned(h.turn[i], h.dy)) * h.w[i];
+        sum += textureGrad(map, vec3(h.uv[i], layer), turned(h.turn[i], h.dx), turned(h.turn[i], h.dy)) * h.w[i];
     return sum;
 }
 
 // A normal map's xy, each read turned back into the ground's own frame.
-vec2 hexRelief(sampler2D map, Hex h)
+vec2 hexRelief(int layer, Hex h)
 {
     vec2 sum = vec2(0.0);
     for (int i = 0; i < 3; i++)
     {
-        vec2 n = textureGrad(map, h.uv[i], turned(h.turn[i], h.dx), turned(h.turn[i], h.dy)).rg * 2.0 - 1.0;
+        vec2 n = textureGrad(normalMaps, vec3(h.uv[i], layer), turned(h.turn[i], h.dx), turned(h.turn[i], h.dy)).rg * 2.0 - 1.0;
         vec2 cs = h.turn[i];
         sum += vec2(cs.x * n.x + cs.y * n.y, -cs.y * n.x + cs.x * n.y) * h.w[i];
     }
@@ -191,73 +243,73 @@ vec2 hexRelief(sampler2D map, Hex h)
 
 // A map's near read: hex-tiled while that scale is worth reading at all, plain past it (where a pixel spans so much of a repeat
 // that its small mips are all but its average either way).
-vec4 nearRead(sampler2D map, Hex h, vec2 p, bool hex)
+vec4 nearRead(sampler2DArray map, int layer, Hex h, vec2 p, bool hex)
 {
     if (hex)
-        return hexRead(map, h);
-    return texture(map, p);
+        return hexRead(map, layer, h);
+    return texture(map, vec3(p, layer));
 }
 
 // The hex-tiled near scale and a turned far one of a detail map.
-vec3 detailHex(sampler2D map, Hex h, vec2 p, float tile, float pixel)
+vec3 detailHex(int layer, Hex h, vec2 p, float tile, float pixel)
 {
     vec3 d = vec3(1.0);
     float near = worth(tile, pixel);
     if (near > 0.0)
     {
-        vec3 average = max(textureLod(map, vec2(0.5), 16.0).rgb, vec3(0.01));
-        d = mix(vec3(1.0), hexRead(map, h).rgb / average, near);
+        vec3 average = max(textureLod(albedoMaps, vec3(0.5, 0.5, layer), 16.0).rgb, vec3(0.01));
+        d = mix(vec3(1.0), hexRead(albedoMaps, layer, h).rgb / average, near);
     }
     float far = worth(tile * Second, pixel);
     if (far > 0.0)
-        d *= mix(vec3(1.0), detail(map, Turn * p / (tile * Second)), 0.5 * far);
+        d *= mix(vec3(1.0), detail(layer, Turn * p / (tile * Second)), 0.5 * far);
     return d;
 }
 
-vec2 reliefHex(sampler2D map, Hex h, vec2 p, float tile, float pixel)
+vec2 reliefHex(int layer, Hex h, vec2 p, float tile, float pixel)
 {
     vec2 sum = vec2(0.0);
     float near = worth(tile, pixel);
     if (near > 0.0)
-        sum = hexRelief(map, h) * near;
+        sum = hexRelief(layer, h) * near;
     float far = worth(tile * Second, pixel);
     if (far > 0.0)
     {
-        vec2 large = texture(map, Turn * p / (tile * Second)).rg * 2.0 - 1.0;
+        vec2 large = texture(normalMaps, vec3(Turn * p / (tile * Second), layer)).rg * 2.0 - 1.0;
         sum += mat2(0.8, -0.6, 0.6, 0.8) * large * (0.35 * far);
     }
     return sum * 0.75;
 }
 
 // Two scales of a detail map, the larger one turned so its repeats run a different way.
-vec3 detail2(sampler2D map, vec2 p, float tile, float pixel)
+vec3 detail2(int layer, vec2 p, float tile, float pixel)
 {
     vec3 d = vec3(1.0);
     float near = worth(tile, pixel);
     if (near > 0.0)
-        d = mix(vec3(1.0), detail(map, p / tile), near);
+        d = mix(vec3(1.0), detail(layer, p / tile), near);
     float far = worth(tile * Second, pixel);
     if (far > 0.0)
-        d *= mix(vec3(1.0), detail(map, Turn * p / (tile * Second)), 0.5 * far);
+        d *= mix(vec3(1.0), detail(layer, Turn * p / (tile * Second)), 0.5 * far);
     return d;
 }
 
 // A tangent-space normal map's xy (BC5: the blue is rebuilt from them).
-vec2 relief(sampler2D map, vec2 uv)
+vec2 relief(int layer, vec2 uv)
 {
-    return texture(map, uv).rg * 2.0 - 1.0;
+    return texture(normalMaps, vec3(uv, layer)).rg * 2.0 - 1.0;
 }
 
-vec2 relief2(sampler2D map, vec2 p, float tile, float pixel)
+vec2 relief2(int layer, vec2 p, float tile, float pixel)
 {
     vec2 sum = vec2(0.0);
     float near = worth(tile, pixel);
     if (near > 0.0)
-        sum = relief(map, p / tile) * near;
+        sum = relief(layer, p / tile) * near;
     float far = worth(tile * Second, pixel);
     if (far > 0.0)
     {
-        vec2 large = relief(map, Turn * p / (tile * Second));
+        vec2 large = relief(layer, Turn * p / (tile * Second));
         sum += mat2(0.8, -0.6, 0.6, 0.8) * large * (0.35 * far); // back into the unturned frame
     }
     return sum * 0.75;
@@ -280,6 +332,8 @@ void main()
     vec3 view = vRelative / max(dist, 1e-3);
     vec3 n = normalize(vNormal);
     vec3 sun = pc.sun.xyz;
+    vec4 vCover, vMaterials;
+    groundAt(world.xz, vCover, vMaterials);
 
     float pixel = max(length(dFdx(vRelative.xz)), length(dFdy(vRelative.xz))) + 1e-4;
 
@@ -310,7 +364,7 @@ void main()
     float land = m.x + m.y;
     if (m.x > Unused && m.y > Unused)
     {
-        float taller = nearRead(grassHeight, gh, tex / GrassTile, grassHex).r - nearRead(earthHeight, eh, tex / EarthTile, earthHex).r;
+        float taller = nearRead(heightMaps, Grass, gh, tex / GrassTile, grassHex).r - nearRead(heightMaps, Earth, eh, tex / EarthTile, earthHex).r;
         float grassShare = smoothstep(-0.12, 0.12, (m.x / land - 0.5) * 2.0 + taller * 0.8);
         m.x = land * grassShare;
         m.y = land * (1.0 - grassShare);
@@ -332,34 +386,34 @@ void main()
     vec2 finish = WaterSurface * (m.z + m.w);
     if (m.x > Unused)
     {
-        grain += detailHex(grassAlbedo, gh, tex, GrassTile, pixel) * m.x;
-        bump += reliefHex(grassNormal, gh, tex, GrassTile, pixel) * m.x;
-        finish += nearRead(grassSurface, gh, tex / GrassTile, grassHex).rg * m.x;
+        grain += detailHex(Grass, gh, tex, GrassTile, pixel) * m.x;
+        bump += reliefHex(Grass, gh, tex, GrassTile, pixel) * m.x;
+        finish += nearRead(surfaceMaps, Grass, gh, tex / GrassTile, grassHex).rg * m.x;
     }
 
     float earth = m.y * (1.0 - desert);
     if (earth > Unused)
     {
-        grain += detailHex(earthAlbedo, eh, tex, EarthTile, pixel) * earth;
-        bump += reliefHex(earthNormal, eh, tex, EarthTile, pixel) * earth;
-        finish += nearRead(earthSurface, eh, tex / EarthTile, earthHex).rg * earth;
+        grain += detailHex(Earth, eh, tex, EarthTile, pixel) * earth;
+        bump += reliefHex(Earth, eh, tex, EarthTile, pixel) * earth;
+        finish += nearRead(surfaceMaps, Earth, eh, tex / EarthTile, earthHex).rg * earth;
     }
 
     float rocky = m.y * desert;
     if (rocky > Unused)
     {
-        grain += detailHex(desertAlbedo, dh, tex, DesertTile, pixel) * rocky;
-        bump += reliefHex(desertNormal, dh, tex, DesertTile, pixel) * rocky;
-        finish += nearRead(desertSurface, dh, tex / DesertTile, desertHex).rg * rocky;
+        grain += detailHex(Desert, dh, tex, DesertTile, pixel) * rocky;
+        bump += reliefHex(Desert, dh, tex, DesertTile, pixel) * rocky;
+        finish += nearRead(surfaceMaps, Desert, dh, tex / DesertTile, desertHex).rg * rocky;
     }
 
     albedo *= grain;
 
     if (shore > 0.0)
     {
-        albedo = mix(albedo, texture(beachAlbedo, tex / BeachTile).rgb, shore);
-        bump = mix(bump, relief2(beachNormal, tex, BeachTile, pixel), shore);
-        finish = mix(finish, texture(beachSurface, tex / BeachTile).rg, shore);
+        albedo = mix(albedo, texture(albedoMaps, vec3(tex / BeachTile, Beach)).rgb, shore);
+        bump = mix(bump, relief2(Beach, tex, BeachTile, pixel), shore);
+        finish = mix(finish, texture(surfaceMaps, vec3(tex / BeachTile, Beach)).rg, shore);
         m.z *= 1.0 - shore;
     }
 
@@ -380,20 +434,20 @@ void main()
         blend /= blend.x + blend.y + blend.z;
         vec3 wx = local;
         // Rock in the colour of the ground it's cut through, its grain softened: a bank in pale desert isn't a black hole.
-        vec3 grainy = detail2(cliffAlbedo, wx.zy, CliffTile, pixel) * blend.x + detail2(cliffAlbedo, wx.xz, CliffTile, pixel) * blend.y
-            + detail2(cliffAlbedo, wx.xy, CliffTile, pixel) * blend.z;
+        vec3 grainy = detail2(Cliff, wx.zy, CliffTile, pixel) * blend.x + detail2(Cliff, wx.xz, CliffTile, pixel) * blend.y
+            + detail2(Cliff, wx.xy, CliffTile, pixel) * blend.z;
         vec3 rockColor = mix(vec3(0.17, 0.16, 0.145), vCover.rgb * 0.72, 0.8) * mix(vec3(1.0), grainy, 0.55);
         // Gentler than the ground's: on a slope the relief tilts faces right away from the sun.
-        vec2 rx = relief2(cliffNormal, wx.zy, CliffTile, pixel) * 0.6;
-        vec2 ry = relief2(cliffNormal, wx.xz, CliffTile, pixel) * 0.6;
-        vec2 rz = relief2(cliffNormal, wx.xy, CliffTile, pixel) * 0.6;
+        vec2 rx = relief2(Cliff, wx.zy, CliffTile, pixel) * 0.6;
+        vec2 ry = relief2(Cliff, wx.xz, CliffTile, pixel) * 0.6;
+        vec2 rz = relief2(Cliff, wx.xy, CliffTile, pixel) * 0.6;
         vec3 cliff = normalize(vec3(n.x, rx.y + n.y, rx.x + n.z) * blend.x + vec3(ry.x + n.x, n.y, ry.y + n.z) * blend.y
             + vec3(rz.x + n.x, rz.y + n.y, n.z) * blend.z);
         albedo = mix(albedo, rockColor, rock);
         surface = normalize(mix(surface, cliff, rock));
 
-        vec2 rockFinish = texture(cliffSurface, wx.zy / CliffTile).rg * blend.x + texture(cliffSurface, wx.xz / CliffTile).rg * blend.y
-            + texture(cliffSurface, wx.xy / CliffTile).rg * blend.z;
+        vec2 rockFinish = texture(surfaceMaps, vec3(wx.zy / CliffTile, Cliff)).rg * blend.x + texture(surfaceMaps, vec3(wx.xz / CliffTile, Cliff)).rg * blend.y
+            + texture(surfaceMaps, vec3(wx.xy / CliffTile, Cliff)).rg * blend.z;
         finish = mix(finish, rockFinish, rock);
     }
 

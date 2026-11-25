@@ -16,6 +16,9 @@ public sealed unsafe class Texture2D : IDisposable
     public int Width { get; }
     public int Height { get; }
     public int MipLevels { get; }
+
+    /// How many layers it has (more than one only for an array: FromBlockLayers).
+    public int Layers { get; private init; } = 1;
     public VkImageView View => _view.VkImageView;
     public VkSampler Sampler => _sampler;
 
@@ -208,11 +211,18 @@ public sealed unsafe class Texture2D : IDisposable
         return FromBlocks(Path.GetFileName(path), format, width, height, data, levels);
     }
 
-    /// A texture of compressed blocks, every level in data one after another.
-    private static Texture2D FromBlocks(string name, VkFormat format, int width, int height, byte[] data, (int Offset, int Width, int Height)[] levels)
+    /// An array of like textures of compressed blocks, sampled as one sampler2DArray (a set of maps the shader picks between by layer,
+    /// such as the terrain's materials'): every layer's levels one after another in data, each layer as big as the last, levels as
+    /// they fall in the first.
+    public static Texture2D FromBlockLayers(string name, VkFormat format, int width, int height, int layers, byte[] data, (int Offset, int Width, int Height)[] levels) =>
+        FromBlocks(name, format, width, height, data, levels, layers, array: true);
+
+    /// A texture of compressed blocks, every level in data one after another (and, for an array, every layer after the last).
+    private static Texture2D FromBlocks(string name, VkFormat format, int width, int height, byte[] data, (int Offset, int Width, int Height)[] levels, int layers = 1,
+        bool array = false)
     {
         var mips = levels.Length;
-        var texture = new Texture2D(width, height, mips);
+        var texture = new Texture2D(width, height, mips) { Layers = layers };
         texture._image = Gpu.Allocator.CreateImage(new ImageEx.CreateInfo
         {
             Name = name,
@@ -220,7 +230,7 @@ public sealed unsafe class Texture2D : IDisposable
             ImageFormat = format,
             ImageExtent = new VkExtent3D { Width = width, Height = height, Depth = 1 },
             ImageMipLevels = mips,
-            ImageArrayLayers = 1,
+            ImageArrayLayers = layers,
             ImageSamples = VkSampleCountFlags._1Bit,
             ImageTiling = VkImageTiling.Optimal,
             ImageUsage = VkImageUsageFlags.SampledBit | VkImageUsageFlags.TransferDstBit,
@@ -229,24 +239,26 @@ public sealed unsafe class Texture2D : IDisposable
             AllocPreference = MemoryPreference.PreferGpu,
             AllocRequiredProperties = VkMemoryPropertyFlags.DeviceLocalBit,
         });
-        texture._view = texture._image.CreateImageView(VkImageViewType._2D, Subresources.Full(VkImageAspectFlags.ColorBit), Gpu.Device.VkAllocator);
+        texture._view = texture._image.CreateImageView(array ? VkImageViewType._2DArray : VkImageViewType._2D, Subresources.Full(VkImageAspectFlags.ColorBit), Gpu.Device.VkAllocator);
 
-        var regions = new VkBufferImageCopy[mips];
-        for (var level = 0; level < mips; level++)
-        {
-            regions[level] = new VkBufferImageCopy
+        var layerBytes = data.Length / layers;
+        var regions = new VkBufferImageCopy[mips * layers];
+        for (var layer = 0; layer < layers; layer++)
+            for (var level = 0; level < mips; level++)
             {
-                BufferOffset = Brutal.ByteSize.Of(levels[level].Offset),
-                ImageSubresource = new VkImageSubresourceLayers { AspectMask = VkImageAspectFlags.ColorBit, MipLevel = level, LayerCount = 1 },
-                ImageExtent = new VkExtent3D { Width = levels[level].Width, Height = levels[level].Height, Depth = 1 },
-            };
-        }
+                regions[layer * mips + level] = new VkBufferImageCopy
+                {
+                    BufferOffset = Brutal.ByteSize.Of((long)layer * layerBytes + levels[level].Offset),
+                    ImageSubresource = new VkImageSubresourceLayers { AspectMask = VkImageAspectFlags.ColorBit, MipLevel = level, BaseArrayLayer = layer, LayerCount = 1 },
+                    ImageExtent = new VkExtent3D { Width = levels[level].Width, Height = levels[level].Height, Depth = 1 },
+                };
+            }
 
         using var staging = Buffers.Staging(data, "texture.staging");
         var image = texture._image.VkImage;
         Gpu.Submit(cmd =>
         {
-            var all = Subresources.Mips(VkImageAspectFlags.ColorBit, 0, mips, 0);
+            var all = Subresources.Full(VkImageAspectFlags.ColorBit);
             Gpu.Barrier(cmd, image, all, VkImageLayout.Undefined, VkImageLayout.TransferDstOptimal,
                 VkPipelineStageFlags.TopOfPipeBit, VkPipelineStageFlags.TransferBit, VkAccessFlags.None, VkAccessFlags.TransferWriteBit);
             cmd.CopyBufferToImage(staging.VkBuffer, image, VkImageLayout.TransferDstOptimal, regions);

@@ -1,50 +1,195 @@
-﻿using RailWerkz.Vulkan;
+﻿using System.Runtime.InteropServices;
+using Brutal.StbApi;
+using RailWerkz.Core.IO;
+using RailWerkz.Core.Logging;
+using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// The terrain's detail textures, from Content/Materials/Terrain (each material's 1K albedo, normal, packed ambient occlusion,
-/// roughness and metalness, and displacement), bound for terrain.frag in this order: grass albedo and normals, bare earth (Dirt)
-/// albedo and normals, cliff albedo and normals, then the grass, earth and cliff packed maps (ambient occlusion in red, roughness in
-/// green), then desert rock (Bare) and beach (Sand) albedo, normals and packed maps, then grass and earth displacement, for blending
-/// them by height. The albedos are detail to multiply the land cover's colour by (the shader divides out each one's average), except
-/// the beach's, which is its own colour; the normals relief for the light. Last the broad noise (BroadNoise). Read as they are, their
-/// mips made as they're loaded.
+/// The terrain's detail textures: its materials' maps from Content/Materials/Terrain/{Material}/{Size}/{Material}_{Map}.png, each map
+/// one texture array with a layer for each material (Materials' order), so terrain.frag binds four arrays and picks the material by
+/// layer: albedo (BC1, sRGB), normals (BC5: x and y), the packed ambient occlusion and roughness (BC5) and displacement (BC4), each with
+/// its whole mip chain; then the broad noise (BroadNoise). Bound in that order.
+///
+/// The maps are compressed here, once, on every core (BlockCompress), and kept compressed in %LocalAppData%/Highball/TextureCache, so
+/// after the first time they load in moments. Their size is the Terrain textures setting (1K, 2K or 4K); when it changes, the new ones
+/// are got ready in the background and swapped in, the ground drawn with the old ones meanwhile.
 public sealed class GroundTextures : IDisposable
 {
-    public const int Count = 18;
+    public const int Count = 5;
+
+    /// The materials, in their layers' order: grass, bare earth, cliff, desert rock, beach sand.
+    public static readonly string[] Materials = ["Grass", "Dirt", "Cliff", "Bare", "Sand"];
+
+    private static readonly (string Map, BlockCompress.Kind Kind)[] Maps =
+    [
+        ("Albedo", BlockCompress.Kind.Color), ("Normal", BlockCompress.Kind.Normal), ("AoRoughMetal", BlockCompress.Kind.TwoChannels),
+        ("Displacement", BlockCompress.Kind.OneChannel),
+    ];
 
     /// How many of the noise's lattice cells the broad noise texture holds across before it repeats (terrain.frag's NoisePeriod).
     public const int NoisePeriod = 32;
     private const int NoiseSize = 1024;
 
-    private readonly Texture2D[] _textures;
+    /// The sizes the Terrain textures setting offers.
+    public static readonly int[] Sizes = [1024, 2048, 4096];
 
-    public TextureBinding Binding { get; }
+    /// A size as its folder's name: 1K, 2K, 4K.
+    public static string SizeName(int size) => $"{size / 1024}K";
 
-    public GroundTextures()
+    /// What's cached is made over if this changes (the compressor, or the layout of the file).
+    private const int CacheVersion = 1;
+
+    private static string CacheFolder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Highball", "TextureCache", "Terrain");
+
+    private readonly Texture2D _noise;
+    private Texture2D[] _arrays = [];
+    private int _size;
+    private Task<(byte[] Data, (int Offset, int Width, int Height)[] Levels)[]>? _baking;
+    private int _bakingSize;
+
+    /// The textures, once the first set is ready (null until then).
+    public TextureBinding? Binding { get; private set; }
+
+    public GroundTextures() => _noise = BroadNoise();
+
+    /// Once a frame, on the main thread: starts getting the set the setting asks for ready if it isn't the one in use, and swaps it in
+    /// once it is.
+    public void Update()
     {
-        static string Map(string material, string map) => $"Materials/Terrain/{material}/1K/{material}_{map}.png";
-        static Texture2D Albedo(string m) => Texture2D.Load(Map(m, "Albedo"), srgb: true);
-        static Texture2D Normal(string m) => Texture2D.Load(Map(m, "Normal"));
-        static Texture2D Packed(string m) => Texture2D.Load(Map(m, "AoRoughMetal"));
-        static Texture2D Height(string m) => Texture2D.Load(Map(m, "Displacement"));
+        var setting = RailWerkz.Core.Settings.Settings.Current.TerrainTextures;
+        var wanted = Sizes.Contains(setting) ? setting : 2048;
+        if (_baking is null && wanted != _size)
+        {
+            _bakingSize = wanted;
+            _baking = Task.Run(() => Bake(wanted));
+        }
 
-        _textures =
-        [
-            Albedo("Grass"), Normal("Grass"), Albedo("Dirt"), Normal("Dirt"), Albedo("Cliff"), Normal("Cliff"),
-            Packed("Grass"), Packed("Dirt"), Packed("Cliff"),
-            Albedo("Bare"), Normal("Bare"), Packed("Bare"),
-            Albedo("Sand"), Normal("Sand"), Packed("Sand"),
-            Height("Grass"), Height("Dirt"),
-            BroadNoise(),
-        ];
-        Binding = new TextureBinding(_textures);
+        if (_baking is not { IsCompleted: true } baking)
+            return;
+        _baking = null;
+        if (!baking.IsCompletedSuccessfully)
+        {
+            Log.Warn($"Terrain textures {SizeName(_bakingSize)}: {baking.Exception?.GetBaseException().Message}");
+            _size = _bakingSize;
+            return;
+        }
+
+        var arrays = new Texture2D[Maps.Length];
+        for (var m = 0; m < Maps.Length; m++)
+        {
+            var (data, levels) = baking.Result[m];
+            var format = Maps[m].Kind switch
+            {
+                BlockCompress.Kind.Color => Brutal.VulkanApi.VkFormat.Bc1RGBASRGBBlock,
+                BlockCompress.Kind.OneChannel => Brutal.VulkanApi.VkFormat.Bc4UNormBlock,
+                _ => Brutal.VulkanApi.VkFormat.Bc5UNormBlock,
+            };
+            arrays[m] = Texture2D.FromBlockLayers($"terrain.{Maps[m].Map}", format, _bakingSize, _bakingSize, Materials.Length, data, levels);
+        }
+
+        var (oldArrays, oldBinding) = (_arrays, Binding);
+        (_arrays, _size) = (arrays, _bakingSize);
+        Binding = new TextureBinding([.. arrays, _noise]);
+        oldBinding?.Dispose();
+        foreach (var texture in oldArrays)
+            texture.Dispose();
+    }
+
+    /// Every map's array at a size: each material's layer from the cache, or compressed from its PNG (and cached) if it isn't there or
+    /// was made from an older PNG. Worker threads.
+    private static (byte[] Data, (int Offset, int Width, int Height)[] Levels)[] Bake(int size)
+    {
+        var name = SizeName(size);
+        var layers = new (byte[] Data, (int Offset, int Width, int Height)[] Levels)[Maps.Length, Materials.Length];
+        Parallel.For(0, Maps.Length * Materials.Length, n =>
+        {
+            var (m, l) = (n / Materials.Length, n % Materials.Length);
+            var material = Materials[l];
+            var source = ContentPath.Get(Path.Combine("Materials", "Terrain", material, name, $"{material}_{Maps[m].Map}.png"));
+            var cache = Path.Combine(CacheFolder, name, $"{material}_{Maps[m].Map}.bc");
+            layers[m, l] = Cached(source, cache, size, Maps[m].Kind);
+        });
+
+        var result = new (byte[] Data, (int Offset, int Width, int Height)[] Levels)[Maps.Length];
+        for (var m = 0; m < Maps.Length; m++)
+        {
+            var each = layers[m, 0].Data.Length;
+            var data = new byte[each * Materials.Length];
+            for (var l = 0; l < Materials.Length; l++)
+                layers[m, l].Data.CopyTo(data, l * each);
+            result[m] = (data, layers[m, 0].Levels);
+        }
+
+        return result;
+    }
+
+    /// One map's compressed mip chain: read from its cache file when that was made from this PNG (its length and time) by this
+    /// compressor; otherwise compressed and written there.
+    private static (byte[] Data, (int Offset, int Width, int Height)[] Levels) Cached(string source, string cache, int size, BlockCompress.Kind kind)
+    {
+        var info = new FileInfo(source);
+        if (!info.Exists)
+            throw new FileNotFoundException($"no {source}");
+        var (length, ticks) = (info.Length, info.LastWriteTimeUtc.Ticks);
+        try
+        {
+            if (File.Exists(cache))
+            {
+                using var r = new BinaryReader(File.OpenRead(cache));
+                if (r.ReadInt32() == CacheVersion && r.ReadInt64() == length && r.ReadInt64() == ticks && r.ReadInt32() == size && r.ReadInt32() == (int)kind)
+                {
+                    var levels = new (int Offset, int Width, int Height)[r.ReadInt32()];
+                    for (var l = 0; l < levels.Length; l++)
+                        levels[l] = (r.ReadInt32(), r.ReadInt32(), r.ReadInt32());
+                    var data = r.ReadBytes(r.ReadInt32());
+                    return (data, levels);
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"Terrain textures: {cache} unreadable ({e.Message}); made again");
+        }
+
+        byte[] pixels;
+        using (var image = Stb.Load(source, 4))
+        {
+            if (image.Width != size || image.Height != size)
+                throw new InvalidDataException($"{source} is {image.Width} x {image.Height}, not {size} x {size}");
+            pixels = MemoryMarshal.AsBytes(image.AsSpan<byte4>()).ToArray();
+        }
+
+        var made = BlockCompress.Chain(pixels, size, kind);
+        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
+        var part = cache + ".part";
+        using (var w = new BinaryWriter(File.Create(part)))
+        {
+            w.Write(CacheVersion);
+            w.Write(length);
+            w.Write(ticks);
+            w.Write(size);
+            w.Write((int)kind);
+            w.Write(made.Levels.Length);
+            foreach (var (offset, width, height) in made.Levels)
+            {
+                w.Write(offset);
+                w.Write(width);
+                w.Write(height);
+            }
+
+            w.Write(made.Data.Length);
+            w.Write(made.Data);
+        }
+
+        File.Move(part, cache, true);
+        return made;
     }
 
     /// fbm of value noise (noise.glsl's, five octaves, each half the size and half the weight of the last) that repeats every
     /// NoisePeriod cells, for terrain.frag's broad patterns: read from a texture, the GPU's mips fade the finer octaves out with
-    /// distance as the shader's fbm did by hand, at one read instead of twenty hashes. Repeating every 2.7 km and 8 km at the
-    /// scales it's laid at, it can't be seen to. Made once, here (about 20 ms on a few cores).
+    /// distance as the shader's fbm did by hand, at one read instead of twenty hashes. Made once, here (about 20 ms on a few cores).
     private static Texture2D BroadNoise()
     {
         var pixels = new byte[NoiseSize * NoiseSize * 4];
@@ -106,8 +251,9 @@ public sealed class GroundTextures : IDisposable
 
     public void Dispose()
     {
-        Binding.Dispose();
-        foreach (var texture in _textures)
+        Binding?.Dispose();
+        foreach (var texture in _arrays)
             texture.Dispose();
+        _noise.Dispose();
     }
 }

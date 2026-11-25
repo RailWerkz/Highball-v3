@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.IO.Compression;
 using System.Xml.Linq;
 
@@ -12,8 +12,9 @@ public enum TileDetail { Fine, Coarse }
 public sealed record TileWay(long Id, byte Kind, float[] Points);
 
 /// The route's tiles on disk: Content/Route/NorthAmerica/Tiles/Tile_{column}_{row}, each with its Tile.xml (its detail, region, the
-/// filters it came with, when), Heights.bin (its heights, 32-bit floats, rows south to north, deflated), and Track.bin and Roads.bin (its
-/// ways). A tile's written whole or not at all: into a folder of its own beside, then moved into place.
+/// filters it came with, when), Heights.bin (its heights, 32-bit floats, rows south to north, deflated), Cover.bin (its land cover, a
+/// WorldCover class a byte for each 8 m cell, rows south to north, deflated), and Track.bin and Roads.bin (its ways). A tile's written
+/// whole or not at all: into a folder of its own beside, then moved into place.
 public static class TileFiles
 {
     public static string RouteFolder => Path.Combine(RailWerkz.Core.IO.ContentPath.SourceRoot, "Route", "NorthAmerica");
@@ -58,8 +59,8 @@ public static class TileFiles
 
     /// A tile written whole: its files into a folder beside its own, then moved into place (the one it replaces, if it was downloaded
     /// before, sent to the Recycle Bin first).
-    public static void Write(Tile tile, TileDetail detail, string region, string[] roads, string[] track, float[] heights, List<TileWay> trackWays,
-        List<TileWay> roadWays)
+    public static void Write(Tile tile, TileDetail detail, string region, string[] roads, string[] track, float[] heights, byte[] cover,
+        List<TileWay> trackWays, List<TileWay> roadWays)
     {
         Directory.CreateDirectory(TilesFolder);
         var (final, part) = (FolderOf(tile), FolderOf(tile) + ".part");
@@ -73,6 +74,7 @@ public static class TileFiles
                 new XElement("Detail", detail.ToString()),
                 new XElement("Region", region),
                 new XElement("Heights", new XAttribute("Source", "USGS 3DEP"), new XAttribute("Spacing", SpacingOf(detail)), new XAttribute("Samples", samples)),
+                new XElement("Cover", new XAttribute("Source", "ESA WorldCover 2021 v200"), new XAttribute("Cells", WorldCover.Cells)),
                 new XElement("Roads", string.Join(", ", roads)),
                 new XElement("Track", string.Join(", ", track)),
                 new XElement("Downloaded", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture))))
@@ -91,6 +93,16 @@ public static class TileFiles
 
         WriteWays(Path.Combine(part, "Track.bin"), trackWays);
         WriteWays(Path.Combine(part, "Roads.bin"), roadWays);
+
+        using (var file = File.Create(Path.Combine(part, "Cover.bin")))
+        using (var deflate = new ZLibStream(file, CompressionLevel.Optimal))
+        using (var w = new BinaryWriter(deflate))
+        {
+            w.Write("HBC1"u8);
+            w.Write(WorldCover.Cells);
+            w.Write(cover);
+        }
+
         Delete(tile);
         Directory.Move(part, final);
     }

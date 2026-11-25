@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -7,8 +7,8 @@ using RailWerkz.Core.Logging;
 namespace Highball.Editor;
 
 /// Downloading a selection of tiles, in the background: each tile's heights from USGS's 3DEP (the route's projection asked for, so its
-/// samples fall on the tile's own grid) and OpenStreetMap's track and roads in it (from Overpass, cut to the tile), each tile written as
-/// it's done. Tiles left to Auto are worked out first, from the track in them: 1 m where there's track of a kind ticked, 8 m round those
+/// samples fall on the tile's own grid), its land cover from ESA WorldCover (WorldCover), and OpenStreetMap's track and roads in it (from
+/// Overpass, cut to the tile), each tile written as it's done. Tiles left to Auto are worked out first, from the track in them: 1 m where there's track of a kind ticked, 8 m round those
 /// (their eight neighbours, without roads), and the rest dropped.
 public sealed class TileDownload
 {
@@ -38,6 +38,7 @@ public sealed class TileDownload
     private readonly int _most;
     private readonly HashSet<Tile> _have;
     private readonly CancellationTokenSource _cancel = new();
+    private readonly WorldCover _cover;
 
     private int _total, _done, _failed;
     private long _bytes;
@@ -67,6 +68,7 @@ public sealed class TileDownload
     {
         (_asked, _roads, _track, _roadNames, _trackNames, _regions, _most, _have) =
             ([.. asked], [.. roads], [.. track], roadNames, trackNames, regions, most, [.. have]);
+        _cover = new WorldCover(Http, Body);
         _ = Task.Run(Run);
     }
 
@@ -142,6 +144,7 @@ public sealed class TileDownload
                 try
                 {
                     var heights = await Heights(job.Tile, job.Detail, token);
+                    var cover = await _cover.Of(job.Tile, token);
                     var (trackWays, roadWays) = (new List<TileWay>(), new List<TileWay>());
                     foreach (var way in ways.Values)
                     {
@@ -154,7 +157,7 @@ public sealed class TileDownload
                     var roads = job.Roads ? _roadNames.Where((_, i) => _roads[i]).ToArray() : [];
                     var track = _trackNames.Where((_, i) => _track[i]).ToArray();
                     token.ThrowIfCancellationRequested();
-                    TileFiles.Write(job.Tile, job.Detail, _regions.Of(job.Tile), roads, track, heights, trackWays, roadWays);
+                    TileFiles.Write(job.Tile, job.Detail, _regions.Of(job.Tile), roads, track, heights, cover, trackWays, roadWays);
                     Written.Enqueue((job.Tile, job.Detail));
                     Interlocked.Increment(ref _done);
                 }

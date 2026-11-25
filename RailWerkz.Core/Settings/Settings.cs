@@ -53,8 +53,8 @@ public sealed class Settings
     public int TrackTextureSize { get; set; } = 2048;
     /// The track's materials' quality, 0 (Low) to 3 (Ultra): see TrackTextures.Qualities. 4K at most.
     public int TrackTextureQuality { get; set; } = 1;
-    /// The ground's materials: 0 as they come, 1 half the size, 2 a quarter.
-    public int TerrainTextureDetail { get; set; }
+    /// The ground's materials' textures, pixels a side: 1024, 2048 or 4096 (the Terrain textures setting's 1K, 2K and 4K).
+    public int TerrainTextures { get; set; } = 2048;
     public bool TemporalAA { get; set; } = true;
 
     /// The share of the screen's width and height the world is drawn at, 0.5 to 1, with temporal anti-aliasing building the

@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using Brutal;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
@@ -57,6 +57,7 @@ public sealed class WorldRenderer : IDisposable
     private readonly PostProcess _post = new();
     private readonly MotionVectors _motion = new();
     private readonly TerrainHorizon _horizon = new();
+    private readonly TerrainCover _cover = new();
     private VkPipeline _sky;
     private VkPipeline _terrain;
     private VkSampleCountFlags _pipelineSamples;
@@ -73,7 +74,7 @@ public sealed class WorldRenderer : IDisposable
     public WorldRenderer()
     {
         _layout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout);
-        _terrainLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(GroundTextures.Count), Sky.SetLayout, SunShadows.SetLayout);
+        _terrainLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(GroundTextures.Count), Sky.SetLayout, SunShadows.SetLayout, TerrainCover.SetLayout);
         CreateWorldPipelines();
     }
 
@@ -138,17 +139,24 @@ public sealed class WorldRenderer : IDisposable
         _motion.BeginFrame(cmd, _target);
         _target.Begin(cmd, new float4(0f, 0f, 0f, 1f));
 
-        var view = camera.View(aspect);
-        var push = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun, TexOrigin = TexOriginOf(camera) };
-        cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
-        Sky.Bind(cmd, _terrainLayout);
-        _shadows.Bind(cmd, _terrainLayout);
-        _ground.Binding.Bind(cmd, _terrainLayout);
-        terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
+        // (The ground's drawn once its textures are ready: moments the first time they're compressed, at once after.)
+        _ground.Update();
+        _cover.Update(terrain.Source);
+        if (_ground.Binding is { } ground)
         {
-            push.Offset = new float4(offset, 0f);
-            cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
-        });
+            var view = camera.View(aspect);
+            var push = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun, TexOrigin = TexOriginOf(camera) };
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
+            Sky.Bind(cmd, _terrainLayout);
+            _shadows.Bind(cmd, _terrainLayout);
+            ground.Bind(cmd, _terrainLayout);
+            _cover.Bind(cmd, _terrainLayout);
+            terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
+            {
+                push.Offset = new float4(offset, 0f);
+                cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
+            });
+        }
 
         var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
         var sky = new SkyPush
@@ -218,6 +226,7 @@ public sealed class WorldRenderer : IDisposable
         _post.Dispose();
         _motion.Dispose();
         _horizon.Dispose();
+        _cover.Dispose();
         Pipelines.Destroy(default, _layout);
         Sky.Dispose();
     }
