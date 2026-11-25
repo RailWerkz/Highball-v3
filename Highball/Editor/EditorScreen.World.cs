@@ -135,9 +135,14 @@ public sealed partial class EditorScreen
         var scale = ImGui.GetIO().DisplayFramebufferScale;
         _worldRect = (new int2((int)(origin.X * scale.X), (int)(origin.Y * scale.Y)), new int2((int)(size.X * scale.X), (int)(size.Y * scale.Y)));
         if (_terrain is not { } terrain)
+        {
+            (_metresPerPixel, _snapAt) = (null, null);
             return;
+        }
 
         Fly(origin, size, terrain.Source);
+        var mouse = ImGui.GetIO().MousePos;
+        TrackInput(!Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y);
         _lighting!.Apply();
         terrain.DetailFactor = Quality.TerrainDetail;
         terrain.Update(_camera.X, _camera.Y, _camera.Z);
@@ -209,11 +214,54 @@ public sealed partial class EditorScreen
         if (_keepAboveGround)
             _camera.Y = Math.Max(_camera.Y, source.HeightAt(_camera.X, _camera.Z) + GroundClearance);
 
+        // (The scale at the ground under the middle of the view, and which way it faces from true north.)
+        var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
+        _metresPerPixel = Pick(origin + size * 0.5f, origin, size, source) is { } middle
+            ? Along(middle) * 2.0 * tanY / size.Y
+            : null;
+        var (_, cameraLon) = ToLatLon(source, _camera.X, _camera.Z);
+        _heading = _camera.Yaw * 180.0 / Math.PI - Tiles.Convergence(cameraLon);
+
+        (_snapAt, _pointerGround) = (null, null);
         if (over && Pick(mouse, origin, size, source) is { } ground)
         {
+            // (Close enough to a guide, on screen, and it's on the guide.)
+            if (_tool == Tool.Track && _trackMode != TrackMode.Join && _trackGuides && _renderer is { } renderer &&
+                renderer.Guides.Nearest(ground.X, ground.Z, SnapPixels * Along(ground) * 2.0 * tanY / size.Y) is { } snapped &&
+                Project(snapped, origin, size) is { } at)
+            {
+                ground = snapped;
+                _snapAt = at;
+            }
+
             var (lat, lon) = ToLatLon(source, ground.X, ground.Z);
             _lastPointer = (lat, lon, (float)ground.Y);
+            _pointerGround = ground;
         }
+    }
+
+    /// How near the pointer has to be to a track guide on screen to snap to it, pixels.
+    private const double SnapPixels = 14.0;
+
+    /// How far a place is in front of the camera, along the way it faces.
+    private double Along((double X, double Y, double Z) p)
+    {
+        var f = _camera.Forward;
+        return Math.Max((p.X - _camera.X) * f.X + (p.Y - _camera.Y) * f.Y + (p.Z - _camera.Z) * f.Z, 0.01);
+    }
+
+    /// Where a place in the world is on screen, in the viewport given, or null if it's behind the camera.
+    private float2? Project((double X, double Y, double Z) p, float2 origin, float2 size)
+    {
+        var (rx, ry, rz) = ((float)(p.X - _camera.X), (float)(p.Y - _camera.Y), (float)(p.Z - _camera.Z));
+        var (f, r, u) = (_camera.Forward, _camera.Right, _camera.Up);
+        var along = rx * f.X + ry * f.Y + rz * f.Z;
+        if (along <= 0.01f)
+            return null;
+        var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
+        var x = (rx * r.X + ry * r.Y + rz * r.Z) / (along * tanY * size.X / size.Y);
+        var y = (rx * u.X + ry * u.Y + rz * u.Z) / (along * tanY);
+        return origin + size * 0.5f + new float2(x * size.X * 0.5f, -y * size.Y * 0.5f);
     }
 
     private static float Settle(float value, float target, float epsilon) => MathF.Abs(value - target) < epsilon ? target : value;

@@ -112,6 +112,7 @@ public sealed partial class EditorScreen : Screen
         DrawDockSpace(new float2(RailWidth, top), new float2(size.X - RailWidth, size.Y - top - StatusHeight));
         DrawViewport(draw);
         DrawViewSwitch();
+        DrawOverlays(draw);
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
@@ -175,6 +176,8 @@ public sealed partial class EditorScreen : Screen
         if (ImGui.BeginMenu("View"))
         {
             ImGui.MenuItem("Track guides", "", ref _trackGuides);
+            ImGui.MenuItem("Legend", "", ref _showLegend);
+            ImGui.MenuItem("Compass", "", ref _showCompass);
             ImGui.EndMenu();
         }
 
@@ -964,6 +967,7 @@ public sealed partial class EditorScreen : Screen
         }
 
         ViewportInput(min, size);
+        (_metresPerPixel, _heading, _snapAt) = (40075016.686 * Math.Cos(Lat(_y) * Math.PI / 180.0) / (MapTiles.TileSize * Math.Pow(2.0, _zoom)), 0.0, null);
         _osm.BeginFrame();
         foreach (var map in _railway)
             map.BeginFrame();

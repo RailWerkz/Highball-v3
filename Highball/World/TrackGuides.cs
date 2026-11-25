@@ -25,7 +25,7 @@ public sealed class TrackGuides : IDisposable
     private const float Step = 4f;
 
     /// Each look's half width, metres: main, branch, service, disused (guide.frag's kinds).
-    private static readonly float[] HalfWidths = [1.5f, 1.5f, 1f, 1f];
+    private static readonly float[] HalfWidths = [1f, 1f, 0.7f, 0.7f];
 
     /// Which look each of the Tiles window's track kinds takes: main lines, branch lines, industrial, yards, sidings, disused.
     private static readonly int[] LookOf = [0, 1, 2, 2, 2, 3];
@@ -35,8 +35,10 @@ public sealed class TrackGuides : IDisposable
         public Mesh? Mesh;
         public float3 Origin;
         public float Low, High;
+        /// Its lines' middles, draped (metres from the tile's south-west corner, x east, z south), for snapping to.
+        public List<float3[]> Lines = [];
         public int HeightsVersion = -1;
-        public Task<(GuideVertex[] Vertices, uint[] Indices, float Low, float High)?>? Building;
+        public Task<(GuideVertex[] Vertices, uint[] Indices, float Low, float High, List<float3[]> Lines)?>? Building;
     }
 
     private readonly Dictionary<Tile, Guide> _guides = [];
@@ -64,7 +66,7 @@ public sealed class TrackGuides : IDisposable
                 {
                     guide.Mesh?.Dispose();
                     guide.Mesh = built.Vertices.Length > 0 ? Mesh.Create<GuideVertex>(built.Vertices, GuideVertex.Layout, built.Indices, later: true) : null;
-                    (guide.Low, guide.High) = (built.Low, built.High);
+                    (guide.Low, guide.High, guide.Lines) = (built.Low, built.High, built.Lines);
                 }
                 else if (building.Exception is { } e)
                     Log.Warn($"Track guides {TileFiles.NameOf(Route(source, id))}: {e.GetBaseException().Message}");
@@ -83,7 +85,7 @@ public sealed class TrackGuides : IDisposable
     private static Tile Route(TerrainSource source, Tile local) => new(local.I + source.Origin.I, local.J + source.Origin.J);
 
     /// A tile's ribbons: its Track.bin's ways, in metres from its south-west corner (x east, z south), draped on the ground.
-    private static (GuideVertex[] Vertices, uint[] Indices, float Low, float High)? Build(TerrainSource source, Tile id, string folder)
+    private static (GuideVertex[] Vertices, uint[] Indices, float Low, float High, List<float3[]> Lines)? Build(TerrainSource source, Tile id, string folder)
     {
         var path = Path.Combine(folder, "Track.bin");
         if (!File.Exists(path))
@@ -108,6 +110,7 @@ public sealed class TrackGuides : IDisposable
         var (x0, z0) = (id.I * Tiles.Size, -id.J * Tiles.Size);
         var vertices = new List<GuideVertex>();
         var indices = new List<uint>();
+        var lines = new List<float3[]>();
         var (low, high) = (float.MaxValue, float.MinValue);
         foreach (var (kind, points) in ways)
         {
@@ -132,6 +135,7 @@ public sealed class TrackGuides : IDisposable
 
             if (line.Count < 2)
                 continue;
+            lines.Add([.. line.Select(p => new float3(p.X, source.HeightAt(x0 + p.X, z0 + p.Z), p.Z))]);
             var first = (uint)vertices.Count;
             var along = 0f;
             for (var k = 0; k < line.Count; k++)
@@ -161,7 +165,39 @@ public sealed class TrackGuides : IDisposable
             }
         }
 
-        return ([.. vertices], [.. indices], low, high);
+        return ([.. vertices], [.. indices], low, high, lines);
+    }
+
+    /// The nearest point on any guide's middle to a place on the ground (world metres, x east, z south), within reach metres of it
+    /// across the ground: where it is (the guide's own height there), or null if none's that close.
+    public (double X, double Y, double Z)? Nearest(double x, double z, double reach)
+    {
+        (double X, double Y, double Z)? best = null;
+        var bestDistance = reach * reach;
+        foreach (var guide in _guides.Values)
+        {
+            // (Only tiles the reach could get into.)
+            var (ox, oz) = (guide.Origin.X, guide.Origin.Z);
+            if (x < ox - reach || x > ox + Tiles.Size + reach || z > oz + reach || z < oz - Tiles.Size - reach)
+                continue;
+            var (px, pz) = (x - ox, z - oz);
+            foreach (var line in guide.Lines)
+                for (var k = 0; k + 1 < line.Length; k++)
+                {
+                    var (a, b) = (line[k], line[k + 1]);
+                    var (dx, dz) = ((double)b.X - a.X, (double)b.Z - a.Z);
+                    var length = dx * dx + dz * dz;
+                    var t = length > 0.0 ? Math.Clamp(((px - a.X) * dx + (pz - a.Z) * dz) / length, 0.0, 1.0) : 0.0;
+                    var (cx, cz) = (a.X + dx * t, a.Z + dz * t);
+                    var distance = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
+                    if (distance >= bestDistance)
+                        continue;
+                    bestDistance = distance;
+                    best = (ox + cx, a.Y + (b.Y - a.Y) * t, oz + cz);
+                }
+        }
+
+        return best;
     }
 
     /// Draws the guides in view. The pipeline's bound; push writes each tile's origin relative to the camera.

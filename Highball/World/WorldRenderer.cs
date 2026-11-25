@@ -69,6 +69,9 @@ public sealed class WorldRenderer : IDisposable
 
     /// The sky and the light it gives.
     public Sky Sky { get; } = new(RailWerkz.Core.Settings.Settings.Current.Skybox);
+
+    /// The track guides, for snapping to.
+    public TrackGuides Guides => _guides;
     public float Exposure { get => _post.Exposure; set => _post.Exposure = value; }
     public bool MeasureExposure { get => _post.MeasureExposure; set => _post.MeasureExposure = value; }
     public bool Shadows { get => _shadows.Enabled; set => _shadows.Enabled = value; }
