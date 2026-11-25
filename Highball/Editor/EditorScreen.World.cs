@@ -23,6 +23,21 @@ public sealed partial class EditorScreen
     private bool _looking;
     private float _flySpeed = 60f;
 
+    /// Where looking's headed (the mouse moves these; the view eases after them, as v2's did), and how fast the camera's moving
+    /// (it eases towards what the keys ask, so it gathers speed and glides to a stop).
+    private float _yawTarget, _pitchTarget = -0.45f;
+    private double3 _velocity;
+
+    /// How far the lens is zoomed in, where Alt and the wheel have sent it (the lens eases after it, in steps that feel the same at
+    /// any zoom), 1 to MaxLensZoom.
+    private float _zoomTarget = 1f;
+    private const float MaxLensZoom = 10f, ZoomSharpness = 14f;
+
+    /// How quickly the view catches up with looking, and the camera's speed with the keys, per second (exponential, frame-rate
+    /// independent: the share of the gap left after dt is exp(-sharpness * dt)). Looking at 30 closes 63% of the gap in 33 ms;
+    /// moving at 8 takes about a third of a second to get going or stop.
+    private const float LookSharpness = 30f, MoveSharpness = 8f;
+
     /// Whether the camera's kept above the ground as it flies.
     private bool _keepAboveGround;
     private (int2 At, int2 Size) _worldRect;
@@ -92,7 +107,9 @@ public sealed partial class EditorScreen
     {
         (_camera.X, _camera.Z) = ToWorld(source, Lat(_y), Lon(_x));
         _camera.Y = source.HeightAt(_camera.X, _camera.Z) + StartHeight;
-        (_camera.Yaw, _camera.Pitch) = (0f, -0.45f);
+        (_camera.Yaw, _camera.Pitch) = (_yawTarget, _pitchTarget) = (0f, -0.45f);
+        _velocity = default;
+        _camera.Zoom = _zoomTarget = 1f;
     }
 
     /// Once a frame in 3D, from Draw: the ground opened once it's read, the camera flown, the sky brought up to date and the patches
@@ -125,8 +142,9 @@ public sealed partial class EditorScreen
         terrain.Update(_camera.X, _camera.Y, _camera.Z);
     }
 
-    /// Flown as v2's Route Builder: the right button held (started over the viewport) looks round, the keys move, the wheel (over
-    /// the viewport) sets the speed. It goes through the ground unless _keepAboveGround says otherwise; the ground under the pointer
+    /// Flown as v2's Route Builder: the right button held (started over the viewport) looks round, the view easing after the mouse; the
+    /// keys move, the camera gathering speed and gliding to a stop; the wheel (over the viewport) sets the speed, and with Alt held
+    /// zooms the lens, 1 to 10 times, easing after it. It goes through the ground unless _keepAboveGround says otherwise; the ground under the pointer
     /// is found for the status bar.
     private void Fly(float2 origin, float2 size, TerrainSource source)
     {
@@ -139,14 +157,28 @@ public sealed partial class EditorScreen
         if (_looking)
         {
             var delta = Highball.App.MouseInput.Delta;
-            const float Sensitivity = 0.0025f;
-            _camera.Yaw += delta.X * Sensitivity;
-            _camera.Pitch = Math.Clamp(_camera.Pitch - delta.Y * Sensitivity, -1.55f, 1.55f);
+            // (Slower zoomed in, so things move across the screen at the same rate.)
+            var sensitivity = 0.0025f / _zoomTarget;
+            _yawTarget += delta.X * sensitivity;
+            _pitchTarget = Math.Clamp(_pitchTarget - delta.Y * sensitivity, -1.55f, 1.55f);
         }
 
-        if (over && io.MouseWheel != 0f)
-            _flySpeed = Math.Clamp(_flySpeed * MathF.Pow(WheelStep, io.MouseWheel), MinFlySpeed, MaxFlySpeed);
+        var lookLeft = MathF.Exp(-LookSharpness * dt);
+        _camera.Yaw = Settle(_yawTarget + (_camera.Yaw - _yawTarget) * lookLeft, _yawTarget, 1e-5f);
+        _camera.Pitch = Settle(_pitchTarget + (_camera.Pitch - _pitchTarget) * lookLeft, _pitchTarget, 1e-5f);
 
+        if (over && io.MouseWheel != 0f)
+        {
+            if (ImGui.IsKeyDown(ImGuiKey.LeftAlt) || ImGui.IsKeyDown(ImGuiKey.RightAlt))
+                _zoomTarget = Math.Clamp(_zoomTarget * MathF.Pow(WheelStep, io.MouseWheel), 1f, MaxLensZoom);
+            else
+                _flySpeed = Math.Clamp(_flySpeed * MathF.Pow(WheelStep, io.MouseWheel), MinFlySpeed, MaxFlySpeed);
+        }
+
+        _camera.Zoom = Settle(_zoomTarget * MathF.Pow(_camera.Zoom / _zoomTarget, MathF.Exp(-ZoomSharpness * dt)), _zoomTarget, 1e-4f);
+
+        // What the keys ask for: a direction at the speed, or (none held) standing still.
+        var wanted = default(double3);
         if (!io.WantTextInput)
         {
             var (forward, right) = (_camera.Forward, _camera.Right);
@@ -160,12 +192,18 @@ public sealed partial class EditorScreen
             var length = MathF.Sqrt(move.X * move.X + move.Y * move.Y + move.Z * move.Z);
             if (length > 0f)
             {
-                var step = _flySpeed * (ImGui.IsKeyDown(ImGuiKey.LeftShift) ? 4f : 1f) * dt / length;
-                _camera.X += move.X * step;
-                _camera.Y += move.Y * step;
-                _camera.Z += move.Z * step;
+                var speed = _flySpeed * (ImGui.IsKeyDown(ImGuiKey.LeftShift) ? 4.0 : 1.0) / length;
+                wanted = new double3(move.X * speed, move.Y * speed, move.Z * speed);
             }
         }
+
+        var moveLeft = Math.Exp(-MoveSharpness * dt);
+        _velocity = wanted + (_velocity - wanted) * moveLeft;
+        if (wanted == default && _velocity.X * _velocity.X + _velocity.Y * _velocity.Y + _velocity.Z * _velocity.Z < 1e-4)
+            _velocity = default;
+        _camera.X += _velocity.X * dt;
+        _camera.Y += _velocity.Y * dt;
+        _camera.Z += _velocity.Z * dt;
 
         if (_keepAboveGround)
             _camera.Y = Math.Max(_camera.Y, source.HeightAt(_camera.X, _camera.Z) + 1.8);
@@ -176,6 +214,8 @@ public sealed partial class EditorScreen
             _lastPointer = (lat, lon, (float)ground.Y);
         }
     }
+
+    private static float Settle(float value, float target, float epsilon) => MathF.Abs(value - target) < epsilon ? target : value;
 
     /// Where the ray from the camera through a point of the viewport first meets the ground (world metres), if it does within
     /// PickReach: marched out in steps growing with the distance, then narrowed down between the last step above and the first below.

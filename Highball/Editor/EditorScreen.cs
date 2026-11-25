@@ -806,7 +806,8 @@ public sealed partial class EditorScreen : Screen
     }
 
     /// The status bar: where the pointer is (or was last) on the map or the ground, and how high the ground is there where that's known,
-    /// then the map's zoom (in 2D), on the left; frames a second, and what a frame costs the CPU and the GPU, on the right; each its own
+    /// then (in 3D) the speed the camera flies at and the lens's zoom, or (in 2D) the map's zoom, on the left, in the Units setting's
+    /// units; frames a second, and what a frame costs the CPU and the GPU, on the right; each its own
     /// segment, a divider between, the text centred up and down.
     private void DrawStatus(float2 size)
     {
@@ -827,15 +828,22 @@ public sealed partial class EditorScreen : Screen
         void Divider(float x) => list.AddLine(new float2(x, top + StatusHeight * 0.22f), new float2(x, top + StatusHeight * 0.78f), Edge, 1f);
 
         var leftParts = new List<string>();
+        var imperial = RailWerkz.Core.Settings.Settings.Current.Units == RailWerkz.Core.Settings.UnitSystem.Imperial;
         if (_lastPointer is { } at)
         {
             leftParts.Add(string.Create(c, $"Lat: {at.Lat:0.00000}"));
             leftParts.Add(string.Create(c, $"Lon: {at.Lon:0.00000}"));
             if (at.Alt is { } alt)
-                leftParts.Add(string.Create(c, $"Alt: {alt:0.0} m"));
+                leftParts.Add(imperial ? string.Create(c, $"Alt: {alt * 3.28084:0} ft") : string.Create(c, $"Alt: {alt:0.0} m"));
         }
 
-        if (!_world3D)
+        if (_world3D)
+        {
+            // (The speed set to fly at, as the Units setting has it, and the lens's zoom.)
+            leftParts.Add(imperial ? string.Create(c, $"Speed {_flySpeed * 2.23694:0} mph") : string.Create(c, $"Speed {_flySpeed * 3.6:0} km/h"));
+            leftParts.Add(string.Create(c, $"Zoom {_camera.Zoom:0.0}x"));
+        }
+        else
             leftParts.Add(string.Create(c, $"Zoom {_zoom:0.0}"));
         var left = pad;
         foreach (var part in leftParts)
