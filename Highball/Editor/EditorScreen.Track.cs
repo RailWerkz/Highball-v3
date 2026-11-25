@@ -12,23 +12,23 @@ namespace Highball.Editor;
 /// straight or a curve from where it got to (the window's choice, which can change as it goes), and it carries on until Enter finishes
 /// it. Delete throws away the line being laid. A curve leaves the line along the way it was going (no kink) and bends round to where the
 /// pointer is, at whole degrees of curvature (1 to 12; arc definition, a 100 ft arc turning that many degrees). Backspace takes the last
-/// point off. Join waits until no line's being laid. The free ends of the lines laid are marked as Join marks them, and the pointer
-/// snaps to them: a line started or finished at one is made one with that line when it's finished.
+/// point off. Join waits until no line's being laid. The free ends of the track laid (nodes with one segment) are marked as Join marks
+/// them, and the pointer snaps to them: a line started or finished at one carries on from that node.
 ///
-/// Joining: every free end of the lines laid is marked (a ring and a dot); click one, then another, and the two lines are lit and the
-/// join between them shown: two arcs meeting smoothly, leaving the first end and arriving at the second along the way each line goes
-/// there (a biarc). Enter lays it, making the two lines one (or a line joined to its own other end a loop); Backspace takes the ends
-/// off, the second first; Delete lets both go.
+/// Joining: every free end is marked (a ring and a dot); click one, then another, and the track each is on is lit and the join between
+/// them shown: two arcs meeting smoothly, leaving the first end and arriving at the second along the way the track goes there (a biarc).
+/// Enter lays it; Backspace takes the ends off, the second first; Delete lets both go.
 ///
-/// A finished line's split at every tile edge it crosses, so no piece is longer than a tile's diagonal and every piece is in one tile
-/// (and so one region): an edit only ever touches the pieces of the tiles it's in. Held here for now, drawn over the view.
+/// Finished, a line's split at every tile edge it crosses and laid as segments between nodes (the track database), so every segment is
+/// in one tile (and so one region), and saved to its region's TrackDatabase.xml straight away.
 public sealed partial class EditorScreen
 {
     private enum TrackMode { Straight, Curve, Join }
     private TrackMode _trackMode = TrackMode.Straight;
 
-    /// A part of a line: a straight from From to To, or a curve round Centre at Radius from angle Start turning Sweep (radians, the
-    /// angle of x east, z south from the centre; signed the way it turns), Degrees of curvature. World metres, x east, z south.
+    /// A segment's shape: a straight from From to To, or a curve round Centre at Radius from angle Start turning Sweep (radians, the
+    /// angle of x east, z south from the centre; signed the way it turns), Degrees of curvature. The route's metres: x east, z south
+    /// (minus north), from the projection's origin.
     private sealed record Part(bool Curve, (double X, double Z) From, (double X, double Z) To, (double X, double Z) Centre, double Radius,
         double Start, double Sweep, int Degrees)
     {
@@ -79,32 +79,44 @@ public sealed partial class EditorScreen
         public Part Between(double t0, double t1) => Curve
             ? this with { From = At(t0), To = At(t1), Start = Start + Sweep * t0, Sweep = Sweep * (t1 - t0) }
             : Straight(At(t0), At(t1));
+
+        /// The part from one place through another to a third: a curve on the circle through all three, or a straight if they're in a
+        /// line.
+        public static Part Through((double X, double Z) from, (double X, double Z) mid, (double X, double Z) to)
+        {
+            var (bx, bz) = (mid.X - from.X, mid.Z - from.Z);
+            var (cx, cz) = (to.X - from.X, to.Z - from.Z);
+            var d = 2.0 * (bx * cz - bz * cx);
+            var chord = Math.Sqrt(cx * cx + cz * cz);
+            if (Math.Abs(d) < 1e-9 * Math.Max(1.0, chord * chord))
+                return Straight(from, to);
+            var (b2, c2) = (bx * bx + bz * bz, cx * cx + cz * cz);
+            var centre = (X: from.X + (cz * b2 - bz * c2) / d, Z: from.Z + (bx * c2 - cx * b2) / d);
+            var radius = Math.Sqrt((from.X - centre.X) * (from.X - centre.X) + (from.Z - centre.Z) * (from.Z - centre.Z));
+            var start = Math.Atan2(from.Z - centre.Z, from.X - centre.X);
+            static double Round(double a) => ((a % Math.Tau) + Math.Tau) % Math.Tau;
+            var toEnd = Round(Math.Atan2(to.Z - centre.Z, to.X - centre.X) - start);
+            var toMid = Round(Math.Atan2(mid.Z - centre.Z, mid.X - centre.X) - start);
+            // (The way round that passes the middle.)
+            var sweep = toMid < toEnd ? toEnd : toEnd - Math.Tau;
+            return new Part(true, from, to, centre, radius, start, sweep, (int)Math.Round(1746.375 / radius));
+        }
     }
 
-    /// The line being laid: where it started, and its parts so far; the end of a line laid before it started from, if it did, and
-    /// for each part, the end of a line it finished at, if it did (finished, the line's made one with those).
+    /// The line being laid: where it started (and the node it started from, if it did), and its parts so far, each with the node it
+    /// finished at, if it did.
     private (double X, double Z)? _layStart;
     private readonly List<Part> _laying = [];
-    private (Line Line, bool AtStart)? _layFrom;
-    private readonly List<(Line Line, bool AtStart)?> _layingTo = [];
+    private TrackNode? _layFrom;
+    private readonly List<TrackNode?> _layingTo = [];
 
-    /// A line laid: its pieces in order, each in one tile; closed when it's been joined round to itself (it has no ends).
-    private sealed class Line
-    {
-        public List<Part> Pieces = [];
-        public bool Closed;
-    }
+    /// The free ends picked to join, in the order picked.
+    private readonly List<TrackNode> _joinEnds = [];
 
-    /// The lines finished.
-    private readonly List<Line> _laid = [];
-
-    /// The ends picked to join, in the order picked: a line, and whether it's its start (not its end).
-    private readonly List<(Line Line, bool AtStart)> _joinEnds = [];
-
-    /// How near the pointer has to be to a line's end on screen to pick it, pixels.
+    /// How near the pointer has to be to a free end on screen to pick it, pixels.
     private const float EndPickPixels = 16f;
 
-    /// Where the pointer is on the ground (snapped to a guide, if it is), in 3D.
+    /// Where the pointer is on the ground (snapped to a guide, if it is), in 3D: the world's metres.
     private (double X, double Y, double Z)? _pointerGround;
 
     /// Radius in metres of a curve of so many degrees (arc definition: 5729.58 ft over the degrees).
@@ -154,17 +166,18 @@ public sealed partial class EditorScreen
     private void TrackInput(bool over)
     {
         var io = ImGui.GetIO();
-        if (_tool != Tool.Track || !_world3D)
+        if (_tool != Tool.Track || !_world3D || _terrain is not { } terrain)
             return;
+        var source = terrain.Source;
         if (_trackMode == TrackMode.Join)
         {
-            JoinInput(over);
+            JoinInput(over, source);
             return;
         }
 
         _joinEnds.Clear();
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
-            FinishLine();
+            FinishLine(source);
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
             ClearLine();
 
@@ -180,24 +193,24 @@ public sealed partial class EditorScreen
                 ClearLine();
         }
 
-        // (Near a free end of a line laid before, the pointer's on it, as Join marks them, over any guide.)
-        (Line Line, bool AtStart)? end = null;
-        if (over && _terrain is { } terrain)
+        // (Near a free end of the track laid, the pointer's on it, as Join marks them, over any guide.)
+        TrackNode? end = null;
+        var (min, max) = _viewport;
+        if (over)
         {
-            var (min, max) = _viewport;
-            end = EndUnderPointer(io.MousePos, terrain.Source, min, max - min);
+            end = EndUnderPointer(io.MousePos, source, min, max - min);
             if (end is { } e)
             {
-                var place = EndOf(e.Line, e.AtStart).At;
-                _pointerGround = (place.X, terrain.Source.HeightAt(place.X, place.Z), place.Z);
-                _snapAt = Project(Ground(terrain.Source, place), min, max - min);
+                var (wx, wz) = FromRoute(source, (e.X, e.Z));
+                _pointerGround = (wx, source.HeightAt(wx, wz), wz);
+                _snapAt = Project(Ground(source, (e.X, e.Z)), min, max - min);
             }
         }
 
         if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _pointerGround is not { } ground)
             return;
 
-        var at = (ground.X, ground.Z);
+        var at = end is { } node ? (node.X, node.Z) : ToRoute(source, ground.X, ground.Z);
         if (_layStart is null)
         {
             (_layStart, _layFrom) = (at, end);
@@ -218,31 +231,31 @@ public sealed partial class EditorScreen
         _layingTo.Clear();
     }
 
-    /// Joining: a click on a line's free end picks it (two at most, not the same end twice), Enter lays the join, Backspace takes the
-    /// last end picked off, Delete both.
-    private void JoinInput(bool over)
+    /// Joining: a click on a free end picks it (two at most, not the same twice), Enter lays the join, Backspace takes the last end
+    /// picked off, Delete both.
+    private void JoinInput(bool over, TerrainSource source)
     {
         var io = ImGui.GetIO();
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
-            AcceptJoin();
+            AcceptJoin(source);
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
             _joinEnds.Clear();
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Backspace, false) && _joinEnds.Count > 0)
             _joinEnds.RemoveAt(_joinEnds.Count - 1);
-        // (Ends of lines that are gone, or closed round, since they were picked aren't kept.)
-        _joinEnds.RemoveAll(e => !_laid.Contains(e.Line) || e.Line.Closed);
+        // (Ends that aren't free any more since they were picked aren't kept.)
+        _joinEnds.RemoveAll(e => !IsFreeEnd(e));
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _joinEnds.Count >= 2 || _terrain is not { } terrain)
+        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _joinEnds.Count >= 2)
             return;
         var (min, max) = _viewport;
-        if (EndUnderPointer(io.MousePos, terrain.Source, min, max - min) is { } end && !_joinEnds.Contains(end))
+        if (EndUnderPointer(io.MousePos, source, min, max - min) is { } end && !_joinEnds.Contains(end))
             _joinEnds.Add(end);
     }
 
-    /// Where the line's got to, and the way it's going there (none until its first part).
+    /// Where the line's got to, and the way it's going there (none until its first part, unless it started from a free end).
     private ((double X, double Z) At, (double X, double Z)? Direction) LineEnd() =>
         _laying.Count > 0 ? (_laying[^1].To, _laying[^1].EndDirection())
-        : (_layStart!.Value, _layFrom is { } from ? EndOf(from.Line, from.AtStart).Out : null);
+        : (_layStart!.Value, _layFrom is { } from && IsFreeEnd(from) ? EndOf(from).Out : null);
 
     /// The next part to the pointer: a straight, or (choosing Curve, once the line has a way it's going) a curve.
     private Part? Next((double X, double Z) to)
@@ -282,91 +295,61 @@ public sealed partial class EditorScreen
         return part with { To = part.At(1.0) };
     }
 
-    /// The line laid so far, finished: split at the tile edges it crosses and kept; then laying starts afresh.
-    private void FinishLine()
+    /// The line laid so far, finished: split at the tile edges it crosses and laid as segments, from the node it started at (if it
+    /// did) to the node it finished at (if it did); then laying starts afresh.
+    private void FinishLine(TerrainSource source)
     {
-        if (_laying.Count == 0)
+        if (_laying.Count > 0)
         {
-            ClearLine();
-            return;
+            var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
+            var to = _layingTo[^1] is { } t && IsFreeEnd(t) ? t : null;
+            LayChain(source, _laying.SelectMany(SplitAtTiles).ToList(), from, to);
         }
-
-        // (Made one with the line it started from, run up to the end it left, and the line it finished at, run on from there.)
-        var pieces = _laying.SelectMany(SplitAtTiles).ToList();
-        var (from, to) = (_layFrom, _layingTo[^1]);
-        if (from is { } f && !_laid.Contains(f.Line))
-            from = null;
-        if (to is { } t && !_laid.Contains(t.Line))
-            to = null;
-        if (from is { } a)
-        {
-            var before = a.AtStart ? Enumerable.Reverse(a.Line.Pieces).Select(p => p.Reversed()).ToList() : a.Line.Pieces;
-            a.Line.Pieces = [.. before, .. pieces];
-            if (to is { } b && b.Line == a.Line)
-                a.Line.Closed = true;
-            else if (to is { } c)
-            {
-                a.Line.Pieces.AddRange(c.AtStart ? c.Line.Pieces : Enumerable.Reverse(c.Line.Pieces).Select(p => p.Reversed()));
-                _laid.Remove(c.Line);
-            }
-        }
-        else if (to is { } c)
-        {
-            c.Line.Pieces = [.. pieces, .. (c.AtStart ? c.Line.Pieces : Enumerable.Reverse(c.Line.Pieces).Select(p => p.Reversed()))];
-        }
-        else
-            _laid.Add(new Line { Pieces = pieces });
 
         ClearLine();
     }
 
     // --- Joining. ---
 
-    /// Where a line's end is, and the way leading out of the line there.
-    private static ((double X, double Z) At, (double X, double Z) Out) EndOf(Line line, bool atStart)
+    /// Where a free end is, and the way leading out of the track there.
+    private static ((double X, double Z) At, (double X, double Z) Out) EndOf(TrackNode node)
     {
-        if (atStart)
+        var segment = node.Segments[0];
+        if (segment.From == node)
         {
-            var first = line.Pieces[0];
-            var d = first.StartDirection() ?? (1.0, 0.0);
-            return (first.From, (-d.X, -d.Z));
+            var d = segment.Part.StartDirection() ?? (1.0, 0.0);
+            return ((node.X, node.Z), (-d.X, -d.Z));
         }
 
-        var last = line.Pieces[^1];
-        return (last.To, last.EndDirection() ?? (1.0, 0.0));
+        return ((node.X, node.Z), segment.Part.EndDirection() ?? (1.0, 0.0));
     }
 
-    /// The free end of a line under the pointer, if one's within EndPickPixels of it on screen.
-    private (Line Line, bool AtStart)? EndUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    /// The free end under the pointer, if one's within EndPickPixels of it on screen.
+    private TrackNode? EndUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size)
     {
-        (Line, bool)? best = null;
+        TrackNode? best = null;
         var bestDistance = S(EndPickPixels) * S(EndPickPixels);
-        foreach (var line in _laid)
+        foreach (var node in _nodes.Values)
         {
-            if (line.Closed)
+            if (!IsFreeEnd(node) || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
                 continue;
-            foreach (var atStart in (ReadOnlySpan<bool>)[true, false])
-            {
-                if (Project(Ground(source, EndOf(line, atStart).At), origin, size) is not { } at)
-                    continue;
-                var d = at - mouse;
-                var distance = d.X * d.X + d.Y * d.Y;
-                if (distance < bestDistance)
-                    (best, bestDistance) = ((line, atStart), distance);
-            }
+            var d = at - mouse;
+            var distance = d.X * d.X + d.Y * d.Y;
+            if (distance < bestDistance)
+                (best, bestDistance) = (node, distance);
         }
 
         return best;
     }
 
-    /// The join between the two ends picked: leaving the first along the way out of its line, arriving at the second along the way
-    /// into its line.
+    /// The join between the two ends picked: leaving the first along the way out of its track, arriving at the second along the way
+    /// into its track.
     private List<Part>? JoinParts()
     {
         if (_joinEnds.Count < 2)
             return null;
-        var (p1, t1) = EndOf(_joinEnds[0].Line, _joinEnds[0].AtStart);
-        var (p2, out2) = EndOf(_joinEnds[1].Line, _joinEnds[1].AtStart);
+        var (p1, t1) = EndOf(_joinEnds[0]);
+        var (p2, out2) = EndOf(_joinEnds[1]);
         return Biarc(p1, t1, p2, (-out2.X, -out2.Z));
     }
 
@@ -418,35 +401,16 @@ public sealed partial class EditorScreen
         return new Part(true, from, to, centre, radius, start, sweep, degrees);
     }
 
-    /// The join laid: the two lines and it made one (the first line's end, the join, the second line's), or a line joined to its own
-    /// other end closed round.
-    private void AcceptJoin()
+    /// The join laid: segments from the first end picked to the second.
+    private void AcceptJoin(TerrainSource source)
     {
         if (JoinParts() is not { } join)
             return;
-        var ((a, aStart), (b, bStart)) = (_joinEnds[0], _joinEnds[1]);
-        var joinPieces = join.SelectMany(SplitAtTiles).ToList();
-        if (a == b)
-        {
-            // (Round to its own other end: from its end, the join, back to its start, so it runs one way all round.)
-            if (aStart)
-                joinPieces = [.. Enumerable.Reverse(joinPieces).Select(p => p.Reversed())];
-            a.Pieces.AddRange(joinPieces);
-            a.Closed = true;
-        }
-        else
-        {
-            // (The first line made to run up to its end picked, then the join, then the second line run on from its end picked.)
-            var first = aStart ? Enumerable.Reverse(a.Pieces).Select(p => p.Reversed()).ToList() : a.Pieces;
-            var second = bStart ? b.Pieces : Enumerable.Reverse(b.Pieces).Select(p => p.Reversed()).ToList();
-            a.Pieces = [.. first, .. joinPieces, .. second];
-            _laid.Remove(b);
-        }
-
+        LayChain(source, join.SelectMany(SplitAtTiles).ToList(), _joinEnds[0], _joinEnds[1]);
         _joinEnds.Clear();
     }
 
-    /// A tile's column and row in the world's metres (x east, z south from the origin tile's south-west corner).
+    /// A tile's column and row (the route's tiles) from the route's metres (x east, z south).
     private static (int I, int J) TileOf((double X, double Z) p) => ((int)Math.Floor(p.X / Tiles.Size), (int)Math.Floor(-p.Z / Tiles.Size));
 
     /// A part cut where it crosses from one tile into another: found walking along it a metre at a time, then narrowed down.
@@ -486,8 +450,8 @@ public sealed partial class EditorScreen
 
     // --- Drawing. ---
 
-    /// The lines over the 3D view: the pieces laid (each split marked), the line being laid, the part to the pointer (and, for a curve,
-    /// its degrees and radius beside the pointer).
+    /// The track over the 3D view: the segments laid (a dot at every node), the line being laid, the part to the pointer (and, for a
+    /// curve, its degrees and radius beside the pointer).
     private void DrawTrack(ImDrawListPtr draw)
     {
         if (_terrain is not { } terrain)
@@ -496,35 +460,33 @@ public sealed partial class EditorScreen
         var (origin, size) = (min, max - min);
         var source = terrain.Source;
 
-        var picked = _joinEnds.Select(e => e.Line).ToHashSet();
-        foreach (var line in _laid)
+        var lit = new HashSet<TrackSegment>();
+        foreach (var end in _joinEnds)
+            lit.UnionWith(Connected(end));
+        foreach (var segment in _segments.Values)
         {
-            var lit = picked.Contains(line);
-            foreach (var piece in line.Pieces)
-                DrawPart(draw, source, piece, origin, size, lit ? Rgba.White : Accent, S(lit ? 4f : 3f));
-            foreach (var piece in line.Pieces)
-                foreach (var end in (ReadOnlySpan<(double X, double Z)>)[piece.From, piece.To])
-                    if (Project(Ground(source, end), origin, size) is { } at)
-                        draw.AddCircleFilled(at, S(2.5f), lit ? Rgba.White : Accent);
+            var isLit = lit.Contains(segment);
+            DrawPart(draw, source, segment.Part, origin, size, isLit ? Rgba.White : Accent, S(isLit ? 4f : 3f));
         }
+
+        foreach (var node in _nodes.Values)
+            if (Project(Ground(source, (node.X, node.Z)), origin, size) is { } at)
+                draw.AddCircleFilled(at, S(2.5f), node.Segments.Any(lit.Contains) ? Rgba.White : Accent);
 
         if (_tool == Tool.Track)
         {
             // (Every free end marked, to snap to or pick; the one under the pointer bigger; the ones picked to join filled.)
             var hovered = EndUnderPointer(ImGui.GetIO().MousePos, source, origin, size);
-            foreach (var line in _laid.Where(l => !l.Closed))
-                foreach (var atStart in (ReadOnlySpan<bool>)[true, false])
-                {
-                    if (Project(Ground(source, EndOf(line, atStart).At), origin, size) is not { } at)
-                        continue;
-                    var isPicked = _joinEnds.Contains((line, atStart));
-                    var isHovered = hovered == (line, atStart);
-                    var ring = S(isHovered ? 11f : 9f);
-                    if (isPicked)
-                        draw.AddCircleFilled(at, ring, Accent.WithAlpha(0.35f));
-                    draw.AddCircle(at, ring, Rgba.White, 0, S(2f));
-                    draw.AddCircleFilled(at, S(4f), Accent);
-                }
+            foreach (var node in _nodes.Values)
+            {
+                if (!IsFreeEnd(node) || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
+                    continue;
+                var ring = S(node == hovered ? 11f : 9f);
+                if (_joinEnds.Contains(node))
+                    draw.AddCircleFilled(at, ring, Accent.WithAlpha(0.35f));
+                draw.AddCircle(at, ring, Rgba.White, 0, S(2f));
+                draw.AddCircleFilled(at, S(4f), Accent);
+            }
 
             if (_trackMode == TrackMode.Join && JoinParts() is { } join)
                 foreach (var part in join)
@@ -541,7 +503,7 @@ public sealed partial class EditorScreen
             if (Project(Ground(source, part.To), origin, size) is { } joint)
                 draw.AddCircleFilled(joint, S(3.5f), Rgba.White);
 
-        if (_pointerGround is not { } pointer || _trackMode == TrackMode.Join || Next((pointer.X, pointer.Z)) is not { } next)
+        if (_pointerGround is not { } pointer || _trackMode == TrackMode.Join || Next(ToRoute(source, pointer.X, pointer.Z)) is not { } next)
             return;
         DrawPart(draw, source, next, origin, size, Rgba.White.WithAlpha(0.55f), S(2f));
         if (next.Curve && Project(Ground(source, next.To), origin, size) is { } label)
@@ -555,8 +517,19 @@ public sealed partial class EditorScreen
         }
     }
 
-    /// A place on the ground, a little above it.
-    private static (double X, double Y, double Z) Ground(TerrainSource source, (double X, double Z) p) => (p.X, source.HeightAt(p.X, p.Z) + 0.3, p.Z);
+    /// The route's metres (x east, z south) from the world's (metres from the terrain's origin tile), and back.
+    private static (double X, double Z) ToRoute(TerrainSource source, double x, double z) =>
+        (x + source.Origin.I * Tiles.Size, z - source.Origin.J * Tiles.Size);
+
+    private static (double X, double Z) FromRoute(TerrainSource source, (double X, double Z) p) =>
+        (p.X - source.Origin.I * Tiles.Size, p.Z + source.Origin.J * Tiles.Size);
+
+    /// A place in the route's metres on the ground in the world, a little above it.
+    private static (double X, double Y, double Z) Ground(TerrainSource source, (double X, double Z) p)
+    {
+        var (x, z) = FromRoute(source, p);
+        return (x, source.HeightAt(x, z) + 0.3, z);
+    }
 
     /// A part drawn on the ground in pieces of a few metres, so it lies over the hills between its ends.
     private void DrawPart(ImDrawListPtr draw, TerrainSource source, Part part, float2 origin, float2 size, Rgba color, float thickness)

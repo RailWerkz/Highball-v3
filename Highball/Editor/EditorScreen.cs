@@ -83,6 +83,7 @@ public sealed partial class EditorScreen : Screen
     {
         UseEditor(true);
         _regions = Regions.Load(TileFiles.RouteFolder);
+        LoadTrack();
         _downloaded = TileFiles.Downloaded();
         (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
     }
@@ -92,6 +93,14 @@ public sealed partial class EditorScreen : Screen
         UseEditor(false);
         _download?.Cancel();
         DisposeWorld();
+        try
+        {
+            _trackSaving.Wait();
+        }
+        catch (AggregateException)
+        {
+        }
+
         _osm.Dispose();
         foreach (var map in _railway)
             map.Dispose();
@@ -902,6 +911,15 @@ public sealed partial class EditorScreen : Screen
             leftParts.Add(string.Create(c, $"Lon: {at.Lon:0.00000}"));
             if (at.Alt is { } alt)
                 leftParts.Add(imperial ? string.Create(c, $"Alt: {alt * 3.28084:0} ft") : string.Create(c, $"Alt: {alt:0.0} m"));
+
+            // (The region and tile under the pointer: the region looked up again only when it's moved ten metres or more.)
+            var (px, py) = Tiles.Forward(at.Lat, at.Lon);
+            var key = ((long)Math.Floor(px / 10.0), (long)Math.Floor(py / 10.0));
+            if (_pointerRegion.Key != key)
+                _pointerRegion = (key, _regions.At(px, py));
+            if (_pointerRegion.Name.Length > 0)
+                leftParts.Add($"Region: {_pointerRegion.Name}");
+            leftParts.Add($"Tile: {TileFiles.NameOf(new Tile((int)Math.Floor(px / Tiles.Size), (int)Math.Floor(py / Tiles.Size)))}");
         }
 
         if (_world3D)
@@ -1072,6 +1090,7 @@ public sealed partial class EditorScreen : Screen
 
     /// Where the pointer was last over the map.
     private (double Lat, double Lon, float? Alt)? _lastPointer;
+    private ((long, long) Key, string Name) _pointerRegion = ((long.MinValue, long.MinValue), "");
 
     /// Where the pointer is on the map, if it's over the viewport.
     private (double Lat, double Lon)? PointerOnMap => _pointer is { } p ? (Lat(p.Y), Lon(p.X)) : null;
