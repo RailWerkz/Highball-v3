@@ -9,7 +9,7 @@ namespace Highball.Editor;
 /// The route editor (NorthAmerica): the menu bar across the top, the tools down the left, the panels docked round the
 /// viewport (rearranged by dragging their tabs), and the status bar along the bottom. The viewport shows the layers that are on: for
 /// now, OpenStreetMap's map, opening on the middle of the contiguous United States with all of it in view.
-public sealed class EditorScreen : Screen
+public sealed partial class EditorScreen : Screen
 {
     private const string OutlinerWindow = "Outliner", InspectorWindow = "Inspector", ContentWindow = "Content Browser";
 
@@ -102,7 +102,7 @@ public sealed class EditorScreen : Screen
         if (_showLayers)
             DrawLayers();
         if (_showCells)
-            DrawCells();
+            DrawCellsWindow();
 
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar(2);
@@ -211,9 +211,9 @@ public sealed class EditorScreen : Screen
         }
     }
 
-    /// The Cells window: which of OpenStreetMap's roads and track come in with the cells picked (a left click picks one, a left drag an
-    /// area).
-    private void DrawCells()
+    /// The Cells window: adding cells or removing them (a left click takes one, a left drag a block; removal waits for Delete), and which of
+    /// OpenStreetMap's roads and track come in with them.
+    private void DrawCellsWindow()
     {
         ImGui.SetNextWindowPos(new float2(RailWidth + S(12f), S(60f)), ImGuiCond.FirstUseEver);
         if (!ImGui.Begin("Cells", ref _showCells, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.AlwaysAutoResize))
@@ -223,6 +223,14 @@ public sealed class EditorScreen : Screen
         }
 
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(6f)));
+        var half = new float2(S(110f), 0f);
+        if (Segment("Add", !_removeMode, half, PickedEdge))
+            SetRemoveMode(false);
+        ImGui.SameLine();
+        if (Segment("Remove", _removeMode, half, RemoveEdge))
+            SetRemoveMode(true);
+
+        ImGui.Dummy(new float2(0f, S(4f)));
         ImGui.SeparatorText("Roads"u8);
         for (var i = 0; i < RoadKinds.Length; i++)
             ImGui.Checkbox(RoadKinds[i], ref _roads[i]);
@@ -233,6 +241,29 @@ public sealed class EditorScreen : Screen
             ImGui.Checkbox(TrackKinds[i], ref _track[i]);
         ImGui.PopStyleVar();
         ImGui.End();
+    }
+
+    /// Adding or removing; back to adding, nothing stays marked.
+    private void SetRemoveMode(bool on)
+    {
+        _removeMode = on;
+        if (!on)
+            _removing.Clear();
+    }
+
+    /// One half of a two-way choice, lit in its colour when it's the one chosen.
+    private static bool Segment(string label, bool on, float2 size, Rgba color)
+    {
+        if (on)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, color.WithAlpha(0.30f).Float4);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, color.WithAlpha(0.38f).Float4);
+        }
+
+        var clicked = ImGui.Button(label, size);
+        if (on)
+            ImGui.PopStyleColor(2);
+        return clicked;
     }
 
     /// The Layers window: what the viewport shows, and how.
@@ -346,6 +377,7 @@ public sealed class EditorScreen : Screen
         if (_osmLayer)
             DrawMap(draw, min, size);
         draw.PopClipRect();
+        DrawCells(draw);
         if (_osmLayer)
             Canvas.Text(draw, Mono, S(12f), new float2(max.X - S(10f), max.Y - S(22f)), TextFaint, MapTiles.Attribution, Align.Right);
     }
@@ -415,6 +447,7 @@ public sealed class EditorScreen : Screen
         }
 
         _y = Math.Clamp(_y, 0.0, MapTiles.TileSize);
+        CellInput(over);
         _pointer = over ? ((_x + (mouse.X - origin.X - size.X * 0.5) / scale), (_y + (mouse.Y - origin.Y - size.Y * 0.5) / scale)) : null;
     }
 
