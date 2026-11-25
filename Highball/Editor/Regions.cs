@@ -9,6 +9,9 @@ public sealed class Regions
 {
     private readonly List<(string Name, List<(double X, double Y)[]> Rings)> _regions = [];
 
+    /// Each region's outline as latitude and longitude, for drawing on the map (each ring without its closing point).
+    public List<(string Name, List<(double Lat, double Lon)[]> Rings)> Outlines { get; } = [];
+
     public static Regions Load(string routeFolder)
     {
         var regions = new Regions();
@@ -29,6 +32,7 @@ public sealed class Regions
                     return (double.Parse(xy[0], CultureInfo.InvariantCulture), double.Parse(xy[1], CultureInfo.InvariantCulture));
                 })]);
             regions._regions.Add((name, rings));
+            regions.Outlines.Add((name, [.. rings.Select(r => r.Take(r.Length > 1 && r[0] == r[^1] ? r.Length - 1 : r.Length).Select(p => Tiles.Inverse(p.X, p.Y)).ToArray())]));
         }
 
         return regions;

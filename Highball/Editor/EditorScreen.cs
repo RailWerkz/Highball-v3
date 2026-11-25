@@ -33,6 +33,8 @@ public sealed partial class EditorScreen : Screen
 
     private bool _showOutliner = true, _showInspector = true, _showContent = true, _resetLayout;
     private bool _osmLayer = true, _showLayers, _showTiles;
+    private bool _regionsLayer;
+    private float _regionsOpacity = 1f;
 
     /// The Tiles window's choices: which of OpenStreetMap's roads and track to bring in with a tile.
 
@@ -269,21 +271,17 @@ public sealed partial class EditorScreen : Screen
             SetRemoveMode(true);
         }
 
-        // Auto works out each tile's detail from its track; Custom makes what's selected 1 m or 8 m.
-        Section("Detail");
-        if (Segment("Auto", !_customDetail, half, AutoEdge))
+        // Auto works out each tile's resolution from its track; 1 m or 8 m makes what's selected that.
+        Section("Resolution");
+        var third = new float2((width - S(16f)) / 3f, 0f);
+        if (Segment("Auto", !_customDetail, third, AutoEdge))
             _customDetail = false;
         ImGui.SameLine();
-        if (Segment("Custom", _customDetail, half, AutoEdge))
-            _customDetail = true;
-        if (_customDetail)
-        {
-            if (Segment("1 m", _customAs == Detail.Fine, half, FineEdge))
-                _customAs = Detail.Fine;
-            ImGui.SameLine();
-            if (Segment("8 m", _customAs == Detail.Coarse, half, CoarseEdge))
-                _customAs = Detail.Coarse;
-        }
+        if (Segment("1 m", _customDetail && _customAs == Detail.Fine, third, FineEdge))
+            (_customDetail, _customAs) = (true, Detail.Fine);
+        ImGui.SameLine();
+        if (Segment("8 m", _customDetail && _customAs == Detail.Coarse, third, CoarseEdge))
+            (_customDetail, _customAs) = (true, Detail.Coarse);
 
         Section("Roads");
         Checkboxes("##roads", RoadKinds, _roads, (list, min, max, i) => RoadSample(list, min, max, RoadLooks[i]));
@@ -566,10 +564,87 @@ public sealed partial class EditorScreen : Screen
             ImGui.EndDisabled();
             if (_railwayLayer && _railwayStyle == 0)
                 RailwayLegend(width);
+
+            ImGui.Dummy(new float2(0f, S(6f)));
+            ImGui.Separator();
+            ImGui.Dummy(new float2(0f, S(2f)));
+            Toggle("##regions", "Regions", ref _regionsLayer, width);
+            Slider("##regionsopacity", "Opacity", ref _regionsOpacity, 0f, 1f, width, "0%", _regionsLayer);
+            if (_regionsLayer)
+                RegionLegend();
             ImGui.PopStyleVar();
         }
 
         ImGui.End();
+    }
+
+    /// Each region's colour on the Regions layer, after the railroad that runs most of it: the West in Union Pacific's yellow, the Midwest
+    /// in BNSF's orange, the South in CSX's blue, the Northeast in Norfolk Southern's black and white (drawn light, to show on the map).
+    private static readonly Dictionary<string, Rgba> RegionColors = new()
+    {
+        ["West"] = Rgba.Hex(0xFFC72C),
+        ["Midwest"] = Rgba.Hex(0xF26722),
+        ["South"] = Rgba.Hex(0x2C6BD6),
+        ["Northeast"] = Rgba.Hex(0xE4E6EA),
+    };
+
+    private static Rgba RegionColor(string name) => RegionColors.TryGetValue(name, out var color) ? color : Rgba.Hex(0x9AA0A6);
+
+    /// The Regions layer's key: each region's colour and its name, in two columns.
+    private void RegionLegend()
+    {
+        ImGui.Dummy(new float2(0f, S(2f)));
+        if (!ImGui.BeginTable("##regionlegend", 2, ImGuiTableFlags.SizingStretchSame))
+            return;
+        var list = ImGui.GetWindowDrawList();
+        var (chip, height) = (S(14f), S(22f));
+        foreach (var (name, _) in _regions.Outlines)
+        {
+            ImGui.TableNextColumn();
+            var at = ImGui.GetCursorScreenPos();
+            ImGui.Dummy(new float2(ImGui.GetContentRegionAvail().X, height));
+            var middle = at.Y + height * 0.5f;
+            var color = RegionColor(name);
+            list.AddRectFilled(new float2(at.X, middle - chip * 0.5f), new float2(at.X + chip, middle + chip * 0.5f), color.WithAlpha(0.45f), S(3f));
+            list.AddRect(new float2(at.X, middle - chip * 0.5f), new float2(at.X + chip, middle + chip * 0.5f), color, S(3f), ImDrawFlags.None, S(1.5f));
+            list.AddText(new float2(at.X + chip + S(10f), middle - ImGui.CalcTextSize(name).Y * 0.5f), TextDim, name);
+        }
+
+        ImGui.EndTable();
+    }
+
+    /// The regions' outlines on the map, each filled faintly in its colour with a solid edge; points closer than a pixel or so to the last
+    /// one kept are left out (so zoomed out, a border isn't thousands of points).
+    private void DrawRegions(ImDrawListPtr draw)
+    {
+        var points = new List<float2>();
+        var step = S(1.5f);
+        foreach (var (name, rings) in _regions.Outlines)
+        {
+            var color = RegionColor(name);
+            foreach (var ring in rings)
+            {
+                points.Clear();
+                foreach (var (lat, lon) in ring)
+                {
+                    var at = ToScreen(lat, lon);
+                    if (points.Count > 0)
+                    {
+                        var d = at - points[^1];
+                        if (d.X * d.X + d.Y * d.Y < step * step)
+                            continue;
+                    }
+
+                    points.Add(at);
+                }
+
+                if (points.Count < 3)
+                    continue;
+                var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(points);
+                draw.AddConcavePolyFilled(span, color.WithAlpha(0.18f * _regionsOpacity));
+                draw.AddPolyline(span, color.WithAlpha(0.9f * _regionsOpacity), ImDrawFlags.Closed, S(1.5f));
+            }
+        }
     }
 
     /// How OpenRailwayMap's Infrastructure style draws the track kept in the route: its colour, how wide, and whether it's dashed.
@@ -737,6 +812,8 @@ public sealed partial class EditorScreen : Screen
             DrawMap(draw, _osm, _osmOpacity, min, size);
         if (_railwayLayer)
             DrawMap(draw, _railway[_railwayStyle], _railwayOpacity, min, size);
+        if (_regionsLayer)
+            DrawRegions(draw);
         draw.PopClipRect();
         DrawTiles(draw);
         // (Whose the maps shown are, as their licences ask.)
