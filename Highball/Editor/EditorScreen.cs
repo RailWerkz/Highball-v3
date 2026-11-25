@@ -613,38 +613,104 @@ public sealed partial class EditorScreen : Screen
         ImGui.EndTable();
     }
 
-    /// The regions' outlines on the map, each filled faintly in its colour with a solid edge; points closer than a pixel or so to the last
-    /// one kept are left out (so zoomed out, a border isn't thousands of points).
+    /// The regions' outlines in the map's own units at zoom 0 (worked out once), each ring with its colour and the box round it.
+    private List<(Rgba Color, double[] Points, double X0, double Y0, double X1, double Y1)>? _regionRings;
+
+    /// The regions' outlines on the map, each filled faintly in its colour with a solid edge. Rings off screen or smaller than a couple of
+    /// pixels are skipped; the rest are cut to the view (with a little margin, so the cut edges aren't seen) and points closer than a
+    /// couple of pixels to the last one kept are left out, so what's drawn stays a few thousand points however far in or out.
     private void DrawRegions(ImDrawListPtr draw)
     {
-        var points = new List<float2>();
-        var step = S(1.5f);
-        foreach (var (name, rings) in _regions.Outlines)
+        _regionRings ??= [.. _regions.Outlines.SelectMany(o => o.Rings.Select(ring =>
         {
-            var color = RegionColor(name);
-            foreach (var ring in rings)
-            {
-                points.Clear();
-                foreach (var (lat, lon) in ring)
-                {
-                    var at = ToScreen(lat, lon);
-                    if (points.Count > 0)
-                    {
-                        var d = at - points[^1];
-                        if (d.X * d.X + d.Y * d.Y < step * step)
-                            continue;
-                    }
+            var points = new double[ring.Length * 2];
+            for (var k = 0; k < ring.Length; k++)
+                (points[2 * k], points[2 * k + 1]) = (MapX(ring[k].Lon), MapY(ring[k].Lat));
+            var (x0, y0, x1, y1) = (double.MaxValue, double.MaxValue, double.MinValue, double.MinValue);
+            for (var k = 0; k < points.Length; k += 2)
+                (x0, y0, x1, y1) = (Math.Min(x0, points[k]), Math.Min(y0, points[k + 1]), Math.Max(x1, points[k]), Math.Max(y1, points[k + 1]));
+            return (RegionColor(o.Name), points, x0, y0, x1, y1);
+        }))];
 
-                    points.Add(at);
+        var (min, max) = _viewport;
+        var scale = Math.Pow(2.0, _zoom);
+        var (cx, cy) = (min.X + (max.X - min.X) * 0.5 - _x * scale, min.Y + (max.Y - min.Y) * 0.5 - _y * scale);
+        var margin = S(8f);
+        var (lo, hi) = (min - new float2(margin, margin), max + new float2(margin, margin));
+        var step = S(2f);
+        var (kept, cut) = (new List<float2>(), new List<float2>());
+        foreach (var (color, points, x0, y0, x1, y1) in _regionRings)
+        {
+            var (sx0, sy0, sx1, sy1) = (cx + x0 * scale, cy + y0 * scale, cx + x1 * scale, cy + y1 * scale);
+            if (sx1 < lo.X || sx0 > hi.X || sy1 < lo.Y || sy0 > hi.Y || (sx1 - sx0 < step && sy1 - sy0 < step))
+                continue;
+            kept.Clear();
+            for (var k = 0; k < points.Length; k += 2)
+            {
+                var at = new float2((float)(cx + points[k] * scale), (float)(cy + points[k + 1] * scale));
+                if (kept.Count > 0)
+                {
+                    var d = at - kept[^1];
+                    if (d.X * d.X + d.Y * d.Y < step * step)
+                        continue;
                 }
 
-                if (points.Count < 3)
-                    continue;
-                var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(points);
-                draw.AddConcavePolyFilled(span, color.WithAlpha(0.18f * _regionsOpacity));
-                draw.AddPolyline(span, color.WithAlpha(0.9f * _regionsOpacity), ImDrawFlags.Closed, S(1.5f));
+                kept.Add(at);
             }
+
+            var inside = sx0 >= lo.X && sx1 <= hi.X && sy0 >= lo.Y && sy1 <= hi.Y;
+            var shape = inside ? kept : CutTo(kept, cut, lo, hi);
+            if (shape.Count < 3)
+                continue;
+            var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(shape);
+            draw.AddConcavePolyFilled(span, color.WithAlpha(0.18f * _regionsOpacity));
+            draw.AddPolyline(span, color.WithAlpha(0.9f * _regionsOpacity), ImDrawFlags.Closed, S(1.5f));
         }
+    }
+
+    /// A ring cut to a box (Sutherland–Hodgman, a side at a time), into a list given.
+    private static List<float2> CutTo(List<float2> ring, List<float2> into, float2 lo, float2 hi)
+    {
+        var (from, to) = (new List<float2>(ring), into);
+        for (var side = 0; side < 4 && from.Count > 0; side++)
+        {
+            to.Clear();
+            bool In(float2 p) => side switch { 0 => p.X >= lo.X, 1 => p.X <= hi.X, 2 => p.Y >= lo.Y, _ => p.Y <= hi.Y };
+            float2 Cross(float2 a, float2 b)
+            {
+                var t = side switch
+                {
+                    0 => (lo.X - a.X) / (b.X - a.X),
+                    1 => (hi.X - a.X) / (b.X - a.X),
+                    2 => (lo.Y - a.Y) / (b.Y - a.Y),
+                    _ => (hi.Y - a.Y) / (b.Y - a.Y),
+                };
+                return a + (b - a) * t;
+            }
+
+            for (var k = 0; k < from.Count; k++)
+            {
+                var (a, b) = (from[k == 0 ? from.Count - 1 : k - 1], from[k]);
+                if (In(b))
+                {
+                    if (!In(a))
+                        to.Add(Cross(a, b));
+                    to.Add(b);
+                }
+                else if (In(a))
+                    to.Add(Cross(a, b));
+            }
+
+            (from, to) = (to, from);
+        }
+
+        if (!ReferenceEquals(from, into))
+        {
+            into.Clear();
+            into.AddRange(from);
+        }
+
+        return into;
     }
 
     /// How OpenRailwayMap's Infrastructure style draws the track kept in the route: its colour, how wide, and whether it's dashed.
