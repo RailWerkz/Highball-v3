@@ -21,7 +21,14 @@ public sealed partial class EditorScreen : Screen
     private const double WestLon = -125.0, EastLon = -66.9, SouthLat = 24.4, NorthLat = 49.4;
     private const double MinZoom = 2.0;
 
-    private readonly MapTiles _tiles = new();
+    private readonly MapTiles _osm = MapTiles.OpenStreetMap();
+
+    /// OpenRailwayMap's styles, laid over OpenStreetMap's map: each its own tiles, the one chosen drawn.
+    private static readonly (string Style, string Name)[] RailwayStyles = [("standard", "Infrastructure"), ("maxspeed", "Max speeds"), ("signals", "Signalling")];
+    private readonly MapTiles[] _railway = [.. RailwayStyles.Select(r => MapTiles.OpenRailwayMap(r.Style))];
+    private bool _railwayLayer;
+    private float _railwayOpacity = 1f;
+    private int _railwayStyle;
     private readonly ContentBrowser _content = new();
 
     private bool _showOutliner = true, _showInspector = true, _showContent = true, _resetLayout;
@@ -72,7 +79,9 @@ public sealed partial class EditorScreen : Screen
     public override void Exit()
     {
         UseEditor(false);
-        _tiles.Dispose();
+        _osm.Dispose();
+        foreach (var tiles in _railway)
+            tiles.Dispose();
         _content.Dispose();
     }
 
@@ -504,7 +513,7 @@ public sealed partial class EditorScreen : Screen
     /// The Layers window: what the viewport shows, and how.
     private void DrawLayers()
     {
-        var width = S(260f);
+        var width = S(350f);
         ImGui.SetNextWindowPos(new float2(RailWidth + S(12f), S(60f)), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
@@ -515,10 +524,74 @@ public sealed partial class EditorScreen : Screen
             ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
             Toggle("##osm", "OpenStreetMap", ref _osmLayer, width);
             Slider("##osmopacity", "Opacity", ref _osmOpacity, 0f, 1f, width, "0%", _osmLayer);
+
+            ImGui.Dummy(new float2(0f, S(6f)));
+            ImGui.Separator();
+            ImGui.Dummy(new float2(0f, S(2f)));
+            Toggle("##orm", "OpenRailwayMap", ref _railwayLayer, width);
+            Slider("##ormopacity", "Opacity", ref _railwayOpacity, 0f, 1f, width, "0%", _railwayLayer);
+            ImGui.BeginDisabled(!_railwayLayer);
+            ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(6f), S(6f)));
+            var third = new float2((width - S(16f)) / 3f, 0f);
+            for (var k = 0; k < RailwayStyles.Length; k++)
+            {
+                if (k > 0)
+                    ImGui.SameLine(0f, S(8f));
+                if (Segment(RailwayStyles[k].Name, _railwayStyle == k, third, Accent))
+                    _railwayStyle = k;
+            }
+
+            ImGui.PopStyleVar();
+            ImGui.EndDisabled();
+            if (_railwayLayer && _railwayStyle == 0)
+                RailwayLegend(width);
             ImGui.PopStyleVar();
         }
 
         ImGui.End();
+    }
+
+    /// How OpenRailwayMap's Infrastructure style draws the track kept in the route: its colour, how wide, and whether it's dashed.
+    private static readonly (string Name, Rgba Color, float Width, bool Dashed)[] RailwayKinds =
+    [
+        ("High speed", Rgba.Hex(0xFF0C00), 6f, false),
+        ("Main line", Rgba.Hex(0xFF8100), 5f, false),
+        ("Branch line", Rgba.Hex(0xDACA00), 4.5f, false),
+        ("Industrial", Rgba.Hex(0x87491D), 4f, false),
+        ("Industrial service", Rgba.Hex(0x87491D), 2.5f, false),
+        ("Spur", Rgba.Hex(0x111111), 2.5f, false),
+        ("Yard", Rgba.Hex(0x111111), 2.5f, false),
+        ("Siding", Rgba.Hex(0x111111), 2.5f, false),
+        ("Crossover", Rgba.Hex(0x111111), 2.5f, false),
+        ("Abandoned", Rgba.Hex(0x8A8A8A), 3f, true),
+    ];
+
+    /// The Infrastructure style's key, for the track kept in the route: a sample of each kind (on a light chip, as the style's drawn over a
+    /// light map) and its name, in two columns.
+    private static void RailwayLegend(float width)
+    {
+        ImGui.Dummy(new float2(0f, S(2f)));
+        if (!ImGui.BeginTable("##railwaylegend", 2, ImGuiTableFlags.SizingStretchSame))
+            return;
+        var list = ImGui.GetWindowDrawList();
+        var (length, height) = (S(32f), S(22f));
+        foreach (var (name, color, lineWidth, dashed) in RailwayKinds)
+        {
+            ImGui.TableNextColumn();
+            var at = ImGui.GetCursorScreenPos();
+            ImGui.Dummy(new float2(ImGui.GetContentRegionAvail().X, height));
+            var middle = at.Y + height * 0.5f;
+            list.AddRectFilled(new float2(at.X, middle - S(7f)), new float2(at.X + length, middle + S(7f)), Rgba.Hex(0xE8E6E1), S(3f));
+            var (from, to) = (new float2(at.X + S(4f), middle), new float2(at.X + length - S(4f), middle));
+            if (dashed)
+                for (var x = from.X; x < to.X; x += S(8f))
+                    list.AddLine(new float2(x, middle), new float2(Math.Min(x + S(4f), to.X), middle), color, S(lineWidth));
+            else
+                list.AddLine(from, to, color, S(lineWidth));
+            list.AddText(new float2(at.X + length + S(8f), middle - ImGui.CalcTextSize(name).Y * 0.5f), TextDim, name);
+        }
+
+        ImGui.EndTable();
     }
 
     /// The dockspace right of the tools, between the menu bar and the status bar, its middle kept clear for the viewport.
@@ -635,19 +708,25 @@ public sealed partial class EditorScreen : Screen
         }
 
         ViewportInput(min, size);
-        _tiles.BeginFrame();
+        _osm.BeginFrame();
+        foreach (var tiles in _railway)
+            tiles.BeginFrame();
         draw.PushClipRect(min, max, true);
         if (_osmLayer)
-            DrawMap(draw, min, size);
+            DrawMap(draw, _osm, _osmOpacity, min, size);
+        if (_railwayLayer)
+            DrawMap(draw, _railway[_railwayStyle], _railwayOpacity, min, size);
         draw.PopClipRect();
         DrawCells(draw);
-        if (_osmLayer)
-            Canvas.Text(draw, Mono, S(12f), new float2(max.X - S(10f), max.Y - S(22f)), TextFaint, MapTiles.Attribution, Align.Right);
+        // (Whose the maps shown are, as their licences ask.)
+        var credit = (_osmLayer || _railwayLayer ? "© OpenStreetMap contributors" : "") + (_railwayLayer ? "  ·  Style: OpenRailwayMap (CC-BY-SA)" : "");
+        if (credit.Length > 0)
+            Canvas.Text(draw, Mono, S(12f), new float2(max.X - S(10f), max.Y - S(22f)), TextFaint, credit, Align.Right);
     }
 
-    /// OpenStreetMap's tiles of the whole-number zoom just under the view's, drawn as big as the fraction over it makes them; one not in
-    /// yet stands in for by the part of the closest bigger tile that's in.
-    private void DrawMap(ImDrawListPtr draw, float2 origin, float2 size)
+    /// A map's tiles of the whole-number zoom just under the view's, drawn as big as the fraction over it makes them, at an opacity; one
+    /// not in yet stands in for by the part of the closest bigger tile that's in.
+    private void DrawMap(ImDrawListPtr draw, MapTiles tiles, float opacity, float2 origin, float2 size)
     {
         var z = Math.Clamp((int)Math.Floor(_zoom), 0, MapTiles.MaxZoom);
         var scale = Math.Pow(2.0, _zoom);
@@ -667,24 +746,24 @@ public sealed partial class EditorScreen : Screen
                 var max = new float2((float)Math.Floor(ScreenX((tx + 1) * tile)), (float)Math.Floor(ScreenY((ty + 1) * tile)));
                 // (Asked for nearest the middle of the view first.)
                 var priority = (tx + 0.5 - middleX) * (tx + 0.5 - middleX) + (ty + 0.5 - middleY) * (ty + 0.5 - middleY);
-                if (_tiles.Get(z, wrapped, ty, priority) is { } texture)
+                if (tiles.Get(z, wrapped, ty, priority) is { } texture)
                 {
-                    draw.AddImage(texture, min, max, null, null, Rgba.White.WithAlpha(_osmOpacity));
+                    draw.AddImage(texture, min, max, null, null, Rgba.White.WithAlpha(opacity));
                     continue;
                 }
 
                 for (var up = 1; up <= z; up++)
                 {
-                    if (_tiles.Peek(z - up, wrapped >> up, ty >> up) is not { } parent)
+                    if (tiles.Peek(z - up, wrapped >> up, ty >> up) is not { } parent)
                         continue;
                     var part = 1.0 / (1 << up);
                     var uv = new float2((float)((wrapped - ((wrapped >> up) << up)) * part), (float)((ty - ((ty >> up) << up)) * part));
-                    draw.AddImage(parent, min, max, uv, uv + new float2((float)part, (float)part), Rgba.White.WithAlpha(_osmOpacity));
+                    draw.AddImage(parent, min, max, uv, uv + new float2((float)part, (float)part), Rgba.White.WithAlpha(opacity));
                     break;
                 }
             }
 
-        _tiles.EndFrame();
+        tiles.EndFrame();
     }
 
     /// With the pointer over the viewport (not a panel): dragging with the right button pans, the wheel zooms about the pointer.

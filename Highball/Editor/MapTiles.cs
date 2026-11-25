@@ -8,15 +8,18 @@ using RailWerkz.Vulkan;
 
 namespace Highball.Editor;
 
-/// OpenStreetMap's map, as its 256-pixel raster tiles (zoom, x, y), cached on disk in %LocalAppData%/Highball/MapCache/osm and kept
-/// as textures while they're on screen. Downloads go two at a time with the app's name as the User-Agent (OpenStreetMap's tile policy
-/// asks both), and only for tiles on screen now, the nearest the middle of the view first: tiles scrolled or zoomed past are never
-/// fetched.
-public sealed class MapTiles : IDisposable
+/// A map's 256-pixel raster tiles (zoom, x, y) from a tile server (OpenStreetMap's own map, OpenRailwayMap's styles), cached on disk in
+/// %LocalAppData%/Highball/MapCache/{name} and kept as textures while they're on screen. Downloads go two at a time to each server with
+/// the app's name as the User-Agent (both servers' tile policies ask both), and only for tiles on screen now, the nearest the middle of the
+/// view first: tiles scrolled or zoomed past are never fetched.
+public sealed class MapTiles(string name, string urlFormat) : IDisposable
 {
     public const int TileSize = 256;
     public const int MaxZoom = 19;
-    public const string Attribution = "© OpenStreetMap contributors";
+
+    /// OpenStreetMap's map, and OpenRailwayMap's styles (see-through, the railways alone) to lay over it.
+    public static MapTiles OpenStreetMap() => new("osm", "https://tile.openstreetmap.org/{0}/{1}/{2}.png");
+    public static MapTiles OpenRailwayMap(string style) => new($"orm-{style}", "https://tiles.openrailwaymap.org/" + style + "/{0}/{1}/{2}.png");
 
     private const int MaxTextures = 320;
     private const int UploadsPerFrame = 6;
@@ -25,7 +28,7 @@ public sealed class MapTiles : IDisposable
     /// Frames a tile that isn't loading is remembered after it was last wanted (so one just off screen isn't asked for again).
     private const int Forget = 600;
 
-    private static readonly string Cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Highball", "MapCache", "osm");
+    private readonly string _cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Highball", "MapCache", name);
     private static readonly HttpClient Http = CreateClient();
 
     private enum State { Reading, Waiting, Downloading, Done, Failed }
@@ -128,7 +131,7 @@ public sealed class MapTiles : IDisposable
         return entry.Ref;
     }
 
-    private static string PathOf((int Z, int X, int Y) key) => Path.Combine(Cache, key.Z.ToString(), key.X.ToString(), $"{key.Y}.png");
+    private string PathOf((int Z, int X, int Y) key) => Path.Combine(_cache, key.Z.ToString(), key.X.ToString(), $"{key.Y}.png");
 
     private async Task Read((int Z, int X, int Y) key)
     {
@@ -145,7 +148,7 @@ public sealed class MapTiles : IDisposable
         }
         catch (Exception e) when (e is IOException or InvalidOperationException)
         {
-            Log.Warn($"Map tile {key.Z}/{key.X}/{key.Y}: {e.Message}");
+            Log.Warn($"Map tile {name} {key.Z}/{key.X}/{key.Y}: {e.Message}");
             _loaded.Enqueue((key, null, 0, 0, false));
         }
     }
@@ -154,7 +157,7 @@ public sealed class MapTiles : IDisposable
     {
         try
         {
-            var bytes = await Http.GetByteArrayAsync($"https://tile.openstreetmap.org/{key.Z}/{key.X}/{key.Y}.png");
+            var bytes = await Http.GetByteArrayAsync(string.Format(urlFormat, key.Z, key.X, key.Y));
             var path = PathOf(key);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             await File.WriteAllBytesAsync(path, bytes);
@@ -162,7 +165,7 @@ public sealed class MapTiles : IDisposable
         }
         catch (Exception e) when (e is HttpRequestException or IOException or TaskCanceledException or InvalidOperationException)
         {
-            Log.Warn($"Map tile {key.Z}/{key.X}/{key.Y}: {e.Message}");
+            Log.Warn($"Map tile {name} {key.Z}/{key.X}/{key.Y}: {e.Message}");
             _loaded.Enqueue((key, null, 0, 0, false));
         }
         finally
