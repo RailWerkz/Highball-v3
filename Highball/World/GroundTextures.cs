@@ -1,0 +1,113 @@
+﻿using RailWerkz.Vulkan;
+
+namespace Highball.World;
+
+/// The terrain's detail textures, from Content/Materials/Terrain (each material's 1K albedo, normal, packed ambient occlusion,
+/// roughness and metalness, and displacement), bound for terrain.frag in this order: grass albedo and normals, bare earth (Dirt)
+/// albedo and normals, cliff albedo and normals, then the grass, earth and cliff packed maps (ambient occlusion in red, roughness in
+/// green), then desert rock (Bare) and beach (Sand) albedo, normals and packed maps, then grass and earth displacement, for blending
+/// them by height. The albedos are detail to multiply the land cover's colour by (the shader divides out each one's average), except
+/// the beach's, which is its own colour; the normals relief for the light. Last the broad noise (BroadNoise). Read as they are, their
+/// mips made as they're loaded.
+public sealed class GroundTextures : IDisposable
+{
+    public const int Count = 18;
+
+    /// How many of the noise's lattice cells the broad noise texture holds across before it repeats (terrain.frag's NoisePeriod).
+    public const int NoisePeriod = 32;
+    private const int NoiseSize = 1024;
+
+    private readonly Texture2D[] _textures;
+
+    public TextureBinding Binding { get; }
+
+    public GroundTextures()
+    {
+        static string Map(string material, string map) => $"Materials/Terrain/{material}/1K/{material}_{map}.png";
+        static Texture2D Albedo(string m) => Texture2D.Load(Map(m, "Albedo"), srgb: true);
+        static Texture2D Normal(string m) => Texture2D.Load(Map(m, "Normal"));
+        static Texture2D Packed(string m) => Texture2D.Load(Map(m, "AoRoughMetal"));
+        static Texture2D Height(string m) => Texture2D.Load(Map(m, "Displacement"));
+
+        _textures =
+        [
+            Albedo("Grass"), Normal("Grass"), Albedo("Dirt"), Normal("Dirt"), Albedo("Cliff"), Normal("Cliff"),
+            Packed("Grass"), Packed("Dirt"), Packed("Cliff"),
+            Albedo("Bare"), Normal("Bare"), Packed("Bare"),
+            Albedo("Sand"), Normal("Sand"), Packed("Sand"),
+            Height("Grass"), Height("Dirt"),
+            BroadNoise(),
+        ];
+        Binding = new TextureBinding(_textures);
+    }
+
+    /// fbm of value noise (noise.glsl's, five octaves, each half the size and half the weight of the last) that repeats every
+    /// NoisePeriod cells, for terrain.frag's broad patterns: read from a texture, the GPU's mips fade the finer octaves out with
+    /// distance as the shader's fbm did by hand, at one read instead of twenty hashes. Repeating every 2.7 km and 8 km at the
+    /// scales it's laid at, it can't be seen to. Made once, here (about 20 ms on a few cores).
+    private static Texture2D BroadNoise()
+    {
+        var pixels = new byte[NoiseSize * NoiseSize * 4];
+        Parallel.For(0, NoiseSize, y =>
+        {
+            for (var x = 0; x < NoiseSize; x++)
+            {
+                var i = (y * NoiseSize + x) * 4;
+                // Red and green: two of it, unlike each other.
+                for (var channel = 0; channel < 2; channel++)
+                {
+                    var (px, py) = ((double)x / NoiseSize * NoisePeriod, (double)y / NoiseSize * NoisePeriod);
+                    double sum = 0, total = 0, amplitude = 0.5;
+                    for (var octave = 0; octave < 5; octave++)
+                    {
+                        var period = NoisePeriod << octave;
+                        sum += Noise(px, py, period, (uint)(octave + channel * 16)) * amplitude;
+                        total += amplitude;
+                        (px, py) = (px * 2.0, py * 2.0);
+                        amplitude *= 0.5;
+                    }
+
+                    pixels[i + channel] = (byte)Math.Clamp(Math.Round(sum / total * 255.0), 0, 255);
+                }
+
+                pixels[i + 3] = 255;
+            }
+        });
+        return Texture2D.FromPixels(NoiseSize, NoiseSize, pixels, repeat: true, mipmaps: true, name: "ground.broadnoise");
+    }
+
+    /// Value noise whose lattice wraps every period cells (smoothstep between the corners' hashes, as noise.glsl's).
+    private static double Noise(double x, double y, int period, uint seed)
+    {
+        var (cx, cy) = (Math.Floor(x), Math.Floor(y));
+        var (fx, fy) = (x - cx, y - cy);
+        var (ux, uy) = (fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy));
+        var (ix, iy) = ((int)cx, (int)cy);
+        double H(int a, int b) => Hash((uint)(((a % period) + period) % period), (uint)(((b % period) + period) % period), seed);
+        var bottom = H(ix, iy) + (H(ix + 1, iy) - H(ix, iy)) * ux;
+        var top = H(ix, iy + 1) + (H(ix + 1, iy + 1) - H(ix, iy + 1)) * ux;
+        return bottom + (top - bottom) * uy;
+    }
+
+    /// noise.glsl's integer hash, with a seed for each octave.
+    private static double Hash(uint x, uint y, uint seed)
+    {
+        var (vx, vy) = (x * 1664525u + 1013904223u + seed * 374761393u, y * 1664525u + 1013904223u);
+        vx += vy * 1664525u;
+        vy += vx * 1664525u;
+        vx ^= vx >> 16;
+        vy ^= vy >> 16;
+        vx += vy * 1664525u;
+        vy += vx * 1664525u;
+        vx ^= vx >> 16;
+        vy ^= vy >> 16;
+        return (vx ^ vy) * (1.0 / 4294967296.0);
+    }
+
+    public void Dispose()
+    {
+        Binding.Dispose();
+        foreach (var texture in _textures)
+            texture.Dispose();
+    }
+}

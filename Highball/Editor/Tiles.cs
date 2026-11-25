@@ -1,4 +1,4 @@
-namespace Highball.Editor;
+﻿namespace Highball.Editor;
 
 /// A tile of the route: a 2048 m square of the route's projection, by its column and row (x and y divided by the tile's size).
 public readonly record struct Tile(int I, int J);
@@ -62,6 +62,10 @@ public static class Tiles
 
         return (phi * 180.0 / Math.PI, Lon0 + theta / N * 180.0 / Math.PI);
     }
+
+    /// How far true north is turned from the grid's north (+y) at a longitude, degrees clockwise: the meridians lean in towards the
+    /// cone's apex, so east of the central meridian true north is to the left of grid north, west of it to the right.
+    public static double Convergence(double lon) => -N * (lon - Lon0);
 
     /// The tile a place is in.
     public static Tile At(double lat, double lon)

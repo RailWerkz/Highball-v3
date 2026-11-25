@@ -1,5 +1,6 @@
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
 
 namespace Highball.App;
 
@@ -24,5 +25,12 @@ public abstract class Screen
 
     /// Draws the screen's interface on the deck's draw list.
     public abstract void Draw(ImDrawListPtr draw, float2 size);
+
+    /// Records the 3D world it shows, if it shows one, once its interface is drawn: outside any render pass, before the frame's
+    /// picture is put together.
+    public virtual void RenderWorld(CommandBuffer cmd) { }
+
+    /// Puts the world it recorded on the screen: inside the present pass, under the interface.
+    public virtual void CompositeWorld(CommandBuffer cmd) { }
 }
 

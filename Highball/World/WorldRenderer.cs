@@ -1,0 +1,224 @@
+using System.Runtime.InteropServices;
+using Brutal;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+using RailWerkz.Vulkan;
+
+namespace Highball.World;
+
+/// Draws the world: the terrain, then the sky, into an HDR target (Render, before the present pass), then maps that onto the screen
+/// with a filmic curve (Composite, inside the present pass, under the interface). The ground's lit by the sun and the sky
+/// (lighting.glsl), with the sun's cascaded shadows and the far land's horizon map (SunShadows, TerrainHorizon), and the picture goes
+/// through temporal anti-aliasing, bloom, exposure and god rays (PostProcess), as v2's. What v2 drew besides (track, models, plants,
+/// lamps, clouds, weather, smoke) comes back with them.
+public sealed class WorldRenderer : IDisposable
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TerrainPush
+    {
+        public float4x4 ViewProjection;
+        public float4 Offset;
+        public float4 Camera;
+        public float4 Sun;
+        /// The camera's x and z wrapped to TexturePeriod, worked out in doubles: what ground textures are laid from.
+        public float4 TexOrigin;
+    }
+
+    /// How far texture coordinates run before they wrap. The camera's own position is a float in the shaders, which 100 km
+    /// out can only move in steps of centimetres; textures laid from it would step with it. Laid from the camera's place
+    /// within this period instead (exact to half a millimetre), they glide. It's a whole number of every ground texture's repeat
+    /// (terrain.frag: 4, 6, 9, 12 and 7 m) and of terrain.frag's larger, turned layer of each (5 x Second x its repeat, from the 3-4-5
+    /// Turn), so the wrap leaves no seam in them. Change a repeat or Second and this must change too.
+    public const double TexturePeriod = 6804.0;
+
+    private static float4 TexOriginOf(Camera camera)
+    {
+        static double Wrap(double v) => v - Math.Floor(v / TexturePeriod) * TexturePeriod;
+        return new float4((float)Wrap(camera.X), 0f, (float)Wrap(camera.Z), 0f);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SkyPush
+    {
+        public float4 Right;
+        public float4 Up;
+        public float4 Forward;
+        public float4 Sun;
+        public float4 Camera;
+    }
+
+    private const VkShaderStageFlags Stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit;
+
+    private readonly RenderTarget _target = new();
+    private readonly VkPipelineLayout _layout;
+    private readonly VkPipelineLayout _terrainLayout;
+    private readonly GroundTextures _ground = new();
+    private readonly SunShadows _shadows = new();
+    private readonly PostProcess _post = new();
+    private readonly MotionVectors _motion = new();
+    private readonly TerrainHorizon _horizon = new();
+    private VkPipeline _sky;
+    private VkPipeline _terrain;
+    private VkSampleCountFlags _pipelineSamples;
+
+    /// Unit vector towards the sun.
+    public float3 Sun => Sky.SunDirection;
+
+    /// The sky and the light it gives.
+    public Sky Sky { get; } = new(RailWerkz.Core.Settings.Settings.Current.Skybox);
+    public float Exposure { get => _post.Exposure; set => _post.Exposure = value; }
+    public bool MeasureExposure { get => _post.MeasureExposure; set => _post.MeasureExposure = value; }
+    public bool Shadows { get => _shadows.Enabled; set => _shadows.Enabled = value; }
+
+    public WorldRenderer()
+    {
+        _layout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout);
+        _terrainLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(GroundTextures.Count), Sky.SetLayout, SunShadows.SetLayout);
+        CreateWorldPipelines();
+    }
+
+    /// The pipelines that draw into the target, which are made for its samples per pixel.
+    private void CreateWorldPipelines()
+    {
+        _pipelineSamples = RenderTarget.Samples;
+        using var fullscreen = Shader.Load("fullscreen.vert");
+        using var sky = Shader.Load("sky.frag");
+        using var terrainVert = Shader.Load("terrain.vert");
+        using var terrainFrag = Shader.Load("terrain.frag");
+
+        // Drawn after what's solid, at the far plane against its depth: only where nothing else is, so it isn't worked out for
+        // pixels the ground covers.
+        _sky = Pipelines.Create(new PipelineDesc { Vertex = fullscreen, Fragment = sky, Layout = _layout, Cull = VkCullModeFlags.None, DepthTest = true, DepthWrite = false });
+        _terrain = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = terrainVert, Fragment = terrainFrag, Layout = _terrainLayout, Attributes = TerrainVertex.Layout, Stride = Marshal.SizeOf<TerrainVertex>(),
+        });
+    }
+
+    private void DestroyWorldPipelines()
+    {
+        Pipelines.Destroy(_sky, default);
+        Pipelines.Destroy(_terrain, default);
+    }
+
+    private TerrainSource? _groundLightSource;
+    private double _groundLightX;
+    private double _groundLightZ;
+
+    /// The size the world's drawn at for a picture this size: the Render resolution setting's share of it with temporal
+    /// anti-aliasing on (which builds the full-size picture from it), all of it without.
+    public static int2 WorldSize(int2 output)
+    {
+        var s = RailWerkz.Core.Settings.Settings.Current;
+        var scale = s.TemporalAA ? Math.Clamp(s.RenderScale, 0.5f, 1f) : 1f;
+        return new int2(Math.Max(1, (int)MathF.Round(output.X * scale)), Math.Max(1, (int)MathF.Round(output.Y * scale)));
+    }
+
+    /// Records the world into the HDR target, at WorldSize(output), and the finished picture at output. Outside any render pass.
+    public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain)
+    {
+        var size = WorldSize(output);
+        if (_pipelineSamples != RenderTarget.Samples)
+        {
+            DestroyWorldPipelines();
+            CreateWorldPipelines();
+        }
+
+        _target.Resize(size);
+        _post.Jitter(camera, size);
+        var aspect = size.X / (float)size.Y;
+        var camPos = new float4((float)camera.X, (float)camera.Y, (float)camera.Z, 0f);
+        var sun = new float4(Sun, 0f);
+
+        UpdateGroundLight(terrain.Source, camera);
+        _horizon.Update(terrain.Source, terrain.Epoch, camera.X, camera.Z);
+        _shadows.UseHorizon(_horizon);
+        _shadows.Render(cmd, camera, aspect, Sun, terrain);
+
+        _motion.BeginFrame(cmd, _target);
+        _target.Begin(cmd, new float4(0f, 0f, 0f, 1f));
+
+        var view = camera.View(aspect);
+        var push = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun, TexOrigin = TexOriginOf(camera) };
+        cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
+        Sky.Bind(cmd, _terrainLayout);
+        _shadows.Bind(cmd, _terrainLayout);
+        _ground.Binding.Bind(cmd, _terrainLayout);
+        terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
+        {
+            push.Offset = new float4(offset, 0f);
+            cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
+        });
+
+        var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
+        var sky = new SkyPush
+        {
+            Right = new float4(camera.Right * (tanY * aspect), 0f),
+            Up = new float4(camera.Up * tanY, 0f),
+            Forward = new float4(camera.Forward, 0f),
+            Sun = sun,
+            Camera = camPos,
+        };
+        cmd.BindPipeline(VkPipelineBindPoint.Graphics, _sky);
+        Sky.Bind(cmd, _layout);
+        cmd.PushConstants(_layout, Stages, ByteSize.Zero, sky);
+        cmd.Draw(3, 1, 0, 0);
+
+        _target.End(cmd);
+        _motion.Record(cmd);
+        _post.Draw(cmd, _target, output, _motion.Image!, camera, aspect, Sky);
+    }
+
+    /// The land cover's colour round the camera, for what lights things from beneath. It changes slowly, so only every so often as
+    /// the camera moves.
+    private void UpdateGroundLight(TerrainSource source, Camera camera)
+    {
+        const double Step = 64.0;
+        const double Across = 150.0;
+        var dx = camera.X - _groundLightX;
+        var dz = camera.Z - _groundLightZ;
+        if (ReferenceEquals(source, _groundLightSource) && dx * dx + dz * dz < Step * Step)
+            return;
+
+        var sum = default(float3);
+        var samples = 0;
+        for (var z = -1; z <= 1; z++)
+        {
+            for (var x = -1; x <= 1; x++)
+            {
+                var gx = (int)Math.Round((camera.X + x * Across) / source.Spacing);
+                var gz = (int)Math.Round((camera.Z + z * Across) / source.Spacing);
+                var cover = source.Ground(gx, gz, 0f).Cover;
+                if (cover.X + cover.Y + cover.Z <= 0f)
+                    continue;
+
+                sum += new float3(cover.X, cover.Y, cover.Z);
+                samples++;
+            }
+        }
+
+        // Nothing's known here yet: ask again next frame.
+        if (samples == 0)
+            return;
+
+        (_groundLightSource, _groundLightX, _groundLightZ) = (source, camera.X, camera.Z);
+        Sky.SetGroundColor(sum / samples);
+    }
+
+    /// Draws the finished world into a rectangle of the screen (pixels). Inside the present pass, before the interface.
+    public void Composite(CommandBuffer cmd, int2 at, int2 size) => _post.Composite(cmd, at, size);
+
+    public void Dispose()
+    {
+        _target.Dispose();
+        DestroyWorldPipelines();
+        Pipelines.Destroy(default, _terrainLayout);
+        _ground.Dispose();
+        _shadows.Dispose();
+        _post.Dispose();
+        _motion.Dispose();
+        _horizon.Dispose();
+        Pipelines.Destroy(default, _layout);
+        Sky.Dispose();
+    }
+}

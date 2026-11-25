@@ -1,0 +1,203 @@
+﻿using Brutal.ImGuiApi;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+using Highball.World;
+using RailWerkz.UI;
+using static RailWerkz.UI.Style;
+
+namespace Highball.Editor;
+
+/// The viewport in 3D: the downloaded tiles' ground as the game draws it (World.Terrain under World.WorldRenderer's sky, sun,
+/// shadows and post), flown as v2's Route Builder flew it: hold the right button over the viewport to look round, W, A, S and D
+/// to move, Q and E to sink and climb, Shift to go four times as fast, and the wheel sets the speed. Switching to 3D puts the camera
+/// over the middle of the map; switching back puts the map's middle under the camera.
+public sealed partial class EditorScreen
+{
+    private bool _world3D;
+    private WorldRenderer? _renderer;
+    private Lighting? _lighting;
+    private Terrain? _terrain;
+    private Task<TerrainSource>? _opening;
+    private Task? _syncing;
+    private readonly Camera _camera = new() { Pitch = -0.45f };
+    private bool _looking;
+    private float _flySpeed = 60f;
+    private (int2 At, int2 Size) _worldRect;
+
+    private const float MinFlySpeed = 2f, MaxFlySpeed = 2000f, WheelStep = 1.25f;
+    private const double StartHeight = 300.0;
+
+    public override bool CapturesMouse => _world3D && _looking;
+
+    /// The 2D | 3D switch in the middle of the menu bar.
+    private void DrawViewSwitch()
+    {
+        var width = S(64f);
+        var gap = S(4f);
+        ImGui.SetCursorPosX((ImGui.GetWindowWidth() - (width * 2f + gap)) * 0.5f);
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(3f)));
+        if (Segment("2D", !_world3D, new float2(width, 0f), Accent) && _world3D)
+            SetWorld3D(false);
+        ImGui.SameLine(0f, gap);
+        if (Segment("3D", _world3D, new float2(width, 0f), Accent) && !_world3D)
+            SetWorld3D(true);
+        ImGui.PopStyleVar();
+    }
+
+    private void SetWorld3D(bool on)
+    {
+        _world3D = on;
+        _looking = false;
+        if (!on)
+        {
+            // The map's middle under the camera.
+            if (_terrain is { } t)
+            {
+                var o = t.Source.Origin;
+                var (lat, lon) = Tiles.Inverse(o.I * Tiles.Size + _camera.X, o.J * Tiles.Size - _camera.Z);
+                (_x, _y) = (MapX(lon), MapY(lat));
+            }
+
+            return;
+        }
+
+        _renderer ??= new WorldRenderer();
+        if (_terrain is null)
+            _opening ??= TerrainSource.Open(new Dictionary<Tile, TileDetail>(_downloaded));
+        else
+        {
+            if (_syncing is null or { IsCompleted: true })
+            {
+                var (source, downloaded) = (_terrain.Source, new Dictionary<Tile, TileDetail>(_downloaded));
+                _syncing = Task.Run(() => source.Sync(downloaded));
+            }
+
+            PlaceCamera(_terrain.Source);
+        }
+    }
+
+    /// The camera over the map's middle, StartHeight above the ground there, looking north and down.
+    private void PlaceCamera(TerrainSource source)
+    {
+        var (x, y) = Tiles.Forward(Lat(_y), Lon(_x));
+        var o = source.Origin;
+        (_camera.X, _camera.Z) = (x - o.I * Tiles.Size, -(y - o.J * Tiles.Size));
+        _camera.Y = source.HeightAt(_camera.X, _camera.Z) + StartHeight;
+        (_camera.Yaw, _camera.Pitch) = (0f, -0.45f);
+    }
+
+    /// Once a frame in 3D, from Draw: the ground opened once it's read, the camera flown, the sky brought up to date and the patches
+    /// chosen; the world itself is recorded after the interface (RenderWorld).
+    private void UpdateWorld(float2 origin, float2 size)
+    {
+        if (_terrain is null && _opening is { IsCompleted: true } opening)
+        {
+            _opening = null;
+            if (opening.IsCompletedSuccessfully)
+            {
+                var source = opening.Result;
+                _terrain = new Terrain(source);
+                var (lat, lon) = Tiles.Inverse((source.Origin.I + 0.5) * Tiles.Size, (source.Origin.J + 0.5) * Tiles.Size);
+                _lighting = new Lighting(_renderer!, lat, lon, Tiles.Convergence(lon));
+                PlaceCamera(source);
+            }
+            else
+                RailWerkz.Core.Logging.Log.Warn($"Terrain: {opening.Exception?.GetBaseException().Message}");
+        }
+
+        var scale = ImGui.GetIO().DisplayFramebufferScale;
+        _worldRect = (new int2((int)(origin.X * scale.X), (int)(origin.Y * scale.Y)), new int2((int)(size.X * scale.X), (int)(size.Y * scale.Y)));
+        if (_terrain is not { } terrain)
+            return;
+
+        Fly(origin, size, terrain.Source);
+        _lighting!.Apply();
+        terrain.DetailFactor = Quality.TerrainDetail;
+        terrain.Update(_camera.X, _camera.Y, _camera.Z);
+    }
+
+    /// Flown as v2's Route Builder: the right button held (started over the viewport) looks round, the keys move, the wheel (over
+    /// the viewport) sets the speed. It stays above the ground.
+    private void Fly(float2 origin, float2 size, TerrainSource source)
+    {
+        var io = ImGui.GetIO();
+        var dt = io.DeltaTime;
+        var mouse = io.MousePos;
+        var over = !Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y;
+
+        _looking = ImGui.IsMouseDown(ImGuiMouseButton.Right) && (_looking || (over && ImGui.IsMouseClicked(ImGuiMouseButton.Right)));
+        if (_looking)
+        {
+            var delta = Highball.App.MouseInput.Delta;
+            const float Sensitivity = 0.0025f;
+            _camera.Yaw += delta.X * Sensitivity;
+            _camera.Pitch = Math.Clamp(_camera.Pitch - delta.Y * Sensitivity, -1.55f, 1.55f);
+        }
+
+        if (over && io.MouseWheel != 0f)
+            _flySpeed = Math.Clamp(_flySpeed * MathF.Pow(WheelStep, io.MouseWheel), MinFlySpeed, MaxFlySpeed);
+
+        if (!io.WantTextInput)
+        {
+            var (forward, right) = (_camera.Forward, _camera.Right);
+            var move = default(float3);
+            if (ImGui.IsKeyDown(ImGuiKey.W)) move += forward;
+            if (ImGui.IsKeyDown(ImGuiKey.S)) move -= forward;
+            if (ImGui.IsKeyDown(ImGuiKey.D)) move += right;
+            if (ImGui.IsKeyDown(ImGuiKey.A)) move -= right;
+            if (ImGui.IsKeyDown(ImGuiKey.E)) move.Y += 1f;
+            if (ImGui.IsKeyDown(ImGuiKey.Q)) move.Y -= 1f;
+            var length = MathF.Sqrt(move.X * move.X + move.Y * move.Y + move.Z * move.Z);
+            if (length > 0f)
+            {
+                var step = _flySpeed * (ImGui.IsKeyDown(ImGuiKey.LeftShift) ? 4f : 1f) * dt / length;
+                _camera.X += move.X * step;
+                _camera.Y += move.Y * step;
+                _camera.Z += move.Z * step;
+            }
+        }
+
+        _camera.Y = Math.Max(_camera.Y, source.HeightAt(_camera.X, _camera.Z) + 1.8);
+    }
+
+    public override void RenderWorld(CommandBuffer cmd)
+    {
+        if (_world3D && _terrain is { } terrain && _renderer is { } renderer && _worldRect.Size.X > 0 && _worldRect.Size.Y > 0)
+            renderer.Render(cmd, _worldRect.Size, _camera, terrain);
+    }
+
+    public override void CompositeWorld(CommandBuffer cmd)
+    {
+        if (_world3D && _terrain is not null && _renderer is { } renderer && _worldRect.Size.X > 0 && _worldRect.Size.Y > 0)
+            renderer.Composite(cmd, _worldRect.At, _worldRect.Size);
+    }
+
+    /// The editor's background, round the viewport in 3D (where the world's drawn under the interface), or everywhere in 2D.
+    private void DrawBackground(ImDrawListPtr draw, float2 size)
+    {
+        if (!_world3D || _terrain is null)
+        {
+            draw.AddRectFilled(new float2(0f, 0f), size, Background);
+            return;
+        }
+
+        var (min, max) = _viewport;
+        draw.AddRectFilled(new float2(0f, 0f), new float2(size.X, min.Y), Background);
+        draw.AddRectFilled(new float2(0f, max.Y), size, Background);
+        draw.AddRectFilled(new float2(0f, min.Y), new float2(min.X, max.Y), Background);
+        draw.AddRectFilled(new float2(max.X, min.Y), new float2(size.X, max.Y), Background);
+    }
+
+    /// The world let go: waited on until the GPU's done with it.
+    private void DisposeWorld()
+    {
+        if (_renderer is null && _terrain is null)
+            return;
+        RailWerkz.Vulkan.Gpu.WaitIdle();
+        _terrain?.Dispose();
+        _renderer?.Dispose();
+        (_terrain, _renderer, _lighting) = (null, null, null);
+        Sky.Shutdown();
+        SunShadows.Shutdown();
+    }
+}

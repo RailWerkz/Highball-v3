@@ -1,4 +1,4 @@
-using Brutal;
+﻿using Brutal;
 using Brutal.GlfwApi;
 using Brutal.ImGuiApi;
 using Brutal.ImGuiApi.Backends;
@@ -340,7 +340,9 @@ public sealed class Game : IDisposable
             {
                 _frameClock.Restart();
                 var span = GpuTimers.Begin(Gpu.Cmd, FrameSpan);
+                top?.RenderWorld(Gpu.Cmd);
                 Gpu.BeginPresentPass(new float4(Style.Background.R, Style.Background.G, Style.Background.B, 1f));
+                top?.CompositeWorld(Gpu.Cmd);
                 _vulkanBackend.RenderDrawData(ImGui.GetDrawData(), Gpu.Cmd);
                 Gpu.EndPresentPass();
                 GpuTimers.End(Gpu.Cmd, span);

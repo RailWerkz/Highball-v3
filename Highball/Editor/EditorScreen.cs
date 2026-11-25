@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.App;
 using RailWerkz.UI;
@@ -84,6 +84,7 @@ public sealed partial class EditorScreen : Screen
     {
         UseEditor(false);
         _download?.Cancel();
+        DisposeWorld();
         _osm.Dispose();
         foreach (var map in _railway)
             map.Dispose();
@@ -98,7 +99,7 @@ public sealed partial class EditorScreen : Screen
 
     public override void Draw(ImDrawListPtr draw, float2 size)
     {
-        draw.AddRectFilled(new float2(0f, 0f), size, Background);
+        DrawBackground(draw, size);
         var top = DrawMenuBar();
         DrawRail(top, size.Y - top - StatusHeight);
         DrawDockSpace(new float2(RailWidth, top), new float2(size.X - RailWidth, size.Y - top - StatusHeight));
@@ -172,6 +173,7 @@ public sealed partial class EditorScreen : Screen
             ImGui.EndMenu();
         }
 
+        DrawViewSwitch();
         ImGui.EndMainMenuBar();
         ImGui.PopStyleVar(4);
         return height;
@@ -867,6 +869,12 @@ public sealed partial class EditorScreen : Screen
             var down = Math.Log2(size.Y * 0.9 / (MapY(SouthLat) - MapY(NorthLat)));
             _zoom = Math.Clamp(Math.Min(across, down), MinZoom, MapTiles.MaxZoom);
             _fitted = true;
+        }
+
+        if (_world3D)
+        {
+            UpdateWorld(min, size);
+            return;
         }
 
         ViewportInput(min, size);
