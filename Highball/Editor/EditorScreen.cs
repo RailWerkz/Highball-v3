@@ -30,9 +30,23 @@ public sealed partial class EditorScreen : Screen
     /// The Cells window's choices: which of OpenStreetMap's roads and track to bring in with a cell.
 
     private static readonly string[] RoadKinds = ["Highways", "Major roads", "Collectors", "Local streets", "Service roads"];
-    private static readonly string[] TrackKinds = ["Main lines", "Branch lines", "Industrial", "Yards", "Sidings and spurs", "Disused"];
+    private static readonly string[] TrackKinds = ["Main lines", "Branch lines", "Industrial", "Yards", "Sidings", "Disused"];
     private readonly bool[] _roads = [true, true, true, true, true];
     private readonly bool[] _track = [true, true, true, true, true, false];
+
+    /// How OpenStreetMap's own map (OpenStreetMap Carto) draws each kind, for the legend beside its checkbox: a road's fill (two, where
+    /// the kind covers two classes drawn differently) and how wide; track as main line (dark, dashed white), as service track (lighter
+    /// and thinner), or disused (faint, dashed).
+    private enum TrackLook { Main, Service, Disused }
+    private static readonly (Rgba[] Fills, float Width)[] RoadLooks =
+    [
+        ([Rgba.Hex(0xE892A2), Rgba.Hex(0xF9B29C)], 8f),
+        ([Rgba.Hex(0xFCD6A4)], 7f),
+        ([Rgba.Hex(0xF7FABF), Rgba.Hex(0xFFFFFF)], 6f),
+        ([Rgba.Hex(0xFFFFFF)], 5f),
+        ([Rgba.Hex(0xFFFFFF)], 3.5f),
+    ];
+    private static readonly TrackLook[] TrackLooks = [TrackLook.Main, TrackLook.Main, TrackLook.Service, TrackLook.Service, TrackLook.Service, TrackLook.Disused];
     private float _osmOpacity = 1f;
     private (float2 Min, float2 Max) _viewport;
 
@@ -215,7 +229,7 @@ public sealed partial class EditorScreen : Screen
     /// which of OpenStreetMap's roads and track come in with them, how many are selected, and downloading or deleting what's selected.
     private void DrawCellsWindow()
     {
-        var width = S(300f);
+        var width = S(340f);
         ImGui.SetNextWindowPos(new float2(RailWidth + S(12f), S(60f)), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
@@ -237,9 +251,9 @@ public sealed partial class EditorScreen : Screen
             SetRemoveMode(true);
 
         Section("Roads");
-        Checkboxes("##roads", RoadKinds, _roads);
+        Checkboxes("##roads", RoadKinds, _roads, (list, min, max, i) => RoadSample(list, min, max, RoadLooks[i]));
         Section("Track");
-        Checkboxes("##track", TrackKinds, _track);
+        Checkboxes("##track", TrackKinds, _track, (list, min, max, i) => TrackSample(list, min, max, TrackLooks[i]));
 
         ImGui.Dummy(new float2(0f, S(6f)));
         ImGui.Separator();
@@ -272,18 +286,123 @@ public sealed partial class EditorScreen : Screen
         ImGui.SeparatorText(title);
     }
 
-    /// Checkboxes in two columns.
-    private static void Checkboxes(string id, string[] labels, bool[] values)
+    /// Checkboxes in two columns, each with its kind's look on the map (Toggle).
+    private static void Checkboxes(string id, string[] labels, bool[] values, Action<ImDrawListPtr, float2, float2, int> sample)
     {
         if (!ImGui.BeginTable(id, 2, ImGuiTableFlags.SizingStretchSame))
             return;
         for (var i = 0; i < labels.Length; i++)
         {
             ImGui.TableNextColumn();
-            ImGui.Checkbox(labels[i], ref values[i]);
+            var index = i;
+            Toggle($"##{id}{i}", labels[i], ref values[i], ImGui.GetContentRegionAvail().X, S(36f), (list, from, to) => sample(list, from, to, index));
         }
 
         ImGui.EndTable();
+    }
+
+    /// A checkbox, the editor's own: a row of a small box (filled in the accent, with a check, when it's on), a sample drawn after it if
+    /// one's given (so they line up), and the label (bright when on, dim when off); the whole row toggles it.
+    private static void Toggle(string id, string label, ref bool value, float width, float sampleLength = 0f, Action<ImDrawListPtr, float2, float2>? sample = null)
+    {
+        var (box, gap, height) = (S(14f), S(10f), S(24f));
+        var list = ImGui.GetWindowDrawList();
+        var min = ImGui.GetCursorScreenPos();
+        if (ImGui.InvisibleButton(id, new float2(width, height)))
+            value = !value;
+        var hovered = ImGui.IsItemHovered();
+        var middle = min.Y + height * 0.5f;
+
+        var boxMin = new float2(min.X, middle - box * 0.5f);
+        var boxMax = boxMin + new float2(box, box);
+        if (value)
+        {
+            list.AddRectFilled(boxMin, boxMax, hovered ? Accent : Accent.WithAlpha(0.9f), S(3f));
+            var (a, b, c) = (boxMin + new float2(box * 0.24f, box * 0.52f), boxMin + new float2(box * 0.43f, box * 0.72f), boxMin + new float2(box * 0.78f, box * 0.3f));
+            list.AddLine(a, b, OnAccent, S(1.6f));
+            list.AddLine(b, c, OnAccent, S(1.6f));
+        }
+        else
+            list.AddRect(boxMin, boxMax, hovered ? TextDim : Rgba.Hex(0x5A5F69), S(3f), ImDrawFlags.None, S(1f));
+
+        var x = boxMax.X + gap;
+        if (sample is not null)
+        {
+            sample(list, new float2(x, middle), new float2(x + sampleLength, middle));
+            x += sampleLength + gap;
+        }
+
+        list.AddText(new float2(x, middle - ImGui.CalcTextSize(label).Y * 0.5f), value ? Text : TextDim, label);
+    }
+
+    /// A slider, the editor's own: its label on the left and its value on the right, then a thin rounded track filled in the accent up to
+    /// the value, with a round knob (bigger while it's hovered or dragged). Dim, and not to be moved, when it's off.
+    private static void Slider(string id, string label, ref float value, float min, float max, float width, string format, bool enabled = true)
+    {
+        var list = ImGui.GetWindowDrawList();
+        var at = ImGui.GetCursorScreenPos();
+        var text = enabled ? Text : TextFaint;
+        var shown = value.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+        var labelHeight = ImGui.CalcTextSize(label).Y;
+        list.AddText(at, enabled ? TextDim : TextFaint, label);
+        list.AddText(new float2(at.X + width - ImGui.CalcTextSize(shown).X, at.Y), text, shown);
+
+        var (track, knob, height) = (S(4f), S(6f), S(22f));
+        var top = at.Y + labelHeight + S(4f);
+        ImGui.SetCursorScreenPos(new float2(at.X, top));
+        ImGui.BeginDisabled(!enabled);
+        ImGui.InvisibleButton(id, new float2(width, height));
+        var active = ImGui.IsItemActive();
+        var hovered = ImGui.IsItemHovered();
+        ImGui.EndDisabled();
+        var (left, right) = (at.X + knob, at.X + width - knob);
+        if (enabled && active)
+            value = Math.Clamp(min + (ImGui.GetIO().MousePos.X - left) / (right - left) * (max - min), min, max);
+
+        var middle = top + height * 0.5f;
+        var t = (value - min) / (max - min);
+        var knobX = left + (right - left) * t;
+        list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(right, middle + track * 0.5f), Rgba.Hex(0x34373E), track * 0.5f);
+        list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(knobX, middle + track * 0.5f), enabled ? Accent : TextFaint, track * 0.5f);
+        list.AddCircleFilled(new float2(knobX, middle), enabled && (active || hovered) ? knob * 1.25f : knob, enabled ? Text : TextFaint);
+    }
+
+    /// A road as OpenStreetMap draws it, from one point to another: a dark casing, then its fill (the two halves in two colours, where the
+    /// kind has two).
+    private static void RoadSample(ImDrawListPtr list, float2 from, float2 to, (Rgba[] Fills, float Width) look)
+    {
+        var width = S(look.Width);
+        list.AddLine(from, to, Rgba.Hex(0x3A3D44), width + S(3f));
+        if (look.Fills.Length == 1)
+        {
+            list.AddLine(from, to, look.Fills[0], width);
+            return;
+        }
+
+        var middle = (from + to) * 0.5f;
+        list.AddLine(from, middle, look.Fills[0], width);
+        list.AddLine(middle, to, look.Fills[1], width);
+    }
+
+    /// Track as OpenStreetMap draws it: main line dark grey dashed with white, service track a lighter, thinner grey, disused a faint dash.
+    private static void TrackSample(ImDrawListPtr list, float2 from, float2 to, TrackLook look)
+    {
+        var dash = S(6f);
+        switch (look)
+        {
+            case TrackLook.Main:
+                list.AddLine(from, to, Rgba.Hex(0x707070), S(6f));
+                for (var x = from.X + dash * 0.5f; x < to.X - dash * 0.5f; x += dash * 2f)
+                    list.AddLine(new float2(x, from.Y), new float2(x + dash, from.Y), Rgba.Hex(0xFFFFFF), S(2f));
+                break;
+            case TrackLook.Service:
+                list.AddLine(from, to, Rgba.Hex(0xAAAAAA), S(4f));
+                break;
+            default:
+                for (var x = from.X; x < to.X; x += dash * 2f)
+                    list.AddLine(new float2(x, from.Y), new float2(Math.Min(x + dash, to.X), from.Y), Rgba.Hex(0x9A9A9A, 0.75f), S(3f));
+                break;
+        }
     }
 
     /// Selecting or deselecting; back to selecting, nothing stays marked.
@@ -312,16 +431,18 @@ public sealed partial class EditorScreen : Screen
     /// The Layers window: what the viewport shows, and how.
     private void DrawLayers()
     {
-        ImGui.SetNextWindowSize(new float2(S(260f), 0f), ImGuiCond.FirstUseEver);
+        var width = S(260f);
         ImGui.SetNextWindowPos(new float2(RailWidth + S(12f), S(60f)), ImGuiCond.FirstUseEver);
-        if (ImGui.Begin("Layers", ref _showLayers, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.AlwaysAutoResize))
+        ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
+        var open = ImGui.Begin("Layers", ref _showLayers, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
+        ImGui.PopStyleVar();
+        if (open)
         {
-            ImGui.Checkbox("OpenStreetMap"u8, ref _osmLayer);
-            ImGui.BeginDisabled(!_osmLayer);
-            ImGui.Text("Opacity");
-            ImGui.SetNextItemWidth(S(220f));
-            ImGui.SliderFloat("##osmopacity"u8, ref _osmOpacity, 0f, 1f, "%.2f");
-            ImGui.EndDisabled();
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
+            Toggle("##osm", "OpenStreetMap", ref _osmLayer, width);
+            Slider("##osmopacity", "Opacity", ref _osmOpacity, 0f, 1f, width, "0%", _osmLayer);
+            ImGui.PopStyleVar();
         }
 
         ImGui.End();
