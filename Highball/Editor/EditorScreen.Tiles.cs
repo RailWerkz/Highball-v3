@@ -4,12 +4,12 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The cells on the map: the grid of 2048 m squares of the route's projection, and picking them. With the Cells tool open, a left click
-/// takes the cell under the pointer, a left drag every cell from the one it started in to the one it's in now. Selecting, they're
-/// selected; deselecting, the selected ones among them are marked, and Delete deselects the marked cells.
+/// The tiles on the map: the grid of 2048 m squares of the route's projection, and picking them. With the Tiles tool open, a left click
+/// takes the tile under the pointer, a left drag every tile from the one it started in to the one it's in now. Selecting, they're
+/// selected; deselecting, the selected ones among them are marked, and Delete deselects the marked tiles.
 public sealed partial class EditorScreen
 {
-    /// How the cells are drawn: the grid's lines; cells selected at 1 m in green, at 10 m in blue, and (Auto) not worked out yet in grey;
+    /// How the tiles are drawn: the grid's lines; tiles selected at 1 m in green, at 8 m in blue, and (Auto) not worked out yet in grey;
     /// those marked to be deselected in red; the block being dragged in white (red while deselecting); each see-through, with a solid edge.
     private static readonly Rgba GridLine = Rgba.Hex(0x2F5D8C, 0.45f);
     private static readonly Rgba FineFill = Rgba.Hex(0x2FB36B, 0.30f);
@@ -23,32 +23,32 @@ public sealed partial class EditorScreen
     private static readonly Rgba AreaFill = Rgba.Hex(0xFFFFFF, 0.12f);
     private static readonly Rgba AreaEdge = Rgba.Hex(0xFFFFFF, 0.9f);
 
-    /// What a selected cell's terrain comes at: worked out from the track in it (Auto: 1 m with track, 10 m round it), or chosen.
+    /// What a selected tile's terrain comes at: worked out from the track in it (Auto: 1 m with track, 8 m round it), or chosen.
     private enum Detail { Auto, Fine, Coarse }
 
-    /// The grid's drawn (with the Cells tool open) once a cell's at least this many pixels across; picking works only then too.
+    /// The grid's drawn (with the Tiles tool open) once a tile's at least this many pixels across; picking works only then too.
     private const float GridShownAt = 6f;
 
     /// How far the pointer may move during a click and still be a click (pixels), not a drag.
     private const float ClickSlop = 4f;
 
-    /// The most cells selected at once, so a selection always downloads and builds quickly (Auto's padding counts too, once it's worked
+    /// The most tiles selected at once, so a selection always downloads and builds quickly (Auto's padding counts too, once it's worked
     /// out). A block that won't fit in what's left isn't selected at all, not cut short.
     public const int MostSelected = 64;
 
-    private readonly Dictionary<Cell, Detail> _picked = [];
+    private readonly Dictionary<Tile, Detail> _picked = [];
 
-    /// Auto: what's selected is worked out from the track in it; Custom: Select makes cells what's chosen (1 m or 10 m).
+    /// Auto: what's selected is worked out from the track in it; Custom: Select makes tiles what's chosen (1 m or 8 m).
     private bool _customDetail;
     private Detail _customAs = Detail.Fine;
-    private readonly HashSet<Cell> _removing = [];
+    private readonly HashSet<Tile> _removing = [];
     private float2? _dragFrom;
 
-    /// Whether clicks and drags select cells or mark them to be deselected (the Cells window's Select and Deselect).
+    /// Whether clicks and drags select tiles or mark them to be deselected (the Tiles window's Select and Deselect).
     private bool _removeMode;
 
-    /// A cell's width on screen at the middle of the view, pixels.
-    private double CellPixels => Cells.Size * MapTiles.TileSize * Math.Pow(2.0, _zoom) / (40075016.686 * Math.Cos(Lat(_y) * Math.PI / 180.0));
+    /// A tile's width on screen at the middle of the view, pixels.
+    private double TilePixels => Tiles.Size * MapTiles.TileSize * Math.Pow(2.0, _zoom) / (40075016.686 * Math.Cos(Lat(_y) * Math.PI / 180.0));
 
     private float2 ToScreen(double lat, double lon)
     {
@@ -64,19 +64,19 @@ public sealed partial class EditorScreen
         return (Lat(_y + (at.Y - min.Y - (max.Y - min.Y) * 0.5) / scale), Lon(_x + (at.X - min.X - (max.X - min.X) * 0.5) / scale));
     }
 
-    /// The grid, the cells picked and marked, and the rectangle being dragged.
-    private void DrawCells(ImDrawListPtr draw)
+    /// The grid, the tiles picked and marked, and the rectangle being dragged.
+    private void DrawTiles(ImDrawListPtr draw)
     {
         var (min, max) = _viewport;
         draw.PushClipRect(min, max, true);
-        if (_showCells && CellPixels >= GridShownAt)
+        if (_showTiles && TilePixels >= GridShownAt)
             DrawGrid(draw);
-        foreach (var (cell, detail) in _picked)
+        foreach (var (tile, detail) in _picked)
         {
-            if (_removing.Contains(cell))
-                DrawCell(draw, cell, RemoveFill, RemoveEdge);
+            if (_removing.Contains(tile))
+                DrawTile(draw, tile, RemoveFill, RemoveEdge);
             else
-                DrawCell(draw, cell, detail switch { Detail.Fine => FineFill, Detail.Coarse => CoarseFill, _ => AutoFill },
+                DrawTile(draw, tile, detail switch { Detail.Fine => FineFill, Detail.Coarse => CoarseFill, _ => AutoFill },
                     detail switch { Detail.Fine => FineEdge, Detail.Coarse => CoarseEdge, _ => AutoEdge });
         }
 
@@ -95,7 +95,7 @@ public sealed partial class EditorScreen
     {
         const int Steps = 12;
         var (x0, x1, y0, y1) = ViewBounds(_viewport.Min, _viewport.Max);
-        var (i0, i1, j0, j1) = ((int)Math.Floor(x0 / Cells.Size), (int)Math.Ceiling(x1 / Cells.Size), (int)Math.Floor(y0 / Cells.Size), (int)Math.Ceiling(y1 / Cells.Size));
+        var (i0, i1, j0, j1) = ((int)Math.Floor(x0 / Tiles.Size), (int)Math.Ceiling(x1 / Tiles.Size), (int)Math.Floor(y0 / Tiles.Size), (int)Math.Ceiling(y1 / Tiles.Size));
         if ((i1 - i0) + (j1 - j0) > 4000)
             return;
         var width = S(1f);
@@ -103,12 +103,12 @@ public sealed partial class EditorScreen
         // (Each line drawn a piece at a time, for the curve.)
         void Line(Func<double, (double X, double Y)> along)
         {
-            var (lat, lon) = Cells.Inverse(along(0.0).X, along(0.0).Y);
+            var (lat, lon) = Tiles.Inverse(along(0.0).X, along(0.0).Y);
             var last = ToScreen(lat, lon);
             for (var k = 1; k <= Steps; k++)
             {
                 var (x, y) = along(k / (double)Steps);
-                (lat, lon) = Cells.Inverse(x, y);
+                (lat, lon) = Tiles.Inverse(x, y);
                 var at = ToScreen(lat, lon);
                 draw.AddLine(last, at, GridLine, width);
                 last = at;
@@ -116,9 +116,9 @@ public sealed partial class EditorScreen
         }
 
         for (var i = i0; i <= i1; i++)
-            Line(t => (i * Cells.Size, (j0 + (j1 - j0) * t) * Cells.Size));
+            Line(t => (i * Tiles.Size, (j0 + (j1 - j0) * t) * Tiles.Size));
         for (var j = j0; j <= j1; j++)
-            Line(t => ((i0 + (i1 - i0) * t) * Cells.Size, j * Cells.Size));
+            Line(t => ((i0 + (i1 - i0) * t) * Tiles.Size, j * Tiles.Size));
     }
 
     /// The projection's x and y a rectangle on screen reaches (sampled round its edges).
@@ -132,7 +132,7 @@ public sealed partial class EditorScreen
                          new float2(min.X, min.Y + (max.Y - min.Y) * t), new float2(max.X, min.Y + (max.Y - min.Y) * t)])
             {
                 var (lat, lon) = FromScreen(at);
-                var (x, y) = Cells.Forward(lat, lon);
+                var (x, y) = Tiles.Forward(lat, lon);
                 (x0, x1, y0, y1) = (Math.Min(x0, x), Math.Max(x1, x), Math.Min(y0, y), Math.Max(y1, y));
             }
         }
@@ -140,28 +140,28 @@ public sealed partial class EditorScreen
         return (x0, x1, y0, y1);
     }
 
-    /// The block of cells from the one under one point on screen to the one under another, whichever way round: the cells' columns and
+    /// The block of tiles from the one under one point on screen to the one under another, whichever way round: the tiles' columns and
     /// rows, first to last.
     private (int I0, int I1, int J0, int J1) Block(float2 a, float2 b)
     {
         var (latA, lonA) = FromScreen(a);
         var (latB, lonB) = FromScreen(b);
-        var (from, to) = (Cells.At(latA, lonA), Cells.At(latB, lonB));
+        var (from, to) = (Tiles.At(latA, lonA), Tiles.At(latB, lonB));
         return (Math.Min(from.I, to.I), Math.Max(from.I, to.I), Math.Min(from.J, to.J), Math.Max(from.J, to.J));
     }
 
-    /// The outline round a block of cells, filled: its edges along the grid's lines (gently curved on the map, so drawn in pieces).
+    /// The outline round a block of tiles, filled: its edges along the grid's lines (gently curved on the map, so drawn in pieces).
     private void DrawArea(ImDrawListPtr draw, (int I0, int I1, int J0, int J1) block, Rgba fill, Rgba edge)
     {
         const int Steps = 8;
-        var (x0, x1, y0, y1) = (block.I0 * Cells.Size, (block.I1 + 1) * Cells.Size, block.J0 * Cells.Size, (block.J1 + 1) * Cells.Size);
+        var (x0, x1, y0, y1) = (block.I0 * Tiles.Size, (block.I1 + 1) * Tiles.Size, block.J0 * Tiles.Size, (block.J1 + 1) * Tiles.Size);
         var outline = new List<float2>();
         void Edge(double xa, double ya, double xb, double yb)
         {
             for (var k = 0; k < Steps; k++)
             {
                 var t = k / (double)Steps;
-                var (lat, lon) = Cells.Inverse(xa + (xb - xa) * t, ya + (yb - ya) * t);
+                var (lat, lon) = Tiles.Inverse(xa + (xb - xa) * t, ya + (yb - ya) * t);
                 outline.Add(ToScreen(lat, lon));
             }
         }
@@ -175,9 +175,9 @@ public sealed partial class EditorScreen
         draw.AddPolyline(points, edge, ImDrawFlags.Closed, S(1.5f));
     }
 
-    private void DrawCell(ImDrawListPtr draw, Cell cell, Rgba fill, Rgba edge)
+    private void DrawTile(ImDrawListPtr draw, Tile tile, Rgba fill, Rgba edge)
     {
-        var c = Cells.CornersOf(cell);
+        var c = Tiles.CornersOf(tile);
         var (a, b, d, e) = (ToScreen(c[0].Lat, c[0].Lon), ToScreen(c[1].Lat, c[1].Lon), ToScreen(c[2].Lat, c[2].Lon), ToScreen(c[3].Lat, c[3].Lon));
         draw.AddQuadFilled(a, b, d, e, fill);
         draw.AddQuad(a, b, d, e, edge, S(1.5f));
@@ -189,12 +189,12 @@ public sealed partial class EditorScreen
         return d.X * d.X + d.Y * d.Y > ClickSlop * ClickSlop;
     }
 
-    /// Clicks and drags, with the Cells tool open and the pointer over the viewport (once the grid's shown); Delete takes the marked cells
+    /// Clicks and drags, with the Tiles tool open and the pointer over the viewport (once the grid's shown); Delete takes the marked tiles
     /// out.
-    private void CellInput(bool over)
+    private void TileInput(bool over)
     {
         var io = ImGui.GetIO();
-        if (over && _showCells && CellPixels >= GridShownAt && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (over && _showTiles && TilePixels >= GridShownAt && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             _dragFrom = io.MousePos;
         if (_dragFrom is { } from && ImGui.IsMouseReleased(ImGuiMouseButton.Left))
         {
@@ -202,19 +202,19 @@ public sealed partial class EditorScreen
             _dragFrom = null;
         }
 
-        if (_showCells && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && !io.WantTextInput)
+        if (_showTiles && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && !io.WantTextInput)
             DeselectMarked();
     }
 
-    /// The cells marked to be deselected, deselected.
+    /// The tiles marked to be deselected, deselected.
     private void DeselectMarked()
     {
-        foreach (var cell in _removing)
-            _picked.Remove(cell);
+        foreach (var tile in _removing)
+            _picked.Remove(tile);
         _removing.Clear();
     }
 
-    /// Whether a block's cells not selected yet fit in what's left of MostSelected.
+    /// Whether a block's tiles not selected yet fit in what's left of MostSelected.
     private bool Fits((int I0, int I1, int J0, int J1) block)
     {
         var (width, height) = ((long)block.I1 - block.I0 + 1, (long)block.J1 - block.J0 + 1);
@@ -223,12 +223,12 @@ public sealed partial class EditorScreen
         var added = 0;
         for (var i = block.I0; i <= block.I1; i++)
             for (var j = block.J0; j <= block.J1; j++)
-                if (!_picked.ContainsKey(new Cell(i, j)))
+                if (!_picked.ContainsKey(new Tile(i, j)))
                     added++;
         return _picked.Count + added <= MostSelected;
     }
 
-    /// A block of cells selected (all of it, if it fits in what's left of MostSelected; none of it if it doesn't), or (deselecting) the
+    /// A block of tiles selected (all of it, if it fits in what's left of MostSelected; none of it if it doesn't), or (deselecting) the
     /// selected ones in it marked.
     private void Take((int I0, int I1, int J0, int J1) block)
     {
@@ -240,11 +240,11 @@ public sealed partial class EditorScreen
         for (var i = block.I0; i <= block.I1; i++)
             for (var j = block.J0; j <= block.J1; j++)
             {
-                var cell = new Cell(i, j);
+                var tile = new Tile(i, j);
                 if (!_removeMode)
-                    _picked[cell] = _customDetail ? _customAs : Detail.Auto;
-                else if (_picked.ContainsKey(cell))
-                    _removing.Add(cell);
+                    _picked[tile] = _customDetail ? _customAs : Detail.Auto;
+                else if (_picked.ContainsKey(tile))
+                    _removing.Add(tile);
             }
     }
 }

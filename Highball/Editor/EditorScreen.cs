@@ -32,9 +32,9 @@ public sealed partial class EditorScreen : Screen
     private readonly ContentBrowser _content = new();
 
     private bool _showOutliner = true, _showInspector = true, _showContent = true, _resetLayout;
-    private bool _osmLayer = true, _showLayers, _showCells;
+    private bool _osmLayer = true, _showLayers, _showTiles;
 
-    /// The Cells window's choices: which of OpenStreetMap's roads and track to bring in with a cell.
+    /// The Tiles window's choices: which of OpenStreetMap's roads and track to bring in with a tile.
 
     private static readonly string[] RoadKinds = ["Highways", "Major roads", "Collectors", "Local streets", "Service roads"];
     private static readonly string[] TrackKinds = ["Main lines", "Branch lines", "Industrial", "Yards", "Sidings", "Disused"];
@@ -80,8 +80,8 @@ public sealed partial class EditorScreen : Screen
     {
         UseEditor(false);
         _osm.Dispose();
-        foreach (var tiles in _railway)
-            tiles.Dispose();
+        foreach (var map in _railway)
+            map.Dispose();
         _content.Dispose();
     }
 
@@ -124,8 +124,8 @@ public sealed partial class EditorScreen : Screen
 
         if (_showLayers)
             DrawLayers();
-        if (_showCells)
-            DrawCellsWindow();
+        if (_showTiles)
+            DrawTilesWindow();
 
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar(2);
@@ -186,10 +186,10 @@ public sealed partial class EditorScreen : Screen
             _showLayers = !_showLayers;
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Layers");
-        if (RailButton("##cells", _showCells, CellsIcon))
-            _showCells = !_showCells;
+        if (RailButton("##tiles", _showTiles, TilesIcon))
+            _showTiles = !_showTiles;
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Cells");
+            ImGui.SetTooltip("Tiles");
         ImGui.End();
         ImGui.PopStyleVar();
         ImGui.PopStyleVar();
@@ -223,8 +223,8 @@ public sealed partial class EditorScreen : Screen
         }
     }
 
-    /// Cells: a grid of three by three.
-    private static void CellsIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    /// Tiles: a grid of three by three.
+    private static void TilesIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
     {
         var (w, h) = ((max.X - min.X) / 3f, (max.Y - min.Y) / 3f);
         for (var i = 0; i <= 3; i++)
@@ -234,15 +234,15 @@ public sealed partial class EditorScreen : Screen
         }
     }
 
-    /// The Cells window: selecting cells or deselecting them (a left click takes one, a left drag a block; deselecting waits for Delete),
+    /// The Tiles window: selecting tiles or deselecting them (a left click takes one, a left drag a block; deselecting waits for Delete),
     /// which of OpenStreetMap's roads and track come in with them, how many are selected, and downloading or deleting what's selected.
-    private void DrawCellsWindow()
+    private void DrawTilesWindow()
     {
         var width = S(340f);
         ImGui.SetNextWindowPos(new float2(RailWidth + S(12f), S(60f)), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
-        var open = ImGui.Begin("Cells", ref _showCells, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
+        var open = ImGui.Begin("Tiles", ref _showTiles, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
         ImGui.PopStyleVar();
         if (!open)
         {
@@ -256,7 +256,7 @@ public sealed partial class EditorScreen : Screen
         if (Segment("Select", !_removeMode, half, FineEdge))
             SetRemoveMode(false);
         ImGui.SameLine();
-        // (Deselect again, with cells marked: they're deselected, as Delete does.)
+        // (Deselect again, with tiles marked: they're deselected, as Delete does.)
         if (Segment("Deselect", _removeMode, half, RemoveEdge))
         {
             if (_removeMode)
@@ -264,7 +264,7 @@ public sealed partial class EditorScreen : Screen
             SetRemoveMode(true);
         }
 
-        // Auto works out each cell's detail from its track; Custom makes what's selected 1 m or 10 m.
+        // Auto works out each tile's detail from its track; Custom makes what's selected 1 m or 8 m.
         Section("Detail");
         if (Segment("Auto", !_customDetail, half, AutoEdge))
             _customDetail = false;
@@ -276,7 +276,7 @@ public sealed partial class EditorScreen : Screen
             if (Segment("1 m", _customAs == Detail.Fine, half, FineEdge))
                 _customAs = Detail.Fine;
             ImGui.SameLine();
-            if (Segment("10 m", _customAs == Detail.Coarse, half, CoarseEdge))
+            if (Segment("8 m", _customAs == Detail.Coarse, half, CoarseEdge))
                 _customAs = Detail.Coarse;
         }
 
@@ -300,7 +300,7 @@ public sealed partial class EditorScreen : Screen
         ImGui.PopStyleColor(4);
         ImGui.EndDisabled();
 
-        // (Deletes the downloaded data of the cells selected, once there's any to delete.)
+        // (Deletes the downloaded data of the tiles selected, once there's any to delete.)
         ImGui.BeginDisabled(true);
         ImGui.Button("Delete selected", full);
         ImGui.EndDisabled();
@@ -309,16 +309,16 @@ public sealed partial class EditorScreen : Screen
         ImGui.End();
     }
 
-    /// A rough guess at what a cell takes to download, for the size on Download selected: its terrain (at 10 m, 16-bit, 205 samples a side;
-    /// at 1 m, 16-bit, 2049 a side, compressed to about half) and OpenStreetMap's ways of each kind ticked (averages for cells along rail
+    /// A rough guess at what a tile takes to download, for the size on Download selected: its terrain (32-bit heights; at 8 m, 257 samples
+    /// a side; at 1 m, 2049 a side; compressed to about 60%) and OpenStreetMap's ways of each kind ticked (averages for tiles along rail
     /// corridors: a city's local streets weigh far more, open country less).
-    private const double TerrainBytes = 205.0 * 205.0 * 2.0;
-    private const double FineBytes = 2049.0 * 2049.0 * 2.0 * 0.5;
+    private const double TerrainBytes = 257.0 * 257.0 * 4.0 * 0.6;
+    private const double FineBytes = 2049.0 * 2049.0 * 4.0 * 0.6;
     private static readonly (double Osm, double Fine)[] RoadWeights = [(6e3, 0.04), (8e3, 0.05), (15e3, 0.08), (60e3, 0.25), (30e3, 0.10)];
     private static readonly (double Osm, double Fine)[] TrackWeights = [(4e3, 0.12), (3e3, 0.08), (3e3, 0.05), (8e3, 0.06), (5e3, 0.04), (2e3, 0.03)];
 
-    /// What's selected would take: a 1 m cell its whole 1 m terrain and its roads and track; a 10 m cell its 10 m terrain and its track
-    /// (roads come only with 1 m cells); a cell Auto hasn't worked out yet, as a 1 m one (the most it can take).
+    /// What's selected would take: a 1 m tile its whole 1 m terrain and its roads and track; a 8 m tile its 8 m terrain and its track
+    /// (roads come only with 1 m tiles); a tile Auto hasn't worked out yet, as a 1 m one (the most it can take).
     private double EstimatedBytes()
     {
         var (roads, track) = (0.0, 0.0);
@@ -334,19 +334,19 @@ public sealed partial class EditorScreen : Screen
         return total;
     }
 
-    /// How many cells are selected, and how many at each detail.
+    /// How many tiles are selected, and how many at each detail.
     private string SelectedText()
     {
         if (_picked.Count == 0)
-            return $"0 / {MostSelected} cells";
+            return $"0 / {MostSelected} tiles";
         var (fine, coarse, auto) = (0, 0, 0);
         foreach (var detail in _picked.Values)
             _ = detail switch { Detail.Fine => fine++, Detail.Coarse => coarse++, _ => auto++ };
-        var parts = new List<string> { $"{_picked.Count} / {MostSelected} cells" };
+        var parts = new List<string> { $"{_picked.Count} / {MostSelected} tiles" };
         if (fine > 0)
             parts.Add($"{fine:N0} at 1 m");
         if (coarse > 0)
-            parts.Add($"{coarse:N0} at 10 m");
+            parts.Add($"{coarse:N0} at 8 m");
         if (auto > 0)
             parts.Add($"{auto:N0} auto");
         return string.Join("  ·  ", parts);
@@ -709,15 +709,15 @@ public sealed partial class EditorScreen : Screen
 
         ViewportInput(min, size);
         _osm.BeginFrame();
-        foreach (var tiles in _railway)
-            tiles.BeginFrame();
+        foreach (var map in _railway)
+            map.BeginFrame();
         draw.PushClipRect(min, max, true);
         if (_osmLayer)
             DrawMap(draw, _osm, _osmOpacity, min, size);
         if (_railwayLayer)
             DrawMap(draw, _railway[_railwayStyle], _railwayOpacity, min, size);
         draw.PopClipRect();
-        DrawCells(draw);
+        DrawTiles(draw);
         // (Whose the maps shown are, as their licences ask.)
         var credit = (_osmLayer || _railwayLayer ? "© OpenStreetMap contributors" : "") + (_railwayLayer ? "  ·  Style: OpenRailwayMap (CC-BY-SA)" : "");
         if (credit.Length > 0)
@@ -726,27 +726,27 @@ public sealed partial class EditorScreen : Screen
 
     /// A map's tiles of the whole-number zoom just under the view's, drawn as big as the fraction over it makes them, at an opacity; one
     /// not in yet stands in for by the part of the closest bigger tile that's in.
-    private void DrawMap(ImDrawListPtr draw, MapTiles tiles, float opacity, float2 origin, float2 size)
+    private void DrawMap(ImDrawListPtr draw, MapTiles map, float opacity, float2 origin, float2 size)
     {
         var z = Math.Clamp((int)Math.Floor(_zoom), 0, MapTiles.MaxZoom);
         var scale = Math.Pow(2.0, _zoom);
         var count = 1 << z;
-        var tile = MapTiles.TileSize / (double)count;
+        var span = MapTiles.TileSize / (double)count;
         double ScreenX(double x) => origin.X + size.X * 0.5 + (x - _x) * scale;
         double ScreenY(double y) => origin.Y + size.Y * 0.5 + (y - _y) * scale;
-        var (x0, x1) = ((int)Math.Floor((_x - size.X * 0.5 / scale) / tile), (int)Math.Floor((_x + size.X * 0.5 / scale) / tile));
-        var (y0, y1) = (Math.Max(0, (int)Math.Floor((_y - size.Y * 0.5 / scale) / tile)), Math.Min(count - 1, (int)Math.Floor((_y + size.Y * 0.5 / scale) / tile)));
-        var (middleX, middleY) = (_x / tile, _y / tile);
+        var (x0, x1) = ((int)Math.Floor((_x - size.X * 0.5 / scale) / span), (int)Math.Floor((_x + size.X * 0.5 / scale) / span));
+        var (y0, y1) = (Math.Max(0, (int)Math.Floor((_y - size.Y * 0.5 / scale) / span)), Math.Min(count - 1, (int)Math.Floor((_y + size.Y * 0.5 / scale) / span)));
+        var (middleX, middleY) = (_x / span, _y / span);
         for (var ty = y0; ty <= y1; ty++)
             for (var tx = x0; tx <= x1; tx++)
             {
                 // (East and west wrap round the world.)
                 var wrapped = ((tx % count) + count) % count;
-                var min = new float2((float)Math.Floor(ScreenX(tx * tile)), (float)Math.Floor(ScreenY(ty * tile)));
-                var max = new float2((float)Math.Floor(ScreenX((tx + 1) * tile)), (float)Math.Floor(ScreenY((ty + 1) * tile)));
+                var min = new float2((float)Math.Floor(ScreenX(tx * span)), (float)Math.Floor(ScreenY(ty * span)));
+                var max = new float2((float)Math.Floor(ScreenX((tx + 1) * span)), (float)Math.Floor(ScreenY((ty + 1) * span)));
                 // (Asked for nearest the middle of the view first.)
                 var priority = (tx + 0.5 - middleX) * (tx + 0.5 - middleX) + (ty + 0.5 - middleY) * (ty + 0.5 - middleY);
-                if (tiles.Get(z, wrapped, ty, priority) is { } texture)
+                if (map.Get(z, wrapped, ty, priority) is { } texture)
                 {
                     draw.AddImage(texture, min, max, null, null, Rgba.White.WithAlpha(opacity));
                     continue;
@@ -754,7 +754,7 @@ public sealed partial class EditorScreen : Screen
 
                 for (var up = 1; up <= z; up++)
                 {
-                    if (tiles.Peek(z - up, wrapped >> up, ty >> up) is not { } parent)
+                    if (map.Peek(z - up, wrapped >> up, ty >> up) is not { } parent)
                         continue;
                     var part = 1.0 / (1 << up);
                     var uv = new float2((float)((wrapped - ((wrapped >> up) << up)) * part), (float)((ty - ((ty >> up) << up)) * part));
@@ -763,7 +763,7 @@ public sealed partial class EditorScreen : Screen
                 }
             }
 
-        tiles.EndFrame();
+        map.EndFrame();
     }
 
     /// With the pointer over the viewport (not a panel): dragging with the right button pans, the wheel zooms about the pointer.
@@ -789,7 +789,7 @@ public sealed partial class EditorScreen : Screen
         }
 
         _y = Math.Clamp(_y, 0.0, MapTiles.TileSize);
-        CellInput(over);
+        TileInput(over);
         _pointer = over ? ((_x + (mouse.X - origin.X - size.X * 0.5) / scale), (_y + (mouse.Y - origin.Y - size.Y * 0.5) / scale)) : null;
         if (PointerOnMap is { } place)
             _lastPointer = place;

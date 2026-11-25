@@ -1,13 +1,13 @@
 namespace Highball.Editor;
 
-/// A cell of the route: a 2048 m square of the route's projection, by its column and row (x and y divided by the cell's size).
-public readonly record struct Cell(int I, int J);
+/// A tile of the route: a 2048 m square of the route's projection, by its column and row (x and y divided by the tile's size).
+public readonly record struct Tile(int I, int J);
 
-/// The route's cells and the projection they're squares in: one Lambert conformal conic for all of North America (ESRI:102004, the
+/// The route's tiles and the projection they're squares in: one Lambert conformal conic for all of North America (ESRI:102004, the
 /// contiguous United States' own: WGS84, standard parallels 33° and 45° north, centred on 39° north, 96° west; Snyder's ellipsoidal
 /// formulas). Conformal, so shapes and angles are true everywhere; its scale drifts slowly away from the standard parallels (about a
 /// percent across most of the country), and one grid covers it all, with no seams.
-public static class Cells
+public static class Tiles
 {
     public const double Size = 2048.0;
 
@@ -16,7 +16,7 @@ public static class Cells
     private static readonly double E = Math.Sqrt(F * (2.0 - F));
     private static readonly double N, Scale, Rho0;
 
-    static Cells()
+    static Tiles()
     {
         var (phi1, phi2) = (Lat1 * Math.PI / 180.0, Lat2 * Math.PI / 180.0);
         var (m1, m2) = (M(phi1), M(phi2));
@@ -63,17 +63,17 @@ public static class Cells
         return (phi * 180.0 / Math.PI, Lon0 + theta / N * 180.0 / Math.PI);
     }
 
-    /// The cell a place is in.
-    public static Cell At(double lat, double lon)
+    /// The tile a place is in.
+    public static Tile At(double lat, double lon)
     {
         var (x, y) = Forward(lat, lon);
-        return new Cell((int)Math.Floor(x / Size), (int)Math.Floor(y / Size));
+        return new Tile((int)Math.Floor(x / Size), (int)Math.Floor(y / Size));
     }
 
-    /// A cell's corners as latitude and longitude: south-west, south-east, north-east, north-west.
-    public static (double Lat, double Lon)[] CornersOf(Cell cell)
+    /// A tile's corners as latitude and longitude: south-west, south-east, north-east, north-west.
+    public static (double Lat, double Lon)[] CornersOf(Tile tile)
     {
-        var (x0, y0) = (cell.I * Size, cell.J * Size);
+        var (x0, y0) = (tile.I * Size, tile.J * Size);
         return [Inverse(x0, y0), Inverse(x0 + Size, y0), Inverse(x0 + Size, y0 + Size), Inverse(x0, y0 + Size)];
     }
 }
