@@ -37,7 +37,7 @@ public sealed partial class EditorScreen : Screen
     /// How OpenStreetMap's own map (OpenStreetMap Carto) draws each kind, for the legend beside its checkbox: a road's fill (two, where
     /// the kind covers two classes drawn differently) and how wide; track as main line (dark, dashed white), as service track (lighter
     /// and thinner), or disused (faint, dashed).
-    private enum TrackLook { Main, Service, Disused }
+    private enum TrackLook { Main, Branch, Service, Disused }
     private static readonly (Rgba[] Fills, float Width)[] RoadLooks =
     [
         ([Rgba.Hex(0xE892A2), Rgba.Hex(0xF9B29C)], 8f),
@@ -46,7 +46,7 @@ public sealed partial class EditorScreen : Screen
         ([Rgba.Hex(0xFFFFFF)], 5f),
         ([Rgba.Hex(0xFFFFFF)], 3.5f),
     ];
-    private static readonly TrackLook[] TrackLooks = [TrackLook.Main, TrackLook.Main, TrackLook.Service, TrackLook.Service, TrackLook.Service, TrackLook.Disused];
+    private static readonly TrackLook[] TrackLooks = [TrackLook.Main, TrackLook.Branch, TrackLook.Service, TrackLook.Service, TrackLook.Service, TrackLook.Disused];
     private float _osmOpacity = 1f;
     private (float2 Min, float2 Max) _viewport;
 
@@ -244,11 +244,32 @@ public sealed partial class EditorScreen : Screen
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
         var half = new float2((width - S(8f)) * 0.5f, 0f);
-        if (Segment("Select", !_removeMode, half, PickedEdge))
+        if (Segment("Select", !_removeMode, half, FineEdge))
             SetRemoveMode(false);
         ImGui.SameLine();
+        // (Deselect again, with cells marked: they're deselected, as Delete does.)
         if (Segment("Deselect", _removeMode, half, RemoveEdge))
+        {
+            if (_removeMode)
+                DeselectMarked();
             SetRemoveMode(true);
+        }
+
+        // Auto works out each cell's detail from its track; Custom makes what's selected 1 m or 10 m.
+        Section("Detail");
+        if (Segment("Auto", !_customDetail, half, AutoEdge))
+            _customDetail = false;
+        ImGui.SameLine();
+        if (Segment("Custom", _customDetail, half, AutoEdge))
+            _customDetail = true;
+        if (_customDetail)
+        {
+            if (Segment("1 m", _customAs == Detail.Fine, half, FineEdge))
+                _customAs = Detail.Fine;
+            ImGui.SameLine();
+            if (Segment("10 m", _customAs == Detail.Coarse, half, CoarseEdge))
+                _customAs = Detail.Coarse;
+        }
 
         Section("Roads");
         Checkboxes("##roads", RoadKinds, _roads, (list, min, max, i) => RoadSample(list, min, max, RoadLooks[i]));
@@ -258,7 +279,7 @@ public sealed partial class EditorScreen : Screen
         ImGui.Dummy(new float2(0f, S(6f)));
         ImGui.Separator();
         ImGui.Dummy(new float2(0f, S(2f)));
-        ImGui.TextColored(TextDim.Float4, _picked.Count == 1 ? "1 cell selected" : $"{_picked.Count:N0} cells selected");
+        ImGui.TextColored(TextDim.Float4, SelectedText());
 
         var full = new float2(width, 0f);
         ImGui.BeginDisabled(_picked.Count == 0);
@@ -279,25 +300,47 @@ public sealed partial class EditorScreen : Screen
         ImGui.End();
     }
 
-    /// A rough guess at what a cell takes to download, for the size on Download selected: its 10 m terrain everywhere (16-bit, 205
-    /// samples a side), OpenStreetMap's ways of each kind ticked, and the 1 m terrain along them (16-bit, compressed to about half), each
-    /// kind covering about so much of a cell with its corridor. Averages for cells along rail corridors; a city's local streets weigh far
-    /// more, open country less.
+    /// A rough guess at what a cell takes to download, for the size on Download selected: its terrain (at 10 m, 16-bit, 205 samples a side;
+    /// at 1 m, 16-bit, 2049 a side, compressed to about half) and OpenStreetMap's ways of each kind ticked (averages for cells along rail
+    /// corridors: a city's local streets weigh far more, open country less).
     private const double TerrainBytes = 205.0 * 205.0 * 2.0;
-    private const double FineBytes = 2048.0 * 2048.0 * 2.0 * 0.5;
+    private const double FineBytes = 2049.0 * 2049.0 * 2.0 * 0.5;
     private static readonly (double Osm, double Fine)[] RoadWeights = [(6e3, 0.04), (8e3, 0.05), (15e3, 0.08), (60e3, 0.25), (30e3, 0.10)];
     private static readonly (double Osm, double Fine)[] TrackWeights = [(4e3, 0.12), (3e3, 0.08), (3e3, 0.05), (8e3, 0.06), (5e3, 0.04), (2e3, 0.03)];
 
+    /// What's selected would take: a 1 m cell its whole 1 m terrain and its roads and track; a 10 m cell its 10 m terrain and its track
+    /// (roads come only with 1 m cells); a cell Auto hasn't worked out yet, as a 1 m one (the most it can take).
     private double EstimatedBytes()
     {
-        var (osm, fine) = (0.0, 0.0);
+        var (roads, track) = (0.0, 0.0);
         for (var i = 0; i < _roads.Length; i++)
             if (_roads[i])
-                (osm, fine) = (osm + RoadWeights[i].Osm, fine + RoadWeights[i].Fine);
+                roads += RoadWeights[i].Osm;
         for (var i = 0; i < _track.Length; i++)
             if (_track[i])
-                (osm, fine) = (osm + TrackWeights[i].Osm, fine + TrackWeights[i].Fine);
-        return _picked.Count * (TerrainBytes + osm + Math.Min(fine, 1.0) * FineBytes);
+                track += TrackWeights[i].Osm;
+        var total = 0.0;
+        foreach (var detail in _picked.Values)
+            total += detail == Detail.Coarse ? TerrainBytes + track : FineBytes + roads + track;
+        return total;
+    }
+
+    /// How many cells are selected, and how many at each detail.
+    private string SelectedText()
+    {
+        if (_picked.Count == 0)
+            return $"0 / {MostSelected} cells";
+        var (fine, coarse, auto) = (0, 0, 0);
+        foreach (var detail in _picked.Values)
+            _ = detail switch { Detail.Fine => fine++, Detail.Coarse => coarse++, _ => auto++ };
+        var parts = new List<string> { $"{_picked.Count} / {MostSelected} cells" };
+        if (fine > 0)
+            parts.Add($"{fine:N0} at 1 m");
+        if (coarse > 0)
+            parts.Add($"{coarse:N0} at 10 m");
+        if (auto > 0)
+            parts.Add($"{auto:N0} auto");
+        return string.Join("  ·  ", parts);
     }
 
     /// A number of bytes as KB, MB or GB.
@@ -413,14 +456,15 @@ public sealed partial class EditorScreen : Screen
         list.AddLine(middle, to, look.Fills[1], width);
     }
 
-    /// Track as OpenStreetMap draws it: main line dark grey dashed with white, service track a lighter, thinner grey, disused a faint dash.
+    /// Track as OpenStreetMap draws it, dashed with white: main line near black, branch line grey; service track a lighter, thinner grey,
+    /// disused a faint dash.
     private static void TrackSample(ImDrawListPtr list, float2 from, float2 to, TrackLook look)
     {
         var dash = S(6f);
         switch (look)
         {
-            case TrackLook.Main:
-                list.AddLine(from, to, Rgba.Hex(0x707070), S(6f));
+            case TrackLook.Main or TrackLook.Branch:
+                list.AddLine(from, to, look == TrackLook.Main ? Rgba.Hex(0x2E2E2E) : Rgba.Hex(0x707070), S(6f));
                 for (var x = from.X + dash * 0.5f; x < to.X - dash * 0.5f; x += dash * 2f)
                     list.AddLine(new float2(x, from.Y), new float2(x + dash, from.Y), Rgba.Hex(0xFFFFFF), S(2f));
                 break;

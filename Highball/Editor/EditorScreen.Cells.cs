@@ -9,15 +9,22 @@ namespace Highball.Editor;
 /// selected; deselecting, the selected ones among them are marked, and Delete deselects the marked cells.
 public sealed partial class EditorScreen
 {
-    /// How the cells are drawn: the grid's lines, the cells picked in green, those marked for removal in red, the block being dragged in the
-    /// grid's blue (red while removing); each see-through, with a solid edge.
+    /// How the cells are drawn: the grid's lines; cells selected at 1 m in green, at 10 m in blue, and (Auto) not worked out yet in grey;
+    /// those marked to be deselected in red; the block being dragged in white (red while deselecting); each see-through, with a solid edge.
     private static readonly Rgba GridLine = Rgba.Hex(0x2F5D8C, 0.45f);
-    private static readonly Rgba PickedFill = Rgba.Hex(0x2FB36B, 0.30f);
-    private static readonly Rgba PickedEdge = Rgba.Hex(0x2FB36B, 0.95f);
+    private static readonly Rgba FineFill = Rgba.Hex(0x2FB36B, 0.30f);
+    private static readonly Rgba FineEdge = Rgba.Hex(0x2FB36B, 0.95f);
+    private static readonly Rgba CoarseFill = Rgba.Hex(0x3B82C4, 0.30f);
+    private static readonly Rgba CoarseEdge = Rgba.Hex(0x3B82C4, 0.95f);
+    private static readonly Rgba AutoFill = Rgba.Hex(0x5E6673, 0.38f);
+    private static readonly Rgba AutoEdge = Rgba.Hex(0x7D8593, 0.95f);
     private static readonly Rgba RemoveFill = Rgba.Hex(0xE5484D, 0.32f);
     private static readonly Rgba RemoveEdge = Rgba.Hex(0xE5484D, 0.95f);
-    private static readonly Rgba AreaFill = Rgba.Hex(0x3B82C4, 0.14f);
-    private static readonly Rgba AreaEdge = Rgba.Hex(0x3B82C4, 0.95f);
+    private static readonly Rgba AreaFill = Rgba.Hex(0xFFFFFF, 0.12f);
+    private static readonly Rgba AreaEdge = Rgba.Hex(0xFFFFFF, 0.9f);
+
+    /// What a selected cell's terrain comes at: worked out from the track in it (Auto: 1 m with track, 10 m round it), or chosen.
+    private enum Detail { Auto, Fine, Coarse }
 
     /// The grid's drawn (with the Cells tool open) once a cell's at least this many pixels across; picking works only then too.
     private const float GridShownAt = 6f;
@@ -25,10 +32,15 @@ public sealed partial class EditorScreen
     /// How far the pointer may move during a click and still be a click (pixels), not a drag.
     private const float ClickSlop = 4f;
 
-    /// The most cells one area can pick (a drag at the edge of the grid's zooms covers a great many).
-    private const int MostPerArea = 50000;
+    /// The most cells selected at once, so a selection always downloads and builds quickly (Auto's padding counts too, once it's worked
+    /// out). A block that won't fit in what's left isn't selected at all, not cut short.
+    public const int MostSelected = 64;
 
-    private readonly HashSet<Cell> _picked = [];
+    private readonly Dictionary<Cell, Detail> _picked = [];
+
+    /// Auto: what's selected is worked out from the track in it; Custom: Select makes cells what's chosen (1 m or 10 m).
+    private bool _customDetail;
+    private Detail _customAs = Detail.Fine;
     private readonly HashSet<Cell> _removing = [];
     private float2? _dragFrom;
 
@@ -59,14 +71,21 @@ public sealed partial class EditorScreen
         draw.PushClipRect(min, max, true);
         if (_showCells && CellPixels >= GridShownAt)
             DrawGrid(draw);
-        foreach (var cell in _picked)
+        foreach (var (cell, detail) in _picked)
         {
-            var removing = _removing.Contains(cell);
-            DrawCell(draw, cell, removing ? RemoveFill : PickedFill, removing ? RemoveEdge : PickedEdge);
+            if (_removing.Contains(cell))
+                DrawCell(draw, cell, RemoveFill, RemoveEdge);
+            else
+                DrawCell(draw, cell, detail switch { Detail.Fine => FineFill, Detail.Coarse => CoarseFill, _ => AutoFill },
+                    detail switch { Detail.Fine => FineEdge, Detail.Coarse => CoarseEdge, _ => AutoEdge });
         }
 
         if (_dragFrom is { } from && Dragged(from))
-            DrawArea(draw, Block(from, ImGui.GetIO().MousePos), _removeMode ? RemoveFill : AreaFill, _removeMode ? RemoveEdge : AreaEdge);
+        {
+            var block = Block(from, ImGui.GetIO().MousePos);
+            var red = _removeMode || !Fits(block);
+            DrawArea(draw, block, red ? RemoveFill : AreaFill, red ? RemoveEdge : AreaEdge);
+        }
 
         draw.PopClipRect();
     }
@@ -183,27 +202,49 @@ public sealed partial class EditorScreen
             _dragFrom = null;
         }
 
-        if (_showCells && _removing.Count > 0 && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && !io.WantTextInput)
-        {
-            _picked.ExceptWith(_removing);
-            _removing.Clear();
-        }
+        if (_showCells && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && !io.WantTextInput)
+            DeselectMarked();
     }
 
-    /// A block of cells selected, or (deselecting) the selected ones in it marked.
+    /// The cells marked to be deselected, deselected.
+    private void DeselectMarked()
+    {
+        foreach (var cell in _removing)
+            _picked.Remove(cell);
+        _removing.Clear();
+    }
+
+    /// Whether a block's cells not selected yet fit in what's left of MostSelected.
+    private bool Fits((int I0, int I1, int J0, int J1) block)
+    {
+        var (width, height) = ((long)block.I1 - block.I0 + 1, (long)block.J1 - block.J0 + 1);
+        if (width * height > MostSelected)
+            return false;
+        var added = 0;
+        for (var i = block.I0; i <= block.I1; i++)
+            for (var j = block.J0; j <= block.J1; j++)
+                if (!_picked.ContainsKey(new Cell(i, j)))
+                    added++;
+        return _picked.Count + added <= MostSelected;
+    }
+
+    /// A block of cells selected (all of it, if it fits in what's left of MostSelected; none of it if it doesn't), or (deselecting) the
+    /// selected ones in it marked.
     private void Take((int I0, int I1, int J0, int J1) block)
     {
-        var count = 0;
+        if (!_removeMode && !Fits(block))
+            return;
+        var (width, height) = ((long)block.I1 - block.I0 + 1, (long)block.J1 - block.J0 + 1);
+        if (width * height > 1_000_000)
+            return;
         for (var i = block.I0; i <= block.I1; i++)
             for (var j = block.J0; j <= block.J1; j++)
             {
                 var cell = new Cell(i, j);
                 if (!_removeMode)
-                    _picked.Add(cell);
-                else if (_picked.Contains(cell))
+                    _picked[cell] = _customDetail ? _customAs : Detail.Auto;
+                else if (_picked.ContainsKey(cell))
                     _removing.Add(cell);
-                if (++count >= MostPerArea)
-                    return;
             }
     }
 }
