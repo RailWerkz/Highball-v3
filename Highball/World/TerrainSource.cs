@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.IO.Compression;
 using Highball.Editor;
 using RailWerkz.Core.Logging;
@@ -325,6 +325,16 @@ public sealed class TerrainSource
         var top = c[z0 * cs + x0] + (c[z0 * cs + x0 + 1] - c[z0 * cs + x0]) * tx;
         var bottom = c[(z0 + 1) * cs + x0] + (c[(z0 + 1) * cs + x0 + 1] - c[(z0 + 1) * cs + x0]) * tx;
         height = top + (bottom - top) * tz;
+        return true;
+    }
+
+    /// The ground height under a point in world metres (x east, z south), interpolated; false outside the tiles.
+    public bool TryHeightAt(double x, double z, out float height)
+    {
+        height = 0f;
+        if (!TryHeight((int)Math.Floor(x / Spacing), (int)Math.Floor(z / Spacing), out _))
+            return false;
+        height = HeightAt(x, z);
         return true;
     }
 

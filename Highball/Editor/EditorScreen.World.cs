@@ -10,7 +10,7 @@ namespace Highball.Editor;
 /// The viewport in 3D: the downloaded tiles' ground as the game draws it (World.Terrain under World.WorldRenderer's sky, sun,
 /// shadows and post), flown as v2's Route Builder flew it: hold the right button over the viewport to look round, W, A, S and D
 /// to move, Q and E to sink and climb, Shift to go four times as fast, and the wheel sets the speed. Switching to 3D puts the camera
-/// over the middle of the map; switching back puts the map's middle under the camera.
+/// over the middle of the map; switching back puts the map's middle under the camera. The switch is over the viewport's top-left corner.
 public sealed partial class EditorScreen
 {
     private bool _world3D;
@@ -22,6 +22,9 @@ public sealed partial class EditorScreen
     private readonly Camera _camera = new() { Pitch = -0.45f };
     private bool _looking;
     private float _flySpeed = 60f;
+
+    /// Whether the camera's kept above the ground as it flies.
+    private bool _keepAboveGround;
     private (int2 At, int2 Size) _worldRect;
 
     private const float MinFlySpeed = 2f, MaxFlySpeed = 2000f, WheelStep = 1.25f;
@@ -29,19 +32,28 @@ public sealed partial class EditorScreen
 
     public override bool CapturesMouse => _world3D && _looking;
 
-    /// The 2D | 3D switch in the middle of the menu bar.
+    /// The 2D | 3D switch, over the viewport's top-left corner: the two halves on a small panel of their own.
     private void DrawViewSwitch()
     {
-        var width = S(64f);
-        var gap = S(4f);
-        ImGui.SetCursorPosX((ImGui.GetWindowWidth() - (width * 2f + gap)) * 0.5f);
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(3f)));
-        if (Segment("2D", !_world3D, new float2(width, 0f), Accent) && _world3D)
+        var (button, gap, pad) = (new float2(S(52f), S(24f)), S(4f), S(4f));
+        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(12f)), ImGuiCond.Always);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(pad, pad));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(6f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, 0f));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(8f), 0f));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, Panel.Float4);
+        ImGui.PushStyleColor(ImGuiCol.Border, Edge.Float4);
+        ImGui.Begin("##viewswitch", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
+                                    ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav);
+        if (Segment("2D", !_world3D, button, Accent) && _world3D)
             SetWorld3D(false);
-        ImGui.SameLine(0f, gap);
-        if (Segment("3D", _world3D, new float2(width, 0f), Accent) && !_world3D)
+        ImGui.SameLine();
+        if (Segment("3D", _world3D, button, Accent) && !_world3D)
             SetWorld3D(true);
-        ImGui.PopStyleVar();
+        ImGui.End();
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar(5);
     }
 
     private void SetWorld3D(bool on)
@@ -53,8 +65,7 @@ public sealed partial class EditorScreen
             // The map's middle under the camera.
             if (_terrain is { } t)
             {
-                var o = t.Source.Origin;
-                var (lat, lon) = Tiles.Inverse(o.I * Tiles.Size + _camera.X, o.J * Tiles.Size - _camera.Z);
+                var (lat, lon) = ToLatLon(t.Source, _camera.X, _camera.Z);
                 (_x, _y) = (MapX(lon), MapY(lat));
             }
 
@@ -79,9 +90,7 @@ public sealed partial class EditorScreen
     /// The camera over the map's middle, StartHeight above the ground there, looking north and down.
     private void PlaceCamera(TerrainSource source)
     {
-        var (x, y) = Tiles.Forward(Lat(_y), Lon(_x));
-        var o = source.Origin;
-        (_camera.X, _camera.Z) = (x - o.I * Tiles.Size, -(y - o.J * Tiles.Size));
+        (_camera.X, _camera.Z) = ToWorld(source, Lat(_y), Lon(_x));
         _camera.Y = source.HeightAt(_camera.X, _camera.Z) + StartHeight;
         (_camera.Yaw, _camera.Pitch) = (0f, -0.45f);
     }
@@ -117,7 +126,8 @@ public sealed partial class EditorScreen
     }
 
     /// Flown as v2's Route Builder: the right button held (started over the viewport) looks round, the keys move, the wheel (over
-    /// the viewport) sets the speed. It stays above the ground.
+    /// the viewport) sets the speed. It goes through the ground unless _keepAboveGround says otherwise; the ground under the pointer
+    /// is found for the status bar.
     private void Fly(float2 origin, float2 size, TerrainSource source)
     {
         var io = ImGui.GetIO();
@@ -157,7 +167,66 @@ public sealed partial class EditorScreen
             }
         }
 
-        _camera.Y = Math.Max(_camera.Y, source.HeightAt(_camera.X, _camera.Z) + 1.8);
+        if (_keepAboveGround)
+            _camera.Y = Math.Max(_camera.Y, source.HeightAt(_camera.X, _camera.Z) + 1.8);
+
+        if (over && Pick(mouse, origin, size, source) is { } ground)
+        {
+            var (lat, lon) = ToLatLon(source, ground.X, ground.Z);
+            _lastPointer = (lat, lon, (float)ground.Y);
+        }
+    }
+
+    /// Where the ray from the camera through a point of the viewport first meets the ground (world metres), if it does within
+    /// PickReach: marched out in steps growing with the distance, then narrowed down between the last step above and the first below.
+    private (double X, double Y, double Z)? Pick(float2 at, float2 origin, float2 size, TerrainSource source)
+    {
+        const double PickReach = 40000.0;
+        var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
+        var (u, v) = ((at.X - origin.X) / size.X * 2f - 1f, 1f - (at.Y - origin.Y) / size.Y * 2f);
+        var d = _camera.Forward + _camera.Right * (u * tanY * size.X / size.Y) + _camera.Up * (v * tanY);
+        var length = MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
+        var (dx, dy, dz) = (d.X / (double)length, d.Y / (double)length, d.Z / (double)length);
+
+        bool Below(double t, out float ground)
+        {
+            var (x, z) = (_camera.X + dx * t, _camera.Z + dz * t);
+            return source.TryHeightAt(x, z, out ground) && _camera.Y + dy * t <= ground;
+        }
+
+        var (near, t) = (0.0, 0.5);
+        while (t < PickReach)
+        {
+            if (Below(t, out _))
+            {
+                for (var k = 0; k < 24; k++)
+                {
+                    var mid = (near + t) * 0.5;
+                    if (Below(mid, out _))
+                        t = mid;
+                    else
+                        near = mid;
+                }
+
+                var (x, z) = (_camera.X + dx * t, _camera.Z + dz * t);
+                return (x, source.HeightAt(x, z), z);
+            }
+
+            near = t;
+            t += Math.Max(0.5, t * 0.01);
+        }
+
+        return null;
+    }
+
+    /// A place in the world (metres from the source's origin, x east, z south) as latitude and longitude, and back.
+    private static (double Lat, double Lon) ToLatLon(TerrainSource source, double x, double z) =>
+        Tiles.Inverse(source.Origin.I * Tiles.Size + x, source.Origin.J * Tiles.Size - z);
+
+    private static (double X, double Z) ToWorld(TerrainSource source, double lat, double lon)
+    {
+        var (x, y) = Tiles.Forward(lat, lon);
+        return (x - source.Origin.I * Tiles.Size, -(y - source.Origin.J * Tiles.Size));
     }
 
     public override void RenderWorld(CommandBuffer cmd)

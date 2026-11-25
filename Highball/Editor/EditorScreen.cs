@@ -104,6 +104,7 @@ public sealed partial class EditorScreen : Screen
         DrawRail(top, size.Y - top - StatusHeight);
         DrawDockSpace(new float2(RailWidth, top), new float2(size.X - RailWidth, size.Y - top - StatusHeight));
         DrawViewport(draw);
+        DrawViewSwitch();
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
@@ -173,7 +174,11 @@ public sealed partial class EditorScreen : Screen
             ImGui.EndMenu();
         }
 
-        DrawViewSwitch();
+        // (A hairline along its bottom, so it doesn't run into the tools and panels under it.)
+        var list = ImGui.GetWindowDrawList();
+        list.PushClipRect(new float2(0f, 0f), ImGui.GetIO().DisplaySize, false);
+        list.AddLine(new float2(0f, height - 0.5f), new float2(ImGui.GetIO().DisplaySize.X, height - 0.5f), Edge, 1f);
+        list.PopClipRect();
         ImGui.EndMainMenuBar();
         ImGui.PopStyleVar(4);
         return height;
@@ -247,7 +252,7 @@ public sealed partial class EditorScreen : Screen
     private void DrawTilesWindow()
     {
         var width = S(340f);
-        ImGui.SetNextWindowPos(new float2(RailWidth + S(12f), S(60f)), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(56f)), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
         var open = ImGui.Begin("Tiles", ref _showTiles, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
@@ -535,7 +540,7 @@ public sealed partial class EditorScreen : Screen
     private void DrawLayers()
     {
         var width = S(350f);
-        ImGui.SetNextWindowPos(new float2(RailWidth + S(12f), S(60f)), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(56f)), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
         var open = ImGui.Begin("Layers", ref _showLayers, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
@@ -800,8 +805,9 @@ public sealed partial class EditorScreen : Screen
         ImGui.End();
     }
 
-    /// The status bar: where the pointer is (or was last, over the map) on the left; the zoom, and what a frame costs the CPU and the GPU,
-    /// on the right; each its own segment, a divider between, the text centred up and down.
+    /// The status bar: where the pointer is (or was last) on the map or the ground, and how high the ground is there where that's known,
+    /// then the map's zoom (in 2D), on the left; frames a second, and what a frame costs the CPU and the GPU, on the right; each its own
+    /// segment, a divider between, the text centred up and down.
     private void DrawStatus(float2 size)
     {
         var top = size.Y - StatusHeight;
@@ -820,19 +826,27 @@ public sealed partial class EditorScreen : Screen
         var (pad, gap) = (S(12f), S(12f));
         void Divider(float x) => list.AddLine(new float2(x, top + StatusHeight * 0.22f), new float2(x, top + StatusHeight * 0.78f), Edge, 1f);
 
+        var leftParts = new List<string>();
         if (_lastPointer is { } at)
         {
-            var left = pad;
-            foreach (var part in (string[])[string.Create(c, $"Lat: {at.Lat:0.00000}"), string.Create(c, $"Lon: {at.Lon:0.00000}")])
-            {
-                Canvas.Text(list, Mono, fontSize, new float2(left, textY), TextDim, part);
-                left += Canvas.TextSize(Mono, fontSize, part).X + gap;
-                Divider(left);
-                left += gap;
-            }
+            leftParts.Add(string.Create(c, $"Lat: {at.Lat:0.00000}"));
+            leftParts.Add(string.Create(c, $"Lon: {at.Lon:0.00000}"));
+            if (at.Alt is { } alt)
+                leftParts.Add(string.Create(c, $"Alt: {alt:0.0} m"));
         }
 
-        string[] right = [string.Create(c, $"Zoom {_zoom:0.0}"), string.Create(c, $"CPU {Game.Instance.CpuMs:0.0} ms"), string.Create(c, $"GPU {Game.Instance.GpuMs:0.0} ms")];
+        if (!_world3D)
+            leftParts.Add(string.Create(c, $"Zoom {_zoom:0.0}"));
+        var left = pad;
+        foreach (var part in leftParts)
+        {
+            Canvas.Text(list, Mono, fontSize, new float2(left, textY), TextDim, part);
+            left += Canvas.TextSize(Mono, fontSize, part).X + gap;
+            Divider(left);
+            left += gap;
+        }
+
+        string[] right = [string.Create(c, $"FPS {ImGui.GetIO().Framerate:0}"), string.Create(c, $"CPU {Game.Instance.CpuMs:0.0} ms"), string.Create(c, $"GPU {Game.Instance.GpuMs:0.0} ms")];
         var x = size.X - pad;
         for (var k = right.Length - 1; k >= 0; k--)
         {
@@ -964,13 +978,24 @@ public sealed partial class EditorScreen : Screen
         TileInput(over);
         _pointer = over ? ((_x + (mouse.X - origin.X - size.X * 0.5) / scale), (_y + (mouse.Y - origin.Y - size.Y * 0.5) / scale)) : null;
         if (PointerOnMap is { } place)
-            _lastPointer = place;
+        {
+            // (Its height too, where the ground's been read for 3D.)
+            float? alt = null;
+            if (_terrain is { } terrain)
+            {
+                var (wx, wz) = ToWorld(terrain.Source, place.Lat, place.Lon);
+                if (terrain.Source.TryHeightAt(wx, wz, out var h))
+                    alt = h;
+            }
+
+            _lastPointer = (place.Lat, place.Lon, alt);
+        }
     }
 
     private (double X, double Y)? _pointer;
 
     /// Where the pointer was last over the map.
-    private (double Lat, double Lon)? _lastPointer;
+    private (double Lat, double Lon, float? Alt)? _lastPointer;
 
     /// Where the pointer is on the map, if it's over the viewport.
     private (double Lat, double Lon)? PointerOnMap => _pointer is { } p ? (Lat(p.Y), Lon(p.X)) : null;
