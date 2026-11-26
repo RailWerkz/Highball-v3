@@ -86,11 +86,13 @@ public sealed partial class EditorScreen : Screen
         LoadTrack();
         _downloaded = TileFiles.Downloaded();
         (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
+        LoadView();
     }
 
     public override void Exit()
     {
         UseEditor(false);
+        SaveView(wait: true);
         _download?.Cancel();
         DisposeWorld();
         try
@@ -151,6 +153,7 @@ public sealed partial class EditorScreen : Screen
         PollDownload();
         if (_tool == Tool.Tiles)
             DrawTilesWindow();
+        UndoKeys();
         if (_tool == Tool.Track)
             DrawTrackWindow();
 
@@ -179,6 +182,15 @@ public sealed partial class EditorScreen : Screen
         {
             if (ImGui.MenuItem("Exit editor", "Esc"))
                 Game.Instance.Pop();
+            ImGui.EndMenu();
+        }
+
+        if (ImGui.BeginMenu("Edit"))
+        {
+            if (ImGui.MenuItem("Undo", "Ctrl+Z", false, CanUndo))
+                Undo();
+            if (ImGui.MenuItem("Redo", "Ctrl+Y", false, CanRedo))
+                Redo();
             ImGui.EndMenu();
         }
 

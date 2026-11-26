@@ -51,6 +51,7 @@ public sealed partial class EditorScreen
     /// The 2D | 3D switch, over the viewport's top-left corner: the two halves on a small panel of their own.
     private void DrawViewSwitch()
     {
+        KeepView();
         var (button, gap, pad) = (new float2(S(52f), S(24f)), S(4f), S(4f));
         ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(12f)), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(pad, pad));
@@ -106,6 +107,8 @@ public sealed partial class EditorScreen
     /// The camera over the map's middle, StartHeight above the ground there, looking north and down.
     private void PlaceCamera(TerrainSource source)
     {
+        if (RestoreCamera(source))
+            return;
         (_camera.X, _camera.Z) = ToWorld(source, Lat(_y), Lon(_x));
         _camera.Y = source.HeightAt(_camera.X, _camera.Z) + StartHeight;
         (_camera.Yaw, _camera.Pitch) = (_yawTarget, _pitchTarget) = (0f, -0.45f);
@@ -144,6 +147,12 @@ public sealed partial class EditorScreen
         var mouse = ImGui.GetIO().MousePos;
         TrackInput(!Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y);
         _lighting!.Apply();
+
+        // (How far the world reaches, past however high the camera is: wholly faded into the haze there, and nothing drawn past it.)
+        var above = Math.Max(0.0, _camera.Y - terrain.Source.HeightAt(_camera.X, _camera.Z));
+        _viewLimit = RailWerkz.Core.Settings.Settings.Current.ViewDistance + above;
+        _renderer!.Sky.SetViewLimit((float)_viewLimit);
+        terrain.ViewLimit = _viewLimit;
         terrain.DetailFactor = Quality.TerrainDetail;
         terrain.Update(_camera.X, _camera.Y, _camera.Z);
     }
@@ -222,11 +231,11 @@ public sealed partial class EditorScreen
         var (_, cameraLon) = ToLatLon(source, _camera.X, _camera.Z);
         _heading = _camera.Yaw * 180.0 / Math.PI - Tiles.Convergence(cameraLon);
 
-        (_snapAt, _pointerGround) = (null, null);
+        (_snapAt, _pointerGround, _snapIsEnd) = (null, null, false);
         if (over && Pick(mouse, origin, size, source) is { } ground)
         {
             // (Close enough to a guide, on screen, and it's on the guide.)
-            if (_tool == Tool.Track && _trackPage == TrackPage.Lay && _trackMode != TrackMode.Join && _trackGuides && _renderer is { } renderer &&
+            if (_tool == Tool.Track && _trackPage == TrackPage.Lay && _trackMode != TrackMode.Join && !StraightLocked && _trackGuides && _renderer is { } renderer &&
                 renderer.Guides.Nearest(ground.X, ground.Z, SnapPixels * Along(ground) * 2.0 * tanY / size.Y) is { } snapped &&
                 Project(snapped, origin, size) is { } at)
             {
@@ -250,10 +259,16 @@ public sealed partial class EditorScreen
         return Math.Max((p.X - _camera.X) * f.X + (p.Y - _camera.Y) * f.Y + (p.Z - _camera.Z) * f.Z, 0.01);
     }
 
-    /// Where a place in the world is on screen, in the viewport given, or null if it's behind the camera.
+    /// How far the world reaches from the camera this frame (the View distance setting, past its height above the ground).
+    private double _viewLimit = double.MaxValue;
+
+    /// Where a place in the world is on screen, in the viewport given, or null if it's behind the camera or past the view limit (in
+    /// the haze, where nothing's drawn).
     private float2? Project((double X, double Y, double Z) p, float2 origin, float2 size)
     {
         var (rx, ry, rz) = ((float)(p.X - _camera.X), (float)(p.Y - _camera.Y), (float)(p.Z - _camera.Z));
+        if ((double)rx * rx + (double)ry * ry + (double)rz * rz > _viewLimit * _viewLimit)
+            return null;
         var (f, r, u) = (_camera.Forward, _camera.Right, _camera.Up);
         var along = rx * f.X + ry * f.Y + rz * f.Z;
         if (along <= 0.01f)

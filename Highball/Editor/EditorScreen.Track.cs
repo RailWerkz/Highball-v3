@@ -25,13 +25,23 @@ public sealed partial class EditorScreen
 {
     private enum TrackPage { Lay, Junctions, Edit }
     private enum TrackMode { Straight, Curve, Join }
-    private enum EditMode { Select, Move }
-    private enum Junction { TurnoutLeft, Wye, TurnoutRight, Crossover, DoubleCrossover, Diamond }
+    private enum Junction { Turnout, Wye, Crossover, DoubleCrossover, Diamond }
     private TrackPage _trackPage = TrackPage.Lay;
     private TrackMode _trackMode = TrackMode.Straight;
-    private EditMode _editMode = EditMode.Select;
-    private Junction _junction = Junction.TurnoutLeft;
+
+    /// What was being laid before Join was chosen in the middle of a line, to go back to once the join's laid.
+    private TrackMode _modeBeforeJoin = TrackMode.Straight;
+    private Junction _junction = Junction.Turnout;
     private int _turnoutNumber = 10;
+    private int _diamondAngle = 90;
+    private bool _junctionMirrored;
+
+    /// The junctions in the list, each with its name.
+    private static readonly (Junction Kind, string Name)[] Junctions =
+        [(Junction.Turnout, "Turnout"), (Junction.Wye, "Wye"), (Junction.Crossover, "Crossover"), (Junction.DoubleCrossover, "Double crossover"), (Junction.Diamond, "Diamond")];
+
+    /// A diamond's crossing angles, degrees.
+    private static readonly int[] DiamondAngles = [90, 60, 45, 30, 20, 15];
 
     /// The kinds of track a segment can be, and which new track's laid as.
     private static readonly string[] TrackTypes = ["Main", "Branch", "Siding", "Yard", "Industry"];
@@ -164,7 +174,6 @@ public sealed partial class EditorScreen
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
         var third = new float2((width - S(16f)) / 3f, 0f);
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
         ImGui.BeginDisabled(Laying);
         if (Segment("Lay", _trackPage == TrackPage.Lay, third, Accent))
             _trackPage = TrackPage.Lay;
@@ -179,17 +188,15 @@ public sealed partial class EditorScreen
         switch (_trackPage)
         {
             case TrackPage.Lay:
-                Section("Method");
+                Section("Segment");
                 if (Segment("Straight", _trackMode == TrackMode.Straight, third, Accent))
                     _trackMode = TrackMode.Straight;
                 ImGui.SameLine();
                 if (Segment("Curve", _trackMode == TrackMode.Curve, third, Accent))
                     _trackMode = TrackMode.Curve;
                 ImGui.SameLine();
-                ImGui.BeginDisabled(Laying);
-                if (Segment("Join", _trackMode == TrackMode.Join, third, Accent))
-                    _trackMode = TrackMode.Join;
-                ImGui.EndDisabled();
+                if (Segment("Join", _trackMode == TrackMode.Join, third, Accent) && _trackMode != TrackMode.Join)
+                    (_modeBeforeJoin, _trackMode) = (_trackMode, TrackMode.Join);
 
                 Section("Track type");
                 ImGui.SetNextItemWidth(width);
@@ -212,42 +219,11 @@ public sealed partial class EditorScreen
                 break;
 
             case TrackPage.Edit:
-                Section("Mode");
-                if (Segment("Select", _editMode == EditMode.Select, half, Accent))
-                    _editMode = EditMode.Select;
-                ImGui.SameLine();
-                if (Segment("Move", _editMode == EditMode.Move, half, Accent))
-                    _editMode = EditMode.Move;
+                DrawNodeDetails(width);
                 break;
 
             case TrackPage.Junctions:
-                Section("Turnouts");
-                if (Segment("Left", _junction == Junction.TurnoutLeft, third, Accent))
-                    _junction = Junction.TurnoutLeft;
-                ImGui.SameLine();
-                if (Segment("Wye", _junction == Junction.Wye, third, Accent))
-                    _junction = Junction.Wye;
-                ImGui.SameLine();
-                if (Segment("Right", _junction == Junction.TurnoutRight, third, Accent))
-                    _junction = Junction.TurnoutRight;
-                ImGui.SetNextItemWidth(width);
-                if (ImGui.BeginCombo("##turnoutnumber", $"No. {_turnoutNumber}"))
-                {
-                    foreach (var number in TurnoutNumbers)
-                        if (ImGui.Selectable($"No. {number}", number == _turnoutNumber))
-                            _turnoutNumber = number;
-                    ImGui.EndCombo();
-                }
-
-                Section("Crossovers");
-                if (Segment("Single", _junction == Junction.Crossover, third, Accent))
-                    _junction = Junction.Crossover;
-                ImGui.SameLine();
-                if (Segment("Double", _junction == Junction.DoubleCrossover, third, Accent))
-                    _junction = Junction.DoubleCrossover;
-                ImGui.SameLine();
-                if (Segment("Diamond", _junction == Junction.Diamond, third, Accent))
-                    _junction = Junction.Diamond;
+                DrawJunctionsPage(width);
                 break;
         }
 
@@ -260,12 +236,24 @@ public sealed partial class EditorScreen
     private void TrackInput(bool over)
     {
         var io = ImGui.GetIO();
-        if (_tool != Tool.Track || _trackPage != TrackPage.Lay || !_world3D || _terrain is not { } terrain)
+        if (_tool != Tool.Track || !_world3D || _terrain is not { } terrain)
         {
             _joinEnds.Clear();
+            EndDrag();
             return;
         }
+
         var source = terrain.Source;
+        if (_trackPage != TrackPage.Edit)
+            EndDrag();
+        if (_trackPage != TrackPage.Lay)
+        {
+            _joinEnds.Clear();
+            if (_trackPage == TrackPage.Edit)
+                EditInput(over, source);
+            return;
+        }
+
         if (_trackMode == TrackMode.Join)
         {
             JoinInput(over, source);
@@ -275,25 +263,16 @@ public sealed partial class EditorScreen
         _joinEnds.Clear();
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
             FinishLine(source);
-        if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
-            ClearLine();
+        if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && Laying)
+            DiscardLine();
 
-        // (Backspace takes the last point off: the last part, or with none, the start.)
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Backspace, false) && Laying)
-        {
-            if (_laying.Count > 0)
-            {
-                _laying.RemoveAt(_laying.Count - 1);
-                _layingTo.RemoveAt(_layingTo.Count - 1);
-            }
-            else
-                ClearLine();
-        }
+            BackOne();
 
         // (Near a free end of the track laid, the pointer's on it, as Join marks them, over any guide.)
         TrackNode? end = null;
         var (min, max) = _viewport;
-        if (over)
+        if (over && !StraightLocked)
         {
             end = EndUnderPointer(io.MousePos, source, min, max - min);
             if (end is { } e)
@@ -301,6 +280,7 @@ public sealed partial class EditorScreen
                 var (wx, wz) = FromRoute(source, (e.X, e.Z));
                 _pointerGround = (wx, source.HeightAt(wx, wz), wz);
                 _snapAt = Project(Ground(source, (e.X, e.Z)), min, max - min);
+                _snapIsEnd = true;
             }
         }
 
@@ -321,6 +301,35 @@ public sealed partial class EditorScreen
         }
     }
 
+    /// The line being laid thrown away, as a change, so it can be had back.
+    private void DiscardLine()
+    {
+        if (_laying.Count > 0)
+        {
+            BeginChange();
+            _change!.Discarded = (_layStart!.Value, [.. _laying], _layFrom, [.. _layingTo]);
+            EndChange();
+        }
+
+        ClearLine();
+    }
+
+    /// Whether the line being laid is going straight on a way already: then a straight only carries on along that line (the pointer
+    /// taken to the nearest place on it ahead), and nothing's snapped to, so there's no kink.
+    private bool StraightLocked => Laying && _trackMode == TrackMode.Straight && LineEnd().Direction is not null;
+
+    /// The last point of the line being laid taken off: its last part, or with none, its start.
+    private void BackOne()
+    {
+        if (_laying.Count > 0)
+        {
+            _laying.RemoveAt(_laying.Count - 1);
+            _layingTo.RemoveAt(_layingTo.Count - 1);
+        }
+        else
+            ClearLine();
+    }
+
     private void ClearLine()
     {
         (_layStart, _layFrom) = (null, null);
@@ -330,19 +339,40 @@ public sealed partial class EditorScreen
 
     /// Joining: a click on a free end picks it (two at most, not the same twice), Enter lays the join, Backspace takes the last end
     /// picked off, Delete both.
+    /// In the middle of a line, its end is the first end: a click picks the one to join it to, Enter lays the join and finishes the line
+    /// there (with none picked, just finishes it), Backspace takes the end picked off (or with none, the line's last point), Delete lets
+    /// it go (or with none, throws the line away).
     private void JoinInput(bool over, TerrainSource source)
     {
         var io = ImGui.GetIO();
-        if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
-            AcceptJoin(source);
-        if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
-            _joinEnds.Clear();
-        if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Backspace, false) && _joinEnds.Count > 0)
-            _joinEnds.RemoveAt(_joinEnds.Count - 1);
+        var typing = io.WantTextInput;
         // (Ends that aren't free any more since they were picked aren't kept.)
         _joinEnds.RemoveAll(e => !IsFreeEnd(e));
+        if (!typing && (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
+        {
+            if (Laying && _joinEnds.Count == 0)
+                FinishLine(source);
+            else
+                AcceptJoin(source);
+        }
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _joinEnds.Count >= 2)
+        if (!typing && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
+        {
+            if (_joinEnds.Count > 0 || !Laying)
+                _joinEnds.Clear();
+            else
+                DiscardLine();
+        }
+
+        if (!typing && ImGui.IsKeyPressed(ImGuiKey.Backspace, false))
+        {
+            if (_joinEnds.Count > 0)
+                _joinEnds.RemoveAt(_joinEnds.Count - 1);
+            else if (Laying)
+                BackOne();
+        }
+
+        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _joinEnds.Count >= (Laying ? 1 : 2))
             return;
         var (min, max) = _viewport;
         if (EndUnderPointer(io.MousePos, source, min, max - min) is { } end && !_joinEnds.Contains(end))
@@ -360,9 +390,14 @@ public sealed partial class EditorScreen
         var (from, direction) = LineEnd();
         if ((to.X - from.X) * (to.X - from.X) + (to.Z - from.Z) * (to.Z - from.Z) < 0.25)
             return null;
-        if (_trackMode != TrackMode.Curve || direction is not { } t)
+        if (direction is not { } t)
             return Part.Straight(from, to);
-        return CurveTo(from, t, to);
+        if (_trackMode == TrackMode.Curve)
+            return CurveTo(from, t, to);
+
+        // (Straight on along the way it's going: as far as the pointer is ahead.)
+        var ahead = (to.X - from.X) * t.X + (to.Z - from.Z) * t.Z;
+        return ahead < 0.5 ? null : Part.Straight(from, (from.X + t.X * ahead, from.Z + t.Z * ahead));
     }
 
     /// The curve leaving a place along a way (a unit vector) and bending round towards a point: the circle through both at the
@@ -400,7 +435,9 @@ public sealed partial class EditorScreen
         {
             var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
             var to = _layingTo[^1] is { } t && IsFreeEnd(t) ? t : null;
-            LayChain(source, _laying.SelectMany(SplitAtTiles).ToList(), from, to);
+            BeginChange();
+            LayChain(source, [.. _laying], from, to, _trackType);
+            EndChange();
         }
 
         ClearLine();
@@ -443,6 +480,15 @@ public sealed partial class EditorScreen
     /// into its track.
     private List<Part>? JoinParts()
     {
+        // (In the middle of a line, from its end, the way it's going, if it's going a way yet.)
+        if (Laying)
+        {
+            if (_joinEnds.Count < 1 || LineEnd() is not (var at, { } way))
+                return null;
+            var (to, back) = EndOf(_joinEnds[0]);
+            return Biarc(at, way, to, (-back.X, -back.Z));
+        }
+
         if (_joinEnds.Count < 2)
             return null;
         var (p1, t1) = EndOf(_joinEnds[0]);
@@ -503,7 +549,22 @@ public sealed partial class EditorScreen
     {
         if (JoinParts() is not { } join)
             return;
-        LayChain(source, join.SelectMany(SplitAtTiles).ToList(), _joinEnds[0], _joinEnds[1]);
+        if (Laying)
+        {
+            // (The line and the join laid as one, from where the line started to the end picked; then back to what was being laid.)
+            var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
+            BeginChange();
+            LayChain(source, [.. _laying, .. join], from, _joinEnds[0], _trackType, [.. _laying.Select(_ => false), true, false]);
+            EndChange();
+            ClearLine();
+            _joinEnds.Clear();
+            _trackMode = _modeBeforeJoin;
+            return;
+        }
+
+        BeginChange();
+        LayChain(source, join, _joinEnds[0], _joinEnds[1], _trackType, [true, false]);
+        EndChange();
         _joinEnds.Clear();
     }
 
@@ -562,13 +623,28 @@ public sealed partial class EditorScreen
             lit.UnionWith(Connected(end));
         foreach (var segment in _segments.Values)
         {
-            var isLit = lit.Contains(segment);
+            if (_dragHidden.Contains(segment))
+                continue;
+            var isLit = lit.Contains(segment) || (_selectedRun?.Contains(segment) ?? false);
             DrawPart(draw, source, segment.Part, origin, size, isLit ? Rgba.White : Accent, S(isLit ? 4f : 3f));
         }
 
+        var editing = _tool == Tool.Track && _trackPage == TrackPage.Edit;
         foreach (var node in _nodes.Values)
-            if (Project(Ground(source, (node.X, node.Z)), origin, size) is { } at)
-                draw.AddCircleFilled(at, S(2.5f), node.Segments.Any(lit.Contains) ? Rgba.White : Accent);
+        {
+            if ((_dragHidden.Count > 0 && node.Segments.All(_dragHidden.Contains)) || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
+                continue;
+            // (In Edit, a node not to be edited is a red square with a dark edge, so it reads against the track and the ground.)
+            if (editing && node.Split)
+            {
+                var half = S(4f);
+                draw.AddRectFilled(at - new float2(half + 1f, half + 1f), at + new float2(half + 1f, half + 1f), Rgba.Hex(0x101114, 0.85f), S(1.5f));
+                draw.AddRectFilled(at - new float2(half, half), at + new float2(half, half), SplitColor, S(1f));
+                continue;
+            }
+
+            draw.AddCircleFilled(at, S(2.5f), node.Segments.Any(lit.Contains) ? Rgba.White : editing ? NodeColor : Accent);
+        }
 
         if (_tool == Tool.Track && _trackPage == TrackPage.Lay)
         {
@@ -580,15 +656,18 @@ public sealed partial class EditorScreen
                     continue;
                 var ring = S(node == hovered ? 11f : 9f);
                 if (_joinEnds.Contains(node))
-                    draw.AddCircleFilled(at, ring, Accent.WithAlpha(0.35f));
-                draw.AddCircle(at, ring, Rgba.White, 0, S(2f));
-                draw.AddCircleFilled(at, S(4f), Accent);
+                    draw.AddCircleFilled(at, ring, EndColor.WithAlpha(0.35f));
+                draw.AddCircle(at, ring, EndColor, 0, S(2f));
+                draw.AddCircleFilled(at, S(4f), EndColor);
             }
 
             if (_trackMode == TrackMode.Join && JoinParts() is { } join)
                 foreach (var part in join)
                     DrawPart(draw, source, part, origin, size, Rgba.Hex(0xB4B6BA, 0.85f), S(3f));
         }
+
+        if (_tool == Tool.Track && _trackPage == TrackPage.Edit)
+            DrawEdit(draw, source, origin, size);
 
         _preview = null;
         if (_layStart is not { } start)
@@ -613,6 +692,161 @@ public sealed partial class EditorScreen
             var at = label + new float2(S(16f), -S(22f));
             Canvas.Text(draw, Mono, S(12f), at + new float2(1f, 1f), Rgba.Hex(0x000000, 0.6f), text);
             Canvas.Text(draw, Mono, S(12f), at, Rgba.White, text);
+        }
+    }
+
+    /// The Junctions page: a card with the junction chosen drawn as it'll be (its hand, and the angle its number or crossing makes,
+    /// opened out to be seen), the five kinds as tiles in a row, its size as a row of choices (a frog number, or a diamond's angle),
+    /// and Mirrored (for the two that have a hand; there, off, for the rest).
+    private void DrawJunctionsPage(float width)
+    {
+        var list = ImGui.GetWindowDrawList();
+        var handed = _junction is Junction.Turnout or Junction.Crossover;
+        var mirrored = handed && _junctionMirrored;
+        var name = Junctions.First(j => j.Kind == _junction).Name;
+        var size = _junction == Junction.Diamond ? $"{_diamondAngle}°" : $"No. {_turnoutNumber}";
+
+        // (The card.)
+        ImGui.Dummy(new float2(0f, S(2f)));
+        var card = ImGui.GetCursorScreenPos();
+        var cardSize = new float2(width, S(104f));
+        ImGui.Dummy(cardSize);
+        list.AddRectFilled(card, card + cardSize, Rgba.Hex(0x15171B), S(8f));
+        list.AddRect(card, card + cardSize, Edge, S(8f), ImDrawFlags.None, 1f);
+        list.AddText(card + new float2(S(12f), S(10f)), Text, name);
+        var sizeWidth = ImGui.CalcTextSize(size).X;
+        list.AddText(card + new float2(width - S(12f) - sizeWidth, S(10f)), TextDim, size);
+        JunctionPlan(list, _junction, card + new float2(S(24f), S(36f)), card + cardSize - new float2(S(24f), S(14f)), mirrored,
+            _turnoutNumber, _diamondAngle, Text, S(2.5f));
+
+        // (The kinds, as tiles.)
+        Section("Type");
+        var gap = S(6f);
+        var tile = new float2((width - gap * (Junctions.Length - 1)) / Junctions.Length, S(62f));
+        var row = ImGui.GetCursorScreenPos();
+        for (var k = 0; k < Junctions.Length; k++)
+        {
+            var (kind, label) = Junctions[k];
+            var min = row + new float2((tile.X + gap) * k, 0f);
+            ImGui.SetCursorScreenPos(min);
+            if (ImGui.InvisibleButton($"##junction{kind}", tile))
+                _junction = kind;
+            var (on, hovered) = (_junction == kind, ImGui.IsItemHovered());
+            list.AddRectFilled(min, min + tile, on ? Accent.WithAlpha(0.16f) : hovered ? Rgba.Hex(0xFFFFFF, 0.05f) : Rgba.Hex(0x15171B), S(6f));
+            list.AddRect(min, min + tile, on ? Accent : Edge, S(6f), ImDrawFlags.None, on ? S(1.5f) : 1f);
+            JunctionPlan(list, kind, min + new float2(S(9f), S(10f)), min + new float2(tile.X - S(9f), S(36f)), false, 8, 45,
+                on ? Text : TextDim, S(1.75f));
+            var short_ = kind == Junction.DoubleCrossover ? "Double" : label;
+            var labelSize = ImGui.CalcTextSize(short_);
+            list.AddText(new float2(min.X + (tile.X - labelSize.X) * 0.5f, min.Y + tile.Y - labelSize.Y - S(7f)), on ? Text : TextDim, short_);
+        }
+
+        ImGui.SetCursorScreenPos(row + new float2(0f, tile.Y));
+        ImGui.Dummy(new float2(width, 0f));
+
+        // (Its size: every choice in a row.)
+        Section(_junction == Junction.Diamond ? "Angle" : "Number");
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(0f, S(6f)));
+        if (_junction == Junction.Diamond)
+        {
+            var each = new float2((width - S(4f) * (DiamondAngles.Length - 1)) / DiamondAngles.Length, 0f);
+            for (var k = 0; k < DiamondAngles.Length; k++)
+            {
+                if (k > 0)
+                    ImGui.SameLine();
+                if (Segment($"{DiamondAngles[k]}°", DiamondAngles[k] == _diamondAngle, each, Accent))
+                    _diamondAngle = DiamondAngles[k];
+            }
+        }
+        else
+        {
+            var each = new float2((width - S(4f) * (TurnoutNumbers.Length - 1)) / TurnoutNumbers.Length, 0f);
+            for (var k = 0; k < TurnoutNumbers.Length; k++)
+            {
+                if (k > 0)
+                    ImGui.SameLine();
+                if (Segment(TurnoutNumbers[k].ToString(CultureInfo.InvariantCulture), TurnoutNumbers[k] == _turnoutNumber, each, Accent))
+                    _turnoutNumber = TurnoutNumbers[k];
+            }
+        }
+
+        ImGui.PopStyleVar(2);
+
+        ImGui.Dummy(new float2(0f, S(4f)));
+        ImGui.BeginDisabled(!handed);
+        Toggle("##mirrored", "Mirrored", ref mirrored, width);
+        if (handed)
+            _junctionMirrored = mirrored;
+        ImGui.EndDisabled();
+    }
+
+    /// A junction drawn as a plan of its track in a box (screen pixels, so angles come out true): a turnout's straight with its branch
+    /// curving off; a wye's stem splitting both ways; a crossover's two tracks and the track across (both ways for a double); a
+    /// diamond's two tracks crossing at its angle. A frog number's angle is opened out (four times) to be seen; mirrored top to bottom.
+    private static void JunctionPlan(ImDrawListPtr list, Junction kind, float2 min, float2 max, bool mirrored, int number, int angle, Rgba color, float thickness)
+    {
+        var (w, h) = (max.X - min.X, max.Y - min.Y);
+        float2 P(float x, float y) => new(min.X + x, mirrored ? max.Y - y : min.Y + y);
+        void Line(float x0, float y0, float x1, float y1) => list.AddLine(P(x0, y0), P(x1, y1), color, thickness);
+        void Bend(float x0, float y0, float cx, float cy, float x1, float y1)
+        {
+            var last = P(x0, y0);
+            for (var k = 1; k <= 16; k++)
+            {
+                var t = k / 16f;
+                var (a, b) = ((1 - t) * (1 - t), 2 * (1 - t) * t);
+                var next = P(a * x0 + b * cx + t * t * x1, a * y0 + b * cy + t * t * y1);
+                list.AddLine(last, next, color, thickness);
+                last = next;
+            }
+        }
+
+        var slope = MathF.Min(4f / number, 1.2f);
+        switch (kind)
+        {
+            case Junction.Turnout:
+            {
+                var y = h * 0.85f;
+                Line(0f, y, w, y);
+                var (start, bend) = (w * 0.15f, w * 0.45f);
+                var rise = MathF.Min((w - bend) * slope, h * 0.8f);
+                Bend(start, y, bend, y, w, y - rise);
+                break;
+            }
+            case Junction.Wye:
+            {
+                var y = h * 0.5f;
+                var stem = w * 0.3f;
+                Line(0f, y, stem, y);
+                var rise = MathF.Min((w - stem) * slope * 0.5f, h * 0.48f);
+                Bend(stem, y, stem + w * 0.25f, y, w, y - rise);
+                Bend(stem, y, stem + w * 0.25f, y, w, y + rise);
+                break;
+            }
+            case Junction.Crossover:
+            case Junction.DoubleCrossover:
+            {
+                var (top, bottom) = (h * 0.15f, h * 0.85f);
+                Line(0f, top, w, top);
+                Line(0f, bottom, w, bottom);
+                var run = MathF.Min((bottom - top) / slope, w * 0.8f);
+                var (left, right) = ((w - run) * 0.5f, (w + run) * 0.5f);
+                Line(left, bottom, right, top);
+                if (kind == Junction.DoubleCrossover)
+                    Line(left, top, right, bottom);
+                break;
+            }
+            case Junction.Diamond:
+            {
+                var (cx, cy) = (w * 0.5f, h * 0.5f);
+                var half = angle * MathF.PI / 360f;
+                var (dx, dy) = (MathF.Cos(half), MathF.Sin(half));
+                var reach = MathF.Min(w * 0.5f / dx, h * 0.5f / dy);
+                Line(cx - dx * reach, cy + dy * reach, cx + dx * reach, cy - dy * reach);
+                Line(cx - dx * reach, cy - dy * reach, cx + dx * reach, cy + dy * reach);
+                break;
+            }
         }
     }
 

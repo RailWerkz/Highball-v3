@@ -1,6 +1,7 @@
 ﻿using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
+using Brutal.ImGuiApi;
 using Highball.World;
 
 namespace Highball.Editor;
@@ -27,6 +28,9 @@ public sealed partial class EditorScreen
         public int Id;
         public double X, Y, Z;
         public readonly List<TrackSegment> Segments = [];
+
+        /// Made where a part laid crosses a tile's edge, not placed: not to be edited, moved along with its part.
+        public bool Split;
     }
 
     /// A segment: a straight or a curve from one node to another, in one tile, saved in its region's file.
@@ -71,39 +75,223 @@ public sealed partial class EditorScreen
         return found;
     }
 
-    /// Parts one after another laid as segments: from a node (or a new one where the first starts), through a new node between each,
-    /// to a node (or a new one where the last ends); then the regions they're in saved.
-    private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to)
+    /// Parts one after another laid as segments of a kind of track: each split where it crosses a tile's edge (a split node there),
+    /// from a node (or a new one where the first starts), through a new node between each, to a node (or a new one where the last ends).
+    /// Part of the change being made. Where a part's marked inner, the node after it is too (as a split node: not placed, not to be
+    /// edited), as between the two arcs of a join.
+    private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null)
     {
-        if (parts.Count == 0)
-            return;
-        var regions = new HashSet<string>();
-        var at = from ?? NewNode(source, parts[0].From);
-        for (var k = 0; k < parts.Count; k++)
+        var pieces = new List<(Part Part, bool Split)>();
+        for (var i = 0; i < parts.Count; i++)
         {
-            var part = parts[k];
-            var next = k == parts.Count - 1 && to is not null ? to : NewNode(source, part.To);
+            var split = SplitAtTiles(parts[i]);
+            for (var k = 0; k < split.Count; k++)
+                pieces.Add((split[k], k < split.Count - 1 || (inner is not null && i < inner.Length && inner[i])));
+        }
+
+        if (pieces.Count == 0)
+            return;
+        var at = from ?? NewNode(source, pieces[0].Part.From);
+        for (var k = 0; k < pieces.Count; k++)
+        {
+            var part = pieces[k].Part;
+            var next = k == pieces.Count - 1 && to is not null ? to : NewNode(source, part.To);
+            next.Split |= pieces[k].Split;
             // (The ends exactly on the nodes.)
             part = part.Curve ? part with { From = (at.X, at.Z), To = (next.X, next.Z) } : Part.Straight((at.X, at.Z), (next.X, next.Z));
             var middle = part.At(0.5);
-            var segment = new TrackSegment { Id = _nextSegmentId++, From = at, To = next, Part = part, TrackType = _trackType, Region = _regions.Nearest(middle.X, -middle.Z) };
-            _segments[segment.Id] = segment;
-            at.Segments.Add(segment);
-            next.Segments.Add(segment);
-            regions.Add(segment.Region);
+            AddSegment(new TrackSegment { Id = _nextSegmentId++, From = at, To = next, Part = part, TrackType = trackType, Region = _regions.Nearest(middle.X, -middle.Z) });
             at = next;
         }
+    }
 
-        foreach (var region in regions)
+    // --- Changes, and undoing them. ---
+
+    /// A change made to the track, as one step to undo or redo: the segments and nodes it added and took away, the nodes it moved
+    /// (from where, to where), and a line being laid it threw away.
+    private sealed class TrackChange
+    {
+        public readonly List<TrackSegment> Added = [], Removed = [];
+        public readonly List<TrackNode> AddedNodes = [], RemovedNodes = [];
+        public readonly Dictionary<TrackNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
+        public ((double X, double Z) Start, List<Part> Parts, TrackNode? From, List<TrackNode?> To)? Discarded;
+
+        public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Moved.Count == 0 && Discarded is null;
+
+        /// The regions whose files it touches: where its segments are, and where the segments of the nodes it moved are.
+        public HashSet<string> Regions()
+        {
+            var regions = new HashSet<string>(Added.Concat(Removed).Select(s => s.Region));
+            foreach (var node in Moved.Keys)
+                regions.UnionWith(node.Segments.Select(s => s.Region));
+            return regions;
+        }
+    }
+
+    private const int UndoSteps = 200;
+    private TrackChange? _change;
+    private readonly List<TrackChange> _undo = [], _redo = [];
+
+    private bool CanUndo => Laying || _undo.Count > 0;
+    private bool CanRedo => !Laying && _redo.Count > 0;
+
+    private void BeginChange() => _change = new TrackChange();
+
+    /// The change made kept to undo (what could be redone gone), and the regions it touched saved.
+    private void EndChange()
+    {
+        var change = _change;
+        _change = null;
+        if (change is null || change.Empty)
+            return;
+        _undo.Add(change);
+        if (_undo.Count > UndoSteps)
+            _undo.RemoveAt(0);
+        _redo.Clear();
+        foreach (var region in change.Regions())
             SaveTrack(region);
+    }
+
+    private TrackNode NewNodeAt(double x, double y, double z)
+    {
+        var node = new TrackNode { Id = _nextNodeId++, X = x, Y = y, Z = z };
+        _nodes[node.Id] = node;
+        _change?.AddedNodes.Add(node);
+        return node;
+    }
+
+    private void AddSegment(TrackSegment segment)
+    {
+        Attach(segment);
+        _change?.Added.Add(segment);
+    }
+
+    private void RemoveSegment(TrackSegment segment)
+    {
+        Detach(segment);
+        if (_change is { } change && !change.Added.Remove(segment))
+            change.Removed.Add(segment);
+    }
+
+    private void RemoveNode(TrackNode node)
+    {
+        _nodes.Remove(node.Id);
+        if (_change is { } change && !change.AddedNodes.Remove(node))
+            change.RemovedNodes.Add(node);
+    }
+
+    private void MoveNode(TrackNode node, double x, double y, double z)
+    {
+        if (_change is { } change)
+            change.Moved[node] = (change.Moved.TryGetValue(node, out var known) ? known.Before : (node.X, node.Y, node.Z), (x, y, z));
+        (node.X, node.Y, node.Z) = (x, y, z);
+    }
+
+    private void Attach(TrackSegment segment)
+    {
+        _segments[segment.Id] = segment;
+        segment.From.Segments.Add(segment);
+        segment.To.Segments.Add(segment);
+    }
+
+    private void Detach(TrackSegment segment)
+    {
+        _segments.Remove(segment.Id);
+        segment.From.Segments.Remove(segment);
+        segment.To.Segments.Remove(segment);
+    }
+
+    /// The last change undone (with a line being laid, its last point taken off instead), and the regions it touched saved.
+    private void Undo()
+    {
+        if (Laying)
+        {
+            BackOne();
+            return;
+        }
+
+        if (_undo.Count == 0)
+            return;
+        var change = _undo[^1];
+        _undo.RemoveAt(_undo.Count - 1);
+        foreach (var (node, (before, _)) in change.Moved)
+            (node.X, node.Y, node.Z) = before;
+        foreach (var segment in change.Added)
+            Detach(segment);
+        foreach (var node in change.AddedNodes)
+            _nodes.Remove(node.Id);
+        foreach (var node in change.RemovedNodes)
+            _nodes[node.Id] = node;
+        foreach (var segment in change.Removed)
+            Attach(segment);
+        if (change.Discarded is { } line)
+        {
+            (_layStart, _layFrom) = (line.Start, line.From);
+            _laying.AddRange(line.Parts);
+            _layingTo.AddRange(line.To);
+        }
+
+        _redo.Add(change);
+        AfterUndo(change);
+    }
+
+    /// The last change undone made again, and the regions it touched saved.
+    private void Redo()
+    {
+        if (Laying || _redo.Count == 0)
+            return;
+        var change = _redo[^1];
+        _redo.RemoveAt(_redo.Count - 1);
+        foreach (var segment in change.Removed)
+            Detach(segment);
+        foreach (var node in change.RemovedNodes)
+            _nodes.Remove(node.Id);
+        foreach (var node in change.AddedNodes)
+            _nodes[node.Id] = node;
+        foreach (var segment in change.Added)
+            Attach(segment);
+        foreach (var (node, (_, after)) in change.Moved)
+            (node.X, node.Y, node.Z) = after;
+        if (change.Discarded is not null)
+            ClearLine();
+        _undo.Add(change);
+        AfterUndo(change);
+    }
+
+    /// After undoing or redoing: what's selected or picked let go if it's gone, and the regions touched saved.
+    private void AfterUndo(TrackChange change)
+    {
+        EndDrag();
+        _joinEnds.Clear();
+        if (_selected is { } node && !_nodes.ContainsKey(node.Id))
+            _selected = null;
+        if (_selectedRun is { } run && run.Any(s => !_segments.ContainsKey(s.Id)))
+            _selectedRun = null;
+        foreach (var region in change.Regions())
+            SaveTrack(region);
+    }
+
+    /// Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes (not while typing).
+    private void UndoKeys()
+    {
+        var io = ImGui.GetIO();
+        if (io.WantTextInput || !io.KeyCtrl)
+            return;
+        if (ImGui.IsKeyPressed(ImGuiKey.Z, false))
+        {
+            if (io.KeyShift)
+                Redo();
+            else
+                Undo();
+        }
+        else if (ImGui.IsKeyPressed(ImGuiKey.Y, false))
+            Redo();
     }
 
     private TrackNode NewNode(TerrainSource source, (double X, double Z) p)
     {
         var (x, z) = FromRoute(source, p);
-        var node = new TrackNode { Id = _nextNodeId++, X = p.X, Y = source.HeightAt(x, z), Z = p.Z };
-        _nodes[node.Id] = node;
-        return node;
+        return NewNodeAt(p.X, source.HeightAt(x, z), p.Z);
     }
 
     private static string TrackFile(Regions regions, string region) => Path.Combine(TileFiles.RouteFolder, regions.FolderOf(region), TrackFileName);
@@ -128,7 +316,7 @@ public sealed partial class EditorScreen
                 {
                     var id = (int)e.Attribute("Id")!;
                     var p = ((string)e.Attribute("Position")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
-                    nodes[id] = _nodes.TryGetValue(id, out var known) ? known : new TrackNode { Id = id, X = p[0], Y = p[1], Z = -p[2] };
+                    nodes[id] = _nodes.TryGetValue(id, out var known) ? known : new TrackNode { Id = id, X = p[0], Y = p[1], Z = -p[2], Split = (bool?)e.Attribute("Split") ?? false };
                 }
 
                 var segments = new List<TrackSegment>();
@@ -164,6 +352,12 @@ public sealed partial class EditorScreen
             }
         }
 
+        // (Track laid before split nodes were marked: a node on a tile's edge between two segments is one.)
+        static bool OnEdge(double v) => Math.Abs(v - Math.Round(v / Tiles.Size) * Tiles.Size) < 0.002;
+        foreach (var node in _nodes.Values)
+            if (!node.Split && node.Segments.Count == 2 && (OnEdge(node.X) || OnEdge(node.Z)))
+                node.Split = true;
+
         _nextNodeId = _nodes.Count > 0 ? _nodes.Keys.Max() + 1 : 1;
         _nextSegmentId = _segments.Count > 0 ? _segments.Keys.Max() + 1 : 1;
     }
@@ -182,7 +376,7 @@ public sealed partial class EditorScreen
         text.Append(c, $"<TrackDatabase Region=\"{System.Security.SecurityElement.Escape(region)}\" Version=\"1\">\r\n\r\n");
         text.Append("  <TrackDatabase.Nodes>\r\n");
         foreach (var n in nodes)
-            text.Append(c, $"    <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\" />\r\n");
+            text.Append(c, $"    <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\"{(n.Split ? " Split=\"True\"" : "")} />\r\n");
         text.Append("  </TrackDatabase.Nodes>\r\n\r\n");
         text.Append("  <TrackDatabase.Segments>\r\n");
         foreach (var s in segments)

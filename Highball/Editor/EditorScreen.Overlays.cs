@@ -17,6 +17,11 @@ public sealed partial class EditorScreen
     private double? _metresPerPixel;
     private double _heading;
     private float2? _snapAt;
+    private bool _snapIsEnd;
+
+    /// The colours of what the pointer snaps to and picks: a track guide (the accent), a free end of track laid (green), a node to edit
+    /// (blue); in Edit, a node that isn't to be edited (made at a tile's edge, or between a join's arcs) red.
+    private static readonly Rgba EndColor = Rgba.Hex(0x4CC38A), NodeColor = Rgba.Hex(0x5BB4F0), SplitColor = Rgba.Hex(0xFF4040);
 
     /// The viewport's overlays, after the viewport's drawn.
     private void DrawOverlays(ImDrawListPtr draw)
@@ -32,8 +37,9 @@ public sealed partial class EditorScreen
             DrawTrack(draw);
         if (_world3D && _snapAt is { } at)
         {
-            draw.AddCircle(at, S(9f), Rgba.White, 0, S(2f));
-            draw.AddCircleFilled(at, S(4f), Accent);
+            var color = _snapIsEnd ? EndColor : Accent;
+            draw.AddCircle(at, S(9f), color, 0, S(2f));
+            draw.AddCircleFilled(at, S(4f), color);
         }
 
         draw.PopClipRect();
