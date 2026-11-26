@@ -10,16 +10,17 @@ using static RailWerkz.UI.Style;
 namespace Highball.Editor;
 
 /// The Outliner and the Inspector. The Outliner lists what's in the route round the camera (what's streamed in): each region, its
-/// track (as runs, node to node, not the pieces they're cut into) and its junctions, by name; a click selects one and takes the
+/// track (as runs, node to node, not the pieces they're cut into), its junctions by name, and its track circuits; a click selects one and takes the
 /// view to it. The Inspector shows what's selected, whatever selected it: its name, and what it is under it; its details; what can
 /// be changed on it; and its location (latitude and longitude, altitude, region, tile). With nothing selected it's empty.
 public sealed partial class EditorScreen
 {
-    /// A line of the Outliner: its label, the run or junction it's for, and where it is (the route's metres).
-    private sealed record OutlineItem(string Label, List<TrackSegment>? Run, TrackJunction? Junction, (double X, double Z) At);
+    /// A line of the Outliner: its label, the run, junction or circuit (a segment of it) it's for, and where it is (the route's metres).
+    private sealed record OutlineItem(string Label, List<TrackSegment>? Run, TrackJunction? Junction, TrackSegment? Circuit, (double X, double Z) At);
 
-    /// The Outliner's lines by region (track, then junctions), and the network's version they were made from.
-    private readonly SortedDictionary<string, (List<OutlineItem> Track, List<OutlineItem> Junctions)> _outline = new(StringComparer.OrdinalIgnoreCase);
+    /// The Outliner's lines by region (track, junctions, circuits), and the network's version they were made from.
+    private readonly SortedDictionary<string, (List<OutlineItem> Track, List<OutlineItem> Junctions, List<OutlineItem> Circuits)> _outline =
+        new(StringComparer.OrdinalIgnoreCase);
     private int _outlineVersion = -1;
 
     /// How far back from what's chosen in the Outliner the camera's put, metres.
@@ -104,6 +105,10 @@ public sealed partial class EditorScreen
         var width = ImGui.GetContentRegionAvail().X;
         if (JunctionKept() && _selectedJunction is { } junction)
             InspectJunction(junction, width);
+        else if (SelectedJoint is { } joint)
+            InspectJoint(joint, width);
+        else if (SelectedCircuit is { } circuit)
+            InspectCircuit(circuit, width);
         else if (_selectedRun is { Count: > 0 } run && run.All(s => _network.Segments.ContainsKey(s.Id)))
             InspectRun(run, width);
         else if (_selected is { } node && _network.Nodes.ContainsKey(node.Id))
@@ -230,12 +235,13 @@ public sealed partial class EditorScreen
     {
         if (_network.Version != _outlineVersion)
             BuildOutline();
-        foreach (var (region, (track, junctions)) in _outline)
+        foreach (var (region, (track, junctions, circuits)) in _outline)
         {
             if (!ImGui.TreeNodeEx($"{region}###region{region}", ImGuiTreeNodeFlags.DefaultOpen | ImGuiTreeNodeFlags.SpanAvailWidth))
                 continue;
             Group($"Track ({track.Count})###track{region}", track);
             Group($"Junctions ({junctions.Count})###junctions{region}", junctions);
+            Group($"Track circuits ({circuits.Count})###circuits{region}", circuits);
             ImGui.TreePop();
         }
     }
@@ -247,7 +253,12 @@ public sealed partial class EditorScreen
         for (var k = 0; k < items.Count; k++)
         {
             var item = items[k];
-            var selected = item.Junction is { } j ? ReferenceEquals(j, _selectedJunction) && JunctionKept() : _selectedRun?.Contains(item.Run![0]) ?? false;
+            var selected = item switch
+            {
+                { Junction: { } j } => ReferenceEquals(j, _selectedJunction) && JunctionKept(),
+                { Circuit: { } c } => SelectedCircuit is { } chosen && chosen == _network.CircuitOf(c),
+                _ => _selectedRun?.Contains(item.Run![0]) ?? false,
+            };
             var flags = ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen | ImGuiTreeNodeFlags.SpanAvailWidth |
                         (selected ? ImGuiTreeNodeFlags.Selected : ImGuiTreeNodeFlags.None);
             ImGui.TreeNodeEx($"{item.Label}###{label}{k}", flags);
@@ -261,9 +272,11 @@ public sealed partial class EditorScreen
     /// An Outliner line chosen: what it's for selected, and the view taken to it.
     private void Choose(OutlineItem item)
     {
-        (_selected, _selectedRun, _selectedJunction) = (null, null, null);
+        (_selected, _selectedRun, _selectedJunction, _selectedCircuit, _selectedJoint) = (null, null, null, null, null);
         if (item.Junction is { } junction)
             _selectedJunction = junction;
+        else if (item.Circuit is { } circuit)
+            _selectedCircuit = circuit;
         else if (item.Run is { } run && _network.Segments.ContainsKey(run[0].Id))
             _selectedRun = RunOf(run[0]).Segments;
 
@@ -280,17 +293,17 @@ public sealed partial class EditorScreen
         _velocity = default;
     }
 
-    /// The Outliner's lines made again from what's streamed in: every run (but those a junction laid) and every junction, under the
-    /// region it's in, by kind of track and length, and by name.
+    /// The Outliner's lines made again from what's streamed in: every run (but those a junction laid), every junction and every track
+    /// circuit, under the region it's in: runs by kind of track and length, junctions by name, circuits by length.
     private void BuildOutline()
     {
         _outlineVersion = _network.Version;
         _outline.Clear();
-        (List<OutlineItem> Track, List<OutlineItem> Junctions) In((double X, double Z) at)
+        (List<OutlineItem> Track, List<OutlineItem> Junctions, List<OutlineItem> Circuits) In((double X, double Z) at)
         {
             var region = Place(at).Region;
             if (!_outline.TryGetValue(region, out var lists))
-                _outline[region] = lists = ([], []);
+                _outline[region] = lists = ([], [], []);
             return lists;
         }
 
@@ -304,17 +317,30 @@ public sealed partial class EditorScreen
             if (run.TrueForAll(_network.IsLeg))
                 continue;
             var at = run[run.Count / 2].Part.At(0.5);
-            In(at).Track.Add(new OutlineItem(RunLabel(run), run, null, at));
+            In(at).Track.Add(new OutlineItem(RunLabel(run), run, null, null, at));
+        }
+
+        var inCircuit = new HashSet<TrackSegment>();
+        foreach (var segment in _network.Segments.Values)
+        {
+            if (inCircuit.Contains(segment))
+                continue;
+            var circuit = _network.CircuitOf(segment);
+            inCircuit.UnionWith(circuit.Segments);
+            var at = segment.Part.At(0.5);
+            var joints = circuit.Joints.Count == 1 ? "1 joint" : $"{circuit.Joints.Count} joints";
+            In(at).Circuits.Add(new OutlineItem($"{Distance(circuit.Length)} · {joints}", null, null, segment, at));
         }
 
         foreach (var junction in _network.Junctions.Values)
         {
             var at = junction.Points.Length > 0 && _network.Nodes.TryGetValue(junction.Points[0], out var points) ? (points.X, points.Z) : junction.At;
-            In(at).Junctions.Add(new OutlineItem($"{NameOf(junction)} · {SummaryOf(junction)}", null, junction, at));
+            In(at).Junctions.Add(new OutlineItem($"{NameOf(junction)} · {SummaryOf(junction)}", null, junction, null, at));
         }
 
-        foreach (var (track, junctions) in _outline.Values)
+        foreach (var (track, junctions, circuits) in _outline.Values)
         {
+            circuits.Sort((p, q) => _network.CircuitOf(q.Circuit!).Length.CompareTo(_network.CircuitOf(p.Circuit!).Length));
             track.Sort((p, q) => string.CompareOrdinal(p.Run![0].TrackType, q.Run![0].TrackType) is var byType and not 0
                 ? byType
                 : q.Run.Sum(s => s.Part.Length).CompareTo(p.Run.Sum(s => s.Part.Length)));

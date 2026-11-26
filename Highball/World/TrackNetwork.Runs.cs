@@ -56,15 +56,16 @@ public sealed partial class TrackNetwork
         return (before, a, b);
     }
 
-    /// The track on from a place a share t of the way along a segment, one way along it (forward: towards its To), as parts in order
-    /// from there, each the way it goes: through every node where a segment carries straight on (a junction's straight on), until
-    /// none does, or so far.
-    public static List<TrackPart> Ahead(TrackSegment segment, double t, bool forward, double reach)
+    /// The track on from a place a share t of the way along a segment, one way along it (forward: towards its To), segment by segment,
+    /// each with its part the way it's walked (the first from the place): through every node where a segment carries straight on (a
+    /// junction's straight on), until none does.
+    public static IEnumerable<(TrackSegment Segment, TrackPart Part)> Walk(TrackSegment segment, double t, bool forward)
     {
-        var parts = new List<TrackPart> { forward ? segment.Part.Between(t, 1.0) : segment.Part.Between(0.0, t).Reversed() };
-        var (node, current, length) = (forward ? segment.To : segment.From, segment, parts[0].Length);
+        var part = forward ? segment.Part.Between(t, 1.0) : segment.Part.Between(0.0, t).Reversed();
+        yield return (segment, part);
+        var (node, current) = (forward ? segment.To : segment.From, segment);
         var seen = new HashSet<TrackSegment> { segment };
-        while (length < reach && parts[^1].EndDirection() is { } way)
+        while (part.EndDirection() is { } way)
         {
             TrackSegment? next = null;
             var best = 0.9999;
@@ -76,12 +77,39 @@ public sealed partial class TrackNetwork
             }
 
             if (next is null || !seen.Add(next))
+                yield break;
+            part = next.From == node ? next.Part : next.Part.Reversed();
+            yield return (next, part);
+            (node, current) = (Other(next, node), next);
+        }
+    }
+
+    /// The path on from a place (Walk) as parts in order, as far as it goes or so far.
+    public static List<TrackPart> Ahead(TrackSegment segment, double t, bool forward, double reach)
+    {
+        var (parts, length) = (new List<TrackPart>(), 0.0);
+        foreach (var (_, part) in Walk(segment, t, forward))
+        {
+            parts.Add(part);
+            length += part.Length;
+            if (length >= reach)
                 break;
-            parts.Add(next.From == node ? next.Part : next.Part.Reversed());
-            (node, current, length) = (Other(next, node), next, length + next.Part.Length);
         }
 
         return parts;
+    }
+
+    /// The place so far on from a place along the path (Walk), and the segment it's on; null if the track ends first.
+    public static (TrackSegment Segment, (double X, double Z) At)? Along(TrackSegment segment, double t, bool forward, double distance)
+    {
+        foreach (var (s, part) in Walk(segment, t, forward))
+        {
+            if (distance <= part.Length)
+                return (s, part.At(distance / Math.Max(part.Length, 1e-9)));
+            distance -= part.Length;
+        }
+
+        return null;
     }
 
     /// The runs from a node. (A run back round to the node itself is left out: it can't follow it when it moves.)

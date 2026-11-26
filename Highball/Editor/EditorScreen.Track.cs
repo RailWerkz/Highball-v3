@@ -29,7 +29,7 @@ namespace Highball.Editor;
 /// segment is in one tile, and saved to that tile's file straight away.
 public sealed partial class EditorScreen
 {
-    private enum TrackPage { Lay, Junctions, Edit }
+    private enum TrackPage { Lay, Junctions, Circuits, Edit }
     private enum TrackMode { Straight, Curve, Parallel, Join }
     private enum TrackSide { Left, Centre, Right }
 
@@ -88,15 +88,16 @@ public sealed partial class EditorScreen
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
         var third = new float2((width - S(16f)) / 3f, 0f);
+        var pages = new float2((width - S(24f)) / 4f, 0f);
         ImGui.BeginDisabled(Laying);
-        if (Segment("Lay", _trackPage == TrackPage.Lay, third, Accent))
-            _trackPage = TrackPage.Lay;
-        ImGui.SameLine();
-        if (Segment("Junctions", _trackPage == TrackPage.Junctions, third, Accent))
-            _trackPage = TrackPage.Junctions;
-        ImGui.SameLine();
-        if (Segment("Edit", _trackPage == TrackPage.Edit, third, Accent))
-            _trackPage = TrackPage.Edit;
+        foreach (var page in (ReadOnlySpan<TrackPage>)[TrackPage.Lay, TrackPage.Junctions, TrackPage.Circuits, TrackPage.Edit])
+        {
+            if (page != TrackPage.Lay)
+                ImGui.SameLine();
+            if (Segment(page.ToString(), _trackPage == page, pages, Accent))
+                _trackPage = page;
+        }
+
         ImGui.EndDisabled();
 
         switch (_trackPage)
@@ -171,6 +172,10 @@ public sealed partial class EditorScreen
             case TrackPage.Junctions:
                 DrawJunctionsPage(width);
                 break;
+
+            case TrackPage.Circuits:
+                DrawCircuitsPage(width);
+                break;
         }
 
         ImGui.PopStyleVar(2);
@@ -196,12 +201,16 @@ public sealed partial class EditorScreen
             EndDrag();
         if (_trackPage != TrackPage.Junctions)
             _junctionPlans = [];
+        if (_trackPage != TrackPage.Circuits)
+            (_jointGhost, _jointSliding) = (null, false);
         if (_trackPage != TrackPage.Lay)
         {
             _joinEnds.Clear();
             _parallelStart = null;
             if (_trackPage == TrackPage.Edit)
                 EditInput(over, source);
+            else if (_trackPage == TrackPage.Circuits)
+                CircuitInput(over, source);
             else
                 JunctionInput(over, source);
             return;
@@ -478,13 +487,20 @@ public sealed partial class EditorScreen
         foreach (var end in _joinEnds)
             if (end.Segments.Count > 0)
                 lit.UnionWith(RunOf(end.Segments[0]).Segments);
+        // (With circuits shown, each in its colour; the selected one lit.)
+        var circuits = CircuitsShown;
+        var selectedCircuit = SelectedCircuit;
         foreach (var segment in _visibleSegments)
         {
             if (_dragHidden.Contains(segment))
                 continue;
-            var isLit = lit.Contains(segment) || (_selectedRun?.Contains(segment) ?? false);
-            DrawPart(draw, source, segment.Part, origin, size, isLit ? Rgba.White : Accent, S(isLit ? 4f : 3f));
+            var circuit = circuits ? _network.CircuitOf(segment) : null;
+            var isLit = lit.Contains(segment) || (_selectedRun?.Contains(segment) ?? false) || (circuit is not null && circuit == selectedCircuit);
+            DrawPart(draw, source, segment.Part, origin, size, isLit ? Rgba.White : circuit is not null ? CircuitColor(circuit) : Accent, S(isLit ? 4f : 3f));
         }
+
+        if (circuits)
+            DrawJoints(draw, source, origin, size);
 
         var editing = _tool == Tool.Track && _trackPage == TrackPage.Edit;
         foreach (var node in _visibleNodes)
@@ -492,12 +508,12 @@ public sealed partial class EditorScreen
             if ((_dragHidden.Count > 0 && node.Segments.All(_dragHidden.Contains)) || ScreenOf(node) is not { } at)
                 continue;
             // (In Edit, a node not to be edited is a square with a dark edge, so it reads against the track and the ground: red at a
-            // tile's edge, yellow at a joint the editor worked out.)
+            // tile's edge, yellow at a curve joint the editor worked out.)
             if (editing && node.Made)
             {
                 var half = S(4f);
                 draw.AddRectFilled(at - new float2(half + 1f, half + 1f), at + new float2(half + 1f, half + 1f), Rgba.Hex(0x101114, 0.85f), S(1.5f));
-                draw.AddRectFilled(at - new float2(half, half), at + new float2(half, half), node.Kind == NodeKind.TileEdge ? TileEdgeColor : JointColor, S(1f));
+                draw.AddRectFilled(at - new float2(half, half), at + new float2(half, half), node.Kind == NodeKind.TileEdge ? TileEdgeColor : CurveJointColor, S(1f));
                 continue;
             }
 

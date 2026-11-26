@@ -20,9 +20,9 @@ public sealed partial class EditorScreen
     private bool _snapIsEnd;
 
     /// The colours of what the pointer snaps to and picks: a track guide (the accent), a free end of track laid (green), a node to edit
-    /// (blue); in Edit, a node that isn't to be edited: at a tile's edge (red), or a joint the editor worked out (yellow).
+    /// (blue); in Edit, a node that isn't to be edited: at a tile's edge (red), or a curve joint the editor worked out (yellow).
     private static readonly Rgba EndColor = Rgba.Hex(0x4CC38A), NodeColor = Rgba.Hex(0x5BB4F0), TileEdgeColor = Rgba.Hex(0xFF4040),
-        JointColor = Rgba.Hex(0xF5C542);
+        CurveJointColor = Rgba.Hex(0xF5C542);
 
     /// The viewport's overlays, after the viewport's drawn.
     private void DrawOverlays(ImDrawListPtr draw)

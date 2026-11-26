@@ -202,6 +202,7 @@ public sealed partial class EditorScreen : Screen
         if (ImGui.BeginMenu("View"))
         {
             ImGui.MenuItem("Track guides", "", ref _trackGuides);
+            ImGui.MenuItem("Track circuits", "", ref _showCircuits);
             ImGui.MenuItem("Legend", "", ref _showLegend);
             ImGui.MenuItem("Compass", "", ref _showCompass);
             ImGui.EndMenu();

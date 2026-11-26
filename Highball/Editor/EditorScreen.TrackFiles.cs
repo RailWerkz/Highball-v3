@@ -39,6 +39,9 @@ public sealed partial class EditorScreen
             Node(node);
         if (_selectedRun is { } run)
             held.UnionWith(run.Select(s => s.Tile));
+        if (_selectedCircuit is { } circuit)
+            held.Add(circuit.Tile);
+        Node(_selectedJoint);
         if (_selectedJunction is { } junction)
         {
             held.Add(junction.Tile);

@@ -15,7 +15,7 @@ namespace Highball.Editor;
 /// The selected node has a gizmo: an arrow forward, the way the track goes there (out of it, at a free end, so dragging it extends the
 /// track), and one across it, left and right. Dragging one moves the node along that line only, over the ground. The track either
 /// side follows, keeping every joint in line (Reshaped). Let go, the runs are laid again (split at the tiles' edges afresh), as one
-/// change to undo. Nodes not to be edited are squares: red at a tile's edge, yellow at a joint. A junction's points and track select
+/// change to undo. Nodes not to be edited are squares: red at a tile's edge, yellow at a curve joint. A junction's points and track select
 /// the junction instead (EditorScreen.Junctions), and track a junction laid doesn't follow a node: its node isn't dragged.
 public sealed partial class EditorScreen
 {
@@ -111,7 +111,7 @@ public sealed partial class EditorScreen
         }
 
         // (A junction's marks first, then a node, then track: a junction's own selecting the junction.)
-        (_selected, _selectedRun) = (null, null);
+        (_selected, _selectedRun, _selectedCircuit, _selectedJoint) = (null, null, null, null);
         _selectedJunction = JunctionUnderPointer(io.MousePos, source, origin, size);
         if (_selectedJunction is not null)
             return;

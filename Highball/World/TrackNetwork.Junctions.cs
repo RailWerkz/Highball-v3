@@ -7,8 +7,8 @@ namespace Highball.World;
 
 /// The route's junctions (TrackJunction), kept with its track: streamed, saved and undone with it, a tile's junctions in their own
 /// file. Placing one (Place, from a plan worked out on the track: PlanTurnout, PlanWye, PlanCrossover, PlanDiamond) splits the
-/// straights its points go on and lays its legs; taking one away (TakeAway) takes its legs up and makes the straights at its points
-/// one again. A junction goes, as part of the change, when a change leaves it not whole (Whole).
+/// straights its points go on, lays its legs and puts its joints down (TrackNetwork.Circuits); taking one away (TakeAway) takes its
+/// joints off and its legs up, and makes the straights at its points one again. A junction goes, as part of the change, when a change leaves it not whole (Whole).
 public sealed partial class TrackNetwork
 {
     private readonly Dictionary<int, TrackJunction> _junctions = [];
@@ -48,7 +48,7 @@ public sealed partial class TrackNetwork
     public bool Relayable(TrackJunction junction) =>
         junction.Kind != JunctionKind.Diamond && Whole(junction) &&
         junction.Legs.Select(id => _segments[id]).SelectMany(s => (TrackNode[])[s.From, s.To])
-            .All(n => n.Made || junction.Points.Contains(n.Id) || IsFreeEnd(n));
+            .All(n => n.Made || junction.Points.Contains(n.Id) || IsFreeEnd(n) || n.Segments.TrueForAll(s => junction.Legs.Contains(s.Id)));
 
     // --- Keeping them. ---
 
@@ -459,13 +459,18 @@ public sealed partial class TrackNetwork
             Angle = angle,
         };
         AddJunction(junction);
-        return junction;
+
+        // (Its joints with it; one on its own track tells it of the halves it's made of now.)
+        PlaceJunctionJoints(junction);
+        return _junctions[junction.Id];
     }
 
-    /// A junction taken away, as part of the change being made: the track it laid taken up (and the free ends of it), and the
-    /// straights at its points made one again where they're in line.
+    /// A junction taken away, as part of the change being made: its joints taken off, the track it laid taken up (and the free ends
+    /// of it), and the straights at its points made one again where they're in line.
     public void TakeAway(TrackJunction junction, Func<double, double, double> heightAt)
     {
+        RemoveJointsAt(JunctionJointSpots(junction), heightAt);
+        junction = _junctions.GetValueOrDefault(junction.Id) ?? junction;
         RemoveJunction(junction);
         var legs = junction.Legs.Where(_segments.ContainsKey).Select(id => _segments[id]).ToList();
         var ends = legs.SelectMany(s => (TrackNode[])[s.From, s.To]).Where(n => !junction.Points.Contains(n.Id)).ToList();
@@ -547,6 +552,7 @@ public sealed partial class TrackNetwork
     }
 
     /// A segment split in two at a place on it: a new placed node there (at the height between its ends), and its two halves.
+    /// A junction made of it (a leg, or a segment it crosses) is made of the halves after: both legs, in order, or the one it crosses.
     private (TrackNode Node, TrackSegment First, TrackSegment Second) Split(TrackSegment segment, (double X, double Z) at)
     {
         var t = Math.Clamp(segment.Part.ShareOf(at), 0.0, 1.0);
@@ -555,22 +561,39 @@ public sealed partial class TrackNetwork
         var node = NewNode(p.X, segment.From.Y + (segment.To.Y - segment.From.Y) * t, p.Z);
         TrackSegment Half(TrackNode from, TrackNode to, TrackPart part)
         {
-            var half = new TrackSegment { Id = _nextSegmentId++, From = from, To = to, Part = part, TrackType = segment.TrackType, Tile = Tiles.Under(part.At(0.5)) };
+            var half = new TrackSegment
+            {
+                Id = _nextSegmentId++, From = from, To = to, Part = part, TrackType = segment.TrackType, Tile = Tiles.Under(part.At(0.5)),
+            };
             AddSegment(half);
             return half;
         }
 
-        return (node, Half(segment.From, node, segment.Part.Between(0.0, t)), Half(node, segment.To, segment.Part.Between(t, 1.0)));
+        var (first, second) = (Half(segment.From, node, segment.Part.Between(0.0, t)), Half(node, segment.To, segment.Part.Between(t, 1.0)));
+        if (_dependents.TryGetValue(segment.Id, out var dependents))
+            foreach (var junction in dependents.ToList())
+            {
+                int[] Relink(int[] ids, bool both) =>
+                [
+                    .. ids.SelectMany(id => id != segment.Id ? [id]
+                        : both ? [first.Id, second.Id]
+                        : (int[])[first.Part.ShareOf(junction.At) is >= 0.0 and <= 1.0 ? first.Id : second.Id]),
+                ];
+                Replace(junction, junction with { Legs = Relink(junction.Legs, true), Crossing = Relink(junction.Crossing, false) });
+            }
+
+        return (node, first, second);
     }
 
-    /// Where a junction's points were: the two straights either side of a placed node made one again, if they're in line, the same
-    /// kind of track, and nothing else is made of them.
+    /// Where a junction's points (or a joint) were: the two straights either side of a placed node made one again, if they're in line,
+    /// the same kind of track, the node's no joint, and nothing else is made of them.
     private void Merge(TrackNode node, Func<double, double, double> heightAt)
     {
-        if (node.Made || node.Segments.Count != 2 || _atPoints.ContainsKey(node.Id))
+        if (node.Made || node.CircuitJoint || node.Segments.Count != 2 || _atPoints.ContainsKey(node.Id))
             return;
         var (a, b) = (node.Segments[0], node.Segments[1]);
-        if (a.Part.Curve || b.Part.Curve || a.TrackType != b.TrackType || _dependents.ContainsKey(a.Id) || _dependents.ContainsKey(b.Id))
+        if (a.Part.Curve || b.Part.Curve || a.TrackType != b.TrackType || _dependents.ContainsKey(a.Id) ||
+            _dependents.ContainsKey(b.Id))
             return;
         var (u, v) = (Leaving(a, node), Leaving(b, node));
         var (from, to) = (Other(a, node), Other(b, node));
@@ -602,7 +625,7 @@ public sealed partial class TrackNetwork
                 parts.Add(segment.From == at ? segment.Part : segment.Part.Reversed());
                 at = Other(segment, at);
                 var next = at.Segments.FirstOrDefault(s => s != segment && legs.Contains(s.Id));
-                if (next is null || !at.Made)
+                if (next is null)
                     return parts;
                 segment = next;
             }

@@ -103,6 +103,11 @@ public sealed partial class EditorScreen
         if (_selectedRun is { } run && run.Any(s => !_network.Segments.ContainsKey(s.Id)))
             _selectedRun = null;
         _sliding = false;
+        if (_selectedCircuit is { } circuit && !_network.Segments.ContainsKey(circuit.Id))
+            _selectedCircuit = null;
+        if (SelectedJoint is null)
+            _selectedJoint = null;
+        _jointSliding = false;
         if (!JunctionKept())
             _selectedJunction = null;
     }
