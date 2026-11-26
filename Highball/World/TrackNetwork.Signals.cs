@@ -1,0 +1,285 @@
+﻿using System.Globalization;
+using System.Text;
+using System.Xml.Linq;
+
+namespace Highball.World;
+
+public enum SignalKind { Automatic, Controlled }
+
+public enum SignalType { ColorLight, Searchlight, Dwarf }
+
+/// A signal: a mast at a circuit joint, governing travel one way across it, into the circuit beyond. It's kept with the track by its
+/// joint's node, and which way it governs is a bearing (degrees clockwise from north), so it finds its track again however that's
+/// re-laid; which side of the track it stands (looking the way it governs), whether the dispatcher clears it (Controlled, at a
+/// control point) or the blocks ahead do (Automatic), and its heads, top first: each a light fixture of its own (a colour light's
+/// lamps, a searchlight's one lamp that changes colour, a dwarf's low one).
+public sealed record TrackSignal
+{
+    public int Id { get; init; }
+
+    /// The tile it's filed under: its joint's.
+    public Tile Tile { get; init; }
+
+    public int Joint { get; init; }
+    public double Facing { get; init; }
+    public Hand Side { get; init; }
+    public SignalKind Kind { get; init; }
+    public SignalType[] Heads { get; init; } = [SignalType.ColorLight];
+}
+
+/// A route a signal can clear, worked out from the track: the segments from the signal on to the next signal facing the same way
+/// (or the end of the track), the junctions it needs set and how (TrackJunction.Set: 0 straight on, 1 reverse...), the signal it
+/// leads to (none at the end of the track) and how long it is.
+public sealed record SignalRoute(List<TrackSegment> Path, List<(TrackJunction Junction, int Set)> Switches, TrackSignal? Next, double Length);
+
+/// The route's signals, kept with its track: streamed, saved and undone with it, a tile's signals in their own file. Only where each
+/// stands is stored; its routes are worked out from the track (RoutesOf). A signal goes, as part of the change, when its joint does
+/// (and moves with it when it's slid, or a junction's laid again).
+///
+///   <Signals Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
+///     <Signal Id="1" Joint="731" Facing="74.0" Side="Right" Kind="Controlled" Heads="ColorLight ColorLight" />
+///   </Signals>
+public sealed partial class TrackNetwork
+{
+    private readonly Dictionary<int, TrackSignal> _signals = [];
+    private readonly Dictionary<Tile, Dictionary<int, TrackSignal>> _tileSignals = [];
+
+    /// The signals at each node.
+    private readonly Dictionary<int, List<TrackSignal>> _signalsAt = [];
+
+    /// How many routes from a signal are worked out at most, and how far along the track one's followed.
+    private const int MaxRoutes = 64;
+    private const double MaxRouteLength = 100000.0;
+
+    public IReadOnlyDictionary<int, TrackSignal> Signals => _signals;
+
+    /// The signals filed in each tile taken in.
+    public IReadOnlyDictionary<Tile, Dictionary<int, TrackSignal>> TileSignals => _tileSignals;
+
+    public IReadOnlyList<TrackSignal> SignalsAt(TrackNode node) => _signalsAt.TryGetValue(node.Id, out var list) ? list : [];
+
+    /// A bearing (degrees clockwise from north) of a way, and back (the route's metres: x east, z south).
+    public static double BearingOf((double X, double Z) way) => (Math.Atan2(way.X, -way.Z) * 180.0 / Math.PI + 360.0) % 360.0;
+
+    public static (double X, double Z) WayOf(double bearing) => (Math.Sin(bearing * Math.PI / 180.0), -Math.Cos(bearing * Math.PI / 180.0));
+
+    /// The segment a signal governs travel onto: the one at its joint leaving nearest the way it faces (null if none leaves that way).
+    public TrackSegment? FacingSegment(TrackSignal signal)
+    {
+        if (!_nodes.TryGetValue(signal.Joint, out var node))
+            return null;
+        var way = WayOf(signal.Facing);
+        TrackSegment? best = null;
+        var nearest = 0.0;
+        foreach (var segment in node.Segments)
+        {
+            var (x, z) = Leaving(segment, node);
+            if (x * way.X + z * way.Z is var along && along > nearest)
+                (best, nearest) = (segment, along);
+        }
+
+        return best;
+    }
+
+    // --- Keeping them. ---
+
+    private void AttachSignal(TrackSignal signal)
+    {
+        Version++;
+        _signals[signal.Id] = signal;
+        if (!_tileSignals.TryGetValue(signal.Tile, out var inTile))
+            _tileSignals[signal.Tile] = inTile = [];
+        inTile[signal.Id] = signal;
+        if (!_signalsAt.TryGetValue(signal.Joint, out var at))
+            _signalsAt[signal.Joint] = at = [];
+        at.Add(signal);
+    }
+
+    private void DetachSignal(TrackSignal signal)
+    {
+        Version++;
+        if (_signals.TryGetValue(signal.Id, out var known) && ReferenceEquals(known, signal))
+            _signals.Remove(signal.Id);
+        if (_tileSignals.TryGetValue(signal.Tile, out var inTile) && inTile.TryGetValue(signal.Id, out var there) && ReferenceEquals(there, signal))
+            inTile.Remove(signal.Id);
+        if (_signalsAt.TryGetValue(signal.Joint, out var at))
+        {
+            at.RemoveAll(s => ReferenceEquals(s, signal));
+            if (at.Count == 0)
+                _signalsAt.Remove(signal.Joint);
+        }
+    }
+
+    public void AddSignal(TrackSignal signal)
+    {
+        AttachSignal(signal);
+        _change?.AddedSignals.Add(signal);
+    }
+
+    public void RemoveSignal(TrackSignal signal)
+    {
+        DetachSignal(signal);
+        if (_change is { } change && change.AddedSignals.RemoveAll(s => ReferenceEquals(s, signal)) == 0)
+            change.RemovedSignals.Add(signal);
+    }
+
+    /// A signal's record changed, as part of the change being made.
+    public void Replace(TrackSignal signal, TrackSignal changed)
+    {
+        RemoveSignal(signal);
+        AddSignal(changed);
+    }
+
+    /// A signal put at a circuit joint, as part of the change being made, governing travel onto one of its segments, on a side: as
+    /// the routes it'd clear call for (SignalFor). The signal.
+    public TrackSignal PlaceSignal(TrackNode joint, TrackSegment onto, Hand side, SignalType type)
+    {
+        var signal = SignalFor(joint, onto, side, type) with { Id = _nextSignalId++ };
+        AddSignal(signal);
+        return signal;
+    }
+
+    /// The signal a joint calls for, governing travel onto one of its segments, on a side (its id not given yet): Controlled if the
+    /// circuit it governs has a junction in it (a control point's), else Automatic; a head for each way on it can send a train (the
+    /// routes it'd clear, three at most: straight on at the top, the diverging routes below), all of the type given; a single dwarf
+    /// where the track it governs is a yard's, a siding's or an industry's.
+    public TrackSignal SignalFor(TrackNode joint, TrackSegment onto, Hand side, SignalType type)
+    {
+        var junction = CircuitOf(onto).Segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Any(n => _atPoints.ContainsKey(n.Id));
+        var signal = new TrackSignal
+        {
+            Tile = Tiles.Under((joint.X, joint.Z)), Joint = joint.Id, Facing = BearingOf(Leaving(onto, joint)), Side = side,
+            Kind = junction ? SignalKind.Controlled : SignalKind.Automatic,
+        };
+        if (onto.TrackType is "Yard" or "Siding" or "Industry")
+            return signal with { Heads = [SignalType.Dwarf] };
+        var routes = Math.Clamp(RoutesOf(signal).Count, 1, 3);
+        return signal with { Heads = [.. Enumerable.Repeat(type, routes)] };
+    }
+
+    /// Before a change is saved: every signal it left with no joint (its node gone, or no longer a joint) taken away too.
+    private void CheckSignals(TrackChange change)
+    {
+        foreach (var node in change.RemovedNodes.Concat(change.Joints.Keys).ToList())
+            foreach (var signal in SignalsAt(node).ToList())
+                if (!_nodes.ContainsKey(node.Id) || !node.CircuitJoint)
+                    RemoveSignal(signal);
+    }
+
+    /// The signals at a joint moved to another node, as part of the change being made.
+    private void MoveSignals(TrackNode from, TrackNode to)
+    {
+        foreach (var signal in SignalsAt(from).ToList())
+            Replace(signal, signal with { Joint = to.Id, Tile = Tiles.Under((to.X, to.Z)) });
+    }
+
+    // --- Their routes. ---
+
+    /// The routes a signal can clear: from its joint along the track it governs, every way on through the junctions (facing points
+    /// either way, trailing points the one way they lead), each to the next signal facing the same way or the end of the track.
+    public List<SignalRoute> RoutesOf(TrackSignal signal)
+    {
+        var routes = new List<SignalRoute>();
+        if (!_nodes.TryGetValue(signal.Joint, out var start) || FacingSegment(signal) is not { } first)
+            return routes;
+
+        void Follow(TrackNode at, TrackSegment segment, List<TrackSegment> path, List<(TrackJunction, int)> switches, double length)
+        {
+            while (routes.Count < MaxRoutes)
+            {
+                if (path.Contains(segment) || length > MaxRouteLength)
+                {
+                    routes.Add(new SignalRoute(path, switches, null, length));
+                    return;
+                }
+
+                path.Add(segment);
+                length += segment.Part.Length;
+                var node = Other(segment, at);
+                var (ax, az) = Leaving(segment, node);
+                var arriving = (X: -ax, Z: -az);
+                if (SignalsAt(node).FirstOrDefault(s => WayOf(s.Facing) is var w && w.X * arriving.X + w.Z * arriving.Z > 0.0) is { } next)
+                {
+                    routes.Add(new SignalRoute(path, switches, next, length));
+                    return;
+                }
+
+                var onward = node.Segments.Where(s => s != segment && Leaving(s, node) is var d && d.X * arriving.X + d.Z * arriving.Z > 0.2).ToList();
+                if (onward.Count == 0)
+                {
+                    routes.Add(new SignalRoute(path, switches, null, length));
+                    return;
+                }
+
+                var junction = JunctionAt(node);
+                for (var k = onward.Count - 1; k >= 1; k--)
+                {
+                    var branch = onward[k];
+                    Follow(node, branch, [.. path], Set(switches, junction, node, segment, branch), length);
+                }
+
+                (switches, at, segment) = (Set(switches, junction, node, segment, onward[0]), node, onward[0]);
+            }
+        }
+
+        Follow(start, first, [], [], 0.0);
+        return routes;
+    }
+
+    /// The junctions a route needs set, with the one at a node it passes through (arriving on one segment, leaving on another) added:
+    /// set reverse if either's one of its legs (a wye's left or right leg; a double crossover's crossing by the points), else straight
+    /// on. A junction already in the list isn't added again.
+    private static List<(TrackJunction, int)> Set(List<(TrackJunction, int)> switches, TrackJunction? junction, TrackNode node, TrackSegment arriving,
+        TrackSegment leaving)
+    {
+        if (junction is null || switches.Exists(s => ReferenceEquals(s.Item1, junction)))
+            return switches;
+        var leg = junction.Legs.Contains(arriving.Id) ? arriving : junction.Legs.Contains(leaving.Id) ? leaving : null;
+        var set = leg is null ? 0
+            : junction.Kind == JunctionKind.Wye
+                ? node.Segments.Where(s => junction.Legs.Contains(s.Id)).OrderBy(s => Array.IndexOf(junction.Legs, s.Id)).ToList().IndexOf(leg) == 0 ? 0 : 1
+            : junction.Kind == JunctionKind.DoubleCrossover ? Array.IndexOf(junction.Points, node.Id) < 2 ? 1 : 2
+            : 1;
+        return [.. switches, (junction, set)];
+    }
+
+    // --- Their files. ---
+
+    /// A tile's signals file read.
+    private static List<TrackSignal> ReadSignals(Tile tile, string file)
+    {
+        var signals = new List<TrackSignal>();
+        foreach (var e in XDocument.Load(file).Root!.Elements("Signal"))
+            signals.Add(new TrackSignal
+            {
+                Id = (int)e.Attribute("Id")!,
+                Tile = tile,
+                Joint = (int)e.Attribute("Joint")!,
+                Facing = (double)e.Attribute("Facing")!,
+                Side = Enum.TryParse<Hand>((string?)e.Attribute("Side"), out var side) ? side : Hand.Right,
+                Kind = Enum.TryParse<SignalKind>((string?)e.Attribute("Kind"), out var kind) ? kind : SignalKind.Automatic,
+                Heads = [.. ((string?)e.Attribute("Heads") ?? "ColorLight").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Enum.Parse<SignalType>)],
+            });
+        return signals;
+    }
+
+    /// A tile's signals file written again with the signals filed in it, in the background (not where it has none and never had).
+    private void SaveSignals(Tile tile)
+    {
+        var signals = _tileSignals.TryGetValue(tile, out var inTile) ? inTile.Values.OrderBy(s => s.Id).ToList() : [];
+        if (_unreadable.Contains(tile) || (signals.Count == 0 && !_signalFiles.ContainsKey(tile)))
+            return;
+        var c = CultureInfo.InvariantCulture;
+        var text = new StringBuilder();
+        text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
+        text.Append(c, $"<Signals Region=\"{System.Security.SecurityElement.Escape(RegionOf(tile))}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
+        foreach (var s in signals)
+            text.Append(c, $"  <Signal Id=\"{s.Id}\" Joint=\"{s.Joint}\" Facing=\"{s.Facing:0.0}\" Side=\"{s.Side}\" Kind=\"{s.Kind}\" Heads=\"{string.Join(' ', s.Heads)}\" />\r\n");
+        text.Append("</Signals>\r\n");
+        var file = FileOf(tile, SignalFolderName);
+        _signalFiles[tile] = file;
+        _loadedTiles.Add(tile);
+        _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
+        Write(file, text.ToString(), tile);
+    }
+}

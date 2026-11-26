@@ -16,10 +16,13 @@ namespace Highball.Editor;
 public sealed partial class EditorScreen
 {
     /// A line of the Outliner: its label, the run, junction or circuit (a segment of it) it's for, and where it is (the route's metres).
-    private sealed record OutlineItem(string Label, List<TrackSegment>? Run, TrackJunction? Junction, TrackSegment? Circuit, (double X, double Z) At);
+    private sealed record OutlineItem(string Label, List<TrackSegment>? Run, TrackJunction? Junction, TrackSegment? Circuit, (double X, double Z) At)
+    {
+        public TrackSignal? Signal { get; init; }
+    }
 
     /// The Outliner's lines by region (track, junctions, circuits), and the network's version they were made from.
-    private readonly SortedDictionary<string, (List<OutlineItem> Track, List<OutlineItem> Junctions, List<OutlineItem> Circuits)> _outline =
+    private readonly SortedDictionary<string, (List<OutlineItem> Track, List<OutlineItem> Junctions, List<OutlineItem> Circuits, List<OutlineItem> Signals)> _outline =
         new(StringComparer.OrdinalIgnoreCase);
     private int _outlineVersion = -1;
 
@@ -103,7 +106,9 @@ public sealed partial class EditorScreen
     private void DrawInspector()
     {
         var width = ImGui.GetContentRegionAvail().X;
-        if (JunctionKept() && _selectedJunction is { } junction)
+        if (SignalKept() && _selectedSignal is { } signal)
+            InspectSignal(signal, width);
+        else if (JunctionKept() && _selectedJunction is { } junction)
             InspectJunction(junction, width);
         else if (SelectedJoint is { } joint)
             InspectJoint(joint, width);
@@ -235,13 +240,14 @@ public sealed partial class EditorScreen
     {
         if (_network.Version != _outlineVersion)
             BuildOutline();
-        foreach (var (region, (track, junctions, circuits)) in _outline)
+        foreach (var (region, (track, junctions, circuits, signals)) in _outline)
         {
             if (!ImGui.TreeNodeEx($"{region}###region{region}", ImGuiTreeNodeFlags.DefaultOpen | ImGuiTreeNodeFlags.SpanAvailWidth))
                 continue;
             Group($"Track ({track.Count})###track{region}", track);
             Group($"Junctions ({junctions.Count})###junctions{region}", junctions);
             Group($"Track circuits ({circuits.Count})###circuits{region}", circuits);
+            Group($"Signals ({signals.Count})###signals{region}", signals);
             ImGui.TreePop();
         }
     }
@@ -255,6 +261,7 @@ public sealed partial class EditorScreen
             var item = items[k];
             var selected = item switch
             {
+                { Signal: { } s } => ReferenceEquals(s, _selectedSignal) && SignalKept(),
                 { Junction: { } j } => ReferenceEquals(j, _selectedJunction) && JunctionKept(),
                 { Circuit: { } c } => SelectedCircuit is { } chosen && chosen == _network.CircuitOf(c),
                 _ => _selectedRun?.Contains(item.Run![0]) ?? false,
@@ -272,9 +279,11 @@ public sealed partial class EditorScreen
     /// An Outliner line chosen: what it's for selected, and the view taken to it.
     private void Choose(OutlineItem item)
     {
-        (_selected, _selectedRun, _selectedJunction, _selectedCircuit, _selectedJoint) = (null, null, null, null, null);
+        (_selected, _selectedRun, _selectedJunction, _selectedCircuit, _selectedJoint, _selectedSignal) = (null, null, null, null, null, null);
         if (item.Junction is { } junction)
             _selectedJunction = junction;
+        else if (item.Signal is { } signal)
+            _selectedSignal = signal;
         else if (item.Circuit is { } circuit)
             _selectedCircuit = circuit;
         else if (item.Run is { } run && _network.Segments.ContainsKey(run[0].Id))
@@ -299,11 +308,11 @@ public sealed partial class EditorScreen
     {
         _outlineVersion = _network.Version;
         _outline.Clear();
-        (List<OutlineItem> Track, List<OutlineItem> Junctions, List<OutlineItem> Circuits) In((double X, double Z) at)
+        (List<OutlineItem> Track, List<OutlineItem> Junctions, List<OutlineItem> Circuits, List<OutlineItem> Signals) In((double X, double Z) at)
         {
             var region = Place(at).Region;
             if (!_outline.TryGetValue(region, out var lists))
-                _outline[region] = lists = ([], [], []);
+                _outline[region] = lists = ([], [], [], []);
             return lists;
         }
 
@@ -338,8 +347,13 @@ public sealed partial class EditorScreen
             In(at).Junctions.Add(new OutlineItem($"{NameOf(junction)} · {SummaryOf(junction)}", null, junction, null, at));
         }
 
-        foreach (var (track, junctions, circuits) in _outline.Values)
+        foreach (var signal in _network.Signals.Values)
+            if (_network.Nodes.TryGetValue(signal.Joint, out var joint))
+                In((joint.X, joint.Z)).Signals.Add(new OutlineItem($"Signal {signal.Id} · {signal.Kind}", null, null, null, (joint.X, joint.Z)) { Signal = signal });
+
+        foreach (var (track, junctions, circuits, signals) in _outline.Values)
         {
+            signals.Sort((p, q) => p.Signal!.Id.CompareTo(q.Signal!.Id));
             circuits.Sort((p, q) => _network.CircuitOf(q.Circuit!).Length.CompareTo(_network.CircuitOf(p.Circuit!).Length));
             track.Sort((p, q) => string.CompareOrdinal(p.Run![0].TrackType, q.Run![0].TrackType) is var byType and not 0
                 ? byType

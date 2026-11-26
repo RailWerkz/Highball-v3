@@ -9,8 +9,8 @@ public sealed record TrackCircuit(IReadOnlyList<TrackSegment> Segments, IReadOnl
 }
 
 /// Track circuits on the route's track. Nothing's stored for them but a mark on the nodes they end at (TrackNode.CircuitJoint); each is
-/// worked out when it's asked for, and kept until the track next changes. Junctions put their own joints down; the rest are placed
-/// by hand, or a circuit's split into blocks of about a length.
+/// worked out when it's asked for, and kept until the track next changes. Joints are placed by hand, or a circuit's split into
+/// blocks of about a length.
 public sealed partial class TrackNetwork
 {
     /// The circuit worked out for each segment asked about, and the version of the track they were worked out on.
@@ -62,14 +62,18 @@ public sealed partial class TrackNetwork
         return node;
     }
 
-    /// A joint moved along the track, as part of the change being made: put where a segment's nearest a place, then taken off where it
-    /// was. The node it's on now, or null where it won't go (then it's left where it was).
+    /// A joint moved along the track, as part of the change being made: put where a segment's nearest a place, its signals moved to it,
+    /// then taken off where it was. The node it's on now, or null where it won't go (then it's left where it was).
     public TrackNode? MoveJoint(TrackNode joint, TrackSegment segment, (double X, double Z) near, Func<double, double, double> heightAt)
     {
         if (PlaceJoint(segment, near) is not { } moved)
             return null;
         if (moved != joint)
+        {
+            MoveSignals(joint, moved);
             RemoveJoint(joint, heightAt);
+        }
+
         return moved;
     }
 
@@ -88,116 +92,6 @@ public sealed partial class TrackNetwork
 
         return (distance, null);
     }
-
-    // --- A junction's joints. ---
-
-    /// How far apart two tracks' centres have to be for a car on one to be clear of the other (a junction's fouling point), metres;
-    /// how far the toe side of points a joint goes; how near a joint already there has to be to count as the one wanted.
-    private const double Fouling = 3.9624, ToeJoint = 10.0, SameSpot = 2.0;
-
-    /// Where a junction's joints go, so it's a circuit of its own (an island, occupied as one whichever way it's set), worked out on
-    /// the track as it is: a turnout's or wye's at the fouling point on each route past its frog (straight on, as far along as the
-    /// other route's clear) and a little way the toe side of its points; a crossover's a little way short of its points and past
-    /// them on each track; a diamond's on both tracks where they're clear of each other. None if it isn't whole.
-    private List<(double X, double Z)> JunctionJointSpots(TrackJunction junction)
-    {
-        var spots = new List<(double X, double Z)>();
-        if (!Whole(junction))
-            return spots;
-
-        // (So far on from a node a way, along the segment leaving it that way, but one.)
-        void Ahead(TrackNode from, (double X, double Z) way, double distance, TrackSegment? but = null)
-        {
-            foreach (var segment in from.Segments)
-            {
-                var (x, z) = Leaving(segment, from);
-                if (segment == but || x * way.X + z * way.Z < 0.99)
-                    continue;
-                if (Along(segment, segment.From == from ? 0.0 : 1.0, segment.From == from, distance) is { } place)
-                    spots.Add(place.At);
-                return;
-            }
-        }
-
-        if (junction.Kind == JunctionKind.Diamond)
-        {
-            var reach = Math.Max(Fouling / Math.Sin(junction.Angle * Math.PI / 180.0), JunctionGeometry.CrossingReach(junction.Angle)) + 1.0;
-            foreach (var segment in junction.Crossing.Select(id => _segments[id]))
-                foreach (var forward in (ReadOnlySpan<bool>)[true, false])
-                    if (Along(segment, segment.Part.ShareOf(junction.At), forward, reach) is { } place)
-                        spots.Add(place.At);
-            return spots;
-        }
-
-        if (FrameOf(junction) is not { } frame)
-            return spots;
-        var points = junction.Points.Select(id => _nodes[id]).ToList();
-        var back = (-frame.Way.X, -frame.Way.Z);
-        if (junction.Kind is JunctionKind.Crossover or JunctionKind.DoubleCrossover)
-        {
-            var along = (points[1].X - points[0].X) * frame.Way.X + (points[1].Z - points[0].Z) * frame.Way.Z;
-            var legs = junction.Legs.ToHashSet();
-            TrackSegment LegAt(TrackNode node) => node.Segments.First(s => legs.Contains(s.Id));
-            Ahead(points[0], back, ToeJoint);
-            Ahead(points[0], frame.Way, along + ToeJoint, LegAt(points[0]));
-            Ahead(points[1], frame.Way, ToeJoint);
-            Ahead(points[1], back, along + ToeJoint, LegAt(points[1]));
-            return spots;
-        }
-
-        var clear = junction.Kind == JunctionKind.Wye ? Fouling * 0.5 : Fouling;
-        var p = points[0];
-        var left = JunctionGeometry.LeftOf(frame.Way);
-        foreach (var route in RoutesOf(junction))
-        {
-            var found = false;
-            foreach (var part in route)
-            {
-                var steps = Math.Max(1, (int)Math.Ceiling(part.Length / 0.5));
-                for (var k = 1; k <= steps && !found; k++)
-                {
-                    var at = part.At(k / (double)steps);
-                    if (Math.Abs((at.X - p.X) * left.X + (at.Z - p.Z) * left.Z) < clear)
-                        continue;
-                    if (junction.Kind == JunctionKind.Turnout)
-                        Ahead(p, frame.Way, (at.X - p.X) * frame.Way.X + (at.Z - p.Z) * frame.Way.Z, _segments[junction.Legs[0]]);
-                    spots.Add(at);
-                    found = true;
-                }
-
-                if (found)
-                    break;
-            }
-        }
-
-        Ahead(p, back, ToeJoint);
-        return spots;
-    }
-
-    /// A junction's joints put down, as part of the change being made (but where there's one there already).
-    private void PlaceJunctionJoints(TrackJunction junction)
-    {
-        var halves = new Dictionary<TrackSegment, (TrackSegment, TrackSegment)>();
-        foreach (var spot in JunctionJointSpots(junction))
-            if (JointNear(spot) is null && SegmentAt(spot) is { } segment)
-                JointAt(segment, spot, halves);
-    }
-
-    /// The joints at some places taken off, as part of the change being made.
-    private void RemoveJointsAt(List<(double X, double Z)> spots, Func<double, double, double> heightAt)
-    {
-        foreach (var spot in spots)
-            if (JointNear(spot) is { } joint)
-                RemoveJoint(joint, heightAt);
-    }
-
-    /// A joint within SameSpot of a place, if one is.
-    private TrackNode? JointNear((double X, double Z) at) =>
-        _nodes.Values.FirstOrDefault(n => n.CircuitJoint && Math.Abs(n.X - at.X) + Math.Abs(n.Z - at.Z) < SameSpot);
-
-    /// The segment a place is on (within a centimetre), if one in the tiles round it is.
-    private TrackSegment? SegmentAt((double X, double Z) at) =>
-        SegmentsNear(at, 0.01).MinBy(s => s.Part.DistanceTo(at));
 
     /// A joint taken off a node, as part of the change being made, and the straights either side made one again where they can be.
     public void RemoveJoint(TrackNode node, Func<double, double, double> heightAt)

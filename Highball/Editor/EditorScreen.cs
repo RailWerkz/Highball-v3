@@ -37,7 +37,7 @@ public sealed partial class EditorScreen : Screen
     private bool _osmLayer = true, _showLayers;
 
     /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
-    private enum Tool { Look, Track, Tiles }
+    private enum Tool { Look, Track, Signalling, Tiles }
     private Tool _tool = Tool.Look;
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
@@ -161,6 +161,8 @@ public sealed partial class EditorScreen : Screen
         UndoKeys();
         if (_tool == Tool.Track)
             DrawTrackWindow();
+        if (_tool == Tool.Signalling)
+            DrawSignallingWindow();
 
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar(2);
@@ -249,6 +251,10 @@ public sealed partial class EditorScreen : Screen
             _tool = _tool == Tool.Track ? Tool.Look : Tool.Track;
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Track");
+        if (RailButton("##signalling", _tool == Tool.Signalling, SignalIcon))
+            _tool = _tool == Tool.Signalling ? Tool.Look : Tool.Signalling;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Signalling");
         RailSeparator();
         if (RailButton("##layers", _showLayers, LayersIcon))
             _showLayers = !_showLayers;
@@ -313,6 +319,18 @@ public sealed partial class EditorScreen : Screen
             var y = min.Y + h * (0.2f + 0.3f * k);
             list.AddLine(new float2(min.X, y), new float2(max.X, y), color, S(1.5f));
         }
+    }
+
+    /// Signalling: a signal's mast, and its head with two lamps.
+    private static void SignalIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    {
+        var (w, h) = (max.X - min.X, max.Y - min.Y);
+        var x = min.X + w * 0.5f;
+        list.AddLine(new float2(x, min.Y + h * 0.55f), new float2(x, max.Y), color, S(1.5f));
+        list.AddLine(new float2(x - w * 0.3f, max.Y), new float2(x + w * 0.3f, max.Y), color, S(1.5f));
+        list.AddRect(new float2(x - w * 0.22f, min.Y), new float2(x + w * 0.22f, min.Y + h * 0.55f), color, S(2f), ImDrawFlags.None, S(1.5f));
+        list.AddCircleFilled(new float2(x, min.Y + h * 0.15f), w * 0.09f, color);
+        list.AddCircleFilled(new float2(x, min.Y + h * 0.38f), w * 0.09f, color);
     }
 
     /// Layers: three sheets stacked, seen edge on.

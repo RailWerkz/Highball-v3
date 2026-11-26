@@ -108,6 +108,8 @@ public sealed partial class EditorScreen
         if (SelectedJoint is null)
             _selectedJoint = null;
         _jointSliding = false;
+        if (!SignalKept())
+            _selectedSignal = null;
         if (!JunctionKept())
             _selectedJunction = null;
     }

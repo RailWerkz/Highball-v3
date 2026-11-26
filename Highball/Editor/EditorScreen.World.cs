@@ -154,7 +154,9 @@ public sealed partial class EditorScreen
         var mouse = ImGui.GetIO().MousePos;
         StreamTrack(terrain.Source);
         CollectVisible(terrain.Source, origin, size);
-        TrackInput(!Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y);
+        var over = !Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y;
+        TrackInput(over);
+        SignallingInput(over);
         _lighting!.Apply();
         terrain.DetailFactor = Quality.TerrainDetail;
         var forward = _camera.Forward;

@@ -7,8 +7,8 @@ namespace Highball.World;
 
 /// The route's junctions (TrackJunction), kept with its track: streamed, saved and undone with it, a tile's junctions in their own
 /// file. Placing one (Place, from a plan worked out on the track: PlanTurnout, PlanWye, PlanCrossover, PlanDiamond) splits the
-/// straights its points go on, lays its legs and puts its joints down (TrackNetwork.Circuits); taking one away (TakeAway) takes its
-/// joints off and its legs up, and makes the straights at its points one again. A junction goes, as part of the change, when a change leaves it not whole (Whole).
+/// straights its points go on and lays its legs; taking one away (TakeAway) takes its legs up and makes the straights at its points
+/// one again. A junction goes, as part of the change, when a change leaves it not whole (Whole).
 public sealed partial class TrackNetwork
 {
     private readonly Dictionary<int, TrackJunction> _junctions = [];
@@ -459,18 +459,13 @@ public sealed partial class TrackNetwork
             Angle = angle,
         };
         AddJunction(junction);
-
-        // (Its joints with it; one on its own track tells it of the halves it's made of now.)
-        PlaceJunctionJoints(junction);
-        return _junctions[junction.Id];
+        return junction;
     }
 
-    /// A junction taken away, as part of the change being made: its joints taken off, the track it laid taken up (and the free ends
-    /// of it), and the straights at its points made one again where they're in line.
+    /// A junction taken away, as part of the change being made: the track it laid taken up (and the free ends of it, and any joints
+    /// on it), and the track at its points made one again where it carries straight on.
     public void TakeAway(TrackJunction junction, Func<double, double, double> heightAt)
     {
-        RemoveJointsAt(JunctionJointSpots(junction), heightAt);
-        junction = _junctions.GetValueOrDefault(junction.Id) ?? junction;
         RemoveJunction(junction);
         var legs = junction.Legs.Where(_segments.ContainsKey).Select(id => _segments[id]).ToList();
         var ends = legs.SelectMany(s => (TrackNode[])[s.From, s.To]).Where(n => !junction.Points.Contains(n.Id)).ToList();
@@ -489,6 +484,7 @@ public sealed partial class TrackNetwork
             return null;
         var atEnd = AtEnd(junction);
         var end = junction.Kind == JunctionKind.Wye || atEnd ? _nodes[junction.Points[0]] : null;
+
         var free = () => end is not null && _nodes.ContainsKey(end.Id) && IsFreeEnd(end);
         TakeAway(junction, heightAt);
         var at = (X: frame.At.X + frame.Way.X * slide, Z: frame.At.Z + frame.Way.Z * slide);
@@ -585,23 +581,45 @@ public sealed partial class TrackNetwork
         return (node, first, second);
     }
 
-    /// Where a junction's points (or a joint) were: the two straights either side of a placed node made one again, if they're in line,
-    /// the same kind of track, the node's no joint, and nothing else is made of them.
+    /// Where a junction's points (or a joint) were: the two pieces of track either side of a placed node made one again, where they
+    /// carry straight on into each other (two straights in line, or two pieces of one curve: TrackGeometry.Merged), they're the same
+    /// kind of track, the node's no joint, and they're legs of the same junctions or of none. A junction made of them (its legs, or a
+    /// diamond's crossing) is told of the piece it's made of now.
     private void Merge(TrackNode node, Func<double, double, double> heightAt)
     {
         if (node.Made || node.CircuitJoint || node.Segments.Count != 2 || _atPoints.ContainsKey(node.Id))
             return;
         var (a, b) = (node.Segments[0], node.Segments[1]);
-        if (a.Part.Curve || b.Part.Curve || a.TrackType != b.TrackType || _dependents.ContainsKey(a.Id) ||
-            _dependents.ContainsKey(b.Id))
-            return;
-        var (u, v) = (Leaving(a, node), Leaving(b, node));
         var (from, to) = (Other(a, node), Other(b, node));
-        if (u.X * v.X + u.Z * v.Z > -0.99999 || from == to)
+        if (a.TrackType != b.TrackType || from == to)
             return;
+        var dependents = (_dependents.GetValueOrDefault(a.Id) ?? []).Concat(_dependents.GetValueOrDefault(b.Id) ?? []).Distinct().ToList();
+        if (dependents.Any(j => j.Legs.Contains(a.Id) != j.Legs.Contains(b.Id)))
+            return;
+        var merged = TrackGeometry.Merged([a.To == node ? a.Part : a.Part.Reversed(), b.From == node ? b.Part : b.Part.Reversed()]);
+        if (merged.Count != 1)
+            return;
+
         TakeUp([a, b]);
         RemoveNode(node);
-        LayChain(heightAt, [TrackPart.Straight((from.X, from.Z), (to.X, to.Z))], from, to, a.TrackType);
+        var laid = LayChain(heightAt, merged, from, to, a.TrackType);
+        foreach (var junction in dependents)
+        {
+            // (Legs in the order laid from its points: the pieces in the order they were.)
+            var ids = laid.Select(s => s.Id).ToArray();
+            int[] Legs(int[] legs)
+            {
+                var (ia, ib) = (Array.IndexOf(legs, a.Id), Array.IndexOf(legs, b.Id));
+                if (ia < 0)
+                    return legs;
+                var order = ia < ib ? ids : [.. ids.Reverse()];
+                return [.. legs.Take(Math.Min(ia, ib)), .. order, .. legs.Skip(Math.Max(ia, ib) + 1)];
+            }
+
+            int[] Crossing(int[] crossing) =>
+                [.. crossing.Select(id => id != a.Id && id != b.Id ? id : laid.MinBy(s => s.Part.DistanceTo(junction.At))!.Id)];
+            Replace(junction, junction with { Legs = Legs(junction.Legs), Crossing = Crossing(junction.Crossing) });
+        }
     }
 
     // --- Its routes. ---

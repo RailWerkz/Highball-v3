@@ -36,24 +36,27 @@ public sealed class TrackSegment
     public Tile Tile;
 }
 
-/// A change made to the track, as one step to undo or redo: the segments, nodes and junctions it added and took away, the nodes it
+/// A change made to the track, as one step to undo or redo: the segments, nodes, junctions and signals it added and took away, the nodes it
 /// moved (from where, to where), and the joints it set or took off.
 public sealed class TrackChange
 {
     public readonly List<TrackSegment> Added = [], Removed = [];
     public readonly List<TrackNode> AddedNodes = [], RemovedNodes = [];
     public readonly List<TrackJunction> AddedJunctions = [], RemovedJunctions = [];
+    public readonly List<TrackSignal> AddedSignals = [], RemovedSignals = [];
     public readonly Dictionary<TrackNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
     public readonly Dictionary<TrackNode, (bool Before, bool After)> Joints = [];
 
     public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Moved.Count == 0 &&
-                         AddedJunctions.Count == 0 && RemovedJunctions.Count == 0 && Joints.Count == 0;
+                         AddedJunctions.Count == 0 && RemovedJunctions.Count == 0 && Joints.Count == 0 &&
+                         AddedSignals.Count == 0 && RemovedSignals.Count == 0;
 
     /// The tiles whose files it touches: where its segments and junctions are, and where the segments of the nodes it moved are.
     public HashSet<Tile> Tiles()
     {
         var tiles = new HashSet<Tile>(Added.Concat(Removed).Select(s => s.Tile));
         tiles.UnionWith(AddedJunctions.Concat(RemovedJunctions).Select(j => j.Tile));
+        tiles.UnionWith(AddedSignals.Concat(RemovedSignals).Select(s => s.Tile));
         foreach (var node in Moved.Keys.Concat(Joints.Keys))
             tiles.UnionWith(node.Segments.Select(s => s.Tile));
         return tiles;
@@ -91,24 +94,24 @@ public sealed class TrackChange
 ///   </Junctions>
 public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 {
-    private const string TrackFolderName = "Track", JunctionFolderName = "Junctions", TrackIdsFileName = "TrackIds.xml";
+    private const string TrackFolderName = "Track", JunctionFolderName = "Junctions", SignalFolderName = "Signals", TrackIdsFileName = "TrackIds.xml";
 
     /// The tile streamer's band for track: with the guides, after the terrain's coarse heights.
     public const int Band = 2;
 
     /// What a tile's file holds, read.
     private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind, bool CircuitJoint)> Nodes,
-        List<(int Id, int From, int To, (double X, double Z)? Mid, string Type)> Segments, List<TrackJunction> Junctions);
+        List<(int Id, int From, int To, (double X, double Z)? Mid, string Type)> Segments, List<TrackJunction> Junctions, List<TrackSignal> Signals);
 
     private readonly Dictionary<int, TrackNode> _nodes = [];
     private readonly Dictionary<int, TrackSegment> _segments = [];
     private readonly Dictionary<Tile, HashSet<TrackSegment>> _tileSegments = [];
-    private int _nextNodeId = 1, _nextSegmentId = 1, _nextJunctionId = 1;
+    private int _nextNodeId = 1, _nextSegmentId = 1, _nextJunctionId = 1, _nextSignalId = 1;
 
     /// The tiles taken in; every tile with a track file (and the file), and with a junctions file; tiles whose files couldn't be read
     /// (never written, so they aren't lost); tiles being read, and those read.
     private readonly HashSet<Tile> _loadedTiles = [];
-    private readonly Dictionary<Tile, string> _files = [], _junctionFiles = [];
+    private readonly Dictionary<Tile, string> _files = [], _junctionFiles = [], _signalFiles = [];
     private readonly HashSet<Tile> _unreadable = [];
     private readonly HashSet<Tile> _loading = [];
     private readonly ConcurrentQueue<(Tile Tile, TileTrack? Read)> _read = new();
@@ -148,7 +151,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     public void Open()
     {
         foreach (var region in regions.Names)
-            foreach (var (name, files) in (ReadOnlySpan<(string, Dictionary<Tile, string>)>)[(TrackFolderName, _files), (JunctionFolderName, _junctionFiles)])
+            foreach (var (name, files) in (ReadOnlySpan<(string, Dictionary<Tile, string>)>)[(TrackFolderName, _files), (JunctionFolderName, _junctionFiles), (SignalFolderName, _signalFiles)])
             {
                 var folder = Path.Combine(routeFolder, regions.FolderOf(region), name);
                 if (!Directory.Exists(folder))
@@ -163,6 +166,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             var root = XDocument.Load(IdsFile).Root!;
             (_nextNodeId, _nextSegmentId) = ((int)root.Attribute("NextNode")!, (int)root.Attribute("NextSegment")!);
             _nextJunctionId = (int?)root.Attribute("NextJunction") ?? 1;
+            _nextSignalId = (int?)root.Attribute("NextSignal") ?? 1;
         }
     }
 
@@ -199,12 +203,12 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 if (IsLoaded(tile) || _loading.Contains(tile) || _unreadable.Contains(tile))
                     continue;
                 _loading.Add(tile);
-                var (file, junctionFile) = (_files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile));
+                var (file, junctionFile, signalFile) = (_files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile), _signalFiles.GetValueOrDefault(tile));
                 void Read()
                 {
                     try
                     {
-                        _read.Enqueue((tile, ReadTile(tile, file, junctionFile)));
+                        _read.Enqueue((tile, ReadTile(tile, file, junctionFile, signalFile)));
                     }
                     catch (Exception)
                     {
@@ -240,7 +244,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
     }
 
-    private bool IsLoaded(Tile tile) => _loadedTiles.Contains(tile) || (!_files.ContainsKey(tile) && !_junctionFiles.ContainsKey(tile));
+    private bool IsLoaded(Tile tile) =>
+        _loadedTiles.Contains(tile) || (!_files.ContainsKey(tile) && !_junctionFiles.ContainsKey(tile) && !_signalFiles.ContainsKey(tile));
 
     private static Tile? TileOfName(string name)
     {
@@ -263,7 +268,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         Path.Combine(routeFolder, regions.FolderOf(RegionOf(tile)), folder, TileFiles.NameOf(tile) + ".xml");
 
     /// A tile's files read (its track, its junctions, either it has). Positions to the route's metres (x east, z south).
-    private static TileTrack ReadTile(Tile tile, string? file, string? junctionFile)
+    private static TileTrack ReadTile(Tile tile, string? file, string? junctionFile, string? signalFile)
     {
         var c = CultureInfo.InvariantCulture;
         var root = file is null ? new XElement("TrackDatabase") : XDocument.Load(file).Root!;
@@ -288,7 +293,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             segments.Add(((int)e.Attribute("Id")!, (int)e.Attribute("From")!, (int)e.Attribute("To")!, mid, (string?)e.Attribute("TrackType") ?? "Main"));
         }
 
-        return new TileTrack(nodes, segments, junctionFile is null ? [] : ReadJunctions(tile, junctionFile));
+        return new TileTrack(nodes, segments, junctionFile is null ? [] : ReadJunctions(tile, junctionFile), signalFile is null ? [] : ReadSignals(tile, signalFile));
     }
 
     /// A tile's file, read, taken in: its nodes (one node however many tiles' files it's in) and segments.
@@ -307,6 +312,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         foreach (var junction in read.Junctions)
             if (!_junctions.ContainsKey(junction.Id))
                 AttachJunction(junction);
+        foreach (var signal in read.Signals)
+            if (!_signals.ContainsKey(signal.Id))
+                AttachSignal(signal);
     }
 
     /// A tile read now, if it has a file and isn't yet (after what's being read and written before it): before a change saves it.
@@ -317,7 +325,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         Flush();
         try
         {
-            TakeIn(tile, ReadTile(tile, _files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile)));
+            TakeIn(tile, ReadTile(tile, _files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile), _signalFiles.GetValueOrDefault(tile)));
         }
         catch (Exception)
         {
@@ -332,6 +340,10 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             foreach (var junction in junctions.Values.ToList())
                 DetachJunction(junction);
         _tileJunctions.Remove(tile);
+        if (_tileSignals.TryGetValue(tile, out var signals))
+            foreach (var signal in signals.Values.ToList())
+                DetachSignal(signal);
+        _tileSignals.Remove(tile);
         if (_tileSegments.TryGetValue(tile, out var segments))
             foreach (var segment in segments.ToList())
             {
@@ -357,10 +369,11 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         {
             SaveTile(tile);
             SaveJunctions(tile);
+            SaveSignals(tile);
         }
 
         Write(IdsFile, string.Create(CultureInfo.InvariantCulture,
-            $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<TrackIds NextNode=\"{_nextNodeId}\" NextSegment=\"{_nextSegmentId}\" NextJunction=\"{_nextJunctionId}\" />\r\n"));
+            $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<TrackIds NextNode=\"{_nextNodeId}\" NextSegment=\"{_nextSegmentId}\" NextJunction=\"{_nextJunctionId}\" NextSignal=\"{_nextSignalId}\" />\r\n"));
     }
 
     /// A tile's file written again with the segments in it and their nodes, in the background.
@@ -428,7 +441,10 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     public TrackChange? End()
     {
         if (_change is { } making)
+        {
             CheckJunctions(making);
+            CheckSignals(making);
+        }
         var change = _change;
         _change = null;
         if (change is null || change.Empty)
@@ -533,6 +549,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     {
         foreach (var (node, (before, _)) in change.Joints)
             node.CircuitJoint = before;
+        foreach (var signal in change.AddedSignals)
+            DetachSignal(signal);
         foreach (var junction in change.AddedJunctions)
             DetachJunction(junction);
         foreach (var (node, (before, _)) in change.Moved)
@@ -547,6 +565,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             Attach(segment);
         foreach (var junction in change.RemovedJunctions)
             AttachJunction(junction);
+        foreach (var signal in change.RemovedSignals)
+            AttachSignal(signal);
         Version++;
     }
 
@@ -567,6 +587,10 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             DetachJunction(junction);
         foreach (var junction in change.AddedJunctions)
             AttachJunction(junction);
+        foreach (var signal in change.RemovedSignals)
+            DetachSignal(signal);
+        foreach (var signal in change.AddedSignals)
+            AttachSignal(signal);
         foreach (var (node, (_, after)) in change.Joints)
             node.CircuitJoint = after;
         Version++;

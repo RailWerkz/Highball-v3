@@ -7,19 +7,17 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// Track circuits in the editor. With View > Track circuits on (or on the Track tool's Circuits page) every circuit's track is drawn
-/// in a colour of its own, and every joint as a bar across the track. Junctions put their own joints down (TrackNetwork.Circuits);
-/// the rest are placed by hand on the Circuits page, or a circuit's split into blocks.
+/// Track circuits in the editor. With View > Track circuits on (or with the Signalling tool) every circuit's track is drawn
+/// in a colour of its own, and every joint as a bar across the track. Joints are placed by hand on the Signalling tool's Circuits
+/// page, or a circuit's split into blocks.
 ///
-/// Joints: a joint, faint, follows the pointer along the track, with how far it is each way to the next joint (or the end of the
+/// Place: a joint, faint, follows the pointer along the track, with how far it is each way to the next joint (or the end of the
 /// track) beside it; Shift snaps it to the block length from the nearer joint. A click puts it there and selects it; a click on a
 /// joint selects it. The joint selected has an arrow along the track: dragging it slides the joint. Delete takes the joint selected
-/// off, the two circuits made one. Select: a click on track selects its circuit, shown in the Inspector, where it can be split into
+/// off, the two circuits made one. Edit: a click on track selects its circuit, shown in the Inspector, where it can be split into
 /// blocks about the block length long. Each is one change to undo.
 public sealed partial class EditorScreen
 {
-    private enum CircuitTool { Joints, Select }
-    private CircuitTool _circuitTool = CircuitTool.Joints;
 
     /// How long a block is (Shift's snap, and splitting a circuit into blocks), metres.
     private float _blockLength = 2414f;
@@ -39,7 +37,10 @@ public sealed partial class EditorScreen
     private (double X, double Z) _jointWay;
     private double _jointGrab;
 
-    private bool CircuitsShown => _showCircuits || (_tool == Tool.Track && _trackPage == TrackPage.Circuits);
+    private bool CircuitsShown => _showCircuits || _tool == Tool.Signalling;
+
+    /// Whether the Signalling tool's Circuits page is the one in use.
+    private bool OnCircuits => _tool == Tool.Signalling && _signalPage == SignalPage.Circuits;
 
     /// The circuit selected, if its segment's still there.
     private TrackCircuit? SelectedCircuit =>
@@ -74,23 +75,16 @@ public sealed partial class EditorScreen
         return metres < 1000.0 ? Units.Length(metres) : string.Create(c, $"{metres / 1000.0:0.00} km");
     }
 
-    /// The Circuits page: Joints or Select, and how long a block is.
+    /// The Circuits page: how long a block is.
     private void DrawCircuitsPage(float width)
     {
-        Section("Tool");
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
-        if (Segment("Joints", _circuitTool == CircuitTool.Joints, half, Accent))
-            _circuitTool = CircuitTool.Joints;
-        ImGui.SameLine();
-        if (Segment("Select", _circuitTool == CircuitTool.Select, half, Accent))
-            _circuitTool = CircuitTool.Select;
-
-        ImGui.Dummy(new float2(0f, S(2f)));
-        Slider("##blocklength", "Block length", ref _blockLength, 400f, 8000f, width, "", true, v => Distance(v));
+        Section("Blocks");
+        Slider("##blocklength", "Length", ref _blockLength, 400f, 8000f, width, "", true, v => Distance(v));
     }
 
+
     /// Once a frame on the Circuits page: the joint selected slid while its arrow's held; where a joint would go worked out; a click
-    /// takes the arrow, puts a joint down or selects one (or, with Select, a circuit); Delete takes the joint selected off.
+    /// takes the arrow, puts a joint down or selects one (or, with Edit, a circuit); Delete takes the joint selected off.
     private void CircuitInput(bool over, TerrainSource source)
     {
         var io = ImGui.GetIO();
@@ -113,7 +107,7 @@ public sealed partial class EditorScreen
 
         var joint = over ? NearestNode(io.MousePos, n => n.CircuitJoint) : null;
         var onArrow = JointArrow(source, origin, size) is { } arrow && DistanceToLine(io.MousePos, arrow.Middle, arrow.Tip) <= S(GizmoPickPixels);
-        if (_circuitTool == CircuitTool.Joints && over && !_looking && joint is null && !onArrow)
+        if (_signallingPlace && over && !_looking && joint is null && !onArrow)
             _jointGhost = GhostAt(io.MousePos, source, origin, size, io.KeyShift);
 
         if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -130,14 +124,14 @@ public sealed partial class EditorScreen
             return;
         }
 
-        (_selected, _selectedRun, _selectedJunction, _selectedCircuit, _selectedJoint) = (null, null, null, null, null);
+        (_selected, _selectedRun, _selectedJunction, _selectedCircuit, _selectedJoint, _selectedSignal) = (null, null, null, null, null, null);
         if (joint is not null)
         {
             _selectedJoint = joint;
             return;
         }
 
-        if (_circuitTool == CircuitTool.Select)
+        if (!_signallingPlace)
         {
             _selectedCircuit = SegmentUnderPointer(io.MousePos, source, origin, size);
             return;
@@ -244,7 +238,7 @@ public sealed partial class EditorScreen
                 JointBar(draw, source, (node.X, node.Z), TrackNetwork.Forward(node), node != selected ? Rgba.White : _jointSliding ? Accent.WithAlpha(0.4f) : Accent,
                     origin, size);
 
-        if (_tool != Tool.Track || _trackPage != TrackPage.Circuits)
+        if (!OnCircuits)
             return;
         if (!_jointSliding && JointArrow(source, origin, size) is { } arrow)
             Arrow(draw, arrow.Middle, arrow.Tip, ForwardColor, DistanceToLine(ImGui.GetIO().MousePos, arrow.Middle, arrow.Tip) <= S(GizmoPickPixels));

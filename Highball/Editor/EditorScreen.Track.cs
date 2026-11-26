@@ -29,7 +29,7 @@ namespace Highball.Editor;
 /// segment is in one tile, and saved to that tile's file straight away.
 public sealed partial class EditorScreen
 {
-    private enum TrackPage { Lay, Junctions, Circuits, Edit }
+    private enum TrackPage { Lay, Junctions, Edit }
     private enum TrackMode { Straight, Curve, Parallel, Join }
     private enum TrackSide { Left, Centre, Right }
 
@@ -88,13 +88,12 @@ public sealed partial class EditorScreen
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
         var third = new float2((width - S(16f)) / 3f, 0f);
-        var pages = new float2((width - S(24f)) / 4f, 0f);
         ImGui.BeginDisabled(Laying);
-        foreach (var page in (ReadOnlySpan<TrackPage>)[TrackPage.Lay, TrackPage.Junctions, TrackPage.Circuits, TrackPage.Edit])
+        foreach (var page in (ReadOnlySpan<TrackPage>)[TrackPage.Lay, TrackPage.Junctions, TrackPage.Edit])
         {
             if (page != TrackPage.Lay)
                 ImGui.SameLine();
-            if (Segment(page.ToString(), _trackPage == page, pages, Accent))
+            if (Segment(page.ToString(), _trackPage == page, third, Accent))
                 _trackPage = page;
         }
 
@@ -172,10 +171,6 @@ public sealed partial class EditorScreen
             case TrackPage.Junctions:
                 DrawJunctionsPage(width);
                 break;
-
-            case TrackPage.Circuits:
-                DrawCircuitsPage(width);
-                break;
         }
 
         ImGui.PopStyleVar(2);
@@ -201,16 +196,12 @@ public sealed partial class EditorScreen
             EndDrag();
         if (_trackPage != TrackPage.Junctions)
             _junctionPlans = [];
-        if (_trackPage != TrackPage.Circuits)
-            (_jointGhost, _jointSliding) = (null, false);
         if (_trackPage != TrackPage.Lay)
         {
             _joinEnds.Clear();
             _parallelStart = null;
             if (_trackPage == TrackPage.Edit)
                 EditInput(over, source);
-            else if (_trackPage == TrackPage.Circuits)
-                CircuitInput(over, source);
             else
                 JunctionInput(over, source);
             return;
@@ -501,6 +492,7 @@ public sealed partial class EditorScreen
 
         if (circuits)
             DrawJoints(draw, source, origin, size);
+        DrawSignals(draw, source, origin, size);
 
         var editing = _tool == Tool.Track && _trackPage == TrackPage.Edit;
         foreach (var node in _visibleNodes)

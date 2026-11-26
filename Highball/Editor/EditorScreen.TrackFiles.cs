@@ -42,6 +42,8 @@ public sealed partial class EditorScreen
         if (_selectedCircuit is { } circuit)
             held.Add(circuit.Tile);
         Node(_selectedJoint);
+        if (_selectedSignal is { } signal)
+            held.Add(signal.Tile);
         if (_selectedJunction is { } junction)
         {
             held.Add(junction.Tile);
@@ -56,11 +58,11 @@ public sealed partial class EditorScreen
 
     private float2? ScreenOf(TrackNode node) => _nodeScreen.TryGetValue(node, out var at) ? at : null;
 
-    /// The nearest node on screen of those wanted, within EndPickPixels of a point, if one is.
-    private TrackNode? NearestNode(float2 mouse, Func<TrackNode, bool> wanted)
+    /// The nearest node on screen of those wanted, within so many pixels of a point (EndPickPixels unless said), if one is.
+    private TrackNode? NearestNode(float2 mouse, Func<TrackNode, bool> wanted, float pixels = EndPickPixels)
     {
         TrackNode? best = null;
-        var bestDistance = S(EndPickPixels) * S(EndPickPixels);
+        var bestDistance = S(pixels) * S(pixels);
         foreach (var (node, at) in _nodeScreen)
         {
             var d = at - mouse;
@@ -79,6 +81,10 @@ public sealed partial class EditorScreen
         _visibleSegments.Clear();
         _visibleNodes.Clear();
         _visibleJunctions.Clear();
+        _visibleSignals.Clear();
+        foreach (var (tile, signals) in _network.TileSignals)
+            if (signals.Count > 0 && TileInView(tile, source, size))
+                _visibleSignals.AddRange(signals.Values);
         _nodeScreen.Clear();
         foreach (var (tile, junctions) in _network.TileJunctions)
             if (junctions.Count > 0 && TileInView(tile, source, size))
