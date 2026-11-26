@@ -1,6 +1,6 @@
-﻿using System.Runtime.InteropServices;
-using Highball.Editor;
-using RailWerkz.Core.Logging;
+﻿using System.Collections.Concurrent;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
 using RailWerkz.Vulkan;
 
 namespace Highball.World;
@@ -15,10 +15,13 @@ public struct GuideVertex(float3 position, float3 pattern)
     public static readonly VertexAttribute[] Layout = [new(0, 3, 0), new(1, 3, 12)];
 }
 
-/// The downloaded tiles' OpenStreetMap track (each tile's Track.bin, its ways cut to it exactly as OpenStreetMap has them), drawn on
-/// the ground in 3D to lay track along: each way a ribbon draped over the terrain, looking as the Tiles window's Track legend shows its
-/// kind (main and branch lines dark with white dashes, service track lighter and thinner, disused faint and dashed). A tile's ribbons
-/// are built on a worker thread, and again whenever its heights change (its 1 m heights loading or going).
+/// The downloaded tiles' OpenStreetMap track drawn on the ground in 3D to lay track along: each way a ribbon draped over the terrain,
+/// looking as the Tiles window's Track legend shows its kind (main and branch lines dark with white dashes, service track lighter and
+/// thinner, disused faint and dashed).
+///
+/// Baked when a tile's downloaded (Bake, into its Guides.bin): the ribbons draped on the tile's own heights, ready for the GPU. In 3D
+/// a tile's guides are read on the tile streamer's workers once its terrain's in, and let go with it; snapping looks only at the tiles
+/// round the point.
 public sealed class TrackGuides : IDisposable
 {
     /// How far apart the ribbon's draped points are at most, metres.
@@ -30,21 +33,30 @@ public sealed class TrackGuides : IDisposable
     /// Which look each of the Tiles window's track kinds takes: main lines, branch lines, industrial, yards, sidings, disused.
     private static readonly int[] LookOf = [0, 1, 2, 2, 2, 3];
 
+    /// The guides' meshes taken in a frame at most, so a burst of tiles arriving doesn't stall it.
+    private const int MeshesPerFrame = 24;
+
+    /// The streamer's band for guides: after the terrain's coarse heights.
+    public const int Band = 2;
+
+    /// A tile's guides, baked: ribbon vertices and indices (metres from its south-west corner, x east, z south), its lowest and highest
+    /// point, and its lines' middles (for snapping to).
+    public sealed record Baked(GuideVertex[] Vertices, uint[] Indices, float Low, float High, List<float3[]> Lines);
+
     private sealed class Guide
     {
         public Mesh? Mesh;
         public float3 Origin;
         public float Low, High;
-        /// Its lines' middles, draped (metres from the tile's south-west corner, x east, z south), for snapping to.
         public List<float3[]> Lines = [];
-        public int HeightsVersion = -1;
-        public Task<(GuideVertex[] Vertices, uint[] Indices, float Low, float High, List<float3[]> Lines)?>? Building;
+        public bool Loaded;
     }
 
     private readonly Dictionary<Tile, Guide> _guides = [];
+    private readonly ConcurrentQueue<(Tile Tile, Baked? Baked)> _read = new();
 
-    /// Once a frame, on the main thread: new tiles' guides started, changed ones started again, finished ones taken in, gone ones
-    /// let go.
+    /// Once a frame, on the main thread: guides asked for the tiles whose terrain is in (read on the streamer), those read taken in (a
+    /// few a frame), those of tiles let go let go.
     public void Update(TerrainSource source)
     {
         var held = source.TilesHeld;
@@ -54,68 +66,41 @@ public sealed class TrackGuides : IDisposable
             _guides.Remove(gone);
         }
 
-        foreach (var (id, tile) in held)
+        foreach (var id in held.Keys)
         {
-            if (!_guides.TryGetValue(id, out var guide))
-                _guides[id] = guide = new Guide { Origin = new float3((float)(id.I * Tiles.Size), 0f, (float)(-id.J * Tiles.Size)) };
+            if (_guides.ContainsKey(id))
+                continue;
+            _guides[id] = new Guide { Origin = new float3((float)(id.I * Tiles.Size), 0f, (float)(-id.J * Tiles.Size)) };
+            var path = Path.Combine(TileFiles.FolderOf(new Tile(id.I + source.Origin.I, id.J + source.Origin.J)), "Guides.bin");
+            var tile = id;
+            source.Streamer.Enqueue(source.Route(tile), Band, () => _read.Enqueue((tile, File.Exists(path) ? Read(path) : null)));
+        }
 
-            if (guide.Building is { IsCompleted: true } building)
-            {
-                guide.Building = null;
-                if (building.IsCompletedSuccessfully && building.Result is { } built)
-                {
-                    guide.Mesh?.Dispose();
-                    guide.Mesh = built.Vertices.Length > 0 ? Mesh.Create<GuideVertex>(built.Vertices, GuideVertex.Layout, built.Indices, later: true) : null;
-                    (guide.Low, guide.High, guide.Lines) = (built.Low, built.High, built.Lines);
-                }
-                else if (building.Exception is { } e)
-                    Log.Warn($"Track guides {TileFiles.NameOf(Route(source, id))}: {e.GetBaseException().Message}");
-            }
-
-            var version = tile.HeightsVersion;
-            if (guide.Building is null && guide.HeightsVersion != version)
-            {
-                guide.HeightsVersion = version;
-                var folder = TileFiles.FolderOf(Route(source, id));
-                guide.Building = Task.Run(() => Build(source, id, folder));
-            }
+        for (var n = 0; n < MeshesPerFrame && _read.TryDequeue(out var done); n++)
+        {
+            if (!_guides.TryGetValue(done.Tile, out var guide) || guide.Loaded)
+                continue;
+            guide.Loaded = true;
+            if (done.Baked is not { } baked)
+                continue;
+            guide.Mesh = baked.Vertices.Length > 0 ? Mesh.Create<GuideVertex>(baked.Vertices, GuideVertex.Layout, baked.Indices, later: true) : null;
+            (guide.Low, guide.High, guide.Lines) = (baked.Low, baked.High, baked.Lines);
         }
     }
 
-    private static Tile Route(TerrainSource source, Tile local) => new(local.I + source.Origin.I, local.J + source.Origin.J);
-
-    /// A tile's ribbons: its Track.bin's ways, in metres from its south-west corner (x east, z south), draped on the ground.
-    private static (GuideVertex[] Vertices, uint[] Indices, float Low, float High, List<float3[]> Lines)? Build(TerrainSource source, Tile id, string folder)
+    /// A tile's ribbons from its ways (metres from its south-west corner, y north), draped on its heights (heightAt: metres from its
+    /// south-west corner, x east, z south).
+    public static Baked Bake(List<TileWay> ways, Func<float, float, float> heightAt)
     {
-        var path = Path.Combine(folder, "Track.bin");
-        if (!File.Exists(path))
-            return null;
-        var ways = new List<(byte Kind, float[] Points)>();
-        using (var r = new BinaryReader(File.OpenRead(path)))
-        {
-            if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBW1"u8))
-                throw new InvalidDataException("not a ways file");
-            var count = r.ReadInt32();
-            for (var w = 0; w < count; w++)
-            {
-                r.ReadInt64();
-                var kind = r.ReadByte();
-                var points = new float[r.ReadInt32() * 2];
-                for (var k = 0; k < points.Length; k++)
-                    points[k] = r.ReadSingle();
-                ways.Add((kind, points));
-            }
-        }
-
-        var (x0, z0) = (id.I * Tiles.Size, -id.J * Tiles.Size);
         var vertices = new List<GuideVertex>();
         var indices = new List<uint>();
         var lines = new List<float3[]>();
         var (low, high) = (float.MaxValue, float.MinValue);
-        foreach (var (kind, points) in ways)
+        foreach (var way in ways)
         {
-            var look = LookOf[Math.Min(kind, (byte)(LookOf.Length - 1))];
+            var look = LookOf[Math.Min(way.Kind, (byte)(LookOf.Length - 1))];
             var half = HalfWidths[look];
+            var points = way.Points;
 
             // (Its points, closer together where they're far apart, so it lies on the ground between them; z south.)
             var line = new List<(float X, float Z)>();
@@ -135,7 +120,7 @@ public sealed class TrackGuides : IDisposable
 
             if (line.Count < 2)
                 continue;
-            lines.Add([.. line.Select(p => new float3(p.X, source.HeightAt(x0 + p.X, z0 + p.Z), p.Z))]);
+            lines.Add([.. line.Select(p => new float3(p.X, heightAt(p.X, p.Z), p.Z))]);
             var first = (uint)vertices.Count;
             var along = 0f;
             for (var k = 0; k < line.Count; k++)
@@ -152,7 +137,7 @@ public sealed class TrackGuides : IDisposable
                 foreach (var side in (ReadOnlySpan<float>)[-1f, 1f])
                 {
                     var (vx, vz) = (x + sx * side, z + sz * side);
-                    var h = source.HeightAt(x0 + vx, z0 + vz);
+                    var h = heightAt(vx, vz);
                     (low, high) = (MathF.Min(low, h), MathF.Max(high, h));
                     vertices.Add(new GuideVertex(new float3(vx, h, vz), new float3(along, side, look)));
                 }
@@ -165,37 +150,84 @@ public sealed class TrackGuides : IDisposable
             }
         }
 
-        return ([.. vertices], [.. indices], low, high, lines);
+        return new Baked([.. vertices], [.. indices], low, high, lines);
+    }
+
+    /// Guides.bin, deflated: "HBG1", lowest, highest, the vertices, the indices, and the lines' middles.
+    public static void Write(string path, Baked baked)
+    {
+        using var file = File.Create(path);
+        using var deflate = new ZLibStream(file, CompressionLevel.Optimal);
+        using var w = new BinaryWriter(deflate);
+        w.Write("HBG1"u8);
+        w.Write(baked.Vertices.Length > 0 ? baked.Low : 0f);
+        w.Write(baked.Vertices.Length > 0 ? baked.High : 0f);
+        w.Write(baked.Vertices.Length);
+        w.Write(MemoryMarshal.AsBytes(baked.Vertices.AsSpan()));
+        w.Write(baked.Indices.Length);
+        w.Write(MemoryMarshal.AsBytes(baked.Indices.AsSpan()));
+        w.Write(baked.Lines.Count);
+        foreach (var line in baked.Lines)
+        {
+            w.Write(line.Length);
+            w.Write(MemoryMarshal.AsBytes(line.AsSpan()));
+        }
+    }
+
+    private static Baked Read(string path)
+    {
+        using var file = File.OpenRead(path);
+        using var inflate = new ZLibStream(file, CompressionMode.Decompress);
+        using var r = new BinaryReader(inflate);
+        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBG1"u8))
+            throw new InvalidDataException("not a guides file");
+        var (low, high) = (r.ReadSingle(), r.ReadSingle());
+        var vertices = new GuideVertex[r.ReadInt32()];
+        r.BaseStream.ReadExactly(MemoryMarshal.AsBytes(vertices.AsSpan()));
+        var indices = new uint[r.ReadInt32()];
+        r.BaseStream.ReadExactly(MemoryMarshal.AsBytes(indices.AsSpan()));
+        var lines = new List<float3[]>(r.ReadInt32());
+        for (var k = lines.Capacity; k > 0; k--)
+        {
+            var line = new float3[r.ReadInt32()];
+            r.BaseStream.ReadExactly(MemoryMarshal.AsBytes(line.AsSpan()));
+            lines.Add(line);
+        }
+
+        return new Baked(vertices, indices, low, high, lines);
     }
 
     /// The nearest point on any guide's middle to a place on the ground (world metres, x east, z south), within reach metres of it
-    /// across the ground: where it is (the guide's own height there), or null if none's that close.
+    /// across the ground: where it is (the guide's own height there), or null if none's that close. Only the tiles the reach gets into.
     public (double X, double Y, double Z)? Nearest(double x, double z, double reach)
     {
         (double X, double Y, double Z)? best = null;
         var bestDistance = reach * reach;
-        foreach (var guide in _guides.Values)
-        {
-            // (Only tiles the reach could get into.)
-            var (ox, oz) = (guide.Origin.X, guide.Origin.Z);
-            if (x < ox - reach || x > ox + Tiles.Size + reach || z > oz + reach || z < oz - Tiles.Size - reach)
-                continue;
-            var (px, pz) = (x - ox, z - oz);
-            foreach (var line in guide.Lines)
-                for (var k = 0; k + 1 < line.Length; k++)
-                {
-                    var (a, b) = (line[k], line[k + 1]);
-                    var (dx, dz) = ((double)b.X - a.X, (double)b.Z - a.Z);
-                    var length = dx * dx + dz * dz;
-                    var t = length > 0.0 ? Math.Clamp(((px - a.X) * dx + (pz - a.Z) * dz) / length, 0.0, 1.0) : 0.0;
-                    var (cx, cz) = (a.X + dx * t, a.Z + dz * t);
-                    var distance = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
-                    if (distance >= bestDistance)
-                        continue;
-                    bestDistance = distance;
-                    best = (ox + cx, a.Y + (b.Y - a.Y) * t, oz + cz);
-                }
-        }
+        var size = Tiles.Size;
+        var (i0, i1) = ((int)Math.Floor((x - reach) / size), (int)Math.Floor((x + reach) / size));
+        var (j0, j1) = ((int)Math.Floor((-z - reach) / size), (int)Math.Floor((-z + reach) / size));
+        for (var j = j0; j <= j1; j++)
+            for (var i = i0; i <= i1; i++)
+            {
+                if (!_guides.TryGetValue(new Tile(i, j), out var guide))
+                    continue;
+                var (ox, oz) = (guide.Origin.X, guide.Origin.Z);
+                var (px, pz) = (x - ox, z - oz);
+                foreach (var line in guide.Lines)
+                    for (var k = 0; k + 1 < line.Length; k++)
+                    {
+                        var (a, b) = (line[k], line[k + 1]);
+                        var (dx, dz) = ((double)b.X - a.X, (double)b.Z - a.Z);
+                        var length = dx * dx + dz * dz;
+                        var t = length > 0.0 ? Math.Clamp(((px - a.X) * dx + (pz - a.Z) * dz) / length, 0.0, 1.0) : 0.0;
+                        var (cx, cz) = (a.X + dx * t, a.Z + dz * t);
+                        var distance = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
+                        if (distance >= bestDistance)
+                            continue;
+                        bestDistance = distance;
+                        best = (ox + cx, a.Y + (b.Y - a.Y) * t, oz + cz);
+                    }
+            }
 
         return best;
     }

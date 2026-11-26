@@ -1,22 +1,35 @@
+using System.Runtime.InteropServices;
+using Brutal;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// The land cover's splats on the GPU, for terrain.frag (set 3): every tile's splat (TerrainSource.TileData.Splat) in one storage buffer,
-/// a layer each, and a window of Window by Window tiles round the source's origin saying which layer each tile's is (0: none). The
-/// shader reads the four cells round a pixel and blends them, so the ground's colour and textures are as sharp as the cells at any level
-/// of detail, and the terrain's vertices carry only where they are and which way they face. Made again whenever the tiles change.
+/// The land cover's splats on the GPU, for terrain.frag (set 3): the tiles' splats (TerrainSource.TileData.Splat) in one storage
+/// buffer of slots, a slot a tile, and a window of Window by Window tiles round the source's origin saying which slot each tile's is in
+/// (counting from 1; 0: none). The shader reads the four cells round a pixel and blends them, so the ground's colour and textures are as
+/// sharp as the cells at any level of detail, and the terrain's vertices carry only where they are and which way they face.
+///
+/// Kept up as tiles stream: a tile whose splat's come takes a free slot and only that slot's copied up; a tile let go gives its slot
+/// back (once the frames drawing from it are done). When every slot's taken the buffer's doubled, what's in it copied across on the
+/// GPU. The copies are recorded into the frame before it's drawn.
 public sealed unsafe class TerrainCover : IDisposable
 {
     /// How many tiles the window is a side, the origin's in the middle: 256 tiles, 524 km.
     public const int Window = 256;
 
+    private const int SlotWords = TerrainSource.SplatCells * TerrainSource.SplatCells * 2;
+    private const long SlotBytes = SlotWords * 4L;
+
     private static VkDescriptorSetLayout _setLayout;
-    private BufferEx _tiles, _cells;
+    private BufferEx _window, _cells;
     private VkDescriptorPool _pool;
+    private int _capacity;
     private int _version = -1;
+    private readonly uint[] _windowWords = new uint[Window * Window];
+    private readonly Dictionary<Tile, (int Slot, uint[] Splat)> _slots = [];
+    private readonly Stack<int> _free = new();
 
     public VkDescriptorSet Set { get; private set; }
 
@@ -43,34 +56,107 @@ public sealed unsafe class TerrainCover : IDisposable
         _setLayout = default;
     }
 
-    /// Once a frame, before drawing: made again if the tiles have changed since.
-    public void Update(TerrainSource source)
+    /// Once a frame, before the world's drawn (outside any render pass): the slots brought in line with the tiles' splats.
+    public void Update(CommandBuffer cmd, TerrainSource source)
     {
-        if (source.Version == _version && !Set.IsNull())
+        if (_window.IsNull())
+            Create(256);
+        if (source.TilesVersion == _version)
             return;
-        _version = source.Version;
+        _version = source.TilesVersion;
 
-        var window = new uint[Window * Window];
-        var splats = new List<uint[]>();
-        foreach (var (id, tile) in source.TilesHeld)
+        // (Tiles let go, or whose splat's been worked out again: their slots given back, once the frames reading them are done.)
+        var held = source.TilesHeld;
+        var windowChanged = false;
+        foreach (var (id, (slot, splat)) in _slots.ToList())
         {
-            var (wx, wy) = (id.I + Window / 2, id.J + Window / 2);
-            if (wx < 0 || wy < 0 || wx >= Window || wy >= Window || tile.Splat is not { } splat)
+            if (held.TryGetValue(id, out var tile) && tile.Splat == splat)
                 continue;
-            splats.Add(splat);
-            window[wy * Window + wx] = (uint)splats.Count;
+            _slots.Remove(id);
+            Gpu.Defer(() => _free.Push(slot));
+            if (InWindow(id) is { } at)
+                _windowWords[at] = 0;
+            windowChanged = true;
         }
 
-        var each = TerrainSource.SplatCells * TerrainSource.SplatCells * 2;
-        var cells = new uint[Math.Max(1, splats.Count) * each];
-        for (var k = 0; k < splats.Count; k++)
-            splats[k].CopyTo(cells, k * each);
+        // (Tiles whose splat's come: a slot each, and only that slot copied up.)
+        var written = false;
+        foreach (var (id, tile) in held)
+        {
+            if (tile.Splat is not { } splat || _slots.ContainsKey(id) || InWindow(id) is not { } at)
+                continue;
+            if (_free.Count == 0)
+                Grow(cmd, _capacity * 2);
+            var slot = _free.Pop();
+            _slots[id] = (slot, splat);
+            _windowWords[at] = (uint)slot + 1;
+            Copy(cmd, MemoryMarshal.AsBytes(splat.AsSpan()), _cells, slot * SlotBytes);
+            written = windowChanged = true;
+        }
 
-        Release();
-        var usage = VkBufferUsageFlags.StorageBufferBit;
-        _tiles = Buffers.Upload(System.Runtime.InteropServices.MemoryMarshal.AsBytes(window.AsSpan()), usage, "terrain.cover.tiles");
-        _cells = Buffers.Upload(System.Runtime.InteropServices.MemoryMarshal.AsBytes(cells.AsSpan()), usage, "terrain.cover.cells");
+        if (windowChanged)
+        {
+            Copy(cmd, MemoryMarshal.AsBytes(_windowWords.AsSpan()), _window, 0);
+            written = true;
+        }
 
+        if (written)
+        {
+            var barrier = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
+            cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [barrier], [], []);
+        }
+    }
+
+    private static int? InWindow(Tile id)
+    {
+        var (wx, wy) = (id.I + Window / 2, id.J + Window / 2);
+        return wx < 0 || wy < 0 || wx >= Window || wy >= Window ? null : wy * Window + wx;
+    }
+
+    private static void Copy(CommandBuffer cmd, ReadOnlySpan<byte> data, BufferEx into, long offset)
+    {
+        var staging = Buffers.Staging(data, "terrain.cover.staging");
+        cmd.CopyBuffer(staging.VkBuffer, into.VkBuffer, [new VkBufferCopy { SrcOffset = new ByteSize64(0), DstOffset = new ByteSize64((ulong)offset), Size = new ByteSize64((ulong)data.Length) }]);
+        Gpu.Defer(staging.Dispose);
+    }
+
+    /// The buffers made, capacity slots, and the set pointing at them.
+    private void Create(int capacity)
+    {
+        const VkBufferUsageFlags usage = VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.TransferDstBit | VkBufferUsageFlags.TransferSrcBit;
+        _window = Buffers.Create(Window * Window * 4L, usage, MemoryPreference.PreferGpu, "terrain.cover.tiles");
+        _cells = Buffers.Create(capacity * SlotBytes, usage, MemoryPreference.PreferGpu, "terrain.cover.cells");
+        _capacity = capacity;
+        for (var slot = capacity - 1; slot >= 0; slot--)
+            _free.Push(slot);
+        Gpu.Submit(cmd => cmd.FillBuffer(_window.VkBuffer, ByteSize.Zero, ByteSize.Of(Window * Window * 4L), 0));
+        Point();
+    }
+
+    /// The slots doubled: a buffer twice the size, what's in the old one copied across on the GPU, the old let go once the frames using
+    /// it are done.
+    private void Grow(CommandBuffer cmd, int capacity)
+    {
+        const VkBufferUsageFlags usage = VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.TransferDstBit | VkBufferUsageFlags.TransferSrcBit;
+        var grown = Buffers.Create(capacity * SlotBytes, usage, MemoryPreference.PreferGpu, "terrain.cover.cells");
+        var barrier = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.TransferReadBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [barrier], [], []);
+        cmd.CopyBuffer(_cells.VkBuffer, grown.VkBuffer, [new VkBufferCopy { SrcOffset = new ByteSize64(0), DstOffset = new ByteSize64(0), Size = new ByteSize64((ulong)(_capacity * SlotBytes)) }]);
+        var old = _cells;
+        Gpu.Defer(old.Dispose);
+        _cells = grown;
+        for (var slot = capacity - 1; slot >= _capacity; slot--)
+            _free.Push(slot);
+        _capacity = capacity;
+        Point();
+    }
+
+    /// A new set pointing at the buffers (the old one let go once the frames using it are done).
+    private void Point()
+    {
+        var oldPool = _pool;
+        if (!oldPool.IsNull())
+            Gpu.Defer(() => Gpu.Device.DestroyDescriptorPool(oldPool, Gpu.Device.VkAllocator));
         var size = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 2 };
         var pool = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 1, PoolSizes = &size };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
@@ -79,8 +165,8 @@ public sealed unsafe class TerrainCover : IDisposable
         var sets = new VkDescriptorSet[1];
         Gpu.Device.AllocateDescriptorSets(in allocate, sets);
         Set = sets[0];
-        var tilesInfo = new VkDescriptorBufferInfo { Buffer = _tiles.VkBuffer, Offset = Brutal.ByteSize.Zero, Range = Brutal.ByteSize.Of(window.Length * 4L) };
-        var cellsInfo = new VkDescriptorBufferInfo { Buffer = _cells.VkBuffer, Offset = Brutal.ByteSize.Zero, Range = Brutal.ByteSize.Of(cells.Length * 4L) };
+        var tilesInfo = new VkDescriptorBufferInfo { Buffer = _window.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(Window * Window * 4L) };
+        var cellsInfo = new VkDescriptorBufferInfo { Buffer = _cells.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(_capacity * SlotBytes) };
         Gpu.Device.UpdateDescriptorSets([
             new VkWriteDescriptorSet { DstSet = Set, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &tilesInfo },
             new VkWriteDescriptorSet { DstSet = Set, DstBinding = 1, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &cellsInfo },
@@ -90,18 +176,15 @@ public sealed unsafe class TerrainCover : IDisposable
     public void Bind(CommandBuffer cmd, VkPipelineLayout layout) =>
         cmd.BindDescriptorSets(VkPipelineBindPoint.Graphics, layout, 3, [Set], []);
 
-    /// The buffers and set let go once the frames using them are done.
-    private void Release()
+    public void Dispose()
     {
-        var (tiles, cells, pool) = (_tiles, _cells, _pool);
+        var (window, cells, pool) = (_window, _cells, _pool);
         if (!pool.IsNull())
             Gpu.Defer(() => Gpu.Device.DestroyDescriptorPool(pool, Gpu.Device.VkAllocator));
-        if (!tiles.IsNull())
-            Gpu.Defer(tiles.Dispose);
+        if (!window.IsNull())
+            Gpu.Defer(window.Dispose);
         if (!cells.IsNull())
             Gpu.Defer(cells.Dispose);
-        (_tiles, _cells, _pool, Set) = (default, default, default, default);
+        (_window, _cells, _pool, Set) = (default, default, default, default);
     }
-
-    public void Dispose() => Release();
 }

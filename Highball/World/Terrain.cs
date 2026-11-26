@@ -103,6 +103,9 @@ public sealed class Terrain : IDisposable
     /// How far off, in metres, ground stops being drawn or built. 0: no limit.
     public double ViewLimit { get; set; }
 
+    /// Which way the camera faces across the ground (x, z), so tiles ahead are read before tiles behind.
+    public (double X, double Z) Facing { get; set; } = (0.0, -1.0);
+
     public TerrainSource Source => _source;
     public int PatchCount => _patches.Count;
     public int DrawnPatches => _drawList.Count;
@@ -146,7 +149,7 @@ public sealed class Terrain : IDisposable
         _frame++;
         _camera = (cx, cy, cz);
         var (ax, ay, az) = Ahead(cx, cy, cz);
-        _source.Want(cx, cz, ax, az, DetailFactor * SpacingOf(FullLevels) * 1.6);
+        _source.Stream(cx, cz, ax, az, Facing, ViewLimit > 0.0 ? ViewLimit : 20000.0, DetailFactor * SpacingOf(FullLevels) * 1.6);
         foreach (var (x0, z0, x1, z1) in _source.TakeTileChanges())
             Refresh(x0, z0, x1, z1);
 
@@ -271,7 +274,8 @@ public sealed class Terrain : IDisposable
             return;
         }
 
-        Request(k, ahead ? DetailFactor * SpacingOf(k.Level) * 0.5 : 0.0);
+        if (CanBuild(k))
+            Request(k, ahead ? DetailFactor * SpacingOf(k.Level) * 0.5 : 0.0);
 
         if (ahead)
             return;
@@ -294,16 +298,15 @@ public sealed class Terrain : IDisposable
         new(k.Level - 1, k.X * 2 + 1, k.Z * 2 + 1),
     ];
 
-    /// Coarse levels can always be built; the fine ones once every tile they read (normals reach one step past the
-    /// edge) has its full heights.
+    /// A patch can be built once every tile it reads that's wanted is in (normals reach one step past the edge), so it isn't built
+    /// with holes about to fill; the fine levels once those tiles' full heights are too.
     private bool CanBuild(Key k)
     {
-        if (k.Level >= FullLevels)
-            return true;
-
         var (x0, z0, x1, z1) = Rect(k);
         var step = 1 << k.Level;
-        return _source.FullReady(x0 - step, z0 - step, x1 + step, z1 + step);
+        if (!_source.CoarseReady(x0 - step, z0 - step, x1 + step, z1 + step))
+            return false;
+        return k.Level >= FullLevels || _source.FullReady(x0 - step, z0 - step, x1 + step, z1 + step);
     }
 
     /// Asks for k to be built (or built again, if its ground was edited), as if it were margin metres further from the

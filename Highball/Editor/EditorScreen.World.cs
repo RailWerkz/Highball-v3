@@ -18,7 +18,6 @@ public sealed partial class EditorScreen
     private Lighting? _lighting;
     private Terrain? _terrain;
     private Task<TerrainSource>? _opening;
-    private Task? _syncing;
     private readonly Camera _camera = new() { Pitch = -0.45f };
     private bool _looking;
     private float _flySpeed = 60f;
@@ -90,16 +89,12 @@ public sealed partial class EditorScreen
         }
 
         _renderer ??= new WorldRenderer();
+        // (The tiles known from the index; nothing's read until the camera's near it.)
         if (_terrain is null)
-            _opening ??= TerrainSource.Open(new Dictionary<Tile, TileDetail>(_downloaded));
+            _opening ??= TerrainSource.Open(TileFiles.Known());
         else
         {
-            if (_syncing is null or { IsCompleted: true })
-            {
-                var (source, downloaded) = (_terrain.Source, new Dictionary<Tile, TileDetail>(_downloaded));
-                _syncing = Task.Run(() => source.Sync(downloaded));
-            }
-
+            _terrain.Source.Know(TileFiles.Known());
             PlaceCamera(_terrain.Source);
         }
     }
@@ -157,6 +152,8 @@ public sealed partial class EditorScreen
         TrackInput(!Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y);
         _lighting!.Apply();
         terrain.DetailFactor = Quality.TerrainDetail;
+        var forward = _camera.Forward;
+        terrain.Facing = (forward.X, forward.Z);
         terrain.Update(_camera.X, _camera.Y, _camera.Z);
     }
 
@@ -223,8 +220,8 @@ public sealed partial class EditorScreen
         _camera.Y += _velocity.Y * dt;
         _camera.Z += _velocity.Z * dt;
 
-        if (_keepAboveGround)
-            _camera.Y = Math.Max(_camera.Y, source.HeightAt(_camera.X, _camera.Z) + GroundClearance);
+        if (_keepAboveGround && source.TryHeightAt(_camera.X, _camera.Z, out var under))
+            _camera.Y = Math.Max(_camera.Y, under + GroundClearance);
 
         // (The scale at the ground under the middle of the view, and which way it faces from true north.)
         var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
@@ -371,6 +368,7 @@ public sealed partial class EditorScreen
             return;
         RailWerkz.Vulkan.Gpu.WaitIdle();
         _terrain?.Dispose();
+        _terrain?.Source.Dispose();
         _renderer?.Dispose();
         (_terrain, _renderer, _lighting) = (null, null, null);
         Sky.Shutdown();

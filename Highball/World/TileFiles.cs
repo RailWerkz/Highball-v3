@@ -13,8 +13,10 @@ public sealed record TileWay(long Id, byte Kind, float[] Points);
 
 /// The route's tiles on disk: Content/Route/NorthAmerica/Tiles/Tile_{column}_{row}, each with its Tile.xml (its detail, region, the
 /// filters it came with, when), Heights.bin (its heights, 32-bit floats, rows south to north, deflated), Cover.bin (its land cover, a
-/// WorldCover class a byte for each 8 m cell, rows south to north, deflated), and Track.bin and Roads.bin (its ways). A tile's written
-/// whole or not at all: into a folder of its own beside, then moved into place.
+/// WorldCover class a byte for each 8 m cell, rows south to north, deflated), Track.bin and Roads.bin (its ways), and what's worked out
+/// once as it's written so streaming it in is only reading: Coarse.bin (its heights every 8 m, with its lowest and highest ground) and
+/// Guides.bin (its track guides, draped). A tile's written whole or not at all: into a folder of its own beside, then moved into place.
+/// Tiles/Index.bin lists every tile written (its detail and height range), so opening the route reads one small file.
 public static class TileFiles
 {
     /// Cells a side of a tile's land cover (8 m each).
@@ -32,32 +34,81 @@ public static class TileFiles
 
     public static string FolderOf(Tile tile) => Path.Combine(TilesFolder, NameOf(tile));
 
-    /// The tiles downloaded, and each one's detail (from their Tile.xml).
+    /// What's known of a downloaded tile without reading it: its detail, and its lowest and highest ground.
+    public readonly record struct TileEntry(TileDetail Detail, float MinHeight, float MaxHeight);
+
+    private static string IndexFile => Path.Combine(TilesFolder, "Index.bin");
+    private static readonly object IndexLock = new();
+    private static Dictionary<Tile, TileEntry>? _index;
+    private static int _indexVersion;
+
+    /// Goes up whenever a tile's written or deleted.
+    public static int IndexVersion => Volatile.Read(ref _indexVersion);
+
+    /// Every downloaded tile, from the index (Tiles/Index.bin, kept as tiles are written and deleted): read once, a few bytes a tile,
+    /// so opening a route doesn't touch the tiles themselves.
+    public static Dictionary<Tile, TileEntry> Known()
+    {
+        lock (IndexLock)
+            return new Dictionary<Tile, TileEntry>(Index());
+    }
+
+    /// The tiles downloaded, and each one's detail.
     public static Dictionary<Tile, TileDetail> Downloaded()
     {
-        var tiles = new Dictionary<Tile, TileDetail>();
-        if (!Directory.Exists(TilesFolder))
-            return tiles;
-        foreach (var folder in Directory.EnumerateDirectories(TilesFolder, "Tile_*"))
+        lock (IndexLock)
+            return Index().ToDictionary(e => e.Key, e => e.Value.Detail);
+    }
+
+    private static Dictionary<Tile, TileEntry> Index()
+    {
+        if (_index is not null)
+            return _index;
+        _index = [];
+        if (!File.Exists(IndexFile))
+            return _index;
+        using var r = new BinaryReader(File.OpenRead(IndexFile));
+        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBI1"u8))
+            throw new InvalidDataException("not a tile index");
+        var count = r.ReadInt32();
+        for (var k = 0; k < count; k++)
         {
-            if (folder.EndsWith(".part", StringComparison.Ordinal))
-                continue;
-            var file = Path.Combine(folder, "Tile.xml");
-            if (!File.Exists(file))
-                continue;
-            try
-            {
-                var root = XDocument.Load(file).Root!;
-                var tile = new Tile((int)root.Attribute("Column")!, (int)root.Attribute("Row")!);
-                tiles[tile] = (string?)root.Element("Detail") == "Coarse" ? TileDetail.Coarse : TileDetail.Fine;
-            }
-            catch (Exception e) when (e is IOException or System.Xml.XmlException or FormatException or NullReferenceException or ArgumentNullException)
-            {
-                RailWerkz.Core.Logging.Log.Warn($"Tiles: {file}: {e.Message}");
-            }
+            var tile = new Tile(r.ReadInt32(), r.ReadInt32());
+            _index[tile] = new TileEntry((TileDetail)r.ReadByte(), r.ReadSingle(), r.ReadSingle());
         }
 
-        return tiles;
+        return _index;
+    }
+
+    /// The index changed (a tile written, or deleted) and saved: to a file beside it, then put in its place.
+    private static void SetIndex(Tile tile, TileEntry? entry)
+    {
+        lock (IndexLock)
+        {
+            var index = Index();
+            if (entry is { } e)
+                index[tile] = e;
+            else if (!index.Remove(tile))
+                return;
+            Directory.CreateDirectory(TilesFolder);
+            var part = IndexFile + ".part";
+            using (var w = new BinaryWriter(File.Create(part)))
+            {
+                w.Write("HBI1"u8);
+                w.Write(index.Count);
+                foreach (var (t, x) in index)
+                {
+                    w.Write(t.I);
+                    w.Write(t.J);
+                    w.Write((byte)x.Detail);
+                    w.Write(x.MinHeight);
+                    w.Write(x.MaxHeight);
+                }
+            }
+
+            File.Move(part, IndexFile, true);
+            Interlocked.Increment(ref _indexVersion);
+        }
     }
 
     /// A tile written whole: its files into a folder beside its own, then moved into place (the one it replaces, if it was downloaded
@@ -94,6 +145,10 @@ public static class TileFiles
                 w.Write(h);
         }
 
+        // (What the terrain and the guides read as tiles stream in, worked out once here: the coarse heights, and the guides draped.)
+        var (min, max) = WriteCoarse(Path.Combine(part, "Coarse.bin"), heights, detail);
+        TrackGuides.Write(Path.Combine(part, "Guides.bin"), TrackGuides.Bake(trackWays, (x, z) => HeightIn(heights, detail, x, z)));
+
         WriteWays(Path.Combine(part, "Track.bin"), trackWays);
         WriteWays(Path.Combine(part, "Roads.bin"), roadWays);
 
@@ -108,6 +163,47 @@ public static class TileFiles
 
         Delete(tile);
         Directory.Move(part, final);
+        SetIndex(tile, new TileEntry(detail, min, max));
+    }
+
+    /// The tile's heights every 8 m (an 8 m tile's own), rows north to south as the terrain holds them, with its lowest and highest
+    /// ground (over all of its heights): Coarse.bin, deflated ("HBK1", samples a side, lowest, highest, the heights).
+    private static (float Min, float Max) WriteCoarse(string path, float[] heights, TileDetail detail)
+    {
+        var samples = SamplesOf(detail);
+        var step = detail == TileDetail.Fine ? TerrainSource.CoarseStride : 1;
+        var cs = (samples - 1) / step + 1;
+        var (min, max) = (float.MaxValue, float.MinValue);
+        foreach (var h in heights)
+            (min, max) = (MathF.Min(min, h), MathF.Max(max, h));
+        using var file = File.Create(path);
+        using var deflate = new ZLibStream(file, CompressionLevel.Optimal);
+        using var w = new BinaryWriter(deflate);
+        w.Write("HBK1"u8);
+        w.Write(cs);
+        w.Write(min);
+        w.Write(max);
+        // (Heights are stored south to north: row z north to south is stored row samples - 1 - z * step.)
+        for (var z = 0; z < cs; z++)
+            for (var x = 0; x < cs; x++)
+                w.Write(heights[(samples - 1 - z * step) * samples + x * step]);
+        return (min, max);
+    }
+
+    /// The height in a tile's own heights (rows south to north) at metres from its south-west corner (x east, z south, so minus
+    /// north), interpolated, held to the tile.
+    private static float HeightIn(float[] heights, TileDetail detail, float x, float z)
+    {
+        var samples = SamplesOf(detail);
+        var spacing = (float)SpacingOf(detail);
+        var fx = Math.Clamp(x / spacing, 0f, samples - 1.001f);
+        var fy = Math.Clamp(-z / spacing, 0f, samples - 1.001f);
+        var (x0, y0) = ((int)fx, (int)fy);
+        var (tx, ty) = (fx - x0, fy - y0);
+        float At(int column, int row) => heights[row * samples + column];
+        var bottom = At(x0, y0) + (At(x0 + 1, y0) - At(x0, y0)) * tx;
+        var top = At(x0, y0 + 1) + (At(x0 + 1, y0 + 1) - At(x0, y0 + 1)) * tx;
+        return bottom + (top - bottom) * ty;
     }
 
     private static void WriteWays(string path, List<TileWay> ways)
@@ -125,9 +221,10 @@ public static class TileFiles
         }
     }
 
-    /// A downloaded tile's folder sent to the Recycle Bin.
+    /// A downloaded tile's folder sent to the Recycle Bin, and the tile taken out of the index.
     public static void Delete(Tile tile)
     {
+        SetIndex(tile, null);
         var folder = FolderOf(tile);
         if (Directory.Exists(folder))
             Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(folder, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,

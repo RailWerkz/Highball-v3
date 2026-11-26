@@ -151,12 +151,13 @@ public sealed class WorldRenderer : IDisposable
         _shadows.UseHorizon(_horizon);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
 
+        // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
+        _cover.Update(cmd, terrain.Source);
         _motion.BeginFrame(cmd, _target);
         _target.Begin(cmd, new float4(0f, 0f, 0f, 1f));
 
         // (The ground's drawn once its textures are ready: moments the first time they're compressed, at once after.)
         _ground.Update();
-        _cover.Update(terrain.Source);
         if (_ground.Binding is { } ground)
         {
             var view = camera.View(aspect);

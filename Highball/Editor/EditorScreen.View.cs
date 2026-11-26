@@ -66,7 +66,8 @@ public sealed partial class EditorScreen
         _restoreCamera = null;
         var (x, z) = FromRoute(source, (r.East, -r.North));
         (_camera.X, _camera.Z) = (x, z);
-        _camera.Y = Math.Max(r.Height, source.HeightAt(x, z) + GroundClearance);
+        // (Only above ground that's in: what's known of a tile still being read is just its middle height.)
+        _camera.Y = source.TryHeightAt(x, z, out var ground) ? Math.Max(r.Height, ground + GroundClearance) : r.Height;
         (_camera.Yaw, _camera.Pitch) = (_yawTarget, _pitchTarget) = (r.Yaw * MathF.PI / 180f, Math.Clamp(r.Pitch * MathF.PI / 180f, -1.55f, 1.55f));
         _camera.Zoom = _zoomTarget = Math.Clamp(r.Zoom, 1f, MaxLensZoom);
         _flySpeed = Math.Clamp(r.Speed, MinFlySpeed, MaxFlySpeed);
