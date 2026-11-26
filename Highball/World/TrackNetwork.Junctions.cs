@@ -354,6 +354,65 @@ public sealed partial class TrackNetwork
         return new JunctionPlan(JunctionKind.Diamond, 0, Hand.Left, Hand.Left, a.TrackType, [], null, [], (a, b), at, angle);
     }
 
+    /// The diamonds going with one: every other crossing along the tracks it crosses that's near enough for their ties to meet, or
+    /// nearly (one track over several side by side), found from crossing to crossing; the one given first.
+    public List<JunctionPlan> DiamondGroup(JunctionPlan diamond)
+    {
+        static double Apart((double X, double Z) a, (double X, double Z) b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Z - b.Z) * (a.Z - b.Z));
+        var group = new List<JunctionPlan> { diamond };
+        for (var k = 0; k < group.Count; k++)
+        {
+            var (at, reach) = (group[k].At, CrossingReach(group[k].Angle));
+            var near = SegmentsNear(at, reach + CrossingReach(5.0) + TieLength);
+            foreach (var along in (ReadOnlySpan<TrackSegment>)[group[k].Crossing!.Value.A, group[k].Crossing!.Value.B])
+                foreach (var other in near)
+                    if (PlanDiamond(along, other, at) is { } next && !group.Exists(p => Apart(p.At, next.At) < 0.01) &&
+                        Apart(next.At, at) < reach + CrossingReach(next.Angle) + TieLength)
+                        group.Add(next);
+        }
+
+        return group;
+    }
+
+    /// Whether any of some diamonds crosses a track too near another on it (or one already there) for their rails' crossing pieces
+    /// to both be built.
+    public bool TooClose(List<JunctionPlan> diamonds)
+    {
+        var crossings = diamonds.Select(d => (A: d.Crossing!.Value.A.Id, B: d.Crossing.Value.B.Id, d.At, d.Angle)).ToList();
+        var there = new HashSet<TrackJunction>();
+        foreach (var (a, b, _, _) in crossings.ToList())
+            foreach (var id in (ReadOnlySpan<int>)[a, b])
+                if (_dependents.TryGetValue(id, out var list))
+                    foreach (var j in list)
+                        if (j.Crossing.Length == 2 && there.Add(j))
+                            crossings.Add((j.Crossing[0], j.Crossing[1], j.At, j.Angle));
+
+        for (var i = 0; i < crossings.Count; i++)
+            for (var k = i + 1; k < crossings.Count; k++)
+            {
+                var (p, q) = (crossings[i], crossings[k]);
+                if (p.A != q.A && p.A != q.B && p.B != q.A && p.B != q.B)
+                    continue;
+                var apart = Math.Sqrt((p.At.X - q.At.X) * (p.At.X - q.At.X) + (p.At.Z - q.At.Z) * (p.At.Z - q.At.Z));
+                if (apart < FrogReach(p.Angle) + FrogReach(q.Angle))
+                    return true;
+            }
+
+        return false;
+    }
+
+    /// The segments passing within so far of a place.
+    private List<TrackSegment> SegmentsNear((double X, double Z) at, double reach)
+    {
+        var tile = Tiles.Under(at);
+        var near = new List<TrackSegment>();
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
+                if (_tileSegments.TryGetValue(new Tile(tile.I + di, tile.J + dj), out var segments))
+                    near.AddRange(segments.Where(s => DistanceTo(s.Part, at) < reach));
+        return near;
+    }
+
     // --- Placing and taking away. ---
 
     /// A junction worked out placed, as part of the change being made: the straights split at its points, its legs laid (new nodes at

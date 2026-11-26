@@ -144,7 +144,7 @@ public sealed partial class EditorScreen
         {
             _joinEnds.Clear();
             EndDrag();
-            _junctionPlan = null;
+            _junctionPlans = [];
             return;
         }
 
@@ -152,7 +152,7 @@ public sealed partial class EditorScreen
         if (_trackPage != TrackPage.Edit)
             EndDrag();
         if (_trackPage != TrackPage.Junctions)
-            _junctionPlan = null;
+            _junctionPlans = [];
         if (_trackPage != TrackPage.Lay)
         {
             _joinEnds.Clear();
@@ -468,7 +468,7 @@ public sealed partial class EditorScreen
     {
         var list = ImGui.GetWindowDrawList();
         var name = Junctions.First(j => j.Kind == _junction).Name;
-        var angle = _junctionPlan is { Kind: JunctionKind.Diamond } crossing ? crossing.Angle : (double?)null;
+        var angle = _junctionPlans is [{ Kind: JunctionKind.Diamond } crossing, ..] ? crossing.Angle : (double?)null;
         var size = _junction == JunctionKind.Diamond
             ? angle is { } a ? string.Create(CultureInfo.InvariantCulture, $"{a:0.#}°") : ""
             : $"No. {_turnoutNumber}";

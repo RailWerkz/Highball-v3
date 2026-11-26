@@ -68,6 +68,15 @@ public static class JunctionGeometry
     /// to 50 ft, room for a platform or a road between).
     public const double MinSpacing = 3.6576, MaxSpacing = 15.24;
 
+    /// A track's gauge and the length of its ties, metres.
+    public const double Gauge = 1.435, TieLength = 2.59;
+
+    /// How far along a track a diamond reaches either side of where it crosses, at an angle (degrees): its ties (across the track
+    /// crossing it), and its rails' crossing pieces (the crossing track's rails, with room for the flanges).
+    public static double CrossingReach(double angle) => TieLength * 0.5 / Math.Sin(angle * Math.PI / 180.0);
+
+    public static double FrogReach(double angle) => (Gauge * 0.5 + 0.3) / Math.Sin(angle * Math.PI / 180.0);
+
     /// How far out from the straight a turnout's reverse route runs before it ends, metres (a track's spacing from the next).
     public const double Clearance = 4.0;
 

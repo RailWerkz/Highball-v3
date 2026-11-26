@@ -19,8 +19,10 @@ namespace Highball.Editor;
 /// away, the track as it was before it. Each is one change to undo.
 public sealed partial class EditorScreen
 {
-    /// The junction worked out at the pointer this frame, and whether it's turned round (F).
-    private JunctionPlan? _junctionPlan;
+    /// The junctions worked out at the pointer this frame (a diamond with those going with it; DiamondGroup), whether they're too
+    /// close to place (TrackNetwork.TooClose), and whether they're turned round (F).
+    private List<JunctionPlan> _junctionPlans = [];
+    private bool _tooClose;
     private bool _junctionFlipped;
 
     private TrackJunction? _selectedJunction;
@@ -69,19 +71,23 @@ public sealed partial class EditorScreen
 
     // --- Placing. ---
 
-    /// Once a frame on the Junctions page: the junction worked out at the pointer; F turns it round; a click places it.
+    /// Once a frame on the Junctions page: the junctions worked out at the pointer; F turns them round; a click places them, as one
+    /// change (not if they're too close).
     private void JunctionInput(bool over, TerrainSource source)
     {
         var io = ImGui.GetIO();
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.F, false))
             _junctionFlipped = !_junctionFlipped;
-        _junctionPlan = over && !_looking ? PlanAtPointer(source) : null;
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _junctionPlan is not { } plan)
+        var plan = over && !_looking ? PlanAtPointer(source) : null;
+        _junctionPlans = plan is null ? [] : plan.Kind == JunctionKind.Diamond ? _network.DiamondGroup(plan) : [plan];
+        _tooClose = plan is { Kind: JunctionKind.Diamond } && _network.TooClose(_junctionPlans);
+        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _junctionPlans.Count == 0 || _tooClose)
             return;
         BeginChange();
-        _network.Place(plan, HeightAt(source));
+        foreach (var each in _junctionPlans)
+            _network.Place(each, HeightAt(source));
         EndChange();
-        _junctionPlan = null;
+        _junctionPlans = [];
     }
 
     /// The junction chosen, worked out where the pointer is, if it goes there.
@@ -331,8 +337,9 @@ public sealed partial class EditorScreen
             }
         }
 
-        if (_tool == Tool.Track && _trackPage == TrackPage.Junctions && _junctionPlan is { } plan)
-            DrawGhost(draw, source, plan, origin, size);
+        if (_tool == Tool.Track && _trackPage == TrackPage.Junctions)
+            foreach (var plan in _junctionPlans)
+                DrawGhost(draw, source, plan, origin, size);
 
         if (_tool == Tool.Track && _trackPage == TrackPage.Edit && JunctionArrow(source, origin, size) is { } arrow)
         {
@@ -362,7 +369,7 @@ public sealed partial class EditorScreen
             draw.AddCircle(at, S(11f), Rgba.White, 0, S(2f));
     }
 
-    /// A junction worked out, not placed: what it'd lay, faint, its points, and where it'd cross.
+    /// A junction worked out, not placed: what it'd lay, faint, its points, and where it'd cross (red, too close to place).
     private void DrawGhost(ImDrawListPtr draw, TerrainSource source, JunctionPlan plan, float2 origin, float2 size)
     {
         foreach (var (parts, _, _, _) in plan.Chains)
@@ -374,7 +381,7 @@ public sealed partial class EditorScreen
         if (plan.End is { } end && ScreenOf(end) is { } e)
             PointsMark(draw, e, false);
         if ((plan.Crossing is not null || plan.Kind == JunctionKind.DoubleCrossover) && Project(Ground(source, plan.At), origin, size) is { } crossing)
-            draw.AddCircle(crossing, S(7f), Rgba.White, 0, S(2f));
+            draw.AddCircle(crossing, S(7f), _tooClose ? TileEdgeColor : Rgba.White, 0, S(2f));
     }
 
     /// A part moved so far.
