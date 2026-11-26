@@ -38,6 +38,9 @@ public sealed partial class EditorScreen
     private int _trackCount = 1;
     private TrackSide _trackSide = TrackSide.Left;
     private TrackPage _trackPage = TrackPage.Lay;
+
+    /// What's placed when placing: track (the Lay page) or junctions.
+    private TrackPage _trackObject = TrackPage.Lay;
     private TrackMode _trackMode = TrackMode.Straight;
 
     /// What was being laid before Join was chosen in the middle of a line, to go back to once the join's laid.
@@ -78,7 +81,8 @@ public sealed partial class EditorScreen
 
     private bool Laying => _layStart is not null;
 
-    /// The Track window: Lay, Junctions and Edit across the top (not to be left while a line's being laid), then the page chosen.
+    /// The Track window: Place or Edit across the top (not to be left while a line's being laid); how track's laid (Mode); what's
+    /// placed, Track or Junctions (Object); then that's own settings.
     private void DrawTrackWindow()
     {
         var width = S(340f);
@@ -89,12 +93,46 @@ public sealed partial class EditorScreen
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
         var third = new float2((width - S(16f)) / 3f, 0f);
         ImGui.BeginDisabled(Laying);
-        foreach (var page in (ReadOnlySpan<TrackPage>)[TrackPage.Lay, TrackPage.Junctions, TrackPage.Edit])
+        // (Place or Edit; placing, Track or Junctions: together, the page.)
+        var half = new float2((width - S(8f)) * 0.5f, 0f);
+        var placing = _trackPage != TrackPage.Edit;
+        if (Segment("Place##track", placing, half, Accent))
+            _trackPage = _trackObject;
+        ImGui.SameLine();
+        if (Segment("Edit##track", !placing, half, Accent))
+            _trackPage = TrackPage.Edit;
+        ImGui.EndDisabled();
+
+        // (How track's laid: off but for laying track.)
+        Section("Mode");
+        ImGui.BeginDisabled(_trackPage != TrackPage.Lay);
+        var lay = _trackPage == TrackPage.Lay;
+        var quarter = new float2((width - S(24f)) / 4f, 0f);
+        if (Segment("Straight", lay && _trackMode == TrackMode.Straight, quarter, Accent))
+            _trackMode = TrackMode.Straight;
+        ImGui.SameLine();
+        if (Segment("Curve", lay && _trackMode == TrackMode.Curve, quarter, Accent))
+            _trackMode = TrackMode.Curve;
+        ImGui.SameLine();
+        ImGui.BeginDisabled(Laying);
+        if (Segment("Parallel", lay && _trackMode == TrackMode.Parallel, quarter, Accent))
+            _trackMode = TrackMode.Parallel;
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(Laying && _trackCount > 1);
+        if (Segment("Join", lay && _trackMode == TrackMode.Join, quarter, Accent) && _trackMode != TrackMode.Join)
+            (_modeBeforeJoin, _trackMode) = (_trackMode, TrackMode.Join);
+        ImGui.EndDisabled();
+        ImGui.EndDisabled();
+
+        Section("Object");
+        ImGui.BeginDisabled(Laying || _trackPage == TrackPage.Edit);
+        foreach (var (page, name) in (ReadOnlySpan<(TrackPage, string)>)[(TrackPage.Lay, "Track"), (TrackPage.Junctions, "Junctions")])
         {
-            if (page != TrackPage.Lay)
+            if (page == TrackPage.Junctions)
                 ImGui.SameLine();
-            if (Segment(page.ToString(), _trackPage == page, third, Accent))
-                _trackPage = page;
+            if (Segment($"{name}##trackobject", _trackPage == page, half, Accent))
+                _trackPage = _trackObject = page;
         }
 
         ImGui.EndDisabled();
@@ -102,24 +140,6 @@ public sealed partial class EditorScreen
         switch (_trackPage)
         {
             case TrackPage.Lay:
-                Section("Segment");
-                var quarter = new float2((width - S(24f)) / 4f, 0f);
-                if (Segment("Straight", _trackMode == TrackMode.Straight, quarter, Accent))
-                    _trackMode = TrackMode.Straight;
-                ImGui.SameLine();
-                if (Segment("Curve", _trackMode == TrackMode.Curve, quarter, Accent))
-                    _trackMode = TrackMode.Curve;
-                ImGui.SameLine();
-                ImGui.BeginDisabled(Laying);
-                if (Segment("Parallel", _trackMode == TrackMode.Parallel, quarter, Accent))
-                    _trackMode = TrackMode.Parallel;
-                ImGui.EndDisabled();
-                ImGui.SameLine();
-                ImGui.BeginDisabled(Laying && _trackCount > 1);
-                if (Segment("Join", _trackMode == TrackMode.Join, quarter, Accent) && _trackMode != TrackMode.Join)
-                    (_modeBeforeJoin, _trackMode) = (_trackMode, TrackMode.Join);
-                ImGui.EndDisabled();
-
                 // (How many tracks side by side, and which side of the line drawn; for a straight or a curve.)
                 Section("Tracks");
                 var several = _trackMode is TrackMode.Straight or TrackMode.Curve;
@@ -493,6 +513,7 @@ public sealed partial class EditorScreen
         if (circuits)
             DrawJoints(draw, source, origin, size);
         DrawSignals(draw, source, origin, size);
+        DrawLineside(draw, source, origin, size);
 
         var editing = _tool == Tool.Track && _trackPage == TrackPage.Edit;
         foreach (var node in _visibleNodes)

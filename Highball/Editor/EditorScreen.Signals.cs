@@ -65,6 +65,7 @@ public sealed partial class EditorScreen
         ImGui.SameLine();
         if (Segment("Edit##signalling", !_signallingPlace, half, Accent))
             _signallingPlace = false;
+        Section("Object");
         if (Segment("Circuits", _signalPage == SignalPage.Circuits, half, Accent))
             _signalPage = SignalPage.Circuits;
         ImGui.SameLine();

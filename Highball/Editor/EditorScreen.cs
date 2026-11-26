@@ -37,7 +37,7 @@ public sealed partial class EditorScreen : Screen
     private bool _osmLayer = true, _showLayers;
 
     /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
-    private enum Tool { Look, Track, Signalling, Tiles }
+    private enum Tool { Look, Track, Signalling, Lineside, Tiles }
     private Tool _tool = Tool.Look;
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
@@ -163,6 +163,8 @@ public sealed partial class EditorScreen : Screen
             DrawTrackWindow();
         if (_tool == Tool.Signalling)
             DrawSignallingWindow();
+        if (_tool == Tool.Lineside)
+            DrawLinesideWindow();
 
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar(2);
@@ -255,6 +257,16 @@ public sealed partial class EditorScreen : Screen
             _tool = _tool == Tool.Signalling ? Tool.Look : Tool.Signalling;
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Signalling");
+        if (RailButton("##lineside", _tool == Tool.Lineside, PoleIcon))
+            _tool = _tool == Tool.Lineside ? Tool.Look : Tool.Lineside;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Lineside");
+
+        // (Layers and Tiles at the foot of the rail, apart from the tools.)
+        var (side, spacing) = (RailWidth - S(12f), ImGui.GetStyle().ItemSpacing.Y);
+        var foot = height - S(6f) - side * 2f - spacing * 3f - S(5f);
+        if (foot > ImGui.GetCursorPosY())
+            ImGui.SetCursorPosY(foot);
         RailSeparator();
         if (RailButton("##layers", _showLayers, LayersIcon))
             _showLayers = !_showLayers;
@@ -331,6 +343,20 @@ public sealed partial class EditorScreen : Screen
         list.AddRect(new float2(x - w * 0.22f, min.Y), new float2(x + w * 0.22f, min.Y + h * 0.55f), color, S(2f), ImDrawFlags.None, S(1.5f));
         list.AddCircleFilled(new float2(x, min.Y + h * 0.15f), w * 0.09f, color);
         list.AddCircleFilled(new float2(x, min.Y + h * 0.38f), w * 0.09f, color);
+    }
+
+    /// Lineside: a utility pole, its crossarm and the insulators on it.
+    private static void PoleIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    {
+        var (w, h) = (max.X - min.X, max.Y - min.Y);
+        var x = min.X + w * 0.5f;
+        list.AddLine(new float2(x, min.Y), new float2(x, max.Y), color, S(1.5f));
+        var arm = min.Y + h * 0.22f;
+        list.AddLine(new float2(min.X + w * 0.1f, arm), new float2(max.X - w * 0.1f, arm), color, S(1.5f));
+        foreach (var at in (ReadOnlySpan<float>)[0.15f, 0.38f, 0.62f, 0.85f])
+            list.AddCircleFilled(new float2(min.X + w * at, arm - h * 0.08f), w * 0.06f, color);
+        list.AddLine(new float2(x - w * 0.18f, arm + h * 0.18f), new float2(x, arm), color, S(1f));
+        list.AddLine(new float2(x + w * 0.18f, arm + h * 0.18f), new float2(x, arm), color, S(1f));
     }
 
     /// Layers: three sheets stacked, seen edge on.
