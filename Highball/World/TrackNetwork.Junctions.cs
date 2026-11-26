@@ -207,17 +207,10 @@ public sealed partial class TrackNetwork
 
     // --- Working them out. ---
 
-    /// How far along a straight a place is (its foot on the line), as a share of its length.
-    public static double Share(TrackPart straight, (double X, double Z) at)
-    {
-        var (dx, dz) = (straight.To.X - straight.From.X, straight.To.Z - straight.From.Z);
-        return ((at.X - straight.From.X) * dx + (at.Z - straight.From.Z) * dz) / Math.Max(dx * dx + dz * dz, 1e-12);
-    }
-
     /// How far a place is from a straight's line.
     public static double OffLine(TrackPart straight, (double X, double Z) at)
     {
-        var foot = straight.At(Share(straight, at));
+        var foot = straight.At(straight.ShareOf(at));
         return Math.Sqrt((at.X - foot.X) * (at.X - foot.X) + (at.Z - foot.Z) * (at.Z - foot.Z));
     }
 
@@ -232,7 +225,7 @@ public sealed partial class TrackNetwork
     /// Whether a place on a straight leaves enough of it either side to split there.
     private static bool Fits(TrackSegment segment, (double X, double Z) at)
     {
-        var (share, length) = (Share(segment.Part, at), segment.Part.Length);
+        var (share, length) = (segment.Part.ShareOf(at), segment.Part.Length);
         return share * length >= MinPiece && (1.0 - share) * length >= MinPiece;
     }
 
@@ -243,7 +236,7 @@ public sealed partial class TrackNetwork
     {
         if (segment.Part.Curve || IsLeg(segment))
             return null;
-        var at = segment.Part.At(Share(segment.Part, near));
+        var at = segment.Part.At(segment.Part.ShareOf(near));
         if (!Fits(segment, at))
             return null;
         var d = WayAlong(segment.Part, way);
@@ -311,8 +304,8 @@ public sealed partial class TrackNetwork
         var e = WayAlong(second.Part, d);
         if (Math.Abs(d.X * e.Z - d.Z * e.X) > 0.002)
             return null;
-        var centre = first.Part.At(Share(first.Part, near));
-        var across = second.Part.At(Share(second.Part, centre));
+        var centre = first.Part.At(first.Part.ShareOf(near));
+        var across = second.Part.At(second.Part.ShareOf(centre));
         var (vx, vz) = (across.X - centre.X, across.Z - centre.Z);
         var spacing = Math.Sqrt(vx * vx + vz * vz);
         if (spacing < 1.0 || spacing > MaxSpacing)
@@ -411,7 +404,7 @@ public sealed partial class TrackNetwork
         for (var dj = -1; dj <= 1; dj++)
             for (var di = -1; di <= 1; di++)
                 if (_tileSegments.TryGetValue(new Tile(tile.I + di, tile.J + dj), out var segments))
-                    near.AddRange(segments.Where(s => DistanceTo(s.Part, at) < reach));
+                    near.AddRange(segments.Where(s => s.Part.DistanceTo(at) < reach));
         return near;
     }
 
@@ -428,7 +421,7 @@ public sealed partial class TrackNetwork
         {
             var s = segment;
             while (halves.TryGetValue(s, out var h))
-                s = Share(h.First.Part, at) < 1.0 ? h.First : h.Second;
+                s = h.First.Part.ShareOf(at) < 1.0 ? h.First : h.Second;
             var (node, first, second) = Split(s, at);
             halves[s] = (first, second);
             points.Add(node);
@@ -542,7 +535,7 @@ public sealed partial class TrackNetwork
                     continue;
                 foreach (var segment in segments)
                 {
-                    if (segment.Part.Curve || IsLeg(segment) || Share(segment.Part, at) is <= 0.0 or >= 1.0)
+                    if (segment.Part.Curve || IsLeg(segment) || segment.Part.ShareOf(at) is <= 0.0 or >= 1.0)
                         continue;
                     var off = OffLine(segment.Part, at);
                     if (off < nearest)
@@ -556,7 +549,7 @@ public sealed partial class TrackNetwork
     /// A segment split in two at a place on it: a new placed node there (at the height between its ends), and its two halves.
     private (TrackNode Node, TrackSegment First, TrackSegment Second) Split(TrackSegment segment, (double X, double Z) at)
     {
-        var t = Math.Clamp(Share(segment.Part, at), 0.0, 1.0);
+        var t = Math.Clamp(segment.Part.ShareOf(at), 0.0, 1.0);
         RemoveSegment(segment);
         var p = segment.Part.At(t);
         var node = NewNode(p.X, segment.From.Y + (segment.To.Y - segment.From.Y) * t, p.Z);

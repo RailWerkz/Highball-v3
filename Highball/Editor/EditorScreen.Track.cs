@@ -18,6 +18,8 @@ namespace Highball.Editor;
 /// point off. A straight going a way already carries straight on along it. The free ends of the track laid (nodes with one segment)
 /// are marked as Join marks them, and the pointer snaps to them: a line started or finished at one carries on from that node.
 ///
+/// Parallel lays a line beside track already laid (EditorScreen.Parallel).
+///
 /// Joining: every free end is marked (a ring and a dot); click one, then another, and the track each is on is lit and the join between
 /// them shown: two arcs meeting smoothly, leaving the first end and arriving at the second along the way the track goes there (a biarc).
 /// Enter lays it; Backspace takes the ends off, the second first; Delete lets both go. Chosen in the middle of a line, the line's end
@@ -28,7 +30,7 @@ namespace Highball.Editor;
 public sealed partial class EditorScreen
 {
     private enum TrackPage { Lay, Junctions, Edit }
-    private enum TrackMode { Straight, Curve, Join }
+    private enum TrackMode { Straight, Curve, Parallel, Join }
     private TrackPage _trackPage = TrackPage.Lay;
     private TrackMode _trackMode = TrackMode.Straight;
 
@@ -95,14 +97,24 @@ public sealed partial class EditorScreen
         {
             case TrackPage.Lay:
                 Section("Segment");
-                if (Segment("Straight", _trackMode == TrackMode.Straight, third, Accent))
+                var quarter = new float2((width - S(24f)) / 4f, 0f);
+                if (Segment("Straight", _trackMode == TrackMode.Straight, quarter, Accent))
                     _trackMode = TrackMode.Straight;
                 ImGui.SameLine();
-                if (Segment("Curve", _trackMode == TrackMode.Curve, third, Accent))
+                if (Segment("Curve", _trackMode == TrackMode.Curve, quarter, Accent))
                     _trackMode = TrackMode.Curve;
                 ImGui.SameLine();
-                if (Segment("Join", _trackMode == TrackMode.Join, third, Accent) && _trackMode != TrackMode.Join)
+                ImGui.BeginDisabled(Laying);
+                if (Segment("Parallel", _trackMode == TrackMode.Parallel, quarter, Accent))
+                    _trackMode = TrackMode.Parallel;
+                ImGui.EndDisabled();
+                ImGui.SameLine();
+                if (Segment("Join", _trackMode == TrackMode.Join, quarter, Accent) && _trackMode != TrackMode.Join)
                     (_modeBeforeJoin, _trackMode) = (_trackMode, TrackMode.Join);
+
+                // (How far beside the track Parallel starts, in the open; off for the rest.)
+                ImGui.Dummy(new float2(0f, S(2f)));
+                SpacingSlider("##parallel", ref _turnoutSpacing, _trackMode == TrackMode.Parallel && _parallelStart is null, width);
 
                 Section("Track type");
                 ImGui.SetNextItemWidth(width);
@@ -139,6 +151,7 @@ public sealed partial class EditorScreen
         if (_tool != Tool.Track || !_world3D || _terrain is not { } terrain)
         {
             _joinEnds.Clear();
+            _parallelStart = null;
             EndDrag();
             _junctionPlans = [];
             return;
@@ -152,10 +165,20 @@ public sealed partial class EditorScreen
         if (_trackPage != TrackPage.Lay)
         {
             _joinEnds.Clear();
+            _parallelStart = null;
             if (_trackPage == TrackPage.Edit)
                 EditInput(over, source);
             else
                 JunctionInput(over, source);
+            return;
+        }
+
+        if (_trackMode != TrackMode.Parallel)
+            _parallelStart = null;
+        if (_trackMode == TrackMode.Parallel)
+        {
+            _joinEnds.Clear();
+            ParallelInput(over, source);
             return;
         }
 
@@ -427,6 +450,8 @@ public sealed partial class EditorScreen
             if (_trackMode == TrackMode.Join && JoinParts() is { } join)
                 foreach (var part in join)
                     DrawPart(draw, source, part, origin, size, Rgba.Hex(0xB4B6BA, 0.85f), S(3f));
+            if (_trackMode == TrackMode.Parallel)
+                DrawParallel(draw, source, origin, size);
         }
 
         if (_tool == Tool.Track && _trackPage == TrackPage.Edit)
@@ -546,11 +571,17 @@ public sealed partial class EditorScreen
         ImGui.EndDisabled();
 
         ImGui.Dummy(new float2(0f, S(2f)));
+        SpacingSlider(id, ref spacing, enabled && parallel, width);
+        return parallelOut;
+    }
+
+    /// How far beside a track, a slider from MinSpacing to MaxSpacing to the whole foot (or the tenth of a metre).
+    private static void SpacingSlider(string id, ref float spacing, bool enabled, float width)
+    {
         Slider($"{id}spacing", "Spacing", ref spacing, (float)JunctionGeometry.MinSpacing, (float)JunctionGeometry.MaxSpacing, width, "",
-            enabled && parallel, v => RailWerkz.Core.Settings.Units.Length(v));
+            enabled, v => RailWerkz.Core.Settings.Units.Length(v));
         var step = RailWerkz.Core.Settings.Units.Imperial ? RailWerkz.Core.Settings.Units.MetresPerFoot : 0.1;
         spacing = (float)Math.Clamp(Math.Round(spacing / step) * step, JunctionGeometry.MinSpacing, JunctionGeometry.MaxSpacing);
-        return parallelOut;
     }
 
     /// A junction drawn as a plan of its track in a box (screen pixels, so angles come out true): a turnout's straight with its branch

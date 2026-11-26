@@ -46,6 +46,75 @@ public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X,
         return length < 1e-6 ? null : ((To.X - From.X) / length, (To.Z - From.Z) / length);
     }
 
+    /// How far along it a place is, as a share of the way: a straight's foot on its line, a curve's way round to the place from its
+    /// centre (outside 0 to 1, off it).
+    public double ShareOf((double X, double Z) p)
+    {
+        if (Curve)
+        {
+            var turned = Math.Atan2(p.Z - Centre.Z, p.X - Centre.X) - Start;
+            turned = ((turned % Math.Tau) + Math.Tau) % Math.Tau;
+            if (Sweep < 0.0)
+                turned -= Math.Tau;
+            return turned / Sweep;
+        }
+
+        var (dx, dz) = (To.X - From.X, To.Z - From.Z);
+        return ((p.X - From.X) * dx + (p.Z - From.Z) * dz) / Math.Max(dx * dx + dz * dz, 1e-12);
+    }
+
+    /// The share of the way along it nearest a place (an end, where the place is past it).
+    public double NearestShare((double X, double Z) p)
+    {
+        var t = ShareOf(p);
+        if (t is >= 0.0 and <= 1.0)
+            return t;
+        static double Squared((double X, double Z) a, (double X, double Z) b) => (a.X - b.X) * (a.X - b.X) + (a.Z - b.Z) * (a.Z - b.Z);
+        return Squared(p, From) <= Squared(p, To) ? 0.0 : 1.0;
+    }
+
+    /// How far a place is from it (its nearest point on it).
+    public double DistanceTo((double X, double Z) p)
+    {
+        var (x, z) = At(NearestShare(p));
+        return Math.Sqrt((p.X - x) * (p.X - x) + (p.Z - z) * (p.Z - z));
+    }
+
+    /// The way it's going a share t of the way along (a unit vector).
+    public (double X, double Z) DirectionAt(double t)
+    {
+        if (Curve)
+        {
+            var angle = Start + Sweep * t;
+            var s = Math.Sign(Sweep);
+            return (-Math.Sin(angle) * s, Math.Cos(angle) * s);
+        }
+
+        var length = Math.Max(Length, 1e-9);
+        return ((To.X - From.X) / length, (To.Z - From.Z) / length);
+    }
+
+    /// The part beside it, so far to its left (minus: to its right): a straight in line with it, a curve round the same centre.
+    /// Null where a curve would turn tighter than nothing.
+    public TrackPart? Beside(double offset)
+    {
+        (double X, double Z) Off((double X, double Z) p, double t)
+        {
+            var (x, z) = DirectionAt(t);
+            return (p.X + z * offset, p.Z - x * offset);
+        }
+
+        if (!Curve)
+            return Straight(Off(From, 0.0), Off(To, 1.0));
+        var from = Off(From, 0.0);
+        var radius = Math.Sqrt((from.X - Centre.X) * (from.X - Centre.X) + (from.Z - Centre.Z) * (from.Z - Centre.Z));
+        // (Past the centre, it'd turn the other way.)
+        if (radius < 1.0 || (from.X - Centre.X) * (From.X - Centre.X) + (from.Z - Centre.Z) * (From.Z - Centre.Z) <= 0.0)
+            return null;
+        var part = this with { From = from, Radius = radius, Degrees = (int)Math.Round(TrackGeometry.DegreesOf(radius)) };
+        return part with { To = part.At(1.0) };
+    }
+
     /// The same part, the other way round.
     public TrackPart Reversed() => Curve ? this with { From = To, To = From, Start = Start + Sweep, Sweep = -Sweep } : Straight(To, From);
 
@@ -173,7 +242,36 @@ public static class TrackGeometry
         return new TrackPart(true, from, to, centre, radius, start, sweep, degrees);
     }
 
-    /// A tile's column and row (the route's tiles) from the route's metres (x east, z south).
+    /// Parts one after another with those that carry straight on into each other made one: straights in line, and curves round the
+    /// same centre at the same radius turning the same way (a part cut at tiles' edges, put back together).
+    public static List<TrackPart> Merged(List<TrackPart> parts)
+    {
+        var merged = new List<TrackPart>();
+        foreach (var part in parts)
+        {
+            if (merged.Count > 0 && merged[^1] is var last && Close(last.To, part.From))
+            {
+                if (!last.Curve && !part.Curve && last.DirectionAt(0.0) is var a && part.DirectionAt(0.0) is var b && a.X * b.X + a.Z * b.Z > 0.999999)
+                {
+                    merged[^1] = TrackPart.Straight(last.From, part.To);
+                    continue;
+                }
+
+                if (last.Curve && part.Curve && Close(last.Centre, part.Centre) && Math.Abs(last.Radius - part.Radius) < 1e-3 &&
+                    Math.Sign(last.Sweep) == Math.Sign(part.Sweep))
+                {
+                    merged[^1] = last with { To = part.To, Sweep = last.Sweep + part.Sweep };
+                    continue;
+                }
+            }
+
+            merged.Add(part);
+        }
+
+        return merged;
+    }
+
+    private static bool Close((double X, double Z) a, (double X, double Z) b) => Math.Abs(a.X - b.X) + Math.Abs(a.Z - b.Z) < 1e-3;
 
     /// A part cut where it crosses from one tile into another: found walking along it a metre at a time, then narrowed down.
     public static List<TrackPart> SplitAtTiles(TrackPart part)

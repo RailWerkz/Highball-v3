@@ -122,7 +122,7 @@ public sealed partial class EditorScreen
                 if (NearestStraight(p, reach, null) is not { } segment)
                     return null;
                 var d = WayAlong(segment.Part, facing);
-                var hand = Side(segment.Part.At(Share(segment.Part, p)), d);
+                var hand = Side(segment.Part.At(segment.Part.ShareOf(p)), d);
                 return _network.PlanTurnout(segment, p, d, _turnoutNumber, hand, Opposite(hand), LaySpacing);
             }
             case JunctionKind.Wye:
@@ -133,14 +133,14 @@ public sealed partial class EditorScreen
                 // (The straight nearest the pointer, and the one beside it the pointer's towards.)
                 if (NearestStraight(p, Math.Max(reach, 8.0), null) is not { } first)
                     return null;
-                var foot = first.Part.At(Share(first.Part, p));
+                var foot = first.Part.At(first.Part.ShareOf(p));
                 TrackSegment? second = null;
                 var nearest = double.MaxValue;
                 foreach (var other in _visibleSegments)
                 {
-                    if (other == first || other.Part.Curve || _network.IsLeg(other) || Share(other.Part, foot) is <= 0.0 or >= 1.0)
+                    if (other == first || other.Part.Curve || _network.IsLeg(other) || other.Part.ShareOf(foot) is <= 0.0 or >= 1.0)
                         continue;
-                    var across = other.Part.At(Share(other.Part, foot));
+                    var across = other.Part.At(other.Part.ShareOf(foot));
                     var (vx, vz) = (across.X - foot.X, across.Z - foot.Z);
                     var spacing = Math.Sqrt(vx * vx + vz * vz);
                     if (spacing < 1.0 || spacing >= nearest || (p.X - foot.X) * vx + (p.Z - foot.Z) * vz <= 0.0)
@@ -156,7 +156,7 @@ public sealed partial class EditorScreen
             }
             case JunctionKind.Diamond:
             {
-                var near = _visibleSegments.Where(s => !_network.IsLeg(s) && JunctionGeometry.DistanceTo(s.Part, p) < reach * 2.0).ToList();
+                var near = _visibleSegments.Where(s => !_network.IsLeg(s) && s.Part.DistanceTo(p) < reach * 2.0).ToList();
                 JunctionPlan? best = null;
                 var bestDistance = reach * reach;
                 for (var i = 0; i < near.Count; i++)
@@ -183,7 +183,7 @@ public sealed partial class EditorScreen
         var nearest = reach;
         foreach (var segment in _visibleSegments)
         {
-            if (segment == but || segment.Part.Curve || _network.IsLeg(segment) || Share(segment.Part, p) is <= 0.0 or >= 1.0)
+            if (segment == but || segment.Part.Curve || _network.IsLeg(segment) || segment.Part.ShareOf(p) is <= 0.0 or >= 1.0)
                 continue;
             var off = OffLine(segment.Part, p);
             if (off < nearest)

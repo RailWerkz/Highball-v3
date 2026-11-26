@@ -97,6 +97,7 @@ public sealed partial class EditorScreen
     {
         EndDrag();
         _joinEnds.Clear();
+        _parallelStart = null;
         if (_selected is { } node && !_network.Nodes.ContainsKey(node.Id))
             _selected = null;
         if (_selectedRun is { } run && run.Any(s => !_network.Segments.ContainsKey(s.Id)))

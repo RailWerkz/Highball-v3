@@ -56,6 +56,34 @@ public sealed partial class TrackNetwork
         return (before, a, b);
     }
 
+    /// The track on from a place a share t of the way along a segment, one way along it (forward: towards its To), as parts in order
+    /// from there, each the way it goes: through every node where a segment carries straight on (a junction's straight on), until
+    /// none does, or so far.
+    public static List<TrackPart> Ahead(TrackSegment segment, double t, bool forward, double reach)
+    {
+        var parts = new List<TrackPart> { forward ? segment.Part.Between(t, 1.0) : segment.Part.Between(0.0, t).Reversed() };
+        var (node, current, length) = (forward ? segment.To : segment.From, segment, parts[0].Length);
+        var seen = new HashSet<TrackSegment> { segment };
+        while (length < reach && parts[^1].EndDirection() is { } way)
+        {
+            TrackSegment? next = null;
+            var best = 0.9999;
+            foreach (var s in node.Segments)
+            {
+                var (x, z) = Leaving(s, node);
+                if (s != current && x * way.X + z * way.Z is var along && along > best)
+                    (next, best) = (s, along);
+            }
+
+            if (next is null || !seen.Add(next))
+                break;
+            parts.Add(next.From == node ? next.Part : next.Part.Reversed());
+            (node, current, length) = (Other(next, node), next, length + next.Part.Length);
+        }
+
+        return parts;
+    }
+
     /// The runs from a node. (A run back round to the node itself is left out: it can't follow it when it moves.)
     public static List<TrackRun> Runs(TrackNode node)
     {

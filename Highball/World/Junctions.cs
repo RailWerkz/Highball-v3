@@ -174,7 +174,7 @@ public static class JunctionGeometry
         foreach (var x in Meeting(a, b))
             if (ShareOf(a, x) is { } ta && ShareOf(b, x) is { } tb)
             {
-                var (u, v) = (TangentAt(a, ta), TangentAt(b, tb));
+                var (u, v) = (a.DirectionAt(ta), b.DirectionAt(tb));
                 var angle = Math.Acos(Math.Clamp(Math.Abs(u.X * v.X + u.Z * v.Z), 0.0, 1.0)) * 180.0 / Math.PI;
                 if (angle > 0.5)
                     found.Add((x, angle));
@@ -183,62 +183,15 @@ public static class JunctionGeometry
         return found;
     }
 
-    /// How far a place is from a part (its nearest point on it, ends included).
-    public static double DistanceTo(TrackPart part, (double X, double Z) p)
-    {
-        static double Between((double X, double Z) a, (double X, double Z) b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Z - b.Z) * (a.Z - b.Z));
-        var ends = Math.Min(Between(p, part.From), Between(p, part.To));
-        if (!part.Curve)
-        {
-            var (dx, dz) = (part.To.X - part.From.X, part.To.Z - part.From.Z);
-            var t = ((p.X - part.From.X) * dx + (p.Z - part.From.Z) * dz) / Math.Max(dx * dx + dz * dz, 1e-12);
-            return t is > 0.0 and < 1.0 ? Between(p, part.At(t)) : ends;
-        }
-
-        var share = AngleShare(part, p);
-        return share is > 0.0 and < 1.0 ? Math.Abs(Between(p, part.Centre) - part.Radius) : ends;
-    }
-
-    /// How far round a curve the way to a place from its centre is, as a share of its sweep (outside 0 to 1, off it).
-    private static double AngleShare(TrackPart curve, (double X, double Z) p)
-    {
-        var turned = Math.Atan2(p.Z - curve.Centre.Z, p.X - curve.Centre.X) - curve.Start;
-        turned = ((turned % Math.Tau) + Math.Tau) % Math.Tau;
-        if (curve.Sweep < 0.0)
-            turned -= Math.Tau;
-        return turned / curve.Sweep;
-    }
-
     /// How far along a part a place on it is (a share of the way), if it's on it and not within a centimetre of an end.
     private static double? ShareOf(TrackPart part, (double X, double Z) p)
     {
-        double t;
-        if (part.Curve)
-            t = AngleShare(part, p);
-        else
-        {
-            var (dx, dz) = (part.To.X - part.From.X, part.To.Z - part.From.Z);
-            t = ((p.X - part.From.X) * dx + (p.Z - part.From.Z) * dz) / Math.Max(dx * dx + dz * dz, 1e-12);
-        }
-
+        var t = part.ShareOf(p);
         var margin = 0.01 / Math.Max(part.Length, 1e-9);
         if (t <= margin || t >= 1.0 - margin)
             return null;
         var on = part.At(t);
         return (on.X - p.X) * (on.X - p.X) + (on.Z - p.Z) * (on.Z - p.Z) < 1e-4 ? t : null;
-    }
-
-    private static (double X, double Z) TangentAt(TrackPart part, double t)
-    {
-        if (part.Curve)
-        {
-            var angle = part.Start + part.Sweep * t;
-            var s = Math.Sign(part.Sweep);
-            return (-Math.Sin(angle) * s, Math.Cos(angle) * s);
-        }
-
-        var length = Math.Max(part.Length, 1e-9);
-        return ((part.To.X - part.From.X) / length, (part.To.Z - part.From.Z) / length);
     }
 
     /// Where the lines or circles two parts lie on meet (whether or not the parts reach there).

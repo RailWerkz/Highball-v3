@@ -34,8 +34,8 @@ public sealed partial class EditorScreen
 
     /// How quickly the view catches up with looking, and the camera's speed with the keys, per second (exponential, frame-rate
     /// independent: the share of the gap left after dt is exp(-sharpness * dt)). Looking at 30 closes 63% of the gap in 33 ms;
-    /// moving at 8 takes about a third of a second to get going or stop.
-    private const float LookSharpness = 30f, MoveSharpness = 8f;
+    /// moving at 8 takes about a third of a second to get going; with the keys let go, 25 stops it in about a tenth.
+    private const float LookSharpness = 30f, MoveSharpness = 8f, StopSharpness = 25f;
 
     /// Whether the camera's kept above the ground as it flies, and how far above (a foot).
     private bool _keepAboveGround = true;
@@ -217,7 +217,7 @@ public sealed partial class EditorScreen
             }
         }
 
-        var moveLeft = Math.Exp(-MoveSharpness * dt);
+        var moveLeft = Math.Exp(-(wanted == default ? StopSharpness : MoveSharpness) * dt);
         _velocity = wanted + (_velocity - wanted) * moveLeft;
         if (wanted == default && _velocity.X * _velocity.X + _velocity.Y * _velocity.Y + _velocity.Z * _velocity.Z < 1e-4)
             _velocity = default;
@@ -240,7 +240,7 @@ public sealed partial class EditorScreen
         if (over && Pick(mouse, origin, size, source) is { } ground)
         {
             // (Close enough to a guide, on screen, and it's on the guide.)
-            if (_tool == Tool.Track && _trackPage == TrackPage.Lay && _trackMode != TrackMode.Join && !StraightLocked && _trackGuides && _renderer is { } renderer &&
+            if (_tool == Tool.Track && _trackPage == TrackPage.Lay && _trackMode is TrackMode.Straight or TrackMode.Curve && !StraightLocked && _trackGuides && _renderer is { } renderer &&
                 renderer.Guides.Nearest(ground.X, ground.Z, SnapPixels * Along(ground) * 2.0 * tanY / size.Y) is { } snapped &&
                 Project(snapped, origin, size) is { } at)
             {
