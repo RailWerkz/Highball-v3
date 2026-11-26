@@ -1,6 +1,9 @@
 ﻿using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.World;
+using static Highball.World.TrackGeometry;
+using static Highball.World.TrackNetwork;
+using Part = Highball.World.TrackPart;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 
@@ -53,83 +56,6 @@ public sealed partial class EditorScreen
     /// The part to the pointer last drawn, for the window to show a curve's degrees and radius.
     private Part? _preview;
 
-    /// A segment's shape: a straight from From to To, or a curve round Centre at Radius from angle Start turning Sweep (radians, the
-    /// angle of x east, z south from the centre; signed the way it turns), Degrees of curvature. The route's metres: x east, z south
-    /// (minus north), from the projection's origin.
-    private sealed record Part(bool Curve, (double X, double Z) From, (double X, double Z) To, (double X, double Z) Centre, double Radius,
-        double Start, double Sweep, int Degrees)
-    {
-        public static Part Straight((double X, double Z) from, (double X, double Z) to) => new(false, from, to, default, 0.0, 0.0, 0.0, 0);
-
-        /// Where it is a share t (0 to 1) of the way along.
-        public (double X, double Z) At(double t)
-        {
-            if (!Curve)
-                return (From.X + (To.X - From.X) * t, From.Z + (To.Z - From.Z) * t);
-            var a = Start + Sweep * t;
-            return (Centre.X + Radius * Math.Cos(a), Centre.Z + Radius * Math.Sin(a));
-        }
-
-        public double Length => Curve ? Math.Abs(Sweep) * Radius : Math.Sqrt((To.X - From.X) * (To.X - From.X) + (To.Z - From.Z) * (To.Z - From.Z));
-
-        /// The way it's going at its end (a unit vector), if it's long enough to have one.
-        public (double X, double Z)? EndDirection()
-        {
-            if (Curve)
-            {
-                var a = Start + Sweep;
-                var s = Math.Sign(Sweep);
-                return (-Math.Sin(a) * s, Math.Cos(a) * s);
-            }
-
-            var length = Length;
-            return length < 1e-6 ? null : ((To.X - From.X) / length, (To.Z - From.Z) / length);
-        }
-
-        /// The way it's going at its start (a unit vector), if it's long enough to have one.
-        public (double X, double Z)? StartDirection()
-        {
-            if (Curve)
-            {
-                var s = Math.Sign(Sweep);
-                return (-Math.Sin(Start) * s, Math.Cos(Start) * s);
-            }
-
-            var length = Length;
-            return length < 1e-6 ? null : ((To.X - From.X) / length, (To.Z - From.Z) / length);
-        }
-
-        /// The same part, the other way round.
-        public Part Reversed() => Curve ? this with { From = To, To = From, Start = Start + Sweep, Sweep = -Sweep } : Straight(To, From);
-
-        /// The part between two shares of the way along it.
-        public Part Between(double t0, double t1) => Curve
-            ? this with { From = At(t0), To = At(t1), Start = Start + Sweep * t0, Sweep = Sweep * (t1 - t0) }
-            : Straight(At(t0), At(t1));
-
-        /// The part from one place through another to a third: a curve on the circle through all three, or a straight if they're in a
-        /// line.
-        public static Part Through((double X, double Z) from, (double X, double Z) mid, (double X, double Z) to)
-        {
-            var (bx, bz) = (mid.X - from.X, mid.Z - from.Z);
-            var (cx, cz) = (to.X - from.X, to.Z - from.Z);
-            var d = 2.0 * (bx * cz - bz * cx);
-            var chord = Math.Sqrt(cx * cx + cz * cz);
-            if (Math.Abs(d) < 1e-9 * Math.Max(1.0, chord * chord))
-                return Straight(from, to);
-            var (b2, c2) = (bx * bx + bz * bz, cx * cx + cz * cz);
-            var centre = (X: from.X + (cz * b2 - bz * c2) / d, Z: from.Z + (bx * c2 - cx * b2) / d);
-            var radius = Math.Sqrt((from.X - centre.X) * (from.X - centre.X) + (from.Z - centre.Z) * (from.Z - centre.Z));
-            var start = Math.Atan2(from.Z - centre.Z, from.X - centre.X);
-            static double Round(double a) => ((a % Math.Tau) + Math.Tau) % Math.Tau;
-            var toEnd = Round(Math.Atan2(to.Z - centre.Z, to.X - centre.X) - start);
-            var toMid = Round(Math.Atan2(mid.Z - centre.Z, mid.X - centre.X) - start);
-            // (The way round that passes the middle.)
-            var sweep = toMid < toEnd ? toEnd : toEnd - Math.Tau;
-            return new Part(true, from, to, centre, radius, start, sweep, (int)Math.Round(1746.375 / radius));
-        }
-    }
-
     /// The line being laid: where it started (and the node it started from, if it did), and its parts so far, each with the node it
     /// finished at, if it did.
     private (double X, double Z)? _layStart;
@@ -145,11 +71,6 @@ public sealed partial class EditorScreen
 
     /// Where the pointer is on the ground (snapped to a guide, if it is), in 3D: the world's metres.
     private (double X, double Y, double Z)? _pointerGround;
-
-    /// Radius in metres of a curve of so many degrees (arc definition: 5729.58 ft over the degrees).
-    private static double RadiusOf(int degrees) => 1746.375 / degrees;
-
-    private const int MinDegrees = 1, MaxDegrees = 12;
 
     private bool Laying => _layStart is not null;
 
@@ -306,9 +227,7 @@ public sealed partial class EditorScreen
     {
         if (_laying.Count > 0)
         {
-            BeginChange();
-            _change!.Discarded = (_layStart!.Value, [.. _laying], _layFrom, [.. _layingTo]);
-            EndChange();
+            Keep(new EditStep(null, (_layStart!.Value, [.. _laying], _layFrom, [.. _layingTo])));
         }
 
         ClearLine();
@@ -400,33 +319,6 @@ public sealed partial class EditorScreen
         return ahead < 0.5 ? null : Part.Straight(from, (from.X + t.X * ahead, from.Z + t.Z * ahead));
     }
 
-    /// The curve leaving a place along a way (a unit vector) and bending round towards a point: the circle through both at the
-    /// nearest whole degree of curvature, ending where the point is seen from its centre.
-    private static Part CurveTo((double X, double Z) from, (double X, double Z) t, (double X, double Z) to)
-    {
-        var (dx, dz) = (to.X - from.X, to.Z - from.Z);
-        var (nx, nz) = (-t.Z, t.X);
-        var h = dx * nx + dz * nz;
-        // (Straight ahead it'd be a radius past any degree: the gentlest, bending towards whichever side it's on.)
-        var radius = Math.Abs(h) < 1e-6 ? double.MaxValue : (dx * dx + dz * dz) / (2.0 * Math.Abs(h));
-        var degrees = Math.Clamp((int)Math.Round(1746.375 / radius), MinDegrees, MaxDegrees);
-        radius = RadiusOf(degrees);
-        var side = h >= 0 ? 1.0 : -1.0;
-        var centre = (X: from.X + nx * side * radius, Z: from.Z + nz * side * radius);
-        var start = Math.Atan2(from.Z - centre.Z, from.X - centre.X);
-        var end = Math.Atan2(to.Z - centre.Z, to.X - centre.X);
-        // (The way round it turns: the way the line was going.)
-        var turn = Math.Sign(t.X * -Math.Sin(start) + t.Z * Math.Cos(start));
-        var sweep = end - start;
-        if (turn >= 0)
-            while (sweep <= 0) sweep += Math.Tau;
-        else
-            while (sweep >= 0) sweep -= Math.Tau;
-        sweep = Math.Clamp(sweep, -Math.Tau * 0.98, Math.Tau * 0.98);
-        var part = new Part(true, from, default, centre, radius, start, sweep, degrees);
-        return part with { To = part.At(1.0) };
-    }
-
     /// The line laid so far, finished: split at the tile edges it crosses and laid as segments, from the node it started at (if it
     /// did) to the node it finished at (if it did); then laying starts afresh.
     private void FinishLine(TerrainSource source)
@@ -496,54 +388,6 @@ public sealed partial class EditorScreen
         return Biarc(p1, t1, p2, (-out2.X, -out2.Z));
     }
 
-    /// Two arcs from one place and way to another place and way, meeting smoothly half way (equal tangent lengths); either is a straight
-    /// where it would be too gentle to tell.
-    private static List<Part> Biarc((double X, double Z) p1, (double X, double Z) t1, (double X, double Z) p2, (double X, double Z) t2)
-    {
-        var (vx, vz) = (p2.X - p1.X, p2.Z - p1.Z);
-        var (tx, tz) = (t1.X + t2.X, t1.Z + t2.Z);
-        var vt = vx * tx + vz * tz;
-        var vv = vx * vx + vz * vz;
-        var a = 2.0 * (1.0 - (t1.X * t2.X + t1.Z * t2.Z));
-        double d;
-        if (Math.Abs(a) < 1e-9)
-        {
-            var vt2 = vx * t2.X + vz * t2.Z;
-            d = Math.Abs(vt2) < 1e-9 ? Math.Sqrt(vv) * 0.5 : vv / (4.0 * vt2);
-        }
-        else
-            d = (-vt + Math.Sqrt(vt * vt + a * vv)) / a;
-
-        var middle = ((p1.X + d * t1.X + p2.X - d * t2.X) * 0.5, (p1.Z + d * t1.Z + p2.Z - d * t2.Z) * 0.5);
-        var first = ArcTo(p1, t1, middle);
-        var second = ArcTo(p2, (-t2.X, -t2.Z), middle).Reversed();
-        return [first, second];
-    }
-
-    /// The arc leaving a place along a way and passing through a point (or the straight to it, if it's straight ahead), any radius.
-    private static Part ArcTo((double X, double Z) from, (double X, double Z) t, (double X, double Z) to)
-    {
-        var (dx, dz) = (to.X - from.X, to.Z - from.Z);
-        var (nx, nz) = (-t.Z, t.X);
-        var h = dx * nx + dz * nz;
-        var lengthSquared = dx * dx + dz * dz;
-        if (Math.Abs(h) < 1e-4 * Math.Sqrt(lengthSquared) || lengthSquared < 1e-8)
-            return Part.Straight(from, to);
-        var radius = lengthSquared / (2.0 * Math.Abs(h));
-        var side = h >= 0 ? 1.0 : -1.0;
-        var centre = (X: from.X + nx * side * radius, Z: from.Z + nz * side * radius);
-        var start = Math.Atan2(from.Z - centre.Z, from.X - centre.X);
-        var end = Math.Atan2(to.Z - centre.Z, to.X - centre.X);
-        var turn = Math.Sign(t.X * -Math.Sin(start) + t.Z * Math.Cos(start));
-        var sweep = end - start;
-        if (turn >= 0)
-            while (sweep <= 0) sweep += Math.Tau;
-        else
-            while (sweep >= 0) sweep -= Math.Tau;
-        var degrees = (int)Math.Round(1746.375 / radius);
-        return new Part(true, from, to, centre, radius, start, sweep, degrees);
-    }
-
     /// The join laid: segments from the first end picked to the second.
     private void AcceptJoin(TerrainSource source)
     {
@@ -566,44 +410,6 @@ public sealed partial class EditorScreen
         LayChain(source, join, _joinEnds[0], _joinEnds[1], _trackType, [true, false]);
         EndChange();
         _joinEnds.Clear();
-    }
-
-    /// A tile's column and row (the route's tiles) from the route's metres (x east, z south).
-    private static (int I, int J) TileOf((double X, double Z) p) => ((int)Math.Floor(p.X / Tiles.Size), (int)Math.Floor(-p.Z / Tiles.Size));
-
-    /// A part cut where it crosses from one tile into another: found walking along it a metre at a time, then narrowed down.
-    private static List<Part> SplitAtTiles(Part part)
-    {
-        var length = part.Length;
-        var steps = Math.Max(1, (int)Math.Ceiling(length));
-        var cuts = new List<double> { 0.0 };
-        var last = TileOf(part.At(0.0));
-        for (var k = 1; k <= steps; k++)
-        {
-            var t = k / (double)steps;
-            var tile = TileOf(part.At(t));
-            if (tile == last)
-                continue;
-            var (lo, hi) = ((k - 1) / (double)steps, t);
-            for (var n = 0; n < 40; n++)
-            {
-                var mid = (lo + hi) * 0.5;
-                if (TileOf(part.At(mid)) == last)
-                    lo = mid;
-                else
-                    hi = mid;
-            }
-
-            cuts.Add(hi);
-            last = tile;
-        }
-
-        cuts.Add(1.0);
-        var pieces = new List<Part>();
-        for (var k = 0; k + 1 < cuts.Count; k++)
-            if (cuts[k + 1] - cuts[k] > 1e-9)
-                pieces.Add(part.Between(cuts[k], cuts[k + 1]));
-        return pieces;
     }
 
     // --- Drawing. ---

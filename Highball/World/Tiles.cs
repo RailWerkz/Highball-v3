@@ -1,4 +1,4 @@
-﻿namespace Highball.Editor;
+﻿namespace Highball.World;
 
 /// A tile of the route: a 2048 m square of the route's projection, by its column and row (x and y divided by the tile's size).
 public readonly record struct Tile(int I, int J);

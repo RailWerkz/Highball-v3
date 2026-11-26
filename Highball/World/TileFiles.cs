@@ -2,7 +2,7 @@
 using System.IO.Compression;
 using System.Xml.Linq;
 
-namespace Highball.Editor;
+namespace Highball.World;
 
 /// A tile's terrain detail: 1 m (2049 samples a side) or 8 m (257).
 public enum TileDetail { Fine, Coarse }
@@ -17,6 +17,9 @@ public sealed record TileWay(long Id, byte Kind, float[] Points);
 /// whole or not at all: into a folder of its own beside, then moved into place.
 public static class TileFiles
 {
+    /// Cells a side of a tile's land cover (8 m each).
+    public const int CoverCells = 256;
+
     public static string RouteFolder => Path.Combine(RailWerkz.Core.IO.ContentPath.SourceRoot, "Route", "NorthAmerica");
     public static string TilesFolder => Path.Combine(RouteFolder, "Tiles");
 
@@ -74,7 +77,7 @@ public static class TileFiles
                 new XElement("Detail", detail.ToString()),
                 new XElement("Region", region),
                 new XElement("Heights", new XAttribute("Source", "USGS 3DEP"), new XAttribute("Spacing", SpacingOf(detail)), new XAttribute("Samples", samples)),
-                new XElement("Cover", new XAttribute("Source", "ESA WorldCover 2021 v200"), new XAttribute("Cells", WorldCover.Cells)),
+                new XElement("Cover", new XAttribute("Source", "ESA WorldCover 2021 v200"), new XAttribute("Cells", CoverCells)),
                 new XElement("Roads", string.Join(", ", roads)),
                 new XElement("Track", string.Join(", ", track)),
                 new XElement("Downloaded", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture))))
@@ -99,7 +102,7 @@ public static class TileFiles
         using (var w = new BinaryWriter(deflate))
         {
             w.Write("HBC1"u8);
-            w.Write(WorldCover.Cells);
+            w.Write(CoverCells);
             w.Write(cover);
         }
 

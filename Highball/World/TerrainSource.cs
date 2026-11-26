@@ -19,10 +19,10 @@ public sealed class TerrainSource
     public const int CoarseStride = 8;
     private const int MaxFull = 40;
 
-    public sealed class Tile
+    public sealed class TileData
     {
         /// Its place relative to the origin (the route's tile less Origin).
-        public required Editor.Tile Id { get; init; }
+        public required Tile Id { get; init; }
         public required TileDetail Detail { get; init; }
         /// Every CoarseStride-th sample, rows north to south.
         public required float[] Coarse { get; init; }
@@ -46,34 +46,34 @@ public sealed class TerrainSource
     public int Quads { get; } = (int)Tiles.Size;
 
     /// Cells of land cover a tile has a side (8 m), and of its splat (16 m).
-    public const int CoverCells = WorldCover.Cells;
+    public const int CoverCells = TileFiles.CoverCells;
     public const int SplatCells = 128;
     public int Samples => Quads + 1;
     public int CoarseSamples => Quads / CoarseStride + 1;
     public float Spacing { get; } = 1f;
 
     /// The route's tile that's (0, 0) here.
-    public Editor.Tile Origin { get; }
+    public Tile Origin { get; }
 
     // (Swapped whole when tiles come or go, so the worker threads building patches always read a consistent set.)
-    private volatile Dictionary<Editor.Tile, Tile> _tiles = [];
-    private volatile HashSet<Editor.Tile> _built = [];
-    private readonly ConcurrentQueue<(Tile Tile, float[] Heights)> _loaded = new();
+    private volatile Dictionary<Tile, TileData> _tiles = [];
+    private volatile HashSet<Tile> _built = [];
+    private readonly ConcurrentQueue<(TileData Tile, float[] Heights)> _loaded = new();
     private readonly List<(int X0, int Z0, int X1, int Z1)> _changes = [];
     private long _clock;
 
-    public IReadOnlyDictionary<Editor.Tile, Tile> TilesHeld => _tiles;
-    public IReadOnlySet<Editor.Tile> Built => _built;
+    public IReadOnlyDictionary<Tile, TileData> TilesHeld => _tiles;
+    public IReadOnlySet<Tile> Built => _built;
 
     /// Goes up whenever a tile comes or goes (and its splats, and its neighbours', have been worked out).
     public int Version { get; private set; }
 
-    private TerrainSource(Editor.Tile origin) => Origin = origin;
+    private TerrainSource(Tile origin) => Origin = origin;
 
     /// The source for the tiles downloaded, its origin the tile nearest the middle of them; their heights read on worker threads.
-    public static Task<TerrainSource> Open(IReadOnlyDictionary<Editor.Tile, TileDetail> downloaded) => Task.Run(() =>
+    public static Task<TerrainSource> Open(IReadOnlyDictionary<Tile, TileDetail> downloaded) => Task.Run(() =>
     {
-        var origin = new Editor.Tile(0, 0);
+        var origin = new Tile(0, 0);
         if (downloaded.Count > 0)
         {
             var (i, j) = (downloaded.Keys.Average(t => t.I), downloaded.Keys.Average(t => t.J));
@@ -87,7 +87,7 @@ public sealed class TerrainSource
 
     /// Brings the tiles held in line with those downloaded: new ones read (on worker threads, waited for), gone ones let go, and
     /// both handed to the terrain to build the patches over them again (TakeTileChanges).
-    public void Sync(IReadOnlyDictionary<Editor.Tile, TileDetail> downloaded)
+    public void Sync(IReadOnlyDictionary<Tile, TileDetail> downloaded)
     {
         var current = _tiles;
         var wanted = downloaded.Where(d => !current.TryGetValue(Local(d.Key), out var held) || held.Detail != d.Value).ToList();
@@ -95,7 +95,7 @@ public sealed class TerrainSource
         if (wanted.Count == 0 && gone.Count == 0)
             return;
 
-        var read = new Tile?[wanted.Count];
+        var read = new TileData?[wanted.Count];
         Parallel.For(0, wanted.Count, n =>
         {
             var (tile, detail) = wanted[n];
@@ -109,7 +109,7 @@ public sealed class TerrainSource
             }
         });
 
-        var tiles = new Dictionary<Editor.Tile, Tile>(current);
+        var tiles = new Dictionary<Tile, TileData>(current);
         foreach (var key in gone)
             tiles.Remove(key);
         foreach (var tile in read)
@@ -117,16 +117,16 @@ public sealed class TerrainSource
                 tiles[tile.Id] = tile;
 
         lock (_changes)
-            foreach (var id in gone.Concat(read.OfType<Tile>().Select(t => t.Id)))
+            foreach (var id in gone.Concat(read.OfType<TileData>().Select(t => t.Id)))
                 _changes.Add((id.I * Quads, -(id.J + 1) * Quads, (id.I + 1) * Quads, -id.J * Quads));
 
         // (The splats of the tiles that came, and of those round anything that came or went: the cover's blended across their edges.)
-        var touched = new HashSet<Editor.Tile>();
-        foreach (var id in gone.Concat(read.OfType<Tile>().Select(t => t.Id)))
+        var touched = new HashSet<Tile>();
+        foreach (var id in gone.Concat(read.OfType<TileData>().Select(t => t.Id)))
             for (var dj = -1; dj <= 1; dj++)
                 for (var di = -1; di <= 1; di++)
-                    if (tiles.ContainsKey(new Editor.Tile(id.I + di, id.J + dj)))
-                        touched.Add(new Editor.Tile(id.I + di, id.J + dj));
+                    if (tiles.ContainsKey(new Tile(id.I + di, id.J + dj)))
+                        touched.Add(new Tile(id.I + di, id.J + dj));
         var list = touched.ToList();
         Parallel.For(0, list.Count, n => tiles[list[n]].Splat = Splat(tiles, list[n]));
 
@@ -135,11 +135,11 @@ public sealed class TerrainSource
         Version++;
     }
 
-    private Editor.Tile Local(Editor.Tile route) => new(route.I - Origin.I, route.J - Origin.J);
-    private Editor.Tile Route(Editor.Tile local) => new(local.I + Origin.I, local.J + Origin.J);
+    private Tile Local(Tile route) => new(route.I - Origin.I, route.J - Origin.J);
+    private Tile Route(Tile local) => new(local.I + Origin.I, local.J + Origin.J);
 
     /// A tile's heights from its Heights.bin, as a tile (its coarse copy), and the full heights read (rows north to south) for a 1 m tile.
-    private Tile Read(Editor.Tile id, TileDetail detail, string folder, out float[] full)
+    private TileData Read(Tile id, TileDetail detail, string folder, out float[] full)
     {
         using var file = File.OpenRead(Path.Combine(folder, "Heights.bin"));
         using var inflate = new ZLibStream(file, CompressionMode.Decompress);
@@ -170,7 +170,7 @@ public sealed class TerrainSource
         foreach (var h in full)
             (min, max) = (MathF.Min(min, h), MathF.Max(max, h));
 
-        var tile = new Tile { Id = id, Detail = detail, Coarse = coarse, MinHeight = min, MaxHeight = max, Cover = ReadCover(folder) };
+        var tile = new TileData { Id = id, Detail = detail, Coarse = coarse, MinHeight = min, MaxHeight = max, Cover = ReadCover(folder) };
         if (detail != TileDetail.Fine)
             full = [];
         return tile;
@@ -223,7 +223,7 @@ public sealed class TerrainSource
         }
 
         var size = Quads * Spacing;
-        double DistanceTo(Tile tile, double px, double pz)
+        double DistanceTo(TileData tile, double px, double pz)
         {
             var x0 = tile.Id.I * size;
             var z0 = -(tile.Id.J + 1) * size;
@@ -271,7 +271,7 @@ public sealed class TerrainSource
         var tiles = _tiles;
         for (var k = FloorDiv(gz0, Quads); k <= FloorDiv(gz1, Quads); k++)
             for (var i = FloorDiv(gx0, Quads); i <= FloorDiv(gx1, Quads); i++)
-                if (tiles.TryGetValue(new Editor.Tile(i, -k - 1), out var tile) && tile.Detail == TileDetail.Fine && tile.Full is null)
+                if (tiles.TryGetValue(new Tile(i, -k - 1), out var tile) && tile.Detail == TileDetail.Fine && tile.Full is null)
                     return false;
         return true;
     }
@@ -282,7 +282,7 @@ public sealed class TerrainSource
         var tiles = _tiles;
         for (var k = FloorDiv(gz0, Quads); k <= FloorDiv(gz1 - 1, Quads); k++)
             for (var i = FloorDiv(gx0, Quads); i <= FloorDiv(gx1 - 1, Quads); i++)
-                if (tiles.TryGetValue(new Editor.Tile(i, -k - 1), out var tile) && tile.Detail == TileDetail.Fine)
+                if (tiles.TryGetValue(new Tile(i, -k - 1), out var tile) && tile.Detail == TileDetail.Fine)
                     return true;
         return false;
     }
@@ -293,7 +293,7 @@ public sealed class TerrainSource
         var built = _built;
         for (var k = FloorDiv(gz0, Quads); k <= FloorDiv(gz1 - 1, Quads); k++)
             for (var i = FloorDiv(gx0, Quads); i <= FloorDiv(gx1 - 1, Quads); i++)
-                if (built.Contains(new Editor.Tile(i, -k - 1)))
+                if (built.Contains(new Tile(i, -k - 1)))
                     return true;
         return false;
     }
@@ -305,7 +305,7 @@ public sealed class TerrainSource
         var tiles = _tiles;
         for (var k = FloorDiv(gz0, Quads); k <= FloorDiv(gz1 - 1, Quads); k++)
             for (var i = FloorDiv(gx0, Quads); i <= FloorDiv(gx1 - 1, Quads); i++)
-                if (tiles.TryGetValue(new Editor.Tile(i, -k - 1), out var tile))
+                if (tiles.TryGetValue(new Tile(i, -k - 1), out var tile))
                     (min, max) = (MathF.Min(min, tile.MinHeight), MathF.Max(max, tile.MaxHeight));
         return min <= max ? (min, max) : (0f, 0f);
     }
@@ -316,27 +316,27 @@ public sealed class TerrainSource
 
     /// The built tile a sample is read from, and where in it. The tile it falls in by floor division, or on a shared edge, the first
     /// built one of: the tile to the west, to the north, to the north-west. Which tile a sample's from never changes as tiles load.
-    private bool Locate(HashSet<Editor.Tile> built, int gx, int gz, out Editor.Tile id, out int sx, out int sz)
+    private bool Locate(HashSet<Tile> built, int gx, int gz, out Tile id, out int sx, out int sz)
     {
         var i = FloorDiv(gx, Quads);
         var k = FloorDiv(gz, Quads);
         sx = gx - i * Quads;
         sz = gz - k * Quads;
-        if (built.Contains(id = new Editor.Tile(i, -k - 1)))
+        if (built.Contains(id = new Tile(i, -k - 1)))
             return true;
-        if (sx == 0 && built.Contains(id = new Editor.Tile(i - 1, -k - 1)))
+        if (sx == 0 && built.Contains(id = new Tile(i - 1, -k - 1)))
         {
             sx = Quads;
             return true;
         }
 
-        if (sz == 0 && built.Contains(id = new Editor.Tile(i, -k)))
+        if (sz == 0 && built.Contains(id = new Tile(i, -k)))
         {
             sz = Quads;
             return true;
         }
 
-        if (sx == 0 && sz == 0 && built.Contains(id = new Editor.Tile(i - 1, -k)))
+        if (sx == 0 && sz == 0 && built.Contains(id = new Tile(i - 1, -k)))
         {
             (sx, sz) = (Quads, Quads);
             return true;
@@ -428,8 +428,8 @@ public sealed class TerrainSource
     private const float WarpLarge = 22f;
     private const float WarpSmall = 7f;
 
-    /// A tile's splat (Tile.Splat), from the cover of the tiles given (its own and those round it).
-    private uint[] Splat(Dictionary<Editor.Tile, Tile> tiles, Editor.Tile id)
+    /// A tile's splat (TileData.Splat), from the cover of the tiles given (its own and those round it).
+    private uint[] Splat(Dictionary<Tile, TileData> tiles, Tile id)
     {
         var splat = new uint[SplatCells * SplatCells * 2];
         var cell = Quads / (float)SplatCells;
@@ -455,7 +455,7 @@ public sealed class TerrainSource
 
     /// Tent-weighted averages of the cover's colour and textures around (x, z) world metres, over (2n + 1)^2 points out to radius,
     /// read across tile edges; points off the tiles don't count.
-    private (float4 Cover, float4 Materials) Blend(Dictionary<Editor.Tile, Tile> tiles, float x, float z, float radius, int n)
+    private (float4 Cover, float4 Materials) Blend(Dictionary<Tile, TileData> tiles, float x, float z, float radius, int n)
     {
         var cover = default(float4);
         var materials = default(float4);
@@ -477,12 +477,12 @@ public sealed class TerrainSource
 
     /// The cover class of the 8 m cell under a point (world metres), from whichever tile it's in (grassland in one downloaded without
     /// its cover); null off the tiles.
-    private byte? CoverAt(Dictionary<Editor.Tile, Tile> tiles, float x, float z)
+    private byte? CoverAt(Dictionary<Tile, TileData> tiles, float x, float z)
     {
         var size = Quads / (float)CoverCells;
         var (cx, cz) = ((int)MathF.Floor(x / size), (int)MathF.Floor(z / size));
         var (i, k) = (FloorDiv(cx, CoverCells), FloorDiv(cz, CoverCells));
-        if (!tiles.TryGetValue(new Editor.Tile(i, -k - 1), out var tile))
+        if (!tiles.TryGetValue(new Tile(i, -k - 1), out var tile))
             return null;
         return tile.Cover is { } cover ? cover[(cz - k * CoverCells) * CoverCells + (cx - i * CoverCells)] : (byte)30;
     }

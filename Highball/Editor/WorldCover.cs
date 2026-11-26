@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Net;
+using Highball.World;
 
 namespace Highball.Editor;
 
@@ -13,7 +14,7 @@ namespace Highball.Editor;
 public sealed class WorldCover(HttpClient http, Func<HttpResponseMessage, CancellationToken, Task<byte[]>> body)
 {
     /// How many cells a tile of the route's cover has a side (8 m each).
-    public const int Cells = 256;
+    public const int Cells = Highball.World.TileFiles.CoverCells;
 
     private const string Base = "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/";
     private const int FileDegrees = 3;

@@ -1,7 +1,7 @@
 ﻿using System.Globalization;
 using System.Xml.Linq;
 
-namespace Highball.Editor;
+namespace Highball.World;
 
 /// The route's regions (Regions.xml), each with its outline (its folder's Region.xml: rings of x,y in the route's projection's metres,
 /// one or more a state), and which a tile is in: the region whose outline its middle falls inside.

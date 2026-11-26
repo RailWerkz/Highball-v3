@@ -4,7 +4,7 @@ using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// The land cover's splats on the GPU, for terrain.frag (set 3): every tile's splat (TerrainSource.Tile.Splat) in one storage buffer,
+/// The land cover's splats on the GPU, for terrain.frag (set 3): every tile's splat (TerrainSource.TileData.Splat) in one storage buffer,
 /// a layer each, and a window of Window by Window tiles round the source's origin saying which layer each tile's is (0: none). The
 /// shader reads the four cells round a pixel and blends them, so the ground's colour and textures are as sharp as the cells at any level
 /// of detail, and the terrain's vertices carry only where they are and which way they face. Made again whenever the tiles change.

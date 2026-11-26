@@ -3,6 +3,7 @@ using Brutal.ImGuiApi;
 using Highball.App;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
+using Highball.World;
 
 namespace Highball.Editor;
 
@@ -97,7 +98,7 @@ public sealed partial class EditorScreen : Screen
         DisposeWorld();
         try
         {
-            _trackIo.Wait();
+            _network.Flush();
         }
         catch (AggregateException)
         {

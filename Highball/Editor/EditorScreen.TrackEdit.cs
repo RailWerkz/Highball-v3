@@ -1,6 +1,9 @@
 ﻿using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.World;
+using static Highball.World.TrackGeometry;
+using static Highball.World.TrackNetwork;
+using Part = Highball.World.TrackPart;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 
@@ -32,8 +35,6 @@ public sealed partial class EditorScreen
     private const float GizmoPixels = 72f, GizmoPickPixels = 8f, RunPickPixels = 8f;
 
     private static readonly Rgba ForwardColor = Rgba.Hex(0xE5484D), AcrossColor = Rgba.Hex(0x3E8EF7);
-
-    private static TrackNode Other(TrackSegment segment, TrackNode node) => segment.From == node ? segment.To : segment.From;
 
     /// The segments of a run, from one along it both ways through split nodes, and its two ends.
     private static (List<TrackSegment> Segments, TrackNode A, TrackNode B) RunOf(TrackSegment segment)
@@ -148,9 +149,9 @@ public sealed partial class EditorScreen
         var io = ImGui.GetIO();
         var (min, max) = _viewport;
         var (origin, size) = (min, max - min);
-        if (_selected is { } gone && !_nodes.ContainsKey(gone.Id))
+        if (_selected is { } gone && !_network.Nodes.ContainsKey(gone.Id))
             _selected = null;
-        if (_selectedRun is { } run && run.Any(s => !_segments.ContainsKey(s.Id)))
+        if (_selectedRun is { } run && run.Any(s => !_network.Segments.ContainsKey(s.Id)))
             _selectedRun = null;
 
         if (_dragAxis != Axis.None && _selected is { } moving)
@@ -219,7 +220,7 @@ public sealed partial class EditorScreen
         foreach (var run in runs)
             TakeUp(run.Segments);
         var (x, z) = FromRoute(source, at);
-        MoveNode(node, at.X, source.HeightAt(x, z), at.Z);
+        _network.MoveNode(node, at.X, source.HeightAt(x, z), at.Z);
         foreach (var (run, parts, inner) in reshaped)
             LayChain(source, parts, node, run.End, run.Segments[0].TrackType, inner);
         EndChange();
@@ -230,10 +231,10 @@ public sealed partial class EditorScreen
     {
         foreach (var segment in segments.ToList())
         {
-            RemoveSegment(segment);
+            _network.RemoveSegment(segment);
             foreach (var end in (ReadOnlySpan<TrackNode>)[segment.From, segment.To])
-                if (end.Made && end.Segments.Count == 0 && _nodes.ContainsKey(end.Id))
-                    RemoveNode(end);
+                if (end.Made && end.Segments.Count == 0 && _network.Nodes.ContainsKey(end.Id))
+                    _network.RemoveNode(end);
         }
     }
 
@@ -266,8 +267,8 @@ public sealed partial class EditorScreen
         BeginChange();
         TakeUp(segments);
         foreach (var end in ends)
-            if (end.Segments.Count == 0 && _nodes.ContainsKey(end.Id))
-                RemoveNode(end);
+            if (end.Segments.Count == 0 && _network.Nodes.ContainsKey(end.Id))
+                _network.RemoveNode(end);
         EndChange();
         (_selected, _selectedRun) = (null, null);
     }
