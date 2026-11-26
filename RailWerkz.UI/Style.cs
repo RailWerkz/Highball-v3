@@ -24,7 +24,7 @@ public static class Style
     private static readonly (Rgba Background, Rgba Surface, Rgba Raised, Rgba RaisedHover, Rgba Stroke, Rgba StrokeStrong, Rgba Text, Rgba TextDim, Rgba TextFaint) Deck =
         (Background, Surface, Raised, RaisedHover, Stroke, StrokeStrong, Text, TextDim, TextFaint);
 
-    /// The working screens' neutrals (the Route Builder, the Consist Editor, driving): flat greys, like any editor.
+    /// The working screens' neutrals (the editor): flat greys, like any editor.
     private static readonly (Rgba Background, Rgba Surface, Rgba Raised, Rgba RaisedHover, Rgba Stroke, Rgba StrokeStrong, Rgba Text, Rgba TextDim, Rgba TextFaint) Work =
         (Rgba.Hex(0x0E0F11), Rgba.Hex(0x1C1D21), Rgba.Hex(0x2A2C31), Rgba.Hex(0x363940), new(1f, 1f, 1f, 0.07f), new(1f, 1f, 1f, 0.13f),
          Rgba.Hex(0xDEDEDE), Rgba.Hex(0x9C9C9F), Rgba.Hex(0x68686C));
@@ -64,7 +64,6 @@ public static class Style
 
     // Status colours, named for the signals they borrow from.
     public static readonly Rgba Clear = Rgba.Hex(0x3DDC97);
-    public static readonly Rgba Caution = Rgba.Hex(0xFFC145);
     public static readonly Rgba Stop = Rgba.Hex(0xFF5A5F);
 
     /// The accent: buttons, the selection, focus rings.

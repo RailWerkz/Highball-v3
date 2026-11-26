@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using Brutal;
 using Brutal.StbApi;
 using Brutal.VulkanApi;
@@ -48,7 +48,6 @@ public sealed unsafe class Sky : IDisposable
     private Texture2D? _map;
     private BufferEx _uniforms;
     private Uniforms _applied;
-    private float _extraHaze;
     private float _viewLimit;
     private float3 _groundColor = new(0.2f, 0.19f, 0.17f);
     private VkDescriptorPool _pool;
@@ -59,15 +58,10 @@ public sealed unsafe class Sky : IDisposable
     public int Version { get; private set; }
     public float3 SunDirection { get; private set; }
 
-    /// How high the sun itself is, even when it's the moon that lights the world.
-    public float RealSunHeight { get; private set; }
     public float3 SunColor { get; private set; }
     public float3 Zenith { get; private set; }
     public float3 Horizon { get; private set; }
 
-    /// How bright this sky makes the world relative to the middle of a clear day, for exposing by: 1 for a skybox, whose
-    /// picture is exposed already.
-    public float Brightness { get; private set; } = 1f;
     public VkDescriptorSet Set { get; private set; }
 
     /// Procedural first, then every skybox, by file name.
@@ -143,7 +137,6 @@ public sealed unsafe class Sky : IDisposable
         }
 
         uniforms.HorizonTowardsSun = uniforms.Horizon;
-        Brightness = 1f;
         Release();
         _map = map ?? Texture2D.Solid(new byte4(128, 160, 200, 255));
         Name = name;
@@ -165,7 +158,6 @@ public sealed unsafe class Sky : IDisposable
         // x east, y up, z south.
         var direction = new float3(sinAzimuth * cosElevation, sinElevation, -cosAzimuth * cosElevation);
         var colors = Atmosphere.Compute(direction);
-        Brightness = colors.Light / Atmosphere.Compute(new float3(0f, 1f, 0f)).Light;
 
         var moonDirection = new float3(moon.East, moon.Up, moon.South);
         var lit = (1f - (direction.X * moonDirection.X + direction.Y * moonDirection.Y + direction.Z * moonDirection.Z)) * 0.5f;
@@ -210,40 +202,6 @@ public sealed unsafe class Sky : IDisposable
         Apply(in applied);
     }
 
-    /// How much of the light from something dist metres off along dir (a unit vector) gets through the air to an eye at eyeHeight,
-    /// per colour: atmosphere.glsl's applyFog, worked out on the CPU, for what's added over the picture rather than drawn into it
-    /// (the lamps' glows): the air, the weather's haze, and the view distance setting's fade.
-    public float3 Through(float3 dir, float dist, float eyeHeight)
-    {
-        static float AirAlong(float dy, float dist, float eye, float falloff)
-        {
-            var rise = dy * dist * falloff;
-            var integral = MathF.Abs(rise) > 1e-4f ? (1f - MathF.Exp(-rise)) / rise : 1f;
-            return dist * MathF.Exp(-falloff * MathF.Max(eye, 0f)) * integral;
-        }
-
-        var (rayleigh, mie) = (AirAlong(dir.Y, dist, eyeHeight, 1f / 8000f), 12e-6f * AirAlong(dir.Y, dist, eyeHeight, 1f / 1200f));
-        const float dust = 1.2f;
-        var haze = _extraHaze * dist;
-        var through = new float3(MathF.Exp(-(5.8e-6f * rayleigh + mie) * dust - haze), MathF.Exp(-(11e-6f * rayleigh + mie) * dust - haze),
-            MathF.Exp(-(20e-6f * rayleigh + mie) * dust - haze));
-        if (_viewLimit > 0f)
-            through *= 1f - RailWerkz.Core.Utils.MathEx.SmoothStep(_viewLimit * 0.7f, _viewLimit, dist);
-        return through;
-    }
-
-    /// How much thicker the weather makes the air, per metre. Small changes aren't worth a new buffer.
-    public void SetExtraHaze(float haze)
-    {
-        if (MathF.Abs(haze - _extraHaze) < 2e-6f && (haze > 0f || _extraHaze == 0f))
-            return;
-
-        _extraHaze = haze;
-        var applied = _applied;
-        ReleaseUniforms();
-        Apply(in applied);
-    }
-
     /// How far off, in metres, the world has wholly faded into the haze. 0: it doesn't. Small changes aren't worth a new buffer.
     public void SetViewLimit(float metres)
     {
@@ -262,8 +220,7 @@ public sealed unsafe class Sky : IDisposable
         var uniforms = given;
         uniforms.Mode = new float4(uniforms.Mode.X, _viewLimit, uniforms.Mode.Z, uniforms.Mode.W);
         var upward = uniforms.SunColor.XYZ * MathF.Max(uniforms.SunDirection.Y, 0f) + uniforms.Zenith.XYZ * 0.9f + uniforms.Horizon.XYZ * 0.45f;
-        uniforms.GroundLit = new float4(_groundColor.X * upward.X, _groundColor.Y * upward.Y, _groundColor.Z * upward.Z, _extraHaze);
-        RealSunHeight = uniforms.Mode.X > 0.5f ? uniforms.SunDirection.Y : uniforms.RealSun.Y;
+        uniforms.GroundLit = new float4(_groundColor.X * upward.X, _groundColor.Y * upward.Y, _groundColor.Z * upward.Z, 0f);
         _applied = uniforms;
 
         SunDirection = uniforms.SunDirection.XYZ;

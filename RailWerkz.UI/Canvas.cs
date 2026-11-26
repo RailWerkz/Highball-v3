@@ -144,10 +144,6 @@ public static class Canvas
         draw.AddTriangleFilled(new float2(c.X - size * 0.4f * d, c.Y - size * 0.5f), new float2(c.X + size * 0.5f * d, c.Y), new float2(c.X - size * 0.4f * d, c.Y + size * 0.5f), color);
     }
 
-    /// A vertical gradient (top to bottom).
-    public static void VGradient(ImDrawListPtr draw, float2 min, float2 max, Rgba top, Rgba bottom) =>
-        draw.AddRectFilledMultiColor(min, max, top, top, bottom, bottom);
-
     /// A horizontal gradient (left to right).
     public static void HGradient(ImDrawListPtr draw, float2 min, float2 max, Rgba left, Rgba right) =>
         draw.AddRectFilledMultiColor(min, max, left, right, right, left);

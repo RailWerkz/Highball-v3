@@ -4,12 +4,13 @@ using Highball.App;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 using Highball.World;
+using RailWerkz.Core.Settings;
 
 namespace Highball.Editor;
 
 /// The route editor (NorthAmerica): the menu bar across the top, the tools down the left, the panels docked round the
-/// viewport (rearranged by dragging their tabs), and the status bar along the bottom. The viewport shows the layers that are on: for
-/// now, OpenStreetMap's map, opening on the middle of the contiguous United States with all of it in view.
+/// viewport (rearranged by dragging their tabs), and the status bar along the bottom. The viewport shows the 2D map (the layers that
+/// are on, the tiles, opening on the contiguous United States with all of it in view) or the 3D world (EditorScreen.World).
 public sealed partial class EditorScreen : Screen
 {
     private const string OutlinerWindow = "Outliner", InspectorWindow = "Inspector", ContentWindow = "Content Browser";
@@ -86,6 +87,7 @@ public sealed partial class EditorScreen : Screen
         _regions = Regions.Load(TileFiles.RouteFolder);
         OpenTrack();
         _downloaded = TileFiles.Downloaded();
+        _drawOrder = null;
         (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
         LoadView();
     }
@@ -338,19 +340,8 @@ public sealed partial class EditorScreen : Screen
     private void DrawTilesWindow()
     {
         var width = S(340f);
-        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(56f)), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
-        var shown = true;
-        var open = ImGui.Begin("Tiles", ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
-        ImGui.PopStyleVar();
-        if (!shown)
-            _tool = Tool.Look;
-        if (!open)
-        {
-            ImGui.End();
+        if (!BeginToolWindow("Tiles", width))
             return;
-        }
 
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
@@ -610,6 +601,31 @@ public sealed partial class EditorScreen : Screen
             _removing.Clear();
     }
 
+    /// A floating panel over the viewport's top-left, a width wide (its height fitting what's in it), closable; whether it's open
+    /// (End it either way).
+    private bool BeginPanel(string name, float width, ref bool shown)
+    {
+        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(56f)), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
+        var open = ImGui.Begin(name, ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
+        ImGui.PopStyleVar();
+        return open;
+    }
+
+    /// A tool's panel (BeginPanel): closing it goes back to Look. True if it's open, to be drawn into and Ended; false if it's
+    /// collapsed (already Ended).
+    private bool BeginToolWindow(string name, float width)
+    {
+        var shown = true;
+        var open = BeginPanel(name, width, ref shown);
+        if (!shown)
+            _tool = Tool.Look;
+        if (!open)
+            ImGui.End();
+        return open;
+    }
+
     /// One half of a two-way choice, lit in its colour when it's the one chosen.
     private static bool Segment(string label, bool on, float2 size, Rgba color)
     {
@@ -629,11 +645,7 @@ public sealed partial class EditorScreen : Screen
     private void DrawLayers()
     {
         var width = S(350f);
-        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(56f)), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
-        var open = ImGui.Begin("Layers", ref _showLayers, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
-        ImGui.PopStyleVar();
+        var open = BeginPanel("Layers", width, ref _showLayers);
         if (open)
         {
             ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
@@ -729,8 +741,9 @@ public sealed partial class EditorScreen : Screen
         }))];
 
         var (min, max) = _viewport;
-        var scale = Math.Pow(2.0, _zoom);
-        var (cx, cy) = (min.X + (max.X - min.X) * 0.5 - _x * scale, min.Y + (max.Y - min.Y) * 0.5 - _y * scale);
+        var scale = MapScale;
+        var origin = MapToScreen(0.0, 0.0);
+        var (cx, cy) = ((double)origin.X, (double)origin.Y);
         var margin = S(8f);
         var (lo, hi) = (min - new float2(margin, margin), max + new float2(margin, margin));
         var step = S(2f);
@@ -917,13 +930,12 @@ public sealed partial class EditorScreen : Screen
         void Divider(float x) => list.AddLine(new float2(x, top + StatusHeight * 0.22f), new float2(x, top + StatusHeight * 0.78f), Edge, 1f);
 
         var leftParts = new List<string>();
-        var imperial = RailWerkz.Core.Settings.Settings.Current.Units == RailWerkz.Core.Settings.UnitSystem.Imperial;
         if (_lastPointer is { } at)
         {
             leftParts.Add(string.Create(c, $"Lat: {at.Lat:0.00000}"));
             leftParts.Add(string.Create(c, $"Lon: {at.Lon:0.00000}"));
             if (at.Alt is { } alt)
-                leftParts.Add(imperial ? string.Create(c, $"Alt: {alt * 3.28084:0} ft") : string.Create(c, $"Alt: {alt:0.0} m"));
+                leftParts.Add($"Alt: {Units.Altitude(alt)}");
 
             // (The region and tile under the pointer: the region looked up again only when it's moved ten metres or more.)
             var (px, py) = Tiles.Forward(at.Lat, at.Lon);
@@ -932,13 +944,13 @@ public sealed partial class EditorScreen : Screen
                 _pointerRegion = (key, _regions.At(px, py));
             if (_pointerRegion.Name.Length > 0)
                 leftParts.Add($"Region: {_pointerRegion.Name}");
-            leftParts.Add($"Tile: {TileFiles.NameOf(new Tile((int)Math.Floor(px / Tiles.Size), (int)Math.Floor(py / Tiles.Size)))}");
+            leftParts.Add($"Tile: {TileFiles.NameOf(Tiles.At(at.Lat, at.Lon))}");
         }
 
         if (_world3D)
         {
             // (The speed set to fly at, as the Units setting has it, and the lens's zoom.)
-            leftParts.Add(imperial ? string.Create(c, $"Speed {_flySpeed * 2.23694:0} mph") : string.Create(c, $"Speed {_flySpeed * 3.6:0} km/h"));
+            leftParts.Add($"Speed {Units.Speed(_flySpeed)}");
             leftParts.Add(string.Create(c, $"Zoom {_camera.Zoom:0.0}x"));
         }
         else
@@ -975,7 +987,7 @@ public sealed partial class EditorScreen : Screen
 
     // --- The viewport. ---
 
-    /// The layers that are on, in the viewport: OpenStreetMap's map, for now.
+    /// The 2D map in the viewport: the layers that are on (OpenStreetMap, OpenRailwayMap, the regions), the tiles, the scale.
     private void DrawViewport(ImDrawListPtr draw)
     {
         var (min, max) = _viewport;
@@ -998,10 +1010,12 @@ public sealed partial class EditorScreen : Screen
         }
 
         ViewportInput(min, size);
-        (_metresPerPixel, _heading, _snapAt) = (40075016.686 * Math.Cos(Lat(_y) * Math.PI / 180.0) / (MapTiles.TileSize * Math.Pow(2.0, _zoom)), 0.0, null);
-        _osm.BeginFrame();
-        foreach (var map in _railway)
-            map.BeginFrame();
+        (_metresPerPixel, _heading, _snapAt) = (MetresPerPixel, 0.0, null);
+        // (Only the maps drawn: one that's hidden keeps what it has and does nothing.)
+        if (_osmLayer)
+            _osm.BeginFrame();
+        if (_railwayLayer)
+            _railway[_railwayStyle].BeginFrame();
         draw.PushClipRect(min, max, true);
         if (_osmLayer)
             DrawMap(draw, _osm, _osmOpacity, min, size);
@@ -1022,11 +1036,9 @@ public sealed partial class EditorScreen : Screen
     private void DrawMap(ImDrawListPtr draw, MapTiles map, float opacity, float2 origin, float2 size)
     {
         var z = Math.Clamp((int)Math.Floor(_zoom), 0, MapTiles.MaxZoom);
-        var scale = Math.Pow(2.0, _zoom);
+        var scale = MapScale;
         var count = 1 << z;
         var span = MapTiles.TileSize / (double)count;
-        double ScreenX(double x) => origin.X + size.X * 0.5 + (x - _x) * scale;
-        double ScreenY(double y) => origin.Y + size.Y * 0.5 + (y - _y) * scale;
         var (x0, x1) = ((int)Math.Floor((_x - size.X * 0.5 / scale) / span), (int)Math.Floor((_x + size.X * 0.5 / scale) / span));
         var (y0, y1) = (Math.Max(0, (int)Math.Floor((_y - size.Y * 0.5 / scale) / span)), Math.Min(count - 1, (int)Math.Floor((_y + size.Y * 0.5 / scale) / span)));
         var (middleX, middleY) = (_x / span, _y / span);
@@ -1035,8 +1047,8 @@ public sealed partial class EditorScreen : Screen
             {
                 // (East and west wrap round the world.)
                 var wrapped = ((tx % count) + count) % count;
-                var min = new float2((float)Math.Floor(ScreenX(tx * span)), (float)Math.Floor(ScreenY(ty * span)));
-                var max = new float2((float)Math.Floor(ScreenX((tx + 1) * span)), (float)Math.Floor(ScreenY((ty + 1) * span)));
+                var (min, max) = (MapToScreen(tx * span, ty * span), MapToScreen((tx + 1) * span, (ty + 1) * span));
+                (min, max) = (new float2(MathF.Floor(min.X), MathF.Floor(min.Y)), new float2(MathF.Floor(max.X), MathF.Floor(max.Y)));
                 // (Asked for nearest the middle of the view first.)
                 var priority = (tx + 0.5 - middleX) * (tx + 0.5 - middleX) + (ty + 0.5 - middleY) * (ty + 0.5 - middleY);
                 if (map.Get(z, wrapped, ty, priority) is { } texture)
@@ -1065,7 +1077,7 @@ public sealed partial class EditorScreen : Screen
         var io = ImGui.GetIO();
         var mouse = io.MousePos;
         var over = !Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y;
-        var scale = Math.Pow(2.0, _zoom);
+        var scale = MapScale;
         if (over && ImGui.IsMouseDown(ImGuiMouseButton.Right))
         {
             _x -= io.MouseDelta.X / scale;
@@ -1083,7 +1095,7 @@ public sealed partial class EditorScreen : Screen
 
         _y = Math.Clamp(_y, 0.0, MapTiles.TileSize);
         TileInput(over);
-        _pointer = over ? ((_x + (mouse.X - origin.X - size.X * 0.5) / scale), (_y + (mouse.Y - origin.Y - size.Y * 0.5) / scale)) : null;
+        _pointer = over ? ScreenToMap(mouse) : null;
         if (PointerOnMap is { } place)
         {
             // (Its height too, where the ground's been read for 3D.)

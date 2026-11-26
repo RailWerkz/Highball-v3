@@ -22,9 +22,10 @@ layout(push_constant) uniform Push
 const float Dash = 6.0; // metres of white, and of dark, down a main or branch line
 const float DisusedDash = 6.0;
 
+// sRGB to linear, the exact curve (tonemap.frag's toSrgb, the other way).
 vec3 linear(vec3 srgb)
 {
-    return pow(srgb, vec3(2.2));
+    return mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, srgb));
 }
 
 void main()

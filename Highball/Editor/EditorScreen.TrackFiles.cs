@@ -1,4 +1,5 @@
 ﻿using Highball.World;
+using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
@@ -13,9 +14,8 @@ public sealed partial class EditorScreen
     /// Once a frame in 3D: the track streamed round the camera.
     private void StreamTrack(TerrainSource source)
     {
-        var (i, j) = TrackGeometry.TileOf(ToRoute(source, _camera.X, _camera.Z));
         var reach = (int)Math.Ceiling(Math.Min(_viewLimit, 200000.0) / Tiles.Size) + 1;
-        _network.Stream(new Tile(i, j), reach, HeldTiles);
+        _network.Stream(Tiles.Under(ToRoute(source, _camera.X, _camera.Z)), reach, HeldTiles);
     }
 
     /// The tiles something still holds: what can be undone or redone, what's selected, what a line being laid starts or ends at.
@@ -42,11 +42,34 @@ public sealed partial class EditorScreen
         return held;
     }
 
-    /// The segments and nodes in tiles on screen this frame (in front of the camera, inside the view, within the view's reach).
-    private void CollectVisible(TerrainSource source, float2 size)
+    /// Where each visible node is on screen this frame (those in front of the camera and within the view's reach), worked out once.
+    private readonly Dictionary<TrackNode, float2> _nodeScreen = [];
+
+    private float2? ScreenOf(TrackNode node) => _nodeScreen.TryGetValue(node, out var at) ? at : null;
+
+    /// The nearest node on screen of those wanted, within EndPickPixels of a point, if one is.
+    private TrackNode? NearestNode(float2 mouse, Func<TrackNode, bool> wanted)
+    {
+        TrackNode? best = null;
+        var bestDistance = S(EndPickPixels) * S(EndPickPixels);
+        foreach (var (node, at) in _nodeScreen)
+        {
+            var d = at - mouse;
+            var distance = d.X * d.X + d.Y * d.Y;
+            if (distance < bestDistance && wanted(node))
+                (best, bestDistance) = (node, distance);
+        }
+
+        return best;
+    }
+
+    /// The segments and nodes in tiles on screen this frame (in front of the camera, inside the view, within the view's reach), and
+    /// where the nodes are on screen.
+    private void CollectVisible(TerrainSource source, float2 origin, float2 size)
     {
         _visibleSegments.Clear();
         _visibleNodes.Clear();
+        _nodeScreen.Clear();
         foreach (var (tile, segments) in _network.TileSegments)
         {
             if (segments.Count == 0 || !TileInView(tile, source, size))
@@ -58,6 +81,10 @@ public sealed partial class EditorScreen
                 _visibleNodes.Add(segment.To);
             }
         }
+
+        foreach (var node in _visibleNodes)
+            if (Project(Ground(source, (node.X, node.Z)), origin, size) is { } at)
+                _nodeScreen[node] = at;
     }
 
     /// Whether any of a tile could be on screen: near enough, and not wholly behind the camera or off one side of the view (its

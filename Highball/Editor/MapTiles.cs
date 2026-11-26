@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using Brutal.ImGuiApi;
 using Brutal.StbApi;
@@ -36,6 +36,8 @@ public sealed class MapTiles(string name, string urlFormat) : IDisposable
     private sealed class Entry
     {
         public Texture2D? Texture;
+        /// The frame it can first be drawn in: its upload's recorded at the top of the frame after it's made (Texture2D's later).
+        public long ReadyFrame;
         public ImTextureRef Ref;
         public int LastUsed;
         public double Priority;
@@ -75,11 +77,16 @@ public sealed class MapTiles(string name, string urlFormat) : IDisposable
                 continue;
             }
 
-            entry.Texture = Texture2D.FromPixels(done.Width, done.Height, done.Pixels, false, false, name: "map");
+            entry.Texture = Texture2D.FromPixels(done.Width, done.Height, done.Pixels, false, false, name: "map", later: true);
+            entry.ReadyFrame = _frame + 1;
             entry.Ref = Game.Instance.AddTexture(entry.Texture);
             entry.State = State.Done;
         }
 
+        // (Tidied a few times a second, not every frame: what's waiting or failed and long unseen forgotten, the textures held kept
+        // to the most.)
+        if (_frame % 15 != 0)
+            return;
         foreach (var (key, entry) in _entries.Where(e => e.Value.State is State.Waiting or State.Failed && _frame - e.Value.LastUsed > Forget).ToList())
             _entries.Remove(key);
         var textured = _entries.Where(e => e.Value.Texture is not null).ToList();
@@ -119,13 +126,13 @@ public sealed class MapTiles(string name, string urlFormat) : IDisposable
 
         entry.LastUsed = _frame;
         entry.Priority = priority;
-        return entry.Texture is not null ? entry.Ref : null;
+        return entry.Texture is not null && _frame >= entry.ReadyFrame ? entry.Ref : null;
     }
 
     /// A tile's texture if it's in already, without asking for it.
     public ImTextureRef? Peek(int z, int x, int y)
     {
-        if (!_entries.TryGetValue((z, x, y), out var entry) || entry.Texture is null)
+        if (!_entries.TryGetValue((z, x, y), out var entry) || entry.Texture is null || _frame < entry.ReadyFrame)
             return null;
         entry.LastUsed = _frame;
         return entry.Ref;

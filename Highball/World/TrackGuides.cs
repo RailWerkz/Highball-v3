@@ -1,6 +1,6 @@
 ﻿using System.Collections.Concurrent;
-using System.IO.Compression;
 using System.Runtime.InteropServices;
+using RailWerkz.Core.IO;
 using RailWerkz.Vulkan;
 
 namespace Highball.World;
@@ -54,26 +54,43 @@ public sealed class TrackGuides : IDisposable
 
     private readonly Dictionary<Tile, Guide> _guides = [];
     private readonly ConcurrentQueue<(Tile Tile, Baked? Baked)> _read = new();
+    private int _version = -1;
 
     /// Once a frame, on the main thread: guides asked for the tiles whose terrain is in (read on the streamer), those read taken in (a
     /// few a frame), those of tiles let go let go.
     public void Update(TerrainSource source)
     {
-        var held = source.TilesHeld;
-        foreach (var gone in _guides.Keys.Where(k => !held.ContainsKey(k)).ToList())
+        // (Which tiles have guides looked at again only when the tiles held change.)
+        if (source.TilesVersion != _version)
         {
-            _guides[gone].Mesh?.Dispose();
-            _guides.Remove(gone);
-        }
+            _version = source.TilesVersion;
+            var held = source.TilesHeld;
+            foreach (var gone in _guides.Keys.Where(k => !held.ContainsKey(k)).ToList())
+            {
+                _guides[gone].Mesh?.Dispose();
+                _guides.Remove(gone);
+            }
 
-        foreach (var id in held.Keys)
-        {
-            if (_guides.ContainsKey(id))
-                continue;
-            _guides[id] = new Guide { Origin = new float3((float)(id.I * Tiles.Size), 0f, (float)(-id.J * Tiles.Size)) };
-            var path = Path.Combine(TileFiles.FolderOf(new Tile(id.I + source.Origin.I, id.J + source.Origin.J)), "Guides.bin");
-            var tile = id;
-            source.Streamer.Enqueue(source.Route(tile), Band, () => _read.Enqueue((tile, File.Exists(path) ? Read(path) : null)));
+            foreach (var id in held.Keys)
+            {
+                if (_guides.ContainsKey(id))
+                    continue;
+                _guides[id] = new Guide { Origin = new float3((float)(id.I * Tiles.Size), 0f, (float)(-id.J * Tiles.Size)) };
+                var path = Path.Combine(TileFiles.FolderOf(source.Route(id)), "Guides.bin");
+                var tile = id;
+                source.Streamer.Enqueue(source.Route(tile), Band, () =>
+                {
+                    try
+                    {
+                        _read.Enqueue((tile, File.Exists(path) ? Read(path) : null));
+                    }
+                    catch (Exception e)
+                    {
+                        RailWerkz.Core.Logging.Log.Warn($"Track guides {TileFiles.NameOf(source.Route(tile))}: {e.Message}");
+                        _read.Enqueue((tile, null));
+                    }
+                });
+            }
         }
 
         for (var n = 0; n < MeshesPerFrame && _read.TryDequeue(out var done); n++)
@@ -156,10 +173,7 @@ public sealed class TrackGuides : IDisposable
     /// Guides.bin, deflated: "HBG1", lowest, highest, the vertices, the indices, and the lines' middles.
     public static void Write(string path, Baked baked)
     {
-        using var file = File.Create(path);
-        using var deflate = new ZLibStream(file, CompressionLevel.Optimal);
-        using var w = new BinaryWriter(deflate);
-        w.Write("HBG1"u8);
+        using var w = Files.CreateDeflated(path, "HBG1"u8);
         w.Write(baked.Vertices.Length > 0 ? baked.Low : 0f);
         w.Write(baked.Vertices.Length > 0 ? baked.High : 0f);
         w.Write(baked.Vertices.Length);
@@ -176,21 +190,17 @@ public sealed class TrackGuides : IDisposable
 
     private static Baked Read(string path)
     {
-        using var file = File.OpenRead(path);
-        using var inflate = new ZLibStream(file, CompressionMode.Decompress);
-        using var r = new BinaryReader(inflate);
-        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBG1"u8))
-            throw new InvalidDataException("not a guides file");
+        using var r = Files.OpenDeflated(path, "HBG1"u8);
         var (low, high) = (r.ReadSingle(), r.ReadSingle());
         var vertices = new GuideVertex[r.ReadInt32()];
-        r.BaseStream.ReadExactly(MemoryMarshal.AsBytes(vertices.AsSpan()));
+        r.ReadExactly(vertices.AsSpan());
         var indices = new uint[r.ReadInt32()];
-        r.BaseStream.ReadExactly(MemoryMarshal.AsBytes(indices.AsSpan()));
+        r.ReadExactly(indices.AsSpan());
         var lines = new List<float3[]>(r.ReadInt32());
         for (var k = lines.Capacity; k > 0; k--)
         {
             var line = new float3[r.ReadInt32()];
-            r.BaseStream.ReadExactly(MemoryMarshal.AsBytes(line.AsSpan()));
+            r.ReadExactly(line.AsSpan());
             lines.Add(line);
         }
 

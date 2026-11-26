@@ -86,7 +86,7 @@ public sealed unsafe class SunShadows : IDisposable
 
     /// The cascades from this one on are cached: drawn every other frame (taking turns), and in between read as they were
     /// drawn, through their matrix moved to where the camera's gone. Far off, nothing moves enough in a frame to show it,
-    /// and they're half the casters. The near ones, where trains and their shadows are seen up close, are drawn every frame.
+    /// and they're half the casters. The near ones, what's seen up close, are drawn every frame.
     private const int CachedFrom = 2;
 
     /// How far a cached cascade's centre may lag where it would be drawn now, as a share of its radius, before it's drawn
@@ -271,11 +271,10 @@ public sealed unsafe class SunShadows : IDisposable
             _drawnActive[c] = active;
             _drawnTexel[c] = texel;
 
-            var low = _receiverLow = LowestGround(terrain, camera, centre, radius);
+            var low = LowestGround(terrain, camera, centre, radius);
             _draws.Add(cmd =>
             {
                 _map.BeginLayer(cmd, cascade);
-                _receiverLow = low;
                 if (active)
                     DrawCasters(cmd, camera, aspect, cascade, centre, right, up, sun, radius, seenFrom, far, terrain, light);
                 _map.EndLayer(cmd);
@@ -313,7 +312,7 @@ public sealed unsafe class SunShadows : IDisposable
     }
 
     /// The lowest ground under a cascade's sphere (relative to the camera's height), less ReceiverMargin: nothing it shades lies
-    /// lower. Measured at every sample of the ground's grid under it (with the hand sculpting and the track's detail), where that's
+    /// lower. Measured at every sample of the ground's grid under it, where that's
     /// at most ReceiverSamples across; the ground's bilinear between its samples, so its lowest is at one of them. Wider, from the
     /// tiles' own ranges, which can only be lower. Without terrain, negative infinity (casters reach as far as ShadowSlack says).
     private static float LowestGround(Terrain? terrain, Camera camera, float3 centre, float radius)
@@ -349,8 +348,6 @@ public sealed unsafe class SunShadows : IDisposable
             return float.NegativeInfinity; // no tiles there: no knowing
         return (float)(min - camera.Y) - ReceiverMargin;
     }
-
-    private float _receiverLow = float.NegativeInfinity;
 
     /// Whether a cached cascade has to be drawn this frame: on its turn, or whenever what it holds no longer fits (the sun's
     /// moved, the view's left the room it was drawn with, the map's new, shadows came or went).
@@ -406,22 +403,12 @@ public sealed unsafe class SunShadows : IDisposable
     /// far as its height throws it. (The terrain's own shadows aren't culled this way: a ridge can shade a valley kilometres off.)
     private const float ShadowSlack = 20f;
 
-    /// Whether something (its bounding sphere relative to the camera, and its top) could shade any part of the view a
-    /// cascade's read for. The top is how high its shadow starts: it's thrown as far as from there down to the lowest ground
-    /// the cascade covers, at the sun's angle (CasterReach).
-    public delegate bool CasterTest(float3 centre, float size, float top);
-
     /// How far under the lowest ground sampled anything a cascade shades might still lie: between samples, the detail the track's
     /// cells carve (a ditch) and what's drawn just over the ground's own surface.
     private const float ReceiverMargin = 3f;
 
     /// The most samples across a cascade the lowest ground is measured from; wider ones take the tiles' own ranges.
     private const int ReceiverSamples = 33;
-
-    /// The screen height (pixels) and slack a cascade's level of detail is judged by (DrawCasters' lodFloor).
-    private const float ShadowLodReference = 1080f;
-    private const float ShadowLodSlack = 2f;
-    public const float TallestCaster = 30f;
 
     private void DrawCasters(CommandBuffer cmd, Camera camera, float aspect, int cascade, float3 centre, float3 right, float3 up, float3 sun, float radius,
         float seenFrom, float seenTo, Terrain? terrain, float4x4 light, CasterSet set = CasterSet.All)
@@ -449,34 +436,12 @@ public sealed unsafe class SunShadows : IDisposable
     /// cascade's cached layer; or only what moves (plants in the wind, rolling stock, switch blades, crossing arms), over a copy of it.
     private enum CasterSet { All, Still, Moving }
 
-    /// ShadowSlack, for culling on the GPU.
-    public const float CullSlack = ShadowSlack;
-
-    /// The camera's frustum between seenFrom and seenTo along it, as planes (normal, offset) that a point is outside of where
-    /// Dot(normal, p) + offset > 0.
-    private static (float3 N, float D)[] ViewPlanes(Camera camera, float aspect, float seenFrom, float seenTo)
-    {
-        var (forward, cr, cu) = (camera.Forward, camera.Right, camera.Up);
-        var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
-        var tanX = tanY * aspect;
-        return
-        [
-            (MathEx.Normalize(cr - forward * tanX), 0f),
-            (MathEx.Normalize(-cr - forward * tanX), 0f),
-            (MathEx.Normalize(cu - forward * tanY), 0f),
-            (MathEx.Normalize(-cu - forward * tanY), 0f),
-            (-forward, seenFrom),
-            (forward, -seenTo),
-        ];
-    }
-
 
     /// The near cascades and the track's are drawn in two parts. What stands still goes into a layer of its own (after the five
     /// read ones), drawn StillMargin wider than the view needs, and kept while the view stays inside it, the sun doesn't move and
     /// what stands still there doesn't change; each frame it's copied into the cascade and what moves is drawn over it. Standing
-    /// still (or riding slowly), most frames draw just the plants and the trains.
+    /// still (or riding slowly), most frames draw just what moves.
     private const int StillSlots = 3;
-    private const int TrackSlot = 2;
     private const float StillMargin = 0.12f;
 
     private sealed class StillCache
@@ -505,7 +470,7 @@ public sealed unsafe class SunShadows : IDisposable
     }
 
     /// Plans a near cascade (or the track's) in its two parts (StillCache): returns the matrix and texel it's read with, and what
-    /// draws it (the still layer if that's due, then the copy and what moves), to run once the plants are culled.
+    /// draws it (the still layer if that's due, then the copy and what moves).
     private (float4x4 Matrix, float Texel, Action<CommandBuffer> Draw) PlanSplit(Camera camera, float aspect, int slot, int layer, float3 centre, float radius,
         float seenFrom, float seenTo, float3 right, float3 up, float3 sun, Terrain? terrain)
     {
@@ -532,7 +497,6 @@ public sealed unsafe class SunShadows : IDisposable
             still = cmd =>
             {
                 _map.BeginLayer(cmd, Cascades + 1 + slot);
-                _receiverLow = stillLow;
                 DrawCasters(cmd, camera, aspect, layer, stillCentre, right, up, sun, wide, seenFrom, seenTo, terrain, stillLight, CasterSet.Still);
                 _map.EndLayer(cmd);
             };
@@ -548,13 +512,11 @@ public sealed unsafe class SunShadows : IDisposable
 
         var (at, size, low) = (drawn, cache.Radius, cache.Low);
         var matrix = Matrix(at, right, up, sun, size);
-        _receiverLow = low;
         return (matrix, cache.Texel, cmd =>
         {
             still?.Invoke(cmd);
             _map.CopyLayer(cmd, Cascades + 1 + slot, layer);
             _map.BeginLayer(cmd, layer, keep: true);
-            _receiverLow = low;
             DrawCasters(cmd, camera, aspect, layer, at, right, up, sun, size, seenFrom, seenTo, null, matrix, CasterSet.Moving);
             _map.EndLayer(cmd);
         });

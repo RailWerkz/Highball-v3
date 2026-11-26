@@ -1,4 +1,4 @@
-using RailWerkz.Vulkan;
+﻿using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
@@ -39,11 +39,12 @@ public sealed class TerrainHorizon : IDisposable
     /// Goes up with each new map.
     public int Version { get; private set; }
 
-    /// Before the frame's shadows. Starts a new map when the camera's strayed or the ground's changed, and takes in a finished one.
+    /// Before the frame's shadows. Starts a new map when the camera's strayed or the ground's changed (tiles streamed in or let go:
+    /// epoch, TerrainSource.GroundVersion), and takes in a finished one.
     public void Update(TerrainSource source, int epoch, double cameraX, double cameraZ)
     {
-        // Ground being edited waits until the brush has rested: a map this coarse has nothing to gain from every frame of a stroke,
-        // and each one taken in holds up the frame.
+        // Ground changing waits until it's settled (tiles arrive in bursts): a map this coarse has nothing to gain from each one, and
+        // each one taken in holds up the frame.
         var now = RailWerkz.Core.Time.Time.Now;
         if (epoch != _seenEpoch)
             (_seenEpoch, _editedAt) = (epoch, now);

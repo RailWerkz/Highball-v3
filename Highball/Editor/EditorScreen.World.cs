@@ -8,9 +8,9 @@ using static RailWerkz.UI.Style;
 namespace Highball.Editor;
 
 /// The viewport in 3D: the downloaded tiles' ground as the game draws it (World.Terrain under World.WorldRenderer's sky, sun,
-/// shadows and post), flown as v2's Route Builder flew it: hold the right button over the viewport to look round, W, A, S and D
-/// to move, Q and E to sink and climb, Shift to go four times as fast, and the wheel sets the speed. Switching to 3D puts the camera
-/// over the middle of the map; switching back puts the map's middle under the camera. The switch is over the viewport's top-left corner.
+/// shadows and post): hold the right button over the viewport to look round, W, A, S and D to move, Q and E to sink and climb, Shift to
+/// go four times as fast, and the wheel sets the speed. Switching to 3D puts the camera where it was left (EditorScreen.View), or over
+/// the middle of the map; switching back puts the map's middle under the camera. The switch is over the viewport's top-left corner.
 public sealed partial class EditorScreen
 {
     private bool _world3D;
@@ -22,7 +22,7 @@ public sealed partial class EditorScreen
     private bool _looking;
     private float _flySpeed = 60f;
 
-    /// Where looking's headed (the mouse moves these; the view eases after them, as v2's did), and how fast the camera's moving
+    /// Where looking's headed (the mouse moves these; the view eases after them) and how fast the camera's moving
     /// (it eases towards what the keys ask, so it gathers speed and glides to a stop).
     private float _yawTarget, _pitchTarget = -0.45f;
     private double3 _velocity;
@@ -39,7 +39,7 @@ public sealed partial class EditorScreen
 
     /// Whether the camera's kept above the ground as it flies, and how far above (a foot).
     private bool _keepAboveGround = true;
-    private const double GroundClearance = 0.3048;
+    private const double GroundClearance = RailWerkz.Core.Settings.Units.MetresPerFoot;
     private (int2 At, int2 Size) _worldRect;
 
     private const float MinFlySpeed = 2f, MaxFlySpeed = 2000f, WheelStep = 1.25f;
@@ -78,11 +78,13 @@ public sealed partial class EditorScreen
         _looking = false;
         if (!on)
         {
-            // The map's middle under the camera.
+            // The map's middle under the camera; how high over the ground it was kept for coming back.
             if (_terrain is { } t)
             {
                 var (lat, lon) = ToLatLon(t.Source, _camera.X, _camera.Z);
                 (_x, _y) = (MapX(lon), MapY(lat));
+                if (t.Source.TryHeightAt(_camera.X, _camera.Z, out var ground))
+                    _heightAbove = Math.Max(_camera.Y - ground, GroundClearance);
             }
 
             return;
@@ -99,16 +101,18 @@ public sealed partial class EditorScreen
         }
     }
 
-    /// The camera over the map's middle, StartHeight above the ground there, looking north and down.
+    /// How high over the ground the camera was when 3D was left, to come back at.
+    private double? _heightAbove;
+
+    /// The camera over the map's middle, as high over the ground there as it was when 3D was left (StartHeight the first time),
+    /// looking the way it was: only where it is follows the map.
     private void PlaceCamera(TerrainSource source)
     {
         if (RestoreCamera(source))
             return;
         (_camera.X, _camera.Z) = ToWorld(source, Lat(_y), Lon(_x));
-        _camera.Y = source.HeightAt(_camera.X, _camera.Z) + StartHeight;
-        (_camera.Yaw, _camera.Pitch) = (_yawTarget, _pitchTarget) = (0f, -0.45f);
+        _camera.Y = source.HeightAt(_camera.X, _camera.Z) + (_heightAbove ?? StartHeight);
         _velocity = default;
-        _camera.Zoom = _zoomTarget = 1f;
     }
 
     /// Once a frame in 3D, from Draw: the ground opened once it's read, the camera flown, the sky brought up to date and the patches
@@ -149,7 +153,7 @@ public sealed partial class EditorScreen
         // (The track near the camera read in, and what's on screen of it found, before it's drawn or picked.)
         var mouse = ImGui.GetIO().MousePos;
         StreamTrack(terrain.Source);
-        CollectVisible(terrain.Source, size);
+        CollectVisible(terrain.Source, origin, size);
         TrackInput(!Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y);
         _lighting!.Apply();
         terrain.DetailFactor = Quality.TerrainDetail;
@@ -158,7 +162,7 @@ public sealed partial class EditorScreen
         terrain.Update(_camera.X, _camera.Y, _camera.Z);
     }
 
-    /// Flown as v2's Route Builder: the right button held (started over the viewport) looks round, the view easing after the mouse; the
+    /// Flying: the right button held (started over the viewport) looks round, the view easing after the mouse; the
     /// keys move, the camera gathering speed and gliding to a stop; the wheel (over the viewport) sets the speed, and with Alt held
     /// zooms the lens, 1 to 10 times, easing after it. It's kept a foot above the ground (_keepAboveGround); the ground under the pointer
     /// is found for the status bar.

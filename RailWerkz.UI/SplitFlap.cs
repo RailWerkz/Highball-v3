@@ -1,4 +1,4 @@
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using RailWerkz.UI.Anim;
 using static RailWerkz.UI.Style;
 
@@ -13,6 +13,7 @@ public static class SplitFlap
     {
         public string Text = string.Empty;
         public double ChangedAt;
+        public double DrawnAt;
     }
 
     private const string Glyphs = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -36,7 +37,15 @@ public static class SplitFlap
             text = align == Align.Right ? text.PadLeft(cells) : text.PadRight(cells);
 
         if (!Boards.TryGetValue(id, out var board))
+        {
+            // (Boards not drawn for a while let go, so screens made again and again don't leave theirs behind.)
+            if (Boards.Count >= 256)
+                foreach (var (key, old) in Boards.Where(b => now - b.Value.DrawnAt > 10.0).ToList())
+                    Boards.Remove(key);
             Boards[id] = board = new Board { Text = "", ChangedAt = now };
+        }
+
+        board.DrawnAt = now;
 
         if (board.Text != text)
         {
@@ -85,10 +94,4 @@ public static class SplitFlap
         }
     }
 
-    /// Makes the board riffle again, as if just set (for a screen that opens).
-    public static void Replay(string id)
-    {
-        if (Boards.TryGetValue(id, out var board))
-            board.ChangedAt = Tween.Now;
-    }
 }

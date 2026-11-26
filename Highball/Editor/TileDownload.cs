@@ -158,7 +158,7 @@ public sealed class TileDownload
                     var roads = job.Roads ? _roadNames.Where((_, i) => _roads[i]).ToArray() : [];
                     var track = _trackNames.Where((_, i) => _track[i]).ToArray();
                     token.ThrowIfCancellationRequested();
-                    TileFiles.Write(job.Tile, job.Detail, _regions.Of(job.Tile), roads, track, heights, cover, trackWays, roadWays);
+                    TileFiles.Write(job.Tile, job.Detail, _regions.OfTile(job.Tile), roads, track, heights, cover, trackWays, roadWays);
                     Written.Enqueue((job.Tile, job.Detail));
                     Interlocked.Increment(ref _done);
                 }

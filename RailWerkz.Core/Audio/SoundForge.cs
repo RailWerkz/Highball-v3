@@ -35,23 +35,11 @@ public static class SoundForge
     public static Sound Back() => Render(0.16f, (t, _) =>
         (t < 0.06f ? Square(988f, t) : Square(659f, t)) * 0.25f * Env(t < 0.06f ? t : t - 0.06f, 0.002f, 0.035f));
 
-    /// A startup check settling.
-    public static Sound Beep() => Render(0.09f, (t, _) => Sine(2093f, t) * 0.4f * Env(t, 0.003f, 0.03f));
-
     /// One key of the typewriter.
     public static Sound Tick()
     {
         var rng = new Rng(77);
         return Render(0.02f, (t, _) => (rng.Next() * 2f - 1f) * 0.35f * Env(t, 0.0005f, 0.004f));
-    }
-
-    /// Power on: a rising whine and a thump.
-    public static Sound PowerOn()
-    {
-        var rng = new Rng(5);
-        return Render(0.6f, (t, _) =>
-            Sine(60f + 9000f * t * t, t) * 0.08f * (1f - t / 0.6f) + Sine(55f, t) * 0.5f * Env(t, 0.005f, 0.12f) +
-            (rng.Next() * 2f - 1f) * 0.05f * Env(t, 0.001f, 0.05f));
     }
 
     // The modern interface's set: rounder sines, quieter, for menus that glide rather than click.
@@ -74,7 +62,7 @@ public static class SoundForge
         return (Sine(1318.5f, t) * Env(t, 0.003f, 0.05f) + Sine(880f, second) * Env(second, 0.003f, 0.08f) * (t > 0.05f ? 1f : 0f)) * 0.26f;
     });
 
-    // Alternatives to pick from in Options > Audio.
+    // Alternatives (Sfx.Slots, from the sound settings).
 
     /// A sine gliding exponentially from one pitch down to another (phase integrated, so it doesn't warble).
     private static float Glide(float from, float to, float time, float t) =>

@@ -1,4 +1,4 @@
-using Brutal;
+﻿using Brutal;
 
 namespace RailWerkz.Vulkan;
 
@@ -17,13 +17,25 @@ public sealed unsafe class RenderTarget : IDisposable
     {
         get
         {
+            // (Worked out again only when the setting changes: asking the driver what it can do isn't free.)
             var wanted = Wanted;
+            if (wanted == _samplesFor)
+                return _samples;
+            _samplesFor = wanted;
+            _samples = VkSampleCountFlags._1Bit;
             foreach (var (count, flag) in Counts)
                 if (count <= wanted && Supported(count))
-                    return flag;
-            return VkSampleCountFlags._1Bit;
+                {
+                    _samples = flag;
+                    break;
+                }
+
+            return _samples;
         }
     }
+
+    private static int _samplesFor = -1;
+    private static VkSampleCountFlags _samples;
 
     private static readonly (int Count, VkSampleCountFlags Flag)[] Counts =
         [(8, VkSampleCountFlags._8Bit), (4, VkSampleCountFlags._4Bit), (2, VkSampleCountFlags._2Bit), (1, VkSampleCountFlags._1Bit)];
@@ -194,30 +206,6 @@ public sealed unsafe class RenderTarget : IDisposable
         Gpu.Barrier(cmd, _depth.VkImage, Subresources.Full(VkImageAspectFlags.DepthBit), VkImageLayout.DepthAttachmentOptimal, VkImageLayout.DepthStencilReadOnlyOptimal,
             VkPipelineStageFlags.LateFragmentTestsBit | VkPipelineStageFlags.ColorAttachmentOutputBit, VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.FragmentShaderBit,
             VkAccessFlags.DepthStencilAttachmentWriteBit | VkAccessFlags.ColorAttachmentWriteBit, VkAccessFlags.ShaderReadBit);
-    }
-
-    /// After End: starts drawing over the resolved colour image, keeping what's there, with depth left to be read.
-    public void BeginOverlay(CommandBuffer cmd)
-    {
-        Gpu.Barrier(cmd, _color.VkImage, Subresources.Full(VkImageAspectFlags.ColorBit), VkImageLayout.ShaderReadOnlyOptimal, VkImageLayout.ColorAttachmentOptimal,
-            VkPipelineStageFlags.ColorAttachmentOutputBit, VkPipelineStageFlags.ColorAttachmentOutputBit, VkAccessFlags.ColorAttachmentWriteBit, VkAccessFlags.ColorAttachmentReadBit | VkAccessFlags.ColorAttachmentWriteBit);
-
-        var color = new VkRenderingAttachmentInfo
-        {
-            ImageView = _colorView.VkImageView,
-            ImageLayout = VkImageLayout.ColorAttachmentOptimal,
-            LoadOp = VkAttachmentLoadOp.Load,
-            StoreOp = VkAttachmentStoreOp.Store,
-        };
-        var info = new VkRenderingInfo
-        {
-            RenderArea = new VkRect2D(Size.X, Size.Y),
-            LayerCount = 1,
-            ColorAttachmentCount = 1,
-            ColorAttachments = &color,
-        };
-        cmd.BeginRendering(in info);
-        Pipelines.SetViewport(cmd, Size);
     }
 
     /// Ends rendering and leaves the colour image ready to be sampled.

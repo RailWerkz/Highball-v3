@@ -73,7 +73,7 @@ public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X,
         var toMid = Round(Math.Atan2(mid.Z - centre.Z, mid.X - centre.X) - start);
         // (The way round that passes the middle.)
         var sweep = toMid < toEnd ? toEnd : toEnd - Math.Tau;
-        return new TrackPart(true, from, to, centre, radius, start, sweep, (int)Math.Round(1746.375 / radius));
+        return new TrackPart(true, from, to, centre, radius, start, sweep, (int)Math.Round(TrackGeometry.DegreesOf(radius)));
     }
 }
 
@@ -82,7 +82,17 @@ public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X,
 public static class TrackGeometry
 {
     /// Radius in metres of a curve of so many degrees (arc definition: 5729.58 ft over the degrees).
-    public static double RadiusOf(int degrees) => 1746.375 / degrees;
+    public static double RadiusOf(double degrees) => ArcRadius / degrees;
+
+    /// Degrees of curvature of a radius in metres (arc definition).
+    public static double DegreesOf(double radius) => ArcRadius / radius;
+
+    /// The radius of a 1-degree curve, metres: a 100 ft arc turning 1 degree, so 5729.58 ft.
+    private const double ArcRadius = 1746.375;
+
+    /// A curve's degrees and radius as it's shown: "6°  R 955 ft".
+    public static string CurveLabel(double radius) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{DegreesOf(radius):0.#}°  R ") + RailWerkz.Core.Settings.Units.Radius(radius);
 
     public const int MinDegrees = 1, MaxDegrees = 12;
 
@@ -95,7 +105,7 @@ public static class TrackGeometry
         var h = dx * nx + dz * nz;
         // (Straight ahead it'd be a radius past any degree: the gentlest, bending towards whichever side it's on.)
         var radius = Math.Abs(h) < 1e-6 ? double.MaxValue : (dx * dx + dz * dz) / (2.0 * Math.Abs(h));
-        var degrees = Math.Clamp((int)Math.Round(1746.375 / radius), MinDegrees, MaxDegrees);
+        var degrees = Math.Clamp((int)Math.Round(DegreesOf(radius)), MinDegrees, MaxDegrees);
         radius = RadiusOf(degrees);
         var side = h >= 0 ? 1.0 : -1.0;
         var centre = (X: from.X + nx * side * radius, Z: from.Z + nz * side * radius);
@@ -157,12 +167,11 @@ public static class TrackGeometry
             while (sweep <= 0) sweep += Math.Tau;
         else
             while (sweep >= 0) sweep -= Math.Tau;
-        var degrees = (int)Math.Round(1746.375 / radius);
+        var degrees = (int)Math.Round(DegreesOf(radius));
         return new TrackPart(true, from, to, centre, radius, start, sweep, degrees);
     }
 
     /// A tile's column and row (the route's tiles) from the route's metres (x east, z south).
-    public static (int I, int J) TileOf((double X, double Z) p) => ((int)Math.Floor(p.X / Tiles.Size), (int)Math.Floor(-p.Z / Tiles.Size));
 
     /// A part cut where it crosses from one tile into another: found walking along it a metre at a time, then narrowed down.
     public static List<TrackPart> SplitAtTiles(TrackPart part)
@@ -170,18 +179,18 @@ public static class TrackGeometry
         var length = part.Length;
         var steps = Math.Max(1, (int)Math.Ceiling(length));
         var cuts = new List<double> { 0.0 };
-        var last = TileOf(part.At(0.0));
+        var last = Tiles.Under(part.At(0.0));
         for (var k = 1; k <= steps; k++)
         {
             var t = k / (double)steps;
-            var tile = TileOf(part.At(t));
+            var tile = Tiles.Under(part.At(t));
             if (tile == last)
                 continue;
             var (lo, hi) = ((k - 1) / (double)steps, t);
             for (var n = 0; n < 40; n++)
             {
                 var mid = (lo + hi) * 0.5;
-                if (TileOf(part.At(mid)) == last)
+                if (Tiles.Under(part.At(mid)) == last)
                     lo = mid;
                 else
                     hi = mid;

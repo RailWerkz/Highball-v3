@@ -1,5 +1,4 @@
 ﻿using System.Runtime.InteropServices;
-using Brutal.GliApi;
 using Brutal.StbApi;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
@@ -72,8 +71,10 @@ public sealed unsafe class Texture2D : IDisposable
         return FromPixels(1, 1, pixel, true, false, name: "solid");
     }
 
-    /// srgb: colour maps (albedo) are stored in sRGB and read back linear; data maps (normals, masks) are not.
-    public static Texture2D FromPixels(int width, int height, ReadOnlySpan<byte> rgba, bool repeat, bool mipmaps, bool linear = true, bool srgb = false, string name = "texture")
+    /// srgb: colour maps (albedo) are stored in sRGB and read back linear; data maps (normals, masks) are not. later: uploaded at the
+    /// top of the next frame rather than waiting for the GPU now, so it can't be drawn until that frame (Buffers.RecordLater).
+    public static Texture2D FromPixels(int width, int height, ReadOnlySpan<byte> rgba, bool repeat, bool mipmaps, bool linear = true, bool srgb = false,
+        string name = "texture", bool later = false)
     {
         var mips = mipmaps ? VulkanHelpers.MaxMipLevels(width, height) : 1;
         var texture = new Texture2D(width, height, mips);
@@ -98,7 +99,7 @@ public sealed unsafe class Texture2D : IDisposable
 
         var range = Subresources.Full(VkImageAspectFlags.ColorBit);
         texture._view = texture._image.CreateImageView(VkImageViewType._2D, range, Gpu.Device.VkAllocator);
-        texture.Upload(rgba);
+        texture.Upload(rgba, later);
 
         var sampler = repeat ? Presets.Sampler.SamplerLinearRepeat : Presets.Sampler.SamplerLinearClamped;
         if (!linear)
@@ -118,97 +119,6 @@ public sealed unsafe class Texture2D : IDisposable
 
         texture._sampler = Gpu.Device.CreateSampler(in sampler, Gpu.Device.VkAllocator);
         return texture;
-    }
-
-    /// A block-compressed DDS by its path under Content (BC1, BC3, BC4 or BC5, with its own mip chain), uploaded as it is.
-    /// srgb for colour maps: the blocks are read back linear whatever the file says.
-    /// skip: how many of its largest levels to leave out, so it takes a quarter of the memory for each (it always keeps at least a
-    /// 256 pixel level, if it has one).
-    public static Texture2D LoadDds(string relativePath, bool srgb, int skip = 0)
-    {
-        var path = ContentPath.Get(relativePath);
-        using var dds = new Gli.Texture(path);
-        var format = dds.Format switch
-        {
-            Gli.Format.RGB_DXT1_UNorm_Block8 or Gli.Format.RGB_DXT1_SRGB_Block8 or Gli.Format.RGBA_DXT1_UNorm_Block8 or Gli.Format.RGBA_DXT1_SRGB_Block8 =>
-                srgb ? VkFormat.Bc1RGBASRGBBlock : VkFormat.Bc1RGBAUNormBlock,
-            Gli.Format.RGBA_DXT5_UNorm_Block16 or Gli.Format.RGBA_DXT5_SRGB_Block16 => srgb ? VkFormat.Bc3SRGBBlock : VkFormat.Bc3UNormBlock,
-            Gli.Format.R_ATI1N_UNorm_Block8 => VkFormat.Bc4UNormBlock,
-            Gli.Format.RG_ATI2N_UNorm_Block16 => VkFormat.Bc5UNormBlock,
-            _ => throw new InvalidDataException($"{relativePath}: {dds.Format} isn't a format this reads"),
-        };
-
-        var first = 0;
-        while (first < skip && first + 1 < (int)dds.Levels && Math.Min(dds.ImageExtent(first + 1).X, dds.ImageExtent(first + 1).Y) >= 256)
-            first++;
-        var extent = dds.ImageExtent(first);
-        var mips = (int)dds.Levels - first;
-
-        // Every level, one after another, in one staging buffer.
-        var levels = new (int Offset, int Width, int Height)[mips];
-        var data = new byte[Enumerable.Range(first, mips).Sum(level => dds.ImageSize(level))];
-        var offset = 0;
-        for (var level = 0; level < mips; level++)
-        {
-            var bytes = (int)dds.ImageSize(first + level);
-            new ReadOnlySpan<byte>(dds.ImageData(first + level, 0, 0), bytes).CopyTo(data.AsSpan(offset));
-            var size = dds.ImageExtent(first + level);
-            levels[level] = (offset, size.X, size.Y);
-            offset += bytes;
-        }
-
-        return FromBlocks(Path.GetFileName(path), format, extent.X, extent.Y, data, levels);
-    }
-
-    /// A block-compressed KTX2 by its path under Content (BC1, BC3, BC4, BC5 or BC7, each level as it is or Zstandard-compressed),
-    /// uploaded as it is. srgb for colour maps: the blocks are read back linear whatever the file says.
-    public static Texture2D LoadKtx2(string relativePath, bool srgb)
-    {
-        var path = ContentPath.Get(relativePath);
-        var file = File.ReadAllBytes(path);
-        ReadOnlySpan<byte> identifier = [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A];
-        if (file.Length < 80 || !file.AsSpan(0, 12).SequenceEqual(identifier))
-            throw new InvalidDataException($"{relativePath} isn't a KTX2 file");
-
-        uint U32(int at) => BitConverter.ToUInt32(file, at);
-        var vkFormat = U32(12);
-        var (width, height) = ((int)U32(20), (int)U32(24));
-        var mips = Math.Max((int)U32(40), 1);
-        var supercompression = U32(44);
-        var format = vkFormat switch
-        {
-            131 or 132 or 133 or 134 => srgb ? VkFormat.Bc1RGBASRGBBlock : VkFormat.Bc1RGBAUNormBlock,
-            137 or 138 => srgb ? VkFormat.Bc3SRGBBlock : VkFormat.Bc3UNormBlock,
-            139 => VkFormat.Bc4UNormBlock,
-            141 => VkFormat.Bc5UNormBlock,
-            145 or 146 => srgb ? VkFormat.Bc7SRGBBlock : VkFormat.Bc7UNormBlock,
-            _ => throw new InvalidDataException($"{relativePath}: VkFormat {vkFormat} isn't a format this reads"),
-        };
-        if (supercompression is not (0 or 2))
-            throw new InvalidDataException($"{relativePath}: supercompression {supercompression} isn't one this reads");
-
-        // The level index: biggest first, each its place in the file, its length there, and its length unpacked.
-        var pieces = new byte[mips][];
-        using var zstd = supercompression == 2 ? new ZstdSharp.Decompressor() : null;
-        for (var level = 0; level < mips; level++)
-        {
-            var at = 80 + level * 24;
-            var (start, length, unpacked) = ((int)BitConverter.ToUInt64(file, at), (int)BitConverter.ToUInt64(file, at + 8), (int)BitConverter.ToUInt64(file, at + 16));
-            var stored = file.AsSpan(start, length);
-            pieces[level] = zstd is null ? stored.ToArray() : zstd.Unwrap(stored, unpacked).ToArray();
-        }
-
-        var levels = new (int Offset, int Width, int Height)[mips];
-        var data = new byte[pieces.Sum(p => p.Length)];
-        var offset = 0;
-        for (var level = 0; level < mips; level++)
-        {
-            pieces[level].CopyTo(data, offset);
-            levels[level] = (offset, Math.Max(width >> level, 1), Math.Max(height >> level, 1));
-            offset += pieces[level].Length;
-        }
-
-        return FromBlocks(Path.GetFileName(path), format, width, height, data, levels);
     }
 
     /// An array of like textures of compressed blocks, sampled as one sampler2DArray (a set of maps the shader picks between by layer,
@@ -279,22 +189,22 @@ public sealed unsafe class Texture2D : IDisposable
         return texture;
     }
 
-    /// Replaces every pixel (same size as it was made) and remakes the mip chain.
-    public void Update(ReadOnlySpan<byte> rgba)
+    private void Upload(ReadOnlySpan<byte> rgba, bool later)
     {
-        Gpu.WaitIdle();
-        Upload(rgba);
-    }
-
-    private void Upload(ReadOnlySpan<byte> rgba)
-    {
-        using var staging = Buffers.Staging(rgba, "texture.staging");
+        var staging = Buffers.Staging(rgba, "texture.staging");
         var image = _image.VkImage;
         var width = Width;
         var height = Height;
         var mips = MipLevels;
+        if (later)
+            Buffers.RecordLater(staging, Record);
+        else
+        {
+            Gpu.Submit(Record);
+            staging.Dispose();
+        }
 
-        Gpu.Submit(cmd =>
+        void Record(CommandBuffer cmd)
         {
             var all = Subresources.Mips(VkImageAspectFlags.ColorBit, 0, mips, 0);
             Gpu.Barrier(cmd, image, all, VkImageLayout.Undefined, VkImageLayout.TransferDstOptimal,
@@ -336,7 +246,7 @@ public sealed unsafe class Texture2D : IDisposable
             var last = Subresources.Single(VkImageAspectFlags.ColorBit, mips - 1, 0);
             Gpu.Barrier(cmd, image, last, VkImageLayout.TransferDstOptimal, VkImageLayout.ShaderReadOnlyOptimal,
                 VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit, VkAccessFlags.TransferWriteBit, VkAccessFlags.ShaderReadBit);
-        });
+        }
     }
 
     public void Dispose()

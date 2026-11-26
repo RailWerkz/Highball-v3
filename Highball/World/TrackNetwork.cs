@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
+using RailWerkz.Core.IO;
 
 namespace Highball.World;
 
@@ -72,7 +73,7 @@ public sealed class TrackChange
 ///       <Segment Id="2" From="2" To="3" TrackType="Main" MidPoint="1834931.604 512244.770" />   (a curve: through its middle)
 ///     </TrackDatabase.Segments>
 ///   </TrackDatabase>
-public sealed class TrackNetwork(string routeFolder, Regions regions)
+public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 {
     private const string TrackFolderName = "Track", TrackIdsFileName = "TrackIds.xml";
 
@@ -120,24 +121,6 @@ public sealed class TrackNetwork(string routeFolder, Regions regions)
     public static bool IsFreeEnd(TrackNode node) => node.Segments.Count == 1;
 
     public static TrackNode Other(TrackSegment segment, TrackNode node) => segment.From == node ? segment.To : segment.From;
-
-    /// The segments joined to a node's, all the way along.
-    public static HashSet<TrackSegment> Connected(TrackNode node)
-    {
-        var found = new HashSet<TrackSegment>();
-        var next = new Stack<TrackNode>([node]);
-        var seen = new HashSet<TrackNode> { node };
-        while (next.TryPop(out var at))
-            foreach (var segment in at.Segments)
-            {
-                if (!found.Add(segment))
-                    continue;
-                foreach (var other in (ReadOnlySpan<TrackNode>)[segment.From, segment.To])
-                    if (seen.Add(other))
-                        next.Push(other);
-            }
-        return found;
-    }
 
     // --- Opening and streaming. ---
 
@@ -250,10 +233,7 @@ public sealed class TrackNetwork(string routeFolder, Regions regions)
     {
         if (_tileRegions.TryGetValue(tile, out var known))
             return known;
-        var region = regions.Of(tile);
-        if (region.Length == 0)
-            region = regions.Nearest((tile.I + 0.5) * Tiles.Size, (tile.J + 0.5) * Tiles.Size);
-        return _tileRegions[tile] = region;
+        return _tileRegions[tile] = regions.OfTile(tile);
     }
 
     private string FileOf(Tile tile) =>
@@ -394,10 +374,7 @@ public sealed class TrackNetwork(string routeFolder, Regions regions)
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                var temporary = file + ".part";
-                File.WriteAllText(temporary, content, new UTF8Encoding(false));
-                File.Move(temporary, file, true);
+                Files.ReplaceText(file, content);
             }
             finally
             {
@@ -483,8 +460,7 @@ public sealed class TrackNetwork(string routeFolder, Regions regions)
                 next.Kind = pieces[k].After;
             // (The ends exactly on the nodes.)
             part = part.Curve ? part with { From = (at.X, at.Z), To = (next.X, next.Z) } : TrackPart.Straight((at.X, at.Z), (next.X, next.Z));
-            var (i, j) = TrackGeometry.TileOf(part.At(0.5));
-            AddSegment(new TrackSegment { Id = _nextSegmentId++, From = at, To = next, Part = part, TrackType = trackType, Tile = new Tile(i, j) });
+            AddSegment(new TrackSegment { Id = _nextSegmentId++, From = at, To = next, Part = part, TrackType = trackType, Tile = Tiles.Under(part.At(0.5)) });
             at = next;
         }
     }

@@ -15,15 +15,16 @@ namespace Highball.Editor;
 /// straight or a curve from where it got to (the window's choice, which can change as it goes), and it carries on until Enter finishes
 /// it. Delete throws away the line being laid. A curve leaves the line along the way it was going (no kink) and bends round to where the
 /// pointer is, at whole degrees of curvature (1 to 12; arc definition, a 100 ft arc turning that many degrees). Backspace takes the last
-/// point off. Join waits until no line's being laid. The free ends of the track laid (nodes with one segment) are marked as Join marks
-/// them, and the pointer snaps to them: a line started or finished at one carries on from that node.
+/// point off. A straight going a way already carries straight on along it. The free ends of the track laid (nodes with one segment)
+/// are marked as Join marks them, and the pointer snaps to them: a line started or finished at one carries on from that node.
 ///
 /// Joining: every free end is marked (a ring and a dot); click one, then another, and the track each is on is lit and the join between
 /// them shown: two arcs meeting smoothly, leaving the first end and arriving at the second along the way the track goes there (a biarc).
-/// Enter lays it; Backspace takes the ends off, the second first; Delete lets both go.
+/// Enter lays it; Backspace takes the ends off, the second first; Delete lets both go. Chosen in the middle of a line, the line's end
+/// is the first end, and Enter lays the line and the join together.
 ///
-/// Finished, a line's split at every tile edge it crosses and laid as segments between nodes (the track database), so every segment is
-/// in one tile (and so one region), and saved to its region's TrackDatabase.xml straight away.
+/// Finished, a line's laid as segments between nodes on the route's track (TrackNetwork): split at every tile edge it crosses, so every
+/// segment is in one tile, and saved to that tile's file straight away.
 public sealed partial class EditorScreen
 {
     private enum TrackPage { Lay, Junctions, Edit }
@@ -78,19 +79,8 @@ public sealed partial class EditorScreen
     private void DrawTrackWindow()
     {
         var width = S(340f);
-        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(56f)), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
-        var shown = true;
-        var open = ImGui.Begin("Track", ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
-        ImGui.PopStyleVar();
-        if (!shown)
-            _tool = Tool.Look;
-        if (!open)
-        {
-            ImGui.End();
+        if (!BeginToolWindow("Track", width))
             return;
-        }
 
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
@@ -132,10 +122,8 @@ public sealed partial class EditorScreen
                 // (While a curve's being drawn to the pointer: its degrees and radius.)
                 if (_trackMode == TrackMode.Curve && Laying && _preview is { Curve: true } curve)
                 {
-                    var imperial = RailWerkz.Core.Settings.Settings.Current.Units == RailWerkz.Core.Settings.UnitSystem.Imperial;
-                    var c = CultureInfo.InvariantCulture;
                     Section("Curve");
-                    ImGui.TextColored(TextDim.Float4, imperial ? string.Create(c, $"{curve.Degrees}°   R {curve.Radius / 0.3048:0} ft") : string.Create(c, $"{curve.Degrees}°   R {curve.Radius:0} m"));
+                    ImGui.TextColored(TextDim.Float4, CurveLabel(curve.Radius));
                 }
                 break;
 
@@ -195,7 +183,7 @@ public sealed partial class EditorScreen
         var (min, max) = _viewport;
         if (over && !StraightLocked)
         {
-            end = EndUnderPointer(io.MousePos, source, min, max - min);
+            end = NearestNode(io.MousePos, IsFreeEnd);
             if (end is { } e)
             {
                 var (wx, wz) = FromRoute(source, (e.X, e.Z));
@@ -294,7 +282,7 @@ public sealed partial class EditorScreen
         if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _joinEnds.Count >= (Laying ? 1 : 2))
             return;
         var (min, max) = _viewport;
-        if (EndUnderPointer(io.MousePos, source, min, max - min) is { } end && !_joinEnds.Contains(end))
+        if (NearestNode(io.MousePos, IsFreeEnd) is { } end && !_joinEnds.Contains(end))
             _joinEnds.Add(end);
     }
 
@@ -336,37 +324,6 @@ public sealed partial class EditorScreen
     }
 
     // --- Joining. ---
-
-    /// Where a free end is, and the way leading out of the track there.
-    private static ((double X, double Z) At, (double X, double Z) Out) EndOf(TrackNode node)
-    {
-        var segment = node.Segments[0];
-        if (segment.From == node)
-        {
-            var d = segment.Part.StartDirection() ?? (1.0, 0.0);
-            return ((node.X, node.Z), (-d.X, -d.Z));
-        }
-
-        return ((node.X, node.Z), segment.Part.EndDirection() ?? (1.0, 0.0));
-    }
-
-    /// The free end under the pointer, if one's within EndPickPixels of it on screen.
-    private TrackNode? EndUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size)
-    {
-        TrackNode? best = null;
-        var bestDistance = S(EndPickPixels) * S(EndPickPixels);
-        foreach (var node in _visibleNodes)
-        {
-            if (!IsFreeEnd(node) || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
-                continue;
-            var d = at - mouse;
-            var distance = d.X * d.X + d.Y * d.Y;
-            if (distance < bestDistance)
-                (best, bestDistance) = (node, distance);
-        }
-
-        return best;
-    }
 
     /// The join between the two ends picked: leaving the first along the way out of its track, arriving at the second along the way
     /// into its track.
@@ -426,7 +383,8 @@ public sealed partial class EditorScreen
 
         var lit = new HashSet<TrackSegment>();
         foreach (var end in _joinEnds)
-            lit.UnionWith(Connected(end));
+            if (end.Segments.Count > 0)
+                lit.UnionWith(RunOf(end.Segments[0]).Segments);
         foreach (var segment in _visibleSegments)
         {
             if (_dragHidden.Contains(segment))
@@ -438,7 +396,7 @@ public sealed partial class EditorScreen
         var editing = _tool == Tool.Track && _trackPage == TrackPage.Edit;
         foreach (var node in _visibleNodes)
         {
-            if ((_dragHidden.Count > 0 && node.Segments.All(_dragHidden.Contains)) || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
+            if ((_dragHidden.Count > 0 && node.Segments.All(_dragHidden.Contains)) || ScreenOf(node) is not { } at)
                 continue;
             // (In Edit, a node not to be edited is a square with a dark edge, so it reads against the track and the ground: red at a
             // tile's edge, yellow at a joint the editor worked out.)
@@ -456,10 +414,10 @@ public sealed partial class EditorScreen
         if (_tool == Tool.Track && _trackPage == TrackPage.Lay)
         {
             // (Every free end marked, to snap to or pick; the one under the pointer bigger; the ones picked to join filled.)
-            var hovered = EndUnderPointer(ImGui.GetIO().MousePos, source, origin, size);
+            var hovered = NearestNode(ImGui.GetIO().MousePos, IsFreeEnd);
             foreach (var node in _visibleNodes)
             {
-                if (!IsFreeEnd(node) || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
+                if (!IsFreeEnd(node) || ScreenOf(node) is not { } at)
                     continue;
                 var ring = S(node == hovered ? 11f : 9f);
                 if (_joinEnds.Contains(node))
@@ -493,9 +451,7 @@ public sealed partial class EditorScreen
         DrawPart(draw, source, next, origin, size, Rgba.White.WithAlpha(0.55f), S(2f));
         if (next.Curve && Project(Ground(source, next.To), origin, size) is { } label)
         {
-            var imperial = RailWerkz.Core.Settings.Settings.Current.Units == RailWerkz.Core.Settings.UnitSystem.Imperial;
-            var c = CultureInfo.InvariantCulture;
-            var text = imperial ? string.Create(c, $"{next.Degrees}°  R {next.Radius / 0.3048:0} ft") : string.Create(c, $"{next.Degrees}°  R {next.Radius:0} m");
+            var text = CurveLabel(next.Radius);
             var at = label + new float2(S(16f), -S(22f));
             Canvas.Text(draw, Mono, S(12f), at + new float2(1f, 1f), Rgba.Hex(0x000000, 0.6f), text);
             Canvas.Text(draw, Mono, S(12f), at, Rgba.White, text);

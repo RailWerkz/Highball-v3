@@ -4,7 +4,7 @@ using RailWerkz.UI;
 
 namespace Highball.Screens;
 
-/// Settings: Graphics, for now. Every change applies at once (the ground's textures are got ready in the background and swapped in)
+/// Settings: Graphics. Every change applies at once (the ground's textures are got ready in the background and swapped in)
 /// and is saved on the way out.
 public sealed class SettingsScreen : MenuScreen
 {
@@ -62,8 +62,8 @@ public sealed class SettingsScreen : MenuScreen
 
     private static int[] Sizes => World.GroundTextures.Sizes;
 
-    private const float MetersPerMile = 1609.344f;
-    private static bool Imperial => Settings.Current.Units == UnitSystem.Imperial;
+    private const float MetersPerMile = (float)Units.MetresPerMile;
+    private static bool Imperial => Units.Imperial;
 
     /// A distance in whole miles or kilometres, as the Units setting has it.
     private static string Distance(float meters) => Imperial ? $"{meters / MetersPerMile:0} MI" : $"{meters / 1000f:0} KM";

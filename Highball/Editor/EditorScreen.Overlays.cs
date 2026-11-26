@@ -84,7 +84,7 @@ public sealed partial class EditorScreen
         const float ScaleBarLength = 160f;
         if (_metresPerPixel is not { } perPixel || perPixel <= 0.0 || double.IsNaN(perPixel))
             return;
-        var imperial = RailWerkz.Core.Settings.Settings.Current.Units == RailWerkz.Core.Settings.UnitSystem.Imperial;
+        var imperial = RailWerkz.Core.Settings.Units.Imperial;
         var most = S(ScaleBarLength) * perPixel;
         (double Metres, string Label)? chosen = null;
         foreach (var (metres, label) in ScaleSteps(imperial))
@@ -120,9 +120,9 @@ public sealed partial class EditorScreen
         if (imperial)
         {
             foreach (var feet in rounds.Where(f => f <= 2000))
-                yield return (feet * 0.3048, string.Create(c, $"{feet:0} ft"));
+                yield return (feet * RailWerkz.Core.Settings.Units.MetresPerFoot, string.Create(c, $"{feet:0} ft"));
             foreach (var miles in rounds)
-                yield return (miles * 1609.344, string.Create(c, $"{miles:0} mi"));
+                yield return (miles * RailWerkz.Core.Settings.Units.MetresPerMile, string.Create(c, $"{miles:0} mi"));
         }
         else
         {

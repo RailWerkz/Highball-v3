@@ -19,7 +19,7 @@ vec3 tonemapReinhardSimple(in vec3 color, in float exposure, in float gamma)
 vec3 tonemapReinhardLuma(in vec3 color, in float exposure, in float gamma)
 {
     color *= exposure;
-    float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    float luma = dot(color, LumaWeights);
     float toneMappedLuma = luma / (1. + luma);
     color *= toneMappedLuma / luma;
     color = pow(clamp(color, 0.0, 1.0), vec3(1. / gamma));
@@ -194,7 +194,7 @@ vec3 agxLook(vec3 val)
     // ASC CDL
     val = pow(val * slope + offset, power);
 
-    const vec3 lw = vec3(0.2126, 0.7152, 0.0722);
+    const vec3 lw = LumaWeights;
     float luma = dot(val, lw);
 
     return luma + sat * (val - luma);
@@ -473,15 +473,6 @@ vec3 gt7ToneMapSdr(vec3 rgb)
 }
 
 // HDR tonemap, 1.0 lands on paper white like SDR but highlights roll off to the display peak. Outputs linear Rec.709
-vec3 tonemapGranTurismoHdr(vec3 color, in float exposure, in float paperWhiteNits, in float peakNits)
-{
-    vec3 x = max(color * exposure, 0.0) * (paperWhiteNits / GT7_REFERENCE_LUMINANCE);
-    x = GT7_REC709_TO_REC2020 * x;
-    x = gt7ToneMap(x, max(peakNits, paperWhiteNits) / GT7_REFERENCE_LUMINANCE);
-    x = GT7_REC2020_TO_REC709 * x;
-    return x * (GT7_REFERENCE_LUMINANCE / paperWhiteNits);
-}
-
 // Scene-referred linear Rec.709 in, gamma-encoded display colour out, matching the
 // other tonemappers in this file.
 vec3 tonemapGranTurismo(vec3 color, in float exposure, in float gamma)

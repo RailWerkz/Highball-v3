@@ -1,5 +1,6 @@
 ﻿using System.Globalization;
-using System.IO.Compression;
+using System.Runtime.InteropServices;
+using RailWerkz.Core.IO;
 using System.Xml.Linq;
 
 namespace Highball.World;
@@ -40,10 +41,6 @@ public static class TileFiles
     private static string IndexFile => Path.Combine(TilesFolder, "Index.bin");
     private static readonly object IndexLock = new();
     private static Dictionary<Tile, TileEntry>? _index;
-    private static int _indexVersion;
-
-    /// Goes up whenever a tile's written or deleted.
-    public static int IndexVersion => Volatile.Read(ref _indexVersion);
 
     /// Every downloaded tile, from the index (Tiles/Index.bin, kept as tiles are written and deleted): read once, a few bytes a tile,
     /// so opening a route doesn't touch the tiles themselves.
@@ -90,10 +87,9 @@ public static class TileFiles
                 index[tile] = e;
             else if (!index.Remove(tile))
                 return;
-            Directory.CreateDirectory(TilesFolder);
-            var part = IndexFile + ".part";
-            using (var w = new BinaryWriter(File.Create(part)))
+            Files.Replace(IndexFile, stream =>
             {
+                using var w = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
                 w.Write("HBI1"u8);
                 w.Write(index.Count);
                 foreach (var (t, x) in index)
@@ -104,10 +100,7 @@ public static class TileFiles
                     w.Write(x.MinHeight);
                     w.Write(x.MaxHeight);
                 }
-            }
-
-            File.Move(part, IndexFile, true);
-            Interlocked.Increment(ref _indexVersion);
+            });
         }
     }
 
@@ -134,15 +127,11 @@ public static class TileFiles
                 new XElement("Downloaded", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture))))
             .Save(Path.Combine(part, "Tile.xml"));
 
-        using (var file = File.Create(Path.Combine(part, "Heights.bin")))
-        using (var deflate = new ZLibStream(file, CompressionLevel.Optimal))
-        using (var w = new BinaryWriter(deflate))
+        using (var w = Files.CreateDeflated(Path.Combine(part, "Heights.bin"), "HBH1"u8))
         {
-            w.Write("HBH1"u8);
             w.Write(samples);
             w.Write((float)SpacingOf(detail));
-            foreach (var h in heights)
-                w.Write(h);
+            w.Write(MemoryMarshal.AsBytes(heights.AsSpan()));
         }
 
         // (What the terrain and the guides read as tiles stream in, worked out once here: the coarse heights, and the guides draped.)
@@ -152,11 +141,8 @@ public static class TileFiles
         WriteWays(Path.Combine(part, "Track.bin"), trackWays);
         WriteWays(Path.Combine(part, "Roads.bin"), roadWays);
 
-        using (var file = File.Create(Path.Combine(part, "Cover.bin")))
-        using (var deflate = new ZLibStream(file, CompressionLevel.Optimal))
-        using (var w = new BinaryWriter(deflate))
+        using (var w = Files.CreateDeflated(Path.Combine(part, "Cover.bin"), "HBC1"u8))
         {
-            w.Write("HBC1"u8);
             w.Write(CoverCells);
             w.Write(cover);
         }
@@ -166,7 +152,7 @@ public static class TileFiles
         SetIndex(tile, new TileEntry(detail, min, max));
     }
 
-    /// The tile's heights every 8 m (an 8 m tile's own), rows north to south as the terrain holds them, with its lowest and highest
+    /// The tile's heights every 8 m (an 8 m tile's own), rows south to north as its other files keep them, with its lowest and highest
     /// ground (over all of its heights): Coarse.bin, deflated ("HBK1", samples a side, lowest, highest, the heights).
     private static (float Min, float Max) WriteCoarse(string path, float[] heights, TileDetail detail)
     {
@@ -176,17 +162,15 @@ public static class TileFiles
         var (min, max) = (float.MaxValue, float.MinValue);
         foreach (var h in heights)
             (min, max) = (MathF.Min(min, h), MathF.Max(max, h));
-        using var file = File.Create(path);
-        using var deflate = new ZLibStream(file, CompressionLevel.Optimal);
-        using var w = new BinaryWriter(deflate);
-        w.Write("HBK1"u8);
+        var coarse = new float[cs * cs];
+        for (var row = 0; row < cs; row++)
+            for (var x = 0; x < cs; x++)
+                coarse[row * cs + x] = heights[row * step * samples + x * step];
+        using var w = Files.CreateDeflated(path, "HBK1"u8);
         w.Write(cs);
         w.Write(min);
         w.Write(max);
-        // (Heights are stored south to north: row z north to south is stored row samples - 1 - z * step.)
-        for (var z = 0; z < cs; z++)
-            for (var x = 0; x < cs; x++)
-                w.Write(heights[(samples - 1 - z * step) * samples + x * step]);
+        w.Write(MemoryMarshal.AsBytes(coarse.AsSpan()));
         return (min, max);
     }
 

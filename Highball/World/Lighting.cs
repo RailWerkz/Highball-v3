@@ -15,9 +15,6 @@ public sealed class Lighting
 
     private string _skySetting = Settings.Current.Skybox;
 
-    /// The named times of a day.
-    public static readonly (string Id, string Label)[] Presets = [("dawn", "Dawn"), ("noon", "Noon"), ("golden", "Golden hour"), ("dusk", "Dusk"), ("night", "Night")];
-
     /// Barstow, for a scene with no route of its own.
     public Lighting(WorldRenderer renderer, double latitude = 34.9, double longitude = -117.09, double gridNorth = 0.0)
     {
@@ -26,12 +23,6 @@ public sealed class Lighting
         _longitude = longitude;
         _gridNorth = gridNorth;
     }
-
-    /// The route's longitude, for its time zone.
-    public double Longitude => _longitude;
-
-    /// The sky has a time of day (the procedural one; a skybox brings its own sun).
-    public bool HasClock => _renderer.Sky.Name == Sky.Procedural;
 
     /// Where the sun is at the Settings' date and time.
     public SunPosition Sun()
@@ -63,28 +54,6 @@ public sealed class Lighting
         return result;
     }
 
-    /// Moves the clock to a time of the current day, by name: dawn, noon, golden, dusk or night.
-    public void Preset(string name) => Settings.Current.SkyHour = (float)PresetHour(name, _latitude, _longitude);
-
-    /// When that named time is on the current day, there.
-    public static double PresetHour(string name, double latitude, double longitude)
-    {
-        var s = Settings.Current;
-        var sun = SunPosition.At(latitude, longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour);
-        var rise = double.IsNaN(sun.Sunrise) ? sun.SolarNoon - 6.0 : sun.Sunrise;
-        var set = double.IsNaN(sun.Sunset) ? sun.SolarNoon + 6.0 : sun.Sunset;
-        var hour = name.ToLowerInvariant() switch
-        {
-            "dawn" => rise + 0.1,
-            "noon" => sun.SolarNoon,
-            "golden" => set - 0.75,
-            "dusk" => set + 0.2,
-            "night" => set + 3.0,
-            _ => (double)s.SkyHour,
-        };
-        return (hour % 24.0 + 24.0) % 24.0;
-    }
-
     /// Brings the sky and the exposure up to date. Call before the frame's world is recorded.
     public void Apply()
     {
@@ -99,8 +68,7 @@ public sealed class Lighting
         _renderer.Shadows = s.SunShadows;
         if (sky.Name == Sky.Procedural)
         {
-            // (A clear sky until the clouds come back.)
-            const float overcast = 0f;
+                const float overcast = 0f;
             var key = (sky.Name, sky.Version, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, overcast);
             if (key != _applied)
             {
@@ -117,9 +85,4 @@ public sealed class Lighting
         _renderer.MeasureExposure = s.AutoExposure;
     }
 
-    public static string Clock(double hour)
-    {
-        var minutes = (int)Math.Round(((hour % 24.0 + 24.0) % 24.0) * 60.0) % 1440;
-        return $"{minutes / 60:00}:{minutes % 60:00}";
-    }
 }

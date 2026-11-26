@@ -74,6 +74,12 @@ public static class Tiles
         return new Tile((int)Math.Floor(x / Size), (int)Math.Floor(y / Size));
     }
 
+    /// The tile a point's in, from metres east (x) and south (z, so minus north) of a tile's corner: the route's metres give the
+    /// route's tiles, the world's (from the terrain's origin tile) the world's.
+    public static Tile Under(double x, double z) => new((int)Math.Floor(x / Size), (int)Math.Floor(-z / Size));
+
+    public static Tile Under((double X, double Z) p) => Under(p.X, p.Z);
+
     /// A tile's corners as latitude and longitude: south-west, south-east, north-east, north-west.
     public static (double Lat, double Lon)[] CornersOf(Tile tile)
     {

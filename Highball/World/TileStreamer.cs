@@ -4,8 +4,8 @@ namespace Highball.World;
 
 /// Background work on the route's tiles, nearest first: a fixed set of worker threads taking jobs from one queue in order of a priority
 /// the owner works out (how far the tile is from where it's wanted, what kind of job it is, whether it's ahead or behind). When where it's wanted moves, the queue's put in order again and jobs no
-/// longer wanted are dropped before they're started. Every layer that reads tiles (the terrain, the guides, and later the track, the
-/// objects, the vegetation) shares one, so they're all ordered together.
+/// longer wanted are dropped before they're started. Every layer that reads tiles (the terrain, the guides, the track, and what comes
+/// after them) shares one, so they're all ordered together.
 public sealed class TileStreamer : IDisposable
 {
     private readonly object _lock = new();
@@ -27,16 +27,6 @@ public sealed class TileStreamer : IDisposable
         {
             _threads[k] = new Thread(Work) { IsBackground = true, Name = $"Tiles {k}" };
             _threads[k].Start();
-        }
-    }
-
-    /// Jobs waiting.
-    public int Pending
-    {
-        get
-        {
-            lock (_lock)
-                return _queue.Count;
         }
     }
 

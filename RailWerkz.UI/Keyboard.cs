@@ -14,7 +14,7 @@ public static class Keyboard
             Typed.Enqueue((char)codepoint);
     }
 
-    /// Set by the app while something above the deck (a dev window) has the pointer: the deck's menus ignore it.
+    /// Set by the app while something above the deck (an ImGui window) has the pointer: the deck's menus ignore it.
     public static bool PointerBlocked { get; set; }
 
     /// Set while a text field above the deck has the keyboard: the deck ignores keys and typing.

@@ -170,14 +170,6 @@ public static class Tween
         Policy policy = Policy.Crossfade, float? initial = null) =>
         Step(key, new float4(target, 0f, 0f, 0f), duration, ease, policy, initial is { } i ? new float4(i, 0f, 0f, 0f) : null, false).X;
 
-    public static float2 Vec2(string id, string channel, float2 target, float duration = 0.25f, Ease ease = Ease.OutCubic,
-        Policy policy = Policy.Crossfade, float2? initial = null)
-    {
-        var v = Step(Key(id, channel), new float4(target.X, target.Y, 0f, 0f), duration, ease, policy,
-            initial is { } i ? new float4(i.X, i.Y, 0f, 0f) : null, false);
-        return new float2(v.X, v.Y);
-    }
-
     /// A colour, blended perceptually.
     public static Rgba Color(string id, string channel, Rgba target, float duration = 0.25f, Ease ease = Ease.OutCubic,
         Policy policy = Policy.Crossfade, Rgba? initial = null)
@@ -229,23 +221,6 @@ public static class Tween
         var at = !fire && Triggers.TryGetValue(key, out var trigger) ? trigger.At : _now;
         Triggers[key] = (at, _now);
         return (float)(_now - at);
-    }
-
-    /// Forgets one track, so it starts afresh next time (from its initial value).
-    public static void Reset(string id, string channel)
-    {
-        var key = Key(id, channel);
-        Tracks.Remove(key);
-        Springs.Remove(key);
-        Triggers.Remove(key);
-    }
-
-    /// Forgets everything: a new screen's entrances play again.
-    public static void ResetAll()
-    {
-        Tracks.Clear();
-        Springs.Clear();
-        Triggers.Clear();
     }
 
     /// For list entrances: 0 until index·delay has passed since start, then eases to 1 over duration.

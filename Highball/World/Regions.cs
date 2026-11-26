@@ -55,6 +55,13 @@ public sealed class Regions
         return At((tile.I + 0.5) * Tiles.Size, (tile.J + 0.5) * Tiles.Size);
     }
 
+    /// The region a tile's filed under: the one its middle's in, or, off a coast or over a border, the nearest.
+    public string OfTile(Tile tile)
+    {
+        var (x, y) = ((tile.I + 0.5) * Tiles.Size, (tile.J + 0.5) * Tiles.Size);
+        return Nearest(x, y);
+    }
+
     /// The region a place is in (the route's projection's metres, x east, y north), or "" if it's in none.
     public string At(double x, double y)
     {

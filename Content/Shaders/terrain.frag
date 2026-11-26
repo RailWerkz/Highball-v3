@@ -15,7 +15,8 @@ layout(set = 0, binding = 2) uniform sampler2DArray surfaceMaps; // ambient occl
 layout(set = 0, binding = 3) uniform sampler2DArray heightMaps;
 // fbm (noise.glsl's) that repeats every NoisePeriod cells, two unlike ones in red and green (GroundTextures.BroadNoise).
 layout(set = 0, binding = 4) uniform sampler2D broadNoise;
-// The land cover's splats (TerrainCover): which layer each tile of a window round the origin is (0: none), and every layer's cells,
+// The land cover's splats (TerrainCover): the tile the window's centred on, then which layer each tile of the window is (0: none),
+// and every layer's cells,
 // SplatCells a side, rows north to south, two words each: the ground's colour (square-rooted, in RGB; tree canopy in A) and how much of
 // each texture (grass, bare earth, water).
 layout(std430, set = 3, binding = 0) readonly buffer CoverTiles { uint coverTile[]; };
@@ -29,12 +30,14 @@ const float TileSize = 2048.0;
 bool splatAt(ivec2 c, out vec4 cover, out vec4 materials)
 {
     ivec2 t = ivec2(floor(vec2(c) / float(SplatCells)));
-    ivec2 w = ivec2(t.x + CoverWindow / 2, -t.y - 1 + CoverWindow / 2);
+    // (The window's centred on the tile in its first two words; its tiles follow.)
+    ivec2 centre = ivec2(int(coverTile[0]), int(coverTile[1]));
+    ivec2 w = ivec2(t.x - centre.x + CoverWindow / 2, -t.y - 1 - centre.y + CoverWindow / 2);
     cover = vec4(0.0);
     materials = vec4(0.0);
     if (w.x < 0 || w.y < 0 || w.x >= CoverWindow || w.y >= CoverWindow)
         return false;
-    uint layer = coverTile[w.y * CoverWindow + w.x];
+    uint layer = coverTile[2 + w.y * CoverWindow + w.x];
     if (layer == 0u)
         return false;
     ivec2 l = c - t * SplatCells;

@@ -1,14 +1,9 @@
-namespace RailWerkz.Core.Audio;
+﻿namespace RailWerkz.Core.Audio;
 
 public enum MusicTrack
 {
     None,
     Menu,
-    Credits,
-    /// Loading a route (it carries on through the load).
-    Loading,
-    /// Background music while driving, if the player wants any.
-    Driving,
 }
 
 /// Which files in Content/Audio/Music each track plays: every MP3 in the folder named after it (Music/Menu/*.mp3),

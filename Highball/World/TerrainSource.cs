@@ -1,5 +1,5 @@
 ﻿using System.Collections.Concurrent;
-using System.IO.Compression;
+using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
 
 namespace Highball.World;
@@ -21,7 +21,8 @@ public sealed class TerrainSource : IDisposable
     public const int CoarseStride = 8;
     private const int MaxFull = 40;
 
-    /// The streamer's bands: coarse heights and cover first, then splats, then full heights (the guides follow, TrackGuides.Band).
+    /// The streamer's bands: coarse heights and cover first, then splats, then the guides and track (TrackGuides.Band,
+    /// TrackNetwork.Band), then full heights.
     private const int CoarseBand = 0, SplatBand = 1, FullBand = 3;
 
     public sealed class TileData
@@ -44,6 +45,8 @@ public sealed class TerrainSource : IDisposable
         public volatile uint[]? Splat;
         public bool Splatting;
         public bool Loading;
+        /// Its full heights couldn't be read: patches over it are built from its coarse heights instead of waiting.
+        public bool FullFailed;
         public long Used;
         /// Goes up whenever its full heights come or go.
         public volatile int HeightsVersion;
@@ -73,12 +76,24 @@ public sealed class TerrainSource : IDisposable
     private readonly HashSet<Tile> _wanted = [];
     private readonly HashSet<Tile> _loading = [];
     private (Tile Camera, Tile Ahead, int Reach)? _streamedAt;
-    private bool _splatsDue;
+    /// Tiles whose splat may now be ready to work out: those that have just come in, and those round them (main thread).
+    private readonly HashSet<Tile> _splatsDue = [];
+
+    /// The tiles holding full heights (main thread), so the cap on them isn't a look through every tile.
+    private readonly HashSet<TileData> _full = [];
+
+    /// The most tiles held in at once (their coarse heights, cover and splat, about 450 KB each): the nearest are kept when the view
+    /// reaches further than this many.
+    private const int MaxHeld = 3000;
 
     // (From the workers.)
     private readonly ConcurrentQueue<TileData> _arrived = new();
+    private readonly ConcurrentQueue<Tile> _failed = new();
+
+    /// Tiles whose coarse heights couldn't be read (main thread): not waited for, and read again only if they're downloaded again.
+    private readonly HashSet<Tile> _unreadable = [];
     private readonly ConcurrentQueue<(Tile Tile, uint[] Splat)> _splatted = new();
-    private readonly ConcurrentQueue<(TileData Tile, float[] Heights)> _loaded = new();
+    private readonly ConcurrentQueue<(TileData Tile, float[]? Heights)> _loaded = new();
     private readonly List<(int X0, int Z0, int X1, int Z1)> _changes = [];
     private long _clock;
 
@@ -94,6 +109,9 @@ public sealed class TerrainSource : IDisposable
 
     /// Goes up whenever a tile's taken in or let go, or its splat's worked out.
     public int TilesVersion { get; private set; }
+
+    /// Goes up whenever the ground changes: a tile's heights taken in or let go (what's drawn far, like the horizon, follows it).
+    public int GroundVersion { get; private set; }
 
     private TerrainSource(Tile origin, Dictionary<Tile, TileFiles.TileEntry> known)
     {
@@ -132,6 +150,7 @@ public sealed class TerrainSource : IDisposable
         foreach (var id in changed)
         {
             tiles.Remove(id);
+            _unreadable.Remove(id);
             AddChange(id);
             for (var dj = -1; dj <= 1; dj++)
                 for (var di = -1; di <= 1; di++)
@@ -141,9 +160,11 @@ public sealed class TerrainSource : IDisposable
 
         _tiles = tiles;
         _streamedAt = null;
-        _splatsDue = true;
+        foreach (var id in changed)
+            DueRound(id);
         Version++;
         TilesVersion++;
+        GroundVersion++;
     }
 
     private Tile Local(Tile route) => new(route.I - Origin.I, route.J - Origin.J);
@@ -159,10 +180,14 @@ public sealed class TerrainSource : IDisposable
 
     /// The sample rectangles of the tiles that have come or gone since last asked, for the terrain to build the patches over them
     /// again.
+    private static readonly List<(int X0, int Z0, int X1, int Z1)> NoChanges = [];
+
     public List<(int X0, int Z0, int X1, int Z1)> TakeTileChanges()
     {
         lock (_changes)
         {
+            if (_changes.Count == 0)
+                return NoChanges;
             var changes = _changes.ToList();
             _changes.Clear();
             return changes;
@@ -198,7 +223,6 @@ public sealed class TerrainSource : IDisposable
         _clock++;
         _focus = [(float)x, (float)z, (float)aheadX, (float)aheadZ, (float)facing.X, (float)facing.Z];
         var size = Quads * Spacing;
-        Tile TileAt(double px, double pz) => new((int)Math.Floor(px / size), (int)Math.Floor(-pz / size));
 
         // (What's been read: the coarse heights and cover of tiles still wanted taken in, splats set, full heights set.)
         var tiles = _tiles;
@@ -210,7 +234,14 @@ public sealed class TerrainSource : IDisposable
                 continue;
             (changed ??= new Dictionary<Tile, TileData>(tiles))[tile.Id] = tile;
             AddChange(tile.Id);
-            _splatsDue = true;
+            DueRound(tile.Id);
+        }
+
+        while (_failed.TryDequeue(out var failed))
+        {
+            _loading.Remove(failed);
+            _unreadable.Add(failed);
+            DueRound(failed);
         }
 
         while (_splatted.TryDequeue(out var done))
@@ -223,14 +254,21 @@ public sealed class TerrainSource : IDisposable
 
         while (_loaded.TryDequeue(out var done))
         {
+            done.Tile.Loading = false;
+            if (done.Heights is null)
+            {
+                done.Tile.FullFailed = true;
+                continue;
+            }
+
             done.Tile.Full = done.Heights;
             done.Tile.HeightsVersion++;
-            done.Tile.Loading = false;
+            _full.Add(done.Tile);
         }
 
         // (Where the camera is, and where it's heading: when either's in another tile, or the reach changes, what's wanted chosen again.)
         var ring = (int)Math.Ceiling(Math.Min(reach, 400000.0) / size) + 1;
-        var at = (TileAt(x, z), TileAt(aheadX, aheadZ), ring);
+        var at = (Tiles.Under(x, z), Tiles.Under(aheadX, aheadZ), ring);
         if (_streamedAt != at)
         {
             _streamedAt = at;
@@ -244,20 +282,31 @@ public sealed class TerrainSource : IDisposable
                             _wanted.Add(id);
                     }
 
+            // (Past the most that's held, the nearest.)
+            if (_wanted.Count > MaxHeld)
+            {
+                var nearest = _wanted.OrderBy(t => Priority(Route(t), CoarseBand)).Take(MaxHeld).ToList();
+                _wanted.Clear();
+                _wanted.UnionWith(nearest);
+            }
+
             _wantedSnapshot = [.. _wanted];
             foreach (var (dropped, band) in Streamer.Reorder())
                 if (band == CoarseBand)
                     _loading.Remove(Local(dropped));
 
             foreach (var id in _wanted.OrderBy(t => Priority(Route(t), CoarseBand)))
-                if (!(changed ?? tiles).ContainsKey(id) && _loading.Add(id))
+                if (!(changed ?? tiles).ContainsKey(id) && !_unreadable.Contains(id) && _loading.Add(id))
                     LoadCoarse(id);
 
             // (Let go once well past the reach of both, so tiles at the edge don't come and go.)
             int Away(Tile t, Tile c) => Math.Max(Math.Abs(t.I - c.I), Math.Abs(t.J - c.J));
-            foreach (var id in (changed ?? tiles).Keys.Where(t => Math.Min(Away(t, at.Item1), Away(t, at.Item2)) > ring + 2).ToList())
+            foreach (var id in (changed ?? tiles).Keys.Where(t => Math.Min(Away(t, at.Item1), Away(t, at.Item2)) > ring + 2 ||
+                                                              (_wanted.Count >= MaxHeld && !_wanted.Contains(t))).ToList())
             {
-                (changed ??= new Dictionary<Tile, TileData>(tiles)).Remove(id);
+                (changed ??= new Dictionary<Tile, TileData>(tiles)).Remove(id, out var gone);
+                if (gone is not null)
+                    _full.Remove(gone);
                 AddChange(id);
             }
         }
@@ -266,22 +315,22 @@ public sealed class TerrainSource : IDisposable
         {
             _tiles = tiles = changed;
             TilesVersion++;
+            GroundVersion++;
         }
 
-        // (A tile's splat once it and every tile known round it are in.)
-        if (_splatsDue)
+        // (A tile's splat once it and every tile known round it are in: looked at only round the tiles that have just come in.)
+        if (_splatsDue.Count > 0)
         {
-            _splatsDue = false;
-            foreach (var tile in tiles.Values)
+            foreach (var due in _splatsDue)
             {
-                if (tile.Splat is not null || tile.Splatting)
+                if (!tiles.TryGetValue(due, out var tile) || tile.Splat is not null || tile.Splatting)
                     continue;
                 var ready = true;
                 for (var dj = -1; dj <= 1 && ready; dj++)
                     for (var di = -1; di <= 1 && ready; di++)
                     {
                         var round = new Tile(tile.Id.I + di, tile.Id.J + dj);
-                        ready = !_known.ContainsKey(round) || tiles.ContainsKey(round);
+                        ready = !_known.ContainsKey(round) || tiles.ContainsKey(round) || _unreadable.Contains(round);
                     }
 
                 if (!ready)
@@ -290,9 +339,19 @@ public sealed class TerrainSource : IDisposable
                 var (snapshot, id) = (tiles, tile.Id);
                 Streamer.Enqueue(Route(id), SplatBand, () => _splatted.Enqueue((id, Splat(snapshot, id))));
             }
+
+            _splatsDue.Clear();
         }
 
         WantFull(tiles, x, z, aheadX, aheadZ, fullRadius);
+    }
+
+    /// A tile and those round it marked to be looked at for their splats.
+    private void DueRound(Tile id)
+    {
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
+                _splatsDue.Add(new Tile(id.I + di, id.J + dj));
     }
 
     /// A tile's coarse heights and cover read on the streamer.
@@ -306,50 +365,38 @@ public sealed class TerrainSource : IDisposable
             {
                 _arrived.Enqueue(ReadCoarse(id, entry.Detail, folder));
             }
-            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+            catch (Exception e)
             {
                 Log.Warn($"Terrain: {TileFiles.NameOf(Route(id))} unreadable ({e.Message})");
+                _failed.Enqueue(id);
             }
         });
     }
 
-    /// A tile's coarse heights (Coarse.bin: rows north to south, with its lowest and highest ground) and its land cover.
+    /// A tile's coarse heights (Coarse.bin, with its lowest and highest ground) and its land cover, rows north to south.
     private TileData ReadCoarse(Tile id, TileDetail detail, string folder)
     {
-        using var file = File.OpenRead(Path.Combine(folder, "Coarse.bin"));
-        using var inflate = new ZLibStream(file, CompressionMode.Decompress);
-        using var r = new BinaryReader(inflate);
-        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBK1"u8))
-            throw new InvalidDataException("not a coarse heights file");
+        using var r = Files.OpenDeflated(Path.Combine(folder, "Coarse.bin"), "HBK1"u8);
         var cs = r.ReadInt32();
         if (cs != CoarseSamples)
             throw new InvalidDataException($"{cs} coarse samples, not {CoarseSamples}");
         var (min, max) = (r.ReadSingle(), r.ReadSingle());
-        var coarse = new float[cs * cs];
-        r.BaseStream.ReadExactly(System.Runtime.InteropServices.MemoryMarshal.AsBytes(coarse.AsSpan()));
-        return new TileData { Id = id, Detail = detail, Coarse = coarse, MinHeight = min, MaxHeight = max, Cover = ReadCover(folder) };
+        var stored = new float[cs * cs];
+        r.ReadExactly(stored.AsSpan());
+        return new TileData { Id = id, Detail = detail, Coarse = NorthFirst(stored, cs), MinHeight = min, MaxHeight = max, Cover = ReadCover(folder) };
     }
 
     /// A 1 m tile's full heights from its Heights.bin, rows north to south.
     private float[] ReadFull(string folder)
     {
-        using var file = File.OpenRead(Path.Combine(folder, "Heights.bin"));
-        using var inflate = new ZLibStream(file, CompressionMode.Decompress);
-        using var r = new BinaryReader(inflate);
-        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBH1"u8))
-            throw new InvalidDataException("not a heights file");
+        using var r = Files.OpenDeflated(Path.Combine(folder, "Heights.bin"), "HBH1"u8);
         var samples = r.ReadInt32();
         r.ReadSingle();
         if (samples != Samples)
             throw new InvalidDataException($"{samples} samples, not {Samples}");
-
-        // (Stored south to north; held north to south, as the samples run.)
         var stored = new float[samples * samples];
-        r.BaseStream.ReadExactly(System.Runtime.InteropServices.MemoryMarshal.AsBytes(stored.AsSpan()));
-        var full = new float[samples * samples];
-        for (var row = 0; row < samples; row++)
-            stored.AsSpan((samples - 1 - row) * samples, samples).CopyTo(full.AsSpan(row * samples, samples));
-        return full;
+        r.ReadExactly(stored.AsSpan());
+        return NorthFirst(stored, samples);
     }
 
     /// A tile's land cover from its Cover.bin (rows north to south), or null if it has none.
@@ -358,18 +405,21 @@ public sealed class TerrainSource : IDisposable
         var path = Path.Combine(folder, "Cover.bin");
         if (!File.Exists(path))
             return null;
-        using var file = File.OpenRead(path);
-        using var inflate = new ZLibStream(file, CompressionMode.Decompress);
-        using var r = new BinaryReader(inflate);
-        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBC1"u8) || r.ReadInt32() != CoverCells)
+        using var r = Files.OpenDeflated(path, "HBC1"u8);
+        if (r.ReadInt32() != CoverCells)
             throw new InvalidDataException("not a cover file");
-        var stored = r.ReadBytes(CoverCells * CoverCells);
-        if (stored.Length != CoverCells * CoverCells)
-            throw new InvalidDataException("cut short");
-        var cover = new byte[stored.Length];
-        for (var row = 0; row < CoverCells; row++)
-            Array.Copy(stored, (CoverCells - 1 - row) * CoverCells, cover, row * CoverCells, CoverCells);
-        return cover;
+        var stored = new byte[CoverCells * CoverCells];
+        r.ReadExactly(stored.AsSpan());
+        return NorthFirst(stored, CoverCells);
+    }
+
+    /// A square grid stored as the tiles' files keep it (rows south to north) turned round to rows north to south, as it's held.
+    private static T[] NorthFirst<T>(T[] stored, int side)
+    {
+        var held = new T[stored.Length];
+        for (var row = 0; row < side; row++)
+            Array.Copy(stored, (side - 1 - row) * side, held, row * side, side);
+        return held;
     }
 
     // --- Full heights near the camera. ---
@@ -393,7 +443,7 @@ public sealed class TerrainSource : IDisposable
         var near = new List<TileData>();
         foreach (var (px, pz) in (ReadOnlySpan<(double, double)>)[(x, z), (aheadX, aheadZ)])
         {
-            var (ci, cj) = ((int)Math.Floor(px / size), (int)Math.Floor(-pz / size));
+            var (ci, cj) = Tiles.Under(px, pz);
             for (var dj = -reach; dj <= reach; dj++)
                 for (var di = -reach; di <= reach; di++)
                     if (tiles.TryGetValue(new Tile(ci + di, cj + dj), out var tile) && tile.Detail == TileDetail.Fine &&
@@ -404,7 +454,7 @@ public sealed class TerrainSource : IDisposable
         foreach (var tile in near.OrderBy(t => DistanceTo(t.Id, x, z)))
         {
             tile.Used = _clock;
-            if (tile.Full is not null || tile.Loading)
+            if (tile.Full is not null || tile.Loading || tile.FullFailed)
                 continue;
             tile.Loading = true;
             var (folder, held) = (TileFiles.FolderOf(Route(tile.Id)), tile);
@@ -414,20 +464,21 @@ public sealed class TerrainSource : IDisposable
                 {
                     _loaded.Enqueue((held, ReadFull(folder)));
                 }
-                catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+                catch (Exception e)
                 {
                     Log.Warn($"Terrain: {TileFiles.NameOf(Route(held.Id))} unreadable ({e.Message})");
+                    _loaded.Enqueue((held, null));
                 }
             });
         }
 
-        var full = tiles.Values.Where(t => t.Full is not null).ToList();
-        if (full.Count <= MaxFull)
+        if (_full.Count <= MaxFull)
             return;
-        foreach (var tile in full.Where(t => t.Used != _clock).OrderBy(t => t.Used).Take(full.Count - MaxFull))
+        foreach (var tile in _full.Where(t => t.Used != _clock).OrderBy(t => t.Used).Take(_full.Count - MaxFull).ToList())
         {
             tile.Full = null;
             tile.HeightsVersion++;
+            _full.Remove(tile);
         }
     }
 
@@ -438,7 +489,7 @@ public sealed class TerrainSource : IDisposable
         var tiles = _tiles;
         for (var k = FloorDiv(gz0, Quads); k <= FloorDiv(gz1, Quads); k++)
             for (var i = FloorDiv(gx0, Quads); i <= FloorDiv(gx1, Quads); i++)
-                if (tiles.TryGetValue(new Tile(i, -k - 1), out var tile) && tile.Detail == TileDetail.Fine && tile.Full is null)
+                if (tiles.TryGetValue(new Tile(i, -k - 1), out var tile) && tile.Detail == TileDetail.Fine && tile.Full is null && !tile.FullFailed)
                     return false;
         return true;
     }
@@ -452,7 +503,7 @@ public sealed class TerrainSource : IDisposable
             for (var i = FloorDiv(gx0, Quads); i <= FloorDiv(gx1, Quads); i++)
             {
                 var id = new Tile(i, -k - 1);
-                if (_wanted.Contains(id) && !tiles.ContainsKey(id))
+                if (_wanted.Contains(id) && !tiles.ContainsKey(id) && !_unreadable.Contains(id))
                     return false;
             }
 
@@ -601,7 +652,7 @@ public sealed class TerrainSource : IDisposable
 
     /// The ground's colour (linear; alpha, how much is tree canopy) and how much of each ground texture it calls for (grass, bare
     /// earth, water) at a sample, from its tile's splat (nearest cell).
-    public (float4 Cover, float4 Materials) Ground(int gx, int gz, float radius)
+    public (float4 Cover, float4 Materials) Ground(int gx, int gz)
     {
         if (!Locate(_built, gx, gz, out var id, out var sx, out var sz) || !_tiles.TryGetValue(id, out var tile) || tile.Splat is not { } splat)
             return default;

@@ -40,19 +40,6 @@ public static unsafe class Gpu
     /// The command buffer of the frame being recorded (between BeginFrame and EndFrame).
     public static CommandBuffer Cmd => _frames[_frame].Cmd;
 
-    /// Which of the FramesInFlight slots this frame records into: data written per slot is safe from frames still in flight.
-    public static int FrameSlot => _frame;
-
-    /// The frame being recorded, counted from the first: changes every BeginFrame.
-    public static long FrameNumber => _frameNumber;
-
-    /// Whether one indirect call can make many draws (multiDrawIndirect).
-    public static bool MultiDraw { get; private set; }
-
-    /// Indirect draws whose count the GPU writes (vkCmdDrawIndexedIndirectCount): culling on the GPU (Vegetation). Without it,
-    /// culling stays on the CPU.
-    public static bool IndirectCount { get; private set; }
-
     /// FIFO when on; mailbox (or immediate) when off. Takes effect on the next frame.
     public static bool VSync
     {
@@ -111,7 +98,6 @@ public static unsafe class Gpu
     private static bool _swapchainDirty;
     private static int _frame;
     private static int _image;
-    private static Action<byte[], int, int>? _capture;
 
     /// instanceExtensions: what the window system needs (GLFW's list). createSurface: makes the window's surface from
     /// the VkInstance handle.
@@ -237,9 +223,6 @@ public static unsafe class Gpu
         Log.Info($"GPU: {Name} // Vulkan {ApiVersion} // driver {VulkanDeviceInfo.FormatDriverVersion(in chosen)}");
     }
 
-    /// Whether fragment shaders can write storage images (fragmentStoresAndAtomics).
-    public static bool FragmentStores { get; private set; }
-
     /// Whether a multisampled depth can be resolved to its greatest sample (VK_RESOLVE_MODE_MAX_BIT).
     public static bool DepthResolveNearest { get; private set; }
 
@@ -258,10 +241,6 @@ public static unsafe class Gpu
             extensions.Add("VK_EXT_full_screen_exclusive");
 
         var supported = PhysicalDevice.GetFeatures();
-        var has12 = new VkPhysicalDeviceVulkan12Features();
-        var query = new VkPhysicalDeviceFeatures2 { Next = &has12 };
-        PhysicalDevice.GetFeatures2(ref query);
-        IndirectCount = (bool)has12.DrawIndirectCount && (bool)supported.MultiDrawIndirect && Environment.GetEnvironmentVariable("HIGHBALL_CPU_CULLING") is null;
         var v13 = new VkPhysicalDeviceVulkan13Features
         {
             DynamicRendering = new Bool32(true),
@@ -280,25 +259,11 @@ public static unsafe class Gpu
             DescriptorBindingPartiallyBound = new Bool32(true),
             DescriptorBindingVariableDescriptorCount = new Bool32(true),
             DescriptorBindingSampledImageUpdateAfterBind = new Bool32(true),
-            DescriptorBindingUpdateUnusedWhilePending = new Bool32(true), // MaterialTable: slots written while frames using others are in flight
+            DescriptorBindingUpdateUnusedWhilePending = new Bool32(true), // texture slots written while frames using others are in flight
             ShaderSampledImageArrayNonUniformIndexing = new Bool32(true),
-            DrawIndirectCount = new Bool32(IndirectCount),
         };
-        // gl_DrawID, for draws that read what each of a multi-draw's commands is for (Vegetation).
-        var v11 = new VkPhysicalDeviceVulkan11Features { Next = &v12, ShaderDrawParameters = new Bool32(true) };
-        var features = new VkPhysicalDeviceFeatures2 { Next = &v11 };
-        // Many draws from one call, each with its own first instance (Vegetation); without them each is drawn on its own.
-        features.Features.MultiDrawIndirect = supported.MultiDrawIndirect;
-        features.Features.DrawIndirectFirstInstance = supported.DrawIndirectFirstInstance;
-        MultiDraw = (bool)supported.MultiDrawIndirect;
-        if (!(bool)supported.DrawIndirectFirstInstance)
-            throw new InvalidOperationException("Vulkan: the GPU can't start indirect draws at an instance (drawIndirectFirstInstance)");
+        var features = new VkPhysicalDeviceFeatures2 { Next = &v12 };
         features.Features.SamplerAnisotropy = supported.SamplerAnisotropy;
-        features.Features.FillModeNonSolid = supported.FillModeNonSolid; // wireframe views
-        features.Features.ShaderClipDistance = supported.ShaderClipDistance; // track cut off at a distance, exactly, without a discard
-        // Plants write their wind sway into the motion image as they're shaded (MotionVectors).
-        features.Features.FragmentStoresAndAtomics = supported.FragmentStoresAndAtomics;
-        FragmentStores = (bool)supported.FragmentStoresAndAtomics;
 
         // The multisampled depth resolved to its nearest sample (reverse-Z: the greatest), so what reads it after the world sees
         // the surface in front at an edge, not whichever one sample 0 landed on.
@@ -382,7 +347,7 @@ public static unsafe class Gpu
             ImageExtent = extent,
             ImageArrayLayers = 1,
             // TransferSrc: screenshots copy straight out of the swapchain image.
-            ImageUsage = VkImageUsageFlags.ColorAttachmentBit | VkImageUsageFlags.TransferSrcBit | VkImageUsageFlags.TransferDstBit,
+            ImageUsage = VkImageUsageFlags.ColorAttachmentBit,
             ImageSharingMode = VkSharingMode.Exclusive,
             PreTransform = caps.CurrentTransform,
             CompositeAlpha = VkCompositeAlphaFlagsKHR.OpaqueBitKHR,
@@ -557,14 +522,10 @@ public static unsafe class Gpu
 
     public static void EndPresentPass() => Cmd.EndRenderPass();
 
-    /// Copies the next presented frame to memory (RGBA, top-down) and hands it over once the GPU is done.
-    public static void CaptureNextFrame(Action<byte[], int, int> done) => _capture = done;
-
     /// Submits the frame and presents it.
     public static void EndFrame()
     {
         var frame = _frames[_frame];
-        var capture = _capture is not null ? RecordCapture(frame.Cmd) : default;
         frame.Cmd.End();
 
         var wait = frame.ImageReady;
@@ -582,9 +543,6 @@ public static unsafe class Gpu
             SignalSemaphores = &signal,
         };
         Queue.Submit([submit], frame.Fence);
-
-        if (!capture.IsNull())
-            FinishCapture(capture, frame.Fence);
 
         var swapchain = _swapchain;
         var index = _image;
@@ -616,45 +574,6 @@ public static unsafe class Gpu
         _deferred.Clear();
         _frameNumber++;
         _frame = (_frame + 1) % FramesInFlight;
-    }
-
-    /// After the present pass the image is in PRESENT_SRC: copy it into a host buffer and put it back.
-    private static BufferEx RecordCapture(CommandBuffer cmd)
-    {
-        var buffer = Buffers.Create(Extent.X * Extent.Y * 4, VkBufferUsageFlags.TransferDstBit, MemoryPreference.PreferCpu, "capture");
-        var range = Subresources.Full(VkImageAspectFlags.ColorBit);
-        Barrier(cmd, _images[_image], range, VkImageLayout.PresentSrcKHR, VkImageLayout.TransferSrcOptimal,
-            VkPipelineStageFlags.ColorAttachmentOutputBit, VkPipelineStageFlags.TransferBit, VkAccessFlags.ColorAttachmentWriteBit, VkAccessFlags.TransferReadBit);
-
-        var region = new VkBufferImageCopy
-        {
-            ImageSubresource = new VkImageSubresourceLayers { AspectMask = VkImageAspectFlags.ColorBit, LayerCount = 1 },
-            ImageExtent = new VkExtent3D { Width = Extent.X, Height = Extent.Y, Depth = 1 },
-        };
-        cmd.CopyImageToBuffer(_images[_image], VkImageLayout.TransferSrcOptimal, buffer.VkBuffer, [region]);
-
-        Barrier(cmd, _images[_image], range, VkImageLayout.TransferSrcOptimal, VkImageLayout.PresentSrcKHR,
-            VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.BottomOfPipeBit, VkAccessFlags.TransferReadBit, VkAccessFlags.None);
-        return buffer;
-    }
-
-    private static void FinishCapture(BufferEx buffer, VkFence fence)
-    {
-        Device.WaitForFence(fence, -1);
-        var pixels = new byte[Extent.X * Extent.Y * 4];
-        Buffers.Invalidate(buffer);
-        using (var mapped = buffer.Map())
-            mapped.AsSpan()[..pixels.Length].CopyTo(pixels);
-
-        buffer.Dispose();
-
-        if (SwapchainFormat is VkFormat.B8G8R8A8UNorm or VkFormat.B8G8R8A8SRGB)
-            for (var i = 0; i < pixels.Length; i += 4)
-                (pixels[i], pixels[i + 2]) = (pixels[i + 2], pixels[i]);
-
-        var done = _capture!;
-        _capture = null;
-        done(pixels, Extent.X, Extent.Y);
     }
 
     /// What's been let go since the last frame was submitted: handed to that next frame's slot when it is, since the

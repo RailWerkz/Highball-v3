@@ -54,11 +54,6 @@ public sealed unsafe class PostProcess : IDisposable
 
     private readonly StorageImage?[] _history = new StorageImage?[2];
 
-    /// The picture as it stood just before what's drawn over it (Draw's copyPicture), for what bends it, like heat haze to
-    /// sample from while it draws into the picture itself. PictureVersion changes whenever it's made anew.
-    private StorageImage? _picture;
-    public StorageImage? Picture => _picture;
-    public int PictureVersion { get; private set; }
     private readonly StorageImage?[] _downs = new StorageImage?[BloomLevels];
     private readonly StorageImage?[] _ups = new StorageImage?[BloomLevels - 1];
     private StorageImage? _shafts;
@@ -85,8 +80,6 @@ public sealed unsafe class PostProcess : IDisposable
     /// Whether what the picture measures adjusts the exposure.
     public bool MeasureExposure { get; set; } = true;
 
-    /// Counts frames for what changes its noise each one, when there's temporal anti-aliasing to smooth it out; otherwise 0.
-    public int NoiseFrame => Settings.Current.TemporalAA ? _frame : 0;
 
     public PostProcess()
     {
@@ -144,8 +137,6 @@ public sealed unsafe class PostProcess : IDisposable
     {
         _history[0]?.Dispose();
         _history[1]?.Dispose();
-        _picture?.Dispose();
-        _picture = null;
         foreach (var image in _downs)
             image?.Dispose();
         foreach (var image in _ups)
@@ -229,8 +220,6 @@ public sealed unsafe class PostProcess : IDisposable
         var (w, h) = (_size.X, _size.Y);
         _history[0] = new StorageImage(w, h, 1, VkFormat.R16G16B16A16SFloat, false, false, "post.a", drawnTo: true);
         _history[1] = new StorageImage(w, h, 1, VkFormat.R16G16B16A16SFloat, false, false, "post.b", drawnTo: true);
-        _picture = Hdr(w, h, "post.picture");
-        PictureVersion++;
         for (var i = 0; i < BloomLevels; i++)
             _downs[i] = Hdr(w >> (i + 1), h >> (i + 1), "post.down");
         for (var i = 0; i < BloomLevels - 1; i++)
@@ -299,10 +288,8 @@ public sealed unsafe class PostProcess : IDisposable
         Between(cmd);
     }
 
-    /// Outside any render pass, with the world and everything over it finished. motion: how what moves moved (MotionVectors).
-    /// copyPicture: copy the picture into Picture first, for overPicture to sample.
-    public void Draw(CommandBuffer cmd, RenderTarget target, int2 output, StorageImage motion, Camera camera, float aspect, Sky sky, Action<CommandBuffer>? overPicture = null,
-        bool copyPicture = false)
+    /// Outside any render pass, with the world finished. motion: how what moves moved (MotionVectors).
+    public void Draw(CommandBuffer cmd, RenderTarget target, int2 output, StorageImage motion, Camera camera, float aspect, Sky sky)
     {
         Resize(target, output, motion);
 
@@ -348,62 +335,23 @@ public sealed unsafe class PostProcess : IDisposable
 
         _current = 1 - _current;
         var (w, h) = (_size.X, _size.Y);
-            Run(cmd, _temporal, _temporalSets[_current], w, h);
+        Run(cmd, _temporal, _temporalSets[_current], w, h);
 
-        // What temporal anti-aliasing would only smear goes on after it. It's in next frame's history too, but that doesn't match
-        // what's round it there, so it's clamped away.
-        if (overPicture is not null)
-        {
-            if (copyPicture && _picture is not null)
-            {
-                var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.TransferReadBit | VkAccessFlags.TransferWriteBit };
-                cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.FragmentShaderBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [written], [], []);
-                var blit = new VkImageBlit
-                {
-                    SrcSubresource = new VkImageSubresourceLayers { AspectMask = VkImageAspectFlags.ColorBit, LayerCount = 1 },
-                    DstSubresource = new VkImageSubresourceLayers { AspectMask = VkImageAspectFlags.ColorBit, LayerCount = 1 },
-                };
-                blit.SrcOffsets[1] = new VkOffset3D { X = w, Y = h, Z = 1 };
-                blit.DstOffsets[1] = new VkOffset3D { X = w, Y = h, Z = 1 };
-                cmd.BlitImage(_history[_current]!.VkImage, VkImageLayout.General, _picture.VkImage, VkImageLayout.General, [blit], VkFilter.Nearest);
-                var copied = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.ColorAttachmentWriteBit };
-                cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ColorAttachmentOutputBit, VkDependencyFlags.None, [copied], [], []);
-            }
+        // Bloom: down the chain, then back up it.
+        Run(cmd, _down, _firstDownSets[_current], w >> 1, h >> 1);
+        for (var i = 1; i < BloomLevels; i++)
+            Run(cmd, _down, _downSets[i], w >> (i + 1), h >> (i + 1));
+        for (var i = BloomLevels - 2; i >= 0; i--)
+            Run(cmd, _up, _upSets[i], w >> (i + 1), h >> (i + 1));
 
-            var into = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ColorAttachmentReadBit | VkAccessFlags.ColorAttachmentWriteBit };
-            cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ColorAttachmentOutputBit, VkDependencyFlags.None, [into], [], []);
-            var color = new VkRenderingAttachmentInfo
-            {
-                ImageView = _history[_current]!.View,
-                ImageLayout = VkImageLayout.General,
-                LoadOp = VkAttachmentLoadOp.Load,
-                StoreOp = VkAttachmentStoreOp.Store,
-            };
-            var info = new VkRenderingInfo { RenderArea = new VkRect2D(w, h), LayerCount = 1, ColorAttachmentCount = 1, ColorAttachments = &color };
-            cmd.BeginRendering(in info);
-            Pipelines.SetViewport(cmd, _size);
-            overPicture(cmd);
-            cmd.EndRendering();
-            var outOf = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ColorAttachmentWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
-            cmd.PipelineBarrier(VkPipelineStageFlags.ColorAttachmentOutputBit, VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [outOf], [], []);
-        }
-        {
-            Run(cmd, _down, _firstDownSets[_current], w >> 1, h >> 1);
-            for (var i = 1; i < BloomLevels; i++)
-                Run(cmd, _down, _downSets[i], w >> (i + 1), h >> (i + 1));
-            for (var i = BloomLevels - 2; i >= 0; i--)
-                Run(cmd, _up, _upSets[i], w >> (i + 1), h >> (i + 1));
-        }
-        {
-            cmd.BindPipeline(VkPipelineBindPoint.Compute, _measure);
-            cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _computeLayout, 0, [_measureSets[_current]], []);
-            cmd.Dispatch(1, 1, 1);
-            Between(cmd);
-        }
-        {
-            Run(cmd, _rays, _raysSets[_current], w / 4, h / 4);
-            Between(cmd, VkPipelineStageFlags.FragmentShaderBit);
-        }
+        // The picture's brightness, for exposure.
+        cmd.BindPipeline(VkPipelineBindPoint.Compute, _measure);
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _computeLayout, 0, [_measureSets[_current]], []);
+        cmd.Dispatch(1, 1, 1);
+        Between(cmd);
+
+        Run(cmd, _rays, _raysSets[_current], w / 4, h / 4);
+        Between(cmd, VkPipelineStageFlags.FragmentShaderBit);
 
         _previousViewProjection = viewProjection;
         _previousCamera = (camera.X, camera.Y, camera.Z);
@@ -411,8 +359,7 @@ public sealed unsafe class PostProcess : IDisposable
         _frame++;
     }
 
-    /// Draws the finished picture over the screen. Inside the present pass, before the interface.
-    /// Into a rectangle of the screen (pixels).
+    /// Draws the finished picture into a rectangle of the screen (pixels). Inside the present pass, before the interface.
     public void Composite(CommandBuffer cmd, int2 at, int2 size)
     {
         if (_history[0] is null)

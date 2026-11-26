@@ -64,7 +64,7 @@ public sealed class Terrain : IDisposable
         public long Used;
     }
 
-    /// Epoch: the edit count when the build started, so an edit made while it ran still leaves the patch stale.
+    /// Epoch: the terrain's version (Refresh) when the build started, so a refresh made while it ran still leaves the patch stale.
     private sealed record Built(Key Key, float3 Origin, TerrainVertex[] Vertices, bool[]? Valid, bool[]? Flips, int Epoch);
 
     private readonly TerrainSource _source;
@@ -72,16 +72,15 @@ public sealed class Terrain : IDisposable
     /// Patches whose ground has been edited since they were built, with the edit count then: kept on screen until a
     /// rebuild started after that edit arrives.
     private readonly Dictionary<Key, int> _stale = [];
-    private int _epoch;
     /// Goes up with every edit and every tile loaded or let go (Refresh): what a patch's build started at, and its staleness, is
     /// told by.
     private int _version;
     /// The root patches over any built tile, and the source's version they're for.
-    private Key[]? _roots;
+    private HashSet<Key>? _roots;
     private int _rootsVersion = -1;
     private readonly ConcurrentQueue<Built> _built = new();
     private readonly Dictionary<int, (BufferEx Buffer, int Count)> _sharedIndices = [];
-    private readonly Dictionary<Key, int> _leaves = [];
+    private readonly HashSet<Key> _leaves = [];
     private readonly List<(Patch Patch, BufferEx Indices, int Count)> _drawList = [];
 
     /// This frame's wanted patches, each with how soon it's needed (metres from the camera, plus a margin for the ones
@@ -107,28 +106,8 @@ public sealed class Terrain : IDisposable
     public (double X, double Z) Facing { get; set; } = (0.0, -1.0);
 
     public TerrainSource Source => _source;
-    public int PatchCount => _patches.Count;
-    public int DrawnPatches => _drawList.Count;
-    /// Patches drawn coarser than the camera wants, waiting for their children to be built.
-    public int Waiting { get; private set; }
-
-    public int Building => _inFlight.Count + _waiting;
 
     public Terrain(TerrainSource source) => _source = source;
-
-    /// Goes up whenever the ground changes shape.
-    public int Epoch => _epoch;
-
-    private const int MaxEditsKept = 256;
-    private readonly List<(int Epoch, int X0, int Z0, int X1, int Z1)> _edits = [];
-
-    /// The sample rectangles edited since that epoch, or null if it's too long ago to say.
-    public IEnumerable<(int X0, int Z0, int X1, int Z1)>? EditsSince(int epoch)
-    {
-        if (_epoch - epoch > _edits.Count)
-            return null;
-        return _edits.Where(e => e.Epoch > epoch).Select(e => (e.X0, e.Z0, e.X1, e.Z1));
-    }
 
     private float SpacingOf(int level) => _source.Spacing * (1 << level);
 
@@ -150,8 +129,8 @@ public sealed class Terrain : IDisposable
         _camera = (cx, cy, cz);
         var (ax, ay, az) = Ahead(cx, cy, cz);
         _source.Stream(cx, cz, ax, az, Facing, ViewLimit > 0.0 ? ViewLimit : 20000.0, DetailFactor * SpacingOf(FullLevels) * 1.6);
-        foreach (var (x0, z0, x1, z1) in _source.TakeTileChanges())
-            Refresh(x0, z0, x1, z1);
+        if (_source.TakeTileChanges() is { Count: > 0 } changes)
+            Refresh(changes);
 
         var budget = Stopwatch.StartNew();
         for (var n = 0; (n < MinUploadsPerFrame || budget.Elapsed.TotalMilliseconds < UploadBudgetMs) && _built.TryDequeue(out var built); n++)
@@ -171,17 +150,25 @@ public sealed class Terrain : IDisposable
         }
 
         _leaves.Clear();
-        Waiting = 0;
         // (Only the roots over built tiles: a route of tens of thousands of tiles spread over a continent has most of its bounds empty.
         // Again whenever tiles have come or gone.)
         if (_rootsVersion != _source.Version)
             (_roots, _rootsVersion) = (null, _source.Version);
         _roots ??= Roots();
-        foreach (var root in _roots)
+
+        // (Only the roots within the view's reach of the camera, or of where it's heading, are walked: not every one on the route.)
+        var reach = (ViewLimit > 0.0 ? ViewLimit : 20000.0) + SamplesOf(MaxLevel) * _source.Spacing;
+        foreach (var (px, pz, ahead) in (ReadOnlySpan<(double, double, bool)>)[(cx, cz, false), (ax, az, true)])
         {
-            Select(root, cx, cy, cz, false);
-            if (ax != cx || az != cz)
-                Select(root, ax, ay, az, true);
+            if (ahead && ax == cx && az == cz)
+                continue;
+            var size = SamplesOf(MaxLevel) * _source.Spacing;
+            var (x0, x1) = ((int)Math.Floor((px - reach) / size), (int)Math.Floor((px + reach) / size));
+            var (z0, z1) = ((int)Math.Floor((pz - reach) / size), (int)Math.Floor((pz + reach) / size));
+            for (var z = z0; z <= z1; z++)
+                for (var x = x0; x <= x1; x++)
+                    if (_roots.Contains(new Key(MaxLevel, x, z)))
+                        Select(new Key(MaxLevel, x, z), px, ahead ? ay : cy, pz, ahead);
         }
 
         _waiting = _requests.Keys.Count(k => !_inFlight.Contains(k));
@@ -196,7 +183,7 @@ public sealed class Terrain : IDisposable
         _requests.Clear();
 
         _drawList.Clear();
-        foreach (var key in _leaves.Keys)
+        foreach (var key in _leaves)
             if (_patches.TryGetValue(key, out var patch) && Indices(patch) is { Count: > 0 } indices)
                 _drawList.Add((patch, indices.Buffer, indices.Count));
 
@@ -279,9 +266,7 @@ public sealed class Terrain : IDisposable
 
         if (ahead)
             return;
-        _leaves[k] = k.Level;
-        if (wantSplit)
-            Waiting++;
+        _leaves.Add(k);
     }
 
     private bool Covers(Key k)
@@ -356,34 +341,30 @@ public sealed class Terrain : IDisposable
                 Release(buffer);
     }
 
-    /// Marks every patch touching the sample rectangle (and one step round it, which its normals read) to be built
-    /// again from the edited ground.
-    public void Invalidate(int gx0, int gz0, int gx1, int gz1)
-    {
-        var epoch = ++_epoch;
-        if (_edits.Count == MaxEditsKept)
-            _edits.RemoveAt(0);
-        _edits.Add((epoch, gx0, gz0, gx1, gz1));
-        Refresh(gx0, gz0, gx1, gz1);
-    }
-
-    /// Marks every patch touching the sample rectangle (and a step round it) to be built again, the ground not edited: a tile's been
-    /// loaded or let go (TerrainSource.TakeTileChanges), so it's read from its coarse heights or its overview now. Patches either side of
-    /// a seam then read it alike.
-    private void Refresh(int x0, int z0, int x1, int z1)
+    /// Marks every patch touching any of the sample rectangles (and a step round them) to be built again, the ground not edited:
+    /// tiles have been taken in or let go (TerrainSource.TakeTileChanges), so they're read from what's in now. Patches either side of
+    /// a seam then read it alike. One pass over the patches, however many tiles changed.
+    private void Refresh(List<(int X0, int Z0, int X1, int Z1)> changes)
     {
         var version = ++_version;
+        var (cx0, cz0, cx1, cz1) = (changes.Min(c => c.X0), changes.Min(c => c.Z0), changes.Max(c => c.X1), changes.Max(c => c.Z1));
         foreach (var key in _patches.Keys)
         {
             var (px0, pz0, px1, pz1) = Rect(key);
             var step = 1 << key.Level;
-            if (px1 + step >= x0 && px0 - step <= x1 && pz1 + step >= z0 && pz0 - step <= z1)
-                _stale[key] = version;
+            if (px1 + step < cx0 || px0 - step > cx1 || pz1 + step < cz0 || pz0 - step > cz1)
+                continue;
+            foreach (var (x0, z0, x1, z1) in changes)
+                if (px1 + step >= x0 && px0 - step <= x1 && pz1 + step >= z0 && pz0 - step <= z1)
+                {
+                    _stale[key] = version;
+                    break;
+                }
         }
     }
 
-    /// The root patches over any built tile, once.
-    private Key[] Roots()
+    /// The root patches over any known tile, worked out again when the tiles known change.
+    private HashSet<Key> Roots()
     {
         var rootSize = SamplesOf(MaxLevel);
         var roots = new HashSet<Key>();
@@ -396,7 +377,7 @@ public sealed class Terrain : IDisposable
                     roots.Add(new Key(MaxLevel, x, z));
         }
 
-        return [.. roots.OrderBy(k => k.Z).ThenBy(k => k.X)];
+        return roots;
     }
 
     // --- Building a patch (worker threads). ---
@@ -487,7 +468,7 @@ public sealed class Terrain : IDisposable
         for (var level = k.Level; level <= MaxLevel; level++)
         {
             var shift = level - k.Level;
-            if (_leaves.ContainsKey(new Key(level, (k.X + dx) >> shift, (k.Z + dz) >> shift)))
+            if (_leaves.Contains(new Key(level, (k.X + dx) >> shift, (k.Z + dz) >> shift)))
                 return Math.Min(shift, 6);
         }
 
@@ -599,20 +580,15 @@ public sealed class Terrain : IDisposable
 
     // --- Drawing. ---
 
-    /// How many of the chosen patches the last Draw drew, the rest being out of view.
-    public int PatchesInView { get; private set; }
-
     /// Draws the chosen patches in view. The pipeline is bound; push writes each patch's origin relative to the camera.
     public void Draw(CommandBuffer cmd, double cx, double cy, double cz, ViewCone view, Action<float3> push)
     {
-        PatchesInView = 0;
         foreach (var (patch, indices, count) in _drawList)
         {
             var offset = new float3((float)(patch.Origin.X - cx), (float)-cy, (float)(patch.Origin.Z - cz));
             if (!view.Sees(offset + patch.Centre, patch.Radius + 2f))
                 continue;
 
-            PatchesInView++;
             push(offset);
             patch.Mesh.DrawWith(cmd, indices, count);
         }

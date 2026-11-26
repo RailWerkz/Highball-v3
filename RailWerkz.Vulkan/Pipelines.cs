@@ -1,4 +1,4 @@
-using Brutal;
+﻿using Brutal;
 
 namespace RailWerkz.Vulkan;
 
@@ -15,19 +15,11 @@ public sealed class PipelineDesc
     public VertexAttribute[] Attributes { get; init; } = [];
     public int Stride { get; init; }
 
-    /// Per-instance attributes from binding 1, for instanced draws (Mesh.DrawInstanced).
-    public VertexAttribute[] InstanceAttributes { get; init; } = [];
-    public int InstanceStride { get; init; }
-
     public VkCullModeFlags Cull { get; init; } = VkCullModeFlags.BackBit;
-    public bool Wireframe { get; init; }
 
     /// Reverse-Z: GreaterOrEqual. Off for fullscreen passes.
     public bool DepthTest { get; init; } = true;
     public bool DepthWrite { get; init; } = true;
-
-    /// How depth is tested (reverse-Z: nearer is greater). Equal draws only where a depth prepass left this very surface.
-    public VkCompareOp DepthCompare { get; init; } = VkCompareOp.GreaterOrEqual;
 
     /// Draws depth alone, one sample per pixel (a shadow map).
     public bool DepthOnly { get; init; }
@@ -36,15 +28,6 @@ public sealed class PipelineDesc
 
     /// Colour added over what's there, which is kept by the alpha (premultiplied, the way volumes composite).
     public bool Blend { get; init; }
-
-    /// Alpha decides how many of a pixel's samples are covered, for soft cut-out edges.
-    public bool AlphaToCoverage { get; init; }
-
-    /// One sample per pixel, for a pass over the target's resolved image.
-    public bool SingleSample { get; init; }
-
-    /// Writes no colour, only depth, into the main target (a depth pre-pass): same samples as the colour passes after it.
-    public bool NoColor { get; init; }
 
     public VkFormat ColorFormat { get; init; } = VkFormat.R16G16B16A16SFloat;
     public VkFormat DepthFormat { get; init; } = RenderTarget.DepthFormat;
@@ -66,13 +49,6 @@ public static unsafe class Pipelines
         return Gpu.Device.CreatePipelineLayout(sets, pushBytes > 0 ? [range] : [], Gpu.Device.VkAllocator);
     }
 
-    /// A layout for compute shaders that take only push constants (their buffers by address).
-    public static VkPipelineLayout ComputeLayout(int pushBytes)
-    {
-        var range = new VkPushConstantRange { StageFlags = VkShaderStageFlags.ComputeBit, Offset = (ByteSize32)0, Size = (ByteSize32)pushBytes };
-        return Gpu.Device.CreatePipelineLayout([], [range], Gpu.Device.VkAllocator);
-    }
-
     public static VkPipeline Create(PipelineDesc desc)
     {
         fixed (byte* main = "main\0"u8)
@@ -83,7 +59,7 @@ public static unsafe class Pipelines
                 stages[1] = new VkPipelineShaderStageCreateInfo { Stage = VkShaderStageFlags.FragmentBit, Module = desc.Fragment.Module, Name = main };
 
             var emptyInput = new VkPipelineVertexInputStateCreateInfo();
-            var vertexInput = Mesh.Input(desc.Attributes, Math.Max(desc.Stride, 4), desc.InstanceAttributes, desc.InstanceStride);
+            var vertexInput = Mesh.Input(desc.Attributes, Math.Max(desc.Stride, 4));
             VkPipelineVertexInputStateCreateInfo* input = vertexInput;
             if (desc.Attributes.Length == 0)
                 input = &emptyInput;
@@ -91,7 +67,7 @@ public static unsafe class Pipelines
             var viewport = new VkPipelineViewportStateCreateInfo { ViewportCount = 1, ScissorCount = 1 };
             var raster = new VkPipelineRasterizationStateCreateInfo
             {
-                PolygonMode = desc.Wireframe ? VkPolygonMode.Line : VkPolygonMode.Fill,
+                PolygonMode = VkPolygonMode.Fill,
                 CullMode = desc.Cull,
                 FrontFace = VkFrontFace.CounterClockwise,
                 LineWidth = 1f,
@@ -99,21 +75,21 @@ public static unsafe class Pipelines
                 DepthBiasConstantFactor = desc.DepthBiasConstant,
                 DepthBiasSlopeFactor = desc.DepthBiasSlope,
             };
-            var samples = desc.RenderPass.IsNull() && !desc.DepthOnly && !desc.SingleSample ? RenderTarget.Samples : VkSampleCountFlags._1Bit;
+            var samples = desc.RenderPass.IsNull() && !desc.DepthOnly ? RenderTarget.Samples : VkSampleCountFlags._1Bit;
             var multisample = new VkPipelineMultisampleStateCreateInfo
             {
                 RasterizationSamples = samples,
-                AlphaToCoverageEnable = new Bool32(desc.AlphaToCoverage && samples != VkSampleCountFlags._1Bit),
+                AlphaToCoverageEnable = new Bool32(false),
             };
             var depth = new VkPipelineDepthStencilStateCreateInfo
             {
                 DepthTestEnable = new Bool32(desc.DepthTest),
                 DepthWriteEnable = new Bool32(desc.DepthWrite),
-                DepthCompareOp = desc.DepthCompare,
+                DepthCompareOp = VkCompareOp.GreaterOrEqual,
             };
             var attachment = new VkPipelineColorBlendAttachmentState
             {
-                ColorWriteMask = desc.NoColor ? VkColorComponentFlags.None : VkColorComponentFlags.RBit | VkColorComponentFlags.GBit | VkColorComponentFlags.BBit | VkColorComponentFlags.ABit,
+                ColorWriteMask = VkColorComponentFlags.RBit | VkColorComponentFlags.GBit | VkColorComponentFlags.BBit | VkColorComponentFlags.ABit,
                 BlendEnable = new Bool32(desc.Blend),
                 SrcColorBlendFactor = VkBlendFactor.One,
                 DstColorBlendFactor = VkBlendFactor.SrcAlpha,

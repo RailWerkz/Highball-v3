@@ -1,4 +1,4 @@
-namespace RailWerkz.Vulkan;
+﻿namespace RailWerkz.Vulkan;
 
 /// Textures bound for a fragment shader: a descriptor set (from a pool of its own) holding a combined image sampler per
 /// texture, at set 0, bindings 0, 1, 2... Pipelines that sample textures this way take SetLayoutFor(count) in their
@@ -77,7 +77,7 @@ public sealed unsafe class TextureBinding : IDisposable
     }
 
     /// Binds it as a set other than the first.
-    public void BindAt(CommandBuffer cmd, VkPipelineLayout layout, int set) =>
+    private void BindAt(CommandBuffer cmd, VkPipelineLayout layout, int set) =>
         cmd.BindDescriptorSets(VkPipelineBindPoint.Graphics, layout, set, [Set], []);
 
     public void Bind(CommandBuffer cmd, VkPipelineLayout layout) =>

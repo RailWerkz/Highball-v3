@@ -188,14 +188,6 @@ vec3 sunDisc(vec3 dir, vec3 sun)
     return SunColor * sky.realSun.w * 25.0 * disc.rgb * disc.a + moon.rgb * moon.a * 0.6 + stars(dir) * (1.0 - moon.a);
 }
 
-// Light from the whole sky on a surface facing n: mostly the blue overhead, the ground's bounce from below. Kept
-// well under the sun so greys stay grey rather than going blue-white.
-vec3 skyAmbient(vec3 n)
-{
-    // Sky above, and on anything facing sideways or down, sunlight bounced off the ground, so shade isn't just the sky's blue.
-    return mix(Ground * 0.5, Zenith * 0.9 + Horizon * 0.45, n.y * 0.5 + 0.5) + vec3(0.17, 0.15, 0.12) * (1.0 - clamp(n.y, 0.0, 1.0));
-}
-
 // How much air lies along a ray, as metres of it at sea level, for air that thins with this falloff.
 float airAlong(vec3 dir, float dist, float eyeHeight, float falloff)
 {

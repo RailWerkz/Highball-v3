@@ -1,4 +1,4 @@
-using Brutal;
+﻿using Brutal;
 using Brutal.VulkanApi.Vma;
 
 namespace RailWerkz.Vulkan;
@@ -42,6 +42,12 @@ public static class Buffers
     }
 
     private static readonly List<(BufferEx Staging, BufferEx Buffer, int Size)> Pending = [];
+    private static readonly List<(BufferEx Staging, Action<CommandBuffer> Record)> PendingWork = [];
+
+    /// Commands that copy from a staging buffer (a texture's upload), recorded at the top of the next frame's commands instead of
+    /// waiting for the GPU here; the staging buffer's let go once that frame's done. Main thread only. What's uploaded can't be drawn
+    /// before that frame.
+    public static void RecordLater(BufferEx staging, Action<CommandBuffer> record) => PendingWork.Add((staging, record));
 
     /// A device-local buffer that will hold data once the next frame starts: the copy is recorded at the top of that
     /// frame's commands instead of waiting for the GPU here. Main thread only, and not for drawing before that frame.
@@ -55,6 +61,13 @@ public static class Buffers
     /// Records the copies UploadLater asked for, then one barrier so the frame's vertex and index reads see them.
     internal static void FlushUploads(CommandBuffer cmd)
     {
+        foreach (var (staging, record) in PendingWork)
+        {
+            record(cmd);
+            Gpu.Defer(staging.Dispose);
+        }
+
+        PendingWork.Clear();
         if (Pending.Count == 0)
             return;
 

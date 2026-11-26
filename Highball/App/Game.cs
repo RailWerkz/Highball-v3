@@ -32,7 +32,6 @@ public sealed class Game : IDisposable
     private bool _quit;
     private double _transitionAt = -10.0;
 
-    public string GpuName => Gpu.Name;
     public string ApiVersion => Gpu.ApiVersion;
 
     public Screen? Top => _screens.Count > 0 ? _screens[^1] : null;

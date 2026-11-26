@@ -84,40 +84,6 @@ public static class Easing
         return n1 * (t -= 2.625f / d1) * t + 0.984375f;
     }
 
-    /// A CSS-style cubic-bezier(x1, y1, x2, y2) curve, solved for x by Newton's method with a bisection fallback.
-    public static float CubicBezier(float x1, float y1, float x2, float y2, float t)
-    {
-        t = Math.Clamp(t, 0f, 1f);
-
-        static float Sample(float a1, float a2, float u) => ((1f - 3f * a2 + 3f * a1) * u + (3f * a2 - 6f * a1)) * u * u + 3f * a1 * u;
-        static float Slope(float a1, float a2, float u) => 3f * (1f - 3f * a2 + 3f * a1) * u * u + 2f * (3f * a2 - 6f * a1) * u + 3f * a1;
-
-        var s = t;
-        for (var i = 0; i < 8; i++)
-        {
-            var x = Sample(x1, x2, s) - t;
-            var d = Slope(x1, x2, s);
-            if (MathF.Abs(x) < 1e-5f)
-                return Sample(y1, y2, s);
-            if (MathF.Abs(d) < 1e-6f)
-                break;
-            s -= x / d;
-        }
-
-        float lo = 0f, hi = 1f;
-        s = t;
-        for (var i = 0; i < 20; i++)
-        {
-            var x = Sample(x1, x2, s);
-            if (MathF.Abs(x - t) < 1e-5f)
-                break;
-            if (x < t) lo = s; else hi = s;
-            s = (lo + hi) * 0.5f;
-        }
-
-        return Sample(y1, y2, s);
-    }
-
     /// A staircase of n equal steps.
     public static float Steps(int count, float t) => count <= 0 ? t : MathF.Floor(Math.Clamp(t, 0f, 1f) * count) / count;
 }

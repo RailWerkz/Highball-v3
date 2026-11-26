@@ -45,10 +45,15 @@ public sealed partial class EditorScreen
                 _cameraAt = (p[0], p[1], p[2]);
             }
 
-            // (Left in 2D, it's the map that's kept; going into 3D puts the camera over it, as ever.)
+            // (Left in 2D, it's the map that's kept: going into 3D puts the camera over it, looking the way it was looking.)
             _restore3D = (string?)root.Attribute("View") == "3D";
-            if (!_restore3D)
+            if (!_restore3D && _restoreCamera is { } look)
+            {
+                (_camera.Yaw, _camera.Pitch) = (_yawTarget, _pitchTarget) = (look.Yaw * MathF.PI / 180f, Math.Clamp(look.Pitch * MathF.PI / 180f, -1.55f, 1.55f));
+                _camera.Zoom = _zoomTarget = Math.Clamp(look.Zoom, 1f, MaxLensZoom);
+                _flySpeed = Math.Clamp(look.Speed, MinFlySpeed, MaxFlySpeed);
                 _restoreCamera = null;
+            }
             _viewWritten = File.ReadAllText(ViewFile);
         }
         catch (Exception)
@@ -122,9 +127,7 @@ public sealed partial class EditorScreen
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                File.WriteAllText(file + ".part", text);
-                File.Move(file + ".part", file, true);
+                RailWerkz.Core.IO.Files.ReplaceText(file, text);
             }
             catch (IOException)
             {

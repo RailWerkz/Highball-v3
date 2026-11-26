@@ -1,4 +1,4 @@
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 using Highball.World;
@@ -42,6 +42,27 @@ public sealed partial class EditorScreen
     /// The tiles downloaded (read from the route's Tiles folder on opening), each at its detail; the download going on, if one is, and
     /// why the last one stopped short, if it did.
     private Dictionary<Tile, TileDetail> _downloaded = [];
+
+    /// The downloaded tiles in the order they're drawn (8 m first, so a 1 m tile's edge is drawn over its neighbours'), worked out
+    /// again when they change; and each tile's corners on the map (its units, south-west, south-east, north-east, north-west), worked
+    /// out once, so drawing them is no more than scaling.
+    private List<(Tile Tile, TileDetail Detail)>? _drawOrder;
+    private readonly Dictionary<Tile, (double X, double Y)[]> _corners = [];
+
+    private (double X, double Y)[] CornersOnMap(Tile tile)
+    {
+        if (_corners.TryGetValue(tile, out var known))
+            return known;
+        var c = Tiles.CornersOf(tile);
+        return _corners[tile] = [.. c.Select(p => (MapX(p.Lon), MapY(p.Lat)))];
+    }
+
+    /// A tile's corners on screen.
+    private (float2 A, float2 B, float2 C, float2 D) CornersOnScreen(Tile tile)
+    {
+        var c = CornersOnMap(tile);
+        return (MapToScreen(c[0].X, c[0].Y), MapToScreen(c[1].X, c[1].Y), MapToScreen(c[2].X, c[2].Y), MapToScreen(c[3].X, c[3].Y));
+    }
     private Regions _regions = new();
     private TileDownload? _download;
     private bool _workedOut;
@@ -57,21 +78,35 @@ public sealed partial class EditorScreen
     /// Whether clicks and drags select tiles or mark them to be deselected (the Tiles window's Select and Deselect).
     private bool _removeMode;
 
-    /// A tile's width on screen at the middle of the view, pixels.
-    private double TilePixels => Tiles.Size * MapTiles.TileSize * Math.Pow(2.0, _zoom) / (40075016.686 * Math.Cos(Lat(_y) * Math.PI / 180.0));
+    /// Screen pixels to a unit of the map (its 256-pixel world at zoom 0), and how many metres of the ground a pixel spans at the
+    /// middle of the view.
+    private double MapScale => Math.Pow(2.0, _zoom);
+    private double MetresPerPixel => 40075016.686 * Math.Cos(Lat(_y) * Math.PI / 180.0) / (MapTiles.TileSize * MapScale);
 
-    private float2 ToScreen(double lat, double lon)
+    /// A tile's width on screen at the middle of the view, pixels.
+    private double TilePixels => Tiles.Size / MetresPerPixel;
+
+    /// The map's units (x east, y south) to the screen, and back, in the viewport.
+    private float2 MapToScreen(double x, double y)
     {
         var (min, max) = _viewport;
-        var scale = Math.Pow(2.0, _zoom);
-        return new float2((float)(min.X + (max.X - min.X) * 0.5 + (MapX(lon) - _x) * scale), (float)(min.Y + (max.Y - min.Y) * 0.5 + (MapY(lat) - _y) * scale));
+        var scale = MapScale;
+        return new float2((float)(min.X + (max.X - min.X) * 0.5 + (x - _x) * scale), (float)(min.Y + (max.Y - min.Y) * 0.5 + (y - _y) * scale));
     }
+
+    private (double X, double Y) ScreenToMap(float2 at)
+    {
+        var (min, max) = _viewport;
+        var scale = MapScale;
+        return (_x + (at.X - min.X - (max.X - min.X) * 0.5) / scale, _y + (at.Y - min.Y - (max.Y - min.Y) * 0.5) / scale);
+    }
+
+    private float2 ToScreen(double lat, double lon) => MapToScreen(MapX(lon), MapY(lat));
 
     private (double Lat, double Lon) FromScreen(float2 at)
     {
-        var (min, max) = _viewport;
-        var scale = Math.Pow(2.0, _zoom);
-        return (Lat(_y + (at.Y - min.Y - (max.Y - min.Y) * 0.5) / scale), Lon(_x + (at.X - min.X - (max.X - min.X) * 0.5) / scale));
+        var (x, y) = ScreenToMap(at);
+        return (Lat(y), Lon(x));
     }
 
     /// The grid, the tiles picked and marked, and the rectangle being dragged.
@@ -81,8 +116,8 @@ public sealed partial class EditorScreen
         draw.PushClipRect(min, max, true);
         if (_tool == Tool.Tiles && TilePixels >= GridShownAt)
             DrawGrid(draw);
-        // (8 m first, so a 1 m tile's edge is drawn over its neighbours'.)
-        foreach (var (tile, detail) in _downloaded.OrderBy(d => d.Value == TileDetail.Fine))
+        _drawOrder ??= [.. _downloaded.OrderBy(d => d.Value == TileDetail.Fine).Select(d => (d.Key, d.Value))];
+        foreach (var (tile, detail) in _drawOrder)
             DrawDownloaded(draw, tile, detail);
         foreach (var (tile, detail) in _picked)
         {
@@ -190,8 +225,7 @@ public sealed partial class EditorScreen
 
     private void DrawTile(ImDrawListPtr draw, Tile tile, Rgba fill, Rgba edge)
     {
-        var c = Tiles.CornersOf(tile);
-        var (a, b, d, e) = (ToScreen(c[0].Lat, c[0].Lon), ToScreen(c[1].Lat, c[1].Lon), ToScreen(c[2].Lat, c[2].Lon), ToScreen(c[3].Lat, c[3].Lon));
+        var (a, b, d, e) = CornersOnScreen(tile);
         draw.AddQuadFilled(a, b, d, e, fill);
         draw.AddQuad(a, b, d, e, edge, S(1.5f));
     }
@@ -200,8 +234,7 @@ public sealed partial class EditorScreen
     /// neighbours' edges don't cover it, and hatched once it's big enough on screen, to tell it from one only selected.
     private void DrawDownloaded(ImDrawListPtr draw, Tile tile, TileDetail detail)
     {
-        var c = Tiles.CornersOf(tile);
-        var (a, b, d, e) = (ToScreen(c[0].Lat, c[0].Lon), ToScreen(c[1].Lat, c[1].Lon), ToScreen(c[2].Lat, c[2].Lon), ToScreen(c[3].Lat, c[3].Lon));
+        var (a, b, d, e) = CornersOnScreen(tile);
         var (min, max) = _viewport;
         if (Math.Max(Math.Max(a.X, b.X), Math.Max(d.X, e.X)) < min.X || Math.Min(Math.Min(a.X, b.X), Math.Min(d.X, e.X)) > max.X ||
             Math.Max(Math.Max(a.Y, b.Y), Math.Max(d.Y, e.Y)) < min.Y || Math.Min(Math.Min(a.Y, b.Y), Math.Min(d.Y, e.Y)) > max.Y)
@@ -262,6 +295,7 @@ public sealed partial class EditorScreen
         while (download.Written.TryDequeue(out var done))
         {
             _downloaded[done.Tile] = done.Detail;
+            _drawOrder = null;
             _written.Add(done.Tile);
             _picked.Remove(done.Tile);
         }
@@ -302,6 +336,7 @@ public sealed partial class EditorScreen
             {
                 TileFiles.Delete(tile);
                 _downloaded.Remove(tile);
+                _drawOrder = null;
             }
             catch (Exception e) when (e is IOException or OperationCanceledException or UnauthorizedAccessException)
             {

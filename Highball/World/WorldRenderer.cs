@@ -147,12 +147,12 @@ public sealed class WorldRenderer : IDisposable
         var sun = new float4(Sun, 0f);
 
         UpdateGroundLight(terrain.Source, camera);
-        _horizon.Update(terrain.Source, terrain.Epoch, camera.X, camera.Z);
+        _horizon.Update(terrain.Source, terrain.Source.GroundVersion, camera.X, camera.Z);
         _shadows.UseHorizon(_horizon);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
 
         // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
-        _cover.Update(cmd, terrain.Source);
+        _cover.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z));
         _motion.BeginFrame(cmd, _target);
         _target.Begin(cmd, new float4(0f, 0f, 0f, 1f));
 
@@ -223,7 +223,7 @@ public sealed class WorldRenderer : IDisposable
             {
                 var gx = (int)Math.Round((camera.X + x * Across) / source.Spacing);
                 var gz = (int)Math.Round((camera.Z + z * Across) / source.Spacing);
-                var cover = source.Ground(gx, gz, 0f).Cover;
+                var cover = source.Ground(gx, gz).Cover;
                 if (cover.X + cover.Y + cover.Z <= 0f)
                     continue;
 
