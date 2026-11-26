@@ -134,13 +134,15 @@ public sealed partial class EditorScreen : Screen
         ImGui.PushStyleColor(ImGuiCol.Border, Edge.Float4);
         if (_showOutliner)
         {
-            ImGui.Begin(OutlinerWindow, ref _showOutliner);
+            if (ImGui.Begin(OutlinerWindow, ref _showOutliner))
+                DrawOutliner();
             ImGui.End();
         }
 
         if (_showInspector)
         {
-            ImGui.Begin(InspectorWindow, ref _showInspector);
+            if (ImGui.Begin(InspectorWindow, ref _showInspector))
+                DrawInspector();
             ImGui.End();
         }
 

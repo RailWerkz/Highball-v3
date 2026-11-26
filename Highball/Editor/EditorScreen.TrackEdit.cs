@@ -1,8 +1,5 @@
-﻿using System.Globalization;
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using Highball.World;
-using RailWerkz.Core.Settings;
-using static Highball.World.TrackGeometry;
 using static Highball.World.TrackNetwork;
 using Part = Highball.World.TrackPart;
 using Run = Highball.World.TrackRun;
@@ -305,49 +302,11 @@ public sealed partial class EditorScreen
         draw.AddTriangleFilled(to + d * head * 0.5f, to - d * head * 0.5f + side * half, to - d * head * 0.5f - side * half, shade);
     }
 
-    /// The Edit page's details: the node selected (or being dragged), its id, where it is (the projection's metres east and north), its
-    /// height, and the region and tile it's in; and the run selected, its track type, length and curve. The rows are there with
-    /// nothing selected, empty.
-    private void DrawNodeDetails(float width)
-    {
-        var c = CultureInfo.InvariantCulture;
-        var node = new string[6];
-        if (_selected is { } selected)
-        {
-            var (x, z) = _dragAxis != Axis.None ? _dragAt : (selected.X, selected.Z);
-            node[0] = selected.Id.ToString(c);
-            node[1] = string.Create(c, $"{x:0.000} m");
-            node[2] = string.Create(c, $"{-z:0.000} m");
-            node[3] = Units.Height(selected.Y);
-            node[4] = _regions.At(x, -z);
-            var (i, j) = Tiles.Under(x, z);
-            node[5] = TileFiles.NameOf(new Tile(i, j));
-        }
-
-        Section("Node");
-        DetailRows("##node", ["Id", "East", "North", "Height", "Region", "Tile"], node, width);
-
-        var track = new string[3];
-        if (_selectedRun is { Count: > 0 } run)
-        {
-            var length = run.Sum(s => s.Part.Length);
-            track[0] = run[0].TrackType;
-            track[1] = Units.Length(length);
-            var part = run[0].Part;
-            track[2] = part.Curve ? CurveLabel(part.Radius) : "Straight";
-        }
-
-        Section("Track");
-        DetailRows("##track", ["Type", "Length", "Curve"], track, width);
-
-        DrawJunctionDetails(width);
-    }
-
     private static void DetailRows(string id, string[] labels, string[] values, float width)
     {
         if (!ImGui.BeginTable(id, 2, ImGuiTableFlags.SizingFixedFit, new float2(width, 0f)))
             return;
-        ImGui.TableSetupColumn("label", ImGuiTableColumnFlags.WidthFixed, S(70f));
+        ImGui.TableSetupColumn("label", ImGuiTableColumnFlags.WidthFixed, S(80f));
         ImGui.TableSetupColumn("value", ImGuiTableColumnFlags.WidthStretch);
         for (var k = 0; k < labels.Length; k++)
         {

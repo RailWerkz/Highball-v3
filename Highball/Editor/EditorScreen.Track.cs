@@ -122,10 +122,6 @@ public sealed partial class EditorScreen
                 }
                 break;
 
-            case TrackPage.Edit:
-                DrawNodeDetails(width);
-                break;
-
             case TrackPage.Junctions:
                 DrawJunctionsPage(width);
                 break;

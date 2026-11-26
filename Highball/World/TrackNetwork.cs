@@ -121,6 +121,10 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     private TrackChange? _change;
 
     public IReadOnlyDictionary<int, TrackNode> Nodes => _nodes;
+
+    /// Counts every change to what's held (segments and junctions in and out, nodes moved), for what's made from it to know when to
+    /// be made again.
+    public int Version { get; private set; }
     public IReadOnlyDictionary<int, TrackSegment> Segments => _segments;
 
     /// The segments in each tile taken in.
@@ -468,6 +472,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         if (_change is { } change)
             change.Moved[node] = (change.Moved.TryGetValue(node, out var known) ? known.Before : (node.X, node.Y, node.Z), (x, y, z));
         (node.X, node.Y, node.Z) = (x, y, z);
+        Version++;
     }
 
     /// Parts one after another laid as segments of a kind of track: each split where it crosses a tile's edge (a tile-edge node
@@ -554,6 +559,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 
     private void Attach(TrackSegment segment)
     {
+        Version++;
         _segments[segment.Id] = segment;
         if (!_tileSegments.TryGetValue(segment.Tile, out var inTile))
             _tileSegments[segment.Tile] = inTile = [];
@@ -564,6 +570,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 
     private void Detach(TrackSegment segment)
     {
+        Version++;
         _segments.Remove(segment.Id);
         if (_tileSegments.TryGetValue(segment.Tile, out var inTile))
             inTile.Remove(segment);

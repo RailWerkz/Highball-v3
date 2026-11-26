@@ -1,5 +1,4 @@
-﻿using System.Globalization;
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using Highball.World;
 using static Highball.World.TrackNetwork;
 using RailWerkz.UI;
@@ -392,26 +391,12 @@ public sealed partial class EditorScreen
         Centre = (part.Centre.X + by.X, part.Centre.Z + by.Z),
     };
 
-    // --- Details. ---
+    // --- Controls. ---
 
-    /// The selected junction's details on the Edit page: its id, kind, size and tile; its number and hand (which lay it again, where it
-    /// can be), its stand and the route it's set to. The rows and choices are there with none selected, empty and off.
-    private void DrawJunctionDetails(float width)
+    /// A junction's controls, in the Inspector: its number and hand (which lay it again, where it can be), its branch, its stand and
+    /// the route it's set to.
+    private void DrawJunctionControls(TrackJunction? junction, float width)
     {
-        var c = CultureInfo.InvariantCulture;
-        var junction = JunctionKept() ? _selectedJunction : null;
-        var rows = new string[4];
-        if (junction is not null)
-        {
-            rows[0] = junction.Id.ToString(c);
-            rows[1] = Junctions.First(j => j.Kind == junction.Kind).Name;
-            rows[2] = junction.Kind == JunctionKind.Diamond ? string.Create(c, $"{junction.Angle:0.#}°") : $"No. {junction.Number}";
-            rows[3] = TileFiles.NameOf(junction.Tile);
-        }
-
-        Section("Junction");
-        DetailRows("##junction", ["Id", "Kind", "Size", "Tile"], rows, width);
-
         var source = _terrain?.Source;
         var relayable = junction is not null && source is not null && _network.Relayable(junction);
         var gap = S(4f);
