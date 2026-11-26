@@ -144,6 +144,9 @@ public sealed partial class EditorScreen
                         _trackSide = side;
                 }
 
+                // (How far apart: the turnout's spacing, one setting for both.)
+                ImGui.Dummy(new float2(0f, S(2f)));
+                SpacingSlider("##tracks", ref _turnoutSpacing, several && _trackCount > 1, width);
                 ImGui.EndDisabled();
                 ImGui.EndDisabled();
 
@@ -655,11 +658,17 @@ public sealed partial class EditorScreen
         ImGui.EndDisabled();
 
         ImGui.Dummy(new float2(0f, S(2f)));
+        SpacingSlider(id, ref spacing, enabled && parallel, width);
+        return parallelOut;
+    }
+
+    /// How far apart tracks side by side are: a slider from MinSpacing to MaxSpacing, to the whole foot (or the tenth of a metre).
+    private static void SpacingSlider(string id, ref float spacing, bool enabled, float width)
+    {
         Slider($"{id}spacing", "Spacing", ref spacing, (float)JunctionGeometry.MinSpacing, (float)JunctionGeometry.MaxSpacing, width, "",
-            enabled && parallel, v => RailWerkz.Core.Settings.Units.Length(v));
+            enabled, v => RailWerkz.Core.Settings.Units.Length(v));
         var step = RailWerkz.Core.Settings.Units.Imperial ? RailWerkz.Core.Settings.Units.MetresPerFoot : 0.1;
         spacing = (float)Math.Clamp(Math.Round(spacing / step) * step, JunctionGeometry.MinSpacing, JunctionGeometry.MaxSpacing);
-        return parallelOut;
     }
 
     /// A junction drawn as a plan of its track in a box (screen pixels, so angles come out true): a turnout's straight with its branch
