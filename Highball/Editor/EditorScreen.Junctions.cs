@@ -403,7 +403,7 @@ public sealed partial class EditorScreen
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(0f, S(6f)));
 
-        Section("Number");
+        Heading("Number");
         ImGui.BeginDisabled(!relayable);
         var numbers = JunctionGeometry.Numbers;
         var each = new float2((width - gap * (numbers.Length - 1)) / numbers.Length, 0f);
@@ -418,7 +418,7 @@ public sealed partial class EditorScreen
         ImGui.EndDisabled();
 
         var half = new float2((width - gap) * 0.5f, 0f);
-        Section("Hand");
+        Heading("Hand");
         ImGui.BeginDisabled(!relayable || junction!.Kind is not (JunctionKind.Turnout or JunctionKind.Crossover));
         foreach (var hand in (ReadOnlySpan<Hand>)[Hand.Left, Hand.Right])
         {
@@ -436,13 +436,13 @@ public sealed partial class EditorScreen
         var turnout = relayable && junction!.Kind == JunctionKind.Turnout;
         if (!_spacingHeld)
             _editSpacing = (float)(junction is { Spacing: > 0.0 } ? junction.Spacing : _turnoutSpacing);
-        var parallel = BranchRows("##junction", turnout, turnout && junction!.Spacing > 0.0, ref _editSpacing, width);
+        var parallel = BranchRows("##junction", Heading, turnout, turnout && junction!.Spacing > 0.0, ref _editSpacing, width);
         (_spacingHeld, var released) = (ImGui.IsItemActive(), ImGui.IsItemDeactivated());
         var wanted = parallel ? _editSpacing : 0.0;
         if (turnout && (parallel != junction!.Spacing > 0.0 || released) && Math.Abs(wanted - junction.Spacing) > 1e-4)
             Relay(source!, junction, junction.Number, junction.Hand, wanted, 0.0);
 
-        Section("Stand");
+        Heading("Stand");
         var standing = junction is not null && junction.Kind != JunctionKind.Diamond;
         ImGui.BeginDisabled(!standing);
         foreach (var hand in (ReadOnlySpan<Hand>)[Hand.Left, Hand.Right])
@@ -455,7 +455,7 @@ public sealed partial class EditorScreen
 
         ImGui.EndDisabled();
 
-        Section("Direction");
+        Heading("Direction");
         string[] routes = junction?.Kind switch
         {
             JunctionKind.Wye => ["Left", "Right"],

@@ -11,9 +11,9 @@ namespace Highball.Editor;
 
 /// The Outliner and the Inspector. The Outliner lists what's in the route round the camera (what's streamed in): each region, its
 /// track (as runs, node to node, not the pieces they're cut into) and its junctions, by name; a click selects one and takes the
-/// view to it. The Inspector shows what's selected, whatever selected it: its name and what it is, where it is (latitude and
-/// longitude, altitude, region, tile), what it's made of, and then what can be changed on it. With nothing selected its rows are
-/// there, empty.
+/// view to it. The Inspector shows what's selected, whatever selected it: its name, and what it is under it; its details; what can
+/// be changed on it; and its location (latitude and longitude, altitude, region, tile). With nothing selected, the location's
+/// rows are there, empty.
 public sealed partial class EditorScreen
 {
     /// A line of the Outliner: its label, the run or junction it's for, and where it is (the route's metres).
@@ -40,9 +40,9 @@ public sealed partial class EditorScreen
             return string.Create(c, $"{junction.Angle:0.#}°");
         var summary = $"No. {junction.Number}";
         if (junction.Kind is JunctionKind.Turnout or JunctionKind.Crossover)
-            summary += $" {junction.Hand.ToString().ToLowerInvariant()}";
+            summary += $" · {junction.Hand}";
         if (junction.Spacing > 0.0)
-            summary += $", parallel {Units.Length(junction.Spacing)}";
+            summary += $" · Parallel {Units.Length(junction.Spacing)}";
         return summary;
     }
 
@@ -85,20 +85,21 @@ public sealed partial class EditorScreen
         return $"{run[0].TrackType} · {Units.Length(run.Sum(s => s.Part.Length))} · {shape}";
     }
 
-    /// Where a place is, the route's metres: latitude and longitude, and the region and tile it's in.
-    private (string LatLon, string Region, string Tile) Place((double X, double Z) at)
+    /// Where a place is, the route's metres: its latitude, its longitude, and the region and tile it's in.
+    private (string Lat, string Lon, string Region, string Tile) Place((double X, double Z) at)
     {
         var c = CultureInfo.InvariantCulture;
         var (lat, lon) = Tiles.Inverse(at.X, -at.Z);
-        var latLon = string.Create(c, $"{Math.Abs(lat):0.00000}° {(lat >= 0 ? 'N' : 'S')}, {Math.Abs(lon):0.00000}° {(lon >= 0 ? 'E' : 'W')}");
         var region = _regions.At(at.X, -at.Z);
         var tile = Tiles.Under(at);
-        return (latLon, region == "" ? _regions.Nearest(at.X, -at.Z) : region, string.Create(c, $"{tile.I}, {tile.J}"));
+        return (string.Create(c, $"{Math.Abs(lat):0.00000}° {(lat >= 0 ? 'N' : 'S')}"), string.Create(c, $"{Math.Abs(lon):0.00000}° {(lon >= 0 ? 'E' : 'W')}"),
+            region == "" ? _regions.Nearest(at.X, -at.Z) : region, string.Create(c, $"{tile.I}, {tile.J}"));
     }
 
     // --- The Inspector. ---
 
-    /// The Inspector: what's selected (a node, a run, a junction), or its rows empty.
+    /// The Inspector: what's selected (a node, a run, a junction): its name and, under it, what it is; its details; what can be
+    /// changed on it; where it is. With nothing selected, where it'd be, empty.
     private void DrawInspector()
     {
         var width = ImGui.GetContentRegionAvail().X;
@@ -109,41 +110,67 @@ public sealed partial class EditorScreen
         else if (_selected is { } node && _network.Nodes.ContainsKey(node.Id))
             InspectNode(node, width);
         else
-        {
-            Header("", "");
-            WhereRows(null, null, width);
-        }
+            Location(null, null, width);
     }
 
-    /// The name, bright, and what it is under it.
-    private static void Header(string name, string what)
+    /// The name, large, and what it is under it, smaller and dim.
+    private static void Title(string name, string what)
     {
-        ImGui.TextColored(Text.Float4, name);
-        ImGui.TextColored(TextDim.Float4, what);
+        var list = ImGui.GetWindowDrawList();
+        var at = ImGui.GetCursorScreenPos() + new float2(0f, S(4f));
+        Canvas.Text(list, Bold, S(18f), at, Text, name);
+        Canvas.Text(list, Regular, S(13f), at + new float2(0f, S(25f)), TextDim, what);
+        ImGui.Dummy(new float2(0f, S(48f)));
     }
 
-    private void WhereRows((double X, double Z)? at, double? height, float width)
+    /// A heading over a group of rows: small capitals, faint, with room above.
+    private static void Heading(string title)
     {
-        var rows = new string[4];
-        if (at is { } p)
+        ImGui.Dummy(new float2(0f, S(10f)));
+        Canvas.Text(ImGui.GetWindowDrawList(), Bold, S(11f), ImGui.GetCursorScreenPos(), TextFaint, title.ToUpperInvariant());
+        ImGui.Dummy(new float2(0f, S(14f)));
+    }
+
+    /// Rows of a label (dim) and its value.
+    private static void Rows(string id, (string Label, string Value)[] rows, float width)
+    {
+        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new float2(0f, S(4f)));
+        if (ImGui.BeginTable(id, 2, ImGuiTableFlags.SizingFixedFit, new float2(width, 0f)))
         {
-            (rows[0], rows[2], rows[3]) = Place(p);
-            rows[1] = height is { } h ? Units.Altitude(h) : "";
+            ImGui.TableSetupColumn("label", ImGuiTableColumnFlags.WidthFixed, S(92f));
+            ImGui.TableSetupColumn("value", ImGuiTableColumnFlags.WidthStretch);
+            foreach (var (label, value) in rows)
+            {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextColored(TextDim.Float4, label);
+                ImGui.TableNextColumn();
+                ImGui.TextColored(Text.Float4, value);
+            }
+
+            ImGui.EndTable();
         }
 
-        Section("Where");
-        DetailRows("##where", ["Lat, lon", "Altitude", "Region", "Tile"], rows, width);
+        ImGui.PopStyleVar();
+    }
+
+    /// Where something is: its latitude and longitude, altitude, region and tile (empty, at none).
+    private void Location((double X, double Z)? at, double? height, float width)
+    {
+        var (lat, lon, region, tile) = at is { } p ? Place(p) : ("", "", "", "");
+        Heading("Location");
+        Rows("##location", [("Latitude", lat), ("Longitude", lon), ("Altitude", height is { } h ? Units.Altitude(h) : ""), ("Region", region), ("Tile", tile)], width);
     }
 
     private void InspectNode(TrackNode node, float width)
     {
         var at = _dragAxis != Axis.None && node == _selected ? _dragAt : (node.X, node.Z);
         var count = node.Segments.Count;
-        Header(NameOf(node), count switch { 0 => "Node", 1 => "Free end", 2 => "Node, track through", _ => $"Node, {count} tracks meet" });
-        WhereRows(at, node.Y, width);
-        Section("Node");
-        var leads = Runs(node).Select(r => EndName(r.End)).Distinct().ToList();
-        DetailRows("##node", ["Tracks", "Leads to"], [count.ToString(CultureInfo.InvariantCulture), string.Join(", ", leads)], width);
+        Title(NameOf(node), count switch { 0 => "No track", 1 => "Free end", 2 => "Track through", _ => $"{count} tracks meet" });
+        Heading("Details");
+        var leads = Runs(node).Select(r => EndName(r.End)).Distinct();
+        Rows("##node", [("Tracks", count.ToString(CultureInfo.InvariantCulture)), ("Leads to", string.Join(", ", leads))], width);
+        Location(at, node.Y, width);
     }
 
     private void InspectRun(List<TrackSegment> run, float width)
@@ -151,60 +178,43 @@ public sealed partial class EditorScreen
         var (_, a, b) = RunOf(run[0]);
         var length = run.Sum(s => s.Part.Length);
         var middle = run[run.Count / 2];
-        var mid = middle.Part.At(0.5);
-        Header($"{run[0].TrackType} track", $"{EndName(a)} to {EndName(b)}");
-        WhereRows(mid, (middle.From.Y + middle.To.Y) * 0.5, width);
         var rise = b.Y - a.Y;
-        Section("Track");
-        DetailRows("##track", ["Type", "Length", "Curvature", "Grade", "Rise", "From", "To"],
+        Title($"{run[0].TrackType} track", $"{EndName(a)} to {EndName(b)}");
+        Heading("Details");
+        Rows("##track",
         [
-            run[0].TrackType, Units.Length(length), CurvatureOf(run),
-            string.Create(CultureInfo.InvariantCulture, $"{Math.Abs(rise) / Math.Max(length, 1e-6) * 100.0:0.00} %"),
-            (rise >= 0 ? "+" : "-") + Units.Height(Math.Abs(rise)), EndName(a), EndName(b),
+            ("Length", Units.Length(length)), ("Curvature", CurvatureOf(run)),
+            ("Grade", string.Create(CultureInfo.InvariantCulture, $"{Math.Abs(rise) / Math.Max(length, 1e-6) * 100.0:0.00} %")),
+            ("Rise", (rise >= 0 ? "+" : "-") + Units.Height(Math.Abs(rise))), ("From", EndName(a)), ("To", EndName(b)),
         ], width);
+        Location(middle.Part.At(0.5), (middle.From.Y + middle.To.Y) * 0.5, width);
     }
 
+    /// A junction: its routes (or a diamond's angle and what it crosses), then its settings, then where it is.
     private void InspectJunction(TrackJunction junction, float width)
     {
-        var kind = Junctions.First(j => j.Kind == junction.Kind).Name;
-        Header(NameOf(junction), $"{kind}, {SummaryOf(junction)}");
-        var points = junction.Points.Length > 0 && _network.Nodes.TryGetValue(junction.Points[0], out var p) ? p : null;
-        var at = points is not null ? (points.X, points.Z) : junction.At;
-        WhereRows(at, points?.Y, width);
-
-        Section(kind);
+        Title(NameOf(junction), SummaryOf(junction));
+        Heading("Details");
         if (junction.Kind == JunctionKind.Diamond)
         {
             var crosses = junction.Crossing.Where(_network.Segments.ContainsKey).Select(id => _network.Segments[id].TrackType);
-            DetailRows("##junction", ["Angle", "Crosses"],
-                [string.Create(CultureInfo.InvariantCulture, $"{junction.Angle:0.#}°"), string.Join(" and ", crosses)], width);
-            return;
+            Rows("##junction", [("Angle", string.Create(CultureInfo.InvariantCulture, $"{junction.Angle:0.#}°")), ("Crosses", string.Join(" and ", crosses))], width);
+        }
+        else
+        {
+            // (Each route: how long, and its tightest curve.)
+            var names = RouteNames(junction.Kind);
+            var routes = _network.RoutesOf(junction);
+            Rows("##junction", [.. routes.Take(names.Length).Select((route, k) =>
+            {
+                var curves = route.Where(r => r.Curve).ToList();
+                return (names[k], Units.Length(route.Sum(r => r.Length)) + (curves.Count > 0 ? $", {CurveLabel(curves.Min(r => r.Radius))}" : ", straight"));
+            })], width);
+            DrawJunctionControls(junction, width);
         }
 
-        var names = RouteNames(junction.Kind);
-        var routes = _network.RoutesOf(junction);
-        var labels = new List<string> { "Number", "Branch", "Stand", "Direction" };
-        var values = new List<string>
-        {
-            $"No. {junction.Number}", junction.Spacing > 0.0 ? $"Parallel, {Units.Length(junction.Spacing)}" : "Angled",
-            junction.Stand.ToString(), junction.Set < names.Length ? names[junction.Set] : "",
-        };
-        if (junction.Kind is JunctionKind.Turnout or JunctionKind.Crossover)
-        {
-            labels.Insert(1, "Hand");
-            values.Insert(1, junction.Hand.ToString());
-        }
-
-        // (Each route: how long, and its tightest curve.)
-        for (var k = 0; k < routes.Count && k < names.Length; k++)
-        {
-            var curves = routes[k].Where(r => r.Curve).ToList();
-            labels.Add(names[k]);
-            values.Add(Units.Length(routes[k].Sum(r => r.Length)) + (curves.Count > 0 ? $", {CurveLabel(curves.Min(r => r.Radius))}" : ", straight"));
-        }
-
-        DetailRows("##junction", [.. labels], [.. values], width);
-        DrawJunctionControls(junction, width);
+        var points = junction.Points.Length > 0 && _network.Nodes.TryGetValue(junction.Points[0], out var p) ? p : null;
+        Location(points is not null ? (points.X, points.Z) : junction.At, points?.Y, width);
     }
 
     /// What each route a junction can be set to is called.

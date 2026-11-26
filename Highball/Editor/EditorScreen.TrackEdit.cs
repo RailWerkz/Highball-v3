@@ -301,22 +301,4 @@ public sealed partial class EditorScreen
         draw.AddLine(from, to - d * head * 0.5f, shade, S(lit ? 4f : 3f));
         draw.AddTriangleFilled(to + d * head * 0.5f, to - d * head * 0.5f + side * half, to - d * head * 0.5f - side * half, shade);
     }
-
-    private static void DetailRows(string id, string[] labels, string[] values, float width)
-    {
-        if (!ImGui.BeginTable(id, 2, ImGuiTableFlags.SizingFixedFit, new float2(width, 0f)))
-            return;
-        ImGui.TableSetupColumn("label", ImGuiTableColumnFlags.WidthFixed, S(80f));
-        ImGui.TableSetupColumn("value", ImGuiTableColumnFlags.WidthStretch);
-        for (var k = 0; k < labels.Length; k++)
-        {
-            ImGui.TableNextRow();
-            ImGui.TableNextColumn();
-            ImGui.TextColored(TextDim.Float4, labels[k]);
-            ImGui.TableNextColumn();
-            ImGui.TextColored(Text.Float4, values[k] ?? "");
-        }
-
-        ImGui.EndTable();
-    }
 }

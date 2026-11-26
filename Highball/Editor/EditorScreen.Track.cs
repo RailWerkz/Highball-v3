@@ -31,6 +31,12 @@ public sealed partial class EditorScreen
 {
     private enum TrackPage { Lay, Junctions, Edit }
     private enum TrackMode { Straight, Curve, Parallel, Join }
+    private enum TrackSide { Left, Centre, Right }
+
+    /// How many tracks a straight or a curve lays side by side (the turnout's spacing apart), and which side of the line drawn they
+    /// go: the line the outermost track at Left or Right, the middle of them at Centre.
+    private int _trackCount = 1;
+    private TrackSide _trackSide = TrackSide.Left;
     private TrackPage _trackPage = TrackPage.Lay;
     private TrackMode _trackMode = TrackMode.Straight;
 
@@ -109,12 +115,37 @@ public sealed partial class EditorScreen
                     _trackMode = TrackMode.Parallel;
                 ImGui.EndDisabled();
                 ImGui.SameLine();
+                ImGui.BeginDisabled(Laying && _trackCount > 1);
                 if (Segment("Join", _trackMode == TrackMode.Join, quarter, Accent) && _trackMode != TrackMode.Join)
                     (_modeBeforeJoin, _trackMode) = (_trackMode, TrackMode.Join);
+                ImGui.EndDisabled();
 
-                // (How far beside the track Parallel starts, in the open; off for the rest.)
-                ImGui.Dummy(new float2(0f, S(2f)));
-                SpacingSlider("##parallel", ref _turnoutSpacing, _trackMode == TrackMode.Parallel && _parallelStart is null, width);
+                // (How many tracks side by side, and which side of the line drawn; for a straight or a curve.)
+                Section("Tracks");
+                var several = _trackMode is TrackMode.Straight or TrackMode.Curve;
+                ImGui.BeginDisabled(!several);
+                ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), S(8f)));
+                var eighth = new float2((width - S(28f)) / 8f, 0f);
+                for (var n = 1; n <= 8; n++)
+                {
+                    if (n > 1)
+                        ImGui.SameLine();
+                    if (Segment($"{n}##tracks", several && _trackCount == n, eighth, Accent))
+                        _trackCount = n;
+                }
+
+                ImGui.PopStyleVar();
+                ImGui.BeginDisabled(_trackCount == 1);
+                foreach (var side in (ReadOnlySpan<TrackSide>)[TrackSide.Left, TrackSide.Centre, TrackSide.Right])
+                {
+                    if (side != TrackSide.Left)
+                        ImGui.SameLine();
+                    if (Segment($"{side}##trackside", several && _trackCount > 1 && _trackSide == side, third, Accent))
+                        _trackSide = side;
+                }
+
+                ImGui.EndDisabled();
+                ImGui.EndDisabled();
 
                 Section("Track type");
                 ImGui.SetNextItemWidth(width);
@@ -328,19 +359,59 @@ public sealed partial class EditorScreen
 
     /// The line laid so far, finished: split at the tile edges it crosses and laid as segments, from the node it started at (if it
     /// did) to the node it finished at (if it did); then laying starts afresh.
+    /// Several tracks side by side: each its own, from and to any free end exactly where it starts and finishes.
     private void FinishLine(TerrainSource source)
     {
         if (_laying.Count > 0)
         {
-            var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
-            var to = _layingTo[^1] is { } t && IsFreeEnd(t) ? t : null;
             BeginChange();
-            LayChain(source, [.. _laying], from, to, _trackType);
+            if (_trackCount == 1)
+            {
+                var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
+                var to = _layingTo[^1] is { } t && IsFreeEnd(t) ? t : null;
+                LayChain(source, [.. _laying], from, to, _trackType);
+            }
+            else
+                foreach (var off in TrackOffsets())
+                    if (Beside(_laying, off) is { Count: > 0 } track)
+                        LayChain(source, track, FreeEndAt(track[0].From), FreeEndAt(track[^1].To), _trackType);
             EndChange();
         }
 
         ClearLine();
     }
+
+    /// How far to the left of the line drawn (minus: the right) each track's laid.
+    private IEnumerable<double> TrackOffsets()
+    {
+        for (var i = 0; i < _trackCount; i++)
+            yield return _turnoutSpacing * _trackSide switch
+            {
+                TrackSide.Left => i,
+                TrackSide.Right => -i,
+                _ => i - (_trackCount - 1) * 0.5,
+            };
+    }
+
+    /// Parts set beside themselves so far, as far as they go (a curve too tight for it ends it).
+    private static List<Part> Beside(List<Part> parts, double off)
+    {
+        if (off == 0.0)
+            return parts;
+        var beside = new List<Part>();
+        foreach (var part in parts)
+        {
+            if (part.Beside(off) is not { } moved)
+                break;
+            beside.Add(moved);
+        }
+
+        return beside;
+    }
+
+    /// The free end within a few centimetres of a place, if one is.
+    private TrackNode? FreeEndAt((double X, double Z) p) =>
+        _visibleNodes.FirstOrDefault(n => IsFreeEnd(n) && Math.Abs(n.X - p.X) + Math.Abs(n.Z - p.Z) < ParallelSnap);
 
     // --- Joining. ---
 
@@ -462,6 +533,7 @@ public sealed partial class EditorScreen
             return;
         foreach (var part in _laying)
             DrawPart(draw, source, part, origin, size, Rgba.White, S(3f));
+        DrawBeside(draw, source, _laying, origin, size);
         if (Project(Ground(source, start), origin, size) is { } first)
             draw.AddCircleFilled(first, S(4f), Rgba.White);
         foreach (var part in _laying)
@@ -472,6 +544,7 @@ public sealed partial class EditorScreen
             return;
         _preview = next;
         DrawPart(draw, source, next, origin, size, Rgba.White.WithAlpha(0.55f), S(2f));
+        DrawBeside(draw, source, [next], origin, size);
         if (next.Curve && Project(Ground(source, next.To), origin, size) is { } label)
         {
             var text = CurveLabel(next.Radius);
@@ -479,6 +552,17 @@ public sealed partial class EditorScreen
             Canvas.Text(draw, Mono, S(12f), at + new float2(1f, 1f), Rgba.Hex(0x000000, 0.6f), text);
             Canvas.Text(draw, Mono, S(12f), at, Rgba.White, text);
         }
+    }
+
+    /// The tracks laid beside the line drawn, as they'd be laid, faint.
+    private void DrawBeside(ImDrawListPtr draw, TerrainSource source, List<Part> parts, float2 origin, float2 size)
+    {
+        if (_trackCount == 1)
+            return;
+        foreach (var off in TrackOffsets())
+            if (off != 0.0)
+                foreach (var part in Beside(parts, off))
+                    DrawPart(draw, source, part, origin, size, Rgba.White.WithAlpha(0.55f), S(2f));
     }
 
     /// The Junctions page: a card with the junction chosen drawn as it'll be (its hand, and the angle its number or crossing makes,
@@ -549,18 +633,18 @@ public sealed partial class EditorScreen
 
         ImGui.EndDisabled();
         var turnout = _junction == JunctionKind.Turnout;
-        _turnoutParallel = BranchRows("##lay", turnout, turnout && _turnoutParallel, ref _turnoutSpacing, width);
+        _turnoutParallel = BranchRows("##lay", Section, turnout, turnout && _turnoutParallel, ref _turnoutSpacing, width);
         ImGui.PopStyleVar(2);
     }
 
     /// A turnout's branch: Angled or Parallel, then how far alongside, a slider (off unless parallel; to the whole foot, or the tenth
     /// of a metre); the whole off where it isn't a turnout's to choose. Whether it's parallel given back (as it was, if nothing's
     /// clicked). The slider's the last thing drawn, so it's the item asked after it.
-    private static bool BranchRows(string id, bool enabled, bool parallel, ref float spacing, float width)
+    private static bool BranchRows(string id, Action<string> heading, bool enabled, bool parallel, ref float spacing, float width)
     {
         var parallelOut = parallel;
         var gap = S(4f);
-        Section("Branch");
+        heading("Branch");
         ImGui.BeginDisabled(!enabled);
         var half = new float2((width - gap) * 0.5f, 0f);
         if (Segment($"Angled{id}", enabled && !parallel, half, Accent))
@@ -571,17 +655,11 @@ public sealed partial class EditorScreen
         ImGui.EndDisabled();
 
         ImGui.Dummy(new float2(0f, S(2f)));
-        SpacingSlider(id, ref spacing, enabled && parallel, width);
-        return parallelOut;
-    }
-
-    /// How far beside a track, a slider from MinSpacing to MaxSpacing to the whole foot (or the tenth of a metre).
-    private static void SpacingSlider(string id, ref float spacing, bool enabled, float width)
-    {
         Slider($"{id}spacing", "Spacing", ref spacing, (float)JunctionGeometry.MinSpacing, (float)JunctionGeometry.MaxSpacing, width, "",
-            enabled, v => RailWerkz.Core.Settings.Units.Length(v));
+            enabled && parallel, v => RailWerkz.Core.Settings.Units.Length(v));
         var step = RailWerkz.Core.Settings.Units.Imperial ? RailWerkz.Core.Settings.Units.MetresPerFoot : 0.1;
         spacing = (float)Math.Clamp(Math.Round(spacing / step) * step, JunctionGeometry.MinSpacing, JunctionGeometry.MaxSpacing);
+        return parallelOut;
     }
 
     /// A junction drawn as a plan of its track in a box (screen pixels, so angles come out true): a turnout's straight with its branch

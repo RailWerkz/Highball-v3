@@ -9,7 +9,8 @@ using static RailWerkz.UI.Style;
 namespace Highball.Editor;
 
 /// Laying beside track (the Lay page's Parallel). The first click starts it: at a free end, beside the track nearest it, as far from
-/// it as the end is; or in the open, beside the track nearest the pointer, as far as the spacing slider says, on the pointer's side.
+/// it as the end is; or in the open, beside the track nearest the pointer, as far as a parallel turnout's set to (the Junctions
+/// page's spacing), on the pointer's side.
 /// Then the line follows that track to beside where the pointer is, either way along it, on through its curves (round the same
 /// centres), tile edges, joints and a junction's straight on; a free end on the line (where the pointer is) finishes it there. The
 /// second click lays it, as one change; Delete or Backspace lets the start go.
