@@ -124,7 +124,8 @@ public static class TrackGeometry
     }
 
     /// Two arcs from one place and way to another place and way, meeting smoothly half way (equal tangent lengths); either is a straight
-    /// where it would be too gentle to tell.
+    /// where it would be too gentle to tell. Where both are gentler than a twentieth of a degree (shown as 0°), one straight from place
+    /// to place instead.
     public static List<TrackPart> Biarc((double X, double Z) p1, (double X, double Z) t1, (double X, double Z) p2, (double X, double Z) t2)
     {
         var (vx, vz) = (p2.X - p1.X, p2.Z - p1.Z);
@@ -144,7 +145,8 @@ public static class TrackGeometry
         var middle = ((p1.X + d * t1.X + p2.X - d * t2.X) * 0.5, (p1.Z + d * t1.Z + p2.Z - d * t2.Z) * 0.5);
         var first = ArcTo(p1, t1, middle);
         var second = ArcTo(p2, (-t2.X, -t2.Z), middle).Reversed();
-        return [first, second];
+        static bool Flat(TrackPart part) => !part.Curve || DegreesOf(part.Radius) < 0.05;
+        return Flat(first) && Flat(second) ? [TrackPart.Straight(p1, p2)] : [first, second];
     }
 
     /// The arc leaving a place along a way and passing through a point (or the straight to it, if it's straight ahead), any radius.
