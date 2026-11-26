@@ -83,7 +83,7 @@ public sealed partial class EditorScreen : Screen
     {
         UseEditor(true);
         _regions = Regions.Load(TileFiles.RouteFolder);
-        LoadTrack();
+        OpenTrack();
         _downloaded = TileFiles.Downloaded();
         (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
         LoadView();
@@ -97,7 +97,7 @@ public sealed partial class EditorScreen : Screen
         DisposeWorld();
         try
         {
-            _trackSaving.Wait();
+            _trackIo.Wait();
         }
         catch (AggregateException)
         {

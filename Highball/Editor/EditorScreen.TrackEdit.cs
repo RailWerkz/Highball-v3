@@ -284,7 +284,7 @@ public sealed partial class EditorScreen
     {
         TrackNode? best = null;
         var bestDistance = S(EndPickPixels) * S(EndPickPixels);
-        foreach (var node in _nodes.Values)
+        foreach (var node in _visibleNodes)
         {
             if (node.Made || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
                 continue;
@@ -302,9 +302,9 @@ public sealed partial class EditorScreen
     {
         TrackSegment? best = null;
         var bestDistance = S(RunPickPixels);
-        foreach (var segment in _segments.Values)
+        foreach (var segment in _visibleSegments)
         {
-            var steps = Math.Clamp((int)Math.Ceiling(segment.Part.Length / 4.0), 1, 2000);
+            var steps = Steps(source, segment.Part);
             float2? last = null;
             for (var k = 0; k <= steps; k++)
             {
@@ -369,7 +369,7 @@ public sealed partial class EditorScreen
                 foreach (var part in parts)
                     DrawPart(draw, source, part, origin, size, Rgba.White, S(4f));
 
-        foreach (var node in _nodes.Values)
+        foreach (var node in _visibleNodes)
         {
             if (node.Made || node == _selected)
                 continue;

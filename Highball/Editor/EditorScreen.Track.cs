@@ -463,7 +463,7 @@ public sealed partial class EditorScreen
     {
         TrackNode? best = null;
         var bestDistance = S(EndPickPixels) * S(EndPickPixels);
-        foreach (var node in _nodes.Values)
+        foreach (var node in _visibleNodes)
         {
             if (!IsFreeEnd(node) || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
                 continue;
@@ -621,7 +621,7 @@ public sealed partial class EditorScreen
         var lit = new HashSet<TrackSegment>();
         foreach (var end in _joinEnds)
             lit.UnionWith(Connected(end));
-        foreach (var segment in _segments.Values)
+        foreach (var segment in _visibleSegments)
         {
             if (_dragHidden.Contains(segment))
                 continue;
@@ -630,7 +630,7 @@ public sealed partial class EditorScreen
         }
 
         var editing = _tool == Tool.Track && _trackPage == TrackPage.Edit;
-        foreach (var node in _nodes.Values)
+        foreach (var node in _visibleNodes)
         {
             if ((_dragHidden.Count > 0 && node.Segments.All(_dragHidden.Contains)) || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
                 continue;
@@ -651,7 +651,7 @@ public sealed partial class EditorScreen
         {
             // (Every free end marked, to snap to or pick; the one under the pointer bigger; the ones picked to join filled.)
             var hovered = EndUnderPointer(ImGui.GetIO().MousePos, source, origin, size);
-            foreach (var node in _nodes.Values)
+            foreach (var node in _visibleNodes)
             {
                 if (!IsFreeEnd(node) || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
                     continue;
@@ -865,10 +865,19 @@ public sealed partial class EditorScreen
         return (x, source.HeightAt(x, z) + 0.3, z);
     }
 
+    /// How many pieces a part's drawn (and picked) in: a few metres each near the camera, longer further off (a hundredth of the way
+    /// to it), so far track costs little.
+    private int Steps(TerrainSource source, Part part)
+    {
+        var (x, z) = FromRoute(source, part.At(0.5));
+        var away = Math.Sqrt((x - _camera.X) * (x - _camera.X) + (z - _camera.Z) * (z - _camera.Z));
+        return Math.Clamp((int)Math.Ceiling(part.Length / Math.Max(4.0, away * 0.01)), 1, 2000);
+    }
+
     /// A part drawn on the ground in pieces of a few metres, so it lies over the hills between its ends.
     private void DrawPart(ImDrawListPtr draw, TerrainSource source, Part part, float2 origin, float2 size, Rgba color, float thickness)
     {
-        var steps = Math.Clamp((int)Math.Ceiling(part.Length / 4.0), 1, 2000);
+        var steps = Steps(source, part);
         float2? last = null;
         for (var k = 0; k <= steps; k++)
         {

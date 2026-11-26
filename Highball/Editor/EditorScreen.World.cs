@@ -144,15 +144,18 @@ public sealed partial class EditorScreen
         }
 
         Fly(origin, size, terrain.Source);
-        var mouse = ImGui.GetIO().MousePos;
-        TrackInput(!Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y);
-        _lighting!.Apply();
-
         // (How far the world reaches, past however high the camera is: wholly faded into the haze there, and nothing drawn past it.)
         var above = Math.Max(0.0, _camera.Y - terrain.Source.HeightAt(_camera.X, _camera.Z));
         _viewLimit = RailWerkz.Core.Settings.Settings.Current.ViewDistance + above;
         _renderer!.Sky.SetViewLimit((float)_viewLimit);
         terrain.ViewLimit = _viewLimit;
+
+        // (The track near the camera read in, and what's on screen of it found, before it's drawn or picked.)
+        var mouse = ImGui.GetIO().MousePos;
+        StreamTrack(terrain.Source);
+        CollectVisible(terrain.Source, size);
+        TrackInput(!Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y);
+        _lighting!.Apply();
         terrain.DetailFactor = Quality.TerrainDetail;
         terrain.Update(_camera.X, _camera.Y, _camera.Z);
     }
