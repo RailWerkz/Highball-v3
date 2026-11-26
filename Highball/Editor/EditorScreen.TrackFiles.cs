@@ -39,6 +39,12 @@ public sealed partial class EditorScreen
             Node(node);
         if (_selectedRun is { } run)
             held.UnionWith(run.Select(s => s.Tile));
+        if (_selectedJunction is { } junction)
+        {
+            held.Add(junction.Tile);
+            held.UnionWith(junction.Legs.Concat(junction.Crossing).Where(_network.Segments.ContainsKey).Select(id => _network.Segments[id].Tile));
+        }
+
         return held;
     }
 
@@ -69,7 +75,11 @@ public sealed partial class EditorScreen
     {
         _visibleSegments.Clear();
         _visibleNodes.Clear();
+        _visibleJunctions.Clear();
         _nodeScreen.Clear();
+        foreach (var (tile, junctions) in _network.TileJunctions)
+            if (junctions.Count > 0 && TileInView(tile, source, size))
+                _visibleJunctions.AddRange(junctions.Values);
         foreach (var (tile, segments) in _network.TileSegments)
         {
             if (segments.Count == 0 || !TileInView(tile, source, size))

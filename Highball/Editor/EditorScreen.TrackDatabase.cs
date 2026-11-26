@@ -49,11 +49,7 @@ public sealed partial class EditorScreen
 
     /// Parts laid as segments (TrackNetwork.LayChain), new nodes at the height of the ground.
     private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null) =>
-        _network.LayChain((x, z) =>
-        {
-            var (wx, wz) = FromRoute(source, (x, z));
-            return source.HeightAt(wx, wz);
-        }, parts, from, to, trackType, inner);
+        _network.LayChain(HeightAt(source), parts, from, to, trackType, inner);
 
     /// The last step undone (with a line being laid, its last point taken off instead).
     private void Undo()
@@ -105,6 +101,9 @@ public sealed partial class EditorScreen
             _selected = null;
         if (_selectedRun is { } run && run.Any(s => !_network.Segments.ContainsKey(s.Id)))
             _selectedRun = null;
+        _sliding = false;
+        if (!JunctionKept())
+            _selectedJunction = null;
     }
 
     /// Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes (not while typing).

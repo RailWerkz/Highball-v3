@@ -32,20 +32,23 @@ public sealed class TrackSegment
     public Tile Tile;
 }
 
-/// A change made to the track, as one step to undo or redo: the segments and nodes it added and took away, and the nodes it moved
-/// (from where, to where).
+/// A change made to the track, as one step to undo or redo: the segments, nodes and junctions it added and took away, and the nodes
+/// it moved (from where, to where).
 public sealed class TrackChange
 {
     public readonly List<TrackSegment> Added = [], Removed = [];
     public readonly List<TrackNode> AddedNodes = [], RemovedNodes = [];
+    public readonly List<TrackJunction> AddedJunctions = [], RemovedJunctions = [];
     public readonly Dictionary<TrackNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
 
-    public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Moved.Count == 0;
+    public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Moved.Count == 0 &&
+                         AddedJunctions.Count == 0 && RemovedJunctions.Count == 0;
 
-    /// The tiles whose files it touches: where its segments are, and where the segments of the nodes it moved are.
+    /// The tiles whose files it touches: where its segments and junctions are, and where the segments of the nodes it moved are.
     public HashSet<Tile> Tiles()
     {
         var tiles = new HashSet<Tile>(Added.Concat(Removed).Select(s => s.Tile));
+        tiles.UnionWith(AddedJunctions.Concat(RemovedJunctions).Select(j => j.Tile));
         foreach (var node in Moved.Keys)
             tiles.UnionWith(node.Segments.Select(s => s.Tile));
         return tiles;
@@ -57,7 +60,8 @@ public sealed class TrackChange
 ///
 /// Its files go a tile at a time: each tile with track has its own file in its region's Track folder, named as the tile is
 /// (Tile_+IIII_+JJJJ.xml), holding the segments in that tile and the nodes they run between (a node on a tile's edge in both tiles'
-/// files); the next free ids are kept for the whole route in TrackIds.xml, so a tile can be read without the rest. Open finds which
+/// files); its junctions (TrackJunction) the same, in its region's Junctions folder, each under the tile its points are in; the next
+/// free ids are kept for the whole route in TrackIds.xml, so a tile can be read without the rest. Open finds which
 /// tiles have a file (their names only); Stream reads the tiles near a place in the background (on the world's tile streamer, ordered
 /// with the terrain, once it's given one; until then one after another) and lets go of tiles well behind it, unless something still
 /// holds them or they're still being written; a change saves just the tiles it touched, after reading any of them not read yet, so
@@ -73,26 +77,32 @@ public sealed class TrackChange
 ///       <Segment Id="2" From="2" To="3" TrackType="Main" MidPoint="1834931.604 512244.770" />   (a curve: through its middle)
 ///     </TrackDatabase.Segments>
 ///   </TrackDatabase>
+///
+///   <Junctions Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
+///     <Junction Id="1" Kind="Turnout" Points="41" Legs="72 73" Number="10" Hand="Left" Stand="Right" />
+///     <Junction Id="2" Kind="Crossover" Points="41 57" Legs="80 81 82" Number="10" Hand="Right" Stand="Left" Set="1" />
+///     <Junction Id="3" Kind="Diamond" Crossing="80 95" At="1834512.204 512334.870" Angle="45.00" />
+///   </Junctions>
 public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 {
-    private const string TrackFolderName = "Track", TrackIdsFileName = "TrackIds.xml";
+    private const string TrackFolderName = "Track", JunctionFolderName = "Junctions", TrackIdsFileName = "TrackIds.xml";
 
     /// The tile streamer's band for track: with the guides, after the terrain's coarse heights.
     public const int Band = 2;
 
     /// What a tile's file holds, read.
     private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind)> Nodes,
-        List<(int Id, int From, int To, (double X, double Z)? Mid, string Type)> Segments);
+        List<(int Id, int From, int To, (double X, double Z)? Mid, string Type)> Segments, List<TrackJunction> Junctions);
 
     private readonly Dictionary<int, TrackNode> _nodes = [];
     private readonly Dictionary<int, TrackSegment> _segments = [];
     private readonly Dictionary<Tile, HashSet<TrackSegment>> _tileSegments = [];
-    private int _nextNodeId = 1, _nextSegmentId = 1;
+    private int _nextNodeId = 1, _nextSegmentId = 1, _nextJunctionId = 1;
 
-    /// The tiles taken in; every tile with a file (and the file); tiles whose file couldn't be read (never written, so it isn't lost);
-    /// tiles being read, and those read.
+    /// The tiles taken in; every tile with a track file (and the file), and with a junctions file; tiles whose files couldn't be read
+    /// (never written, so they aren't lost); tiles being read, and those read.
     private readonly HashSet<Tile> _loadedTiles = [];
-    private readonly Dictionary<Tile, string> _files = [];
+    private readonly Dictionary<Tile, string> _files = [], _junctionFiles = [];
     private readonly HashSet<Tile> _unreadable = [];
     private readonly HashSet<Tile> _loading = [];
     private readonly ConcurrentQueue<(Tile Tile, TileTrack? Read)> _read = new();
@@ -128,19 +138,21 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     public void Open()
     {
         foreach (var region in regions.Names)
-        {
-            var folder = Path.Combine(routeFolder, regions.FolderOf(region), TrackFolderName);
-            if (!Directory.Exists(folder))
-                continue;
-            foreach (var file in Directory.EnumerateFiles(folder, "Tile_*.xml"))
-                if (TileOfName(Path.GetFileNameWithoutExtension(file)) is { } tile)
-                    _files[tile] = file;
-        }
+            foreach (var (name, files) in (ReadOnlySpan<(string, Dictionary<Tile, string>)>)[(TrackFolderName, _files), (JunctionFolderName, _junctionFiles)])
+            {
+                var folder = Path.Combine(routeFolder, regions.FolderOf(region), name);
+                if (!Directory.Exists(folder))
+                    continue;
+                foreach (var file in Directory.EnumerateFiles(folder, "Tile_*.xml"))
+                    if (TileOfName(Path.GetFileNameWithoutExtension(file)) is { } tile)
+                        files[tile] = file;
+            }
 
         if (File.Exists(IdsFile))
         {
             var root = XDocument.Load(IdsFile).Root!;
             (_nextNodeId, _nextSegmentId) = ((int)root.Attribute("NextNode")!, (int)root.Attribute("NextSegment")!);
+            _nextJunctionId = (int?)root.Attribute("NextJunction") ?? 1;
         }
     }
 
@@ -174,14 +186,15 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             for (var di = -reach; di <= reach; di++)
             {
                 var tile = new Tile(centre.I + di, centre.J + dj);
-                if (!_files.TryGetValue(tile, out var file) || IsLoaded(tile) || _loading.Contains(tile) || _unreadable.Contains(tile))
+                if (IsLoaded(tile) || _loading.Contains(tile) || _unreadable.Contains(tile))
                     continue;
                 _loading.Add(tile);
+                var (file, junctionFile) = (_files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile));
                 void Read()
                 {
                     try
                     {
-                        _read.Enqueue((tile, ReadTile(file)));
+                        _read.Enqueue((tile, ReadTile(tile, file, junctionFile)));
                     }
                     catch (Exception)
                     {
@@ -217,7 +230,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
     }
 
-    private bool IsLoaded(Tile tile) => _loadedTiles.Contains(tile) || !_files.ContainsKey(tile);
+    private bool IsLoaded(Tile tile) => _loadedTiles.Contains(tile) || (!_files.ContainsKey(tile) && !_junctionFiles.ContainsKey(tile));
 
     private static Tile? TileOfName(string name)
     {
@@ -236,14 +249,14 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         return _tileRegions[tile] = regions.OfTile(tile);
     }
 
-    private string FileOf(Tile tile) =>
-        Path.Combine(routeFolder, regions.FolderOf(RegionOf(tile)), TrackFolderName, TileFiles.NameOf(tile) + ".xml");
+    private string FileOf(Tile tile, string folder = TrackFolderName) =>
+        Path.Combine(routeFolder, regions.FolderOf(RegionOf(tile)), folder, TileFiles.NameOf(tile) + ".xml");
 
-    /// A tile's file read. Positions to the route's metres (x east, z south).
-    private static TileTrack ReadTile(string file)
+    /// A tile's files read (its track, its junctions, either it has). Positions to the route's metres (x east, z south).
+    private static TileTrack ReadTile(Tile tile, string? file, string? junctionFile)
     {
         var c = CultureInfo.InvariantCulture;
-        var root = XDocument.Load(file).Root!;
+        var root = file is null ? new XElement("TrackDatabase") : XDocument.Load(file).Root!;
         var nodes = new List<(int, double, double, double, NodeKind)>();
         foreach (var e in root.Element("TrackDatabase.Nodes")?.Elements("Node") ?? [])
         {
@@ -265,7 +278,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             segments.Add(((int)e.Attribute("Id")!, (int)e.Attribute("From")!, (int)e.Attribute("To")!, mid, (string?)e.Attribute("TrackType") ?? "Main"));
         }
 
-        return new TileTrack(nodes, segments);
+        return new TileTrack(nodes, segments, junctionFile is null ? [] : ReadJunctions(tile, junctionFile));
     }
 
     /// A tile's file, read, taken in: its nodes (one node however many tiles' files it's in) and segments.
@@ -281,6 +294,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 var part = s.Mid is { } m ? TrackPart.Through((from.X, from.Z), m, (to.X, to.Z)) : TrackPart.Straight((from.X, from.Z), (to.X, to.Z));
                 Attach(new TrackSegment { Id = s.Id, From = from, To = to, Part = part, TrackType = s.Type, Tile = tile });
             }
+        foreach (var junction in read.Junctions)
+            if (!_junctions.ContainsKey(junction.Id))
+                AttachJunction(junction);
     }
 
     /// A tile read now, if it has a file and isn't yet (after what's being read and written before it): before a change saves it.
@@ -291,7 +307,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         Flush();
         try
         {
-            TakeIn(tile, ReadTile(_files[tile]));
+            TakeIn(tile, ReadTile(tile, _files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile)));
         }
         catch (Exception)
         {
@@ -299,9 +315,13 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
     }
 
-    /// A tile let go: its segments, and any node left with none.
+    /// A tile let go: its junctions, its segments, and any node left with none.
     private void LetGo(Tile tile)
     {
+        if (_tileJunctions.TryGetValue(tile, out var junctions))
+            foreach (var junction in junctions.Values.ToList())
+                DetachJunction(junction);
+        _tileJunctions.Remove(tile);
         if (_tileSegments.TryGetValue(tile, out var segments))
             foreach (var segment in segments.ToList())
             {
@@ -324,9 +344,13 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         foreach (var tile in list)
             EnsureLoaded(tile);
         foreach (var tile in list)
+        {
             SaveTile(tile);
+            SaveJunctions(tile);
+        }
+
         Write(IdsFile, string.Create(CultureInfo.InvariantCulture,
-            $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<TrackIds NextNode=\"{_nextNodeId}\" NextSegment=\"{_nextSegmentId}\" />\r\n"));
+            $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<TrackIds NextNode=\"{_nextNodeId}\" NextSegment=\"{_nextSegmentId}\" NextJunction=\"{_nextJunctionId}\" />\r\n"));
     }
 
     /// A tile's file written again with the segments in it and their nodes, in the background.
@@ -336,6 +360,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             return;
         var c = CultureInfo.InvariantCulture;
         var segments = (_tileSegments.TryGetValue(tile, out var set) ? set : []).OrderBy(s => s.Id).ToList();
+        if (segments.Count == 0 && !_files.ContainsKey(tile))
+            return;
         var nodes = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Distinct().OrderBy(n => n.Id).ToList();
         var text = new StringBuilder();
         text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
@@ -391,12 +417,22 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// The change finished and the tiles it touched saved; the change, or null if it changed nothing.
     public TrackChange? End()
     {
+        if (_change is { } making)
+            CheckJunctions(making);
         var change = _change;
         _change = null;
         if (change is null || change.Empty)
             return null;
         SaveTiles(change.Tiles());
         return change;
+    }
+
+    /// The change being made given up: all of it put back as it was, nothing saved.
+    public void Abandon()
+    {
+        if (_change is { } change)
+            Revert(change);
+        _change = null;
     }
 
     public TrackNode NewNode(double x, double y, double z)
@@ -436,9 +472,10 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 
     /// Parts one after another laid as segments of a kind of track: each split where it crosses a tile's edge (a tile-edge node
     /// there), from a node (or a new one where the first starts), through a new node between each, to a node (or a new one where the
-    /// last ends), new nodes at the height given. Where a part's marked inner, the node after it is a joint.
-    public void LayChain(Func<double, double, double> heightAt, List<TrackPart> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null)
+    /// last ends), new nodes at the height given. Where a part's marked inner, the node after it is a joint. The segments laid, in order.
+    public List<TrackSegment> LayChain(Func<double, double, double> heightAt, List<TrackPart> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null)
     {
+        var laid = new List<TrackSegment>();
         var pieces = new List<(TrackPart Part, NodeKind After)>();
         for (var i = 0; i < parts.Count; i++)
         {
@@ -449,7 +486,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
 
         if (pieces.Count == 0)
-            return;
+            return laid;
         TrackNode Make((double X, double Z) p) => NewNode(p.X, heightAt(p.X, p.Z), p.Z);
         var at = from ?? Make(pieces[0].Part.From);
         for (var k = 0; k < pieces.Count; k++)
@@ -460,14 +497,27 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 next.Kind = pieces[k].After;
             // (The ends exactly on the nodes.)
             part = part.Curve ? part with { From = (at.X, at.Z), To = (next.X, next.Z) } : TrackPart.Straight((at.X, at.Z), (next.X, next.Z));
-            AddSegment(new TrackSegment { Id = _nextSegmentId++, From = at, To = next, Part = part, TrackType = trackType, Tile = Tiles.Under(part.At(0.5)) });
+            var segment = new TrackSegment { Id = _nextSegmentId++, From = at, To = next, Part = part, TrackType = trackType, Tile = Tiles.Under(part.At(0.5)) };
+            AddSegment(segment);
+            laid.Add(segment);
             at = next;
         }
+
+        return laid;
     }
 
     /// A change undone, and the tiles it touched saved.
     public void Undo(TrackChange change)
     {
+        Revert(change);
+        SaveTiles(change.Tiles());
+    }
+
+    /// A change put back as it was.
+    private void Revert(TrackChange change)
+    {
+        foreach (var junction in change.AddedJunctions)
+            DetachJunction(junction);
         foreach (var (node, (before, _)) in change.Moved)
             (node.X, node.Y, node.Z) = before;
         foreach (var segment in change.Added)
@@ -478,7 +528,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             _nodes[node.Id] = node;
         foreach (var segment in change.Removed)
             Attach(segment);
-        SaveTiles(change.Tiles());
+        foreach (var junction in change.RemovedJunctions)
+            AttachJunction(junction);
     }
 
     /// A change undone made again, and the tiles it touched saved.
@@ -494,6 +545,10 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             Attach(segment);
         foreach (var (node, (_, after)) in change.Moved)
             (node.X, node.Y, node.Z) = after;
+        foreach (var junction in change.RemovedJunctions)
+            DetachJunction(junction);
+        foreach (var junction in change.AddedJunctions)
+            AttachJunction(junction);
         SaveTiles(change.Tiles());
     }
 

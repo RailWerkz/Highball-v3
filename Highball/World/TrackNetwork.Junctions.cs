@@ -1,0 +1,611 @@
+﻿using System.Globalization;
+using System.Text;
+using System.Xml.Linq;
+using static Highball.World.JunctionGeometry;
+
+namespace Highball.World;
+
+/// The route's junctions (TrackJunction), kept with its track: streamed, saved and undone with it, a tile's junctions in their own
+/// file. Placing one (Place, from a plan worked out on the track: PlanTurnout, PlanWye, PlanCrossover, PlanDiamond) splits the
+/// straights its points go on and lays its legs; taking one away (TakeAway) takes its legs up and makes the straights at its points
+/// one again. A junction goes, as part of the change, when a change leaves it not whole (Whole).
+public sealed partial class TrackNetwork
+{
+    private readonly Dictionary<int, TrackJunction> _junctions = [];
+    private readonly Dictionary<Tile, Dictionary<int, TrackJunction>> _tileJunctions = [];
+
+    /// The junction each node is the points of; the junctions made of each segment (their legs, or crossing there).
+    private readonly Dictionary<int, TrackJunction> _atPoints = [];
+    private readonly Dictionary<int, List<TrackJunction>> _dependents = [];
+
+    /// The shortest a straight's left either side of points split into it, metres; the widest two tracks can be apart for a crossover.
+    private const double MinPiece = 1.0, MaxSpacing = 15.0;
+
+    public IReadOnlyDictionary<int, TrackJunction> Junctions => _junctions;
+
+    /// The junctions filed in each tile taken in.
+    public IReadOnlyDictionary<Tile, Dictionary<int, TrackJunction>> TileJunctions => _tileJunctions;
+
+    public TrackJunction? JunctionAt(TrackNode node) => _atPoints.GetValueOrDefault(node.Id);
+
+    /// The junction that laid a segment, if one did (it isn't to be bent, split or crossed).
+    public TrackJunction? JunctionOfLeg(TrackSegment segment) =>
+        _dependents.TryGetValue(segment.Id, out var list) ? list.Find(j => j.Legs.Contains(segment.Id)) : null;
+
+    public bool IsLeg(TrackSegment segment) => JunctionOfLeg(segment) is not null;
+
+    /// Whether two segments already have a diamond where they cross.
+    public bool Crossed(TrackSegment a, TrackSegment b) =>
+        _dependents.TryGetValue(a.Id, out var list) && list.Exists(j => j.Crossing.Contains(a.Id) && j.Crossing.Contains(b.Id));
+
+    /// Whether everything a junction's made of is in: its points (each with three segments), its legs and what it crosses.
+    public bool Whole(TrackJunction junction) =>
+        junction.Points.All(p => _nodes.TryGetValue(p, out var node) && node.Segments.Count == 3) &&
+        junction.Legs.Concat(junction.Crossing).All(_segments.ContainsKey);
+
+    /// Whether a junction can be laid again (another number or hand, slid along): it's whole, not a diamond, and every end of its legs
+    /// that isn't points is still free.
+    public bool Relayable(TrackJunction junction) =>
+        junction.Kind != JunctionKind.Diamond && Whole(junction) &&
+        junction.Legs.Select(id => _segments[id]).SelectMany(s => (TrackNode[])[s.From, s.To])
+            .All(n => n.Made || junction.Points.Contains(n.Id) || IsFreeEnd(n));
+
+    // --- Keeping them. ---
+
+    private void AttachJunction(TrackJunction junction)
+    {
+        _junctions[junction.Id] = junction;
+        if (!_tileJunctions.TryGetValue(junction.Tile, out var inTile))
+            _tileJunctions[junction.Tile] = inTile = [];
+        inTile[junction.Id] = junction;
+        foreach (var p in junction.Points)
+            _atPoints[p] = junction;
+        foreach (var s in junction.Legs.Concat(junction.Crossing))
+        {
+            if (!_dependents.TryGetValue(s, out var list))
+                _dependents[s] = list = [];
+            list.Add(junction);
+        }
+    }
+
+    private void DetachJunction(TrackJunction junction)
+    {
+        if (_junctions.TryGetValue(junction.Id, out var known) && ReferenceEquals(known, junction))
+            _junctions.Remove(junction.Id);
+        if (_tileJunctions.TryGetValue(junction.Tile, out var inTile) && inTile.TryGetValue(junction.Id, out var there) && ReferenceEquals(there, junction))
+            inTile.Remove(junction.Id);
+        foreach (var p in junction.Points)
+            if (_atPoints.TryGetValue(p, out var at) && ReferenceEquals(at, junction))
+                _atPoints.Remove(p);
+        foreach (var s in junction.Legs.Concat(junction.Crossing))
+            if (_dependents.TryGetValue(s, out var list))
+            {
+                list.RemoveAll(j => ReferenceEquals(j, junction));
+                if (list.Count == 0)
+                    _dependents.Remove(s);
+            }
+    }
+
+    public void AddJunction(TrackJunction junction)
+    {
+        AttachJunction(junction);
+        _change?.AddedJunctions.Add(junction);
+    }
+
+    public void RemoveJunction(TrackJunction junction)
+    {
+        DetachJunction(junction);
+        if (_change is { } change && change.AddedJunctions.RemoveAll(j => ReferenceEquals(j, junction)) == 0)
+            change.RemovedJunctions.Add(junction);
+    }
+
+    /// A junction's record changed (what it's set to, its stand), as part of the change being made.
+    public void Replace(TrackJunction junction, TrackJunction changed)
+    {
+        RemoveJunction(junction);
+        AddJunction(changed);
+    }
+
+    /// Before a change is saved: every junction it touched (at a node whose segments changed, or made of a segment taken away) that it
+    /// left not whole taken away too.
+    private void CheckJunctions(TrackChange change)
+    {
+        var touched = new List<TrackJunction>();
+        void At(TrackNode node)
+        {
+            if (_atPoints.TryGetValue(node.Id, out var junction))
+                touched.Add(junction);
+        }
+
+        foreach (var segment in change.Added.Concat(change.Removed))
+        {
+            At(segment.From);
+            At(segment.To);
+        }
+
+        foreach (var node in change.RemovedNodes)
+            At(node);
+        foreach (var segment in change.Removed)
+            if (_dependents.TryGetValue(segment.Id, out var list))
+                touched.AddRange(list);
+        foreach (var junction in touched.Distinct().ToList())
+            if (_junctions.TryGetValue(junction.Id, out var known) && ReferenceEquals(known, junction) && !Whole(junction))
+                RemoveJunction(junction);
+    }
+
+    // --- Their files. ---
+
+    /// A tile's junctions file read. Positions to the route's metres (x east, z south).
+    private static List<TrackJunction> ReadJunctions(Tile tile, string file)
+    {
+        var c = CultureInfo.InvariantCulture;
+        int[] Ids(XElement e, string name) =>
+            ((string?)e.Attribute(name) ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => int.Parse(v, c)).ToArray();
+        var junctions = new List<TrackJunction>();
+        foreach (var e in XDocument.Load(file).Root!.Elements("Junction"))
+        {
+            var at = ((string?)e.Attribute("At") ?? "0 0").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
+            junctions.Add(new TrackJunction
+            {
+                Id = (int)e.Attribute("Id")!,
+                Kind = Enum.Parse<JunctionKind>((string)e.Attribute("Kind")!),
+                Tile = tile,
+                Points = Ids(e, "Points"),
+                Legs = Ids(e, "Legs"),
+                Number = (int?)e.Attribute("Number") ?? 0,
+                Spacing = (double?)e.Attribute("Spacing") ?? 0.0,
+                Hand = Enum.TryParse<Hand>((string?)e.Attribute("Hand"), out var hand) ? hand : Hand.Left,
+                Stand = Enum.TryParse<Hand>((string?)e.Attribute("Stand"), out var stand) ? stand : Hand.Left,
+                Set = (int?)e.Attribute("Set") ?? 0,
+                Crossing = Ids(e, "Crossing"),
+                At = (at[0], -at[1]),
+                Angle = (double?)e.Attribute("Angle") ?? 0.0,
+            });
+        }
+
+        return junctions;
+    }
+
+    /// A tile's junctions file written again with the junctions filed in it, in the background (not where it has none and never had).
+    private void SaveJunctions(Tile tile)
+    {
+        var junctions = _tileJunctions.TryGetValue(tile, out var inTile) ? inTile.Values.OrderBy(j => j.Id).ToList() : [];
+        if (_unreadable.Contains(tile) || (junctions.Count == 0 && !_junctionFiles.ContainsKey(tile)))
+            return;
+        var c = CultureInfo.InvariantCulture;
+        static string Ids(int[] ids) => string.Join(' ', ids.Select(i => i.ToString(CultureInfo.InvariantCulture)));
+        var text = new StringBuilder();
+        text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
+        text.Append(c, $"<Junctions Region=\"{System.Security.SecurityElement.Escape(RegionOf(tile))}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
+        foreach (var j in junctions)
+        {
+            text.Append(c, $"  <Junction Id=\"{j.Id}\" Kind=\"{j.Kind}\"");
+            if (j.Points.Length > 0)
+                text.Append(c, $" Points=\"{Ids(j.Points)}\" Legs=\"{Ids(j.Legs)}\" Number=\"{j.Number}\"");
+            if (j.Kind is JunctionKind.Turnout or JunctionKind.Crossover)
+                text.Append(c, $" Hand=\"{j.Hand}\"");
+            if (j.Spacing > 0.0)
+                text.Append(c, $" Spacing=\"{j.Spacing:0.000}\"");
+            if (j.Kind != JunctionKind.Diamond)
+                text.Append(c, $" Stand=\"{j.Stand}\"");
+            if (j.Set != 0)
+                text.Append(c, $" Set=\"{j.Set}\"");
+            if (j.Crossing.Length > 0)
+                text.Append(c, $" Crossing=\"{Ids(j.Crossing)}\" At=\"{j.At.X:0.000} {-j.At.Z:0.000}\" Angle=\"{j.Angle:0.00}\"");
+            text.Append(" />\r\n");
+        }
+
+        text.Append("</Junctions>\r\n");
+        var file = FileOf(tile, JunctionFolderName);
+        _junctionFiles[tile] = file;
+        _loadedTiles.Add(tile);
+        _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
+        Write(file, text.ToString(), tile);
+    }
+
+    // --- Working them out. ---
+
+    /// How far along a straight a place is (its foot on the line), as a share of its length.
+    public static double Share(TrackPart straight, (double X, double Z) at)
+    {
+        var (dx, dz) = (straight.To.X - straight.From.X, straight.To.Z - straight.From.Z);
+        return ((at.X - straight.From.X) * dx + (at.Z - straight.From.Z) * dz) / Math.Max(dx * dx + dz * dz, 1e-12);
+    }
+
+    /// How far a place is from a straight's line.
+    public static double OffLine(TrackPart straight, (double X, double Z) at)
+    {
+        var foot = straight.At(Share(straight, at));
+        return Math.Sqrt((at.X - foot.X) * (at.X - foot.X) + (at.Z - foot.Z) * (at.Z - foot.Z));
+    }
+
+    /// A straight's way (a unit vector): whichever of its two ways is nearer one given.
+    public static (double X, double Z) WayAlong(TrackPart straight, (double X, double Z) way)
+    {
+        var length = Math.Max(straight.Length, 1e-9);
+        var (ux, uz) = ((straight.To.X - straight.From.X) / length, (straight.To.Z - straight.From.Z) / length);
+        return ux * way.X + uz * way.Z >= 0 ? (ux, uz) : (-ux, -uz);
+    }
+
+    /// Whether a place on a straight leaves enough of it either side to split there.
+    private static bool Fits(TrackSegment segment, (double X, double Z) at)
+    {
+        var (share, length) = (Share(segment.Part, at), segment.Part.Length);
+        return share * length >= MinPiece && (1.0 - share) * length >= MinPiece;
+    }
+
+    /// A turnout on a straight: its points where the straight's nearest a place, facing a way along it (whichever is nearer the way
+    /// given), its reverse route to a hand. Null on a junction's own track, or too near the straight's ends.
+    public JunctionPlan? PlanTurnout(TrackSegment segment, (double X, double Z) near, (double X, double Z) way, int number, Hand hand, Hand stand,
+        double spacing)
+    {
+        if (segment.Part.Curve || IsLeg(segment))
+            return null;
+        var at = segment.Part.At(Share(segment.Part, near));
+        if (!Fits(segment, at))
+            return null;
+        var d = WayAlong(segment.Part, way);
+        var leg = TurnoutLeg(at, d, number, hand, spacing);
+        return new JunctionPlan(JunctionKind.Turnout, number, hand, stand, segment.TrackType, [(segment, at)], null,
+            [(leg, Inner(leg), 0, -1)], null, default, 0.0, spacing);
+    }
+
+    /// A turnout at a free end: its reverse route curving off to a hand, and straight on as far as that reaches along, both laid. Null
+    /// if it isn't a free end.
+    public JunctionPlan? PlanTurnoutAt(TrackNode end, int number, Hand hand, Hand stand, double spacing)
+    {
+        if (!IsFreeEnd(end) || _atPoints.ContainsKey(end.Id))
+            return null;
+        var (at, way) = EndOf(end);
+        var leg = TurnoutLeg(at, way, number, hand, spacing);
+        var reach = (leg[^1].To.X - at.X) * way.X + (leg[^1].To.Z - at.Z) * way.Z;
+        var on = TrackPart.Straight(at, (at.X + way.X * reach, at.Z + way.Z * reach));
+        return new JunctionPlan(JunctionKind.Turnout, number, hand, stand, end.Segments[0].TrackType, [], end,
+            [(leg, Inner(leg), 0, -1), ([on], new[] { false }, 0, -1)], null, default, 0.0, spacing);
+    }
+
+    /// Whether a turnout's at what was a free end (it laid the track straight on too).
+    public bool AtEnd(TrackJunction junction) =>
+        junction.Kind == JunctionKind.Turnout && junction.Points.Length == 1 && _nodes.TryGetValue(junction.Points[0], out var points) &&
+        points.Segments.Count(s => junction.Legs.Contains(s.Id)) > 1;
+
+    /// Each of a junction's points and the way the track divides there (the way its legs leave it).
+    public List<(TrackNode Points, (double X, double Z) Way)> FacingOf(TrackJunction junction)
+    {
+        var facing = new List<(TrackNode, (double X, double Z))>();
+        if (!Whole(junction))
+            return facing;
+        var legs = junction.Legs.ToHashSet();
+        foreach (var id in junction.Points)
+        {
+            var node = _nodes[id];
+            var leg = node.Segments.Where(s => legs.Contains(s.Id)).OrderBy(s => Array.IndexOf(junction.Legs, s.Id)).FirstOrDefault();
+            if (leg is not null)
+                facing.Add((node, Leaving(leg, node)));
+        }
+
+        return facing;
+    }
+
+    /// A wye at a free end: both routes curving off from it, on out of the track. Null if it isn't a free end.
+    public JunctionPlan? PlanWye(TrackNode end, int number, Hand stand)
+    {
+        if (!IsFreeEnd(end) || _atPoints.ContainsKey(end.Id))
+            return null;
+        var (at, way) = EndOf(end);
+        return new JunctionPlan(JunctionKind.Wye, number, Hand.Left, stand, end.Segments[0].TrackType, [], end,
+            [(WyeLeg(at, way, number, Hand.Left), new[] { true, false }, 0, -1), (WyeLeg(at, way, number, Hand.Right), new[] { true, false }, 0, -1)],
+            null, default, 0.0);
+    }
+
+    /// A crossover from one straight to another side by side with it, its middle where the first's nearest a place, going a way along
+    /// it (whichever is nearer the way given); doubled, both ways, crossing in the middle. Null if they aren't side by side (in line,
+    /// and close enough), are too close for its number, or it doesn't fit on them. Its stands outside its tracks, unless given.
+    public JunctionPlan? PlanCrossover(TrackSegment first, TrackSegment second, (double X, double Z) near, (double X, double Z) way, int number, bool doubled, Hand? given)
+    {
+        if (first == second || first.Part.Curve || second.Part.Curve || IsLeg(first) || IsLeg(second))
+            return null;
+        var d = WayAlong(first.Part, way);
+        var e = WayAlong(second.Part, d);
+        if (Math.Abs(d.X * e.Z - d.Z * e.X) > 0.002)
+            return null;
+        var centre = first.Part.At(Share(first.Part, near));
+        var across = second.Part.At(Share(second.Part, centre));
+        var (vx, vz) = (across.X - centre.X, across.Z - centre.Z);
+        var spacing = Math.Sqrt(vx * vx + vz * vz);
+        if (spacing < 1.0 || spacing > MaxSpacing)
+            return null;
+        var side = (X: vx / spacing, Z: vz / spacing);
+        if (Crossover(centre, d, side, spacing, number) is not { } shape)
+            return null;
+        var half = shape.Along * 0.5;
+        (double X, double Z) Step((double X, double Z) p, double k) => (p.X + d.X * k, p.Z + d.Z * k);
+        var (p1, p2) = (Step(centre, -half), Step(across, half));
+        if (!Fits(first, p1) || !Fits(second, p2))
+            return null;
+        var left = LeftOf(d);
+        var hand = side.X * left.X + side.Z * left.Z >= 0 ? Hand.Left : Hand.Right;
+        var stand = given ?? (hand == Hand.Left ? Hand.Right : Hand.Left);
+        var inner = new[] { true, true, false };
+        var one = Crossover(p1, d, side, spacing, number)!.Value.Parts;
+        if (!doubled)
+            return new JunctionPlan(JunctionKind.Crossover, number, hand, stand, first.TrackType, [(first, p1), (second, p2)], null,
+                [(one, inner, 0, 1)], null, default, 0.0);
+
+        var (q1, q2) = (Step(across, -half), Step(centre, half));
+        if (!Fits(second, q1) || !Fits(first, q2))
+            return null;
+        var other = Crossover(q1, d, (-side.X, -side.Z), spacing, number)!.Value.Parts;
+        return new JunctionPlan(JunctionKind.DoubleCrossover, number, hand, stand, first.TrackType,
+            [(first, p1), (second, p2), (second, q1), (first, q2)], null, [(one, inner, 0, 1), (other, inner, 2, 3)], null,
+            ((centre.X + across.X) * 0.5, (centre.Z + across.Z) * 0.5), FrogAngle(number) * 2.0 * 180.0 / Math.PI);
+    }
+
+    /// A diamond where two segments (straight or curved) cross with no node between them: where they cross nearest a place. Null if
+    /// they don't, or already have one, or one's a junction's.
+    public JunctionPlan? PlanDiamond(TrackSegment a, TrackSegment b, (double X, double Z) near)
+    {
+        if (a == b || a.From == b.From || a.From == b.To || a.To == b.From || a.To == b.To || IsLeg(a) || IsLeg(b) || Crossed(a, b))
+            return null;
+        var crossings = Crossings(a.Part, b.Part);
+        if (crossings.Count == 0)
+            return null;
+        var (at, angle) = crossings.MinBy(c => (c.At.X - near.X) * (c.At.X - near.X) + (c.At.Z - near.Z) * (c.At.Z - near.Z));
+        return new JunctionPlan(JunctionKind.Diamond, 0, Hand.Left, Hand.Left, a.TrackType, [], null, [], (a, b), at, angle);
+    }
+
+    // --- Placing and taking away. ---
+
+    /// A junction worked out placed, as part of the change being made: the straights split at its points, its legs laid (new nodes at
+    /// the height given), and its record kept (a new id, or one given when it's laid again, set as given).
+    public TrackJunction Place(JunctionPlan plan, Func<double, double, double> heightAt, int? id = null, int set = 0)
+    {
+        var points = new List<TrackNode>();
+        // (Two points on one straight: the second's on whichever half of it the first left it on.)
+        var halves = new Dictionary<TrackSegment, (TrackSegment First, TrackSegment Second)>();
+        foreach (var (segment, at) in plan.Splits)
+        {
+            var s = segment;
+            while (halves.TryGetValue(s, out var h))
+                s = Share(h.First.Part, at) < 1.0 ? h.First : h.Second;
+            var (node, first, second) = Split(s, at);
+            halves[s] = (first, second);
+            points.Add(node);
+        }
+
+        if (plan.End is { } end)
+            points.Add(end);
+        var legs = new List<TrackSegment>();
+        foreach (var (parts, inner, from, to) in plan.Chains)
+            legs.AddRange(LayChain(heightAt, parts, points[from], to >= 0 ? points[to] : null, plan.TrackType, inner));
+
+        var (crossing, crossAt, angle) = (Array.Empty<int>(), plan.At, plan.Angle);
+        if (plan.Crossing is { } pair)
+            crossing = [pair.A.Id, pair.B.Id];
+        else if (plan.Kind == JunctionKind.DoubleCrossover)
+            foreach (var a in legs)
+                foreach (var b in legs)
+                    if (crossing.Length == 0 && a.Id < b.Id && Crossings(a.Part, b.Part) is [var x, ..])
+                        (crossing, crossAt, angle) = (new[] { a.Id, b.Id }, x.At, x.Angle);
+
+        var junction = new TrackJunction
+        {
+            Id = id ?? _nextJunctionId++,
+            Kind = plan.Kind,
+            Tile = Tiles.Under(points.Count > 0 ? (points[0].X, points[0].Z) : crossAt),
+            Points = [.. points.Select(n => n.Id)],
+            Legs = [.. legs.Select(s => s.Id)],
+            Number = plan.Number,
+            Spacing = plan.Spacing,
+            Hand = plan.Hand,
+            Stand = plan.Stand,
+            Set = plan.Kind == JunctionKind.Diamond ? 0 : Math.Clamp(set, 0, plan.Kind == JunctionKind.DoubleCrossover ? 2 : 1),
+            Crossing = crossing,
+            At = crossAt,
+            Angle = angle,
+        };
+        AddJunction(junction);
+        return junction;
+    }
+
+    /// A junction taken away, as part of the change being made: the track it laid taken up (and the free ends of it), and the
+    /// straights at its points made one again where they're in line.
+    public void TakeAway(TrackJunction junction, Func<double, double, double> heightAt)
+    {
+        RemoveJunction(junction);
+        var legs = junction.Legs.Where(_segments.ContainsKey).Select(id => _segments[id]).ToList();
+        var ends = legs.SelectMany(s => (TrackNode[])[s.From, s.To]).Where(n => !junction.Points.Contains(n.Id)).ToList();
+        TakeUp(legs, ends);
+        foreach (var p in junction.Points)
+            if (_nodes.TryGetValue(p, out var node))
+                Merge(node, heightAt);
+    }
+
+    /// A junction laid again, as part of the change being made: taken away, then placed with a frog number, a hand and (a turnout) how
+    /// far beside the track its reverse route's brought, slid along its track, its id and what it's set to kept. The new one, or null
+    /// where it won't go (or can't be laid again: Relayable), when the change is to be given up.
+    public TrackJunction? Rebuild(TrackJunction junction, int number, Hand hand, double spacing, double slide, Func<double, double, double> heightAt)
+    {
+        if (!Relayable(junction) || FrameOf(junction) is not { } frame)
+            return null;
+        var atEnd = AtEnd(junction);
+        var end = junction.Kind == JunctionKind.Wye || atEnd ? _nodes[junction.Points[0]] : null;
+        var free = () => end is not null && _nodes.ContainsKey(end.Id) && IsFreeEnd(end);
+        TakeAway(junction, heightAt);
+        var at = (X: frame.At.X + frame.Way.X * slide, Z: frame.At.Z + frame.Way.Z * slide);
+        var across = (frame.Side.X * frame.Spacing, frame.Side.Z * frame.Spacing);
+        var beside = (X: at.X + across.Item1, Z: at.Z + across.Item2);
+        var doubled = junction.Kind == JunctionKind.DoubleCrossover;
+        var (first, second) = (SegmentThrough(at), SegmentThrough(beside));
+        var plan = junction.Kind switch
+        {
+            JunctionKind.Turnout when atEnd => free() ? PlanTurnoutAt(end!, number, hand, junction.Stand, spacing) : null,
+            JunctionKind.Turnout => first is not null ? PlanTurnout(first, at, frame.Way, number, hand, junction.Stand, spacing) : null,
+            JunctionKind.Wye => free() ? PlanWye(end!, number, junction.Stand) : null,
+            _ when first is null || second is null => null,
+            // (The other hand: from the second track to the first.)
+            _ when hand == junction.Hand || doubled => PlanCrossover(first!, second!, at, frame.Way, number, doubled, junction.Stand),
+            _ => PlanCrossover(second!, first!, beside, frame.Way, number, false, junction.Stand),
+        };
+        return plan is null ? null : Place(plan, heightAt, junction.Id, junction.Set);
+    }
+
+    /// Where a junction is and the way it faces: a turnout's (a wye's) points and the way its legs leave them; a crossover's middle on
+    /// its first track, the way it goes there, the side its second track's on and how far. Null if it isn't whole (or is a diamond).
+    public ((double X, double Z) At, (double X, double Z) Way, (double X, double Z) Side, double Spacing)? FrameOf(TrackJunction junction)
+    {
+        if (junction.Points.Length == 0 || junction.Legs.Length == 0 || !Whole(junction))
+            return null;
+        var p = _nodes[junction.Points[0]];
+        var way = Leaving(_segments[junction.Legs[0]], p);
+        if (junction.Points.Length < 2)
+            return ((p.X, p.Z), way, LeftOf(way), 0.0);
+        var q = _nodes[junction.Points[1]];
+        var (vx, vz) = (q.X - p.X, q.Z - p.Z);
+        var along = vx * way.X + vz * way.Z;
+        var (lx, lz) = (vx - way.X * along, vz - way.Z * along);
+        var spacing = Math.Max(Math.Sqrt(lx * lx + lz * lz), 1e-9);
+        return ((p.X + way.X * along * 0.5, p.Z + way.Z * along * 0.5), way, (lx / spacing, lz / spacing), spacing);
+    }
+
+    /// The straight through a place (within a few centimetres of it, between its ends) that isn't a junction's own, if one is.
+    public TrackSegment? SegmentThrough((double X, double Z) at)
+    {
+        var tile = Tiles.Under(at);
+        TrackSegment? best = null;
+        var nearest = 0.05;
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
+            {
+                if (!_tileSegments.TryGetValue(new Tile(tile.I + di, tile.J + dj), out var segments))
+                    continue;
+                foreach (var segment in segments)
+                {
+                    if (segment.Part.Curve || IsLeg(segment) || Share(segment.Part, at) is <= 0.0 or >= 1.0)
+                        continue;
+                    var off = OffLine(segment.Part, at);
+                    if (off < nearest)
+                        (best, nearest) = (segment, off);
+                }
+            }
+
+        return best;
+    }
+
+    /// A segment split in two at a place on it: a new placed node there (at the height between its ends), and its two halves.
+    private (TrackNode Node, TrackSegment First, TrackSegment Second) Split(TrackSegment segment, (double X, double Z) at)
+    {
+        var t = Math.Clamp(Share(segment.Part, at), 0.0, 1.0);
+        RemoveSegment(segment);
+        var p = segment.Part.At(t);
+        var node = NewNode(p.X, segment.From.Y + (segment.To.Y - segment.From.Y) * t, p.Z);
+        TrackSegment Half(TrackNode from, TrackNode to, TrackPart part)
+        {
+            var half = new TrackSegment { Id = _nextSegmentId++, From = from, To = to, Part = part, TrackType = segment.TrackType, Tile = Tiles.Under(part.At(0.5)) };
+            AddSegment(half);
+            return half;
+        }
+
+        return (node, Half(segment.From, node, segment.Part.Between(0.0, t)), Half(node, segment.To, segment.Part.Between(t, 1.0)));
+    }
+
+    /// Where a junction's points were: the two straights either side of a placed node made one again, if they're in line, the same
+    /// kind of track, and nothing else is made of them.
+    private void Merge(TrackNode node, Func<double, double, double> heightAt)
+    {
+        if (node.Made || node.Segments.Count != 2 || _atPoints.ContainsKey(node.Id))
+            return;
+        var (a, b) = (node.Segments[0], node.Segments[1]);
+        if (a.Part.Curve || b.Part.Curve || a.TrackType != b.TrackType || _dependents.ContainsKey(a.Id) || _dependents.ContainsKey(b.Id))
+            return;
+        var (u, v) = (Leaving(a, node), Leaving(b, node));
+        var (from, to) = (Other(a, node), Other(b, node));
+        if (u.X * v.X + u.Z * v.Z > -0.99999 || from == to)
+            return;
+        TakeUp([a, b]);
+        RemoveNode(node);
+        LayChain(heightAt, [TrackPart.Straight((from.X, from.Z), (to.X, to.Z))], from, to, a.TrackType);
+    }
+
+    // --- Its routes. ---
+
+    /// The way through a junction for each route it can be set to, as parts leading away from its points: straight on (as far along
+    /// the track as its legs reach), then each route its legs make. None for a diamond, or one that isn't whole.
+    public List<List<TrackPart>> RoutesOf(TrackJunction junction)
+    {
+        var routes = new List<List<TrackPart>>();
+        if (junction.Kind == JunctionKind.Diamond || FrameOf(junction) is not { } frame)
+            return routes;
+        var legs = junction.Legs.ToHashSet();
+        var points = junction.Points.Select(id => _nodes[id]).ToList();
+
+        // (A leg from its points, through the joints and tile edges along it.)
+        List<TrackPart> Leg(TrackNode at, TrackSegment segment)
+        {
+            var parts = new List<TrackPart>();
+            while (true)
+            {
+                parts.Add(segment.From == at ? segment.Part : segment.Part.Reversed());
+                at = Other(segment, at);
+                var next = at.Segments.FirstOrDefault(s => s != segment && legs.Contains(s.Id));
+                if (next is null || !at.Made)
+                    return parts;
+                segment = next;
+            }
+        }
+
+        List<TrackPart> LegFrom(TrackNode at) => Leg(at, at.Segments.First(s => legs.Contains(s.Id)));
+
+        // (Straight on from points a way, so far.)
+        List<TrackPart> On(TrackNode at, (double X, double Z) way, double length)
+        {
+            foreach (var segment in at.Segments)
+            {
+                if (legs.Contains(segment.Id))
+                    continue;
+                var (x, z) = Leaving(segment, at);
+                if (x * way.X + z * way.Z < 0.99)
+                    continue;
+                var part = segment.From == at ? segment.Part : segment.Part.Reversed();
+                return [part.Between(0.0, Math.Min(1.0, length / Math.Max(part.Length, 1e-9)))];
+            }
+
+            return [];
+        }
+
+        var back = (-frame.Way.X, -frame.Way.Z);
+        switch (junction.Kind)
+        {
+            case JunctionKind.Turnout:
+            {
+                // (At an end, straight on's a leg too: the second.)
+                var leg = Leg(points[0], _segments[junction.Legs[0]]);
+                var on = points[0].Segments.FirstOrDefault(s => legs.Contains(s.Id) && s.Id != junction.Legs[0]);
+                routes.Add(on is not null ? Leg(points[0], on) : On(points[0], frame.Way, leg.Sum(p => p.Length)));
+                routes.Add(leg);
+                break;
+            }
+            case JunctionKind.Wye:
+                foreach (var start in points[0].Segments.Where(s => legs.Contains(s.Id)).OrderBy(s => Array.IndexOf(junction.Legs, s.Id)))
+                    routes.Add(Leg(points[0], start));
+                break;
+            case JunctionKind.Crossover:
+            {
+                var along = (points[1].X - points[0].X) * frame.Way.X + (points[1].Z - points[0].Z) * frame.Way.Z;
+                routes.Add([.. On(points[0], frame.Way, along), .. On(points[1], back, along)]);
+                routes.Add(LegFrom(points[0]));
+                break;
+            }
+            case JunctionKind.DoubleCrossover:
+            {
+                var along = (points[1].X - points[0].X) * frame.Way.X + (points[1].Z - points[0].Z) * frame.Way.Z;
+                routes.Add([.. On(points[0], frame.Way, along), .. On(points[2], frame.Way, along)]);
+                routes.Add(LegFrom(points[0]));
+                routes.Add(LegFrom(points[2]));
+                break;
+            }
+        }
+
+        return routes;
+    }
+}

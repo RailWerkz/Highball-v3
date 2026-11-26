@@ -18,7 +18,8 @@ namespace Highball.Editor;
 /// The selected node has a gizmo: an arrow forward, the way the track goes there (out of it, at a free end, so dragging it extends the
 /// track), and one across it, left and right. Dragging one moves the node along that line only, over the ground. The track either
 /// side follows, keeping every joint in line (Reshaped). Let go, the runs are laid again (split at the tiles' edges afresh), as one
-/// change to undo. Nodes not to be edited are squares: red at a tile's edge, yellow at a joint.
+/// change to undo. Nodes not to be edited are squares: red at a tile's edge, yellow at a joint. A junction's points and track select
+/// the junction instead (EditorScreen.Junctions), and track a junction laid doesn't follow a node: its node isn't dragged.
 public sealed partial class EditorScreen
 {
     private TrackNode? _selected;
@@ -49,6 +50,14 @@ public sealed partial class EditorScreen
             _selected = null;
         if (_selectedRun is { } run && run.Any(s => !_network.Segments.ContainsKey(s.Id)))
             _selectedRun = null;
+        if (!JunctionKept())
+            (_selectedJunction, _sliding) = (null, false);
+
+        if (_sliding)
+        {
+            SlideJunction(io.MousePos, source, origin, size);
+            return;
+        }
 
         if (_dragAxis != Axis.None && _selected is { } moving)
         {
@@ -69,15 +78,22 @@ public sealed partial class EditorScreen
         }
 
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
-            DeleteSelectedTrack();
+        {
+            if (_selectedJunction is not null)
+                DeleteSelectedJunction(source);
+            else
+                DeleteSelectedTrack();
+        }
 
         if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
+        if (TakeJunctionArrow(io.MousePos, source, origin, size))
+            return;
         if (_selected is { } node && AxisUnderPointer(io.MousePos, source, node, origin, size) is not Axis.None and var axis)
         {
-            // (Not if track runs from it round to itself: that couldn't follow it.)
+            // (Not if track runs from it round to itself: that couldn't follow it; nor track a junction laid.)
             var runs = Runs(node);
-            if (node.Segments.Any(s => !runs.Any(r => r.Segments.Contains(s))))
+            if (node.Segments.Any(s => !runs.Any(r => r.Segments.Contains(s))) || runs.Any(r => r.Segments.Any(_network.IsLeg)))
                 return;
             var forward = Forward(node);
             _dragWay = axis == Axis.Forward ? forward : (-forward.Z, forward.X);
@@ -97,9 +113,21 @@ public sealed partial class EditorScreen
             return;
         }
 
-        _selected = NearestNode(io.MousePos, n => !n.Made);
-        _selectedRun = _selected is null && SegmentUnderPointer(io.MousePos, source, origin, size) is { } segment ? RunOf(segment).Segments : null;
+        // (A junction's marks first, then a node, then track: a junction's own selecting the junction.)
+        (_selected, _selectedRun) = (null, null);
+        _selectedJunction = JunctionUnderPointer(io.MousePos, source, origin, size);
+        if (_selectedJunction is not null)
+            return;
+        _selected = NearestNode(io.MousePos, Editable);
+        if (_selected is not null || SegmentUnderPointer(io.MousePos, source, origin, size) is not { } segment)
+            return;
+        _selectedJunction = _network.JunctionOfLeg(segment);
+        if (_selectedJunction is null)
+            _selectedRun = RunOf(segment).Segments;
     }
+
+    /// Whether a node's one to edit: placed, and not a junction's (its points, or on track it laid).
+    private bool Editable(TrackNode node) => !node.Made && _network.JunctionAt(node) is null && !node.Segments.Exists(_network.IsLeg);
 
     /// The drag finished: if the node moved, its runs taken up (their segments and made nodes), the node put where it's got to, and
     /// the runs laid again to it, as one change.
@@ -227,7 +255,7 @@ public sealed partial class EditorScreen
     private void DrawEdit(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
         var mouse = ImGui.GetIO().MousePos;
-        var hovered = _dragAxis == Axis.None ? NearestNode(mouse, n => !n.Made) : null;
+        var hovered = _dragAxis == Axis.None ? NearestNode(mouse, Editable) : null;
         if (_dragRuns is { } runs)
             foreach (var (_, parts, _) in Reshaped(runs, _dragAt))
                 foreach (var part in parts)
@@ -235,7 +263,7 @@ public sealed partial class EditorScreen
 
         foreach (var node in _visibleNodes)
         {
-            if (node.Made || node == _selected)
+            if (!Editable(node) || node == _selected)
                 continue;
             if (ScreenOf(node) is { } at)
                 draw.AddCircle(at, S(node == hovered ? 8f : 6f), NodeColor, 0, S(2f));
@@ -311,6 +339,8 @@ public sealed partial class EditorScreen
 
         Section("Track");
         DetailRows("##track", ["Type", "Length", "Curve"], track, width);
+
+        DrawJunctionDetails(width);
     }
 
     private static void DetailRows(string id, string[] labels, string[] values, float width)

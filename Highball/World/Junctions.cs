@@ -1,0 +1,274 @@
+﻿namespace Highball.World;
+
+public enum JunctionKind { Turnout, Wye, Crossover, DoubleCrossover, Diamond }
+
+public enum Hand { Left, Right }
+
+/// A junction: where track divides or crosses, kept with the track (TrackNetwork) by the ids of what it's made of, so it streams and
+/// undoes with it.
+///
+/// A turnout's points are a node with three segments: the track in (the toe), the track straight on (the normal route) and the
+/// track it laid curving off (its legs, the reverse route), of the size its frog number gives, its hand the way the reverse route
+/// goes (looking from the points). Its reverse route either keeps the frog's angle, or (Spacing, more than nothing) bends back the
+/// other way to run beside the track it left, so far from it: a siding's, a passing loop's, a yard track's. At a free end it lays
+/// the track straight on too (its legs: the reverse route, then straight on).
+/// Its stand (the switch stand or machine that throws the points) is beside its points, on one side looking from them the way the
+/// track divides; a crossover's every points the same way, so Left or Right puts them all between its tracks or all outside.
+/// A wye is at a free end, both its routes curving off (its legs: the left
+/// route, then the right). A crossover is two turnouts' points, one on each of two tracks side by side, and the track it laid
+/// between them; a double crossover four, with the two crossings crossing in the middle (Crossing, At, Angle). A diamond is two
+/// segments crossing with no node between them: which, where and at what angle. Set is the route it's set to: 0 straight on (a
+/// wye's left), 1 the reverse route (a wye's right; a double crossover's first crossing), 2 a double crossover's second.
+///
+/// It goes when what it's made of does (its points, a leg, a crossing segment), or a points node no longer has three segments.
+public sealed record TrackJunction
+{
+    public int Id { get; init; }
+    public JunctionKind Kind { get; init; }
+
+    /// The tile it's filed under: its first points' (a diamond's, where it crosses).
+    public Tile Tile { get; init; }
+
+    public int[] Points { get; init; } = [];
+    public int[] Legs { get; init; } = [];
+    public int Number { get; init; }
+
+    /// How far beside the track a turnout's reverse route ends, running alongside it, metres; nothing, if it keeps the frog's angle.
+    public double Spacing { get; init; }
+
+    public Hand Hand { get; init; }
+    public Hand Stand { get; init; }
+    public int Set { get; init; }
+
+    public int[] Crossing { get; init; } = [];
+    public (double X, double Z) At { get; init; }
+    public double Angle { get; init; }
+
+    /// How many routes it can be set to.
+    public int Routes => Kind switch { JunctionKind.Diamond => 0, JunctionKind.DoubleCrossover => 3, _ => 2 };
+}
+
+/// A junction worked out, not yet placed (TrackNetwork.Place): the segments to split for its points (where), or the free end its
+/// points are at (a wye's), and the chains of parts to lay, each from one of its points (the splits in order, then the free end) to
+/// another or to a new free end (-1), which of their joints are inner; for a diamond (and a double crossover's middle) the two
+/// segments that cross, where and at what angle; for a turnout, how far beside the track its reverse route's brought (or nothing).
+public sealed record JunctionPlan(JunctionKind Kind, int Number, Hand Hand, Hand Stand, string TrackType,
+    List<(TrackSegment Segment, (double X, double Z) At)> Splits, TrackNode? End,
+    List<(List<TrackPart> Parts, bool[] Inner, int From, int To)> Chains,
+    (TrackSegment A, TrackSegment B)? Crossing, (double X, double Z) At, double Angle, double Spacing = 0.0);
+
+/// The shapes of junctions (the route's metres: x east, z south). A turnout's reverse route leaves the points as a curve of the
+/// radius its frog number gives (about 7.8 N² ft, as standard turnouts have), turning through the frog's angle (2 atan(1 / 2N)), then
+/// runs straight on until it's Clearance metres out from the straight track, where it ends for track to be laid on from.
+public static class JunctionGeometry
+{
+    public static readonly int[] Numbers = [6, 8, 9, 10, 11, 12, 15, 20];
+
+    /// How far beside the track a turnout's reverse route can be brought alongside, metres (12 ft, about the closest tracks are laid,
+    /// to 50 ft, room for a platform or a road between).
+    public const double MinSpacing = 3.6576, MaxSpacing = 15.24;
+
+    /// How far out from the straight a turnout's reverse route runs before it ends, metres (a track's spacing from the next).
+    public const double Clearance = 4.0;
+
+    public static double RadiusOf(int number) => 2.3774 * number * number;
+
+    public static double FrogAngle(int number) => 2.0 * Math.Atan(1.0 / (2.0 * number));
+
+    /// The way to the left of a way (a unit vector), looking along it.
+    public static (double X, double Z) LeftOf((double X, double Z) d) => (d.Z, -d.X);
+
+    /// The side of a way a hand's on.
+    public static (double X, double Z) SideOf((double X, double Z) d, Hand hand)
+    {
+        var left = LeftOf(d);
+        return hand == Hand.Left ? left : (-left.X, -left.Z);
+    }
+
+    private static (double X, double Z) Add((double X, double Z) p, (double X, double Z) d, double k) => (p.X + d.X * k, p.Z + d.Z * k);
+
+    private static (double X, double Z) Turned((double X, double Z) d, (double X, double Z) side, double angle) =>
+        (d.X * Math.Cos(angle) + side.X * Math.Sin(angle), d.Z * Math.Cos(angle) + side.Z * Math.Sin(angle));
+
+    /// A curve leaving a place along a way, of a radius, turning through an angle towards a side; and where it ends, and the way it's
+    /// going there.
+    private static (TrackPart Arc, (double X, double Z) End, (double X, double Z) Way) Arc((double X, double Z) from, (double X, double Z) d,
+        (double X, double Z) side, double radius, double angle)
+    {
+        var end = Add(Add(from, d, radius * Math.Sin(angle)), side, radius * (1.0 - Math.Cos(angle)));
+        return (TrackGeometry.ArcTo(from, d, end), end, Turned(d, side, angle));
+    }
+
+    /// A turnout's reverse route from its points, the straight going a way: the curve, then straight to Clearance out; or, brought
+    /// alongside (a spacing), the curve, straight on, and a curve as tight back the other way, ending in line with the straight so
+    /// far beside it (the straight between left out where the curves alone reach that far).
+    public static List<TrackPart> TurnoutLeg((double X, double Z) points, (double X, double Z) d, int number, Hand hand, double spacing = 0.0)
+    {
+        var (radius, angle) = (RadiusOf(number), FrogAngle(number));
+        var side = SideOf(d, hand);
+        var out_ = radius * (1.0 - Math.Cos(angle));
+        if (spacing <= 0.0)
+        {
+            var (arc, end, way) = Arc(points, d, side, radius, angle);
+            var length = Math.Max((Clearance - out_) / Math.Sin(angle), 1.0);
+            return [arc, TrackPart.Straight(end, Add(end, way, length))];
+        }
+
+        // (Too close for both curves whole: each turns only as far as reaches half the spacing.)
+        if (spacing < 2.0 * out_)
+            angle = Math.Acos(1.0 - spacing * 0.5 / radius);
+        var (first, a1, turned) = Arc(points, d, side, radius, angle);
+        var across = Math.Max(spacing - 2.0 * radius * (1.0 - Math.Cos(angle)), 0.0) / Math.Sin(angle);
+        var a2 = Add(a1, turned, across);
+        var to = Add(Add(a2, d, radius * Math.Sin(angle)), side, radius * (1.0 - Math.Cos(angle)));
+        var last = TrackGeometry.ArcTo(to, (-d.X, -d.Z), a2).Reversed();
+        return across > 0.01 ? [first, TrackPart.Straight(a1, a2), last] : [first, last];
+    }
+
+    /// Which joints along parts laid one after another are inner: all of them, the end not.
+    public static bool[] Inner(List<TrackPart> parts) => [.. parts.Select((_, k) => k < parts.Count - 1)];
+
+    /// One of a wye's two routes from its points: half the frog's angle at twice the radius, then straight to half Clearance out.
+    public static List<TrackPart> WyeLeg((double X, double Z) points, (double X, double Z) d, int number, Hand hand)
+    {
+        var (radius, angle) = (RadiusOf(number) * 2.0, FrogAngle(number) * 0.5);
+        var (arc, end, way) = Arc(points, d, SideOf(d, hand), radius, angle);
+        var length = Math.Max((Clearance * 0.5 - radius * (1.0 - Math.Cos(angle))) / Math.Sin(angle), 1.0);
+        return [arc, TrackPart.Straight(end, Add(end, way, length))];
+    }
+
+    /// A crossover from one track to the next: from its points on the first, going a way, across to a parallel track spacing metres
+    /// to a side. Out along a turnout's curve, straight across at the frog's angle, back in along the other turnout's curve. Its
+    /// parts, how far along it reaches the second track, and where its points there are; or null if the tracks are too close for it.
+    public static (List<TrackPart> Parts, double Along, (double X, double Z) To)? Crossover((double X, double Z) points, (double X, double Z) d,
+        (double X, double Z) side, double spacing, int number)
+    {
+        var (radius, angle) = (RadiusOf(number), FrogAngle(number));
+        var out_ = radius * (1.0 - Math.Cos(angle));
+        var across = spacing - 2.0 * out_;
+        if (across < 0.0)
+            return null;
+        var (first, a1, way) = Arc(points, d, side, radius, angle);
+        var straight = across / Math.Sin(angle);
+        var a2 = Add(a1, way, straight);
+        var along = 2.0 * radius * Math.Sin(angle) + straight * Math.Cos(angle);
+        var to = Add(Add(points, d, along), side, spacing);
+        var last = TrackGeometry.ArcTo(to, (-d.X, -d.Z), a2).Reversed();
+        return ([first, TrackPart.Straight(a1, a2), last], along, to);
+    }
+
+    /// Where two parts cross, between their ends (not within a centimetre of one), and the angle between them there (degrees, 90 at
+    /// most): straights and curves alike, a straight and a curve crossing as many as twice.
+    public static List<((double X, double Z) At, double Angle)> Crossings(TrackPart a, TrackPart b)
+    {
+        var found = new List<((double X, double Z), double)>();
+        foreach (var x in Meeting(a, b))
+            if (ShareOf(a, x) is { } ta && ShareOf(b, x) is { } tb)
+            {
+                var (u, v) = (TangentAt(a, ta), TangentAt(b, tb));
+                var angle = Math.Acos(Math.Clamp(Math.Abs(u.X * v.X + u.Z * v.Z), 0.0, 1.0)) * 180.0 / Math.PI;
+                if (angle > 0.5)
+                    found.Add((x, angle));
+            }
+
+        return found;
+    }
+
+    /// How far a place is from a part (its nearest point on it, ends included).
+    public static double DistanceTo(TrackPart part, (double X, double Z) p)
+    {
+        static double Between((double X, double Z) a, (double X, double Z) b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Z - b.Z) * (a.Z - b.Z));
+        var ends = Math.Min(Between(p, part.From), Between(p, part.To));
+        if (!part.Curve)
+        {
+            var (dx, dz) = (part.To.X - part.From.X, part.To.Z - part.From.Z);
+            var t = ((p.X - part.From.X) * dx + (p.Z - part.From.Z) * dz) / Math.Max(dx * dx + dz * dz, 1e-12);
+            return t is > 0.0 and < 1.0 ? Between(p, part.At(t)) : ends;
+        }
+
+        var share = AngleShare(part, p);
+        return share is > 0.0 and < 1.0 ? Math.Abs(Between(p, part.Centre) - part.Radius) : ends;
+    }
+
+    /// How far round a curve the way to a place from its centre is, as a share of its sweep (outside 0 to 1, off it).
+    private static double AngleShare(TrackPart curve, (double X, double Z) p)
+    {
+        var turned = Math.Atan2(p.Z - curve.Centre.Z, p.X - curve.Centre.X) - curve.Start;
+        turned = ((turned % Math.Tau) + Math.Tau) % Math.Tau;
+        if (curve.Sweep < 0.0)
+            turned -= Math.Tau;
+        return turned / curve.Sweep;
+    }
+
+    /// How far along a part a place on it is (a share of the way), if it's on it and not within a centimetre of an end.
+    private static double? ShareOf(TrackPart part, (double X, double Z) p)
+    {
+        double t;
+        if (part.Curve)
+            t = AngleShare(part, p);
+        else
+        {
+            var (dx, dz) = (part.To.X - part.From.X, part.To.Z - part.From.Z);
+            t = ((p.X - part.From.X) * dx + (p.Z - part.From.Z) * dz) / Math.Max(dx * dx + dz * dz, 1e-12);
+        }
+
+        var margin = 0.01 / Math.Max(part.Length, 1e-9);
+        if (t <= margin || t >= 1.0 - margin)
+            return null;
+        var on = part.At(t);
+        return (on.X - p.X) * (on.X - p.X) + (on.Z - p.Z) * (on.Z - p.Z) < 1e-4 ? t : null;
+    }
+
+    private static (double X, double Z) TangentAt(TrackPart part, double t)
+    {
+        if (part.Curve)
+        {
+            var angle = part.Start + part.Sweep * t;
+            var s = Math.Sign(part.Sweep);
+            return (-Math.Sin(angle) * s, Math.Cos(angle) * s);
+        }
+
+        var length = Math.Max(part.Length, 1e-9);
+        return ((part.To.X - part.From.X) / length, (part.To.Z - part.From.Z) / length);
+    }
+
+    /// Where the lines or circles two parts lie on meet (whether or not the parts reach there).
+    private static List<(double X, double Z)> Meeting(TrackPart a, TrackPart b)
+    {
+        if (a.Curve && !b.Curve)
+            (a, b) = (b, a);
+        if (!a.Curve && !b.Curve)
+        {
+            var (r, s) = ((X: a.To.X - a.From.X, Z: a.To.Z - a.From.Z), (X: b.To.X - b.From.X, Z: b.To.Z - b.From.Z));
+            var cross = r.X * s.Z - r.Z * s.X;
+            if (Math.Abs(cross) < 1e-9)
+                return [];
+            var t = ((b.From.X - a.From.X) * s.Z - (b.From.Z - a.From.Z) * s.X) / cross;
+            return [(a.From.X + r.X * t, a.From.Z + r.Z * t)];
+        }
+
+        if (!a.Curve)
+        {
+            // (A line and a circle.)
+            var (dx, dz) = (a.To.X - a.From.X, a.To.Z - a.From.Z);
+            var (fx, fz) = (a.From.X - b.Centre.X, a.From.Z - b.Centre.Z);
+            var (qa, qb, qc) = (dx * dx + dz * dz, 2.0 * (fx * dx + fz * dz), fx * fx + fz * fz - b.Radius * b.Radius);
+            var disc = qb * qb - 4.0 * qa * qc;
+            if (disc < 0.0 || qa < 1e-12)
+                return [];
+            var root = Math.Sqrt(disc);
+            var (t0, t1) = ((-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa));
+            return [(a.From.X + dx * t0, a.From.Z + dz * t0), (a.From.X + dx * t1, a.From.Z + dz * t1)];
+        }
+
+        // (Two circles.)
+        var (cx, cz) = (b.Centre.X - a.Centre.X, b.Centre.Z - a.Centre.Z);
+        var d = Math.Sqrt(cx * cx + cz * cz);
+        if (d < 1e-9 || d > a.Radius + b.Radius || d < Math.Abs(a.Radius - b.Radius))
+            return [];
+        var along = (a.Radius * a.Radius - b.Radius * b.Radius + d * d) / (2.0 * d);
+        var h = Math.Sqrt(Math.Max(a.Radius * a.Radius - along * along, 0.0));
+        var (mx, mz) = (a.Centre.X + cx * along / d, a.Centre.Z + cz * along / d);
+        return [(mx - cz * h / d, mz + cx * h / d), (mx + cz * h / d, mz - cx * h / d)];
+    }
+}

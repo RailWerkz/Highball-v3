@@ -1,0 +1,487 @@
+﻿using System.Globalization;
+using Brutal.ImGuiApi;
+using Highball.World;
+using static Highball.World.TrackNetwork;
+using RailWerkz.UI;
+using static RailWerkz.UI.Style;
+
+namespace Highball.Editor;
+
+/// Junctions over the 3D view. On the Junctions page, the junction chosen is worked out where the pointer is and drawn there, a
+/// ghost, until a click places it: a turnout at the free end nearest the pointer, or else on the straight nearest it, its reverse
+/// route to the side the pointer's on, on a straight facing away from the camera (F turns it round); a wye at the free end nearest
+/// the pointer; a crossover (or a double) from the straight nearest the pointer to the one beside it the pointer's towards, its
+/// middle by the pointer; a diamond where two tracks cross by the pointer, at the angle they cross.
+///
+/// Every junction's marked: its points as diamonds (the side each one's stand is on a dot), a diamond's crossing as a ring, and the
+/// route it's set to drawn brighter. In Edit, a click on a junction's points or its track (or a node on it) selects it; its details are on the Edit page,
+/// where its number and hand lay it again, its stand and route just change it; its arrow slides it along its track; Delete takes it
+/// away, the track as it was before it. Each is one change to undo.
+public sealed partial class EditorScreen
+{
+    /// The junction worked out at the pointer this frame, and whether it's turned round (F).
+    private JunctionPlan? _junctionPlan;
+    private bool _junctionFlipped;
+
+    private TrackJunction? _selectedJunction;
+
+    /// The selected turnout's spacing on the Edit page, and whether its slider's held.
+    private float _editSpacing;
+    private bool _spacingHeld;
+
+    /// The junctions in tiles on screen this frame.
+    private readonly List<TrackJunction> _visibleJunctions = [];
+
+    /// The selected junction being slid along its track: the way, and how far, and where along it the arrow was taken.
+    private bool _sliding;
+    private (double X, double Z) _slideWay, _slideFrom;
+    private double _slideBy, _slideGrab;
+
+    /// How near the pointer has to be to track, on screen, to place a junction on it.
+    private const float JunctionPickPixels = 40f;
+
+    private static readonly Rgba JunctionColor = Rgba.Hex(0xF08C3A), SetColor = Rgba.Hex(0xFFD58A);
+
+    private static Hand Opposite(Hand hand) => hand == Hand.Left ? Hand.Right : Hand.Left;
+
+    /// How far beside the track a turnout placed brings its reverse route (nothing: Angled).
+    private double LaySpacing => _turnoutParallel ? _turnoutSpacing : 0.0;
+
+    /// The height of the ground at a place, the route's metres.
+    private static Func<double, double, double> HeightAt(TerrainSource source) => (x, z) =>
+    {
+        var (wx, wz) = FromRoute(source, (x, z));
+        return source.HeightAt(wx, wz);
+    };
+
+    /// The way the camera faces over the ground (with the way up the screen, so looking straight down still has one).
+    private (double X, double Z) Facing()
+    {
+        var (f, u) = (_camera.Forward, _camera.Up);
+        var (x, z) = ((double)f.X + u.X, (double)f.Z + u.Z);
+        var length = Math.Sqrt(x * x + z * z);
+        return length < 1e-6 ? (1.0, 0.0) : (x / length, z / length);
+    }
+
+    /// Whether the selected junction is still there as it was (undone, redone or taken away, it isn't).
+    private bool JunctionKept() =>
+        _selectedJunction is { } j && _network.Junctions.TryGetValue(j.Id, out var known) && ReferenceEquals(known, j);
+
+    // --- Placing. ---
+
+    /// Once a frame on the Junctions page: the junction worked out at the pointer; F turns it round; a click places it.
+    private void JunctionInput(bool over, TerrainSource source)
+    {
+        var io = ImGui.GetIO();
+        if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.F, false))
+            _junctionFlipped = !_junctionFlipped;
+        _junctionPlan = over && !_looking ? PlanAtPointer(source) : null;
+        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _junctionPlan is not { } plan)
+            return;
+        BeginChange();
+        _network.Place(plan, HeightAt(source));
+        EndChange();
+        _junctionPlan = null;
+    }
+
+    /// The junction chosen, worked out where the pointer is, if it goes there.
+    private JunctionPlan? PlanAtPointer(TerrainSource source)
+    {
+        if (_pointerGround is not { } ground)
+            return null;
+        var p = ToRoute(source, ground.X, ground.Z);
+        var size = _viewport.Max - _viewport.Min;
+        var reach = S(JunctionPickPixels) * Along(ground) * 2.0 * Math.Tan(_camera.FieldOfView * 0.5f) / size.Y;
+        var facing = Facing();
+        if (_junctionFlipped)
+            facing = (-facing.X, -facing.Z);
+
+        switch (_junction)
+        {
+            case JunctionKind.Turnout:
+            {
+                // (The side of the way it goes the pointer's on.)
+                Hand Side((double X, double Z) at, (double X, double Z) way)
+                {
+                    var left = JunctionGeometry.LeftOf(way);
+                    return (p.X - at.X) * left.X + (p.Z - at.Z) * left.Z >= 0 ? Hand.Left : Hand.Right;
+                }
+
+                if (NearestNode(ImGui.GetIO().MousePos, IsFreeEnd) is { } free)
+                {
+                    var (at, way) = EndOf(free);
+                    var side = Side(at, way);
+                    return _network.PlanTurnoutAt(free, _turnoutNumber, side, Opposite(side), LaySpacing);
+                }
+
+                if (NearestStraight(p, reach, null) is not { } segment)
+                    return null;
+                var d = WayAlong(segment.Part, facing);
+                var hand = Side(segment.Part.At(Share(segment.Part, p)), d);
+                return _network.PlanTurnout(segment, p, d, _turnoutNumber, hand, Opposite(hand), LaySpacing);
+            }
+            case JunctionKind.Wye:
+                return NearestNode(ImGui.GetIO().MousePos, IsFreeEnd) is { } end ? _network.PlanWye(end, _turnoutNumber, Hand.Right) : null;
+            case JunctionKind.Crossover:
+            case JunctionKind.DoubleCrossover:
+            {
+                // (The straight nearest the pointer, and the one beside it the pointer's towards.)
+                if (NearestStraight(p, Math.Max(reach, 8.0), null) is not { } first)
+                    return null;
+                var foot = first.Part.At(Share(first.Part, p));
+                TrackSegment? second = null;
+                var nearest = double.MaxValue;
+                foreach (var other in _visibleSegments)
+                {
+                    if (other == first || other.Part.Curve || _network.IsLeg(other) || Share(other.Part, foot) is <= 0.0 or >= 1.0)
+                        continue;
+                    var across = other.Part.At(Share(other.Part, foot));
+                    var (vx, vz) = (across.X - foot.X, across.Z - foot.Z);
+                    var spacing = Math.Sqrt(vx * vx + vz * vz);
+                    if (spacing < 1.0 || spacing >= nearest || (p.X - foot.X) * vx + (p.Z - foot.Z) * vz <= 0.0)
+                        continue;
+                    var (a, b) = (WayAlong(first.Part, facing), WayAlong(other.Part, facing));
+                    if (Math.Abs(a.X * b.Z - a.Z * b.X) <= 0.002)
+                        (second, nearest) = (other, spacing);
+                }
+
+                if (second is null)
+                    return null;
+                return _network.PlanCrossover(first, second, p, facing, _turnoutNumber, _junction == JunctionKind.DoubleCrossover, null);
+            }
+            case JunctionKind.Diamond:
+            {
+                var near = _visibleSegments.Where(s => !_network.IsLeg(s) && JunctionGeometry.DistanceTo(s.Part, p) < reach * 2.0).ToList();
+                JunctionPlan? best = null;
+                var bestDistance = reach * reach;
+                for (var i = 0; i < near.Count; i++)
+                    for (var k = i + 1; k < near.Count; k++)
+                    {
+                        if (_network.PlanDiamond(near[i], near[k], p) is not { } plan)
+                            continue;
+                        var distance = (plan.At.X - p.X) * (plan.At.X - p.X) + (plan.At.Z - p.Z) * (plan.At.Z - p.Z);
+                        if (distance < bestDistance)
+                            (best, bestDistance) = (plan, distance);
+                    }
+
+                return best;
+            }
+        }
+
+        return null;
+    }
+
+    /// The visible straight nearest a place (within so far of it, between its ends) that isn't a junction's own, but for one.
+    private TrackSegment? NearestStraight((double X, double Z) p, double reach, TrackSegment? but)
+    {
+        TrackSegment? best = null;
+        var nearest = reach;
+        foreach (var segment in _visibleSegments)
+        {
+            if (segment == but || segment.Part.Curve || _network.IsLeg(segment) || Share(segment.Part, p) is <= 0.0 or >= 1.0)
+                continue;
+            var off = OffLine(segment.Part, p);
+            if (off < nearest)
+                (best, nearest) = (segment, off);
+        }
+
+        return best;
+    }
+
+    // --- Editing. ---
+
+    /// The junction whose marks (its points, where it crosses) are under the pointer, if one's within reach on screen.
+    private TrackJunction? JunctionUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    {
+        TrackJunction? best = null;
+        var bestDistance = S(EndPickPixels) * S(EndPickPixels);
+        foreach (var junction in _visibleJunctions)
+            foreach (var at in MarksOf(junction, source, origin, size))
+            {
+                var d = at - mouse;
+                var distance = d.X * d.X + d.Y * d.Y;
+                if (distance < bestDistance)
+                    (best, bestDistance) = (junction, distance);
+            }
+
+        return best;
+    }
+
+    /// Where a junction's marks are on screen: its points, and where it crosses.
+    private IEnumerable<float2> MarksOf(TrackJunction junction, TerrainSource source, float2 origin, float2 size)
+    {
+        foreach (var id in junction.Points)
+            if (_network.Nodes.TryGetValue(id, out var node) && ScreenOf(node) is { } at)
+                yield return at;
+        if (junction.Crossing.Length > 0 && Project(Ground(source, junction.At), origin, size) is { } crossing)
+            yield return crossing;
+    }
+
+    /// Whether a junction slides along its track (a turnout on a straight, a crossover, laid as it can be again).
+    private bool Slides(TrackJunction junction) =>
+        junction.Kind is JunctionKind.Turnout or JunctionKind.Crossover or JunctionKind.DoubleCrossover && !_network.AtEnd(junction) &&
+        _network.Relayable(junction);
+
+    /// The selected junction's arrow on screen: its middle and its tip, if it slides.
+    private (float2 Middle, float2 Tip)? JunctionArrow(TerrainSource source, float2 origin, float2 size)
+    {
+        if (_selectedJunction is not { } junction || !Slides(junction) || _network.FrameOf(junction) is not { } frame)
+            return null;
+        var by = _sliding ? _slideBy : 0.0;
+        var at = (frame.At.X + frame.Way.X * by, frame.At.Z + frame.Way.Z * by);
+        return Gizmo(source, at, frame.Way, origin, size) is { } gizmo ? (gizmo.Middle, gizmo.Forward) : null;
+    }
+
+    /// A click on the selected junction's arrow takes it, to slide the junction; true if it did.
+    private bool TakeJunctionArrow(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    {
+        if (JunctionArrow(source, origin, size) is not { } arrow || DistanceToLine(mouse, arrow.Middle, arrow.Tip) > S(GizmoPickPixels) ||
+            _network.FrameOf(_selectedJunction!) is not { } frame)
+            return false;
+        (_sliding, _slideWay, _slideFrom, _slideBy, _slideGrab) = (true, frame.Way, frame.At, 0.0, 0.0);
+        if (Pick(mouse, origin, size, source) is { } grabbed)
+        {
+            var p = ToRoute(source, grabbed.X, grabbed.Z);
+            _slideGrab = (p.X - frame.At.X) * frame.Way.X + (p.Z - frame.At.Z) * frame.Way.Z;
+        }
+
+        return true;
+    }
+
+    /// While sliding: how far along follows the pointer; let go, the junction's laid again there.
+    private void SlideJunction(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    {
+        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        {
+            var by = _slideBy;
+            _sliding = false;
+            if (_selectedJunction is { } junction && Math.Abs(by) > 0.01)
+                Relay(source, junction, junction.Number, junction.Hand, junction.Spacing, by);
+            return;
+        }
+
+        if (Pick(mouse, origin, size, source) is { } ground)
+        {
+            var p = ToRoute(source, ground.X, ground.Z);
+            _slideBy = (p.X - _slideFrom.X) * _slideWay.X + (p.Z - _slideFrom.Z) * _slideWay.Z - _slideGrab;
+        }
+    }
+
+    /// The selected junction laid again with a number, hand and spacing, slid along so far, as one change (none if it won't go there).
+    private void Relay(TerrainSource source, TrackJunction junction, int number, Hand hand, double spacing, double slide)
+    {
+        BeginChange();
+        if (_network.Rebuild(junction, number, hand, spacing, slide, HeightAt(source)) is { } relaid)
+        {
+            EndChange();
+            _selectedJunction = relaid;
+        }
+        else
+            _network.Abandon();
+    }
+
+    /// The selected junction's record changed (its stand, its route), as one change.
+    private void ChangeJunction(TrackJunction junction, TrackJunction changed)
+    {
+        BeginChange();
+        _network.Replace(junction, changed);
+        EndChange();
+        _selectedJunction = changed;
+    }
+
+    /// The selected junction taken away, as one change.
+    private void DeleteSelectedJunction(TerrainSource source)
+    {
+        if (_selectedJunction is not { } junction)
+            return;
+        BeginChange();
+        _network.TakeAway(junction, HeightAt(source));
+        EndChange();
+        _selectedJunction = null;
+    }
+
+    // --- Drawing. ---
+
+    /// Every junction on screen: the route it's set to brighter, its points as diamonds (its stand a dot to that side), a crossing as
+    /// a ring; the selected one ringed. On the Junctions page, the one at the pointer, a ghost; in Edit, the selected one slid.
+    private void DrawJunctions(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
+    {
+        foreach (var junction in _visibleJunctions)
+        {
+            var selected = ReferenceEquals(junction, _selectedJunction);
+            var routes = _network.RoutesOf(junction);
+            if (junction.Set < routes.Count)
+                foreach (var part in routes[junction.Set])
+                    DrawPart(draw, source, part, origin, size, selected ? Rgba.White : SetColor, S(4f));
+
+            foreach (var (points, way) in _network.FacingOf(junction))
+            {
+                var side = JunctionGeometry.SideOf(way, junction.Stand);
+                if (Project(Ground(source, (points.X + side.X * 3.0, points.Z + side.Z * 3.0)), origin, size) is { } stand)
+                    draw.AddCircleFilled(stand, S(3f), JunctionColor);
+            }
+
+            foreach (var id in junction.Points)
+                if (_network.Nodes.TryGetValue(id, out var node) && ScreenOf(node) is { } at)
+                    PointsMark(draw, at, selected);
+            if (junction.Crossing.Length > 0 && Project(Ground(source, junction.At), origin, size) is { } crossing)
+            {
+                draw.AddCircle(crossing, S(7f), Rgba.Hex(0x101114, 0.85f), 0, S(4f));
+                draw.AddCircle(crossing, S(7f), selected ? Rgba.White : JunctionColor, 0, S(2f));
+            }
+        }
+
+        if (_tool == Tool.Track && _trackPage == TrackPage.Junctions && _junctionPlan is { } plan)
+            DrawGhost(draw, source, plan, origin, size);
+
+        if (_tool == Tool.Track && _trackPage == TrackPage.Edit && JunctionArrow(source, origin, size) is { } arrow)
+        {
+            if (_sliding && _selectedJunction is { } slid)
+                foreach (var route in _network.RoutesOf(slid))
+                    foreach (var part in route)
+                        DrawPart(draw, source, Moved(part, (_slideWay.X * _slideBy, _slideWay.Z * _slideBy)), origin, size, Rgba.White.WithAlpha(0.55f), S(2f));
+            var lit = _sliding || DistanceToLine(ImGui.GetIO().MousePos, arrow.Middle, arrow.Tip) <= S(GizmoPickPixels);
+            if (_sliding)
+            {
+                var along = arrow.Tip - arrow.Middle;
+                draw.AddLine(arrow.Middle - along * 8f, arrow.Middle + along * 8f, ForwardColor.WithAlpha(0.35f), S(1.5f));
+            }
+
+            Arrow(draw, arrow.Middle, arrow.Tip, ForwardColor, lit);
+            draw.AddCircleFilled(arrow.Middle, S(5f), JunctionColor);
+        }
+    }
+
+    /// A junction's points: a diamond with a dark edge, ringed when selected.
+    private static void PointsMark(ImDrawListPtr draw, float2 at, bool selected)
+    {
+        var (r, edge) = (S(6f), S(1.5f));
+        draw.AddQuadFilled(at + new float2(0f, -r - edge), at + new float2(r + edge, 0f), at + new float2(0f, r + edge), at + new float2(-r - edge, 0f), Rgba.Hex(0x101114, 0.85f));
+        draw.AddQuadFilled(at + new float2(0f, -r), at + new float2(r, 0f), at + new float2(0f, r), at + new float2(-r, 0f), JunctionColor);
+        if (selected)
+            draw.AddCircle(at, S(11f), Rgba.White, 0, S(2f));
+    }
+
+    /// A junction worked out, not placed: what it'd lay, faint, its points, and where it'd cross.
+    private void DrawGhost(ImDrawListPtr draw, TerrainSource source, JunctionPlan plan, float2 origin, float2 size)
+    {
+        foreach (var (parts, _, _, _) in plan.Chains)
+            foreach (var part in parts)
+                DrawPart(draw, source, part, origin, size, Rgba.White.WithAlpha(0.7f), S(3f));
+        foreach (var (_, at) in plan.Splits)
+            if (Project(Ground(source, at), origin, size) is { } p)
+                PointsMark(draw, p, false);
+        if (plan.End is { } end && ScreenOf(end) is { } e)
+            PointsMark(draw, e, false);
+        if ((plan.Crossing is not null || plan.Kind == JunctionKind.DoubleCrossover) && Project(Ground(source, plan.At), origin, size) is { } crossing)
+            draw.AddCircle(crossing, S(7f), Rgba.White, 0, S(2f));
+    }
+
+    /// A part moved so far.
+    private static TrackPart Moved(TrackPart part, (double X, double Z) by) => part with
+    {
+        From = (part.From.X + by.X, part.From.Z + by.Z),
+        To = (part.To.X + by.X, part.To.Z + by.Z),
+        Centre = (part.Centre.X + by.X, part.Centre.Z + by.Z),
+    };
+
+    // --- Details. ---
+
+    /// The selected junction's details on the Edit page: its id, kind, size and tile; its number and hand (which lay it again, where it
+    /// can be), its stand and the route it's set to. The rows and choices are there with none selected, empty and off.
+    private void DrawJunctionDetails(float width)
+    {
+        var c = CultureInfo.InvariantCulture;
+        var junction = JunctionKept() ? _selectedJunction : null;
+        var rows = new string[4];
+        if (junction is not null)
+        {
+            rows[0] = junction.Id.ToString(c);
+            rows[1] = Junctions.First(j => j.Kind == junction.Kind).Name;
+            rows[2] = junction.Kind == JunctionKind.Diamond ? string.Create(c, $"{junction.Angle:0.#}°") : $"No. {junction.Number}";
+            rows[3] = TileFiles.NameOf(junction.Tile);
+        }
+
+        Section("Junction");
+        DetailRows("##junction", ["Id", "Kind", "Size", "Tile"], rows, width);
+
+        var source = _terrain?.Source;
+        var relayable = junction is not null && source is not null && _network.Relayable(junction);
+        var gap = S(4f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(0f, S(6f)));
+
+        Section("Number");
+        ImGui.BeginDisabled(!relayable);
+        var numbers = JunctionGeometry.Numbers;
+        var each = new float2((width - gap * (numbers.Length - 1)) / numbers.Length, 0f);
+        for (var k = 0; k < numbers.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{numbers[k]}##junctionnumber", junction?.Number == numbers[k], each, Accent) && relayable && numbers[k] != junction!.Number)
+                Relay(source!, junction, numbers[k], junction.Hand, junction.Spacing, 0.0);
+        }
+
+        ImGui.EndDisabled();
+
+        var half = new float2((width - gap) * 0.5f, 0f);
+        Section("Hand");
+        ImGui.BeginDisabled(!relayable || junction!.Kind is not (JunctionKind.Turnout or JunctionKind.Crossover));
+        foreach (var hand in (ReadOnlySpan<Hand>)[Hand.Left, Hand.Right])
+        {
+            if (hand == Hand.Right)
+                ImGui.SameLine();
+            if (Segment($"{hand}##junctionhand", junction?.Hand == hand && junction.Kind is JunctionKind.Turnout or JunctionKind.Crossover, half, Accent) &&
+                relayable && hand != junction!.Hand)
+                Relay(source!, junction, junction.Number, hand, junction.Spacing, 0.0);
+        }
+
+        ImGui.EndDisabled();
+
+        // (A turnout's branch: angled, or alongside so far.)
+        // (Its spacing follows the turnout but while the slider's held; let go, it's laid again there.)
+        var turnout = relayable && junction!.Kind == JunctionKind.Turnout;
+        if (!_spacingHeld)
+            _editSpacing = (float)(junction is { Spacing: > 0.0 } ? junction.Spacing : _turnoutSpacing);
+        var parallel = BranchRows("##junction", turnout, turnout && junction!.Spacing > 0.0, ref _editSpacing, width);
+        (_spacingHeld, var released) = (ImGui.IsItemActive(), ImGui.IsItemDeactivated());
+        var wanted = parallel ? _editSpacing : 0.0;
+        if (turnout && (parallel != junction!.Spacing > 0.0 || released) && Math.Abs(wanted - junction.Spacing) > 1e-4)
+            Relay(source!, junction, junction.Number, junction.Hand, wanted, 0.0);
+
+        Section("Stand");
+        var standing = junction is not null && junction.Kind != JunctionKind.Diamond;
+        ImGui.BeginDisabled(!standing);
+        foreach (var hand in (ReadOnlySpan<Hand>)[Hand.Left, Hand.Right])
+        {
+            if (hand == Hand.Right)
+                ImGui.SameLine();
+            if (Segment($"{hand}##junctionstand", standing && junction!.Stand == hand, half, Accent) && standing && hand != junction!.Stand)
+                ChangeJunction(junction, junction with { Stand = hand });
+        }
+
+        ImGui.EndDisabled();
+
+        Section("Direction");
+        string[] routes = junction?.Kind switch
+        {
+            JunctionKind.Wye => ["Left", "Right"],
+            JunctionKind.DoubleCrossover => ["Normal", "Cross 1", "Cross 2"],
+            _ => ["Normal", "Reverse"],
+        };
+        var settable = junction is not null && junction.Routes > 0;
+        ImGui.BeginDisabled(!settable);
+        var share = new float2((width - gap * (routes.Length - 1)) / routes.Length, 0f);
+        for (var k = 0; k < routes.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{routes[k]}##junctionset", settable && junction!.Set == k, share, Accent) && settable && k != junction!.Set)
+                ChangeJunction(junction, junction with { Set = k });
+        }
+
+        ImGui.EndDisabled();
+        ImGui.PopStyleVar(2);
+    }
+}

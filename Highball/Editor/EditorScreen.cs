@@ -524,12 +524,13 @@ public sealed partial class EditorScreen : Screen
 
     /// A slider, the editor's own: its label on the left and its value on the right, then a thin rounded track filled in the accent up to
     /// the value, with a round knob (bigger while it's hovered or dragged). Dim, and not to be moved, when it's off.
-    private static void Slider(string id, string label, ref float value, float min, float max, float width, string format, bool enabled = true)
+    private static void Slider(string id, string label, ref float value, float min, float max, float width, string format, bool enabled = true,
+        Func<float, string>? show = null)
     {
         var list = ImGui.GetWindowDrawList();
         var at = ImGui.GetCursorScreenPos();
         var text = enabled ? Text : TextFaint;
-        var shown = value.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+        var shown = show?.Invoke(value) ?? value.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
         var labelHeight = ImGui.CalcTextSize(label).Y;
         list.AddText(at, enabled ? TextDim : TextFaint, label);
         list.AddText(new float2(at.X + width - ImGui.CalcTextSize(shown).X, at.Y), text, shown);
