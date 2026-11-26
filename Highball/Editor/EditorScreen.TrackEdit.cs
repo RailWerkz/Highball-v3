@@ -41,7 +41,7 @@ public sealed partial class EditorScreen
         var segments = new List<TrackSegment> { segment };
         TrackNode Walk(TrackNode node, TrackSegment from, bool before)
         {
-            while (node.Split && node.Segments.Count == 2)
+            while (node.Made && node.Segments.Count == 2)
             {
                 var next = node.Segments[0] == from ? node.Segments[1] : node.Segments[0];
                 if (segments.Contains(next))
@@ -79,7 +79,7 @@ public sealed partial class EditorScreen
                 parts.Add(segment.From == at ? segment.Part : segment.Part.Reversed());
                 var next = Other(segment, at);
                 at = next;
-                if (!next.Split || next.Segments.Count != 2 || next == node)
+                if (!next.Made || next.Segments.Count != 2 || next == node)
                     break;
                 segment = next.Segments[0] == segment ? next.Segments[1] : next.Segments[0];
             }
@@ -121,8 +121,12 @@ public sealed partial class EditorScreen
                 continue;
             }
 
+            // (Both halves straight: they're in line, so one straight, with no joint.)
             var arcs = Biarc(end, run.AtEnd, at, (-run.AtNode.X, -run.AtNode.Z));
-            reshaped.Add((run, [arcs[1].Reversed(), arcs[0].Reversed()], [true, false]));
+            if (!arcs[0].Curve && !arcs[1].Curve)
+                reshaped.Add((run, [Part.Straight(at, end)], [false]));
+            else
+                reshaped.Add((run, [arcs[1].Reversed(), arcs[0].Reversed()], [true, false]));
         }
 
         return reshaped;
@@ -228,7 +232,7 @@ public sealed partial class EditorScreen
         {
             RemoveSegment(segment);
             foreach (var end in (ReadOnlySpan<TrackNode>)[segment.From, segment.To])
-                if (end.Split && end.Segments.Count == 0 && _nodes.ContainsKey(end.Id))
+                if (end.Made && end.Segments.Count == 0 && _nodes.ContainsKey(end.Id))
                     RemoveNode(end);
         }
     }
@@ -282,7 +286,7 @@ public sealed partial class EditorScreen
         var bestDistance = S(EndPickPixels) * S(EndPickPixels);
         foreach (var node in _nodes.Values)
         {
-            if (node.Split || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
+            if (node.Made || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
                 continue;
             var d = at - mouse;
             var distance = d.X * d.X + d.Y * d.Y;
@@ -367,7 +371,7 @@ public sealed partial class EditorScreen
 
         foreach (var node in _nodes.Values)
         {
-            if (node.Split || node == _selected)
+            if (node.Made || node == _selected)
                 continue;
             if (Project(Ground(source, (node.X, node.Z)), origin, size) is { } at)
                 draw.AddCircle(at, S(node == hovered ? 8f : 6f), NodeColor, 0, S(2f));

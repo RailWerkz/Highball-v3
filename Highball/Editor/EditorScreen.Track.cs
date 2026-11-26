@@ -634,12 +634,13 @@ public sealed partial class EditorScreen
         {
             if ((_dragHidden.Count > 0 && node.Segments.All(_dragHidden.Contains)) || Project(Ground(source, (node.X, node.Z)), origin, size) is not { } at)
                 continue;
-            // (In Edit, a node not to be edited is a red square with a dark edge, so it reads against the track and the ground.)
-            if (editing && node.Split)
+            // (In Edit, a node not to be edited is a square with a dark edge, so it reads against the track and the ground: red at a
+            // tile's edge, yellow at a joint the editor worked out.)
+            if (editing && node.Made)
             {
                 var half = S(4f);
                 draw.AddRectFilled(at - new float2(half + 1f, half + 1f), at + new float2(half + 1f, half + 1f), Rgba.Hex(0x101114, 0.85f), S(1.5f));
-                draw.AddRectFilled(at - new float2(half, half), at + new float2(half, half), SplitColor, S(1f));
+                draw.AddRectFilled(at - new float2(half, half), at + new float2(half, half), node.Kind == NodeKind.TileEdge ? TileEdgeColor : JointColor, S(1f));
                 continue;
             }
 

@@ -14,6 +14,7 @@ namespace Highball.Editor;
 ///   <TrackDatabase Region="Northeast" Version="1">
 ///     <TrackDatabase.Nodes>
 ///       <Node Id="1" Position="1834512.204 31.250 512334.870" />        (east, height, north: the projection's metres)
+///       <Node Id="5" Position="…" Kind="TileEdge" />                    (made by the editor: TileEdge, or Joint between two parts)
 ///     </TrackDatabase.Nodes>
 ///     <TrackDatabase.Segments>
 ///       <Segment Id="1" From="1" To="2" TrackType="Main" />            (a straight)
@@ -29,9 +30,15 @@ public sealed partial class EditorScreen
         public double X, Y, Z;
         public readonly List<TrackSegment> Segments = [];
 
-        /// Made where a part laid crosses a tile's edge, not placed: not to be edited, moved along with its part.
-        public bool Split;
+        /// Placed (clicked, or an end), or made by the editor: where a part laid crosses a tile's edge, or a joint between two parts
+        /// it worked out (a join's two arcs, the track either side of a node moved). One it made isn't to be edited; it goes with its
+        /// track.
+        public NodeKind Kind;
+
+        public bool Made => Kind != NodeKind.Placed;
     }
+
+    private enum NodeKind { Placed, TileEdge, Joint }
 
     /// A segment: a straight or a curve from one node to another, in one tile, saved in its region's file.
     private sealed class TrackSegment
@@ -81,12 +88,13 @@ public sealed partial class EditorScreen
     /// edited), as between the two arcs of a join.
     private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null)
     {
-        var pieces = new List<(Part Part, bool Split)>();
+        var pieces = new List<(Part Part, NodeKind After)>();
         for (var i = 0; i < parts.Count; i++)
         {
             var split = SplitAtTiles(parts[i]);
             for (var k = 0; k < split.Count; k++)
-                pieces.Add((split[k], k < split.Count - 1 || (inner is not null && i < inner.Length && inner[i])));
+                pieces.Add((split[k], k < split.Count - 1 ? NodeKind.TileEdge
+                    : inner is not null && i < inner.Length && inner[i] ? NodeKind.Joint : NodeKind.Placed));
         }
 
         if (pieces.Count == 0)
@@ -96,7 +104,8 @@ public sealed partial class EditorScreen
         {
             var part = pieces[k].Part;
             var next = k == pieces.Count - 1 && to is not null ? to : NewNode(source, part.To);
-            next.Split |= pieces[k].Split;
+            if (next.Kind == NodeKind.Placed && next != to)
+                next.Kind = pieces[k].After;
             // (The ends exactly on the nodes.)
             part = part.Curve ? part with { From = (at.X, at.Z), To = (next.X, next.Z) } : Part.Straight((at.X, at.Z), (next.X, next.Z));
             var middle = part.At(0.5);
@@ -316,7 +325,8 @@ public sealed partial class EditorScreen
                 {
                     var id = (int)e.Attribute("Id")!;
                     var p = ((string)e.Attribute("Position")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
-                    nodes[id] = _nodes.TryGetValue(id, out var known) ? known : new TrackNode { Id = id, X = p[0], Y = p[1], Z = -p[2], Split = (bool?)e.Attribute("Split") ?? false };
+                    nodes[id] = _nodes.TryGetValue(id, out var known) ? known : new TrackNode { Id = id, X = p[0], Y = p[1], Z = -p[2],
+                        Kind = Enum.TryParse<NodeKind>((string?)e.Attribute("Kind"), out var kind) ? kind : (bool?)e.Attribute("Split") == true ? NodeKind.Joint : NodeKind.Placed };
                 }
 
                 var segments = new List<TrackSegment>();
@@ -352,11 +362,11 @@ public sealed partial class EditorScreen
             }
         }
 
-        // (Track laid before split nodes were marked: a node on a tile's edge between two segments is one.)
+        // (Track laid before tile-edge nodes were marked: a node on a tile's edge between two segments is one.)
         static bool OnEdge(double v) => Math.Abs(v - Math.Round(v / Tiles.Size) * Tiles.Size) < 0.002;
         foreach (var node in _nodes.Values)
-            if (!node.Split && node.Segments.Count == 2 && (OnEdge(node.X) || OnEdge(node.Z)))
-                node.Split = true;
+            if (node.Kind != NodeKind.TileEdge && node.Segments.Count == 2 && (OnEdge(node.X) || OnEdge(node.Z)))
+                node.Kind = NodeKind.TileEdge;
 
         _nextNodeId = _nodes.Count > 0 ? _nodes.Keys.Max() + 1 : 1;
         _nextSegmentId = _segments.Count > 0 ? _segments.Keys.Max() + 1 : 1;
@@ -376,7 +386,7 @@ public sealed partial class EditorScreen
         text.Append(c, $"<TrackDatabase Region=\"{System.Security.SecurityElement.Escape(region)}\" Version=\"1\">\r\n\r\n");
         text.Append("  <TrackDatabase.Nodes>\r\n");
         foreach (var n in nodes)
-            text.Append(c, $"    <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\"{(n.Split ? " Split=\"True\"" : "")} />\r\n");
+            text.Append(c, $"    <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\"{(n.Made ? $" Kind=\"{n.Kind}\"" : "")} />\r\n");
         text.Append("  </TrackDatabase.Nodes>\r\n\r\n");
         text.Append("  <TrackDatabase.Segments>\r\n");
         foreach (var s in segments)
