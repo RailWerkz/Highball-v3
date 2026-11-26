@@ -1,10 +1,9 @@
-using RailWerkz.Core.Logging;
+﻿using RailWerkz.Core.Logging;
 
 namespace Highball.World;
 
-/// Background work on the route's tiles, nearest first: a fixed set of worker threads (below normal priority, so they never take time
-/// from the frame) taking jobs from one queue in order of a priority the owner works out (how far the tile is from where it's wanted,
-/// what kind of job it is, whether it's ahead or behind). When where it's wanted moves, the queue's put in order again and jobs no
+/// Background work on the route's tiles, nearest first: a fixed set of worker threads taking jobs from one queue in order of a priority
+/// the owner works out (how far the tile is from where it's wanted, what kind of job it is, whether it's ahead or behind). When where it's wanted moves, the queue's put in order again and jobs no
 /// longer wanted are dropped before they're started. Every layer that reads tiles (the terrain, the guides, and later the track, the
 /// objects, the vegetation) shares one, so they're all ordered together.
 public sealed class TileStreamer : IDisposable
@@ -26,7 +25,7 @@ public sealed class TileStreamer : IDisposable
         _threads = new Thread[workers];
         for (var k = 0; k < workers; k++)
         {
-            _threads[k] = new Thread(Work) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = $"Tiles {k}" };
+            _threads[k] = new Thread(Work) { IsBackground = true, Name = $"Tiles {k}" };
             _threads[k].Start();
         }
     }

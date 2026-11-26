@@ -622,9 +622,18 @@ public sealed class TerrainSource : IDisposable
     private const float WarpLarge = 22f;
     private const float WarpSmall = 7f;
 
-    /// A tile's splat (TileData.Splat), from the cover of the tiles given (its own and those round it).
+    /// A tile's splat (TileData.Splat), from the cover of the tiles given (its own and those round it). The covers of it and the eight
+    /// round it gathered first (nothing blended reaches further than a tile), and each class's colour and textures looked up from a
+    /// table, so the 1.2 million cover reads a tile takes are array reads.
     private uint[] Splat(Dictionary<Tile, TileData> tiles, Tile id)
     {
+        var round = new byte[]?[9];
+        var present = new bool[9];
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
+                if (tiles.TryGetValue(new Tile(id.I + di, id.J + dj), out var tile))
+                    (round[(dj + 1) * 3 + di + 1], present[(dj + 1) * 3 + di + 1]) = (tile.Cover, true);
+
         var splat = new uint[SplatCells * SplatCells * 2];
         var cell = Quads / (float)SplatCells;
         var (x0, z0) = (id.I * Quads, -(id.J + 1) * Quads);
@@ -635,8 +644,8 @@ public sealed class TerrainSource : IDisposable
                 var z = z0 + (row + 0.5f) * cell;
                 x += WarpLarge * (ValueNoise(x / 140f, z / 140f) * 2f - 1f) + WarpSmall * (ValueNoise(x / 35f + 17.3f, z / 35f) * 2f - 1f);
                 z += WarpLarge * (ValueNoise(x / 140f + 41.7f, z / 140f + 9.1f) * 2f - 1f) + WarpSmall * (ValueNoise(x / 35f, z / 35f + 63.2f) * 2f - 1f);
-                var (localCover, localMaterials) = Blend(tiles, x, z, LocalRadius, 3);
-                var (regionalCover, regionalMaterials) = Blend(tiles, x, z, RegionalRadius, 2);
+                var (localCover, localMaterials) = Blend(id, round, present, x, z, LocalRadius, 3);
+                var (regionalCover, regionalMaterials) = Blend(id, round, present, x, z, RegionalRadius, 2);
                 var cover = localCover + (regionalCover - localCover) * RegionalShare;
                 var materials = localMaterials + (regionalMaterials - localMaterials) * RegionalShare;
                 static uint B(float v) => (uint)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
@@ -647,9 +656,13 @@ public sealed class TerrainSource : IDisposable
         return splat;
     }
 
+    /// Each class's colour and textures (Palette, MaterialsOf), looked up.
+    private static readonly float4[] Palettes = [.. Enumerable.Range(0, 256).Select(c => Palette((byte)c))];
+    private static readonly float4[] Materials = [.. Enumerable.Range(0, 256).Select(c => MaterialsOf((byte)c))];
+
     /// Tent-weighted averages of the cover's colour and textures around (x, z) world metres, over (2n + 1)^2 points out to radius,
-    /// read across tile edges; points off the tiles don't count.
-    private (float4 Cover, float4 Materials) Blend(Dictionary<Tile, TileData> tiles, float x, float z, float radius, int n)
+    /// read across tile edges (from the covers round the tile id); points off the tiles don't count.
+    private (float4 Cover, float4 Materials) Blend(Tile id, byte[]?[] round, bool[] present, float x, float z, float radius, int n)
     {
         var cover = default(float4);
         var materials = default(float4);
@@ -659,26 +672,30 @@ public sealed class TerrainSource : IDisposable
             {
                 var (u, v) = ((float)i / n, (float)j / n);
                 var w = MathF.Max(0f, 1f - MathF.Sqrt(u * u + v * v) * 0.8f);
-                if (w <= 0f || CoverAt(tiles, x + u * radius, z + v * radius) is not { } c)
+                if (w <= 0f || CoverAt(id, round, present, x + u * radius, z + v * radius) is not { } c)
                     continue;
-                cover += Palette(c) * w;
-                materials += MaterialsOf(c) * w;
+                cover += Palettes[c] * w;
+                materials += Materials[c] * w;
                 weights += w;
             }
 
         return weights > 0f ? (cover / weights, materials / weights) : (Palette(30), MaterialsOf(30));
     }
 
-    /// The cover class of the 8 m cell under a point (world metres), from whichever tile it's in (grassland in one downloaded without
-    /// its cover); null off the tiles.
-    private byte? CoverAt(Dictionary<Tile, TileData> tiles, float x, float z)
+    /// The cover class of the 8 m cell under a point (world metres), from whichever of the tiles round id it's in (grassland in one
+    /// downloaded without its cover); null off the tiles.
+    private int? CoverAt(Tile id, byte[]?[] round, bool[] present, float x, float z)
     {
         var size = Quads / (float)CoverCells;
         var (cx, cz) = ((int)MathF.Floor(x / size), (int)MathF.Floor(z / size));
         var (i, k) = (FloorDiv(cx, CoverCells), FloorDiv(cz, CoverCells));
-        if (!tiles.TryGetValue(new Tile(i, -k - 1), out var tile))
+        var (di, dj) = (i - id.I, -k - 1 - id.J);
+        if (di < -1 || di > 1 || dj < -1 || dj > 1)
             return null;
-        return tile.Cover is { } cover ? cover[(cz - k * CoverCells) * CoverCells + (cx - i * CoverCells)] : (byte)30;
+        var at = (dj + 1) * 3 + di + 1;
+        if (!present[at])
+            return null;
+        return round[at] is { } cover ? cover[(cz - k * CoverCells) * CoverCells + (cx - i * CoverCells)] : 30;
     }
 
     /// Smooth value noise in 0..1, for warping the cover's edges.

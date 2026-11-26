@@ -122,6 +122,7 @@ public sealed partial class EditorScreen
             {
                 var source = opening.Result;
                 _terrain = new Terrain(source);
+                _network.UseStreamer(source.Streamer);
                 var (lat, lon) = Tiles.Inverse((source.Origin.I + 0.5) * Tiles.Size, (source.Origin.J + 0.5) * Tiles.Size);
                 _lighting = new Lighting(_renderer!, lat, lon, Tiles.Convergence(lon));
                 PlaceCamera(source);
@@ -367,6 +368,7 @@ public sealed partial class EditorScreen
         if (_renderer is null && _terrain is null)
             return;
         RailWerkz.Vulkan.Gpu.WaitIdle();
+        _network.UseStreamer(null);
         _terrain?.Dispose();
         _terrain?.Source.Dispose();
         _renderer?.Dispose();

@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
@@ -57,9 +57,10 @@ public sealed class TrackChange
 /// Its files go a tile at a time: each tile with track has its own file in its region's Track folder, named as the tile is
 /// (Tile_+IIII_+JJJJ.xml), holding the segments in that tile and the nodes they run between (a node on a tile's edge in both tiles'
 /// files); the next free ids are kept for the whole route in TrackIds.xml, so a tile can be read without the rest. Open finds which
-/// tiles have a file (their names only); Stream reads the tiles near a place in the background and lets go of tiles well behind it
-/// (unless something still holds them); a change saves just the tiles it touched, after reading any of them not read yet, so nothing
-/// in a file is ever lost. Reading and writing go one after another.
+/// tiles have a file (their names only); Stream reads the tiles near a place in the background (on the world's tile streamer, ordered
+/// with the terrain, once it's given one; until then one after another) and lets go of tiles well behind it, unless something still
+/// holds them or they're still being written; a change saves just the tiles it touched, after reading any of them not read yet, so
+/// nothing in a file is ever lost. Writing goes one file after another.
 ///
 ///   <TrackDatabase Region="Midwest" Tile="Tile_+0500_+0217" Version="2">
 ///     <TrackDatabase.Nodes>
@@ -74,6 +75,9 @@ public sealed class TrackChange
 public sealed class TrackNetwork(string routeFolder, Regions regions)
 {
     private const string TrackFolderName = "Track", TrackIdsFileName = "TrackIds.xml";
+
+    /// The tile streamer's band for track: with the guides, after the terrain's coarse heights.
+    public const int Band = 2;
 
     /// What a tile's file holds, read.
     private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind)> Nodes,
@@ -93,8 +97,11 @@ public sealed class TrackNetwork(string routeFolder, Regions regions)
     private readonly ConcurrentQueue<(Tile Tile, TileTrack? Read)> _read = new();
     private readonly Dictionary<Tile, string> _tileRegions = [];
 
-    /// Reading and writing, one after another.
+    /// Writing (and, without a streamer, reading), one after another; the tiles with writes not finished yet, and how many; the
+    /// streamer reading tiles, once there is one.
     private Task _io = Task.CompletedTask;
+    private readonly ConcurrentDictionary<Tile, int> _writing = [];
+    private TileStreamer? _streamer;
 
     /// The tile streamed round, and how many tiles round it, when the tiles were last chosen.
     private (Tile Tile, int Reach)? _streamedAt;
@@ -154,6 +161,15 @@ public sealed class TrackNetwork(string routeFolder, Regions regions)
         }
     }
 
+    /// Tiles read on the world's tile streamer from now on (null: one after another, alone). Reads asked for on the one before are
+    /// asked for again.
+    public void UseStreamer(TileStreamer? streamer)
+    {
+        _streamer = streamer;
+        _loading.Clear();
+        _streamedAt = null;
+    }
+
     /// Once a frame: tiles read in the background taken in; and when the place streamed round has moved into another tile (or the
     /// reach has changed), the tiles within reach of it with files read, and tiles well behind let go unless held.
     public void Stream(Tile centre, int reach, Func<HashSet<Tile>> held)
@@ -178,7 +194,7 @@ public sealed class TrackNetwork(string routeFolder, Regions regions)
                 if (!_files.TryGetValue(tile, out var file) || IsLoaded(tile) || _loading.Contains(tile) || _unreadable.Contains(tile))
                     continue;
                 _loading.Add(tile);
-                _io = _io.ContinueWith(_ =>
+                void Read()
                 {
                     try
                     {
@@ -188,15 +204,21 @@ public sealed class TrackNetwork(string routeFolder, Regions regions)
                     {
                         _read.Enqueue((tile, null));
                     }
-                }, TaskScheduler.Default);
+                }
+
+                if (_streamer is { } streamer)
+                    streamer.Enqueue(tile, Band, Read);
+                else
+                    _io = _io.ContinueWith(_ => Read(), TaskScheduler.Default);
             }
 
         var far = _loadedTiles.Where(t => Math.Max(Math.Abs(t.I - centre.I), Math.Abs(t.J - centre.J)) > reach + 2).ToList();
         if (far.Count == 0)
             return;
+        // (A tile still being written isn't let go: read again before it's written, it'd come back as it was.)
         var keep = held();
         foreach (var tile in far)
-            if (!keep.Contains(tile))
+            if (!keep.Contains(tile) && !_writing.ContainsKey(tile))
                 LetGo(tile);
     }
 
@@ -361,17 +383,27 @@ public sealed class TrackNetwork(string routeFolder, Regions regions)
         var file = FileOf(tile);
         _files[tile] = file;
         _loadedTiles.Add(tile);
-        Write(file, text.ToString());
+        _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
+        Write(file, text.ToString(), tile);
     }
 
-    /// A file written in the background (after what's read and written before it): to a file beside it, then put in its place.
-    private void Write(string file, string content) =>
-        _io = _io.ContinueWith(_ =>
+    /// A file written in the background (after what's written before it): to a file beside it, then put in its place; the tile it's
+    /// for, if it's one, marked written when it's done.
+    private void Write(string file, string content, Tile? tile = null) =>
+        _io = _io.ContinueWith(previous =>
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            var temporary = file + ".part";
-            File.WriteAllText(temporary, content, new UTF8Encoding(false));
-            File.Move(temporary, file, true);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                var temporary = file + ".part";
+                File.WriteAllText(temporary, content, new UTF8Encoding(false));
+                File.Move(temporary, file, true);
+            }
+            finally
+            {
+                if (tile is { } t && _writing.AddOrUpdate(t, 0, (_, n) => n - 1) <= 0)
+                    _writing.TryRemove(t, out _);
+            }
         }, TaskScheduler.Default);
 
     // --- Changing the track. ---
