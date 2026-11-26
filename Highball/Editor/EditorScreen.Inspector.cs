@@ -12,8 +12,7 @@ namespace Highball.Editor;
 /// The Outliner and the Inspector. The Outliner lists what's in the route round the camera (what's streamed in): each region, its
 /// track (as runs, node to node, not the pieces they're cut into) and its junctions, by name; a click selects one and takes the
 /// view to it. The Inspector shows what's selected, whatever selected it: its name, and what it is under it; its details; what can
-/// be changed on it; and its location (latitude and longitude, altitude, region, tile). With nothing selected, the location's
-/// rows are there, empty.
+/// be changed on it; and its location (latitude and longitude, altitude, region, tile). With nothing selected it's empty.
 public sealed partial class EditorScreen
 {
     /// A line of the Outliner: its label, the run or junction it's for, and where it is (the route's metres).
@@ -99,7 +98,7 @@ public sealed partial class EditorScreen
     // --- The Inspector. ---
 
     /// The Inspector: what's selected (a node, a run, a junction): its name and, under it, what it is; its details; what can be
-    /// changed on it; where it is. With nothing selected, where it'd be, empty.
+    /// changed on it; where it is. With nothing selected, nothing.
     private void DrawInspector()
     {
         var width = ImGui.GetContentRegionAvail().X;
@@ -109,8 +108,6 @@ public sealed partial class EditorScreen
             InspectRun(run, width);
         else if (_selected is { } node && _network.Nodes.ContainsKey(node.Id))
             InspectNode(node, width);
-        else
-            Location(null, null, width);
     }
 
     /// The name, large, and what it is under it, smaller and dim.
@@ -154,10 +151,10 @@ public sealed partial class EditorScreen
         ImGui.PopStyleVar();
     }
 
-    /// Where something is: its latitude and longitude, altitude, region and tile (empty, at none).
-    private void Location((double X, double Z)? at, double? height, float width)
+    /// Where something is: its latitude and longitude, altitude, region and tile.
+    private void Location((double X, double Z) at, double? height, float width)
     {
-        var (lat, lon, region, tile) = at is { } p ? Place(p) : ("", "", "", "");
+        var (lat, lon, region, tile) = Place(at);
         Heading("Location");
         Rows("##location", [("Latitude", lat), ("Longitude", lon), ("Altitude", height is { } h ? Units.Altitude(h) : ""), ("Region", region), ("Tile", tile)], width);
     }
