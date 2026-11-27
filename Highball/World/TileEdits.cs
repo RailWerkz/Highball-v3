@@ -81,8 +81,6 @@ public sealed class EditGrid<T> : IEditGrid where T : unmanaged
     /// Whether any block's held.
     public bool Any => _held > 0;
 
-    public int BlockOf(int x, int z) => z / Block * Blocks + x / Block;
-
     /// A cell's edit (zeros where none, or off the grid).
     public T Get(int x, int z)
     {

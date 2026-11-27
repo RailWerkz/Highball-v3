@@ -708,7 +708,7 @@ void main()
         }
         else
         {
-            float amount = overlay == OverlayPaintedGround ? painted : overlay == OverlayPaintedVegetation ? pe.y : pe.w;
+            float amount = overlay == OverlayPaintedGround ? painted : overlay == OverlayPaintedVegetation ? pe.y : overlay == OverlayShapedHeights ? pe.w : 0.0;
             color = mix(color, edited(amount) * (lum * 1.5 + 0.02), 0.65 * smoothstep(0.0, 0.02, amount));
         }
     }
