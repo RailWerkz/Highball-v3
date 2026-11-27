@@ -37,7 +37,7 @@ public sealed partial class EditorScreen : Screen
     private bool _osmLayer = true, _showLayers;
 
     /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
-    private enum Tool { Look, Track, Signalling, Objects, Terrain, Tiles }
+    private enum Tool { Look, Track, Signalling, Objects, Cover, Terrain, Tiles }
     private Tool _tool = Tool.Look;
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
@@ -167,6 +167,7 @@ public sealed partial class EditorScreen : Screen
         switch (_tool)
         {
             case Tool.Objects: DrawObjectsWindow(); break;
+            case Tool.Cover: DrawCoverWindow(); break;
             case Tool.Terrain: DrawTerrainWindow(); break;
         }
 
@@ -262,7 +263,7 @@ public sealed partial class EditorScreen : Screen
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Signalling");
         foreach (var (tool, name, icon) in (ReadOnlySpan<(Tool, string, Action<ImDrawListPtr, float2, float2, Rgba>)>)
-                 [(Tool.Objects, "Objects", ObjectsIcon), (Tool.Terrain, "Terrain", TerrainIcon)])
+                 [(Tool.Objects, "Objects", ObjectsIcon), (Tool.Cover, "Cover", CoverIcon), (Tool.Terrain, "Terrain", TerrainIcon)])
         {
             if (RailButton($"##{name}", _tool == tool, icon))
                 _tool = _tool == tool ? Tool.Look : tool;
@@ -368,6 +369,27 @@ public sealed partial class EditorScreen : Screen
             list.AddLine(from, to, color, S(1.5f));
         foreach (var corner in (ReadOnlySpan<float2>)[t, r, m, l, bl, br, b])
             list.AddCircleFilled(corner, S(0.75f), color);
+    }
+
+    /// Cover: a flat paintbrush, upright: its bristles across the top, in strips; two bands of its ferrule; its handle narrowing down to
+    /// a round end.
+    private static void CoverIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    {
+        var (w, h) = (max.X - min.X, max.Y - min.Y);
+        var cx = min.X + w * 0.5f;
+        var (head, gap) = (w * 0.66f, w * 0.05f);
+        var strip = (head - gap * 3f) / 4f;
+        for (var k = 0; k < 4; k++)
+        {
+            var x = cx - head * 0.5f + (strip + gap) * k;
+            list.AddRectFilled(new float2(x, min.Y), new float2(x + strip, min.Y + h * 0.34f), color);
+        }
+
+        list.AddRectFilled(new float2(cx - head * 0.5f, min.Y + h * 0.37f), new float2(cx + head * 0.5f, min.Y + h * 0.43f), color);
+        list.AddRectFilled(new float2(cx - head * 0.5f, min.Y + h * 0.46f), new float2(cx + head * 0.5f, min.Y + h * 0.52f), color);
+        var (neck, butt, end) = (min.Y + h * 0.55f, min.Y + h * 0.86f, w * 0.13f);
+        list.AddQuadFilled(new float2(cx - w * 0.2f, neck), new float2(cx + w * 0.2f, neck), new float2(cx + end, butt), new float2(cx - end, butt), color);
+        list.AddCircleFilled(new float2(cx, butt), end, color);
     }
 
     /// Terrain: two hills, the nearer one in front.

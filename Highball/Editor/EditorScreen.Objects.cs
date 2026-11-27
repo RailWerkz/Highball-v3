@@ -58,7 +58,7 @@ public sealed partial class EditorScreen
     private void ReadLinesideModels()
     {
         _linesideModelsRead = true;
-        var folder = ContentPath.Get(LinesideFolder);
+        var folder = Path.Combine(ContentPath.SourceRoot, LinesideFolder);
         var names = Directory.Exists(folder)
             ? Directory.EnumerateFiles(folder, "*.glb").Select(Path.GetFileNameWithoutExtension).OfType<string>().Order(StringComparer.OrdinalIgnoreCase).ToList()
             : [];
@@ -106,14 +106,13 @@ public sealed partial class EditorScreen
     }
 
     /// What the Objects tool's working on.
-    private enum ObjectsTab { Structures, Lineside, Vegetation }
+    private enum ObjectsTab { Structures, Lineside }
     private ObjectsTab _objectsTab = ObjectsTab.Structures;
     private bool _objectsPlace = true;
 
-    /// The Objects window: Place or Edit; Object, Structure, Light & Utility or Vegetation; then that's own settings: for structures the
+    /// The Objects window: Place or Edit; Object, Structure or Light & Utility; then that's own settings: for structures the
     /// model, how it's turned and sized; for lights and poles, where they go (Free, Trackside, Roadside), Mode (Single or Fence, a fence
-    /// trackside), the model, and how they're turned (free) or how far off the track and a fence's spacing (trackside); for vegetation,
-    /// Mode (Paint or Erase), the kind and the brush.
+    /// trackside), the model, and how far off the track and a fence's spacing (trackside).
     private void DrawObjectsWindow()
     {
         var width = S(340f);
@@ -134,7 +133,7 @@ public sealed partial class EditorScreen
         }
 
         Section("Object");
-        var tab = SegmentRow("objectstab", ["Structure", "Light & Utility", "Vegetation"], (int)_objectsTab, width);
+        var tab = SegmentRow("objectstab", ["Structure", "Light & Utility"], (int)_objectsTab, width);
         if (tab >= 0)
             _objectsTab = (ObjectsTab)tab;
 
@@ -186,16 +185,6 @@ public sealed partial class EditorScreen
                 break;
             }
 
-            default:
-                Section("Mode");
-                if (Segment("Paint##vegetation", _objectsPlace && _vegetationPaint, half, Accent))
-                    _vegetationPaint = true;
-                ImGui.SameLine();
-                if (Segment("Erase##vegetation", _objectsPlace && !_vegetationPaint, half, Accent))
-                    _vegetationPaint = false;
-                ModelList("Kind", "##vegetationkind", VegetationKinds, ref _vegetationKind, width);
-                BrushRows("vegetation", ref _vegetationSize, ref _vegetationStrength, width);
-                break;
         }
 
         ImGui.EndDisabled();
@@ -242,7 +231,7 @@ public sealed partial class EditorScreen
     {
         _linesideGhost.Clear();
         (_structureGhost, _freeLinesideGhost) = (null, null);
-        var objectTool = _tool == Tool.Objects && (!_objectsPlace || _objectsTab != ObjectsTab.Vegetation);
+        var objectTool = _tool == Tool.Objects;
         var placing = objectTool && _world3D && _terrain is not null && _objectsPlace;
         if (!placing || !OnLineside || !_linesideFence)
             _fenceStart = null;
