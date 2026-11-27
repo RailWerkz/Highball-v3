@@ -112,6 +112,7 @@ public sealed partial class EditorScreen
             _selectedSignal = null;
         if (!ObjectKept())
             _selectedObject = null;
+        (_gizmoHandle, _gizmoFrom, _gizmoTo) = (GizmoHandle.None, null, null);
         if (!JunctionKept())
             _selectedJunction = null;
     }

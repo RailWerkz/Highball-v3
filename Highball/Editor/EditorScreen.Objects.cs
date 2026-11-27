@@ -26,17 +26,16 @@ public sealed partial class EditorScreen
     private bool _linesideFence;
     private string[] _linesideModels = [];
     private string? _linesideModel;
-    private float _linesideRotation, _linesideOffset = 4.5f, _linesideSpacing = 50f;
+    private float _linesideOffset = 4.5f, _linesideSpacing = 50f;
     private bool _linesideModelsRead;
 
     /// Whether a model's a light's (else a pole's).
     private static bool IsLight(string? model) => model?.StartsWith("light_", StringComparison.OrdinalIgnoreCase) ?? false;
     private const string LinesideFolder = "Meshes/Lineside";
 
-    /// Structures: the stand-in models and the one picked, how one's turned (degrees) and sized.
+    /// Structures: the stand-in models and the one picked.
     private static readonly string[] StructureModels = ["Station", "Freight shed"];
     private string? _structureModel = StructureModels[0];
-    private float _structureRotation, _structureScale = 1f;
 
     /// The object selected, if one is; the objects in tiles on screen this frame.
     private RouteObject? _selectedObject;
@@ -127,6 +126,12 @@ public sealed partial class EditorScreen
         var half = new float2((width - S(8f)) * 0.5f, 0f);
         var third = new float2((width - S(16f)) / 3f, 0f);
         _objectsPlace = PlaceEditRow("objects", _objectsPlace, width);
+        if (!_objectsPlace)
+        {
+            ImGui.PopStyleVar(2);
+            ImGui.End();
+            return;
+        }
 
         Section("Object");
         var tab = SegmentRow("objectstab", ["Structure", "Light & Utility", "Vegetation"], (int)_objectsTab, width);
@@ -138,16 +143,12 @@ public sealed partial class EditorScreen
         {
             case ObjectsTab.Structures:
                 ModelList("Model", "##structuremodel", StructureModels, ref _structureModel, width);
-                Section("Placement");
-                Slider("##structurerotation", "Rotation", ref _structureRotation, 0f, 360f, width, "0°");
-                ImGui.Dummy(new float2(0f, S(2f)));
-                Slider("##structurescale", "Scale", ref _structureScale, 0.5f, 2f, width, "0.00×");
                 break;
 
             case ObjectsTab.Lineside:
             {
-                // (Where: Roadside's to come, with roads.)
-                Section("Where");
+                // (Roadside's to come, with roads.)
+                Section("Placement");
                 foreach (var (at, name) in (ReadOnlySpan<(LinesideAt, string)>)[(LinesideAt.Free, "Free"), (LinesideAt.Trackside, "Trackside"), (LinesideAt.Roadside, "Roadside")])
                 {
                     if (at != LinesideAt.Free)
@@ -171,9 +172,9 @@ public sealed partial class EditorScreen
                 ImGui.EndDisabled();
 
                 ModelList("Model", "##linesidemodel", _linesideModels, ref _linesideModel, width);
-                Section("Placement");
                 if (trackside)
                 {
+                    Section("Track");
                     Slider("##linesideoffset", "Off the track", ref _linesideOffset, 1.5f, 40f, width, "", true, v => Units.Length(v));
                     if (_linesideFence)
                     {
@@ -181,8 +182,6 @@ public sealed partial class EditorScreen
                         Slider("##linesidespacing", "Spacing", ref _linesideSpacing, 3f, 300f, width, "", true, v => Units.Length(v));
                     }
                 }
-                else
-                    Slider("##linesiderotation", "Rotation", ref _linesideRotation, 0f, 360f, width, "0°");
 
                 break;
             }
@@ -233,7 +232,7 @@ public sealed partial class EditorScreen
     private (double X, double Z)? _structureGhost, _freeLinesideGhost;
 
     /// How near the pointer has to be to track on screen for a light or pole to go by it, pixels; how tall they're drawn, metres; a
-    /// structure's footprint at scale 1, metres.
+    /// structure's footprint, metres.
     private const float LinesidePickPixels = 60f;
     private const double PoleHeight = 9.0, LightHeight = 8.0, StructureLength = 14.0, StructureWidth = 9.0;
 
@@ -243,7 +242,7 @@ public sealed partial class EditorScreen
     {
         _linesideGhost.Clear();
         (_structureGhost, _freeLinesideGhost) = (null, null);
-        var objectTool = _tool == Tool.Objects && _objectsTab != ObjectsTab.Vegetation;
+        var objectTool = _tool == Tool.Objects && (!_objectsPlace || _objectsTab != ObjectsTab.Vegetation);
         var placing = objectTool && _world3D && _terrain is not null && _objectsPlace;
         if (!placing || !OnLineside || !_linesideFence)
             _fenceStart = null;
@@ -258,6 +257,8 @@ public sealed partial class EditorScreen
                 _selectedObject = null;
             }
 
+            if ((_gizmoHandle != GizmoHandle.None || over && !_looking) && GizmoInput(io.MousePos, edited.Source, _viewport.Min, _viewport.Max - _viewport.Min))
+                return;
             if (over && !_looking && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             {
                 ClearSelection();
@@ -290,8 +291,7 @@ public sealed partial class EditorScreen
                 _selectedObject = _network.PlaceObject(new RouteObject
                 {
                     Kind = structure ? ObjectKind.Structure : IsLight(model) ? ObjectKind.Light : ObjectKind.Pole, Model = model,
-                    X = p.X, Y = HeightAt(source)(p.X, p.Z), Z = p.Z, Heading = structure ? _structureRotation : _linesideRotation,
-                    Scale = structure ? _structureScale : 1.0,
+                    X = p.X, Y = HeightAt(source)(p.X, p.Z), Z = p.Z,
                 });
                 EndChange();
             }
@@ -423,11 +423,12 @@ public sealed partial class EditorScreen
     private void DrawObjects(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
         var selected = ObjectKept() ? _selectedObject : null;
-        foreach (var o in _visibleObjects)
+        foreach (var listed in _visibleObjects)
         {
-            var color = ReferenceEquals(o, selected) ? Accent : Rgba.Hex(0xD8DADF);
+            var o = ReferenceEquals(listed, _gizmoFrom) && _gizmoTo is { } dragged ? dragged : listed;
+            var color = ReferenceEquals(listed, selected) ? Accent : Rgba.Hex(0xD8DADF);
             if (o.Kind == ObjectKind.Structure)
-                Footprint(draw, source, (o.X, o.Z), o.Heading, o.Scale, color, origin, size);
+                Footprint(draw, source, (o.X, o.Z), o.Heading, color, origin, size);
             else
             {
                 // (Its post's crossarm across the track a pole faces along; a light's arm the way it faces.)
@@ -447,13 +448,14 @@ public sealed partial class EditorScreen
 
         if (_freeLinesideGhost is { } free)
         {
-            var facing = TrackNetwork.WayOf(_linesideRotation);
+            var facing = TrackNetwork.WayOf(0.0);
             var light = IsLight(_linesideModel);
             Lineside(draw, source, free, light ? (facing.Z, -facing.X) : facing, light ? facing : null, light, faint, origin, size);
         }
 
         if (_structureGhost is { } here)
-            Footprint(draw, source, here, _structureRotation, _structureScale, faint, origin, size);
+            Footprint(draw, source, here, 0.0, faint, origin, size);
+        DrawObjectGizmo(draw, source, origin, size);
     }
 
     /// A pole (a post, its crossarm across a way) or a light (a post, its arm out a way towards the track, its lamp).
@@ -482,37 +484,35 @@ public sealed partial class EditorScreen
             draw.AddLine(a, b, color, S(2f));
     }
 
-    /// A structure's footprint, turned clockwise from north (its front the long side to the south of it unturned) and sized, with a
-    /// tick on its front.
-    private void Footprint(ImDrawListPtr draw, TerrainSource source, (double X, double Z) here, double rotation, double scale, Rgba color, float2 origin,
-        float2 size)
+    /// A structure's footprint, turned clockwise from north (its front the long side to the south of it unturned), with a tick on its
+    /// front.
+    private void Footprint(ImDrawListPtr draw, TerrainSource source, (double X, double Z) here, double rotation, Rgba color, float2 origin, float2 size)
     {
         var forward = TrackNetwork.WayOf(rotation);
         var side = JunctionGeometry.LeftOf(forward);
-        var (l, w) = (StructureLength * 0.5 * scale, StructureWidth * 0.5 * scale);
+        var (l, w) = (StructureLength * 0.5, StructureWidth * 0.5);
         (double X, double Z) Corner(double a, double b) => (here.X + side.X * a + forward.X * b, here.Z + side.Z * a + forward.Z * b);
         var corners = new[] { Corner(-l, -w), Corner(l, -w), Corner(l, w), Corner(-l, w) }.Select(c => Project(Ground(source, c), origin, size)).ToArray();
         if (corners.Any(c => c is null))
             return;
         for (var k = 0; k < 4; k++)
             draw.AddLine(corners[k]!.Value, corners[(k + 1) % 4]!.Value, color, S(2f));
-        if (Project(Ground(source, Corner(0.0, w)), origin, size) is { } front && Project(Ground(source, Corner(0.0, w + 3.0 * scale)), origin, size) is { } tick)
+        if (Project(Ground(source, Corner(0.0, w)), origin, size) is { } front && Project(Ground(source, Corner(0.0, w + 3.0)), origin, size) is { } tick)
             draw.AddLine(front, tick, color, S(2f));
     }
 
-    /// The object selected, in the Inspector: its model and kind; how it stands (by the track, so far off, or free; facing, size);
+    /// The object selected, in the Inspector: its model and kind; its placement (and, trackside, how far off the track) and rotation;
     /// where it is.
     private void InspectObject(RouteObject routeObject, float width)
     {
         var c = System.Globalization.CultureInfo.InvariantCulture;
         Title(ObjectName(routeObject), routeObject.Kind.ToString());
         Heading("Details");
-        Rows("##object",
-        [
-            ("Kind", routeObject.Kind.ToString()), ("Model", routeObject.Model),
-            ("Stands", routeObject.ByTrack ? $"By the track, {Units.Length(routeObject.Offset)} off" : "Free"),
-            ("Facing", string.Create(c, $"{routeObject.Heading:0.0}°")), ("Scale", string.Create(c, $"{routeObject.Scale:0.00}×")),
-        ], width);
+        var rows = new List<(string, string)> { ("Kind", routeObject.Kind.ToString()), ("Model", routeObject.Model), ("Placement", routeObject.ByTrack ? "Trackside" : "Free") };
+        if (routeObject.ByTrack)
+            rows.Add(("Off the track", Units.Length(routeObject.Offset)));
+        rows.Add(("Rotation", string.Create(c, $"{routeObject.Heading:0.0}°")));
+        Rows("##object", [.. rows], width);
         Location((routeObject.X, routeObject.Z), routeObject.Y, width);
     }
 }

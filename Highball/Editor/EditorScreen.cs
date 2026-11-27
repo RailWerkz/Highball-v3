@@ -126,6 +126,7 @@ public sealed partial class EditorScreen : Screen
         DrawDockSpace(new float2(RailWidth, top), new float2(size.X - RailWidth, size.Y - top - StatusHeight));
         DrawViewport(draw);
         DrawViewSwitch();
+        DrawGizmoCard();
         DrawOverlays(draw);
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(8f)));
@@ -360,12 +361,13 @@ public sealed partial class EditorScreen : Screen
         var drop = (right - left) * 0.5f * 0.577f;
         var (top, bottom) = (min.Y + h * 0.04f, max.Y - h * 0.04f);
         var (mid, centre) = (top + drop, top + drop * 2f);
-        list.AddQuad(new float2(cx, top), new float2(right, mid), new float2(cx, centre), new float2(left, mid), color, S(1.5f));
-        list.AddLine(new float2(left, mid), new float2(left, bottom - drop), color, S(1.5f));
-        list.AddLine(new float2(right, mid), new float2(right, bottom - drop), color, S(1.5f));
-        list.AddLine(new float2(cx, centre), new float2(cx, bottom), color, S(1.5f));
-        list.AddLine(new float2(left, bottom - drop), new float2(cx, bottom), color, S(1.5f));
-        list.AddLine(new float2(right, bottom - drop), new float2(cx, bottom), color, S(1.5f));
+        // (Each edge on its own, a round cap at each corner, so the sharp corners don't spike out.)
+        var (t, r, m, l) = (new float2(cx, top), new float2(right, mid), new float2(cx, centre), new float2(left, mid));
+        var (bl, br, b) = (new float2(left, bottom - drop), new float2(right, bottom - drop), new float2(cx, bottom));
+        foreach (var (from, to) in (ReadOnlySpan<(float2, float2)>)[(t, r), (r, m), (m, l), (l, t), (l, bl), (r, br), (m, b), (bl, b), (br, b)])
+            list.AddLine(from, to, color, S(1.5f));
+        foreach (var corner in (ReadOnlySpan<float2>)[t, r, m, l, bl, br, b])
+            list.AddCircleFilled(corner, S(0.75f), color);
     }
 
     /// Terrain: two hills, the nearer one in front.

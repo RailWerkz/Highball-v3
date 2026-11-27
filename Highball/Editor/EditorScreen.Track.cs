@@ -103,6 +103,14 @@ public sealed partial class EditorScreen
             _trackPage = TrackPage.Edit;
         ImGui.EndDisabled();
 
+        // (Editing's done on what's selected: nothing more here.)
+        if (_trackPage == TrackPage.Edit)
+        {
+            ImGui.PopStyleVar(2);
+            ImGui.End();
+            return;
+        }
+
         // (How track's laid: off but for laying track.)
         Section("Mode");
         ImGui.BeginDisabled(_trackPage != TrackPage.Lay);

@@ -8,6 +8,9 @@ namespace Highball.Editor;
 
 /// The Signalling tool: its window has Circuits (EditorScreen.Circuits) and Signals.
 ///
+/// Edit (either page): a click selects what's under it, a signal's mast, a joint or the track's circuit; Delete takes a signal or joint
+/// away; a joint's arrow slides it.
+///
 /// Signals, Place: a signal, faint, stands at the circuit joint nearest the pointer, on the side of the track the pointer's on,
 /// governing travel across the joint towards the pointer (so the corner of the joint the pointer's in sets both); it's what the
 /// joint calls for (TrackNetwork.SignalFor: Controlled at a control point, a head for each way on, of the type chosen on the page),
@@ -65,6 +68,12 @@ public sealed partial class EditorScreen
         ImGui.SameLine();
         if (Segment("Edit##signalling", !_signallingPlace, half, Accent))
             _signallingPlace = false;
+        if (!_signallingPlace)
+        {
+            ImGui.PopStyleVar(2);
+            ImGui.End();
+            return;
+        }
         Section("Object");
         if (Segment("Circuits", _signalPage == SignalPage.Circuits, half, Accent))
             _signalPage = SignalPage.Circuits;
@@ -101,15 +110,54 @@ public sealed partial class EditorScreen
     /// Once a frame in 3D with the Signalling tool: its page's input (circuits, or signals).
     private void SignallingInput(bool over)
     {
-        if (!OnCircuits)
-            (_jointGhost, _jointSliding) = (null, false);
         _signalGhost = null;
         if (_tool != Tool.Signalling || !_world3D || _terrain is not { } terrain)
+        {
+            (_jointGhost, _jointSliding) = (null, false);
             return;
-        if (_signalPage == SignalPage.Circuits)
+        }
+
+        if (!_signallingPlace)
+            SignallingEdit(over, terrain.Source);
+        else if (_signalPage == SignalPage.Circuits)
             CircuitInput(over, terrain.Source);
         else
             SignalInput(over, terrain.Source);
+    }
+
+    /// Editing, once a frame: the joint selected slid while its arrow's held; Delete takes the signal or joint selected away; a click
+    /// takes the joint's arrow, or selects what's under it: a signal's mast, a joint, or the track (its circuit).
+    private void SignallingEdit(bool over, TerrainSource source)
+    {
+        var io = ImGui.GetIO();
+        var (min, max) = _viewport;
+        var (origin, size) = (min, max - min);
+        _jointGhost = null;
+        if (_jointSliding)
+        {
+            SlideJoint(source, origin, size);
+            return;
+        }
+
+        if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
+        {
+            BeginChange();
+            if (SignalKept() && _selectedSignal is { } signal)
+                _network.RemoveSignal(signal);
+            else if (SelectedJoint is { } joint)
+                _network.RemoveJoint(joint, HeightAt(source));
+            EndChange();
+            (_selectedSignal, _selectedJoint) = (null, null);
+        }
+
+        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || TakeJointArrow(io.MousePos, source, origin, size))
+            return;
+        var mast = SignalUnderPointer(io.MousePos, source, origin, size);
+        var node = mast is null ? NearestNode(io.MousePos, n => n.CircuitJoint) : null;
+        var segment = mast is null && node is null ? SegmentUnderPointer(io.MousePos, source, origin, size) : null;
+        ClearSelection();
+        _selectedRoute = -1;
+        (_selectedSignal, _selectedJoint, _selectedCircuit) = (mast, node, segment);
     }
 
     /// Once a frame on the Signals page: where a signal would go worked out; a click selects a signal or puts one down; Delete takes

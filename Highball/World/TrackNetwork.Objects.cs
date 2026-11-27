@@ -7,7 +7,7 @@ namespace Highball.World;
 public enum ObjectKind { Light, Structure, Pole }
 
 /// A thing placed on the route that isn't track: a light, a structure, a pole. Where it stands (the route's metres, x east, z south;
-/// y the ground's height there), the way it faces (degrees clockwise from north), how it's sized, and its model. A light or a pole
+/// y the ground's height there), the way it faces (degrees clockwise from north), and its model (at its true size). A light or a pole
 /// stands by the track, so far off it (Offset): when the track by it's laid again it's put back beside it, and when the track's
 /// taken away it goes too. A structure (Offset nothing) stands where it was put.
 public sealed record RouteObject
@@ -23,7 +23,6 @@ public sealed record RouteObject
     public double Y { get; init; }
     public double Z { get; init; }
     public double Heading { get; init; }
-    public double Scale { get; init; } = 1.0;
     public double Offset { get; init; }
 
     public bool ByTrack => Offset > 0.0;
@@ -32,8 +31,8 @@ public sealed record RouteObject
 /// The route's objects, kept with its track: streamed, saved and undone with it, a tile's objects in their own file.
 ///
 ///   <Objects Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
-///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Scale="1.00" Offset="5.00" />
-///     <Object Id="2" Kind="Structure" Model="Station" Position="…" Heading="180.0" Scale="1.00" />
+///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Offset="5.00" />
+///     <Object Id="2" Kind="Structure" Model="Station" Position="…" Heading="180.0" />
 ///   </Objects>
 public sealed partial class TrackNetwork
 {
@@ -104,6 +103,39 @@ public sealed partial class TrackNetwork
         return left ? BearingOf((-x, -z)) : BearingOf((x, z));
     }
 
+    /// The track a light or pole stands beside: the nearest segment (within its offset and FollowReach), how far along it, the way it
+    /// goes there, and whether the object's on its left. Null for one that's free, or that's lost its track.
+    public (TrackSegment Segment, double T, (double X, double Z) Way, bool Left)? TrackBeside(RouteObject routeObject)
+    {
+        if (!routeObject.ByTrack)
+            return null;
+        var at = (routeObject.X, routeObject.Z);
+        if (SegmentsNear(at, routeObject.Offset + FollowReach).MinBy(s => s.Part.DistanceTo(at)) is not { } segment)
+            return null;
+        var t = segment.Part.NearestShare(at);
+        var (foot, way) = (segment.Part.At(t), segment.Part.DirectionAt(t));
+        var left = JunctionGeometry.LeftOf(way);
+        return (segment, t, way, (at.X - foot.X) * left.X + (at.Z - foot.Z) * left.Z >= 0.0);
+    }
+
+    /// A light or pole slid so far along the track it stands beside (plus: the way the track goes there; minus: back), round its curves
+    /// and through its junctions' straight on: on the same side, as far off, facing as it should. Null if it's free, or the track ends
+    /// first.
+    public RouteObject? SlidAlong(RouteObject routeObject, double distance)
+    {
+        if (TrackBeside(routeObject) is not { } beside || Along(beside.Segment, beside.T, distance >= 0.0, Math.Abs(distance)) is not { } place)
+            return null;
+        (double X, double Z) travel = distance >= 0.0 ? beside.Way : (-beside.Way.X, -beside.Way.Z);
+        var way = place.Segment.Part.DirectionAt(place.Segment.Part.NearestShare(place.At));
+        if (way.X * travel.X + way.Z * travel.Z < 0.0)
+            way = (-way.X, -way.Z);
+        var onLeft = distance >= 0.0 ? beside.Left : !beside.Left;
+        var side = JunctionGeometry.LeftOf(way);
+        var k = onLeft ? routeObject.Offset : -routeObject.Offset;
+        var (x, z) = (place.At.X + side.X * k, place.At.Z + side.Z * k);
+        return routeObject with { X = x, Z = z, Heading = FacingBy(routeObject.Kind, way, onLeft), Tile = Tiles.Under((x, z)) };
+    }
+
     /// Before a change is saved: every light or pole by track it took away put back beside the track there now (the nearest within
     /// its offset and FollowReach; its side kept, facing as it should), or taken away too if there's none.
     private void FollowTrack(TrackChange change)
@@ -159,7 +191,6 @@ public sealed partial class TrackNetwork
                 Model = (string?)e.Attribute("Model") ?? "",
                 X = p[0], Y = p[1], Z = -p[2],
                 Heading = (double?)e.Attribute("Heading") ?? 0.0,
-                Scale = (double?)e.Attribute("Scale") ?? 1.0,
                 Offset = (double?)e.Attribute("Offset") ?? 0.0,
             });
         }
@@ -180,7 +211,7 @@ public sealed partial class TrackNetwork
         foreach (var o in objects)
         {
             text.Append(c, $"  <Object Id=\"{o.Id}\" Kind=\"{o.Kind}\" Model=\"{System.Security.SecurityElement.Escape(o.Model)}\" Position=\"{o.X:0.000} {o.Y:0.000} {-o.Z:0.000}\"");
-            text.Append(c, $" Heading=\"{o.Heading:0.0}\" Scale=\"{o.Scale:0.00}\"");
+            text.Append(c, $" Heading=\"{o.Heading:0.0}\"");
             if (o.ByTrack)
                 text.Append(c, $" Offset=\"{o.Offset:0.00}\"");
             text.Append(" />\r\n");

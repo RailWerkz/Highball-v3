@@ -39,8 +39,6 @@ public sealed partial class EditorScreen
 
     private bool CircuitsShown => _showCircuits || _tool == Tool.Signalling;
 
-    /// Whether the Signalling tool's Circuits page is the one in use.
-    private bool OnCircuits => _tool == Tool.Signalling && _signalPage == SignalPage.Circuits;
 
     /// The circuit selected, if its segment's still there.
     private TrackCircuit? SelectedCircuit =>
@@ -110,30 +108,12 @@ public sealed partial class EditorScreen
         if (_signallingPlace && over && !_looking && joint is null && !onArrow)
             _jointGhost = GhostAt(io.MousePos, source, origin, size, io.KeyShift);
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || TakeJointArrow(io.MousePos, source, origin, size))
             return;
-        if (onArrow && SelectedJoint is { } held)
-        {
-            (_jointSliding, _jointWay, _jointGrab) = (true, TrackNetwork.Forward(held), 0.0);
-            if (Pick(io.MousePos, origin, size, source) is { } grabbed)
-            {
-                var p = ToRoute(source, grabbed.X, grabbed.Z);
-                _jointGrab = (p.X - held.X) * _jointWay.X + (p.Z - held.Z) * _jointWay.Z;
-            }
-
-            return;
-        }
-
         ClearSelection();
         if (joint is not null)
         {
             _selectedJoint = joint;
-            return;
-        }
-
-        if (!_signallingPlace)
-        {
-            _selectedCircuit = SegmentUnderPointer(io.MousePos, source, origin, size);
             return;
         }
 
@@ -142,6 +122,21 @@ public sealed partial class EditorScreen
         BeginChange();
         _selectedJoint = _network.PlaceJoint(ghost.Segment, ghost.At);
         EndChange();
+    }
+
+    /// A click on the selected joint's arrow takes it, to slide the joint; whether it did.
+    private bool TakeJointArrow(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    {
+        if (SelectedJoint is not { } held || JointArrow(source, origin, size) is not { } arrow || DistanceToLine(mouse, arrow.Middle, arrow.Tip) > S(GizmoPickPixels))
+            return false;
+        (_jointSliding, _jointWay, _jointGrab) = (true, TrackNetwork.Forward(held), 0.0);
+        if (Pick(mouse, origin, size, source) is { } grabbed)
+        {
+            var p = ToRoute(source, grabbed.X, grabbed.Z);
+            _jointGrab = (p.X - held.X) * _jointWay.X + (p.Z - held.Z) * _jointWay.Z;
+        }
+
+        return true;
     }
 
     /// The joint selected being slid: as far along the track from it as the pointer is along its arrow, either way; let go, moved there.
@@ -238,7 +233,7 @@ public sealed partial class EditorScreen
                 JointBar(draw, source, (node.X, node.Z), TrackNetwork.Forward(node), node != selected ? Rgba.White : _jointSliding ? Accent.WithAlpha(0.4f) : Accent,
                     origin, size);
 
-        if (!OnCircuits)
+        if (_tool != Tool.Signalling)
             return;
         if (!_jointSliding && JointArrow(source, origin, size) is { } arrow)
             Arrow(draw, arrow.Middle, arrow.Tip, ForwardColor, DistanceToLine(ImGui.GetIO().MousePos, arrow.Middle, arrow.Tip) <= S(GizmoPickPixels));
@@ -285,18 +280,22 @@ public sealed partial class EditorScreen
         ], width);
 
         // (Into as many equal blocks as the block length goes into it; off where it can't be: a junction in it, a branch, a ring.)
-        Heading("Blocks");
-        var blocks = _network.Blocks(circuit, _blockLength);
-        ImGui.BeginDisabled(blocks == 0 || _terrain is null);
-        var label = blocks == 0 ? "Split into blocks" : $"Split into {blocks} blocks of {Distance(circuit.Length / blocks)}";
-        if (ImGui.Button($"{label}##splitblocks", new float2(width, 0f)) && _selectedCircuit is { } segment)
+        if (_network.Splittable(circuit))
         {
-            BeginChange();
-            _network.SplitIntoBlocks(segment, _blockLength);
-            EndChange();
+            Heading("Blocks");
+            Slider("##inspectblocklength", "Length", ref _blockLength, 400f, 8000f, width, "", true, v => Distance(v));
+            if (_network.Blocks(circuit, _blockLength) is var blocks and > 0 && _terrain is not null)
+            {
+                ImGui.Dummy(new float2(0f, S(2f)));
+                if (ImGui.Button($"Split into {blocks} blocks of {Distance(circuit.Length / blocks)}##splitblocks", new float2(width, 0f)) &&
+                    _selectedCircuit is { } segment)
+                {
+                    BeginChange();
+                    _network.SplitIntoBlocks(segment, _blockLength);
+                    EndChange();
+                }
+            }
         }
-
-        ImGui.EndDisabled();
         var middle = _selectedCircuit!;
         Location(middle.Part.At(0.5), (middle.From.Y + middle.To.Y) * 0.5, width);
     }

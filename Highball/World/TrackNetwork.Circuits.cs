@@ -165,6 +165,9 @@ public sealed partial class TrackNetwork
         }
     }
 
+    /// Whether a circuit can be split into blocks at all: no junction's points in it, no branch, no ring.
+    public bool Splittable(TrackCircuit circuit) => Chain(circuit) is not null;
+
     /// How many blocks of about a length a circuit would be split into (its length over it, rounded), or 0 if it can't be: it has a
     /// junction's points in it, or branches, or runs round in a ring, or wouldn't be two blocks.
     public int Blocks(TrackCircuit circuit, double length)
