@@ -513,7 +513,8 @@ public sealed partial class EditorScreen
         if (circuits)
             DrawJoints(draw, source, origin, size);
         DrawSignals(draw, source, origin, size);
-        DrawLineside(draw, source, origin, size);
+        DrawObjects(draw, source, origin, size);
+        DrawBrush(draw, source, origin, size);
 
         var editing = _tool == Tool.Track && _trackPage == TrackPage.Edit;
         foreach (var node in _visibleNodes)
