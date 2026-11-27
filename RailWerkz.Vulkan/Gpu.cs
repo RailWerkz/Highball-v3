@@ -30,6 +30,9 @@ public static unsafe class Gpu
     public static string ApiVersion { get; private set; } = "";
     public static float MaxAnisotropy { get; private set; }
 
+    /// Whether pipelines can draw their triangles' edges alone (PipelineDesc.Wireframe).
+    public static bool Wireframe { get; private set; }
+
     /// The render pass that draws onto the swapchain image and leaves it ready to present.
     public static VkRenderPass PresentPass { get; private set; }
     public static VkFormat SwapchainFormat { get; private set; }
@@ -264,6 +267,8 @@ public static unsafe class Gpu
         };
         var features = new VkPhysicalDeviceFeatures2 { Next = &v12 };
         features.Features.SamplerAnisotropy = supported.SamplerAnisotropy;
+        features.Features.FillModeNonSolid = supported.FillModeNonSolid;
+        Wireframe = (bool)supported.FillModeNonSolid;
 
         // The multisampled depth resolved to its nearest sample (reverse-Z: the greatest), so what reads it after the world sees
         // the surface in front at an edge, not whichever one sample 0 landed on.

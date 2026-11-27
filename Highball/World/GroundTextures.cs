@@ -126,8 +126,8 @@ public sealed class GroundTextures : IDisposable
     }
 
     /// One map's compressed mip chain: read from its cache file when that was made from this PNG (its length and time) by this
-    /// compressor; otherwise compressed and written there.
-    private static (byte[] Data, (int Offset, int Width, int Height)[] Levels) Cached(string source, string cache, int size, BlockCompress.Kind kind)
+    /// compressor; otherwise compressed and written there. (The track's textures are kept the same way.)
+    internal static (byte[] Data, (int Offset, int Width, int Height)[] Levels) Cached(string source, string cache, int size, BlockCompress.Kind kind)
     {
         var info = new FileInfo(source);
         if (!info.Exists)
@@ -150,7 +150,7 @@ public sealed class GroundTextures : IDisposable
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Log.Warn($"Terrain textures: {cache} unreadable ({e.Message}); made again");
+            Log.Warn($"Textures: {cache} unreadable ({e.Message}); made again");
         }
 
         byte[] pixels;

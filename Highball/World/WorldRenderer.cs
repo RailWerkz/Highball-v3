@@ -62,7 +62,16 @@ public sealed class WorldRenderer : IDisposable
     /// The heatmap drawn over the ground (TerrainCover.Overlay).
     public GroundOverlay Overlay { get => _cover.Overlay; set => _cover.Overlay = value; }
     private readonly TrackGuides _guides = new();
-    private VkPipeline _guide;
+    private readonly TrackTextures _trackTextures = new();
+    private VkPipelineLayout _trackLayout;
+    private VkPipeline _guide, _track, _terrainWire, _trackWire;
+
+    /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
+    public TrackMeshes Track { get; } = new();
+
+    /// Which of what's drawn has its triangles' edges drawn over it too (the editor's wireframe).
+    public bool WireTerrain { get; set; }
+    public bool WireTrack { get; set; }
     private VkPipeline _sky;
     private VkPipeline _terrain;
     private VkSampleCountFlags _pipelineSamples;
@@ -83,6 +92,7 @@ public sealed class WorldRenderer : IDisposable
     {
         _layout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout);
         _terrainLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(GroundTextures.Count), Sky.SetLayout, SunShadows.SetLayout, TerrainCover.SetLayout);
+        _trackLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(TrackTextures.Count), Sky.SetLayout, SunShadows.SetLayout);
         CreateWorldPipelines();
     }
 
@@ -96,6 +106,9 @@ public sealed class WorldRenderer : IDisposable
         using var terrainFrag = Shader.Load("terrain.frag");
         using var guideVert = Shader.Load("guide.vert");
         using var guideFrag = Shader.Load("guide.frag");
+        using var trackVert = Shader.Load("track.vert");
+        using var trackFrag = Shader.Load("track.frag");
+        using var wireFrag = Shader.Load("wire.frag");
 
         // Drawn after what's solid, at the far plane against its depth: only where nothing else is, so it isn't worked out for
         // pixels the ground covers.
@@ -110,6 +123,21 @@ public sealed class WorldRenderer : IDisposable
             Vertex = guideVert, Fragment = guideFrag, Layout = _terrainLayout, Attributes = GuideVertex.Layout, Stride = Marshal.SizeOf<GuideVertex>(),
             Cull = VkCullModeFlags.None, DepthWrite = false,
         });
+        _track = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = trackVert, Fragment = trackFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+        });
+        // The edges over what's drawn, pulled toward the camera a little so they aren't lost in its own surface.
+        _terrainWire = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = terrainVert, Fragment = wireFrag, Layout = _terrainLayout, Attributes = TerrainVertex.Layout, Stride = Marshal.SizeOf<TerrainVertex>(),
+            Cull = VkCullModeFlags.None, DepthWrite = false, Wireframe = true, DepthBiasConstant = 4f, DepthBiasSlope = 2f,
+        });
+        _trackWire = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = trackVert, Fragment = wireFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            Cull = VkCullModeFlags.None, DepthWrite = false, Wireframe = true, DepthBiasConstant = 4f, DepthBiasSlope = 2f,
+        });
     }
 
     private void DestroyWorldPipelines()
@@ -117,6 +145,9 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_sky, default);
         Pipelines.Destroy(_terrain, default);
         Pipelines.Destroy(_guide, default);
+        Pipelines.Destroy(_track, default);
+        Pipelines.Destroy(_terrainWire, default);
+        Pipelines.Destroy(_trackWire, default);
     }
 
     private TerrainSource? _groundLightSource;
@@ -175,6 +206,45 @@ public sealed class WorldRenderer : IDisposable
                 push.Offset = new float4(offset, 0f);
                 cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
             });
+
+            if (WireTerrain)
+            {
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrainWire);
+                terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
+                });
+            }
+
+            // (The track, once its textures are ready: the sky and shadows bound for it as for the ground.)
+            _trackTextures.Update();
+            if (_trackTextures.Binding is { } trackTextures)
+            {
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _track);
+                trackTextures.Bind(cmd, _trackLayout);
+                Sky.Bind(cmd, _trackLayout);
+                _shadows.Bind(cmd, _trackLayout);
+                void Push(float3 offset)
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_trackLayout, Stages, ByteSize.Zero, push);
+                }
+
+                Track.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                if (WireTrack)
+                {
+                    cmd.BindPipeline(VkPipelineBindPoint.Graphics, _trackWire);
+                    Track.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                }
+
+                // (The ground's own bound back for the guides drawn over it.)
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
+                Sky.Bind(cmd, _terrainLayout);
+                _shadows.Bind(cmd, _terrainLayout);
+                ground.Bind(cmd, _terrainLayout);
+                _cover.Bind(cmd, _terrainLayout);
+            }
 
             if (guides)
             {
@@ -251,6 +321,9 @@ public sealed class WorldRenderer : IDisposable
         _target.Dispose();
         DestroyWorldPipelines();
         Pipelines.Destroy(default, _terrainLayout);
+        Pipelines.Destroy(default, _trackLayout);
+        Track.Dispose();
+        _trackTextures.Dispose();
         _ground.Dispose();
         _shadows.Dispose();
         _post.Dispose();

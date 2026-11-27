@@ -1,4 +1,4 @@
-using Highball.World;
+﻿using Highball.World;
 
 namespace Highball.Editor;
 
@@ -34,9 +34,12 @@ public sealed partial class EditorScreen
     private void TrackbedDue(IEnumerable<Tile> tiles)
     {
         foreach (var tile in tiles)
+        {
+            _meshDue.Add(tile);
             for (var dj = -1; dj <= 1; dj++)
                 for (var di = -1; di <= 1; di++)
                     _trackbedDue.Add(new Tile(tile.I + di, tile.J + dj));
+        }
     }
 
     /// Once a frame in 3D: a batch worked out taken in; tiles of track read without a trackbed marked; and, with none being worked out,
@@ -69,18 +72,7 @@ public sealed partial class EditorScreen
         {
             if (!Directory.Exists(TileFiles.FolderOf(tile)))
                 continue;
-            var pieces = new List<Trackbed.Piece>();
-            foreach (var segment in _network.SegmentsNear(tile))
-            {
-                if (!Trackbed.Near(segment.Part, tile))
-                    continue;
-                // (The part's ends matched to its nodes by where they are, whichever way round it was made.)
-                var (a, b) = (segment.From, segment.To);
-                static double Squared((double X, double Z) p, TrackNode n) => (p.X - n.X) * (p.X - n.X) + (p.Z - n.Z) * (p.Z - n.Z);
-                pieces.Add(Squared(segment.Part.From, a) <= Squared(segment.Part.From, b)
-                    ? new Trackbed.Piece(segment.Part, a.Y, b.Y)
-                    : new Trackbed.Piece(segment.Part, b.Y, a.Y));
-            }
+            var pieces = _network.SegmentsNear(tile).Where(s => Trackbed.Near(s.Part, tile)).Select(PieceOf).ToList();
 
             batch.Add((tile, pieces));
         }

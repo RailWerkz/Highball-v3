@@ -29,6 +29,9 @@ public sealed class PipelineDesc
     /// Colour added over what's there, which is kept by the alpha (premultiplied, the way volumes composite).
     public bool Blend { get; init; }
 
+    /// Only the triangles' edges drawn (where the device can: Gpu.Wireframe).
+    public bool Wireframe { get; init; }
+
     public VkFormat ColorFormat { get; init; } = VkFormat.R16G16B16A16SFloat;
     public VkFormat DepthFormat { get; init; } = RenderTarget.DepthFormat;
     public VkRenderPass RenderPass { get; init; }
@@ -67,7 +70,7 @@ public static unsafe class Pipelines
             var viewport = new VkPipelineViewportStateCreateInfo { ViewportCount = 1, ScissorCount = 1 };
             var raster = new VkPipelineRasterizationStateCreateInfo
             {
-                PolygonMode = VkPolygonMode.Fill,
+                PolygonMode = desc.Wireframe && Gpu.Wireframe ? VkPolygonMode.Line : VkPolygonMode.Fill,
                 CullMode = desc.Cull,
                 FrontFace = VkFrontFace.CounterClockwise,
                 LineWidth = 1f,

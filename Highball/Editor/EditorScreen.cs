@@ -157,6 +157,8 @@ public sealed partial class EditorScreen : Screen
 
         if (_showLayers)
             DrawLayers();
+        if (_showWireframe)
+            DrawWireframeWindow();
         PollDownload();
         if (_tool == Tool.Tiles)
             DrawTilesWindow();
@@ -215,6 +217,8 @@ public sealed partial class EditorScreen : Screen
             ImGui.MenuItem("Track circuits", "", ref _showCircuits);
             ImGui.MenuItem("Legend", "", ref _showLegend);
             ImGui.MenuItem("Compass", "", ref _showCompass);
+            ImGui.Separator();
+            ImGui.MenuItem("Wireframe", "", ref _showWireframe);
             ImGui.EndMenu();
         }
 
