@@ -77,6 +77,8 @@ public sealed class MapTiles(string name, string urlFormat) : IDisposable
                 continue;
             }
 
+            // (A tile that came twice lets go of the first before taking the second, so none is left registered.)
+            Release(entry);
             entry.Texture = Texture2D.FromPixels(done.Width, done.Height, done.Pixels, false, false, name: "map", later: true);
             entry.ReadyFrame = _frame + 1;
             entry.Ref = Game.Instance.AddTexture(entry.Texture);

@@ -98,7 +98,9 @@ public sealed class Game : IDisposable
             MinImageCount = Gpu.MinImageCount,
             ImageCount = Gpu.ImageCount,
             SampleCount = VkSampleCountFlags._1Bit,
-            DescriptorPoolSize = 1024,
+            // (Room for every texture ImGui draws at once: the editor's map layers alone hold up to 4 x 320 tiles. Past it a second pool is
+            // started, and a texture freed from it is freed against the first, which fails.)
+            DescriptorPoolSize = 4096,
             MinAllocationSize = ByteSize.FromMegabytes(1),
         };
         _vulkanBackend = new VulkanBackend(in backend);

@@ -66,11 +66,14 @@ public sealed partial class EditorScreen
         if (_trackbedWork is not null || _trackbedDue.Count == 0)
             return;
         var batch = new List<(Tile Tile, List<Trackbed.Piece> Pieces)>();
+        // (Turnouts' reverse routes at their straights' heights, as the track's drawn.)
+        var clipped = Turnouts().Clipped;
         foreach (var tile in _trackbedDue)
         {
             if (!Directory.Exists(TileFiles.FolderOf(tile)))
                 continue;
-            var pieces = _network.SegmentsNear(tile).Where(s => Trackbed.Near(s.Part, tile)).Select(PieceOf).ToList();
+            var pieces = _network.SegmentsNear(tile).Where(s => Trackbed.Near(s.Part, tile))
+                .Select(s => clipped.TryGetValue(s.Id, out var c) ? c : PieceOf(s)).ToList();
 
             batch.Add((tile, pieces));
         }

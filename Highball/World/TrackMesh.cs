@@ -51,11 +51,11 @@ public static class TrackMesh
     private enum Category { Ballast, Sleepers, BasePlate, RailBase, RailHead }
 
     // The track's dimensions, metres, across from its centreline and up from its formation.
-    private const float BallastUnder = 0.305f, TieDepth = 0.178f, TieSpacing = 0.495f;
+    internal const float BallastUnder = 0.305f, TieDepth = 0.178f, TieSpacing = 0.495f;
 
     /// How high the plate model's rail seat is over its base (the flat between its shoulders, plate.glb's).
     private const float PlateSeat = 0.016f;
-    private const float TieLength = 2.591f, Crib = BallastUnder + TieDepth - 0.025f, Shoulder = TieLength * 0.5f + 0.305f;
+    internal const float TieLength = 2.591f, Crib = BallastUnder + TieDepth - 0.025f, Shoulder = TieLength * 0.5f + 0.305f;
     private const float RailHeight = 0.1857f, HeadWidth = 0.0746f, Gauge = 1.435f;
     private const float RailCentre = (Gauge + HeadWidth) * 0.5f;
     private const float TieTop = BallastUnder + TieDepth, RailFoot = TieTop + PlateSeat;
@@ -79,7 +79,7 @@ public static class TrackMesh
     private static bool HeadEdge(int k) => k is 6 or 7 or 8;
 
     /// A tile's track built (route tile; its pieces of track; the number that picks the ballast's variant).
-    public static BuiltTrack Build(Tile tile, List<Trackbed.Piece> pieces, float ballastSeed)
+    public static BuiltTrack Build(Tile tile, List<Trackbed.Piece> pieces, List<TurnoutPlan> turnouts, float ballastSeed)
     {
         var vertices = new List<TrackVertex>();
         var indices = new List<uint>();
@@ -87,28 +87,60 @@ public static class TrackMesh
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         for (var p = 0; p < pieces.Count; p++)
         {
-            var (part, profile) = pieces[p];
+            var piece = pieces[p];
+            var (part, clipFrom, clipTo, innerRail) = (piece.Part, piece.ClipFrom, piece.ClipTo, piece.InnerRail);
+            var (ballastFrom, ballastTo) = (piece.BallastFrom, piece.BallastTo);
+            var clipped = clipTo > clipFrom;
             var length = part.Length;
             if (length < 0.05)
                 continue;
-            var rings = part.Curve ? Math.Max(2, (int)Math.Ceiling(length / 2.0) + 1) : 2;
+            // (Its ties as near TieSpacing apart as a whole number of them fits its run: so they run on evenly through the joints of
+            // its run, and runs meet half a gap either side. Along measured on the run, scaled to that spacing: the painted ties far
+            // off fall where these do.)
+            var run = piece.Profile.Run.Length;
+            var spacing = run / Math.Max(1.0, Math.Round(run / TieSpacing));
+            var scale = TieSpacing / spacing;
+            var rings = part.Curve || piece.Follow is not null ? Math.Max(2, (int)Math.Ceiling(length / 2.0) + 1) : 2;
             var frames = new (float3 Centre, float3 Side, float Along)[rings];
             for (var r = 0; r < rings; r++)
-                frames[r] = Frame(part, r / (double)(rings - 1), profile, x0, z0, length);
+                frames[r] = Frame(piece, r / (double)(rings - 1), x0, z0, scale);
 
             var seed = Hash(p * 7919 + 17);
-            Extrude(vertices, indices, frames, BallastProfile, 0f, 0f, false, true, _ => Category.Ballast, ballastSeed);
+            // (Through a turnout its own bed is laid instead, as wide as both routes: only what's either side of it here.)
+            if (ballastTo <= ballastFrom)
+                Extrude(vertices, indices, frames, BallastProfile, 0f, 0f, false, true, _ => Category.Ballast, ballastSeed);
+            else
+                foreach (var (t0, t1) in (ReadOnlySpan<(double, double)>)[(0.0, ballastFrom), (ballastTo, 1.0)])
+                    if ((t1 - t0) * length > 0.05)
+                        Extrude(vertices, indices, Frames(piece, t0, t1, x0, z0, length, scale), BallastProfile, 0f, 0f, false, true, _ => Category.Ballast,
+                            ballastSeed);
             foreach (var side in (ReadOnlySpan<float>)[-RailCentre, RailCentre])
-                Extrude(vertices, indices, frames, RailProfile, side, RailFoot, true, false, k => HeadEdge(k) ? Category.RailHead : Category.RailBase, seed);
-
-            for (var k = 0; (k + 0.5) * TieSpacing < length; k++)
             {
-                var t = (k + 0.5) * TieSpacing / length;
-                var (centre, _, _) = Frame(part, t, profile, x0, z0, length);
+                // (A turnout's inner rail over its stretch is its own: only what's either side of it here.)
+                if (!clipped || MathF.Sign(side) != MathF.Sign(innerRail))
+                    Extrude(vertices, indices, frames, RailProfile, side, RailFoot, true, false, k => HeadEdge(k) ? Category.RailHead : Category.RailBase, seed);
+                else
+                    foreach (var (t0, t1) in (ReadOnlySpan<(double, double)>)[(0.0, clipFrom), (clipTo, 1.0)])
+                        if ((t1 - t0) * length > 0.05)
+                            Extrude(vertices, indices, Frames(piece, t0, t1, x0, z0, length, scale), RailProfile, side, RailFoot, true, false,
+                                k => HeadEdge(k) ? Category.RailHead : Category.RailBase, seed);
+            }
+
+            var (s0, s1) = (piece.Profile.S0, piece.Profile.S1);
+            var (first, last) = ((int)Math.Ceiling(Math.Min(s0, s1) / spacing - 0.5), (int)Math.Floor(Math.Max(s0, s1) / spacing - 0.5));
+            for (var k = first; k <= last; k++)
+            {
+                var t = ((k + 0.5) * spacing - s0) / (s1 - s0);
+                if (t < 0.0 || t >= 1.0 || clipped && t >= clipFrom && t <= clipTo)
+                    continue;
+                var (centre, _, _) = Frame(piece, t, x0, z0, scale);
                 var (dx, dz) = part.DirectionAt(t);
                 ties.Add(new TieInstance(centre + new float3(0f, TieTop, 0f), Hash(p * 104729 + k * 31 + 7), new float2((float)dx, (float)dz)));
             }
         }
+
+        foreach (var turnout in turnouts)
+            TurnoutMesh.Build(turnout, x0, z0, vertices, indices, ballastSeed);
 
         var (low, high) = (float.MaxValue, float.MinValue);
         foreach (var v in vertices)
@@ -156,7 +188,7 @@ public static class TrackMesh
         {
             var first = (uint)vertices.Count;
             for (var k = 0; k < shape.Positions.Length; k++)
-                vertices.Add(new TrackVertex(shape.Positions[k] + move, shape.Normals[k], shape.Uvs[k], new float2((float)category, 0f)));
+                vertices.Add(new TrackVertex(shape.Positions[k] + move, shape.Normals[k], BoxUv(shape.Positions[k], shape.Normals[k]), new float2((float)category, 0f)));
             indices.AddRange(shape.Indices.Select(i => first + i));
         }
 
@@ -172,13 +204,88 @@ public static class TrackMesh
         return ([.. vertices], [.. indices]);
     }
 
+    /// The frames from one share of the way along a part to another: two on a straight, about every 2 m on a curve.
+    private static (float3 Centre, float3 Side, float Along)[] Frames(Trackbed.Piece piece, double t0, double t1, double x0, double z0, double length,
+        double scale)
+    {
+        // (A reverse route keeping to a straight's height bends in height too: in pieces as a curve's are.)
+        var rings = piece.Part.Curve || piece.Follow is not null ? Math.Max(2, (int)Math.Ceiling((t1 - t0) * length / 2.0) + 1) : 2;
+        return [.. Enumerable.Range(0, rings).Select(r => Frame(piece, t0 + (t1 - t0) * r / (rings - 1), x0, z0, scale))];
+    }
+
+    /// A rail along rings of its own (a turnout's: each its foot's middle, the way to its right, how far along, and its section there:
+    /// how much of its width, moved across how far (a switch point planed to its back), and how much of its height).
+    public static void ExtrudeRail(List<TrackVertex> vertices, List<uint> indices,
+        List<(float3 Centre, float3 Side, float Along, float Scale, float Shift, float Low)> rings)
+    {
+        var profile = RailProfile;
+        var round = profile.Length > 0 ? MathF.Sqrt(MathF.Pow(profile[1].X - profile[0].X, 2f) + MathF.Pow(profile[1].Y - profile[0].Y, 2f)) : 0f;
+        for (var k = 1; k < profile.Length; k++)
+        {
+            var (a, b) = (profile[k], profile[(k + 1) % profile.Length]);
+            var (ex, ey) = (b.X - a.X, b.Y - a.Y);
+            var edge = MathF.Sqrt(ex * ex + ey * ey);
+            var (nx, ny) = (ey / edge, -ex / edge);
+            var material = new float2((float)(HeadEdge(k) ? Category.RailHead : Category.RailBase), 0.5f);
+            var first = (uint)vertices.Count;
+            foreach (var (centre, side, along, scale, shift, low) in rings)
+            {
+                var normal = side * nx + new float3(0f, ny, 0f);
+                vertices.Add(new TrackVertex(centre + side * (a.X * scale + shift) + new float3(0f, a.Y * low, 0f), normal, new float2(along, round), material));
+                vertices.Add(new TrackVertex(centre + side * (b.X * scale + shift) + new float3(0f, b.Y * low, 0f), normal, new float2(along, round + edge), material));
+            }
+
+            for (var r = 0; r + 1 < rings.Count; r++)
+            {
+                var i = first + (uint)r * 2;
+                Quad(vertices, indices, i, i + 1, i + 3, i + 2);
+            }
+
+            round += edge;
+        }
+
+        // (Its ends closed: a fan from the middle of its section, facing back along it at the start and on at the end. Its section's
+        // seen whole from that middle, so the fan covers it.)
+        if (rings.Count < 2)
+            return;
+        foreach (var (ring, next) in (ReadOnlySpan<(int, int)>)[(0, 1), (rings.Count - 1, rings.Count - 2)])
+        {
+            var (centre, side, along, scale, shift, low) = rings[ring];
+            var d = centre - rings[next].Centre;
+            var facing = d * (1f / MathF.Max(MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z), 1e-6f));
+            var material = new float2((float)Category.RailBase, 0.5f);
+            var middle = (uint)vertices.Count;
+            vertices.Add(new TrackVertex(centre + side * shift + new float3(0f, RailHeight * 0.5f * low, 0f), facing, new float2(along, 0f), material));
+            foreach (var p in profile)
+                vertices.Add(new TrackVertex(centre + side * (p.X * scale + shift) + new float3(0f, p.Y * low, 0f), facing, new float2(along + p.X, p.Y), material));
+            for (var k = 0; k < profile.Length; k++)
+            {
+                var (a, b) = (middle + 1 + (uint)k, middle + 1 + (uint)((k + 1) % profile.Length));
+                var (pa, pb, pc) = (vertices[(int)middle].Position, vertices[(int)a].Position, vertices[(int)b].Position);
+                var (e1, e2) = (pb - pa, pc - pa);
+                var cross = new float3(e1.Y * e2.Z - e1.Z * e2.Y, e1.Z * e2.X - e1.X * e2.Z, e1.X * e2.Y - e1.Y * e2.X);
+                indices.AddRange(cross.X * facing.X + cross.Y * facing.Y + cross.Z * facing.Z >= 0f ? [middle, a, b] : [middle, b, a]);
+            }
+        }
+    }
+
+    /// Where a model's corner is on its texture, in metres, laid on from the side it faces most: its top and bottom along x and z, its
+    /// sides along x (or z, its ends) and up. (The models' own coordinates are an atlas for their own images; the track's textures tile,
+    /// so they're laid on by size, a tie's grain, its texture's u, along its length.)
+    internal static float2 BoxUv(float3 p, float3 n)
+    {
+        var (ax, ay, az) = (MathF.Abs(n.X), MathF.Abs(n.Y), MathF.Abs(n.Z));
+        return ay >= ax && ay >= az ? new float2(p.X, p.Z) : ax >= az ? new float2(p.Z, p.Y) : new float2(p.X, p.Y);
+    }
+
     /// Where a share t of the way along a part is (from the tile's corner, at its formation's height there), which way's to its right
     /// (a unit vector, flat), and how far along it that is.
-    private static (float3 Centre, float3 Side, float Along) Frame(TrackPart part, double t, SegmentProfile profile, double x0, double z0, double length)
+    private static (float3 Centre, float3 Side, float Along) Frame(Trackbed.Piece piece, double t, double x0, double z0, double scale)
     {
-        var (x, z) = part.At(t);
-        var (dx, dz) = part.DirectionAt(t);
-        return (new float3((float)(x - x0), (float)profile.HeightAt(t), (float)(z - z0)), new float3((float)-dz, 0f, (float)dx), (float)(length * t));
+        var (x, z) = piece.Part.At(t);
+        var (dx, dz) = piece.Part.DirectionAt(t);
+        var along = (piece.Profile.S0 + (piece.Profile.S1 - piece.Profile.S0) * t) * scale;
+        return (new float3((float)(x - x0), (float)piece.HeightAt(t), (float)(z - z0)), new float3((float)-dz, 0f, (float)dx), (float)along);
     }
 
     /// A profile drawn along the frames, so far to the side and so far up: each edge of it its own strip (flat across, so its corners
@@ -224,7 +331,7 @@ public static class TrackMesh
 
     /// A quad's two triangles (its corners in order round it), wound counter-clockwise seen from the way its normal faces, as the
     /// terrain's are, so the pipeline culls their backs.
-    private static void Quad(List<TrackVertex> vertices, List<uint> indices, uint a, uint b, uint c, uint d)
+    internal static void Quad(List<TrackVertex> vertices, List<uint> indices, uint a, uint b, uint c, uint d)
     {
         var (pa, pb, pc) = (vertices[(int)a].Position, vertices[(int)b].Position, vertices[(int)c].Position);
         var (e1, e2) = (pb - pa, pc - pa);

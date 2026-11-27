@@ -116,14 +116,14 @@ public sealed partial class EditorScreen
                 {
                     var (at, way) = EndOf(free);
                     var side = Side(at, way);
-                    return _network.PlanTurnoutAt(free, _turnoutNumber, side, Opposite(side), LaySpacing);
+                    return _network.PlanTurnoutAt(free, _turnoutNumber, side, _standOpposite ? Opposite(side) : side, LaySpacing);
                 }
 
                 if (NearestStraight(p, reach, null) is not { } segment)
                     return null;
                 var d = WayAlong(segment.Part, facing);
                 var hand = Side(segment.Part.At(segment.Part.ShareOf(p)), d);
-                return _network.PlanTurnout(segment, p, d, _turnoutNumber, hand, Opposite(hand), LaySpacing);
+                return _network.PlanTurnout(segment, p, d, _turnoutNumber, hand, _standOpposite ? Opposite(hand) : hand, LaySpacing);
             }
             case JunctionKind.Wye:
                 return NearestNode(ImGui.GetIO().MousePos, IsFreeEnd) is { } end ? _network.PlanWye(end, _turnoutNumber, Hand.Right) : null;

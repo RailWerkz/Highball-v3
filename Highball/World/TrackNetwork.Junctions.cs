@@ -429,9 +429,17 @@ public sealed partial class TrackNetwork
 
         if (plan.End is { } end)
             points.Add(end);
+        // (A leg out to a new free end leaves at the grade of the track its points are on: its end's height that track's, carried on at
+        // its grade, not the ground's, which off the track's formation is lower, and would have the leg run down to it.)
         var legs = new List<TrackSegment>();
         foreach (var (parts, inner, from, to) in plan.Chains)
-            legs.AddRange(LayChain(heightAt, parts, points[from], to >= 0 ? points[to] : null, plan.TrackType, inner));
+        {
+            var node = points[from];
+            var (way, height) = (parts[0].DirectionAt(0.0), heightAt);
+            if (to < 0 && LeavingGrade(node, way) is { } g)
+                height = (x, z) => node.Y + g * ((x - node.X) * way.X + (z - node.Z) * way.Z);
+            legs.AddRange(LayChain(height, parts, node, to >= 0 ? points[to] : null, plan.TrackType, inner));
+        }
 
         var (crossing, crossAt, angle) = (Array.Empty<int>(), plan.At, plan.Angle);
         if (plan.Crossing is { } pair)
@@ -460,6 +468,32 @@ public sealed partial class TrackNetwork
         };
         AddJunction(junction);
         return junction;
+    }
+
+    /// The grade of the track through a node going a way (rise a metre, from its grade there): of its segment leaving that way, or
+    /// (none does: a free end) of the one it has, carried on through. Null if it has no segment.
+    private double? LeavingGrade(TrackNode node, (double X, double Z) way)
+    {
+        if (node.Segments.Count == 0)
+            return null;
+        var best = node.Segments.MaxBy(s =>
+        {
+            var (x, z) = Leaving(s, node);
+            return x * way.X + z * way.Z;
+        })!;
+        var (bx, bz) = Leaving(best, node);
+        // (Rise a metre leaving the node along a segment, from its grade a metre out.)
+        double RiseAway(TrackSegment segment)
+        {
+            var profile = ProfileOf(segment);
+            var length = Math.Max(segment.Part.Length, 1e-6);
+            var atFrom = (segment.Part.From.X - node.X) * (segment.Part.From.X - node.X) + (segment.Part.From.Z - node.Z) * (segment.Part.From.Z - node.Z) <
+                         (segment.Part.To.X - node.X) * (segment.Part.To.X - node.X) + (segment.Part.To.Z - node.Z) * (segment.Part.To.Z - node.Z);
+            var step = Math.Min(1.0, length) / length;
+            return atFrom ? (profile.HeightAt(step) - profile.HeightAt(0.0)) / (step * length) : (profile.HeightAt(1.0 - step) - profile.HeightAt(1.0)) / (step * length);
+        }
+
+        return bx * way.X + bz * way.Z > 0.0 ? RiseAway(best) : -RiseAway(best);
     }
 
     /// A junction taken away, as part of the change being made: the track it laid taken up (and the free ends of it, and any joints
@@ -552,9 +586,12 @@ public sealed partial class TrackNetwork
     private (TrackNode Node, TrackSegment First, TrackSegment Second) Split(TrackSegment segment, (double X, double Z) at)
     {
         var t = Math.Clamp(segment.Part.ShareOf(at), 0.0, 1.0);
+        // (Its height the track's as it's graded there: not between the segment's ends', which, where they're made (a tile's edge, a
+        // curve's joint), are what the ground was when it was laid, and would set the new node, and the grade through it, wrong.)
+        var height = ProfileOf(segment).HeightAt(t);
         RemoveSegment(segment);
         var p = segment.Part.At(t);
-        var node = NewNode(p.X, segment.From.Y + (segment.To.Y - segment.From.Y) * t, p.Z);
+        var node = NewNode(p.X, height, p.Z);
         TrackSegment Half(TrackNode from, TrackNode to, TrackPart part)
         {
             var half = new TrackSegment
@@ -623,6 +660,41 @@ public sealed partial class TrackNetwork
     }
 
     // --- Its routes. ---
+
+    /// A turnout's two routes as its segments, in order from its points: straight on (its first segment that way: at an end, its second
+    /// leg), and the reverse route (its first leg, through the joints and tile edges along it). Null if it isn't a whole turnout.
+    public (TrackNode Points, List<TrackSegment> Normal, List<TrackSegment> Reverse)? TurnoutRoutes(TrackJunction junction)
+    {
+        if (junction.Kind != JunctionKind.Turnout || junction.Legs.Length == 0 || !Whole(junction))
+            return null;
+        var legs = junction.Legs.ToHashSet();
+        var points = _nodes[junction.Points[0]];
+
+        List<TrackSegment> Leg(TrackSegment segment)
+        {
+            var route = new List<TrackSegment>();
+            var at = points;
+            while (true)
+            {
+                route.Add(segment);
+                at = Other(segment, at);
+                var next = at.Segments.FirstOrDefault(s => s != segment && legs.Contains(s.Id));
+                if (next is null)
+                    return route;
+                segment = next;
+            }
+        }
+
+        var reverse = Leg(_segments[junction.Legs[0]]);
+        var way = Leaving(reverse[0], points);
+        var on = points.Segments.FirstOrDefault(s => legs.Contains(s.Id) && s.Id != junction.Legs[0])
+                 ?? points.Segments.Where(s => !legs.Contains(s.Id)).MaxBy(s =>
+                 {
+                     var (x, z) = Leaving(s, points);
+                     return x * way.X + z * way.Z;
+                 });
+        return on is null ? null : (points, [on], reverse);
+    }
 
     /// The way through a junction for each route it can be set to, as parts leading away from its points: straight on (as far along
     /// the track as its legs reach), then each route its legs make. None for a diamond, or one that isn't whole.

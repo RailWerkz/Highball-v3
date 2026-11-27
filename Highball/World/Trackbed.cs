@@ -27,8 +27,38 @@ public static class Trackbed
     /// within it.
     public const double Reach = Formation + 40.0;
 
-    /// A segment's shape and its grade (TrackNetwork.ProfileOf): the formation's height along it.
-    public readonly record struct Piece(TrackPart Part, SegmentProfile Profile);
+    /// A segment's shape and its grade (TrackNetwork.ProfileOf): the formation's height along it. Where a turnout lays its own track
+    /// over it (ClipFrom to ClipTo, shares of the way along its part; none where they're equal), its plain ties are left out there and
+    /// so is its inner rail (the one InnerRail to its right: the turnout's switch point and frog rail instead); and its ballast from
+    /// BallastFrom to BallastTo (the turnout's one bed reaches on till the two routes' beds no longer overlap).
+    public readonly record struct Piece(TrackPart Part, SegmentProfile Profile, double ClipFrom = 0.0, double ClipTo = 0.0, float InnerRail = 0f,
+        double BallastFrom = 0.0, double BallastTo = 0.0, TurnoutFollow? Follow = null)
+    {
+        /// The formation's height a share t of the way along its part: its own grade's, or, where it's a turnout's reverse route, the
+        /// straight route's beside it through the turnout (both lie in one plane there), eased back to its own after.
+        public double HeightAt(double t)
+        {
+            var own = Profile.HeightAt(t);
+            if (Follow is not { } f)
+                return own;
+            var u = f.Start + (f.Turned ? 1.0 - t : t) * f.Length;
+            var w = u <= f.Until ? 0.0 : u >= f.Own ? 1.0 : (u - f.Until) / (f.Own - f.Until);
+            w = w * w * (3.0 - 2.0 * w);
+            if (w >= 1.0)
+                return own;
+            var (x, z) = Part.At(t);
+            var along = (x - f.Points.X) * f.Way.X + (z - f.Points.Z) * f.Way.Z;
+            var straight = f.Straight.HeightAt(Math.Clamp(along / Math.Max(f.StraightLength, 1e-9), 0.0, 1.0));
+            return straight + (own - straight) * w;
+        }
+    }
+
+    /// A turnout's reverse route keeping to the straight route's height (TurnoutMesh): its points and the way the straight runs from
+    /// them, the straight's grade along its part (as long as StraightLength, from the points); where along the reverse route this
+    /// piece starts and how long it is (and whether its part runs back toward the points); how far along the reverse route it keeps to
+    /// the straight's height (Until), and by how far it's eased back to its own (Own).
+    public sealed record TurnoutFollow((double X, double Z) Points, (double X, double Z) Way, SegmentProfile Straight, double StraightLength,
+        double Start, double Length, bool Turned, double Until, double Own);
 
     /// The ground's height at a sample shaped by the trackbed there: the formation's height on it; past it, the ground below a fill's
     /// side raised to it, or above a cut's side cut down to it.
@@ -51,8 +81,9 @@ public static class Trackbed
         var grid = new EditGrid<TrackbedSample>(TileEdits.HeightSamples);
         var (x0, z0) = (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size);
         const int Last = TileEdits.HeightSamples - 1;
-        foreach (var (part, profile) in pieces)
+        foreach (var piece in pieces)
         {
+            var part = piece.Part;
             var (minX, minZ, maxX, maxZ) = Bounds(part);
             var (sx0, sx1) = (Math.Max((int)Math.Ceiling(minX - Reach - x0), 0), Math.Min((int)Math.Floor(maxX + Reach - x0), Last));
             var (sz0, sz1) = (Math.Max((int)Math.Ceiling(minZ - Reach - z0), 0), Math.Min((int)Math.Floor(maxZ + Reach - z0), Last));
@@ -67,7 +98,7 @@ public static class Trackbed
                         continue;
                     ref var s = ref grid.At(sx, sz, null);
                     if (s.On == 0 || d < s.Distance)
-                        s = new TrackbedSample { Level = (float)profile.HeightAt(t), Distance = (float)d, On = 1 };
+                        s = new TrackbedSample { Level = (float)piece.HeightAt(t), Distance = (float)d, On = 1 };
                 }
         }
 

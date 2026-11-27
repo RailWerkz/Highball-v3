@@ -10,7 +10,14 @@ public static class ModelFile
 {
     public sealed record Shape(float3[] Positions, float3[] Normals, float2[] Uvs, uint[] Indices);
 
-    public static Shape Read(string path)
+    /// Every mesh in the file, as one shape.
+    public static Shape Read(string path) => Load(path, null)[""];
+
+    /// Each top-level node's meshes (its children's with them) as a shape of its own, by the node's name: a kit of parts.
+    public static Dictionary<string, Shape> ReadParts(string path) => Load(path, []);
+
+    /// The file's shapes: all as one (keyed ""), or each top node's apart (parts given).
+    private static Dictionary<string, Shape> Load(string path, Dictionary<string, Shape>? parts)
     {
         var bytes = File.ReadAllBytes(path);
         if (bytes.Length < 20 || BitConverter.ToUInt32(bytes, 0) != 0x46546C67)
@@ -76,8 +83,16 @@ public static class ModelFile
 
         var scene = root.TryGetProperty("scene", out var sceneIndex) ? sceneIndex.GetInt32() : 0;
         foreach (var top in root.GetProperty("scenes")[scene].GetProperty("nodes").EnumerateArray())
+        {
             Place(top.GetInt32(), Matrix4x4.Identity);
-        return new Shape([.. positions], [.. normals], [.. uvs], [.. indices]);
+            if (parts is null)
+                continue;
+            var name = nodes[top.GetInt32()].TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+            parts[name] = new Shape([.. positions], [.. normals], [.. uvs], [.. indices]);
+            (positions, normals, uvs, indices) = ([], [], [], []);
+        }
+
+        return parts ?? new Dictionary<string, Shape> { [""] = new Shape([.. positions], [.. normals], [.. uvs], [.. indices]) };
     }
 
     private static Vector3 Vector3Of(JsonElement e) => new(e[0].GetSingle(), e[1].GetSingle(), e[2].GetSingle());

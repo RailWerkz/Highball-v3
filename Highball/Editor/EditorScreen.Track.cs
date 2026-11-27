@@ -675,6 +675,17 @@ public sealed partial class EditorScreen
         ImGui.EndDisabled();
         var turnout = _junction == JunctionKind.Turnout;
         _turnoutParallel = BranchRows("##lay", Section, turnout, turnout && _turnoutParallel, ref _turnoutSpacing, width);
+
+        // (Which side of its points its stand goes, looking the way it divides: against the way it turns off, or with it.)
+        Section("Stand");
+        ImGui.BeginDisabled(!turnout);
+        var halves = new float2((width - S(4f)) * 0.5f, 0f);
+        if (Segment("Opposite##laystand", turnout && _standOpposite, halves, Accent))
+            _standOpposite = true;
+        ImGui.SameLine();
+        if (Segment("Diverging side##laystand", turnout && !_standOpposite, halves, Accent))
+            _standOpposite = false;
+        ImGui.EndDisabled();
         ImGui.PopStyleVar(2);
     }
 
