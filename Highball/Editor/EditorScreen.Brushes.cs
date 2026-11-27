@@ -107,6 +107,5 @@ public sealed partial class EditorScreen
 
             last = on;
         }
-
     }
 }
