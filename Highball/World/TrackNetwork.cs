@@ -71,7 +71,7 @@ public sealed class TrackChange
 /// Its files go a tile at a time: each tile with track has its own file in its region's Track folder, named as the tile is
 /// (Tile_+IIII_+JJJJ.xml), holding the segments in that tile and the nodes they run between (a node on a tile's edge in both tiles'
 /// files); its junctions (TrackJunction) the same, in its region's Junctions folder, each under the tile its points are in; the next
-/// free ids are kept for the whole route in TrackIds.xml, so a tile can be read without the rest. Open finds which
+/// free ids are kept for the whole route in NextIds.xml, so a tile can be read without the rest. Open finds which
 /// tiles have a file (their names only); Stream reads the tiles near a place in the background (on the world's tile streamer, ordered
 /// with the terrain, once it's given one; until then one after another) and lets go of tiles well behind it, unless something still
 /// holds them or they're still being written; a change saves just the tiles it touched, after reading any of them not read yet, so
@@ -97,7 +97,7 @@ public sealed class TrackChange
 public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 {
     private const string TrackFolderName = "Track", JunctionFolderName = "Junctions", SignalFolderName = "Signals", ObjectFolderName = "Objects",
-        TrackIdsFileName = "TrackIds.xml";
+        NextIdsFileName = "NextIds.xml";
 
     /// The tile streamer's band for track: with the guides, after the terrain's coarse heights.
     public const int Band = 2;
@@ -143,7 +143,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// The segments in each tile taken in.
     public IReadOnlyDictionary<Tile, HashSet<TrackSegment>> TileSegments => _tileSegments;
 
-    private string IdsFile => Path.Combine(routeFolder, TrackIdsFileName);
+    private string IdsFile => Path.Combine(routeFolder, NextIdsFileName);
 
     public static bool IsFreeEnd(TrackNode node) => node.Segments.Count == 1;
 
@@ -406,7 +406,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
 
         Write(IdsFile, string.Create(CultureInfo.InvariantCulture,
-            $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<TrackIds NextNode=\"{_nextNodeId}\" NextSegment=\"{_nextSegmentId}\" NextJunction=\"{_nextJunctionId}\" NextSignal=\"{_nextSignalId}\" NextObject=\"{_nextObjectId}\" />\r\n"));
+            $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<NextIds NextNode=\"{_nextNodeId}\" NextSegment=\"{_nextSegmentId}\" NextJunction=\"{_nextJunctionId}\" NextSignal=\"{_nextSignalId}\" NextObject=\"{_nextObjectId}\" />\r\n"));
     }
 
     /// A tile's file written again with the segments in it and their nodes, in the background.

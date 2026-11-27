@@ -13,17 +13,9 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 
-# Routes are working data, kept on each machine, not in git
-Content/Routes/
 Logs/
 
-# Big binary art (textures, models, terrain maps): too big for git, kept on each machine (linked from v2's) and backed up elsewhere
-Content/Materials/**/*.jpg
-Content/Materials/**/*.png
-Content/Meshes/**/*.glb
-Content/Meshes/**/*.jpg
-Content/Meshes/**/*.png
-Content/Materials/**/*.dds
-
-# Downloaded tiles (terrain, OpenStreetMap), rebuilt from the sources
-Content/Route/**/Tiles/
+# Content: only the shaders (source code) in git. The rest (art, models, audio, fonts, the route and its downloaded tiles) is kept on
+# each machine and backed up elsewhere.
+Content/*
+!Content/Shaders/
