@@ -44,6 +44,8 @@ public sealed partial class EditorScreen
         Node(_selectedJoint);
         if (_selectedSignal is { } signal)
             held.Add(signal.Tile);
+        if (_selectedObject is { } routeObject)
+            held.Add(routeObject.Tile);
         if (_selectedJunction is { } junction)
         {
             held.Add(junction.Tile);
@@ -82,6 +84,10 @@ public sealed partial class EditorScreen
         _visibleNodes.Clear();
         _visibleJunctions.Clear();
         _visibleSignals.Clear();
+        _visibleObjects.Clear();
+        foreach (var (tile, objects) in _network.TileObjects)
+            if (objects.Count > 0 && TileInView(tile, source, size))
+                _visibleObjects.AddRange(objects.Values);
         foreach (var (tile, signals) in _network.TileSignals)
             if (signals.Count > 0 && TileInView(tile, source, size))
                 _visibleSignals.AddRange(signals.Values);

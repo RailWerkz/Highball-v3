@@ -6,7 +6,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The brush tools, laid out as the other windows. Vegetation paints where plants grow (Paint, or Erase), of a kind; Terrain shapes
+/// The brushes, laid out as the other windows. Vegetation (in the Objects window) paints where plants grow (Paint, or Erase), of a kind; Terrain shapes
 /// the ground (Flatten, Smooth, or Slope: an even grade from where the button went down to where it comes up). Each has a brush, so
 /// big and so strong. The brush is a ring on the ground round the pointer (a slope's a line from where it started, a ring at each
 /// end); nothing's painted or shaped yet.
@@ -26,26 +26,6 @@ public sealed partial class EditorScreen
 
     /// Where the brush is this frame (the route's metres), if it's over the ground; where a slope started, while it's being drawn.
     private (double X, double Z)? _brushAt, _slopeFrom;
-
-    /// The Vegetation window: Paint or Erase; Object, the kind; the brush.
-    private void DrawVegetationWindow()
-    {
-        var width = S(340f);
-        if (!BeginToolWindow("Vegetation", width))
-            return;
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
-        if (Segment("Paint##vegetation", _vegetationPaint, half, Accent))
-            _vegetationPaint = true;
-        ImGui.SameLine();
-        if (Segment("Erase##vegetation", !_vegetationPaint, half, Accent))
-            _vegetationPaint = false;
-        ModelList("Object", "##vegetationkind", VegetationKinds, ref _vegetationKind, width);
-        BrushRows("vegetation", ref _vegetationSize, ref _vegetationStrength, width);
-        ImGui.PopStyleVar(2);
-        ImGui.End();
-    }
 
     /// The Terrain window: Mode, Flatten, Smooth or Slope; the brush.
     private void DrawTerrainWindow()
@@ -82,7 +62,8 @@ public sealed partial class EditorScreen
     private void BrushInput(bool over)
     {
         _brushAt = null;
-        var brushing = _tool is Tool.Vegetation or Tool.Terrain && _world3D && _terrain is not null;
+        var brushing = (_tool == Tool.Terrain || _tool == Tool.Objects && _objectsTab == ObjectsTab.Vegetation && _objectsPlace) && _world3D &&
+                       _terrain is not null;
         if (!brushing || _tool != Tool.Terrain || _terrainBrush != TerrainBrush.Slope || !ImGui.IsMouseDown(ImGuiMouseButton.Left))
             _slopeFrom = null;
         if (!brushing || !over || _looking || _pointerGround is not { } ground)
@@ -98,7 +79,7 @@ public sealed partial class EditorScreen
     {
         if (_brushAt is not { } at)
             return;
-        var vegetation = _tool == Tool.Vegetation;
+        var vegetation = _tool == Tool.Objects;
         var color = vegetation ? _vegetationPaint ? AutomaticColor : ControlledColor : Rgba.White;
         var radius = (vegetation ? _vegetationSize : _terrainSize) * 0.5;
         Ring(draw, source, at, radius, color, origin, size);
@@ -127,7 +108,5 @@ public sealed partial class EditorScreen
             last = on;
         }
 
-        if (Project(Ground(source, at), origin, size) is { } middle)
-            draw.AddCircleFilled(middle, S(2.5f), color);
     }
 }

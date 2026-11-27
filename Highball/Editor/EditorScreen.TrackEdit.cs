@@ -111,7 +111,7 @@ public sealed partial class EditorScreen
         }
 
         // (A junction's marks first, then a node, then track: a junction's own selecting the junction.)
-        (_selected, _selectedRun, _selectedCircuit, _selectedJoint, _selectedSignal) = (null, null, null, null, null);
+        ClearSelection();
         _selectedJunction = JunctionUnderPointer(io.MousePos, source, origin, size);
         if (_selectedJunction is not null)
             return;

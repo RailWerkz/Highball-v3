@@ -144,7 +144,7 @@ public sealed partial class EditorScreen
 
         if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
-        (_selected, _selectedRun, _selectedJunction, _selectedCircuit, _selectedJoint, _selectedSignal) = (null, null, null, null, null, null);
+        ClearSelection();
         _selectedRoute = -1;
         if (hovered is not null)
         {

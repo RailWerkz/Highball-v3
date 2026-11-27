@@ -1,0 +1,196 @@
+﻿using System.Globalization;
+using System.Text;
+using System.Xml.Linq;
+
+namespace Highball.World;
+
+public enum ObjectKind { Light, Structure, Pole }
+
+/// A thing placed on the route that isn't track: a light, a structure, a pole. Where it stands (the route's metres, x east, z south;
+/// y the ground's height there), the way it faces (degrees clockwise from north), how it's sized, and its model. A light or a pole
+/// stands by the track, so far off it (Offset): when the track by it's laid again it's put back beside it, and when the track's
+/// taken away it goes too. A structure (Offset nothing) stands where it was put.
+public sealed record RouteObject
+{
+    public int Id { get; init; }
+
+    /// The tile it's filed under: the one it stands in.
+    public Tile Tile { get; init; }
+
+    public ObjectKind Kind { get; init; }
+    public string Model { get; init; } = "";
+    public double X { get; init; }
+    public double Y { get; init; }
+    public double Z { get; init; }
+    public double Heading { get; init; }
+    public double Scale { get; init; } = 1.0;
+    public double Offset { get; init; }
+
+    public bool ByTrack => Offset > 0.0;
+}
+
+/// The route's objects, kept with its track: streamed, saved and undone with it, a tile's objects in their own file.
+///
+///   <Objects Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
+///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Scale="1.00" Offset="5.00" />
+///     <Object Id="2" Kind="Structure" Model="Station" Position="…" Heading="180.0" Scale="1.00" />
+///   </Objects>
+public sealed partial class TrackNetwork
+{
+    private readonly Dictionary<int, RouteObject> _objects = [];
+    private readonly Dictionary<Tile, Dictionary<int, RouteObject>> _tileObjects = [];
+
+    /// How much further than its offset a light or pole looks for its track again when the track by it's laid again, metres.
+    private const double FollowReach = 10.0;
+
+    public IReadOnlyDictionary<int, RouteObject> Objects => _objects;
+
+    /// The objects filed in each tile taken in.
+    public IReadOnlyDictionary<Tile, Dictionary<int, RouteObject>> TileObjects => _tileObjects;
+
+    private void AttachObject(RouteObject routeObject)
+    {
+        Version++;
+        _objects[routeObject.Id] = routeObject;
+        if (!_tileObjects.TryGetValue(routeObject.Tile, out var inTile))
+            _tileObjects[routeObject.Tile] = inTile = [];
+        inTile[routeObject.Id] = routeObject;
+    }
+
+    private void DetachObject(RouteObject routeObject)
+    {
+        Version++;
+        if (_objects.TryGetValue(routeObject.Id, out var known) && ReferenceEquals(known, routeObject))
+            _objects.Remove(routeObject.Id);
+        if (_tileObjects.TryGetValue(routeObject.Tile, out var inTile) && inTile.TryGetValue(routeObject.Id, out var there) && ReferenceEquals(there, routeObject))
+            inTile.Remove(routeObject.Id);
+    }
+
+    public void AddObject(RouteObject routeObject)
+    {
+        AttachObject(routeObject);
+        _change?.AddedObjects.Add(routeObject);
+    }
+
+    public void RemoveObject(RouteObject routeObject)
+    {
+        DetachObject(routeObject);
+        if (_change is { } change && change.AddedObjects.RemoveAll(o => ReferenceEquals(o, routeObject)) == 0)
+            change.RemovedObjects.Add(routeObject);
+    }
+
+    /// An object's record changed (moved, turned), as part of the change being made.
+    public void Replace(RouteObject routeObject, RouteObject changed)
+    {
+        RemoveObject(routeObject);
+        AddObject(changed);
+    }
+
+    /// An object put down, as part of the change being made (its id and tile given here). The object.
+    public RouteObject PlaceObject(RouteObject routeObject)
+    {
+        var placed = routeObject with { Id = _nextObjectId++, Tile = Tiles.Under((routeObject.X, routeObject.Z)) };
+        AddObject(placed);
+        return placed;
+    }
+
+    /// The way a light or pole by a track faces, standing to one side of it, the track going a way there: a pole along the track (its
+    /// wires running with it), a light towards it (its arm reaching over).
+    public static double FacingBy(ObjectKind kind, (double X, double Z) way, bool left)
+    {
+        if (kind == ObjectKind.Pole)
+            return BearingOf(way);
+        var (x, z) = JunctionGeometry.LeftOf(way);
+        return left ? BearingOf((-x, -z)) : BearingOf((x, z));
+    }
+
+    /// Before a change is saved: every light or pole by track it took away put back beside the track there now (the nearest within
+    /// its offset and FollowReach; its side kept, facing as it should), or taken away too if there's none.
+    private void FollowTrack(TrackChange change)
+    {
+        var moved = new HashSet<RouteObject>(ReferenceEqualityComparer.Instance);
+        foreach (var gone in change.Removed)
+            for (var dj = -1; dj <= 1; dj++)
+                for (var di = -1; di <= 1; di++)
+                {
+                    if (!_tileObjects.TryGetValue(new Tile(gone.Tile.I + di, gone.Tile.J + dj), out var inTile))
+                        continue;
+                    foreach (var routeObject in inTile.Values)
+                        if (routeObject.ByTrack && gone.Part.DistanceTo((routeObject.X, routeObject.Z)) < routeObject.Offset + FollowReach)
+                            moved.Add(routeObject);
+                }
+
+        foreach (var routeObject in moved.Cast<RouteObject>().ToList())
+        {
+            var at = (routeObject.X, routeObject.Z);
+            if (SegmentsNear(at, routeObject.Offset + FollowReach).MinBy(s => s.Part.DistanceTo(at)) is not { } segment)
+            {
+                RemoveObject(routeObject);
+                continue;
+            }
+
+            var t = segment.Part.NearestShare(at);
+            var (foot, way) = (segment.Part.At(t), segment.Part.DirectionAt(t));
+            var left = JunctionGeometry.LeftOf(way);
+            var onLeft = (at.X - foot.X) * left.X + (at.Z - foot.Z) * left.Z >= 0.0;
+            var k = onLeft ? routeObject.Offset : -routeObject.Offset;
+            var (x, z) = (foot.X + left.X * k, foot.Z + left.Z * k);
+            var heading = FacingBy(routeObject.Kind, way, onLeft);
+            if (Math.Abs(x - routeObject.X) + Math.Abs(z - routeObject.Z) > 0.01 || Math.Abs(heading - routeObject.Heading) > 0.05)
+                Replace(routeObject, routeObject with { X = x, Z = z, Heading = heading, Tile = Tiles.Under((x, z)) });
+        }
+    }
+
+    // --- Their files. ---
+
+    /// A tile's objects file read. Positions to the route's metres (x east, z south).
+    private static List<RouteObject> ReadObjects(Tile tile, string file)
+    {
+        var c = CultureInfo.InvariantCulture;
+        var objects = new List<RouteObject>();
+        foreach (var e in XDocument.Load(file).Root!.Elements("Object"))
+        {
+            var p = ((string)e.Attribute("Position")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
+            objects.Add(new RouteObject
+            {
+                Id = (int)e.Attribute("Id")!,
+                Tile = tile,
+                Kind = Enum.Parse<ObjectKind>((string)e.Attribute("Kind")!),
+                Model = (string?)e.Attribute("Model") ?? "",
+                X = p[0], Y = p[1], Z = -p[2],
+                Heading = (double?)e.Attribute("Heading") ?? 0.0,
+                Scale = (double?)e.Attribute("Scale") ?? 1.0,
+                Offset = (double?)e.Attribute("Offset") ?? 0.0,
+            });
+        }
+
+        return objects;
+    }
+
+    /// A tile's objects file written again with the objects filed in it, in the background (not where it has none and never had).
+    private void SaveObjects(Tile tile)
+    {
+        var objects = _tileObjects.TryGetValue(tile, out var inTile) ? inTile.Values.OrderBy(o => o.Id).ToList() : [];
+        if (_unreadable.Contains(tile) || (objects.Count == 0 && !_objectFiles.ContainsKey(tile)))
+            return;
+        var c = CultureInfo.InvariantCulture;
+        var text = new StringBuilder();
+        text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
+        text.Append(c, $"<Objects Region=\"{System.Security.SecurityElement.Escape(RegionOf(tile))}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
+        foreach (var o in objects)
+        {
+            text.Append(c, $"  <Object Id=\"{o.Id}\" Kind=\"{o.Kind}\" Model=\"{System.Security.SecurityElement.Escape(o.Model)}\" Position=\"{o.X:0.000} {o.Y:0.000} {-o.Z:0.000}\"");
+            text.Append(c, $" Heading=\"{o.Heading:0.0}\" Scale=\"{o.Scale:0.00}\"");
+            if (o.ByTrack)
+                text.Append(c, $" Offset=\"{o.Offset:0.00}\"");
+            text.Append(" />\r\n");
+        }
+
+        text.Append("</Objects>\r\n");
+        var file = FileOf(tile, ObjectFolderName);
+        _objectFiles[tile] = file;
+        _loadedTiles.Add(tile);
+        _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
+        Write(file, text.ToString(), tile);
+    }
+}

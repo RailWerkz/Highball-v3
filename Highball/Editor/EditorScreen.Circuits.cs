@@ -124,7 +124,7 @@ public sealed partial class EditorScreen
             return;
         }
 
-        (_selected, _selectedRun, _selectedJunction, _selectedCircuit, _selectedJoint, _selectedSignal) = (null, null, null, null, null, null);
+        ClearSelection();
         if (joint is not null)
         {
             _selectedJoint = joint;

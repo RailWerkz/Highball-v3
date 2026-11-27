@@ -37,7 +37,7 @@ public sealed partial class EditorScreen : Screen
     private bool _osmLayer = true, _showLayers;
 
     /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
-    private enum Tool { Look, Track, Signalling, Lights, Structures, Utility, Vegetation, Terrain, Tiles }
+    private enum Tool { Look, Track, Signalling, Objects, Terrain, Tiles }
     private Tool _tool = Tool.Look;
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
@@ -165,10 +165,7 @@ public sealed partial class EditorScreen : Screen
             DrawSignallingWindow();
         switch (_tool)
         {
-            case Tool.Lights: DrawLinesideWindow("Lights", _lights); break;
-            case Tool.Structures: DrawStructuresWindow(); break;
-            case Tool.Utility: DrawLinesideWindow("Utility", _utility); break;
-            case Tool.Vegetation: DrawVegetationWindow(); break;
+            case Tool.Objects: DrawObjectsWindow(); break;
             case Tool.Terrain: DrawTerrainWindow(); break;
         }
 
@@ -264,8 +261,7 @@ public sealed partial class EditorScreen : Screen
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Signalling");
         foreach (var (tool, name, icon) in (ReadOnlySpan<(Tool, string, Action<ImDrawListPtr, float2, float2, Rgba>)>)
-                 [(Tool.Lights, "Lights", LightIcon), (Tool.Structures, "Structures", StructureIcon), (Tool.Utility, "Utility", PoleIcon),
-                  (Tool.Vegetation, "Vegetation", TreeIcon), (Tool.Terrain, "Terrain", TerrainIcon)])
+                 [(Tool.Objects, "Objects", ObjectsIcon), (Tool.Terrain, "Terrain", TerrainIcon)])
         {
             if (RailButton($"##{name}", _tool == tool, icon))
                 _tool = _tool == tool ? Tool.Look : tool;
@@ -356,50 +352,20 @@ public sealed partial class EditorScreen : Screen
         list.AddCircleFilled(new float2(x, min.Y + h * 0.38f), w * 0.09f, color);
     }
 
-    /// Lights: a lamp post, its arm out over the track and its lamp.
-    private static void LightIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    /// Objects: a cube, seen from a corner above (its faces at 30 degrees, as an isometric drawing has them).
+    private static void ObjectsIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
     {
         var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var x = min.X + w * 0.3f;
-        list.AddLine(new float2(x, min.Y + h * 0.1f), new float2(x, max.Y), color, S(1.5f));
-        list.AddLine(new float2(x - w * 0.18f, max.Y), new float2(x + w * 0.18f, max.Y), color, S(1.5f));
-        list.AddLine(new float2(x, min.Y + h * 0.1f), new float2(min.X + w * 0.8f, min.Y + h * 0.1f), color, S(1.5f));
-        list.AddTriangleFilled(new float2(min.X + w * 0.68f, min.Y + h * 0.1f), new float2(min.X + w * 0.92f, min.Y + h * 0.1f),
-            new float2(min.X + w * 0.8f, min.Y + h * 0.3f), color);
-    }
-
-    /// Structures: a building, its pitched roof and door.
-    private static void StructureIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var eaves = min.Y + h * 0.42f;
-        list.AddLine(new float2(min.X, eaves), new float2(min.X + w * 0.5f, min.Y + h * 0.05f), color, S(1.5f));
-        list.AddLine(new float2(min.X + w * 0.5f, min.Y + h * 0.05f), new float2(max.X, eaves), color, S(1.5f));
-        list.AddRect(new float2(min.X + w * 0.1f, eaves), new float2(max.X - w * 0.1f, max.Y), color, 0f, ImDrawFlags.None, S(1.5f));
-        list.AddRect(new float2(min.X + w * 0.42f, min.Y + h * 0.68f), new float2(min.X + w * 0.58f, max.Y), color, 0f, ImDrawFlags.None, S(1f));
-    }
-
-    /// Utility: a pole, its crossarm and the insulators on it.
-    private static void PoleIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var x = min.X + w * 0.5f;
-        list.AddLine(new float2(x, min.Y), new float2(x, max.Y), color, S(1.5f));
-        var arm = min.Y + h * 0.22f;
-        list.AddLine(new float2(min.X + w * 0.1f, arm), new float2(max.X - w * 0.1f, arm), color, S(1.5f));
-        foreach (var at in (ReadOnlySpan<float>)[0.15f, 0.38f, 0.62f, 0.85f])
-            list.AddCircleFilled(new float2(min.X + w * at, arm - h * 0.08f), w * 0.06f, color);
-        list.AddLine(new float2(x - w * 0.18f, arm + h * 0.18f), new float2(x, arm), color, S(1f));
-        list.AddLine(new float2(x + w * 0.18f, arm + h * 0.18f), new float2(x, arm), color, S(1f));
-    }
-
-    /// Vegetation: a tree, its crown on its trunk.
-    private static void TreeIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var x = min.X + w * 0.5f;
-        list.AddTriangle(new float2(x, min.Y), new float2(max.X - w * 0.12f, min.Y + h * 0.7f), new float2(min.X + w * 0.12f, min.Y + h * 0.7f), color, S(1.5f));
-        list.AddLine(new float2(x, min.Y + h * 0.7f), new float2(x, max.Y), color, S(1.5f));
+        var (left, right, cx) = (min.X + w * 0.12f, max.X - w * 0.12f, min.X + w * 0.5f);
+        var drop = (right - left) * 0.5f * 0.577f;
+        var (top, bottom) = (min.Y + h * 0.04f, max.Y - h * 0.04f);
+        var (mid, centre) = (top + drop, top + drop * 2f);
+        list.AddQuad(new float2(cx, top), new float2(right, mid), new float2(cx, centre), new float2(left, mid), color, S(1.5f));
+        list.AddLine(new float2(left, mid), new float2(left, bottom - drop), color, S(1.5f));
+        list.AddLine(new float2(right, mid), new float2(right, bottom - drop), color, S(1.5f));
+        list.AddLine(new float2(cx, centre), new float2(cx, bottom), color, S(1.5f));
+        list.AddLine(new float2(left, bottom - drop), new float2(cx, bottom), color, S(1.5f));
+        list.AddLine(new float2(right, bottom - drop), new float2(cx, bottom), color, S(1.5f));
     }
 
     /// Terrain: two hills, the nearer one in front.
