@@ -20,16 +20,8 @@ public sealed partial class EditorScreen
     /// The Wireframe window, and what it shows in wireframe.
     private bool _showWireframe, _wireTerrain, _wireTrack;
 
-    /// A segment as a piece of track: its shape, and the heights at its part's two ends (matched to its nodes by where they are, whichever
-    /// way round it was made).
-    private static Trackbed.Piece PieceOf(TrackSegment segment)
-    {
-        var (a, b) = (segment.From, segment.To);
-        static double Squared((double X, double Z) p, TrackNode n) => (p.X - n.X) * (p.X - n.X) + (p.Z - n.Z) * (p.Z - n.Z);
-        return Squared(segment.Part.From, a) <= Squared(segment.Part.From, b)
-            ? new Trackbed.Piece(segment.Part, a.Y, b.Y)
-            : new Trackbed.Piece(segment.Part, b.Y, a.Y);
-    }
+    /// A segment as a piece of track: its shape and its grade.
+    private Trackbed.Piece PieceOf(TrackSegment segment) => new(segment.Part, _network.ProfileOf(segment));
 
     /// Once a frame in 3D: a batch built taken in; tiles of track read and not built yet marked, those let go dropped; and, with none
     /// being built, the tiles due started (their segments copied now, built in the background). What's drawn in wireframe passed on.

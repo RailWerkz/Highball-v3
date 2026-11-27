@@ -87,14 +87,14 @@ public static class TrackMesh
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         for (var p = 0; p < pieces.Count; p++)
         {
-            var (part, y0, y1) = pieces[p];
+            var (part, profile) = pieces[p];
             var length = part.Length;
             if (length < 0.05)
                 continue;
             var rings = part.Curve ? Math.Max(2, (int)Math.Ceiling(length / 2.0) + 1) : 2;
             var frames = new (float3 Centre, float3 Side, float Along)[rings];
             for (var r = 0; r < rings; r++)
-                frames[r] = Frame(part, r / (double)(rings - 1), y0, y1, x0, z0, length);
+                frames[r] = Frame(part, r / (double)(rings - 1), profile, x0, z0, length);
 
             var seed = Hash(p * 7919 + 17);
             Extrude(vertices, indices, frames, BallastProfile, 0f, 0f, false, true, _ => Category.Ballast, ballastSeed);
@@ -104,7 +104,7 @@ public static class TrackMesh
             for (var k = 0; (k + 0.5) * TieSpacing < length; k++)
             {
                 var t = (k + 0.5) * TieSpacing / length;
-                var (centre, _, _) = Frame(part, t, y0, y1, x0, z0, length);
+                var (centre, _, _) = Frame(part, t, profile, x0, z0, length);
                 var (dx, dz) = part.DirectionAt(t);
                 ties.Add(new TieInstance(centre + new float3(0f, TieTop, 0f), Hash(p * 104729 + k * 31 + 7), new float2((float)dx, (float)dz)));
             }
@@ -174,11 +174,11 @@ public static class TrackMesh
 
     /// Where a share t of the way along a part is (from the tile's corner, at its formation's height there), which way's to its right
     /// (a unit vector, flat), and how far along it that is.
-    private static (float3 Centre, float3 Side, float Along) Frame(TrackPart part, double t, double y0, double y1, double x0, double z0, double length)
+    private static (float3 Centre, float3 Side, float Along) Frame(TrackPart part, double t, SegmentProfile profile, double x0, double z0, double length)
     {
         var (x, z) = part.At(t);
         var (dx, dz) = part.DirectionAt(t);
-        return (new float3((float)(x - x0), (float)(y0 + (y1 - y0) * t), (float)(z - z0)), new float3((float)-dz, 0f, (float)dx), (float)(length * t));
+        return (new float3((float)(x - x0), (float)profile.HeightAt(t), (float)(z - z0)), new float3((float)-dz, 0f, (float)dx), (float)(length * t));
     }
 
     /// A profile drawn along the frames, so far to the side and so far up: each edge of it its own strip (flat across, so its corners

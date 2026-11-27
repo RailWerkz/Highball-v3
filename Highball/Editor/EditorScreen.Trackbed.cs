@@ -2,8 +2,9 @@
 
 namespace Highball.Editor;
 
-/// The ground under the track (World.Trackbed) kept in step with it: worked out again for the tiles round any change to the track (and
-/// its undoing and redoing), and for any tile of track read without one, in the background, one batch after another; then laid over
+/// The ground under the track (World.Trackbed) kept in step with it: worked out again for the tiles any change to the track reaches
+/// (and its undoing and redoing: the tiles round it, and those of the runs whose grade it changes), and once a session for every tile of
+/// track read, in the background, one batch after another; then laid over
 /// the ground (the terrain built again where it changed, its dirt painted) and saved with the tile's edits.
 ///
 /// The OpenStreetMap guides (World.TrackGuides) of a tile whose ground's changed (its trackbed, or its heights shaped by hand) baked
@@ -57,12 +58,9 @@ public sealed partial class EditorScreen
         RebakeGuides(source);
         foreach (var (tile, segments) in _network.TileSegments)
         {
-            if (segments.Count == 0 || !_trackbedLooked.Add(tile))
-                continue;
-            if (TerrainSource.Edits.Find(tile) is not { Trackbed.Any: true })
+            // (Worked out again once a session, the first time its track's read: what's saved always matches how it's graded now.)
+            if (segments.Count > 0 && _trackbedLooked.Add(tile))
                 TrackbedDue([tile]);
-            else if (GuidesStale(tile))
-                _guidesDue.Add(tile);
         }
 
         if (_trackbedWork is not null || _trackbedDue.Count == 0)
@@ -106,15 +104,6 @@ public sealed partial class EditorScreen
         TerrainSource.Edits.PaintChanged();
         TerrainSource.Edits.Save(edits);
         _guidesDue.Add(tile);
-    }
-
-    /// Whether a tile's guides were baked before its ground was last shaped (its trackbed or height edits written since).
-    private static bool GuidesStale(Tile tile)
-    {
-        var folder = TileFiles.FolderOf(tile);
-        DateTime Written(string file) => File.GetLastWriteTimeUtc(Path.Combine(folder, file));
-        var guides = Path.Combine(folder, "Guides.bin");
-        return File.Exists(guides) && File.GetLastWriteTimeUtc(guides) < (Written("Trackbed.bin") > Written("HeightEdits.bin") ? Written("Trackbed.bin") : Written("HeightEdits.bin"));
     }
 
     /// The guides due baked again, a couple of tiles a frame: each once it's held with its full heights in (so they're draped on those).

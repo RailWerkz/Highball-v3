@@ -27,8 +27,8 @@ public static class Trackbed
     /// within it.
     public const double Reach = Formation + 40.0;
 
-    /// A segment's shape and the heights at its two ends (its part's From, To).
-    public readonly record struct Piece(TrackPart Part, double Y0, double Y1);
+    /// A segment's shape and its grade (TrackNetwork.ProfileOf): the formation's height along it.
+    public readonly record struct Piece(TrackPart Part, SegmentProfile Profile);
 
     /// The ground's height at a sample shaped by the trackbed there: the formation's height on it; past it, the ground below a fill's
     /// side raised to it, or above a cut's side cut down to it.
@@ -51,7 +51,7 @@ public static class Trackbed
         var grid = new EditGrid<TrackbedSample>(TileEdits.HeightSamples);
         var (x0, z0) = (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size);
         const int Last = TileEdits.HeightSamples - 1;
-        foreach (var (part, y0, y1) in pieces)
+        foreach (var (part, profile) in pieces)
         {
             var (minX, minZ, maxX, maxZ) = Bounds(part);
             var (sx0, sx1) = (Math.Max((int)Math.Ceiling(minX - Reach - x0), 0), Math.Min((int)Math.Floor(maxX + Reach - x0), Last));
@@ -67,7 +67,7 @@ public static class Trackbed
                         continue;
                     ref var s = ref grid.At(sx, sz, null);
                     if (s.On == 0 || d < s.Distance)
-                        s = new TrackbedSample { Level = (float)(y0 + (y1 - y0) * t), Distance = (float)d, On = 1 };
+                        s = new TrackbedSample { Level = (float)profile.HeightAt(t), Distance = (float)d, On = 1 };
                 }
         }
 
