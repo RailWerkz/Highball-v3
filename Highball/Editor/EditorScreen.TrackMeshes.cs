@@ -14,8 +14,9 @@ public sealed partial class EditorScreen
     private readonly HashSet<Tile> _meshLooked = [];
     private Task<List<(Tile Tile, BuiltTrack Built)>>? _meshWork;
 
-    /// Which side of a turnout its stand's put on as it's laid: opposite the way its reverse route goes, or the same side.
-    private bool _standOpposite = true;
+    /// Which side of a turnout its stand's put on as it's laid: opposite the way its reverse route goes, or the same side; and whether
+    /// it's laid controlled (a power machine) or manual (a hand throw).
+    private bool _standOpposite = true, _layControlled;
 
     /// The ballast all track's laid on, for now.
     private const string DefaultBallast = "LightDirt";
@@ -61,7 +62,7 @@ public sealed partial class EditorScreen
             var hand = junction.Hand == Hand.Right ? 1 : -1;
             var straight = normalRoute[0].Piece;
             TurnoutPlan Plan(List<Trackbed.Piece> reversePieces) => new(junction.Tile, (points.X, points.Z), way, junction.Number, hand, junction.Stand,
-                junction.Set, [.. normalRoute.Select(r => r.Piece)], reversePieces);
+                junction.Controlled, junction.Set, [.. normalRoute.Select(r => r.Piece)], reversePieces);
             var zone = TurnoutMesh.Zone(Plan([.. reverseRoute.Select(r => r.Piece)]));
 
             // (The reverse route at the straight's height through the turnout, eased back to its own by the end of its legs, or 20 m.)
@@ -122,6 +123,8 @@ public sealed partial class EditorScreen
             if (work.IsCompletedSuccessfully)
                 foreach (var (tile, built) in work.Result)
                     renderer.Track.Set(tile, built);
+            else
+                RailWerkz.Core.Logging.Log.Warn($"Track meshes: {work.Exception?.GetBaseException()}");
         }
 
         var segments = _network.TileSegments;

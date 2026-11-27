@@ -12,8 +12,8 @@ public enum Hand { Left, Right }
 /// goes (looking from the points). Its reverse route either keeps the frog's angle, or (Spacing, more than nothing) bends back the
 /// other way to run beside the track it left, so far from it: a siding's, a passing loop's, a yard track's. At a free end it lays
 /// the track straight on too (its legs: the reverse route, then straight on).
-/// Its stand (the switch stand or machine that throws the points) is beside its points, on one side looking from them the way the
-/// track divides; a crossover's every points the same way, so Left or Right puts them all between its tracks or all outside.
+/// Its stand (the switch stand or machine that throws the points: a power switch machine where it's Controlled, a hand throw where
+/// it isn't) is beside its points, on one side looking from them the way the track divides; a crossover's every points the same way, so Left or Right puts them all between its tracks or all outside.
 /// A wye is at a free end, both its routes curving off (its legs: the left
 /// route, then the right). A crossover is two turnouts' points, one on each of two tracks side by side, and the track it laid
 /// between them; a double crossover four, with the two crossings crossing in the middle (Crossing, At, Angle). A diamond is two
@@ -38,6 +38,9 @@ public sealed record TrackJunction
 
     public Hand Hand { get; init; }
     public Hand Stand { get; init; }
+
+    /// Whether its points are thrown from afar, by a power switch machine (controlled), or on the spot, by a hand throw (manual).
+    public bool Controlled { get; init; }
     public int Set { get; init; }
 
     public int[] Crossing { get; init; } = [];
@@ -55,7 +58,7 @@ public sealed record TrackJunction
 public sealed record JunctionPlan(JunctionKind Kind, int Number, Hand Hand, Hand Stand, string TrackType,
     List<(TrackSegment Segment, (double X, double Z) At)> Splits, TrackNode? End,
     List<(List<TrackPart> Parts, bool[] Inner, int From, int To)> Chains,
-    (TrackSegment A, TrackSegment B)? Crossing, (double X, double Z) At, double Angle, double Spacing = 0.0);
+    (TrackSegment A, TrackSegment B)? Crossing, (double X, double Z) At, double Angle, double Spacing = 0.0, bool Controlled = false);
 
 /// The shapes of junctions (the route's metres: x east, z south). A turnout's reverse route leaves the points as a curve of the
 /// radius its frog number gives (about 7.8 N² ft, as standard turnouts have), turning through the frog's angle (2 atan(1 / 2N)), then

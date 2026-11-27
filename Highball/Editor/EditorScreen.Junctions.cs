@@ -84,7 +84,7 @@ public sealed partial class EditorScreen
             return;
         BeginChange();
         foreach (var each in _junctionPlans)
-            _network.Place(each, HeightAt(source));
+            _network.Place(each with { Controlled = _layControlled }, HeightAt(source));
         EndChange();
         _junctionPlans = [];
     }
@@ -451,6 +451,20 @@ public sealed partial class EditorScreen
                 ImGui.SameLine();
             if (Segment($"{hand}##junctionstand", standing && junction!.Stand == hand, half, Accent) && standing && hand != junction!.Stand)
                 ChangeJunction(junction, junction with { Stand = hand });
+        }
+
+        ImGui.EndDisabled();
+
+        // (What throws its points: a hand throw on the spot, or a power machine from afar.)
+        Heading("Switch");
+        ImGui.BeginDisabled(!standing);
+        foreach (var controlled in (ReadOnlySpan<bool>)[false, true])
+        {
+            if (controlled)
+                ImGui.SameLine();
+            if (Segment(controlled ? "Controlled##junctionswitch" : "Manual##junctionswitch", standing && junction!.Controlled == controlled, half, Accent) &&
+                standing && controlled != junction!.Controlled)
+                ChangeJunction(junction, junction with { Controlled = controlled });
         }
 
         ImGui.EndDisabled();

@@ -158,6 +158,7 @@ public sealed partial class TrackNetwork
                 Spacing = (double?)e.Attribute("Spacing") ?? 0.0,
                 Hand = Enum.TryParse<Hand>((string?)e.Attribute("Hand"), out var hand) ? hand : Hand.Left,
                 Stand = Enum.TryParse<Hand>((string?)e.Attribute("Stand"), out var stand) ? stand : Hand.Left,
+                Controlled = (bool?)e.Attribute("Controlled") ?? false,
                 Set = (int?)e.Attribute("Set") ?? 0,
                 Crossing = Ids(e, "Crossing"),
                 At = (at[0], -at[1]),
@@ -190,6 +191,8 @@ public sealed partial class TrackNetwork
                 text.Append(c, $" Spacing=\"{j.Spacing:0.000}\"");
             if (j.Kind != JunctionKind.Diamond)
                 text.Append(c, $" Stand=\"{j.Stand}\"");
+            if (j.Controlled)
+                text.Append(" Controlled=\"true\"");
             if (j.Set != 0)
                 text.Append(c, $" Set=\"{j.Set}\"");
             if (j.Crossing.Length > 0)
@@ -461,6 +464,7 @@ public sealed partial class TrackNetwork
             Spacing = plan.Spacing,
             Hand = plan.Hand,
             Stand = plan.Stand,
+            Controlled = plan.Controlled,
             Set = plan.Kind == JunctionKind.Diamond ? 0 : Math.Clamp(set, 0, plan.Kind == JunctionKind.DoubleCrossover ? 2 : 1),
             Crossing = crossing,
             At = crossAt,
@@ -536,7 +540,7 @@ public sealed partial class TrackNetwork
             _ when hand == junction.Hand || doubled => PlanCrossover(first!, second!, at, frame.Way, number, doubled, junction.Stand),
             _ => PlanCrossover(second!, first!, beside, frame.Way, number, false, junction.Stand),
         };
-        return plan is null ? null : Place(plan, heightAt, junction.Id, junction.Set);
+        return plan is null ? null : Place(plan with { Controlled = junction.Controlled }, heightAt, junction.Id, junction.Set);
     }
 
     /// Where a junction is and the way it faces: a turnout's (a wye's) points and the way its legs leave them; a crossover's middle on

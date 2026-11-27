@@ -41,11 +41,24 @@ const int Sleepers = 1;
 const int BasePlate = 2;
 const int RailBase = 3;
 const int RailHead = 4;
+const int Painted = 5;
+
+// The paints (TurnoutMesh: a part's name says which, its piece's number picks it): black iron, the yellow of a lever, a target's red
+// and teal, a switch machine's grey, brass. Linear colour, roughness, how metallic.
+const int Paints = 8;
+const vec3 PaintColour[6] = vec3[](vec3(0.025, 0.025, 0.025), vec3(0.78, 0.52, 0.01), vec3(0.62, 0.025, 0.02), vec3(0.01, 0.40, 0.36),
+    vec3(0.40, 0.42, 0.36), vec3(0.62, 0.45, 0.13));
+const float PaintRough[6] = float[](0.6, 0.45, 0.4, 0.4, 0.45, 0.35);
+const float PaintMetal[6] = float[](0.3, 0.0, 0.0, 0.0, 0.15, 0.9);
+int paintOf(float seed)
+{
+    return clamp(int(seed * float(Paints)), 0, 5);
+}
 
 // How many metres one repeat of each category's textures covers. The ballast's is a trackbed's, one repeat across it: its rusted
 // bands, under the rails, lie a quarter of its width apart (25.4%), and the rails' middles 1.51 m.
 const float BallastWidth = 1.51 / 0.254;
-const float Tile[5] = float[](BallastWidth, 1.0, 0.4, 0.5, 0.3);
+const float Tile[6] = float[](BallastWidth, 1.0, 0.4, 0.5, 0.3, 1.0);
 
 // Past TieReach (TrackMeshes.TieReach: kept the same) the ties are painted on the ballast instead of drawn: one by one where they're
 // still far enough apart on screen to tell (every TieSpacing along each segment from its start, where TrackMesh lays them), as their
@@ -58,9 +71,9 @@ const float TieHalfLength = 1.2955;
 // How metallic each is: the rail's running surface bright steel, its sides and the plates rusted, the rest not at all. And how much of
 // its highlights show: the ballast and ties as the terrain's ground (terrain.frag's GroundSpecular: loose stone and weathered wood
 // are far bumpier than their maps), the steel all of them.
-const float Metallic[5] = float[](0.0, 0.0, 0.3, 0.3, 1.0);
+const float Metallic[6] = float[](0.0, 0.0, 0.3, 0.3, 1.0, 0.0);
 const float GroundSpecular = 0.25;
-const float Specular[5] = float[](GroundSpecular, GroundSpecular, 1.0, 1.0, 1.0);
+const float Specular[6] = float[](GroundSpecular, GroundSpecular, 1.0, 1.0, 1.0, 1.0);
 
 // A variant (a layer of an array of n) from the piece's number.
 float layerOf(float seed, int n)
@@ -71,7 +84,8 @@ float layerOf(float seed, int n)
 int layers(int category)
 {
     return category == Ballast ? textureSize(ballastAlbedo, 0).z : category == Sleepers ? textureSize(sleeperAlbedo, 0).z
-        : category == BasePlate ? textureSize(plateAlbedo, 0).z : category == RailBase ? textureSize(railBaseAlbedo, 0).z : textureSize(railHeadAlbedo, 0).z;
+        : category == BasePlate ? textureSize(plateAlbedo, 0).z : category == RailBase ? textureSize(railBaseAlbedo, 0).z
+        : category == RailHead ? textureSize(railHeadAlbedo, 0).z : 1;
 }
 
 void readMaps(int category, vec3 uv, vec2 dx, vec2 dy, out vec3 albedo, out vec2 normal, out vec2 surface)
@@ -100,11 +114,19 @@ void readMaps(int category, vec3 uv, vec2 dx, vec2 dy, out vec3 albedo, out vec2
         normal = textureGrad(railBaseNormal, uv, dx, dy).rg;
         surface = textureGrad(railBaseSurface, uv, dx, dy).rg;
     }
-    else
+    else if (category == RailHead)
     {
         albedo = textureGrad(railHeadAlbedo, uv, dx, dy).rgb;
         normal = textureGrad(railHeadNormal, uv, dx, dy).rg;
         surface = textureGrad(railHeadSurface, uv, dx, dy).rg;
+    }
+    else
+    {
+        // (A paint: flat, its colour and roughness its own.)
+        int paint = paintOf(uv.z);
+        albedo = PaintColour[paint];
+        normal = vec2(0.5);
+        surface = vec2(1.0, PaintRough[paint]);
     }
 }
 
@@ -137,7 +159,7 @@ void main()
 
     float alongPixel = max(fwidth(vUv.x), 1e-4);
     float acrossPixel = max(fwidth(vUv.y), 1e-4);
-    vec3 at = vec3(uv, layerOf(seed, layers(category)));
+    vec3 at = vec3(uv, category == Painted ? seed : layerOf(seed, layers(category)));
     vec3 albedo;
     vec2 normal;
     vec2 surface;
@@ -160,7 +182,7 @@ void main()
 
     Surface s;
     s.albedo = albedo;
-    s.metallic = Metallic[category];
+    s.metallic = category == Painted ? PaintMetal[paintOf(seed)] : Metallic[category];
     s.roughness = surface.y;
     s.normal = surfaceNormal;
     s.view = -view;

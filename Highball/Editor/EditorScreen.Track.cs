@@ -686,6 +686,16 @@ public sealed partial class EditorScreen
         if (Segment("Diverging side##laystand", turnout && !_standOpposite, halves, Accent))
             _standOpposite = false;
         ImGui.EndDisabled();
+
+        // (What throws its points: a hand throw on the spot, or a power machine from afar.)
+        Section("Switch");
+        ImGui.BeginDisabled(_junction == JunctionKind.Diamond);
+        if (Segment("Manual##layswitch", _junction != JunctionKind.Diamond && !_layControlled, halves, Accent))
+            _layControlled = false;
+        ImGui.SameLine();
+        if (Segment("Controlled##layswitch", _junction != JunctionKind.Diamond && _layControlled, halves, Accent))
+            _layControlled = true;
+        ImGui.EndDisabled();
         ImGui.PopStyleVar(2);
     }
 

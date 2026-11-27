@@ -4,10 +4,10 @@ namespace Highball.World;
 
 /// A turnout to build (TurnoutMesh), its track copied from the network: where its points are and the way it faces (its straight route's
 /// way out of them), its frog number, which side its reverse route goes (Hand: +1 to the straight's right, -1 to its left), the side its
-/// stand's on, the route it's set to (0 straight, 1 reverse), and its two routes as pieces of track from its points (each part turned to
+/// stand's on and whether it's controlled (a power machine, not a hand throw), the route it's set to (0 straight, 1 reverse), and its two routes as pieces of track from its points (each part turned to
 /// run away from them, its height with it: the reverse route's the straight's through the turnout).
-public sealed record TurnoutPlan(Tile Tile, (double X, double Z) Points, (double X, double Z) Way, int Number, int Hand, Hand Stand, int Set,
-    List<Trackbed.Piece> Normal, List<Trackbed.Piece> Reverse);
+public sealed record TurnoutPlan(Tile Tile, (double X, double Z) Points, (double X, double Z) Way, int Number, int Hand, Hand Stand, bool Controlled,
+    int Set, List<Trackbed.Piece> Normal, List<Trackbed.Piece> Reverse);
 
 /// How far from its points a turnout's own track reaches along each route: past it each route's plain track takes over (its ties and
 /// inner rail; its ballast from a little further, where the two routes' beds' tops no longer overlap); before it the turnout lays its own.
@@ -22,7 +22,7 @@ public readonly record struct TurnoutZone(double Normal, double Reverse, double 
 /// the frog on both outer rails, their ends flared in. Switch ties under it all, each long enough for both routes, with a plate under every
 /// rail turned square to it (a wide one under a guard rail and its rail together), until the routes are far enough apart for ties of
 /// their own; and one bed of ballast under the lot, widening with them. At its points the stretchers and throw rod, and the stand
-/// (switch_kit_l or _r, by the side it's on). The kits' parts are placed in the points' frame: x across (to the left looking from the
+/// (a hand throw, or a power machine where it's controlled), on the two head-block ties run on out under it. The kits' parts are placed in the points' frame: x across (to the left looking from the
 /// points), z along the way it faces, y up from the tie tops.
 public static class TurnoutMesh
 {
@@ -40,6 +40,26 @@ public static class TurnoutMesh
     private static readonly Lazy<ModelFile.Shape> Plate = new(() => ModelFile.Read(ContentPath.Get("Meshes/Track/plate.glb")));
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> KitLeft = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_kit_l.glb")));
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> KitRight = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_kit_r.glb")));
+
+    /// The stands (Tools/Models/switch_stands.py): a hand throw (manual) and a power switch machine (controlled), each part named for
+    /// whether it turns with the points and its paint.
+    private static readonly Lazy<Dictionary<string, ModelFile.Shape>> HandThrow = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/hand_throw.glb")));
+    private static readonly Lazy<Dictionary<string, ModelFile.Shape>> SwitchMachine = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_machine.glb")));
+
+    /// The paints a stand's parts are named for, in the track shader's order (track.frag's PaintColour).
+    private static readonly string[] Paints = ["Iron", "Yellow", "Red", "Teal", "Grey", "Brass"];
+
+    /// How far out from the near rail each stand's rod meets it (the hand throw's spindle, the machine's rod housing), and how far past
+    /// that it reaches out (its plate, its feet): the two head-block ties at the points run on out under it to there.
+    private const float HandThrowOut = 0.75f, HandThrowReach = 0.5f, MachineOut = 0.85f, MachineReach = 0.58f;
+
+    /// The hand throw's lever hub, out from its spindle and up (switch_stands.py's HUB): the lever lies along the track from it, one
+    /// way normal and turned half round about it to lie the other way, set reverse.
+    private const float HubOut = 0.45f, HubUp = 0.14f;
+
+    /// The hand throw's lever's turn about its hub, normal and reverse, in degrees: swing (about the way along the track, out from it
+    /// toward up), yaw (about the vertical), roll (about the way out from the track).
+    private static readonly float3 LeverNormal = new(0f, 0f, 160f), LeverReverse = new(0f, 0f, 6f);
 
     /// A model moved down so its top is at its origin (a tie's, whose top the track's dimensions are from).
     private static ModelFile.Shape Lowered(ModelFile.Shape shape)
@@ -214,6 +234,7 @@ public static class TurnoutMesh
         // guard rail's and its rail's one wide plate).
         var tie = Tie.Value;
         var plate = Plate.Value;
+        var standAcross = plan.Stand == Hand.Right ? 1f : -1f;
         for (var k = 0; (k + 0.5) * TieSpacing < zone.Normal; k++)
         {
             var s = (k + 0.5) * TieSpacing;
@@ -223,7 +244,15 @@ public static class TurnoutMesh
             var reverseWay = Along(plan.Reverse, u).Way;
             var slant = (float)Math.Max(reverseWay.X * way.X + reverseWay.Z * way.Z, 0.5);
             var top = Local(at, height + TieTop);
-            Place(vertices, indices, tie, top + right * (h * (float)out_ * 0.5f), way, ((float)out_ + TieLength) / TieLength, 1, 0f, 1f, true);
+            // (From past one route to past the other, across; the first two, the head-block ties, on out under the stand on its side.)
+            var (near, far) = (-h * TieLength * 0.5f, h * ((float)out_ + TieLength * 0.5f));
+            var (low, high) = (MathF.Min(near, far), MathF.Max(near, far));
+            if (k < 2)
+            {
+                var reach = RailCentre + (plan.Controlled ? MachineOut + MachineReach : HandThrowOut + HandThrowReach);
+                (low, high) = standAcross > 0f ? (low, MathF.Max(high, reach)) : (MathF.Min(low, -reach), high);
+            }
+            Place(vertices, indices, tie, top + right * ((low + high) * 0.5f), way, (high - low) / TieLength, 1, 0f, 1f, true);
 
             var normalGuard = Math.Abs(s - fn) <= GuardLength * 0.5;
             var reverseGuard = Math.Abs(u - fr) <= GuardLength * 0.5;
@@ -266,23 +295,33 @@ public static class TurnoutMesh
 
             // (Across, toward the reverse route's side: the far toe, the far shoulder, midway, the near shoulder past the reverse
             // route, its toe; and which track each edge is textured from, 0 the straight, 1 the reverse route.)
-            float2[] Profile(float out_) =>
-                [new(-shoulder - crib * 2f, 0f), new(-shoulder, crib), new(out_ * 0.5f, crib), new(out_ + shoulder, crib), new(out_ + shoulder + crib * 2f, 0f)];
-            ReadOnlySpan<int> textured = [0, 0, 1, 1];
+            // (Its corners rounded and shaded smooth, as plain track's bed is: TrackMesh.RoundBallast.)
+            float2[] Profile(float out_) => TrackMesh.RoundBallast(
+                [new(-shoulder - crib * 2f, 0f), new(-shoulder, crib), new(out_ * 0.5f, crib), new(out_ + shoulder, crib), new(out_ + shoulder + crib * 2f, 0f)]);
+            static float2 EdgeNormal(float2 a, float2 b)
+            {
+                var (dl, dy) = (b.X - a.X, b.Y - a.Y);
+                var length = MathF.Max(MathF.Sqrt(dl * dl + dy * dy), 1e-5f);
+                return new float2(-dy / length, dl / length);
+            }
+
             var material = new float2(0f, ballastSeed);
-            for (var e = 0; e < 4; e++)
+            var sections = rings.Select(r => Profile(r.Out)).ToList();
+            var normals = sections.Select(p => TrackMesh.PointNormals(p, EdgeNormal)).ToList();
+            for (var e = 0; e + 1 < sections[0].Length; e++)
             {
                 var first = (uint)vertices.Count;
-                foreach (var (centre, right, along, out_) in rings)
+                for (var r = 0; r < rings.Count; r++)
                 {
-                    var profile = Profile(out_);
+                    var (centre, right, along, out_) = rings[r];
+                    var (profile, normal) = (sections[r], normals[r]);
                     var (a, b) = (profile[e], profile[e + 1]);
-                    var (dl, dy) = (b.X - a.X, b.Y - a.Y);
-                    var length = MathF.Max(MathF.Sqrt(dl * dl + dy * dy), 1e-5f);
-                    var normal = right * (h * -dy / length) + new float3(0f, dl / length, 0f);
-                    var from = textured[e] == 1 ? out_ : 0f;
-                    vertices.Add(new TrackVertex(centre + right * (h * a.X) + new float3(0f, a.Y, 0f), normal, new float2(along, h * (a.X - from)), material));
-                    vertices.Add(new TrackVertex(centre + right * (h * b.X) + new float3(0f, b.Y, 0f), normal, new float2(along, h * (b.X - from)), material));
+                    // (Textured across from the straight up to midway between the routes, from the reverse route past it.)
+                    var from = a.X + b.X > out_ ? out_ : 0f;
+                    vertices.Add(new TrackVertex(centre + right * (h * a.X) + new float3(0f, a.Y, 0f), right * (h * normal[e].X) + new float3(0f, normal[e].Y, 0f),
+                        new float2(along, h * (a.X - from)), material));
+                    vertices.Add(new TrackVertex(centre + right * (h * b.X) + new float3(0f, b.Y, 0f), right * (h * normal[e + 1].X) + new float3(0f, normal[e + 1].Y, 0f),
+                        new float2(along, h * (b.X - from)), material));
                 }
 
                 for (var r = 0; r + 1 < rings.Count; r++)
@@ -325,7 +364,7 @@ public static class TurnoutMesh
         // At the points, as v2 fitted them: each stretcher from one switch point to the other where they are (so it moves with them), the
         // throw rod from the stand to the switch point on its side, and the stand beside the first stretcher on its side.
         {
-            const float Rod = 0.6f, Second = 1.5f, StandOut = 0.85f;
+            const float Rod = TieSpacing, Second = 1.5f;
             float3 BladeAt(List<Trackbed.Piece> route, double s, float across, float opened)
             {
                 var (at, way, height) = Along(route, s);
@@ -335,14 +374,24 @@ public static class TurnoutMesh
             if (kit.TryGetValue("Stretcher", out var stretcher))
                 foreach (var z in (ReadOnlySpan<float>)[Rod, Second])
                     Bar(vertices, indices, stretcher, BladeAt(plan.Normal, z, h, straightOpen), BladeAt(plan.Reverse, z, -h, reverseOpen));
-            var standAcross = plan.Stand == Hand.Right ? 1f : -1f;
             var (rodAt, rodWay, rodHeight) = Along(plan.Normal, Rod);
-            var standPoint = Local(rodAt, rodHeight + TieTop) + Right(rodWay) * (standAcross * (RailCentre + StandOut));
+            var standPoint = Local(rodAt, rodHeight + TieTop) + Right(rodWay) * (standAcross * (RailCentre + (plan.Controlled ? MachineOut : HandThrowOut)));
             if (kit.TryGetValue("ThrowRod", out var rod))
                 Bar(vertices, indices, rod, standPoint,
                     standAcross == h ? BladeAt(plan.Normal, Rod, h, straightOpen) : BladeAt(plan.Reverse, Rod, -h, reverseOpen));
-            if (kit.TryGetValue("Machine", out var machine))
-                Place(vertices, indices, machine, Local(rodAt, rodHeight + TieTop) + new float3((float)rodWay.X, 0f, (float)rodWay.Z) * 0.905f, rodWay, 1f, 2, 0f, 1f, true);
+
+            // The stand, on the head-block ties, out from the track (its model's x away from the track: turned to face out on its side),
+            // its parts painted as they're named; set reverse, a hand throw's targets turned a quarter and its lever swung up about its hub.
+            var outward = standAcross > 0f ? (-rodWay.X, -rodWay.Z) : rodWay;
+            foreach (var (name, part) in plan.Controlled ? SwitchMachine.Value : HandThrow.Value)
+            {
+                var words = name.Split('_');
+                var paint = words.Length > 1 ? Array.IndexOf(Paints, words[1]) : 0;
+                var moved = words[0] != "Moving" ? part
+                    : name.Contains("Lever") ? Swung(part, plan.Set == 1 ? LeverReverse : LeverNormal)
+                    : plan.Set == 1 ? Turned(part, Math.PI * 0.5) : part;
+                Place(vertices, indices, moved, standPoint, outward, 1f, 5, 0f, 1f, false, (Math.Max(paint, 0) + 0.5f) / 8f);
+            }
         }
     }
 
@@ -366,16 +415,45 @@ public static class TurnoutMesh
         indices.AddRange(shape.Indices.Select(i => first + i));
     }
 
+    /// A model turned about its origin (round its y, clockwise seen from above by an angle in radians).
+    private static ModelFile.Shape Turned(ModelFile.Shape shape, double angle)
+    {
+        if (angle == 0.0)
+            return shape;
+        var (c, s) = ((float)Math.Cos(angle), (float)Math.Sin(angle));
+        float3 Turn(float3 p) => new(p.X * c - p.Z * s, p.Y, p.X * s + p.Z * c);
+        return shape with { Positions = [.. shape.Positions.Select(Turn)], Normals = [.. shape.Normals.Select(Turn)] };
+    }
+
+    /// The hand throw's lever turned about its hub by degrees: swung about the way along the track (out toward up), rolled about the
+    /// way out from it, then yawed about the vertical.
+    private static ModelFile.Shape Swung(ModelFile.Shape shape, float3 degrees)
+    {
+        if (degrees.X == 0f && degrees.Y == 0f && degrees.Z == 0f)
+            return shape;
+        var (swing, yaw, roll) = (degrees.X * MathF.PI / 180f, degrees.Y * MathF.PI / 180f, degrees.Z * MathF.PI / 180f);
+        var (cs, ss, cy, sy, cr, sr) = (MathF.Cos(swing), MathF.Sin(swing), MathF.Cos(yaw), MathF.Sin(yaw), MathF.Cos(roll), MathF.Sin(roll));
+        float3 Turn(float3 p)
+        {
+            var (x, y, z) = (p.X * cs - p.Y * ss, p.X * ss + p.Y * cs, p.Z);
+            (y, z) = (y * cr - z * sr, y * sr + z * cr);
+            return new float3(x * cy + z * sy, y, -x * sy + z * cy);
+        }
+
+        var hub = new float3(HubOut, HubUp, 0f);
+        return shape with { Positions = [.. shape.Positions.Select(p => Turn(p - hub) + hub)], Normals = [.. shape.Normals.Select(Turn)] };
+    }
+
     /// A model placed: its origin at a place, its z along a way, its x across to the left (sized by across, moved by shift), y up; of a
-    /// category (TrackMesh's: 1 sleepers, 2 base plate). Its texture where its own says, or (box) laid on in metres by where each corner
-    /// is, from the side it faces most (the kits' parts have none of their own).
+    /// category (TrackMesh's: 1 sleepers, 2 base plate, 5 painted, its paint the number given). Its texture where its own says, or (box)
+    /// laid on in metres by where each corner is, from the side it faces most (the kits' parts have none of their own).
     private static void Place(List<TrackVertex> vertices, List<uint> indices, ModelFile.Shape shape, float3 at, (double X, double Z) way, float across,
-        int category, float shift, float along = 1f, bool box = false)
+        int category, float shift, float along = 1f, bool box = false, float number = 0.5f)
     {
         var forward = new float3((float)way.X, 0f, (float)way.Z);
         var left = new float3((float)way.Z, 0f, (float)-way.X);
         var first = (uint)vertices.Count;
-        var material = new float2(category, 0.5f);
+        var material = new float2(category, number);
         for (var k = 0; k < shape.Positions.Length; k++)
         {
             var (p, n) = (shape.Positions[k], shape.Normals[k]);

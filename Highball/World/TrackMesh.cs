@@ -48,7 +48,7 @@ public sealed record BuiltTrack(TrackVertex[] Vertices, uint[] Indices, float Lo
 /// Content/Meshes/Track), grouped by CellSize cells so only those near the camera are drawn at all.
 public static class TrackMesh
 {
-    private enum Category { Ballast, Sleepers, BasePlate, RailBase, RailHead }
+    private enum Category { Ballast, Sleepers, BasePlate, RailBase, RailHead, Painted }
 
     // The track's dimensions, metres, across from its centreline and up from its formation.
     internal const float BallastUnder = 0.305f, TieDepth = 0.178f, TieSpacing = 0.495f;
@@ -65,18 +65,79 @@ public static class TrackMesh
 
     /// The ballast across, right to left over its top (counter-clockwise: outward is to the right of each edge as it goes).
     private static readonly float2[] BallastProfile =
-        [new(Shoulder + Crib * 2f, 0f), new(Shoulder, Crib), new(-Shoulder, Crib), new(-Shoulder - Crib * 2f, 0f)];
+        RoundBallast([new(Shoulder + Crib * 2f, 0f), new(Shoulder, Crib), new(-Shoulder, Crib), new(-Shoulder - Crib * 2f, 0f)]);
 
-    /// 136RE rail across its middle, counter-clockwise from its foot's left edge, up from its foot; and which of its edges are its
-    /// head's running surface (the rest its sides, web and foot).
+    /// How far back from each of a ballast bed's corners its rounding starts (metres), its top's shoulders and its toes.
+    private const float BallastRound = 0.2f;
+
+    /// A ballast bed's section rounded (either way across): each corner, its shoulders and its toes (where it meets the formation,
+    /// as though the formation ran on out level), taken back as far as BallastRound either side and a point between, on the curve
+    /// the corner pulls toward; corners it hardly turns at (the middle of a turnout's top) kept as they are. Drawn with each point's
+    /// normal between its two edges' (PointNormals), so the light rolls over the shoulder instead of breaking at it.
+    internal static float2[] RoundBallast(float2[] corners)
+    {
+        static float2 Toward(float2 from, float2 to, float d)
+        {
+            var (x, y) = (to.X - from.X, to.Y - from.Y);
+            var l = MathF.Sqrt(x * x + y * y);
+            return new float2(from.X + x / l * d, from.Y + y / l * d);
+        }
+
+        // (Each toe given a neighbour beyond it, out on the level, so it's rounded like the rest.)
+        var n = corners.Length;
+        var all = new List<float2> { new(corners[0].X + MathF.Sign(corners[0].X - corners[1].X), corners[0].Y) };
+        all.AddRange(corners);
+        all.Add(new float2(corners[n - 1].X + MathF.Sign(corners[n - 1].X - corners[n - 2].X), corners[n - 1].Y));
+        var result = new List<float2>();
+        for (var k = 1; k < all.Count - 1; k++)
+        {
+            var (before, at, after) = (all[k - 1], all[k], all[k + 1]);
+            var (ax, ay, bx, by) = (at.X - before.X, at.Y - before.Y, after.X - at.X, after.Y - at.Y);
+            var turn = MathF.Abs(ax * by - ay * bx) / (MathF.Sqrt(ax * ax + ay * ay) * MathF.Sqrt(bx * bx + by * by));
+            if (turn < 0.05f)
+            {
+                result.Add(at);
+                continue;
+            }
+
+            var (a, b) = (Toward(at, before, BallastRound), Toward(at, after, BallastRound));
+            result.Add(a);
+            result.Add(new float2((a.X + b.X) * 0.25f + at.X * 0.5f, (a.Y + b.Y) * 0.25f + at.Y * 0.5f));
+            result.Add(b);
+        }
+
+        return [.. result];
+    }
+
+    /// Each point's normal of a section, between its edges' (each edge's given), so a curved section shades smooth.
+    internal static float2[] PointNormals(float2[] points, Func<float2, float2, float2> edgeNormal)
+    {
+        var normals = new float2[points.Length];
+        for (var k = 0; k < points.Length; k++)
+        {
+            var sum = new float2(0f, 0f);
+            if (k > 0)
+                sum += edgeNormal(points[k - 1], points[k]);
+            if (k < points.Length - 1)
+                sum += edgeNormal(points[k], points[k + 1]);
+            var l = MathF.Max(MathF.Sqrt(sum.X * sum.X + sum.Y * sum.Y), 1e-6f);
+            normals[k] = new float2(sum.X / l, sum.Y / l);
+        }
+
+        return normals;
+    }
+
+    /// 136RE rail across its middle, counter-clockwise from its foot's left edge, up from its foot: its foot thin at its edges and
+    /// thickening to the web, the web, the head's underside sloping out from it, the head's sides drawing in to its flat running
+    /// surface; and which of its edges is that running surface (the rest its sides, web and foot).
     private static readonly float2[] RailProfile =
     [
-        new(-0.0762f, 0f), new(0.0762f, 0f), new(0.0762f, 0.011f), new(0.0088f, 0.035f), new(0.0088f, 0.130f), new(0.0373f, 0.143f),
-        new(0.0373f, 0.180f), new(0.030f, RailHeight), new(-0.030f, RailHeight), new(-0.0373f, 0.180f), new(-0.0373f, 0.143f),
-        new(-0.0088f, 0.130f), new(-0.0088f, 0.035f), new(-0.0762f, 0.011f),
+        new(-0.0762f, 0f), new(0.0762f, 0f), new(0.0762f, 0.011f), new(0.0084f, 0.032f), new(0.0084f, 0.1352f), new(0.041f, 0.1517f),
+        new(0.032f, RailHeight), new(-0.032f, RailHeight), new(-0.041f, 0.1517f), new(-0.0084f, 0.1352f), new(-0.0084f, 0.032f),
+        new(-0.0762f, 0.011f),
     ];
 
-    private static bool HeadEdge(int k) => k is 6 or 7 or 8;
+    private static bool HeadEdge(int k) => k == 6;
 
     /// A tile's track built (route tile; its pieces of track; the number that picks the ballast's variant).
     public static BuiltTrack Build(Tile tile, List<Trackbed.Piece> pieces, List<TurnoutPlan> turnouts, float ballastSeed)
@@ -296,6 +357,13 @@ public static class TrackMesh
     {
         var edges = closed ? profile.Length : profile.Length - 1;
         var round = 0f;
+        // (A bed's shaded smooth across its edges; a rail's faces flat.)
+        var smooth = flat ? PointNormals(profile, (a, b) =>
+        {
+            var (x, y) = (b.X - a.X, b.Y - a.Y);
+            var l = MathF.Sqrt(x * x + y * y);
+            return new float2(y / l, -x / l);
+        }) : null;
         for (var k = 0; k < edges; k++)
         {
             var (a, b) = (profile[k], profile[(k + 1) % profile.Length]);
@@ -315,8 +383,10 @@ public static class TrackMesh
             foreach (var (centre, side, along) in frames)
             {
                 var normal = side * nx + new float3(0f, ny, 0f);
-                vertices.Add(new TrackVertex(centre + side * (offset + a.X) + new float3(0f, lift + a.Y, 0f), normal, new float2(along, acrossA), material));
-                vertices.Add(new TrackVertex(centre + side * (offset + b.X) + new float3(0f, lift + b.Y, 0f), normal, new float2(along, acrossB), material));
+                var (normalA, normalB) = smooth is null ? (normal, normal)
+                    : (side * smooth[k].X + new float3(0f, smooth[k].Y, 0f), side * smooth[k + 1].X + new float3(0f, smooth[k + 1].Y, 0f));
+                vertices.Add(new TrackVertex(centre + side * (offset + a.X) + new float3(0f, lift + a.Y, 0f), normalA, new float2(along, acrossA), material));
+                vertices.Add(new TrackVertex(centre + side * (offset + b.X) + new float3(0f, lift + b.Y, 0f), normalB, new float2(along, acrossB), material));
             }
 
             for (var r = 0; r + 1 < frames.Length; r++)
