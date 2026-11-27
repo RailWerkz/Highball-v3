@@ -22,7 +22,7 @@ layout(set = 0, binding = 4) uniform sampler2D broadNoise;
 layout(std430, set = 3, binding = 0) readonly buffer CoverTiles { uint coverTile[]; };
 layout(std430, set = 3, binding = 1) readonly buffer CoverCells { uint coverCell[]; };
 // The edits of tiles edited in the editor (TileEdits.Pack): PaintCells a side, rows north to south, two words each: how much of it is
-// grass, dirt, cliff and bare, then sand, what vegetation's painted (0: the cover's own; 255: none), how thick it is, and how much its
+// grass, dirt, cliff and bare, then sand, what vegetation's painted (0: the cover's own, untouched), how thick it is, and how much its
 // heights are shaped.
 layout(std430, set = 3, binding = 2) readonly buffer PaintCellsBuffer { uint paintCell[]; };
 const int CoverWindow = 256;
@@ -61,7 +61,7 @@ void paintCellAt(ivec2 c, out vec4 a, out vec4 b)
     a = unpackUnorm4x8(paintCell[at]);
     uint second = paintCell[at + 1u];
     uint kind = (second >> 8) & 0xFFu;
-    float density = kind == 255u ? 0.0 : float((second >> 16) & 0xFFu) / 255.0;
+    float density = float((second >> 16) & 0xFFu) / 255.0;
     b = vec4(float(second & 0xFFu) / 255.0, kind != 0u ? 1.0 : 0.0, kind != 0u ? density : 0.0, float(second >> 24) / 255.0);
 }
 
@@ -439,6 +439,21 @@ void main()
     vec4 pa, pe;
     float painted = min(paintAt(world.xz, pa, pe), 1.0);
     float pb = pe.x;
+
+    // The vegetation blended over its own 8 m cells, not the 2 m ones it's packed in, so its edges are soft.
+    {
+        vec2 q = world.xz / 8.0 - 0.5;
+        ivec2 c = ivec2(floor(q));
+        vec2 f = q - vec2(c);
+        pe.yz = vec2(0.0);
+        for (int k = 0; k < 4; k++)
+        {
+            ivec2 o = ivec2(k & 1, k >> 1);
+            vec4 ca, cb;
+            paintCellAt((c + o) * 4, ca, cb);
+            pe.yz += cb.yz * ((o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y));
+        }
+    }
 
     float pixel = max(length(dFdx(vRelative.xz)), length(dFdy(vRelative.xz))) + 1e-4;
 

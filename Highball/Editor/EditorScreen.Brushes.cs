@@ -9,7 +9,8 @@ namespace Highball.Editor;
 
 /// The brush tools, laid out as the other windows, painting and shaping the tiles' edits (World.TileEdits). Cover paints the ground
 /// (Ground: one of Content/Materials/Terrain's materials, over the land cover's own, every 2 m) or what grows (Vegetation: a kind, every
-/// 8 m; shown as a heatmap over the ground while it's being painted), Paint or Erase. Terrain shapes the heights, every metre: Flatten
+/// 8 m; shown as a heatmap over the ground while it's being painted), Paint, or Erase (what's been painted taken back off, to the land
+/// cover's own). Terrain shapes the heights, every metre: Flatten
 /// (to the height sampled, Alt and a click; or, none sampled, where the button went down), Smooth, Slope (an even grade from where the
 /// button went down to where it comes up, ending at the height sampled; laid as it comes up) or Erase (back toward the ground as it was
 /// downloaded). Erasing, a heatmap shows where the ground's been edited, of what's being erased. Each has a brush, so big and so strong,
@@ -45,6 +46,10 @@ public sealed partial class EditorScreen
     private float _flattenTo;
     private readonly Dictionary<Tile, TileEdits> _strokeTiles = [];
     private bool _strokeShaped;
+
+    /// Each vegetation cell the stroke's touched (its tile's edits, where in it): what it was before the stroke, and how far the stroke
+    /// has taken it (0 to 1), so it's worked exactly, rounded to its byte only as it's written.
+    private readonly Dictionary<(TileEdits Tile, int X, int Z), (byte Kind, byte Density, double Amount)> _vegetationStroke = [];
 
     /// The height sampled (Alt and a click), that Flatten flattens to and a slope ends at; none until one is.
     private float? _sampledHeight;
@@ -183,6 +188,7 @@ public sealed partial class EditorScreen
         {
             (_stroke, _strokeShaped) = (new BrushStroke(), false);
             _strokeTiles.Clear();
+            _vegetationStroke.Clear();
             var (x, z) = FromRoute(source, at);
             _flattenTo = _sampledHeight ?? source.HeightAt(x, z);
             if (Sloping)
@@ -235,6 +241,7 @@ public sealed partial class EditorScreen
         if (_strokeShaped && _terrain is { } terrain)
             terrain.Source.GroundEdited();
         _strokeTiles.Clear();
+        _vegetationStroke.Clear();
     }
 
     /// How much of a brush works at a distance from its middle, over its radius (0 to 1): all of it over the inner half, easing out to
@@ -306,8 +313,11 @@ public sealed partial class EditorScreen
             TerrainSource.Edits.PaintChanged();
     }
 
-    /// What grows painted round (x, z), every 8 m: the kind picked grown thicker by rate (another kind painted there thinned out first,
-    /// then taken over); erased, painted vegetation thinned out, and where the land cover's own grows, nothing grows.
+    /// What grows painted round (x, z), every 8 m, starting from what grows there now (the land cover's own canopy where nothing's been
+    /// painted), so a stroke's faint edge fades into it: painting, thickened toward full by rate (None, thinned toward nothing), and the
+    /// kind picked once the stroke's taken it half way (before that it keeps its kind, the land cover's own kept as LandCover);
+    /// erasing, what's painted taken back toward the land cover's own, and once it's there (or the stroke's taken it all the way) not
+    /// painted at all. Each cell's worked from where it was when the stroke started, exactly, so overlapping passes build up evenly.
     private void PaintVegetation(TerrainSource source, double x, double z, double radius, double rate)
     {
         var kind = (byte)(Array.IndexOf(TileEdits.VegetationKinds, _vegetationKind) + 1);
@@ -323,24 +333,30 @@ public sealed partial class EditorScreen
                 var w = rate * Falloff(Math.Sqrt(dx * dx + dz * dz) / radius);
                 if (w < Faint || StrokeTile(source, cx, cz, TileEdits.VegetationCells, out var tx, out var tz) is not { } edits)
                     continue;
-                var was = edits.Vegetation.Get(tx, tz);
-                if (!_coverPaint && (was.Kind == TileEdits.NothingGrows || was.Kind != 0 && was.Density == 0))
-                    continue;
-                ref var cell = ref edits.Vegetation.At(tx, tz, _stroke);
-                // (The land cover's own taken out a cell at a time, as often as w says; a kind put in only once it'd grow at all.)
-                if (!_coverPaint)
+                var own = source.CanopyAt((cx + 0.5) * Cell, (cz + 0.5) * Cell) * 255.0;
+                if (!_vegetationStroke.TryGetValue((edits, tx, tz), out var start))
                 {
-                    if (cell.Kind != 0)
-                        cell.Density = (byte)(cell.Density - Dither(cell.Density * w));
-                    else if (_dither.NextDouble() < w)
-                        (cell.Kind, cell.Density) = (TileEdits.NothingGrows, 0);
+                    var was = edits.Vegetation.Get(tx, tz);
+                    if (!_coverPaint && was.Kind == 0)
+                        continue;
+                    start = was.Kind == 0 ? (TileEdits.LandCover, (byte)Math.Round(own), 0.0) : (was.Kind, was.Density, 0.0);
                 }
-                else if (cell.Kind == kind)
-                    cell.Density = (byte)(cell.Density + Dither((255 - cell.Density) * w));
-                else if (cell.Kind is not 0 and not TileEdits.NothingGrows && cell.Density > 0)
-                    cell.Density = (byte)(cell.Density - Dither(cell.Density * w));
-                else if (Dither(255 * w) is var grown and > 0)
-                    (cell.Kind, cell.Density) = (kind, (byte)grown);
+                else if (!_coverPaint && edits.Vegetation.Get(tx, tz).Kind == 0)
+                    continue;
+
+                start.Amount = 1.0 - (1.0 - start.Amount) * (1.0 - w);
+                _vegetationStroke[(edits, tx, tz)] = start;
+                ref var cell = ref edits.Vegetation.At(tx, tz, _stroke);
+                if (_coverPaint)
+                    (cell.Kind, cell.Density) = (start.Amount >= 0.5 ? kind : start.Kind,
+                        (byte)Math.Round(start.Density + ((kind == TileEdits.NoVegetation ? 0 : 255) - start.Density) * start.Amount));
+                else
+                {
+                    var density = (byte)Math.Round(start.Density + (own - start.Density) * start.Amount);
+                    (cell.Kind, cell.Density) = start.Amount >= 0.995 || start.Amount >= 0.5 && Math.Abs(density - own) < 1.0
+                        ? ((byte)0, (byte)0)
+                        : (start.Amount >= 0.5 ? TileEdits.LandCover : start.Kind, density);
+                }
                 rows[edits] = rows.TryGetValue(edits, out var r) ? (Math.Min(r.Z0, tz), Math.Max(r.Z1, tz)) : (tz, tz);
             }
 

@@ -709,6 +709,25 @@ public sealed class TerrainSource : IDisposable
             new float4(Byte(materials, 0), Byte(materials, 1), Byte(materials, 2), Byte(materials, 3)));
     }
 
+    /// How much tree canopy the land cover has at a place (world metres; 0 to 1), blended between the four splat cells round it as the
+    /// terrain draws it: what painting vegetation starts from where nothing's been painted.
+    public float CanopyAt(double x, double z)
+    {
+        var cell = Quads / (double)SplatCells;
+        var (qx, qz) = (x / cell - 0.5, z / cell - 0.5);
+        var (cx, cz) = (Math.Floor(qx), Math.Floor(qz));
+        var (fx, fz) = ((float)(qx - cx), (float)(qz - cz));
+        var canopy = 0f;
+        for (var k = 0; k < 4; k++)
+        {
+            var (ox, oz) = (k & 1, k >> 1);
+            var w = (ox == 1 ? fx : 1f - fx) * (oz == 1 ? fz : 1f - fz);
+            canopy += Ground((int)Math.Floor((cx + ox + 0.5) * cell), (int)Math.Floor((cz + oz + 0.5) * cell)).Cover.W * w;
+        }
+
+        return canopy;
+    }
+
     // How the land cover is blended into the ground (v2's): biomes rather than the cells it comes in. Each class's patch is softened
     // over LocalRadius, its edges pushed about by noise so they wander instead of stepping, and the result drawn part way to the
     // average over RegionalRadius, so a town or a stretch of farmland reads as one place.

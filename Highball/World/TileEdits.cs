@@ -32,8 +32,8 @@ public struct GroundPaint
     }
 }
 
-/// A vegetation cell's paint: what grows there (0, what the land cover says; 1 on, one of TileEdits.VegetationKinds; NothingGrows) and
-/// how thickly (0 to 255; a kind painted at 0 grows nothing).
+/// A vegetation cell's paint: what grows there (0, what the land cover says, untouched; 1 on, one of TileEdits.VegetationKinds;
+/// LandCover, what the land cover says, thinned or thickened) and how thickly (0 to 255; nothing grows at 0).
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct VegetationPaint
 {
@@ -223,9 +223,11 @@ public sealed class TileEdits(Tile tile)
     /// Metres a side of a ground cell, a vegetation cell.
     public const double GroundCell = Tiles.Size / GroundCells, VegetationCell = Tiles.Size / VegetationCells;
 
-    /// What can be painted to grow (stand-ins), a kind each from 1; NothingGrows where it's been erased.
-    public static readonly string[] VegetationKinds = ["Grass", "Brush", "Deciduous trees", "Conifers"];
-    public const byte NothingGrows = 255;
+    /// What can be painted to grow (stand-ins), a kind each from 1, and None (painted, it thins whatever grows to nothing); LandCover
+    /// where what the land cover says grows has been made thinner or thicker (painted lightly at a stroke's edge).
+    public static readonly string[] VegetationKinds = ["Grass", "Brush", "Deciduous trees", "Conifers", "None"];
+    public static readonly byte NoVegetation = (byte)VegetationKinds.Length;
+    public const byte LandCover = 255;
 
     /// The route tile.
     public Tile Tile { get; } = tile;
