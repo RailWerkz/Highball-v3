@@ -153,6 +153,7 @@ public sealed partial class EditorScreen
         // (The track near the camera read in, and what's on screen of it found, before it's drawn or picked.)
         var mouse = ImGui.GetIO().MousePos;
         StreamTrack(terrain.Source);
+        UpdateTrackbed(terrain.Source);
         CollectVisible(terrain.Source, origin, size);
         var over = !Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y;
         TrackInput(over);

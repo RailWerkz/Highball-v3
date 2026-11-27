@@ -36,7 +36,10 @@ public sealed partial class EditorScreen
     private void EndChange()
     {
         if (_network.End() is { } change)
+        {
             Keep(new EditStep(change, null));
+            TrackbedDue(change.Tiles());
+        }
     }
 
     /// A step kept to undo; what could be redone gone.
@@ -66,7 +69,10 @@ public sealed partial class EditorScreen
         var step = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
         if (step.Change is { } change)
+        {
             _network.Undo(change);
+            TrackbedDue(change.Tiles());
+        }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, false);
         if (step.Discarded is { } line)
@@ -88,7 +94,10 @@ public sealed partial class EditorScreen
         var step = _redo[^1];
         _redo.RemoveAt(_redo.Count - 1);
         if (step.Change is { } change)
+        {
             _network.Redo(change);
+            TrackbedDue(change.Tiles());
+        }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, true);
         if (step.Discarded is not null)

@@ -108,6 +108,22 @@ public sealed class EditGrid<T> : IEditGrid where T : unmanaged
 
     public Array? BlockAt(int block) => _blocks[block];
 
+    /// The cells the blocks held cover (x0, z0, x1, z1, inclusive), or null if none are.
+    public (int X0, int Z0, int X1, int Z1)? Bounds()
+    {
+        (int X0, int Z0, int X1, int Z1)? bounds = null;
+        for (var k = 0; k < _blocks.Length; k++)
+        {
+            if (_blocks[k] is null)
+                continue;
+            var (x, z) = (k % Blocks * Block, k / Blocks * Block);
+            var (x1, z1) = (Math.Min(x + Block, Side) - 1, Math.Min(z + Block, Side) - 1);
+            bounds = bounds is { } b ? (Math.Min(b.X0, x), Math.Min(b.Z0, z), Math.Max(b.X1, x1), Math.Max(b.Z1, z1)) : (x, z, x1, z1);
+        }
+
+        return bounds;
+    }
+
     public void SetBlock(int block, Array? cells)
     {
         var was = _blocks[block] is not null;
@@ -213,9 +229,10 @@ public sealed class BrushStroke
 
 /// A route tile's edits, made in the editor over what was downloaded: its ground painted (Ground, a cell every 2 m), its vegetation
 /// (Vegetation, every 8 m, as the land cover is) and its heights shaped (Heights, a sample every metre, whatever its tile's detail;
-/// its edge samples kept by both tiles that share them). Kept in the tile's own folder (Tiles/Tile_{column}_{row}), beside what was
-/// downloaded: Ground.bin ("HBG1"), Vegetation.bin ("HBV1") and HeightEdits.bin ("HBE1") (TileFiles.EditFiles), each deflated, only the
-/// blocks edited; a grid with nothing in it has no file. Downloading the tile again keeps them.
+/// its edge samples kept by both tiles that share them); and the ground shaped under the track (Trackbed, every metre, worked out from
+/// the track whenever it changes, never edited by hand). Kept in the tile's own folder (Tiles/Tile_{column}_{row}), beside what was
+/// downloaded: Ground.bin ("HBG1"), Vegetation.bin ("HBV1"), HeightEdits.bin ("HBE1") and Trackbed.bin ("HBT1") (TileFiles.EditFiles),
+/// each deflated, only the blocks edited; a grid with nothing in it has no file. Downloading the tile again keeps them.
 public sealed class TileEdits(Tile tile)
 {
     public const int GroundCells = 1024, VegetationCells = 256, HeightSamples = 2049;
@@ -236,9 +253,12 @@ public sealed class TileEdits(Tile tile)
     public EditGrid<VegetationPaint> Vegetation { get; } = new(VegetationCells);
     public EditGrid<HeightEdit> Heights { get; } = new(HeightSamples);
 
+    /// The trackbed: replaced whole each time it's worked out again.
+    public EditGrid<TrackbedSample> Trackbed { get; set; } = new(HeightSamples);
+
     /// Whether it has any edits: what the terrain's cover gives a slot on the GPU (its paint, and where its heights are shaped, for the
     /// editor's heatmap of them).
-    public bool AnyEdits => Ground.Any || Vegetation.Any || Heights.Any;
+    public bool AnyEdits => Ground.Any || Vegetation.Any || Heights.Any || Trackbed.Any;
 
     /// Goes up whenever its paint changes; the ground-cell rows changed since they were last taken.
     public int PaintVersion { get; private set; }
@@ -261,6 +281,7 @@ public sealed class TileEdits(Tile tile)
 
     /// Ground-cell rows z0 to z1 (inclusive) packed for the GPU, two words a cell: grass, dirt, cliff and bare in the first, a byte each;
     /// sand, the vegetation's kind, its density, and how much its heights are shaped (the most of the four samples in it) in the second.
+    /// The trackbed's formation adds dirt to as much of a cell as isn't painted.
     public void Pack(int z0, int z1, Span<uint> into)
     {
         const int Ratio = GroundCells / VegetationCells;
@@ -269,6 +290,8 @@ public sealed class TileEdits(Tile tile)
             for (var x = 0; x < GroundCells; x++)
             {
                 var g = Ground.Get(x, z);
+                if (Trackbed.Any && Trackbed.Get(x * 2 + 1, z * 2 + 1) is { On: > 0 } bed)
+                    g.Dirt = (byte)(g.Dirt + World.Trackbed.DirtOf(bed.Distance) * (255 - g.Total) / 255);
                 var v = Vegetation.Get(x / Ratio, z / Ratio);
                 var shaped = Heights.Any
                     ? Math.Max(Math.Max(Heights.Get(x * 2, z * 2).Mask, Heights.Get(x * 2 + 1, z * 2).Mask),
@@ -321,6 +344,7 @@ public sealed class TileEditStore
             ReadGrid(Path.Combine(folder, "Ground.bin"), "HBG1"u8, edits.Ground);
             ReadGrid(Path.Combine(folder, "Vegetation.bin"), "HBV1"u8, edits.Vegetation);
             ReadGrid(Path.Combine(folder, "HeightEdits.bin"), "HBE1"u8, edits.Heights);
+            ReadGrid(Path.Combine(folder, "Trackbed.bin"), "HBT1"u8, edits.Trackbed);
         }
         catch (Exception e)
         {
@@ -342,7 +366,7 @@ public sealed class TileEditStore
     /// in it to its file, those with nothing taken away.
     public void Save(TileEdits edits)
     {
-        var (ground, vegetation, heights) = (edits.Ground.Snapshot(), edits.Vegetation.Snapshot(), edits.Heights.Snapshot());
+        var (ground, vegetation, heights, trackbed) = (edits.Ground.Snapshot(), edits.Vegetation.Snapshot(), edits.Heights.Snapshot(), edits.Trackbed.Snapshot());
         var folder = FolderOf(edits.Tile);
         _saving = _saving.ContinueWith(_ =>
         {
@@ -353,6 +377,7 @@ public sealed class TileEditStore
                 WriteGrid(Path.Combine(folder, "Ground.bin"), "HBG1"u8.ToArray(), TileEdits.GroundCells, ground);
                 WriteGrid(Path.Combine(folder, "Vegetation.bin"), "HBV1"u8.ToArray(), TileEdits.VegetationCells, vegetation);
                 WriteGrid(Path.Combine(folder, "HeightEdits.bin"), "HBE1"u8.ToArray(), TileEdits.HeightSamples, heights);
+                WriteGrid(Path.Combine(folder, "Trackbed.bin"), "HBT1"u8.ToArray(), TileEdits.HeightSamples, trackbed);
             }
             catch (Exception e)
             {

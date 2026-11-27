@@ -329,6 +329,22 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     }
 
     /// A tile read now, if it has a file and isn't yet (after what's being read and written before it): before a change saves it.
+    /// The segments in a tile and the tiles round it, read first where they weren't.
+    public List<TrackSegment> SegmentsNear(Tile tile)
+    {
+        var near = new List<TrackSegment>();
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
+            {
+                var round = new Tile(tile.I + di, tile.J + dj);
+                EnsureLoaded(round);
+                if (_tileSegments.TryGetValue(round, out var segments))
+                    near.AddRange(segments);
+            }
+
+        return near;
+    }
+
     private void EnsureLoaded(Tile tile)
     {
         if (IsLoaded(tile) || _unreadable.Contains(tile))

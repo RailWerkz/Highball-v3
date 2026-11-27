@@ -1,0 +1,100 @@
+namespace Highball.World;
+
+/// Where the ground's shaped to carry the track, a sample a metre: how far it is from the nearest track's centreline (Distance), and the
+/// height of the track's formation there (Level: the height of the segment's nodes, evenly between them), if it's within Trackbed.Reach
+/// of any (On).
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
+public struct TrackbedSample
+{
+    public float Level, Distance;
+    public byte On;
+}
+
+/// The ground under the track: a formation (a flat top as wide as a single track's roadbed, 24 ft, each side of every track; between
+/// tracks side by side it runs on across) at the height of the track's nodes, its sides sloping down to the ground below it on a fill
+/// (1 in 2) or up to the ground above it in a cut (1 in 1.5) until they meet it, as far as Reach. Worked out from the track, a tile at
+/// a time (Build: from the segments near it), kept with the tile's edits (TileEdits.Trackbed), and laid over the ground last (Apply),
+/// against whatever ground's there as it's read, so the slopes always meet it. The formation's ground is dirt (DirtOf).
+public static class Trackbed
+{
+    /// How far either side of a track's centreline its formation's flat (metres).
+    public const double Formation = 3.66;
+
+    /// How much a fill's side falls, and a cut's rises, a metre out.
+    public const float FillSlope = 0.5f, CutSlope = 1f / 1.5f;
+
+    /// How far from a track's centreline the ground's shaped at most (metres): a fill 20 m high, or a cut 27 m deep, meets the ground
+    /// within it.
+    public const double Reach = Formation + 40.0;
+
+    /// A segment's shape and the heights at its two ends (its part's From, To).
+    public readonly record struct Piece(TrackPart Part, double Y0, double Y1);
+
+    /// The ground's height at a sample shaped by the trackbed there: the formation's height on it; past it, the ground below a fill's
+    /// side raised to it, or above a cut's side cut down to it.
+    public static float Apply(TrackbedSample s, float ground)
+    {
+        var beyond = (float)(s.Distance - Formation);
+        if (beyond <= 0f)
+            return s.Level;
+        return s.Level >= ground ? MathF.Max(ground, s.Level - beyond * FillSlope) : MathF.Min(ground, s.Level + beyond * CutSlope);
+    }
+
+    /// How much of the ground's dirt at a distance from the nearest track (0 to 255): all of it on the formation, fading out over a
+    /// metre past it.
+    public static int DirtOf(float distance) => (int)Math.Clamp((Formation + 1.0 - distance) * 255.0, 0.0, 255.0);
+
+    /// A route tile's trackbed from the pieces of track near it (those within Reach of it, from its own and the tiles round it): each
+    /// sample within Reach of any takes the nearest's distance and height. Empty where there's none.
+    public static EditGrid<TrackbedSample> Build(Tile tile, List<Piece> pieces)
+    {
+        var grid = new EditGrid<TrackbedSample>(TileEdits.HeightSamples);
+        var (x0, z0) = (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size);
+        const int Last = TileEdits.HeightSamples - 1;
+        foreach (var (part, y0, y1) in pieces)
+        {
+            var (minX, minZ, maxX, maxZ) = Bounds(part);
+            var (sx0, sx1) = (Math.Max((int)Math.Ceiling(minX - Reach - x0), 0), Math.Min((int)Math.Floor(maxX + Reach - x0), Last));
+            var (sz0, sz1) = (Math.Max((int)Math.Ceiling(minZ - Reach - z0), 0), Math.Min((int)Math.Floor(maxZ + Reach - z0), Last));
+            for (var sz = sz0; sz <= sz1; sz++)
+                for (var sx = sx0; sx <= sx1; sx++)
+                {
+                    var p = (x0 + sx, z0 + sz);
+                    var t = part.NearestShare(p);
+                    var (px, pz) = part.At(t);
+                    var d = Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz));
+                    if (d > Reach)
+                        continue;
+                    ref var s = ref grid.At(sx, sz, null);
+                    if (s.On == 0 || d < s.Distance)
+                        s = new TrackbedSample { Level = (float)(y0 + (y1 - y0) * t), Distance = (float)d, On = 1 };
+                }
+        }
+
+        return grid;
+    }
+
+    /// Whether a piece of track comes within Reach of a route tile.
+    public static bool Near(TrackPart part, Tile tile)
+    {
+        var (minX, minZ, maxX, maxZ) = Bounds(part);
+        var (x0, z0) = (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size);
+        return maxX + Reach >= x0 && minX - Reach <= x0 + Tiles.Size && maxZ + Reach >= z0 && minZ - Reach <= z0 + Tiles.Size;
+    }
+
+    /// A part's bounds (its points every 10 m or so, and its ends).
+    private static (double MinX, double MinZ, double MaxX, double MaxZ) Bounds(TrackPart part)
+    {
+        var steps = Math.Max(1, (int)Math.Ceiling(part.Length / 10.0));
+        var (minX, minZ, maxX, maxZ) = (double.MaxValue, double.MaxValue, double.MinValue, double.MinValue);
+        for (var k = 0; k <= steps; k++)
+        {
+            var (x, z) = part.At(k / (double)steps);
+            (minX, minZ, maxX, maxZ) = (Math.Min(minX, x), Math.Min(minZ, z), Math.Max(maxX, x), Math.Max(maxZ, z));
+        }
+
+        // (A curve bulges past its points by no more than its sagitta between them.)
+        var bulge = part.Curve ? part.Radius * (1.0 - Math.Cos(Math.Abs(part.Sweep) / steps * 0.5)) : 0.0;
+        return (minX - bulge, minZ - bulge, maxX + bulge, maxZ + bulge);
+    }
+}

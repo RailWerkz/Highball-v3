@@ -519,7 +519,7 @@ public sealed class TerrainSource : IDisposable
         return true;
     }
 
-    /// Whether any 1 m tile, or tile whose heights have been shaped, lies inside the sample rectangle (more than touching its edge):
+    /// Whether any 1 m tile, or tile whose heights have been shaped (by hand or under the track), lies inside the sample rectangle (more than touching its edge):
     /// the only ground drawn finer than 8 m.
     public bool AnyFine(int gx0, int gz0, int gx1, int gz1)
     {
@@ -529,7 +529,7 @@ public sealed class TerrainSource : IDisposable
             {
                 var id = new Tile(i, -k - 1);
                 if (known.TryGetValue(id, out var tile) && tile.Detail == TileDetail.Fine ||
-                    tiles.TryGetValue(id, out var held) && held.Edits is { Heights.Any: true })
+                    tiles.TryGetValue(id, out var held) && held.Edits is { } edits && (edits.Heights.Any || edits.Trackbed.Any))
                     return true;
             }
 
@@ -597,7 +597,8 @@ public sealed class TerrainSource : IDisposable
     }
 
     /// The height at a sample: exact from the full heights when they're loaded, or at a coarse sample; otherwise interpolated between
-    /// coarse samples; then shaped by its tile's height edits, if it has any there. False outside the built tiles.
+    /// coarse samples; then shaped by its tile's height edits, if it has any there, and last by its trackbed. False outside the built
+    /// tiles.
     public bool TryHeight(int gx, int gz, out float height) => TryHeight(gx, gz, out height, true);
 
     /// The height at a sample as it was downloaded, its edits left out.
@@ -616,8 +617,14 @@ public sealed class TerrainSource : IDisposable
             height = full[sz * Samples + sx];
         else
             height = CoarseHeight(tile.Coarse, sx, sz);
-        if (edited && tile.Edits is { Heights.Any: true } edits && edits.Heights.Get(sx, sz) is { Mask: > 0 } edit)
-            height += (edit.Target - height) * (edit.Mask / 255f);
+        if (edited && tile.Edits is { } edits)
+        {
+            if (edits.Heights.Any && edits.Heights.Get(sx, sz) is { Mask: > 0 } edit)
+                height += (edit.Target - height) * (edit.Mask / 255f);
+            if (edits.Trackbed is { Any: true } bed && bed.Get(sx, sz) is { On: > 0 } sample)
+                height = Trackbed.Apply(sample, height);
+        }
+
         return true;
     }
 

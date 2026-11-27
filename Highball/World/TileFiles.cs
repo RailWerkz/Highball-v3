@@ -27,7 +27,7 @@ public static class TileFiles
     public static string TilesFolder => Path.Combine(RouteFolder, "Tiles");
 
     /// The files of a tile's edits (TileEdits), made in the editor, which downloading it again carries over.
-    public static readonly string[] EditFiles = ["Ground.bin", "Vegetation.bin", "HeightEdits.bin"];
+    public static readonly string[] EditFiles = ["Ground.bin", "Vegetation.bin", "HeightEdits.bin", "Trackbed.bin"];
 
     public static int SamplesOf(TileDetail detail) => detail == TileDetail.Fine ? 2049 : 257;
     public static double SpacingOf(TileDetail detail) => detail == TileDetail.Fine ? 1.0 : 8.0;
