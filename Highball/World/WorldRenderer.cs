@@ -58,6 +58,9 @@ public sealed class WorldRenderer : IDisposable
     private readonly MotionVectors _motion = new();
     private readonly TerrainHorizon _horizon = new();
     private readonly TerrainCover _cover = new();
+
+    /// The heatmap drawn over the ground (TerrainCover.Overlay).
+    public GroundOverlay Overlay { get => _cover.Overlay; set => _cover.Overlay = value; }
     private readonly TrackGuides _guides = new();
     private VkPipeline _guide;
     private VkPipeline _sky;

@@ -50,7 +50,12 @@ public sealed class TerrainSource : IDisposable
         public long Used;
         /// Goes up whenever its full heights come or go.
         public volatile int HeightsVersion;
+        /// What's been edited over it in the editor (its paint, its heights shaped), if anything has.
+        public volatile TileEdits? Edits;
     }
+
+    /// The route's tiles' edits, read as the tiles are: one for as long as the game runs, whatever sources are opened over it.
+    public static TileEditStore Edits { get; } = new();
 
     public int Quads { get; } = (int)Tiles.Size;
 
@@ -383,7 +388,11 @@ public sealed class TerrainSource : IDisposable
         var (min, max) = (r.ReadSingle(), r.ReadSingle());
         var stored = new float[cs * cs];
         r.ReadExactly(stored.AsSpan());
-        return new TileData { Id = id, Detail = detail, Coarse = NorthFirst(stored, cs), MinHeight = min, MaxHeight = max, Cover = ReadCover(folder) };
+        return new TileData
+        {
+            Id = id, Detail = detail, Coarse = NorthFirst(stored, cs), MinHeight = min, MaxHeight = max, Cover = ReadCover(folder),
+            Edits = TerrainSource.Edits.Find(Route(id)),
+        };
     }
 
     /// A 1 m tile's full heights from its Heights.bin, rows north to south.
@@ -510,14 +519,20 @@ public sealed class TerrainSource : IDisposable
         return true;
     }
 
-    /// Whether any 1 m tile lies inside the sample rectangle (more than touching its edge): the only ground drawn finer than 8 m.
+    /// Whether any 1 m tile, or tile whose heights have been shaped, lies inside the sample rectangle (more than touching its edge):
+    /// the only ground drawn finer than 8 m.
     public bool AnyFine(int gx0, int gz0, int gx1, int gz1)
     {
-        var known = _known;
+        var (known, tiles) = (_known, _tiles);
         for (var k = FloorDiv(gz0, Quads); k <= FloorDiv(gz1 - 1, Quads); k++)
             for (var i = FloorDiv(gx0, Quads); i <= FloorDiv(gx1 - 1, Quads); i++)
-                if (known.TryGetValue(new Tile(i, -k - 1), out var tile) && tile.Detail == TileDetail.Fine)
+            {
+                var id = new Tile(i, -k - 1);
+                if (known.TryGetValue(id, out var tile) && tile.Detail == TileDetail.Fine ||
+                    tiles.TryGetValue(id, out var held) && held.Edits is { Heights.Any: true })
                     return true;
+            }
+
         return false;
     }
 
@@ -582,8 +597,13 @@ public sealed class TerrainSource : IDisposable
     }
 
     /// The height at a sample: exact from the full heights when they're loaded, or at a coarse sample; otherwise interpolated between
-    /// coarse samples. False outside the built tiles.
-    public bool TryHeight(int gx, int gz, out float height)
+    /// coarse samples; then shaped by its tile's height edits, if it has any there. False outside the built tiles.
+    public bool TryHeight(int gx, int gz, out float height) => TryHeight(gx, gz, out height, true);
+
+    /// The height at a sample as it was downloaded, its edits left out.
+    public bool TryBaseHeight(int gx, int gz, out float height) => TryHeight(gx, gz, out height, false);
+
+    private bool TryHeight(int gx, int gz, out float height, bool edited)
     {
         var tiles = _tiles;
         if (!Locate(_built, gx, gz, out var id, out var sx, out var sz) || !tiles.TryGetValue(id, out var tile))
@@ -593,11 +613,17 @@ public sealed class TerrainSource : IDisposable
         }
 
         if (tile.Full is { } full)
-        {
             height = full[sz * Samples + sx];
-            return true;
-        }
+        else
+            height = CoarseHeight(tile.Coarse, sx, sz);
+        if (edited && tile.Edits is { Heights.Any: true } edits && edits.Heights.Get(sx, sz) is { Mask: > 0 } edit)
+            height += (edit.Target - height) * (edit.Mask / 255f);
+        return true;
+    }
 
+    /// A height between a tile's coarse samples, at a sample in it.
+    private float CoarseHeight(float[] c, int sx, int sz)
+    {
         var cs = CoarseSamples;
         var fx = sx / (float)CoarseStride;
         var fz = sz / (float)CoarseStride;
@@ -605,12 +631,31 @@ public sealed class TerrainSource : IDisposable
         var z0 = Math.Min((int)fz, cs - 2);
         var tx = fx - x0;
         var tz = fz - z0;
-        var c = tile.Coarse;
         var top = c[z0 * cs + x0] + (c[z0 * cs + x0 + 1] - c[z0 * cs + x0]) * tx;
         var bottom = c[(z0 + 1) * cs + x0] + (c[(z0 + 1) * cs + x0 + 1] - c[(z0 + 1) * cs + x0]) * tx;
-        height = top + (bottom - top) * tz;
-        return true;
+        return top + (bottom - top) * tz;
     }
+
+    // --- Edits. ---
+
+    /// A tile's edits (a tile here), made if it had none, and held with it if it's in.
+    public TileEdits EditsOf(Tile id)
+    {
+        var edits = Edits.Open(Route(id));
+        if (_tiles.TryGetValue(id, out var tile))
+            tile.Edits = edits;
+        return edits;
+    }
+
+    /// The heights in the sample rectangle shaped: the patches over it built again.
+    public void HeightsEdited(int gx0, int gz0, int gx1, int gz1)
+    {
+        lock (_changes)
+            _changes.Add((gx0, gz0, gx1, gz1));
+    }
+
+    /// A stroke shaping the ground done: what's drawn far (the horizon) worked out again.
+    public void GroundEdited() => GroundVersion++;
 
     /// The ground height under a point in world metres (x east, z south), interpolated; false outside the tiles.
     public bool TryHeightAt(double x, double z, out float height)

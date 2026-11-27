@@ -5,14 +5,15 @@ using Part = Highball.World.TrackPart;
 namespace Highball.Editor;
 
 /// The editor's hold on the route's track (World.TrackNetwork): opened with the editor, and changed a step at a time, each step kept
-/// to undo and redo: a change to the track, or a line being laid thrown away.
+/// to undo and redo: a change to the track, a line being laid thrown away, or a brush stroke (painting the ground or shaping it).
 public sealed partial class EditorScreen
 {
     private TrackNetwork _network = null!;
 
-    /// A step to undo or redo: a change to the track, or a line being laid that was thrown away (where it started, its parts, and the
-    /// nodes it started and finished at).
-    private sealed record EditStep(TrackChange? Change, ((double X, double Z) Start, List<Part> Parts, TrackNode? From, List<TrackNode?> To)? Discarded);
+    /// A step to undo or redo: a change to the track, a line being laid that was thrown away (where it started, its parts, and the
+    /// nodes it started and finished at), or a brush stroke.
+    private sealed record EditStep(TrackChange? Change, ((double X, double Z) Start, List<Part> Parts, TrackNode? From, List<TrackNode?> To)? Discarded,
+        BrushStroke? Stroke = null);
 
     private const int UndoSteps = 200;
     private readonly List<EditStep> _undo = [], _redo = [];
@@ -66,6 +67,8 @@ public sealed partial class EditorScreen
         _undo.RemoveAt(_undo.Count - 1);
         if (step.Change is { } change)
             _network.Undo(change);
+        if (step.Stroke is { } stroke)
+            PutStroke(stroke, false);
         if (step.Discarded is { } line)
         {
             (_layStart, _layFrom) = (line.Start, line.From);
@@ -86,6 +89,8 @@ public sealed partial class EditorScreen
         _redo.RemoveAt(_redo.Count - 1);
         if (step.Change is { } change)
             _network.Redo(change);
+        if (step.Stroke is { } stroke)
+            PutStroke(stroke, true);
         if (step.Discarded is not null)
             ClearLine();
         _undo.Add(step);

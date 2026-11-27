@@ -15,32 +15,85 @@ layout(set = 0, binding = 2) uniform sampler2DArray surfaceMaps; // ambient occl
 layout(set = 0, binding = 3) uniform sampler2DArray heightMaps;
 // fbm (noise.glsl's) that repeats every NoisePeriod cells, two unlike ones in red and green (GroundTextures.BroadNoise).
 layout(set = 0, binding = 4) uniform sampler2D broadNoise;
-// The land cover's splats (TerrainCover): the tile the window's centred on, then which layer each tile of the window is (0: none),
-// and every layer's cells,
+// The land cover's splats (TerrainCover): the tile the window's centred on, whether the vegetation's heatmap is shown, then which layer each tile of the window is (its low 16
+// bits, its splat's; its high 16, its paint's; 0: none), and every layer's cells,
 // SplatCells a side, rows north to south, two words each: the ground's colour (square-rooted, in RGB; tree canopy in A) and how much of
 // each texture (grass, bare earth, water).
 layout(std430, set = 3, binding = 0) readonly buffer CoverTiles { uint coverTile[]; };
 layout(std430, set = 3, binding = 1) readonly buffer CoverCells { uint coverCell[]; };
+// The edits of tiles edited in the editor (TileEdits.Pack): PaintCells a side, rows north to south, two words each: how much of it is
+// grass, dirt, cliff and bare, then sand, what vegetation's painted (0: the cover's own; 255: none), how thick it is, and how much its
+// heights are shaped.
+layout(std430, set = 3, binding = 2) readonly buffer PaintCellsBuffer { uint paintCell[]; };
 const int CoverWindow = 256;
 const int SplatCells = 128;
 const float SplatCell = 16.0; // metres
+const int PaintCells = 1024;
+const float PaintCell = 2.0; // metres
 const float TileSize = 2048.0;
+
+// Which layers a tile of the window has (its word: the splat's in the low 16 bits, the paint's in the high), the tile given as cells
+// of a grid of a side cells a tile; 0 off the window.
+uint windowWord(ivec2 c, int side, out ivec2 l)
+{
+    ivec2 t = ivec2(floor(vec2(c) / float(side)));
+    // (The window's centred on the tile in its first two words; its tiles follow.)
+    ivec2 centre = ivec2(int(coverTile[0]), int(coverTile[1]));
+    ivec2 w = ivec2(t.x - centre.x + CoverWindow / 2, -t.y - 1 - centre.y + CoverWindow / 2);
+    l = c - t * side;
+    if (w.x < 0 || w.y < 0 || w.x >= CoverWindow || w.y >= CoverWindow)
+        return 0u;
+    return coverTile[3 + w.y * CoverWindow + w.x];
+}
+
+// An edits cell (cells east, and south, from the origin): its five materials (grass, dirt, cliff, bare in a; sand in b.x), how much of
+// it has vegetation painted (1 or 0) and how thick (in b.y, b.z), and how much its heights are shaped (b.w); zeros where nothing's
+// edited.
+void paintCellAt(ivec2 c, out vec4 a, out vec4 b)
+{
+    ivec2 l;
+    uint layer = windowWord(c, PaintCells, l) >> 16;
+    a = vec4(0.0);
+    b = vec4(0.0);
+    if (layer == 0u)
+        return;
+    uint at = ((layer - 1u) * uint(PaintCells * PaintCells) + uint(l.y * PaintCells + l.x)) * 2u;
+    a = unpackUnorm4x8(paintCell[at]);
+    uint second = paintCell[at + 1u];
+    uint kind = (second >> 8) & 0xFFu;
+    float density = kind == 255u ? 0.0 : float((second >> 16) & 0xFFu) / 255.0;
+    b = vec4(float(second & 0xFFu) / 255.0, kind != 0u ? 1.0 : 0.0, kind != 0u ? density : 0.0, float(second >> 24) / 255.0);
+}
+
+// The edits at a place (world metres), blended between the four cells round it: as paintCellAt's; how much of it is painted, all told.
+float paintAt(vec2 p, out vec4 a, out vec4 b)
+{
+    vec2 q = p / PaintCell - 0.5;
+    ivec2 c = ivec2(floor(q));
+    vec2 f = q - vec2(c);
+    a = vec4(0.0);
+    b = vec4(0.0);
+    for (int k = 0; k < 4; k++)
+    {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        vec4 ca, cb;
+        paintCellAt(c + o, ca, cb);
+        float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        a += ca * w;
+        b += cb * w;
+    }
+    return dot(a, vec4(1.0)) + b.x;
+}
 
 // A cell of the splats (cells east, and south, from the origin), if its tile has one.
 bool splatAt(ivec2 c, out vec4 cover, out vec4 materials)
 {
-    ivec2 t = ivec2(floor(vec2(c) / float(SplatCells)));
-    // (The window's centred on the tile in its first two words; its tiles follow.)
-    ivec2 centre = ivec2(int(coverTile[0]), int(coverTile[1]));
-    ivec2 w = ivec2(t.x - centre.x + CoverWindow / 2, -t.y - 1 - centre.y + CoverWindow / 2);
+    ivec2 l;
+    uint layer = windowWord(c, SplatCells, l) & 0xFFFFu;
     cover = vec4(0.0);
     materials = vec4(0.0);
-    if (w.x < 0 || w.y < 0 || w.x >= CoverWindow || w.y >= CoverWindow)
-        return false;
-    uint layer = coverTile[2 + w.y * CoverWindow + w.x];
     if (layer == 0u)
         return false;
-    ivec2 l = c - t * SplatCells;
     uint at = ((layer - 1u) * uint(SplatCells * SplatCells) + uint(l.y * SplatCells + l.x)) * 2u;
     cover = unpackUnorm4x8(coverCell[at]);
     cover.rgb *= cover.rgb;
@@ -126,6 +179,12 @@ const float Unused = 0.001;
 const mat2 Turn = mat2(0.8, 0.6, -0.6, 0.8);
 
 // A detail map's colour over its average (its last, 1 x 1 mip): around 1, to multiply the land cover's colour by.
+
+// A material's average colour (its albedo's last mip).
+vec3 averageOf(int layer)
+{
+    return max(textureLod(albedoMaps, vec3(0.5, 0.5, layer), 16.0).rgb, vec3(0.01));
+}
 vec3 detail(int layer, vec2 uv)
 {
     vec3 average = max(textureLod(albedoMaps, vec3(0.5, 0.5, layer), 16.0).rgb, vec3(0.01));
@@ -318,6 +377,43 @@ vec2 relief2(int layer, vec2 p, float tile, float pixel)
     return sum * 0.75;
 }
 
+// Cliff, projected from all three sides so it doesn't smear down a slope (world: where in the texture period; n: the ground's normal):
+// its grain, the normal its relief gives, and its finish.
+void cliffAt(vec3 n, vec3 wx, float pixel, out vec3 grainy, out vec3 normal, out vec2 finish)
+{
+    vec3 blend = pow(abs(n), vec3(4.0));
+    blend /= blend.x + blend.y + blend.z;
+    grainy = detail2(Cliff, wx.zy, CliffTile, pixel) * blend.x + detail2(Cliff, wx.xz, CliffTile, pixel) * blend.y
+        + detail2(Cliff, wx.xy, CliffTile, pixel) * blend.z;
+    // Gentler than the ground's: on a slope the relief tilts faces right away from the sun.
+    vec2 rx = relief2(Cliff, wx.zy, CliffTile, pixel) * 0.6;
+    vec2 ry = relief2(Cliff, wx.xz, CliffTile, pixel) * 0.6;
+    vec2 rz = relief2(Cliff, wx.xy, CliffTile, pixel) * 0.6;
+    normal = normalize(vec3(n.x, rx.y + n.y, rx.x + n.z) * blend.x + vec3(ry.x + n.x, n.y, ry.y + n.z) * blend.y
+        + vec3(rz.x + n.x, rz.y + n.y, n.z) * blend.z);
+    finish = texture(surfaceMaps, vec3(wx.zy / CliffTile, Cliff)).rg * blend.x + texture(surfaceMaps, vec3(wx.xz / CliffTile, Cliff)).rg * blend.y
+        + texture(surfaceMaps, vec3(wx.xy / CliffTile, Cliff)).rg * blend.z;
+}
+
+// The editor's heatmaps (TerrainCover's GroundOverlay): how thick vegetation is, or where it's been edited.
+const uint OverlayVegetation = 1u;
+const uint OverlayPaintedGround = 2u;
+const uint OverlayPaintedVegetation = 3u;
+const uint OverlayShapedHeights = 4u;
+
+// The edits heatmap's colour for how much (0 to 1): a deep violet to a bright magenta.
+vec3 edited(float t)
+{
+    return mix(vec3(0.35, 0.08, 0.9), vec3(1.0, 0.35, 0.85), smoothstep(0.0, 1.0, t));
+}
+
+// The vegetation heatmap's colour for how thick it is (0 to 1): blue, through green and yellow, to red.
+vec3 heat(float t)
+{
+    vec3 cold = mix(vec3(0.05, 0.25, 1.0), vec3(0.1, 0.85, 0.2), smoothstep(0.0, 0.4, t));
+    return mix(cold, mix(vec3(1.0, 0.85, 0.1), vec3(1.0, 0.15, 0.05), smoothstep(0.7, 1.0, t)), smoothstep(0.35, 0.7, t));
+}
+
 // Open water, which has no maps: smooth, and with nothing to hide the sky.
 const vec2 WaterSurface = vec2(1.0, 0.12);
 const float GroundSpecular = 0.25;
@@ -338,6 +434,12 @@ void main()
     vec4 vCover, vMaterials;
     groundAt(world.xz, vCover, vMaterials);
 
+    // What's edited here (grass, dirt, cliff and bare in pa; sand, the vegetation painted and how thick, the heights shaped in pe),
+    // and how much of it is painted, all told.
+    vec4 pa, pe;
+    float painted = min(paintAt(world.xz, pa, pe), 1.0);
+    float pb = pe.x;
+
     float pixel = max(length(dFdx(vRelative.xz)), length(dFdy(vRelative.xz))) + 1e-4;
 
     // At the edge of a triangle MSAA can read these from beyond its corners, where they overshoot, by more the smaller it is: +30 of one and
@@ -350,9 +452,9 @@ void main()
     vec2 wrap = pc.camera.xz - pc.texOrigin.xz;
     vec2 tdx = dFdx(tex);
     vec2 tdy = dFdy(tex);
-    bool grassHex = m.x > Unused && worth(GrassTile, pixel) > 0.0;
-    bool earthHex = m.y > Unused && worth(EarthTile, pixel) > 0.0;
-    bool desertHex = m.y > Unused && worth(DesertTile, pixel) > 0.0;
+    bool grassHex = (m.x > Unused || pa.x > Unused) && worth(GrassTile, pixel) > 0.0;
+    bool earthHex = (m.y > Unused || pa.y > Unused) && worth(EarthTile, pixel) > 0.0;
+    bool desertHex = (m.y > Unused || pa.w > Unused) && worth(DesertTile, pixel) > 0.0;
     Hex gh = hexPlain(tex / GrassTile, tdx / GrassTile, tdy / GrassTile);
     Hex eh = hexPlain(tex / EarthTile, tdx / EarthTile, tdy / EarthTile);
     Hex dh = hexPlain(tex / DesertTile, tdx / DesertTile, tdy / DesertTile);
@@ -423,35 +525,79 @@ void main()
     vec3 surface = normalize(vec3(n.x + bump.x, n.y, n.z + bump.y));
 
     // Tree canopy: dark clumps with lighter crowns.
-    if (vCover.a > 0.0)
-    {
-        float canopy = vCover.a * smoothstep(0.35, 0.6, broad2(world.xz * 0.06));
+    float canopy = vCover.a > 0.0 ? vCover.a * smoothstep(0.35, 0.6, broad2(world.xz * 0.06)) : 0.0;
+    if (canopy > 0.0)
         albedo = mix(albedo, albedo * vec3(0.55, 0.7, 0.5), canopy * 0.6);
-    }
 
-    // Steep ground is cliff, projected from all three sides so it doesn't smear down the slope.
+    // Steep ground is cliff.
     float rock = smoothstep(0.80, 0.62, n.y);
     if (rock > 0.0)
     {
-        vec3 blend = pow(abs(n), vec3(4.0));
-        blend /= blend.x + blend.y + blend.z;
-        vec3 wx = local;
+        vec3 grainy, cliff;
+        vec2 rockFinish;
+        cliffAt(n, local, pixel, grainy, cliff, rockFinish);
         // Rock in the colour of the ground it's cut through, its grain softened: a bank in pale desert isn't a black hole.
-        vec3 grainy = detail2(Cliff, wx.zy, CliffTile, pixel) * blend.x + detail2(Cliff, wx.xz, CliffTile, pixel) * blend.y
-            + detail2(Cliff, wx.xy, CliffTile, pixel) * blend.z;
         vec3 rockColor = mix(vec3(0.17, 0.16, 0.145), vCover.rgb * 0.72, 0.8) * mix(vec3(1.0), grainy, 0.55);
-        // Gentler than the ground's: on a slope the relief tilts faces right away from the sun.
-        vec2 rx = relief2(Cliff, wx.zy, CliffTile, pixel) * 0.6;
-        vec2 ry = relief2(Cliff, wx.xz, CliffTile, pixel) * 0.6;
-        vec2 rz = relief2(Cliff, wx.xy, CliffTile, pixel) * 0.6;
-        vec3 cliff = normalize(vec3(n.x, rx.y + n.y, rx.x + n.z) * blend.x + vec3(ry.x + n.x, n.y, ry.y + n.z) * blend.y
-            + vec3(rz.x + n.x, rz.y + n.y, n.z) * blend.z);
         albedo = mix(albedo, rockColor, rock);
         surface = normalize(mix(surface, cliff, rock));
-
-        vec2 rockFinish = texture(surfaceMaps, vec3(wx.zy / CliffTile, Cliff)).rg * blend.x + texture(surfaceMaps, vec3(wx.xz / CliffTile, Cliff)).rg * blend.y
-            + texture(surfaceMaps, vec3(wx.xy / CliffTile, Cliff)).rg * blend.z;
         finish = mix(finish, rockFinish, rock);
+    }
+
+    // Paint over it all, in the materials' own colours: as much of it as is painted here.
+    if (painted > Unused)
+    {
+        vec3 pAlbedo = vec3(0.0);
+        vec2 pBump = vec2(0.0);
+        vec2 pFinish = vec2(0.0);
+        if (pa.x > Unused)
+        {
+            pAlbedo += averageOf(Grass) * detailHex(Grass, gh, tex, GrassTile, pixel) * pa.x;
+            pBump += reliefHex(Grass, gh, tex, GrassTile, pixel) * pa.x;
+            pFinish += nearRead(surfaceMaps, Grass, gh, tex / GrassTile, grassHex).rg * pa.x;
+        }
+
+        if (pa.y > Unused)
+        {
+            pAlbedo += averageOf(Earth) * detailHex(Earth, eh, tex, EarthTile, pixel) * pa.y;
+            pBump += reliefHex(Earth, eh, tex, EarthTile, pixel) * pa.y;
+            pFinish += nearRead(surfaceMaps, Earth, eh, tex / EarthTile, earthHex).rg * pa.y;
+        }
+
+        if (pa.w > Unused)
+        {
+            pAlbedo += averageOf(Desert) * detailHex(Desert, dh, tex, DesertTile, pixel) * pa.w;
+            pBump += reliefHex(Desert, dh, tex, DesertTile, pixel) * pa.w;
+            pFinish += nearRead(surfaceMaps, Desert, dh, tex / DesertTile, desertHex).rg * pa.w;
+        }
+
+        if (pb > Unused)
+        {
+            pAlbedo += texture(albedoMaps, vec3(tex / BeachTile, Beach)).rgb * pb;
+            pBump += relief2(Beach, tex, BeachTile, pixel) * pb;
+            pFinish += texture(surfaceMaps, vec3(tex / BeachTile, Beach)).rg * pb;
+        }
+
+        // (The flat materials' share, then cliff's, laid over them.)
+        float flats = painted - pa.z;
+        vec3 pSurface = normalize(vec3(n.x + pBump.x / max(flats, 1e-3), n.y, n.z + pBump.y / max(flats, 1e-3)));
+        if (pa.z > Unused)
+        {
+            vec3 grainy, cliff;
+            vec2 rockFinish;
+            cliffAt(n, local, pixel, grainy, cliff, rockFinish);
+            pAlbedo += averageOf(Cliff) * grainy * pa.z;
+            pFinish += rockFinish * pa.z;
+            pSurface = normalize(mix(pSurface, cliff, pa.z / painted));
+        }
+
+        pAlbedo /= painted;
+        pFinish /= painted;
+        if (canopy > 0.0)
+            pAlbedo = mix(pAlbedo, pAlbedo * vec3(0.55, 0.7, 0.5), canopy * 0.6);
+        albedo = mix(albedo, pAlbedo, painted);
+        surface = normalize(mix(surface, pSurface, painted));
+        finish = mix(finish, pFinish, painted);
+        m.zw *= 1.0 - painted;
     }
 
     Surface s;
@@ -468,6 +614,23 @@ void main()
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun);
 
     color = applyFog(color, view, dist, pc.camera.y, sun);
+
+    // The editor's heatmaps: how thick what grows is (painted, or where nothing's painted the land cover's own), or how much is edited.
+    uint overlay = coverTile[2];
+    if (overlay != 0u)
+    {
+        float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        if (overlay == OverlayVegetation)
+        {
+            float grows = pe.z + (1.0 - pe.y) * vCover.a;
+            color = mix(color, heat(grows) * (lum * 1.5 + 0.02), 0.6 * smoothstep(0.0, 0.03, grows));
+        }
+        else
+        {
+            float amount = overlay == OverlayPaintedGround ? painted : overlay == OverlayPaintedVegetation ? pe.y : pe.w;
+            color = mix(color, edited(amount) * (lum * 1.5 + 0.02), 0.65 * smoothstep(0.0, 0.02, amount));
+        }
+    }
     
     outColor = vec4(color, 1.0);
 }

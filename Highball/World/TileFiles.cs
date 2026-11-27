@@ -26,6 +26,9 @@ public static class TileFiles
     public static string RouteFolder => Path.Combine(RailWerkz.Core.IO.ContentPath.SourceRoot, "Route", "NorthAmerica");
     public static string TilesFolder => Path.Combine(RouteFolder, "Tiles");
 
+    /// The files of a tile's edits (TileEdits), made in the editor, which downloading it again carries over.
+    public static readonly string[] EditFiles = ["Ground.bin", "Vegetation.bin", "HeightEdits.bin"];
+
     public static int SamplesOf(TileDetail detail) => detail == TileDetail.Fine ? 2049 : 257;
     public static double SpacingOf(TileDetail detail) => detail == TileDetail.Fine ? 1.0 : 8.0;
 
@@ -105,7 +108,7 @@ public static class TileFiles
     }
 
     /// A tile written whole: its files into a folder beside its own, then moved into place (the one it replaces, if it was downloaded
-    /// before, sent to the Recycle Bin first).
+    /// before, sent to the Recycle Bin first, its edits carried over).
     public static void Write(Tile tile, TileDetail detail, string region, string[] roads, string[] track, float[] heights, byte[] cover,
         List<TileWay> trackWays, List<TileWay> roadWays)
     {
@@ -146,6 +149,11 @@ public static class TileFiles
             w.Write(CoverCells);
             w.Write(cover);
         }
+
+        // (The edits made over it in the editor kept: carried into the new folder before the old one goes.)
+        foreach (var file in EditFiles)
+            if (File.Exists(Path.Combine(final, file)))
+                File.Copy(Path.Combine(final, file), Path.Combine(part, file), true);
 
         Delete(tile);
         Directory.Move(part, final);

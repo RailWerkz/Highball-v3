@@ -101,6 +101,7 @@ public sealed partial class EditorScreen : Screen
         try
         {
             _network.Flush();
+            TerrainSource.Edits.Flush();
         }
         catch (AggregateException)
         {
@@ -371,25 +372,22 @@ public sealed partial class EditorScreen : Screen
             list.AddCircleFilled(corner, S(0.75f), color);
     }
 
-    /// Cover: a flat paintbrush, upright: its bristles across the top, in strips; two bands of its ferrule; its handle narrowing down to
-    /// a round end.
+    /// Cover: a flat paintbrush, upright, drawn in outline as the other icons are: its head (rounded at the top, two lines of bristle in
+    /// it), its ferrule, narrowing into a straight handle with a rounded end.
     private static void CoverIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
     {
         var (w, h) = (max.X - min.X, max.Y - min.Y);
         var cx = min.X + w * 0.5f;
-        var (head, gap) = (w * 0.66f, w * 0.05f);
-        var strip = (head - gap * 3f) / 4f;
-        for (var k = 0; k < 4; k++)
-        {
-            var x = cx - head * 0.5f + (strip + gap) * k;
-            list.AddRectFilled(new float2(x, min.Y), new float2(x + strip, min.Y + h * 0.34f), color);
-        }
-
-        list.AddRectFilled(new float2(cx - head * 0.5f, min.Y + h * 0.37f), new float2(cx + head * 0.5f, min.Y + h * 0.43f), color);
-        list.AddRectFilled(new float2(cx - head * 0.5f, min.Y + h * 0.46f), new float2(cx + head * 0.5f, min.Y + h * 0.52f), color);
-        var (neck, butt, end) = (min.Y + h * 0.55f, min.Y + h * 0.86f, w * 0.13f);
-        list.AddQuadFilled(new float2(cx - w * 0.2f, neck), new float2(cx + w * 0.2f, neck), new float2(cx + end, butt), new float2(cx - end, butt), color);
-        list.AddCircleFilled(new float2(cx, butt), end, color);
+        var (head, handle) = (w * 0.27f, w * 0.1f);
+        var (top, ferrule, neck, collar, bottom) = (min.Y + h * 0.04f, min.Y + h * 0.42f, min.Y + h * 0.54f, min.Y + h * 0.64f, max.Y - h * 0.02f);
+        var line = S(1.5f);
+        list.AddRect(new float2(cx - head, top), new float2(cx + head, ferrule), color, w * 0.14f, ImDrawFlags.RoundCornersTop, line);
+        foreach (var x in (ReadOnlySpan<float>)[cx - w * 0.09f, cx + w * 0.09f])
+            list.AddLine(new float2(x, top + h * 0.13f), new float2(x, ferrule), color, line);
+        list.AddRect(new float2(cx - head, ferrule), new float2(cx + head, neck), color, 0f, ImDrawFlags.None, line);
+        list.AddLine(new float2(cx - head, neck), new float2(cx - handle, collar), color, line);
+        list.AddLine(new float2(cx + head, neck), new float2(cx + handle, collar), color, line);
+        list.AddRect(new float2(cx - handle, collar), new float2(cx + handle, bottom), color, handle, ImDrawFlags.RoundCornersBottom, line);
     }
 
     /// Terrain: two hills, the nearer one in front.

@@ -7,25 +7,28 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The brush tools, laid out as the other windows. Cover paints a tile's maps: the ground (Ground: its material, one of
-/// Content/Materials/Terrain's) or where plants grow (Vegetation, of a kind), Paint or Erase. Terrain shapes the ground: Flatten,
-/// Smooth, or Slope (an even grade from where the button went down to where it comes up). Each has a brush, so big and so strong,
-/// drawn as a ring on the ground round the pointer (a slope's a line from where it started, a ring at each end); nothing's painted or
-/// shaped yet.
+/// The brush tools, laid out as the other windows, painting and shaping the tiles' edits (World.TileEdits). Cover paints the ground
+/// (Ground: one of Content/Materials/Terrain's materials, over the land cover's own, every 2 m) or what grows (Vegetation: a kind, every
+/// 8 m; shown as a heatmap over the ground while it's being painted), Paint or Erase. Terrain shapes the heights, every metre: Flatten
+/// (to the height sampled, Alt and a click; or, none sampled, where the button went down), Smooth, Slope (an even grade from where the
+/// button went down to where it comes up, ending at the height sampled; laid as it comes up) or Erase (back toward the ground as it was
+/// downloaded). Erasing, a heatmap shows where the ground's been edited, of what's being erased. Each has a brush, so big and so strong,
+/// drawn as a ring on the ground round the pointer, full strength over its inner half and fading out to its edge; held down, it works
+/// for as long as it's held, faster the stronger it is (each byte stepped by a dithered fraction, so a weak brush still works, slowly).
+/// Each stroke is one step to undo, and the tiles it touched are saved when it's done.
 public sealed partial class EditorScreen
 {
-    private enum TerrainBrush { Flatten, Smooth, Slope }
+    private enum TerrainBrush { Flatten, Smooth, Slope, Erase }
     private enum CoverLayer { Ground, Vegetation }
 
     /// Cover: painting (or erasing), which map, the ground's materials (Content/Materials/Terrain's folders, read the first time the
-    /// window's open) and the one picked, the vegetation's kinds (stand-ins for now) and the one picked.
+    /// window's open) and the one picked, the vegetation's kind picked.
     private bool _coverPaint = true;
     private CoverLayer _coverLayer = CoverLayer.Ground;
     private string[] _groundMaterials = [];
     private string? _groundMaterial;
     private bool _groundMaterialsRead;
-    private static readonly string[] VegetationKinds = ["Grass", "Brush", "Deciduous trees", "Conifers"];
-    private string? _vegetationKind = VegetationKinds[0];
+    private string? _vegetationKind = TileEdits.VegetationKinds[0];
     private const string GroundFolder = "Materials/Terrain";
 
     private TerrainBrush _terrainBrush = TerrainBrush.Flatten;
@@ -35,6 +38,21 @@ public sealed partial class EditorScreen
 
     /// Where the brush is this frame (the route's metres), if it's over the ground; where a slope started, while it's being drawn.
     private (double X, double Z)? _brushAt, _slopeFrom;
+
+    /// The stroke being made while the button's held, and what it's made on: the source, the height a flatten's to, the tiles it's
+    /// touched (their edits), and whether it's shaped the heights.
+    private BrushStroke? _stroke;
+    private float _flattenTo;
+    private readonly Dictionary<Tile, TileEdits> _strokeTiles = [];
+    private bool _strokeShaped;
+
+    /// The height sampled (Alt and a click), that Flatten flattens to and a slope ends at; none until one is.
+    private float? _sampledHeight;
+
+    /// For dithering each frame's step of a byte: a fraction of a step taken as a whole one that often.
+    private readonly Random _dither = new();
+
+    private int Dither(double steps) => (int)Math.Floor(steps + _dither.NextDouble());
 
     /// The Cover window: Paint or Erase; Layer, Ground or Vegetation; the material or kind (painting); the brush. The materials are read
     /// from the repository's Content, not the build's copy of it (which keeps what's since been taken out).
@@ -74,7 +92,7 @@ public sealed partial class EditorScreen
             if (_coverLayer == CoverLayer.Ground)
                 ModelList("Material", "##groundmaterial", _groundMaterials, ref _groundMaterial, width);
             else
-                ModelList("Kind", "##vegetationkind", VegetationKinds, ref _vegetationKind, width);
+                ModelList("Kind", "##vegetationkind", TileEdits.VegetationKinds, ref _vegetationKind, width);
         }
 
         BrushRows("cover", ref _coverSize, ref _coverStrength, width);
@@ -82,7 +100,7 @@ public sealed partial class EditorScreen
         ImGui.End();
     }
 
-    /// The Terrain window: Flatten, Smooth or Slope; the brush.
+    /// The Terrain window: Flatten, Smooth, Slope or Erase; the brush.
     private void DrawTerrainWindow()
     {
         var width = S(340f);
@@ -90,13 +108,22 @@ public sealed partial class EditorScreen
             return;
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
-        var third = new float2((width - S(16f)) / 3f, 0f);
-        foreach (var brush in (ReadOnlySpan<TerrainBrush>)[TerrainBrush.Flatten, TerrainBrush.Smooth, TerrainBrush.Slope])
+        var quarter = new float2((width - S(24f)) / 4f, 0f);
+        foreach (var brush in (ReadOnlySpan<TerrainBrush>)[TerrainBrush.Flatten, TerrainBrush.Smooth, TerrainBrush.Slope, TerrainBrush.Erase])
         {
             if (brush != TerrainBrush.Flatten)
                 ImGui.SameLine();
-            if (Segment($"{brush}##terrainbrush", _terrainBrush == brush, third, Accent))
+            if (Segment($"{brush}##terrainbrush", _terrainBrush == brush, quarter, Accent))
                 _terrainBrush = brush;
+        }
+
+        if (_terrainBrush is TerrainBrush.Flatten or TerrainBrush.Slope && _sampledHeight is { } sampled)
+        {
+            Section("Height");
+            var value = Units.Length(sampled);
+            ImGui.TextColored(TextDim.Float4, "Sampled");
+            ImGui.SameLine(width - ImGui.CalcTextSize(value).X);
+            ImGui.TextColored(Text.Float4, value);
         }
 
         BrushRows("terrain", ref _terrainSize, ref _terrainStrength, width);
@@ -113,18 +140,373 @@ public sealed partial class EditorScreen
         Slider($"##{id}strength", "Strength", ref strength, 0f, 1f, width, "0%");
     }
 
-    /// Once a frame in 3D with a brush tool: where the brush is; a slope started where the button goes down, let go where it comes up.
+    private bool Sloping => _tool == Tool.Terrain && _terrainBrush == TerrainBrush.Slope;
+
+    /// Once a frame in 3D with a brush tool: where the brush is; the button down starts a stroke (a slope's where it starts), held it
+    /// works the brush, up it ends the stroke (a slope's laid then). The vegetation's heatmap shown while it's what's being painted.
     private void BrushInput(bool over)
     {
         _brushAt = null;
         var brushing = _tool is Tool.Cover or Tool.Terrain && _world3D && _terrain is not null;
-        if (!brushing || _tool != Tool.Terrain || _terrainBrush != TerrainBrush.Slope || !ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        if (_renderer is { } renderer)
+            renderer.Overlay = !brushing ? GroundOverlay.None
+                : _tool == Tool.Terrain ? _terrainBrush == TerrainBrush.Erase ? GroundOverlay.ShapedHeights : GroundOverlay.None
+                : _coverLayer == CoverLayer.Ground ? _coverPaint ? GroundOverlay.None : GroundOverlay.PaintedGround
+                : _coverPaint ? GroundOverlay.Vegetation : GroundOverlay.PaintedVegetation;
+        if (brushing)
+            BrushKeys();
+        var down = ImGui.IsMouseDown(ImGuiMouseButton.Left);
+        if (brushing && over && !_looking && _pointerGround is { } ground)
+            _brushAt = ToRoute(_terrain!.Source, ground.X, ground.Z);
+
+        if (_stroke is not null && (!down || !brushing))
+        {
+            if (brushing && Sloping && _slopeFrom is { } start && _brushAt is { } end)
+                Slope(_terrain!.Source, start, end);
+            EndStroke();
+        }
+
+        if (!brushing || !down)
             _slopeFrom = null;
-        if (!brushing || !over || _looking || _pointerGround is not { } ground)
+        if (!brushing || _brushAt is not { } at)
             return;
-        _brushAt = ToRoute(_terrain!.Source, ground.X, ground.Z);
-        if (_tool == Tool.Terrain && _terrainBrush == TerrainBrush.Slope && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
-            _slopeFrom = _brushAt;
+        var source = _terrain!.Source;
+        var alt = ImGui.IsKeyDown(ImGuiKey.LeftAlt) || ImGui.IsKeyDown(ImGuiKey.RightAlt);
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && _tool == Tool.Terrain && alt)
+        {
+            var (sx, sz) = FromRoute(source, at);
+            _sampledHeight = source.HeightAt(sx, sz);
+            return;
+        }
+
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && _stroke is null)
+        {
+            (_stroke, _strokeShaped) = (new BrushStroke(), false);
+            _strokeTiles.Clear();
+            var (x, z) = FromRoute(source, at);
+            _flattenTo = _sampledHeight ?? source.HeightAt(x, z);
+            if (Sloping)
+                _slopeFrom = at;
+        }
+
+        if (_stroke is null || !down || Sloping)
+            return;
+        var (bx, bz) = FromRoute(source, at);
+        var (radius, strength) = _tool == Tool.Cover ? (_coverSize * 0.5, _coverStrength) : (_terrainSize * 0.5, _terrainStrength);
+        // (How far it goes this frame at full strength: a stronger brush much faster, the same over a second whatever the frame rate.)
+        var rate = 1.0 - Math.Exp(-12.0 * strength * strength * ImGui.GetIO().DeltaTime);
+        if (_tool == Tool.Cover && _coverLayer == CoverLayer.Ground)
+            PaintGround(source, bx, bz, radius, rate);
+        else if (_tool == Tool.Cover)
+            PaintVegetation(source, bx, bz, radius, rate);
+        else
+            Shape(source, bx, bz, radius, rate);
+    }
+
+    /// [ and ] make the brush smaller and bigger (an eighth at a time), - and = weaker and stronger (5% at a time); held, they repeat.
+    /// Not while typing.
+    private void BrushKeys()
+    {
+        if (ImGui.GetIO().WantTextInput)
+            return;
+        ref var size = ref _tool == Tool.Cover ? ref _coverSize : ref _terrainSize;
+        ref var strength = ref _tool == Tool.Cover ? ref _coverStrength : ref _terrainStrength;
+        if (ImGui.IsKeyPressed(ImGuiKey.LeftBracket))
+            size = Math.Clamp(size / 1.125f, 2f, 200f);
+        if (ImGui.IsKeyPressed(ImGuiKey.RightBracket))
+            size = Math.Clamp(size * 1.125f, 2f, 200f);
+        if (ImGui.IsKeyPressed(ImGuiKey.Minus))
+            strength = Math.Clamp(MathF.Round((strength - 0.05f) * 20f) / 20f, 0f, 1f);
+        if (ImGui.IsKeyPressed(ImGuiKey.Equal))
+            strength = Math.Clamp(MathF.Round((strength + 0.05f) * 20f) / 20f, 0f, 1f);
+    }
+
+    /// The stroke done: kept to undo (if it changed anything), the tiles it touched saved, and what's drawn far worked out again if it
+    /// shaped the ground.
+    private void EndStroke()
+    {
+        var stroke = _stroke!;
+        _stroke = null;
+        stroke.Finish();
+        if (!stroke.Empty)
+            Keep(new EditStep(null, null, stroke));
+        foreach (var edits in _strokeTiles.Values)
+            TerrainSource.Edits.Save(edits);
+        if (_strokeShaped && _terrain is { } terrain)
+            terrain.Source.GroundEdited();
+        _strokeTiles.Clear();
+    }
+
+    /// How much of a brush works at a distance from its middle, over its radius (0 to 1): all of it over the inner half, easing out to
+    /// nothing at its edge.
+    private static double Falloff(double t)
+    {
+        if (t <= 0.5)
+            return 1.0;
+        var u = Math.Clamp((t - 0.5) / 0.5, 0.0, 1.0);
+        return 1.0 - u * u * (3.0 - 2.0 * u);
+    }
+
+    /// Less than this isn't worked at all: past the brush's edge.
+    private const double Faint = 1e-6;
+
+    /// The edits of the tile a cell's in (cells of a side a tile, east and south from the origin), and where in it; null if it isn't a
+    /// built tile. Told to the stroke, so the blocks it writes are kept.
+    private TileEdits? StrokeTile(TerrainSource source, int cx, int cz, int side, out int x, out int z)
+    {
+        var (i, k) = (TerrainSource.FloorDiv(cx, side), TerrainSource.FloorDiv(cz, side));
+        (x, z) = (cx - i * side, cz - k * side);
+        var id = new Tile(i, -k - 1);
+        if (!_strokeTiles.TryGetValue(id, out var edits))
+        {
+            if (!source.Built.Contains(id))
+                return null;
+            _strokeTiles[id] = edits = source.EditsOf(id);
+        }
+
+        _stroke!.On(edits);
+        return edits;
+    }
+
+    /// The ground painted round (x, z) (the world's metres): each 2 m cell pushed toward the material picked, by rate where the brush is
+    /// full (the other materials making way); erased, all of them taken back toward the land cover's own.
+    private void PaintGround(TerrainSource source, double x, double z, double radius, double rate)
+    {
+        var material = _coverPaint ? Array.IndexOf(GroundTextures.Materials, _groundMaterial) : -1;
+        if (_coverPaint && material < 0)
+            return;
+        const double Cell = TileEdits.GroundCell;
+        var rows = new Dictionary<TileEdits, (int Z0, int Z1)>();
+        for (var cz = (int)Math.Floor((z - radius) / Cell); cz <= (int)Math.Floor((z + radius) / Cell); cz++)
+            for (var cx = (int)Math.Floor((x - radius) / Cell); cx <= (int)Math.Floor((x + radius) / Cell); cx++)
+            {
+                var (dx, dz) = ((cx + 0.5) * Cell - x, (cz + 0.5) * Cell - z);
+                var w = rate * Falloff(Math.Sqrt(dx * dx + dz * dz) / radius);
+                if (w < Faint || StrokeTile(source, cx, cz, TileEdits.GroundCells, out var tx, out var tz) is not { } edits)
+                    continue;
+                if (!_coverPaint && edits.Ground.Get(tx, tz).Total == 0)
+                    continue;
+                ref var cell = ref edits.Ground.At(tx, tz, _stroke);
+                var others = 0;
+                for (var m = 0; m < GroundTextures.Count; m++)
+                    if (m != material)
+                    {
+                        cell[m] = (byte)(cell[m] - Dither(cell[m] * w));
+                        others += cell[m];
+                    }
+
+                if (material >= 0)
+                    cell[material] = (byte)Math.Min(255 - others, cell[material] + Dither((255 - cell[material]) * w));
+                rows[edits] = rows.TryGetValue(edits, out var r) ? (Math.Min(r.Z0, tz), Math.Max(r.Z1, tz)) : (tz, tz);
+            }
+
+        foreach (var (edits, (z0, z1)) in rows)
+            edits.Painted(z0, z1);
+        if (rows.Count > 0)
+            TerrainSource.Edits.PaintChanged();
+    }
+
+    /// What grows painted round (x, z), every 8 m: the kind picked grown thicker by rate (another kind painted there thinned out first,
+    /// then taken over); erased, painted vegetation thinned out, and where the land cover's own grows, nothing grows.
+    private void PaintVegetation(TerrainSource source, double x, double z, double radius, double rate)
+    {
+        var kind = (byte)(Array.IndexOf(TileEdits.VegetationKinds, _vegetationKind) + 1);
+        if (_coverPaint && kind == 0)
+            return;
+        const double Cell = TileEdits.VegetationCell;
+        const int Ratio = TileEdits.GroundCells / TileEdits.VegetationCells;
+        var rows = new Dictionary<TileEdits, (int Z0, int Z1)>();
+        for (var cz = (int)Math.Floor((z - radius) / Cell); cz <= (int)Math.Floor((z + radius) / Cell); cz++)
+            for (var cx = (int)Math.Floor((x - radius) / Cell); cx <= (int)Math.Floor((x + radius) / Cell); cx++)
+            {
+                var (dx, dz) = ((cx + 0.5) * Cell - x, (cz + 0.5) * Cell - z);
+                var w = rate * Falloff(Math.Sqrt(dx * dx + dz * dz) / radius);
+                if (w < Faint || StrokeTile(source, cx, cz, TileEdits.VegetationCells, out var tx, out var tz) is not { } edits)
+                    continue;
+                var was = edits.Vegetation.Get(tx, tz);
+                if (!_coverPaint && (was.Kind == TileEdits.NothingGrows || was.Kind != 0 && was.Density == 0))
+                    continue;
+                ref var cell = ref edits.Vegetation.At(tx, tz, _stroke);
+                // (The land cover's own taken out a cell at a time, as often as w says; a kind put in only once it'd grow at all.)
+                if (!_coverPaint)
+                {
+                    if (cell.Kind != 0)
+                        cell.Density = (byte)(cell.Density - Dither(cell.Density * w));
+                    else if (_dither.NextDouble() < w)
+                        (cell.Kind, cell.Density) = (TileEdits.NothingGrows, 0);
+                }
+                else if (cell.Kind == kind)
+                    cell.Density = (byte)(cell.Density + Dither((255 - cell.Density) * w));
+                else if (cell.Kind is not 0 and not TileEdits.NothingGrows && cell.Density > 0)
+                    cell.Density = (byte)(cell.Density - Dither(cell.Density * w));
+                else if (Dither(255 * w) is var grown and > 0)
+                    (cell.Kind, cell.Density) = (kind, (byte)grown);
+                rows[edits] = rows.TryGetValue(edits, out var r) ? (Math.Min(r.Z0, tz), Math.Max(r.Z1, tz)) : (tz, tz);
+            }
+
+        foreach (var (edits, (z0, z1)) in rows)
+            edits.Painted(z0 * Ratio, z1 * Ratio + Ratio - 1);
+        if (rows.Count > 0)
+            TerrainSource.Edits.PaintChanged();
+    }
+
+    /// The heights shaped round (x, z), every metre, as the brush picked does: flattened toward the height the stroke started at,
+    /// smoothed toward the ground round each (over 2 m either way), or erased back toward the ground as it was downloaded.
+    private void Shape(TerrainSource source, double x, double z, double radius, double rate)
+    {
+        var (gx0, gz0) = ((int)Math.Floor(x - radius), (int)Math.Floor(z - radius));
+        var (gx1, gz1) = ((int)Math.Ceiling(x + radius), (int)Math.Ceiling(z + radius));
+        // (The ground as it is first, a margin round it for smoothing, so what's shaped this frame doesn't feed into its neighbours.)
+        const int Margin = 2;
+        var side = gx1 - gx0 + 1 + Margin * 2;
+        var heights = new float[side * (gz1 - gz0 + 1 + Margin * 2)];
+        for (var j = 0; j < heights.Length / side; j++)
+            for (var i = 0; i < side; i++)
+                heights[j * side + i] = source.TryHeight(gx0 - Margin + i, gz0 - Margin + j, out var h) ? h : float.NaN;
+
+        float Height(int gx, int gz) => heights[(gz - gz0 + Margin) * side + gx - gx0 + Margin];
+        for (var gz = gz0; gz <= gz1; gz++)
+            for (var gx = gx0; gx <= gx1; gx++)
+            {
+                var w = rate * Falloff(Math.Sqrt((gx - x) * (gx - x) + (gz - z) * (gz - z)) / radius);
+                var here = Height(gx, gz);
+                if (w < Faint || float.IsNaN(here))
+                    continue;
+                float? to = null;
+                if (_terrainBrush == TerrainBrush.Flatten)
+                    to = here + (_flattenTo - here) * (float)w;
+                else if (_terrainBrush == TerrainBrush.Smooth)
+                {
+                    var (sum, count) = (0f, 0);
+                    for (var j = -Margin; j <= Margin; j++)
+                        for (var i = -Margin; i <= Margin; i++)
+                            if (Height(gx + i, gz + j) is var h && !float.IsNaN(h))
+                                (sum, count) = (sum + h, count + 1);
+                    to = here + (sum / count - here) * (float)w;
+                }
+
+                ShapeSample(source, gx, gz, to, w);
+            }
+
+        Shaped(source, gx0, gz0, gx1, gz1);
+    }
+
+    /// The heights in the sample rectangle shaped: the patches over it built again, and the rows of the tiles' edits it covers packed
+    /// again (for the heatmap of what's shaped).
+    private void Shaped(TerrainSource source, int gx0, int gz0, int gx1, int gz1)
+    {
+        source.HeightsEdited(gx0 - 1, gz0 - 1, gx1 + 1, gz1 + 1);
+        _strokeShaped = true;
+        var q = source.Quads;
+        foreach (var (id, edits) in _strokeTiles)
+        {
+            var top = -(id.J + 1) * q;
+            var (z0, z1) = (Math.Max((gz0 - top) / 2, 0), Math.Min((gz1 - top) / 2, TileEdits.GroundCells - 1));
+            if (z0 <= z1)
+                edits.Painted(z0, z1);
+        }
+
+        TerrainSource.Edits.PaintChanged();
+    }
+
+    /// A slope laid from one place to another (the route's metres), once, as the button comes up: the ground within the brush of the
+    /// line between them taken toward an even grade from the height at the first to the height sampled (none sampled, the height at the
+    /// second), by the brush's strength.
+    private void Slope(TerrainSource source, (double X, double Z) start, (double X, double Z) end)
+    {
+        var (ax, az) = FromRoute(source, start);
+        var (bx, bz) = FromRoute(source, end);
+        var (ha, hb) = (source.HeightAt(ax, az), _sampledHeight ?? source.HeightAt(bx, bz));
+        var radius = _terrainSize * 0.5;
+        var (lx, lz) = (bx - ax, bz - az);
+        var length2 = Math.Max(lx * lx + lz * lz, 1e-6);
+        var (gx0, gz0) = ((int)Math.Floor(Math.Min(ax, bx) - radius), (int)Math.Floor(Math.Min(az, bz) - radius));
+        var (gx1, gz1) = ((int)Math.Ceiling(Math.Max(ax, bx) + radius), (int)Math.Ceiling(Math.Max(az, bz) + radius));
+        for (var gz = gz0; gz <= gz1; gz++)
+            for (var gx = gx0; gx <= gx1; gx++)
+            {
+                var t = Math.Clamp(((gx - ax) * lx + (gz - az) * lz) / length2, 0.0, 1.0);
+                var (dx, dz) = (gx - (ax + lx * t), gz - (az + lz * t));
+                var w = _terrainStrength * Falloff(Math.Sqrt(dx * dx + dz * dz) / radius);
+                if (w < Faint || !source.TryHeight(gx, gz, out var here))
+                    continue;
+                ShapeSample(source, gx, gz, here + (float)((ha + (hb - ha) * t - here) * w), w);
+            }
+
+        Shaped(source, gx0, gz0, gx1, gz1);
+    }
+
+    /// A height sample shaped: its mask taken up by w and its target set so the ground there comes out at the height given; or (no
+    /// height: erasing) its mask taken down by w. Written into every tile the sample's in (one on an edge two tiles share is in both).
+    private void ShapeSample(TerrainSource source, int gx, int gz, float? to, double w)
+    {
+        if (!source.TryBaseHeight(gx, gz, out var downloaded))
+            return;
+        var q = source.Quads;
+        var (i, k) = (TerrainSource.FloorDiv(gx, q), TerrainSource.FloorDiv(gz, q));
+        for (var di = 0; di <= (gx - i * q == 0 ? 1 : 0); di++)
+            for (var dk = 0; dk <= (gz - k * q == 0 ? 1 : 0); dk++)
+            {
+                var (ti, tk) = (i - di, k - dk);
+                var id = new Tile(ti, -tk - 1);
+                if (!_strokeTiles.TryGetValue(id, out var edits))
+                {
+                    if (!source.Built.Contains(id))
+                        continue;
+                    _strokeTiles[id] = edits = source.EditsOf(id);
+                }
+
+                var (sx, sz) = (gx - ti * q, gz - tk * q);
+                if (to is null && edits.Heights.Get(sx, sz).Mask == 0)
+                    continue;
+                _stroke!.On(edits);
+                ref var edit = ref edits.Heights.At(sx, sz, _stroke);
+                if (to is not { } height)
+                {
+                    edit.Mask = (byte)(edit.Mask - Dither(edit.Mask * w));
+                    continue;
+                }
+
+                edit.Mask = (byte)(edit.Mask + Dither((255 - edit.Mask) * w));
+                if (edit.Mask > 0)
+                    edit.Target = downloaded + (height - downloaded) * 255f / edit.Mask;
+            }
+    }
+
+    /// A stroke put back as it was before it (undoing) or after it (redoing): its tiles' paint and heights brought up to date, and saved.
+    private void PutStroke(BrushStroke stroke, bool after)
+    {
+        var source = _terrain?.Source;
+        var q = (int)Tiles.Size;
+        foreach (var (edits, grid, block) in stroke.Put(after))
+        {
+            var local = source is null ? (Tile?)null : new Tile(edits.Tile.I - source.Origin.I, edits.Tile.J - source.Origin.J);
+            if (source is not null)
+                source.EditsOf(local!.Value);
+            const int Block = EditGrid<GroundPaint>.Block;
+            if (grid == edits.Heights)
+            {
+                if (source is null)
+                    continue;
+                var (bx, bz) = (block % edits.Heights.Blocks * Block, block / edits.Heights.Blocks * Block);
+                var (x0, z0) = (local!.Value.I * q + bx, -(local.Value.J + 1) * q + bz);
+                source.HeightsEdited(x0 - 1, z0 - 1, x0 + Block + 1, z0 + Block + 1);
+                source.GroundEdited();
+                edits.Painted(bz / 2, Math.Min((bz + Block) / 2, TileEdits.GroundCells - 1));
+                TerrainSource.Edits.PaintChanged();
+            }
+            else
+            {
+                var ratio = grid == edits.Ground ? 1 : TileEdits.GroundCells / TileEdits.VegetationCells;
+                var blocks = grid == edits.Ground ? edits.Ground.Blocks : edits.Vegetation.Blocks;
+                var z0 = block / blocks * Block * ratio;
+                edits.Painted(z0, Math.Min(z0 + Block * ratio, TileEdits.GroundCells) - 1);
+                TerrainSource.Edits.PaintChanged();
+            }
+        }
+
+        foreach (var edits in stroke.Tiles)
+            TerrainSource.Edits.Save(edits);
     }
 
     /// The brush on the ground: a ring round the pointer as big as it is (green painting cover, red erasing it, white shaping the

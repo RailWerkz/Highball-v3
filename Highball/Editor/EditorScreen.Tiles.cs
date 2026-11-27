@@ -327,7 +327,7 @@ public sealed partial class EditorScreen
         ImGui.Dummy(new float2(width, thick));
     }
 
-    /// The downloaded data of the tiles selected sent to the Recycle Bin.
+    /// The downloaded data of the tiles selected sent to the Recycle Bin (the edits made over them with it).
     private void DeleteSelected()
     {
         foreach (var tile in _picked.Keys.Where(_downloaded.ContainsKey).ToList())
@@ -335,6 +335,7 @@ public sealed partial class EditorScreen
             try
             {
                 TileFiles.Delete(tile);
+                TerrainSource.Edits.Forget(tile);
                 _downloaded.Remove(tile);
                 _drawOrder = null;
             }
