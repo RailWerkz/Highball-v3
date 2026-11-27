@@ -581,6 +581,9 @@ public sealed class Terrain : IDisposable
     // --- Drawing. ---
 
     /// Draws the chosen patches in view. The pipeline is bound; push writes each patch's origin relative to the camera.
+    /// How many patches were chosen to draw this frame.
+    public int PatchesDrawn => _drawList.Count;
+
     public void Draw(CommandBuffer cmd, double cx, double cy, double cz, ViewCone view, Action<float3> push)
     {
         foreach (var (patch, indices, count) in _drawList)

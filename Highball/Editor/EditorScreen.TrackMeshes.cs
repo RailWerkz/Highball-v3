@@ -12,7 +12,7 @@ public sealed partial class EditorScreen
     /// The route tiles whose track is to be built again; those read already looked at; the batch being built.
     private readonly HashSet<Tile> _meshDue = [];
     private readonly HashSet<Tile> _meshLooked = [];
-    private Task<List<(Tile Tile, (TrackVertex[] Vertices, uint[] Indices, float Low, float High) Built)>>? _meshWork;
+    private Task<List<(Tile Tile, BuiltTrack Built)>>? _meshWork;
 
     /// The ballast all track's laid on, for now.
     private const string DefaultBallast = "LightDirt";

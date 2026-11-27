@@ -159,6 +159,13 @@ public sealed partial class EditorScreen : Screen
             DrawLayers();
         if (_showWireframe)
             DrawWireframeWindow();
+        RecordFrameTime();
+        if (_showFrameStats)
+            DrawFrameStatsWindow();
+        if (_showGpuTimings)
+            DrawGpuTimingsWindow();
+        if (_showSettings)
+            DrawSettingsWindow();
         PollDownload();
         if (_tool == Tool.Tiles)
             DrawTilesWindow();
@@ -197,6 +204,8 @@ public sealed partial class EditorScreen : Screen
         var height = ImGui.GetWindowSize().Y;
         if (ImGui.BeginMenu("File"))
         {
+            ImGui.MenuItem("Settings", "", ref _showSettings);
+            ImGui.Separator();
             if (ImGui.MenuItem("Exit editor", "Esc"))
                 Game.Instance.Pop();
             ImGui.EndMenu();
@@ -219,6 +228,8 @@ public sealed partial class EditorScreen : Screen
             ImGui.MenuItem("Compass", "", ref _showCompass);
             ImGui.Separator();
             ImGui.MenuItem("Wireframe", "", ref _showWireframe);
+            ImGui.MenuItem("Frame Statistics", "", ref _showFrameStats);
+            ImGui.MenuItem("GPU Timings", "", ref _showGpuTimings);
             ImGui.EndMenu();
         }
 

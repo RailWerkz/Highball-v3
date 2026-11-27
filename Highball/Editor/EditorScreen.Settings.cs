@@ -1,0 +1,93 @@
+using Brutal.ImGuiApi;
+using RailWerkz.Core.Settings;
+using RailWerkz.UI;
+using static RailWerkz.UI.Style;
+
+namespace Highball.Editor;
+
+/// File > Settings: the main menu's graphics settings, to change while working: how far the view reaches, the terrain's textures, the
+/// render resolution, and the picture's look (tonemapper, color grade, exposure). Each applies at once, as it does there, and is saved
+/// once a change is let go of.
+public sealed partial class EditorScreen
+{
+    private bool _showSettings, _settingsChanged;
+
+    private void DrawSettingsWindow()
+    {
+        var width = S(320f);
+        if (!BeginPanel("Settings", width, ref _showSettings))
+        {
+            ImGui.End();
+            return;
+        }
+
+        var s = Settings.Current;
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+
+        Section("Graphics");
+        var (mile, most) = ((float)Units.MetresPerMile, 25f * (float)Units.MetresPerMile);
+        var reach = s.ViewDistance;
+        Slider("##settingsview", "View distance", ref reach, mile, most, width, "", true, v => Units.Length(v));
+        if (reach != s.ViewDistance)
+            (s.ViewDistance, _settingsChanged) = (reach, true);
+
+        ImGui.TextColored(TextDim.Float4, "Terrain textures");
+        var sizes = World.GroundTextures.Sizes;
+        var cell = new float2((width - S(8f) * (sizes.Length - 1)) / sizes.Length, 0f);
+        for (var k = 0; k < sizes.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{World.GroundTextures.SizeName(sizes[k])}##settingstextures", s.TerrainTextures == sizes[k], cell, Accent) && s.TerrainTextures != sizes[k])
+                (s.TerrainTextures, _settingsChanged) = (sizes[k], true);
+        }
+
+        var scale = s.RenderScale;
+        Slider("##settingsscale", "Render resolution", ref scale, Screens.SettingsScreen.MinRenderScale, 1f, width, "", true, v => $"{v * 100f:0}%");
+        scale = MathF.Round(scale * 20f) / 20f;
+        if (scale != s.RenderScale)
+            (s.RenderScale, _settingsChanged) = (scale, true);
+
+        Section("Picture");
+        Pick("Tonemapper", "##settingstonemapper", World.Tonemapper.All.Select(t => (t.Id, t.Label)).ToArray(), s.Tonemapper, id => s.Tonemapper = id, width);
+        Pick("Color grade", "##settingsgrade", World.ColorGrade.All.Select(g => (g.Id, g.Label)).ToArray(), s.ColorGrade, id => s.ColorGrade = id, width);
+        var auto = s.AutoExposure;
+        Toggle("##settingsautoexposure", "Auto exposure", ref auto, width);
+        if (auto != s.AutoExposure)
+            (s.AutoExposure, _settingsChanged) = (auto, true);
+        var exposure = s.Exposure;
+        Slider("##settingsexposure", "Exposure", ref exposure, 0.1f, 4f, width, "0.00");
+        exposure = MathF.Round(exposure, 2);
+        if (exposure != s.Exposure)
+            (s.Exposure, _settingsChanged) = (exposure, true);
+
+        ImGui.PopStyleVar(2);
+        ImGui.End();
+
+        // (Saved once it's let go of, not on every frame of a drag.)
+        if (_settingsChanged && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        {
+            Settings.Save();
+            _settingsChanged = false;
+        }
+    }
+
+    /// One of a list chosen in a drop-down, by its label; set by its id.
+    private void Pick(string title, string id, (string Id, string Label)[] items, string current, Action<string> set, float width)
+    {
+        ImGui.TextColored(TextDim.Float4, title);
+        ImGui.SetNextItemWidth(width);
+        var shown = Array.Find(items, i => i.Id == current).Label ?? items[0].Label;
+        if (!ImGui.BeginCombo(id, shown))
+            return;
+        foreach (var (itemId, label) in items)
+            if (ImGui.Selectable(label, itemId == current) && itemId != current)
+            {
+                set(itemId);
+                _settingsChanged = true;
+            }
+
+        ImGui.EndCombo();
+    }
+}

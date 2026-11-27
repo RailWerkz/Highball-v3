@@ -47,8 +47,20 @@ const int RailHead = 4;
 const float BallastWidth = 1.51 / 0.254;
 const float Tile[5] = float[](BallastWidth, 1.0, 0.4, 0.5, 0.3);
 
-// How metallic each is: the rail's running surface bright steel, its sides and the plates rusted, the rest not at all.
+// Past TieReach (TrackMeshes.TieReach: kept the same) the ties are painted on the ballast instead of drawn: one by one where they're
+// still far enough apart on screen to tell (every TieSpacing along each segment from its start, where TrackMesh lays them), as their
+// average where they aren't; across its middle as far as their ends. Faded in over the last 20 m before it.
+const float TieReach = 300.0;
+const float TieSpacing = 0.495;
+const float TieHalfWidth = 0.1145;
+const float TieHalfLength = 1.2955;
+
+// How metallic each is: the rail's running surface bright steel, its sides and the plates rusted, the rest not at all. And how much of
+// its highlights show: the ballast and ties as the terrain's ground (terrain.frag's GroundSpecular: loose stone and weathered wood
+// are far bumpier than their maps), the steel all of them.
 const float Metallic[5] = float[](0.0, 0.0, 0.3, 0.3, 1.0);
+const float GroundSpecular = 0.25;
+const float Specular[5] = float[](GroundSpecular, GroundSpecular, 1.0, 1.0, 1.0);
 
 // A variant (a layer of an array of n) from the piece's number.
 float layerOf(float seed, int n)
@@ -123,11 +135,24 @@ void main()
     t *= scale;
     b *= scale;
 
+    float alongPixel = max(fwidth(vUv.x), 1e-4);
+    float acrossPixel = max(fwidth(vUv.y), 1e-4);
     vec3 at = vec3(uv, layerOf(seed, layers(category)));
     vec3 albedo;
     vec2 normal;
     vec2 surface;
     readMaps(category, at, duv1, duv2, albedo, normal, surface);
+    float painted = category == Ballast ? smoothstep(TieReach - 20.0, TieReach, dist) : 0.0;
+    if (painted > 0.0)
+    {
+        float apart = abs(fract(vUv.x / TieSpacing) - 0.5) * TieSpacing;
+        float oneByOne = clamp((TieHalfWidth - apart) / alongPixel + 0.5, 0.0, 1.0);
+        float ties = mix(oneByOne, TieHalfWidth * 2.0 / TieSpacing, smoothstep(0.25, 0.5, alongPixel / TieSpacing));
+        float band = clamp((TieHalfLength - abs(vUv.y)) / acrossPixel + 0.5, 0.0, 1.0);
+        float k = ties * band * painted;
+        albedo = mix(albedo, textureLod(sleeperAlbedo, vec3(0.5, 0.5, 0.0), 16.0).rgb, k);
+        normal = mix(normal, vec2(0.5), k);
+    }
     // (The normal maps' green points up their images, against the way v runs here.)
     vec2 xy = normal * 2.0 - 1.0;
     vec3 tangentNormal = vec3(xy.x, -xy.y, sqrt(max(1.0 - dot(xy, xy), 0.0)));
@@ -140,7 +165,7 @@ void main()
     s.normal = surfaceNormal;
     s.view = -view;
     s.occlusion = surface.x;
-    s.specular = 1.0;
+    s.specular = Specular[category];
 
     vec3 sun = pc.sun.xyz;
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun);

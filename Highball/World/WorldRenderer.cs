@@ -64,7 +64,7 @@ public sealed class WorldRenderer : IDisposable
     private readonly TrackGuides _guides = new();
     private readonly TrackTextures _trackTextures = new();
     private VkPipelineLayout _trackLayout;
-    private VkPipeline _guide, _track, _terrainWire, _trackWire;
+    private VkPipeline _guide, _track, _ties, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
     public TrackMeshes Track { get; } = new();
@@ -108,6 +108,7 @@ public sealed class WorldRenderer : IDisposable
         using var guideFrag = Shader.Load("guide.frag");
         using var trackVert = Shader.Load("track.vert");
         using var trackFrag = Shader.Load("track.frag");
+        using var tieVert = Shader.Load("tie.vert");
         using var wireFrag = Shader.Load("wire.frag");
 
         // Drawn after what's solid, at the far plane against its depth: only where nothing else is, so it isn't worked out for
@@ -138,6 +139,18 @@ public sealed class WorldRenderer : IDisposable
             Vertex = trackVert, Fragment = wireFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             Cull = VkCullModeFlags.None, DepthWrite = false, Wireframe = true, DepthBiasConstant = 4f, DepthBiasSlope = 2f,
         });
+        // The ties: one model drawn for each tie, its place and turn from its instance.
+        _ties = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = tieVert, Fragment = trackFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            InstanceAttributes = TieInstance.Layout, InstanceStride = Marshal.SizeOf<TieInstance>(),
+        });
+        _tiesWire = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = tieVert, Fragment = wireFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            InstanceAttributes = TieInstance.Layout, InstanceStride = Marshal.SizeOf<TieInstance>(),
+            Cull = VkCullModeFlags.None, DepthWrite = false, Wireframe = true, DepthBiasConstant = 4f, DepthBiasSlope = 2f,
+        });
     }
 
     private void DestroyWorldPipelines()
@@ -148,6 +161,8 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_track, default);
         Pipelines.Destroy(_terrainWire, default);
         Pipelines.Destroy(_trackWire, default);
+        Pipelines.Destroy(_ties, default);
+        Pipelines.Destroy(_tiesWire, default);
     }
 
     private TerrainSource? _groundLightSource;
@@ -183,10 +198,14 @@ public sealed class WorldRenderer : IDisposable
         UpdateGroundLight(terrain.Source, camera);
         _horizon.Update(terrain.Source, terrain.Source.GroundVersion, camera.X, camera.Z);
         _shadows.UseHorizon(_horizon);
+        var span = GpuTimers.Begin(cmd, "Shadows");
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
+        GpuTimers.End(cmd, span);
 
         // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
+        span = GpuTimers.Begin(cmd, "Land cover copies");
         _cover.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z));
+        GpuTimers.End(cmd, span);
         _motion.BeginFrame(cmd, _target);
         _target.Begin(cmd, new float4(0f, 0f, 0f, 1f));
 
@@ -201,11 +220,13 @@ public sealed class WorldRenderer : IDisposable
             _shadows.Bind(cmd, _terrainLayout);
             ground.Bind(cmd, _terrainLayout);
             _cover.Bind(cmd, _terrainLayout);
+            span = GpuTimers.Begin(cmd, "Terrain");
             terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
             {
                 push.Offset = new float4(offset, 0f);
                 cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
             });
+            GpuTimers.End(cmd, span);
 
             if (WireTerrain)
             {
@@ -231,11 +252,19 @@ public sealed class WorldRenderer : IDisposable
                     cmd.PushConstants(_trackLayout, Stages, ByteSize.Zero, push);
                 }
 
+                span = GpuTimers.Begin(cmd, "Ballast and rails");
                 Track.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                GpuTimers.End(cmd, span);
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _ties);
+                span = GpuTimers.Begin(cmd, "Ties");
+                Track.DrawTies(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                GpuTimers.End(cmd, span);
                 if (WireTrack)
                 {
                     cmd.BindPipeline(VkPipelineBindPoint.Graphics, _trackWire);
                     Track.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                    cmd.BindPipeline(VkPipelineBindPoint.Graphics, _tiesWire);
+                    Track.DrawTies(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
                 }
 
                 // (The ground's own bound back for the guides drawn over it.)
@@ -250,11 +279,13 @@ public sealed class WorldRenderer : IDisposable
             {
                 _guides.Update(terrain.Source);
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _guide);
+                span = GpuTimers.Begin(cmd, "Guides");
                 _guides.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
                 {
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
                 });
+                GpuTimers.End(cmd, span);
             }
         }
 
@@ -270,11 +301,15 @@ public sealed class WorldRenderer : IDisposable
         cmd.BindPipeline(VkPipelineBindPoint.Graphics, _sky);
         Sky.Bind(cmd, _layout);
         cmd.PushConstants(_layout, Stages, ByteSize.Zero, sky);
+        span = GpuTimers.Begin(cmd, "Sky");
         cmd.Draw(3, 1, 0, 0);
+        GpuTimers.End(cmd, span);
 
         _target.End(cmd);
+        span = GpuTimers.Begin(cmd, "Post-processing");
         _motion.Record(cmd);
         _post.Draw(cmd, _target, output, _motion.Image!, camera, aspect, Sky);
+        GpuTimers.End(cmd, span);
     }
 
     /// The land cover's colour round the camera, for what lights things from beneath. It changes slowly, so only every so often as

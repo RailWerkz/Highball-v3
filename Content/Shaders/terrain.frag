@@ -101,7 +101,8 @@ bool splatAt(ivec2 c, out vec4 cover, out vec4 materials)
     return true;
 }
 
-// The ground's colour and textures at a place (world metres: x east, z south), blended between the four cells round it.
+// The ground's colour and textures at a place (world metres: x east, z south), blended between the four cells round it. Where the
+// four are in one tile (all but a cell's width along its edges) its slot's looked up once and the four read from it straight.
 void groundAt(vec2 p, out vec4 cover, out vec4 materials)
 {
     vec2 q = p / SplatCell - 0.5;
@@ -110,6 +111,28 @@ void groundAt(vec2 p, out vec4 cover, out vec4 materials)
     cover = vec4(0.0);
     materials = vec4(0.0);
     float total = 0.0;
+    ivec2 inTile = c - ivec2(floor(vec2(c) / float(SplatCells))) * SplatCells;
+    if (inTile.x < SplatCells - 1 && inTile.y < SplatCells - 1)
+    {
+        ivec2 l;
+        uint layer = windowWord(c, SplatCells, l) & 0xFFFFu;
+        if (layer != 0u)
+        {
+            uint base = (layer - 1u) * uint(SplatCells * SplatCells);
+            for (int k = 0; k < 4; k++)
+            {
+                ivec2 o = ivec2(k & 1, k >> 1);
+                uint at = (base + uint((l.y + o.y) * SplatCells + l.x + o.x)) * 2u;
+                vec4 cc = unpackUnorm4x8(coverCell[at]);
+                cc.rgb *= cc.rgb;
+                float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+                cover += cc * w;
+                materials += unpackUnorm4x8(coverCell[at + 1u]) * w;
+            }
+            return;
+        }
+    }
+
     for (int k = 0; k < 4; k++)
     {
         ivec2 o = ivec2(k & 1, k >> 1);
@@ -282,25 +305,37 @@ vec2 turned(vec2 cs, vec2 v)
     return vec2(cs.x * v.x - cs.y * v.y, cs.y * v.x + cs.x * v.y);
 }
 
+// A corner weighing less than this isn't read (the rest scaled up to make up for it): the sharpened blend puts most pixels all but
+// wholly on one corner, and a plain lattice place is one corner alone.
+const float HexSkip = 0.02;
+
 vec4 hexRead(sampler2DArray map, int layer, Hex h)
 {
     vec4 sum = vec4(0.0);
+    float total = 0.0;
     for (int i = 0; i < 3; i++)
-        sum += textureGrad(map, vec3(h.uv[i], layer), turned(h.turn[i], h.dx), turned(h.turn[i], h.dy)) * h.w[i];
-    return sum;
+        if (h.w[i] > HexSkip)
+        {
+            sum += textureGrad(map, vec3(h.uv[i], layer), turned(h.turn[i], h.dx), turned(h.turn[i], h.dy)) * h.w[i];
+            total += h.w[i];
+        }
+    return sum / total;
 }
 
 // A normal map's xy, each read turned back into the ground's own frame.
 vec2 hexRelief(int layer, Hex h)
 {
     vec2 sum = vec2(0.0);
+    float total = 0.0;
     for (int i = 0; i < 3; i++)
-    {
-        vec2 n = textureGrad(normalMaps, vec3(h.uv[i], layer), turned(h.turn[i], h.dx), turned(h.turn[i], h.dy)).rg * 2.0 - 1.0;
-        vec2 cs = h.turn[i];
-        sum += vec2(cs.x * n.x + cs.y * n.y, -cs.y * n.x + cs.x * n.y) * h.w[i];
-    }
-    return sum;
+        if (h.w[i] > HexSkip)
+        {
+            vec2 n = textureGrad(normalMaps, vec3(h.uv[i], layer), turned(h.turn[i], h.dx), turned(h.turn[i], h.dy)).rg * 2.0 - 1.0;
+            vec2 cs = h.turn[i];
+            sum += vec2(cs.x * n.x + cs.y * n.y, -cs.y * n.x + cs.x * n.y) * h.w[i];
+            total += h.w[i];
+        }
+    return sum / total;
 }
 
 // A map's near read: hex-tiled while that scale is worth reading at all, plain past it (where a pixel spans so much of a repeat
@@ -383,16 +418,35 @@ void cliffAt(vec3 n, vec3 wx, float pixel, out vec3 grainy, out vec3 normal, out
 {
     vec3 blend = pow(abs(n), vec3(4.0));
     blend /= blend.x + blend.y + blend.z;
-    grainy = detail2(Cliff, wx.zy, CliffTile, pixel) * blend.x + detail2(Cliff, wx.xz, CliffTile, pixel) * blend.y
-        + detail2(Cliff, wx.xy, CliffTile, pixel) * blend.z;
+    // (A side it's seen from by less than this isn't read: the fourth power puts nearly all of a slope on one side or two.)
+    blend *= step(vec3(0.03), blend);
+    blend /= blend.x + blend.y + blend.z;
+    grainy = vec3(0.0);
+    normal = vec3(0.0);
+    finish = vec2(0.0);
     // Gentler than the ground's: on a slope the relief tilts faces right away from the sun.
-    vec2 rx = relief2(Cliff, wx.zy, CliffTile, pixel) * 0.6;
-    vec2 ry = relief2(Cliff, wx.xz, CliffTile, pixel) * 0.6;
-    vec2 rz = relief2(Cliff, wx.xy, CliffTile, pixel) * 0.6;
-    normal = normalize(vec3(n.x, rx.y + n.y, rx.x + n.z) * blend.x + vec3(ry.x + n.x, n.y, ry.y + n.z) * blend.y
-        + vec3(rz.x + n.x, rz.y + n.y, n.z) * blend.z);
-    finish = texture(surfaceMaps, vec3(wx.zy / CliffTile, Cliff)).rg * blend.x + texture(surfaceMaps, vec3(wx.xz / CliffTile, Cliff)).rg * blend.y
-        + texture(surfaceMaps, vec3(wx.xy / CliffTile, Cliff)).rg * blend.z;
+    if (blend.x > 0.0)
+    {
+        vec2 r = relief2(Cliff, wx.zy, CliffTile, pixel) * 0.6;
+        grainy += detail2(Cliff, wx.zy, CliffTile, pixel) * blend.x;
+        normal += vec3(n.x, r.y + n.y, r.x + n.z) * blend.x;
+        finish += texture(surfaceMaps, vec3(wx.zy / CliffTile, Cliff)).rg * blend.x;
+    }
+    if (blend.y > 0.0)
+    {
+        vec2 r = relief2(Cliff, wx.xz, CliffTile, pixel) * 0.6;
+        grainy += detail2(Cliff, wx.xz, CliffTile, pixel) * blend.y;
+        normal += vec3(r.x + n.x, n.y, r.y + n.z) * blend.y;
+        finish += texture(surfaceMaps, vec3(wx.xz / CliffTile, Cliff)).rg * blend.y;
+    }
+    if (blend.z > 0.0)
+    {
+        vec2 r = relief2(Cliff, wx.xy, CliffTile, pixel) * 0.6;
+        grainy += detail2(Cliff, wx.xy, CliffTile, pixel) * blend.z;
+        normal += vec3(r.x + n.x, r.y + n.y, n.z) * blend.z;
+        finish += texture(surfaceMaps, vec3(wx.xy / CliffTile, Cliff)).rg * blend.z;
+    }
+    normal = normalize(normal);
 }
 
 // The editor's heatmaps (TerrainCover's GroundOverlay): how thick vegetation is, or where it's been edited.
@@ -435,12 +489,22 @@ void main()
     groundAt(world.xz, vCover, vMaterials);
 
     // What's edited here (grass, dirt, cliff and bare in pa; sand, the vegetation painted and how thick, the heights shaped in pe),
-    // and how much of it is painted, all told.
-    vec4 pa, pe;
-    float painted = min(paintAt(world.xz, pa, pe), 1.0);
+    // and how much of it is painted, all told. Read only where any can be: where this tile has edits, or near its edge (where a
+    // neighbour's can reach); most of the ground has none.
+    vec4 pa = vec4(0.0), pe = vec4(0.0);
+    float painted = 0.0;
+    vec2 inTile = fract(world.xz / TileSize) * TileSize;
+    ivec2 cellInTile;
+    bool anyEdits = (windowWord(ivec2(floor(world.xz / PaintCell)), PaintCells, cellInTile) >> 16) != 0u
+        || min(min(inTile.x, inTile.y), min(TileSize - inTile.x, TileSize - inTile.y)) < 8.0;
+    if (anyEdits)
+        painted = min(paintAt(world.xz, pa, pe), 1.0);
     float pb = pe.x;
 
-    // The vegetation blended over its own 8 m cells, not the 2 m ones it's packed in, so its edges are soft.
+    // The vegetation blended over its own 8 m cells, not the 2 m ones it's packed in, so its edges are soft: only for the heatmaps
+    // that show it (nothing else draws it yet).
+    uint overlay = coverTile[2];
+    if (anyEdits && (overlay == OverlayVegetation || overlay == OverlayPaintedVegetation))
     {
         vec2 q = world.xz / 8.0 - 0.5;
         ivec2 c = ivec2(floor(q));
@@ -467,9 +531,12 @@ void main()
     vec2 wrap = pc.camera.xz - pc.texOrigin.xz;
     vec2 tdx = dFdx(tex);
     vec2 tdy = dFdy(tex);
-    bool grassHex = (m.x > Unused || pa.x > Unused) && worth(GrassTile, pixel) > 0.0;
-    bool earthHex = (m.y > Unused || pa.y > Unused) && worth(EarthTile, pixel) > 0.0;
-    bool desertHex = (m.y > Unused || pa.w > Unused) && worth(DesertTile, pixel) > 0.0;
+    // (Hex-tiled only where a material's a real share of the pixel: one that's only a little of it shows no repeat to hide, and is
+    // read plainly, once. Where two meet half and half both are.)
+    const float HexShare = 0.3;
+    bool grassHex = max(m.x, pa.x) > HexShare && worth(GrassTile, pixel) > 0.0;
+    bool earthHex = max(m.y, pa.y) > HexShare && worth(EarthTile, pixel) > 0.0;
+    bool desertHex = max(m.y, pa.w) > HexShare && worth(DesertTile, pixel) > 0.0;
     Hex gh = hexPlain(tex / GrassTile, tdx / GrassTile, tdy / GrassTile);
     Hex eh = hexPlain(tex / EarthTile, tdx / EarthTile, tdy / EarthTile);
     Hex dh = hexPlain(tex / DesertTile, tdx / DesertTile, tdy / DesertTile);
@@ -631,7 +698,6 @@ void main()
     color = applyFog(color, view, dist, pc.camera.y, sun);
 
     // The editor's heatmaps: how thick what grows is (painted, or where nothing's painted the land cover's own), or how much is edited.
-    uint overlay = coverTile[2];
     if (overlay != 0u)
     {
         float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));

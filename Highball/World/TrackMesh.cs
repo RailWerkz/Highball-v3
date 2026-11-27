@@ -1,4 +1,8 @@
 using System.Runtime.InteropServices;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+using RailWerkz.Core.IO;
+using RailWerkz.Core.Logging;
 using RailWerkz.Vulkan;
 
 namespace Highball.World;
@@ -8,13 +12,28 @@ public struct TrackVertex(float3 position, float3 normal, float2 uv, float2 mate
 {
     public float3 Position = position;
     public float3 Normal = normal;
-    /// Where on its texture, in metres (track.frag scales them for each category).
+    /// Where on its texture, in metres (track.frag scales them for each category); a model's, its own.
     public float2 Uv = uv;
-    /// Its category (TrackTextures.Categories' index) and a number from 0 to 1 that picks its variant.
+    /// Its category (TrackTextures.Categories' index) and a number from 0 to 1 that picks its variant (a tie's from its instance).
     public float2 Material = material;
 
     public static readonly VertexAttribute[] Layout = [new(0, 3, 0), new(1, 3, 12), new(2, 2, 24), new(3, 2, 32)];
 }
+
+/// One tie where it lies (tie.vert): the middle of its top (metres from its tile's south-west corner), the number that picks its wood,
+/// and the way the track runs there (flat, a unit vector: x east, z south).
+[StructLayout(LayoutKind.Sequential)]
+public struct TieInstance(float3 top, float seed, float2 direction)
+{
+    public float4 TopSeed = new(top.X, top.Y, top.Z, seed);
+    public float2 Direction = direction;
+
+    public static readonly VertexAttribute[] Layout = [new(4, 4, 0), new(5, 2, 16)];
+}
+
+/// A tile's track: its ballast and rails (vertices, indices, lowest and highest point), and its ties, a cell of the tile at a time
+/// (Cells: where each cell's ties start in Ties, how many, and the box round them).
+public sealed record BuiltTrack(TrackVertex[] Vertices, uint[] Indices, float Low, float High, TieInstance[] Ties, (int First, int Count, float3 Min, float3 Max)[] Cells);
 
 /// The track's 3D shape, a tile at a time, built from its segments (each a Trackbed.Piece: its shape and the heights at its ends, which
 /// are its formation's): North American standard track, 136 lb rail on 7 x 9 in by 8 ft 6 in wood ties every 19.5 in, on tie plates,
@@ -23,19 +42,28 @@ public struct TrackVertex(float3 position, float3 normal, float2 uv, float2 mate
 /// end to end; a curve's go in pieces about 2 m long. Positions in metres from the tile's south-west corner (x east, z south), y up.
 /// The ballast's texture is a trackbed's, laid along the track and across it by how far from the centreline a place is (one repeat,
 /// centred on it, so its dark middle lies between the rails and its rusted bands under them).
+///
+/// The ties aren't built here, only where each lies (TieInstance): every TieSpacing along each segment from its start, so the ballast's
+/// painted ties far off (track.frag) fall where they are. They're drawn as copies of one tie with its two plates (Assembly, from
+/// Content/Meshes/Track), grouped by CellSize cells so only those near the camera are drawn at all.
 public static class TrackMesh
 {
     private enum Category { Ballast, Sleepers, BasePlate, RailBase, RailHead }
 
     // The track's dimensions, metres, across from its centreline and up from its formation.
-    private const float BallastUnder = 0.305f, TieDepth = 0.178f, TieLength = 2.591f, TieWidth = 0.229f, TieSpacing = 0.495f;
-    private const float PlateDepth = 0.019f, PlateAcross = 0.356f, PlateAlong = 0.191f;
-    private const float Crib = BallastUnder + TieDepth - 0.025f, Shoulder = TieLength * 0.5f + 0.305f;
+    private const float BallastUnder = 0.305f, TieDepth = 0.178f, TieSpacing = 0.495f;
+
+    /// How high the plate model's rail seat is over its base (the flat between its shoulders, plate.glb's).
+    private const float PlateSeat = 0.016f;
+    private const float TieLength = 2.591f, Crib = BallastUnder + TieDepth - 0.025f, Shoulder = TieLength * 0.5f + 0.305f;
     private const float RailHeight = 0.1857f, HeadWidth = 0.0746f, Gauge = 1.435f;
     private const float RailCentre = (Gauge + HeadWidth) * 0.5f;
-    private const float TieTop = BallastUnder + TieDepth, RailFoot = TieTop + PlateDepth;
+    private const float TieTop = BallastUnder + TieDepth, RailFoot = TieTop + PlateSeat;
 
-    /// The ballast across, right to left over its top (counter-clockwise: outward is to the left of each edge as it goes).
+    /// How big a cell of a tile's ties is (metres a side).
+    public const float CellSize = 128f;
+
+    /// The ballast across, right to left over its top (counter-clockwise: outward is to the right of each edge as it goes).
     private static readonly float2[] BallastProfile =
         [new(Shoulder + Crib * 2f, 0f), new(Shoulder, Crib), new(-Shoulder, Crib), new(-Shoulder - Crib * 2f, 0f)];
 
@@ -50,11 +78,12 @@ public static class TrackMesh
 
     private static bool HeadEdge(int k) => k is 6 or 7 or 8;
 
-    /// A tile's track built (route tile; its pieces of track): its vertices and indices, and its lowest and highest point.
-    public static (TrackVertex[] Vertices, uint[] Indices, float Low, float High) Build(Tile tile, List<Trackbed.Piece> pieces, float ballastSeed)
+    /// A tile's track built (route tile; its pieces of track; the number that picks the ballast's variant).
+    public static BuiltTrack Build(Tile tile, List<Trackbed.Piece> pieces, float ballastSeed)
     {
         var vertices = new List<TrackVertex>();
         var indices = new List<uint>();
+        var ties = new List<TieInstance>();
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         for (var p = 0; p < pieces.Count; p++)
         {
@@ -65,34 +94,82 @@ public static class TrackMesh
             var rings = part.Curve ? Math.Max(2, (int)Math.Ceiling(length / 2.0) + 1) : 2;
             var frames = new (float3 Centre, float3 Side, float Along)[rings];
             for (var r = 0; r < rings; r++)
-            {
-                var t = r / (double)(rings - 1);
-                frames[r] = Frame(part, t, y0, y1, x0, z0, length);
-            }
+                frames[r] = Frame(part, r / (double)(rings - 1), y0, y1, x0, z0, length);
 
             var seed = Hash(p * 7919 + 17);
             Extrude(vertices, indices, frames, BallastProfile, 0f, 0f, false, true, _ => Category.Ballast, ballastSeed);
             foreach (var side in (ReadOnlySpan<float>)[-RailCentre, RailCentre])
                 Extrude(vertices, indices, frames, RailProfile, side, RailFoot, true, false, k => HeadEdge(k) ? Category.RailHead : Category.RailBase, seed);
 
-            // (Ties evenly along it, as near 19.5 in apart as fit; a plate under each rail on each.)
-            var ties = Math.Max(1, (int)Math.Round(length / TieSpacing));
-            for (var k = 0; k < ties; k++)
+            for (var k = 0; (k + 0.5) * TieSpacing < length; k++)
             {
-                var (centre, sideways, _) = Frame(part, (k + 0.5) / ties, y0, y1, x0, z0, length);
-                var tieSeed = Hash(p * 104729 + k * 31 + 7);
-                var along = new float3(sideways.Z, 0f, -sideways.X);
-                Box(vertices, indices, centre, sideways, along, -TieLength * 0.5f, TieLength * 0.5f, BallastUnder, TieTop, TieWidth, Category.Sleepers, tieSeed);
-                foreach (var side in (ReadOnlySpan<float>)[-RailCentre, RailCentre])
-                    Box(vertices, indices, centre, sideways, along, side - PlateAcross * 0.5f, side + PlateAcross * 0.5f, TieTop, RailFoot, PlateAlong,
-                        Category.BasePlate, tieSeed);
+                var t = (k + 0.5) * TieSpacing / length;
+                var (centre, _, _) = Frame(part, t, y0, y1, x0, z0, length);
+                var (dx, dz) = part.DirectionAt(t);
+                ties.Add(new TieInstance(centre + new float3(0f, TieTop, 0f), Hash(p * 104729 + k * 31 + 7), new float2((float)dx, (float)dz)));
             }
         }
 
         var (low, high) = (float.MaxValue, float.MinValue);
         foreach (var v in vertices)
             (low, high) = (MathF.Min(low, v.Position.Y), MathF.Max(high, v.Position.Y));
-        return ([.. vertices], [.. indices], vertices.Count > 0 ? low : 0f, vertices.Count > 0 ? high : 0f);
+        var (sorted, cells) = Cells(ties);
+        return new BuiltTrack([.. vertices], [.. indices], vertices.Count > 0 ? low : 0f, vertices.Count > 0 ? high : 0f, sorted, cells);
+    }
+
+    /// Ties sorted by the cell they're in, and each cell's run of them and the box round them (a tie's reach past its middle allowed).
+    private static (TieInstance[] Sorted, (int First, int Count, float3 Min, float3 Max)[] Cells) Cells(List<TieInstance> ties)
+    {
+        static (int, int) CellOf(TieInstance t) => ((int)MathF.Floor(t.TopSeed.X / CellSize), (int)MathF.Floor(t.TopSeed.Z / CellSize));
+        var sorted = ties.OrderBy(t => CellOf(t)).ToArray();
+        var cells = new List<(int, int, float3, float3)>();
+        var reach = new float3(TieLength * 0.5f, TieDepth, TieLength * 0.5f);
+        for (var start = 0; start < sorted.Length;)
+        {
+            var cell = CellOf(sorted[start]);
+            var end = start;
+            var (min, max) = (new float3(float.MaxValue), new float3(float.MinValue));
+            for (; end < sorted.Length && CellOf(sorted[end]) == cell; end++)
+            {
+                var at = new float3(sorted[end].TopSeed.X, sorted[end].TopSeed.Y, sorted[end].TopSeed.Z);
+                (min, max) = (Min(min, at), Max(max, at));
+            }
+
+            cells.Add((start, end - start, min - reach, max + reach));
+            start = end;
+        }
+
+        return (sorted, [.. cells]);
+    }
+
+    private static float3 Min(float3 a, float3 b) => new(MathF.Min(a.X, b.X), MathF.Min(a.Y, b.Y), MathF.Min(a.Z, b.Z));
+    private static float3 Max(float3 a, float3 b) => new(MathF.Max(a.X, b.X), MathF.Max(a.Y, b.Y), MathF.Max(a.Z, b.Z));
+
+    /// The mesh every tie's drawn with: a tie model (across x, along z; lowered so its top is at its origin, where the instance puts the
+    /// tie's top) and, near, its two plates on that top under the rails (the plate model, its base at its origin, its seat centred). The
+    /// tie's ground Sleepers, the plates' BasePlate; their variant from the instance.
+    public static (TrackVertex[] Vertices, uint[] Indices) Assembly(string tie, string? plate)
+    {
+        var vertices = new List<TrackVertex>();
+        var indices = new List<uint>();
+        void Add(ModelFile.Shape shape, float3 move, Category category)
+        {
+            var first = (uint)vertices.Count;
+            for (var k = 0; k < shape.Positions.Length; k++)
+                vertices.Add(new TrackVertex(shape.Positions[k] + move, shape.Normals[k], shape.Uvs[k], new float2((float)category, 0f)));
+            indices.AddRange(shape.Indices.Select(i => first + i));
+        }
+
+        var tieShape = ModelFile.Read(tie);
+        Add(tieShape, new float3(0f, -tieShape.Positions.Max(p => p.Y), 0f), Category.Sleepers);
+        if (plate is not null)
+        {
+            var plates = ModelFile.Read(plate);
+            Add(plates, new float3(-RailCentre, 0f, 0f), Category.BasePlate);
+            Add(plates, new float3(RailCentre, 0f, 0f), Category.BasePlate);
+        }
+
+        return ([.. vertices], [.. indices]);
     }
 
     /// Where a share t of the way along a part is (from the tile's corner, at its formation's height there), which way's to its right
@@ -105,8 +182,8 @@ public static class TrackMesh
     }
 
     /// A profile drawn along the frames, so far to the side and so far up: each edge of it its own strip (flat across, so its corners
-    /// stay sharp), outward to its left; a closed profile's last edge back to its first too, except its bottom (its first edge: what it
-    /// stands on). Texture along in metres along the part, and across in metres round the profile (or, flat, how far to the side).
+    /// stay sharp); a closed profile's last edge back to its first too, except its bottom (its first edge: what it stands on). Texture
+    /// along in metres along the part, and across in metres round the profile (or, flat, how far to the side).
     private static void Extrude(List<TrackVertex> vertices, List<uint> indices, (float3 Centre, float3 Side, float Along)[] frames, float2[] profile,
         float offset, float lift, bool closed, bool flat, Func<int, Category> category, float seed)
     {
@@ -145,33 +222,6 @@ public static class TrackMesh
         }
     }
 
-    /// A box across the track (a tie, a plate): from across0 to across1 sideways, bottom to top up, width along it; its top and four
-    /// sides (its bottom's never seen). Texture in metres: across it, and along it or up its sides.
-    private static void Box(List<TrackVertex> vertices, List<uint> indices, float3 centre, float3 side, float3 along, float across0, float across1,
-        float bottom, float top, float width, Category category, float seed)
-    {
-        var material = new float2((float)category, seed);
-        var half = width * 0.5f;
-        float3 At(float across, float forward, float up) => centre + side * across + along * forward + new float3(0f, up, 0f);
-        void Quad(float3 a, float3 b, float3 c, float3 d, float3 normal, float2 uvA, float2 uvC)
-        {
-            var first = (uint)vertices.Count;
-            vertices.Add(new TrackVertex(a, normal, uvA, material));
-            vertices.Add(new TrackVertex(b, normal, new float2(uvC.X, uvA.Y), material));
-            vertices.Add(new TrackVertex(c, normal, uvC, material));
-            vertices.Add(new TrackVertex(d, normal, new float2(uvA.X, uvC.Y), material));
-            TrackMesh.Quad(vertices, indices, first, first + 1, first + 2, first + 3);
-        }
-
-        var up = new float3(0f, 1f, 0f);
-        var height = top - bottom;
-        Quad(At(across0, -half, top), At(across1, -half, top), At(across1, half, top), At(across0, half, top), up, new float2(across0, -half), new float2(across1, half));
-        Quad(At(across0, -half, bottom), At(across1, -half, bottom), At(across1, -half, top), At(across0, -half, top), -along, new float2(across0, 0f), new float2(across1, height));
-        Quad(At(across1, half, bottom), At(across0, half, bottom), At(across0, half, top), At(across1, half, top), along, new float2(across0, 0f), new float2(across1, height));
-        Quad(At(across0, half, bottom), At(across0, -half, bottom), At(across0, -half, top), At(across0, half, top), -side, new float2(-half, 0f), new float2(half, height));
-        Quad(At(across1, -half, bottom), At(across1, half, bottom), At(across1, half, top), At(across1, -half, top), side, new float2(-half, 0f), new float2(half, height));
-    }
-
     /// A quad's two triangles (its corners in order round it), wound counter-clockwise seen from the way its normal faces, as the
     /// terrain's are, so the pipeline culls their backs.
     private static void Quad(List<TrackVertex> vertices, List<uint> indices, uint a, uint b, uint c, uint d)
@@ -198,53 +248,132 @@ public static class TrackMesh
 }
 
 /// The track's meshes round the camera, a tile each (route tiles), drawn as the guides are: each tile's from its south-west corner,
-/// culled against the view.
+/// culled against the view. Its ties drawn as copies of one (TrackMesh.Assembly): with their plates (tie.glb) within TieNear of the
+/// camera, the simpler tie alone (tie_far.glb) out to TieReach, a cell at a time; past that only painted on the ballast.
 public sealed class TrackMeshes : IDisposable
 {
-    private sealed record Built(Mesh? Mesh, float Low, float High);
+    /// How far from the camera ties are drawn with their plates, and at all (track.frag paints them past TieReach: kept the same).
+    public const float TieNear = 60f, TieReach = 300f;
+
+    private sealed record Built(Mesh? Mesh, float Low, float High, BufferEx Ties, (int First, int Count, float3 Min, float3 Max)[] Cells);
 
     private readonly Dictionary<Tile, Built> _tiles = [];
+    private Mesh? _near, _far;
+    private bool _assembled;
 
-    /// The route tiles with a mesh.
+    /// The route tiles with track.
     public IEnumerable<Tile> Tiles => _tiles.Keys;
 
+    /// What was drawn last frame: tiles of ballast and rails, cells of ties, and ties with their plates and without.
+    public int TilesDrawn { get; private set; }
+    public int CellsDrawn { get; private set; }
+    public int TiesNear { get; private set; }
+    public int TiesFar { get; private set; }
+
     /// A tile's track taken (null or nothing in it: none), in place of what it had.
-    public void Set(Tile tile, (TrackVertex[] Vertices, uint[] Indices, float Low, float High)? built)
+    public void Set(Tile tile, BuiltTrack? built)
     {
         Remove(tile);
         if (built is not { } b || b.Vertices.Length == 0)
             return;
-        _tiles[tile] = new Built(Mesh.Create<TrackVertex>(b.Vertices, TrackVertex.Layout, b.Indices, later: true), b.Low, b.High);
+        var mesh = Mesh.Create<TrackVertex>(b.Vertices, TrackVertex.Layout, b.Indices, later: true);
+        var ties = b.Ties.Length > 0 ? Buffers.UploadLater(MemoryMarshal.AsBytes(b.Ties.AsSpan()), VkBufferUsageFlags.VertexBufferBit, "track.ties") : default;
+        _tiles[tile] = new Built(mesh, b.Low, b.High, ties, b.Cells);
     }
 
     public void Remove(Tile tile)
     {
-        if (_tiles.Remove(tile, out var gone))
-            gone.Mesh?.Dispose();
+        if (!_tiles.Remove(tile, out var gone))
+            return;
+        gone.Mesh?.Dispose();
+        if (!gone.Ties.IsNull())
+        {
+            var ties = gone.Ties;
+            Gpu.Defer(ties.Dispose);
+        }
     }
 
-    /// Draws the tiles' track in view (the terrain source's origin: which route tile is its (0, 0)). The pipeline's bound; push writes
-    /// each tile's corner relative to the camera.
-    public void Draw(Brutal.VulkanApi.CommandBuffer cmd, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    /// A tile's corner relative to the camera (the terrain source's origin: which route tile is its (0, 0)).
+    private static float3 OffsetOf(Tile tile, Tile origin, double cx, double cy, double cz) =>
+        new((float)((tile.I - origin.I) * World.Tiles.Size - cx), (float)-cy, (float)(-(tile.J - origin.J) * World.Tiles.Size - cz));
+
+    /// Draws the tiles' ballast and rails in view. The pipeline's bound; push writes each tile's corner relative to the camera.
+    public void Draw(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
     {
+        TilesDrawn = 0;
         foreach (var (tile, built) in _tiles)
         {
             if (built.Mesh is not { } mesh)
                 continue;
-            var (ox, oz) = ((tile.I - origin.I) * World.Tiles.Size, -(tile.J - origin.J) * World.Tiles.Size);
-            var offset = new float3((float)(ox - cx), (float)-cy, (float)(oz - cz));
+            var offset = OffsetOf(tile, origin, cx, cy, cz);
             var centre = offset + new float3((float)World.Tiles.Size * 0.5f, (built.Low + built.High) * 0.5f, (float)-World.Tiles.Size * 0.5f);
             if (!view.Sees(centre, (float)World.Tiles.Size * 0.75f + (built.High - built.Low)))
                 continue;
             push(offset);
             mesh.Draw(cmd);
+            TilesDrawn++;
+        }
+    }
+
+    /// Draws the ties of the cells within TieReach of the camera and in view: those within TieNear with their plates, the rest the
+    /// simple tie. The ties' pipeline's bound; push as Draw's.
+    public void DrawTies(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    {
+        if (!_assembled)
+        {
+            _assembled = true;
+            try
+            {
+                var near = TrackMesh.Assembly(ContentPath.Get("Meshes/Track/tie.glb"), ContentPath.Get("Meshes/Track/plate.glb"));
+                var far = TrackMesh.Assembly(ContentPath.Get("Meshes/Track/tie_far.glb"), null);
+                _near = Mesh.Create<TrackVertex>(near.Vertices, TrackVertex.Layout, near.Indices, later: true);
+                _far = Mesh.Create<TrackVertex>(far.Vertices, TrackVertex.Layout, far.Indices, later: true);
+            }
+            catch (Exception e)
+            {
+                Log.Warn($"Track ties: {e.Message}");
+            }
+        }
+
+        (CellsDrawn, TiesNear, TiesFar) = (0, 0, 0);
+        if (_near is null || _far is null)
+            return;
+        var stride = Marshal.SizeOf<TieInstance>();
+        foreach (var (tile, built) in _tiles)
+        {
+            if (built.Ties.IsNull())
+                continue;
+            var offset = OffsetOf(tile, origin, cx, cy, cz);
+            var pushed = false;
+            foreach (var (first, count, min, max) in built.Cells)
+            {
+                var (lo, hi) = (offset + min, offset + max);
+                var d = new float3(MathF.Max(0f, MathF.Max(lo.X, -hi.X)), MathF.Max(0f, MathF.Max(lo.Y, -hi.Y)), MathF.Max(0f, MathF.Max(lo.Z, -hi.Z)));
+                var distance = MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
+                var size = hi - lo;
+                if (distance > TieReach || !view.Sees((lo + hi) * 0.5f, MathF.Sqrt(size.X * size.X + size.Y * size.Y + size.Z * size.Z) * 0.5f))
+                    continue;
+                if (!pushed)
+                {
+                    push(offset);
+                    pushed = true;
+                }
+
+                (distance < TieNear ? _near : _far).DrawInstances(cmd, built.Ties, (long)first * stride, count);
+                CellsDrawn++;
+                if (distance < TieNear)
+                    TiesNear += count;
+                else
+                    TiesFar += count;
+            }
         }
     }
 
     public void Dispose()
     {
-        foreach (var built in _tiles.Values)
-            built.Mesh?.Dispose();
-        _tiles.Clear();
+        foreach (var tile in _tiles.Keys.ToList())
+            Remove(tile);
+        _near?.Dispose();
+        _far?.Dispose();
     }
 }

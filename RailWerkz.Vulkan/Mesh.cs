@@ -40,11 +40,19 @@ public sealed class Mesh : IDisposable
 
     /// The vertex input state for a pipeline drawing this layout from binding 0, and per-instance attributes from
     /// binding 1 if there are any.
-    public static VertexInput Input(VertexAttribute[] layout, int stride)
+    public static VertexInput Input(VertexAttribute[] layout, int stride, VertexAttribute[]? instanceLayout = null, int instanceStride = 0)
     {
-        var input = new VertexInput(1, layout.Length).AddBinding(0, ByteSize.Of(stride), VkVertexInputRate.Vertex);
+        var instanced = instanceLayout is { Length: > 0 };
+        var input = new VertexInput(instanced ? 2 : 1, layout.Length + (instanceLayout?.Length ?? 0)).AddBinding(0, ByteSize.Of(stride), VkVertexInputRate.Vertex);
         foreach (var a in layout)
             input.AddAttribute(a.Location, 0, Format(a), ByteSize.Of(a.Offset));
+        if (instanced)
+        {
+            input.AddBinding(1, ByteSize.Of(instanceStride), VkVertexInputRate.Instance);
+            foreach (var a in instanceLayout!)
+                input.AddAttribute(a.Location, 1, Format(a), ByteSize.Of(a.Offset));
+        }
+
         return input;
     }
 
@@ -74,6 +82,17 @@ public sealed class Mesh : IDisposable
     }
 
     /// Draws this mesh's vertices with someone else's 32-bit index buffer (shared index lists, like the terrain's).
+    /// Drawn once for each of count instances, their attributes (binding 1) read from a buffer starting at offset bytes.
+    public void DrawInstances(CommandBuffer cmd, BufferEx instances, long offset, int count)
+    {
+        Bind(cmd);
+        cmd.BindVertexBuffer(1, instances.VkBuffer, ByteSize.Of(offset));
+        if (IndexCount > 0)
+            cmd.DrawIndexed(IndexCount, count, 0, 0, 0);
+        else
+            cmd.Draw(VertexCount, count, 0, 0);
+    }
+
     public void DrawWith(CommandBuffer cmd, BufferEx indices, int count)
     {
         cmd.BindVertexBuffer(0, _vertices.VkBuffer, ByteSize.Zero);

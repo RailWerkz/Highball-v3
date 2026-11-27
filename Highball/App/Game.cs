@@ -257,6 +257,28 @@ public sealed class Game : IDisposable
     public float CpuMs { get; private set; }
     public float GpuMs { get; private set; }
 
+    /// What each timed part of a frame costs the GPU (its name, in milliseconds, smoothed), in the order they're first timed: those
+    /// timed by name (GpuTimers.Begin with a string), and the interface.
+    public IReadOnlyList<(string Name, float Milliseconds)> GpuPasses => _gpuPasses;
+    private readonly List<(string Name, float Milliseconds)> _gpuPasses = [];
+
+    private void TakeGpuTime(object owner, float ms)
+    {
+        if (owner == FrameSpan)
+        {
+            GpuMs += (ms - GpuMs) * 0.1f;
+            return;
+        }
+
+        if (owner is not string name)
+            return;
+        var k = _gpuPasses.FindIndex(p => p.Name == name);
+        if (k < 0)
+            _gpuPasses.Add((name, ms));
+        else
+            _gpuPasses[k] = (name, _gpuPasses[k].Milliseconds + (ms - _gpuPasses[k].Milliseconds) * 0.1f);
+    }
+
     private static readonly object FrameSpan = new();
     private readonly System.Diagnostics.Stopwatch _frameClock = new();
 
@@ -342,11 +364,13 @@ public sealed class Game : IDisposable
                 top?.RenderWorld(Gpu.Cmd);
                 Gpu.BeginPresentPass(new float4(Style.Background.R, Style.Background.G, Style.Background.B, 1f));
                 top?.CompositeWorld(Gpu.Cmd);
+                var ui = GpuTimers.Begin(Gpu.Cmd, "Interface");
                 _vulkanBackend.RenderDrawData(ImGui.GetDrawData(), Gpu.Cmd);
+                GpuTimers.End(Gpu.Cmd, ui);
                 Gpu.EndPresentPass();
                 GpuTimers.End(Gpu.Cmd, span);
                 cpu += _frameClock.Elapsed.TotalMilliseconds;
-                GpuTimers.Drain((_, ms) => GpuMs += (ms - GpuMs) * 0.1f);
+                GpuTimers.Drain(TakeGpuTime);
                 Gpu.EndFrame();
             }
 

@@ -15,6 +15,10 @@ public sealed class PipelineDesc
     public VertexAttribute[] Attributes { get; init; } = [];
     public int Stride { get; init; }
 
+    /// Per-instance attributes and their stride (binding 1), if it draws instances.
+    public VertexAttribute[] InstanceAttributes { get; init; } = [];
+    public int InstanceStride { get; init; }
+
     public VkCullModeFlags Cull { get; init; } = VkCullModeFlags.BackBit;
 
     /// Reverse-Z: GreaterOrEqual. Off for fullscreen passes.
@@ -62,7 +66,7 @@ public static unsafe class Pipelines
                 stages[1] = new VkPipelineShaderStageCreateInfo { Stage = VkShaderStageFlags.FragmentBit, Module = desc.Fragment.Module, Name = main };
 
             var emptyInput = new VkPipelineVertexInputStateCreateInfo();
-            var vertexInput = Mesh.Input(desc.Attributes, Math.Max(desc.Stride, 4));
+            var vertexInput = Mesh.Input(desc.Attributes, Math.Max(desc.Stride, 4), desc.InstanceAttributes, desc.InstanceStride);
             VkPipelineVertexInputStateCreateInfo* input = vertexInput;
             if (desc.Attributes.Length == 0)
                 input = &emptyInput;

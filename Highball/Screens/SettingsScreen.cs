@@ -24,6 +24,14 @@ public sealed class SettingsScreen : MenuScreen
             Label = "Terrain textures",
             Value = () => World.GroundTextures.SizeName(Sizes[Index(s.TerrainTextures)]),
             OnChange = d => s.TerrainTextures = Sizes[Math.Clamp(Index(s.TerrainTextures) + d, 0, Sizes.Length - 1)],
+        });
+        // (How much of the picture's size the world's drawn at, temporal anti-aliasing building the rest: WorldRenderer.WorldSize.)
+        Menu.Add(new MenuItem
+        {
+            Label = "Render resolution",
+            Value = () => $"{s.RenderScale * 100f:0}%",
+            Meter = () => (s.RenderScale - MinRenderScale) / (1f - MinRenderScale),
+            OnChange = d => s.RenderScale = StepRenderScale(s.RenderScale, d),
             SeparatorAfter = true,
         });
 
@@ -61,6 +69,11 @@ public sealed class SettingsScreen : MenuScreen
     }
 
     private static int[] Sizes => World.GroundTextures.Sizes;
+
+    /// The least of the picture the world's drawn at, and the steps it goes in.
+    public const float MinRenderScale = 0.5f;
+
+    public static float StepRenderScale(float scale, int direction) => MathF.Round(Math.Clamp(scale + direction * 0.05f, MinRenderScale, 1f), 2);
 
     private const float MetersPerMile = (float)Units.MetresPerMile;
     private static bool Imperial => Units.Imperial;
