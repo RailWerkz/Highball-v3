@@ -239,7 +239,11 @@ public sealed partial class EditorScreen
         foreach (var edits in _strokeTiles.Values)
             TerrainSource.Edits.Save(edits);
         if (_strokeShaped && _terrain is { } terrain)
+        {
             terrain.Source.GroundEdited();
+            foreach (var id in _strokeTiles.Keys)
+                _guidesDue.Add(terrain.Source.Route(id));
+        }
         _strokeTiles.Clear();
         _vegetationStroke.Clear();
     }
@@ -508,6 +512,7 @@ public sealed partial class EditorScreen
                 var (x0, z0) = (local!.Value.I * q + bx, -(local.Value.J + 1) * q + bz);
                 source.HeightsEdited(x0 - 1, z0 - 1, x0 + Block + 1, z0 + Block + 1);
                 source.GroundEdited();
+                _guidesDue.Add(edits.Tile);
                 edits.Painted(bz / 2, Math.Min((bz + Block) / 2, TileEdits.GroundCells - 1));
                 TerrainSource.Edits.PaintChanged();
             }

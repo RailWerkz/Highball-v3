@@ -213,6 +213,24 @@ public static class TileFiles
         }
     }
 
+    /// A tile's ways read back from Track.bin or Roads.bin, as WriteWays wrote them.
+    public static List<TileWay> ReadWays(string path)
+    {
+        using var r = new BinaryReader(File.OpenRead(path));
+        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBW1"u8))
+            throw new InvalidDataException($"{Path.GetFileName(path)}: not a ways file");
+        var ways = new List<TileWay>(r.ReadInt32());
+        for (var k = ways.Capacity; k > 0; k--)
+        {
+            var (id, kind) = (r.ReadInt64(), r.ReadByte());
+            var points = new float[r.ReadInt32() * 2];
+            r.ReadExactly(points.AsSpan());
+            ways.Add(new TileWay(id, kind, points));
+        }
+
+        return ways;
+    }
+
     /// A downloaded tile's folder sent to the Recycle Bin, and the tile taken out of the index.
     public static void Delete(Tile tile)
     {

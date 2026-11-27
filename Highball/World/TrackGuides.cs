@@ -21,7 +21,8 @@ public struct GuideVertex(float3 position, float3 pattern)
 ///
 /// Baked when a tile's downloaded (Bake, into its Guides.bin): the ribbons draped on the tile's own heights, ready for the GPU. In 3D
 /// a tile's guides are read on the tile streamer's workers once its terrain's in, and let go with it; snapping looks only at the tiles
-/// round the point.
+/// round the point. The editor bakes a tile's again as its ground's shaped or track's laid over them (Cut, Replace): draped on the
+/// ground as it now is, gone where track's been laid on them.
 public sealed class TrackGuides : IDisposable
 {
     /// How far apart the ribbon's draped points are at most, metres.
@@ -103,6 +104,81 @@ public sealed class TrackGuides : IDisposable
             guide.Mesh = baked.Vertices.Length > 0 ? Mesh.Create<GuideVertex>(baked.Vertices, GuideVertex.Layout, baked.Indices, later: true) : null;
             (guide.Low, guide.High, guide.Lines) = (baked.Low, baked.High, baked.Lines);
         }
+    }
+
+    /// A tile's guides taken as baked now (the editor's, as the ground under them changes), in place of what it had, if it's held.
+    public void Replace(Tile id, Baked baked)
+    {
+        if (!_guides.TryGetValue(id, out var guide))
+            return;
+        guide.Mesh?.Dispose();
+        guide.Mesh = baked.Vertices.Length > 0 ? Mesh.Create<GuideVertex>(baked.Vertices, GuideVertex.Layout, baked.Indices, later: true) : null;
+        (guide.Low, guide.High, guide.Lines, guide.Loaded) = (baked.Low, baked.High, baked.Lines, true);
+    }
+
+    /// Ways with the stretches nearer laid track than covered taken out (distance: how far a place, in metres from the tile's south-west
+    /// corner, x east, z south, is from laid track), looked at every metre along them; what's left of each way as ways of their own,
+    /// their points where they were and where a covered stretch starts or ends; and of those, only the ones that get at least keep
+    /// from laid track somewhere (a stretch that stays nearer runs along it, just off it, not away from it).
+    public static List<TileWay> Cut(List<TileWay> ways, Func<float, float, float> distance, float covered, float keep)
+    {
+        bool Covered(float x, float z, ref float furthest)
+        {
+            var d = distance(x, z);
+            if (d >= covered)
+                furthest = MathF.Max(furthest, d);
+            return d < covered;
+        }
+
+        var cut = new List<TileWay>();
+        foreach (var way in ways)
+        {
+            var points = way.Points;
+            var run = new List<float>();
+            var furthest = 0f;
+            void End()
+            {
+                if (run.Count >= 4 && furthest >= keep)
+                    cut.Add(way with { Points = [.. run] });
+                run.Clear();
+                furthest = 0f;
+            }
+
+            for (var k = 0; k + 1 < points.Length; k += 2)
+            {
+                var (bx, by) = (points[k], points[k + 1]);
+                if (k == 0)
+                {
+                    if (!Covered(bx, -by, ref furthest))
+                        run.AddRange([bx, by]);
+                    continue;
+                }
+
+                var (ax, ay) = (points[k - 2], points[k - 1]);
+                var steps = Math.Max(1, (int)MathF.Ceiling(MathF.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay))));
+                var was = run.Count > 0;
+                var last = (X: ax, Y: ay);
+                for (var s = 1; s <= steps; s++)
+                {
+                    var (x, y) = (ax + (bx - ax) * s / steps, ay + (by - ay) * s / steps);
+                    var hidden = Covered(x, -y, ref furthest);
+                    if (hidden && was)
+                    {
+                        // (Ended at the last place it showed.)
+                        if (run[^2] != last.X || run[^1] != last.Y)
+                            run.AddRange([last.X, last.Y]);
+                        End();
+                    }
+                    else if (!hidden && (!was || s == steps))
+                        run.AddRange([x, y]);
+                    (was, last) = (!hidden, (x, y));
+                }
+            }
+
+            End();
+        }
+
+        return cut;
     }
 
     /// A tile's ribbons from its ways (metres from its south-west corner, y north), draped on its heights (heightAt: metres from its

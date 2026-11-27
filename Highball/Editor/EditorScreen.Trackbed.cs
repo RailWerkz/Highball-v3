@@ -5,6 +5,10 @@ namespace Highball.Editor;
 /// The ground under the track (World.Trackbed) kept in step with it: worked out again for the tiles round any change to the track (and
 /// its undoing and redoing), and for any tile of track read without one, in the background, one batch after another; then laid over
 /// the ground (the terrain built again where it changed, its dirt painted) and saved with the tile's edits.
+///
+/// The OpenStreetMap guides (World.TrackGuides) of a tile whose ground's changed (its trackbed, or its heights shaped by hand) baked
+/// again from its ways: gone where they run within GuideCovered of laid track (the trackbed knows how far every metre is from it), and
+/// what's left gone too if it never gets GuideKept from it (running along it, just off it); draped on the ground as it is now. Once its full heights are in, a couple of tiles a frame; its Guides.bin written in the background.
 public sealed partial class EditorScreen
 {
     /// The route tiles whose trackbed is to be worked out again; those with track already looked at for one; the batch being worked
@@ -12,6 +16,19 @@ public sealed partial class EditorScreen
     private readonly HashSet<Tile> _trackbedDue = [];
     private readonly HashSet<Tile> _trackbedLooked = [];
     private Task<List<(Tile Tile, EditGrid<TrackbedSample> Grid)>>? _trackbedWork;
+
+    /// The route tiles whose guides are to be baked again; the writing of their files, one after another.
+    private readonly HashSet<Tile> _guidesDue = [];
+    private Task _guidesWriting = Task.CompletedTask;
+
+    /// How near laid track a guide's middle is gone (metres): track laid on a guide is snapped to its middle, so lies well within this
+    /// of it; a crossover's guide not laid yet, between tracks side by side, comes this near them only in its last few metres at each
+    /// end, where it's all but on them.
+    private const float GuideCovered = 1f;
+
+    /// How far from laid track what's left of a guide has to get somewhere to be kept (metres): a crossover's guide not laid yet gets
+    /// about 2 m from the tracks it joins at its middle, even 13 ft apart; a guide just off laid track, running along it, doesn't.
+    private const float GuideKept = 1.75f;
 
     /// The tiles round each tile given (their track's trackbed reaches into the tiles beside them) marked to be worked out again.
     private void TrackbedDue(IEnumerable<Tile> tiles)
@@ -34,9 +51,16 @@ public sealed partial class EditorScreen
                     LayTrackbed(source, tile, grid);
         }
 
+        RebakeGuides(source);
         foreach (var (tile, segments) in _network.TileSegments)
-            if (segments.Count > 0 && _trackbedLooked.Add(tile) && TerrainSource.Edits.Find(tile) is not { Trackbed.Any: true })
+        {
+            if (segments.Count == 0 || !_trackbedLooked.Add(tile))
+                continue;
+            if (TerrainSource.Edits.Find(tile) is not { Trackbed.Any: true })
                 TrackbedDue([tile]);
+            else if (GuidesStale(tile))
+                _guidesDue.Add(tile);
+        }
 
         if (_trackbedWork is not null || _trackbedDue.Count == 0)
             return;
@@ -89,5 +113,52 @@ public sealed partial class EditorScreen
         edits.Painted(0, TileEdits.GroundCells - 1);
         TerrainSource.Edits.PaintChanged();
         TerrainSource.Edits.Save(edits);
+        _guidesDue.Add(tile);
+    }
+
+    /// Whether a tile's guides were baked before its ground was last shaped (its trackbed or height edits written since).
+    private static bool GuidesStale(Tile tile)
+    {
+        var folder = TileFiles.FolderOf(tile);
+        DateTime Written(string file) => File.GetLastWriteTimeUtc(Path.Combine(folder, file));
+        var guides = Path.Combine(folder, "Guides.bin");
+        return File.Exists(guides) && File.GetLastWriteTimeUtc(guides) < (Written("Trackbed.bin") > Written("HeightEdits.bin") ? Written("Trackbed.bin") : Written("HeightEdits.bin"));
+    }
+
+    /// The guides due baked again, a couple of tiles a frame: each once it's held with its full heights in (so they're draped on those).
+    private void RebakeGuides(TerrainSource source)
+    {
+        if (_guidesDue.Count == 0 || _renderer is not { } renderer)
+            return;
+        var q = source.Quads;
+        var done = 0;
+        foreach (var tile in _guidesDue.ToList())
+        {
+            var local = new Tile(tile.I - source.Origin.I, tile.J - source.Origin.J);
+            if (!source.TilesHeld.ContainsKey(local))
+            {
+                _guidesDue.Remove(tile);
+                continue;
+            }
+
+            var (x0, z0) = (local.I * q, -(local.J + 1) * q);
+            if (!source.FullReady(x0, z0, x0 + q, z0 + q))
+                continue;
+            _guidesDue.Remove(tile);
+            var folder = TileFiles.FolderOf(tile);
+            var ways = Path.Combine(folder, "Track.bin");
+            if (!File.Exists(ways))
+                continue;
+            var bed = TerrainSource.Edits.Find(tile)?.Trackbed;
+            float Distance(float x, float z) =>
+                bed is { Any: true } && bed.Get((int)MathF.Round(x), (int)MathF.Round(z + q)) is { On: > 0 } s ? s.Distance : float.MaxValue;
+            var (ox, oz) = (local.I * Tiles.Size, -local.J * Tiles.Size);
+            var baked = TrackGuides.Bake(TrackGuides.Cut(TileFiles.ReadWays(ways), Distance, GuideCovered, GuideKept), (x, z) => source.HeightAt(ox + x, oz + z));
+            renderer.Guides.Replace(local, baked);
+            var path = Path.Combine(folder, "Guides.bin");
+            _guidesWriting = _guidesWriting.ContinueWith(_ => TrackGuides.Write(path, baked), TaskScheduler.Default);
+            if (++done == 2)
+                return;
+        }
     }
 }
