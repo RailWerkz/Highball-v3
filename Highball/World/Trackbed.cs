@@ -27,38 +27,63 @@ public static class Trackbed
     /// within it.
     public const double Reach = Formation + 40.0;
 
-    /// A segment's shape and its grade (TrackNetwork.ProfileOf): the formation's height along it. Where a turnout lays its own track
-    /// over it (ClipFrom to ClipTo, shares of the way along its part; none where they're equal), its plain ties are left out there and
-    /// so is its inner rail (the one InnerRail to its right: the turnout's switch point and frog rail instead); and its ballast from
-    /// BallastFrom to BallastTo (the turnout's one bed reaches on till the two routes' beds no longer overlap).
-    public readonly record struct Piece(TrackPart Part, SegmentProfile Profile, double ClipFrom = 0.0, double ClipTo = 0.0, float InnerRail = 0f,
-        double BallastFrom = 0.0, double BallastTo = 0.0, TurnoutFollow? Follow = null)
+    /// A stretch of a piece a turnout lays its own track over (shares of the way along its part): its plain ties left out there, and
+    /// its inner rail (the one to its right where Rail's positive, its left where it's negative; neither where it's nothing: only the
+    /// ties, where a turnout's ties run on over it).
+    public readonly record struct Clip(double From, double To, float Rail = 0f);
+
+    /// A segment's shape and its grade (TrackNetwork.ProfileOf): the formation's height along it. Where turnouts lay their own track
+    /// over it, the stretches clipped (Clips), its ballast let down where their beds are instead (Ballast: shares of the way along),
+    /// and, where it's a turnout's reverse route, the straight route it keeps to the height of (Follows: a crossover's track two, one
+    /// from each end).
+    public readonly record struct Piece(TrackPart Part, SegmentProfile Profile, Clip[]? Clips = null, (double From, double To)[]? Ballast = null,
+        TurnoutFollow[]? Follows = null)
     {
         /// The formation's height a share t of the way along its part: its own grade's, or, where it's a turnout's reverse route, the
-        /// straight route's beside it through the turnout (both lie in one plane there), eased back to its own after.
+        /// straight route's beside it through the turnout (both lie in one plane there), eased back to its own after (from each
+        /// turnout it's a reverse route of, the difference each makes added).
         public double HeightAt(double t)
         {
             var own = Profile.HeightAt(t);
-            if (Follow is not { } f)
+            if (Follows is not { } follows)
                 return own;
-            var u = f.Start + (f.Turned ? 1.0 - t : t) * f.Length;
-            var w = u <= f.Until ? 0.0 : u >= f.Own ? 1.0 : (u - f.Until) / (f.Own - f.Until);
-            w = w * w * (3.0 - 2.0 * w);
-            if (w >= 1.0)
-                return own;
-            var (x, z) = Part.At(t);
-            var along = (x - f.Points.X) * f.Way.X + (z - f.Points.Z) * f.Way.Z;
-            var straight = f.Straight.HeightAt(Math.Clamp(along / Math.Max(f.StraightLength, 1e-9), 0.0, 1.0));
-            return straight + (own - straight) * w;
+            var height = own;
+            foreach (var f in follows)
+            {
+                var u = f.Start + (f.Turned ? 1.0 - t : t) * f.Length;
+                var w = u <= f.Until ? 0.0 : u >= f.Own ? 1.0 : (u - f.Until) / (f.Own - f.Until);
+                w = w * w * (3.0 - 2.0 * w);
+                if (w >= 1.0)
+                    continue;
+                var (x, z) = Part.At(t);
+                var along = (x - f.Points.X) * f.Way.X + (z - f.Points.Z) * f.Way.Z;
+                height += (f.StraightAt(along) - own) * (1.0 - w);
+            }
+
+            return height;
         }
     }
 
     /// A turnout's reverse route keeping to the straight route's height (TurnoutMesh): its points and the way the straight runs from
-    /// them, the straight's grade along its part (as long as StraightLength, from the points); where along the reverse route this
+    /// them, the straight's pieces from the points (each its grade along it and how long it is); where along the reverse route this
     /// piece starts and how long it is (and whether its part runs back toward the points); how far along the reverse route it keeps to
     /// the straight's height (Until), and by how far it's eased back to its own (Own).
-    public sealed record TurnoutFollow((double X, double Z) Points, (double X, double Z) Way, SegmentProfile Straight, double StraightLength,
-        double Start, double Length, bool Turned, double Until, double Own);
+    public sealed record TurnoutFollow((double X, double Z) Points, (double X, double Z) Way, (SegmentProfile Profile, double Length)[] Straight,
+        double Start, double Length, bool Turned, double Until, double Own)
+    {
+        /// The straight's height so far along it from the points (its last piece's end past it).
+        public double StraightAt(double along)
+        {
+            foreach (var (profile, length) in Straight)
+            {
+                if (along <= length)
+                    return profile.HeightAt(Math.Clamp(along / Math.Max(length, 1e-9), 0.0, 1.0));
+                along -= length;
+            }
+
+            return Straight.Length > 0 ? Straight[^1].Profile.HeightAt(1.0) : 0.0;
+        }
+    }
 
     /// The ground's height at a sample shaped by the trackbed there: the formation's height on it; past it, the ground below a fill's
     /// side raised to it, or above a cut's side cut down to it.

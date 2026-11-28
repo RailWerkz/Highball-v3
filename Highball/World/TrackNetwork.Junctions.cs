@@ -242,11 +242,13 @@ public sealed partial class TrackNetwork
         var at = segment.Part.At(segment.Part.ShareOf(near));
         if (!Fits(segment, at))
             return null;
-        var d = WayAlong(segment.Part, way);
-        var leg = TurnoutLeg(at, d, number, hand, spacing);
-        return new JunctionPlan(JunctionKind.Turnout, number, hand, stand, segment.TrackType, [(segment, at)], null,
-            [(leg, Inner(leg), 0, -1)], null, default, 0.0, spacing);
+        return TurnoutOn(segment, at, TurnoutLeg(at, WayAlong(segment.Part, way), number, hand, spacing), number, hand, stand, spacing);
     }
+
+    /// A turnout with its points on a straight at a place, its leg given.
+    private static JunctionPlan TurnoutOn(TrackSegment segment, (double X, double Z) at, List<TrackPart> leg, int number, Hand hand, Hand stand,
+        double spacing = 0.0) =>
+        new(JunctionKind.Turnout, number, hand, stand, segment.TrackType, [(segment, at)], null, [(leg, Inner(leg), 0, -1)], null, default, 0.0, spacing);
 
     /// A turnout at a free end: its reverse route curving off to a hand, and straight on as far as that reaches along, both laid. Null
     /// if it isn't a free end.
@@ -337,6 +339,90 @@ public sealed partial class TrackNetwork
         return new JunctionPlan(JunctionKind.DoubleCrossover, number, hand, stand, first.TrackType,
             [(first, p1), (second, p2), (second, q1), (first, q2)], null, [(one, inner, 0, 1), (other, inner, 2, 3)], null,
             ((centre.X + across.X) * 0.5, (centre.Z + across.Z) * 0.5), FrogAngle(number) * 2.0 * 180.0 / Math.PI);
+    }
+
+    /// A connection from one straight to another crossing it (JunctionGeometry.Connection): a turnout on each, its points no further
+    /// from where they cross than a place on it is, the curve between as wide as that allows; of every pair of numbers the turnouts
+    /// could be, the one that brings both points nearest those places (the larger numbers, of two as near). Each stand opposite the way
+    /// its turnout turns off, or on that side. Null if they're too near in line or no pair fits, or its points wouldn't be on straights
+    /// that aren't a junction's own, clear of their ends.
+    public ConnectionPlan? PlanConnection(TrackSegment first, (double X, double Z) nearFirst, TrackSegment second, (double X, double Z) nearSecond,
+        bool standOpposite, bool controlled)
+    {
+        if (first == second || first.Part.Curve || second.Part.Curve || IsLeg(first) || IsLeg(second))
+            return null;
+        static (double X, double Z) Unit((double X, double Z) from, (double X, double Z) to)
+        {
+            var (x, z) = (to.X - from.X, to.Z - from.Z);
+            var l = Math.Sqrt(x * x + z * z);
+            return l < 1e-9 ? (0.0, 0.0) : (x / l, z / l);
+        }
+
+        static double Apart((double X, double Z) u, (double X, double Z) v) => Math.Sqrt((u.X - v.X) * (u.X - v.X) + (u.Z - v.Z) * (u.Z - v.Z));
+        var (a, b) = (Unit(first.Part.From, first.Part.To), Unit(second.Part.From, second.Part.To));
+        var cross = a.X * b.Z - a.Z * b.X;
+        if (Math.Abs(cross) < 0.05)
+            return null;
+        var (fx, fz) = (second.Part.From.X - first.Part.From.X, second.Part.From.Z - first.Part.From.Z);
+        var t = (fx * b.Z - fz * b.X) / cross;
+        var meet = (X: first.Part.From.X + a.X * t, Z: first.Part.From.Z + a.Z * t);
+        var (p, q) = (first.Part.At(first.Part.ShareOf(nearFirst)), second.Part.At(second.Part.ShareOf(nearSecond)));
+        var (towardFirst, towardSecond, reachFirst, reachSecond) = (Unit(p, meet), Unit(q, meet), Apart(p, meet), Apart(q, meet));
+        ((double X, double Z) From, TrackPart FirstLeg, TrackPart Middle, (double X, double Z) To, TrackPart SecondLeg, Hand Hand)? best = null;
+        var (numberFirst, numberSecond, nearest) = (0, 0, double.MaxValue);
+        foreach (var m in Numbers)
+            foreach (var n in Numbers)
+            {
+                if (JunctionGeometry.Connection(meet, towardFirst, reachFirst, m, towardSecond, reachSecond, n) is not { } fitted)
+                    continue;
+                var off = reachFirst - Apart(fitted.First, meet) + reachSecond - Apart(fitted.Second, meet);
+                if (off < nearest - 0.01 || off < nearest + 0.01 && m + n > numberFirst + numberSecond)
+                    (best, numberFirst, numberSecond, nearest) = (fitted, m, n, off);
+            }
+
+        if (best is not var (from, firstLeg, middle, to, secondLeg, hand))
+            return null;
+
+        // (Its points on the straights through where they fall, in line with the ones given.)
+        TrackSegment? On((double X, double Z) at, (double X, double Z) way)
+        {
+            if (SegmentThrough(at) is not { Part.Curve: false } s || IsLeg(s) || !Fits(s, at))
+                return null;
+            var u = Unit(s.Part.From, s.Part.To);
+            return Math.Abs(u.X * way.Z - u.Z * way.X) < 0.002 ? s : null;
+        }
+
+        if (On(from, a) is not { } atFirst || On(to, b) is not { } atSecond)
+            return null;
+        var other = hand == Hand.Left ? Hand.Right : Hand.Left;
+        Hand Stand(Hand turns) => standOpposite ? (turns == Hand.Left ? Hand.Right : Hand.Left) : turns;
+        return new ConnectionPlan(TurnoutOn(atFirst, from, [firstLeg], numberFirst, hand, Stand(hand)) with { Controlled = controlled },
+            TurnoutOn(atSecond, to, [secondLeg], numberSecond, other, Stand(other)) with { Controlled = controlled }, middle);
+    }
+
+    /// A connection worked out placed, as part of the change being made: its two turnouts, and the curve between their legs' ends laid
+    /// as plain track.
+    public void PlaceConnection(ConnectionPlan plan, Func<double, double, double> heightAt)
+    {
+        // (Where a turnout's leg ends: along it from its points, through every joint it was laid in (a tile's edge splits it).)
+        TrackNode LegEnd(TrackJunction junction)
+        {
+            var legs = junction.Legs.ToHashSet();
+            var at = _nodes[junction.Points[0]];
+            var segment = _segments[junction.Legs[0]];
+            while (true)
+            {
+                at = Other(segment, at);
+                var next = at.Segments.FirstOrDefault(s => s != segment && legs.Contains(s.Id));
+                if (next is null)
+                    return at;
+                segment = next;
+            }
+        }
+
+        var first = LegEnd(Place(plan.First, heightAt));
+        var second = LegEnd(Place(plan.Second, heightAt));
+        LayChain(heightAt, [plan.Middle], first, second, plan.First.TrackType);
     }
 
     /// A diamond where two segments (straight or curved) cross with no node between them: where they cross nearest a place. Null if
@@ -665,16 +751,23 @@ public sealed partial class TrackNetwork
 
     // --- Its routes. ---
 
-    /// A turnout's two routes as its segments, in order from its points: straight on (its first segment that way: at an end, its second
-    /// leg), and the reverse route (its first leg, through the joints and tile edges along it). Null if it isn't a whole turnout.
-    public (TrackNode Points, List<TrackSegment> Normal, List<TrackSegment> Reverse)? TurnoutRoutes(TrackJunction junction)
-    {
-        if (junction.Kind != JunctionKind.Turnout || junction.Legs.Length == 0 || !Whole(junction))
-            return null;
-        var legs = junction.Legs.ToHashSet();
-        var points = _nodes[junction.Points[0]];
+    /// How far a turnout's routes are followed from its points, at least, for its own track (TurnoutEnds), metres: past where a #20's
+    /// routes part.
+    private const double Onwards = 80.0;
 
-        List<TrackSegment> Leg(TrackSegment segment)
+    /// The turnouts a junction's track is laid as, each its points, its normal route and its reverse route (segments leading away from
+    /// its points) and the side its reverse route goes off to: a turnout's one; a wye's one, its first leg the normal route and its
+    /// second going off to its right; a crossover's two, one at each of its points, the straight it's on (on toward the other) its
+    /// normal route and the crossover track from it its reverse route. None for a diamond or a double crossover, or one not whole.
+    public List<(TrackNode Points, List<TrackSegment> Normal, List<TrackSegment> Reverse, Hand Hand)> TurnoutEnds(TrackJunction junction)
+    {
+        var ends = new List<(TrackNode, List<TrackSegment>, List<TrackSegment>, Hand)>();
+        if (junction.Kind is not (JunctionKind.Turnout or JunctionKind.Wye or JunctionKind.Crossover) || junction.Legs.Length == 0 || !Whole(junction))
+            return ends;
+        var legs = junction.Legs.ToHashSet();
+
+        // (A leg from points: its segments on to where the legs end.)
+        List<TrackSegment> Leg(TrackNode points, TrackSegment segment)
         {
             var route = new List<TrackSegment>();
             var at = points;
@@ -689,15 +782,70 @@ public sealed partial class TrackNetwork
             }
         }
 
-        var reverse = Leg(_segments[junction.Legs[0]]);
-        var way = Leaving(reverse[0], points);
-        var on = points.Segments.FirstOrDefault(s => legs.Contains(s.Id) && s.Id != junction.Legs[0])
-                 ?? points.Segments.Where(s => !legs.Contains(s.Id)).MaxBy(s =>
-                 {
-                     var (x, z) = Leaving(s, points);
-                     return x * way.X + z * way.Z;
-                 });
-        return on is null ? null : (points, [on], reverse);
+        // (A route run on past where its legs end, along the track beyond (through plain joints, not junctions), as far as a turnout's
+        // own track could reach: a connection's turnout's leg is only its curve, the curve between it and the other's laid as track.)
+        List<TrackSegment> Onward(TrackNode points, List<TrackSegment> route)
+        {
+            var at = points;
+            foreach (var segment in route)
+                at = Other(segment, at);
+            var length = route.Sum(s => s.Part.Length);
+            while (length < Onwards && at.Segments.Count == 2 && !_atPoints.ContainsKey(at.Id))
+            {
+                var next = at.Segments[0] == route[^1] ? at.Segments[1] : at.Segments[0];
+                if (route.Contains(next))
+                    break;
+                route.Add(next);
+                length += next.Part.Length;
+                at = Other(next, at);
+            }
+
+            return route;
+        }
+
+        // (The track on from points that isn't a leg, nearest a way.)
+        TrackSegment? On(TrackNode points, (double X, double Z) way) => points.Segments.Where(s => !legs.Contains(s.Id)).MaxBy(s =>
+        {
+            var (x, z) = Leaving(s, points);
+            return x * way.X + z * way.Z;
+        });
+
+        switch (junction.Kind)
+        {
+            case JunctionKind.Turnout:
+            {
+                var points = _nodes[junction.Points[0]];
+                var reverse = Leg(points, _segments[junction.Legs[0]]);
+                // (At an end, straight on's a leg too: the second.)
+                var on = points.Segments.FirstOrDefault(s => legs.Contains(s.Id) && s.Id != junction.Legs[0]) ?? On(points, Leaving(reverse[0], points));
+                if (on is not null)
+                    ends.Add((points, Onward(points, [on]), Onward(points, reverse), junction.Hand));
+                break;
+            }
+            case JunctionKind.Wye:
+            {
+                var points = _nodes[junction.Points[0]];
+                var starts = points.Segments.Where(s => legs.Contains(s.Id)).OrderBy(s => Array.IndexOf(junction.Legs, s.Id)).ToList();
+                if (starts.Count == 2)
+                    ends.Add((points, Leg(points, starts[0]), Leg(points, starts[1]), Hand.Right));
+                break;
+            }
+            case JunctionKind.Crossover:
+                // (Both ends turn off to the same side, looking from each toward the other.)
+                foreach (var id in junction.Points)
+                {
+                    var points = _nodes[id];
+                    var start = points.Segments.FirstOrDefault(s => legs.Contains(s.Id));
+                    if (start is null)
+                        continue;
+                    if (On(points, Leaving(start, points)) is { } on)
+                        ends.Add((points, [on], Leg(points, start), junction.Hand));
+                }
+
+                break;
+        }
+
+        return ends;
     }
 
     /// The way through a junction for each route it can be set to, as parts leading away from its points: straight on (as far along

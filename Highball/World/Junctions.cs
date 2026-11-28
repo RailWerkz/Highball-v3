@@ -60,6 +60,10 @@ public sealed record JunctionPlan(JunctionKind Kind, int Number, Hand Hand, Hand
     List<(List<TrackPart> Parts, bool[] Inner, int From, int To)> Chains,
     (TrackSegment A, TrackSegment B)? Crossing, (double X, double Z) At, double Angle, double Spacing = 0.0, bool Controlled = false);
 
+/// A connection worked out, not yet placed (TrackNetwork.PlaceConnection): a turnout on each track (each its leg just its curve), and
+/// the curve between their legs' ends, laid as plain track.
+public sealed record ConnectionPlan(JunctionPlan First, JunctionPlan Second, TrackPart Middle);
+
 /// The shapes of junctions (the route's metres: x east, z south). A turnout's reverse route leaves the points as a curve of the
 /// radius its frog number gives (about 7.8 N² ft, as standard turnouts have), turning through the frog's angle (2 atan(1 / 2N)), then
 /// runs straight on until it's Clearance metres out from the straight track, where it ends for track to be laid on from.
@@ -84,6 +88,10 @@ public static class JunctionGeometry
     public const double Clearance = 4.0;
 
     public static double RadiusOf(int number) => 2.3774 * number * number;
+
+    /// The tightest a connection's curve between its turnouts goes, metres (about a 17.5 degree curve: tighter than a turnout's own,
+    /// as connecting tracks at a crossing often are).
+    public const double ConnectionRadius = 100.0;
 
     public static double FrogAngle(int number) => 2.0 * Math.Atan(1.0 / (2.0 * number));
 
@@ -167,6 +175,64 @@ public static class JunctionGeometry
         var to = Add(Add(points, d, along), side, spacing);
         var last = TrackGeometry.ArcTo(to, (-d.X, -d.Z), a2).Reversed();
         return ([first, TrackPart.Straight(a1, a2), last], along, to);
+    }
+
+    /// A connection (a connecting track) from one straight to another crossing it: a turnout on the first, its points going a way
+    /// toward where they cross, out along its curve; round one curve; and in along a turnout's curve on the second, its points going
+    /// a way toward where they cross too (each its own number); no straight between. Each turnout's points no further from where the
+    /// tracks cross than so far, the curve between as wide as that allows (no tighter than ConnectionRadius). The first turnout's leg
+    /// (its curve) from its points, the curve between from that leg's end to the other's, the second's leg from its points, both points
+    /// and the side the first turns off to (the second's the other); or null if the tracks are too near in line, or it can't turn so far
+    /// within reach.
+    public static ((double X, double Z) First, TrackPart FirstLeg, TrackPart Middle, (double X, double Z) Second, TrackPart SecondLeg, Hand Hand)? Connection(
+        (double X, double Z) cross, (double X, double Z) toCrossFirst, double reachFirst, int numberFirst,
+        (double X, double Z) toCrossSecond, double reachSecond, int numberSecond)
+    {
+        var (radiusFirst, angleFirst) = (RadiusOf(numberFirst), FrogAngle(numberFirst));
+        var (radiusSecond, angleSecond) = (RadiusOf(numberSecond), FrogAngle(numberSecond));
+        var leaving = (X: -toCrossSecond.X, Z: -toCrossSecond.Z);
+        var turn = Math.Acos(Math.Clamp(toCrossFirst.X * leaving.X + toCrossFirst.Z * leaving.Z, -1.0, 1.0));
+        var middle = turn - angleFirst - angleSecond;
+        if (middle < 0.01 || turn > Math.PI - 0.05)
+            return null;
+
+        // (How far from each points to where the tracks cross, for a middle curve's radius: the three curves turned through from a place
+        // going one way, then where the way they end meets the line they started on.)
+        (double First, double Second) Reach(double r)
+        {
+            var (x, z, a) = (0.0, 0.0, 0.0);
+            foreach (var (rad, by) in (ReadOnlySpan<(double, double)>)[(radiusFirst, angleFirst), (r, middle), (radiusSecond, angleSecond)])
+            {
+                (x, z) = (x + rad * (Math.Sin(a + by) - Math.Sin(a)), z + rad * (Math.Cos(a) - Math.Cos(a + by)));
+                a += by;
+            }
+
+            var back = z / Math.Sin(a);
+            return (x - back * Math.Cos(a), back);
+        }
+
+        bool Fits(double r) => Reach(r) is var (f, s) && f <= reachFirst && s <= reachSecond;
+        if (!Fits(ConnectionRadius))
+            return null;
+        var (low, high) = (ConnectionRadius, 100000.0);
+        if (Fits(high))
+            low = high;
+        else
+            for (var k = 0; k < 60; k++)
+            {
+                var mid = (low + high) * 0.5;
+                (low, high) = Fits(mid) ? (mid, high) : (low, mid);
+            }
+
+        var left = LeftOf(toCrossFirst);
+        var hand = leaving.X * left.X + leaving.Z * left.Z >= 0.0 ? Hand.Left : Hand.Right;
+        var (first, second) = Reach(low);
+        var from = Add(cross, toCrossFirst, -first);
+        var to = Add(cross, leaving, second);
+        var (firstLeg, a1, w1) = Arc(from, toCrossFirst, SideOf(toCrossFirst, hand), radiusFirst, angleFirst);
+        var (between, a2, _) = Arc(a1, w1, SideOf(w1, hand), low, middle);
+        var secondLeg = TrackGeometry.ArcTo(to, toCrossSecond, a2);
+        return (from, firstLeg, between, to, secondLeg, hand);
     }
 
     /// Where two parts cross, between their ends (not within a centimetre of one), and the angle between them there (degrees, 90 at

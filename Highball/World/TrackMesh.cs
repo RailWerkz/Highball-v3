@@ -149,9 +149,8 @@ public static class TrackMesh
         for (var p = 0; p < pieces.Count; p++)
         {
             var piece = pieces[p];
-            var (part, clipFrom, clipTo, innerRail) = (piece.Part, piece.ClipFrom, piece.ClipTo, piece.InnerRail);
-            var (ballastFrom, ballastTo) = (piece.BallastFrom, piece.BallastTo);
-            var clipped = clipTo > clipFrom;
+            var part = piece.Part;
+            var clips = piece.Clips ?? [];
             var length = part.Length;
             if (length < 0.05)
                 continue;
@@ -161,30 +160,29 @@ public static class TrackMesh
             var run = piece.Profile.Run.Length;
             var spacing = run / Math.Max(1.0, Math.Round(run / TieSpacing));
             var scale = TieSpacing / spacing;
-            var rings = part.Curve || piece.Follow is not null ? Math.Max(2, (int)Math.Ceiling(length / 2.0) + 1) : 2;
-            var frames = new (float3 Centre, float3 Side, float Along)[rings];
-            for (var r = 0; r < rings; r++)
-                frames[r] = Frame(piece, r / (double)(rings - 1), x0, z0, scale);
+            var frames = Frames(piece, 0.0, 1.0, x0, z0, length, scale);
 
             var seed = Hash(p * 7919 + 17);
-            // (Through a turnout its own bed is laid instead, as wide as both routes: only what's either side of it here.)
-            if (ballastTo <= ballastFrom)
-                Extrude(vertices, indices, frames, BallastProfile, 0f, 0f, false, true, _ => Category.Ballast, ballastSeed);
-            else
-                foreach (var (t0, t1) in (ReadOnlySpan<(double, double)>)[(0.0, ballastFrom), (ballastTo, 1.0)])
-                    if ((t1 - t0) * length > 0.05)
-                        Extrude(vertices, indices, Frames(piece, t0, t1, x0, z0, length, scale), BallastProfile, 0f, 0f, false, true, _ => Category.Ballast,
-                            ballastSeed);
+            // (Through a turnout its own bed is laid instead, as wide as both routes; a turnout's inner rail over its stretch is its own:
+            // only what's outside them here.)
+            void Outside(IEnumerable<(double From, double To)> taken, float2[] profile, float offset, float lift, bool closed, bool flat, Func<int, Category> category,
+                float number)
+            {
+                var gaps = Outsides(taken);
+                if (gaps.Count == 1 && gaps[0] == (0.0, 1.0))
+                    Extrude(vertices, indices, frames, profile, offset, lift, closed, flat, category, number);
+                else
+                    foreach (var (t0, t1) in gaps)
+                        if ((t1 - t0) * length > 0.05)
+                            Extrude(vertices, indices, Frames(piece, t0, t1, x0, z0, length, scale), profile, offset, lift, closed, flat, category, number);
+            }
+
+            Outside(piece.Ballast ?? [], BallastProfile, 0f, 0f, false, true, _ => Category.Ballast, ballastSeed);
             foreach (var side in (ReadOnlySpan<float>)[-RailCentre, RailCentre])
             {
-                // (A turnout's inner rail over its stretch is its own: only what's either side of it here.)
-                if (!clipped || MathF.Sign(side) != MathF.Sign(innerRail))
-                    Extrude(vertices, indices, frames, RailProfile, side, RailFoot, true, false, k => HeadEdge(k) ? Category.RailHead : Category.RailBase, seed);
-                else
-                    foreach (var (t0, t1) in (ReadOnlySpan<(double, double)>)[(0.0, clipFrom), (clipTo, 1.0)])
-                        if ((t1 - t0) * length > 0.05)
-                            Extrude(vertices, indices, Frames(piece, t0, t1, x0, z0, length, scale), RailProfile, side, RailFoot, true, false,
-                                k => HeadEdge(k) ? Category.RailHead : Category.RailBase, seed);
+                var sign = MathF.Sign(side);
+                Outside(clips.Where(c => c.Rail != 0f && MathF.Sign(c.Rail) == sign).Select(c => (c.From, c.To)), RailProfile, side, RailFoot, true, false,
+                    k => HeadEdge(k) ? Category.RailHead : Category.RailBase, seed);
             }
 
             var (s0, s1) = (piece.Profile.S0, piece.Profile.S1);
@@ -192,7 +190,7 @@ public static class TrackMesh
             for (var k = first; k <= last; k++)
             {
                 var t = ((k + 0.5) * spacing - s0) / (s1 - s0);
-                if (t < 0.0 || t >= 1.0 || clipped && t >= clipFrom && t <= clipTo)
+                if (t < 0.0 || t >= 1.0 || Array.Exists(clips, c => t >= c.From && t <= c.To))
                     continue;
                 var (centre, _, _) = Frame(piece, t, x0, z0, scale);
                 var (dx, dz) = part.DirectionAt(t);
@@ -208,6 +206,23 @@ public static class TrackMesh
             (low, high) = (MathF.Min(low, v.Position.Y), MathF.Max(high, v.Position.Y));
         var (sorted, cells) = Cells(ties);
         return new BuiltTrack([.. vertices], [.. indices], vertices.Count > 0 ? low : 0f, vertices.Count > 0 ? high : 0f, sorted, cells);
+    }
+
+    /// What's left of 0 to 1 outside some stretches (shares), in order.
+    private static List<(double From, double To)> Outsides(IEnumerable<(double From, double To)> stretches)
+    {
+        var gaps = new List<(double, double)>();
+        var at = 0.0;
+        foreach (var (from, to) in stretches.Where(s => s.To > s.From).OrderBy(s => s.From))
+        {
+            if (from > at)
+                gaps.Add((at, Math.Min(from, 1.0)));
+            at = Math.Max(at, to);
+        }
+
+        if (at < 1.0)
+            gaps.Add((at, 1.0));
+        return gaps;
     }
 
     /// Ties sorted by the cell they're in, and each cell's run of them and the box round them (a tie's reach past its middle allowed).
@@ -265,14 +280,50 @@ public static class TrackMesh
         return ([.. vertices], [.. indices]);
     }
 
-    /// The frames from one share of the way along a part to another: two on a straight, about every 2 m on a curve.
+    /// The frames from one share of the way along a part to another: about every 2 m on a curve; on a straight, as few as keep a
+    /// straight line from one to the next within SectionSag of its height (two, on a steady grade; more where it bends in height: a
+    /// vertical curve, a reverse route easing off a straight's height), its ties being laid on its height itself.
     private static (float3 Centre, float3 Side, float Along)[] Frames(Trackbed.Piece piece, double t0, double t1, double x0, double z0, double length,
         double scale)
     {
-        // (A reverse route keeping to a straight's height bends in height too: in pieces as a curve's are.)
-        var rings = piece.Part.Curve || piece.Follow is not null ? Math.Max(2, (int)Math.Ceiling((t1 - t0) * length / 2.0) + 1) : 2;
-        return [.. Enumerable.Range(0, rings).Select(r => Frame(piece, t0 + (t1 - t0) * r / (rings - 1), x0, z0, scale))];
+        if (piece.Part.Curve)
+        {
+            var rings = Math.Max(2, (int)Math.Ceiling((t1 - t0) * length / 2.0) + 1);
+            return [.. Enumerable.Range(0, rings).Select(r => Frame(piece, t0 + (t1 - t0) * r / (rings - 1), x0, z0, scale))];
+        }
+
+        // (Its height every 5 m or so, then only the sections it takes: from each kept one, on to the furthest a line to which stays
+        // within SectionSag of every height between.)
+        var count = Math.Max(1, (int)Math.Ceiling((t1 - t0) * length / 5.0));
+        var samples = Enumerable.Range(0, count + 1).Select(k => t0 + (t1 - t0) * k / count).Select(t => (T: t, Y: piece.HeightAt(t))).ToArray();
+        var kept = new List<double> { samples[0].T };
+        var from = 0;
+        while (from < count)
+        {
+            var to = from + 1;
+            while (to < count && Fits(from, to + 1))
+                to++;
+            kept.Add(samples[to].T);
+            from = to;
+        }
+
+        return [.. kept.Select(t => Frame(piece, t, x0, z0, scale))];
+
+        bool Fits(int a, int b)
+        {
+            for (var k = a + 1; k < b; k++)
+            {
+                var share = (samples[k].T - samples[a].T) / (samples[b].T - samples[a].T);
+                if (Math.Abs(samples[k].Y - (samples[a].Y + (samples[b].Y - samples[a].Y) * share)) > SectionSag)
+                    return false;
+            }
+
+            return true;
+        }
     }
+
+    /// How far a straight line between two sections along a track may leave its height (metres).
+    private const double SectionSag = 0.005;
 
     /// A rail along rings of its own (a turnout's: each its foot's middle, the way to its right, how far along, and its section there:
     /// how much of its width, moved across how far (a switch point planed to its back), and how much of its height).

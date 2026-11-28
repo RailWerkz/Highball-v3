@@ -24,6 +24,12 @@ public sealed partial class EditorScreen
     private bool _tooClose;
     private bool _junctionFlipped;
 
+    /// Laying a connection (turnouts on two crossing tracks, a curve between): whether it's what's chosen; the first track picked and
+    /// the place on it, till the second's clicked; and the connection worked out to the pointer.
+    private bool _connection;
+    private (TrackSegment Segment, (double X, double Z) At)? _connectionFrom;
+    private ConnectionPlan? _connectionPlan;
+
     private TrackJunction? _selectedJunction;
 
     /// The selected turnout's spacing on the Edit page, and whether its slider's held.
@@ -74,6 +80,13 @@ public sealed partial class EditorScreen
     /// change (not if they're too close).
     private void JunctionInput(bool over, TerrainSource source)
     {
+        if (_connection)
+        {
+            ConnectionInput(over, source);
+            return;
+        }
+
+        (_connectionFrom, _connectionPlan) = (null, null);
         var io = ImGui.GetIO();
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.F, false))
             _junctionFlipped = !_junctionFlipped;
@@ -89,14 +102,56 @@ public sealed partial class EditorScreen
         _junctionPlans = [];
     }
 
+    /// Once a frame laying a connection: a click on a straight picks its first track; the connection from there to the straight at the
+    /// pointer worked out as it moves (its turnouts' numbers as fit), and placed with a second click, as one change; Escape lets go of
+    /// the first.
+    private void ConnectionInput(bool over, TerrainSource source)
+    {
+        if (!ImGui.GetIO().WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Escape, false))
+            _connectionFrom = null;
+        if (_connectionFrom is { } held && !_network.Segments.ContainsKey(held.Segment.Id))
+            _connectionFrom = null;
+        var at = over && !_looking ? StraightAtPointer(source) : null;
+        _connectionPlan = _connectionFrom is { } first && at is { } second && second.Segment != first.Segment
+            ? _network.PlanConnection(first.Segment, first.At, second.Segment, second.At, _standOpposite, _layControlled)
+            : null;
+        (_junctionPlans, _tooClose) = (_connectionPlan is { } plan ? [plan.First, plan.Second] : [], false);
+        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || at is null)
+            return;
+        if (_connectionFrom is null)
+        {
+            _connectionFrom = at;
+            return;
+        }
+
+        if (_connectionPlan is not { } laid)
+            return;
+        BeginChange();
+        _network.PlaceConnection(laid, HeightAt(source));
+        EndChange();
+        (_junctionPlans, _connectionFrom, _connectionPlan) = ([], null, null);
+    }
+
+    /// The straight nearest the pointer, and the place on it there.
+    private (TrackSegment Segment, (double X, double Z) At)? StraightAtPointer(TerrainSource source)
+    {
+        if (_pointerGround is not { } ground)
+            return null;
+        var p = ToRoute(source, ground.X, ground.Z);
+        return NearestStraight(p, PickReach(ground), null) is { } segment ? (segment, segment.Part.At(segment.Part.ShareOf(p))) : null;
+    }
+
+    /// How far from the pointer a junction's picked (metres on the ground there): so many pixels.
+    private double PickReach((double X, double Y, double Z) ground) =>
+        S(JunctionPickPixels) * Along(ground) * 2.0 * Math.Tan(_camera.FieldOfView * 0.5f) / (_viewport.Max - _viewport.Min).Y;
+
     /// The junction chosen, worked out where the pointer is, if it goes there.
     private JunctionPlan? PlanAtPointer(TerrainSource source)
     {
         if (_pointerGround is not { } ground)
             return null;
         var p = ToRoute(source, ground.X, ground.Z);
-        var size = _viewport.Max - _viewport.Min;
-        var reach = S(JunctionPickPixels) * Along(ground) * 2.0 * Math.Tan(_camera.FieldOfView * 0.5f) / size.Y;
+        var reach = PickReach(ground);
         var facing = Facing();
         if (_junctionFlipped)
             facing = (-facing.X, -facing.Z);
@@ -339,6 +394,10 @@ public sealed partial class EditorScreen
         if (_tool == Tool.Track && _trackPage == TrackPage.Junctions)
             foreach (var plan in _junctionPlans)
                 DrawGhost(draw, source, plan, origin, size);
+        if (_connectionPlan is { } connection)
+            DrawPart(draw, source, connection.Middle, origin, size, Rgba.White.WithAlpha(0.7f), S(3f));
+        if (_connectionFrom is { } from && Project(Ground(source, from.At), origin, size) is { } picked)
+            PointsMark(draw, picked, true);
 
         if (_tool == Tool.Track && _trackPage == TrackPage.Edit && JunctionArrow(source, origin, size) is { } arrow)
         {

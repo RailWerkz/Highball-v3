@@ -52,9 +52,10 @@ public sealed partial class EditorScreen
     private bool _turnoutParallel;
     private float _turnoutSpacing = 4.2672f;
 
-    /// The junctions in the list, each with its name.
-    private static readonly (JunctionKind Kind, string Name)[] Junctions =
-        [(JunctionKind.Turnout, "Turnout"), (JunctionKind.Wye, "Wye"), (JunctionKind.Crossover, "Crossover"), (JunctionKind.DoubleCrossover, "Double crossover"), (JunctionKind.Diamond, "Diamond")];
+    /// The junctions in the list, each with its name; and a connection (two turnouts and a curve between: laid as turnouts).
+    private static readonly (JunctionKind Kind, string Name, bool Connection)[] Junctions =
+        [(JunctionKind.Turnout, "Turnout", false), (JunctionKind.Wye, "Wye", false), (JunctionKind.Crossover, "Crossover", false),
+            (JunctionKind.DoubleCrossover, "Double crossover", false), (JunctionKind.Diamond, "Diamond", false), (JunctionKind.Turnout, "Connection", true)];
 
     /// The kinds of track a segment can be, and which new track's laid as.
     private static readonly string[] TrackTypes = ["Main", "Branch", "Siding", "Yard", "Industry"];
@@ -613,11 +614,13 @@ public sealed partial class EditorScreen
     private void DrawJunctionsPage(float width)
     {
         var list = ImGui.GetWindowDrawList();
-        var name = Junctions.First(j => j.Kind == _junction).Name;
+        var name = Junctions.First(j => j.Kind == _junction && j.Connection == _connection).Name;
         var angle = _junctionPlans is [{ Kind: JunctionKind.Diamond } crossing, ..] ? crossing.Angle : (double?)null;
         var size = _junction == JunctionKind.Diamond
             ? angle is { } a ? string.Create(CultureInfo.InvariantCulture, $"{a:0.#}°") : ""
-            : $"No. {_turnoutNumber}";
+            : _connection
+                ? _connectionPlan is { } c ? $"No. {c.First.Number} · No. {c.Second.Number}" : ""
+                : $"No. {_turnoutNumber}";
 
         // (The card.)
         ImGui.Dummy(new float2(0f, S(2f)));
@@ -629,8 +632,8 @@ public sealed partial class EditorScreen
         list.AddText(card + new float2(S(12f), S(10f)), Text, name);
         var sizeWidth = ImGui.CalcTextSize(size).X;
         list.AddText(card + new float2(width - S(12f) - sizeWidth, S(10f)), TextDim, size);
-        DrawJunctionPlan(list, _junction, card + new float2(S(24f), S(36f)), card + cardSize - new float2(S(24f), S(14f)), _turnoutParallel,
-            _turnoutNumber, (int)Math.Round(angle ?? 90.0), Text, S(2.5f));
+        DrawJunctionPlan(list, _junction, card + new float2(S(24f), S(36f)), card + cardSize - new float2(S(24f), S(14f)), _turnoutParallel && !_connection,
+            _turnoutNumber, (int)Math.Round(angle ?? 90.0), Text, S(2.5f), _connection);
 
         // (The kinds, as tiles.)
         Section("Type");
@@ -639,17 +642,17 @@ public sealed partial class EditorScreen
         var row = ImGui.GetCursorScreenPos();
         for (var k = 0; k < Junctions.Length; k++)
         {
-            var (kind, label) = Junctions[k];
+            var (kind, label, connection) = Junctions[k];
             var min = row + new float2((tile.X + gap) * k, 0f);
             ImGui.SetCursorScreenPos(min);
-            if (ImGui.InvisibleButton($"##junction{kind}", tile))
-                _junction = kind;
-            var (on, hovered) = (_junction == kind, ImGui.IsItemHovered());
+            if (ImGui.InvisibleButton($"##junction{k}", tile))
+                (_junction, _connection) = (kind, connection);
+            var (on, hovered) = (_junction == kind && _connection == connection, ImGui.IsItemHovered());
             list.AddRectFilled(min, min + tile, on ? Accent.WithAlpha(0.16f) : hovered ? Rgba.Hex(0xFFFFFF, 0.05f) : Rgba.Hex(0x15171B), S(6f));
             list.AddRect(min, min + tile, on ? Accent : Edge, S(6f), ImDrawFlags.None, on ? S(1.5f) : 1f);
             DrawJunctionPlan(list, kind, min + new float2(S(9f), S(10f)), min + new float2(tile.X - S(9f), S(36f)), false, 8, 45,
-                on ? Text : TextDim, S(1.75f));
-            var short_ = kind == JunctionKind.DoubleCrossover ? "Double" : label;
+                on ? Text : TextDim, S(1.75f), connection);
+            var short_ = kind == JunctionKind.DoubleCrossover ? "Double" : connection ? "Connect" : label;
             var labelSize = ImGui.CalcTextSize(short_);
             list.AddText(new float2(min.X + (tile.X - labelSize.X) * 0.5f, min.Y + tile.Y - labelSize.Y - S(7f)), on ? Text : TextDim, short_);
         }
@@ -661,20 +664,23 @@ public sealed partial class EditorScreen
         Section("Number");
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(0f, S(6f)));
-        ImGui.BeginDisabled(_junction == JunctionKind.Diamond);
+        // (A connection's numbers are the pair that fits, as it's laid.)
+        ImGui.BeginDisabled(_junction == JunctionKind.Diamond || _connection);
         var numbers = JunctionGeometry.Numbers;
         var each = new float2((width - S(4f) * (numbers.Length - 1)) / numbers.Length, 0f);
         for (var k = 0; k < numbers.Length; k++)
         {
             if (k > 0)
                 ImGui.SameLine();
-            if (Segment(numbers[k].ToString(CultureInfo.InvariantCulture), numbers[k] == _turnoutNumber && _junction != JunctionKind.Diamond, each, Accent))
+            if (Segment(numbers[k].ToString(CultureInfo.InvariantCulture), numbers[k] == _turnoutNumber && _junction != JunctionKind.Diamond && !_connection, each,
+                    Accent))
                 _turnoutNumber = numbers[k];
         }
 
         ImGui.EndDisabled();
         var turnout = _junction == JunctionKind.Turnout;
-        _turnoutParallel = BranchRows("##lay", Section, turnout, turnout && _turnoutParallel, ref _turnoutSpacing, width);
+        var branching = turnout && !_connection;
+        _turnoutParallel = BranchRows("##lay", Section, branching, branching && _turnoutParallel, ref _turnoutSpacing, width);
 
         // (Which side of its points its stand goes, looking the way it divides: against the way it turns off, or with it.)
         Section("Stand");
@@ -734,7 +740,8 @@ public sealed partial class EditorScreen
     /// curving off; a wye's stem splitting both ways; a crossover's two tracks and the track across (both ways for a double); a
     /// diamond's two tracks crossing at its angle; a parallel turnout's branch bending back alongside. A frog number's angle is opened
     /// out (four times) to be seen.
-    private static void DrawJunctionPlan(ImDrawListPtr list, JunctionKind kind, float2 min, float2 max, bool parallel, int number, int angle, Rgba color, float thickness)
+    private static void DrawJunctionPlan(ImDrawListPtr list, JunctionKind kind, float2 min, float2 max, bool parallel, int number, int angle, Rgba color, float thickness,
+        bool connection = false)
     {
         var (w, h) = (max.X - min.X, max.Y - min.Y);
         float2 P(float x, float y) => new(min.X + x, min.Y + y);
@@ -753,6 +760,15 @@ public sealed partial class EditorScreen
         }
 
         var slope = MathF.Min(4f / number, 1.2f);
+        if (connection)
+        {
+            // (Two tracks crossing, the curve joining their near arms.)
+            Line(0f, h, w, 0f);
+            Line(0f, 0f, w, h);
+            Bend(w * 0.2f, h * 0.8f, w * 0.5f, h * 0.35f, w * 0.8f, h * 0.8f);
+            return;
+        }
+
         switch (kind)
         {
             case JunctionKind.Turnout:

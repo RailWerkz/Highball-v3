@@ -27,19 +27,24 @@ public sealed partial class EditorScreen
     /// A segment as a piece of track: its shape and its grade.
     private Trackbed.Piece PieceOf(TrackSegment segment) => new(segment.Part, _network.ProfileOf(segment));
 
-    /// The turnouts in the network, each as the tile it's built in and what to build; and, for the segments their own track lies
-    /// over, the pieces with it clipped (its stretch, its inner rail, its reverse route's ballast let down).
+    /// The turnouts in the network (a turnout, a wye, each end of a crossover), each as the tile it's built in and what to build; and,
+    /// for the segments their own track lies over, the pieces with it clipped (its stretch, its inner rail, its reverse route's ballast
+    /// let down, its reverse route at its straight's height: from each turnout that covers it).
     private (List<(Tile Tile, TurnoutPlan Plan)> Turnouts, Dictionary<int, Trackbed.Piece> Clipped) Turnouts()
     {
         var turnouts = new List<(Tile, TurnoutPlan)>();
-        var clipped = new Dictionary<int, Trackbed.Piece>();
+        var covered = new Dictionary<int, (TrackSegment Segment, List<Trackbed.Clip> Clips, List<(double, double)> Ballast, List<Trackbed.TurnoutFollow> Follows)>();
+        (TrackSegment Segment, List<Trackbed.Clip> Clips, List<(double, double)> Ballast, List<Trackbed.TurnoutFollow> Follows) Cover(TrackSegment segment) =>
+            covered.TryGetValue(segment.Id, out var c) ? c : covered[segment.Id] = (segment, [], [], []);
+
         foreach (var junction in _network.Junctions.Values)
         {
-            if (_network.TurnoutRoutes(junction) is not var (points, normal, reverse))
+            var ends = _network.TurnoutEnds(junction);
+            if (ends.Count == 0)
                 continue;
 
             // (Each segment turned to run away from the points, its grade with it.)
-            List<(TrackSegment Segment, bool Turned, Trackbed.Piece Piece)> Route(List<TrackSegment> segments)
+            List<(TrackSegment Segment, bool Turned, Trackbed.Piece Piece)> Route(TrackNode points, List<TrackSegment> segments)
             {
                 var route = new List<(TrackSegment, bool, Trackbed.Piece)>();
                 var at = points;
@@ -57,54 +62,96 @@ public sealed partial class EditorScreen
                 return route;
             }
 
-            var (normalRoute, reverseRoute) = (Route(normal), Route(reverse));
-            var way = normalRoute[0].Piece.Part.DirectionAt(0.0);
-            var hand = junction.Hand == Hand.Right ? 1 : -1;
-            var straight = normalRoute[0].Piece;
-            TurnoutPlan Plan(List<Trackbed.Piece> reversePieces) => new(junction.Tile, (points.X, points.Z), way, junction.Number, hand, junction.Stand,
-                junction.Controlled, junction.Set, [.. normalRoute.Select(r => r.Piece)], reversePieces);
-            var zone = TurnoutMesh.Zone(Plan([.. reverseRoute.Select(r => r.Piece)]));
-
-            // (The reverse route at the straight's height through the turnout, eased back to its own by the end of its legs, or 20 m.)
-            var legLength = reverseRoute.Sum(r => r.Piece.Part.Length);
-            var own = Math.Max(zone.BallastReverse + 1.0, Math.Min(zone.BallastReverse + 20.0, legLength));
-            Trackbed.TurnoutFollow FollowFrom(double start, double length, bool turned) =>
-                new((points.X, points.Z), way, straight.Profile, straight.Part.Length, start, length, turned, zone.BallastReverse, own);
-            var reversePieces = new List<Trackbed.Piece>();
-            var reach = 0.0;
-            foreach (var (_, _, piece) in reverseRoute)
+            // (A crossover's ends laid together where its tracks are close enough that each's ties and bed would reach the other's: each
+            // to its middle, how far apart its tracks are given.)
+            var routes = ends.Select(end => (end.Points, Normal: Route(end.Points, end.Normal), Reverse: Route(end.Points, end.Reverse), end.Hand)).ToList();
+            var (beside, half) = (0.0, 0.0);
+            if (junction.Kind == JunctionKind.Crossover && routes.Count == 2)
             {
-                reversePieces.Add(piece with { Follow = FollowFrom(reach, piece.Part.Length, false) });
-                reach += piece.Part.Length;
+                var (a, b) = (routes[0].Points, routes[1].Points);
+                var d = routes[0].Normal[0].Piece.Part.DirectionAt(0.0);
+                var (along, across) = ((b.X - a.X) * d.X + (b.Z - a.Z) * d.Z, Math.Abs((b.X - a.X) * -d.Z + (b.Z - a.Z) * d.X));
+                if (across <= 4.0 * TrackMesh.Shoulder)
+                    (beside, half) = (across, along * 0.5);
             }
 
-            turnouts.Add((junction.Tile, Plan(reversePieces)));
-
-            // (Over the turnout's stretch of each route: its plain ties and inner rail left out, and its ballast as far as the turnout's
-            // bed reaches; the reverse route's height the straight's.)
-            void Clip(List<(TrackSegment Segment, bool Turned, Trackbed.Piece Piece)> route, double reach, double bed, float inner, bool follow)
+            // (First each end's reverse route's following of its straight's height, on the segments as they lie (a crossover's track
+            // gets one from each end); then each end built, its reverse route following every one there.)
+            var built = new List<(TurnoutPlan Plain, TurnoutZone Zone)>();
+            foreach (var (points, normalRoute, reverseRoute, endHand) in routes)
             {
-                var start = 0.0;
-                foreach (var (segment, turned, piece) in route)
+                var way = normalRoute[0].Piece.Part.DirectionAt(0.0);
+                (SegmentProfile, double)[] straight = [.. normalRoute.Select(r => (r.Piece.Profile, r.Piece.Part.Length))];
+                var plain = new TurnoutPlan(junction.Number, endHand == Hand.Right ? 1 : -1, junction.Stand, junction.Controlled, junction.Set,
+                    [.. normalRoute.Select(r => r.Piece)], [.. reverseRoute.Select(r => r.Piece)], beside, half);
+                var zone = TurnoutMesh.Zone(plain);
+                var legLength = reverseRoute.Sum(r => r.Piece.Part.Length);
+                var own = Math.Max(zone.BallastReverse + 1.0, Math.Min(zone.BallastReverse + 20.0, legLength));
+                built.Add((plain, zone));
+                var reach = 0.0;
+                foreach (var (segment, turned, piece) in reverseRoute)
                 {
-                    var length = piece.Part.Length;
-                    double Share(double d) => Math.Clamp((d - start) / length, 0.0, 1.0);
-                    var (a, b, c) = (Share(0.0), Share(reach), Share(bed));
-                    var own = PieceOf(segment) with { Follow = follow ? FollowFrom(start, length, turned) : null };
-                    // (A part running back toward the points is clipped from its far end: what's past the turnout is at its start.)
-                    clipped[segment.Id] = c > a
-                        ? turned
-                            ? own with { ClipFrom = 1.0 - b, ClipTo = 1.0 - a, InnerRail = -inner, BallastFrom = 1.0 - c, BallastTo = 1.0 - a }
-                            : own with { ClipFrom = a, ClipTo = b, InnerRail = inner, BallastFrom = a, BallastTo = c }
-                        : own;
-                    start += length;
+                    Cover(segment).Follows.Add(new Trackbed.TurnoutFollow((points.X, points.Z), way, straight, reach, piece.Part.Length,
+                        turned, zone.BallastReverse, own));
+                    reach += piece.Part.Length;
                 }
             }
 
-            Clip(normalRoute, zone.Normal, zone.BallastNormal, hand, false);
-            Clip(reverseRoute, zone.Reverse, zone.BallastReverse, -hand, true);
+            for (var k = 0; k < routes.Count; k++)
+            {
+                var (_, normalRoute, reverseRoute, _) = routes[k];
+                var (plain, zone) = built[k];
+                var hand = plain.Hand;
+
+                // (Its reverse route's pieces as they run from its points, following every straight their segments do.)
+                var reversePieces = reverseRoute.Select(r => r.Piece with
+                {
+                    Follows = [.. Cover(r.Segment).Follows.Select(f => r.Turned ? f with { Turned = !f.Turned } : f)],
+                }).ToList();
+                turnouts.Add((junction.Tile, plain with { Reverse = reversePieces }));
+
+                // (Over the turnout's stretch of each route: its plain ties and inner rail left out, and its ballast as far as the
+                // turnout's bed reaches; a crossover end's ties and bed on to its middle.)
+                void Clip(List<(TrackSegment Segment, bool Turned, Trackbed.Piece Piece)> route, double reach, double ties, double bed, float inner)
+                {
+                    var start = 0.0;
+                    foreach (var (segment, turned, piece) in route)
+                    {
+                        var length = piece.Part.Length;
+                        double Share(double d) => Math.Clamp((d - start) / length, 0.0, 1.0);
+                        (double, double) Lying(double from, double to) => turned ? (1.0 - to, 1.0 - from) : (from, to);
+                        var cover = Cover(segment);
+                        var (a, b, t, c) = (Share(0.0), Share(reach), Share(ties), Share(bed));
+                        if (b > a)
+                        {
+                            var (from, to) = Lying(a, b);
+                            cover.Clips.Add(new Trackbed.Clip(from, to, turned ? -inner : inner));
+                        }
+
+                        if (t > b)
+                        {
+                            var (from, to) = Lying(a, t);
+                            cover.Clips.Add(new Trackbed.Clip(from, to));
+                        }
+
+                        if (c > a)
+                            cover.Ballast.Add(Lying(a, c));
+                        start += length;
+                    }
+                }
+
+                var reverseHalf = half > 0.0 ? TurnoutMesh.ReverseAlong(plain, half) : 0.0;
+                Clip(normalRoute, zone.Normal, half, Math.Max(zone.BallastNormal, half), hand);
+                Clip(reverseRoute, zone.Reverse, reverseHalf, Math.Max(zone.BallastReverse, reverseHalf), -hand);
+            }
         }
 
+        var clipped = new Dictionary<int, Trackbed.Piece>();
+        foreach (var (id, (segment, clips, ballast, follows)) in covered)
+            clipped[id] = PieceOf(segment) with
+            {
+                Clips = clips.Count > 0 ? [.. clips] : null, Ballast = ballast.Count > 0 ? [.. ballast] : null, Follows = follows.Count > 0 ? [.. follows] : null,
+            };
         return (turnouts, clipped);
     }
 
