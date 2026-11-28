@@ -32,23 +32,32 @@ public static class Trackbed
     /// ties, where a turnout's ties run on over it).
     public readonly record struct Clip(double From, double To, float Rail = 0f);
 
-    /// A segment's shape and its grade (TrackNetwork.ProfileOf): the formation's height along it. Where turnouts lay their own track
-    /// over it, the stretches clipped (Clips), its ballast let down where their beds are instead (Ballast: shares of the way along),
-    /// and, where it's a turnout's reverse route, the straight route it keeps to the height of (Follows: a crossover's track two, one
-    /// from each end).
+    /// A level a piece keeps to through a diamond (DiamondMesh), the tracks crossing there lying at one height: from one distance along
+    /// it to another (metres from its start; either may be past its ends), easing back to its own grade over so far either side.
+    public readonly record struct Level(double From, double To, double Y, double Ease);
+
+    /// A segment's shape and its grade (TrackNetwork.ProfileOf): the formation's height along it. Where turnouts or diamonds lay their
+    /// own track over it, the stretches clipped (Clips), its ballast let down where their beds are instead (Ballast: shares of the way
+    /// along); where it's a turnout's reverse route, the straight route it keeps to the height of (Follows: a crossover's track two,
+    /// one from each end); and through a diamond, the level it keeps to (Levels).
     public readonly record struct Piece(TrackPart Part, SegmentProfile Profile, Clip[]? Clips = null, (double From, double To)[]? Ballast = null,
-        TurnoutFollow[]? Follows = null)
+        TurnoutFollow[]? Follows = null, Level[]? Levels = null)
     {
-        /// The formation's height a share t of the way along its part: its own grade's, or, where it's a turnout's reverse route, the
-        /// straight route's beside it through the turnout (both lie in one plane there), eased back to its own after (from each
-        /// turnout it's a reverse route of, the difference each makes added).
+        /// The formation's height a share t of the way along its part: its own grade's; or, where it's a turnout's reverse route, the
+        /// straight route's beside it through the turnout (both lie in one plane there), and through a diamond, the diamond's level,
+        /// each eased back to its own after (the difference each makes added).
         public double HeightAt(double t)
         {
             var own = Profile.HeightAt(t);
-            if (Follows is not { } follows)
-                return own;
             var height = own;
-            foreach (var f in follows)
+            foreach (var level in Levels ?? [])
+            {
+                var x = t * Part.Length;
+                var w = Math.Clamp(Math.Max(Math.Max(level.From - x, x - level.To), 0.0) / Math.Max(level.Ease, 1e-6), 0.0, 1.0);
+                height += (level.Y - own) * (1.0 - w * w * (3.0 - 2.0 * w));
+            }
+
+            foreach (var f in Follows ?? [])
             {
                 var u = f.Start + (f.Turned ? 1.0 - t : t) * f.Length;
                 var w = u <= f.Until ? 0.0 : u >= f.Own ? 1.0 : (u - f.Until) / (f.Own - f.Until);

@@ -1,6 +1,6 @@
 ﻿namespace Highball.World;
 
-public enum JunctionKind { Turnout, Wye, Crossover, DoubleCrossover, Diamond }
+public enum JunctionKind { Turnout, Wye, Crossover, Diamond }
 
 public enum Hand { Left, Right }
 
@@ -16,9 +16,8 @@ public enum Hand { Left, Right }
 /// it isn't) is beside its points, on one side looking from them the way the track divides; a crossover's every points the same way, so Left or Right puts them all between its tracks or all outside.
 /// A wye is at a free end, both its routes curving off (its legs: the left
 /// route, then the right). A crossover is two turnouts' points, one on each of two tracks side by side, and the track it laid
-/// between them; a double crossover four, with the two crossings crossing in the middle (Crossing, At, Angle). A diamond is two
-/// segments crossing with no node between them: which, where and at what angle. Set is the route it's set to: 0 straight on (a
-/// wye's left), 1 the reverse route (a wye's right; a double crossover's first crossing), 2 a double crossover's second.
+/// between them. A diamond is two segments crossing with no node between them: which, where and at what angle (Crossing, At, Angle).
+/// Set is the route it's set to: 0 straight on (a wye's left), 1 the reverse route (a wye's right).
 ///
 /// It goes when what it's made of does (its points, a leg, a crossing segment), or a points node no longer has three segments.
 public sealed record TrackJunction
@@ -48,13 +47,13 @@ public sealed record TrackJunction
     public double Angle { get; init; }
 
     /// How many routes it can be set to.
-    public int Routes => Kind switch { JunctionKind.Diamond => 0, JunctionKind.DoubleCrossover => 3, _ => 2 };
+    public int Routes => Kind == JunctionKind.Diamond ? 0 : 2;
 }
 
 /// A junction worked out, not yet placed (TrackNetwork.Place): the segments to split for its points (where), or the free end its
 /// points are at (a wye's), and the chains of parts to lay, each from one of its points (the splits in order, then the free end) to
-/// another or to a new free end (-1), which of their joints are inner; for a diamond (and a double crossover's middle) the two
-/// segments that cross, where and at what angle; for a turnout, how far beside the track its reverse route's brought (or nothing).
+/// another or to a new free end (-1), which of their joints are inner; for a diamond the two segments that cross, where and at what
+/// angle; for a turnout, how far beside the track its reverse route's brought (or nothing).
 public sealed record JunctionPlan(JunctionKind Kind, int Number, Hand Hand, Hand Stand, string TrackType,
     List<(TrackSegment Segment, (double X, double Z) At)> Splits, TrackNode? End,
     List<(List<TrackPart> Parts, bool[] Inner, int From, int To)> Chains,

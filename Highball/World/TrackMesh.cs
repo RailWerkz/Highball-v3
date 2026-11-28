@@ -20,20 +20,29 @@ public struct TrackVertex(float3 position, float3 normal, float2 uv, float2 mate
     public static readonly VertexAttribute[] Layout = [new(0, 3, 0), new(1, 3, 12), new(2, 2, 24), new(3, 2, 32)];
 }
 
-/// One tie where it lies (tie.vert): the middle of its top (metres from its tile's south-west corner), the number that picks its wood,
-/// and the way the track runs there (flat, a unit vector: x east, z south).
+/// One copy of a model where it lies (tie.vert): a tie, a turnout's or diamond's timber, or a plate. The middle of its top (metres from
+/// its tile's south-west corner), the number that picks its variant, the way it's turned to (flat, a unit vector: x east, z south: the
+/// way the track runs, or a plate's rail), and how much it's stretched across (a timber's length, a wide plate's width).
 [StructLayout(LayoutKind.Sequential)]
-public struct TieInstance(float3 top, float seed, float2 direction)
+public struct TieInstance(float3 top, float seed, float2 direction, float stretch = 1f)
 {
     public float4 TopSeed = new(top.X, top.Y, top.Z, seed);
     public float2 Direction = direction;
+    public float2 Stretch = new(stretch, 0f);
 
-    public static readonly VertexAttribute[] Layout = [new(4, 4, 0), new(5, 2, 16)];
+    public static readonly VertexAttribute[] Layout = [new(4, 4, 0), new(5, 2, 16), new(6, 2, 24)];
+
+    /// One at a place, turned a way, so stretched across: its variant picked by where it is.
+    public static TieInstance At(float3 top, (double X, double Z) way, float stretch = 1f) =>
+        new(top, TrackMesh.Hash((int)MathF.Round(top.X * 41f) * 73856093 ^ (int)MathF.Round(top.Z * 41f) * 19349663), new float2((float)way.X, (float)way.Z), stretch);
 }
 
-/// A tile's track: its ballast and rails (vertices, indices, lowest and highest point), and its ties, a cell of the tile at a time
-/// (Cells: where each cell's ties start in Ties, how many, and the box round them).
-public sealed record BuiltTrack(TrackVertex[] Vertices, uint[] Indices, float Low, float High, TieInstance[] Ties, (int First, int Count, float3 Min, float3 Max)[] Cells);
+/// A tile's cells of copies (where each cell's start in its list, how many, and the box round them).
+public sealed record InstanceCells(TieInstance[] Sorted, (int First, int Count, float3 Min, float3 Max)[] Cells);
+
+/// A tile's track: its ballast and rails (vertices, indices, lowest and highest point); its plain track's ties, its turnouts' and
+/// diamonds' timbers (ties stretched, no plates of their own), and their plates, each a cell of the tile at a time.
+public sealed record BuiltTrack(TrackVertex[] Vertices, uint[] Indices, float Low, float High, InstanceCells Ties, InstanceCells Timbers, InstanceCells Plates);
 
 /// The track's 3D shape, a tile at a time, built from its segments (each a Trackbed.Piece: its shape and the heights at its ends, which
 /// are its formation's): North American standard track, 136 lb rail on 7 x 9 in by 8 ft 6 in wood ties every 19.5 in, on tie plates,
@@ -140,11 +149,12 @@ public static class TrackMesh
     private static bool HeadEdge(int k) => k == 6;
 
     /// A tile's track built (route tile; its pieces of track; the number that picks the ballast's variant).
-    public static BuiltTrack Build(Tile tile, List<Trackbed.Piece> pieces, List<TurnoutPlan> turnouts, float ballastSeed)
+    public static BuiltTrack Build(Tile tile, List<Trackbed.Piece> pieces, List<TurnoutPlan> turnouts, List<DiamondPlan> diamonds, float ballastSeed)
     {
         var vertices = new List<TrackVertex>();
         var indices = new List<uint>();
         var ties = new List<TieInstance>();
+        var (timbers, plates) = (new List<TieInstance>(), new List<TieInstance>());
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         for (var p = 0; p < pieces.Count; p++)
         {
@@ -199,13 +209,14 @@ public static class TrackMesh
         }
 
         foreach (var turnout in turnouts)
-            TurnoutMesh.Build(turnout, x0, z0, vertices, indices, ballastSeed);
+            TurnoutMesh.Build(turnout, x0, z0, vertices, indices, timbers, plates, ballastSeed);
+        foreach (var diamond in diamonds)
+            DiamondMesh.Build(diamond, x0, z0, vertices, indices, timbers, plates, ballastSeed);
 
         var (low, high) = (float.MaxValue, float.MinValue);
         foreach (var v in vertices)
             (low, high) = (MathF.Min(low, v.Position.Y), MathF.Max(high, v.Position.Y));
-        var (sorted, cells) = Cells(ties);
-        return new BuiltTrack([.. vertices], [.. indices], vertices.Count > 0 ? low : 0f, vertices.Count > 0 ? high : 0f, sorted, cells);
+        return new BuiltTrack([.. vertices], [.. indices], vertices.Count > 0 ? low : 0f, vertices.Count > 0 ? high : 0f, Cells(ties), Cells(timbers), Cells(plates));
     }
 
     /// What's left of 0 to 1 outside some stretches (shares), in order.
@@ -225,13 +236,13 @@ public static class TrackMesh
         return gaps;
     }
 
-    /// Ties sorted by the cell they're in, and each cell's run of them and the box round them (a tie's reach past its middle allowed).
-    private static (TieInstance[] Sorted, (int First, int Count, float3 Min, float3 Max)[] Cells) Cells(List<TieInstance> ties)
+    /// Copies sorted by the cell they're in, and each cell's run of them and the box round them (each one's reach past its middle
+    /// allowed: a tie's half length, stretched as it is).
+    private static InstanceCells Cells(List<TieInstance> ties)
     {
         static (int, int) CellOf(TieInstance t) => ((int)MathF.Floor(t.TopSeed.X / CellSize), (int)MathF.Floor(t.TopSeed.Z / CellSize));
         var sorted = ties.OrderBy(t => CellOf(t)).ToArray();
         var cells = new List<(int, int, float3, float3)>();
-        var reach = new float3(TieLength * 0.5f, TieDepth, TieLength * 0.5f);
         for (var start = 0; start < sorted.Length;)
         {
             var cell = CellOf(sorted[start]);
@@ -239,24 +250,27 @@ public static class TrackMesh
             var (min, max) = (new float3(float.MaxValue), new float3(float.MinValue));
             for (; end < sorted.Length && CellOf(sorted[end]) == cell; end++)
             {
+                var half = TieLength * 0.5f * sorted[end].Stretch.X;
+                var reach = new float3(half, TieDepth, half);
                 var at = new float3(sorted[end].TopSeed.X, sorted[end].TopSeed.Y, sorted[end].TopSeed.Z);
-                (min, max) = (Min(min, at), Max(max, at));
+                (min, max) = (Min(min, at - reach), Max(max, at + reach));
             }
 
-            cells.Add((start, end - start, min - reach, max + reach));
+            cells.Add((start, end - start, min, max));
             start = end;
         }
 
-        return (sorted, [.. cells]);
+        return new InstanceCells(sorted, [.. cells]);
     }
 
     private static float3 Min(float3 a, float3 b) => new(MathF.Min(a.X, b.X), MathF.Min(a.Y, b.Y), MathF.Min(a.Z, b.Z));
     private static float3 Max(float3 a, float3 b) => new(MathF.Max(a.X, b.X), MathF.Max(a.Y, b.Y), MathF.Max(a.Z, b.Z));
 
-    /// The mesh every tie's drawn with: a tie model (across x, along z; lowered so its top is at its origin, where the instance puts the
-    /// tie's top) and, near, its two plates on that top under the rails (the plate model, its base at its origin, its seat centred). The
-    /// tie's ground Sleepers, the plates' BasePlate; their variant from the instance.
-    public static (TrackVertex[] Vertices, uint[] Indices) Assembly(string tie, string? plate)
+    /// The mesh copies are drawn with: a tie model (across x, along z; lowered so its top is at its origin, where the instance puts the
+    /// tie's top) and its two plates on that top under the rails (the plate model, its base at its origin, its seat centred); or a tie
+    /// alone (a timber's), or a plate alone, centred (one of a turnout's or diamond's, under its rail). The tie's ground Sleepers, the
+    /// plates' BasePlate; their variant from the instance.
+    public static (TrackVertex[] Vertices, uint[] Indices) Assembly(string? tie, string? plate, bool pair = true)
     {
         var vertices = new List<TrackVertex>();
         var indices = new List<uint>();
@@ -268,13 +282,17 @@ public static class TrackMesh
             indices.AddRange(shape.Indices.Select(i => first + i));
         }
 
-        var tieShape = ModelFile.Read(tie);
-        Add(tieShape, new float3(0f, -tieShape.Positions.Max(p => p.Y), 0f), Category.Sleepers);
+        if (tie is not null)
+        {
+            var tieShape = ModelFile.Read(tie);
+            Add(tieShape, new float3(0f, -tieShape.Positions.Max(p => p.Y), 0f), Category.Sleepers);
+        }
+
         if (plate is not null)
         {
             var plates = ModelFile.Read(plate);
-            Add(plates, new float3(-RailCentre, 0f, 0f), Category.BasePlate);
-            Add(plates, new float3(RailCentre, 0f, 0f), Category.BasePlate);
+            foreach (var x in pair ? (ReadOnlySpan<float>)[-RailCentre, RailCentre] : [0f])
+                Add(plates, new float3(x, 0f, 0f), Category.BasePlate);
         }
 
         return ([.. vertices], [.. indices]);
@@ -282,14 +300,16 @@ public static class TrackMesh
 
     /// The frames from one share of the way along a part to another: about every 2 m on a curve; on a straight, as few as keep a
     /// straight line from one to the next within SectionSag of its height (two, on a steady grade; more where it bends in height: a
-    /// vertical curve, a reverse route easing off a straight's height), its ties being laid on its height itself.
+    /// vertical curve, a reverse route easing off a straight's height, a diamond's level), its ties being laid on its height itself.
     private static (float3 Centre, float3 Side, float Along)[] Frames(Trackbed.Piece piece, double t0, double t1, double x0, double z0, double length,
         double scale)
     {
+        (float3 Centre, float3 Side, float Along) At(double t) => Frame(piece, t, x0, z0, scale);
+
         if (piece.Part.Curve)
         {
             var rings = Math.Max(2, (int)Math.Ceiling((t1 - t0) * length / 2.0) + 1);
-            return [.. Enumerable.Range(0, rings).Select(r => Frame(piece, t0 + (t1 - t0) * r / (rings - 1), x0, z0, scale))];
+            return [.. Enumerable.Range(0, rings).Select(r => At(t0 + (t1 - t0) * r / (rings - 1)))];
         }
 
         // (Its height every 5 m or so, then only the sections it takes: from each kept one, on to the furthest a line to which stays
@@ -307,7 +327,7 @@ public static class TrackMesh
             from = to;
         }
 
-        return [.. kept.Select(t => Frame(piece, t, x0, z0, scale))];
+        return [.. kept.Select(At)];
 
         bool Fits(int a, int b)
         {
@@ -325,12 +345,16 @@ public static class TrackMesh
     /// How far a straight line between two sections along a track may leave its height (metres).
     private const double SectionSag = 0.005;
 
+
     /// A rail along rings of its own (a turnout's: each its foot's middle, the way to its right, how far along, and its section there:
     /// how much of its width, moved across how far (a switch point planed to its back), and how much of its height).
     public static void ExtrudeRail(List<TrackVertex> vertices, List<uint> indices,
-        List<(float3 Centre, float3 Side, float Along, float Scale, float Shift, float Low)> rings)
+        List<(float3 Centre, float3 Side, float Along, float Scale, float Shift, float Low)> rings, float slantStart = 0f, float slantEnd = 0f)
     {
         var profile = RailProfile;
+        // (Its first and last sections cut on a slant: each corner moved along by so much for every metre it's to the right.)
+        float3 Cut(int ring, float3 side, float across) =>
+            ring == 0 ? new float3(side.Z, 0f, -side.X) * (slantStart * across) : ring == rings.Count - 1 ? new float3(side.Z, 0f, -side.X) * (slantEnd * across) : default;
         var round = profile.Length > 0 ? MathF.Sqrt(MathF.Pow(profile[1].X - profile[0].X, 2f) + MathF.Pow(profile[1].Y - profile[0].Y, 2f)) : 0f;
         for (var k = 1; k < profile.Length; k++)
         {
@@ -340,11 +364,13 @@ public static class TrackMesh
             var (nx, ny) = (ey / edge, -ex / edge);
             var material = new float2((float)(HeadEdge(k) ? Category.RailHead : Category.RailBase), 0.5f);
             var first = (uint)vertices.Count;
-            foreach (var (centre, side, along, scale, shift, low) in rings)
+            for (var r = 0; r < rings.Count; r++)
             {
+                var (centre, side, along, scale, shift, low) = rings[r];
                 var normal = side * nx + new float3(0f, ny, 0f);
-                vertices.Add(new TrackVertex(centre + side * (a.X * scale + shift) + new float3(0f, a.Y * low, 0f), normal, new float2(along, round), material));
-                vertices.Add(new TrackVertex(centre + side * (b.X * scale + shift) + new float3(0f, b.Y * low, 0f), normal, new float2(along, round + edge), material));
+                var (ua, ub) = (a.X * scale + shift, b.X * scale + shift);
+                vertices.Add(new TrackVertex(centre + side * ua + Cut(r, side, ua) + new float3(0f, a.Y * low, 0f), normal, new float2(along, round), material));
+                vertices.Add(new TrackVertex(centre + side * ub + Cut(r, side, ub) + new float3(0f, b.Y * low, 0f), normal, new float2(along, round + edge), material));
             }
 
             for (var r = 0; r + 1 < rings.Count; r++)
@@ -367,9 +393,12 @@ public static class TrackMesh
             var facing = d * (1f / MathF.Max(MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z), 1e-6f));
             var material = new float2((float)Category.RailBase, 0.5f);
             var middle = (uint)vertices.Count;
-            vertices.Add(new TrackVertex(centre + side * shift + new float3(0f, RailHeight * 0.5f * low, 0f), facing, new float2(along, 0f), material));
+            vertices.Add(new TrackVertex(centre + side * shift + Cut(ring, side, shift) + new float3(0f, RailHeight * 0.5f * low, 0f), facing, new float2(along, 0f), material));
             foreach (var p in profile)
-                vertices.Add(new TrackVertex(centre + side * (p.X * scale + shift) + new float3(0f, p.Y * low, 0f), facing, new float2(along + p.X, p.Y), material));
+            {
+                var u = p.X * scale + shift;
+                vertices.Add(new TrackVertex(centre + side * u + Cut(ring, side, u) + new float3(0f, p.Y * low, 0f), facing, new float2(along + p.X, p.Y), material));
+            }
             for (var k = 0; k < profile.Length; k++)
             {
                 var (a, b) = (middle + 1 + (uint)k, middle + 1 + (uint)((k + 1) % profile.Length));
@@ -465,7 +494,7 @@ public static class TrackMesh
     }
 
     /// A number from 0 to 1 from a whole one, the same every time.
-    private static float Hash(int n)
+    internal static float Hash(int n)
     {
         var h = (uint)n * 2654435761u;
         h ^= h >> 15;
@@ -477,16 +506,21 @@ public static class TrackMesh
 
 /// The track's meshes round the camera, a tile each (route tiles), drawn as the guides are: each tile's from its south-west corner,
 /// culled against the view. Its ties drawn as copies of one (TrackMesh.Assembly): with their plates (tie.glb) within TieNear of the
-/// camera, the simpler tie alone (tie_far.glb) out to TieReach, a cell at a time; past that only painted on the ballast.
+/// camera, the simpler tie alone (tie_far.glb) out to TieReach, a cell at a time; past that only painted on the ballast. Its turnouts'
+/// and diamonds' timbers the same, stretched to their lengths, without plates of their own; their plates copies of the plate, within
+/// TieNear.
 public sealed class TrackMeshes : IDisposable
 {
     /// How far from the camera ties are drawn with their plates, and at all (track.frag paints them past TieReach: kept the same).
     public const float TieNear = 60f, TieReach = 300f;
 
-    private sealed record Built(Mesh? Mesh, float Low, float High, BufferEx Ties, (int First, int Count, float3 Min, float3 Max)[] Cells);
+    /// A list of copies on the GPU, and its cells.
+    private sealed record Copies(BufferEx Buffer, (int First, int Count, float3 Min, float3 Max)[] Cells);
+
+    private sealed record Built(Mesh? Mesh, float Low, float High, Copies? Ties, Copies? Timbers, Copies? Plates);
 
     private readonly Dictionary<Tile, Built> _tiles = [];
-    private Mesh? _near, _far;
+    private Mesh? _near, _far, _timber, _plate;
     private bool _assembled;
 
     /// The route tiles with track.
@@ -505,8 +539,9 @@ public sealed class TrackMeshes : IDisposable
         if (built is not { } b || b.Vertices.Length == 0)
             return;
         var mesh = Mesh.Create<TrackVertex>(b.Vertices, TrackVertex.Layout, b.Indices, later: true);
-        var ties = b.Ties.Length > 0 ? Buffers.UploadLater(MemoryMarshal.AsBytes(b.Ties.AsSpan()), VkBufferUsageFlags.VertexBufferBit, "track.ties") : default;
-        _tiles[tile] = new Built(mesh, b.Low, b.High, ties, b.Cells);
+        static Copies? Upload(InstanceCells cells, string name) =>
+            cells.Sorted.Length > 0 ? new Copies(Buffers.UploadLater(MemoryMarshal.AsBytes(cells.Sorted.AsSpan()), VkBufferUsageFlags.VertexBufferBit, name), cells.Cells) : null;
+        _tiles[tile] = new Built(mesh, b.Low, b.High, Upload(b.Ties, "track.ties"), Upload(b.Timbers, "track.timbers"), Upload(b.Plates, "track.plates"));
     }
 
     public void Remove(Tile tile)
@@ -514,11 +549,9 @@ public sealed class TrackMeshes : IDisposable
         if (!_tiles.Remove(tile, out var gone))
             return;
         gone.Mesh?.Dispose();
-        if (!gone.Ties.IsNull())
-        {
-            var ties = gone.Ties;
-            Gpu.Defer(ties.Dispose);
-        }
+        foreach (var copies in (ReadOnlySpan<Copies?>)[gone.Ties, gone.Timbers, gone.Plates])
+            if (copies is { Buffer: var buffer })
+                Gpu.Defer(buffer.Dispose);
     }
 
     /// A tile's corner relative to the camera (the terrain source's origin: which route tile is its (0, 0)).
@@ -552,10 +585,12 @@ public sealed class TrackMeshes : IDisposable
             _assembled = true;
             try
             {
-                var near = TrackMesh.Assembly(ContentPath.Get("Meshes/Track/tie.glb"), ContentPath.Get("Meshes/Track/plate.glb"));
-                var far = TrackMesh.Assembly(ContentPath.Get("Meshes/Track/tie_far.glb"), null);
-                _near = Mesh.Create<TrackVertex>(near.Vertices, TrackVertex.Layout, near.Indices, later: true);
-                _far = Mesh.Create<TrackVertex>(far.Vertices, TrackVertex.Layout, far.Indices, later: true);
+                Mesh Of((TrackVertex[] Vertices, uint[] Indices) model) => Mesh.Create<TrackVertex>(model.Vertices, TrackVertex.Layout, model.Indices, later: true);
+                var (tie, plate) = (ContentPath.Get("Meshes/Track/tie.glb"), ContentPath.Get("Meshes/Track/plate.glb"));
+                _near = Of(TrackMesh.Assembly(tie, plate));
+                _far = Of(TrackMesh.Assembly(ContentPath.Get("Meshes/Track/tie_far.glb"), null));
+                _timber = Of(TrackMesh.Assembly(tie, null));
+                _plate = Of(TrackMesh.Assembly(null, plate, false));
             }
             catch (Exception e)
             {
@@ -564,36 +599,45 @@ public sealed class TrackMeshes : IDisposable
         }
 
         (CellsDrawn, TiesNear, TiesFar) = (0, 0, 0);
-        if (_near is null || _far is null)
+        if (_near is null || _far is null || _timber is null || _plate is null)
             return;
         var stride = Marshal.SizeOf<TieInstance>();
         foreach (var (tile, built) in _tiles)
         {
-            if (built.Ties.IsNull())
-                continue;
             var offset = OffsetOf(tile, origin, cx, cy, cz);
             var pushed = false;
-            foreach (var (first, count, min, max) in built.Cells)
+            // (A list's cells in view and within reach, each drawn with the near mesh or the far (none: not drawn that far).)
+            void Draw(Copies? copies, Mesh near, Mesh? far)
             {
-                var (lo, hi) = (offset + min, offset + max);
-                var d = new float3(MathF.Max(0f, MathF.Max(lo.X, -hi.X)), MathF.Max(0f, MathF.Max(lo.Y, -hi.Y)), MathF.Max(0f, MathF.Max(lo.Z, -hi.Z)));
-                var distance = MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
-                var size = hi - lo;
-                if (distance > TieReach || !view.Sees((lo + hi) * 0.5f, MathF.Sqrt(size.X * size.X + size.Y * size.Y + size.Z * size.Z) * 0.5f))
-                    continue;
-                if (!pushed)
+                if (copies is null)
+                    return;
+                foreach (var (first, count, min, max) in copies.Cells)
                 {
-                    push(offset);
-                    pushed = true;
-                }
+                    var (lo, hi) = (offset + min, offset + max);
+                    var d = new float3(MathF.Max(0f, MathF.Max(lo.X, -hi.X)), MathF.Max(0f, MathF.Max(lo.Y, -hi.Y)), MathF.Max(0f, MathF.Max(lo.Z, -hi.Z)));
+                    var distance = MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
+                    var size = hi - lo;
+                    var mesh = distance < TieNear ? near : far;
+                    if (mesh is null || distance > TieReach || !view.Sees((lo + hi) * 0.5f, MathF.Sqrt(size.X * size.X + size.Y * size.Y + size.Z * size.Z) * 0.5f))
+                        continue;
+                    if (!pushed)
+                    {
+                        push(offset);
+                        pushed = true;
+                    }
 
-                (distance < TieNear ? _near : _far).DrawInstances(cmd, built.Ties, (long)first * stride, count);
-                CellsDrawn++;
-                if (distance < TieNear)
-                    TiesNear += count;
-                else
-                    TiesFar += count;
+                    mesh.DrawInstances(cmd, copies.Buffer, (long)first * stride, count);
+                    CellsDrawn++;
+                    if (mesh == near)
+                        TiesNear += count;
+                    else
+                        TiesFar += count;
+                }
             }
+
+            Draw(built.Ties, _near, _far);
+            Draw(built.Timbers, _timber, _far);
+            Draw(built.Plates, _plate, null);
         }
     }
 
@@ -603,5 +647,7 @@ public sealed class TrackMeshes : IDisposable
             Remove(tile);
         _near?.Dispose();
         _far?.Dispose();
+        _timber?.Dispose();
+        _plate?.Dispose();
     }
 }

@@ -183,7 +183,6 @@ public sealed partial class EditorScreen
             case JunctionKind.Wye:
                 return NearestNode(ImGui.GetIO().MousePos, IsFreeEnd) is { } end ? _network.PlanWye(end, _turnoutNumber, Hand.Right) : null;
             case JunctionKind.Crossover:
-            case JunctionKind.DoubleCrossover:
             {
                 // (The straight nearest the pointer, and the one beside it the pointer's towards.)
                 if (NearestStraight(p, Math.Max(reach, 8.0), null) is not { } first)
@@ -207,7 +206,7 @@ public sealed partial class EditorScreen
 
                 if (second is null)
                     return null;
-                return _network.PlanCrossover(first, second, p, facing, _turnoutNumber, _junction == JunctionKind.DoubleCrossover, null);
+                return _network.PlanCrossover(first, second, p, facing, _turnoutNumber, null);
             }
             case JunctionKind.Diamond:
             {
@@ -279,7 +278,7 @@ public sealed partial class EditorScreen
 
     /// Whether a junction slides along its track (a turnout on a straight, a crossover, laid as it can be again).
     private bool Slides(TrackJunction junction) =>
-        junction.Kind is JunctionKind.Turnout or JunctionKind.Crossover or JunctionKind.DoubleCrossover && !_network.AtEnd(junction) &&
+        junction.Kind is JunctionKind.Turnout or JunctionKind.Crossover && !_network.AtEnd(junction) &&
         _network.Relayable(junction);
 
     /// The selected junction's arrow on screen: its middle and its tip, if it slides.
@@ -438,7 +437,7 @@ public sealed partial class EditorScreen
                 PointsMark(draw, p, false);
         if (plan.End is { } end && ScreenOf(end) is { } e)
             PointsMark(draw, e, false);
-        if ((plan.Crossing is not null || plan.Kind == JunctionKind.DoubleCrossover) && Project(Ground(source, plan.At), origin, size) is { } crossing)
+        if (plan.Crossing is not null && Project(Ground(source, plan.At), origin, size) is { } crossing)
             draw.AddCircle(crossing, S(7f), _tooClose ? TileEdgeColor : Rgba.White, 0, S(2f));
     }
 
@@ -532,7 +531,6 @@ public sealed partial class EditorScreen
         string[] routes = junction?.Kind switch
         {
             JunctionKind.Wye => ["Left", "Right"],
-            JunctionKind.DoubleCrossover => ["Normal", "Cross 1", "Cross 2"],
             _ => ["Normal", "Reverse"],
         };
         var settable = junction is not null && junction.Routes > 0;

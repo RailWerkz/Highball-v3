@@ -55,7 +55,7 @@ public sealed partial class EditorScreen
     /// The junctions in the list, each with its name; and a connection (two turnouts and a curve between: laid as turnouts).
     private static readonly (JunctionKind Kind, string Name, bool Connection)[] Junctions =
         [(JunctionKind.Turnout, "Turnout", false), (JunctionKind.Wye, "Wye", false), (JunctionKind.Crossover, "Crossover", false),
-            (JunctionKind.DoubleCrossover, "Double crossover", false), (JunctionKind.Diamond, "Diamond", false), (JunctionKind.Turnout, "Connection", true)];
+            (JunctionKind.Diamond, "Diamond", false), (JunctionKind.Turnout, "Connection", true)];
 
     /// The kinds of track a segment can be, and which new track's laid as.
     private static readonly string[] TrackTypes = ["Main", "Branch", "Siding", "Yard", "Industry"];
@@ -652,7 +652,7 @@ public sealed partial class EditorScreen
             list.AddRect(min, min + tile, on ? Accent : Edge, S(6f), ImDrawFlags.None, on ? S(1.5f) : 1f);
             DrawJunctionPlan(list, kind, min + new float2(S(9f), S(10f)), min + new float2(tile.X - S(9f), S(36f)), false, 8, 45,
                 on ? Text : TextDim, S(1.75f), connection);
-            var short_ = kind == JunctionKind.DoubleCrossover ? "Double" : connection ? "Connect" : label;
+            var short_ = connection ? "Connect" : label;
             var labelSize = ImGui.CalcTextSize(short_);
             list.AddText(new float2(min.X + (tile.X - labelSize.X) * 0.5f, min.Y + tile.Y - labelSize.Y - S(7f)), on ? Text : TextDim, short_);
         }
@@ -802,7 +802,6 @@ public sealed partial class EditorScreen
                 break;
             }
             case JunctionKind.Crossover:
-            case JunctionKind.DoubleCrossover:
             {
                 var (top, bottom) = (h * 0.15f, h * 0.85f);
                 Line(0f, top, w, top);
@@ -810,8 +809,6 @@ public sealed partial class EditorScreen
                 var run = MathF.Min((bottom - top) / slope, w * 0.8f);
                 var (left, right) = ((w - run) * 0.5f, (w + run) * 0.5f);
                 Line(left, bottom, right, top);
-                if (kind == JunctionKind.DoubleCrossover)
-                    Line(left, top, right, bottom);
                 break;
             }
             case JunctionKind.Diamond:

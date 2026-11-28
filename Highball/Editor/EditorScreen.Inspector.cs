@@ -232,7 +232,6 @@ public sealed partial class EditorScreen
     private static string[] RouteNames(JunctionKind kind) => kind switch
     {
         JunctionKind.Wye => ["Left", "Right"],
-        JunctionKind.DoubleCrossover => ["Normal", "Cross 1", "Cross 2"],
         _ => ["Normal", "Reverse"],
     };
 

@@ -299,9 +299,9 @@ public sealed partial class TrackNetwork
     }
 
     /// A crossover from one straight to another side by side with it, its middle where the first's nearest a place, going a way along
-    /// it (whichever is nearer the way given); doubled, both ways, crossing in the middle. Null if they aren't side by side (in line,
+    /// it (whichever is nearer the way given). Null if they aren't side by side (in line,
     /// and close enough), are too close for its number, or it doesn't fit on them. Its stands outside its tracks, unless given.
-    public JunctionPlan? PlanCrossover(TrackSegment first, TrackSegment second, (double X, double Z) near, (double X, double Z) way, int number, bool doubled, Hand? given)
+    public JunctionPlan? PlanCrossover(TrackSegment first, TrackSegment second, (double X, double Z) near, (double X, double Z) way, int number, Hand? given)
     {
         if (first == second || first.Part.Curve || second.Part.Curve || IsLeg(first) || IsLeg(second))
             return null;
@@ -328,17 +328,8 @@ public sealed partial class TrackNetwork
         var stand = given ?? (hand == Hand.Left ? Hand.Right : Hand.Left);
         var inner = new[] { true, true, false };
         var one = Crossover(p1, d, side, spacing, number)!.Value.Parts;
-        if (!doubled)
-            return new JunctionPlan(JunctionKind.Crossover, number, hand, stand, first.TrackType, [(first, p1), (second, p2)], null,
-                [(one, inner, 0, 1)], null, default, 0.0);
-
-        var (q1, q2) = (Step(across, -half), Step(centre, half));
-        if (!Fits(second, q1) || !Fits(first, q2))
-            return null;
-        var other = Crossover(q1, d, (-side.X, -side.Z), spacing, number)!.Value.Parts;
-        return new JunctionPlan(JunctionKind.DoubleCrossover, number, hand, stand, first.TrackType,
-            [(first, p1), (second, p2), (second, q1), (first, q2)], null, [(one, inner, 0, 1), (other, inner, 2, 3)], null,
-            ((centre.X + across.X) * 0.5, (centre.Z + across.Z) * 0.5), FrogAngle(number) * 2.0 * 180.0 / Math.PI);
+        return new JunctionPlan(JunctionKind.Crossover, number, hand, stand, first.TrackType, [(first, p1), (second, p2)], null,
+            [(one, inner, 0, 1)], null, default, 0.0);
     }
 
     /// A connection from one straight to another crossing it (JunctionGeometry.Connection): a turnout on each, its points no further
@@ -533,11 +524,6 @@ public sealed partial class TrackNetwork
         var (crossing, crossAt, angle) = (Array.Empty<int>(), plan.At, plan.Angle);
         if (plan.Crossing is { } pair)
             crossing = [pair.A.Id, pair.B.Id];
-        else if (plan.Kind == JunctionKind.DoubleCrossover)
-            foreach (var a in legs)
-                foreach (var b in legs)
-                    if (crossing.Length == 0 && a.Id < b.Id && Crossings(a.Part, b.Part) is [var x, ..])
-                        (crossing, crossAt, angle) = (new[] { a.Id, b.Id }, x.At, x.Angle);
 
         var junction = new TrackJunction
         {
@@ -551,7 +537,7 @@ public sealed partial class TrackNetwork
             Hand = plan.Hand,
             Stand = plan.Stand,
             Controlled = plan.Controlled,
-            Set = plan.Kind == JunctionKind.Diamond ? 0 : Math.Clamp(set, 0, plan.Kind == JunctionKind.DoubleCrossover ? 2 : 1),
+            Set = plan.Kind == JunctionKind.Diamond ? 0 : Math.Clamp(set, 0, 1),
             Crossing = crossing,
             At = crossAt,
             Angle = angle,
@@ -614,7 +600,6 @@ public sealed partial class TrackNetwork
         var at = (X: frame.At.X + frame.Way.X * slide, Z: frame.At.Z + frame.Way.Z * slide);
         var across = (frame.Side.X * frame.Spacing, frame.Side.Z * frame.Spacing);
         var beside = (X: at.X + across.Item1, Z: at.Z + across.Item2);
-        var doubled = junction.Kind == JunctionKind.DoubleCrossover;
         var (first, second) = (SegmentThrough(at), SegmentThrough(beside));
         var plan = junction.Kind switch
         {
@@ -623,8 +608,8 @@ public sealed partial class TrackNetwork
             JunctionKind.Wye => free() ? PlanWye(end!, number, junction.Stand) : null,
             _ when first is null || second is null => null,
             // (The other hand: from the second track to the first.)
-            _ when hand == junction.Hand || doubled => PlanCrossover(first!, second!, at, frame.Way, number, doubled, junction.Stand),
-            _ => PlanCrossover(second!, first!, beside, frame.Way, number, false, junction.Stand),
+            _ when hand == junction.Hand => PlanCrossover(first!, second!, at, frame.Way, number, junction.Stand),
+            _ => PlanCrossover(second!, first!, beside, frame.Way, number, junction.Stand),
         };
         return plan is null ? null : Place(plan with { Controlled = junction.Controlled }, heightAt, junction.Id, junction.Set);
     }
@@ -758,7 +743,7 @@ public sealed partial class TrackNetwork
     /// The turnouts a junction's track is laid as, each its points, its normal route and its reverse route (segments leading away from
     /// its points) and the side its reverse route goes off to: a turnout's one; a wye's one, its first leg the normal route and its
     /// second going off to its right; a crossover's two, one at each of its points, the straight it's on (on toward the other) its
-    /// normal route and the crossover track from it its reverse route. None for a diamond or a double crossover, or one not whole.
+    /// normal route and the crossover track from it its reverse route. None for a diamond, or one not whole.
     public List<(TrackNode Points, List<TrackSegment> Normal, List<TrackSegment> Reverse, Hand Hand)> TurnoutEnds(TrackJunction junction)
     {
         var ends = new List<(TrackNode, List<TrackSegment>, List<TrackSegment>, Hand)>();
@@ -913,14 +898,6 @@ public sealed partial class TrackNetwork
                 var along = (points[1].X - points[0].X) * frame.Way.X + (points[1].Z - points[0].Z) * frame.Way.Z;
                 routes.Add([.. On(points[0], frame.Way, along), .. On(points[1], back, along)]);
                 routes.Add(LegFrom(points[0]));
-                break;
-            }
-            case JunctionKind.DoubleCrossover:
-            {
-                var along = (points[1].X - points[0].X) * frame.Way.X + (points[1].Z - points[0].Z) * frame.Way.Z;
-                routes.Add([.. On(points[0], frame.Way, along), .. On(points[2], frame.Way, along)]);
-                routes.Add(LegFrom(points[0]));
-                routes.Add(LegFrom(points[2]));
                 break;
             }
         }

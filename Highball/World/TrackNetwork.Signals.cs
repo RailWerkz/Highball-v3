@@ -227,7 +227,7 @@ public sealed partial class TrackNetwork
     }
 
     /// The junctions a route needs set, with the one at a node it passes through (arriving on one segment, leaving on another) added:
-    /// set reverse if either's one of its legs (a wye's left or right leg; a double crossover's crossing by the points), else straight
+    /// set reverse if either's one of its legs (but a wye's left leg is its first route), else straight
     /// on. A junction already in the list isn't added again.
     private static List<(TrackJunction, int)> Set(List<(TrackJunction, int)> switches, TrackJunction? junction, TrackNode node, TrackSegment arriving,
         TrackSegment leaving)
@@ -238,7 +238,6 @@ public sealed partial class TrackNetwork
         var set = leg is null ? 0
             : junction.Kind == JunctionKind.Wye
                 ? node.Segments.Where(s => junction.Legs.Contains(s.Id)).OrderBy(s => Array.IndexOf(junction.Legs, s.Id)).ToList().IndexOf(leg) == 0 ? 0 : 1
-            : junction.Kind == JunctionKind.DoubleCrossover ? Array.IndexOf(junction.Points, node.Id) < 2 ? 1 : 2
             : 1;
         return [.. switches, (junction, set)];
     }

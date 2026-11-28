@@ -67,7 +67,7 @@ public sealed partial class EditorScreen
             return;
         var batch = new List<(Tile Tile, List<Trackbed.Piece> Pieces)>();
         // (Turnouts' reverse routes at their straights' heights, as the track's drawn.)
-        var clipped = Turnouts().Clipped;
+        var clipped = JunctionTrack().Clipped;
         foreach (var tile in _trackbedDue)
         {
             if (!Directory.Exists(TileFiles.FolderOf(tile)))

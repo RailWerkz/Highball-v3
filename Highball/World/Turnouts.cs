@@ -37,8 +37,6 @@ public static class TurnoutMesh
     /// How far apart the routes' middles are where they get ties of their own (a tie's length, and a little).
     private const double Apart = TieLength + 0.3;
 
-    private static readonly Lazy<ModelFile.Shape> Tie = new(() => Lowered(ModelFile.Read(ContentPath.Get("Meshes/Track/tie.glb"))));
-    private static readonly Lazy<ModelFile.Shape> Plate = new(() => ModelFile.Read(ContentPath.Get("Meshes/Track/plate.glb")));
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> KitLeft = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_kit_l.glb")));
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> KitRight = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_kit_r.glb")));
 
@@ -61,13 +59,6 @@ public static class TurnoutMesh
     /// The hand throw's lever's turn about its hub, normal and reverse, in degrees: swing (about the way along the track, out from it
     /// toward up), yaw (about the vertical), roll (about the way out from the track).
     private static readonly float3 LeverNormal = new(0f, 0f, 160f), LeverReverse = new(0f, 0f, 6f);
-
-    /// A model moved down so its top is at its origin (a tie's, whose top the track's dimensions are from).
-    private static ModelFile.Shape Lowered(ModelFile.Shape shape)
-    {
-        var top = shape.Positions.Max(p => p.Y);
-        return shape with { Positions = [.. shape.Positions.Select(p => new float3(p.X, p.Y - top, p.Z))] };
-    }
 
     /// A place along a route (pieces from the points, end to end): where its middle is (x, z), the way it's going, and its height.
     private static ((double X, double Z) At, (double X, double Z) Way, double Height) Along(List<Trackbed.Piece> route, double s)
@@ -168,7 +159,8 @@ public static class TurnoutMesh
     }
 
     /// A turnout's track added to a tile's (its corner's place in the route's metres; the number that picks the ballast's variant).
-    public static void Build(TurnoutPlan plan, double x0, double z0, List<TrackVertex> vertices, List<uint> indices, float ballastSeed)
+    public static void Build(TurnoutPlan plan, double x0, double z0, List<TrackVertex> vertices, List<uint> indices, List<TieInstance> timbers,
+        List<TieInstance> plates, float ballastSeed)
     {
         var spread = Spread(plan);
         var h = plan.Hand;
@@ -259,8 +251,6 @@ public static class TurnoutMesh
         // Switch ties, square to the straight, each from its far end to past the reverse route's, until the routes part; a plate under
         // each rail on each, turned square to its rail, set where the rail crosses the tie (one where two are too close for both; a
         // guard rail's and its rail's one wide plate).
-        var tie = Tie.Value;
-        var plate = Plate.Value;
         var standAcross = plan.Stand == Hand.Right ? 1f : -1f;
         // (A crossover's ends lay their ties to its middle, each running on under the other track too where they'd reach it: long ties
         // under both, as one, with plates for its rails; that track's own ties are left out there.)
@@ -283,7 +273,7 @@ public static class TurnoutMesh
                 var reach = RailCentre + (plan.Controlled ? MachineOut + MachineReach : HandThrowOut + HandThrowReach);
                 (low, high) = standAcross > 0f ? (low, MathF.Max(high, reach)) : (MathF.Min(low, -reach), high);
             }
-            Place(vertices, indices, tie, top + right * ((low + high) * 0.5f), way, (high - low) / TieLength, 1, 0f, 1f, true);
+            timbers.Add(TieInstance.At(top + right * ((low + high) * 0.5f), way, (high - low) / TieLength));
 
             var normalGuard = Math.Abs(s - fn) <= GuardLength * 0.5;
             var reverseGuard = Math.Abs(u - fr) <= GuardLength * 0.5;
@@ -304,7 +294,7 @@ public static class TurnoutMesh
                 placed.Add(lateral);
                 // (Its x runs to the left of its rail's way: a wide one's widened toward the guard rail, so its middle moves half that.)
                 var at3 = top + right * (lateral + toward * wide * 0.5f);
-                Place(vertices, indices, plate, at3, railWay, (PlateWidth + wide) / PlateWidth, 2, 0f, 1f, true);
+                plates.Add(TieInstance.At(at3, railWay, (PlateWidth + wide) / PlateWidth));
             }
         }
 
