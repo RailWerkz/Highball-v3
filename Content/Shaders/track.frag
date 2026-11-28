@@ -2,6 +2,8 @@
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#define LIGHT_SET 3
+#include "lights.glsl"
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
@@ -43,17 +45,23 @@ const int RailBase = 3;
 const int RailHead = 4;
 const int Painted = 5;
 
-// The paints (TurnoutMesh: a part's name says which, its piece's number picks it): black iron, the yellow of a lever, a target's red
-// and teal, a switch machine's grey, brass. Linear colour, roughness, how metallic.
-const int Paints = 8;
-const vec3 PaintColour[6] = vec3[](vec3(0.025, 0.025, 0.025), vec3(0.78, 0.52, 0.01), vec3(0.62, 0.025, 0.02), vec3(0.01, 0.40, 0.36),
-    vec3(0.40, 0.42, 0.36), vec3(0.62, 0.45, 0.13));
-const float PaintRough[6] = float[](0.6, 0.45, 0.4, 0.4, 0.45, 0.35);
-const float PaintMetal[6] = float[](0.3, 0.0, 0.0, 0.0, 0.15, 0.9);
+// The paints (TrackMesh.Paints: a part's name says which, its piece's number picks it): black iron, the yellow of a lever, a target's
+// red and teal, a switch machine's grey, brass; concrete, galvanised steel, black, white, wood, green; and a lamp's lens, which glows
+// as the lamps come on. Linear colour, roughness, how metallic.
+const int Paints = 16;
+const int Lens = 12;
+const vec3 PaintColour[13] = vec3[](vec3(0.025, 0.025, 0.025), vec3(0.78, 0.52, 0.01), vec3(0.62, 0.025, 0.02), vec3(0.01, 0.40, 0.36),
+    vec3(0.40, 0.42, 0.36), vec3(0.62, 0.45, 0.13), vec3(0.42, 0.41, 0.38), vec3(0.56, 0.57, 0.56), vec3(0.02, 0.02, 0.02),
+    vec3(0.80, 0.80, 0.78), vec3(0.20, 0.13, 0.08), vec3(0.04, 0.22, 0.07), vec3(0.85, 0.85, 0.82));
+const float PaintRough[13] = float[](0.6, 0.45, 0.4, 0.4, 0.45, 0.35, 0.9, 0.4, 0.5, 0.4, 0.8, 0.45, 0.15);
+const float PaintMetal[13] = float[](0.3, 0.0, 0.0, 0.0, 0.15, 0.9, 0.0, 0.85, 0.1, 0.0, 0.0, 0.0, 0.0);
 int paintOf(float seed)
 {
-    return clamp(int(seed * float(Paints)), 0, 5);
+    return clamp(int(seed * float(Paints)), 0, 12);
 }
+
+// A lit lens's colour (how bright: atmosphere.glsl's LensGlow).
+const vec3 LensColour = vec3(1.0, 0.92, 0.80);
 
 // How many metres one repeat of each category's textures covers. The ballast's is a trackbed's, one repeat across it: its rusted
 // bands, under the rails, lie a quarter of its width apart (25.4%), and the rails' middles 1.51 m.
@@ -139,7 +147,8 @@ void main()
     vec2 uv = category == Ballast ? vec2(0.5 + vUv.y / BallastWidth, vUv.x / BallastWidth) : vUv / Tile[category] + seed * 17.0;
     float dist = length(vRelative);
     vec3 view = vRelative / max(dist, 1e-3);
-    vec3 n = normalize(vNormal);
+    // (A face seen from behind (a placed model's, drawn both sides) lit on the side seen.)
+    vec3 n = normalize(gl_FrontFacing ? vNormal : -vNormal);
 
     // The surface's frame from how its place and texture change across the pixel (no tangents stored), and the texture's rate of
     // change for every read: all worked out where every pixel runs, before any branch.
@@ -190,6 +199,9 @@ void main()
     s.specular = Specular[category];
 
     vec3 sun = pc.sun.xyz;
-    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun);
+    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
+    // (A lamp's lens lit as the lamps come on, by the sun itself: LocalLights.LampsOn.)
+    if (category == Painted && paintOf(seed) == Lens)
+        color += LensColour * LensGlow * (1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y));
     outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun), 1.0);
 }

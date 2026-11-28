@@ -24,6 +24,11 @@ layout(set = 1, binding = 2) uniform sampler2D sunMap;  // equirectangular
 layout(set = 1, binding = 3) uniform sampler2D moonMap; // equirectangular
 
 #define SunColor (sky.sunColor.rgb)
+
+// The sun's height (its sine) where the lamps switch (Sky.cs puts it where the sky's uniforms have room), and a lit lamp's lens's
+// brightness.
+#define LampSwitchSine (sky.starsX.w)
+const float LensGlow = 4.0;
 #define Zenith (sky.zenith.rgb)
 #define Horizon (sky.horizon.rgb)
 #define Ground (sky.ground.rgb)
@@ -185,7 +190,7 @@ vec3 sunDisc(vec3 dir, vec3 sun)
     vec3 realSun = sky.realSun.xyz;
     vec4 disc = planet(sunMap, dir, realSun, 0.0093, vec3(0.0));
     vec4 moon = planet(moonMap, dir, sky.moon.xyz, 0.0090, realSun);
-    return SunColor * sky.realSun.w * 25.0 * disc.rgb * disc.a + moon.rgb * moon.a * 0.6 + stars(dir) * (1.0 - moon.a);
+    return SunColor * sky.realSun.w * 25.0 * disc.rgb * disc.a + moon.rgb * moon.a * 0.6 + stars(dir) * (1.0 - moon.a) * sky.mode.z;
 }
 
 // How much air lies along a ray, as metres of it at sea level, for air that thins with this falloff.

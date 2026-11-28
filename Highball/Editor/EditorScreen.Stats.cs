@@ -79,6 +79,7 @@ public sealed partial class EditorScreen
             StatRow("Tie cells", renderer.Track.CellsDrawn.ToString(c), width);
             StatRow("Ties with plates", renderer.Track.TiesNear.ToString(c), width);
             StatRow("Ties without", renderer.Track.TiesFar.ToString(c), width);
+            StatRow("Lamps lit", renderer.LampsLit.ToString(c), width);
         }
 
         ImGui.End();

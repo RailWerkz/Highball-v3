@@ -18,8 +18,9 @@ const float HighestLog = 6.0;
 
 float sunVisible()
 {
-    if (post.sun.w <= 0.0 || luma(post.sunColor.rgb) <= 0.0)
+    if (post.sun.w <= 0.0 || post.sun.y < -0.0093 || luma(post.sunColor.rgb) <= 0.0)
         return 0.0;
+
 
     float seen = 0.0;
     vec2 scale = vec2(1.0 / post.sunUv.z, 1.0) * 0.012;
@@ -31,8 +32,9 @@ float sunVisible()
         if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0)
             continue;
 
-        if (textureLod(sceneDepth, uv, 0.0).r <= 0.0)
-            seen += smoothstep(0.25, 0.9, luma(textureLod(colorNow, uv, 0.0).rgb) / luma(post.sunColor.rgb));
+        float bright = luma(textureLod(colorNow, uv, 0.0).rgb);
+        if (textureLod(sceneDepth, uv, 0.0).r <= 0.0 && !isnan(bright))
+            seen += smoothstep(0.25, 0.9, bright / luma(post.sunColor.rgb));
     }
 
     return seen / 32.0;
@@ -59,7 +61,8 @@ void main()
         int y = spacing / 2 + (k / count.x) * spacing;
         vec2 d = (vec2(x, y) + 0.5) / vec2(size) * 2.0 - 1.0;
         uint weight = uint(1.0 + 3.0 * clamp(1.0 - dot(d, d), 0.0, 1.0));
-        float brightness = log2(max(luma(texelFetch(reduced, ivec2(x, y), 0).rgb), 1e-4));
+        float lit = luma(texelFetch(reduced, ivec2(x, y), 0).rgb);
+        float brightness = log2(clamp(isnan(lit) ? 1e-4 : lit, 1e-4, 65504.0));
         int bin = clamp(int((brightness - LowestLog) / (HighestLog - LowestLog) * float(Bins)), 0, Bins - 1);
         atomicAdd(bins[bin], weight);
         mine += weight;
@@ -93,11 +96,13 @@ void main()
     float target = sum / max(kept, 1.0);
     float visible = sunSeen;
 
+    // (What was kept, only if it's a number: one bad frame would otherwise stay in it for good, the picture black ever after.)
     vec4 last = imageLoad(result, ivec2(0));
-    if (last.b > 0.5)
+    bool known = last.b > 0.5 && !isnan(last.r) && !isinf(last.r) && !isnan(last.g) && !isinf(last.g);
+    if (known)
     {
         // Slower to open up in the dark than to close down in the light, as eyes are.
-        float dt = post.sunUv.w;
+        float dt = clamp(post.sunUv.w, 0.0, 1.0);
         target = mix(last.r, target, 1.0 - exp(-dt * (target > last.r ? 1.6 : 0.9)));
         visible = mix(last.g, visible, 1.0 - exp(-dt * 12.0));
     }

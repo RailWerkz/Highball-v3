@@ -111,6 +111,11 @@ public sealed partial class EditorScreen : Screen
         foreach (var map in _railway)
             map.Dispose();
         _content.Dispose();
+        if (_earth is { } earth)
+        {
+            Game.Instance.RemoveTexture(earth.Ref);
+            RailWerkz.Vulkan.Gpu.Defer(earth.Texture.Dispose);
+        }
     }
 
     public override void Update(float dt)
@@ -166,6 +171,11 @@ public sealed partial class EditorScreen : Screen
             DrawGpuTimingsWindow();
         if (_showSettings)
             DrawSettingsWindow();
+        if (_showLighting)
+            DrawLightingWindow();
+        if (_showDayNight)
+            DrawDayNightWindow();
+        SaveSettingsOnceLetGo();
         PollDownload();
         if (_tool == Tool.Tiles)
             DrawTilesWindow();
@@ -226,6 +236,9 @@ public sealed partial class EditorScreen : Screen
             ImGui.MenuItem("Track circuits", "", ref _showCircuits);
             ImGui.MenuItem("Legend", "", ref _showLegend);
             ImGui.MenuItem("Compass", "", ref _showCompass);
+            ImGui.Separator();
+            ImGui.MenuItem("Lighting", "", ref _showLighting);
+            ImGui.MenuItem("Day n Nite", "", ref _showDayNight);
             ImGui.Separator();
             ImGui.MenuItem("Wireframe", "", ref _showWireframe);
             ImGui.MenuItem("Frame Statistics", "", ref _showFrameStats);

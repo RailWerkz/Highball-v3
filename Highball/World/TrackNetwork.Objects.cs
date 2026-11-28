@@ -25,13 +25,16 @@ public sealed record RouteObject
     public double Heading { get; init; }
     public double Offset { get; init; }
 
+    /// A pole's spans of wire: the poles it's wired on to (their ids; a span's kept by one of its two poles only).
+    public int[] Wires { get; init; } = [];
+
     public bool ByTrack => Offset > 0.0;
 }
 
 /// The route's objects, kept with its track: streamed, saved and undone with it, a tile's objects in their own file.
 ///
 ///   <Objects Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
-///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Offset="5.00" />
+///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Offset="5.00" Wires="2" />
 ///     <Object Id="2" Kind="Structure" Model="Station" Position="…" Heading="180.0" />
 ///   </Objects>
 public sealed partial class TrackNetwork
@@ -93,6 +96,60 @@ public sealed partial class TrackNetwork
         return placed;
     }
 
+    /// An object taken away, as part of the change being made, and a pole's spans with it (those kept by the poles round it).
+    public void DeleteObject(RouteObject routeObject)
+    {
+        RemoveObject(routeObject);
+        if (routeObject.Kind != ObjectKind.Pole)
+            return;
+        foreach (var other in ObjectsAround(routeObject.Tile).Where(o => o.Wires.Contains(routeObject.Id)).ToList())
+            Replace(other, other with { Wires = [.. other.Wires.Where(id => id != routeObject.Id)] });
+    }
+
+    /// The objects filed in a tile and the eight round it.
+    private IEnumerable<RouteObject> ObjectsAround(Tile tile)
+    {
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
+                if (_tileObjects.TryGetValue(new Tile(tile.I + di, tile.J + dj), out var inTile))
+                    foreach (var o in inTile.Values)
+                        yield return o;
+    }
+
+    /// Whether two poles can be wired together: poles of one model, not the same one, not wired already.
+    public bool CanWire(RouteObject a, RouteObject b) =>
+        a.Kind == ObjectKind.Pole && b.Kind == ObjectKind.Pole && a.Id != b.Id && a.Model.Equals(b.Model, StringComparison.OrdinalIgnoreCase)
+        && !Wired(a, b);
+
+    /// Whether two poles have a span between them.
+    public static bool Wired(RouteObject a, RouteObject b) => a.Wires.Contains(b.Id) || b.Wires.Contains(a.Id);
+
+    /// A span strung from one pole to another, as part of the change being made (kept by the first). The first pole as it is now.
+    public RouteObject Wire(RouteObject keeper, RouteObject to)
+    {
+        var now = keeper with { Wires = [.. keeper.Wires, to.Id] };
+        Replace(keeper, now);
+        return now;
+    }
+
+    /// The span between two poles taken down, as part of the change being made.
+    public void Unwire(RouteObject a, RouteObject b)
+    {
+        if (a.Wires.Contains(b.Id))
+            Replace(a, a with { Wires = [.. a.Wires.Where(id => id != b.Id)] });
+        if (b.Wires.Contains(a.Id))
+            Replace(b, b with { Wires = [.. b.Wires.Where(id => id != a.Id)] });
+    }
+
+    /// Every span between two poles both taken in: the pole that keeps it, the other.
+    public IEnumerable<(RouteObject From, RouteObject To)> Spans()
+    {
+        foreach (var o in _objects.Values)
+            foreach (var id in o.Wires)
+                if (_objects.TryGetValue(id, out var to))
+                    yield return (o, to);
+    }
+
     /// The way a light or pole by a track faces, standing to one side of it, the track going a way there: a pole along the track (its
     /// wires running with it), a light towards it (its arm reaching over).
     public static double FacingBy(ObjectKind kind, (double X, double Z) way, bool left)
@@ -152,12 +209,15 @@ public sealed partial class TrackNetwork
                             moved.Add(routeObject);
                 }
 
-        foreach (var routeObject in moved.Cast<RouteObject>().ToList())
+        // (Each as it is by now: a pole taken away before it may have changed the spans of those after.)
+        foreach (var listed in moved.Cast<RouteObject>().ToList())
         {
+            if (!_objects.TryGetValue(listed.Id, out var routeObject))
+                continue;
             var at = (routeObject.X, routeObject.Z);
             if (SegmentsNear(at, routeObject.Offset + FollowReach).MinBy(s => s.Part.DistanceTo(at)) is not { } segment)
             {
-                RemoveObject(routeObject);
+                DeleteObject(routeObject);
                 continue;
             }
 
@@ -192,6 +252,7 @@ public sealed partial class TrackNetwork
                 X = p[0], Y = p[1], Z = -p[2],
                 Heading = (double?)e.Attribute("Heading") ?? 0.0,
                 Offset = (double?)e.Attribute("Offset") ?? 0.0,
+                Wires = ((string?)e.Attribute("Wires") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => int.Parse(v, c)).ToArray(),
             });
         }
 
@@ -214,6 +275,8 @@ public sealed partial class TrackNetwork
             text.Append(c, $" Heading=\"{o.Heading:0.0}\"");
             if (o.ByTrack)
                 text.Append(c, $" Offset=\"{o.Offset:0.00}\"");
+            if (o.Wires.Length > 0)
+                text.Append(c, $" Wires=\"{string.Join(' ', o.Wires)}\"");
             text.Append(" />\r\n");
         }
 

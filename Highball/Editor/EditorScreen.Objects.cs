@@ -14,16 +14,21 @@ namespace Highball.Editor;
 ///
 /// Placing shows where they'd go, faint, and a click puts them down (TrackNetwork.Objects), each one change to undo: a light or pole
 /// by the track nearest the pointer, on the pointer's side; a fence of them from a click along the track towards the pointer, put
-/// down by a second click (Delete or Backspace lets it go); a structure at the pointer, turned and sized. Edit: a click on one selects
-/// it, shown in the Inspector; Delete takes it away. Every object on screen is drawn as it'd be placed, the one selected in the accent.
+/// down by a second click (Delete or Backspace lets it go), a fence of poles wired pole to pole (on from a pole of theirs it starts or
+/// ends at); a structure at the pointer, turned and sized. Wire: a click on a pole, then on another of its kind, strings a span between
+/// them, and on from there to the next clicked; a click on a span selects it, Delete takes it down (or, with none selected, lets the
+/// wiring go). Edit: a click on one selects it, shown in the Inspector; Delete takes it away (a pole's spans with it). Every object on
+/// screen is drawn as it'd be placed, the one selected in the accent.
 public sealed partial class EditorScreen
 {
-    /// Lights and utility poles: where they go (Free: anywhere, turned as set; Trackside: by the track, so far off it; Roadside to
-    /// come), whether a fence (trackside), the models (light_… and pole_…) and the one picked, how they're turned (free, degrees), how
-    /// far off the track's middle they stand and a fence's spacing (metres).
+    /// Lights and utility poles: one at a click, a fence of them (trackside), or wiring poles together; where they go (Free: anywhere,
+    /// turned as set; Trackside: by the track, so far off it; Roadside to come), the models (light_… and pole_…) and the one picked, how
+    /// they're turned (free, degrees), how far off the track's middle they stand and a fence's spacing (metres).
+    private enum LinesideMode { Single, Fence, Wire }
     private enum LinesideAt { Free, Trackside, Roadside }
+    private LinesideMode _linesideMode;
     private LinesideAt _linesideAt = LinesideAt.Trackside;
-    private bool _linesideFence;
+    private bool Fencing => _linesideMode == LinesideMode.Fence;
     private string[] _linesideModels = [];
     private string? _linesideModel;
     private float _linesideOffset = 4.5f, _linesideSpacing = 50f;
@@ -31,7 +36,7 @@ public sealed partial class EditorScreen
 
     /// Whether a model's a light's (else a pole's).
     private static bool IsLight(string? model) => model?.StartsWith("light_", StringComparison.OrdinalIgnoreCase) ?? false;
-    private const string LinesideFolder = "Meshes/Lineside";
+    private static readonly string[] LinesideFolders = ["Meshes/Objects/Lights", "Meshes/Objects/Utility"];
 
     /// Structures: the stand-in models and the one picked.
     private static readonly string[] StructureModels = ["Station", "Freight shed"];
@@ -54,14 +59,14 @@ public sealed partial class EditorScreen
     /// Whether lights and poles are what the Objects tool's on.
     private bool OnLineside => _tool == Tool.Objects && _objectsTab == ObjectsTab.Lineside;
 
-    /// The models in Content/Meshes/Lineside read, the first time a window wanting them is open: light_… and pole_…, by name.
+    /// The models in Content/Meshes/Objects (Lights, Utility) read, the first time a window wanting them is open: light_… and pole_…,
+    /// by name.
     private void ReadLinesideModels()
     {
         _linesideModelsRead = true;
-        var folder = Path.Combine(ContentPath.SourceRoot, LinesideFolder);
-        var names = Directory.Exists(folder)
-            ? Directory.EnumerateFiles(folder, "*.glb").Select(Path.GetFileNameWithoutExtension).OfType<string>().Order(StringComparer.OrdinalIgnoreCase).ToList()
-            : [];
+        var names = LinesideFolders.Select(f => Path.Combine(ContentPath.SourceRoot, f)).Where(Directory.Exists)
+            .SelectMany(f => Directory.EnumerateFiles(f, "*.glb")).Select(Path.GetFileNameWithoutExtension).OfType<string>()
+            .Order(StringComparer.OrdinalIgnoreCase).ToList();
         _linesideModels = [.. names.Where(n => n.StartsWith("light_", StringComparison.OrdinalIgnoreCase)),
             .. names.Where(n => n.StartsWith("pole_", StringComparison.OrdinalIgnoreCase))];
         _linesideModel ??= _linesideModels.FirstOrDefault();
@@ -146,36 +151,42 @@ public sealed partial class EditorScreen
 
             case ObjectsTab.Lineside:
             {
+                Section("Mode");
+                foreach (var (mode, name) in (ReadOnlySpan<(LinesideMode, string)>)[(LinesideMode.Single, "Single"), (LinesideMode.Fence, "Fence"), (LinesideMode.Wire, "Wire")])
+                {
+                    if (mode != LinesideMode.Single)
+                        ImGui.SameLine();
+                    if (Segment($"{name}##linesidemode", _linesideMode == mode, third, Accent))
+                    {
+                        _linesideMode = mode;
+                        // (A fence follows the track.)
+                        if (mode == LinesideMode.Fence)
+                            _linesideAt = LinesideAt.Trackside;
+                    }
+                }
+
+                if (_linesideMode == LinesideMode.Wire)
+                    break;
+
                 // (Roadside's to come, with roads.)
                 Section("Placement");
                 foreach (var (at, name) in (ReadOnlySpan<(LinesideAt, string)>)[(LinesideAt.Free, "Free"), (LinesideAt.Trackside, "Trackside"), (LinesideAt.Roadside, "Roadside")])
                 {
                     if (at != LinesideAt.Free)
                         ImGui.SameLine();
-                    ImGui.BeginDisabled(at == LinesideAt.Roadside);
+                    ImGui.BeginDisabled(at == LinesideAt.Roadside || at == LinesideAt.Free && Fencing);
                     if (Segment($"{name}##linesideat", _objectsPlace && _linesideAt == at, third, Accent))
                         _linesideAt = at;
                     ImGui.EndDisabled();
                 }
 
                 var trackside = _linesideAt == LinesideAt.Trackside;
-                if (!trackside)
-                    _linesideFence = false;
-                Section("Mode");
-                if (Segment("Single##linesidemode", _objectsPlace && !_linesideFence, half, Accent))
-                    _linesideFence = false;
-                ImGui.SameLine();
-                ImGui.BeginDisabled(!trackside);
-                if (Segment("Fence##linesidemode", _objectsPlace && _linesideFence, half, Accent))
-                    _linesideFence = true;
-                ImGui.EndDisabled();
-
                 ModelList("Model", "##linesidemodel", _linesideModels, ref _linesideModel, width);
                 if (trackside)
                 {
                     Section("Track");
                     Slider("##linesideoffset", "Off the track", ref _linesideOffset, 1.5f, 40f, width, "", true, v => Units.Length(v));
-                    if (_linesideFence)
+                    if (Fencing)
                     {
                         ImGui.Dummy(new float2(0f, S(2f)));
                         Slider("##linesidespacing", "Spacing", ref _linesideSpacing, 3f, 300f, width, "", true, v => Units.Length(v));
@@ -223,7 +234,7 @@ public sealed partial class EditorScreen
     /// How near the pointer has to be to track on screen for a light or pole to go by it, pixels; how tall they're drawn, metres; a
     /// structure's footprint, metres.
     private const float LinesidePickPixels = 60f;
-    private const double PoleHeight = 9.0, LightHeight = 8.0, StructureLength = 14.0, StructureWidth = 9.0;
+    private const double StructureLength = 14.0, StructureWidth = 9.0;
 
     /// Once a frame in 3D with an object tool: placing, where they'd go worked out and a click puts them down; editing, a click selects
     /// one and Delete takes it away.
@@ -233,15 +244,17 @@ public sealed partial class EditorScreen
         (_structureGhost, _freeLinesideGhost) = (null, null);
         var objectTool = _tool == Tool.Objects;
         var placing = objectTool && _world3D && _terrain is not null && _objectsPlace;
-        if (!placing || !OnLineside || !_linesideFence)
+        if (!placing || !OnLineside || !Fencing)
             _fenceStart = null;
+        if (!placing || !OnLineside || _linesideMode != LinesideMode.Wire)
+            (_wireFrom, _selectedSpan, _wireTo) = (null, null, null);
         var io = ImGui.GetIO();
         if (objectTool && !placing && _world3D && _terrain is { } edited)
         {
             if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && ObjectKept() && _selectedObject is { } doomed)
             {
                 BeginChange();
-                _network.RemoveObject(doomed);
+                _network.DeleteObject(doomed);
                 EndChange();
                 _selectedObject = null;
             }
@@ -259,6 +272,12 @@ public sealed partial class EditorScreen
 
         if (!placing)
             return;
+        if (OnLineside && _linesideMode == LinesideMode.Wire)
+        {
+            WireInput(over, io.MousePos);
+            return;
+        }
+
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
             _fenceStart = null;
         if (!over || _looking || _pointerGround is not { } ground)
@@ -313,7 +332,7 @@ public sealed partial class EditorScreen
         _linesideGhost.Add((Beside(foot, way, onLeft, _linesideOffset), way, onLeft));
         if (!clicked)
             return;
-        if (_linesideFence)
+        if (Fencing)
             _fenceStart = (segment, t, p);
         else
             PlaceLineside(source);
@@ -325,31 +344,176 @@ public sealed partial class EditorScreen
         if (_linesideGhost.Count == 0 || _linesideModel is not { } model)
             return;
         var kind = IsLight(model) ? ObjectKind.Light : ObjectKind.Pole;
+        var wired = kind == ObjectKind.Pole && Fencing;
         BeginChange();
-        foreach (var (at, way, onLeft) in _linesideGhost)
-            _selectedObject = _network.PlaceObject(new RouteObject
+        RouteObject? last = null;
+        for (var k = 0; k < _linesideGhost.Count; k++)
+        {
+            var (at, way, onLeft) = _linesideGhost[k];
+            // (A wired fence's first or last pole where one of its kind already stands is that one: the line carries on from it.)
+            var pole = wired && (k == 0 || k == _linesideGhost.Count - 1) ? PoleNear(at, model) : null;
+            pole ??= _network.PlaceObject(new RouteObject
             {
                 Kind = kind, Model = model, X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z,
                 Heading = TrackNetwork.FacingBy(kind, way, onLeft), Offset = _linesideOffset,
             });
+            if (wired && last is not null && _network.CanWire(last, pole))
+                _network.Wire(last, pole);
+            last = pole;
+            _selectedObject = pole;
+        }
+
         EndChange();
         if (_linesideGhost.Count > 1)
             _selectedObject = null;
     }
 
-    /// The object under the pointer: its foot (or its post) within reach on screen.
+    /// How near a fence's end has to come to a pole for it to carry on from it, metres.
+    private const double CarryOnReach = 4.0;
+
+    /// A pole of a model standing near a place, as it is now, if there's one on screen.
+    private RouteObject? PoleNear((double X, double Z) at, string model) =>
+        _visibleObjects.Where(o => o.Kind == ObjectKind.Pole && o.Model.Equals(model, StringComparison.OrdinalIgnoreCase))
+            .Select(o => (Pole: o, Distance: Math.Sqrt((o.X - at.X) * (o.X - at.X) + (o.Z - at.Z) * (o.Z - at.Z))))
+            .Where(p => p.Distance < CarryOnReach && _network.Objects.TryGetValue(p.Pole.Id, out var now) && ReferenceEquals(now, p.Pole))
+            .OrderBy(p => p.Distance).Select(p => p.Pole).FirstOrDefault();
+
+    // --- Wiring. ---
+
+    /// The pole the wiring's on from, if it is; the span selected (its two poles' ids), if one is; the pole under the pointer it'd be
+    /// wired to, or none.
+    private int? _wireFrom;
+    private (int A, int B)? _selectedSpan;
+    private RouteObject? _wireTo;
+
+    /// How near the pointer has to be to a span on screen to pick it, pixels.
+    private const float SpanPickPixels = 8f;
+
+    /// Wiring, once a frame: a click on a pole starts from it, or strings a span to it from the pole before (if it's of the same kind
+    /// and not wired to it already) and carries on from it; a click on a span selects it; anywhere else lets the wiring go. Delete or
+    /// Backspace takes down the span selected, or lets the wiring go.
+    private void WireInput(bool over, float2 mouse)
+    {
+        _wireTo = null;
+        if (_wireFrom is { } fromId && !_network.Objects.ContainsKey(fromId))
+            _wireFrom = null;
+        if (_selectedSpan is { } kept && !SpanStands(kept))
+            _selectedSpan = null;
+        var io = ImGui.GetIO();
+        if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
+        {
+            if (_selectedSpan is { } doomed && _network.Objects.TryGetValue(doomed.A, out var a) && _network.Objects.TryGetValue(doomed.B, out var b))
+            {
+                BeginChange();
+                _network.Unwire(a, b);
+                EndChange();
+                _selectedSpan = null;
+            }
+            else
+                _wireFrom = null;
+        }
+
+        if (!over || _looking || _terrain is not { } terrain)
+            return;
+        var (origin, size) = (_viewport.Min, _viewport.Max - _viewport.Min);
+        var pole = ObjectUnderPointer(mouse, terrain.Source, origin, size) is { Kind: ObjectKind.Pole } hovered ? hovered : null;
+        if (pole is not null && _wireFrom is { } from && from != pole.Id)
+            _wireTo = pole;
+        if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            return;
+
+        _selectedSpan = null;
+        if (pole is null)
+        {
+            _wireFrom = null;
+            _selectedSpan = SpanUnderPointer(mouse, terrain.Source, origin, size);
+            return;
+        }
+
+        if (_wireFrom is { } start && _network.Objects.TryGetValue(start, out var first) && _network.CanWire(first, pole))
+        {
+            BeginChange();
+            _network.Wire(first, pole);
+            EndChange();
+        }
+
+        // (On from the pole clicked: clicked again, the wiring's let go.)
+        _wireFrom = _wireFrom == pole.Id ? null : pole.Id;
+    }
+
+    /// Whether a span's still strung.
+    private bool SpanStands((int A, int B) span) =>
+        _network.Objects.TryGetValue(span.A, out var a) && _network.Objects.TryGetValue(span.B, out var b) && TrackNetwork.Wired(a, b);
+
+    /// Where a pole's wires are on the whole, in the world.
+    private (double X, double Y, double Z) WireTop(TerrainSource source, RouteObject pole)
+    {
+        var foot = Ground(source, (pole.X, pole.Z));
+        return (foot.X, foot.Y + (_renderer?.Objects.WireHeight(pole.Model) ?? 0f), foot.Z);
+    }
+
+    /// The spans of the poles on screen: each pole that keeps one, the pole at its other end.
+    private IEnumerable<(RouteObject Keeper, RouteObject Other)> VisibleSpans()
+    {
+        foreach (var o in _visibleObjects)
+            foreach (var id in o.Wires)
+                if (_network.Objects.TryGetValue(id, out var other))
+                    yield return (o, other);
+    }
+
+    /// The span under the pointer (its two poles' ids): the line between where their wires are, within reach on screen.
+    private (int A, int B)? SpanUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    {
+        (int, int)? best = null;
+        var nearest = S(SpanPickPixels);
+        foreach (var (keeper, other) in VisibleSpans())
+        {
+            if (Project(WireTop(source, keeper), origin, size) is not { } a || Project(WireTop(source, other), origin, size) is not { } b)
+                continue;
+            var ab = b - a;
+            var t = Math.Clamp(((mouse.X - a.X) * ab.X + (mouse.Y - a.Y) * ab.Y) / MathF.Max(ab.X * ab.X + ab.Y * ab.Y, 1e-6f), 0f, 1f);
+            var (dx, dy) = (mouse.X - (a.X + ab.X * t), mouse.Y - (a.Y + ab.Y * t));
+            var distance = MathF.Sqrt(dx * dx + dy * dy);
+            if (distance < nearest)
+                (best, nearest) = ((keeper.Id, other.Id), distance);
+        }
+
+        return best;
+    }
+
+    /// The wiring over the world: the span selected in the accent, the pole the wiring's on from ringed in it, and the span it'd string
+    /// to the pole under the pointer (or toward the pointer), faint.
+    private void DrawWiring(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
+    {
+        if (_selectedSpan is { } span && _network.Objects.TryGetValue(span.A, out var a) && _network.Objects.TryGetValue(span.B, out var b)
+            && Project(WireTop(source, a), origin, size) is { } pa && Project(WireTop(source, b), origin, size) is { } pb)
+        {
+            draw.AddLine(pa, pb, Rgba.Hex(0x101114, 0.6f), S(5f));
+            draw.AddLine(pa, pb, Accent, S(2.5f));
+        }
+
+        if (_wireFrom is not { } fromId || !_network.Objects.TryGetValue(fromId, out var from))
+            return;
+        Lineside(draw, source, (from.X, from.Z), Accent, origin, size);
+        if (Project(WireTop(source, from), origin, size) is not { } start)
+            return;
+        float2? end = _wireTo is { } to ? Project(WireTop(source, to), origin, size)
+            : _pointerGround is not null ? ImGui.GetIO().MousePos : null;
+        if (end is { } e)
+            draw.AddLine(start, e, _wireTo is { } target && _network.CanWire(from, target) ? Rgba.White.WithAlpha(0.8f) : Rgba.White.WithAlpha(0.35f), S(2f));
+    }
+
+    /// The object under the pointer: its foot (its dot and ring) within reach on screen.
     private RouteObject? ObjectUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size)
     {
         RouteObject? best = null;
         var nearest = S(EndPickPixels);
         foreach (var routeObject in _visibleObjects)
         {
-            var at = (routeObject.X, routeObject.Z);
-            if (Project(Ground(source, at), origin, size) is not { } foot)
+            if (Project(Ground(source, (routeObject.X, routeObject.Z)), origin, size) is not { } foot)
                 continue;
-            var top = routeObject.Kind == ObjectKind.Structure ? foot
-                : Project(Lifted(source, at, routeObject.Kind == ObjectKind.Light ? LightHeight : PoleHeight), origin, size) ?? foot;
-            var distance = DistanceToLine(mouse, foot, top);
+            var (dx, dy) = (mouse.X - foot.X, mouse.Y - foot.Y);
+            var distance = MathF.Sqrt(dx * dx + dy * dy);
             if (distance < nearest)
                 (best, nearest) = (routeObject, distance);
         }
@@ -419,58 +583,29 @@ public sealed partial class EditorScreen
             if (o.Kind == ObjectKind.Structure)
                 Footprint(draw, source, (o.X, o.Z), o.Heading, color, origin, size);
             else
-            {
-                // (Its post's crossarm across the track a pole faces along; a light's arm the way it faces.)
-                var facing = TrackNetwork.WayOf(o.Heading);
-                var way = o.Kind == ObjectKind.Pole ? facing : (facing.Z, -facing.X);
-                Lineside(draw, source, (o.X, o.Z), way, o.Kind == ObjectKind.Light ? facing : null, o.Kind == ObjectKind.Light, color, origin, size);
-            }
+                Lineside(draw, source, (o.X, o.Z), color, origin, size);
         }
 
         var faint = Rgba.White.WithAlpha(0.7f);
-        foreach (var (at, way, onLeft) in _linesideGhost)
-        {
-            var across = JunctionGeometry.LeftOf(way);
-            var toward = onLeft ? (-across.X, -across.Z) : across;
-            Lineside(draw, source, at, way, toward, IsLight(_linesideModel), faint, origin, size);
-        }
-
+        foreach (var (at, _, _) in _linesideGhost)
+            Lineside(draw, source, at, faint, origin, size);
         if (_freeLinesideGhost is { } free)
-        {
-            var facing = TrackNetwork.WayOf(0.0);
-            var light = IsLight(_linesideModel);
-            Lineside(draw, source, free, light ? (facing.Z, -facing.X) : facing, light ? facing : null, light, faint, origin, size);
-        }
+            Lineside(draw, source, free, faint, origin, size);
 
         if (_structureGhost is { } here)
             Footprint(draw, source, here, 0.0, faint, origin, size);
+        DrawWiring(draw, source, origin, size);
         DrawObjectGizmo(draw, source, origin, size);
     }
 
-    /// A pole (a post, its crossarm across a way) or a light (a post, its arm out a way towards the track, its lamp).
-    private void Lineside(ImDrawListPtr draw, TerrainSource source, (double X, double Z) at, (double X, double Z) way, (double X, double Z)? toward,
-        bool light, Rgba color, float2 origin, float2 size)
+    /// A light or pole's foot: a dot in a ring on the ground (its model's drawn in the world), to pick it by.
+    private void Lineside(ImDrawListPtr draw, TerrainSource source, (double X, double Z) at, Rgba color, float2 origin, float2 size)
     {
-        var height = light ? LightHeight : PoleHeight;
-        if (Project(Ground(source, at), origin, size) is not { } foot || Project(Lifted(source, at, height), origin, size) is not { } top)
+        if (Project(Ground(source, at), origin, size) is not { } foot)
             return;
-        draw.AddLine(foot, top, Rgba.Hex(0x101114, 0.6f), S(4f));
-        draw.AddLine(foot, top, color, S(2f));
-        if (light && toward is { } t)
-        {
-            if (Project(Lifted(source, (at.X + t.X * 2.5, at.Z + t.Z * 2.5), height), origin, size) is { } arm)
-            {
-                draw.AddLine(top, arm, color, S(2f));
-                draw.AddCircleFilled(arm, S(3f), Rgba.Hex(0xFFE08A, 0.9f));
-            }
-
-            return;
-        }
-
-        var across = JunctionGeometry.LeftOf(way);
-        if (Project(Lifted(source, (at.X + across.X * 1.2, at.Z + across.Z * 1.2), height - 0.6), origin, size) is { } a &&
-            Project(Lifted(source, (at.X - across.X * 1.2, at.Z - across.Z * 1.2), height - 0.6), origin, size) is { } b)
-            draw.AddLine(a, b, color, S(2f));
+        draw.AddCircle(foot, S(9f), Rgba.Hex(0x101114, 0.6f), 0, S(4f));
+        draw.AddCircle(foot, S(9f), color, 0, S(2f));
+        draw.AddCircleFilled(foot, S(3f), color);
     }
 
     /// A structure's footprint, turned clockwise from north (its front the long side to the south of it unturned), with a tick on its

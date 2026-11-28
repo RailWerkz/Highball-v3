@@ -9,7 +9,7 @@ layout(set = 0, binding = 1) uniform sampler2D colorNow;
 layout(set = 0, binding = 3) uniform sampler2D sceneDepth;
 #include "PostData.glsl"
 
-const int Steps = 32;
+const int Steps = 48;
 
 void main()
 {
@@ -29,18 +29,23 @@ void main()
     vec2 flat2 = to * vec2(post.sunUv.z, 1.0);
     float away = length(flat2);
 
+    // Only as far as the screen goes towards the sun: past its edge nothing's known, and counting it (as dark, or as the edge) put
+    // the screen's edge and the hills' outline in steps right across the sky.
+    vec2 room = vec2(
+        to.x > 1e-6 ? (1.0 - uv.x) / to.x : to.x < -1e-6 ? -uv.x / to.x : 1e9,
+        to.y > 1e-6 ? (1.0 - uv.y) / to.y : to.y < -1e-6 ? -uv.y / to.y : 1e9);
+    float reach = clamp(min(room.x, room.y), 0.0, 1.0);
+
     float jitter = noiseAt(vec2(pixel));
     float light = 1.0 / max(luma(post.sunColor.rgb), 1e-3);
     float sum = 0.0;
-    float total = 0.0;
+    float total = 1e-4;
     for (int i = 0; i < Steps; i++)
     {
-        float t = (float(i) + jitter) / float(Steps);
+        float t = reach * (float(i) + jitter) / float(Steps);
         vec2 at = uv + to * t;
         float weight = 1.0 - t * 0.6;
         total += weight;
-        if (at.x < 0.0 || at.y < 0.0 || at.x > 1.0 || at.y > 1.0)
-            continue;
 
         if (textureLod(sceneDepth, at, 0.0).r <= 0.0)
             sum += weight * clamp(luma(textureLod(colorNow, at, 0.0).rgb) * light * 1.5, 0.0, 1.0);

@@ -36,6 +36,6 @@ void main()
     vNormal = across * inNormal.x + vec3(0.0, inNormal.y, 0.0) + along * inNormal.z;
     // (Its texture in metres along its length (TrackMesh.BoxUv: u is across on every face but its ends), stretched as it is.)
     vUv = abs(inNormal.x) < 0.5 ? vec2(inUv.x * inStretch.x, inUv.y) : inUv;
-    vMaterial = vec2(inMaterial.x, inTopSeed.w);
+    vMaterial = vec2(inMaterial.x, inMaterial.y > 0.0 ? inMaterial.y : inTopSeed.w);
     gl_Position = pc.viewProjection * vec4(relative, 1.0);
 }

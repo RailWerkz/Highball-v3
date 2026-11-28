@@ -70,10 +70,10 @@ void main()
     color += post.sunColor.rgb * rayed.r * post.sunColor.w;
     color += glare(vUv, reading.g, post.sunColor.w > 0.0 && post.sun.w > 0.0 ? rayed.g : 1.0);
 
-    // Partly, not all the way: night should still look darker than noon.
+    // Partly, not all the way: night should still look darker than noon (how far it opens up, the Night visibility setting).
     float exposure = post.look.z;
     if (post.look.w > 0.5)
-        exposure *= clamp(pow(MeasuredBrightness / exp2(reading.r), 0.55), 0.35, 5.0);
+        exposure *= clamp(pow(MeasuredBrightness / exp2(reading.r), 0.55), 0.35, post.mapping.z);
     color *= exposure;
 
     // Contrast about mid grey, saturation, then white balance (after, so a toned black and white keeps its tone).

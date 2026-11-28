@@ -8,6 +8,25 @@ namespace RailWerkz.Core.Settings;
 public enum UnitSystem { Imperial, Metric }
 
 /// Everything the player chooses and everything the game remembers, saved as JSON in the user's data folder.
+/// A kind of lamp's light (Settings.LampLights).
+public sealed class LampSetting
+{
+    public float Kelvin { get; set; }
+    /// Its light a metre off down its beam, as the sun's is measured (3.4 on a surface facing it): v2's light poles'.
+    public float Power { get; set; }
+    public float Range { get; set; }
+    public float Inner { get; set; }
+    public float Outer { get; set; }
+
+    /// Where the beam ends on its pole's side (degrees off the way it points): a head's shielded behind, so its light doesn't climb
+    /// the pole it hangs from.
+    public float PoleSide { get; set; } = 65f;
+
+    /// How far its beam's tipped up from straight down, out away from its pole (degrees): a cobra's out over the track, a yard tower's
+    /// heads each out from the mast.
+    public float Aim { get; set; }
+}
+
 public sealed class Settings
 {
     // Display
@@ -35,7 +54,31 @@ public sealed class Settings
     public int SkyMonth { get; set; } = 6;
     public int SkyDay { get; set; } = 21;
     public float SkyHour { get; set; } = 10f;
+    /// The region whose clock the time's set on (a time zone's id; the computer's own when empty), for its daylight saving.
+    public string SkyRegion { get; set; } = "";
     public float Exposure { get; set; } = 0.62f;
+
+    /// How the night's seen: how far the exposure may open up in the dark (0 to 1; PostProcess.MostOpen), how bright the stars and the
+    /// Milky Way are, and the moonlight (1: v2's moon, Sky.MoonStrength).
+    public float NightBrightness { get; set; } = 0.75f;
+    public float StarBrightness { get; set; } = 1f;
+    public float Moonlight { get; set; } = 1f;
+
+    /// The sun's height (degrees) at which lamps switch on as it sets and off as it rises.
+    public float LampSwitchDegrees { get; set; } = 3f;
+
+    /// Each kind of lamp (by its light model's name): its colour temperature (kelvin), its light a metre off (LampSetting.Power), how
+    /// far it reaches (metres), and its beam's fade and edge (degrees off its middle; past 90 it lights behind it too). v2's light
+    /// poles' by default.
+    public Dictionary<string, LampSetting> LampLights { get; set; } = new()
+    {
+        ["light_cobra"] = new LampSetting { Kelvin = 2900f, Power = 220f, Range = 32f, Inner = 35f, Outer = 58f, PoleSide = 65f },
+        ["light_platform"] = new LampSetting { Kelvin = 2900f, Power = 45f, Range = 14f, Inner = 42f, Outer = 70f },
+        ["light_yard_mast"] = new LampSetting { Kelvin = 2900f, Power = 900f, Range = 70f, Inner = 37f, Outer = 62f, PoleSide = 50f },
+    };
+
+    /// What the sky's built from that these change, to tell when it's to be built again.
+    public int SkyLightingKey() => HashCode.Combine(StarBrightness, Moonlight, LampSwitchDegrees);
     /// Open up as the light falls, the way an eye or a camera does.
     public bool AutoExposure { get; set; } = true;
     public bool SunShadows { get; set; } = true;

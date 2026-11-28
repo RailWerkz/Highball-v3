@@ -1,17 +1,16 @@
 namespace Highball.World;
 
 /// Where the sun is from a place and a moment, by the NOAA solar calculator's formulas (good to a fraction of a degree
-/// for centuries either side of now). Clock times are standard time for the longitude's time zone, one hour per 15
-/// degrees: no daylight saving, and no political borders.
+/// for centuries either side of now). Clock times are on a clock a zone's hours ahead of UTC (LocalTime's, daylight saving
+/// and all).
 public readonly record struct SunPosition(float Elevation, float Azimuth, double Sunrise, double SolarNoon, double Sunset)
 {
     private const double Radians = Math.PI / 180.0;
 
     /// The sun's height in degrees over the horizon, its bearing in degrees (0 north, 90 east), and the day's sunrise, solar
     /// noon and sunset as hours on the same clock. A day with no sunrise or sunset (near the poles) has NaN for both.
-    public static SunPosition At(double latitude, double longitude, int year, int month, int day, double hour)
+    public static SunPosition At(double latitude, double longitude, int year, int month, int day, double hour, double zone)
     {
-        var zone = TimeZone(longitude);
         var (declination, equation) = Sun(JulianDay(year, month, day, hour - zone));
 
         // The hour angle: how far the sun has turned past its highest, in degrees.
@@ -35,12 +34,17 @@ public readonly record struct SunPosition(float Elevation, float Azimuth, double
         return new SunPosition((float)elevation, (float)((azimuth + 360.0) % 360.0), noon - half, noon, noon + half);
     }
 
-    /// The Julian day of a clock time at a longitude.
-    public static double JulianDayAt(double longitude, int year, int month, int day, double hour) =>
-        JulianDay(year, month, day, hour - TimeZone(longitude));
+    /// The Julian day of a time on a clock a zone's hours ahead of UTC.
+    public static double JulianDayAt(double zone, int year, int month, int day, double hour) =>
+        JulianDay(year, month, day, hour - zone);
 
-    /// The hours from UTC of a longitude's time zone.
-    public static int TimeZone(double longitude) => (int)Math.Round(longitude / 15.0);
+    /// Where on Earth the sun's straight overhead at a time on a clock a zone's hours ahead of UTC: its latitude and longitude.
+    public static (double Latitude, double Longitude) Overhead(int year, int month, int day, double hour, double zone)
+    {
+        var (declination, equation) = Sun(JulianDay(year, month, day, hour - zone));
+        var longitude = (720.0 - (hour - zone) * 60.0 - equation) / 4.0;
+        return (declination, ((longitude + 180.0) % 360.0 + 360.0) % 360.0 - 180.0);
+    }
 
     private static double JulianDay(int year, int month, int day, double utcHour)
     {

@@ -503,6 +503,8 @@ public sealed partial class EditorScreen
         var (origin, size) = (min, max - min);
         var source = terrain.Source;
 
+        // (The track, its nodes, signals and junctions only with the track's own tools: Track and Signalling.)
+        var trackTools = _tool is Tool.Track or Tool.Signalling;
         var lit = new HashSet<TrackSegment>();
         foreach (var end in _joinEnds)
             if (end.Segments.Count > 0)
@@ -512,6 +514,8 @@ public sealed partial class EditorScreen
         var selectedCircuit = SelectedCircuit;
         foreach (var segment in _visibleSegments)
         {
+            if (!trackTools)
+                break;
             if (_dragHidden.Contains(segment))
                 continue;
             var circuit = circuits ? _network.CircuitOf(segment) : null;
@@ -519,15 +523,19 @@ public sealed partial class EditorScreen
             DrawPart(draw, source, segment.Part, origin, size, isLit ? Rgba.White : circuit is not null ? CircuitColor(circuit) : Accent, S(isLit ? 4f : 3f));
         }
 
-        if (circuits)
+        if (circuits && trackTools)
             DrawJoints(draw, source, origin, size);
-        DrawSignals(draw, source, origin, size);
-        DrawObjects(draw, source, origin, size);
+        if (trackTools)
+            DrawSignals(draw, source, origin, size);
+        if (_tool == Tool.Objects)
+            DrawObjects(draw, source, origin, size);
         DrawBrush(draw, source, origin, size);
 
         var editing = _tool == Tool.Track && _trackPage == TrackPage.Edit;
         foreach (var node in _visibleNodes)
         {
+            if (!trackTools)
+                break;
             if ((_dragHidden.Count > 0 && node.Segments.All(_dragHidden.Contains)) || ScreenOf(node) is not { } at)
                 continue;
             // (In Edit, a node not to be edited is a square with a dark edge, so it reads against the track and the ground: red at a
@@ -543,7 +551,8 @@ public sealed partial class EditorScreen
             draw.AddCircleFilled(at, S(2.5f), node.Segments.Any(lit.Contains) ? Rgba.White : editing ? NodeColor : Accent);
         }
 
-        DrawJunctions(draw, source, origin, size);
+        if (trackTools)
+            DrawJunctions(draw, source, origin, size);
 
         if (_tool == Tool.Track && _trackPage == TrackPage.Lay)
         {

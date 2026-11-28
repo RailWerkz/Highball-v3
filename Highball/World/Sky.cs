@@ -20,7 +20,8 @@ public sealed unsafe class Sky : IDisposable
 
     /// How far under the horizon the sun is (the sine of it) when its light has gone and the moon's can take over.
     private const float MoonTakesOver = -0.02f;
-    private const float MoonStrength = 0.11f;
+    /// The full moon high in the sky, as v2's (0.11) at the Moonlight setting's 100%.
+    private static float MoonStrength => 0.11f * MathF.Max(RailWerkz.Core.Settings.Settings.Current.Moonlight, 0f);
     private static readonly float3 MoonColor = new(0.72f, 0.82f, 1f);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -57,6 +58,9 @@ public sealed unsafe class Sky : IDisposable
     /// Counts the times the sky was switched, so whoever sets the sun knows to set it again.
     public int Version { get; private set; }
     public float3 SunDirection { get; private set; }
+
+    /// The way to the sun itself, whatever's lighting the world (SunDirection's the moon's at night).
+    public float3 RealSunDirection { get; private set; }
 
     public float3 SunColor { get; private set; }
     public float3 Zenith { get; private set; }
@@ -106,8 +110,7 @@ public sealed unsafe class Sky : IDisposable
     public Sky(string name)
     {
         _sun = Texture2D.LoadOr("Sky/Planets/2k_sun.jpg", new byte4(255, 220, 160, 255));
-        _moon = Texture2D.LoadOr("Sky/Planets/2k_moon.jpg", new byte4(150, 150, 150, 255));
-        Use(name);
+        _moon = Texture2D.LoadOr("Sky/Planets/2k_moon.jpg", new byte4(150, 150, 150, 255));        Use(name);
     }
 
     /// Switches to a sky by name (Procedural, or a skybox's file name); an unknown one falls back to Procedural.
@@ -218,12 +221,19 @@ public sealed unsafe class Sky : IDisposable
     private void Apply(in Uniforms given)
     {
         var uniforms = given;
-        uniforms.Mode = new float4(uniforms.Mode.X, _viewLimit, uniforms.Mode.Z, uniforms.Mode.W);
+        var s = RailWerkz.Core.Settings.Settings.Current;
+        uniforms.Mode = new float4(uniforms.Mode.X, _viewLimit, MathF.Max(s.StarBrightness, 0f), uniforms.Mode.W);
+        // (Where the lamps switch, for the shaders: the sun's height, its sine, atmosphere.glsl's LampSwitchSine.)
+        uniforms.StarsX = new float4(uniforms.StarsX.XYZ, MathF.Sin(s.LampSwitchDegrees * MathF.PI / 180f));
+        // (A skybox gives only its own sun: the sun itself, then, for what goes by it (lamps switching on).)
+        if (uniforms.RealSun.XYZ is { X: 0f, Y: 0f, Z: 0f })
+            uniforms.RealSun = new float4(uniforms.SunDirection.XYZ, 1f);
         var upward = uniforms.SunColor.XYZ * MathF.Max(uniforms.SunDirection.Y, 0f) + uniforms.Zenith.XYZ * 0.9f + uniforms.Horizon.XYZ * 0.45f;
         uniforms.GroundLit = new float4(_groundColor.X * upward.X, _groundColor.Y * upward.Y, _groundColor.Z * upward.Z, 0f);
         _applied = uniforms;
 
         SunDirection = uniforms.SunDirection.XYZ;
+        RealSunDirection = uniforms.RealSun.XYZ;
         SunColor = uniforms.SunColor.XYZ;
         Zenith = uniforms.Zenith.XYZ;
         Horizon = uniforms.Horizon.XYZ;

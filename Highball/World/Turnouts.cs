@@ -46,7 +46,6 @@ public static class TurnoutMesh
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> SwitchMachine = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_machine.glb")));
 
     /// The paints a stand's parts are named for, in the track shader's order (track.frag's PaintColour).
-    private static readonly string[] Paints = ["Iron", "Yellow", "Red", "Teal", "Grey", "Brass"];
 
     /// How far out from the near rail each stand's rod meets it (the hand throw's spindle, the machine's rod housing), and how far past
     /// that it reaches out (its plate, its feet): the two head-block ties at the points run on out under it to there.
@@ -432,11 +431,11 @@ public static class TurnoutMesh
             foreach (var (name, part) in plan.Controlled ? SwitchMachine.Value : HandThrow.Value)
             {
                 var words = name.Split('_');
-                var paint = words.Length > 1 ? Array.IndexOf(Paints, words[1]) : 0;
+                var paint = words.Length > 1 ? Array.IndexOf(TrackMesh.Paints, words[1]) : 0;
                 var moved = words[0] != "Moving" ? part
                     : name.Contains("Lever") ? Swung(part, plan.Set == 1 ? LeverReverse : LeverNormal)
                     : plan.Set == 1 ? Turned(part, Math.PI * 0.5) : part;
-                Place(vertices, indices, moved, standPoint, outward, 1f, 5, 0f, 1f, false, (Math.Max(paint, 0) + 0.5f) / 8f);
+                Place(vertices, indices, moved, standPoint, outward, 1f, 5, 0f, 1f, false, TrackMesh.PaintNumber(Math.Max(paint, 0)));
             }
         }
     }

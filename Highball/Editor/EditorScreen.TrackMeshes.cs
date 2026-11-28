@@ -21,6 +21,9 @@ public sealed partial class EditorScreen
     /// The ballast all track's laid on, for now.
     private const string DefaultBallast = "LightDirt";
 
+    /// The network's version the renderer's lights and poles were last set from.
+    private int _objectsShown = -1;
+
     /// The Wireframe window, and what it shows in wireframe.
     private bool _showWireframe, _wireTerrain, _wireTrack;
 
@@ -346,6 +349,13 @@ public sealed partial class EditorScreen
                     renderer.Track.Set(tile, built);
             else
                 RailWerkz.Core.Logging.Log.Warn($"Track meshes: {work.Exception?.GetBaseException()}");
+        }
+
+        // (The lights and poles drawn as the network has them, whenever it's changed.)
+        if (_objectsShown != _network.Version)
+        {
+            _objectsShown = _network.Version;
+            renderer.Objects.Set(_network.Objects.Values, _network.Spans());
         }
 
         var segments = _network.TileSegments;

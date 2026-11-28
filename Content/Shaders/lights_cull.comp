@@ -1,0 +1,104 @@
+#version 450
+
+// Which lights can reach each cell of the screen (LocalLights.cs, lights.glsl): a bit for every light, a word of them for each
+// invocation. A light's reach is the sphere round its beam (its cone, for a spot, as tight as a sphere can be round it); a cell's
+// the four planes through the camera and its edges.
+
+layout(local_size_x = 64) in;
+
+layout(std140, set = 0, binding = 0) uniform LightUniforms
+{
+    vec4 forward;
+    vec4 right;
+    vec4 up;
+    vec4 measures;
+    vec4 counts;
+    vec4 screen;
+} lighting;
+
+struct LocalLight
+{
+    vec4 placeRange;
+    vec4 colorOuter;
+    vec4 facingInner;
+    vec4 sides;
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer LocalLightList
+{
+    LocalLight localLights[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer LightCells
+{
+    uint lightCells[];
+};
+
+// The way through a place on the screen (pixels, from its top left), from the camera.
+vec3 through(vec2 pixel)
+{
+    vec2 ndc = vec2(pixel.x / lighting.screen.x * 2.0 - 1.0, 1.0 - pixel.y / lighting.screen.y * 2.0);
+    return lighting.forward.xyz + lighting.right.xyz * ndc.x + lighting.up.xyz * ndc.y;
+}
+
+// A plane through the camera and two ways, facing the way given.
+vec3 side(vec3 a, vec3 b, vec3 inside)
+{
+    vec3 n = normalize(cross(a, b));
+    return dot(n, inside) < 0.0 ? -n : n;
+}
+
+void main()
+{
+    uint words = uint(lighting.screen.z);
+    uint id = gl_GlobalInvocationID.x;
+    if (words == 0u || id >= uint(lighting.screen.w) * words)
+        return;
+    uint cell = id / words;
+    uint word = id % words;
+    uint across = uint(lighting.measures.y);
+    float size = lighting.counts.w;
+    vec2 low = vec2(cell % across, cell / across) * size;
+    vec2 high = min(low + size, lighting.screen.xy);
+    vec3 a = through(low), b = through(vec2(high.x, low.y)), c = through(high), d = through(vec2(low.x, high.y));
+    vec3 middle = a + b + c + d;
+    vec3 planes[4] = vec3[](side(a, b, middle), side(b, c, middle), side(c, d, middle), side(d, a, middle));
+
+    uint count = uint(lighting.counts.x);
+    uint bits = 0u;
+    for (uint k = 0u; k < 32u; k++)
+    {
+        uint index = word * 32u + k;
+        if (index >= count)
+            break;
+        LocalLight light = localLights[index];
+        // (Its beam's sphere: all round its reach; a spot's, round its cone.)
+        vec3 centre = light.placeRange.xyz;
+        float radius = light.placeRange.w;
+        float outer = light.colorOuter.w;
+        if (outer > -0.99)
+        {
+            if (outer < 0.70710678)
+            {
+                centre += light.facingInner.xyz * (radius * max(outer, 0.0));
+                radius *= outer > 0.0 ? sqrt(1.0 - outer * outer) : 1.0;
+            }
+            else
+            {
+                float half_ = radius / (2.0 * outer);
+                centre += light.facingInner.xyz * half_;
+                radius = half_;
+            }
+        }
+
+        if (dot(centre, lighting.forward.xyz) < -radius)
+            continue;
+        bool inside = true;
+        for (int p = 0; p < 4 && inside; p++)
+            inside = dot(planes[p], centre) >= -radius;
+        if (inside)
+            bits |= 1u << k;
+    }
+
+    lightCells[cell * uint(lighting.measures.w) + word] = bits;
+}

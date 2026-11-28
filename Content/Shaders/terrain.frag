@@ -3,6 +3,8 @@
 #include "noise.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#define LIGHT_SET 4
+#include "lights.glsl"
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
@@ -693,7 +695,7 @@ void main()
     s.specular = mix(GroundSpecular, 1.0, clamp(m.z + m.w, 0.0, 1.0));
 
     // Shadow from the ground's own shape: the relief is too fine for the map to resolve, and would only speckle it.
-    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun);
+    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
 
     color = applyFog(color, view, dist, pc.camera.y, sun);
 

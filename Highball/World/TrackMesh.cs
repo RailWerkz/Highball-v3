@@ -342,6 +342,11 @@ public static class TrackMesh
         }
     }
 
+    /// The paints a painted model's parts are named for (Fixed_<Paint>), in track.frag's order; and the number that picks one.
+    internal static readonly string[] Paints = ["Iron", "Yellow", "Red", "Teal", "Grey", "Brass", "Concrete", "Galv", "Black", "White", "Wood", "Green", "Lens"];
+
+    internal static float PaintNumber(int paint) => (paint + 0.5f) / 16f;
+
     /// How far a straight line between two sections along a track may leave its height (metres).
     private const double SectionSag = 0.005;
 

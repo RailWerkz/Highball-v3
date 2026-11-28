@@ -55,7 +55,54 @@ public sealed class SettingsScreen : MenuScreen
             Value = () => $"{s.Exposure:0.00}",
             Meter = () => (s.Exposure - 0.1f) / 3.9f,
             OnChange = d => s.Exposure = MathF.Round(Math.Clamp(s.Exposure + d * 0.05f, 0.1f, 4f), 2),
+            SeparatorAfter = true,
         });
+
+        // The time of day the world's lit at: its date, its time (a quarter hour a step), or a preset of that day's (worked out where
+        // the main menu's scene is: Lighting's own).
+        Menu.Add(new MenuItem { Label = "Year", Value = () => s.SkyYear.ToString(), OnChange = d => SetDate(s.SkyYear + d, s.SkyMonth, s.SkyDay) });
+        Menu.Add(new MenuItem { Label = "Month", Value = () => MonthName(s.SkyMonth), OnChange = d => SetDate(s.SkyYear, (s.SkyMonth + d + 11) % 12 + 1, s.SkyDay) });
+        Menu.Add(new MenuItem { Label = "Day", Value = () => s.SkyDay.ToString(), OnChange = d => SetDate(s.SkyYear, s.SkyMonth, s.SkyDay + d) });
+        Menu.Add(new MenuItem
+        {
+            Label = "Time",
+            Value = () => Clock(s.SkyHour),
+            Meter = () => s.SkyHour / 24f,
+            OnChange = d => s.SkyHour = ((MathF.Round(s.SkyHour * 4f) + d) / 4f % 24f + 24f) % 24f,
+        });
+        Menu.Add(new MenuItem
+        {
+            Label = "Preset",
+            Value = () => _preset,
+            OnChange = d =>
+            {
+                var presets = World.Lighting.Presets;
+                _preset = presets[(Array.IndexOf(presets, _preset) + d + presets.Length) % presets.Length];
+                if (World.Lighting.PresetHour(_preset, World.Lighting.DefaultLatitude, World.Lighting.DefaultLongitude) is { } hour)
+                    s.SkyHour = (float)hour;
+            },
+        });
+    }
+
+    /// The preset last picked.
+    private string _preset = World.Lighting.Presets[1];
+
+    /// A date set, its day kept within its month.
+    private static void SetDate(int year, int month, int day)
+    {
+        var s = Settings.Current;
+        (s.SkyYear, s.SkyMonth) = (Math.Clamp(year, 1900, 2100), month);
+        s.SkyDay = Math.Clamp(day, 1, DateTime.DaysInMonth(s.SkyYear, s.SkyMonth));
+    }
+
+    /// A month's name.
+    public static string MonthName(int month) => System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(Math.Clamp(month, 1, 12)).ToUpperInvariant();
+
+    /// An hour as a 24-hour clock's time.
+    public static string Clock(float hour)
+    {
+        var minutes = (int)MathF.Round(hour * 60f) % 1440;
+        return $"{minutes / 60:00}:{minutes % 60:00}";
     }
 
     /// The next (or previous) of a list after one, round from the end to the start.

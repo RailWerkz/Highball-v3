@@ -7,7 +7,7 @@ namespace Highball.Editor;
 
 /// File > Settings: the main menu's graphics settings, to change while working: how far the view reaches, the terrain's textures, the
 /// render resolution, and the picture's look (tonemapper, color grade, exposure). Each applies at once, as it does there, and is saved
-/// once a change is let go of.
+/// once a change is let go of. (The time of day's in Day n Nite, the night and the lamps in Lighting.)
 public sealed partial class EditorScreen
 {
     private bool _showSettings, _settingsChanged;
@@ -64,12 +64,28 @@ public sealed partial class EditorScreen
 
         ImGui.PopStyleVar(2);
         ImGui.End();
+    }
 
-        // (Saved once it's let go of, not on every frame of a drag.)
+    /// Once a frame, after the windows: a change to the settings (here, in Lighting or in Day n Nite) saved once it's let go of, not
+    /// on every frame of a drag.
+    private void SaveSettingsOnceLetGo()
+    {
         if (_settingsChanged && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
         {
             Settings.Save();
             _settingsChanged = false;
+        }
+    }
+
+    /// A number slid between two, shown as given, and set (and saved once it's let go of) as it changes.
+    private void Setting(string id, string label, float value, float min, float max, Func<float, string> show, Action<float> set, float width)
+    {
+        var slid = value;
+        Slider(id, label, ref slid, min, max, width, "", true, show);
+        if (slid != value)
+        {
+            set(slid);
+            _settingsChanged = true;
         }
     }
 

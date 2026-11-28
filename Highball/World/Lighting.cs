@@ -11,12 +11,14 @@ public sealed class Lighting
     private readonly double _longitude;
     /// How far true north is turned from the world's north (-z), degrees clockwise: the sun, moon and stars turn with it.
     private readonly double _gridNorth;
-    private (string Sky, int Version, int Year, int Month, int Day, float Hour, float Overcast) _applied = ("", -1, 0, 0, 0, 0f, 0f);
+    private (string Sky, int Version, int Year, int Month, int Day, float Hour, string Region, float Overcast, int Lighting) _applied = ("", -1, 0, 0, 0, 0f, "", 0f, 0);
 
     private string _skySetting = Settings.Current.Skybox;
 
-    /// Barstow, for a scene with no route of its own.
-    public Lighting(WorldRenderer renderer, double latitude = 34.9, double longitude = -117.09, double gridNorth = 0.0)
+    /// Barstow, for a scene with no route of its own (the main menu's).
+    public const double DefaultLatitude = 34.9, DefaultLongitude = -117.09;
+
+    public Lighting(WorldRenderer renderer, double latitude = DefaultLatitude, double longitude = DefaultLongitude, double gridNorth = 0.0)
     {
         _renderer = renderer;
         _latitude = latitude;
@@ -24,11 +26,42 @@ public sealed class Lighting
         _gridNorth = gridNorth;
     }
 
+    /// Where the route is on Earth.
+    public double Latitude => _latitude;
+    public double Longitude => _longitude;
+
+    /// The times of day a preset's for, by name: dawn (sunrise), noon (the sun at its highest), dusk (sunset) and midnight (solar
+    /// midnight: the sun at its lowest, half a day from noon).
+    public static readonly string[] Presets = ["Dawn", "Noon", "Dusk", "Midnight"];
+
+    /// The hour (on the region's clock) of a preset on the Settings' date at a place on Earth; or none, where the sun doesn't rise or
+    /// set that day (near the poles: dawn and dusk).
+    public static double? PresetHour(string preset, double latitude, double longitude)
+    {
+        var s = Settings.Current;
+        var day = SunPosition.At(latitude, longitude, s.SkyYear, s.SkyMonth, s.SkyDay, 12.0, LocalTime.Offset(s.SkyYear, s.SkyMonth, s.SkyDay, 12.0));
+        var hour = preset switch
+        {
+            "Dawn" => day.Sunrise,
+            "Noon" => day.SolarNoon,
+            "Dusk" => day.Sunset,
+            _ => day.SolarNoon + 12.0,
+        };
+        return double.IsNaN(hour) ? null : (hour % 24.0 + 24.0) % 24.0;
+    }
+
     /// Where the sun is at the Settings' date and time.
     public SunPosition Sun()
     {
         var s = Settings.Current;
-        return SunPosition.At(_latitude, _longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour);
+        return SunPosition.At(_latitude, _longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, Zone());
+    }
+
+    /// The region's clock's hours ahead of UTC at the Settings' date and time.
+    private static double Zone()
+    {
+        var s = Settings.Current;
+        return LocalTime.Offset(s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour);
     }
 
     /// The moon from true east and south to the world's, turned by _gridNorth.
@@ -69,13 +102,13 @@ public sealed class Lighting
         if (sky.Name == Sky.Procedural)
         {
                 const float overcast = 0f;
-            var key = (sky.Name, sky.Version, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, overcast);
+            var key = (sky.Name, sky.Version, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, s.SkyRegion, overcast, s.SkyLightingKey());
             if (key != _applied)
             {
                 var sun = Sun();
                 sky.SetSun(sun.Elevation, (float)(sun.Azimuth + _gridNorth),
-                    ToGrid(MoonPosition.At(_latitude, _longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour)),
-                    ToGrid(MoonPosition.StarTurn(_latitude, _longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour)),
+                    ToGrid(MoonPosition.At(_latitude, _longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, Zone())),
+                    ToGrid(MoonPosition.StarTurn(_latitude, _longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, Zone())),
                     overcast);
                 _applied = key;
             }

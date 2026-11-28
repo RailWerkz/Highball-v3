@@ -386,5 +386,6 @@ public sealed partial class EditorScreen
         Sky.Shutdown();
         SunShadows.Shutdown();
         TerrainCover.Shutdown();
+        LocalLights.Shutdown();
     }
 }

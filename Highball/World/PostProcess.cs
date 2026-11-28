@@ -74,6 +74,10 @@ public sealed unsafe class PostProcess : IDisposable
     private StorageImage? _motion;
     private (double X, double Y, double Z) _previousCamera;
 
+    /// The most the measured exposure opens up in the dark (tonemap.frag), from the Night visibility setting (0 to 1): 5 times, v2's,
+    /// at its 75%.
+    public static float MostOpen(float brightness) => 1.5f + 4.67f * Math.Clamp(brightness, 0f, 1f);
+
     /// The exposure set by hand, or by the Lighting window.
     public float Exposure { get; set; } = 1f;
 
@@ -326,7 +330,7 @@ public sealed unsafe class PostProcess : IDisposable
             Look = new float4(grade.Contrast, s.Bloom ? 0.05f : 0f, Exposure, MeasureExposure ? 1f : 0f),
             Jitter = new float4(camera.Jitter.X, camera.Jitter.Y, target.Size.X / (float)output.X, target.Size.Y / (float)output.Y),
             Tone = new float4(grade.LiftR, grade.LiftG, grade.LiftB, grade.Vignette),
-            Mapping = new float4(Tonemapper.Find(s.Tonemapper).Index, 0f, 0f, 0f),
+            Mapping = new float4(Tonemapper.Find(s.Tonemapper).Index, 0f, MostOpen(s.NightBrightness), 0f),
             Hable = Tonemapper.Hable,
         };
         cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)));

@@ -6,9 +6,9 @@ public readonly record struct MoonPosition(float East, float Up, float South)
 {
     private const double Radians = Math.PI / 180.0;
 
-    public static MoonPosition At(double latitude, double longitude, int year, int month, int day, double hour)
+    public static MoonPosition At(double latitude, double longitude, int year, int month, int day, double hour, double zone)
     {
-        var julianDay = SunPosition.JulianDayAt(longitude, year, month, day, hour);
+        var julianDay = SunPosition.JulianDayAt(zone, year, month, day, hour);
         var t = (julianDay - 2451545.0) / 36525.0;
         static double Sin(double degrees) => Math.Sin(degrees * Radians);
         static double Cos(double degrees) => Math.Cos(degrees * Radians);
@@ -41,9 +41,9 @@ public readonly record struct MoonPosition(float East, float Up, float South)
     }
 
     /// The columns of the turn from a direction in the world (x east, y up, z south) to one against the stars.
-    public static float[] StarTurn(double latitude, double longitude, int year, int month, int day, double hour)
+    public static float[] StarTurn(double latitude, double longitude, int year, int month, int day, double hour, double zone)
     {
-        var (east, up, north) = Local(latitude, longitude, SunPosition.JulianDayAt(longitude, year, month, day, hour));
+        var (east, up, north) = Local(latitude, longitude, SunPosition.JulianDayAt(zone, year, month, day, hour));
         return
         [
             (float)east.X, (float)east.Y, (float)east.Z,
