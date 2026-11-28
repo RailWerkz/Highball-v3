@@ -68,6 +68,12 @@ public sealed class WorldRenderer : IDisposable
     /// Textured models' (the signals and their bridges: model.frag): each part's texture at set 0, the sky, shadows and lamps as the
     /// track's.
     private readonly VkPipelineLayout _modelLayout;
+
+    /// The vegetation's: its plants drawn with the models' layout (each level's texture at set 0), its trees' impostors with their
+    /// two atlases at set 0.
+    private readonly Vegetation _vegetation = new();
+    private readonly VkPipelineLayout _impostorLayout;
+    private VkPipeline _plants, _impostors;
     private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
@@ -107,6 +113,7 @@ public sealed class WorldRenderer : IDisposable
             LocalLights.SetLayout);
         _trackLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(TrackTextures.Count), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _modelLayout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        _impostorLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(2), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _shadows.ModelsVersion = () => Signals.Version;
         CreateWorldPipelines();
     }
@@ -174,6 +181,21 @@ public sealed class WorldRenderer : IDisposable
             Vertex = trackVert, Fragment = modelFrag, Layout = _modelLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             Cull = VkCullModeFlags.None,
         });
+        // The plants: each level of each drawn once for each of its instances, seen from both sides (leaves and blades are cards).
+        using var plantVert = Shader.Load("plant.vert");
+        using var plantFrag = Shader.Load("plant.frag");
+        _plants = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = plantVert, Fragment = plantFrag, Layout = _modelLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
+            InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None,
+        });
+        using var impostorVert = Shader.Load("impostor.vert");
+        using var impostorFrag = Shader.Load("impostor.frag");
+        _impostors = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = impostorVert, Fragment = impostorFrag, Layout = _impostorLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
+            InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None,
+        });
         // The wires between poles: ribbons turned to the eye (either side may face it).
         _cables = Pipelines.Create(new PipelineDesc
         {
@@ -200,6 +222,8 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_objects, default);
         Pipelines.Destroy(_cables, default);
         Pipelines.Destroy(_models, default);
+        Pipelines.Destroy(_plants, default);
+        Pipelines.Destroy(_impostors, default);
         Pipelines.Destroy(_tiesWire, default);
     }
 
@@ -249,6 +273,11 @@ public sealed class WorldRenderer : IDisposable
         // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
         span = GpuTimers.Begin(cmd, "Land cover copies");
         _cover.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z));
+        GpuTimers.End(cmd, span);
+
+        // (The plants round the camera kept, and those in view gathered for drawing: copies, so before the frame's drawing starts.)
+        span = GpuTimers.Begin(cmd, "Vegetation gathering");
+        _vegetation.Update(cmd, terrain.Source, camera, aspect);
         GpuTimers.End(cmd, span);
         _motion.BeginFrame(cmd, _target);
         _target.Begin(cmd, new float4(0f, 0f, 0f, 1f));
@@ -337,8 +366,25 @@ public sealed class WorldRenderer : IDisposable
                 _lights.Bind(cmd, _terrainLayout, 4);
             }
 
+            // (The plants, with the sky, shadows and lamps bound for each of their layouts.)
+            span = GpuTimers.Begin(cmd, "Vegetation");
+            _vegetation.Draw(cmd, camera, camera.JitteredViewProjection(aspect), Sun, _plants, _modelLayout, _impostors, _impostorLayout, layout =>
+            {
+                Sky.Bind(cmd, layout);
+                _shadows.Bind(cmd, layout);
+                _lights.Bind(cmd, layout, 3);
+            });
+            GpuTimers.End(cmd, span);
+
             if (guides)
             {
+                // (The ground's own bound back for the guides drawn over it.)
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
+                Sky.Bind(cmd, _terrainLayout);
+                _shadows.Bind(cmd, _terrainLayout);
+                ground.Bind(cmd, _terrainLayout);
+                _cover.Bind(cmd, _terrainLayout);
+                _lights.Bind(cmd, _terrainLayout, 4);
                 _guides.Update(terrain.Source);
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _guide);
                 span = GpuTimers.Begin(cmd, "Guides");
@@ -420,6 +466,8 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(default, _terrainLayout);
         Pipelines.Destroy(default, _trackLayout);
         Pipelines.Destroy(default, _modelLayout);
+        Pipelines.Destroy(default, _impostorLayout);
+        _vegetation.Dispose();
         Track.Dispose();
         Objects.Dispose();
         Signals.Dispose();

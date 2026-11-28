@@ -27,6 +27,9 @@ public sealed class PipelineDesc
 
     /// Draws depth alone, one sample per pixel (a shadow map).
     public bool DepthOnly { get; init; }
+
+    /// One sample per pixel whatever the world's target takes (drawing into a target of its own, such as an impostor's atlas).
+    public bool SingleSample { get; init; }
     public float DepthBiasConstant { get; init; }
     public float DepthBiasSlope { get; init; }
 
@@ -82,7 +85,7 @@ public static unsafe class Pipelines
                 DepthBiasConstantFactor = desc.DepthBiasConstant,
                 DepthBiasSlopeFactor = desc.DepthBiasSlope,
             };
-            var samples = desc.RenderPass.IsNull() && !desc.DepthOnly ? RenderTarget.Samples : VkSampleCountFlags._1Bit;
+            var samples = desc.RenderPass.IsNull() && !desc.DepthOnly && !desc.SingleSample ? RenderTarget.Samples : VkSampleCountFlags._1Bit;
             var multisample = new VkPipelineMultisampleStateCreateInfo
             {
                 RasterizationSamples = samples,

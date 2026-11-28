@@ -262,11 +262,23 @@ public sealed class TileEdits(Tile tile)
     public int PaintVersion { get; private set; }
     private (int Z0, int Z1)? _paintRows;
 
+    /// The ground-cell rows painted since the vegetation last asked (TakePlantRows), apart from the cover's.
+    private (int Z0, int Z1)? _plantRows;
+
     /// Ground-cell rows z0 to z1 (inclusive) painted.
     public void Painted(int z0, int z1)
     {
         PaintVersion++;
         _paintRows = _paintRows is { } was ? (Math.Min(was.Z0, z0), Math.Max(was.Z1, z1)) : (z0, z1);
+        _plantRows = _plantRows is { } plants ? (Math.Min(plants.Z0, z0), Math.Max(plants.Z1, z1)) : (z0, z1);
+    }
+
+    /// The rows painted since the vegetation last asked (none: null), for it to grow them again.
+    public (int Z0, int Z1)? TakePlantRows()
+    {
+        var rows = _plantRows;
+        _plantRows = null;
+        return rows;
     }
 
     /// The rows painted since last asked (none: null).

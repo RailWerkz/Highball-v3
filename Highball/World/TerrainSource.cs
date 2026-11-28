@@ -654,11 +654,29 @@ public sealed class TerrainSource : IDisposable
         return edits;
     }
 
-    /// The heights in the sample rectangle shaped: the patches over it built again.
+    /// The heights in the sample rectangle shaped: the patches over it built again, and what grows on it.
     public void HeightsEdited(int gx0, int gz0, int gx1, int gz1)
     {
         lock (_changes)
             _changes.Add((gx0, gz0, gx1, gz1));
+        lock (_plantChanges)
+            _plantChanges.Add((gx0, gz0, gx1, gz1));
+    }
+
+    /// The sample rectangles whose heights have been shaped since the vegetation last asked (TakePlantChanges).
+    private readonly List<(int X0, int Z0, int X1, int Z1)> _plantChanges = [];
+
+    /// The sample rectangles shaped since last asked, for the vegetation to stand what grows on them again.
+    public List<(int X0, int Z0, int X1, int Z1)> TakePlantChanges()
+    {
+        lock (_plantChanges)
+        {
+            if (_plantChanges.Count == 0)
+                return NoChanges;
+            var changes = _plantChanges.ToList();
+            _plantChanges.Clear();
+            return changes;
+        }
     }
 
     /// A stroke shaping the ground done: what's drawn far (the horizon) worked out again.
