@@ -11,7 +11,8 @@ public sealed class MainMenuScreen : MenuScreen
     public MainMenuScreen() : base("MAIN MENU")
     {
         Menu.ShowHeader = false;
-        Menu.Add(new MenuItem { Label = "EDITOR", OnSelect = () => Game.Instance.Push(new Editor.EditorScreen()), SeparatorAfter = true });
+        Menu.Add(new MenuItem { Label = "EDITOR", OnSelect = () => Game.Instance.Push(new Editor.EditorScreen()) });
+        Menu.Add(new MenuItem { Label = "MODEL VIEWER", OnSelect = () => Game.Instance.Push(new ModelViewerScreen()), SeparatorAfter = true });
         Menu.Add(new MenuItem { Label = "SETTINGS", OnSelect = () => Game.Instance.Push(new SettingsScreen()) });
         Menu.Add(new MenuItem { Label = "QUIT", OnSelect = () => Game.Instance.Quit() });
     }

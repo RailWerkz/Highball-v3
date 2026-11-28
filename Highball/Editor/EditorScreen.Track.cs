@@ -520,6 +520,9 @@ public sealed partial class EditorScreen
                 continue;
             var circuit = circuits ? _network.CircuitOf(segment) : null;
             var isLit = lit.Contains(segment) || (_selectedRun?.Contains(segment) ?? false) || (circuit is not null && circuit == selectedCircuit);
+            // (Signalling shows only the circuits, not the plain track's line.)
+            if (_tool == Tool.Signalling && !isLit && circuit is null)
+                continue;
             DrawPart(draw, source, segment.Part, origin, size, isLit ? Rgba.White : circuit is not null ? CircuitColor(circuit) : Accent, S(isLit ? 4f : 3f));
         }
 
@@ -527,7 +530,7 @@ public sealed partial class EditorScreen
             DrawJoints(draw, source, origin, size);
         if (trackTools)
             DrawSignals(draw, source, origin, size);
-        if (_tool == Tool.Objects)
+        if (ObjectTool)
             DrawObjects(draw, source, origin, size);
         DrawBrush(draw, source, origin, size);
 

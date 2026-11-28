@@ -356,6 +356,7 @@ public sealed partial class EditorScreen
         {
             _objectsShown = _network.Version;
             renderer.Objects.Set(_network.Objects.Values, _network.Spans());
+            renderer.Signals.Set(SignalPlacements(), BridgePlacements());
         }
 
         var segments = _network.TileSegments;

@@ -7,10 +7,10 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The tools that place objects, laid out as the Track and Signalling windows (Place or Edit across the top, then Mode, then
-/// Object): Lights and Utility (poles: telegraph, telecom, distribution) stand by the track, one at a click or a fence of them on
-/// along it, so far off it; their models are Content/Meshes/Lineside's (light_…, pole_…). Structures stand anywhere, turned and
-/// sized; their models are stand-ins for now.
+/// The tools that place objects, laid out as the Track and Signalling windows (Place or Edit across the top, then the tool's own):
+/// Lights & Utility (lights, and poles: telegraph, telecom, distribution) stand by the track, one at a click or a fence of them on
+/// along it, so far off it, or anywhere; their models are Content/Meshes/Lights' and Utility's (light_…, pole_…). Buildings stand
+/// anywhere, turned and sized; their models are stand-ins for now.
 ///
 /// Placing shows where they'd go, faint, and a click puts them down (TrackNetwork.Objects), each one change to undo: a light or pole
 /// by the track nearest the pointer, on the pointer's side; a fence of them from a click along the track towards the pointer, put
@@ -36,11 +36,27 @@ public sealed partial class EditorScreen
 
     /// Whether a model's a light's (else a pole's).
     private static bool IsLight(string? model) => model?.StartsWith("light_", StringComparison.OrdinalIgnoreCase) ?? false;
-    private static readonly string[] LinesideFolders = ["Meshes/Objects/Lights", "Meshes/Objects/Utility"];
+    private static readonly string[] LinesideFolders = ["Meshes/Lights", "Meshes/Utility"];
 
-    /// Structures: the stand-in models and the one picked.
-    private static readonly string[] StructureModels = ["Station", "Freight shed"];
-    private string? _structureModel = StructureModels[0];
+    /// Buildings: the stand-ins (a footprint only) and the models in Content/Meshes/Buildings (by name, read the first time the window's
+    /// open), and the one picked.
+    private static readonly string[] StandIns = ["Station", "Freight shed"];
+    private string[] _structureModels = StandIns;
+    private readonly HashSet<string> _buildingModels = new(StringComparer.OrdinalIgnoreCase);
+    private bool _buildingModelsRead;
+    private string? _structureModel = StandIns[0];
+
+    /// The models in Content/Meshes/Buildings read.
+    private void ReadBuildingModels()
+    {
+        _buildingModelsRead = true;
+        var folder = Path.Combine(ContentPath.SourceRoot, "Meshes/Buildings");
+        var names = Directory.Exists(folder)
+            ? Directory.EnumerateFiles(folder, "*.glb").Select(Path.GetFileNameWithoutExtension).OfType<string>().Order(StringComparer.OrdinalIgnoreCase).ToList()
+            : [];
+        _buildingModels.UnionWith(names);
+        _structureModels = [.. StandIns, .. names];
+    }
 
     /// The object selected, if one is; the objects in tiles on screen this frame.
     private RouteObject? _selectedObject;
@@ -56,10 +72,14 @@ public sealed partial class EditorScreen
     /// An object's model as it's shown.
     private static string ObjectName(RouteObject routeObject) => ModelName(routeObject.Model);
 
-    /// Whether lights and poles are what the Objects tool's on.
-    private bool OnLineside => _tool == Tool.Objects && _objectsTab == ObjectsTab.Lineside;
+    /// Whether it's the Lights & Utility tool that's on; or either object tool (it, or Buildings).
+    private bool OnLineside => _tool == Tool.Lineside;
+    private bool ObjectTool => _tool is Tool.Lineside or Tool.Buildings;
 
-    /// The models in Content/Meshes/Objects (Lights, Utility) read, the first time a window wanting them is open: light_… and pole_…,
+    /// Whether an object's one the tool that's on works with (lights and poles, or buildings).
+    private bool OfTool(RouteObject routeObject) => OnLineside ? routeObject.Kind is ObjectKind.Light or ObjectKind.Pole : routeObject.Kind == ObjectKind.Structure;
+
+    /// The models in Content/Meshes (Lights, Utility) read, the first time a window wanting them is open: light_… and pole_…,
     /// by name.
     private void ReadLinesideModels()
     {
@@ -110,116 +130,89 @@ public sealed partial class EditorScreen
         return placing;
     }
 
-    /// What the Objects tool's working on.
-    private enum ObjectsTab { Structures, Lineside }
-    private ObjectsTab _objectsTab = ObjectsTab.Structures;
+    /// Whether the object tools place (or edit what's there).
     private bool _objectsPlace = true;
 
-    /// The Objects window: Place or Edit; Object, Structure or Light & Utility; then that's own settings: for structures the
-    /// model, how it's turned and sized; for lights and poles, where they go (Free, Trackside, Roadside), Mode (Single or Fence, a fence
-    /// trackside), the model, and how far off the track and a fence's spacing (trackside).
-    private void DrawObjectsWindow()
+    /// The Buildings window: Place or Edit; the model.
+    private void DrawBuildingsWindow()
     {
         var width = S(340f);
-        if (!BeginToolWindow("Objects", width))
+        if (!BeginToolWindow("Buildings", width))
+            return;
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        if (!_buildingModelsRead)
+            ReadBuildingModels();
+        _objectsPlace = PlaceEditRow("buildings", _objectsPlace, width);
+        if (_objectsPlace)
+            ModelList("Model", "##structuremodel", _structureModels, ref _structureModel, width);
+        ImGui.PopStyleVar(2);
+        ImGui.End();
+    }
+
+    /// The Lights & Utility window: Place or Edit; Mode (Single, Fence or Wire); where they go (Free, Trackside, Roadside), the model,
+    /// and how far off the track and a fence's spacing (trackside).
+    private void DrawLinesideWindow()
+    {
+        var width = S(340f);
+        if (!BeginToolWindow("Lights & Utility", width))
             return;
         if (!_linesideModelsRead)
             ReadLinesideModels();
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
         var third = new float2((width - S(16f)) / 3f, 0f);
-        _objectsPlace = PlaceEditRow("objects", _objectsPlace, width);
-        if (!_objectsPlace)
-        {
-            ImGui.PopStyleVar(2);
-            ImGui.End();
-            return;
-        }
-
-        Section("Object");
-        var tab = SegmentRow("objectstab", ["Structure", "Light & Utility"], (int)_objectsTab, width);
-        if (tab >= 0)
-            _objectsTab = (ObjectsTab)tab;
-
-        ImGui.BeginDisabled(!_objectsPlace);
-        switch (_objectsTab)
-        {
-            case ObjectsTab.Structures:
-                ModelList("Model", "##structuremodel", StructureModels, ref _structureModel, width);
-                break;
-
-            case ObjectsTab.Lineside:
-            {
-                Section("Mode");
-                foreach (var (mode, name) in (ReadOnlySpan<(LinesideMode, string)>)[(LinesideMode.Single, "Single"), (LinesideMode.Fence, "Fence"), (LinesideMode.Wire, "Wire")])
-                {
-                    if (mode != LinesideMode.Single)
-                        ImGui.SameLine();
-                    if (Segment($"{name}##linesidemode", _linesideMode == mode, third, Accent))
-                    {
-                        _linesideMode = mode;
-                        // (A fence follows the track.)
-                        if (mode == LinesideMode.Fence)
-                            _linesideAt = LinesideAt.Trackside;
-                    }
-                }
-
-                if (_linesideMode == LinesideMode.Wire)
-                    break;
-
-                // (Roadside's to come, with roads.)
-                Section("Placement");
-                foreach (var (at, name) in (ReadOnlySpan<(LinesideAt, string)>)[(LinesideAt.Free, "Free"), (LinesideAt.Trackside, "Trackside"), (LinesideAt.Roadside, "Roadside")])
-                {
-                    if (at != LinesideAt.Free)
-                        ImGui.SameLine();
-                    ImGui.BeginDisabled(at == LinesideAt.Roadside || at == LinesideAt.Free && Fencing);
-                    if (Segment($"{name}##linesideat", _objectsPlace && _linesideAt == at, third, Accent))
-                        _linesideAt = at;
-                    ImGui.EndDisabled();
-                }
-
-                var trackside = _linesideAt == LinesideAt.Trackside;
-                ModelList("Model", "##linesidemodel", _linesideModels, ref _linesideModel, width);
-                if (trackside)
-                {
-                    Section("Track");
-                    Slider("##linesideoffset", "Off the track", ref _linesideOffset, 1.5f, 40f, width, "", true, v => Units.Length(v));
-                    if (Fencing)
-                    {
-                        ImGui.Dummy(new float2(0f, S(2f)));
-                        Slider("##linesidespacing", "Spacing", ref _linesideSpacing, 3f, 300f, width, "", true, v => Units.Length(v));
-                    }
-                }
-
-                break;
-            }
-
-        }
-
-        ImGui.EndDisabled();
+        _objectsPlace = PlaceEditRow("lineside", _objectsPlace, width);
+        if (_objectsPlace)
+            LinesideSettings(width, third);
         ImGui.PopStyleVar(2);
         ImGui.End();
     }
 
-    /// A row of choices as wide as given, each as wide as its label needs and the rest shared out; the one clicked, or -1.
-    private static int SegmentRow(string id, string[] labels, int on, float width)
+    /// The Lights & Utility window's settings, placing.
+    private void LinesideSettings(float width, float2 third)
     {
-        var padding = ImGui.GetStyle().FramePadding.X * 2f;
-        var gap = ImGui.GetStyle().ItemSpacing.X;
-        var needs = labels.Select(l => ImGui.CalcTextSize(l).X + padding).ToArray();
-        var spare = Math.Max(0f, width - needs.Sum() - gap * (labels.Length - 1)) / labels.Length;
-        var clicked = -1;
-        for (var k = 0; k < labels.Length; k++)
+        Section("Mode");
+        foreach (var (mode, name) in (ReadOnlySpan<(LinesideMode, string)>)[(LinesideMode.Single, "Single"), (LinesideMode.Fence, "Fence"), (LinesideMode.Wire, "Wire")])
         {
-            if (k > 0)
+            if (mode != LinesideMode.Single)
                 ImGui.SameLine();
-            if (Segment($"{labels[k]}##{id}{k}", on == k, new float2(needs[k] + spare, 0f), Accent))
-                clicked = k;
+            if (Segment($"{name}##linesidemode", _linesideMode == mode, third, Accent))
+            {
+                _linesideMode = mode;
+                // (A fence follows the track.)
+                if (mode == LinesideMode.Fence)
+                    _linesideAt = LinesideAt.Trackside;
+            }
         }
 
-        return clicked;
+        if (_linesideMode == LinesideMode.Wire)
+            return;
+
+        // (Roadside's to come, with roads.)
+        Section("Placement");
+        foreach (var (at, name) in (ReadOnlySpan<(LinesideAt, string)>)[(LinesideAt.Free, "Free"), (LinesideAt.Trackside, "Trackside"), (LinesideAt.Roadside, "Roadside")])
+        {
+            if (at != LinesideAt.Free)
+                ImGui.SameLine();
+            ImGui.BeginDisabled(at == LinesideAt.Roadside || at == LinesideAt.Free && Fencing);
+            if (Segment($"{name}##linesideat", _objectsPlace && _linesideAt == at, third, Accent))
+                _linesideAt = at;
+            ImGui.EndDisabled();
+        }
+
+        var trackside = _linesideAt == LinesideAt.Trackside;
+        ModelList("Model", "##linesidemodel", _linesideModels, ref _linesideModel, width);
+        if (trackside)
+        {
+            Section("Track");
+            Slider("##linesideoffset", "Off the track", ref _linesideOffset, 1.5f, 40f, width, "", true, v => Units.Length(v));
+            if (Fencing)
+            {
+                ImGui.Dummy(new float2(0f, S(2f)));
+                Slider("##linesidespacing", "Spacing", ref _linesideSpacing, 3f, 300f, width, "", true, v => Units.Length(v));
+            }
+        }
     }
 
     // --- Where they'd go (shown only; nothing's kept yet). ---
@@ -242,7 +235,7 @@ public sealed partial class EditorScreen
     {
         _linesideGhost.Clear();
         (_structureGhost, _freeLinesideGhost) = (null, null);
-        var objectTool = _tool == Tool.Objects;
+        var objectTool = ObjectTool;
         var placing = objectTool && _world3D && _terrain is not null && _objectsPlace;
         if (!placing || !OnLineside || !Fencing)
             _fenceStart = null;
@@ -264,7 +257,7 @@ public sealed partial class EditorScreen
             if (over && !_looking && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             {
                 ClearSelection();
-                _selectedObject = ObjectUnderPointer(io.MousePos, edited.Source, _viewport.Min, _viewport.Max - _viewport.Min);
+                _selectedObject = ObjectUnderPointer(io.MousePos, edited.Source, _viewport.Min, _viewport.Max - _viewport.Min, OfTool);
             }
 
             return;
@@ -416,7 +409,7 @@ public sealed partial class EditorScreen
         if (!over || _looking || _terrain is not { } terrain)
             return;
         var (origin, size) = (_viewport.Min, _viewport.Max - _viewport.Min);
-        var pole = ObjectUnderPointer(mouse, terrain.Source, origin, size) is { Kind: ObjectKind.Pole } hovered ? hovered : null;
+        var pole = ObjectUnderPointer(mouse, terrain.Source, origin, size, o => o.Kind == ObjectKind.Pole);
         if (pole is not null && _wireFrom is { } from && from != pole.Id)
             _wireTo = pole;
         if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -503,12 +496,12 @@ public sealed partial class EditorScreen
             draw.AddLine(start, e, _wireTo is { } target && _network.CanWire(from, target) ? Rgba.White.WithAlpha(0.8f) : Rgba.White.WithAlpha(0.35f), S(2f));
     }
 
-    /// The object under the pointer: its foot (its dot and ring) within reach on screen.
-    private RouteObject? ObjectUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    /// The object of those wanted under the pointer: its foot (its dot and ring) within reach on screen.
+    private RouteObject? ObjectUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size, Func<RouteObject, bool> wanted)
     {
         RouteObject? best = null;
         var nearest = S(EndPickPixels);
-        foreach (var routeObject in _visibleObjects)
+        foreach (var routeObject in _visibleObjects.Where(wanted))
         {
             if (Project(Ground(source, (routeObject.X, routeObject.Z)), origin, size) is not { } foot)
                 continue;
@@ -576,11 +569,12 @@ public sealed partial class EditorScreen
     private void DrawObjects(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
         var selected = ObjectKept() ? _selectedObject : null;
-        foreach (var listed in _visibleObjects)
+        foreach (var listed in _visibleObjects.Where(OfTool))
         {
             var o = ReferenceEquals(listed, _gizmoFrom) && _gizmoTo is { } dragged ? dragged : listed;
             var color = ReferenceEquals(listed, selected) ? Accent : Rgba.Hex(0xD8DADF);
-            if (o.Kind == ObjectKind.Structure)
+            // (A building with a model of its own drawn in the world, picked by its ring; a stand-in, by its footprint.)
+            if (o.Kind == ObjectKind.Structure && !_buildingModels.Contains(o.Model))
                 Footprint(draw, source, (o.X, o.Z), o.Heading, color, origin, size);
             else
                 Lineside(draw, source, (o.X, o.Z), color, origin, size);
@@ -593,7 +587,12 @@ public sealed partial class EditorScreen
             Lineside(draw, source, free, faint, origin, size);
 
         if (_structureGhost is { } here)
-            Footprint(draw, source, here, 0.0, faint, origin, size);
+        {
+            if (_structureModel is { } picked && _buildingModels.Contains(picked))
+                Lineside(draw, source, here, faint, origin, size);
+            else
+                Footprint(draw, source, here, 0.0, faint, origin, size);
+        }
         DrawWiring(draw, source, origin, size);
         DrawObjectGizmo(draw, source, origin, size);
     }
@@ -630,13 +629,31 @@ public sealed partial class EditorScreen
     private void InspectObject(RouteObject routeObject, float width)
     {
         var c = System.Globalization.CultureInfo.InvariantCulture;
-        Title(ObjectName(routeObject), routeObject.Kind.ToString());
+        var kind = routeObject.Kind == ObjectKind.SignalBridge ? "Signal bridge" : routeObject.Kind.ToString();
+        Title(ObjectName(routeObject), kind);
         Heading("Details");
-        var rows = new List<(string, string)> { ("Kind", routeObject.Kind.ToString()), ("Model", routeObject.Model), ("Placement", routeObject.ByTrack ? "Trackside" : "Free") };
+        var rows = new List<(string, string)> { ("Kind", kind), ("Model", routeObject.Model) };
+        if (routeObject.Kind == ObjectKind.SignalBridge)
+            rows.Add(("Span", Units.Length(routeObject.Span)));
+        else
+            rows.Add(("Placement", routeObject.ByTrack ? "Trackside" : "Free"));
         if (routeObject.ByTrack)
             rows.Add(("Off the track", Units.Length(routeObject.Offset)));
         rows.Add(("Rotation", string.Create(c, $"{routeObject.Heading:0.0}°")));
         Rows("##object", [.. rows], width);
+        if (routeObject.Kind == ObjectKind.SignalBridge)
+        {
+            // (Its catwalk to its other side.)
+            ImGui.Dummy(new float2(0f, S(2f)));
+            if (ImGui.Button("Turn round##turnbridge", new float2(width, 0f)))
+            {
+                var turned = TurnedRound(routeObject);
+                BeginChange();
+                _network.Replace(routeObject, turned);
+                EndChange();
+                _selectedObject = turned;
+            }
+        }
         Location((routeObject.X, routeObject.Z), routeObject.Y, width);
     }
 }

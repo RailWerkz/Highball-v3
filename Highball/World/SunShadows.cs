@@ -69,6 +69,13 @@ public sealed unsafe class SunShadows : IDisposable
 
     private const VkShaderStageFlags Stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit;
 
+    /// What else casts shadows (the signals and their bridges): draws its casters that could shade a cascade (whether one could, by its
+    /// place relative to the camera and its size), with the models' casters' pipeline bound, pushing each tile's offset; and a number
+    /// that changes when they do (for the kept layers of what stands still).
+    public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? Models;
+    public Func<int>? ModelsVersion;
+    private readonly VkPipeline _models;
+
     private static VkDescriptorSetLayout _setLayout;
 
     private ShadowMap _map = new(Quality.ShadowSize, Cascades + 1 + StillSlots);
@@ -143,6 +150,11 @@ public sealed unsafe class SunShadows : IDisposable
         _terrain = Pipelines.Create(new PipelineDesc
         {
             Vertex = terrainVert, Layout = _layout, Attributes = position, Stride = Marshal.SizeOf<TerrainVertex>(), Cull = VkCullModeFlags.None, DepthOnly = true,
+            DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
+        });
+        _models = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = terrainVert, Layout = _layout, Attributes = position, Stride = Marshal.SizeOf<TrackVertex>(), Cull = VkCullModeFlags.None, DepthOnly = true,
             DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
         });
     }
@@ -420,11 +432,21 @@ public sealed unsafe class SunShadows : IDisposable
             return MathF.Abs(MathEx.Dot(d, right)) <= radius + size && MathF.Abs(MathEx.Dot(d, up)) <= radius + size && MathEx.Dot(d, sun) >= -radius - size;
         }
 
-        // (Only the ground casts shadows yet: the track, models and plants come back with them, culled against the view as v2's were.)
+        // (The ground and the signals cast shadows yet: the track, the other models and plants come back with them.)
         if (terrain is not null && set != CasterSet.Moving)
         {
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
             terrain.DrawCasters(cmd, camera.X, camera.Y, camera.Z, InCascade, offset =>
+            {
+                var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
+                cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+            });
+        }
+
+        if (Models is { } models && set != CasterSet.Moving)
+        {
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
+            models(cmd, InCascade, offset =>
             {
                 var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
@@ -482,7 +504,7 @@ public sealed unsafe class SunShadows : IDisposable
             var (x, y, z) = cache.Centre;
             drawn = new float3((float)(x - camera.X), (float)(y - camera.Y), (float)(z - camera.Z));
             fits = MathEx.Length(centre - drawn) + radius <= cache.Radius
-                && StillSignature(camera, drawn, cache.Radius, right, up, sun, terrain) == cache.Signature;
+                && HashCode.Combine(StillSignature(camera, drawn, cache.Radius, right, up, sun, terrain), ModelsVersion?.Invoke() ?? 0) == cache.Signature;
         }
 
         Action<CommandBuffer>? still = null;
@@ -507,7 +529,7 @@ public sealed unsafe class SunShadows : IDisposable
             cache.Low = stillLow;
             cache.Sun = sun;
             cache.Map = _map;
-            cache.Signature = StillSignature(camera, drawn, wide, right, up, sun, terrain);
+            cache.Signature = HashCode.Combine(StillSignature(camera, drawn, wide, right, up, sun, terrain), ModelsVersion?.Invoke() ?? 0);
         }
 
         var (at, size, low) = (drawn, cache.Radius, cache.Low);
@@ -530,6 +552,7 @@ public sealed unsafe class SunShadows : IDisposable
         _noHorizon.Dispose();
         var (uniforms, pool, layout) = (_uniforms, _pool, _layout);
         Pipelines.Destroy(_terrain, default);
+        Pipelines.Destroy(_models, default);
         Gpu.Defer(() =>
         {
             uniforms.Dispose();

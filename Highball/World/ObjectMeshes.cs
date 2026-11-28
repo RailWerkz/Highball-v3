@@ -1,8 +1,6 @@
 using System.Runtime.InteropServices;
-using Brutal;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
-using Brutal.Numerics;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Settings;
 using RailWerkz.Core.Logging;
@@ -10,7 +8,8 @@ using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// The route's lights and poles (RouteObject), drawn: each model (Content/Meshes/Objects: Lights' light_…, Utility's pole_…) one mesh,
+/// The route's lights, poles and buildings (RouteObject), drawn: each model (Content/Meshes: Lights' light_…, Utility's pole_…,
+/// Buildings' any other name) one mesh,
 /// its parts painted as they're named (Fixed_<Paint>: the track's painted material, track.frag), every one placed a copy of it
 /// (tie.vert, as the ties are), a tile's copies at a time. A light's lamps found from its model: its White part's pieces, each a lens
 /// (where it is, the way it faces), lit as its kind of lamp is (LampSpec) and aimed as the light's set to (its lamps' tilt and turn).
@@ -48,7 +47,7 @@ public sealed class ObjectMeshes : IDisposable
         if (RoundModels.TryGetValue(model, out var round))
             return round;
         round = false;
-        var path = ContentPath.Get($"Meshes/Objects/Lights/{model}.glb");
+        var path = ContentPath.Get($"Meshes/Lights/{model}.glb");
         try
         {
             if (File.Exists(path))
@@ -88,11 +87,12 @@ public sealed class ObjectMeshes : IDisposable
             return known;
         Model? model = null;
         var light = name.StartsWith("light_", StringComparison.OrdinalIgnoreCase);
-        var path = ContentPath.Get($"Meshes/Objects/{(light ? "Lights" : "Utility")}/{name}.glb");
+        var pole = name.StartsWith("pole_", StringComparison.OrdinalIgnoreCase);
+        var path = ContentPath.Get($"Meshes/{(light ? "Lights" : pole ? "Utility" : "Buildings")}/{name}.glb");
         try
         {
             if (File.Exists(path))
-                model = Read(ModelFile.ReadParts(path), light);
+                model = Read(ModelFile.ReadParts(path), light, pole);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
         {
@@ -104,12 +104,12 @@ public sealed class ObjectMeshes : IDisposable
     }
 
     /// A model from its parts: each painted as it's named (a light's White its lenses, glowing as its lamps do); its lamps its lenses.
-    private static Model Read(Dictionary<string, ModelFile.Shape> parts, bool light)
+    private static Model Read(Dictionary<string, ModelFile.Shape> parts, bool light, bool pole)
     {
         var vertices = new List<TrackVertex>();
         var indices = new List<uint>();
         var lamps = new List<(float3, float3, bool)>();
-        var wires = light ? [] : WirePoints(parts);
+        var wires = pole ? WirePoints(parts) : [];
         foreach (var (name, part) in parts)
         {
             var words = name.Split('_');
@@ -306,7 +306,7 @@ public sealed class ObjectMeshes : IDisposable
     public void Set(IEnumerable<RouteObject> objects, IEnumerable<(RouteObject From, RouteObject To)> spans)
     {
         SetWires(spans);
-        _objects = [.. objects.Where(o => o.Kind is ObjectKind.Light or ObjectKind.Pole)];
+        _objects = [.. objects.Where(o => o.Kind is ObjectKind.Light or ObjectKind.Pole or ObjectKind.Structure)];
         foreach (var placed in _placed.Values)
         {
             var buffer = placed.Buffer;

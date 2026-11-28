@@ -19,3 +19,6 @@ Logs/
 # each machine and backed up elsewhere.
 Content/*
 !Content/Shaders/
+
+# Python caches (Tools)
+__pycache__/

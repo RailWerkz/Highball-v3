@@ -29,6 +29,8 @@ layout(set = 1, binding = 3) uniform sampler2D moonMap; // equirectangular
 // brightness.
 #define LampSwitchSine (sky.starsX.w)
 const float LensGlow = 4.0;
+// How bright a signal's lit lens is.
+const float SignalGlow = 6.0;
 #define Zenith (sky.zenith.rgb)
 #define Horizon (sky.horizon.rgb)
 #define Ground (sky.ground.rgb)

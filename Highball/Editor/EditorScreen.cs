@@ -37,7 +37,7 @@ public sealed partial class EditorScreen : Screen
     private bool _osmLayer = true, _showLayers;
 
     /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
-    private enum Tool { Look, Track, Signalling, Objects, Cover, Terrain, Tiles }
+    private enum Tool { Look, Track, Signalling, Lineside, Buildings, Cover, Terrain, Tiles }
     private Tool _tool = Tool.Look;
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
@@ -186,7 +186,8 @@ public sealed partial class EditorScreen : Screen
             DrawSignallingWindow();
         switch (_tool)
         {
-            case Tool.Objects: DrawObjectsWindow(); break;
+            case Tool.Lineside: DrawLinesideWindow(); break;
+            case Tool.Buildings: DrawBuildingsWindow(); break;
             case Tool.Cover: DrawCoverWindow(); break;
             case Tool.Terrain: DrawTerrainWindow(); break;
         }
@@ -292,7 +293,8 @@ public sealed partial class EditorScreen : Screen
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Signalling");
         foreach (var (tool, name, icon) in (ReadOnlySpan<(Tool, string, Action<ImDrawListPtr, float2, float2, Rgba>)>)
-                 [(Tool.Objects, "Objects", ObjectsIcon), (Tool.Cover, "Cover", CoverIcon), (Tool.Terrain, "Terrain", TerrainIcon)])
+                 [(Tool.Lineside, "Lights & Utility", LinesideIcon), (Tool.Buildings, "Buildings", BuildingsIcon), (Tool.Cover, "Cover", CoverIcon),
+                  (Tool.Terrain, "Terrain", TerrainIcon)])
         {
             if (RailButton($"##{name}", _tool == tool, icon))
                 _tool = _tool == tool ? Tool.Look : tool;
@@ -383,21 +385,34 @@ public sealed partial class EditorScreen : Screen
         list.AddCircleFilled(new float2(x, min.Y + h * 0.38f), w * 0.09f, color);
     }
 
-    /// Objects: a cube, seen from a corner above (its faces at 30 degrees, as an isometric drawing has them).
-    private static void ObjectsIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    /// Lights & Utility: a utility pole, its crossarm near the top with an insulator at each end and one either side of the pole, and a
+    /// wire running off each end.
+    private static void LinesideIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
     {
         var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var (left, right, cx) = (min.X + w * 0.12f, max.X - w * 0.12f, min.X + w * 0.5f);
-        var drop = (right - left) * 0.5f * 0.577f;
-        var (top, bottom) = (min.Y + h * 0.04f, max.Y - h * 0.04f);
-        var (mid, centre) = (top + drop, top + drop * 2f);
-        // (Each edge on its own, a round cap at each corner, so the sharp corners don't spike out.)
-        var (t, r, m, l) = (new float2(cx, top), new float2(right, mid), new float2(cx, centre), new float2(left, mid));
-        var (bl, br, b) = (new float2(left, bottom - drop), new float2(right, bottom - drop), new float2(cx, bottom));
-        foreach (var (from, to) in (ReadOnlySpan<(float2, float2)>)[(t, r), (r, m), (m, l), (l, t), (l, bl), (r, br), (m, b), (bl, b), (br, b)])
-            list.AddLine(from, to, color, S(1.5f));
-        foreach (var corner in (ReadOnlySpan<float2>)[t, r, m, l, bl, br, b])
-            list.AddCircleFilled(corner, S(0.75f), color);
+        var cx = min.X + w * 0.5f;
+        var line = S(1.5f);
+        var arm = min.Y + h * 0.24f;
+        list.AddLine(new float2(cx, min.Y + h * 0.04f), new float2(cx, max.Y), color, line);
+        list.AddLine(new float2(min.X + w * 0.12f, arm), new float2(max.X - w * 0.12f, arm), color, line);
+        foreach (var x in (ReadOnlySpan<float>)[min.X + w * 0.17f, cx - w * 0.16f, cx + w * 0.16f, max.X - w * 0.17f])
+            list.AddCircleFilled(new float2(x, arm - h * 0.06f), w * 0.055f, color);
+        list.AddLine(new float2(cx - w * 0.1f, max.Y), new float2(cx + w * 0.1f, max.Y), color, line);
+    }
+
+    /// Buildings: a house front, its roof a gable over its walls, a door in the middle.
+    private static void BuildingsIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    {
+        var (w, h) = (max.X - min.X, max.Y - min.Y);
+        var (left, right, cx) = (min.X + w * 0.14f, max.X - w * 0.14f, min.X + w * 0.5f);
+        var (peak, eaves, bottom) = (min.Y + h * 0.06f, min.Y + h * 0.42f, max.Y - h * 0.04f);
+        var line = S(1.5f);
+        var (p, l, r) = (new float2(cx, peak), new float2(min.X + w * 0.04f, eaves + h * 0.04f), new float2(max.X - w * 0.04f, eaves + h * 0.04f));
+        list.AddLine(l, p, color, line);
+        list.AddLine(p, r, color, line);
+        list.AddCircleFilled(p, S(0.75f), color);
+        list.AddRect(new float2(left, eaves), new float2(right, bottom), color, 0f, ImDrawFlags.None, line);
+        list.AddRect(new float2(cx - w * 0.11f, bottom - h * 0.3f), new float2(cx + w * 0.11f, bottom), color, 0f, ImDrawFlags.None, line);
     }
 
     /// Cover: a flat paintbrush, upright, drawn in outline as the other icons are: its head (rounded at the top, two lines of bristle in

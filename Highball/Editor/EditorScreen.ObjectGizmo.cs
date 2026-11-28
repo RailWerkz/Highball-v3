@@ -26,7 +26,7 @@ public sealed partial class EditorScreen
     private static double GizmoReach(RouteObject o) => (o.Kind == ObjectKind.Structure ? StructureLength * 0.5 : 3.0) + 2.0;
 
     /// Whether the selected object's gizmo is up: the Objects tool, editing, with one selected.
-    private bool GizmoShown => _tool == Tool.Objects && !_objectsPlace && _world3D && ObjectKept();
+    private bool GizmoShown => ObjectTool && !_objectsPlace && _world3D && ObjectKept();
 
     /// The gizmo card, at the viewport's bottom-left: Move, and Rotate (free objects only).
     private void DrawGizmoCard()

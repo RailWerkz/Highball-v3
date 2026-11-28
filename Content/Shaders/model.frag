@@ -1,0 +1,58 @@
+#version 450
+#include "atmosphere.glsl"
+#include "lighting.glsl"
+#include "shadows.glsl"
+#define LIGHT_SET 3
+#include "lights.glsl"
+
+// Textured models (SignalMeshes: the Trainz signals and gantries, drawn with track.vert): each part's own texture (set 0), its holes
+// (alpha under a half) left out, lit as the world is (the sun, shadowed, the sky and the lamps), both sides of a face alike, in the
+// haze. A lit lens (vMaterial.x 1) glows in its own colour, day and night.
+
+layout(location = 0) in vec3 vRelative;
+layout(location = 1) in vec3 vNormal;
+layout(location = 2) in vec2 vUv;
+layout(location = 3) flat in vec2 vMaterial;
+layout(location = 0) out vec4 outColor;
+
+layout(set = 0, binding = 0) uniform sampler2D albedoMap;
+
+layout(push_constant) uniform Push
+{
+    mat4 viewProjection;
+    vec4 offset;
+    vec4 camera;
+    vec4 sun;
+    vec4 texOrigin;
+} pc;
+
+// How bright a lit lens glows, over its texture's colour.
+const float LensBright = 2.5;
+
+void main()
+{
+    vec4 texel = texture(albedoMap, vUv);
+    if (texel.a < 0.5)
+        discard;
+    float dist = length(vRelative);
+    vec3 view = vRelative / max(dist, 1e-3);
+    // (Lit on the side seen: the normal turned toward the eye, whichever way the face's corners wind.)
+    vec3 n = normalize(vNormal);
+    if (dot(n, view) > 0.0)
+        n = -n;
+
+    Surface s;
+    s.albedo = texel.rgb;
+    s.metallic = 0.0;
+    s.roughness = 0.6;
+    s.normal = n;
+    s.view = -view;
+    s.occlusion = 1.0;
+    s.specular = 0.6;
+
+    vec3 sun = pc.sun.xyz;
+    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
+    if (vMaterial.x > 0.5)
+        color += texel.rgb * SignalGlow * LensBright;
+    outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun), 1.0);
+}

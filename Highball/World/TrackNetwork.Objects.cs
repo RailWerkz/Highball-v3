@@ -4,12 +4,14 @@ using System.Xml.Linq;
 
 namespace Highball.World;
 
-public enum ObjectKind { Light, Structure, Pole }
+public enum ObjectKind { Light, Structure, Pole, SignalBridge }
 
 /// A thing placed on the route that isn't track: a light, a structure, a pole. Where it stands (the route's metres, x east, z south;
 /// y the ground's height there), the way it faces (degrees clockwise from north), and its model (at its true size). A light or a pole
 /// stands by the track, so far off it (Offset): when the track by it's laid again it's put back beside it, and when the track's
-/// taken away it goes too. A structure (Offset nothing) stands where it was put.
+/// taken away it goes too. A structure (Offset nothing) stands where it was put. A signal bridge spans the tracks under it, its middle
+/// where it stands (y the track's height there), across the way it faces (the way the tracks under it run), Span from end to end;
+/// the signals on it say so (TrackSignal.Bridge).
 public sealed record RouteObject
 {
     public int Id { get; init; }
@@ -28,6 +30,11 @@ public sealed record RouteObject
     /// A pole's spans of wire: the poles it's wired on to (their ids; a span's kept by one of its two poles only).
     public int[] Wires { get; init; } = [];
 
+    /// A signal bridge's length, from one end to the other (metres), and its legs: one at each end (0), or, an L, only the one at the
+    /// end it says (+1 the end to the left of the way it faces, -1 the right).
+    public double Span { get; init; }
+    public int Leg { get; init; }
+
     public bool ByTrack => Offset > 0.0;
 }
 
@@ -36,6 +43,7 @@ public sealed record RouteObject
 ///   <Objects Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
 ///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Offset="5.00" Wires="2" />
 ///     <Object Id="2" Kind="Structure" Model="Station" Position="…" Heading="180.0" />
+///     <Object Id="3" Kind="SignalBridge" Model="bridge" Position="…" Heading="74.0" Span="18.40" />
 ///   </Objects>
 public sealed partial class TrackNetwork
 {
@@ -96,10 +104,14 @@ public sealed partial class TrackNetwork
         return placed;
     }
 
-    /// An object taken away, as part of the change being made, and a pole's spans with it (those kept by the poles round it).
+    /// An object taken away, as part of the change being made: a pole's spans with it (those kept by the poles round it), and a signal
+    /// bridge's signals put on masts of their own.
     public void DeleteObject(RouteObject routeObject)
     {
         RemoveObject(routeObject);
+        if (routeObject.Kind == ObjectKind.SignalBridge)
+            foreach (var signal in _signals.Values.Where(s => s.Bridge == routeObject.Id).ToList())
+                Replace(signal, signal with { Bridge = 0 });
         if (routeObject.Kind != ObjectKind.Pole)
             return;
         foreach (var other in ObjectsAround(routeObject.Tile).Where(o => o.Wires.Contains(routeObject.Id)).ToList())
@@ -253,6 +265,8 @@ public sealed partial class TrackNetwork
                 Heading = (double?)e.Attribute("Heading") ?? 0.0,
                 Offset = (double?)e.Attribute("Offset") ?? 0.0,
                 Wires = ((string?)e.Attribute("Wires") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => int.Parse(v, c)).ToArray(),
+                Span = (double?)e.Attribute("Span") ?? 0.0,
+                Leg = (int?)e.Attribute("Leg") ?? 0,
             });
         }
 
@@ -275,6 +289,10 @@ public sealed partial class TrackNetwork
             text.Append(c, $" Heading=\"{o.Heading:0.0}\"");
             if (o.ByTrack)
                 text.Append(c, $" Offset=\"{o.Offset:0.00}\"");
+            if (o.Span > 0.0)
+                text.Append(c, $" Span=\"{o.Span:0.00}\"");
+            if (o.Leg != 0)
+                text.Append(c, $" Leg=\"{o.Leg}\"");
             if (o.Wires.Length > 0)
                 text.Append(c, $" Wires=\"{string.Join(' ', o.Wires)}\"");
             text.Append(" />\r\n");

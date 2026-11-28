@@ -45,20 +45,7 @@ const int RailBase = 3;
 const int RailHead = 4;
 const int Painted = 5;
 
-// The paints (TrackMesh.Paints: a part's name says which, its piece's number picks it): black iron, the yellow of a lever, a target's
-// red and teal, a switch machine's grey, brass; concrete, galvanised steel, black, white, wood, green; and a lamp's lens, which glows
-// as the lamps come on. Linear colour, roughness, how metallic.
-const int Paints = 16;
-const int Lens = 12;
-const vec3 PaintColour[13] = vec3[](vec3(0.025, 0.025, 0.025), vec3(0.78, 0.52, 0.01), vec3(0.62, 0.025, 0.02), vec3(0.01, 0.40, 0.36),
-    vec3(0.40, 0.42, 0.36), vec3(0.62, 0.45, 0.13), vec3(0.42, 0.41, 0.38), vec3(0.56, 0.57, 0.56), vec3(0.02, 0.02, 0.02),
-    vec3(0.80, 0.80, 0.78), vec3(0.20, 0.13, 0.08), vec3(0.04, 0.22, 0.07), vec3(0.85, 0.85, 0.82));
-const float PaintRough[13] = float[](0.6, 0.45, 0.4, 0.4, 0.45, 0.35, 0.9, 0.4, 0.5, 0.4, 0.8, 0.45, 0.15);
-const float PaintMetal[13] = float[](0.3, 0.0, 0.0, 0.0, 0.15, 0.9, 0.0, 0.85, 0.1, 0.0, 0.0, 0.0, 0.0);
-int paintOf(float seed)
-{
-    return clamp(int(seed * float(Paints)), 0, 12);
-}
+#include "paints.glsl"
 
 // A lit lens's colour (how bright: atmosphere.glsl's LensGlow).
 const vec3 LensColour = vec3(1.0, 0.92, 0.80);

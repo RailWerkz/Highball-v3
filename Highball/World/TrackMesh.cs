@@ -343,7 +343,8 @@ public static class TrackMesh
     }
 
     /// The paints a painted model's parts are named for (Fixed_<Paint>), in track.frag's order; and the number that picks one.
-    internal static readonly string[] Paints = ["Iron", "Yellow", "Red", "Teal", "Grey", "Brass", "Concrete", "Galv", "Black", "White", "Wood", "Green", "Lens"];
+    internal static readonly string[] Paints = ["Iron", "Yellow", "Red", "Teal", "Grey", "Brass", "Concrete", "Galv", "Black", "White", "Wood", "Green", "Lens",
+        "SignalRed", "SignalYellow", "SignalGreen"];
 
     internal static float PaintNumber(int paint) => (paint + 0.5f) / 16f;
 

@@ -6,13 +6,17 @@ namespace Highball.World;
 
 public enum SignalKind { Automatic, Controlled }
 
-public enum SignalType { ColorLight, Searchlight, Dwarf }
+/// A signal head's kind: a colour light (a lamp for each colour: three, or two, ColorLightTwo); a searchlight (one lamp that changes
+/// colour); a dwarf, low by the track: a searchlight (Dwarf), two searchlights one over the other (DwarfTwo), or three colour lights
+/// (DwarfThree). A dwarf's a signal's only head.
+public enum SignalType { ColorLight, Searchlight, Dwarf, DwarfThree, DwarfTwo, ColorLightTwo }
 
 /// A signal: a mast at a circuit joint, governing travel one way across it, into the circuit beyond. It's kept with the track by its
 /// joint's node, and which way it governs is a bearing (degrees clockwise from north), so it finds its track again however that's
 /// re-laid; which side of the track it stands (looking the way it governs), whether the dispatcher clears it (Controlled, at a
 /// control point) or the blocks ahead do (Automatic), and its heads, top first: each a light fixture of its own (a colour light's
-/// lamps, a searchlight's one lamp that changes colour, a dwarf's low one).
+/// lamps, a searchlight's one lamp that changes colour, a dwarf's low one). It stands on a mast of its own, or on a signal bridge over
+/// its track (Bridge: the bridge's id).
 public sealed record TrackSignal
 {
     public int Id { get; init; }
@@ -25,6 +29,13 @@ public sealed record TrackSignal
     public Hand Side { get; init; }
     public SignalKind Kind { get; init; }
     public SignalType[] Heads { get; init; } = [SignalType.ColorLight];
+    public int Bridge { get; init; }
+
+    /// Whether a head's a dwarf (of any number of lights).
+    public static bool IsDwarf(SignalType type) => type is SignalType.Dwarf or SignalType.DwarfTwo or SignalType.DwarfThree;
+
+    /// Whether it's a dwarf.
+    public bool Dwarf => Heads.Length > 0 && IsDwarf(Heads[0]);
 }
 
 /// A route a signal can clear, worked out from the track: the segments from the signal on to the next signal facing the same way
@@ -37,7 +48,7 @@ public sealed record SignalRoute(List<TrackSegment> Path, List<(TrackJunction Ju
 /// (and moves with it when it's slid, or a junction's laid again).
 ///
 ///   <Signals Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
-///     <Signal Id="1" Joint="731" Facing="74.0" Side="Right" Kind="Controlled" Heads="ColorLight ColorLight" />
+///     <Signal Id="1" Joint="731" Facing="74.0" Side="Right" Kind="Controlled" Heads="ColorLight ColorLight" Bridge="12" />
 ///   </Signals>
 public sealed partial class TrackNetwork
 {
@@ -141,8 +152,8 @@ public sealed partial class TrackNetwork
 
     /// The signal a joint calls for, governing travel onto one of its segments, on a side (its id not given yet): Controlled if the
     /// circuit it governs has a junction in it (a control point's), else Automatic; a head for each way on it can send a train (the
-    /// routes it'd clear, three at most: straight on at the top, the diverging routes below), all of the type given; a single dwarf
-    /// where the track it governs is a yard's, a siding's or an industry's.
+    /// routes it'd clear, three at most: straight on at the top, the diverging routes below), all of the type given (a dwarf, one head); a
+    /// single dwarf where the track it governs is a yard's, a siding's or an industry's.
     public TrackSignal SignalFor(TrackNode joint, TrackSegment onto, Hand side, SignalType type)
     {
         var junction = CircuitOf(onto).Segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Any(n => _atPoints.ContainsKey(n.Id));
@@ -153,6 +164,8 @@ public sealed partial class TrackNetwork
         };
         if (onto.TrackType is "Yard" or "Siding" or "Industry")
             return signal with { Heads = [SignalType.Dwarf] };
+        if (TrackSignal.IsDwarf(type))
+            return signal with { Heads = [type] };
         var routes = Math.Clamp(RoutesOf(signal).Count, 1, 3);
         return signal with { Heads = [.. Enumerable.Repeat(type, routes)] };
     }
@@ -257,7 +270,8 @@ public sealed partial class TrackNetwork
                 Facing = (double)e.Attribute("Facing")!,
                 Side = Enum.TryParse<Hand>((string?)e.Attribute("Side"), out var side) ? side : Hand.Right,
                 Kind = Enum.TryParse<SignalKind>((string?)e.Attribute("Kind"), out var kind) ? kind : SignalKind.Automatic,
-                Heads = [.. ((string?)e.Attribute("Heads") ?? "ColorLight").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Enum.Parse<SignalType>)],
+                Heads = [.. ((string?)e.Attribute("Heads") ?? "ColorLight").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(h => Enum.TryParse<SignalType>(h, out var head) ? head : SignalType.ColorLight)],
+                Bridge = (int?)e.Attribute("Bridge") ?? 0,
             });
         return signals;
     }
@@ -273,7 +287,13 @@ public sealed partial class TrackNetwork
         text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
         text.Append(c, $"<Signals Region=\"{System.Security.SecurityElement.Escape(RegionOf(tile))}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
         foreach (var s in signals)
-            text.Append(c, $"  <Signal Id=\"{s.Id}\" Joint=\"{s.Joint}\" Facing=\"{s.Facing:0.0}\" Side=\"{s.Side}\" Kind=\"{s.Kind}\" Heads=\"{string.Join(' ', s.Heads)}\" />\r\n");
+        {
+            text.Append(c, $"  <Signal Id=\"{s.Id}\" Joint=\"{s.Joint}\" Facing=\"{s.Facing:0.0}\" Side=\"{s.Side}\" Kind=\"{s.Kind}\" Heads=\"{string.Join(' ', s.Heads)}\"");
+            if (s.Bridge != 0)
+                text.Append(c, $" Bridge=\"{s.Bridge}\"");
+            text.Append(" />\r\n");
+        }
+
         text.Append("</Signals>\r\n");
         var file = FileOf(tile, SignalFolderName);
         _signalFiles[tile] = file;

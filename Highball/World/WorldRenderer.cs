@@ -64,13 +64,18 @@ public sealed class WorldRenderer : IDisposable
     private readonly TrackGuides _guides = new();
     private readonly TrackTextures _trackTextures = new();
     private VkPipelineLayout _trackLayout;
-    private VkPipeline _guide, _track, _ties, _objects, _cables, _terrainWire, _trackWire, _tiesWire;
+
+    /// Textured models' (the signals and their bridges: model.frag): each part's texture at set 0, the sky, shadows and lamps as the
+    /// track's.
+    private readonly VkPipelineLayout _modelLayout;
+    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
     public TrackMeshes Track { get; } = new();
 
     /// The route's lights and poles, drawn with the track; their lamps light what's drawn (LocalLights).
     public ObjectMeshes Objects { get; } = new();
+    public SignalMeshes Signals { get; } = new();
     private readonly LocalLights _lights = new();
 
     /// How many lamps lit the last frame.
@@ -101,6 +106,8 @@ public sealed class WorldRenderer : IDisposable
         _terrainLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(GroundTextures.Count), Sky.SetLayout, SunShadows.SetLayout, TerrainCover.SetLayout,
             LocalLights.SetLayout);
         _trackLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(TrackTextures.Count), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        _modelLayout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        _shadows.ModelsVersion = () => Signals.Version;
         CreateWorldPipelines();
     }
 
@@ -160,6 +167,13 @@ public sealed class WorldRenderer : IDisposable
             Vertex = tieVert, Fragment = trackFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             InstanceAttributes = TieInstance.Layout, InstanceStride = Marshal.SizeOf<TieInstance>(), Cull = VkCullModeFlags.None,
         });
+        // Textured models built whole (the signals and their bridges), seen from both sides (a model's faces needn't all wind one way).
+        using var modelFrag = Shader.Load("model.frag");
+        _models = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = trackVert, Fragment = modelFrag, Layout = _modelLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            Cull = VkCullModeFlags.None,
+        });
         // The wires between poles: ribbons turned to the eye (either side may face it).
         _cables = Pipelines.Create(new PipelineDesc
         {
@@ -185,6 +199,7 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_ties, default);
         Pipelines.Destroy(_objects, default);
         Pipelines.Destroy(_cables, default);
+        Pipelines.Destroy(_models, default);
         Pipelines.Destroy(_tiesWire, default);
     }
 
@@ -222,12 +237,13 @@ public sealed class WorldRenderer : IDisposable
         _horizon.Update(terrain.Source, terrain.Source.GroundVersion, camera.X, camera.Z);
         _shadows.UseHorizon(_horizon);
         var span = GpuTimers.Begin(cmd, "Shadows");
+        _shadows.Models = (shadowCmd, inCascade, push) => Signals.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
 
         // (The lamps in view sorted and banded, and which reach each cell of the screen worked out: before the frame's drawing starts.)
         span = GpuTimers.Begin(cmd, "Lights");
-        _lights.Upload(cmd, camera, size, aspect, Sky.RealSunDirection, Objects.Lamps(terrain.Source.Origin));
+        _lights.Upload(cmd, camera, size, aspect, Sky.RealSunDirection, Objects.Lamps(terrain.Source.Origin).Concat(Signals.Lamps(terrain.Source.Origin)));
         GpuTimers.End(cmd, span);
 
         // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
@@ -289,11 +305,20 @@ public sealed class WorldRenderer : IDisposable
                 span = GpuTimers.Begin(cmd, "Ties");
                 Track.DrawTies(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
                 GpuTimers.End(cmd, span);
-                span = GpuTimers.Begin(cmd, "Lights and poles");
+                span = GpuTimers.Begin(cmd, "Lights, poles and signals");
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _objects);
                 Objects.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _cables);
                 Objects.DrawWires(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
+                Sky.Bind(cmd, _modelLayout);
+                _shadows.Bind(cmd, _modelLayout);
+                _lights.Bind(cmd, _modelLayout, 3);
+                Signals.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
+                });
                 GpuTimers.End(cmd, span);
                 if (WireTrack)
                 {
@@ -394,8 +419,10 @@ public sealed class WorldRenderer : IDisposable
         DestroyWorldPipelines();
         Pipelines.Destroy(default, _terrainLayout);
         Pipelines.Destroy(default, _trackLayout);
+        Pipelines.Destroy(default, _modelLayout);
         Track.Dispose();
         Objects.Dispose();
+        Signals.Dispose();
         _lights.Dispose();
         _trackTextures.Dispose();
         _ground.Dispose();
