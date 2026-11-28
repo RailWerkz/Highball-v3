@@ -103,11 +103,12 @@ public sealed partial class EditorScreen
     }
 
     /// Once a frame laying a connection: a click on a straight picks its first track; the connection from there to the straight at the
-    /// pointer worked out as it moves (its turnouts' numbers as fit), and placed with a second click, as one change; Escape lets go of
-    /// the first.
+    /// pointer worked out as it moves (its turnouts' numbers as fit), and placed with a second click, as one change; Escape, Delete or
+    /// Backspace lets go of the first.
     private void ConnectionInput(bool over, TerrainSource source)
     {
-        if (!ImGui.GetIO().WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Escape, false))
+        if (!ImGui.GetIO().WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Escape, false) || ImGui.IsKeyPressed(ImGuiKey.Delete, false) ||
+                ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
             _connectionFrom = null;
         if (_connectionFrom is { } held && !_network.Segments.ContainsKey(held.Segment.Id))
             _connectionFrom = null;
