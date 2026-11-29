@@ -239,6 +239,17 @@ public sealed partial class EditorScreen
         return forward <= across ? Axis.Forward : Axis.Across;
     }
 
+    /// A ring dot on screen, the editor's mark for something to pick: in the accent colour, white once it's picked (or lit under the
+    /// pointer); filled, a dot in it.
+    private static void RingDot(ImDrawListPtr draw, float2 p, bool picked, bool filled = true)
+    {
+        var color = picked ? Rgba.White : Accent;
+        draw.AddCircle(p, S(9f), Rgba.Hex(0x101114, 0.6f), 0, S(4f));
+        draw.AddCircle(p, S(9f), color, 0, S(2f));
+        if (filled)
+            draw.AddCircleFilled(p, S(3.5f), color);
+    }
+
     private static float DistanceToLine(float2 p, float2 a, float2 b)
     {
         var ab = b - a;

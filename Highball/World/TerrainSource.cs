@@ -260,6 +260,7 @@ public sealed class TerrainSource : IDisposable
         while (_loaded.TryDequeue(out var done))
         {
             done.Tile.Loading = false;
+            FullVersion++;
             if (done.Heights is null)
             {
                 done.Tile.FullFailed = true;
@@ -722,6 +723,15 @@ public sealed class TerrainSource : IDisposable
         var bottom = c + (d - c) * tx;
         return top + (bottom - top) * tz;
     }
+
+    /// Whether the ground under a point in world metres is in at its full detail (its tile's heights taken in, not just their coarse
+    /// stand-in): what's read there is as it'll stay.
+    public bool GroundLoaded(double x, double z) =>
+        Locate(_built, (int)Math.Floor(x / Spacing), (int)Math.Floor(z / Spacing), out var id, out _, out _)
+        && _tiles.TryGetValue(id, out var tile) && (tile.Detail != TileDetail.Fine || tile.Full is not null || tile.FullFailed);
+
+    /// Counts up whenever a tile's full heights come in (or fail to), so what waits for them knows to look again.
+    public int FullVersion { get; private set; }
 
     /// The ground under a point in world metres as shaped by hand, the trackbed left out (TryGround), interpolated; outside the tiles
     /// in, from what's known of them.

@@ -10,11 +10,16 @@ public sealed record CrossingTrack(double S, double Y, (double X, double Z) Way,
 
 /// A grade crossing laid out (Crossings.Lay): its road along the way it faces from its place (S, metres along it), from From to To.
 /// Over every track it crosses there (those side by side, as one; PlateauFrom to PlateauTo) it's level with their rails; either side it
-/// eases from them down (or up) to the ground over a ramp only as long as the height needs (RampFrom, RampTo), and past that it lies on
-/// the ground (Ground: the ground along its middle, smoothed, every Crossings.GroundStep metres from From), shedding water to its edges.
+/// eases from them down (or up) to the ground over a ramp the whole way to its end (RampFrom, RampTo), there meeting the ground (Ground:
+/// the ground along its middle, smoothed, every Crossings.GroundStep metres from From), shedding water to its edges.
+/// It's laid from RoadFrom to RoadTo: From to To, or, an island, only over the tracks; or short of either where another crossing's
+/// road runs on along it (Crossings.Meet), the two meeting halfway between their tracks.
 public sealed record CrossingLayout(RouteObject Crossing, (double X, double Z) At, (double X, double Z) Way, CrossingTrack[] Tracks,
-    double PlateauFrom, double PlateauTo, double From, double To, double RampFrom, double RampTo, float[] Ground)
+    double PlateauFrom, double PlateauTo, double From, double To, double RampFrom, double RampTo, float[] Ground, double RoadFrom, double RoadTo)
 {
+    /// Whether it's only its surface over the tracks (no road either side).
+    public bool Island => Crossing.Island;
+
     /// The way to the road's left.
     public (double X, double Z) Left => JunctionGeometry.LeftOf(Way);
 
@@ -32,68 +37,128 @@ public sealed record CrossingLayout(RouteObject Crossing, (double X, double Z) A
         return Ground[k] + (Ground[k + 1] - Ground[k]) * (x - k);
     }
 
-    /// The rails' top under a place on the road over the tracks: each track's own where it's crossed (risen with its grade), evenly
-    /// between those side by side.
+    /// Where a mast or cantilever stands (Crossings.DeviceOf): so far along the road, so far left of its middle; the traffic it's for
+    /// (going the way the road runs, or coming back: +1 or -1) and the side it's on (+1 its left). Of itself on the traffic's right (its
+    /// left, swapped), MastOff off the road's edge, as far back from the nearest track as a gate needs, where that track's crossed at
+    /// its own offset (a slanting track's nearer one edge than the other, so a wider road moves it along as well as out); a cantilever
+    /// CantileverBehind further back. Then moved as the crossing's Moves say.
+    public (double S, double Left, double Going, double Side) DeviceAt(int device)
+    {
+        var going = device >= 2 ? -1.0 : 1.0;
+        var near = going > 0.0 ? Tracks[0] : Tracks[^1];
+        var side = going * (Crossing.Swap ? 1.0 : -1.0);
+        var left = side * (HalfWidth + Crossings.MastOff);
+        var s = TrackAt(near, left) - going * Math.Max(Crossings.MastFromRail / Crossings.Sine(Way, near.Way), ReachOver(near) + 1.0);
+        if (device % 2 == 1)
+            s -= going * Crossings.CantileverBehind;
+        var moves = Crossing.Moves;
+        if (moves.Length >= device * 2 + 2)
+            (s, left) = (s + moves[device * 2], left + moves[device * 2 + 1]);
+        return (s, left, going, side);
+    }
+
+    /// The height a mast or cantilever stands at so far along the road and left of its middle: the road's edge there on its side (less
+    /// its pavement: its shoulder); by an island, past it, the ground's (its foundation sunk into it).
+    public double FootAt(double s, double left) =>
+        Island && (s < RoadFrom || s > RoadTo) ? GroundAt(s) : SurfaceAt(s, Math.Sign(left) * HalfWidth) - Crossings.Pavement;
+
+    /// How far along the road a track's crossed so far left of the road's middle: where it's crossed at the middle (S), moved along
+    /// as far as the angle they cross at takes it (a track crossing at a slant is crossed further along at one edge than the other).
+    public double TrackAt(CrossingTrack track, double left) => track.S + left * Crossings.Skew(Way, Left, track.Way);
+
+    /// Where the road's level with the rails from and to, so far left of its middle (the first track's panels to the last's, and a
+    /// little), and the most of that across its width (its edges').
+    public double PlateauFromAt(double left) => TrackAt(Tracks[0], left) - ReachOver(Tracks[0]) - 0.3;
+    public double PlateauToAt(double left) => TrackAt(Tracks[^1], left) + ReachOver(Tracks[^1]) + 0.3;
+    public double PlateauOuterFrom => Math.Min(PlateauFromAt(HalfWidth), PlateauFromAt(-HalfWidth));
+    public double PlateauOuterTo => Math.Max(PlateauToAt(HalfWidth), PlateauToAt(-HalfWidth));
+
+    /// The rails' top under a place on the road over the tracks: each track's own across its panels (risen with its grade), eased
+    /// from one to the next only between their panels (or, where the panels of two side by side meet, evenly from one's middle to the
+    /// other's), so the road never rises through a track's panels to the height of the next; each track where it's crossed at that
+    /// offset across the road.
     private double OverTracks(double s, double left)
     {
         var p = Point(s, left);
         var (first, last) = (Tracks[0], Tracks[^1]);
-        if (s <= first.S)
+        if (s <= TrackAt(first, left))
             return first.TopAt(p);
         for (var k = 1; k < Tracks.Length; k++)
-            if (s <= Tracks[k].S)
+        {
+            var (a, b) = (Tracks[k - 1], Tracks[k]);
+            var (sa, sb) = (TrackAt(a, left), TrackAt(b, left));
+            if (s <= sb)
             {
-                var (a, b) = (Tracks[k - 1], Tracks[k]);
-                return a.TopAt(p) + (b.TopAt(p) - a.TopAt(p)) * (s - a.S) / Math.Max(b.S - a.S, 1e-6);
+                var (from, to) = (sa + ReachOver(a) + 0.3, sb - ReachOver(b) - 0.3);
+                var u = to > from ? Crossings.Ease((s - from) / (to - from)) : (s - sa) / Math.Max(sb - sa, 1e-6);
+                return a.TopAt(p) + (b.TopAt(p) - a.TopAt(p)) * Math.Clamp(u, 0.0, 1.0);
             }
+        }
 
         return last.TopAt(p);
     }
 
     /// The road's height at a place on it (before its crossfall): over the tracks their rails'; either side eased from there to the
-    /// ground over its ramp; past that the ground's.
+    /// ground over its ramp; past that the ground's. Each from where the tracks are at that offset across it.
     public double HeightAt(double s, double left)
     {
-        if (s < PlateauFrom)
+        var (from, to) = (PlateauFromAt(left), PlateauToAt(left));
+        if (s < from)
         {
-            var edge = OverTracks(PlateauFrom, left);
-            return edge + (GroundAt(s) - edge) * Crossings.Ease((PlateauFrom - s) / Math.Max(RampFrom, 1e-6));
+            var edge = OverTracks(from, left);
+            return edge + (GroundAt(s) - edge) * Crossings.Ease((from - s) / Math.Max(RampFrom, 1e-6));
         }
 
-        if (s > PlateauTo)
+        if (s > to)
         {
-            var edge = OverTracks(PlateauTo, left);
-            return edge + (GroundAt(s) - edge) * Crossings.Ease((s - PlateauTo) / Math.Max(RampTo, 1e-6));
+            var edge = OverTracks(to, left);
+            return edge + (GroundAt(s) - edge) * Crossings.Ease((s - to) / Math.Max(RampTo, 1e-6));
         }
 
         return OverTracks(s, left);
     }
 
-    /// How much its surface falls from its middle to its edges so far along it (a share of the way across: none over the tracks,
+    /// How much its surface falls from its middle to its edges at a place on it (a share of the way across: none over the tracks,
     /// Crossings.Crossfall once well clear of them).
-    public double CrossfallAt(double s)
+    public double CrossfallAt(double s, double left)
     {
-        var clear = Math.Max(PlateauFrom - s, s - PlateauTo);
+        var clear = Math.Max(PlateauFromAt(left) - s, s - PlateauToAt(left));
         return Crossings.Crossfall * Math.Clamp(clear / Crossings.CrownIn, 0.0, 1.0);
     }
 
     /// Its surface's height at a place on it: so far along, so far left of its middle.
-    public double SurfaceAt(double s, double left) => HeightAt(s, left) - CrossfallAt(s) * Math.Abs(left);
+    public double SurfaceAt(double s, double left) => HeightAt(s, left) - CrossfallAt(s, left) * Math.Abs(left);
+
+    /// How far under the rails' top the road lies at a place on it: BelowRails over the tracks (so their heads and the panels show
+    /// over it), eased back to nothing over a metre past them.
+    public double UnderRails(double s, double left, double belowRails) =>
+        belowRails * Math.Clamp(1.0 - Math.Max(PlateauFromAt(left) - s, s - PlateauToAt(left)), 0.0, 1.0);
 
     /// How far the road reaches past each track's middle along it, either side (the panels' half width across the track, over the
     /// crossing's angle with it).
     public double ReachOver(CrossingTrack track) => Crossings.PanelReach / Crossings.Sine(Way, track.Way);
 }
 
-/// Grade crossings: a road over the track, the track's own panels where it crosses, and what warns of it (Crossings.Warnings). Laid
-/// out from the track there (Lay); drawn by CrossingMeshes; the ground shaped under its road with the trackbed (Trackbed.Road).
+/// Grade crossings: a road over the track, the track's own panels where it crosses, and what warns of it (its masts, a cantilever).
+/// Laid out from the track there (Lay); drawn by CrossingMeshes; the ground shaped under its road with the trackbed (Trackbed.Road).
 public static class Crossings
 {
-    /// The panels' surfaces (Concrete and Timber the Crossing textures' variants; Asphalt, the road laid on over the track) and what
-    /// warns of it: masts with flashers and gates (crossing), with flashers only, or with gates and a cantilever over the road behind
-    /// them (Safetran's).
-    public static readonly string[] Surfaces = ["Concrete", "Timber", "Asphalt"];
-    public static readonly string[] Warnings = ["Gates", "Flashers", "Cantilever"];
+    /// The panels' surfaces: Concrete and Timber the Crossing textures' variants, whole across each track; Strips, timber only along
+    /// each side of each rail, the road between; Asphalt, the road laid on over the track.
+    public static readonly string[] Surfaces = ["Concrete", "Timber", "Strips", "Asphalt"];
+
+    /// What a road's made of, and its Road textures' variant: asphalt (the first, where none's given), concrete, dirt.
+    public static readonly (string Name, string Variant)[] Roads = [("Asphalt", "Road013C"), ("Concrete", "Concrete030"), ("Dirt", "RockyTrail02")];
+
+    /// A road's Road textures' variant (asphalt's where it's none of Roads).
+    public static string RoadVariant(string road) => Array.Find(Roads, r => r.Name == road) is { Variant: { } v } ? v : Roads[0].Variant;
+
+    /// Which way a set of flashers faces (a mast's; a cantilever's on its pole, or on its arm): none there; the traffic coming; both
+    /// ways (a second set back to back); away from it (a one-way road's far side). Each as saved, and as the window names it.
+    public static readonly (string Kind, string Name)[] FacingKinds = [("None", "None"), ("Facing", "Traffic"), ("Both", "Both"), ("Away", "Away")];
+
+    /// Whether a crossing has masts: any of their parts.
+    public static bool HasMasts(RouteObject crossing) => crossing.MastCrossbuck || crossing.MastGate || crossing.Flashers is "Facing" or "Both" or "Away";
 
     /// How far a road runs on past the tracks each side unless told (100 ft), and the most and least.
     public const double DefaultApproach = 30.48, MinApproach = 10.0, MaxApproach = 80.0;
@@ -104,16 +169,34 @@ public static class Crossings
     /// How far the panels reach either side of a track's middle across it (an outer panel past each rail).
     public const double PanelReach = 1.75;
 
+    /// How far off the road's edge a mast stands, how far from the nearest rail's middle at least (12 ft), and how far behind it (from
+    /// the tracks) a cantilever stands.
+    public const double MastOff = 1.0, MastFromRail = 3.66, CantileverBehind = 2.5;
+
+    /// A crossing's masts and cantilevers, each its number (its two numbers in RouteObject.Moves at twice it): the mast and the
+    /// cantilever for traffic going the way its road runs, then those for traffic coming back.
+    public const int Devices = 4;
+    public static int DeviceOf(bool comingBack, bool cantilever) => (comingBack ? 2 : 0) + (cantilever ? 1 : 0);
+
+    /// A crossing's moves with one device's set (the rest kept).
+    public static double[] Moved(double[] moves, int device, double along, double left)
+    {
+        var next = new double[Devices * 2];
+        Array.Copy(moves, next, Math.Min(moves.Length, next.Length));
+        (next[device * 2], next[device * 2 + 1]) = (along, left);
+        return next;
+    }
+
     /// How far a road's surface falls to its edges once clear of the tracks (a share of the way across), and over how far it comes in.
     public const double Crossfall = 0.02, CrownIn = 8.0;
 
     /// How thick the road is over the ground shaped under it, and how far past its edges that ground's flat (its shoulders, where the
     /// masts stand).
-    public const double Pavement = 0.05, Shoulder = 1.6;
+    public const double Pavement = 0.08, Shoulder = 1.6;
 
     /// How far along its road a crossing looks for track either way, how near its place the nearest has to be, and how far apart two
     /// tracks side by side may be to be crossed as one.
-    private const double Search = 40.0, Nearest = 4.0, SideBySide = 7.0;
+    private const double Search = 40.0, Nearest = 4.0, SideBySide = 15.0;
 
     /// The least sine of the angle a road crosses a track at that's laid out as it is (a sharper crossing's taken as this).
     private const double LeastSine = 0.35;
@@ -134,6 +217,17 @@ public static class Crossings
 
     /// The sine of the angle between two ways (no less than LeastSine).
     public static double Sine((double X, double Z) a, (double X, double Z) b) => Math.Max(Math.Abs(a.X * b.Z - a.Z * b.X), LeastSine);
+
+    /// How far along a road (its way, its left) a track (its way) is crossed for each metre left of the road's middle: nothing where
+    /// they cross square, more the sharper they cross (as sharp as LeastSine at most).
+    public static double Skew((double X, double Z) way, (double X, double Z) left, (double X, double Z) track)
+    {
+        var across = JunctionGeometry.LeftOf(track);
+        var along = way.X * across.X + way.Z * across.Z;
+        if (Math.Abs(along) < LeastSine)
+            along = along < 0.0 ? -LeastSine : LeastSine;
+        return -(left.X * across.X + left.Z * across.Z) / along;
+    }
 
     /// A crossing laid out from the track there (segmentsNear: the segments within so far of a place; profileOf: a segment's grade;
     /// groundAt: the ground's height at a place, the route's metres). Null where there's no track at its place.
@@ -217,11 +311,14 @@ public static class Crossings
         var plateauTo = lastTrack.S + PanelReach / Sine(way, lastTrack.Way) + 0.3;
         var approach = Math.Clamp(crossing.Approach > 0.0 ? crossing.Approach : DefaultApproach, MinApproach, MaxApproach);
         var (start, end) = (plateauFrom - approach, plateauTo + approach);
+        var left = JunctionGeometry.LeftOf(way);
+        var half = crossing.Width * 0.5;
+        // (An island's as long as its panels reach at both its edges, a slanting track's further along at one than the other.)
+        var (skewFirst, skewLast) = (Math.Abs(Skew(way, left, first.Way)) * half, Math.Abs(Skew(way, left, lastTrack.Way)) * half);
+        var (roadFrom, roadTo) = crossing.Island ? (plateauFrom - skewFirst, plateauTo + skewLast) : (start, end);
 
         // (The ground along the road: across it (its middle and its edges, averaged) every GroundStep metres, then smoothed along it, so
         // the road lies on the ground without following every bump.)
-        var left = JunctionGeometry.LeftOf(way);
-        var half = crossing.Width * 0.5;
         var count = Math.Max(2, (int)Math.Ceiling((end - start) / GroundStep) + 1);
         var raw = new double[count];
         for (var k = 0; k < count; k++)
@@ -239,36 +336,75 @@ public static class Crossings
             ground[k] = (float)(sum / n);
         }
 
-        // (Each ramp only as long as it needs to be to climb from the ground to the rails at RampGrade, and no shorter than LeastRamp.)
-        double Ground(double s) => ground[Math.Clamp((int)Math.Round((s - start) / GroundStep), 0, count - 1)];
-        var rampFrom = Math.Clamp(Math.Abs(first.Y - Ground(plateauFrom)) / RampGrade, LeastRamp, approach);
-        var rampTo = Math.Clamp(Math.Abs(lastTrack.Y - Ground(plateauTo)) / RampGrade, LeastRamp, approach);
-        return new CrossingLayout(crossing, at, way, tracks, plateauFrom, plateauTo, start, end, rampFrom, rampTo, ground);
+        // (Each ramp the whole way from the road's end to the tracks, easing up (or down) to the rails over all of it: as gentle as the
+        // road's length allows.)
+        return new CrossingLayout(crossing, at, way, tracks, plateauFrom, plateauTo, start, end, approach, approach, ground, roadFrom, roadTo);
     }
+
+    /// The crossings laid out with each road stopped where another's runs on along it (roads in line, side by side across no more than
+    /// their widths, their tracks apart, near enough that their roads overlap): the two meeting halfway between their tracks. One over
+    /// the same tracks as an older one (a lower id) is left out: the older one's drawn. Each looks only at those near it.
+    public static List<CrossingLayout> Meet(List<CrossingLayout> layouts)
+    {
+        var met = new List<CrossingLayout>(layouts.Count);
+        const double Near = 2.0 * MaxApproach + 60.0;
+        foreach (var a in layouts)
+        {
+            var (from, to) = (a.RoadFrom, a.RoadTo);
+            var again = false;
+            foreach (var b in layouts)
+            {
+                if (ReferenceEquals(a, b) || Math.Abs(a.Way.X * b.Way.Z - a.Way.Z * b.Way.X) > InLine)
+                    continue;
+                var (dx, dz) = (b.At.X - a.At.X, b.At.Z - a.At.Z);
+                if (dx * dx + dz * dz > Near * Near || Math.Abs(dx * a.Left.X + dz * a.Left.Z) > a.HalfWidth + b.HalfWidth)
+                    continue;
+
+                // (b's tracks, and its road's ends, along a's road.)
+                double Along(double s) => (b.At.X + b.Way.X * s - a.At.X) * a.Way.X + (b.At.Z + b.Way.Z * s - a.At.Z) * a.Way.Z;
+                var (lo, hi) = (Math.Min(Along(b.PlateauOuterFrom), Along(b.PlateauOuterTo)), Math.Max(Along(b.PlateauOuterFrom), Along(b.PlateauOuterTo)));
+                var (roadLo, roadHi) = (Math.Min(Along(b.RoadFrom), Along(b.RoadTo)), Math.Max(Along(b.RoadFrom), Along(b.RoadTo)));
+                if (lo > a.PlateauOuterTo && roadLo < a.RoadTo)
+                    to = Math.Min(to, (a.PlateauOuterTo + lo) * 0.5);
+                else if (hi < a.PlateauOuterFrom && roadHi > a.RoadFrom)
+                    from = Math.Max(from, (hi + a.PlateauOuterFrom) * 0.5);
+                else if (lo <= a.PlateauOuterTo && hi >= a.PlateauOuterFrom && b.Crossing.Id < a.Crossing.Id)
+                    again = true;
+            }
+
+            if (!again)
+                met.Add(from == a.RoadFrom && to == a.RoadTo ? a : a with { RoadFrom = from, RoadTo = to });
+        }
+
+        return met;
+    }
+
+    /// The most two roads' ways may differ (the sine of the angle between them) to be taken as in line.
+    private const double InLine = 0.17;
 
     /// How often the ground's read along a road (metres), and over how many readings either side it's smoothed.
     public const double GroundStep = 1.0;
     private const int GroundSmooth = 4;
 
-    /// A ramp's steepest (its middle's, eased: about twice its average) average grade up to the rails, and the shortest one.
-    private const double RampGrade = 0.05, LeastRamp = 6.0;
 
-    /// A crossing's road as the trackbed shapes the ground under it (Trackbed.Road): the ground Pavement under its surface, as wide
-    /// as it and its shoulders, the pavement easing to nothing over its last few metres so it meets the ground where it ends.
+    /// A crossing's road as the trackbed shapes the ground under it (Trackbed.Road): the ground Pavement under its surface's lower edge
+    /// (its crown falling to its edges, so the ground's never above them), as wide as it and its shoulders, from RoadFrom to RoadTo;
+    /// where it ends on the ground (its own end), the pavement easing to nothing over its last few metres so it meets the ground there.
     public static Trackbed.Road RoadBed(CrossingLayout layout)
     {
         const double Step = 0.5;
-        var length = layout.To - layout.From;
+        var (from, to) = (layout.RoadFrom, layout.RoadTo);
+        var length = to - from;
         var count = Math.Max(2, (int)Math.Ceiling(length / Step) + 1);
         var heights = new float[count];
         for (var k = 0; k < count; k++)
         {
-            var s = layout.From + length * k / (count - 1);
-            var fade = Math.Clamp(Math.Min(s - layout.From, layout.To - s) / 4.0, 0.0, 1.0);
-            heights[k] = (float)(layout.HeightAt(s, 0.0) - Pavement * fade);
+            var s = from + length * k / (count - 1);
+            var fade = Math.Clamp(Math.Min(from == layout.From ? s - from : 4.0, to == layout.To ? to - s : 4.0) / 4.0, 0.0, 1.0);
+            var edge = Math.Min(layout.SurfaceAt(s, layout.HalfWidth), layout.SurfaceAt(s, -layout.HalfWidth));
+            heights[k] = (float)(edge - Pavement * fade);
         }
 
-        return new Trackbed.Road(TrackPart.Straight(layout.Point(layout.From, 0.0), layout.Point(layout.To, 0.0)), heights,
-            layout.HalfWidth + Shoulder);
+        return new Trackbed.Road(TrackPart.Straight(layout.Point(from, 0.0), layout.Point(to, 0.0)), heights, layout.HalfWidth + Shoulder);
     }
 }

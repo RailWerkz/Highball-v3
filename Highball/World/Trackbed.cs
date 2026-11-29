@@ -126,6 +126,16 @@ public static class Trackbed
     /// metre past it.
     public static int DirtOf(float distance) => (int)Math.Clamp((Formation + 1.0 - distance) * 255.0, 0.0, 255.0);
 
+    /// How much of the ground's dirt at a sample (0 to 255): a track's formation's as DirtOf; a crossing's road's only to RoadDirt past
+    /// its edge (under its skirts), fading out over half a metre, its shoulders left grown over. (A road's distance is from its
+    /// shoulders' outer edge less Formation: its own edge Crossings.Shoulder in from Formation.)
+    public static int DirtOf(TrackbedSample sample) => sample.On == 2
+        ? (int)Math.Clamp((Formation - Crossings.Shoulder + RoadDirt + 0.5 - sample.Distance) * 2.0 * 255.0, 0.0, 255.0)
+        : DirtOf(sample.Distance);
+
+    /// How far past a crossing's road's edge the ground's all dirt.
+    public const double RoadDirt = 0.3;
+
     /// A route tile's trackbed from the pieces of track near it (those within Reach of it, from its own and the tiles round it): each
     /// sample within Reach of any takes the nearest's distance and height. Then the crossings' roads near it, each as a formation of
     /// its own width (its distance from its middle less its half width, so its flat ends at its edge as a track's does at Formation),

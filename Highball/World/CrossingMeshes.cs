@@ -10,14 +10,15 @@ namespace Highball.World;
 ///
 ///   Its road: asphalt (the Road textures) from end to end, level with the rails over the tracks, eased to the ground at its ends,
 ///   crowned once clear of the tracks, its edges sloping down to the ground; painted on it, its edge lines, its middle's double yellow
-///   (and a four-lane road's lane lines), a stop line before the tracks each way in and, where it runs on far enough, the RXR
-///   marking ahead of it.
+///   (and a four-lane road's lane lines), a stop line before the tracks each way in.
 ///   Each track's panels (the Crossing textures: concrete, in 8 ft panels, or timber; none for asphalt, the road laid on over it):
 ///   a field panel between the rails and one outside each, at the rails' top, a flangeway's gap left by each rail.
-///   What warns of it, on the right of each way in (the left, swapped), facing the traffic coming: a mast with its flashers, its
-///   crossbuck and its gate (crossing, as it comes: each material its own colour and texture; Safetran's crossbuck added by
-///   Tools/Crossings/crossing_crossbuck.py), or the mast without its gate (Flashers); and with Cantilever, Safetran's (linc, or linc_3l over a
-///   wide road) behind the mast, its arm over the road (its parts by texture, Content/Meshes/Crossings/Textures).
+///   What warns of it, on the right of each way in (the left, swapped), facing the traffic coming: the crossing mast (crossing, each
+///   material its own colour and texture; Safetran's crossbuck, lenses and foundation added by Tools/Crossings), its pole and the
+///   parts the crossing gives it (Shows: its crossbuck, its gate, its flashers, a control box with either); and with a Cantilever,
+///   Safetran's (linc, or linc_3l over a wide road) behind the mast, its arm over the road (its parts by texture,
+///   Content/Meshes/Crossings/Textures), with its crossbuck if it says and the flasher heads it says on its pole and its arm
+///   (Tools/Crossings/linc_heads.py: those facing either way).
 ///
 /// The road, panels and paint are drawn with the track (its pipeline and textures: DrawGround); the masts and cantilevers with the
 /// models (Draw), and they cast shadows (DrawCasters).
@@ -26,18 +27,13 @@ public sealed class CrossingMeshes : IDisposable
     /// How far from the camera they're drawn (metres).
     private const float DrawReach = 2500f;
 
-    /// The paint over the road (above its surface, metres), its lines' widths: edge and middle lines, a stop line, the RXR's strokes;
+    /// The paint over the road (above its surface, metres), its lines' widths: edge and middle lines, a stop line;
     /// a four-lane road's lane lines' dashes and gaps; how far in from the road's edge an edge line runs.
-    private const double PaintLift = 0.006, LineWidth = 0.12, StopWidth = 0.6, RxrStroke = 0.4, LetterStroke = 0.22;
+    private const double PaintLift = 0.006, LineWidth = 0.12, StopWidth = 0.6;
     private const double Dash = 3.0, Gap = 9.0, EdgeIn = 0.3;
 
-    /// Where a stop line stands before the nearest rail (15 ft, as the MUTCD has it), and how far before that the RXR marking's
-    /// middle is; how long its X is.
-    private const double StopBefore = 4.6, RxrBefore = 12.0, RxrLength = 6.0;
-
-    /// How far off the road's edge a mast stands, how far from the nearest rail's middle at least (12 ft), and how far behind it (from
-    /// the tracks) a cantilever stands.
-    private const double MastOff = 1.0, MastFromRail = 3.66, CantileverBehind = 2.5;
+    /// Where a stop line stands before the nearest rail (15 ft, as the MUTCD has it).
+    private const double StopBefore = 4.6;
 
     /// How far the road lies under the rails' top over the tracks, and the panels.
     private const double BelowRails = 0.012, PanelUnder = 0.004;
@@ -48,11 +44,42 @@ public sealed class CrossingMeshes : IDisposable
     /// A track's rails (the track's: TrackMesh's), the flangeway's gap inside each, a panel's depth and an 8 ft panel's length.
     private const double RailCentre = 0.7548, HeadHalf = 0.0373, Flangeway = 0.0635, PanelDepth = 0.25, PanelLength = 2.44;
 
+    /// How wide a strip of timber along a rail is (Strips: a 12 in timber's).
+    private const double StripWidth = 0.3;
+
     /// A model: its parts by node name (the cantilevers'), or its meshes by material, each with its look (the mast's).
     private sealed record Model(Dictionary<string, ModelFile.Shape> Parts, List<(ModelFile.Shape Shape, ModelFile.Look Look)> Looks);
 
-    /// The mast's materials that are its gate's (its arm, its tape, its counterweight and its mechanism), left off with Flashers.
+    /// The mast's materials that are its gate's (its arm, its tape, its counterweight and its mechanism), its flashers' (their heads,
+    /// lenses, backplate and bracket) and its control box's; the rest (its pole, its foundation, its crossbuck) shown with any masts.
     private static readonly HashSet<string> GateLooks = new(StringComparer.Ordinal) { "Material.001", "Material.005", "Material.006", "redwhite_tape" };
+    private static readonly HashSet<string> FlasherLooks = new(StringComparer.Ordinal)
+        { "visor", "inner_visor", "crossing_lamp_housing", "lens", "backplate", "bolt", "Material.030", "Material.031", "bracket" };
+    private static readonly HashSet<string> BoxLooks = new(StringComparer.Ordinal) { "Material", "Material.002", "Material.003" };
+
+    /// Whether a crossing's masts show a material of the mast's: its crossbuck, gate and flashers as it says, its control box with
+    /// either of those, its pole and foundation always.
+    private static bool Shows(RouteObject crossing, string look)
+    {
+        var flashers = crossing.Flashers is "Facing" or "Both" or "Away";
+        if (look == "crossbuck")
+            return crossing.MastCrossbuck;
+        if (GateLooks.Contains(look))
+            return crossing.MastGate;
+        if (FlasherLooks.Contains(look))
+            return flashers;
+        return !BoxLooks.Contains(look) || flashers || crossing.MastGate;
+    }
+
+    /// Whether a set of heads (on a cantilever's pole or arm), facing its own -x or +x, is shown for flashers facing as a crossing says
+    /// (Crossings.FacingKinds), the heads facing its -x being those facing the traffic coming or not.
+    private static bool HeadsShown(string facing, bool minusX, bool minusXFacesTraffic) => facing switch
+    {
+        "Facing" => minusX == minusXFacesTraffic,
+        "Away" => minusX != minusXFacesTraffic,
+        "Both" => true,
+        _ => false,
+    };
 
     private readonly Dictionary<string, Model?> _models = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TextureBinding> _textures = new(StringComparer.OrdinalIgnoreCase);
@@ -176,7 +203,9 @@ public sealed class CrossingMeshes : IDisposable
         foreach (var layout in layouts)
         {
             Road(layout, ground);
-            Paint(layout, ground);
+            // (A dirt road's not painted.)
+            if (!layout.Island && layout.Crossing.RoadSurface != "Dirt")
+                Paint(layout, ground);
             if (layout.Crossing.Surface != "Asphalt")
                 foreach (var track in layout.Tracks)
                     Panels(layout, track, ground);
@@ -188,30 +217,51 @@ public sealed class CrossingMeshes : IDisposable
 
     // --- The road. ---
 
-    /// The road from end to end, a row across it every metre (and where it leaves the tracks): its surface from edge to edge, and its
-    /// skirts sloping down from its edges.
+    /// The road from end to end (RoadFrom to RoadTo), a row across it every metre (and where it leaves the tracks): its surface from
+    /// edge to edge, and its skirts sloping down from its edges; an island's ends sloping down too.
     private static void Road(CrossingLayout layout, Builder b)
     {
-        var material = new float2(6f, TrackTextures.SeedOf("Road", "Road012A"));
+        var material = new float2(6f, TrackTextures.SeedOf("Road", Crossings.RoadVariant(layout.Crossing.RoadSurface)));
         var half = layout.HalfWidth;
+        // (A row every metre; over the tracks and a little either side, where a slanting track's panels cross the rows, every quarter
+        // metre, so the road keeps under them between its rows.)
         var stations = new List<double>();
-        for (var s = layout.From; s < layout.To; s += 1.0)
+        var (fine0, fine1) = (layout.PlateauOuterFrom - 2.0, layout.PlateauOuterTo + 2.0);
+        for (var s = layout.RoadFrom; s < layout.RoadTo; s += s >= fine0 && s < fine1 ? 0.25 : 1.0)
             stations.Add(s);
-        stations.Add(layout.To);
-        stations.AddRange([layout.PlateauFrom, layout.PlateauTo]);
-        stations.Sort();
+        stations.Add(layout.RoadTo);
 
-        double SkirtAt(double s) => s > layout.PlateauFrom - 4.0 && s < layout.PlateauTo + 4.0 ? SkirtNearTracks : Skirt;
-        // (Over the tracks it lies a little under the rails' top, so their heads and the panels show over it, eased back up over a
-        // metre past them.)
-        double Under(double s) => BelowRails * Math.Clamp(1.0 - Math.Max(layout.PlateauFrom - s, s - layout.PlateauTo), 0.0, 1.0);
+        double SkirtAt(double s) => s > layout.PlateauOuterFrom - 4.0 && s < layout.PlateauOuterTo + 4.0 ? SkirtNearTracks : Skirt;
         double3 At(double s, double left, double down = 0.0)
         {
             var (x, z) = layout.Point(s, left);
-            return new double3(x, layout.SurfaceAt(s, Math.Clamp(left, -half, half)) - Under(s) - down, z);
+            var l = Math.Clamp(left, -half, half);
+            return new double3(x, layout.SurfaceAt(s, l) - layout.UnderRails(s, l, BelowRails) - down, z);
         }
 
-        double[] across = [half, half * 0.5, 0.0, -half * 0.5, -half];
+        // (Across it every eighth of its width, so its rows bend over the tracks as they do.)
+        var across = new double[9];
+        for (var c = 0; c < across.Length; c++)
+            across[c] = half - half * 2.0 * c / (across.Length - 1);
+        if (layout.Island)
+        {
+            // (Each end's skirt, sloping out and down 1 in 1.5 as its edges' near the tracks do, round its corners to theirs.)
+            const double d = SkirtNearTracks, o = SkirtNearTracks * 1.5;
+            foreach (var (s, outward) in (ReadOnlySpan<(double, double)>)[(layout.RoadFrom, -o), (layout.RoadTo, o)])
+            {
+                double[] edge = [half + o, .. across, -half - o];
+                for (var c = 0; c + 1 < edge.Length; c++)
+                {
+                    var (l0, l1) = (edge[c], edge[c + 1]);
+                    var (u0, u1) = (Math.Clamp(l0, -half, half), Math.Clamp(l1, -half, half));
+                    var (d0, d1) = (Math.Abs(l0) > half ? d : 0.0, Math.Abs(l1) > half ? d : 0.0);
+                    b.Quad(At(s, u0, d0), At(s, u1, d1), At(s + outward, l1, d), At(s + outward, l0, d), Up,
+                        new float2((float)s, (float)l0), new float2((float)s, (float)l1), new float2((float)(s + outward), (float)l1),
+                        new float2((float)(s + outward), (float)l0), material);
+                }
+            }
+        }
+
         for (var k = 0; k + 1 < stations.Count; k++)
         {
             var (s0, s1) = (stations[k], stations[k + 1]);
@@ -265,7 +315,7 @@ public sealed class CrossingMeshes : IDisposable
     }
 
     /// The road's paint: its edge lines and its middle's double yellow (and a four-lane road's dashed lane lines) out to the stop lines,
-    /// the stop lines across the lanes coming in, and the RXR marking ahead of each where the road runs on far enough for it.
+    /// and the stop lines across the lanes coming in.
     private static void Paint(CrossingLayout layout, Builder b)
     {
         var (white, yellow) = (PaintOf("White"), PaintOf("Yellow"));
@@ -273,10 +323,11 @@ public sealed class CrossingMeshes : IDisposable
         var lanes = Crossings.LanesOf(layout.Crossing.Width);
         var twoWay = layout.Crossing.Width >= 6.0;
         var (first, last) = (layout.Tracks[0], layout.Tracks[^1]);
-        var stopIn = first.S - StopBefore / Crossings.Sine(layout.Way, first.Way);
-        var stopOut = last.S + StopBefore / Crossings.Sine(layout.Way, last.Way);
+        // (Each so far before the nearest rail's middle at either edge, a slanting track's nearer at one.)
+        var stopIn = Math.Min(layout.TrackAt(first, half), layout.TrackAt(first, -half)) - StopBefore / Crossings.Sine(layout.Way, first.Way);
+        var stopOut = Math.Max(layout.TrackAt(last, half), layout.TrackAt(last, -half)) + StopBefore / Crossings.Sine(layout.Way, last.Way);
 
-        foreach (var (from, to) in (ReadOnlySpan<(double, double)>)[(layout.From + 1.0, stopIn), (stopOut, layout.To - 1.0)])
+        foreach (var (from, to) in (ReadOnlySpan<(double, double)>)[(layout.RoadFrom + 1.0, stopIn), (stopOut, layout.RoadTo - 1.0)])
         {
             if (to - from < 1.0)
                 continue;
@@ -296,56 +347,32 @@ public sealed class CrossingMeshes : IDisposable
 
         // (Coming in from the road's start the traffic keeps to its right: the road's right, its negative side; from its end, its left.)
         var middle = twoWay ? 0.1 + LineWidth * 0.5 : -half + EdgeIn;
-        Stroke(layout, b, (stopIn - StopWidth * 0.5, -half + EdgeIn), (stopIn - StopWidth * 0.5, twoWay ? -middle : half - EdgeIn), StopWidth, white);
-        Stroke(layout, b, (stopOut + StopWidth * 0.5, half - EdgeIn), (stopOut + StopWidth * 0.5, twoWay ? middle : -half + EdgeIn), StopWidth, white);
+        if (stopIn - StopWidth > layout.RoadFrom)
+            Stroke(layout, b, (stopIn - StopWidth * 0.5, -half + EdgeIn), (stopIn - StopWidth * 0.5, twoWay ? -middle : half - EdgeIn), StopWidth, white);
+        if (stopOut + StopWidth < layout.RoadTo)
+            Stroke(layout, b, (stopOut + StopWidth * 0.5, half - EdgeIn), (stopOut + StopWidth * 0.5, twoWay ? middle : -half + EdgeIn), StopWidth, white);
 
-        var laneWidth = twoWay ? half - EdgeIn - 0.2 : half * 2.0 - EdgeIn * 2.0;
-        if (stopIn - RxrBefore - RxrLength * 0.5 > layout.From + 1.0)
-            Rxr(layout, b, stopIn - RxrBefore, twoWay ? -(half + 0.1) * 0.5 : 0.0, laneWidth, 1.0, white);
-        if (stopOut + RxrBefore + RxrLength * 0.5 < layout.To - 1.0)
-            Rxr(layout, b, stopOut + RxrBefore, twoWay ? (half + 0.1) * 0.5 : 0.0, laneWidth, -1.0, white);
-    }
-
-    /// The RXR marking (MUTCD's), its middle so far along the road and left of its middle, as wide as a lane, read by traffic going
-    /// the way given (+1, along the road): a long X across the lane, an R in each of its side openings.
-    private static void Rxr(CrossingLayout layout, Builder b, double s, double left, double width, double going, float2 paint)
-    {
-        var (h, w) = (RxrLength * 0.5, width * 0.5 - RxrStroke * 0.5);
-        // (In the marking's own frame: f ahead of its middle the way it's read, r to the reader's right.)
-        (double S, double L) At(double f, double r) => (s + f * going, left - r * going);
-        Stroke(layout, b, At(-h, -w), At(h, w), RxrStroke, paint);
-        Stroke(layout, b, At(-h, w), At(h, -w), RxrStroke, paint);
-
-        // (An R: its stem, its bowl, its leg, in a box a unit a side, y up the way it's read; 2 m tall, 0.6 of the lane's half wide.)
-        (double X, double Y)[][] letter =
-        [
-            [(0.0, 0.0), (0.0, 1.0)],
-            [(0.0, 1.0), (0.6, 1.0), (0.85, 0.92), (0.97, 0.76), (0.85, 0.58), (0.6, 0.5), (0.0, 0.5)],
-            [(0.42, 0.5), (1.0, 0.0)],
-        ];
-        var (tall, wide) = (2.0, Math.Min(0.9, width * 0.3));
-        foreach (var r0 in (ReadOnlySpan<double>)[-w + 0.15, w - 0.15 - wide])
-            foreach (var stroke in letter)
-                for (var k = 0; k + 1 < stroke.Length; k++)
-                    Stroke(layout, b, At(-tall * 0.5 + stroke[k].Y * tall, r0 + stroke[k].X * wide),
-                        At(-tall * 0.5 + stroke[k + 1].Y * tall, r0 + stroke[k + 1].X * wide), LetterStroke, paint);
     }
 
     // --- The panels. ---
 
     /// A track's panels where the road crosses it, at its rails' top: between the rails and outside each, as long along the track as
-    /// the road's width needs at its angle (and a little), a flangeway's gap inside each rail; concrete in 8 ft panels, timber whole.
+    /// the road's width needs at its angle (and a little), a flangeway's gap inside each rail; concrete in 8 ft panels, timber whole;
+    /// strips, timber only StripWidth wide along each side of each rail (the road between them and past them).
     private static void Panels(CrossingLayout layout, CrossingTrack track, Builder b)
     {
-        var timber = layout.Crossing.Surface == "Timber";
-        var material = new float2(7f, TrackTextures.SeedOf("Crossing", timber ? "Planks025B" : "Concrete030"));
+        var inStrips = layout.Crossing.Surface == "Strips";
+        var timber = inStrips || layout.Crossing.Surface == "Timber";
+        var material = new float2(7f, TrackTextures.SeedOf("Crossing", timber ? "Planks025B" : "Concrete015"));
         var centre = layout.Point(track.S, 0.0);
         var along = track.Way;
         var side = JunctionGeometry.LeftOf(along);
         var reach = (layout.HalfWidth + 0.6) / Crossings.Sine(layout.Way, along);
         var field = RailCentre - HeadHalf - Flangeway;
         var outer = RailCentre + HeadHalf + 0.01;
-        (double From, double To)[] strips = [(-Crossings.PanelReach, -outer), (-field, field), (outer, Crossings.PanelReach)];
+        (double From, double To)[] strips = inStrips
+            ? [(-outer - StripWidth, -outer), (-field, -field + StripWidth), (field - StripWidth, field), (outer, outer + StripWidth)]
+            : [(-Crossings.PanelReach, -outer), (-field, field), (outer, Crossings.PanelReach)];
 
         var pieces = new List<(double From, double To)>();
         if (timber)
@@ -389,7 +416,6 @@ public sealed class CrossingMeshes : IDisposable
     private void Warn(CrossingLayout layout, Dictionary<string, Builder> models, (double X, double Z) corner)
     {
         var crossing = layout.Crossing;
-        var cantilever = crossing.Warning == "Cantilever";
 
         // (A textured part (Body|<texture>) with the models, by its texture.)
         void Textured(string name, ModelFile.Shape shape, float3 foot, float3 xAxis, float3 zAxis)
@@ -401,60 +427,75 @@ public sealed class CrossingMeshes : IDisposable
             builder.Place(shape, foot, xAxis, zAxis, default);
         }
 
-        var mast = ModelOf("crossing", true);
-        var arm = cantilever ? ModelOf(crossing.Width > 9.0 ? "linc_3l" : "linc") : null;
-        var gates = crossing.Warning != "Flashers";
-        var (first, last) = (layout.Tracks[0], layout.Tracks[^1]);
-        foreach (var going in (ReadOnlySpan<double>)[1.0, -1.0])
+        var mast = Crossings.HasMasts(crossing) ? ModelOf("crossing", true) : null;
+        var arm = crossing.Cantilever ? ModelOf(crossing.Width > 9.0 ? "linc_3l" : "linc") : null;
+        foreach (var comingBack in (ReadOnlySpan<bool>)[false, true])
         {
-            var near = going > 0.0 ? first : last;
-            var s = near.S - going * Math.Max(MastFromRail / Crossings.Sine(layout.Way, near.Way), layout.ReachOver(near) + 1.0);
-            // (The traffic's right: the road's negative side going along it, its positive side coming back.)
-            var right = -going * (crossing.Swap ? -1.0 : 1.0);
+            // (Each where the layout stands it (CrossingLayout.DeviceAt: off the road's edge on the traffic's right, moved as the
+            // crossing says), at the height there.)
+            float3 FootOf(int device)
+            {
+                var (s, left, _, _) = layout.DeviceAt(device);
+                var (x, z) = layout.Point(s, left);
+                return new float3((float)(x - corner.X), (float)layout.FootAt(s, left), (float)(z - corner.Z));
+            }
+
+            var (_, _, going, right) = layout.DeviceAt(Crossings.DeviceOf(comingBack, false));
             var travel = new float3((float)(layout.Way.X * going), 0f, (float)(layout.Way.Z * going));
             // (Over the road from the traffic's right: towards its left. The road's left is +side.)
             var toRoad = new float3((float)(layout.Left.X * -right), 0f, (float)(layout.Left.Z * -right));
 
-            // (Where one stands so far along the road: off its edge on the traffic's right, on the shoulder at the road's height there.)
-            float3 FootAt(double along)
-            {
-                var off = right * (layout.HalfWidth + MastOff);
-                var (x, z) = layout.Point(along, off);
-                return new float3((float)(x - corner.X), (float)(layout.SurfaceAt(along, right * layout.HalfWidth) - Crossings.Pavement), (float)(z - corner.Z));
-            }
-
             // (The mast faces +z with the road off its -x (its gate swings over it): +z towards the traffic coming. Each of its
             // materials with the models, by a key of its own (a material sharing an image with one before it, that one's: one texture,
-            // one mesh), its binding made from the material; its gate's left off with Flashers.)
+            // one mesh), its binding made from the material; as much of it as its kind shows. Its flashers as they come facing the
+            // traffic, or turned half round about the pole (its foot's the model's origin) to face away, or both.)
             if (mast is not null)
             {
                 var zAxis = -travel;
                 var xAxis = new float3(zAxis.Z, 0f, -zAxis.X);
-                var foot = FootAt(s);
+                var foot = FootOf(Crossings.DeviceOf(comingBack, false));
                 for (var k = 0; k < mast.Looks.Count; k++)
                 {
                     var (shape, look) = mast.Looks[k];
-                    if (shape.Positions.Length == 0 || !gates && GateLooks.Contains(look.Name))
+                    if (shape.Positions.Length == 0 || !Shows(crossing, look.Name))
                         continue;
                     var sharing = look.Image is null ? k : mast.Looks.FindIndex(l => ReferenceEquals(l.Look.Image, look.Image));
                     var key = $"crossing#{sharing}";
                     LookOf(key, look);
                     if (!models.TryGetValue(key, out var builder))
                         models[key] = builder = new Builder(corner);
-                    builder.Place(shape, foot, xAxis, zAxis, default);
+                    var flasher = FlasherLooks.Contains(look.Name);
+                    if (!flasher || crossing.Flashers != "Away")
+                        builder.Place(shape, foot, xAxis, zAxis, default);
+                    if (flasher && crossing.Flashers is "Away" or "Both")
+                        builder.Place(shape, foot, -xAxis, -zAxis, default);
                 }
             }
 
             // (Safetran's cantilever, behind the mast (further from the tracks): its road along its x (lights both ways), its arm out
-            // along its -z, over the road. A right-handed frame: x the way the traffic goes, or back, as -z must be towards the road.)
+            // along its -z, over the road. A right-handed frame: x the way the traffic goes, or back, as -z must be towards the road.
+            // Its heads facing its -x face the traffic coming where its x is the way the traffic goes; its crossbuck if it says, and the
+            // heads on its pole and its arm as it says.)
             if (arm is not null)
             {
                 var zAxis = -toRoad;
                 var xAxis = new float3(zAxis.Z, 0f, -zAxis.X);
-                var foot = FootAt(s - going * CantileverBehind);
+                var foot = FootOf(Crossings.DeviceOf(comingBack, true));
+                var minusXFacesTraffic = xAxis.X * travel.X + xAxis.Z * travel.Z > 0f;
                 foreach (var (name, shape) in arm.Parts)
-                    if (name.StartsWith("Body|", StringComparison.Ordinal) && shape.Positions.Length > 0)
+                {
+                    var kind = name.Split('|')[0];
+                    var shown = kind switch
+                    {
+                        "Body" => true,
+                        "Crossbuck" => crossing.CantileverCrossbuck,
+                        "PoleHeads-x" or "PoleHeads+x" => HeadsShown(crossing.PoleFlashers, kind.EndsWith("-x", StringComparison.Ordinal), minusXFacesTraffic),
+                        "ArmHeads-x" or "ArmHeads+x" => HeadsShown(crossing.ArmFlashers, kind.EndsWith("-x", StringComparison.Ordinal), minusXFacesTraffic),
+                        _ => false,
+                    };
+                    if (shown && shape.Positions.Length > 0)
                         Textured(name, shape, foot, xAxis, zAxis);
+                }
             }
         }
     }

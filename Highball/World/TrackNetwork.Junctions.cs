@@ -411,15 +411,37 @@ public sealed partial class TrackNetwork
     /// points where the straight's nearest a place, facing along it the way the yard track runs from its end (as trains run into the
     /// yard), turning off to the side the end's on, the yard track heading away from the lead on that side. Of the numbers it could
     /// be, the one whose frog's angle is nearest the yard track's (the least curve after it; of two as near, the wider curve). Its stand
-    /// opposite the way it turns off, or on that side. Null on a junction's own track or too near the straight's ends, where the end
-    /// isn't free (or is the straight's own), where the yard track doesn't head away from the lead, or where no number fits.
+    /// opposite the way it turns off, or on that side. Where none fits there, its points slid along the straight to the nearest place
+    /// one does (within SlideReach either way). Null on a junction's own track, where the end isn't free (or is the straight's own),
+    /// where the yard track doesn't head away from the lead, or where no number fits anywhere within reach.
     public ToTrackPlan? PlanToTrack(TrackSegment lead, (double X, double Z) near, TrackNode end, bool standOpposite, bool controlled)
     {
         if (lead.Part.Curve || IsLeg(lead) || !_nodes.ContainsKey(end.Id) || !IsFreeEnd(end) || _atPoints.ContainsKey(end.Id) || end.Segments[0] == lead)
             return null;
-        var at = lead.Part.At(lead.Part.ShareOf(near));
-        if (!Fits(lead, at))
-            return null;
+        var clicked = lead.Part.At(lead.Part.ShareOf(near));
+        var (dx, dz) = (lead.Part.To.X - lead.Part.From.X, lead.Part.To.Z - lead.Part.From.Z);
+        var length = Math.Sqrt(dx * dx + dz * dz);
+        for (var k = 0; k <= SlideReach / SlideStep * 2.0; k++)
+        {
+            // (0, then a step either way, then two, ...)
+            var slide = (k + 1) / 2 * SlideStep * (k % 2 == 1 ? 1.0 : -1.0);
+            var at = (X: clicked.X + dx / length * slide, Z: clicked.Z + dz / length * slide);
+            var share = lead.Part.ShareOf(at);
+            if (share <= 0.0 || share >= 1.0 || !Fits(lead, at))
+                continue;
+            if (PlanToTrackAt(lead, at, end, standOpposite, controlled) is { } plan)
+                return plan;
+        }
+
+        return null;
+    }
+
+    /// How far either way a turnout to a track's points are slid along the lead to find a place one fits, and in what steps (metres).
+    private const double SlideReach = 80.0, SlideStep = 2.0;
+
+    /// A turnout on a straight brought to a track's free end with its points just there (PlanToTrack): null where no number fits.
+    private ToTrackPlan? PlanToTrackAt(TrackSegment lead, (double X, double Z) at, TrackNode end, bool standOpposite, bool controlled)
+    {
         var (to, out_) = EndOf(end);
         var into = (X: -out_.X, Z: -out_.Z);
         var d = WayAlong(lead.Part, into);

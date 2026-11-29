@@ -19,7 +19,7 @@ public sealed partial class EditorScreen
     private bool _standOpposite = true, _layControlled;
 
     /// The ballast all track's laid on, for now.
-    private const string DefaultBallast = "LightDirt";
+    private const string DefaultBallast = "GravelStones";
 
     /// The network's version the renderer's lights and poles were last set from.
     private int _objectsShown = -1;

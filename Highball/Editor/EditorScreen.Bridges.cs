@@ -191,10 +191,7 @@ public sealed partial class EditorScreen
             foreach (var bridge in _visibleObjects.Where(o => o.Kind == ObjectKind.SignalBridge))
                 if (Project(OnBridgeAt(source, bridge, 0.0, 0.0, SignalMeshes.DeckHeight), origin, size) is { } middle)
                 {
-                    var color = ReferenceEquals(bridge, _selectedObject) && ObjectKept() ? Accent : Rgba.Hex(0xD8DADF);
-                    draw.AddCircle(middle, S(9f), Rgba.Hex(0x101114, 0.6f), 0, S(4f));
-                    draw.AddCircle(middle, S(9f), color, 0, S(2f));
-                    draw.AddCircleFilled(middle, S(3f), color);
+                    RingDot(draw, middle, ReferenceEquals(bridge, _selectedObject) && ObjectKept());
                 }
 
         if (_tool != Tool.Signalling || !_placeBridges)

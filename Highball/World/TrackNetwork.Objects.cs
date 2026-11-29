@@ -12,8 +12,9 @@ public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing }
 /// taken away it goes too. A structure (Offset nothing) stands where it was put. A signal bridge spans the tracks under it, its middle
 /// where it stands (y the track's height there), across the way it faces (the way the tracks under it run), Span from end to end;
 /// the signals on it say so (TrackSignal.Bridge). A grade crossing (Crossings) stands where its road's middle crosses the track,
-/// facing the way its road runs: its road Width wide, running on Approach past the tracks each side, its panels' Surface, what warns
-/// of it (Warning), and its masts on the left of each way in (Swap) rather than the right.
+/// facing the way its road runs: its road Width wide, running on Approach past the tracks each side (or, an Island, only its surface
+/// over the tracks), its panels' Surface, what warns of it (its masts' parts, a Cantilever over its road and its parts), and its masts
+/// on the left of each way in (Swap) rather than the right.
 public sealed record RouteObject
 {
     public int Id { get; init; }
@@ -37,13 +38,29 @@ public sealed record RouteObject
     public double Span { get; init; }
     public int Leg { get; init; }
 
-    /// A grade crossing's road: how wide (metres), how far it runs on past the tracks each side (metres), its panels (Crossings.Surfaces),
-    /// what warns of it (Crossings.Warnings), and whether its masts stand on the left of each way in.
+    /// A grade crossing's road: how wide (metres), how far it runs on past the tracks each side (metres), whether it's only its surface
+    /// over the tracks (an island: no road on either side), what its road's made of (Crossings.Roads), its panels (Crossings.Surfaces);
+    /// its masts' parts (a crossbuck, a gate, and
+    /// flashers facing as Crossings.FacingKinds say, "None" none: no parts, no masts); whether it has a cantilever over its road, and its
+    /// parts (a crossbuck, the flashers on its pole and on its arm, each facing as Crossings.FacingKinds say); and whether its masts
+    /// stand on the left of each way in.
     public double Width { get; init; }
     public double Approach { get; init; }
+    public bool Island { get; init; }
+    public string RoadSurface { get; init; } = "";
     public string Surface { get; init; } = "";
-    public string Warning { get; init; } = "";
+    public bool MastCrossbuck { get; init; }
+    public bool MastGate { get; init; }
+    public string Flashers { get; init; } = "";
+    public bool Cantilever { get; init; }
+    public bool CantileverCrossbuck { get; init; }
+    public string PoleFlashers { get; init; } = "";
+    public string ArmFlashers { get; init; } = "";
     public bool Swap { get; init; }
+
+    /// How far each of a crossing's masts and cantilevers is moved from where it stands of itself (Crossings.DeviceAt), metres along
+    /// its road (the way it runs) and to its left: two numbers for each, in the order Crossings.DeviceOf numbers them; none, none moved.
+    public double[] Moves { get; init; } = [];
 
     public bool ByTrack => Offset > 0.0;
 }
@@ -54,7 +71,7 @@ public sealed record RouteObject
 ///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Offset="5.00" Wires="2" />
 ///     <Object Id="2" Kind="Structure" Model="Station" Position="…" Heading="180.0" />
 ///     <Object Id="3" Kind="SignalBridge" Model="bridge" Position="…" Heading="74.0" Span="18.40" />
-///     <Object Id="4" Kind="Crossing" Model="crossing" Position="…" Heading="12.0" Width="7.30" Approach="30.48" Surface="Concrete" Warning="Gates" />
+///     <Object Id="4" Kind="Crossing" Model="crossing" Position="…" Heading="12.0" Width="7.30" Approach="30.48" Surface="Concrete" MastCrossbuck="true" MastGate="true" Flashers="Facing" Cantilever="false" />
 ///   </Objects>
 public sealed partial class TrackNetwork
 {
@@ -266,6 +283,7 @@ public sealed partial class TrackNetwork
         foreach (var e in XDocument.Load(file).Root!.Elements("Object"))
         {
             var p = ((string)e.Attribute("Position")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
+            var (mast, cantilever) = CrossingPartsOf(e);
             objects.Add(new RouteObject
             {
                 Id = (int)e.Attribute("Id")!,
@@ -280,13 +298,45 @@ public sealed partial class TrackNetwork
                 Leg = (int?)e.Attribute("Leg") ?? 0,
                 Width = (double?)e.Attribute("Width") ?? 0.0,
                 Approach = (double?)e.Attribute("Approach") ?? 0.0,
+                Island = (bool?)e.Attribute("Island") ?? false,
+                RoadSurface = (string?)e.Attribute("Road") ?? "",
                 Surface = (string?)e.Attribute("Surface") ?? "",
-                Warning = (string?)e.Attribute("Warning") ?? "",
+                MastCrossbuck = mast.Crossbuck,
+                MastGate = mast.Gate,
+                Flashers = mast.Flashers,
+                Cantilever = cantilever.On,
+                CantileverCrossbuck = cantilever.Crossbuck,
+                PoleFlashers = cantilever.Pole,
+                ArmFlashers = cantilever.Arm,
                 Swap = (bool?)e.Attribute("Swap") ?? false,
+                Moves = ((string?)e.Attribute("Moves") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray(),
             });
         }
 
         return objects;
+    }
+
+    /// A crossing's masts' and cantilever's parts as saved; or, saved before they were chosen part by part, from what it had then: its
+    /// Masts (None, Crossbuck, Flashers, FlashersGate, Gate) and its Cantilever's flashers (None, Both, Facing, Away); or, before that,
+    /// what warned of it (Warning: Gates, Flashers, or Cantilever, the cantilever with gated masts).
+    private static ((bool Crossbuck, bool Gate, string Flashers) Mast, (bool On, bool Crossbuck, string Pole, string Arm) Cantilever) CrossingPartsOf(XElement e)
+    {
+        var warning = (string?)e.Attribute("Warning");
+        var flashers = (string?)e.Attribute("Flashers") ?? "Facing";
+        (bool, bool, string) mast;
+        if (e.Attribute("MastCrossbuck") is { } crossbuck)
+            mast = ((bool)crossbuck, (bool?)e.Attribute("MastGate") ?? false, flashers);
+        else
+        {
+            var masts = (string?)e.Attribute("Masts") ?? (warning == "Flashers" ? "Flashers" : "FlashersGate");
+            mast = (masts != "None", masts is "FlashersGate" or "Gate", masts is "Flashers" or "FlashersGate" ? flashers : "None");
+        }
+
+        var said = (string?)e.Attribute("Cantilever") ?? (warning == "Cantilever" ? "Both" : "None");
+        (bool, bool, string, string) cantilever = bool.TryParse(said, out var on)
+            ? (on, (bool?)e.Attribute("CantileverCrossbuck") ?? true, (string?)e.Attribute("PoleFlashers") ?? "Both", (string?)e.Attribute("ArmFlashers") ?? "Both")
+            : (said is "Both" or "Facing" or "Away", true, said is "None" ? "Both" : said, said is "None" ? "Both" : said);
+        return (mast, cantilever);
     }
 
     /// A tile's objects file written again with the objects filed in it, in the background (not where it has none and never had).
@@ -314,9 +364,22 @@ public sealed partial class TrackNetwork
             if (o.Kind == ObjectKind.Crossing)
             {
                 text.Append(c, $" Width=\"{o.Width:0.00}\" Approach=\"{o.Approach:0.00}\"");
-                text.Append($" Surface=\"{System.Security.SecurityElement.Escape(o.Surface)}\" Warning=\"{System.Security.SecurityElement.Escape(o.Warning)}\"");
+                if (o.Island)
+                    text.Append(" Island=\"true\"");
+                if (o.RoadSurface is not ("" or "Asphalt"))
+                    text.Append($" Road=\"{System.Security.SecurityElement.Escape(o.RoadSurface)}\"");
+                text.Append($" Surface=\"{System.Security.SecurityElement.Escape(o.Surface)}\"");
+                text.Append($" MastCrossbuck=\"{(o.MastCrossbuck ? "true" : "false")}\" MastGate=\"{(o.MastGate ? "true" : "false")}\"");
+                text.Append($" Flashers=\"{System.Security.SecurityElement.Escape(o.Flashers)}\" Cantilever=\"{(o.Cantilever ? "true" : "false")}\"");
+                if (o.Cantilever)
+                {
+                    text.Append($" CantileverCrossbuck=\"{(o.CantileverCrossbuck ? "true" : "false")}\"");
+                    text.Append($" PoleFlashers=\"{System.Security.SecurityElement.Escape(o.PoleFlashers)}\" ArmFlashers=\"{System.Security.SecurityElement.Escape(o.ArmFlashers)}\"");
+                }
                 if (o.Swap)
                     text.Append(" Swap=\"true\"");
+                if (o.Moves.Any(m => m != 0.0))
+                    text.Append(c, $" Moves=\"{string.Join(' ', o.Moves.Select(m => m.ToString("0.00", c)))}\"");
             }
             text.Append(" />\r\n");
         }

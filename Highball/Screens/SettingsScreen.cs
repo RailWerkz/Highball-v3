@@ -27,6 +27,18 @@ public sealed class SettingsScreen : MenuScreen
         });
         Menu.Add(new MenuItem
         {
+            Label = "Track textures",
+            Value = () => World.GroundTextures.SizeName(Sizes[Index(s.TrackTextures)]),
+            OnChange = d => s.TrackTextures = Sizes[Math.Clamp(Index(s.TrackTextures) + d, 0, Sizes.Length - 1)],
+        });
+        Menu.Add(new MenuItem
+        {
+            Label = "Road textures",
+            Value = () => World.GroundTextures.SizeName(Sizes[Index(s.RoadTextures)]),
+            OnChange = d => s.RoadTextures = Sizes[Math.Clamp(Index(s.RoadTextures) + d, 0, Sizes.Length - 1)],
+        });
+        Menu.Add(new MenuItem
+        {
             Label = "Plant textures",
             Value = () => World.GroundTextures.SizeName(PlantSizes[PlantIndex(s.PlantTextures)]),
             OnChange = d => s.PlantTextures = PlantSizes[Math.Clamp(PlantIndex(s.PlantTextures) + d, 0, PlantSizes.Length - 1)],

@@ -43,6 +43,24 @@ public sealed partial class EditorScreen
                 (s.TerrainTextures, _settingsChanged) = (sizes[k], true);
         }
 
+        ImGui.TextColored(TextDim.Float4, "Track textures");
+        for (var k = 0; k < sizes.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{World.GroundTextures.SizeName(sizes[k])}##settingstracktextures", s.TrackTextures == sizes[k], cell, Accent) && s.TrackTextures != sizes[k])
+                (s.TrackTextures, _settingsChanged) = (sizes[k], true);
+        }
+
+        ImGui.TextColored(TextDim.Float4, "Road textures");
+        for (var k = 0; k < sizes.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{World.GroundTextures.SizeName(sizes[k])}##settingsroadtextures", s.RoadTextures == sizes[k], cell, Accent) && s.RoadTextures != sizes[k])
+                (s.RoadTextures, _settingsChanged) = (sizes[k], true);
+        }
+
         ImGui.TextColored(TextDim.Float4, "Plant textures");
         var plantSizes = World.Vegetation.TextureSizes;
         var plantCell = new float2((width - S(8f) * (plantSizes.Length - 1)) / plantSizes.Length, 0f);

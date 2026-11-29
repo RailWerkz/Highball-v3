@@ -301,7 +301,7 @@ public sealed class TileEdits(Tile tile)
             {
                 var g = Ground.Get(x, z);
                 if (Trackbed.Any && Trackbed.Get(x * 2 + 1, z * 2 + 1) is { On: > 0 } bed)
-                    g.Dirt = (byte)(g.Dirt + World.Trackbed.DirtOf(bed.Distance) * (255 - g.Total) / 255);
+                    g.Dirt = (byte)(g.Dirt + World.Trackbed.DirtOf(bed) * (255 - g.Total) / 255);
                 var v = Vegetation.Get(x / Ratio, z / Ratio);
                 var shaped = Heights.Any
                     ? Math.Max(Math.Max(Heights.Get(x * 2, z * 2).Mask, Heights.Get(x * 2 + 1, z * 2).Mask),

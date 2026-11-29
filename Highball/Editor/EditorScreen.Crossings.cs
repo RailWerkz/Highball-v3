@@ -11,19 +11,25 @@ namespace Highball.Editor;
 /// Placing: wherever an OpenStreetMap road (a tile's Roads.bin) crosses laid track there's a ring; a click on one puts a crossing
 /// there, its road running as OpenStreetMap's does, as wide as its kind. Anywhere else on the track, a press and a drag the way the
 /// road's to run puts one down where it was pressed (a click alone: square to the track). Each is one change to undo, with its
-/// surface, what warns of it and how far its road runs on as the window has them.
+/// surface, its masts' and cantilever's parts, whether it's an island and how far its road runs on as the window has them (a crossing
+/// kept to put down: the window's settings).
 ///
 /// Editing: a click on a crossing's ring selects it; the window changes it (each change one to undo), Delete or Backspace takes it
-/// away.
+/// away. A selected crossing's masts and cantilevers each have a ring at their foot: a click on one picks it, and its gizmo's arrows
+/// (along the road, across it) move it, let go one change to undo; the window puts it back where it stands of itself.
 ///
 /// The crossings are laid out again from the track whenever the network changes (CrossingLayouts), drawn (CrossingMeshes) and their
 /// roads given to the trackbed to shape the ground under (Trackbed.Road).
 public sealed partial class EditorScreen
 {
-    /// Whether the Roads tool places crossings (or edits those there); what a new one's panels are, what warns of it and how far its
-    /// road runs on past the tracks (metres).
+    /// Whether the Roads tool places crossings (or edits those there); a new one as the window has it (its surface, its masts' and
+    /// cantilever's parts, whether it's an island), and how far its road runs on past the tracks (metres).
     private bool _roadsPlace = true;
-    private string _crossingSurface = Crossings.Surfaces[0], _crossingWarning = Crossings.Warnings[0];
+    private RouteObject _crossingKind = new()
+    {
+        Kind = ObjectKind.Crossing, Model = "crossing", Surface = Crossings.Surfaces[0], MastCrossbuck = true, MastGate = true, Flashers = "Facing",
+        CantileverCrossbuck = true, PoleFlashers = "Both", ArmFlashers = "Both",
+    };
     private float _crossingApproach = (float)Crossings.DefaultApproach;
 
     /// A selected crossing's road width, approach and heading as their sliders are being dragged (put in when they're let go).
@@ -41,9 +47,22 @@ public sealed partial class EditorScreen
     private RoadSpot? _spotHovered;
     private ((double X, double Z) At, (double X, double Z) Way)? _crossingGhost, _crossingDrag;
 
-    /// The crossings laid out as the network was when they were (its Version), by id (null where one has no track at its place).
-    private readonly Dictionary<int, CrossingLayout?> _crossingLayouts = [];
-    private int _crossingsLaid = -1, _crossingsShown = -1;
+    /// The selected crossing's mast or cantilever picked (Crossings.DeviceOf; -1, none); its gizmo's arrow being dragged, the crossing
+    /// as it was and as it's being dragged to, and where on the arrow it was taken.
+    private int _crossingDevice = -1;
+    private enum DeviceHandle { None, Along, Across }
+    private DeviceHandle _deviceHandle;
+    private RouteObject? _deviceFrom, _deviceTo;
+    private double _deviceGrab;
+
+    /// The crossings laid out as the network was when they were (its Version), by id (null where one has no track at its place), each
+    /// as laid and as met (Crossings.Meet); those laid before their ground was in (left out until it is, laid again then); how many
+    /// times they've changed and the last drawn; the ground's version they were last looked at again for; the tiles of those laid
+    /// again, their trackbed to be worked out again.
+    private readonly Dictionary<int, CrossingLayout?> _crossingsAsLaid = [], _crossingLayouts = [];
+    private readonly HashSet<int> _crossingsWaiting = [];
+    private readonly List<Tile> _crossingTilesDue = [];
+    private int _crossingsLaid = -1, _crossingsChanged, _crossingsShown = -1, _crossingsGround = -1;
 
     /// How far from the camera rings are looked for (metres); how near the pointer has to be to one on screen (pixels); how near an
     /// existing crossing hides one (metres); how far a press has to be dragged to set the road's way (metres).
@@ -58,44 +77,110 @@ public sealed partial class EditorScreen
     /// Whether an object's a crossing that's still there as it was.
     private bool CrossingKept() => ObjectKept() && _selectedObject is { Kind: ObjectKind.Crossing };
 
-    /// Every crossing laid out from the network as it is now (again only when it's changed since).
+    /// Every crossing laid out from the network as it is now (again only when it's changed since), each road stopped where another's
+    /// runs on along it (Crossings.Meet). One laid before the ground under its road was in at its full detail (the route just opened,
+    /// its tiles still streaming in) is drawn as it is but kept from shaping the trackbed (CrossingRoadsNear), and laid again (only it)
+    /// once its ground's in, its tiles' trackbed then worked out again: else the ground would be dug or heaped to the stand-in heights.
     private IEnumerable<CrossingLayout> CrossingLayouts(TerrainSource source)
     {
         if (_crossingsLaid != _network.Version)
         {
             _crossingsLaid = _network.Version;
-            _crossingLayouts.Clear();
-            var ground = HeightAt(source);
+            _crossingsAsLaid.Clear();
+            _crossingsWaiting.Clear();
             foreach (var o in _network.Objects.Values)
                 if (o.Kind == ObjectKind.Crossing)
-                    _crossingLayouts[o.Id] = Crossings.Lay(o, _network.SegmentsNear, _network.ProfileOf, (x, z) =>
-                    {
-                        var (wx, wz) = FromRoute(source, (x, z));
-                        return source.GroundAt(wx, wz);
-                    });
+                {
+                    var (layout, ready) = LayCrossing(o, source);
+                    _crossingsAsLaid[o.Id] = layout;
+                    if (layout is not null && !ready)
+                        _crossingsWaiting.Add(o.Id);
+                }
+
+            MeetCrossings();
+        }
+        else if (_crossingsWaiting.Count > 0 && _crossingsGround != HashCode.Combine(source.GroundVersion, source.FullVersion))
+        {
+            _crossingsGround = HashCode.Combine(source.GroundVersion, source.FullVersion);
+            var readied = false;
+            foreach (var id in _crossingsWaiting.ToList())
+            {
+                if (!_network.Objects.TryGetValue(id, out var o))
+                {
+                    _crossingsWaiting.Remove(id);
+                    continue;
+                }
+
+                var (layout, ready) = LayCrossing(o, source);
+                if (!ready)
+                    continue;
+                (_crossingsAsLaid[id], readied) = (layout, true);
+                _crossingsWaiting.Remove(id);
+                _crossingTilesDue.Add(o.Tile);
+            }
+
+            if (readied)
+                MeetCrossings();
         }
 
         return _crossingLayouts.Values.OfType<CrossingLayout>();
     }
 
-    /// The crossings' roads near a tile, for its trackbed (those filed in it and the tiles round it).
-    private List<Trackbed.Road> CrossingRoadsNear(TerrainSource source, Tile tile) =>
-        [.. CrossingLayouts(source).Where(l => Math.Abs(l.Crossing.Tile.I - tile.I) <= 1 && Math.Abs(l.Crossing.Tile.J - tile.J) <= 1).Select(Crossings.RoadBed)];
+    /// A crossing laid out from the track and the ground there (World units in, the route's out), and whether every bit of ground it
+    /// read was in at its full detail.
+    private (CrossingLayout? Layout, bool Ready) LayCrossing(RouteObject crossing, TerrainSource source)
+    {
+        var ready = true;
+        var layout = Crossings.Lay(crossing, _network.SegmentsNear, _network.ProfileOf, (x, z) =>
+        {
+            var (wx, wz) = FromRoute(source, (x, z));
+            ready &= source.GroundLoaded(wx, wz);
+            return source.GroundAt(wx, wz);
+        });
+        return (layout, ready);
+    }
 
-    /// Once a frame in 3D: the crossings drawn as the network has them, whenever it's changed.
+    /// The crossings as laid met (Crossings.Meet).
+    private void MeetCrossings()
+    {
+        var met = Crossings.Meet([.. _crossingsAsLaid.Values.OfType<CrossingLayout>()]);
+        _crossingLayouts.Clear();
+        foreach (var id in _crossingsAsLaid.Keys)
+            _crossingLayouts[id] = null;
+        foreach (var layout in met)
+            _crossingLayouts[layout.Crossing.Id] = layout;
+        _crossingsChanged++;
+    }
+
+    /// The crossings' roads near a tile, for its trackbed (those filed in it and the tiles round it), those still waiting for their
+    /// ground left out.
+    private List<Trackbed.Road> CrossingRoadsNear(TerrainSource source, Tile tile) =>
+        [.. CrossingLayouts(source).Where(l => !_crossingsWaiting.Contains(l.Crossing.Id) &&
+            Math.Abs(l.Crossing.Tile.I - tile.I) <= 1 && Math.Abs(l.Crossing.Tile.J - tile.J) <= 1).Select(Crossings.RoadBed)];
+
+    /// Once a frame in 3D: the crossings drawn as they're laid, whenever that's changed; those laid again once their ground was in,
+    /// their tiles' trackbed worked out again.
     private void UpdateCrossings(TerrainSource source)
     {
-        if (_renderer is not { } renderer || _crossingsShown == _network.Version)
+        if (_renderer is not { } renderer)
             return;
         var layouts = CrossingLayouts(source).ToList();
-        _crossingsShown = _network.Version;
+        if (_crossingTilesDue.Count > 0)
+        {
+            TrackbedDue(_crossingTilesDue);
+            _crossingTilesDue.Clear();
+        }
+
+        if (_crossingsShown == _crossingsChanged)
+            return;
+        _crossingsShown = _crossingsChanged;
         renderer.Crossings.Set(layouts);
     }
 
     // --- The window. ---
 
-    /// The Roads window: Crossings, Place or Edit; placing, a new crossing's surface, warning and approach; editing, the selected
-    /// one's, its road's width and the way it runs, and its masts' side.
+    /// The Roads window: Crossings, Place or Edit; placing, a new crossing's parts (CrossingParts) and its road's approach; editing,
+    /// the selected one's parts, its picked mast's or cantilever's position, its road's width, approach and the way it runs.
     private void DrawRoadsWindow()
     {
         var width = S(340f);
@@ -107,11 +192,10 @@ public sealed partial class EditorScreen
         _roadsPlace = PlaceEditRow("roads", _roadsPlace, width);
         if (_roadsPlace)
         {
-            Choice("Surface", "##crossingsurface", Crossings.Surfaces, ref _crossingSurface, width);
-            Choice("Warning", "##crossingwarning", Crossings.Warnings, ref _crossingWarning, width);
-            Section("Road");
-            Slider("##crossingapproach", "Past the tracks", ref _crossingApproach, (float)Crossings.MinApproach, (float)Crossings.MaxApproach, width, "", true,
-                v => Units.Length(v));
+            CrossingParts(_crossingKind, width, "place", changed => _crossingKind = changed);
+            if (!_crossingKind.Island)
+                Slider("##crossingapproach", "Past the tracks", ref _crossingApproach, (float)Crossings.MinApproach, (float)Crossings.MaxApproach, width, "", true,
+                    v => Units.Length(v));
         }
         else if (CrossingKept() && _selectedObject is { } crossing)
             CrossingSettings(crossing, width);
@@ -137,32 +221,119 @@ public sealed partial class EditorScreen
         return changed;
     }
 
+    /// A row of buttons, one of a few kinds (each as saved, and its name), under a small label; whether it changed.
+    private static bool KindRow(string label, string id, (string Kind, string Name)[] options, ref string picked, float width)
+    {
+        ImGui.TextColored(TextDim.Float4, label);
+        var each = new float2((width - S(8f) * (options.Length - 1)) / options.Length, 0f);
+        var changed = false;
+        for (var k = 0; k < options.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{options[k].Name}{id}", picked == options[k].Kind, each, Accent) && picked != options[k].Kind)
+                (picked, changed) = (options[k].Kind, true);
+        }
+
+        return changed;
+    }
+
+    /// A row of parts, each a button lit while it's there and a click putting it on or off; the parts' states as they are after.
+    private static bool[] PartRow(string id, string[] names, bool[] on, float width)
+    {
+        var each = new float2((width - S(8f) * (names.Length - 1)) / names.Length, 0f);
+        var after = (bool[])on.Clone();
+        for (var k = 0; k < names.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{names[k]}##{id}{k}", on[k], each, Accent))
+                after[k] = !on[k];
+        }
+
+        return after;
+    }
+
+    /// A crossing's parts as the window has them, each change handed on as the crossing changed: its surface; its masts' crossbuck and
+    /// gate, which way their flashers face, their side; whether it has a cantilever, its crossbuck, which way its pole's and its arm's
+    /// flashers face; whether it's only its surface over the tracks.
+    private void CrossingParts(RouteObject c, float width, string id, Action<RouteObject> changed)
+    {
+        var surface = c.Surface;
+        if (Choice("Surface", $"##{id}surface", Crossings.Surfaces, ref surface, width))
+            changed(c with { Surface = surface });
+
+        Section("Mast");
+        bool[] mast = [c.MastCrossbuck, c.MastGate];
+        var mastAfter = PartRow($"{id}mast", ["Crossbuck", "Gate"], mast, width);
+        if (!mastAfter.SequenceEqual(mast))
+            changed(c with { MastCrossbuck = mastAfter[0], MastGate = mastAfter[1] });
+        var flashers = c.Flashers is "" ? "None" : c.Flashers;
+        if (KindRow("Flashers", $"##{id}flashers", Crossings.FacingKinds, ref flashers, width))
+            changed(c with { Flashers = flashers });
+        var swap = c.Swap;
+        Toggle($"##{id}swap", "On the left of the traffic", ref swap, width);
+        if (swap != c.Swap)
+            changed(c with { Swap = swap });
+
+        Section("Cantilever");
+        var on = c.Cantilever;
+        Toggle($"##{id}cantilever", "Over the road", ref on, width);
+        if (on != c.Cantilever)
+            changed(c with { Cantilever = on });
+        if (c.Cantilever)
+        {
+            bool[] crossbuck = [c.CantileverCrossbuck];
+            if (PartRow($"{id}cantilevercrossbuck", ["Crossbuck"], crossbuck, width)[0] != c.CantileverCrossbuck)
+                changed(c with { CantileverCrossbuck = !c.CantileverCrossbuck });
+            var arm = c.ArmFlashers is "" ? "None" : c.ArmFlashers;
+            if (KindRow("Arm flashers", $"##{id}arm", Crossings.FacingKinds, ref arm, width))
+                changed(c with { ArmFlashers = arm });
+            var pole = c.PoleFlashers is "" ? "None" : c.PoleFlashers;
+            if (KindRow("Pole flashers", $"##{id}pole", Crossings.FacingKinds, ref pole, width))
+                changed(c with { PoleFlashers = pole });
+        }
+
+        Section("Road");
+        var road = c.RoadSurface is "" ? Crossings.Roads[0].Name : c.RoadSurface;
+        if (Choice("Surface", $"##{id}road", [.. Crossings.Roads.Select(r => r.Name)], ref road, width))
+            changed(c with { RoadSurface = road });
+        var island = c.Island;
+        Toggle($"##{id}island", "Island only (no road)", ref island, width);
+        if (island != c.Island)
+            changed(c with { Island = island });
+    }
+
     /// The selected crossing's settings, each change put in as one change to undo (a slider's when it's let go).
     private void CrossingSettings(RouteObject crossing, float width)
     {
-        var (surface, warning, swap) = (crossing.Surface, crossing.Warning, crossing.Swap);
-        if (Choice("Surface", "##selectedsurface", Crossings.Surfaces, ref surface, width))
-            ChangeCrossing(crossing, crossing with { Surface = surface });
-        if (Choice("Warning", "##selectedwarning", Crossings.Warnings, ref warning, width))
-            ChangeCrossing(crossing, crossing with { Warning = warning });
-        Section("Masts");
-        var before = swap;
-        Toggle("##crossingswap", "On the left of the traffic", ref swap, width);
-        if (swap != before)
-            ChangeCrossing(crossing, crossing with { Swap = swap });
+        CrossingParts(crossing, width, "selected", changed => ChangeCrossing(crossing, changed));
 
-        Section("Road");
+        if (_crossingDevice >= 0)
+        {
+            Section(_crossingDevice % 2 == 1 ? "Cantilever" : "Mast");
+            var moved = crossing.Moves.Length >= _crossingDevice * 2 + 2
+                        && (crossing.Moves[_crossingDevice * 2] != 0.0 || crossing.Moves[_crossingDevice * 2 + 1] != 0.0);
+            ImGui.BeginDisabled(!moved);
+            if (Segment("Reset position##crossingdevice", false, new float2(width, 0f), Accent))
+                ChangeCrossing(crossing, crossing with { Moves = Crossings.Moved(crossing.Moves, _crossingDevice, 0.0, 0.0) });
+            ImGui.EndDisabled();
+        }
+
         if (!ImGui.IsAnyItemActive())
             (_crossingWidthEdit, _crossingApproachEdit, _crossingHeadingEdit) = ((float)crossing.Width, (float)crossing.Approach, (float)(crossing.Heading % 180.0));
         Slider("##crossingwidth", "Width", ref _crossingWidthEdit, 3f, 20f, width, "", true, v => Units.Length(v));
         if (ImGui.IsItemDeactivated())
             ChangeCrossing(crossing, crossing with { Width = _crossingWidthEdit });
         ImGui.Dummy(new float2(0f, S(2f)));
-        Slider("##crossingapproachedit", "Past the tracks", ref _crossingApproachEdit, (float)Crossings.MinApproach, (float)Crossings.MaxApproach, width, "", true,
-            v => Units.Length(v));
-        if (ImGui.IsItemDeactivated())
-            ChangeCrossing(crossing, crossing with { Approach = _crossingApproachEdit });
-        ImGui.Dummy(new float2(0f, S(2f)));
+        if (!crossing.Island)
+        {
+            Slider("##crossingapproachedit", "Past the tracks", ref _crossingApproachEdit, (float)Crossings.MinApproach, (float)Crossings.MaxApproach, width, "", true,
+                v => Units.Length(v));
+            if (ImGui.IsItemDeactivated())
+                ChangeCrossing(crossing, crossing with { Approach = _crossingApproachEdit });
+            ImGui.Dummy(new float2(0f, S(2f)));
+        }
         Slider("##crossingheading", "Heading", ref _crossingHeadingEdit, 0f, 180f, width, "0°");
         if (ImGui.IsItemDeactivated())
             ChangeCrossing(crossing, crossing with { Heading = _crossingHeadingEdit });
@@ -297,7 +468,11 @@ public sealed partial class EditorScreen
         _selectedObject = _network.PlaceObject(new RouteObject
         {
             Kind = ObjectKind.Crossing, Model = "crossing", X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z, Heading = heading % 360.0,
-            Width = width, Approach = _crossingApproach, Surface = _crossingSurface, Warning = _crossingWarning,
+            Width = width, Approach = _crossingApproach, Island = _crossingKind.Island, RoadSurface = _crossingKind.RoadSurface,
+            Surface = _crossingKind.Surface,
+            MastCrossbuck = _crossingKind.MastCrossbuck, MastGate = _crossingKind.MastGate, Flashers = _crossingKind.Flashers,
+            Cantilever = _crossingKind.Cantilever, CantileverCrossbuck = _crossingKind.CantileverCrossbuck, PoleFlashers = _crossingKind.PoleFlashers,
+            ArmFlashers = _crossingKind.ArmFlashers, Swap = _crossingKind.Swap,
         });
         EndChange();
     }
@@ -329,19 +504,31 @@ public sealed partial class EditorScreen
         if (!_roadsPlace)
         {
             _crossingDrag = null;
+            if (!CrossingKept())
+                _crossingDevice = -1;
             if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false))
                 && CrossingKept() && _selectedObject is { } doomed)
             {
                 BeginChange();
                 _network.DeleteObject(doomed);
                 EndChange();
-                _selectedObject = null;
+                (_selectedObject, _crossingDevice) = (null, -1);
             }
 
+            if ((_deviceHandle != DeviceHandle.None || over && !_looking) && DeviceGizmoInput(mouse, source, origin, size))
+                return;
             if (over && !_looking && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             {
+                // (A ring of the selected crossing's masts or cantilevers picks it; else a crossing's ring selects it.)
+                if (CrossingKept() && _selectedObject is { } selected && DeviceUnderPointer(selected, mouse, source, origin, size) is { } device)
+                {
+                    _crossingDevice = device;
+                    return;
+                }
+
                 ClearSelection();
                 _selectedObject = CrossingUnderPointer(mouse, source, origin, size);
+                _crossingDevice = -1;
             }
 
             return;
@@ -391,37 +578,139 @@ public sealed partial class EditorScreen
 
     // --- Drawn over the world. ---
 
-    /// The rings where roads cross the track (lit under the pointer), each crossing's (the one selected in white), and, placing, where
-    /// one would go on the track and the way a drag would run its road.
+    /// The rings (RingDot) where roads cross the track (lit under the pointer), each crossing's (the one selected white), the selected
+    /// crossing's masts' and cantilevers' (the one picked white, with its gizmo), and, placing, where one would go on the track and the
+    /// way a drag would run its road.
     private void DrawCrossings(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
-        void Ring((double X, double Z) at, Rgba color, bool filled)
+        void Ring((double X, double Z) at, bool picked, bool filled)
         {
-            if (Project(Ground(source, at), origin, size) is not { } p)
-                return;
-            draw.AddCircle(p, S(9f), Rgba.Hex(0x101114, 0.6f), 0, S(4f));
-            draw.AddCircle(p, S(9f), color, 0, S(2f));
-            if (filled)
-                draw.AddCircleFilled(p, S(3.5f), color);
+            if (Project(Ground(source, at), origin, size) is { } p)
+                RingDot(draw, p, picked, filled);
         }
 
         if (_roadsPlace)
             foreach (var spot in SpotsShown(source))
-                Ring((spot.X, spot.Z), ReferenceEquals(spot, _spotHovered) ? Rgba.White : Accent, false);
+                Ring((spot.X, spot.Z), ReferenceEquals(spot, _spotHovered), false);
         var selected = CrossingKept() ? _selectedObject : null;
         foreach (var o in _network.Objects.Values)
             if (o.Kind == ObjectKind.Crossing)
-                Ring((o.X, o.Z), ReferenceEquals(o, selected) ? Rgba.White : Rgba.Hex(0xD8DADF), true);
+                Ring((o.X, o.Z), ReferenceEquals(o, selected), true);
+
+        if (!_roadsPlace && selected is not null)
+        {
+            var crossing = _deviceTo ?? selected;
+            foreach (var (device, at) in DevicesOf(crossing, source))
+                Ring(at, device == _crossingDevice, true);
+            DrawDeviceGizmo(draw, crossing, source, origin, size);
+        }
 
         if (_crossingDrag is { } drag)
         {
-            Ring(drag.At, Rgba.White, true);
+            Ring(drag.At, true, true);
             if (_pointerGround is { } ground && Project(Ground(source, drag.At), origin, size) is { } from
                 && Project(Ground(source, ToRoute(source, ground.X, ground.Z)), origin, size) is { } to)
                 draw.AddLine(from, to, Rgba.White.WithAlpha(0.8f), S(2f));
         }
         else if (_crossingGhost is { } ghost)
-            Ring(ghost.At, Rgba.White.WithAlpha(0.7f), false);
+            Ring(ghost.At, true, false);
+    }
+
+    // --- Its masts and cantilevers. ---
+
+    /// A crossing's layout (as the network has it laid; while one of its devices is being dragged, with the crossing as it's dragged
+    /// to: moving a device moves nothing else, so it's not laid again).
+    private CrossingLayout? LayoutOf(RouteObject crossing, TerrainSource source)
+    {
+        CrossingLayouts(source);
+        return _crossingLayouts.TryGetValue(crossing.Id, out var known) && known is not null
+            ? ReferenceEquals(known.Crossing, crossing) ? known : known with { Crossing = crossing }
+            : null;
+    }
+
+    /// A crossing's masts and cantilevers there are (by its Masts and Cantilever), each with where it stands.
+    private IEnumerable<(int Device, (double X, double Z) At)> DevicesOf(RouteObject crossing, TerrainSource source)
+    {
+        if (LayoutOf(crossing, source) is not { } layout)
+            yield break;
+        for (var device = 0; device < Crossings.Devices; device++)
+        {
+            var cantilever = device % 2 == 1;
+            if (cantilever ? !crossing.Cantilever : !Crossings.HasMasts(crossing))
+                continue;
+            var (s, left, _, _) = layout.DeviceAt(device);
+            yield return (device, layout.Point(s, left));
+        }
+    }
+
+    /// The selected crossing's mast or cantilever whose ring is under the pointer, if one is.
+    private int? DeviceUnderPointer(RouteObject crossing, float2 mouse, TerrainSource source, float2 origin, float2 size) =>
+        DevicesOf(crossing, source).Select(d => (d.Device, At: Project(Ground(source, d.At), origin, size)))
+            .Where(d => d.At is { } at && Distance(at, mouse) < S(SpotPixels))
+            .OrderBy(d => Distance(d.At!.Value, mouse)).Select(d => (int?)d.Device).FirstOrDefault();
+
+    /// The picked device's gizmo arrows on screen: along the road, across it (from its middle to each tip).
+    private (float2 Middle, float2 Along, float2 Across)? DeviceGizmo(RouteObject crossing, TerrainSource source, float2 origin, float2 size)
+    {
+        if (_crossingDevice < 0 || LayoutOf(crossing, source) is not { } layout)
+            return null;
+        var (s, left, _, _) = layout.DeviceAt(_crossingDevice);
+        return Gizmo(source, layout.Point(s, left), layout.Way, origin, size) is { } g ? (g.Middle, g.Forward, g.Across) : null;
+    }
+
+    /// The device gizmo's input: a drag carried on (let go, the crossing changed as one change to undo), or a click on an arrow taking
+    /// it. Whether it had the pointer.
+    private bool DeviceGizmoInput(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    {
+        if (_deviceHandle != DeviceHandle.None && _deviceFrom is { } start)
+        {
+            if (Pick(mouse, origin, size, source) is { } ground && LayoutOf(start, source) is { } layout)
+            {
+                var p = ToRoute(source, ground.X, ground.Z);
+                var (dx, dz) = (p.X - start.X, p.Z - start.Z);
+                var moves = start.Moves.Length >= _crossingDevice * 2 + 2 ? start.Moves : Crossings.Moved(start.Moves, _crossingDevice, 0.0, 0.0);
+                var (along, left) = (moves[_crossingDevice * 2], moves[_crossingDevice * 2 + 1]);
+                if (_deviceHandle == DeviceHandle.Along)
+                    along += dx * layout.Way.X + dz * layout.Way.Z - _deviceGrab;
+                else
+                    left += dx * layout.Left.X + dz * layout.Left.Z - _deviceGrab;
+                _deviceTo = start with { Moves = Crossings.Moved(start.Moves, _crossingDevice, along, left) };
+            }
+
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                return true;
+            var to = _deviceTo;
+            (_deviceHandle, _deviceFrom, _deviceTo) = (DeviceHandle.None, null, null);
+            if (to is not null && !to.Moves.SequenceEqual(start.Moves))
+                ChangeCrossing(start, to);
+            return true;
+        }
+
+        if (!CrossingKept() || _selectedObject is not { } selected || !ImGui.IsMouseClicked(ImGuiMouseButton.Left)
+            || DeviceGizmo(selected, source, origin, size) is not { } gizmo || Pick(mouse, origin, size, source) is not { } grabbed)
+            return false;
+        var (alongPick, acrossPick) = (DistanceToLine(mouse, gizmo.Middle, gizmo.Along), DistanceToLine(mouse, gizmo.Middle, gizmo.Across));
+        if (alongPick > S(GizmoPickPixels) && acrossPick > S(GizmoPickPixels) || LayoutOf(selected, source) is not { } at)
+            return false;
+        var q = ToRoute(source, grabbed.X, grabbed.Z);
+        var (gx, gz) = (q.X - selected.X, q.Z - selected.Z);
+        _deviceHandle = alongPick <= acrossPick ? DeviceHandle.Along : DeviceHandle.Across;
+        _deviceGrab = _deviceHandle == DeviceHandle.Along ? gx * at.Way.X + gz * at.Way.Z : gx * at.Left.X + gz * at.Left.Z;
+        (_deviceFrom, _deviceTo) = (selected, selected);
+        return true;
+    }
+
+    /// The picked device's gizmo: its arrow along the road (red) and across it (blue), the one under the pointer or being dragged lit.
+    private void DrawDeviceGizmo(ImDrawListPtr draw, RouteObject crossing, TerrainSource source, float2 origin, float2 size)
+    {
+        if (DeviceGizmo(crossing, source, origin, size) is not { } g)
+            return;
+        var mouse = ImGui.GetIO().MousePos;
+        var idle = _deviceHandle == DeviceHandle.None;
+        Arrow(draw, g.Middle, g.Along, ForwardColor,
+            _deviceHandle == DeviceHandle.Along || idle && DistanceToLine(mouse, g.Middle, g.Along) <= S(GizmoPickPixels));
+        Arrow(draw, g.Middle, g.Across, AcrossColor,
+            _deviceHandle == DeviceHandle.Across || idle && DistanceToLine(mouse, g.Middle, g.Across) <= S(GizmoPickPixels));
     }
 
     /// Roads: a road running away into the distance, its edges closing in, its middle dashed.

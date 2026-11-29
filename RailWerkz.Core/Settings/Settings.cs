@@ -84,6 +84,10 @@ public sealed class Settings
     public bool SunShadows { get; set; } = true;
     /// The ground's materials' textures, pixels a side: 1024, 2048 or 4096 (the Terrain textures setting's 1K, 2K and 4K).
     public int TerrainTextures { get; set; } = 2048;
+    /// The track's (and grade crossings') textures, pixels a side: 1024, 2048 or 4096 (the Track textures setting's 1K, 2K and 4K).
+    public int TrackTextures { get; set; } = 2048;
+    /// A grade crossing's road and panels' textures, pixels a side: 1024, 2048 or 4096 (the Road textures setting's 1K, 2K and 4K).
+    public int RoadTextures { get; set; } = 2048;
     /// The plants' textures, pixels a side: 1024 or 2048 (the Plant textures setting's 1K and 2K).
     public int PlantTextures { get; set; } = 1024;
     /// The sun's and moon's maps, pixels wide: 2048 or 8192 (the Solar textures setting's 2K and 8K).

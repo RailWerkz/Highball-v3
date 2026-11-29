@@ -150,41 +150,78 @@ public static class JunctionGeometry
     }
 
     /// A turnout's reverse route brought to a track's free end (a yard track, off a ladder): from its points, the straight going a way,
-    /// out along its curve to the frog; then straight on, as far as it needs, and round the one curve that ends exactly at the free end,
-    /// going the way the track runs from it (into), so it meets it in line, never past it and back. Its leg (the turnout's curve), the
-    /// track from there to the end, and that curve's radius (infinite where the end's straight on from the frog); or null where it
-    /// can't: the end's behind the frog, it'd turn more than a right angle, or the curve would be tighter than ConnectionRadius.
+    /// out along its curve to the frog; then straight on as far as suits, and two curves joined in line with each other (Join: turning
+    /// one way then the other where the end's off to one side of the frog's line and heading back across it, or both the same way) that
+    /// end exactly at the free end going the way the track runs from it (into), so it always meets it in line, whatever the angle. Of
+    /// every run on straight (none to as far as the end's along the frog's way), the one whose tightest curve is widest: as gentle as
+    /// the room allows. Its leg (the turnout's curve), the track from there to the end, and its tightest curve's radius (infinite where
+    /// it's straight on all the way); or null where it can't: the end's behind the frog, it'd turn more than a right angle, or every
+    /// way would have a curve tighter than ConnectionRadius.
     public static (TrackPart Leg, List<TrackPart> Closure, double Radius)? ToTrack((double X, double Z) points, (double X, double Z) d, int number, Hand hand,
         (double X, double Z) end, (double X, double Z) into)
     {
         var (leg, a, e) = Arc(points, d, SideOf(d, hand), RadiusOf(number), FrogAngle(number));
         var v = (X: end.X - a.X, Z: end.Z - a.Z);
-        var det = e.X * into.Z - e.Z * into.X;
+        var reach = v.X * e.X + v.Z * e.Z;
         var turn = Math.Acos(Math.Clamp(e.X * into.X + e.Z * into.Z, -1.0, 1.0));
+        if (reach <= 0.01 || turn > Math.PI * 0.5)
+            return null;
 
-        // (In line with the frog's way already: straight on to it, if it's ahead and on that line.)
-        if (Math.Abs(det) < 1e-4)
+        (List<TrackPart> Parts, double Radius)? best = null;
+        void Consider(double straight)
         {
-            var ahead = v.X * e.X + v.Z * e.Z;
-            var off = Math.Abs(v.X * e.Z - v.Z * e.X);
-            return turn < 0.01 && ahead > 0.01 && off < 0.02 ? (leg, [TrackPart.Straight(a, end)], double.PositiveInfinity) : null;
+            var start = Add(a, e, straight);
+            if (Join(start, e, end, into) is not { } join || join.Radius < ConnectionRadius || best is { } held && join.Radius <= held.Radius + 1e-6)
+                return;
+            best = (straight > 0.01 ? [TrackPart.Straight(a, start), .. join.Parts] : join.Parts, join.Radius);
         }
 
-        // (Where the frog's line meets the track's: a + e s = end - into t. The curve reaches as far back along each line from there,
-        // t, so it starts s - t past the frog.)
-        var s = (v.X * into.Z - v.Z * into.X) / det;
-        var t = (e.X * v.Z - e.Z * v.X) / det;
-        if (turn > Math.PI * 0.5 || t <= 0.0 || s < t)
+        // (The one curve after a straight, where the frog's line and the track's meet so it fits (a + e s = end - into t, the curve
+        // reaching back t along each from there); then every run on straight, in steps.)
+        var det = e.X * into.Z - e.Z * into.X;
+        if (Math.Abs(det) > 1e-4)
+        {
+            var s = (v.X * into.Z - v.Z * into.X) / det;
+            var t = (e.X * v.Z - e.Z * v.X) / det;
+            if (t > 0.0 && s >= t)
+                Consider(s - t);
+        }
+
+        var step = Math.Max(reach / 96.0, 0.5);
+        for (var straight = 0.0; straight < reach; straight += step)
+            Consider(straight);
+        return best is { } chosen ? (leg, chosen.Parts, chosen.Radius) : null;
+    }
+
+    /// Two curves from a place going a way (p0, t0) to a place going a way (p1, t1), joined in line with each other halfway (a biarc:
+    /// each as far from its end to where their lines' corners are), each no more than a right angle round; a straight where it's in line
+    /// already. Its parts and its tightest curve's radius (infinite where it's straight); null where it can't (it'd have to go back).
+    public static (List<TrackPart> Parts, double Radius)? Join((double X, double Z) p0, (double X, double Z) t0, (double X, double Z) p1, (double X, double Z) t1)
+    {
+        var v = (X: p1.X - p0.X, Z: p1.Z - p0.Z);
+        var length = Math.Sqrt(v.X * v.X + v.Z * v.Z);
+        if (length < 0.01)
             return null;
-        var radius = t / Math.Tan(turn * 0.5);
-        if (radius < ConnectionRadius)
+        if (Math.Abs(t0.X * v.Z - t0.Z * v.X) < 1e-4 * length && t0.X * t1.X + t0.Z * t1.Z > 0.99999 && v.X * t0.X + v.Z * t0.Z > 0.0)
+            return ([TrackPart.Straight(p0, p1)], double.PositiveInfinity);
+
+        // (How far out along each way the corners are, d, so the corners are 2d apart: |v - d (t0 + t1)| = 2d.)
+        var t = (X: t0.X + t1.X, Z: t0.Z + t1.Z);
+        var (qa, qb, qc) = (t.X * t.X + t.Z * t.Z - 4.0, v.X * t.X + v.Z * t.Z, v.X * v.X + v.Z * v.Z);
+        var d = Math.Abs(qa) < 1e-9 ? (qb > 1e-9 ? qc / (2.0 * qb) : -1.0) : (qb - Math.Sqrt(Math.Max(qb * qb - qa * qc, 0.0))) / qa;
+        if (d <= 1e-6)
             return null;
-        var start = Add(a, e, s - t);
-        var closure = new List<TrackPart>();
-        if (s - t > 0.01)
-            closure.Add(TrackPart.Straight(a, start));
-        closure.Add(TrackGeometry.ArcTo(start, e, end));
-        return (leg, closure, radius);
+        var (c0, c1) = (Add(p0, t0, d), Add(p1, t1, -d));
+        var joint = ((c0.X + c1.X) * 0.5, (c0.Z + c1.Z) * 0.5);
+        var (wx, wz) = (c1.X - c0.X, c1.Z - c0.Z);
+        var w = Math.Sqrt(wx * wx + wz * wz);
+        var through = w > 1e-9 ? (wx / w, wz / w) : t0;
+        var first = TrackGeometry.ArcTo(p0, t0, joint);
+        var second = TrackGeometry.ArcTo(joint, through, p1);
+        if (first.Curve && Math.Abs(first.Sweep) > Math.PI * 0.5 || second.Curve && Math.Abs(second.Sweep) > Math.PI * 0.5)
+            return null;
+        var radius = Math.Min(first.Curve ? first.Radius : double.PositiveInfinity, second.Curve ? second.Radius : double.PositiveInfinity);
+        return ([first, second], radius);
     }
 
     /// Which joints along parts laid one after another are inner: all of them, the end not.
