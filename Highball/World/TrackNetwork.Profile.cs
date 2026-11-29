@@ -140,7 +140,7 @@ public sealed partial class TrackNetwork
     {
         var run = GradeRunOf(segment);
         var (s0, s1) = SpanOf(run, segment);
-        if (_solved.TryGetValue(segment.Id, out var solved) && solved.Length == GradeSolver.Intervals(segment.Part.Length) + 1)
+        if (_solved.TryGetValue(segment.Id, out var solved) && solved.Length == GradeRules.Track.Intervals(segment.Part.Length) + 1)
             return new SegmentProfile(solved, s0, s1, run.Length);
         var (first, last) = EndsOf(segment);
         return new SegmentProfile([NodeHeight(first), NodeHeight(last)], s0, s1, run.Length);
@@ -176,7 +176,7 @@ public sealed partial class TrackNetwork
         if (node.Held)
             return node.Y;
         foreach (var segment in node.Segments)
-            if (_solved.TryGetValue(segment.Id, out var solved) && solved.Length == GradeSolver.Intervals(segment.Part.Length) + 1)
+            if (_solved.TryGetValue(segment.Id, out var solved) && solved.Length == GradeRules.Track.Intervals(segment.Part.Length) + 1)
                 return EndsOf(segment).First == node ? solved[0] : solved[^1];
         return node.Y;
     }

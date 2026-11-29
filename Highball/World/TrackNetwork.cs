@@ -166,7 +166,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 if (!Directory.Exists(folder))
                     continue;
                 foreach (var file in Directory.EnumerateFiles(folder, "Tile_*.xml"))
-                    if (TileOfName(Path.GetFileNameWithoutExtension(file)) is { } tile)
+                    if (TileFiles.TileOfName(Path.GetFileNameWithoutExtension(file)) is { } tile)
                         files[tile] = file;
             }
 
@@ -258,15 +258,6 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     private bool IsLoaded(Tile tile) =>
         _loadedTiles.Contains(tile) || (!_files.ContainsKey(tile) && !_junctionFiles.ContainsKey(tile) && !_signalFiles.ContainsKey(tile) &&
                                      !_objectFiles.ContainsKey(tile));
-
-    private static Tile? TileOfName(string name)
-    {
-        var parts = name.Split('_');
-        return parts.Length == 3 && parts[0] == "Tile" &&
-               int.TryParse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var i) &&
-               int.TryParse(parts[2], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var j)
-            ? new Tile(i, j) : null;
-    }
 
     /// The region a tile's track is filed in: the one its middle's in, or the nearest.
     private string RegionOf(Tile tile)
@@ -368,7 +359,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
     }
 
-    /// A tile let go: its junctions, its segments, and any node left with none.
+    /// A tile let go: its junctions, its segments (and their grades), and any node left with none.
     private void LetGo(Tile tile)
     {
         if (_tileJunctions.TryGetValue(tile, out var junctions))
@@ -387,6 +378,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             foreach (var segment in segments.ToList())
             {
                 Detach(segment);
+                _solved.Remove(segment.Id);
                 foreach (var end in (ReadOnlySpan<TrackNode>)[segment.From, segment.To])
                     if (end.Segments.Count == 0)
                         _nodes.Remove(end.Id);

@@ -23,6 +23,16 @@ public static class TileFiles
     /// Cells a side of a tile's land cover (8 m each).
     public const int CoverCells = 256;
 
+    /// A tile from its name (Tile_{column}_{row}, as NameOf makes it); null if it isn't one.
+    public static Tile? TileOfName(string name)
+    {
+        var parts = name.Split('_');
+        return parts.Length == 3 && parts[0] == "Tile" &&
+               int.TryParse(parts[1], System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var i) &&
+               int.TryParse(parts[2], System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var j)
+            ? new Tile(i, j) : null;
+    }
+
     public static string RouteFolder => Path.Combine(RailWerkz.Core.IO.ContentPath.SourceRoot, "Route", "NorthAmerica");
     public static string TilesFolder => Path.Combine(RouteFolder, "Tiles");
 
@@ -140,6 +150,7 @@ public static class TileFiles
         // (What the terrain and the guides read as tiles stream in, worked out once here: the coarse heights, and the guides draped.)
         var (min, max) = WriteCoarse(Path.Combine(part, "Coarse.bin"), heights, detail);
         TrackGuides.Write(Path.Combine(part, "Guides.bin"), TrackGuides.Bake(trackWays, (x, z) => HeightIn(heights, detail, x, z)));
+        TrackGuides.Write(Path.Combine(part, "RoadGuides.bin"), TrackGuides.Bake(roadWays, (x, z) => HeightIn(heights, detail, x, z), true));
 
         WriteWays(Path.Combine(part, "Track.bin"), trackWays);
         WriteWays(Path.Combine(part, "Roads.bin"), roadWays);

@@ -201,13 +201,6 @@ public static class Crossings
     /// The least sine of the angle a road crosses a track at that's laid out as it is (a sharper crossing's taken as this).
     private const double LeastSine = 0.35;
 
-    /// A road's width from its OpenStreetMap kind (the Tiles window's: highways, major roads, collectors, local streets, service
-    /// roads), metres.
-    public static double WidthOf(int kind) => kind switch { 0 => 14.6, 1 => 13.4, 2 => 8.6, 3 => 7.3, _ => 5.2 };
-
-    /// The lanes a road of a width has (two, or four on a wide one).
-    public static int LanesOf(double width) => width >= 12.0 ? 4 : 2;
-
     /// Smootherstep: level at both ends.
     public static double Ease(double u)
     {

@@ -37,11 +37,11 @@ public sealed partial class EditorScreen : Screen
     private bool _osmLayer = true, _showLayers;
 
     /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
-    private enum Tool { Look, Track, Signalling, Roads, Lineside, Buildings, Cover, Terrain, Tiles }
+    private enum Tool { Look, Track, Signalling, Roads, Signage, Lineside, Buildings, Cover, Terrain, Tiles }
     private Tool _tool = Tool.Look;
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
-    private bool _trackGuides = true;
+    private bool _trackGuides = true, _roadGuides = true;
     private bool _regionsLayer;
     private float _regionsOpacity = 1f;
 
@@ -86,6 +86,7 @@ public sealed partial class EditorScreen : Screen
         UseEditor(true);
         _regions = Regions.Load(TileFiles.RouteFolder);
         OpenTrack();
+        OpenRoads();
         _downloaded = TileFiles.Downloaded();
         _drawOrder = null;
         (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
@@ -193,6 +194,7 @@ public sealed partial class EditorScreen : Screen
             case Tool.Roads: DrawRoadsWindow(); break;
             case Tool.Lineside: DrawLinesideWindow(); break;
             case Tool.Buildings: DrawBuildingsWindow(); break;
+            case Tool.Signage: DrawSignageWindow(); break;
             case Tool.Cover: DrawCoverWindow(); break;
             case Tool.Terrain: DrawTerrainWindow(); break;
         }
@@ -239,6 +241,7 @@ public sealed partial class EditorScreen : Screen
         if (ImGui.BeginMenu("View"))
         {
             ImGui.MenuItem("Track guides", "", ref _trackGuides);
+            ImGui.MenuItem("Road guides", "", ref _roadGuides);
             ImGui.MenuItem("Track circuits", "", ref _showCircuits);
             ImGui.MenuItem("Legend", "", ref _showLegend);
             ImGui.MenuItem("Compass", "", ref _showCompass);
@@ -304,7 +307,7 @@ public sealed partial class EditorScreen : Screen
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Roads");
         foreach (var (tool, name, icon) in (ReadOnlySpan<(Tool, string, Action<ImDrawListPtr, float2, float2, Rgba>)>)
-                 [(Tool.Lineside, "Lights & Utility", LinesideIcon), (Tool.Buildings, "Buildings", BuildingsIcon), (Tool.Cover, "Cover", CoverIcon),
+                 [(Tool.Signage, "Signage", SignageIcon), (Tool.Lineside, "Lights & Utility", LinesideIcon), (Tool.Buildings, "Buildings", BuildingsIcon), (Tool.Cover, "Cover", CoverIcon),
                   (Tool.Terrain, "Terrain", TerrainIcon)])
         {
             if (RailButton($"##{name}", _tool == tool, icon))
@@ -409,6 +412,19 @@ public sealed partial class EditorScreen : Screen
         foreach (var x in (ReadOnlySpan<float>)[min.X + w * 0.17f, cx - w * 0.16f, cx + w * 0.16f, max.X - w * 0.17f])
             list.AddCircleFilled(new float2(x, arm - h * 0.06f), w * 0.055f, color);
         list.AddLine(new float2(cx - w * 0.1f, max.Y), new float2(cx + w * 0.1f, max.Y), color, line);
+    }
+
+    /// Signage: a road sign, a diamond on a post.
+    private static void SignageIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    {
+        var (w, h) = (max.X - min.X, max.Y - min.Y);
+        var cx = min.X + w * 0.5f;
+        var line = S(1.5f);
+        var (top, middle, low) = (min.Y + h * 0.04f, min.Y + h * 0.3f, min.Y + h * 0.56f);
+        var half = w * 0.3f;
+        list.AddQuad(new float2(cx, top), new float2(cx + half, middle), new float2(cx, low), new float2(cx - half, middle), color, line);
+        list.AddLine(new float2(cx, low), new float2(cx, max.Y), color, line);
+        list.AddLine(new float2(cx - w * 0.12f, max.Y), new float2(cx + w * 0.12f, max.Y), color, line);
     }
 
     /// Buildings: a house front, its roof a gable over its walls, a door in the middle.
@@ -815,7 +831,7 @@ public sealed partial class EditorScreen : Screen
             ImGui.PopStyleVar();
             ImGui.EndDisabled();
             if (_railwayLayer && _railwayStyle == 0)
-                RailwayLegend(width);
+                RailwayLegend();
 
             ImGui.Dummy(new float2(0f, S(6f)));
             ImGui.Separator();
@@ -983,7 +999,7 @@ public sealed partial class EditorScreen : Screen
 
     /// The Infrastructure style's key, for the track kept in the route: a sample of each kind (on a light chip, as the style's drawn over a
     /// light map) and its name, in two columns.
-    private static void RailwayLegend(float width)
+    private static void RailwayLegend()
     {
         ImGui.Dummy(new float2(0f, S(2f)));
         if (!ImGui.BeginTable("##railwaylegend", 2, ImGuiTableFlags.SizingStretchSame))
@@ -1162,9 +1178,9 @@ public sealed partial class EditorScreen : Screen
             _railway[_railwayStyle].BeginFrame();
         draw.PushClipRect(min, max, true);
         if (_osmLayer)
-            DrawMap(draw, _osm, _osmOpacity, min, size);
+            DrawMap(draw, _osm, _osmOpacity, size);
         if (_railwayLayer)
-            DrawMap(draw, _railway[_railwayStyle], _railwayOpacity, min, size);
+            DrawMap(draw, _railway[_railwayStyle], _railwayOpacity, size);
         if (_regionsLayer)
             DrawRegions(draw);
         draw.PopClipRect();
@@ -1177,7 +1193,7 @@ public sealed partial class EditorScreen : Screen
 
     /// A map's tiles of the whole-number zoom just under the view's, drawn as big as the fraction over it makes them, at an opacity; one
     /// not in yet stands in for by the part of the closest bigger tile that's in.
-    private void DrawMap(ImDrawListPtr draw, MapTiles map, float opacity, float2 origin, float2 size)
+    private void DrawMap(ImDrawListPtr draw, MapTiles map, float opacity, float2 size)
     {
         var z = Math.Clamp((int)Math.Floor(_zoom), 0, MapTiles.MaxZoom);
         var scale = MapScale;

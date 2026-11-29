@@ -3,6 +3,8 @@ using Highball.World;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Settings;
 using RailWerkz.UI;
+using RailWerkz.Vulkan;
+using Highball.App;
 using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
@@ -74,10 +76,142 @@ public sealed partial class EditorScreen
 
     /// Whether it's the Lights & Utility tool that's on; or either object tool (it, or Buildings).
     private bool OnLineside => _tool == Tool.Lineside;
-    private bool ObjectTool => _tool is Tool.Lineside or Tool.Buildings;
+    private bool ObjectTool => _tool is Tool.Lineside or Tool.Buildings or Tool.Signage;
+    private bool OnSignage => _tool == Tool.Signage;
 
     /// Whether an object's one the tool that's on works with (lights and poles, or buildings).
-    private bool OfTool(RouteObject routeObject) => OnLineside ? routeObject.Kind is ObjectKind.Light or ObjectKind.Pole : routeObject.Kind == ObjectKind.Structure;
+    private bool OfTool(RouteObject routeObject) => OnLineside ? routeObject.Kind is ObjectKind.Light or ObjectKind.Pole
+        : OnSignage ? routeObject.Kind == ObjectKind.Sign : routeObject.Kind == ObjectKind.Structure;
+
+    /// Signage: the sign pack's signs (SignMeshes.Names), and the one picked; where they go (Roadside: beside the road nearest, in line
+    /// with it, facing the traffic coming on that side; Free: anywhere, facing the camera) and how far past the road's edge (metres:
+    /// 6 ft, as the MUTCD has it); the pack's sheet for the picked sign's face, shown.
+    private enum SignAt { Roadside, Free }
+    private string? _signModel;
+    private SignAt _signAt = SignAt.Roadside;
+    private float _signOffset = 1.8f;
+    private (Texture2D Texture, ImTextureRef Ref)? _signSheet;
+    private bool _signSheetRead;
+
+    /// How far a road has to be from the pointer for a sign to go beside it (metres); each OpenStreetMap road kind's half width (metres:
+    /// Highways, Major roads, Collectors, Local streets, Service roads).
+    private const double SignRoadReach = 40.0;
+    private static readonly double[] RoadHalfWidths = [7.3, 5.5, 4.0, 3.65, 2.5];
+
+    /// The Signage window: Place or Edit; placing, where they go (and how far past the road's edge), the sign, and its face.
+    private void DrawSignageWindow()
+    {
+        var width = S(340f);
+        if (!BeginToolWindow("Signage", width))
+            return;
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        var names = SignMeshes.Names;
+        _signModel ??= names.FirstOrDefault();
+        _objectsPlace = PlaceEditRow("signage", _objectsPlace, width);
+        if (_objectsPlace)
+        {
+            Section("Placement");
+            var half = new float2((width - S(8f)) * 0.5f, 0f);
+            if (Segment("Roadside##signat", _signAt == SignAt.Roadside, half, Accent))
+                _signAt = SignAt.Roadside;
+            ImGui.SameLine();
+            if (Segment("Free##signat", _signAt == SignAt.Free, half, Accent))
+                _signAt = SignAt.Free;
+            if (_signAt == SignAt.Roadside)
+                Slider("##signoffset", "Past the road's edge", ref _signOffset, 0.3f, 6f, width, "", true, v => Units.Length(v));
+            ModelList("Sign", "##signmodel", names, ref _signModel, width);
+            SignPreview(width);
+        }
+
+        ImGui.PopStyleVar(2);
+        ImGui.End();
+    }
+
+    /// The picked sign's face, from the pack's sheet, as wide as the window (and no taller than it's wide).
+    private void SignPreview(float width)
+    {
+        if (!_signSheetRead)
+        {
+            _signSheetRead = true;
+            try
+            {
+                if (SignMeshes.Sheet is { } bytes)
+                {
+                    using var decoded = Brutal.StbApi.Stb.LoadFromMemory(bytes, 4);
+                    var texture = Texture2D.FromPixels(decoded.Width, decoded.Height, decoded.AsSpan(), true, false, srgb: true, name: "signage.preview");
+                    _signSheet = (texture, Game.Instance.AddTexture(texture));
+                }
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException)
+            {
+                RailWerkz.Core.Logging.Log.Warn($"Signage: {e.Message}");
+            }
+        }
+
+        if (_signSheet is not { } sheet || _signModel is null || SignMeshes.FaceOf(_signModel) is not { } face)
+            return;
+        var (w, h) = ((face.Max.X - face.Min.X) * sheet.Texture.Width, (face.Max.Y - face.Min.Y) * sheet.Texture.Height);
+        var shown = h > w ? new float2(width * w / h, width) : new float2(width, width * h / w);
+        var min = ImGui.GetCursorScreenPos() + new float2((width - shown.X) * 0.5f, 0f);
+        ImGui.Dummy(new float2(width, shown.Y));
+        ImGui.GetWindowDrawList().AddImage(sheet.Ref, min, min + shown, face.Min, face.Max, Rgba.White);
+    }
+
+    /// A way as a unit vector (north where it's nothing).
+    private static (double X, double Z) Unit((double X, double Z) v)
+    {
+        var length = Math.Sqrt(v.X * v.X + v.Z * v.Z);
+        return length > 1e-9 ? (v.X / length, v.Z / length) : (0.0, -1.0);
+    }
+
+    /// Where a sign goes beside the road nearest a place (the route's metres): the laid crossings' roads and the OpenStreetMap roads of
+    /// the tiles round it, within SignRoadReach; on the place's side of it, so far past its edge, facing the traffic that keeps to that
+    /// side (coming toward it). Null with no road near.
+    private (double X, double Z, double Heading)? Roadside((double X, double Z) p, TerrainSource source)
+    {
+        (double Distance, (double X, double Z) At, (double X, double Z) Way, double Half)? best = null;
+        void Consider((double X, double Z) a, (double X, double Z) b, double half)
+        {
+            var (dx, dz) = (b.X - a.X, b.Z - a.Z);
+            var l2 = dx * dx + dz * dz;
+            if (l2 < 1e-6)
+                return;
+            var t = Math.Clamp(((p.X - a.X) * dx + (p.Z - a.Z) * dz) / l2, 0.0, 1.0);
+            var at = (a.X + dx * t, a.Z + dz * t);
+            var distance = Math.Sqrt((p.X - at.Item1) * (p.X - at.Item1) + (p.Z - at.Item2) * (p.Z - at.Item2));
+            if (distance > SignRoadReach || best is { } held && held.Distance <= distance)
+                return;
+            var length = Math.Sqrt(l2);
+            best = (distance, at, (dx / length, dz / length), half);
+        }
+
+        foreach (var layout in CrossingLayouts(source))
+            for (var s = layout.RoadFrom; s < layout.RoadTo; s += 2.0)
+                Consider(layout.Point(s, 0.0), layout.Point(Math.Min(s + 2.0, layout.RoadTo), 0.0), layout.HalfWidth);
+        var tile = Tiles.Under(p);
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
+            {
+                var round = new Tile(tile.I + di, tile.J + dj);
+                var (x0, z0) = (round.I * Tiles.Size, -round.J * Tiles.Size);
+                foreach (var way in RoadWaysOf(round))
+                    for (var k = 0; k + 3 < way.Points.Length; k += 2)
+                        Consider((x0 + way.Points[k], z0 - way.Points[k + 1]), (x0 + way.Points[k + 2], z0 - way.Points[k + 3]),
+                            RoadHalfWidths[Math.Clamp(way.Kind, 0, RoadHalfWidths.Length - 1)]);
+            }
+
+        if (best is not { } road)
+            return null;
+        // (Its right, looking along it: x east, z south.)
+        var right = (X: -road.Way.Z, Z: road.Way.X);
+        var onRight = (p.X - road.At.X) * right.X + (p.Z - road.At.Z) * right.Z >= 0.0;
+        var side = onRight ? 1.0 : -1.0;
+        var out_ = road.Half + _signOffset;
+        var facing = onRight ? (X: -road.Way.X, Z: -road.Way.Z) : road.Way;
+        var heading = TrackNetwork.BearingOf(facing);
+        return (road.At.X + right.X * side * out_, road.At.Z + right.Z * side * out_, heading);
+    }
 
     /// The models in Content/Meshes (Lights, Utility) read, the first time a window wanting them is open: light_… and pole_…,
     /// by name.
@@ -278,7 +412,27 @@ public sealed partial class EditorScreen
         var source = _terrain!.Source;
         var p = ToRoute(source, ground.X, ground.Z);
         var clicked = ImGui.IsMouseClicked(ImGuiMouseButton.Left);
-        // (Anywhere: a structure, or a light or pole set free.)
+        // (A sign beside the road nearest, in line with it.)
+        if (OnSignage && _signAt == SignAt.Roadside)
+        {
+            if (Roadside(p, source) is not { } spot)
+                return;
+            _structureGhost = (spot.X, spot.Z);
+            if (clicked && _signModel is { } sign)
+            {
+                var (wx, wz) = FromRoute(source, (spot.X, spot.Z));
+                BeginChange();
+                _selectedObject = _network.PlaceObject(new RouteObject
+                {
+                    Kind = ObjectKind.Sign, Model = sign, X = spot.X, Y = source.HeightAt(wx, wz), Z = spot.Z, Heading = spot.Heading,
+                });
+                EndChange();
+            }
+
+            return;
+        }
+
+        // (Anywhere: a structure, a sign (facing the camera), or a light or pole set free.)
         if (!OnLineside || _linesideAt == LinesideAt.Free)
         {
             var structure = !OnLineside;
@@ -286,13 +440,15 @@ public sealed partial class EditorScreen
                 _structureGhost = p;
             else
                 _freeLinesideGhost = p;
-            if (clicked && (structure ? _structureModel : _linesideModel) is { } model)
+            if (clicked && (OnSignage ? _signModel : structure ? _structureModel : _linesideModel) is { } model)
             {
+                var camera = ToRoute(source, _camera.X, _camera.Z);
+                var heading = OnSignage ? TrackNetwork.BearingOf(Unit((camera.X - p.X, camera.Z - p.Z))) : 0.0;
                 BeginChange();
                 _selectedObject = _network.PlaceObject(new RouteObject
                 {
-                    Kind = structure ? ObjectKind.Structure : IsLight(model) ? ObjectKind.Light : ObjectKind.Pole, Model = model,
-                    X = p.X, Y = HeightAt(source)(p.X, p.Z), Z = p.Z,
+                    Kind = OnSignage ? ObjectKind.Sign : structure ? ObjectKind.Structure : IsLight(model) ? ObjectKind.Light : ObjectKind.Pole, Model = model,
+                    X = p.X, Y = OnSignage ? source.HeightAt(ground.X, ground.Z) : HeightAt(source)(p.X, p.Z), Z = p.Z, Heading = heading,
                 });
                 EndChange();
             }
@@ -487,7 +643,7 @@ public sealed partial class EditorScreen
 
         if (_wireFrom is not { } fromId || !_network.Objects.TryGetValue(fromId, out var from))
             return;
-        Lineside(draw, source, (from.X, from.Z), Accent, origin, size);
+        Lineside(draw, source, (from.X, from.Z), true, origin, size);
         if (Project(WireTop(source, from), origin, size) is not { } start)
             return;
         float2? end = _wireTo is { } to ? Project(WireTop(source, to), origin, size)
@@ -572,39 +728,34 @@ public sealed partial class EditorScreen
         foreach (var listed in _visibleObjects.Where(OfTool))
         {
             var o = ReferenceEquals(listed, _gizmoFrom) && _gizmoTo is { } dragged ? dragged : listed;
-            var color = ReferenceEquals(listed, selected) ? Accent : Rgba.Hex(0xD8DADF);
-            // (A building with a model of its own drawn in the world, picked by its ring; a stand-in, by its footprint.)
+            var picked = ReferenceEquals(listed, selected);
+            // (Each picked by its ring, blue, white selected; a stand-in building's footprint round it too.)
             if (o.Kind == ObjectKind.Structure && !_buildingModels.Contains(o.Model))
-                Footprint(draw, source, (o.X, o.Z), o.Heading, color, origin, size);
-            else
-                Lineside(draw, source, (o.X, o.Z), color, origin, size);
+                Footprint(draw, source, (o.X, o.Z), o.Heading, picked ? Rgba.White : NodeColor, origin, size);
+            Lineside(draw, source, (o.X, o.Z), picked, origin, size);
         }
 
-        var faint = Rgba.White.WithAlpha(0.7f);
+        var faint = NodeColor.WithAlpha(0.6f);
         foreach (var (at, _, _) in _linesideGhost)
-            Lineside(draw, source, at, faint, origin, size);
+            Lineside(draw, source, at, false, origin, size, 0.6f);
         if (_freeLinesideGhost is { } free)
-            Lineside(draw, source, free, faint, origin, size);
+            Lineside(draw, source, free, false, origin, size, 0.6f);
 
         if (_structureGhost is { } here)
         {
-            if (_structureModel is { } picked && _buildingModels.Contains(picked))
-                Lineside(draw, source, here, faint, origin, size);
-            else
+            if (!OnSignage && !(_structureModel is { } model && _buildingModels.Contains(model)))
                 Footprint(draw, source, here, 0.0, faint, origin, size);
+            Lineside(draw, source, here, false, origin, size, 0.6f);
         }
         DrawWiring(draw, source, origin, size);
         DrawObjectGizmo(draw, source, origin, size);
     }
 
-    /// A light or pole's foot: a dot in a ring on the ground (its model's drawn in the world), to pick it by.
-    private void Lineside(ImDrawListPtr draw, TerrainSource source, (double X, double Z) at, Rgba color, float2 origin, float2 size)
+    /// An object's foot: a dot in a ring on the ground (RingDot: blue, white picked; its model's drawn in the world), to pick it by.
+    private void Lineside(ImDrawListPtr draw, TerrainSource source, (double X, double Z) at, bool picked, float2 origin, float2 size, float alpha = 1f)
     {
-        if (Project(Ground(source, at), origin, size) is not { } foot)
-            return;
-        draw.AddCircle(foot, S(9f), Rgba.Hex(0x101114, 0.6f), 0, S(4f));
-        draw.AddCircle(foot, S(9f), color, 0, S(2f));
-        draw.AddCircleFilled(foot, S(3f), color);
+        if (Project(Ground(source, at), origin, size) is { } foot)
+            RingDot(draw, foot, picked, true, alpha);
     }
 
     /// A structure's footprint, turned clockwise from north (its front the long side to the south of it unturned), with a tick on its

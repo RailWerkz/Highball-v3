@@ -363,10 +363,7 @@ public sealed partial class EditorScreen
             foreach (var signal in _visibleSignals)
                 if (MastOf(signal) is { } mast && Project(Lifted(source, mast.At, FootLift(mast.OnBridge) + (mast.OnBridge ? 0.0 : 0.3)), origin, size) is { } foot)
                 {
-                    var color = ReferenceEquals(signal, selected) ? Accent : Rgba.Hex(0xD8DADF);
-                    draw.AddCircle(foot, S(9f), Rgba.Hex(0x101114, 0.6f), 0, S(4f));
-                    draw.AddCircle(foot, S(9f), color, 0, S(2f));
-                    draw.AddCircleFilled(foot, S(3f), color);
+                    RingDot(draw, foot, ReferenceEquals(signal, selected));
                 }
 
         if (_tool == Tool.Signalling && _signalPage == SignalPage.Signals && _signalGhost is { } ghost && MastOf(ghost) is { } at)

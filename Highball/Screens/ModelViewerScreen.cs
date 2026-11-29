@@ -111,7 +111,6 @@ public sealed class ModelViewerScreen : Screen
             var listHeight = MathF.Max(size.Y * 0.55f, S(200f));
             if (ImGui.BeginChild("##models", new float2(0f, listHeight)))
             {
-                var root = Path.Combine(ContentPath.SourceRoot, "Meshes");
                 foreach (var (folder, models) in _folders)
                 {
                     if (!ImGui.CollapsingHeader($"{folder}  ({models.Length})##{folder}"))

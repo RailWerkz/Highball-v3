@@ -4,7 +4,7 @@ using System.Xml.Linq;
 
 namespace Highball.World;
 
-public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing }
+public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, Bridge }
 
 /// A thing placed on the route that isn't track: a light, a structure, a pole. Where it stands (the route's metres, x east, z south;
 /// y the ground's height there), the way it faces (degrees clockwise from north), and its model (at its true size). A light or a pole
@@ -14,7 +14,8 @@ public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing }
 /// the signals on it say so (TrackSignal.Bridge). A grade crossing (Crossings) stands where its road's middle crosses the track,
 /// facing the way its road runs: its road Width wide, running on Approach past the tracks each side (or, an Island, only its surface
 /// over the tracks), its panels' Surface, what warns of it (its masts' parts, a Cantilever over its road and its parts), and its masts
-/// on the left of each way in (Swap) rather than the right.
+/// on the left of each way in (Swap) rather than the right. A road sign (Sign) stands where it was put, facing the way it's set. A track
+/// bridge's ends as set by hand (Bridge): one at X, Z, the other at End, both on the track it carries (TrackNetwork.BridgesOf).
 public sealed record RouteObject
 {
     public int Id { get; init; }
@@ -38,16 +39,24 @@ public sealed record RouteObject
     public double Span { get; init; }
     public int Leg { get; init; }
 
-    /// A grade crossing's road: how wide (metres), how far it runs on past the tracks each side (metres), whether it's only its surface
-    /// over the tracks (an island: no road on either side), what its road's made of (Crossings.Roads), its panels (Crossings.Surfaces);
+    /// A track bridge's other end (the route's metres; its first at X, Z), and its piers as set by hand: each a share of the way from its
+    /// nearer end along its run to its further (none: a single span); null, set evenly (TrackNetwork.BridgeGroup).
+    public double EndX { get; init; }
+    public double EndZ { get; init; }
+    public double[]? Piers { get; init; }
+
+    /// A grade crossing's road: its preset (RoadSection: how wide it is, its lanes and paint), how far it runs on past the tracks each
+    /// side (metres), whether it's only its surface over the tracks (an island: no road on either side), what its road's made of
+    /// (Crossings.Roads), its panels (Crossings.Surfaces);
     /// its masts' parts (a crossbuck, a gate, and
     /// flashers facing as Crossings.FacingKinds say, "None" none: no parts, no masts); whether it has a cantilever over its road, and its
     /// parts (a crossbuck, the flashers on its pole and on its arm, each facing as Crossings.FacingKinds say); and whether its masts
     /// stand on the left of each way in.
-    public double Width { get; init; }
+    public double Width => RoadSection.Of(Preset).Width;
     public double Approach { get; init; }
     public bool Island { get; init; }
     public string RoadSurface { get; init; } = "";
+    public RoadType Preset { get; init; } = RoadType.Collector;
     public string Surface { get; init; } = "";
     public bool MastCrossbuck { get; init; }
     public bool MastGate { get; init; }
@@ -70,8 +79,11 @@ public sealed record RouteObject
 ///   <Objects Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
 ///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Offset="5.00" Wires="2" />
 ///     <Object Id="2" Kind="Structure" Model="Station" Position="…" Heading="180.0" />
+///     <Object Id="5" Kind="Sign" Model="Stop Sign" Position="…" Heading="90.0" />   (a road sign: SignMeshes' pack, by name)
+///     <Object Id="6" Kind="Bridge" Model="bridge" Position="…" Heading="0.0" End="1834600.000 512400.000" Piers="0.3300 0.6700" />
+///                                                                             (a bridge's ends and piers, set by hand)
 ///     <Object Id="3" Kind="SignalBridge" Model="bridge" Position="…" Heading="74.0" Span="18.40" />
-///     <Object Id="4" Kind="Crossing" Model="crossing" Position="…" Heading="12.0" Width="7.30" Approach="30.48" Surface="Concrete" MastCrossbuck="true" MastGate="true" Flashers="Facing" Cantilever="false" />
+///     <Object Id="4" Kind="Crossing" Model="crossing" Position="…" Heading="12.0" Approach="30.48" Preset="Collector" Surface="Concrete" MastCrossbuck="true" MastGate="true" Flashers="Facing" Cantilever="false" />
 ///   </Objects>
 public sealed partial class TrackNetwork
 {
@@ -284,6 +296,7 @@ public sealed partial class TrackNetwork
         {
             var p = ((string)e.Attribute("Position")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
             var (mast, cantilever) = CrossingPartsOf(e);
+            var end = ((string?)e.Attribute("End"))?.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
             objects.Add(new RouteObject
             {
                 Id = (int)e.Attribute("Id")!,
@@ -296,10 +309,14 @@ public sealed partial class TrackNetwork
                 Wires = ((string?)e.Attribute("Wires") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => int.Parse(v, c)).ToArray(),
                 Span = (double?)e.Attribute("Span") ?? 0.0,
                 Leg = (int?)e.Attribute("Leg") ?? 0,
-                Width = (double?)e.Attribute("Width") ?? 0.0,
+                EndX = end?[0] ?? 0.0,
+                EndZ = end is null ? 0.0 : -end[1],
+                Piers = (string?)e.Attribute("Piers") is { } piers ? [.. piers.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))] : null,
                 Approach = (double?)e.Attribute("Approach") ?? 0.0,
                 Island = (bool?)e.Attribute("Island") ?? false,
                 RoadSurface = (string?)e.Attribute("Road") ?? "",
+                Preset = Enum.TryParse<RoadType>((string?)e.Attribute("Preset"), out var preset) ? preset
+                    : RoadSection.CrossableNear((double?)e.Attribute("Width") ?? 7.3),
                 Surface = (string?)e.Attribute("Surface") ?? "",
                 MastCrossbuck = mast.Crossbuck,
                 MastGate = mast.Gate,
@@ -361,11 +378,18 @@ public sealed partial class TrackNetwork
                 text.Append(c, $" Leg=\"{o.Leg}\"");
             if (o.Wires.Length > 0)
                 text.Append(c, $" Wires=\"{string.Join(' ', o.Wires)}\"");
+            if (o.Kind == ObjectKind.Bridge)
+            {
+                text.Append(c, $" End=\"{o.EndX:0.000} {-o.EndZ:0.000}\"");
+                if (o.Piers is { } piers)
+                    text.Append(c, $" Piers=\"{string.Join(' ', piers.Select(p => p.ToString("0.0000", c)))}\"");
+            }
             if (o.Kind == ObjectKind.Crossing)
             {
-                text.Append(c, $" Width=\"{o.Width:0.00}\" Approach=\"{o.Approach:0.00}\"");
+                text.Append(c, $" Approach=\"{o.Approach:0.00}\"");
                 if (o.Island)
                     text.Append(" Island=\"true\"");
+                text.Append($" Preset=\"{o.Preset}\"");
                 if (o.RoadSurface is not ("" or "Asphalt"))
                     text.Append($" Road=\"{System.Security.SecurityElement.Escape(o.RoadSurface)}\"");
                 text.Append($" Surface=\"{System.Security.SecurityElement.Escape(o.Surface)}\"");

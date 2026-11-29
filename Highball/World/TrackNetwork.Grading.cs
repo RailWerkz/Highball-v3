@@ -1,11 +1,18 @@
 using System.Globalization;
 using System.Text;
+using System.Xml.Linq;
 
 namespace Highball.World;
 
 /// The track's grade as the grading worker works it out (GradeSolver): each segment's heights at its stations, by its id, taken in as
-/// each window's solved (TakeGrades) and saved with its tile (Grades/{tile}.txt beside its track file: a line for each segment graded,
-/// its id and its heights), read with its track. A window's track (GradeWindowAt) is taken on the main thread for the worker.
+/// each window's solved (TakeGrades) and saved with its tile, read with its track and let go with it:
+///
+///   <Grades Tile="Tile_+0500_+0217">
+///     <Segment Id="12" Heights="225.410 225.388 225.360 …" />     (its heights at its stations, from its part's From)
+///   </Grades>
+///
+/// in Grades/{tile}.xml beside its track file. A window's track (GradeWindowAt) is taken on the main thread for the worker, from the
+/// tiles read in (it reads none itself: what's streamed is what's graded).
 public sealed partial class TrackNetwork
 {
     private const string GradeFolderName = "Grades";
@@ -20,7 +27,7 @@ public sealed partial class TrackNetwork
     private const double GradeChanged = 0.003;
 
     /// The track in a window of tiles round one, for the grading worker: every segment filed in the tiles round it (its inner tiles)
-    /// and those in the tiles past them within GradeSolver.Margin of them, each with its stations, the ground under the trackbed at
+    /// and those in the tiles past them within GradeSolver.Margin of them (of those read in), each with its stations, the ground under the trackbed at
     /// them (groundAt: the route's metres), and its heights as graded now; the nodes at their ends; and the diamonds where they cross.
     public GradeWindow GradeWindowAt(Tile centre, Func<double, double, double> groundAt)
     {
@@ -40,7 +47,6 @@ public sealed partial class TrackNetwork
             for (var di = -2; di <= 2; di++)
             {
                 var tile = new Tile(centre.I + di, centre.J + dj);
-                EnsureLoaded(tile);
                 if (!_tileSegments.TryGetValue(tile, out var filed))
                     continue;
                 var inner = Math.Abs(di) <= 1 && Math.Abs(dj) <= 1;
@@ -49,7 +55,7 @@ public sealed partial class TrackNetwork
                     var part = segment.Part;
                     if (!inner && Math.Min(Outside(part.From), Math.Min(Outside(part.At(0.5)), Outside(part.To))) > GradeSolver.Margin)
                         continue;
-                    var n = GradeSolver.Intervals(part.Length);
+                    var n = GradeRules.Track.Intervals(part.Length);
                     var points = new (double X, double Z)[n + 1];
                     var ground = new double[n + 1];
                     for (var k = 0; k <= n; k++)
@@ -70,7 +76,7 @@ public sealed partial class TrackNetwork
 
         var diamonds = _junctions.Values.Where(j => j.Kind == JunctionKind.Diamond && j.Crossing.Length == 2 && ids.Contains(j.Crossing[0]) && ids.Contains(j.Crossing[1]))
             .Select(j => new GradeWindow.Diamond(j.Crossing[0], j.Crossing[1], j.At)).ToArray();
-        return new GradeWindow(centre, Version, [.. segments], nodes, diamonds);
+        return new GradeWindow(centre, Version, [.. segments], nodes, diamonds, GradeRules.Track);
     }
 
     /// A window's grading taken in: each segment still there (the same part) given its heights where they've changed; the tiles whose
@@ -82,7 +88,7 @@ public sealed partial class TrackNetwork
         foreach (var (id, heights) in solved)
         {
             if (!_segments.TryGetValue(id, out var segment) || !ReferenceEquals(segment.Part, parts[id]) ||
-                heights.Length != GradeSolver.Intervals(segment.Part.Length) + 1)
+                heights.Length != GradeRules.Track.Intervals(segment.Part.Length) + 1)
                 continue;
             if (_solved.TryGetValue(id, out var had) && had.Length == heights.Length && !heights.Where((h, k) => Math.Abs(h - had[k]) > GradeChanged).Any())
                 continue;
@@ -98,12 +104,12 @@ public sealed partial class TrackNetwork
         return changed;
     }
 
-    /// Where a tile's grades are saved: Grades/{tile}.txt beside its track file.
-    private string GradeFileOf(Tile tile) => Path.ChangeExtension(FileOf(tile, GradeFolderName), ".txt");
+    /// Where a tile's grades are saved: Grades/{tile}.xml beside its track file.
+    private string GradeFileOf(Tile tile) => FileOf(tile, GradeFolderName);
 
     /// The grades file beside a track file.
     private static string GradeFileBeside(string trackFile) =>
-        Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(trackFile)!)!, GradeFolderName, Path.GetFileNameWithoutExtension(trackFile) + ".txt");
+        Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(trackFile)!)!, GradeFolderName, Path.GetFileName(trackFile));
 
     /// A tile's grades written again, in the background: every segment filed in it that's been graded.
     private void SaveGrades(Tile tile)
@@ -112,16 +118,12 @@ public sealed partial class TrackNetwork
             return;
         var c = CultureInfo.InvariantCulture;
         var text = new StringBuilder();
+        text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
+        text.Append(c, $"<Grades Tile=\"{TileFiles.NameOf(tile)}\">\r\n");
         foreach (var segment in filed.OrderBy(s => s.Id))
-        {
-            if (!_solved.TryGetValue(segment.Id, out var heights))
-                continue;
-            text.Append(c, $"{segment.Id}");
-            foreach (var h in heights)
-                text.Append(c, $" {h:0.000}");
-            text.Append("\r\n");
-        }
-
+            if (_solved.TryGetValue(segment.Id, out var heights))
+                text.Append(c, $"  <Segment Id=\"{segment.Id}\" Heights=\"{string.Join(' ', heights.Select(h => h.ToString("0.000", c)))}\" />\r\n");
+        text.Append("</Grades>\r\n");
         Write(GradeFileOf(tile), text.ToString());
     }
 
@@ -134,14 +136,10 @@ public sealed partial class TrackNetwork
         try
         {
             var c = CultureInfo.InvariantCulture;
-            foreach (var line in File.ReadLines(file))
-            {
-                var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (fields.Length >= 3)
-                    grades[int.Parse(fields[0], c)] = [.. fields.Skip(1).Select(f => double.Parse(f, c))];
-            }
+            foreach (var e in XDocument.Load(file).Root!.Elements("Segment"))
+                grades[(int)e.Attribute("Id")!] = [.. ((string)e.Attribute("Heights")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))];
         }
-        catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException or System.Xml.XmlException or NullReferenceException)
         {
             grades.Clear();
         }

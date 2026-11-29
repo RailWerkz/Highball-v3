@@ -31,7 +31,7 @@ public sealed partial class EditorScreen
         if (max.X - min.X < 1f || max.Y - min.Y < 1f)
             return;
         draw.PushClipRect(min, max, true);
-        DrawScaleBar(draw, min, max);
+        DrawScaleBar(draw, max);
         if (_showCompass)
             DrawCompass(draw, min, max);
         if (_world3D)
@@ -79,7 +79,7 @@ public sealed partial class EditorScreen
 
     /// The scale bar: a line with ends, a round distance long (feet or miles, metres or kilometres, as the Units setting has it), as
     /// near as it can be to ScaleBarLength pixels without passing it, with its length over it; in the viewport's bottom-right corner.
-    private void DrawScaleBar(ImDrawListPtr draw, float2 min, float2 max)
+    private void DrawScaleBar(ImDrawListPtr draw, float2 max)
     {
         const float ScaleBarLength = 160f;
         if (_metresPerPixel is not { } perPixel || perPixel <= 0.0 || double.IsNaN(perPixel))

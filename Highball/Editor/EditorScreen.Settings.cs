@@ -73,6 +73,18 @@ public sealed partial class EditorScreen
                 (s.PlantTextures, _settingsChanged) = (plantSizes[k], true);
         }
 
+        ImGui.TextColored(TextDim.Float4, "Signage textures");
+        var signSizes = World.SignMeshes.TextureSizes;
+        var signCell = new float2((width - S(8f) * (signSizes.Length - 1)) / signSizes.Length, 0f);
+        for (var k = 0; k < signSizes.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{World.GroundTextures.SizeName(signSizes[k])}##settingssigntextures", s.SignageTextures == signSizes[k], signCell, Accent) &&
+                s.SignageTextures != signSizes[k])
+                (s.SignageTextures, _settingsChanged) = (signSizes[k], true);
+        }
+
         ImGui.TextColored(TextDim.Float4, "Solar textures");
         var solarSizes = World.Sky.SolarSizes;
         var solarCell = new float2((width - S(8f) * (solarSizes.Length - 1)) / solarSizes.Length, 0f);

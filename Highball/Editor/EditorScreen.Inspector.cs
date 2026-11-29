@@ -192,7 +192,7 @@ public sealed partial class EditorScreen
         // (As it's graded; marked where it's steeper than the track's kept to, where the ground's too steep to grade gently.)
         var rise = _network.NodeHeight(b) - _network.NodeHeight(a);
         var grade = Math.Abs(rise) / Math.Max(length, 1e-6);
-        var steep = grade > GradeSolver.MaxGrade + 1e-4;
+        var steep = grade > GradeRules.Track.MaxGrade + 1e-4;
         Title($"{run[0].TrackType} track", $"{EndName(a)} to {EndName(b)}");
         Heading("Details");
         Rows("##track",

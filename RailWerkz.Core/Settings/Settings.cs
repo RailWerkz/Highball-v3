@@ -90,6 +90,8 @@ public sealed class Settings
     public int RoadTextures { get; set; } = 2048;
     /// The plants' textures, pixels a side: 1024 or 2048 (the Plant textures setting's 1K and 2K).
     public int PlantTextures { get; set; } = 1024;
+    /// The road signs' textures, pixels a side: 1024 or 2048 (the Signage textures setting's 1K and 2K).
+    public int SignageTextures { get; set; } = 1024;
     /// The sun's and moon's maps, pixels wide: 2048 or 8192 (the Solar textures setting's 2K and 8K).
     public int SolarTextures { get; set; } = 2048;
     /// How fine the clouds are: 0 Low, 1 Medium, 2 High, 3 Ultra (the Cloud quality setting).

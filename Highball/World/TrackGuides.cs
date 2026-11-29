@@ -23,13 +23,18 @@ public struct GuideVertex(float3 position, float3 pattern)
 /// a tile's guides are read on the tile streamer's workers once its terrain's in, and let go with it; snapping looks only at the tiles
 /// round the point. The editor bakes a tile's again as its ground's shaped or track's laid over them (Cut, Replace): draped on the
 /// ground as it now is, gone where track's been laid on them.
-public sealed class TrackGuides : IDisposable
+/// The roads' guides are the same (a TrackGuides of their own: RoadGuides.bin, baked from Roads.bin, roads), each road kind its own look.
+public sealed class TrackGuides(string fileName = "Guides.bin") : IDisposable
 {
     /// How far apart the ribbon's draped points are at most, metres.
     private const float Step = 4f;
 
-    /// Each look's half width, metres: main, branch, service, disused (guide.frag's kinds).
-    private static readonly float[] HalfWidths = [1f, 1f, 0.7f, 0.7f];
+    /// Each look's half width, metres: main, branch, service, disused (guide.frag's kinds); then the roads': highways, major roads,
+    /// collectors, local streets, service roads.
+    private static readonly float[] HalfWidths = [1f, 1f, 0.7f, 0.7f, 3f, 2.4f, 2f, 1.6f, 1.1f];
+
+    /// The first of the roads' looks (a road's kind added).
+    private const int RoadLook = 4;
 
     /// Which look each of the Tiles window's track kinds takes: main lines, branch lines, industrial, yards, sidings, disused.
     private static readonly int[] LookOf = [0, 1, 2, 2, 2, 3];
@@ -77,7 +82,7 @@ public sealed class TrackGuides : IDisposable
                 if (_guides.ContainsKey(id))
                     continue;
                 _guides[id] = new Guide { Origin = new float3((float)(id.I * Tiles.Size), 0f, (float)(-id.J * Tiles.Size)) };
-                var path = Path.Combine(TileFiles.FolderOf(source.Route(id)), "Guides.bin");
+                var path = Path.Combine(TileFiles.FolderOf(source.Route(id)), fileName);
                 var tile = id;
                 source.Streamer.Enqueue(source.Route(tile), Band, () =>
                 {
@@ -87,7 +92,7 @@ public sealed class TrackGuides : IDisposable
                     }
                     catch (Exception e)
                     {
-                        RailWerkz.Core.Logging.Log.Warn($"Track guides {TileFiles.NameOf(source.Route(tile))}: {e.Message}");
+                        RailWerkz.Core.Logging.Log.Warn($"Guides {fileName} {TileFiles.NameOf(source.Route(tile))}: {e.Message}");
                         _read.Enqueue((tile, null));
                     }
                 });
@@ -183,7 +188,7 @@ public sealed class TrackGuides : IDisposable
 
     /// A tile's ribbons from its ways (metres from its south-west corner, y north), draped on its heights (heightAt: metres from its
     /// south-west corner, x east, z south).
-    public static Baked Bake(List<TileWay> ways, Func<float, float, float> heightAt)
+    public static Baked Bake(List<TileWay> ways, Func<float, float, float> heightAt, bool roads = false)
     {
         var vertices = new List<GuideVertex>();
         var indices = new List<uint>();
@@ -191,7 +196,7 @@ public sealed class TrackGuides : IDisposable
         var (low, high) = (float.MaxValue, float.MinValue);
         foreach (var way in ways)
         {
-            var look = LookOf[Math.Min(way.Kind, (byte)(LookOf.Length - 1))];
+            var look = roads ? RoadLook + Math.Min(way.Kind, (byte)(HalfWidths.Length - 1 - RoadLook)) : LookOf[Math.Min(way.Kind, (byte)(LookOf.Length - 1))];
             var half = HalfWidths[look];
             var points = way.Points;
 

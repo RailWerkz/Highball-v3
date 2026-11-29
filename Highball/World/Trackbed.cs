@@ -43,9 +43,10 @@ public static class Trackbed
     /// A segment's shape and its grade (TrackNetwork.ProfileOf): the formation's height along it. Where turnouts or diamonds lay their
     /// own track over it, the stretches clipped (Clips), its ballast let down where their beds are instead (Ballast: shares of the way
     /// along); where it's a turnout's reverse route, the straight route it keeps to the height of (Follows: a crossover's track two,
-    /// one from each end); and through a diamond, the level it keeps to (Levels).
+    /// one from each end); through a diamond, the level it keeps to (Levels); and the stretches a bridge carries it over (Bridged: shares
+    /// of the way along), where the ground's left as it is.
     public readonly record struct Piece(TrackPart Part, SegmentProfile Profile, Clip[]? Clips = null, (double From, double To)[]? Ballast = null,
-        TurnoutFollow[]? Follows = null, Level[]? Levels = null)
+        TurnoutFollow[]? Follows = null, Level[]? Levels = null, (double From, double To)[]? Bridged = null)
     {
         /// The formation's height a share t of the way along its part: its own grade's; or, where it's a turnout's reverse route, the
         /// straight route's beside it through the turnout (both lie in one plane there), and through a diamond, the diamond's level,
@@ -159,7 +160,7 @@ public static class Trackbed
                     var t = part.NearestShare(p);
                     var (px, pz) = part.At(t);
                     var d = Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz));
-                    if (d > Reach)
+                    if (d > Reach || piece.Bridged is { } bridged && bridged.Any(b => t > b.From && t < b.To))
                         continue;
                     ref var s = ref grid.At(sx, sz, null);
                     if (s.On == 0 || d < s.Distance)

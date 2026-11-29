@@ -33,7 +33,7 @@ public sealed partial class EditorScreen
     private float _crossingApproach = (float)Crossings.DefaultApproach;
 
     /// A selected crossing's road width, approach and heading as their sliders are being dragged (put in when they're let go).
-    private float _crossingWidthEdit, _crossingApproachEdit, _crossingHeadingEdit;
+    private float _crossingApproachEdit, _crossingHeadingEdit;
 
     /// Where an OpenStreetMap road crosses laid track: the place, the way the road runs (bearing), its kind (the Tiles window's).
     private sealed record RoadSpot(double X, double Z, double Heading, int Kind);
@@ -41,6 +41,23 @@ public sealed partial class EditorScreen
     /// Each tile's OpenStreetMap roads (read once), and the places they cross its track (worked out again when the track changes).
     private readonly Dictionary<Tile, List<TileWay>> _roadWays = [];
     private readonly Dictionary<Tile, (int Version, List<RoadSpot> Spots)> _roadSpots = [];
+
+    /// The terrain's held tiles' version when the road caches were last let go of what's gone.
+    private int _roadCachesOf = -1;
+
+    /// Once the terrain's held tiles have changed: the OpenStreetMap roads and the rings where they cross track of tiles no longer held
+    /// let go, as the tiles are.
+    private void PruneRoadCaches(TerrainSource source)
+    {
+        if (_roadCachesOf == source.TilesVersion)
+            return;
+        _roadCachesOf = source.TilesVersion;
+        bool Gone(Tile tile) => !source.TilesHeld.ContainsKey(new Tile(tile.I - source.Origin.I, tile.J - source.Origin.J));
+        foreach (var tile in _roadWays.Keys.Where(Gone).ToList())
+            _roadWays.Remove(tile);
+        foreach (var tile in _roadSpots.Keys.Where(Gone).ToList())
+            _roadSpots.Remove(tile);
+    }
 
     /// The ring under the pointer, if one is; the place on the track under it (and the way the track runs there), if it's near one;
     /// where a drag started on the track, if one has.
@@ -68,9 +85,6 @@ public sealed partial class EditorScreen
     /// existing crossing hides one (metres); how far a press has to be dragged to set the road's way (metres).
     private const double SpotReach = 3000.0, SpotHidden = 15.0, DragLeast = 2.0;
     private const float SpotPixels = 14f;
-
-    /// A road laid by hand's width: a local street's.
-    private const double HandWidth = 7.3;
 
     private bool OnRoads => _tool == Tool.Roads;
 
@@ -188,6 +202,20 @@ public sealed partial class EditorScreen
             return;
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        var half = new float2((width - S(8f)) * 0.5f, 0f);
+        if (Segment("Roads##roadspage", _roadsPage == RoadsPage.Roads, half, Accent))
+            _roadsPage = RoadsPage.Roads;
+        ImGui.SameLine();
+        if (Segment("Crossings##roadspage", _roadsPage == RoadsPage.Crossings, half, Accent))
+            _roadsPage = RoadsPage.Crossings;
+        if (_roadsPage == RoadsPage.Roads)
+        {
+            DrawRoadsPage(width);
+            ImGui.PopStyleVar(2);
+            ImGui.End();
+            return;
+        }
+
         Section("Crossings");
         _roadsPlace = PlaceEditRow("roads", _roadsPlace, width);
         if (_roadsPlace)
@@ -295,6 +323,12 @@ public sealed partial class EditorScreen
         }
 
         Section("Road");
+        var names = RoadSection.Crossable.Select(t => RoadSection.Of(t).Name).ToArray();
+        string? preset = RoadSection.Of(c.Preset).Name;
+        ModelList("Preset", $"##{id}preset", names, ref preset, width);
+        var picked = RoadSection.Crossable[Math.Max(0, Array.IndexOf(names, preset))];
+        if (picked != c.Preset)
+            changed(c with { Preset = picked });
         var road = c.RoadSurface is "" ? Crossings.Roads[0].Name : c.RoadSurface;
         if (Choice("Surface", $"##{id}road", [.. Crossings.Roads.Select(r => r.Name)], ref road, width))
             changed(c with { RoadSurface = road });
@@ -321,11 +355,7 @@ public sealed partial class EditorScreen
         }
 
         if (!ImGui.IsAnyItemActive())
-            (_crossingWidthEdit, _crossingApproachEdit, _crossingHeadingEdit) = ((float)crossing.Width, (float)crossing.Approach, (float)(crossing.Heading % 180.0));
-        Slider("##crossingwidth", "Width", ref _crossingWidthEdit, 3f, 20f, width, "", true, v => Units.Length(v));
-        if (ImGui.IsItemDeactivated())
-            ChangeCrossing(crossing, crossing with { Width = _crossingWidthEdit });
-        ImGui.Dummy(new float2(0f, S(2f)));
+            (_crossingApproachEdit, _crossingHeadingEdit) = ((float)crossing.Approach, (float)(crossing.Heading % 180.0));
         if (!crossing.Island)
         {
             Slider("##crossingapproachedit", "Past the tracks", ref _crossingApproachEdit, (float)Crossings.MinApproach, (float)Crossings.MaxApproach, width, "", true,
@@ -339,11 +369,14 @@ public sealed partial class EditorScreen
             ChangeCrossing(crossing, crossing with { Heading = _crossingHeadingEdit });
     }
 
-    /// A crossing changed, as one change to undo; it stays selected.
+    /// A crossing changed, as one change to undo, the roads at its ends following it (FollowCrossing); it stays selected.
     private void ChangeCrossing(RouteObject was, RouteObject now)
     {
+        var before = _terrain is { } laid ? CrossingLayouts(laid.Source).FirstOrDefault(l => l.Crossing.Id == was.Id) : null;
         BeginChange();
         _network.Replace(was, now);
+        if (_terrain is { } terrain && before is not null && LayCrossing(now, terrain.Source).Layout is { } after)
+            FollowCrossing(terrain.Source, before, after);
         EndChange();
         _selectedObject = now;
     }
@@ -388,61 +421,72 @@ public sealed partial class EditorScreen
                 var length = Math.Sqrt(dx * dx + dz * dz);
                 if (length < 1e-3)
                     continue;
-                var middle = ((a.X + b.X) * 0.5, (a.Z + b.Z) * 0.5);
-                foreach (var segment in segments)
+                foreach (var u in TrackCrossings(v => (a.X + dx * v, a.Z + dz * v), length, segments))
                 {
-                    var part = segment.Part;
-                    if (part.DistanceTo(middle) > length * 0.5 + 4.0)
-                        continue;
-                    double Side(double u, out double distance)
-                    {
-                        var q = (a.X + dx * u, a.Z + dz * u);
-                        var t = part.NearestShare(q);
-                        var foot = part.At(t);
-                        distance = Math.Sqrt((q.Item1 - foot.X) * (q.Item1 - foot.X) + (q.Item2 - foot.Z) * (q.Item2 - foot.Z));
-                        var left = JunctionGeometry.LeftOf(part.DirectionAt(t));
-                        return (q.Item1 - foot.X) * left.X + (q.Item2 - foot.Z) * left.Z;
-                    }
-
-                    var steps = Math.Max(1, (int)Math.Ceiling(length / 2.0));
-                    double? last = null;
-                    for (var s = 0; s <= steps; s++)
-                    {
-                        var u = s / (double)steps;
-                        var side = Side(u, out var distance);
-                        if (distance > 4.0)
-                        {
-                            last = null;
-                            continue;
-                        }
-
-                        if (last is { } before && Math.Sign(before) != Math.Sign(side) && side != 0.0)
-                        {
-                            var (lo, hi) = ((s - 1) / (double)steps, u);
-                            for (var n = 0; n < 24; n++)
-                            {
-                                var mid = (lo + hi) * 0.5;
-                                if (Math.Sign(Side(mid, out _)) == Math.Sign(before))
-                                    lo = mid;
-                                else
-                                    hi = mid;
-                            }
-
-                            var found = (lo + hi) * 0.5;
-                            Side(found, out var off);
-                            var at = (X: a.X + dx * found, Z: a.Z + dz * found);
-                            if (off < 0.3 && !spots.Any(o => Math.Abs(o.X - at.X) + Math.Abs(o.Z - at.Z) < 3.0))
-                                spots.Add(new RoadSpot(at.X, at.Z, TrackNetwork.BearingOf((dx / length, dz / length)), way.Kind));
-                        }
-
-                        last = side;
-                    }
+                    var at = (X: a.X + dx * u, Z: a.Z + dz * u);
+                    if (!spots.Any(o => Math.Abs(o.X - at.X) + Math.Abs(o.Z - at.Z) < 3.0))
+                        spots.Add(new RoadSpot(at.X, at.Z, TrackNetwork.BearingOf((dx / length, dz / length)), way.Kind));
                 }
             }
         }
 
         _roadSpots[tile] = (_network.Version, spots);
         return spots;
+    }
+
+    /// Where a line (at: a place a share of the way along it, so long) crosses any of the segments given: walked along in steps of 2 m, a
+    /// crossing wherever it changes sides of one within 4 m of it, found exactly between (bisected), each as its share of the way along.
+    private static List<double> TrackCrossings(Func<double, (double X, double Z)> at, double length, IEnumerable<TrackSegment> segments)
+    {
+        var found = new List<double>();
+        var steps = Math.Max(1, (int)Math.Ceiling(length / 2.0));
+        foreach (var segment in segments)
+        {
+            var part = segment.Part;
+            double Side(double u, out double distance)
+            {
+                var q = at(u);
+                var t = part.NearestShare(q);
+                var foot = part.At(t);
+                distance = Math.Sqrt((q.X - foot.X) * (q.X - foot.X) + (q.Z - foot.Z) * (q.Z - foot.Z));
+                var left = JunctionGeometry.LeftOf(part.DirectionAt(t));
+                return (q.X - foot.X) * left.X + (q.Z - foot.Z) * left.Z;
+            }
+
+            double? last = null;
+            for (var s = 0; s <= steps; s++)
+            {
+                var u = s / (double)steps;
+                var side = Side(u, out var distance);
+                if (distance > 4.0)
+                {
+                    last = null;
+                    continue;
+                }
+
+                if (last is { } before && Math.Sign(before) != Math.Sign(side) && side != 0.0)
+                {
+                    var (lo, hi) = ((s - 1) / (double)steps, u);
+                    for (var n = 0; n < 24; n++)
+                    {
+                        var mid = (lo + hi) * 0.5;
+                        if (Math.Sign(Side(mid, out _)) == Math.Sign(before))
+                            lo = mid;
+                        else
+                            hi = mid;
+                    }
+
+                    var crossed = (lo + hi) * 0.5;
+                    Side(crossed, out var off);
+                    if (off < 0.3)
+                        found.Add(crossed);
+                }
+
+                last = side;
+            }
+        }
+
+        return found;
     }
 
     /// The rings to show: where roads cross track within SpotReach of the camera, but where a crossing already is.
@@ -462,20 +506,24 @@ public sealed partial class EditorScreen
     }
 
     /// A crossing put down, as one change, selected.
-    private void PlaceCrossing(TerrainSource source, (double X, double Z) at, double heading, double width)
+    private void PlaceCrossing(TerrainSource source, (double X, double Z) at, double heading, RoadType preset)
     {
         BeginChange();
-        _selectedObject = _network.PlaceObject(new RouteObject
-        {
-            Kind = ObjectKind.Crossing, Model = "crossing", X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z, Heading = heading % 360.0,
-            Width = width, Approach = _crossingApproach, Island = _crossingKind.Island, RoadSurface = _crossingKind.RoadSurface,
-            Surface = _crossingKind.Surface,
-            MastCrossbuck = _crossingKind.MastCrossbuck, MastGate = _crossingKind.MastGate, Flashers = _crossingKind.Flashers,
-            Cantilever = _crossingKind.Cantilever, CantileverCrossbuck = _crossingKind.CantileverCrossbuck, PoleFlashers = _crossingKind.PoleFlashers,
-            ArmFlashers = _crossingKind.ArmFlashers, Swap = _crossingKind.Swap,
-        });
+        _selectedObject = _network.PlaceObject(NewCrossing(source, at, heading, preset, _crossingKind.RoadSurface, _crossingApproach));
         EndChange();
     }
+
+    /// A crossing as the Crossings page would place it (its parts as set there), at a place, its road running a way (a bearing), of a
+    /// preset and surface, so far past the tracks.
+    private RouteObject NewCrossing(TerrainSource source, (double X, double Z) at, double heading, RoadType preset, string surface, double approach) => new()
+    {
+        Kind = ObjectKind.Crossing, Model = "crossing", X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z, Heading = heading % 360.0,
+        Preset = preset, Approach = approach, Island = _crossingKind.Island, RoadSurface = surface,
+        Surface = _crossingKind.Surface,
+        MastCrossbuck = _crossingKind.MastCrossbuck, MastGate = _crossingKind.MastGate, Flashers = _crossingKind.Flashers,
+        Cantilever = _crossingKind.Cantilever, CantileverCrossbuck = _crossingKind.CantileverCrossbuck, PoleFlashers = _crossingKind.PoleFlashers,
+        ArmFlashers = _crossingKind.ArmFlashers, Swap = _crossingKind.Swap,
+    };
 
     /// The crossing whose ring is under the pointer, if one's within reach on screen.
     private RouteObject? CrossingUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size) =>
@@ -498,6 +546,12 @@ public sealed partial class EditorScreen
         }
 
         var source = terrain.Source;
+        if (OnRoadsPage)
+        {
+            RoadToolInput(over, source);
+            return;
+        }
+
         var (origin, size) = (_viewport.Min, _viewport.Max - _viewport.Min);
         var io = ImGui.GetIO();
         var mouse = io.MousePos;
@@ -548,7 +602,7 @@ public sealed partial class EditorScreen
                     heading = TrackNetwork.BearingOf((dx / length, dz / length));
             }
 
-            PlaceCrossing(source, drag.At, heading, HandWidth);
+            PlaceCrossing(source, drag.At, heading, _crossingKind.Preset);
             return;
         }
 
@@ -560,7 +614,7 @@ public sealed partial class EditorScreen
         if (_spotHovered is { } spot)
         {
             if (clicked)
-                PlaceCrossing(source, (spot.X, spot.Z), spot.Heading, Crossings.WidthOf(spot.Kind));
+                PlaceCrossing(source, (spot.X, spot.Z), spot.Heading, RoadSection.CrossableFor(RoadSection.FromOsm(spot.Kind)));
             return;
         }
 
@@ -591,7 +645,7 @@ public sealed partial class EditorScreen
 
         if (_roadsPlace)
             foreach (var spot in SpotsShown(source))
-                Ring((spot.X, spot.Z), ReferenceEquals(spot, _spotHovered), false);
+                Ring((spot.X, spot.Z), false, ReferenceEquals(spot, _spotHovered));
         var selected = CrossingKept() ? _selectedObject : null;
         foreach (var o in _network.Objects.Values)
             if (o.Kind == ObjectKind.Crossing)

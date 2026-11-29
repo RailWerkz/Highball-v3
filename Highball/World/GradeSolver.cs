@@ -1,12 +1,13 @@
 namespace Highball.World;
 
-/// The track in a window of the route as the grading worker takes it (TrackNetwork.GradeWindowAt, on the main thread): every segment
-/// in the window's inner tiles, and those in its margin (within GradeSolver.Margin of them), each as its stations (a point every
-/// Spacing or less along its part, from its part's From; the first and last at its nodes), the ground under the trackbed at each, the
-/// heights it's graded at now (its solved ones, or its nodes' joined straight), and whether those are solved; the nodes at their ends;
-/// and the diamonds where two of them cross.
+/// The track in a window of the route as the grading worker takes it (TrackNetwork.GradeWindowAt, on the main thread), or a road's round
+/// a change (RoadNetwork.Regrade): every segment in the window's inner tiles, and those in its margin (within GradeSolver.Margin of them),
+/// each as its stations (a point every Rules.Spacing or less along its part, from its part's From; the first and last at its nodes), the ground under the trackbed at each, the
+/// heights it's graded at now (its solved ones, or its nodes' joined straight), and whether those are solved (the ground NaN where it's
+/// not in yet); the nodes at their ends;
+/// the diamonds where two of them cross; and how it's graded (Rules).
 public sealed record GradeWindow(Tile Centre, int NetworkVersion, GradeWindow.Segment[] Segments, Dictionary<int, GradeWindow.Node> Nodes,
-    GradeWindow.Diamond[] Diamonds)
+    GradeWindow.Diamond[] Diamonds, GradeRules Rules)
 {
     public sealed record Segment(int Id, TrackPart Part, bool Inner, bool Leg, int From, int To, (double X, double Z)[] Points, double[] Ground,
         double[] Now, bool Solved);
@@ -14,6 +15,21 @@ public sealed record GradeWindow(Tile Centre, int NetworkVersion, GradeWindow.Se
     public readonly record struct Node(double Y, bool Placed, bool Held);
 
     public readonly record struct Diamond(int A, int B, (double X, double Z) At);
+}
+
+/// How a kind of way's graded (GradeSolver): its stations' spacing at most (metres); how stiffly it bends (the fourth power of the length
+/// over which it follows the ground); the steepest it climbs (rising a metre in so many); how far below it the ground has to be for it to
+/// carry straight across (a gap; never, for a road); and whether way beside way is kept level with it.
+public sealed record GradeRules(double Spacing, double Bend, double MaxGrade, double GapDrop, bool Beside)
+{
+    /// Track: long vertical curves (about 150 m), 1.5% at most, gaps bridged or banked, tracks side by side level.
+    public static readonly GradeRules Track = new(20.0, 5e8, 0.015, 3.0, true);
+
+    /// Roads: shorter vertical curves (about 60 m), 8% at most, following the ground over dips, each road on its own.
+    public static readonly GradeRules Roads = new(10.0, 1.3e7, 0.08, double.PositiveInfinity, false);
+
+    /// How many stations a part of so long has between its ends (one at least).
+    public int Intervals(double length) => Math.Max(1, (int)Math.Ceiling(length / Spacing - 1e-9));
 }
 
 /// The grade worked out for a window of track at once (Solve, on the grading worker): a height at every station of every segment in
@@ -24,42 +40,38 @@ public sealed record GradeWindow(Tile Centre, int NetworkVersion, GradeWindow.Se
 ///     nodes' heights (as laid: the ground there, or track's beside), and exactly to held nodes' (set by hand);
 ///   - its tracks' coming apart where they have to meet: through a turnout its reverse route at its straight route's height, at a
 ///     diamond the two tracks at one height; and, more lightly, track beside track (within Beside, near level now) level with it;
-///   - its steepness past MaxGrade (after a first solve, those stretches held back to it, and solved again).
+///   - its steepness past its rules' MaxGrade (after a first solve, those stretches held back to it, and solved again);
+/// and over a gap (after a first solve, the ground well below the line) the ground's pull nearly let go, so it carries straight over.
+/// As the window's rules have it (GradeRules: track's, or a road's).
 /// Every node one height for every track through it, so they all meet. The margin's track is solved with the rest so the inner tiles
 /// see past their edges, held near its own solved heights where it has them; only the inner tiles' heights are kept. Solved by
 /// conjugate gradients from the heights there now, so a change near little else takes few steps.
 public static class GradeSolver
 {
-    /// How far apart a segment's stations are at most (metres).
-    public const double Spacing = 20.0;
-
     /// How far past a window's inner tiles its margin reaches (metres).
     public const double Margin = 1000.0;
 
-    /// The steepest the track's graded (rising or falling a metre in so many): 1.5%.
-    public const double MaxGrade = 0.015;
+    /// The share of the ground's pull it keeps over a gap.
+    private const double GapShare = 0.05;
 
     /// How far to the side track runs beside a station for the two to be kept level (metres: a yard's or double track's spacing, and a
     /// little), and how near level they have to be now (metres: further apart, it's a flyover or a line climbing past, kept apart);
     /// how near a turnout's reverse route has to be to track to be held at its height (metres).
     public const double Beside = 7.5, BesideLevel = 1.5, TurnoutNear = 2.5;
 
-    /// The terms' weights, a metre of track each where they're along it: keeping to the ground; bending (the fourth power of the
-    /// length over which the ground's followed, ~150 m); a placed node, a held one; track beside track; a turnout's reverse route and a
-    /// diamond (each place); the margin held to its solved heights; steepness held back.
-    private const double GroundWeight = 1.0, BendWeight = 5e8, PlacedWeight = 10.0, HeldWeight = 1e8, BesideWeight = 5.0,
+    /// The terms' weights, a metre of track each where they're along it: keeping to the ground (its rules' Bend weighs its bending); a
+    /// placed node, a held one; track beside track; a turnout's reverse route and a diamond (each place); the margin held to its solved
+    /// heights; steepness held back.
+    private const double GroundWeight = 1.0, PlacedWeight = 10.0, HeldWeight = 1e8, BesideWeight = 5.0,
         TurnoutWeight = 1e4, DiamondWeight = 1e5, MarginWeight = 100.0, SteepWeight = 1e4;
 
     /// How far apart a turnout's reverse route is sampled to hold it to its straight route (metres).
     private const double TurnoutStep = 5.0;
 
-    /// How many stations a part of so long has between its ends (one at least).
-    public static int Intervals(double length) => Math.Max(1, (int)Math.Ceiling(length / Spacing - 1e-9));
-
     /// Every inner segment's heights, by its id, at its stations.
     public static Dictionary<int, double[]> Solve(GradeWindow window)
     {
-        var segments = window.Segments;
+        var (segments, rules) = (window.Segments, window.Rules);
         // (Each station's unknown: a node's one for every track through it; the rest each their own.)
         var nodeIndex = new Dictionary<int, int>();
         var index = new int[segments.Length][];
@@ -86,7 +98,7 @@ public static class GradeSolver
                     (start[u], seen[u]) = (segments[s].Now[k], true);
             }
 
-        var system = new Sparse(count);
+        var system = new Sparse(count, rules.Bend);
 
         // Along each segment: the ground, the margin held, and its bending.
         for (var s = 0; s < segments.Length; s++)
@@ -97,7 +109,9 @@ public static class GradeSolver
             for (var k = 0; k <= n; k++)
             {
                 var share = step * (k == 0 || k == n ? 0.5 : 1.0);
-                system.Fit(ix[k], seg.Ground[k], GroundWeight * share);
+                // (Ground not in yet (NaN) doesn't pull: what's round it holds it.)
+                if (!double.IsNaN(seg.Ground[k]))
+                    system.Fit(ix[k], seg.Ground[k], GroundWeight * share);
                 if (!seg.Inner && seg.Solved)
                     system.Fit(ix[k], seg.Now[k], MarginWeight * share);
             }
@@ -163,6 +177,8 @@ public static class GradeSolver
                 continue;
             }
 
+            if (!rules.Beside)
+                continue;
             var n = seg.Points.Length - 1;
             var step = seg.Part.Length / n;
             for (var k = 0; k <= n; k++)
@@ -194,8 +210,28 @@ public static class GradeSolver
             return [(index[s][k], 1.0 - f), (index[s][k + 1], f)];
         }
 
-        // Solved; then wherever it's steeper than MaxGrade, held back to it and solved again.
+        // Solved; then over a gap (the ground well below the line, GapDrop) the ground's pull taken down to GapShare of it and solved
+        // again, so the track carries across as a railway does, banked or bridged, not down into it; then wherever it's steeper than
+        // MaxGrade, held back to it and solved again.
         var heights = system.Solve(start);
+        var gap = false;
+        for (var s = 0; s < segments.Length; s++)
+        {
+            var (seg, ix) = (segments[s], index[s]);
+            var n = ix.Length - 1;
+            var step = seg.Part.Length / n;
+            // (Against the higher of this first solve and the heights it was last solved at, so once it's carried over a gap it stays
+            // so: windows round it can't take it down into the gap and back up again, over and over.)
+            for (var k = 0; k <= n; k++)
+                if (seg.Ground[k] < Math.Max(heights[ix[k]], seg.Solved ? seg.Now[k] : double.MinValue) - rules.GapDrop)
+                {
+                    system.Fit(ix[k], seg.Ground[k], -GroundWeight * step * (k == 0 || k == n ? 0.5 : 1.0) * (1.0 - GapShare));
+                    gap = true;
+                }
+        }
+
+        if (gap)
+            heights = system.Solve(heights);
         for (var round = 0; round < 3; round++)
         {
             var steep = false;
@@ -206,9 +242,9 @@ public static class GradeSolver
                 for (var k = 0; k + 1 < ix.Length; k++)
                 {
                     var rise = heights[ix[k + 1]] - heights[ix[k]];
-                    if (Math.Abs(rise) <= MaxGrade * step * 1.02)
+                    if (Math.Abs(rise) <= rules.MaxGrade * step * 1.02)
                         continue;
-                    system.Tie([(ix[k + 1], 1.0), (ix[k], -1.0)], [], SteepWeight / step, Math.Sign(rise) * MaxGrade * step);
+                    system.Tie([(ix[k + 1], 1.0), (ix[k], -1.0)], [], SteepWeight / step, Math.Sign(rise) * rules.MaxGrade * step);
                     steep = true;
                 }
             }
@@ -306,7 +342,7 @@ public static class GradeSolver
 
     /// The least-squares system: each term a weighted sum of unknowns held to a value, its normal equations gathered row by row; solved
     /// by conjugate gradients, preconditioned by its diagonal.
-    private sealed class Sparse(int count)
+    private sealed class Sparse(int count, double bendWeight)
     {
         private readonly Dictionary<int, double>[] _rows = [.. Enumerable.Range(0, count).Select(_ => new Dictionary<int, double>())];
         private readonly double[] _b = new double[count];
@@ -330,7 +366,7 @@ public static class GradeSolver
         {
             var span = (before + after) * 0.5;
             var (ca, cc) = (1.0 / (before * span), 1.0 / (after * span));
-            Term([(a, ca), (b, -(ca + cc)), (c, cc)], BendWeight * span, 0.0);
+            Term([(a, ca), (b, -(ca + cc)), (c, cc)], bendWeight * span, 0.0);
         }
 
         /// One weighted sum of unknowns held to another (plus a value).

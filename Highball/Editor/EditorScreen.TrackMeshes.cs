@@ -24,11 +24,44 @@ public sealed partial class EditorScreen
     /// The network's version the renderer's lights and poles were last set from.
     private int _objectsShown = -1;
 
+    /// The ground's version when the bridges waiting for it were last looked at again.
+    private int _bridgesGround = -1;
+
     /// The Wireframe window, and what it shows in wireframe.
     private bool _showWireframe, _wireTerrain, _wireTrack;
 
-    /// A segment as a piece of track: its shape and its grade.
-    private Trackbed.Piece PieceOf(TrackSegment segment) => new(segment.Part, _network.ProfileOf(segment));
+    /// A segment as a piece of track: its shape and its grade, and the stretches of it bridges carry.
+    private Trackbed.Piece PieceOf(TrackSegment segment) =>
+        new(segment.Part, _network.ProfileOf(segment), Bridged: _terrain is { } terrain ? _network.BridgedOf(segment, LoadedGroundAt(terrain.Source)) : null);
+
+    /// The bridges near a tile: those of the runs of the segments in it and the tiles round it, each once (BridgeMeshes builds those of
+    /// them filed in it).
+    private List<TrackBridge> BridgesNear(Tile tile, TerrainSource source)
+    {
+        var groundAt = LoadedGroundAt(source);
+        var found = new List<TrackBridge>();
+        var seen = new HashSet<(TrackSegment, double)>();
+        foreach (var segment in _network.SegmentsNear(tile))
+            foreach (var bridge in _network.BridgesOf(segment, groundAt))
+                if (seen.Add(bridge.Key))
+                    found.Add(bridge);
+        return found;
+    }
+
+    /// The ground under the trackbed at a place in the route's metres where it's in; nothing (NaN) where it isn't yet (so what's worked
+    /// out from it waits for it rather than taking a guess).
+    private static Func<double, double, double> LoadedGroundAt(TerrainSource source) => (x, z) =>
+    {
+        var (wx, wz) = FromRoute(source, (x, z));
+        return source.HasGround(wx, wz) ? source.GroundAt(wx, wz) : double.NaN;
+    };
+
+    /// The ground under the trackbed at a place in the route's metres.
+    private static Func<double, double, double> GroundAtRoute(TerrainSource source) => (x, z) =>
+    {
+        var (wx, wz) = FromRoute(source, (x, z));
+        return source.GroundAt(wx, wz);
+    };
 
     /// What the turnouts and diamonds over a segment lay in place of its own track, gathered from each before its piece is made
     /// (Trackbed.Piece: its stretches clipped, its ballast let down, the straights and levels it keeps to).
@@ -356,6 +389,7 @@ public sealed partial class EditorScreen
         {
             _objectsShown = HashCode.Combine(_network.Version, _network.GradeVersion);
             renderer.Objects.Set(_network.Objects.Values, _network.Spans());
+            renderer.Signage.Set(_network.Objects.Values);
             renderer.Signals.Set(SignalPlacements(), BridgePlacements());
         }
 
@@ -366,12 +400,28 @@ public sealed partial class EditorScreen
         foreach (var tile in renderer.Track.Tiles.Where(t => !segments.ContainsKey(t)).ToList())
         {
             renderer.Track.Remove(tile);
+            renderer.Bridges.Remove(tile);
             _meshLooked.Remove(tile);
         }
 
         if (_meshWork is not null || _meshDue.Count == 0)
             return;
         var (turnouts, diamonds, clipped) = JunctionTrack();
+        // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it; those found
+        // before their ground was in, again once more of it is.)
+        if (_terrain is { } terrain)
+        {
+            if (_bridgesGround != terrain.Source.GroundVersion)
+            {
+                _bridgesGround = terrain.Source.GroundVersion;
+                var source = terrain.Source;
+                if (_network.TakeBridgesWaiting(t => source.TilesHeld.ContainsKey(new Tile(t.I - source.Origin.I, t.J - source.Origin.J))) is { Count: > 0 } ready)
+                    TrackbedDue(ready);
+            }
+
+            foreach (var tile in _meshDue)
+                renderer.Bridges.Set(tile, BridgesNear(tile, terrain.Source), _network, GroundAtRoute(terrain.Source));
+        }
         var batch = _meshDue.Select(tile => (Tile: tile,
             Pieces: segments.TryGetValue(tile, out var set) ? set.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : PieceOf(s)).ToList() : [],
             Turnouts: turnouts.Where(t => t.Tile == tile).Select(t => t.Plan).ToList(),

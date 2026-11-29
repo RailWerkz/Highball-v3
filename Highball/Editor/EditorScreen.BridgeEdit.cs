@@ -1,0 +1,254 @@
+using Brutal.ImGuiApi;
+using Highball.World;
+using RailWerkz.UI;
+using static RailWerkz.UI.Style;
+
+namespace Highball.Editor;
+
+/// The Track tool's Edit page, for bridges (TrackNetwork.BridgesOf, Groups): a ring at the middle of each bridge's abutments (its ends)
+/// and of each pier, on its deck. A press on one picks it and drags it along the track: an end forward or back (no nearer the other than
+/// BridgeLeast), a pier between its neighbours; let go, the bridge is set so by hand (a Bridge object for each of its tracks, its ends
+/// and piers), as one change to undo. Picked, the Track window's Bridge section adds a pier (in the middle of its longest span), takes
+/// the picked one away, or lets the bridge go back to being found and its piers set evenly (Delete does the last two).
+public sealed partial class EditorScreen
+{
+    /// A part of a bridge: its first end, its far end, or a pier (by number).
+    private readonly record struct BridgePart(bool End, bool Far, int Pier)
+    {
+        public static BridgePart First => new(true, false, -1);
+        public static BridgePart Last => new(true, true, -1);
+        public static BridgePart PierOf(int k) => new(false, false, k);
+    }
+
+    /// The bridge picked (its Along bridge's run's first segment, and a place along that run within it: the picked part's), and its part;
+    /// the part being dragged, and how far along Along's run it's got.
+    private (TrackSegment Run, double At, BridgePart Part)? _bridgePicked;
+    private double? _bridgeDragAt;
+
+    /// The bridge picked, among those on screen.
+    private BridgeGroup? Picked(List<BridgeGroup> groups) => _bridgePicked is { } p
+        ? groups.Find(g => g.Along.Run[0].Segment == p.Run && p.At >= g.From - 1.0 && p.At <= g.To + 1.0)
+        : null;
+
+    /// How near each other a bridge's ends can be brought, and a pier to an end or another pier (metres).
+    private const double BridgeShortest = 15.0, PierRoom = 4.0;
+
+    /// The bridges of the track on screen, gathered into those carrying tracks side by side.
+    private List<BridgeGroup> BridgesInView(TerrainSource source)
+    {
+        var groundAt = LoadedGroundAt(source);
+        var bridges = new List<TrackBridge>();
+        var seen = new HashSet<(TrackSegment, double)>();
+        foreach (var segment in _visibleSegments)
+            foreach (var bridge in _network.BridgesOf(segment, groundAt))
+                if (seen.Add(bridge.Key))
+                    bridges.Add(bridge);
+        return TrackNetwork.Groups(bridges, _network);
+    }
+
+    /// Where along Along's run a part of a bridge is.
+    private static double AlongOf(BridgeGroup group, BridgePart part) =>
+        part.End ? (part.Far ? group.To : group.From) : group.From + (group.To - group.From) * group.Piers[part.Pier];
+
+    /// Where a part of a bridge's ring is: on its deck, between its outer tracks, so far along Along's run.
+    private (double X, double Y, double Z) RingOf(TerrainSource source, BridgeGroup group, double s)
+    {
+        var (at, way, height) = group.Along.Point(_network, s);
+        var left = JunctionGeometry.LeftOf(way);
+        var ground = Ground(source, (at.X + left.X * group.Middle, at.Z + left.Z * group.Middle));
+        return (ground.X, height, ground.Z);
+    }
+
+    /// Each part of the bridges on screen, with its group and where its ring is on screen.
+    private IEnumerable<(BridgeGroup Group, BridgePart Part, float2 At)> BridgeRings(TerrainSource source, List<BridgeGroup> groups, float2 origin, float2 size)
+    {
+        foreach (var group in groups)
+        {
+            var parts = new List<BridgePart> { BridgePart.First, BridgePart.Last };
+            parts.AddRange(Enumerable.Range(0, group.Piers.Length).Select(BridgePart.PierOf));
+            foreach (var part in parts)
+                if (Project(RingOf(source, group, AlongOf(group, part)), origin, size) is { } at)
+                    yield return (group, part, at);
+        }
+    }
+
+    /// Once a frame on the Edit page, before the track's own: a picked part dragged along, set once let go; Delete with one picked takes
+    /// a pier away or lets the bridge be found again; a press on a ring picks it and starts dragging it. Whether it took the input.
+    private bool BridgeEditInput(bool over, TerrainSource source, float2 origin, float2 size)
+    {
+        var io = ImGui.GetIO();
+        var groups = BridgesInView(source);
+        var picked = Picked(groups);
+        if (picked is null)
+            (_bridgePicked, _bridgeDragAt) = (null, null);
+
+        if (_bridgeDragAt is not null && picked is { } dragged && _bridgePicked is { } held)
+        {
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                if (Pick(io.MousePos, origin, size, source) is { } ground)
+                    _bridgeDragAt = Dragged(dragged, held.Part, dragged.Along.Nearest(ToRoute(source, ground.X, ground.Z)).S);
+                return true;
+            }
+
+            var s = _bridgeDragAt.Value;
+            _bridgeDragAt = null;
+            var part = held.Part;
+            _bridgePicked = (held.Run, s, part);
+            if (part.End)
+                SetBridge(dragged, part.Far ? dragged.From : s, part.Far ? s : dragged.To, dragged.Along.Piers);
+            else
+            {
+                var shares = dragged.Piers.ToArray();
+                shares[part.Pier] = (s - dragged.From) / (dragged.To - dragged.From);
+                SetBridge(dragged, dragged.From, dragged.To, [.. shares.Order()]);
+            }
+
+            return true;
+        }
+
+        if (picked is not null && !io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
+        {
+            if (_bridgePicked is { Part.End: false } pier)
+                DeletePier(picked, pier.Part.Pier);
+            else
+                ResetBridge(picked);
+            return true;
+        }
+
+        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            return false;
+        var hit = BridgeRings(source, groups, origin, size).Where(r => Distance(r.At, io.MousePos) < S(SpotPixels)).OrderBy(r => Distance(r.At, io.MousePos))
+            .Select(r => ((BridgeGroup, BridgePart)?)(r.Group, r.Part)).FirstOrDefault();
+        if (hit is not { } ring)
+        {
+            _bridgePicked = null;
+            return false;
+        }
+
+        ClearSelection();
+        _bridgeDragAt = AlongOf(ring.Item1, ring.Item2);
+        _bridgePicked = (ring.Item1.Along.Run[0].Segment, _bridgeDragAt.Value, ring.Item2);
+        return true;
+    }
+
+    /// Where a part of a bridge can be dragged to along Along's run: an end no nearer the other than BridgeShortest (and on its run), a
+    /// pier no nearer its neighbours than PierRoom.
+    private static double Dragged(BridgeGroup group, BridgePart part, double s)
+    {
+        var length = group.Along.Run.Max(r => Math.Max(r.S0, r.S1));
+        if (part.End)
+            return part.Far ? Math.Clamp(s, group.From + BridgeShortest, length) : Math.Clamp(s, 0.0, group.To - BridgeShortest);
+        var span = group.To - group.From;
+        var piers = group.Piers;
+        var low = group.From + (part.Pier > 0 ? piers[part.Pier - 1] * span : 0.0) + PierRoom;
+        var high = group.From + (part.Pier < piers.Length - 1 ? piers[part.Pier + 1] * span : span) - PierRoom;
+        return low < high ? Math.Clamp(s, low, high) : AlongOf(group, part);
+    }
+
+    /// A bridge set by hand, as one change to undo: for each of its tracks, its ends where the bridge's are (across from them on its own
+    /// run) and its piers (null: still set evenly), in a Bridge object (that track's, if it has one, changed).
+    private void SetBridge(BridgeGroup group, double from, double to, double[]? piers)
+    {
+        BeginChange();
+        foreach (var (member, offset) in group.Members.Zip(group.Offsets))
+        {
+            (double X, double Y, double Z) EndOf(double s)
+            {
+                var (at, way, _) = group.Along.Point(_network, s);
+                var left = JunctionGeometry.LeftOf(way);
+                var on = member.Nearest((at.X + left.X * offset, at.Z + left.Z * offset)).S;
+                var (point, _, height) = member.Point(_network, on);
+                return (point.X, height, point.Z);
+            }
+
+            var (a, b) = (EndOf(from), EndOf(to));
+            var set = new RouteObject { Kind = ObjectKind.Bridge, Model = "bridge", X = a.X, Y = a.Y, Z = a.Z, EndX = b.X, EndZ = b.Z, Piers = piers };
+            if (_network.BridgeObjectOf(member) is { } was)
+                _network.Replace(was, set with { Id = was.Id, Tile = Tiles.Under((set.X, set.Z)) });
+            else
+                _network.PlaceObject(set);
+        }
+
+        EndChange();
+        TrackbedDue(TilesOf(group));
+    }
+
+    /// The tiles a bridge's tracks run through: its ground and its meshes built again with it.
+    private static IEnumerable<Tile> TilesOf(BridgeGroup group) => group.Members.SelectMany(m => m.Run.Select(r => r.Segment.Tile)).Distinct();
+
+    /// A pier added in the middle of a bridge's longest span.
+    private void AddPier(BridgeGroup group)
+    {
+        double[] marks = [0.0, .. group.Piers, 1.0];
+        var widest = Enumerable.Range(0, marks.Length - 1).MaxBy(k => marks[k + 1] - marks[k]);
+        SetBridge(group, group.From, group.To, [.. group.Piers.Append((marks[widest] + marks[widest + 1]) * 0.5).Order()]);
+    }
+
+    /// A bridge's pier taken away.
+    private void DeletePier(BridgeGroup group, int pier)
+    {
+        SetBridge(group, group.From, group.To, [.. group.Piers.Where((_, k) => k != pier)]);
+        _bridgePicked = null;
+    }
+
+    /// A bridge let go back to being found (its Bridge objects taken away), as one change to undo.
+    private void ResetBridge(BridgeGroup group)
+    {
+        BeginChange();
+        foreach (var member in group.Members)
+            if (_network.BridgeObjectOf(member) is { } was)
+                _network.DeleteObject(was);
+        EndChange();
+        TrackbedDue(TilesOf(group));
+        _bridgePicked = null;
+    }
+
+    /// The Track window's Bridge section, with a bridge's part picked: add a pier, take the picked one away, or let it be found again.
+    private void BridgeSection(TerrainSource source, float width)
+    {
+        if (_bridgePicked is not { } held || Picked(BridgesInView(source)) is not { } group)
+            return;
+        Section("Bridge");
+        var half = new float2((width - S(8f)) * 0.5f, 0f);
+        if (Segment("Add pier##bridge", false, half, Accent))
+            AddPier(group);
+        ImGui.SameLine();
+        ImGui.BeginDisabled(held.Part.End);
+        if (Segment("Delete pier##bridge", false, half, Accent))
+            DeletePier(group, held.Part.Pier);
+        ImGui.EndDisabled();
+        ImGui.BeginDisabled(group.Members.All(m => _network.BridgeObjectOf(m) is null));
+        if (Segment("Reset to automatic##bridge", false, new float2(width, 0f), Accent))
+            ResetBridge(group);
+        ImGui.EndDisabled();
+    }
+
+    /// The bridges' rings on the Edit page (the picked one white); a part being dragged, where it's got to, and the bridge's deck from end
+    /// to end as it'd be.
+    private void DrawBridgeRings(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
+    {
+        var groups = BridgesInView(source);
+        foreach (var (group, part, at) in BridgeRings(source, groups, origin, size))
+        {
+            var mine = _bridgePicked is { } held && group == Picked(groups) && held.Part == part;
+            if (!mine || _bridgeDragAt is null)
+                RingDot(draw, at, mine, part.End);
+        }
+
+        if (_bridgeDragAt is not { } s || _bridgePicked is not { } dragged || Picked(groups) is not { } group2)
+            return;
+        var (from, to) = dragged.Part is { End: true, Far: false } ? (s, group2.To) : dragged.Part is { End: true, Far: true } ? (group2.From, s) : (group2.From, group2.To);
+        float2? last = null;
+        for (var k = 0; k <= 32; k++)
+        {
+            var p = Project(RingOf(source, group2, from + (to - from) * k / 32.0), origin, size);
+            if (p is { } q && last is { } l)
+                draw.AddLine(l, q, Rgba.White.WithAlpha(0.8f), S(2f));
+            last = p;
+        }
+
+        if (Project(RingOf(source, group2, s), origin, size) is { } ring)
+            RingDot(draw, ring, true, dragged.Part.End);
+    }
+}

@@ -4,11 +4,13 @@
 #include "shadows.glsl"
 
 // The track guides, as the Tiles window's Track legend draws each kind (EditorScreen.TrackSample): main and branch lines dark (near
-// black, grey) with white dashes down the middle; service track a lighter grey, thinner; disused a faint dash. Painted on the ground,
-// lit as it is.
+// black, grey) with white dashes down the middle; service track a lighter grey, thinner; disused a faint dash. The road guides: asphalt
+// grey with white edges, a dashed yellow middle on all but local streets and service roads (lighter, plain). Painted on the ground, lit
+// as it is.
 
 layout(location = 0) in vec3 vRelative;
-layout(location = 1) in vec3 vPattern; // along (metres), across (-1 to 1), look: 0 main, 1 branch, 2 service, 3 disused
+layout(location = 1) in vec3 vPattern; // along (metres), across (-1 to 1), look: 0 main, 1 branch, 2 service, 3 disused; roads 4 highway,
+                                       // 5 major, 6 collector, 7 local, 8 service
 layout(location = 0) out vec4 outColor;
 
 layout(push_constant) uniform Push
@@ -43,6 +45,14 @@ void main()
     }
     else if (look == 2)
         albedo = linear(vec3(0.667));
+    else if (look >= 4)
+    {
+        albedo = look >= 7 ? linear(vec3(0.42)) : linear(vec3(0.26));
+        if (across > 0.86)
+            albedo = linear(vec3(0.95));
+        else if (look <= 6 && across < 0.07 && fract(along / (Dash * 2.0)) < 0.5)
+            albedo = linear(vec3(0.95, 0.78, 0.2));
+    }
     else
     {
         if (fract(along / (DisusedDash * 2.0)) >= 0.5)

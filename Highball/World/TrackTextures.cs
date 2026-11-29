@@ -14,7 +14,7 @@ namespace Highball.World;
 public sealed class TrackTextures : IDisposable
 {
     /// The categories, in their bindings' order (track.frag's).
-    public static readonly string[] Categories = ["Ballast", "Sleepers", "BasePlate", "RailBase", "RailHead", "Road", "Crossing"];
+    public static readonly string[] Categories = ["Ballast", "Sleepers", "BasePlate", "RailBase", "RailHead", "Road", "Crossing", "Bridges"];
 
     private static readonly (string Map, BlockCompress.Kind Kind)[] Maps =
         [("Albedo", BlockCompress.Kind.Color), ("Normal", BlockCompress.Kind.Normal), ("AoRoughMetal", BlockCompress.Kind.TwoChannels)];

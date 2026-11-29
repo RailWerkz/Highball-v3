@@ -8,7 +8,7 @@ namespace RailWerkz.UI;
 public static class Sfx
 {
     /// One interface sound and the takes it can be swapped between; the choice is saved in the settings by name.
-    public sealed class Slot(string label, string key, Func<Settings, string> get, Action<Settings, string> set, Action play, params (string Name, Func<Sound> Make)[] takes)
+    public sealed class Slot(string label, string key, Func<Settings, string> get, params (string Name, Func<Sound> Make)[] takes)
     {
         public string Label { get; } = label;
 
@@ -22,13 +22,13 @@ public static class Sfx
 
     public static readonly Slot[] Slots =
     [
-        new("Hover sound", "ui.hover", s => s.HoverSound, (s, v) => s.HoverSound = v, Hover,
+        new("Hover sound", "ui.hover", s => s.HoverSound,
             ("GLASS", SoundForge.Hover), ("CLICK", SoundForge.Click), ("TAP", SoundForge.Tap), ("POP", SoundForge.Pop), ("RETRO", SoundForge.Blip)),
-        new("Select sound", "ui.confirm", s => s.SelectSound, (s, v) => s.SelectSound = v, Select,
+        new("Select sound", "ui.confirm", s => s.SelectSound,
             ("BELLS", SoundForge.Confirm), ("CHIME", SoundForge.Chime), ("SOFT", SoundForge.Soft), ("KNOCK", SoundForge.Knock), ("RETRO", SoundForge.Select)),
-        new("Back sound", "ui.dismiss", s => s.BackSound, (s, v) => s.BackSound = v, Back,
+        new("Back sound", "ui.dismiss", s => s.BackSound,
             ("BELLS", SoundForge.Dismiss), ("SOFT", SoundForge.SoftLow), ("KNOCK", SoundForge.KnockLow), ("RETRO", SoundForge.Back)),
-        new("Typing sound", "ui.tick", s => s.TypingSound, (s, v) => s.TypingSound = v, Tick,
+        new("Typing sound", "ui.tick", s => s.TypingSound,
             ("NOISE", SoundForge.Tick), ("KEY", SoundForge.Key), ("MUFFLED", SoundForge.Muffled), ("PIP", SoundForge.Pip)),
     ];
 

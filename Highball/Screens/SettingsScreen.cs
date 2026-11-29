@@ -45,6 +45,12 @@ public sealed class SettingsScreen : MenuScreen
         });
         Menu.Add(new MenuItem
         {
+            Label = "Signage textures",
+            Value = () => World.GroundTextures.SizeName(SignSizes[SignIndex(s.SignageTextures)]),
+            OnChange = d => s.SignageTextures = SignSizes[Math.Clamp(SignIndex(s.SignageTextures) + d, 0, SignSizes.Length - 1)],
+        });
+        Menu.Add(new MenuItem
+        {
             Label = "Tree density",
             Value = () => DensityLevels[Math.Clamp(s.TreeDensity, 0, DensityLevels.Length - 1)],
             OnChange = d => s.TreeDensity = Math.Clamp(s.TreeDensity + d, 0, DensityLevels.Length - 1),
@@ -182,6 +188,8 @@ public sealed class SettingsScreen : MenuScreen
     private static int Index(int size) => Array.IndexOf(Sizes, size) is var i and >= 0 ? i : Array.IndexOf(Sizes, 2048);
 
     private static int[] PlantSizes => World.Vegetation.TextureSizes;
+    private static int[] SignSizes => World.SignMeshes.TextureSizes;
+    private static int SignIndex(int size) => Array.IndexOf(SignSizes, size) is var i and >= 0 ? i : 0;
     private static int PlantIndex(int size) => Array.IndexOf(PlantSizes, size) is var i and >= 0 ? i : 0;
 
     private static int[] SolarSizes => World.Sky.SolarSizes;

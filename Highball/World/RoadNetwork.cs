@@ -1,0 +1,574 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text;
+using System.Xml.Linq;
+using RailWerkz.Core.IO;
+
+namespace Highball.World;
+
+/// What a road is: its preset (RoadSection.Of: its lanes, their width, its shoulders, any median, and how it's painted).
+public enum RoadType { Freeway, DividedHighway, Arterial, TwoLaneHighway, Collector, Local, Service, Dirt }
+
+/// How a road's centre's painted: not at all, a dashed yellow line (passing allowed), or a double yellow (no passing).
+public enum CentreLine { None, Dashed, Double }
+
+/// A road's cross-section, as its preset has it (metres): lanes each way and how wide each is; the shoulder outside them and (divided)
+/// inside them; the median between its two carriageways (none: one carriageway, crowned in its middle); how its centre's painted, whether
+/// its edges are (white outside, yellow inside a divided road's), and its lanes dashed white between; the surface it's laid in at first.
+public sealed record RoadSection(string Name, int LanesEach, double Lane, double Shoulder, double InnerShoulder, double Median, CentreLine Centre,
+    bool EdgeLines, string Surface)
+{
+    /// How far a carriageway's paved from the road's middle to its outer edge, and from its middle to its inner edge (a divided road's;
+    /// nothing for one carriageway).
+    public double Outer => Median * 0.5 + InnerShoulder + LanesEach * Lane + Shoulder;
+    public double Inner => Median > 0.0 ? Median * 0.5 : 0.0;
+    public bool Divided => Median > 0.0;
+
+    /// A road's paint (the MUTCD's): a line's width, a dashed line's dash and the gap after it, how far each line of a double yellow is
+    /// from the middle, and how far the paint's lifted over the surface (metres). The roads' and the crossings' alike, so they meet.
+    public const double LineWidth = 0.12, Dash = 3.0, Gap = 9.0, DoubleOffset = 0.1, PaintLift = 0.006;
+
+    /// How wide it's paved from edge to edge (a divided road's median and all).
+    public double Width => Outer * 2.0;
+
+    /// Each preset (US practice: AASHTO's lane and shoulder widths, the MUTCD's lines), in RoadType's order.
+    private static readonly RoadSection[] All =
+    [
+        new("Freeway", 2, 3.66, 3.0, 1.2, 8.0, CentreLine.None, true, "Asphalt"),
+        new("Divided highway", 2, 3.66, 2.4, 1.0, 12.0, CentreLine.None, true, "Asphalt"),
+        new("4-lane arterial", 2, 3.35, 0.6, 0.0, 0.0, CentreLine.Double, true, "Asphalt"),
+        new("2-lane highway", 1, 3.66, 2.4, 0.0, 0.0, CentreLine.Dashed, true, "Asphalt"),
+        new("2-lane collector", 1, 3.35, 0.6, 0.0, 0.0, CentreLine.Double, true, "Asphalt"),
+        new("Local street", 1, 3.0, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt"),
+        new("Service road", 1, 2.0, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt"),
+        new("Dirt road", 1, 2.5, 0.0, 0.0, 0.0, CentreLine.None, false, "Dirt"),
+    ];
+
+    public static RoadSection Of(RoadType type) => All[(int)type];
+
+    /// The presets a grade crossing's road can be: one carriageway (a divided road isn't crossed at grade).
+    public static readonly RoadType[] Crossable = [.. Enum.GetValues<RoadType>().Where(t => !Of(t).Divided)];
+
+    /// The crossable preset nearest a width (a crossing saved before they had presets).
+    public static RoadType CrossableNear(double width) => Crossable.MinBy(t => Math.Abs(Of(t).Width - width));
+
+    /// The crossable preset for a road of a preset: itself, or a divided road's nearest undivided one (a 4-lane arterial).
+    public static RoadType CrossableFor(RoadType type) => Of(type).Divided ? RoadType.Arterial : type;
+
+    /// The preset for an OpenStreetMap road of the Tiles window's kinds: highways, major roads, collectors, local streets, service roads.
+    public static RoadType FromOsm(int kind) => kind switch
+    {
+        0 => RoadType.Freeway,
+        1 => RoadType.TwoLaneHighway,
+        2 => RoadType.Collector,
+        3 => RoadType.Local,
+        _ => RoadType.Service,
+    };
+}
+
+/// A place a road's laid through: an end, or where two or more pieces meet.
+public sealed class RoadNode
+{
+    public int Id;
+    public double X, Y, Z;
+    public readonly List<RoadSegment> Segments = [];
+}
+
+/// A piece of road: a straight or a curve from one node to another, of a type (its preset) and a surface (Crossings.Roads' names: Asphalt,
+/// Concrete, Dirt), and its heights along it as graded (RoadNetwork.Regrade); filed in the tile its middle's in, saved in that tile's file.
+public sealed class RoadSegment
+{
+    public int Id;
+    public RoadNode From = null!, To = null!;
+    public TrackPart Part = null!;
+    public RoadType Type;
+    public string Surface = "Asphalt";
+    public Tile Tile;
+
+    /// Its heights at its stations (GradeRules.Roads' spacing) along its part, from its part's From (none: not graded yet, its nodes'
+    /// joined straight till it is).
+    public double[] Heights = [];
+}
+
+/// A change made to the roads, as one step to undo or redo: the pieces and nodes it added and took away, the pieces it changed (their
+/// type or surface, before and after), the nodes it moved (from where, to where), and the pieces it graded again (their heights before
+/// and after).
+public sealed class RoadChange
+{
+    public readonly List<RoadSegment> Added = [], Removed = [];
+    public readonly List<RoadNode> AddedNodes = [], RemovedNodes = [];
+    public readonly Dictionary<RoadSegment, ((RoadType Type, string Surface) Before, (RoadType Type, string Surface) After)> Changed = [];
+    public readonly Dictionary<RoadNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
+    public readonly Dictionary<RoadSegment, (double[] Before, double[] After)> Regraded = [];
+
+    public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Changed.Count == 0 && Moved.Count == 0 &&
+                         Regraded.Count == 0;
+
+    /// The tiles whose files it touches.
+    public HashSet<Tile> Tiles() =>
+        [.. Added.Concat(Removed).Concat(Changed.Keys).Concat(Regraded.Keys).Concat(Moved.Keys.SelectMany(n => n.Segments)).Select(s => s.Tile)];
+}
+
+/// The route's roads: nodes and the pieces between them, each piece in one tile (its middle's), saved a file a tile:
+///
+///   <RoadDatabase Tile="Tile_+0500_+0217">
+///     <Node Id="1" Position="1834512.204 31.250 512334.870" />      (east, height, north: the projection's metres)
+///     <Segment Id="4" From="1" To="2" Type="Local" Surface="Asphalt" Heights="31.250 31.410 …" />   (its heights as laid)
+///     <Segment Id="5" From="2" To="3" MidPoint="1834600.0 512400.0" Type="Dirt" Surface="Dirt" Heights="…" />   (a curve, through its middle)
+///   </RoadDatabase>
+///
+/// in each region's Roads folder (beside its Track folder), every node a tile's pieces reach written in its file; the next ids in
+/// Roads/NextIds.xml under the route. Streamed as the track is (Stream): the tiles round the camera read on the tile streamer and taken in
+/// a frame later, those well past them let go but where something still holds them; a tile wanted at once (an edit's) read there and then
+/// (EnsureLoaded).
+public sealed partial class RoadNetwork(string routeFolder, Regions regions)
+{
+    private const string FolderName = "Roads";
+
+    private readonly Dictionary<int, RoadNode> _nodes = [];
+    private readonly Dictionary<int, RoadSegment> _segments = [];
+    private readonly Dictionary<Tile, HashSet<RoadSegment>> _tileSegments = [];
+    private readonly Dictionary<Tile, string> _files = [];
+    private readonly HashSet<Tile> _loaded = [], _unreadable = [], _loading = [];
+    private int _nextNodeId = 1, _nextSegmentId = 1;
+    private RoadChange? _change;
+    private Task _io = Task.CompletedTask;
+
+    /// The streamer reading tiles, once there is one; the tiles read on it waiting to be taken in; where the tiles were last chosen
+    /// round (and how far); the tiles with writes not finished yet, and how many.
+    private TileStreamer? _streamer;
+    private readonly ConcurrentQueue<(Tile Tile, TileRoads? Read)> _read = new();
+    private (Tile Tile, int Reach)? _streamedAt;
+    private readonly ConcurrentDictionary<Tile, int> _writing = [];
+
+    /// What a tile's file holds, read: its nodes (the route's metres) and its pieces (their nodes' ids, the middle a curve runs
+    /// through, its type, surface and heights).
+    private sealed record TileRoads(List<(int Id, double X, double Y, double Z)> Nodes,
+        List<(int Id, int From, int To, (double X, double Z)? Mid, RoadType Type, string Surface, double[] Heights)> Segments);
+
+    /// Counts up whenever the roads change.
+    public int Version { get; private set; }
+
+    public IReadOnlyDictionary<int, RoadNode> Nodes => _nodes;
+    public IReadOnlyDictionary<int, RoadSegment> Segments => _segments;
+    public IReadOnlyDictionary<Tile, HashSet<RoadSegment>> TileSegments => _tileSegments;
+
+    private string IdsFile => Path.Combine(routeFolder, FolderName, "NextIds.xml");
+
+    private static double Squared((double X, double Z) p, RoadNode n) => (p.X - n.X) * (p.X - n.X) + (p.Z - n.Z) * (p.Z - n.Z);
+
+    private string FileOf(Tile tile) => Path.Combine(routeFolder, regions.FolderOf(regions.OfTile(tile)), FolderName, TileFiles.NameOf(tile) + ".xml");
+
+    /// Every tile with a file found, and the next ids read.
+    public void Open()
+    {
+        foreach (var region in regions.Names)
+        {
+            var folder = Path.Combine(routeFolder, regions.FolderOf(region), FolderName);
+            if (!Directory.Exists(folder))
+                continue;
+            foreach (var file in Directory.EnumerateFiles(folder, "Tile_*.xml"))
+                if (TileFiles.TileOfName(Path.GetFileNameWithoutExtension(file)) is { } tile)
+                    _files[tile] = file;
+        }
+
+        if (File.Exists(IdsFile))
+        {
+            var root = XDocument.Load(IdsFile).Root!;
+            (_nextNodeId, _nextSegmentId) = ((int?)root.Attribute("NextNode") ?? 1, (int?)root.Attribute("NextSegment") ?? 1);
+        }
+    }
+
+    /// Tiles read on the world's tile streamer from now on (null: one after another, alone).
+    public void UseStreamer(TileStreamer? streamer)
+    {
+        _streamer = streamer;
+        _loading.Clear();
+        _streamedAt = null;
+    }
+
+    /// Once a frame: tiles read in the background taken in; and when the place streamed round has moved into another tile (or the reach
+    /// has changed), the tiles within reach of it with files read, and tiles well past it let go unless held (or being written).
+    public void Stream(Tile centre, int reach, Func<HashSet<Tile>> held)
+    {
+        while (_read.TryDequeue(out var done))
+        {
+            _loading.Remove(done.Tile);
+            if (done.Read is null)
+                _unreadable.Add(done.Tile);
+            else if (_loaded.Add(done.Tile))
+                TakeIn(done.Tile, done.Read);
+        }
+
+        if (_streamedAt == (centre, reach))
+            return;
+        _streamedAt = (centre, reach);
+        for (var dj = -reach; dj <= reach; dj++)
+            for (var di = -reach; di <= reach; di++)
+            {
+                var tile = new Tile(centre.I + di, centre.J + dj);
+                if (_loaded.Contains(tile) || _loading.Contains(tile) || _unreadable.Contains(tile) || !_files.TryGetValue(tile, out var file))
+                    continue;
+                _loading.Add(tile);
+                void Read()
+                {
+                    try
+                    {
+                        _read.Enqueue((tile, ReadTile(file)));
+                    }
+                    catch (Exception e) when (e is IOException or System.Xml.XmlException or FormatException or NullReferenceException)
+                    {
+                        RailWerkz.Core.Logging.Log.Warn($"Roads: {TileFiles.NameOf(tile)}: {e.Message}");
+                        _read.Enqueue((tile, null));
+                    }
+                }
+
+                if (_streamer is { } streamer)
+                    streamer.Enqueue(tile, TrackNetwork.Band, Read);
+                else
+                    _io = _io.ContinueWith(_ => Read(), TaskScheduler.Default);
+            }
+
+        var keep = held();
+        foreach (var tile in _loaded.Where(t => Math.Max(Math.Abs(t.I - centre.I), Math.Abs(t.J - centre.J)) > reach + 2).ToList())
+            if (!keep.Contains(tile) && !_writing.ContainsKey(tile))
+                LetGo(tile);
+    }
+
+    /// A tile's roads read now, if it has a file and they aren't already (what's being read and written finished first).
+    public void EnsureLoaded(Tile tile)
+    {
+        if (_loaded.Contains(tile) || !_files.TryGetValue(tile, out var file) || _unreadable.Contains(tile))
+            return;
+        try
+        {
+            _io.Wait();
+        }
+        catch (AggregateException)
+        {
+        }
+
+        _loaded.Add(tile);
+        try
+        {
+            TakeIn(tile, ReadTile(file));
+        }
+        catch (Exception e) when (e is IOException or System.Xml.XmlException or FormatException or NullReferenceException)
+        {
+            RailWerkz.Core.Logging.Log.Warn($"Roads: {TileFiles.NameOf(tile)}: {e.Message}");
+            _unreadable.Add(tile);
+        }
+    }
+
+    /// A tile's file read (any thread).
+    private static TileRoads ReadTile(string file)
+    {
+        var c = CultureInfo.InvariantCulture;
+        var root = XDocument.Load(file).Root!;
+        var nodes = new List<(int, double, double, double)>();
+        foreach (var e in root.Elements("Node"))
+        {
+            var p = ((string)e.Attribute("Position")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
+            nodes.Add(((int)e.Attribute("Id")!, p[0], p[1], -p[2]));
+        }
+
+        var segments = new List<(int, int, int, (double, double)?, RoadType, string, double[])>();
+        foreach (var e in root.Elements("Segment"))
+        {
+            (double, double)? mid = (string?)e.Attribute("MidPoint") is { } text && text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray() is { } m
+                ? (m[0], -m[1]) : null;
+            segments.Add(((int)e.Attribute("Id")!, (int)e.Attribute("From")!, (int)e.Attribute("To")!, mid,
+                Enum.TryParse<RoadType>((string?)e.Attribute("Type"), out var type) ? type : RoadType.Local, (string?)e.Attribute("Surface") ?? "Asphalt",
+                (string?)e.Attribute("Heights") is { } heights ? [.. heights.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))] : []));
+        }
+
+        return new TileRoads(nodes, segments);
+    }
+
+    /// A tile's file, read, taken in: its nodes (one node however many tiles' files it's in) and its pieces.
+    private void TakeIn(Tile tile, TileRoads read)
+    {
+        foreach (var (id, x, y, z) in read.Nodes)
+            if (!_nodes.ContainsKey(id))
+                _nodes[id] = new RoadNode { Id = id, X = x, Y = y, Z = z };
+        foreach (var (id, fromId, toId, mid, type, surface, heights) in read.Segments)
+        {
+            if (_segments.ContainsKey(id) || !_nodes.TryGetValue(fromId, out var from) || !_nodes.TryGetValue(toId, out var to))
+                continue;
+            var part = mid is { } m ? TrackPart.Through((from.X, from.Z), m, (to.X, to.Z)) : TrackPart.Straight((from.X, from.Z), (to.X, to.Z));
+            Attach(new RoadSegment { Id = id, From = from, To = to, Part = part, Type = type, Surface = surface, Tile = tile, Heights = heights });
+        }
+    }
+
+    /// A tile let go: its pieces, and any node left with none.
+    private void LetGo(Tile tile)
+    {
+        if (_tileSegments.TryGetValue(tile, out var segments))
+            foreach (var segment in segments.ToList())
+            {
+                Detach(segment);
+                foreach (var end in (ReadOnlySpan<RoadNode>)[segment.From, segment.To])
+                    if (end.Segments.Count == 0)
+                        _nodes.Remove(end.Id);
+            }
+
+        _tileSegments.Remove(tile);
+        _loaded.Remove(tile);
+    }
+
+    /// The pieces in the tiles round a place (read first where they weren't) that come within so far of it.
+    public List<RoadSegment> SegmentsNear((double X, double Z) at, double reach)
+    {
+        var tile = Tiles.Under(at);
+        var near = new List<RoadSegment>();
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
+            {
+                var round = new Tile(tile.I + di, tile.J + dj);
+                EnsureLoaded(round);
+                if (_tileSegments.TryGetValue(round, out var segments))
+                    near.AddRange(segments.Where(s => s.Part.DistanceTo(at) < reach));
+            }
+
+        return near;
+    }
+
+    /// The node within so far of a place, nearest it, if there's one.
+    public RoadNode? NodeAt((double X, double Z) at, double reach) =>
+        SegmentsNear(at, reach).SelectMany(s => (RoadNode[])[s.From, s.To]).Distinct()
+            .Select(n => (Node: n, Distance: Math.Sqrt((n.X - at.X) * (n.X - at.X) + (n.Z - at.Z) * (n.Z - at.Z))))
+            .Where(n => n.Distance <= reach).MinBy(n => n.Distance).Node;
+
+    /// The road on from a node: its pieces, each on through the nodes with two pieces, to the next junction or end.
+    public List<RoadSegment> ChainFrom(RoadNode node)
+    {
+        var chain = new List<RoadSegment>();
+        var seen = new HashSet<RoadSegment>();
+        foreach (var first in node.Segments)
+        {
+            var (segment, at) = (first, node);
+            while (seen.Add(segment))
+            {
+                chain.Add(segment);
+                at = segment.From == at ? segment.To : segment.From;
+                if (at.Segments.Count != 2)
+                    break;
+                segment = at.Segments[0] == segment ? at.Segments[1] : at.Segments[0];
+            }
+        }
+
+        return chain;
+    }
+
+    // --- Changing the roads. ---
+
+    /// A change begun: what's added, taken away and changed from now on is kept in it.
+    public void Begin() => _change = new RoadChange();
+
+    /// The change finished and the tiles it touched saved; the change, or null if it changed nothing.
+    public RoadChange? End()
+    {
+        var change = _change;
+        _change = null;
+        if (change is null || change.Empty)
+            return null;
+        Save(change.Tiles());
+        return change;
+    }
+
+    public RoadNode NewNode(double x, double y, double z)
+    {
+        var node = new RoadNode { Id = _nextNodeId++, X = x, Y = y, Z = z };
+        _nodes[node.Id] = node;
+        _change?.AddedNodes.Add(node);
+        Version++;
+        return node;
+    }
+
+    /// A piece laid from one node to another along a part, of a type and surface (graded once the change is: Regrade), as part of the
+    /// change being made.
+    public RoadSegment AddSegment(RoadNode from, RoadNode to, TrackPart part, RoadType type, string surface)
+    {
+        var segment = new RoadSegment { Id = _nextSegmentId++, From = from, To = to, Part = part, Type = type, Surface = surface, Tile = Tiles.Under(part.At(0.5)) };
+        EnsureLoaded(segment.Tile);
+        Attach(segment);
+        _change?.Added.Add(segment);
+        return segment;
+    }
+
+    /// A piece taken away (and either node left with nothing), as part of the change being made.
+    public void RemoveSegment(RoadSegment segment)
+    {
+        Detach(segment);
+        if (_change is { } change && !change.Added.Remove(segment))
+            change.Removed.Add(segment);
+        foreach (var node in (ReadOnlySpan<RoadNode>)[segment.From, segment.To])
+            if (node.Segments.Count == 0 && _nodes.Remove(node.Id) && _change is { } c && !c.AddedNodes.Remove(node))
+                c.RemovedNodes.Add(node);
+    }
+
+    /// A piece laid again along a new part between the same nodes (its type and surface kept), as part of the change being made: the new
+    /// piece, in its place.
+    public RoadSegment Reshape(RoadSegment segment, TrackPart part)
+    {
+        Detach(segment);
+        if (_change is { } change && !change.Added.Remove(segment))
+            change.Removed.Add(segment);
+        return AddSegment(segment.From, segment.To, part, segment.Type, segment.Surface);
+    }
+
+    /// A node moved, as part of the change being made.
+    public void MoveNode(RoadNode node, double x, double y, double z)
+    {
+        if (_change is { } change)
+            change.Moved[node] = (change.Moved.TryGetValue(node, out var known) ? known.Before : (node.X, node.Y, node.Z), (x, y, z));
+        (node.X, node.Y, node.Z) = (x, y, z);
+        Version++;
+    }
+
+    /// A piece's type and surface changed, as part of the change being made.
+    public void SetLook(RoadSegment segment, RoadType type, string surface)
+    {
+        if (segment.Type == type && segment.Surface == surface)
+            return;
+        if (_change is { } change)
+            change.Changed[segment] = (change.Changed.TryGetValue(segment, out var known) ? known.Before : (segment.Type, segment.Surface), (type, surface));
+        (segment.Type, segment.Surface) = (type, surface);
+        Version++;
+    }
+
+    /// Parts one after another laid as pieces of a type and surface: from a node (or a new one where the first starts), through a new
+    /// node between each, to a node (or a new one where the last ends), new nodes at the height given. The pieces laid, in order.
+    public List<RoadSegment> LayChain(Func<double, double, double> heightAt, List<TrackPart> parts, RoadNode? from, RoadNode? to, RoadType type, string surface)
+    {
+        var laid = new List<RoadSegment>();
+        var at = from ?? NewNode(parts[0].From.X, heightAt(parts[0].From.X, parts[0].From.Z), parts[0].From.Z);
+        for (var k = 0; k < parts.Count; k++)
+        {
+            var end = parts[k].To;
+            var next = k == parts.Count - 1 && to is not null ? to : NewNode(end.X, heightAt(end.X, end.Z), end.Z);
+            laid.Add(AddSegment(at, next, parts[k], type, surface));
+            at = next;
+        }
+
+        return laid;
+    }
+
+    /// A change put back as it was, and the tiles it touched saved.
+    public void Undo(RoadChange change)
+    {
+        foreach (var (segment, (before, _)) in change.Changed)
+            (segment.Type, segment.Surface) = before;
+        foreach (var (node, (before, _)) in change.Moved)
+            (node.X, node.Y, node.Z) = before;
+        foreach (var (segment, (before, _)) in change.Regraded)
+            segment.Heights = before;
+        foreach (var segment in change.Added)
+            Detach(segment);
+        foreach (var node in change.AddedNodes)
+            _nodes.Remove(node.Id);
+        foreach (var node in change.RemovedNodes)
+            _nodes[node.Id] = node;
+        foreach (var segment in change.Removed)
+            Attach(segment);
+        Version++;
+        Save(change.Tiles());
+    }
+
+    /// A change undone made again, and the tiles it touched saved.
+    public void Redo(RoadChange change)
+    {
+        foreach (var segment in change.Removed)
+            Detach(segment);
+        foreach (var node in change.RemovedNodes)
+            _nodes.Remove(node.Id);
+        foreach (var node in change.AddedNodes)
+            _nodes[node.Id] = node;
+        foreach (var segment in change.Added)
+            Attach(segment);
+        foreach (var (segment, (_, after)) in change.Changed)
+            (segment.Type, segment.Surface) = after;
+        foreach (var (node, (_, after)) in change.Moved)
+            (node.X, node.Y, node.Z) = after;
+        foreach (var (segment, (_, after)) in change.Regraded)
+            segment.Heights = after;
+        Version++;
+        Save(change.Tiles());
+    }
+
+    private void Attach(RoadSegment segment)
+    {
+        _segments[segment.Id] = segment;
+        segment.From.Segments.Add(segment);
+        segment.To.Segments.Add(segment);
+        if (!_tileSegments.TryGetValue(segment.Tile, out var set))
+            _tileSegments[segment.Tile] = set = [];
+        set.Add(segment);
+        Version++;
+    }
+
+    private void Detach(RoadSegment segment)
+    {
+        _segments.Remove(segment.Id);
+        segment.From.Segments.Remove(segment);
+        segment.To.Segments.Remove(segment);
+        if (_tileSegments.TryGetValue(segment.Tile, out var set))
+            set.Remove(segment);
+        Version++;
+    }
+
+    // --- Saving. ---
+
+    /// The tiles given written again (in the background, one after another), and the next ids.
+    private void Save(IEnumerable<Tile> tiles)
+    {
+        var c = CultureInfo.InvariantCulture;
+        foreach (var tile in tiles)
+        {
+            var segments = _tileSegments.TryGetValue(tile, out var set) ? set.OrderBy(s => s.Id).ToList() : [];
+            var file = FileOf(tile);
+            var text = new StringBuilder();
+            text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
+            text.Append(c, $"<RoadDatabase Tile=\"{TileFiles.NameOf(tile)}\">\r\n");
+            foreach (var n in segments.SelectMany(s => (RoadNode[])[s.From, s.To]).Distinct().OrderBy(n => n.Id))
+                text.Append(c, $"  <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\" />\r\n");
+            foreach (var s in segments)
+            {
+                text.Append(c, $"  <Segment Id=\"{s.Id}\" From=\"{s.From.Id}\" To=\"{s.To.Id}\"");
+                if (s.Part.Curve)
+                {
+                    var m = s.Part.At(0.5);
+                    text.Append(c, $" MidPoint=\"{m.X:0.000} {-m.Z:0.000}\"");
+                }
+
+                text.Append(c, $" Type=\"{s.Type}\" Surface=\"{System.Security.SecurityElement.Escape(s.Surface)}\"");
+                if (s.Heights.Length > 1)
+                    text.Append(c, $" Heights=\"{string.Join(' ', s.Heights.Select(h => h.ToString("0.000", c)))}\"");
+                text.Append(" />\r\n");
+            }
+
+            text.Append("</RoadDatabase>\r\n");
+            _files[tile] = file;
+            _loaded.Add(tile);
+            _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
+            Write(file, text.ToString(), tile);
+        }
+
+        Write(IdsFile, string.Create(c, $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<NextIds NextNode=\"{_nextNodeId}\" NextSegment=\"{_nextSegmentId}\" />\r\n"));
+    }
+
+    /// A file written in the background (after what's written before it); the tile it's for, if it's one, marked written when it's done.
+    private void Write(string file, string content, Tile? tile = null) =>
+        _io = _io.ContinueWith(previous =>
+        {
+            try
+            {
+                Files.ReplaceText(file, content);
+            }
+            finally
+            {
+                if (tile is { } t && _writing.AddOrUpdate(t, 0, (_, n) => n - 1) <= 0)
+                    _writing.TryRemove(t, out _);
+            }
+        }, TaskScheduler.Default);
+}

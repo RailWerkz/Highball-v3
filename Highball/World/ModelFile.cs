@@ -68,6 +68,149 @@ public static class ModelFile
         return looks;
     }
 
+    /// The file's groups (each node, at any depth, whose name ends with suffix and is plain ASCII), by name (the suffix taken off): each
+    /// its meshes (its children's with them) as a shape for each material, with the material, placed as the group's node has them, so its
+    /// node's place is the group's origin (a sign pack's signs, each at the foot of its post), turned and sized as everything above it
+    /// has it (a file made z-up, stood y-up). And, given faces, the texture's rectangle each group's face uses (its child named as the
+    /// group is: a sign's plate), as its least and most texture places.
+    public static Dictionary<string, List<(Shape Shape, Look Look)>> ReadGroups(string path, string suffix,
+        Dictionary<string, (float2 Min, float2 Max)>? faces = null)
+    {
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.Length < 20 || BitConverter.ToUInt32(bytes, 0) != 0x46546C67)
+            throw new InvalidDataException($"{Path.GetFileName(path)}: not a .glb");
+        var jsonLength = BitConverter.ToInt32(bytes, 12);
+        using var document = JsonDocument.Parse(bytes.AsMemory(20, jsonLength));
+        var root = document.RootElement;
+        var binStart = 20 + jsonLength + 8;
+        var nodes = root.GetProperty("nodes");
+        var materials = root.TryGetProperty("materials", out var mats) ? mats : default;
+        var images = new Dictionary<int, byte[]>();
+
+        Look LookOf(int index)
+        {
+            if (index < 0 || materials.ValueKind != JsonValueKind.Array)
+                return new Look("", new float4(1f, 1f, 1f, 1f), null);
+            var material = materials[index];
+            var name = material.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+            var colour = new float4(1f, 1f, 1f, 1f);
+            byte[]? image = null;
+            if (material.TryGetProperty("pbrMetallicRoughness", out var pbr))
+            {
+                if (pbr.TryGetProperty("baseColorFactor", out var f))
+                    colour = new float4(f[0].GetSingle(), f[1].GetSingle(), f[2].GetSingle(), f[3].GetSingle());
+                if (pbr.TryGetProperty("baseColorTexture", out var t)
+                    && root.GetProperty("textures")[t.GetProperty("index").GetInt32()].TryGetProperty("source", out var source)
+                    && root.GetProperty("images")[source.GetInt32()].TryGetProperty("bufferView", out var viewIndex)
+                    && !images.TryGetValue(source.GetInt32(), out image))
+                {
+                    var view = root.GetProperty("bufferViews")[viewIndex.GetInt32()];
+                    var start = binStart + (view.TryGetProperty("byteOffset", out var o) ? o.GetInt32() : 0);
+                    images[source.GetInt32()] = image = bytes.AsSpan(start, view.GetProperty("byteLength").GetInt32()).ToArray();
+                }
+            }
+
+            return new Look(name, colour, image);
+        }
+
+        static Matrix4x4 LocalOf(JsonElement node)
+        {
+            if (node.TryGetProperty("matrix", out var m))
+            {
+                var v = m.EnumerateArray().Select(e => e.GetSingle()).ToArray();
+                return new Matrix4x4(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]);
+            }
+
+            var s = node.TryGetProperty("scale", out var sc) ? Vector3Of(sc) : Vector3.One;
+            var r = node.TryGetProperty("rotation", out var ro) ? new Quaternion(ro[0].GetSingle(), ro[1].GetSingle(), ro[2].GetSingle(), ro[3].GetSingle()) : Quaternion.Identity;
+            var t = node.TryGetProperty("translation", out var tr) ? Vector3Of(tr) : Vector3.Zero;
+            return Matrix4x4.CreateScale(s) * Matrix4x4.CreateFromQuaternion(r) * Matrix4x4.CreateTranslation(t);
+        }
+
+        var groups = new Dictionary<string, List<(Shape, Look)>>(StringComparer.OrdinalIgnoreCase);
+
+        // (A group's meshes gathered, each where it is under the group's node.)
+        void Gather(int index, Matrix4x4 transform, Dictionary<int, (List<float3>, List<float3>, List<float2>, List<uint>)> byMaterial, List<float2>? face)
+        {
+            var node = nodes[index];
+            var world = LocalOf(node) * transform;
+            if (node.TryGetProperty("mesh", out var meshIndex))
+                foreach (var primitive in root.GetProperty("meshes")[meshIndex.GetInt32()].GetProperty("primitives").EnumerateArray())
+                {
+                    var material = primitive.TryGetProperty("material", out var mi) ? mi.GetInt32() : -1;
+                    if (!byMaterial.TryGetValue(material, out var lists))
+                        byMaterial[material] = lists = ([], [], [], []);
+                    var (positions, normals, uvs, indices) = lists;
+                    var attributes = primitive.GetProperty("attributes");
+                    var first = (uint)positions.Count;
+                    var p = Floats(root, bytes, binStart, attributes.GetProperty("POSITION").GetInt32(), 3);
+                    var n = attributes.TryGetProperty("NORMAL", out var na) ? Floats(root, bytes, binStart, na.GetInt32(), 3) : null;
+                    var uv = attributes.TryGetProperty("TEXCOORD_0", out var ta) ? Floats(root, bytes, binStart, ta.GetInt32(), 2) : null;
+                    var count = p.Length / 3;
+                    Matrix4x4.Invert(world, out var inverse);
+                    var normalMatrix = Matrix4x4.Transpose(inverse);
+                    for (var k = 0; k < count; k++)
+                    {
+                        var at = Vector3.Transform(new Vector3(p[k * 3], p[k * 3 + 1], p[k * 3 + 2]), world);
+                        positions.Add(new float3(at.X, at.Y, at.Z));
+                        var facing = n is null ? Vector3.UnitY : Vector3.Normalize(Vector3.TransformNormal(new Vector3(n[k * 3], n[k * 3 + 1], n[k * 3 + 2]), normalMatrix));
+                        normals.Add(new float3(facing.X, facing.Y, facing.Z));
+                        uvs.Add(uv is null ? default : new float2(uv[k * 2], uv[k * 2 + 1]));
+                        // (A face's front only: what faces +z.)
+                        if (uv is not null && facing.Z > 0.5f)
+                            face?.Add(new float2(uv[k * 2], uv[k * 2 + 1]));
+                    }
+
+                    if (primitive.TryGetProperty("indices", out var ia))
+                        indices.AddRange(Indices(root, bytes, binStart, ia.GetInt32()).Select(i => first + i));
+                    else
+                        for (var k = 0u; k < count; k++)
+                            indices.Add(first + k);
+                }
+
+            if (node.TryGetProperty("children", out var children))
+                foreach (var child in children.EnumerateArray())
+                    Gather(child.GetInt32(), world, byMaterial, face);
+        }
+
+        // (Down from the scene's nodes to each group's node, turned and sized as all above it are: there its place is left out, so it's
+        // the origin.)
+        void Find(int index, Matrix4x4 above)
+        {
+            var node = nodes[index];
+            var name = node.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+            var world = LocalOf(node) * above;
+            if (name.EndsWith(suffix, StringComparison.Ordinal) && name.All(c => c < 128))
+            {
+                var group = name[..^suffix.Length];
+                var basis = world;
+                basis.Translation = Vector3.Zero;
+                var byMaterial = new Dictionary<int, (List<float3>, List<float3>, List<float2>, List<uint>)>();
+                var face = new List<float2>();
+                if (node.TryGetProperty("children", out var parts))
+                    foreach (var child in parts.EnumerateArray())
+                    {
+                        var childName = nodes[child.GetInt32()].TryGetProperty("name", out var cn) ? cn.GetString() ?? "" : "";
+                        Gather(child.GetInt32(), basis, byMaterial, childName == group ? face : null);
+                    }
+
+                groups[group] = [.. byMaterial.Select(m => (new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4]), LookOf(m.Key)))];
+                if (faces is not null && face.Count > 0)
+                    faces[group] = (new float2(face.Min(f => f.X), face.Min(f => f.Y)), new float2(face.Max(f => f.X), face.Max(f => f.Y)));
+                return;
+            }
+
+            if (node.TryGetProperty("children", out var children))
+                foreach (var child in children.EnumerateArray())
+                    Find(child.GetInt32(), world);
+        }
+
+        var scene = root.TryGetProperty("scene", out var sceneIndex) ? sceneIndex.GetInt32() : 0;
+        foreach (var top in root.GetProperty("scenes")[scene].GetProperty("nodes").EnumerateArray())
+            Find(top.GetInt32(), Matrix4x4.Identity);
+        return groups;
+    }
+
     /// The file's shapes: all as one (keyed ""), each top node's apart (parts given), or each material's apart (byMaterial: keyed by
     /// its number, -1 for none).
     private static Dictionary<string, Shape> Load(string path, Dictionary<string, Shape>? parts, bool byMaterial = false)

@@ -127,6 +127,7 @@ public sealed partial class EditorScreen
                 var source = opening.Result;
                 _terrain = new Terrain(source);
                 _network.UseStreamer(source.Streamer);
+                _roadNetwork.UseStreamer(source.Streamer);
                 var (lat, lon) = Tiles.Inverse((source.Origin.I + 0.5) * Tiles.Size, (source.Origin.J + 0.5) * Tiles.Size);
                 _lighting = new Lighting(_renderer!, lat, lon, Tiles.Convergence(lon));
                 PlaceCamera(source);
@@ -157,6 +158,7 @@ public sealed partial class EditorScreen
         UpdateTrackbed(terrain.Source);
         UpdateTrackMeshes();
         UpdateCrossings(terrain.Source);
+        UpdateRoads(terrain.Source);
         CollectVisible(terrain.Source, origin, size);
         var over = !Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y;
         TrackInput(over);
@@ -350,7 +352,7 @@ public sealed partial class EditorScreen
     public override void RenderWorld(CommandBuffer cmd)
     {
         if (_world3D && _terrain is { } terrain && _renderer is { } renderer && _worldRect.Size.X > 0 && _worldRect.Size.Y > 0)
-            renderer.Render(cmd, _worldRect.Size, _camera, terrain, _trackGuides);
+            renderer.Render(cmd, _worldRect.Size, _camera, terrain, _trackGuides, _roadGuides);
     }
 
     public override void CompositeWorld(CommandBuffer cmd)
@@ -382,6 +384,7 @@ public sealed partial class EditorScreen
             return;
         RailWerkz.Vulkan.Gpu.WaitIdle();
         _network.UseStreamer(null);
+        _roadNetwork.UseStreamer(null);
         _terrain?.Dispose();
         _terrain?.Source.Dispose();
         _renderer?.Dispose();

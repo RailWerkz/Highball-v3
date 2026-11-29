@@ -98,6 +98,9 @@ public sealed partial class EditorScreen
             return;
         }
 
+        if (BridgeEditInput(over, source, origin, size))
+            return;
+
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
         {
             if (_selectedJunction is not null)
@@ -266,11 +269,11 @@ public sealed partial class EditorScreen
         return forward <= across ? Axis.Forward : Axis.Across;
     }
 
-    /// A ring dot on screen, the editor's mark for something to pick: in the accent colour, white once it's picked (or lit under the
-    /// pointer); filled, a dot in it.
-    private static void RingDot(ImDrawListPtr draw, float2 p, bool picked, bool filled = true)
+    /// A ring dot on screen, the editor's mark for something to pick, the same in every tool: blue (NodeColor), white only once it's
+    /// selected; filled, a dot in it; faded so far (alpha) for one that'd go down placing.
+    private static void RingDot(ImDrawListPtr draw, float2 p, bool picked, bool filled = true, float alpha = 1f)
     {
-        var color = picked ? Rgba.White : Accent;
+        var color = (picked ? Rgba.White : NodeColor).WithAlpha(alpha);
         draw.AddCircle(p, S(9f), Rgba.Hex(0x101114, 0.6f), 0, S(4f));
         draw.AddCircle(p, S(9f), color, 0, S(2f));
         if (filled)
@@ -289,6 +292,7 @@ public sealed partial class EditorScreen
     /// and the selected node's gizmo.
     private void DrawEdit(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
+        DrawBridgeRings(draw, source, origin, size);
         var mouse = ImGui.GetIO().MousePos;
         var hovered = _dragAxis == Axis.None ? NearestNode(mouse, Editable) : null;
         if (_dragRuns is { } runs)
@@ -301,7 +305,7 @@ public sealed partial class EditorScreen
             if (!Editable(node) || node == _selected)
                 continue;
             if (ScreenOf(node) is { } at)
-                draw.AddCircle(at, S(node == hovered ? 8f : 6f), NodeColor, 0, S(2f));
+                RingDot(draw, at, false, node == hovered);
         }
 
         if (_selected is not { } selected || selected.Segments.Count == 0)
@@ -321,8 +325,7 @@ public sealed partial class EditorScreen
 
         Arrow(draw, gizmo.Middle, gizmo.Forward, ForwardColor, taken == Axis.Forward);
         Arrow(draw, gizmo.Middle, gizmo.Across, AcrossColor, taken == Axis.Across);
-        draw.AddCircleFilled(gizmo.Middle, S(5f), NodeColor);
-        draw.AddCircle(gizmo.Middle, S(9f), NodeColor, 0, S(2f));
+        RingDot(draw, gizmo.Middle, true);
     }
 
     /// An arrow of the gizmo: a shaft and a head, brighter and thicker when it's under the pointer or being dragged.

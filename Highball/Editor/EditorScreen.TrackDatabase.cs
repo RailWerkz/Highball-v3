@@ -13,7 +13,7 @@ public sealed partial class EditorScreen
     /// A step to undo or redo: a change to the track, a line being laid that was thrown away (where it started, its parts, and the
     /// nodes it started and finished at), or a brush stroke.
     private sealed record EditStep(TrackChange? Change, ((double X, double Z) Start, List<Part> Parts, TrackNode? From, List<TrackNode?> To)? Discarded,
-        BrushStroke? Stroke = null);
+        BrushStroke? Stroke = null, RoadChange? Roads = null);
 
     private const int UndoSteps = 200;
     private readonly List<EditStep> _undo = [], _redo = [];
@@ -30,17 +30,33 @@ public sealed partial class EditorScreen
         _redo.Clear();
     }
 
-    private void BeginChange() => _network.Begin();
+    /// A change begun, to the track and the roads together.
+    private void BeginChange()
+    {
+        _network.Begin();
+        _roadNetwork.Begin();
+    }
 
-    /// The change made finished (its tiles saved) and kept to undo.
+    /// The change made finished (its tiles saved) and kept to undo as one step, the track's and the roads' together (the roads it laid or
+    /// moved graded first); the ground under what it touched worked out again, and the track it touched graded again.
     private void EndChange()
     {
-        if (_network.End() is { } change)
+        // (The roads it laid or moved graded, with those round them, as part of it.)
+        if (_terrain is { } terrain && _roadNetwork.Touched() is { Count: > 0 } touched)
+            _roadNetwork.Regrade(touched, LoadedGroundAt(terrain.Source), CrossingHeightAt(terrain.Source));
+        var (track, roads) = (_network.End(), _roadNetwork.End());
+        if (track is null && roads is null)
+            return;
+        Keep(new EditStep(track, null, null, roads));
+        _edits++;
+        if (track is not null)
         {
-            Keep(new EditStep(change, null));
-            TrackbedDue(change.Tiles());
-            GradeDue(change.Tiles());
+            TrackbedDue(track.Tiles());
+            GradeDue(track.Tiles());
         }
+
+        if (roads is not null)
+            TrackbedDue(roads.Tiles());
     }
 
     /// A step kept to undo; what could be redone gone.
@@ -69,6 +85,7 @@ public sealed partial class EditorScreen
             return;
         var step = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
+        _edits++;
         if (step.Change is { } change)
         {
             _network.Undo(change);
@@ -77,6 +94,11 @@ public sealed partial class EditorScreen
         }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, false);
+        if (step.Roads is { } roads)
+        {
+            _roadNetwork.Undo(roads);
+            TrackbedDue(roads.Tiles());
+        }
         if (step.Discarded is { } line)
         {
             (_layStart, _layFrom) = (line.Start, line.From);
@@ -95,6 +117,7 @@ public sealed partial class EditorScreen
             return;
         var step = _redo[^1];
         _redo.RemoveAt(_redo.Count - 1);
+        _edits++;
         if (step.Change is { } change)
         {
             _network.Redo(change);
@@ -103,6 +126,11 @@ public sealed partial class EditorScreen
         }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, true);
+        if (step.Roads is { } roads)
+        {
+            _roadNetwork.Redo(roads);
+            TrackbedDue(roads.Tiles());
+        }
         if (step.Discarded is not null)
             ClearLine();
         _undo.Add(step);

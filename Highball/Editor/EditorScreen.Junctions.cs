@@ -454,7 +454,7 @@ public sealed partial class EditorScreen
             if (junction.Crossing.Length > 0 && Project(Ground(source, junction.At), origin, size) is { } crossing)
             {
                 draw.AddCircle(crossing, S(7f), Rgba.Hex(0x101114, 0.85f), 0, S(4f));
-                draw.AddCircle(crossing, S(7f), selected ? Rgba.White : JunctionColor, 0, S(2f));
+                draw.AddCircle(crossing, S(7f), selected ? Rgba.White : NodeColor, 0, S(2f));
             }
         }
 

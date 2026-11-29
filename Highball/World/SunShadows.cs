@@ -267,13 +267,11 @@ public sealed unsafe class SunShadows : IDisposable
             var cascade = c;
             var far = Reach[c];
             var (centre, radius) = Slice(camera, aspect, near, far);
-            // What this cascade is read for: its own slice, and the last tenth of the one before, where the two blend.
-            var seenFrom = c == 0 ? 0f : near * 0.9f;
             near = far;
             var cached = c >= CachedFrom;
             if (!cached && active)
             {
-                var (matrix, splitTexel, draw) = PlanSplit(camera, aspect, c, c, centre, radius, seenFrom, far, right, up, sun, terrain);
+                var (matrix, splitTexel, draw) = PlanSplit(camera, c, c, centre, radius, far, right, up, sun, terrain);
                 (_matrices[c], texels[c]) = (matrix, splitTexel);
                 _draws.Add(draw);
                 _drawnInto[c] = null;
@@ -311,7 +309,7 @@ public sealed unsafe class SunShadows : IDisposable
             {
                 _map.BeginLayer(cmd, cascade);
                 if (active)
-                    DrawCasters(cmd, camera, aspect, cascade, centre, right, up, sun, radius, seenFrom, far, terrain, light);
+                    DrawCasters(cmd, camera, centre, right, up, sun, radius, far, terrain, light);
                 _map.EndLayer(cmd);
             });
         }
@@ -446,8 +444,8 @@ public sealed unsafe class SunShadows : IDisposable
     /// The most samples across a cascade the lowest ground is measured from; wider ones take the tiles' own ranges.
     private const int ReceiverSamples = 33;
 
-    private void DrawCasters(CommandBuffer cmd, Camera camera, float aspect, int cascade, float3 centre, float3 right, float3 up, float3 sun, float radius,
-        float seenFrom, float seenTo, Terrain? terrain, float4x4 light, CasterSet set = CasterSet.All)
+    private void DrawCasters(CommandBuffer cmd, Camera camera, float3 centre, float3 right, float3 up, float3 sun, float radius, float seenTo, Terrain? terrain,
+        float4x4 light, CasterSet set = CasterSet.All)
     {
         // Could something this size at this place shade anything in the cascade? Anywhere towards the sun can.
         bool InCascade(float3 relative, float size)
@@ -520,8 +518,8 @@ public sealed unsafe class SunShadows : IDisposable
 
     /// Plans a near cascade (or the track's) in its two parts (StillCache): returns the matrix and texel it's read with, and what
     /// draws it (the still layer if that's due, then the copy and what moves).
-    private (float4x4 Matrix, float Texel, Action<CommandBuffer> Draw) PlanSplit(Camera camera, float aspect, int slot, int layer, float3 centre, float radius,
-        float seenFrom, float seenTo, float3 right, float3 up, float3 sun, Terrain? terrain)
+    private (float4x4 Matrix, float Texel, Action<CommandBuffer> Draw) PlanSplit(Camera camera, int slot, int layer, float3 centre, float radius, float seenTo,
+        float3 right, float3 up, float3 sun, Terrain? terrain)
     {
         var cache = _still[slot];
         var fits = false;
@@ -546,7 +544,7 @@ public sealed unsafe class SunShadows : IDisposable
             still = cmd =>
             {
                 _map.BeginLayer(cmd, Cascades + 1 + slot);
-                DrawCasters(cmd, camera, aspect, layer, stillCentre, right, up, sun, wide, seenFrom, seenTo, terrain, stillLight, CasterSet.Still);
+                DrawCasters(cmd, camera, stillCentre, right, up, sun, wide, seenTo, terrain, stillLight, CasterSet.Still);
                 _map.EndLayer(cmd);
             };
 
@@ -566,7 +564,7 @@ public sealed unsafe class SunShadows : IDisposable
             still?.Invoke(cmd);
             _map.CopyLayer(cmd, Cascades + 1 + slot, layer);
             _map.BeginLayer(cmd, layer, keep: true);
-            DrawCasters(cmd, camera, aspect, layer, at, right, up, sun, size, seenFrom, seenTo, null, matrix, CasterSet.Moving);
+            DrawCasters(cmd, camera, at, right, up, sun, size, seenTo, null, matrix, CasterSet.Moving);
             _map.EndLayer(cmd);
         });
     }

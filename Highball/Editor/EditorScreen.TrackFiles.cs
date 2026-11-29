@@ -11,11 +11,29 @@ public sealed partial class EditorScreen
     private readonly List<TrackSegment> _visibleSegments = [];
     private readonly HashSet<TrackNode> _visibleNodes = [];
 
-    /// Once a frame in 3D: the track streamed round the camera.
+    /// Once a frame in 3D: the track and the roads streamed round the camera.
     private void StreamTrack(TerrainSource source)
     {
         var reach = (int)Math.Ceiling(Math.Min(_viewLimit, 200000.0) / Tiles.Size) + 1;
-        _network.Stream(Tiles.Under(ToRoute(source, _camera.X, _camera.Z)), reach, HeldTiles);
+        var centre = Tiles.Under(ToRoute(source, _camera.X, _camera.Z));
+        _network.Stream(centre, reach, HeldTiles);
+        _roadNetwork.Stream(centre, reach, HeldRoadTiles);
+    }
+
+    /// The road tiles something still holds: what can be undone or redone, the piece or node selected, the node a road being laid
+    /// starts at.
+    private HashSet<Tile> HeldRoadTiles()
+    {
+        var held = new HashSet<Tile>();
+        foreach (var step in _undo.Concat(_redo))
+            if (step.Roads is { } change)
+                held.UnionWith(change.Tiles());
+        if (_selectedRoad is { } road)
+            held.Add(road.Tile);
+        foreach (var node in (ReadOnlySpan<RoadNode?>)[_selectedRoadNode, _roadFrom])
+            if (node is not null)
+                held.UnionWith(node.Segments.Select(s => s.Tile));
+        return held;
     }
 
     /// The tiles something still holds: what can be undone or redone, what's selected, what a line being laid starts or ends at.

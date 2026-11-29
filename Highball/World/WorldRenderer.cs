@@ -61,7 +61,7 @@ public sealed class WorldRenderer : IDisposable
 
     /// The heatmap drawn over the ground (TerrainCover.Overlay).
     public GroundOverlay Overlay { get => _cover.Overlay; set => _cover.Overlay = value; }
-    private readonly TrackGuides _guides = new();
+    private readonly TrackGuides _guides = new(), _roadGuides = new("RoadGuides.bin");
     private readonly TrackTextures _trackTextures = new();
     private VkPipelineLayout _trackLayout;
 
@@ -87,6 +87,9 @@ public sealed class WorldRenderer : IDisposable
     public ObjectMeshes Objects { get; } = new();
     public SignalMeshes Signals { get; } = new();
     public CrossingMeshes Crossings { get; } = new();
+    public SignMeshes Signage { get; } = new();
+    public RoadMeshes Roads { get; } = new();
+    public BridgeMeshes Bridges { get; } = new();
     private readonly LocalLights _lights = new();
 
     /// How many lamps lit the last frame.
@@ -111,6 +114,7 @@ public sealed class WorldRenderer : IDisposable
 
     /// The track guides, for snapping to.
     public TrackGuides Guides => _guides;
+    public TrackGuides RoadGuides => _roadGuides;
     public float Exposure { get => _post.Exposure; set => _post.Exposure = value; }
     public bool MeasureExposure { get => _post.MeasureExposure; set => _post.MeasureExposure = value; }
     public bool Shadows { get => _shadows.Enabled; set => _shadows.Enabled = value; }
@@ -133,7 +137,7 @@ public sealed class WorldRenderer : IDisposable
                 InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None, DepthOnly = true,
                 DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
             });
-        _shadows.ModelsVersion = () => HashCode.Combine(Signals.Version, Crossings.Version);
+        _shadows.ModelsVersion = () => HashCode.Combine(Signals.Version, Crossings.Version, Signage.Version, Bridges.Version);
         CreateWorldPipelines();
     }
 
@@ -261,7 +265,7 @@ public sealed class WorldRenderer : IDisposable
 
     /// Records the world into the HDR target, at WorldSize(output), and the finished picture at output. Outside any render pass.
     /// guides: the tiles' OpenStreetMap track drawn on the ground (TrackGuides).
-    public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain, bool guides)
+    public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain, bool guides, bool roadGuides = false)
     {
         var size = WorldSize(output);
         if (_pipelineSamples != RenderTarget.Samples)
@@ -298,6 +302,8 @@ public sealed class WorldRenderer : IDisposable
         {
             Signals.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
             Crossings.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
+            Signage.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
+            Bridges.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         };
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
@@ -349,6 +355,7 @@ public sealed class WorldRenderer : IDisposable
 
             // (The track, once its textures are ready: the sky and shadows bound for it as for the ground.)
             _trackTextures.Update();
+            Signage.Update();
             if (_trackTextures.Binding is { } trackTextures)
             {
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _track);
@@ -367,6 +374,8 @@ public sealed class WorldRenderer : IDisposable
                 GpuTimers.End(cmd, span);
                 span = GpuTimers.Begin(cmd, "Grade crossings");
                 Crossings.DrawGround(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                Roads.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                Bridges.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
                 GpuTimers.End(cmd, span);
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _ties);
                 span = GpuTimers.Begin(cmd, "Ties");
@@ -387,6 +396,11 @@ public sealed class WorldRenderer : IDisposable
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
                 Crossings.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
+                });
+                Signage.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
                 {
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
@@ -419,7 +433,7 @@ public sealed class WorldRenderer : IDisposable
             });
             GpuTimers.End(cmd, span);
 
-            if (guides)
+            if (guides || roadGuides)
             {
                 // (The ground's own bound back for the guides drawn over it.)
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
@@ -428,14 +442,20 @@ public sealed class WorldRenderer : IDisposable
                 ground.Bind(cmd, _terrainLayout);
                 _cover.Bind(cmd, _terrainLayout);
                 _lights.Bind(cmd, _terrainLayout, 4);
-                _guides.Update(terrain.Source);
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _guide);
                 span = GpuTimers.Begin(cmd, "Guides");
-                _guides.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
+                foreach (var (layer, shown) in (ReadOnlySpan<(TrackGuides, bool)>)[(_roadGuides, roadGuides), (_guides, guides)])
                 {
-                    push.Offset = new float4(offset, 0f);
-                    cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
-                });
+                    if (!shown)
+                        continue;
+                    layer.Update(terrain.Source);
+                    layer.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
+                    {
+                        push.Offset = new float4(offset, 0f);
+                        cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
+                    });
+                }
+
                 GpuTimers.End(cmd, span);
             }
         }
@@ -531,6 +551,9 @@ public sealed class WorldRenderer : IDisposable
         Objects.Dispose();
         Signals.Dispose();
         Crossings.Dispose();
+        Signage.Dispose();
+        Roads.Dispose();
+        Bridges.Dispose();
         _lights.Dispose();
         _trackTextures.Dispose();
         _ground.Dispose();
@@ -540,6 +563,7 @@ public sealed class WorldRenderer : IDisposable
         _horizon.Dispose();
         _cover.Dispose();
         _guides.Dispose();
+        _roadGuides.Dispose();
         Pipelines.Destroy(default, _layout);
         Sky.Dispose();
     }

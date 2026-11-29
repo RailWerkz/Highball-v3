@@ -730,6 +730,10 @@ public sealed class TerrainSource : IDisposable
         Locate(_built, (int)Math.Floor(x / Spacing), (int)Math.Floor(z / Spacing), out var id, out _, out _)
         && _tiles.TryGetValue(id, out var tile) && (tile.Detail != TileDetail.Fine || tile.Full is not null || tile.FullFailed);
 
+    /// Whether the ground under a point in world metres is in at all (its tile's heights read, coarse or full): GroundAt's not a guess
+    /// from what's known of the tiles round it.
+    public bool HasGround(double x, double z) => TryGround((int)Math.Floor(x / Spacing), (int)Math.Floor(z / Spacing), out _);
+
     /// Counts up whenever a tile's full heights come in (or fail to), so what waits for them knows to look again.
     public int FullVersion { get; private set; }
 
