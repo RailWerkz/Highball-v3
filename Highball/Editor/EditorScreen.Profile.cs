@@ -11,7 +11,7 @@ namespace Highball.Editor;
 /// track followed on either way (at each node straight on: through a turnout along its straight route, over a diamond) as far as
 /// ProfileReach; drawn as its height along it (bold), the ground under the trackbed beneath it (shaded), and the track beside it
 /// (within GradeSolver.Beside: faint), with its turnouts' points, its diamonds and its held nodes marked and the selected place
-/// upright. Heights stretched to fill the graph. Under the pointer: how far along, the track's height and its grade there.
+/// upright. Heights stretched to fill the graph; a legend under it. Under the pointer: how far along, the track's height and its grade there.
 public sealed partial class EditorScreen
 {
     private bool _showProfile;
@@ -56,7 +56,51 @@ public sealed partial class EditorScreen
         draw.AddRect(min, max, Stroke);
         if (_profile is { Samples.Count: > 1 } profile)
             DrawProfile(draw, profile, min, max);
+        ProfileLegend(width);
         ImGui.End();
+    }
+
+    /// A row under the graph saying what each thing on it is.
+    private void ProfileLegend(float width)
+    {
+        var height = ImGui.GetTextLineHeight();
+        var min = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(new float2(width, height));
+        var draw = ImGui.GetWindowDrawList();
+        var x = min.X;
+        var middle = min.Y + height * 0.5f;
+        void Entry(string label, Action<float2> swatch)
+        {
+            swatch(new float2(x + S(9f), middle));
+            draw.AddText(new float2(x + S(22f), min.Y), TextDim, label);
+            x += S(22f) + ImGui.CalcTextSize(label).X + S(16f);
+        }
+
+        Entry("Track", p => draw.AddLine(p - new float2(S(8f), 0f), p + new float2(S(8f), 0f), Accent, S(2.5f)));
+        Entry("Track beside", p => draw.AddLine(p - new float2(S(8f), 0f), p + new float2(S(8f), 0f), TextDim.WithAlpha(0.45f), S(1.5f)));
+        Entry("Ground", p => draw.AddRectFilled(p - new float2(S(8f), S(5f)), p + new float2(S(8f), S(5f)), Rgba.Hex(0x8A6A3F, 0.35f)));
+        Entry("Selected", p => draw.AddLine(p - new float2(0f, S(7f)), p + new float2(0f, S(7f)), Accent.WithAlpha(0.5f), S(1f)));
+        Entry("Turnout points", p => DrawMark(draw, p + new float2(0f, S(2f)), MarkPoints));
+        Entry("Diamond", p => DrawMark(draw, p, MarkDiamond));
+        Entry("Held node", p => DrawMark(draw, p, MarkHeld));
+    }
+
+    /// A mark on the profile: a turnout's points, a diamond, a held node.
+    private static void DrawMark(ImDrawListPtr draw, float2 p, int kind)
+    {
+        switch (kind)
+        {
+            case MarkPoints:
+                draw.AddTriangleFilled(p + new float2(0f, -S(7f)), p + new float2(-S(5f), S(2f)), p + new float2(S(5f), S(2f)), Text);
+                break;
+            case MarkDiamond:
+                draw.AddLine(p + new float2(-S(5f), -S(5f)), p + new float2(S(5f), S(5f)), Text, S(2f));
+                draw.AddLine(p + new float2(-S(5f), S(5f)), p + new float2(S(5f), -S(5f)), Text, S(2f));
+                break;
+            default:
+                draw.AddQuadFilled(p + new float2(0f, -S(6f)), p + new float2(S(6f), 0f), p + new float2(0f, S(6f)), p + new float2(-S(6f), 0f), Rgba.White);
+                break;
+        }
     }
 
     /// The track from a segment followed on either way, read along it.
@@ -224,20 +268,7 @@ public sealed partial class EditorScreen
         {
             var x = X(a);
             var h = Interpolated(samples, a);
-            var p = new float2(x, Y(h));
-            switch (kind)
-            {
-                case MarkPoints:
-                    draw.AddTriangleFilled(p + new float2(0f, -S(7f)), p + new float2(-S(5f), S(2f)), p + new float2(S(5f), S(2f)), Text);
-                    break;
-                case MarkDiamond:
-                    draw.AddLine(p + new float2(-S(5f), -S(5f)), p + new float2(S(5f), S(5f)), Text, S(2f));
-                    draw.AddLine(p + new float2(-S(5f), S(5f)), p + new float2(S(5f), -S(5f)), Text, S(2f));
-                    break;
-                default:
-                    draw.AddQuadFilled(p + new float2(0f, -S(6f)), p + new float2(S(6f), 0f), p + new float2(0f, S(6f)), p + new float2(-S(6f), 0f), Rgba.White);
-                    break;
-            }
+            DrawMark(draw, new float2(x, Y(h)), kind);
         }
 
         var selected = X(profile.Selected);
