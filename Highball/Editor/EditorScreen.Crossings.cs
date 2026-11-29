@@ -79,7 +79,8 @@ public sealed partial class EditorScreen
     private readonly Dictionary<int, CrossingLayout?> _crossingsAsLaid = [], _crossingLayouts = [];
     private readonly HashSet<int> _crossingsWaiting = [];
     private readonly List<Tile> _crossingTilesDue = [];
-    private int _crossingsLaid = -1, _crossingsChanged, _crossingsShown = -1, _crossingsGround = -1;
+    private int _crossingsLaid = -1, _crossingsChanged, _crossingsGround = -1;
+    private (int Crossings, int Roads) _crossingsShown = (-1, -1);
 
     /// How far from the camera rings are looked for (metres); how near the pointer has to be to one on screen (pixels); how near an
     /// existing crossing hides one (metres); how far a press has to be dragged to set the road's way (metres).
@@ -167,10 +168,14 @@ public sealed partial class EditorScreen
     }
 
     /// The crossings' roads near a tile, for its trackbed (those filed in it and the tiles round it), those still waiting for their
-    /// ground left out.
+    /// ground left out; each end a road's laid on from kept under its pavement (not met flush with the ground).
     private List<Trackbed.Road> CrossingRoadsNear(TerrainSource source, Tile tile) =>
         [.. CrossingLayouts(source).Where(l => !_crossingsWaiting.Contains(l.Crossing.Id) &&
-            Math.Abs(l.Crossing.Tile.I - tile.I) <= 1 && Math.Abs(l.Crossing.Tile.J - tile.J) <= 1).Select(Crossings.RoadBed)];
+                Math.Abs(l.Crossing.Tile.I - tile.I) <= 1 && Math.Abs(l.Crossing.Tile.J - tile.J) <= 1)
+            .Select(l => Crossings.RoadBed(l, RoadJoined(l, l.RoadFrom), RoadJoined(l, l.RoadTo)))];
+
+    /// Whether a road's laid on from a crossing's road's end (one of its nodes there).
+    private bool RoadJoined(CrossingLayout layout, double end) => !layout.Island && _roadNetwork.NodeAt(layout.Point(end, 0.0), OnCrossingEnd) is not null;
 
     /// Once a frame in 3D: the crossings drawn as they're laid, whenever that's changed; those laid again once their ground was in,
     /// their tiles' trackbed worked out again.
@@ -185,10 +190,22 @@ public sealed partial class EditorScreen
             _crossingTilesDue.Clear();
         }
 
-        if (_crossingsShown == _crossingsChanged)
+        // (Drawn again as the roads change too: each side's centre line is the road's laid on from it.)
+        if (_crossingsShown == (_crossingsChanged, _roadNetwork.Version))
             return;
-        _crossingsShown = _crossingsChanged;
-        renderer.Crossings.Set(layouts);
+        _crossingsShown = (_crossingsChanged, _roadNetwork.Version);
+        renderer.Crossings.Set(layouts.Select(l => (l, CentreAt(l, l.RoadFrom, false), CentreAt(l, l.RoadTo, true))));
+    }
+
+    /// The centre line painted on a crossing's road between one of its ends (its To end, or its From) and the tracks: that of the road
+    /// laid on from there, as the crossing's Way runs, or (none laid on) the crossing's preset's.
+    private CentreLine CentreAt(CrossingLayout layout, double end, bool atTo)
+    {
+        if (layout.Island || _roadNetwork.NodeAt(layout.Point(end, 0.0), OnCrossingEnd) is not { Segments: [var piece, ..] } node)
+            return RoadSection.Of(layout.Crossing.Preset).Centre;
+        // (The piece runs as the Way does where it runs into the crossing at its From end, or on out of it at its To end.)
+        var into = RoadNetwork.EndsOf(piece).Last == node;
+        return into != atTo ? piece.Centre : RoadSection.Reversed(piece.Centre);
     }
 
     // --- The window. ---

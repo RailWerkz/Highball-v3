@@ -4,20 +4,27 @@ using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// The track's textures (and a grade crossing's road and panels): Content/Materials/Track/{Category}, or Content/Materials/{Category}
-/// for Road and Crossing; under it each variant's folder (at any depth, as Road/Asphalt/Road013C), holding {Size}/..._{Map}.png. Each
-/// category its own texture arrays (albedo, BC1 sRGB; normals, BC5; ambient occlusion and roughness, BC5), a layer for each of its
-/// variants (in their names' order), so adding a variant is adding a folder; track.frag picks a variant by layer. Bound in Categories'
-/// order, three arrays each. Their size is the Track textures setting (1K, 2K or 4K), Road and Crossing's the Road textures setting;
+/// The track's textures (and the roads' surfaces and paint, and a grade crossing's panels): Content/Materials/Track/{Category}, or for
+/// Road, Crossing and Lines their own folders (OwnFolders); under it each variant's folder (at any depth, as Road/Asphalt/Road013C),
+/// holding {Size}/..._{Map}.png. Each category its own texture arrays (albedo, BC1 sRGB; normals, BC5; ambient occlusion and roughness,
+/// BC5; the paint's colour, normals and opacity in their place), a layer for each of its variants (in their names' order), so adding a
+/// variant is adding a folder; track.frag picks a variant by layer. Bound in Categories' order, three arrays each. Their size is the
+/// Track textures setting (1K, 2K or 4K), those in OwnFolders the Road textures setting;
 /// when either changes, the new ones are got ready in the background and swapped in, the track drawn with the old ones meanwhile. Compressed once and cached in
 /// %LocalAppData%/Highball/TextureCache/Track, as the terrain's are.
 public sealed class TrackTextures : IDisposable
 {
     /// The categories, in their bindings' order (track.frag's).
-    public static readonly string[] Categories = ["Ballast", "Sleepers", "BasePlate", "RailBase", "RailHead", "Road", "Crossing", "Bridges"];
+    public static readonly string[] Categories = ["Ballast", "Sleepers", "BasePlate", "RailBase", "RailHead", "Road", "Crossing", "Bridges", "Lines"];
 
+    /// Each category's maps, as they're bound: its colour, its normals and its surface; the paint's surface its opacity (a road line's
+    /// worn stripes: RoadSection.LineMaterial), its colour its grime.
     private static readonly (string Map, BlockCompress.Kind Kind)[] Maps =
         [("Albedo", BlockCompress.Kind.Color), ("Normal", BlockCompress.Kind.Normal), ("AoRoughMetal", BlockCompress.Kind.TwoChannels)];
+    private static readonly (string Map, BlockCompress.Kind Kind)[] LineMaps =
+        [("Color", BlockCompress.Kind.Color), ("Normal", BlockCompress.Kind.Normal), ("Opacity", BlockCompress.Kind.TwoChannels)];
+
+    private static (string Map, BlockCompress.Kind Kind)[] MapsOf(string category) => category == "Lines" ? LineMaps : Maps;
 
     public static int Count => Categories.Length * Maps.Length;
 
@@ -63,7 +70,8 @@ public sealed class TrackTextures : IDisposable
         for (var n = 0; n < Count; n++)
         {
             var (layers, data, levels) = baking.Result[n];
-            var (category, map) = (Categories[n / Maps.Length], Maps[n % Maps.Length]);
+            var category = Categories[n / Maps.Length];
+            var map = MapsOf(category)[n % Maps.Length];
             var format = map.Kind == BlockCompress.Kind.Color ? Brutal.VulkanApi.VkFormat.Bc1RGBASRGBBlock : Brutal.VulkanApi.VkFormat.Bc5UNormBlock;
             var size = SizeOf(category, _bakingSize);
             arrays[n] = Texture2D.FromBlockLayers($"track.{category}.{map.Map}", format, size, size, layers, data, levels);
@@ -86,24 +94,34 @@ public sealed class TrackTextures : IDisposable
         return k < 0 ? 0f : (k + 0.5f) / variants.Length;
     }
 
-    /// The categories kept in Content/Materials itself rather than its Track folder: a grade crossing's road and panels.
-    private static readonly string[] OwnFolders = ["Road", "Crossing"];
+    /// The categories kept outside Content/Materials/Track, and where (under Content/Materials): the roads' surfaces, a grade crossing's
+    /// panels, and the roads' paint. Read at the Road textures size.
+    private static readonly Dictionary<string, string> OwnFolders = new()
+    {
+        ["Road"] = "Road",
+        ["Crossing"] = "Crossing",
+        ["Lines"] = Path.Combine("Road", "Lines"),
+    };
 
     /// The size a category's read at: the road's or the track's.
-    private static int SizeOf(string category, (int Track, int Road) sizes) => OwnFolders.Contains(category) ? sizes.Road : sizes.Track;
+    private static int SizeOf(string category, (int Track, int Road) sizes) => OwnFolders.ContainsKey(category) ? sizes.Road : sizes.Track;
 
-    /// Where a category's variants are: Content/Materials/Track/{Category}, or Content/Materials/{Category} for the road's and panels'.
+    /// Where a category's variants are: Content/Materials/Track/{Category}, or its own folder.
     private static string FolderOf(string category) =>
-        ContentPath.Get(OwnFolders.Contains(category) ? Path.Combine("Materials", category) : Path.Combine("Materials", "Track", category));
+        ContentPath.Get(Path.Combine("Materials", OwnFolders.TryGetValue(category, out var own) ? own : Path.Combine("Track", category)));
+
+    /// The folders under a category that aren't its variants: the road's paint (Road/Lines), a category of its own.
+    private static readonly string[] NotVariants = ["Lines"];
 
     /// A category's variants, in their names' order: every folder under it, at any depth, that has a 1K, 2K or 4K folder in it (its
-    /// name, and where it is).
+    /// name, and where it is), but those under NotVariants.
     private static (string Name, string Folder)[] VariantsOf(string category)
     {
         var folder = FolderOf(category);
         if (!Directory.Exists(folder))
             return [];
         return [.. Directory.EnumerateDirectories(folder, "*", SearchOption.AllDirectories)
+            .Where(d => !Path.GetRelativePath(folder, d).Split(Path.DirectorySeparatorChar).Any(NotVariants.Contains))
             .Where(d => GroundTextures.Sizes.Any(size => Directory.Exists(Path.Combine(d, GroundTextures.SizeName(size)))))
             .Select(d => (Name: Path.GetFileName(d), Folder: d))
             .OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase)];
@@ -131,14 +149,15 @@ public sealed class TrackTextures : IDisposable
             var variants = VariantsOf(category);
             if (variants.Length == 0)
                 throw new FileNotFoundException($"no {category} in {FolderOf(category)}");
-            for (var m = 0; m < Maps.Length; m++)
+            var maps = MapsOf(category);
+            for (var m = 0; m < maps.Length; m++)
             {
                 var layers = new (byte[] Data, (int Offset, int Width, int Height)[] Levels)[variants.Length];
                 Parallel.For(0, variants.Length, v =>
                 {
-                    var source = MapOf(variants[v].Folder, size, Maps[m].Map);
-                    var cache = Path.Combine(CacheFolder, category, size, $"{variants[v].Name}_{Maps[m].Map}.bc");
-                    layers[v] = GroundTextures.Cached(source, cache, pixels, Maps[m].Kind);
+                    var source = MapOf(variants[v].Folder, size, maps[m].Map);
+                    var cache = Path.Combine(CacheFolder, category, size, $"{variants[v].Name}_{maps[m].Map}.bc");
+                    layers[v] = GroundTextures.Cached(source, cache, pixels, maps[m].Kind);
                 });
 
                 var each = layers[0].Data.Length;

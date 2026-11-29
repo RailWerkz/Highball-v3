@@ -8,9 +8,6 @@ public sealed class MeshBuilder((double X, double Z) corner)
 {
     public static readonly double3 Up = new(0.0, 1.0, 0.0);
 
-    /// A paint's material (the track's painted material, track.frag's PaintColour): White, Yellow, ...
-    public static float2 Paint(string paint) => new(5f, TrackMesh.PaintNumber(Array.IndexOf(TrackMesh.Paints, paint)));
-
     private readonly List<TrackVertex> _vertices = [];
     private readonly List<uint> _indices = [];
 

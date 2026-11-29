@@ -169,10 +169,19 @@ public sealed partial class EditorScreen
         else if (_selectedRoad is { } road && _roadNetwork.Segments.ContainsKey(road.Id))
         {
             var (type, surface) = RoadLook(road.Type, road.Surface, width, "edit");
-            if (type != road.Type || surface != road.Surface)
+            // (A new preset brings its own centre line; a divided road's carriageways have none.)
+            var centre = type != road.Type ? RoadSection.Of(type).Centre : road.Centre;
+            if (!RoadSection.Of(type).Divided)
+            {
+                string? name = RoadSection.CentreNames[(int)centre];
+                ModelList("Centre line", "##roadcentreedit", RoadSection.CentreNames, ref name, width);
+                centre = (CentreLine)Math.Max(0, Array.IndexOf(RoadSection.CentreNames, name));
+            }
+
+            if ((type, surface, centre) != road.Look)
             {
                 BeginChange();
-                _roadNetwork.SetLook(road, type, surface);
+                _roadNetwork.SetLook(road, type, surface, centre);
                 EndChange();
             }
         }

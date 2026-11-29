@@ -11,8 +11,8 @@ layout(location = 2) in vec2 vUv;       // along the track, and across it (metre
 layout(location = 3) flat in vec2 vMaterial;
 layout(location = 0) out vec4 outColor;
 
-// TrackTextures, a category at a time (Ballast, Sleepers, BasePlate, RailBase, RailHead, Road, Crossing, Bridges), three arrays each: albedo,
-// normals, and ambient occlusion and roughness; a layer for each of its variants.
+// TrackTextures, a category at a time (Ballast, Sleepers, BasePlate, RailBase, RailHead, Road, Crossing, Bridges, Lines), three arrays each:
+// albedo, normals, and ambient occlusion and roughness (the road paint's: its grime, normals and opacity); a layer for each of its variants.
 layout(set = 0, binding = 0) uniform sampler2DArray ballastAlbedo;
 layout(set = 0, binding = 1) uniform sampler2DArray ballastNormal;
 layout(set = 0, binding = 2) uniform sampler2DArray ballastSurface;
@@ -37,6 +37,9 @@ layout(set = 0, binding = 20) uniform sampler2DArray crossingSurface;
 layout(set = 0, binding = 21) uniform sampler2DArray bridgeAlbedo;
 layout(set = 0, binding = 22) uniform sampler2DArray bridgeNormal;
 layout(set = 0, binding = 23) uniform sampler2DArray bridgeSurface;
+layout(set = 0, binding = 24) uniform sampler2DArray linesAlbedo;
+layout(set = 0, binding = 25) uniform sampler2DArray linesNormal;
+layout(set = 0, binding = 26) uniform sampler2DArray linesSurface;
 
 layout(push_constant) uniform Push
 {
@@ -58,6 +61,13 @@ const int Road = 6;
 const int Crossing = 7;
 // A bridge's concrete and steel (BridgeMeshes).
 const int Bridge = 8;
+// A road's lines (RoadSection.LineMaterial): its number a sixteenth for each of the paint texture's eight stripes, white then yellow;
+// its texture along it in metres and across it from 0 to 1. A stripe's worn paint kept where its opacity is over half, the road seen
+// through the rest; its colour the texture's grime on white or yellow.
+const int Line = 9;
+const float LineRepeat = 2.4;
+const float LineBand = 0.46;
+const float LineRough = 0.55;
 
 #include "paints.glsl"
 
@@ -67,7 +77,7 @@ const vec3 LensColour = vec3(1.0, 0.92, 0.80);
 // How many metres one repeat of each category's textures covers. The ballast's is a trackbed's, one repeat across it: its rusted
 // bands, under the rails, lie a quarter of its width apart (25.4%), and the rails' middles 1.51 m.
 const float BallastWidth = 1.51 / 0.254;
-const float Tile[9] = float[](BallastWidth, 1.0, 0.4, 0.5, 0.3, 1.0, 3.5, 2.4, 3.0);
+const float Tile[10] = float[](BallastWidth, 1.0, 0.4, 0.5, 0.3, 1.0, 3.5, 2.4, 3.0, LineRepeat);
 
 // Past TieReach (TrackMeshes.TieReach: kept the same) the ties are painted on the ballast instead of drawn: one by one where they're
 // still far enough apart on screen to tell (every TieSpacing along each segment from its start, where TrackMesh lays them), as their
@@ -80,9 +90,9 @@ const float TieHalfLength = 1.2955;
 // How metallic each is: the rail's running surface bright steel, its sides and the plates rusted, the rest not at all. And how much of
 // its highlights show: the ballast and ties as the terrain's ground (terrain.frag's GroundSpecular: loose stone and weathered wood
 // are far bumpier than their maps), the steel all of them.
-const float Metallic[9] = float[](0.0, 0.0, 0.3, 0.3, 1.0, 0.0, 0.0, 0.0, 0.0);
+const float Metallic[10] = float[](0.0, 0.0, 0.3, 0.3, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 const float GroundSpecular = 0.25;
-const float Specular[9] = float[](GroundSpecular, GroundSpecular, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5);
+const float Specular[10] = float[](GroundSpecular, GroundSpecular, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5);
 
 // A variant (a layer of an array of n) from the piece's number.
 float layerOf(float seed, int n)
@@ -95,7 +105,8 @@ int layers(int category)
     return category == Ballast ? textureSize(ballastAlbedo, 0).z : category == Sleepers ? textureSize(sleeperAlbedo, 0).z
         : category == BasePlate ? textureSize(plateAlbedo, 0).z : category == RailBase ? textureSize(railBaseAlbedo, 0).z
         : category == RailHead ? textureSize(railHeadAlbedo, 0).z : category == Road ? textureSize(roadAlbedo, 0).z
-        : category == Crossing ? textureSize(crossingAlbedo, 0).z : category == Bridge ? textureSize(bridgeAlbedo, 0).z : 1;
+        : category == Crossing ? textureSize(crossingAlbedo, 0).z : category == Bridge ? textureSize(bridgeAlbedo, 0).z
+        : category == Line ? textureSize(linesAlbedo, 0).z : 1;
 }
 
 void readMaps(int category, vec3 uv, vec2 dx, vec2 dy, out vec3 albedo, out vec2 normal, out vec2 surface)
@@ -148,6 +159,16 @@ void readMaps(int category, vec3 uv, vec2 dx, vec2 dy, out vec3 albedo, out vec2
         normal = textureGrad(bridgeNormal, uv, dx, dy).rg;
         surface = textureGrad(bridgeSurface, uv, dx, dy).rg;
     }
+    else if (category == Line)
+    {
+        // (Across, never blurred past an eighth of its stripe, so a line a pixel or two wide far off keeps its paint rather than
+        // fading into the dark rows either side and being dropped.)
+        vec2 lineDx = vec2(dx.x, clamp(dx.y, -LineBand / 64.0, LineBand / 64.0));
+        vec2 lineDy = vec2(dy.x, clamp(dy.y, -LineBand / 64.0, LineBand / 64.0));
+        albedo = textureGrad(linesAlbedo, uv, lineDx, lineDy).rgb;
+        normal = textureGrad(linesNormal, uv, lineDx, lineDy).rg;
+        surface = textureGrad(linesSurface, uv, lineDx, lineDy).rg;
+    }
     else
     {
         // (A paint: flat, its colour and roughness its own.)
@@ -164,7 +185,11 @@ void main()
     float seed = vMaterial.y;
     // The ballast's texture across the track (centred on it) and along it; the rest's along and round, each piece's shifted by its
     // number too, so ties of the same wood don't all show the same grain.
-    vec2 uv = category == Ballast ? vec2(0.5 + vUv.y / BallastWidth, vUv.x / BallastWidth) : vUv / Tile[category] + seed * 17.0;
+    // A line's along it, and across its stripe (that row of the texture's eight, a little either side of its ragged edges).
+    int line = int(seed * 16.0);
+    vec2 uv = category == Ballast ? vec2(0.5 + vUv.y / BallastWidth, vUv.x / BallastWidth)
+        : category == Line ? vec2(vUv.x / LineRepeat, (float(line % 8) + 0.5 + (vUv.y - 0.5) * LineBand) / 8.0)
+        : vUv / Tile[category] + seed * 17.0;
     float dist = length(vRelative);
     vec3 view = vRelative / max(dist, 1e-3);
     // (A face seen from behind (a placed model's, drawn both sides) lit on the side seen.)
@@ -193,6 +218,14 @@ void main()
     vec2 normal;
     vec2 surface;
     readMaps(category, at, duv1, duv2, albedo, normal, surface);
+    if (category == Line)
+    {
+        if (surface.x < 0.5)
+            discard;
+        // (The texture's yellow, darker where its paint's grimy: brightened to fresh paint's, or its brightness on white.)
+        albedo = line >= 8 ? albedo * 1.8 : vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722)) * 3.4);
+        surface = vec2(1.0, LineRough);
+    }
     float painted = category == Ballast ? smoothstep(TieReach - 20.0, TieReach, dist) : 0.0;
     if (painted > 0.0)
     {

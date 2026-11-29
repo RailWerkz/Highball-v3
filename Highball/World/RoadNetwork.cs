@@ -9,8 +9,10 @@ namespace Highball.World;
 /// What a road is: its preset (RoadSection.Of: its lanes, their width, its shoulders, any median, and how it's painted).
 public enum RoadType { Freeway, DividedHighway, Arterial, TwoLaneHighway, Collector, Local, Service, Dirt }
 
-/// How a road's centre's painted: not at all, a dashed yellow line (passing allowed), or a double yellow (no passing).
-public enum CentreLine { None, Dashed, Double }
+/// How a road's centre's painted: not at all, a dashed yellow line (passing allowed), a double yellow (no passing), or a solid and a
+/// dashed side by side (passing allowed only from the dashed side): SolidDashed the solid on the left of the way the piece runs (its
+/// part's From to its To), DashedSolid the dashed there.
+public enum CentreLine { None, Dashed, Double, SolidDashed, DashedSolid }
 
 /// A road's cross-section, as its preset has it (metres): lanes each way and how wide each is; the shoulder outside them and (divided)
 /// inside them; the median between its two carriageways (none: one carriageway, crowned in its middle); how its centre's painted, whether
@@ -27,6 +29,34 @@ public sealed record RoadSection(string Name, int LanesEach, double Lane, double
     /// A road's paint (the MUTCD's): a line's width, a dashed line's dash and the gap after it, how far each line of a double yellow is
     /// from the middle, and how far the paint's lifted over the surface (metres). The roads' and the crossings' alike, so they meet.
     public const double LineWidth = 0.12, Dash = 3.0, Gap = 9.0, DoubleOffset = 0.1, PaintLift = 0.006;
+
+    /// The centre lines' names, in CentreLine's order (the Edit page's choice).
+    public static readonly string[] CentreNames = ["None", "Dashed", "Double", "Solid | dashed", "Dashed | solid"];
+
+    /// The centre's lines as a piece running the other way has them (a solid and a dashed swap sides).
+    public static CentreLine Reversed(CentreLine centre) => centre switch
+    {
+        CentreLine.SolidDashed => CentreLine.DashedSolid,
+        CentreLine.DashedSolid => CentreLine.SolidDashed,
+        _ => centre,
+    };
+
+    /// Each line of a centre: how far left of the middle, and whether it's dashed.
+    public static (double Left, bool Dashed)[] CentreLines(CentreLine centre) => centre switch
+    {
+        CentreLine.Dashed => [(0.0, true)],
+        CentreLine.Double => [(DoubleOffset, false), (-DoubleOffset, false)],
+        CentreLine.SolidDashed => [(DoubleOffset, false), (-DoubleOffset, true)],
+        CentreLine.DashedSolid => [(DoubleOffset, true), (-DoubleOffset, false)],
+        _ => [],
+    };
+
+    /// The worn stripes of the paint's texture (TrackTextures' Lines: RoadLines020C's rows, from its top) whole along their length.
+    private static readonly int[] SolidStripes = [4, 5, 7];
+
+    /// A line's material (track.frag's Line): yellow or white, its stripe one of SolidStripes picked by a number (a piece's, a line's).
+    public static float2 LineMaterial(bool yellow, int pick) =>
+        new(9f, (SolidStripes[(pick % SolidStripes.Length + SolidStripes.Length) % SolidStripes.Length] + (yellow ? 8 : 0) + 0.5f) / 16f);
 
     /// How wide it's paved from edge to edge (a divided road's median and all).
     public double Width => Outer * 2.0;
@@ -74,8 +104,9 @@ public sealed class RoadNode
     public readonly List<RoadSegment> Segments = [];
 }
 
-/// A piece of road: a straight or a curve from one node to another, of a type (its preset) and a surface (Crossings.Roads' names: Asphalt,
-/// Concrete, Dirt), and its heights along it as graded (RoadNetwork.Regrade); filed in the tile its middle's in, saved in that tile's file.
+/// A piece of road: a straight or a curve from one node to another, of a type (its preset), a surface (Crossings.Roads' names: Asphalt,
+/// Concrete, Dirt) and its centre line (its preset's at first), and its heights along it as graded (RoadNetwork.Regrade); filed in the
+/// tile its middle's in, saved in that tile's file.
 public sealed class RoadSegment
 {
     public int Id;
@@ -83,7 +114,15 @@ public sealed class RoadSegment
     public TrackPart Part = null!;
     public RoadType Type;
     public string Surface = "Asphalt";
+    public CentreLine Centre;
     public Tile Tile;
+
+    /// Its type, surface and centre line together.
+    public (RoadType Type, string Surface, CentreLine Centre) Look
+    {
+        get => (Type, Surface, Centre);
+        set => (Type, Surface, Centre) = value;
+    }
 
     /// Its heights at its stations (GradeRules.Roads' spacing) along its part, from its part's From (none: not graded yet, its nodes'
     /// joined straight till it is).
@@ -91,13 +130,13 @@ public sealed class RoadSegment
 }
 
 /// A change made to the roads, as one step to undo or redo: the pieces and nodes it added and took away, the pieces it changed (their
-/// type or surface, before and after), the nodes it moved (from where, to where), and the pieces it graded again (their heights before
+/// look, before and after), the nodes it moved (from where, to where), and the pieces it graded again (their heights before
 /// and after).
 public sealed class RoadChange
 {
     public readonly List<RoadSegment> Added = [], Removed = [];
     public readonly List<RoadNode> AddedNodes = [], RemovedNodes = [];
-    public readonly Dictionary<RoadSegment, ((RoadType Type, string Surface) Before, (RoadType Type, string Surface) After)> Changed = [];
+    public readonly Dictionary<RoadSegment, ((RoadType Type, string Surface, CentreLine Centre) Before, (RoadType Type, string Surface, CentreLine Centre) After)> Changed = [];
     public readonly Dictionary<RoadNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
     public readonly Dictionary<RoadSegment, (double[] Before, double[] After)> Regraded = [];
 
@@ -142,9 +181,9 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
     private readonly ConcurrentDictionary<Tile, int> _writing = [];
 
     /// What a tile's file holds, read: its nodes (the route's metres) and its pieces (their nodes' ids, the middle a curve runs
-    /// through, its type, surface and heights).
+    /// through, its type, surface, centre line and heights).
     private sealed record TileRoads(List<(int Id, double X, double Y, double Z)> Nodes,
-        List<(int Id, int From, int To, (double X, double Z)? Mid, RoadType Type, string Surface, double[] Heights)> Segments);
+        List<(int Id, int From, int To, (double X, double Z)? Mid, RoadType Type, string Surface, CentreLine Centre, double[] Heights)> Segments);
 
     /// Counts up whenever the roads change.
     public int Version { get; private set; }
@@ -272,13 +311,14 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
             nodes.Add(((int)e.Attribute("Id")!, p[0], p[1], -p[2]));
         }
 
-        var segments = new List<(int, int, int, (double, double)?, RoadType, string, double[])>();
+        var segments = new List<(int, int, int, (double, double)?, RoadType, string, CentreLine, double[])>();
         foreach (var e in root.Elements("Segment"))
         {
             (double, double)? mid = (string?)e.Attribute("MidPoint") is { } text && text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray() is { } m
                 ? (m[0], -m[1]) : null;
-            segments.Add(((int)e.Attribute("Id")!, (int)e.Attribute("From")!, (int)e.Attribute("To")!, mid,
-                Enum.TryParse<RoadType>((string?)e.Attribute("Type"), out var type) ? type : RoadType.Local, (string?)e.Attribute("Surface") ?? "Asphalt",
+            var type = Enum.TryParse<RoadType>((string?)e.Attribute("Type"), out var t) ? t : RoadType.Local;
+            segments.Add(((int)e.Attribute("Id")!, (int)e.Attribute("From")!, (int)e.Attribute("To")!, mid, type, (string?)e.Attribute("Surface") ?? "Asphalt",
+                Enum.TryParse<CentreLine>((string?)e.Attribute("Centre"), out var centre) ? centre : RoadSection.Of(type).Centre,
                 (string?)e.Attribute("Heights") is { } heights ? [.. heights.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))] : []));
         }
 
@@ -291,12 +331,12 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         foreach (var (id, x, y, z) in read.Nodes)
             if (!_nodes.ContainsKey(id))
                 _nodes[id] = new RoadNode { Id = id, X = x, Y = y, Z = z };
-        foreach (var (id, fromId, toId, mid, type, surface, heights) in read.Segments)
+        foreach (var (id, fromId, toId, mid, type, surface, centre, heights) in read.Segments)
         {
             if (_segments.ContainsKey(id) || !_nodes.TryGetValue(fromId, out var from) || !_nodes.TryGetValue(toId, out var to))
                 continue;
             var part = mid is { } m ? TrackPart.Through((from.X, from.Z), m, (to.X, to.Z)) : TrackPart.Straight((from.X, from.Z), (to.X, to.Z));
-            Attach(new RoadSegment { Id = id, From = from, To = to, Part = part, Type = type, Surface = surface, Tile = tile, Heights = heights });
+            Attach(new RoadSegment { Id = id, From = from, To = to, Part = part, Type = type, Surface = surface, Centre = centre, Tile = tile, Heights = heights });
         }
     }
 
@@ -336,8 +376,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
     /// The node within so far of a place, nearest it, if there's one.
     public RoadNode? NodeAt((double X, double Z) at, double reach) =>
         SegmentsNear(at, reach).SelectMany(s => (RoadNode[])[s.From, s.To]).Distinct()
-            .Select(n => (Node: n, Distance: Math.Sqrt((n.X - at.X) * (n.X - at.X) + (n.Z - at.Z) * (n.Z - at.Z))))
-            .Where(n => n.Distance <= reach).MinBy(n => n.Distance).Node;
+            .Where(n => Squared(at, n) <= reach * reach).MinBy(n => Squared(at, n));
 
     /// The road on from a node: its pieces, each on through the nodes with two pieces, to the next junction or end.
     public List<RoadSegment> ChainFrom(RoadNode node)
@@ -389,7 +428,11 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
     /// change being made.
     public RoadSegment AddSegment(RoadNode from, RoadNode to, TrackPart part, RoadType type, string surface)
     {
-        var segment = new RoadSegment { Id = _nextSegmentId++, From = from, To = to, Part = part, Type = type, Surface = surface, Tile = Tiles.Under(part.At(0.5)) };
+        var segment = new RoadSegment
+        {
+            Id = _nextSegmentId++, From = from, To = to, Part = part, Type = type, Surface = surface, Centre = RoadSection.Of(type).Centre,
+            Tile = Tiles.Under(part.At(0.5)),
+        };
         EnsureLoaded(segment.Tile);
         Attach(segment);
         _change?.Added.Add(segment);
@@ -407,14 +450,16 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                 c.RemovedNodes.Add(node);
     }
 
-    /// A piece laid again along a new part between the same nodes (its type and surface kept), as part of the change being made: the new
-    /// piece, in its place.
+    /// A piece laid again along a new part between the same nodes (its look kept), as part of the change being made: the new piece, in
+    /// its place.
     public RoadSegment Reshape(RoadSegment segment, TrackPart part)
     {
         Detach(segment);
         if (_change is { } change && !change.Added.Remove(segment))
             change.Removed.Add(segment);
-        return AddSegment(segment.From, segment.To, part, segment.Type, segment.Surface);
+        var reshaped = AddSegment(segment.From, segment.To, part, segment.Type, segment.Surface);
+        reshaped.Centre = segment.Centre;
+        return reshaped;
     }
 
     /// A node moved, as part of the change being made.
@@ -426,14 +471,16 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         Version++;
     }
 
-    /// A piece's type and surface changed, as part of the change being made.
-    public void SetLook(RoadSegment segment, RoadType type, string surface)
+    /// A piece's look changed, as part of the change being made: its type, its surface and its centre line (none given: its own kept
+    /// while its type is, its new type's otherwise).
+    public void SetLook(RoadSegment segment, RoadType type, string surface, CentreLine? centre = null)
     {
-        if (segment.Type == type && segment.Surface == surface)
+        var look = (type, surface, centre ?? (type == segment.Type ? segment.Centre : RoadSection.Of(type).Centre));
+        if (segment.Look == look)
             return;
         if (_change is { } change)
-            change.Changed[segment] = (change.Changed.TryGetValue(segment, out var known) ? known.Before : (segment.Type, segment.Surface), (type, surface));
-        (segment.Type, segment.Surface) = (type, surface);
+            change.Changed[segment] = (change.Changed.TryGetValue(segment, out var known) ? known.Before : segment.Look, look);
+        segment.Look = look;
         Version++;
     }
 
@@ -458,7 +505,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
     public void Undo(RoadChange change)
     {
         foreach (var (segment, (before, _)) in change.Changed)
-            (segment.Type, segment.Surface) = before;
+            segment.Look = before;
         foreach (var (node, (before, _)) in change.Moved)
             (node.X, node.Y, node.Z) = before;
         foreach (var (segment, (before, _)) in change.Regraded)
@@ -487,7 +534,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         foreach (var segment in change.Added)
             Attach(segment);
         foreach (var (segment, (_, after)) in change.Changed)
-            (segment.Type, segment.Surface) = after;
+            segment.Look = after;
         foreach (var (node, (_, after)) in change.Moved)
             (node.X, node.Y, node.Z) = after;
         foreach (var (segment, (_, after)) in change.Regraded)
@@ -541,7 +588,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                     text.Append(c, $" MidPoint=\"{m.X:0.000} {-m.Z:0.000}\"");
                 }
 
-                text.Append(c, $" Type=\"{s.Type}\" Surface=\"{System.Security.SecurityElement.Escape(s.Surface)}\"");
+                text.Append(c, $" Type=\"{s.Type}\" Surface=\"{System.Security.SecurityElement.Escape(s.Surface)}\" Centre=\"{s.Centre}\"");
                 if (s.Heights.Length > 1)
                     text.Append(c, $" Heights=\"{string.Join(' ', s.Heights.Select(h => h.ToString("0.000", c)))}\"");
                 text.Append(" />\r\n");

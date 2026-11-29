@@ -9,8 +9,9 @@ namespace Highball.World;
 /// The route's grade crossings drawn (Crossings.Lay's layouts): a tile's at a time, built again only where one in it has changed.
 ///
 ///   Its road: asphalt (the Road textures) from end to end, level with the rails over the tracks, eased to the ground at its ends,
-///   crowned once clear of the tracks, its edges sloping down to the ground; painted on it, its edge lines, its middle's double yellow
-///   (and a four-lane road's lane lines), a stop line before the tracks each way in.
+///   crowned once clear of the tracks, its edges sloping down to the ground; painted on it (the road's worn lines: RoadSection's), its
+///   edge lines, its centre line each side of the tracks (the road's laid on from that end's, or its preset's), a four-lane road's lane
+///   lines, and a stop line before the tracks each way in.
 ///   Each track's panels (the Crossing textures: concrete, in 8 ft panels, or timber; none for asphalt, the road laid on over it):
 ///   a field panel between the rails and one outside each, at the rails' top, a flangeway's gap left by each rail.
 ///   What warns of it, on the right of each way in (the left, swapped), facing the traffic coming: the crossing mast (crossing, each
@@ -37,7 +38,8 @@ public sealed class CrossingMeshes : IDisposable
     private const double BelowRails = 0.012, PanelUnder = 0.004;
 
     /// A road's skirt: how far its edges slope down to the ground clear of the tracks, and near them (over the ballast's shoulders).
-    private const double Skirt = 0.35, SkirtNearTracks = 0.9;
+    internal const double Skirt = 0.35;
+    private const double SkirtNearTracks = 0.9;
 
     /// A track's rails (the track's: TrackMesh's), the flangeway's gap inside each, a panel's depth and an 8 ft panel's length.
     private const double RailCentre = 0.7548, HeadHalf = 0.0373, Flangeway = 0.0635, PanelDepth = 0.25, PanelLength = 2.44;
@@ -83,8 +85,8 @@ public sealed class CrossingMeshes : IDisposable
     private readonly Dictionary<string, TextureBinding> _textures = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Texture2D> _images = [];
 
-    /// Each tile's: its ground (road, panels, paint), its masts and cantilevers by texture, and the layouts they were built from.
-    private readonly Dictionary<Tile, (Mesh? Ground, List<(TextureBinding Texture, Mesh Mesh)> Models, List<CrossingLayout> Layouts)> _tiles = [];
+    /// Each tile's: its ground (road, panels, paint), its masts and cantilevers by texture, and the crossings they were built from.
+    private readonly Dictionary<Tile, (Mesh? Ground, List<(TextureBinding Texture, Mesh Mesh)> Models, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> Layouts)> _tiles = [];
 
     /// Counts the times what's drawn changed (for the shadows' kept layers).
     public int Version { get; private set; }
@@ -163,10 +165,11 @@ public sealed class CrossingMeshes : IDisposable
         return _textures[key] = new TextureBinding(image);
     }
 
-    /// The crossings to draw, in place of those before (each filed under its crossing's tile).
-    public void Set(IEnumerable<CrossingLayout> layouts)
+    /// The crossings to draw, in place of those before (each filed under its crossing's tile), each with the centre line painted from
+    /// its road's From end to the tracks and from them to its To end (as the crossing's Way runs).
+    public void Set(IEnumerable<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> crossings)
     {
-        var byTile = layouts.GroupBy(l => l.Crossing.Tile).ToDictionary(g => g.Key, g => g.OrderBy(l => l.Crossing.Id).ToList());
+        var byTile = crossings.GroupBy(c => c.Layout.Crossing.Tile).ToDictionary(g => g.Key, g => g.OrderBy(c => c.Layout.Crossing.Id).ToList());
         foreach (var tile in _tiles.Keys.Where(t => !byTile.ContainsKey(t)).ToList())
         {
             Free(_tiles[tile]);
@@ -185,7 +188,7 @@ public sealed class CrossingMeshes : IDisposable
         }
     }
 
-    private static void Free((Mesh? Ground, List<(TextureBinding Texture, Mesh Mesh)> Models, List<CrossingLayout> Layouts) built)
+    private static void Free((Mesh? Ground, List<(TextureBinding Texture, Mesh Mesh)> Models, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> Layouts) built)
     {
         built.Ground?.Dispose();
         foreach (var (_, mesh) in built.Models)
@@ -193,24 +196,24 @@ public sealed class CrossingMeshes : IDisposable
     }
 
     /// A tile's crossings built (metres from its south-west corner).
-    private (Mesh?, List<(TextureBinding, Mesh)>, List<CrossingLayout>) Build(Tile tile, List<CrossingLayout> layouts)
+    private (Mesh?, List<(TextureBinding, Mesh)>, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)>) Build(Tile tile, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> crossings)
     {
         var corner = (X: tile.I * Tiles.Size, Z: -tile.J * Tiles.Size);
         var ground = new MeshBuilder(corner);
         var models = new Dictionary<string, MeshBuilder>(StringComparer.OrdinalIgnoreCase);
-        foreach (var layout in layouts)
+        foreach (var (layout, fromEnd, toEnd) in crossings)
         {
             Road(layout, ground);
             // (A dirt road's not painted.)
             if (!layout.Island && layout.Crossing.RoadSurface != "Dirt")
-                Paint(layout, ground);
+                Paint(layout, ground, fromEnd, toEnd);
             if (layout.Crossing.Surface != "Asphalt")
                 foreach (var track in layout.Tracks)
                     Panels(layout, track, ground);
             Warn(layout, models, corner);
         }
 
-        return (ground.Build(), [.. models.Where(m => m.Value.Count > 0).Select(m => (TextureOf(m.Key), m.Value.Build()!))], layouts);
+        return (ground.Build(), [.. models.Where(m => m.Value.Count > 0).Select(m => (TextureOf(m.Key), m.Value.Build()!))], crossings);
     }
 
     // --- The road. ---
@@ -285,7 +288,8 @@ public sealed class CrossingMeshes : IDisposable
 
     // --- The paint. ---
 
-    /// A stroke of paint on the road from one place on it to another (along, left of its middle), so wide.
+    /// A stroke of paint on the road from one place on it to another (along, left of its middle), so wide: its texture along it in
+    /// metres and across it from its left edge to its right, as a road's lines have it.
     private static void Stroke(CrossingLayout layout, MeshBuilder b, (double S, double L) p, (double S, double L) q, double width, float2 material)
     {
         var (ds, dl) = (q.S - p.S, q.L - p.L);
@@ -305,60 +309,67 @@ public sealed class CrossingMeshes : IDisposable
         {
             var (u0, u1) = (k / (double)pieces, (k + 1) / (double)pieces);
             var (a, c) = ((S: p.S + ds * u0, L: p.L + dl * u0), (S: p.S + ds * u1, L: p.L + dl * u1));
+            var (along0, along1) = ((float)(u0 * length), (float)(u1 * length));
             b.Quad(At(a.S + ns, a.L + nl), At(c.S + ns, c.L + nl), At(c.S - ns, c.L - nl), At(a.S - ns, a.L - nl), MeshBuilder.Up,
-                default, default, default, default, material);
+                new float2(along0, 0f), new float2(along1, 0f), new float2(along1, 1f), new float2(along0, 1f), material);
         }
     }
 
-    /// The road's paint: its edge lines and its middle's double yellow (and a four-lane road's dashed lane lines) out to the stop lines,
-    /// and the stop lines across the lanes coming in; as its preset paints them (RoadSection: where a road of it laid on from its end
-    /// paints them), none on one that isn't painted.
-    private static void Paint(CrossingLayout layout, MeshBuilder b)
+    /// The road's paint: its edge lines, its centre line (fromEnd from its From end to the tracks, toEnd from them to its To end) and a
+    /// four-lane road's dashed lane lines, from its ends to the stop lines, and the stop lines across the lanes coming in; its edge and
+    /// lane lines as its preset paints them (RoadSection: where a road of it laid on from its end paints them).
+    private static void Paint(CrossingLayout layout, MeshBuilder b, CentreLine fromEnd, CentreLine toEnd)
     {
         var section = RoadSection.Of(layout.Crossing.Preset);
-        if (!section.EdgeLines && section.Centre == CentreLine.None)
+        if (!section.EdgeLines && fromEnd == CentreLine.None && toEnd == CentreLine.None)
             return;
-        var (white, yellow) = (MeshBuilder.Paint("White"), MeshBuilder.Paint("Yellow"));
+        // (Each line its own worn stripe of the paint's texture.)
+        var lines = 0;
+        float2 White() => RoadSection.LineMaterial(false, layout.Crossing.Id * 7 + lines++);
+        float2 Yellow() => RoadSection.LineMaterial(true, layout.Crossing.Id * 7 + lines++);
         var half = layout.HalfWidth;
         var edge = section.LanesEach * section.Lane;
-        var twoWay = section.Centre != CentreLine.None;
         var (first, last) = (layout.Tracks[0], layout.Tracks[^1]);
         // (Each so far before the nearest rail's middle at either edge, a slanting track's nearer at one.)
         var stopIn = Math.Min(layout.TrackAt(first, half), layout.TrackAt(first, -half)) - StopBefore / Crossings.Sine(layout.Way, first.Way);
         var stopOut = Math.Max(layout.TrackAt(last, half), layout.TrackAt(last, -half)) + StopBefore / Crossings.Sine(layout.Way, last.Way);
 
-        foreach (var (from, to) in (ReadOnlySpan<(double, double)>)[(layout.RoadFrom + 1.0, stopIn), (stopOut, layout.RoadTo - 1.0)])
+        // (Each way in from its road's very end, so a road laid on from it carries its lines straight on.)
+        // (A dashed line's dashes from where it starts.)
+        void Dashed(double from, double to, double left, float2 material)
+        {
+            for (var s = from; s < to; s += RoadSection.Dash + RoadSection.Gap)
+                Stroke(layout, b, (s, left), (Math.Min(s + RoadSection.Dash, to), left), RoadSection.LineWidth, material);
+        }
+
+        foreach (var (from, to, centre) in (ReadOnlySpan<(double, double, CentreLine)>)[(layout.RoadFrom, stopIn, fromEnd), (stopOut, layout.RoadTo, toEnd)])
         {
             if (to - from < 1.0)
                 continue;
             if (section.EdgeLines)
             {
-                Stroke(layout, b, (from, edge), (to, edge), RoadSection.LineWidth, white);
-                Stroke(layout, b, (from, -edge), (to, -edge), RoadSection.LineWidth, white);
+                Stroke(layout, b, (from, edge), (to, edge), RoadSection.LineWidth, White());
+                Stroke(layout, b, (from, -edge), (to, -edge), RoadSection.LineWidth, White());
             }
 
-            if (section.Centre == CentreLine.Double)
-            {
-                Stroke(layout, b, (from, RoadSection.DoubleOffset), (to, RoadSection.DoubleOffset), RoadSection.LineWidth, yellow);
-                Stroke(layout, b, (from, -RoadSection.DoubleOffset), (to, -RoadSection.DoubleOffset), RoadSection.LineWidth, yellow);
-            }
-            else if (section.Centre == CentreLine.Dashed)
-                for (var s = from; s < to; s += RoadSection.Dash + RoadSection.Gap)
-                    Stroke(layout, b, (s, 0.0), (Math.Min(s + RoadSection.Dash, to), 0.0), RoadSection.LineWidth, yellow);
+            foreach (var (left, dashed) in RoadSection.CentreLines(centre))
+                if (dashed)
+                    Dashed(from, to, left, Yellow());
+                else
+                    Stroke(layout, b, (from, left), (to, left), RoadSection.LineWidth, Yellow());
 
             for (var lane = 1; lane < section.LanesEach; lane++)
                 foreach (var sign in (ReadOnlySpan<double>)[1.0, -1.0])
-                    for (var s = from; s < to; s += RoadSection.Dash + RoadSection.Gap)
-                        Stroke(layout, b, (s, sign * lane * section.Lane), (Math.Min(s + RoadSection.Dash, to), sign * lane * section.Lane), RoadSection.LineWidth, white);
+                    Dashed(from, to, sign * lane * section.Lane, White());
         }
 
-        // (Coming in from the road's start the traffic keeps to its right: the road's right, its negative side; from its end, its left.)
-        var middle = twoWay ? RoadSection.DoubleOffset + RoadSection.LineWidth * 0.5 : -edge;
+        // (Coming in from the road's start the traffic keeps to its right: the road's right, its negative side; from its end, its left.
+        // A road with a centre line stopped at it, one without across its whole width.)
+        var middle = RoadSection.DoubleOffset + RoadSection.LineWidth * 0.5;
         if (stopIn - StopWidth > layout.RoadFrom)
-            Stroke(layout, b, (stopIn - StopWidth * 0.5, -edge), (stopIn - StopWidth * 0.5, twoWay ? -middle : edge), StopWidth, white);
+            Stroke(layout, b, (stopIn - StopWidth * 0.5, -edge), (stopIn - StopWidth * 0.5, fromEnd != CentreLine.None ? -middle : edge), StopWidth, White());
         if (stopOut + StopWidth < layout.RoadTo)
-            Stroke(layout, b, (stopOut + StopWidth * 0.5, edge), (stopOut + StopWidth * 0.5, twoWay ? middle : -edge), StopWidth, white);
-
+            Stroke(layout, b, (stopOut + StopWidth * 0.5, edge), (stopOut + StopWidth * 0.5, toEnd != CentreLine.None ? middle : -edge), StopWidth, White());
     }
 
     // --- The panels. ---

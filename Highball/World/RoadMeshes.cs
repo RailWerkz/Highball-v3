@@ -5,7 +5,7 @@ namespace Highball.World;
 
 /// The route's roads (RoadNetwork), drawn: each piece as its preset has it (RoadSection) along its part, over the Road textures (its
 /// surface's variant) with the track's pipeline, as a crossing's road is: one carriageway crowned in its middle, or a divided road's two,
-/// each falling to its outer edge (CrossFall), the median left to the ground between; its edges skirted down to the ground; and painted
+/// each falling to its outer edge (Crossings.Crossfall), the median left to the ground between; its edges skirted down to the ground; and painted
 /// (the MUTCD's lines): white edge lines (yellow inside a divided road's), white dashes between lanes, a dashed or double yellow down the
 /// middle. Its height along it its own (RoadSegment.Heights, as laid); the ground shaped under it with the trackbed (BedOf). Each end
 /// cut along the line it meets what's there on (Joint): a crossing's road's end line where it's on one, the line halfway between the two
@@ -16,10 +16,11 @@ public sealed class RoadMeshes : IDisposable
     /// How far from the camera they're drawn (metres).
     private const float DrawReach = 2500f;
 
-    /// How far apart a piece's rows are along it (metres); how much a carriageway falls a metre out from its crown; how far its edges'
-    /// skirts fall (metres, sloping 1 in 1.5); the pavement's depth over the ground shaped under it, and how far past its edges the
-    /// ground's flat (metres). Its paint's as RoadSection measures it.
-    private const double RowStep = 2.0, CrossFall = 0.02, Skirt = 0.35, Pavement = 0.08, BedShoulder = 1.0;
+    /// How far apart a piece's rows are along it (metres). How much a carriageway falls a metre out from its crown, how far its edges'
+    /// skirts fall, the pavement's depth over the ground shaped under it and how far past its edges that's flat are a crossing's road's
+    /// (Crossings.Crossfall, CrossingMeshes.Skirt, Crossings.Pavement, Crossings.Shoulder), so the two meet; its paint's as RoadSection
+    /// measures it.
+    private const double RowStep = 2.0;
 
     private readonly Dictionary<Tile, (Mesh? Mesh, int Signature)> _tiles = [];
 
@@ -50,16 +51,16 @@ public sealed class RoadMeshes : IDisposable
 
     /// How far a carriageway's surface is under its crown, so far from the road's middle.
     private static double Fall(RoadSection section, double left) =>
-        CrossFall * (section.Divided ? Math.Max(Math.Abs(left) - section.Inner, 0.0) : Math.Abs(left));
+        Crossings.Crossfall * (section.Divided ? Math.Max(Math.Abs(left) - section.Inner, 0.0) : Math.Abs(left));
 
-    /// A piece as the trackbed shapes the ground under it: its middle, the ground Pavement under its edges' surface, flat as far as
-    /// BedShoulder past its outer edges.
+    /// A piece as the trackbed shapes the ground under it: its middle, the ground Crossings.Pavement under its edges' surface, flat as
+    /// far as Crossings.Shoulder past its outer edges (as a crossing's road's is).
     public static Trackbed.Road BedOf(RoadSegment segment, Func<RoadNode, CrossingEnd?> crossingEnd)
     {
         var section = RoadSection.Of(segment.Type);
         var heights = Met(segment, crossingEnd);
-        var edge = Fall(section, section.Outer) + Pavement;
-        return new Trackbed.Road(segment.Part, [.. heights.Select(h => (float)(h - edge))], section.Outer + BedShoulder);
+        var edge = Fall(section, section.Outer) + Crossings.Pavement;
+        return new Trackbed.Road(segment.Part, [.. heights.Select(h => (float)(h - edge))], section.Outer + Crossings.Shoulder);
     }
 
     /// The roads to draw: each tile of the pieces given whose pieces (their ids, types, surfaces, nodes' heights, and how their ends are
@@ -77,7 +78,7 @@ public sealed class RoadMeshes : IDisposable
         {
             if (segments.Count == 0)
                 continue;
-            var signature = segments.Aggregate(segments.Count, (h, s) => HashCode.Combine(HashCode.Combine(h, s.Id, s.Type, s.Surface, s.From.Y, s.To.Y, s.Heights),
+            var signature = segments.Aggregate(segments.Count, (h, s) => HashCode.Combine(HashCode.Combine(h, s.Id, s.Type, s.Surface, s.Centre, s.From.Y, s.To.Y, s.Heights),
                 Joint(s, s.From, crossingEnd), Joint(s, s.To, crossingEnd), crossingEnd(s.From)?.Height, crossingEnd(s.To)?.Height));
             if (_tiles.TryGetValue(tile, out var was) && was.Signature == signature)
                 continue;
@@ -116,7 +117,6 @@ public sealed class RoadMeshes : IDisposable
     private static Mesh? Build(Tile tile, IEnumerable<RoadSegment> segments, Func<RoadNode, CrossingEnd?> crossingEnd)
     {
         var b = new MeshBuilder((tile.I * Tiles.Size, -tile.J * Tiles.Size));
-        var (white, yellow) = (MeshBuilder.Paint("White"), MeshBuilder.Paint("Yellow"));
         foreach (var segment in segments)
         {
             var section = RoadSection.Of(segment.Type);
@@ -161,17 +161,20 @@ public sealed class RoadMeshes : IDisposable
                     // (Its edges' skirts, sloping out and down.)
                     foreach (var edge in (ReadOnlySpan<double>)[across[0], across[^1]])
                     {
-                        var out_ = edge + Math.Sign(edge) * Skirt * 1.5;
-                        b.Quad(At(s0, edge), At(s1, edge), At(s1, out_, Skirt), At(s0, out_, Skirt), MeshBuilder.Up,
+                        var out_ = edge + Math.Sign(edge) * CrossingMeshes.Skirt * 1.5;
+                        b.Quad(At(s0, edge), At(s1, edge), At(s1, out_, CrossingMeshes.Skirt), At(s0, out_, CrossingMeshes.Skirt), MeshBuilder.Up,
                             new float2((float)s0, (float)edge), new float2((float)s1, (float)edge), new float2((float)s1, (float)out_), new float2((float)s0, (float)out_),
                             material);
                     }
                 }
             }
 
-            // (A line of paint so far from the middle, solid or dashed.)
-            void Line(double left, float2 paint, bool dashed)
+            // (A line of paint so far from the middle, yellow or white, solid or dashed: each line its own worn stripe of the paint's
+            // texture, along it in metres and across it from its left edge to its right.)
+            var lines = 0;
+            void Line(double left, bool yellow, bool dashed)
             {
+                var paint = RoadSection.LineMaterial(yellow, segment.Id * 7 + lines++);
                 for (var k = 0; k < rows; k++)
                 {
                     var (s0, s1) = (length * k / rows, length * (k + 1) / rows);
@@ -186,31 +189,30 @@ public sealed class RoadMeshes : IDisposable
 
                     var w = RoadSection.LineWidth * 0.5;
                     b.Quad(At(s0, left + w, -RoadSection.PaintLift), At(s1, left + w, -RoadSection.PaintLift), At(s1, left - w, -RoadSection.PaintLift), At(s0, left - w, -RoadSection.PaintLift), MeshBuilder.Up,
-                        default, default, default, default, paint);
+                        new float2((float)s0, 0f), new float2((float)s1, 0f), new float2((float)s1, 1f), new float2((float)s0, 1f), paint);
                 }
             }
 
+            // (A dirt road's not painted, as a crossing's isn't.)
+            if (segment.Surface == "Dirt")
+                continue;
             var laneFrom = section.Inner + section.InnerShoulder;
             foreach (var sign in (ReadOnlySpan<double>)[1.0, -1.0])
             {
                 if (section.EdgeLines)
                 {
-                    Line(sign * (laneFrom + section.LanesEach * section.Lane), white, false);
+                    Line(sign * (laneFrom + section.LanesEach * section.Lane), false, false);
                     if (section.Divided)
-                        Line(sign * laneFrom, yellow, false);
+                        Line(sign * laneFrom, true, false);
                 }
 
                 for (var lane = 1; lane < section.LanesEach; lane++)
-                    Line(sign * (laneFrom + lane * section.Lane), white, true);
+                    Line(sign * (laneFrom + lane * section.Lane), false, true);
             }
 
-            if (section.Centre == CentreLine.Double)
-            {
-                Line(RoadSection.DoubleOffset, yellow, false);
-                Line(-RoadSection.DoubleOffset, yellow, false);
-            }
-            else if (section.Centre == CentreLine.Dashed)
-                Line(0.0, yellow, true);
+            if (!section.Divided)
+                foreach (var (left, dashed) in RoadSection.CentreLines(segment.Centre))
+                    Line(left, true, dashed);
         }
 
         return b.Build();

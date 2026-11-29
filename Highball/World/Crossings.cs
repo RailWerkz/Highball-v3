@@ -382,8 +382,9 @@ public static class Crossings
 
     /// A crossing's road as the trackbed shapes the ground under it (Trackbed.Road): the ground Pavement under its surface's lower edge
     /// (its crown falling to its edges, so the ground's never above them), as wide as it and its shoulders, from RoadFrom to RoadTo;
-    /// where it ends on the ground (its own end), the pavement easing to nothing over its last few metres so it meets the ground there.
-    public static Trackbed.Road RoadBed(CrossingLayout layout)
+    /// where it ends on the ground (its own end, with no road laid on from it: joinedFrom, joinedTo), the pavement easing to nothing over
+    /// its last few metres so it meets the ground there.
+    public static Trackbed.Road RoadBed(CrossingLayout layout, bool joinedFrom, bool joinedTo)
     {
         const double Step = 0.5;
         var (from, to) = (layout.RoadFrom, layout.RoadTo);
@@ -393,7 +394,7 @@ public static class Crossings
         for (var k = 0; k < count; k++)
         {
             var s = from + length * k / (count - 1);
-            var fade = Math.Clamp(Math.Min(from == layout.From ? s - from : 4.0, to == layout.To ? to - s : 4.0) / 4.0, 0.0, 1.0);
+            var fade = Math.Clamp(Math.Min(from == layout.From && !joinedFrom ? s - from : 4.0, to == layout.To && !joinedTo ? to - s : 4.0) / 4.0, 0.0, 1.0);
             var edge = Math.Min(layout.SurfaceAt(s, layout.HalfWidth), layout.SurfaceAt(s, -layout.HalfWidth));
             heights[k] = (float)(edge - Pavement * fade);
         }
