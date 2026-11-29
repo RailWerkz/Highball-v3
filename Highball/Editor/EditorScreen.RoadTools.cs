@@ -282,8 +282,8 @@ public sealed partial class EditorScreen
             _roadParts.Clear();
             if (end?.Crossing is { } crossing)
                 TakeCrossingLook(crossing);
-            else if (guided && OsmKindNear(p) is { } kind)
-                (_roadType, _roadSurface) = (RoadSection.FromOsm(kind), RoadSection.Of(RoadSection.FromOsm(kind)).Surface);
+            else if (guided && OsmRoadNear(p, RoadGuideReach * 2.0) is { } way)
+                (_roadType, _roadSurface) = (RoadSection.FromOsm(way), RoadSection.Of(RoadSection.FromOsm(way)).Surface);
             return;
         }
 
@@ -481,10 +481,35 @@ public sealed partial class EditorScreen
         var heightAt = WithCrossingEnds(GroundAtRoute(source), ends);
         foreach (var (parts, fromStart, toEnd) in pieces)
             _roadNetwork.LayChain(heightAt, parts, fromStart ? from : null, toEnd ? to : null, _roadType, _roadSurface);
+        foreach (var node in (ReadOnlySpan<RoadNode?>)[from, to])
+            if (node is { Segments.Count: >= 3 })
+                SignStops(source, node);
         EndChange();
         _roadParts.Clear();
         ClearRoad();
     }
+
+    /// The stop sign each of a junction's arms that stops is signed with (RoadMeshes.StopSigns: the local roads'), put down as part of
+    /// the change being made, as the Signage window would put it down (so far past the road's edge, facing the traffic coming); but
+    /// where a sign already stands near that place.
+    private void SignStops(TerrainSource source, RoadNode node)
+    {
+        foreach (var (at, facing) in RoadMeshes.StopSigns(node, CrossingEndAt(source), _signOffset))
+        {
+            if (_network.Objects.Values.Any(o => o.Kind == ObjectKind.Sign && Math.Abs(o.X - at.X) + Math.Abs(o.Z - at.Z) < StopSignApart))
+                continue;
+            var (wx, wz) = FromRoute(source, at);
+            _network.PlaceObject(new RouteObject
+            {
+                Kind = ObjectKind.Sign, Model = StopSign, X = at.X, Y = source.HeightAt(wx, wz), Z = at.Z, Heading = TrackNetwork.BearingOf(facing),
+            });
+        }
+    }
+
+    /// The sign a junction's stopping arms get (the revamped pack's US stop sign), and how near another sign has to be for one not to
+    /// go down (metres).
+    private const string StopSign = "Stop Sign";
+    private const double StopSignApart = 3.0;
 
     /// The node at a place on a laid road's middle, as part of the change being made: the node there (within a metre), else the piece
     /// there cut in two at it (RoadNetwork.Split); null where there's no road.
@@ -651,21 +676,26 @@ public sealed partial class EditorScreen
         return best is { } found ? (found.Segment, found.T) : null;
     }
 
-    /// The OpenStreetMap road kind of the road nearest a place (within RoadGuideReach and a little), if there's one.
-    private int? OsmKindNear((double X, double Z) p)
+    /// The OpenStreetMap road nearest a place, within reach of it (in its tile and those round it), if there's one.
+    private TileWay? OsmRoadNear((double X, double Z) p, double reach)
     {
         var tile = Tiles.Under(p);
-        var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
-        (double Distance, int Kind)? best = null;
-        foreach (var way in RoadWaysOf(tile))
-            for (var k = 0; k + 3 < way.Points.Length; k += 2)
+        (double Distance, TileWay Way)? best = null;
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
             {
-                var distance = TrackPart.Straight((x0 + way.Points[k], z0 - way.Points[k + 1]), (x0 + way.Points[k + 2], z0 - way.Points[k + 3])).DistanceTo(p);
-                if (distance < RoadGuideReach * 2.0 && (best is null || distance < best.Value.Distance))
-                    best = (distance, way.Kind);
+                var round = new Tile(tile.I + di, tile.J + dj);
+                var (x0, z0) = (round.I * Tiles.Size, -round.J * Tiles.Size);
+                foreach (var way in RoadWaysOf(round))
+                    for (var k = 0; k + 3 < way.Points.Length; k += 2)
+                    {
+                        var distance = TrackPart.Straight((x0 + way.Points[k], z0 - way.Points[k + 1]), (x0 + way.Points[k + 2], z0 - way.Points[k + 3])).DistanceTo(p);
+                        if (distance < reach && (best is null || distance < best.Value.Distance))
+                            best = (distance, way);
+                    }
             }
 
-        return best?.Kind;
+        return best?.Way;
     }
 
     /// The road node or crossing road's end nearest the pointer on screen, within RoadSnapPixels: a node (a free end's way out of it),

@@ -291,7 +291,7 @@ public sealed partial class EditorScreen
                 foreach (var way in RoadWaysOf(round))
                     for (var k = 0; k + 3 < way.Points.Length; k += 2)
                         Consider((x0 + way.Points[k], z0 - way.Points[k + 1]), (x0 + way.Points[k + 2], z0 - way.Points[k + 3]),
-                            RoadSection.Of(RoadSection.FromOsm(way.Kind)).Outer);
+                            RoadSection.Of(RoadSection.FromOsm(way)).Outer);
             }
 
         if (best is not { } road)

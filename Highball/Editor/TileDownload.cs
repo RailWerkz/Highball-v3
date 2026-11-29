@@ -18,7 +18,7 @@ public sealed class TileDownload
 
     private readonly record struct Job(Tile Tile, TileDetail Detail, bool Roads);
 
-    private sealed record Way(long Id, bool Track, byte Kind, double[] Points);
+    private sealed record Way(long Id, bool Track, byte Kind, double[] Points, OsmRoad? Road);
 
     private static readonly string[] Overpass =
     [
@@ -152,7 +152,7 @@ public sealed class TileDownload
                         if (way.Track ? !_track[way.Kind] : !job.Roads || !_roads[way.Kind])
                             continue;
                         foreach (var piece in Cut(way, job.Tile))
-                            (way.Track ? trackWays : roadWays).Add(new TileWay(way.Id, way.Kind, piece));
+                            (way.Track ? trackWays : roadWays).Add(new TileWay(way.Id, way.Kind, piece, way.Road));
                     }
 
                     var roads = job.Roads ? _roadNames.Where((_, i) => _roads[i]).ToArray() : [];
@@ -288,7 +288,13 @@ public sealed class TileDownload
             }
 
             if (points.Count >= 4)
-                ways.Add(new Way(element.GetProperty("id").GetInt64(), track, (byte)kind, [.. points]));
+            {
+                // (A road's name, route number, speed limit, lanes and whether it's one way, as tagged.)
+                var road = track ? null : new OsmRoad(Tag("name"), Tag("ref"), Tag("maxspeed"),
+                    int.TryParse(Tag("lanes"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var lanes) ? lanes : null,
+                    Tag("oneway") is "yes" or "true" or "1" or "-1");
+                ways.Add(new Way(element.GetProperty("id").GetInt64(), track, (byte)kind, [.. points], road));
+            }
         }
 
         return ways;

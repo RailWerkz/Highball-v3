@@ -108,7 +108,9 @@ public sealed partial class EditorScreen
     private void DrawInspector()
     {
         var width = ImGui.GetContentRegionAvail().X;
-        if (ObjectKept() && _selectedObject is { } routeObject)
+        if (OnRoadsPage && !_roadLay && _selectedRoad is { } road && _roadNetwork.Segments.ContainsKey(road.Id))
+            InspectRoad(road, width);
+        else if (ObjectKept() && _selectedObject is { } routeObject)
             InspectObject(routeObject, width);
         else if (SignalKept() && _selectedSignal is { } signal)
             InspectSignal(signal, width);
@@ -171,6 +173,44 @@ public sealed partial class EditorScreen
         var (lat, lon, region, tile) = Place(at);
         Heading("Location");
         Rows("##location", [("Latitude", lat), ("Longitude", lon), ("Altitude", height is { } h ? Units.Altitude(h) : ""), ("Region", region), ("Tile", tile)], width);
+    }
+
+    /// A laid road's piece: its preset (or the OpenStreetMap road's name, where the one it's laid on has one) and how it's laid; then
+    /// what OpenStreetMap says of the road under it (its middle within its paved width), as far as it's tagged.
+    private void InspectRoad(RoadSegment road, float width)
+    {
+        var section = RoadSection.Of(road.Type);
+        var middle = road.Part.At(0.5);
+        var osm = OsmRoadNear(middle, section.Outer + RoadGuideReach);
+        Title(osm?.Road?.Name ?? section.Name, $"{section.Name} · {road.Surface}");
+        Heading("Details");
+        Rows("##road",
+        [
+            ("Preset", section.Name), ("Surface", road.Surface), .. section.Divided ? Array.Empty<(string, string)>() : [("Centre line", RoadSection.CentreNames[(int)road.Centre])],
+            ("Length", Units.Length(road.Part.Length)),
+        ], width);
+        if (osm is not null)
+        {
+            Heading("OpenStreetMap");
+            var tags = osm.Road;
+            var rows = new List<(string, string)>();
+            if (tags?.Name is { } name)
+                rows.Add(("Name", name));
+            if (tags?.Ref is { } number)
+                rows.Add(("Route", number));
+            rows.Add(("Class", RoadKinds[Math.Clamp(osm.Kind, 0, RoadKinds.Length - 1)]));
+            // (A speed limit as tagged: a bare number is km/h.)
+            if (tags?.MaxSpeed is { } speed)
+                rows.Add(("Speed limit", double.TryParse(speed, NumberStyles.Float, CultureInfo.InvariantCulture, out _) ? $"{speed} km/h" : speed));
+            if (tags?.Lanes is { } lanes)
+                rows.Add(("Lanes", lanes.ToString(CultureInfo.InvariantCulture)));
+            if (tags is { OneWay: true })
+                rows.Add(("One way", "Yes"));
+            Rows("##osm", [.. rows], width);
+        }
+
+        var heights = RoadNetwork.HeightsFor(road);
+        Location(middle, heights[heights.Length / 2], width);
     }
 
     private void InspectNode(TrackNode node, float width)

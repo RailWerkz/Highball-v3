@@ -9,7 +9,8 @@ namespace Highball.Editor;
 ///
 /// The OpenStreetMap guides (World.TrackGuides) of a tile whose ground's changed (its trackbed, or its heights shaped by hand) baked
 /// again from its ways: gone where they run within GuideCovered of laid track (the trackbed knows how far every metre is from it), and
-/// what's left gone too if it never gets GuideKept from it (running along it, just off it); draped on the ground as it is now. Once its full heights are in, a couple of tiles a frame; its Guides.bin written in the background.
+/// what's left gone too if it never gets GuideKept from it (running along it, just off it), its roads' guides likewise where laid roads
+/// cover them (RoadGuideCovered, RoadGuideKept); draped on the ground as it is now. Once its full heights are in, a couple of tiles a frame; its Guides.bin written in the background.
 public sealed partial class EditorScreen
 {
     /// The route tiles whose trackbed is to be worked out again; those with track already looked at for one; the batch being worked
@@ -30,6 +31,10 @@ public sealed partial class EditorScreen
     /// How far from laid track what's left of a guide has to get somewhere to be kept (metres): a crossover's guide not laid yet gets
     /// about 2 m from the tracks it joins at its middle, even 13 ft apart; a guide just off laid track, running along it, doesn't.
     private const float GuideKept = 1.75f;
+
+    /// A road's guide: gone where it runs within RoadGuideCovered past a laid road's paved edge (or on it), and what's left gone too if it
+    /// never gets RoadGuideKept past it (running along it, just off it).
+    private const float RoadGuideCovered = 0.5f, RoadGuideKept = 3f;
 
     /// The tiles round each tile given (their track's trackbed reaches into the tiles beside them) marked to be worked out again.
     private void TrackbedDue(IEnumerable<Tile> tiles)
@@ -144,11 +149,25 @@ public sealed partial class EditorScreen
             _guidesDue.Remove(tile);
             var folder = TileFiles.FolderOf(tile);
             var (ox, oz) = (local.I * Tiles.Size, -local.J * Tiles.Size);
-            // (Its roads' guides with them, draped on the ground as it is now.)
+            // (Its roads' guides with them, draped on the ground as it is now: gone where a laid road covers them, as the track's are
+            // where track's laid.)
             var roadWays = Path.Combine(folder, "Roads.bin");
             if (File.Exists(roadWays))
             {
-                var roads = TrackGuides.Bake(TileFiles.ReadWays(roadWays), (x, z) => source.HeightAt(ox + x, oz + z), true);
+                var roadLines = TileFiles.ReadWays(roadWays);
+                var laid = _roadNetwork.SegmentsNear(ToRoute(source, ox + Tiles.Size * 0.5, oz - Tiles.Size * 0.5), Tiles.Size * 0.75 + 60.0);
+                if (laid.Count > 0)
+                {
+                    float PastLaid(float x, float z)
+                    {
+                        var p = ToRoute(source, ox + x, oz + z);
+                        return (float)laid.Min(r => r.Part.DistanceTo(p) - RoadSection.Of(r.Type).Outer);
+                    }
+
+                    roadLines = TrackGuides.Cut(roadLines, PastLaid, RoadGuideCovered, RoadGuideKept);
+                }
+
+                var roads = TrackGuides.Bake(roadLines, (x, z) => source.HeightAt(ox + x, oz + z), true);
                 renderer.RoadGuides.Replace(local, roads);
                 var roadPath = Path.Combine(folder, "RoadGuides.bin");
                 _guidesWriting = _guidesWriting.ContinueWith(_ => TrackGuides.Write(roadPath, roads), TaskScheduler.Default);

@@ -86,13 +86,17 @@ public sealed record RoadSection(string Name, int LanesEach, double Lane, double
     /// The crossable preset for a road of a preset: itself, or a divided road's nearest undivided one (a 4-lane arterial).
     public static RoadType CrossableFor(RoadType type) => Of(type).Divided ? RoadType.Arterial : type;
 
-    /// The preset for an OpenStreetMap road of the Tiles window's kinds: highways, major roads, collectors, local streets, service roads.
-    public static RoadType FromOsm(int kind) => kind switch
+    /// The preset for an OpenStreetMap road, as its kind (the Tiles window's: highways, major roads, collectors, local streets, service
+    /// roads) and lanes have it: a highway a freeway (each carriageway's one way), or with two lanes and both ways a 2-lane highway; a major
+    /// road or collector of four lanes or more a 4-lane arterial.
+    public static RoadType FromOsm(TileWay way) => (way.Kind, way.Road?.Lanes, way.Road?.OneWay ?? false) switch
     {
-        0 => RoadType.Freeway,
-        1 => RoadType.TwoLaneHighway,
-        2 => RoadType.Collector,
-        3 => RoadType.Local,
+        (0, <= 2, false) => RoadType.TwoLaneHighway,
+        (0, _, _) => RoadType.Freeway,
+        (1 or 2, >= 4, _) => RoadType.Arterial,
+        (1, _, _) => RoadType.TwoLaneHighway,
+        (2, _, _) => RoadType.Collector,
+        (3, _, _) => RoadType.Local,
         _ => RoadType.Service,
     };
 }

@@ -10,7 +10,11 @@ public enum TileDetail { Fine, Coarse }
 
 /// One way of OpenStreetMap's cut to a tile: its OSM id, its kind (an index into the Tiles window's road or track kinds), and its points
 /// in metres from the tile's south-west corner.
-public sealed record TileWay(long Id, byte Kind, float[] Points);
+public sealed record TileWay(long Id, byte Kind, float[] Points, OsmRoad? Road = null);
+
+/// What OpenStreetMap says of a road beyond its kind, each as it's tagged (null where it isn't): its name, its route number, its speed
+/// limit ("55 mph"; a bare number is km/h), how many lanes it has (both ways), and whether it's one way.
+public sealed record OsmRoad(string? Name, string? Ref, string? MaxSpeed, int? Lanes, bool OneWay);
 
 /// The route's tiles on disk: Content/Route/NorthAmerica/Tiles/Tile_{column}_{row}, each with its Tile.xml (its detail, region, the
 /// filters it came with, when), Heights.bin (its heights, 32-bit floats, rows south to north, deflated), Cover.bin (its land cover, a
@@ -209,10 +213,12 @@ public static class TileFiles
         return bottom + (top - bottom) * ty;
     }
 
+    /// A tile's ways written: "HBW2", how many, then each its id, its kind, its points, and whether it has a road's tags (and, if so,
+    /// each of them: whether it's tagged, then what it is), and whether it's one way.
     private static void WriteWays(string path, List<TileWay> ways)
     {
         using var w = new BinaryWriter(File.Create(path));
-        w.Write("HBW1"u8);
+        w.Write("HBW2"u8);
         w.Write(ways.Count);
         foreach (var way in ways)
         {
@@ -221,14 +227,29 @@ public static class TileFiles
             w.Write(way.Points.Length / 2);
             foreach (var v in way.Points)
                 w.Write(v);
+            w.Write(way.Road is not null);
+            if (way.Road is not { } road)
+                continue;
+            foreach (var text in (ReadOnlySpan<string?>)[road.Name, road.Ref, road.MaxSpeed])
+            {
+                w.Write(text is not null);
+                if (text is not null)
+                    w.Write(text);
+            }
+
+            w.Write(road.Lanes ?? -1);
+            w.Write(road.OneWay);
         }
     }
 
-    /// A tile's ways read back from Track.bin or Roads.bin, as WriteWays wrote them.
+    /// A tile's ways read back from Track.bin or Roads.bin, as WriteWays wrote them (or as it did before roads' tags were kept, "HBW1":
+    /// none).
     public static List<TileWay> ReadWays(string path)
     {
         using var r = new BinaryReader(File.OpenRead(path));
-        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBW1"u8))
+        var magic = r.ReadBytes(4);
+        var tagged = magic.AsSpan().SequenceEqual("HBW2"u8);
+        if (!tagged && !magic.AsSpan().SequenceEqual("HBW1"u8))
             throw new InvalidDataException($"{Path.GetFileName(path)}: not a ways file");
         var ways = new List<TileWay>(r.ReadInt32());
         for (var k = ways.Capacity; k > 0; k--)
@@ -236,7 +257,16 @@ public static class TileFiles
             var (id, kind) = (r.ReadInt64(), r.ReadByte());
             var points = new float[r.ReadInt32() * 2];
             r.ReadExactly(points.AsSpan());
-            ways.Add(new TileWay(id, kind, points));
+            OsmRoad? road = null;
+            if (tagged && r.ReadBoolean())
+            {
+                string? Text() => r.ReadBoolean() ? r.ReadString() : null;
+                var (name, number, speed) = (Text(), Text(), Text());
+                var lanes = r.ReadInt32();
+                road = new OsmRoad(name, number, speed, lanes >= 0 ? lanes : null, r.ReadBoolean());
+            }
+
+            ways.Add(new TileWay(id, kind, points, road));
         }
 
         return ways;

@@ -74,6 +74,32 @@ public sealed class RoadMeshes : IDisposable
         return new Trackbed.Road(segment.Part, [.. heights.Select(h => (float)(h - edge))], section.Outer + Crossings.Shoulder);
     }
 
+    /// The presets whose arms get a stop sign where they stop at a junction (StopsOf): the local streets, service roads and dirt roads.
+    /// (A bigger road stopping is left to be signed by hand: a four-way stop of arterials is signals' work.)
+    private static readonly RoadType[] SignedStops = [RoadType.Local, RoadType.Service, RoadType.Dirt];
+
+    /// Where a junction's stop signs go: on each arm that stops and is one of SignedStops, beside its stop line on the side its traffic
+    /// comes in on (the arm's left, as its way out of the node runs), so far past its paved edge, facing the traffic coming; none where
+    /// the node's no junction.
+    public static List<((double X, double Z) At, (double X, double Z) Facing)> StopSigns(RoadNode node, Func<RoadNode, CrossingEnd?> crossingEnd,
+        double pastEdge)
+    {
+        var signs = new List<((double X, double Z), (double X, double Z))>();
+        if (JunctionOf(node, crossingEnd) is not { } junction)
+            return signs;
+        for (var k = 0; k < junction.Arms.Length; k++)
+        {
+            var arm = junction.Arms[k];
+            var s = arm.Setback + StopIn + CrossingMeshes.StopWidth * 0.5;
+            if (!junction.Stops[k] || s > arm.Shape.Length * 0.5 || !SignedStops.Contains(arm.Shape.Segment.Type))
+                continue;
+            var at = arm.Shape.FromNode(node, s, arm.Half + pastEdge);
+            signs.Add(((at.X, at.Z), arm.Shape.WayOut(node, s)));
+        }
+
+        return signs;
+    }
+
     /// The ground under a junction's corners as the trackbed shapes it: for each curved corner, a strip from the node out past its kerb's
     /// middle (by Crossings.Shoulder), as wide as the corner and its shoulders, Crossings.Pavement under the pavement's edge; none where
     /// the node's no junction.

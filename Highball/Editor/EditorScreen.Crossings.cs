@@ -36,7 +36,7 @@ public sealed partial class EditorScreen
     private float _crossingApproachEdit, _crossingHeadingEdit;
 
     /// Where an OpenStreetMap road crosses laid track: the place, the way the road runs (bearing), its kind (the Tiles window's).
-    private sealed record RoadSpot(double X, double Z, double Heading, int Kind);
+    private sealed record RoadSpot(double X, double Z, double Heading, TileWay Way);
 
     /// Each tile's OpenStreetMap roads (read once), and the places they cross its track (worked out again when the track changes).
     private readonly Dictionary<Tile, List<TileWay>> _roadWays = [];
@@ -442,7 +442,7 @@ public sealed partial class EditorScreen
                 {
                     var at = (X: a.X + dx * u, Z: a.Z + dz * u);
                     if (!spots.Any(o => Math.Abs(o.X - at.X) + Math.Abs(o.Z - at.Z) < 3.0))
-                        spots.Add(new RoadSpot(at.X, at.Z, TrackNetwork.BearingOf((dx / length, dz / length)), way.Kind));
+                        spots.Add(new RoadSpot(at.X, at.Z, TrackNetwork.BearingOf((dx / length, dz / length)), way));
                 }
             }
         }
@@ -636,7 +636,7 @@ public sealed partial class EditorScreen
                 if (LaidRoadAt((spot.X, spot.Z)) is ({ } laid, var along))
                     PlaceCrossing(source, (spot.X, spot.Z), TrackNetwork.BearingOf(laid.Part.DirectionAt(along)), RoadSection.CrossableFor(laid.Type), laid.Surface);
                 else
-                    PlaceCrossing(source, (spot.X, spot.Z), spot.Heading, RoadSection.CrossableFor(RoadSection.FromOsm(spot.Kind)), _crossingKind.RoadSurface);
+                    PlaceCrossing(source, (spot.X, spot.Z), spot.Heading, RoadSection.CrossableFor(RoadSection.FromOsm(spot.Way)), _crossingKind.RoadSurface);
             }
 
             return;
