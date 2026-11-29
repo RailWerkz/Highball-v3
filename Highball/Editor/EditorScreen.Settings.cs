@@ -85,6 +85,26 @@ public sealed partial class EditorScreen
                 (s.SolarTextures, _settingsChanged) = (solarSizes[k], true);
         }
 
+        string[] densities = ["Low", "Medium", "High", "Ultra", "Insane"];
+        var densityCell = new float2((width - S(8f) * (densities.Length - 1)) / densities.Length, 0f);
+        ImGui.TextColored(TextDim.Float4, "Tree density");
+        for (var k = 0; k < densities.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{densities[k]}##settingstreedensity", s.TreeDensity == k, densityCell, Accent) && s.TreeDensity != k)
+                (s.TreeDensity, _settingsChanged) = (k, true);
+        }
+
+        ImGui.TextColored(TextDim.Float4, "Grass density");
+        for (var k = 0; k < densities.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{densities[k]}##settingsgrassdensity", s.GrassDensity == k, densityCell, Accent) && s.GrassDensity != k)
+                (s.GrassDensity, _settingsChanged) = (k, true);
+        }
+
         ImGui.TextColored(TextDim.Float4, "Cloud quality");
         string[] cloudLevels = ["Low", "Medium", "High", "Ultra"];
         var cloudCell = new float2((width - S(8f) * (cloudLevels.Length - 1)) / cloudLevels.Length, 0f);

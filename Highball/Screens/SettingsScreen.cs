@@ -45,6 +45,18 @@ public sealed class SettingsScreen : MenuScreen
         });
         Menu.Add(new MenuItem
         {
+            Label = "Tree density",
+            Value = () => DensityLevels[Math.Clamp(s.TreeDensity, 0, DensityLevels.Length - 1)],
+            OnChange = d => s.TreeDensity = Math.Clamp(s.TreeDensity + d, 0, DensityLevels.Length - 1),
+        });
+        Menu.Add(new MenuItem
+        {
+            Label = "Grass density",
+            Value = () => DensityLevels[Math.Clamp(s.GrassDensity, 0, DensityLevels.Length - 1)],
+            OnChange = d => s.GrassDensity = Math.Clamp(s.GrassDensity + d, 0, DensityLevels.Length - 1),
+        });
+        Menu.Add(new MenuItem
+        {
             Label = "Cloud quality",
             Value = () => CloudLevels[Math.Clamp(s.CloudQuality, 0, CloudLevels.Length - 1)],
             OnChange = d => s.CloudQuality = Math.Clamp(s.CloudQuality + d, 0, CloudLevels.Length - 1),
@@ -174,6 +186,7 @@ public sealed class SettingsScreen : MenuScreen
 
     private static int[] SolarSizes => World.Sky.SolarSizes;
     private static readonly string[] CloudLevels = ["LOW", "MEDIUM", "HIGH", "ULTRA"];
+    private static readonly string[] DensityLevels = ["LOW", "MEDIUM", "HIGH", "ULTRA", "INSANE"];
     private static int SolarIndex(int size) => Array.IndexOf(SolarSizes, size) is var i and >= 0 ? i : 0;
 
     protected override void Back()

@@ -94,6 +94,12 @@ public sealed class Settings
     public int SolarTextures { get; set; } = 2048;
     /// How fine the clouds are: 0 Low, 1 Medium, 2 High, 3 Ultra (the Cloud quality setting).
     public int CloudQuality { get; set; } = 2;
+    /// How many trees grow: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Tree density setting: a quarter, half, three quarters, all
+    /// and a quarter more again of what the land calls for).
+    public int TreeDensity { get; set; } = 3;
+    /// How thick the grass grows: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Grass density setting: as it always grew, then a
+    /// quarter more each step, to twice as thick).
+    public int GrassDensity { get; set; } = 0;
     /// The sky's clouds, by its preset's id (World.CloudPreset: Clear, FairWeather, Layered, Storm, Cumulus, Stratocumulus, Altocumulus, Nimbostratus, Cumulonimbus, Cirrus).
     public string Clouds { get; set; } = "FairWeather";
     public bool TemporalAA { get; set; } = true;

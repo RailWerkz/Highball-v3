@@ -165,6 +165,16 @@ public sealed class Vegetation : IDisposable
         ? RailWerkz.Core.Settings.Settings.Current.PlantTextures
         : TextureSizes[0];
 
+    /// The Tree density setting's share of the trees the land calls for: Low, Medium, High, Ultra (all of them), Insane (a quarter more).
+    public static readonly float[] TreeShares = [0.25f, 0.5f, 0.75f, 1f, 1.25f];
+    private static float WantedTreeShare => TreeShares[Math.Clamp(RailWerkz.Core.Settings.Settings.Current.TreeDensity, 0, TreeShares.Length - 1)];
+    private float _treeShare = WantedTreeShare;
+
+    /// The Grass density setting's share of the grass the land calls for, Low to Insane: Low as it always grew, each step a quarter more.
+    public static readonly float[] GrassShares = [1f, 1.25f, 1.5f, 1.75f, 2f];
+    private static float WantedGrassShare => GrassShares[Math.Clamp(RailWerkz.Core.Settings.Settings.Current.GrassDensity, 0, GrassShares.Length - 1)];
+    private float _grassShare = WantedGrassShare;
+
     private readonly Dictionary<CellKey, Cell> _cells = [];
     private readonly ConcurrentQueue<(CellKey Key, Cell Cell, PlantInstance[] Instances, int[] First, int[] Count, float Low, float High)> _grown = new();
     private int _building;
@@ -375,6 +385,16 @@ public sealed class Vegetation : IDisposable
             return;
 
         TakeGrown();
+        // (The Tree or Grass density setting changed: every cell of it grown again, drawn as it was till it is.)
+        if (WantedTreeShare != _treeShare || WantedGrassShare != _grassShare)
+        {
+            var (trees, grass) = (WantedTreeShare != _treeShare, WantedGrassShare != _grassShare);
+            (_treeShare, _grassShare) = (WantedTreeShare, WantedGrassShare);
+            foreach (var (key, cell) in _cells)
+                if (key.Grass ? grass : trees)
+                    cell.Stale = true;
+        }
+
         MarkChanged(source, camera);
         Want(source, camera);
         Gather(cmd, camera, aspect);
@@ -487,13 +507,14 @@ public sealed class Vegetation : IDisposable
             _building++;
             var route = source.Route(key.Tile);
             var quads = source.Quads;
+            var (treeShare, grassShare) = (_treeShare, _grassShare);
             Task.Run(() =>
             {
                 using var working = Workers.Pool("Vegetation cells").Begin();
                 try
                 {
                     var edits = data.Edits ?? TerrainSource.Edits.Find(route);
-                    var (instances, first, count, low, high) = Grow(key, data, edits, route, quads, _heights, _present);
+                    var (instances, first, count, low, high) = Grow(key, data, edits, route, quads, _heights, _present, treeShare, grassShare);
                     _grown.Enqueue((key, cell, instances, first, count, low, high));
                 }
                 catch (Exception e)
@@ -695,9 +716,11 @@ public sealed class Vegetation : IDisposable
 
     /// A cell's plants, a species' together (First, Count), and the lowest and highest they reach: an 8 m cover cell at a time, so
     /// many of each group as its density there calls for (most, a fraction more at random), each at a random place in it, a species
-    /// picked by its share of its group, kept off the track.
+    /// picked by its share of its group, kept off the track. Trees and grass as the Tree and Grass density settings' shares of them
+    /// (treeShare, grassShare): fewer, a steady few of those there'd be at all of them left out (the same ones each time, so the rest
+    /// stand where they did); more, those and a further share grown from a second seed.
     private static (PlantInstance[] Instances, int[] First, int[] Count, float Low, float High) Grow(CellKey key, TerrainSource.TileData data, TileEdits? edits, Tile route,
-        int quads, float[] heights, bool[] present)
+        int quads, float[] heights, bool[] present, float treeShare, float grassShare)
     {
         var ground = new Ground(data, edits, quads);
         var (tileX, tileZ) = (key.Tile.I * Tiles.Size, -(key.Tile.J + 1) * Tiles.Size);
@@ -715,16 +738,27 @@ public sealed class Vegetation : IDisposable
             {
                 var (sx, sz) = (sx0 + cx * Cover, sz0 + cz * Cover);
                 var (rx, rz) = (rx0 + cx * Cover, rz0 + cz * Cover);
-                var rng = new Random32(Hash(rx, rz, key.Grass ? 1 : 2));
+                var main = new Random32(Hash(rx, rz, key.Grass ? 1 : 2));
                 var conifers = ground.PaintedConifers(sx, sz, out var painted) ? painted ? 1f : 0f : ConiferShare(rx, rz);
                 var (grass, bush, tree) = ground.Growth(sx, sz);
                 foreach (var group in key.Grass ? [Group.Grass] : (ReadOnlySpan<Group>)[Group.Bush, Group.Tree])
                 {
                     var density = group switch { Group.Grass => grass * GrassPatch(rx, rz), Group.Bush => bush * Clustered(rx, rz, 22), _ => tree * Clustered(rx, rz, 21) };
                     var expected = density * Cover * Cover;
-                    var count = (int)expected + (rng.Next() < expected - (int)expected ? 1 : 0);
-                    for (var n = 0; n < count; n++)
+                    var count = (int)expected + (main.Next() < expected - (int)expected ? 1 : 0);
+                    // (Past all of them, the further trees or grass from a seed of their own, after the rest.)
+                    var share = group switch { Group.Tree => treeShare, Group.Grass => grassShare, _ => 1f };
+                    var extra = 0;
+                    var more = new Random32(Hash(rx, rz, key.Grass ? 4 : 3));
+                    if (share > 1f)
                     {
+                        var further = expected * (share - 1f);
+                        extra = (int)further + (more.Next() < further - (int)further ? 1 : 0);
+                    }
+
+                    for (var n = 0; n < count + extra; n++)
+                    {
+                        ref var rng = ref n < count ? ref main : ref more;
                         var (px, pz) = (sx + rng.Next() * Cover, sz + rng.Next() * Cover);
                         var conifer = rng.Next() < conifers;
                         var s = Pick(group, conifer, rng.Next(), present, px + tileX, pz + tileZ);
@@ -746,6 +780,9 @@ public sealed class Vegetation : IDisposable
                         var tint = All[s].Ksa ? ground.Albedo(px, pz) * brightness
                             : group == Group.Grass && !All[s].Flower ? ground.GrassTint(px, pz) * brightness : new float3(brightness);
                         tint = new float3(tint.X * (1f + warmth * 0.05f), tint.Y, tint.Z * (1f - warmth * 0.08f));
+                        // (Fewer: this one left out unless its own steady number's within the share kept.)
+                        if (share < 1f && (Hash(rx * 64 + n, rz, key.Grass ? 24 : 23) & 0xFFFFFF) / 16777216f >= share)
+                            continue;
                         bySpecies[s].Add(new PlantInstance
                         {
                             Place = new float4((float)(tileX + px), y, (float)(tileZ + pz), size),
