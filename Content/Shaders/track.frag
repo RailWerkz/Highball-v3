@@ -68,6 +68,11 @@ const int Line = 9;
 const float LineRepeat = 2.4;
 const float LineBand = 0.46;
 const float LineRough = 0.55;
+// A utility line's cable (ObjectMeshes.HangWires, through cable.vert): its number its radius; its place along it in metres and across
+// it from -1 to 1. Black insulated cable: black, only faintly glossy, its strands wound round it every CableLay showing as faint
+// grooves close by, gone once they're nearer than a pixel or so apart.
+const int Cable = 10;
+const float CableLay = 0.12;
 
 #include "paints.glsl"
 
@@ -77,7 +82,7 @@ const vec3 LensColour = vec3(1.0, 0.92, 0.80);
 // How many metres one repeat of each category's textures covers. The ballast's is a trackbed's, one repeat across it: its rusted
 // bands, under the rails, lie a quarter of its width apart (25.4%), and the rails' middles 1.51 m.
 const float BallastWidth = 1.51 / 0.254;
-const float Tile[10] = float[](BallastWidth, 1.0, 0.4, 0.5, 0.3, 1.0, 3.5, 2.4, 3.0, LineRepeat);
+const float Tile[11] = float[](BallastWidth, 1.0, 0.4, 0.5, 0.3, 1.0, 3.5, 2.4, 3.0, LineRepeat, 1.0);
 
 // Past TieReach (TrackMeshes.TieReach: kept the same) the ties are painted on the ballast instead of drawn: one by one where they're
 // still far enough apart on screen to tell (every TieSpacing along each segment from its start, where TrackMesh lays them), as their
@@ -90,9 +95,9 @@ const float TieHalfLength = 1.2955;
 // How metallic each is: the rail's running surface bright steel, its sides and the plates rusted, the rest not at all. And how much of
 // its highlights show: the ballast and ties as the terrain's ground (terrain.frag's GroundSpecular: loose stone and weathered wood
 // are far bumpier than their maps), the steel all of them.
-const float Metallic[10] = float[](0.0, 0.0, 0.3, 0.3, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+const float Metallic[11] = float[](0.0, 0.0, 0.3, 0.3, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 const float GroundSpecular = 0.25;
-const float Specular[10] = float[](GroundSpecular, GroundSpecular, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5);
+const float Specular[11] = float[](GroundSpecular, GroundSpecular, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.35);
 
 // A variant (a layer of an array of n) from the piece's number.
 float layerOf(float seed, int n)
@@ -217,7 +222,18 @@ void main()
     vec3 albedo;
     vec2 normal;
     vec2 surface;
-    readMaps(category, at, duv1, duv2, albedo, normal, surface);
+    if (category == Cable)
+    {
+        // (Its strands' grooves, each wound round it, the lay running along it and round it; faded out with distance.)
+        float lay = fract(vUv.x / CableLay + vUv.y * 0.25);
+        float groove = 1.0 - smoothstep(0.0, 0.2, lay) * smoothstep(1.0, 0.8, lay);
+        float near = 1.0 - smoothstep(0.25, 1.0, alongPixel / CableLay * 4.0);
+        albedo = vec3(0.004) * (1.0 - 0.5 * groove * near);
+        normal = vec2(0.5);
+        surface = vec2(1.0, mix(0.6, 0.75, groove * near));
+    }
+    else
+        readMaps(category, at, duv1, duv2, albedo, normal, surface);
     if (category == Line)
     {
         if (surface.x < 0.5)

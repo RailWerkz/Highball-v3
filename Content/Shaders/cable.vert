@@ -1,12 +1,13 @@
 #version 450
 
 // The wires between poles (ObjectMeshes.HangWires): each a ribbon along its middle, turned to face the eye and as wide as the wire, or a
-// pixel or so where that's thinner (so a wire far off stays a line, not a broken dotted one); shaded by track.frag as the poles are.
+// pixel or so where that's thinner (so a wire far off stays a line, not a broken dotted one); shaded by track.frag (its Cable), its
+// normal leaning out to each edge as a round cable's does, so it's lit round.
 
 layout(location = 0) in vec3 inPosition; // the wire's middle here
 layout(location = 1) in vec3 inNormal;   // the way it runs here
-layout(location = 2) in vec2 inUv;       // x: its radius; y: which edge of the ribbon (-1 or 1)
-layout(location = 3) in vec2 inMaterial;
+layout(location = 2) in vec2 inUv;       // x: how far along the wire (metres); y: which edge of the ribbon (-1 or 1)
+layout(location = 3) in vec2 inMaterial; // track.frag's Cable, and the wire's radius
 
 layout(location = 0) out vec3 vRelative;
 layout(location = 1) out vec3 vNormal;
@@ -34,15 +35,15 @@ void main()
     vec3 side = cross(run, toEye / distance);
     float sideLength = length(side);
     side = sideLength > 1e-4 ? side / sideLength : vec3(0.0, 1.0, 0.0);
-    relative += side * (max(inUv.x, distance * PixelAngle) * inUv.y);
+    relative += side * (max(inMaterial.y, distance * PixelAngle) * inUv.y);
 
-    // (Facing the eye, round the wire, and a little up, to catch the sky as a wire's round top does.)
+    // (Facing the eye at its middle, leaning out to each edge (round it), and a little up, to catch the sky as a round top does.)
     vec3 facing = normalize(cross(side, run));
     if (dot(facing, toEye) < 0.0)
         facing = -facing;
     vRelative = relative;
-    vNormal = normalize(facing + vec3(0.0, 0.5, 0.0));
-    vUv = vec2(0.0);
+    vNormal = normalize(facing * 0.6 + side * inUv.y + vec3(0.0, 0.1, 0.0));
+    vUv = inUv;
     vMaterial = inMaterial;
     gl_Position = pc.viewProjection * vec4(relative, 1.0);
 }

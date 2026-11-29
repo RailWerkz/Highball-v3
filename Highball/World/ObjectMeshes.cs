@@ -22,6 +22,9 @@ public sealed class ObjectMeshes : IDisposable
 
     /// A wire's thickness (its radius, metres), and how far it sags at the middle of its span (a share of the span).
     private const float WireRadius = 0.01f;
+
+    /// track.frag's Cable.
+    private const float Cable = 10f;
     private const float Sag = 0.015f;
 
     /// A light model's kind of lamp (its colour, intensity, reach and beam): the settings' (Settings.LampLights, by its name), or a cobra
@@ -377,11 +380,10 @@ public sealed class ObjectMeshes : IDisposable
     /// A tile's spans' wires as one mesh (metres from the tile's south-west corner): each insulator on one pole to the one in the same
     /// place on the other (row by row down the poles, and across each row as the span sees it, so a pole turned the other way round
     /// still wires straight across), hanging in a curve. Each wire a ribbon along it, its middle and the way it runs at each point
-    /// (cable.vert turns it to the eye and keeps it at least a pixel wide).
+    /// (cable.vert turns it to the eye and keeps it at least a pixel wide), in track.frag's black insulated Cable.
     private Mesh? HangWires(Tile tile, List<(RouteObject From, RouteObject To)> spans)
     {
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
-        var black = new float2(5f, TrackMesh.PaintNumber(Array.FindIndex(TrackMesh.Paints, p => p == "Black")));
         var vertices = new List<TrackVertex>();
         var indices = new List<uint>();
         foreach (var (start, to) in spans)
@@ -396,7 +398,7 @@ public sealed class ObjectMeshes : IDisposable
             var starts = TiedOn(start, a, side, x0, z0);
             var ends = TiedOn(to, b, side, x0, z0);
             for (var k = 0; k < starts.Count; k++)
-                Hang(starts[k], ends[k], black, vertices, indices);
+                Hang(starts[k], ends[k], vertices, indices);
         }
 
         return vertices.Count == 0 ? null : Mesh.Create<TrackVertex>([.. vertices], TrackVertex.Layout, [.. indices], later: true);
@@ -415,9 +417,10 @@ public sealed class ObjectMeshes : IDisposable
     }
 
     /// One wire from one point to another, sagging at its middle (a parabola, near enough to the catenary at such a sag), as a ribbon of
-    /// a point every few metres.
-    private static void Hang(float3 start, float3 end, float2 material, List<TrackVertex> vertices, List<uint> indices)
+    /// a point every few metres: each with how far along it it is (metres) and which edge, its material the Cable and its radius.
+    private static void Hang(float3 start, float3 end, List<TrackVertex> vertices, List<uint> indices)
     {
+        var material = new float2(Cable, WireRadius);
         var run = end - start;
         var length = MathF.Sqrt(run.X * run.X + run.Y * run.Y + run.Z * run.Z);
         var sag = Sag * length;
@@ -429,8 +432,8 @@ public sealed class ObjectMeshes : IDisposable
             var tangent = run - new float3(0f, 4f * sag * (1f - 2f * t), 0f);
             tangent *= 1f / MathF.Max(MathF.Sqrt(tangent.X * tangent.X + tangent.Y * tangent.Y + tangent.Z * tangent.Z), 1e-6f);
             var first = (uint)vertices.Count;
-            vertices.Add(new TrackVertex(at, tangent, new float2(WireRadius, -1f), material));
-            vertices.Add(new TrackVertex(at, tangent, new float2(WireRadius, 1f), material));
+            vertices.Add(new TrackVertex(at, tangent, new float2(length * t, -1f), material));
+            vertices.Add(new TrackVertex(at, tangent, new float2(length * t, 1f), material));
             if (i > 0)
                 indices.AddRange([first - 2, first - 1, first, first - 1, first + 1, first]);
         }
