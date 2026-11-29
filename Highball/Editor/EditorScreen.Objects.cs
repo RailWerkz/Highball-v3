@@ -69,8 +69,11 @@ public sealed partial class EditorScreen
     private bool ObjectKept() => _selectedObject is { } o && _network.Objects.TryGetValue(o.Id, out var known) && ReferenceEquals(known, o);
 
     /// Nothing selected, of any kind.
-    private void ClearSelection() =>
+    private void ClearSelection()
+    {
         (_selected, _selectedRun, _selectedJunction, _selectedCircuit, _selectedJoint, _selectedSignal, _selectedObject) = (null, null, null, null, null, null, null);
+        (_selectedRoad, _selectedRoadNode, _selectedArea) = (null, null, null);
+    }
 
     /// An object's model as it's shown.
     private static string ObjectName(RouteObject routeObject) => ModelName(routeObject.Model);
@@ -340,10 +343,10 @@ public sealed partial class EditorScreen
     }
 
     /// Place or Edit, a row of two across the top of a window; whether it's Place.
-    private static bool PlaceEditRow(string id, bool placing, float width)
+    private static bool PlaceEditRow(string id, bool placing, float width, string place = "Place")
     {
         var half = new float2((width - S(8f)) * 0.5f, 0f);
-        if (Segment($"Place##{id}", placing, half, Accent))
+        if (Segment($"{place}##{id}", placing, half, Accent))
             placing = true;
         ImGui.SameLine();
         if (Segment($"Edit##{id}", !placing, half, Accent))

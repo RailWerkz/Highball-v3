@@ -10,8 +10,9 @@ using static RailWerkz.UI.Style;
 namespace Highball.Editor;
 
 /// The Outliner and the Inspector. The Outliner lists what's in the route round the camera (what's streamed in): each region, its
-/// track (as runs, node to node, not the pieces they're cut into), its junctions by name, and its track circuits; a click selects one and takes the
-/// view to it. The Inspector shows what's selected, whatever selected it: its name, and what it is under it; its details; what can
+/// track (as runs, node to node, not the pieces they're cut into), its junctions by name, its track circuits, signals, bridges, signal
+/// bridges, grade crossings, roads (as roads, node to node), surfaces, signs, lights and utility, and buildings (each kind there is); a click
+/// selects one and takes the view to it. The Inspector shows what's selected, whatever selected it: its name, and what it is under it; its details; what can
 /// be changed on it; and its location (latitude and longitude, altitude, region, tile). With nothing selected it's empty.
 public sealed partial class EditorScreen
 {
@@ -20,13 +21,31 @@ public sealed partial class EditorScreen
     {
         public TrackSignal? Signal { get; init; }
         public RouteObject? Object { get; init; }
+        public List<RoadSegment>? Road { get; init; }
+        public BridgeGroup? Bridge { get; init; }
+        public RoadArea? Area { get; init; }
     }
 
-    /// The Outliner's lines by region (track, junctions, circuits), and the network's version they were made from.
-    private readonly SortedDictionary<string, (List<OutlineItem> Track, List<OutlineItem> Junctions, List<OutlineItem> Circuits, List<OutlineItem> Signals,
-        List<OutlineItem> Objects)> _outline =
-        new(StringComparer.OrdinalIgnoreCase);
+    /// The Outliner's groups, in the order they're shown.
+    private static readonly string[] OutlineGroups =
+        ["Track", "Junctions", "Track circuits", "Signals", "Bridges", "Signal bridges", "Crossings", "Roads", "Signs", "Lights & utility", "Buildings",
+            "Surfaces"];
+
+    /// The Outliner's lines by region, each group's (OutlineGroups), and what they were made from (the track's, its grade's, the roads'
+    /// and the streamed tiles' versions).
+    private readonly SortedDictionary<string, List<OutlineItem>[]> _outline = new(StringComparer.OrdinalIgnoreCase);
     private int _outlineVersion = -1;
+
+    /// The Outliner's group an object's listed in (OutlineGroups' number), or -1 for none (a bridge set by hand: listed as its bridge).
+    private static int GroupOf(RouteObject routeObject) => routeObject.Kind switch
+    {
+        ObjectKind.SignalBridge => 5,
+        ObjectKind.Crossing => 6,
+        ObjectKind.Sign => 8,
+        ObjectKind.Light or ObjectKind.Pole => 9,
+        ObjectKind.Structure => 10,
+        _ => -1,
+    };
 
     /// How far back from what's chosen in the Outliner the camera's put, metres.
     private const double FlyBack = 150.0;
@@ -108,7 +127,7 @@ public sealed partial class EditorScreen
     private void DrawInspector()
     {
         var width = ImGui.GetContentRegionAvail().X;
-        if (OnRoadsPage && !_roadLay && _selectedRoad is { } road && _roadNetwork.Segments.ContainsKey(road.Id))
+        if (_selectedRoad is { } road && _roadNetwork.Segments.ContainsKey(road.Id))
             InspectRoad(road, width);
         else if (ObjectKept() && _selectedObject is { } routeObject)
             InspectObject(routeObject, width);
@@ -284,17 +303,16 @@ public sealed partial class EditorScreen
     /// selects it and takes the view to it.
     private void DrawOutliner()
     {
-        if (_network.Version != _outlineVersion)
-            BuildOutline();
-        foreach (var (region, (track, junctions, circuits, signals, objects)) in _outline)
+        var version = HashCode.Combine(_network.Version, _network.GradeVersion, _roadNetwork.Version, _terrain?.Source.TilesVersion ?? -1);
+        if (version != _outlineVersion)
+            BuildOutline(version);
+        foreach (var (region, groups) in _outline)
         {
             if (!ImGui.TreeNodeEx($"{region}###region{region}", ImGuiTreeNodeFlags.DefaultOpen | ImGuiTreeNodeFlags.SpanAvailWidth))
                 continue;
-            Group($"Track ({track.Count})###track{region}", track);
-            Group($"Junctions ({junctions.Count})###junctions{region}", junctions);
-            Group($"Track circuits ({circuits.Count})###circuits{region}", circuits);
-            Group($"Signals ({signals.Count})###signals{region}", signals);
-            Group($"Objects ({objects.Count})###objects{region}", objects);
+            for (var g = 0; g < OutlineGroups.Length; g++)
+                if (groups[g].Count > 0)
+                    Group($"{OutlineGroups[g]} ({groups[g].Count})###group{g}{region}", groups[g]);
             ImGui.TreePop();
         }
     }
@@ -310,6 +328,9 @@ public sealed partial class EditorScreen
             {
                 { Signal: { } s } => ReferenceEquals(s, _selectedSignal) && SignalKept(),
                 { Object: { } o } => ReferenceEquals(o, _selectedObject) && ObjectKept(),
+                { Road: { } r } => _selectedRoad is { } road && r.Contains(road),
+                { Area: { } a } => ReferenceEquals(a, _selectedArea),
+                { Bridge: { } b } => _bridgePicked is { } picked && picked.Run == b.Along.Run[0].Segment && picked.At >= b.From && picked.At <= b.To,
                 { Junction: { } j } => ReferenceEquals(j, _selectedJunction) && JunctionKept(),
                 { Circuit: { } c } => SelectedCircuit is { } chosen && chosen == _network.CircuitOf(c),
                 _ => _selectedRun?.Contains(item.Run![0]) ?? false,
@@ -334,6 +355,12 @@ public sealed partial class EditorScreen
             _selectedSignal = signal;
         else if (item.Object is { } routeObject)
             _selectedObject = routeObject;
+        else if (item.Road is { } road && _roadNetwork.Segments.ContainsKey(road[0].Id))
+            _selectedRoad = road[0];
+        else if (item.Area is { } area && _roadNetwork.Areas.ContainsKey(area.Id))
+            _selectedArea = area;
+        else if (item.Bridge is { } bridge)
+            (_bridgePicked, _bridgeDragAt) = ((bridge.Along.Run[0].Segment, (bridge.From + bridge.To) * 0.5, BridgePart.First), null);
         else if (item.Circuit is { } circuit)
             _selectedCircuit = circuit;
         else if (item.Run is { } run && _network.Segments.ContainsKey(run[0].Id))
@@ -352,19 +379,20 @@ public sealed partial class EditorScreen
         _velocity = default;
     }
 
-    /// The Outliner's lines made again from what's streamed in: every run (but those a junction laid), every junction and every track
-    /// circuit, under the region it's in: runs by kind of track and length, junctions by name, circuits by length.
-    private void BuildOutline()
+    /// The Outliner's lines made again from what's streamed in, under the region each is in: every run (but those a junction laid) by
+    /// kind of track and length, every junction by name, every track circuit by length, every signal; every bridge the track's carried
+    /// on (with its ground in) by length; every object by kind; every road (node to node, through the nodes it runs straight through) by
+    /// length, named as the OpenStreetMap road it's laid on.
+    private void BuildOutline(int version)
     {
-        _outlineVersion = _network.Version;
+        _outlineVersion = version;
         _outline.Clear();
-        (List<OutlineItem> Track, List<OutlineItem> Junctions, List<OutlineItem> Circuits, List<OutlineItem> Signals, List<OutlineItem> Objects) In(
-            (double X, double Z) at)
+        List<OutlineItem> In((double X, double Z) at, int group)
         {
             var region = Place(at).Region;
             if (!_outline.TryGetValue(region, out var lists))
-                _outline[region] = lists = ([], [], [], [], []);
-            return lists;
+                _outline[region] = lists = [.. OutlineGroups.Select(_ => new List<OutlineItem>())];
+            return lists[group];
         }
 
         var seen = new HashSet<TrackSegment>();
@@ -377,7 +405,7 @@ public sealed partial class EditorScreen
             if (run.TrueForAll(_network.IsLeg))
                 continue;
             var at = run[run.Count / 2].Part.At(0.5);
-            In(at).Track.Add(new OutlineItem(RunLabel(run), run, null, null, at));
+            In(at, 0).Add(new OutlineItem(RunLabel(run), run, null, null, at));
         }
 
         var inCircuit = new HashSet<TrackSegment>();
@@ -389,32 +417,104 @@ public sealed partial class EditorScreen
             inCircuit.UnionWith(circuit.Segments);
             var at = segment.Part.At(0.5);
             var joints = circuit.Joints.Count == 1 ? "1 joint" : $"{circuit.Joints.Count} joints";
-            In(at).Circuits.Add(new OutlineItem($"{Distance(circuit.Length)} · {joints}", null, null, segment, at));
+            In(at, 2).Add(new OutlineItem($"{Distance(circuit.Length)} · {joints}", null, null, segment, at));
         }
 
         foreach (var junction in _network.Junctions.Values)
         {
             var at = junction.Points.Length > 0 && _network.Nodes.TryGetValue(junction.Points[0], out var points) ? (points.X, points.Z) : junction.At;
-            In(at).Junctions.Add(new OutlineItem($"{NameOf(junction)} · {SummaryOf(junction)}", null, junction, null, at));
+            In(at, 1).Add(new OutlineItem($"{NameOf(junction)} · {SummaryOf(junction)}", null, junction, null, at));
         }
 
         foreach (var signal in _network.Signals.Values)
             if (_network.Nodes.TryGetValue(signal.Joint, out var joint))
-                In((joint.X, joint.Z)).Signals.Add(new OutlineItem($"Signal {signal.Id} · {signal.Kind}", null, null, null, (joint.X, joint.Z)) { Signal = signal });
+                In((joint.X, joint.Z), 3).Add(new OutlineItem($"Signal {signal.Id} · {signal.Kind}", null, null, null, (joint.X, joint.Z)) { Signal = signal });
+
+        if (_terrain is { } terrain)
+        {
+            var groundAt = LoadedGroundAt(terrain.Source);
+            var bridges = new List<TrackBridge>();
+            var found = new HashSet<(TrackSegment, double)>();
+            foreach (var segment in _network.Segments.Values)
+                foreach (var bridge in _network.BridgesOf(segment, groundAt))
+                    if (found.Add(bridge.Key))
+                        bridges.Add(bridge);
+            foreach (var group in TrackNetwork.Groups(bridges, _network))
+            {
+                var at = group.Along.Point(_network, (group.From + group.To) * 0.5).At;
+                var tracks = group.Members.Count == 1 ? "1 track" : $"{group.Members.Count} tracks";
+                var spans = group.Piers.Length + 1;
+                In(at, 4).Add(new OutlineItem($"{Distance(group.To - group.From)} · {tracks} · {spans} {(spans == 1 ? "span" : "spans")}", null, null, null, at)
+                    { Bridge = group });
+            }
+        }
 
         foreach (var routeObject in _network.Objects.Values)
-            In((routeObject.X, routeObject.Z)).Objects.Add(new OutlineItem($"{ObjectName(routeObject)} · {routeObject.Kind}", null, null, null,
-                (routeObject.X, routeObject.Z)) { Object = routeObject });
+            if (GroupOf(routeObject) is var group and >= 0)
+            {
+                var label = routeObject.Kind == ObjectKind.Crossing ? $"Crossing {routeObject.Id} · {RoadSection.Of(routeObject.Preset).Name}" : ObjectName(routeObject);
+                In((routeObject.X, routeObject.Z), group).Add(new OutlineItem(label, null, null, null, (routeObject.X, routeObject.Z)) { Object = routeObject });
+            }
 
-        foreach (var (track, junctions, circuits, signals, objects) in _outline.Values)
+        var onRoad = new HashSet<RoadSegment>();
+        foreach (var segment in _roadNetwork.Segments.Values)
         {
-            objects.Sort((p, q) => p.Object!.Id.CompareTo(q.Object!.Id));
-            signals.Sort((p, q) => p.Signal!.Id.CompareTo(q.Signal!.Id));
-            circuits.Sort((p, q) => _network.CircuitOf(q.Circuit!).Length.CompareTo(_network.CircuitOf(p.Circuit!).Length));
-            track.Sort((p, q) => string.CompareOrdinal(p.Run![0].TrackType, q.Run![0].TrackType) is var byType and not 0
+            if (onRoad.Contains(segment))
+                continue;
+            var road = RoadThrough(segment);
+            onRoad.UnionWith(road);
+            var length = road.Sum(r => r.Part.Length);
+            var at = road[road.Count / 2].Part.At(0.5);
+            var section = RoadSection.Of(segment.Type);
+            var label = $"{section.Name} · {Units.Length(length)}";
+            if (OsmRoadNear(at, section.Outer + RoadGuideReach)?.Road?.Name is { } name)
+                label = $"{name} · {label}";
+            In(at, 7).Add(new OutlineItem(label, null, null, null, at) { Road = road });
+        }
+
+        foreach (var area in _roadNetwork.Areas.Values)
+        {
+            var (cx, cz) = (area.Corners.Average(c => c.X), area.Corners.Average(c => c.Z));
+            var size = 0.0;
+            for (int i = 0, j = area.Corners.Length - 1; i < area.Corners.Length; j = i++)
+                size += area.Corners[j].X * area.Corners[i].Z - area.Corners[i].X * area.Corners[j].Z;
+            In((cx, cz), 11).Add(new OutlineItem($"{area.Surface} · {Units.Area(Math.Abs(size) * 0.5)}", null, null, null, (cx, cz)) { Area = area });
+        }
+
+        foreach (var groups in _outline.Values)
+        {
+            groups[0].Sort((p, q) => string.CompareOrdinal(p.Run![0].TrackType, q.Run![0].TrackType) is var byType and not 0
                 ? byType
                 : q.Run.Sum(s => s.Part.Length).CompareTo(p.Run.Sum(s => s.Part.Length)));
-            junctions.Sort((p, q) => p.Junction!.Id.CompareTo(q.Junction!.Id));
+            groups[1].Sort((p, q) => p.Junction!.Id.CompareTo(q.Junction!.Id));
+            groups[2].Sort((p, q) => _network.CircuitOf(q.Circuit!).Length.CompareTo(_network.CircuitOf(p.Circuit!).Length));
+            groups[3].Sort((p, q) => p.Signal!.Id.CompareTo(q.Signal!.Id));
+            groups[4].Sort((p, q) => (q.Bridge!.To - q.Bridge.From).CompareTo(p.Bridge!.To - p.Bridge.From));
+            groups[7].Sort((p, q) => q.Road!.Sum(r => r.Part.Length).CompareTo(p.Road!.Sum(r => r.Part.Length)));
+            groups[11].Sort((p, q) => p.Area!.Id.CompareTo(q.Area!.Id));
+            foreach (var g in (ReadOnlySpan<int>)[5, 6, 8, 9, 10])
+                groups[g].Sort((p, q) => string.Compare(p.Label, q.Label, StringComparison.OrdinalIgnoreCase) is var byName and not 0
+                    ? byName
+                    : p.Object!.Id.CompareTo(q.Object!.Id));
         }
+    }
+
+    /// The road a piece is part of: it, and on through the nodes where just one other piece carries on, both ways (to a junction, an
+    /// end, or a crossing's road's end).
+    private static List<RoadSegment> RoadThrough(RoadSegment segment)
+    {
+        var road = new List<RoadSegment> { segment };
+        var seen = new HashSet<RoadSegment> { segment };
+        foreach (var start in (ReadOnlySpan<RoadNode>)[segment.From, segment.To])
+        {
+            var (node, current) = (start, segment);
+            while (node.Segments.Count == 2 && (node.Segments[0] == current ? node.Segments[1] : node.Segments[0]) is var next && seen.Add(next))
+            {
+                road.Add(next);
+                (node, current) = (next.From == node ? next.To : next.From, next);
+            }
+        }
+
+        return road;
     }
 }

@@ -113,6 +113,11 @@ public static class Trackbed
         }
     }
 
+    /// A paved surface (RoadArea) as the trackbed shapes the ground under it: its outline, each corner at the height the ground's shaped
+    /// to there, its triangles, and how far past its edge the ground's flat (its shoulders). Flat under it and its shoulders, the ground
+    /// sloping to meet it past them, as a road's.
+    public sealed record Area((double X, double Y, double Z)[] Ring, List<(int A, int B, int C)> Triangles, double Shoulder);
+
     /// The ground's height at a sample shaped by the trackbed there: the formation's height on it; past it, the ground below a fill's
     /// side raised to it, or above a cut's side cut down to it.
     public static float Apply(TrackbedSample s, float ground)
@@ -142,7 +147,7 @@ public static class Trackbed
     /// its own width (its distance from its middle less its half width, so its flat ends at its edge as a track's does at Formation),
     /// over any sample but those under a track's ties (so where the road crosses, the ground's filled up to it from the ties' ends,
     /// over the ballast's shoulders). Empty where there's none.
-    public static EditGrid<TrackbedSample> Build(Tile tile, List<Piece> pieces, List<Road> roads)
+    public static EditGrid<TrackbedSample> Build(Tile tile, List<Piece> pieces, List<Road> roads, List<Area> areas)
     {
         var grid = new EditGrid<TrackbedSample>(TileEdits.HeightSamples);
         var (x0, z0) = (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size);
@@ -189,6 +194,35 @@ public static class Trackbed
                         continue;
                     if (s.On == 0 || d < s.Distance)
                         s = new TrackbedSample { Level = (float)road.HeightAt(t), Distance = (float)d, On = 2 };
+                }
+        }
+
+        // (A surface as a road: inside it, on its formation; outside, so far past its shoulders, at its edge's height there.)
+        foreach (var area in areas)
+        {
+            var reach = area.Shoulder + Reach;
+            var (sx0, sx1) = (Math.Max((int)Math.Ceiling(area.Ring.Min(p => p.X) - reach - x0), 0), Math.Min((int)Math.Floor(area.Ring.Max(p => p.X) + reach - x0), Last));
+            var (sz0, sz1) = (Math.Max((int)Math.Ceiling(area.Ring.Min(p => p.Z) - reach - z0), 0), Math.Min((int)Math.Floor(area.Ring.Max(p => p.Z) + reach - z0), Last));
+            for (var sz = sz0; sz <= sz1; sz++)
+                for (var sx = sx0; sx <= sx1; sx++)
+                {
+                    var p = ((double)(x0 + sx), (double)(z0 + sz));
+                    double d, level;
+                    if (Outline.HeightAt(area.Ring, area.Triangles, p) is { } inside)
+                        (d, level) = (0.0, inside);
+                    else
+                    {
+                        var (edge, t, _, distance) = Outline.Nearest(area.Ring, p);
+                        (d, level) = (Math.Max(distance - area.Shoulder, 0.0) + Formation, Outline.EdgeHeight(area.Ring, edge, t));
+                    }
+
+                    if (d > Reach)
+                        continue;
+                    ref var s = ref grid.At(sx, sz, null);
+                    if (s.On == 1 && s.Distance <= UnderTies)
+                        continue;
+                    if (s.On == 0 || d < s.Distance)
+                        s = new TrackbedSample { Level = (float)level, Distance = (float)d, On = 2 };
                 }
         }
 

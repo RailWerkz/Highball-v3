@@ -135,8 +135,8 @@ public sealed class RoadSegment
 }
 
 /// A change made to the roads, as one step to undo or redo: the pieces and nodes it added and took away, the pieces it changed (their
-/// look, before and after), the nodes it moved (from where, to where), and the pieces it graded again (their heights before
-/// and after).
+/// look, before and after), the nodes it moved (from where, to where), the pieces it graded again (their heights before and after), and
+/// the surfaces it laid, took away and changed (their outlines and surfaces, and the tiles they're filed in, before and after).
 public sealed class RoadChange
 {
     public readonly List<RoadSegment> Added = [], Removed = [];
@@ -144,13 +144,19 @@ public sealed class RoadChange
     public readonly Dictionary<RoadSegment, ((RoadType Type, string Surface, CentreLine Centre) Before, (RoadType Type, string Surface, CentreLine Centre) After)> Changed = [];
     public readonly Dictionary<RoadNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
     public readonly Dictionary<RoadSegment, (double[] Before, double[] After)> Regraded = [];
+    public readonly List<RoadArea> AddedAreas = [], RemovedAreas = [];
+    public readonly Dictionary<RoadArea, ((((double X, double Y, double Z)[] Corners, string Surface) Look, Tile Tile) Before,
+        (((double X, double Y, double Z)[] Corners, string Surface) Look, Tile Tile) After)> ChangedAreas = [];
 
     public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Changed.Count == 0 && Moved.Count == 0 &&
-                         Regraded.Count == 0;
+                         Regraded.Count == 0 && AddedAreas.Count == 0 && RemovedAreas.Count == 0 && ChangedAreas.Count == 0;
 
     /// The tiles whose files it touches.
     public HashSet<Tile> Tiles() =>
-        [.. Added.Concat(Removed).Concat(Changed.Keys).Concat(Regraded.Keys).Concat(Moved.Keys.SelectMany(n => n.Segments)).Select(s => s.Tile)];
+    [
+        .. Added.Concat(Removed).Concat(Changed.Keys).Concat(Regraded.Keys).Concat(Moved.Keys.SelectMany(n => n.Segments)).Select(s => s.Tile),
+        .. AddedAreas.Concat(RemovedAreas).Select(a => a.Tile), .. ChangedAreas.Values.SelectMany(c => (Tile[])[c.Before.Tile, c.After.Tile]),
+    ];
 }
 
 /// The route's roads: nodes and the pieces between them, each piece in one tile (its middle's), saved a file a tile:
@@ -159,6 +165,7 @@ public sealed class RoadChange
 ///     <Node Id="1" Position="1834512.204 31.250 512334.870" />      (east, height, north: the projection's metres)
 ///     <Segment Id="4" From="1" To="2" Type="Local" Surface="Asphalt" Heights="31.250 31.410 …" />   (its heights as laid)
 ///     <Segment Id="5" From="2" To="3" MidPoint="1834600.0 512400.0" Type="Dirt" Surface="Dirt" Heights="…" />   (a curve, through its middle)
+///     <Area Id="2" Surface="Concrete" Corners="1834512.2 31.25 512334.8 …" />   (a surface: its corners round it, east, height, north)
 ///   </RoadDatabase>
 ///
 /// in each region's Roads folder (beside its Track folder), every node a tile's pieces reach written in its file; the next ids in
@@ -185,10 +192,11 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
     private (Tile Tile, int Reach)? _streamedAt;
     private readonly ConcurrentDictionary<Tile, int> _writing = [];
 
-    /// What a tile's file holds, read: its nodes (the route's metres) and its pieces (their nodes' ids, the middle a curve runs
-    /// through, its type, surface, centre line and heights).
+    /// What a tile's file holds, read: its nodes (the route's metres), its pieces (their nodes' ids, the middle a curve runs through,
+    /// its type, surface, centre line and heights), and its surfaces (their corners and surface).
     private sealed record TileRoads(List<(int Id, double X, double Y, double Z)> Nodes,
-        List<(int Id, int From, int To, (double X, double Z)? Mid, RoadType Type, string Surface, CentreLine Centre, double[] Heights)> Segments);
+        List<(int Id, int From, int To, (double X, double Z)? Mid, RoadType Type, string Surface, CentreLine Centre, double[] Heights)> Segments,
+        List<(int Id, (double X, double Y, double Z)[] Corners, string Surface)> Areas);
 
     /// Counts up whenever the roads change.
     public int Version { get; private set; }
@@ -219,7 +227,8 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         if (File.Exists(IdsFile))
         {
             var root = XDocument.Load(IdsFile).Root!;
-            (_nextNodeId, _nextSegmentId) = ((int?)root.Attribute("NextNode") ?? 1, (int?)root.Attribute("NextSegment") ?? 1);
+            (_nextNodeId, _nextSegmentId, _nextAreaId) = ((int?)root.Attribute("NextNode") ?? 1, (int?)root.Attribute("NextSegment") ?? 1,
+                (int?)root.Attribute("NextArea") ?? 1);
         }
     }
 
@@ -327,7 +336,15 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                 (string?)e.Attribute("Heights") is { } heights ? [.. heights.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))] : []));
         }
 
-        return new TileRoads(nodes, segments);
+        var areas = new List<(int, (double, double, double)[], string)>();
+        foreach (var e in root.Elements("Area"))
+        {
+            var v = ((string)e.Attribute("Corners")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(x => double.Parse(x, c)).ToArray();
+            areas.Add(((int)e.Attribute("Id")!, [.. Enumerable.Range(0, v.Length / 3).Select(k => (v[k * 3], v[k * 3 + 1], -v[k * 3 + 2]))],
+                (string?)e.Attribute("Surface") ?? "Asphalt"));
+        }
+
+        return new TileRoads(nodes, segments, areas);
     }
 
     /// A tile's file, read, taken in: its nodes (one node however many tiles' files it's in) and its pieces.
@@ -343,11 +360,19 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
             var part = mid is { } m ? TrackPart.Through((from.X, from.Z), m, (to.X, to.Z)) : TrackPart.Straight((from.X, from.Z), (to.X, to.Z));
             Attach(new RoadSegment { Id = id, From = from, To = to, Part = part, Type = type, Surface = surface, Centre = centre, Tile = tile, Heights = heights });
         }
+
+        foreach (var (id, corners, surface) in read.Areas)
+            if (!_areas.ContainsKey(id) && corners.Length >= 3)
+                AttachArea(new RoadArea { Id = id, Corners = corners, Surface = surface, Tile = tile });
     }
 
-    /// A tile let go: its pieces, and any node left with none.
+    /// A tile let go: its pieces, any node left with none, and its surfaces.
     private void LetGo(Tile tile)
     {
+        if (_tileAreas.TryGetValue(tile, out var areas))
+            foreach (var area in areas.ToList())
+                DetachArea(area);
+        _tileAreas.Remove(tile);
         if (_tileSegments.TryGetValue(tile, out var segments))
             foreach (var segment in segments.ToList())
             {
@@ -565,6 +590,12 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
             _nodes[node.Id] = node;
         foreach (var segment in change.Removed)
             Attach(segment);
+        foreach (var area in change.AddedAreas)
+            DetachArea(area);
+        foreach (var area in change.RemovedAreas)
+            AttachArea(area);
+        foreach (var (area, (before, _)) in change.ChangedAreas)
+            Refile(area, before.Look, before.Tile);
         Version++;
         Save(change.Tiles());
     }
@@ -586,6 +617,12 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
             (node.X, node.Y, node.Z) = after;
         foreach (var (segment, (_, after)) in change.Regraded)
             segment.Heights = after;
+        foreach (var area in change.RemovedAreas)
+            DetachArea(area);
+        foreach (var area in change.AddedAreas)
+            AttachArea(area);
+        foreach (var (area, (_, after)) in change.ChangedAreas)
+            Refile(area, after.Look, after.Tile);
         Version++;
         Save(change.Tiles());
     }
@@ -641,6 +678,8 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                 text.Append(" />\r\n");
             }
 
+            foreach (var a in _tileAreas.TryGetValue(tile, out var areas) ? areas.OrderBy(a => a.Id) : Enumerable.Empty<RoadArea>())
+                text.Append(c, $"  <Area Id=\"{a.Id}\" Surface=\"{System.Security.SecurityElement.Escape(a.Surface)}\" Corners=\"{string.Join(' ', a.Corners.Select(p => string.Create(c, $"{p.X:0.000} {p.Y:0.000} {-p.Z:0.000}")))}\" />\r\n");
             text.Append("</RoadDatabase>\r\n");
             _files[tile] = file;
             _loaded.Add(tile);
@@ -648,7 +687,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
             Write(file, text.ToString(), tile);
         }
 
-        Write(IdsFile, string.Create(c, $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<NextIds NextNode=\"{_nextNodeId}\" NextSegment=\"{_nextSegmentId}\" />\r\n"));
+        Write(IdsFile, string.Create(c, $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<NextIds NextNode=\"{_nextNodeId}\" NextSegment=\"{_nextSegmentId}\" NextArea=\"{_nextAreaId}\" />\r\n"));
     }
 
     /// A file written in the background (after what's written before it); the tile it's for, if it's one, marked written when it's done.

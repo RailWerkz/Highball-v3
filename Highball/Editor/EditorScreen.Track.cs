@@ -537,6 +537,12 @@ public sealed partial class EditorScreen
             DrawObjects(draw, source, origin, size);
         if (OnRoadsPage)
             DrawRoads(draw, source, origin, size);
+        else if (OnSurfacesPage)
+        {
+            // (The roads' nodes and crossings' ends with the surfaces: corners snap to them.)
+            DrawRoads(draw, source, origin, size);
+            DrawSurfaces(draw, source, origin, size);
+        }
         else if (OnRoads)
             DrawCrossings(draw, source, origin, size);
         DrawBrush(draw, source, origin, size);

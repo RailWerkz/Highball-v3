@@ -28,6 +28,11 @@ public static class Units
         Imperial ? string.Create(CultureInfo.InvariantCulture, $"{metresPerSecond * 3600.0 / MetresPerMile:0} mph")
             : string.Create(CultureInfo.InvariantCulture, $"{metresPerSecond * 3.6:0} km/h");
 
+    /// An area to the nearest square foot or square metre.
+    public static string Area(double squareMetres) =>
+        Imperial ? string.Create(CultureInfo.InvariantCulture, $"{squareMetres / (MetresPerFoot * MetresPerFoot):0} sq ft")
+            : string.Create(CultureInfo.InvariantCulture, $"{squareMetres:0} m²");
+
     /// A radius to the nearest foot or metre.
     public static string Radius(double metres) =>
         Imperial ? string.Create(CultureInfo.InvariantCulture, $"{metres / MetresPerFoot:0} ft") : string.Create(CultureInfo.InvariantCulture, $"{metres:0} m");

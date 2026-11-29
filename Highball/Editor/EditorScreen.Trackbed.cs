@@ -79,7 +79,7 @@ public sealed partial class EditorScreen
 
         if (_trackbedWork is not null || _trackbedDue.Count == 0)
             return;
-        var batch = new List<(Tile Tile, List<Trackbed.Piece> Pieces, List<Trackbed.Road> Roads)>();
+        var batch = new List<(Tile Tile, List<Trackbed.Piece> Pieces, List<Trackbed.Road> Roads, List<Trackbed.Area> Areas)>();
         // (Turnouts' reverse routes at their straights' heights, as the track's drawn.)
         var clipped = JunctionTrack().Clipped;
         foreach (var tile in _trackbedDue)
@@ -89,7 +89,7 @@ public sealed partial class EditorScreen
             var pieces = _network.SegmentsNear(tile).Where(s => Trackbed.Near(s.Part, tile))
                 .Select(s => clipped.TryGetValue(s.Id, out var c) ? c : PieceOf(s)).ToList();
 
-            batch.Add((tile, pieces, RoadsNear(source, tile)));
+            batch.Add((tile, pieces, RoadsNear(source, tile), AreasNear(tile)));
         }
 
         _trackbedDue.Clear();
@@ -97,7 +97,7 @@ public sealed partial class EditorScreen
             _trackbedWork = Task.Run(() =>
             {
                 using var working = Workers.Pool("Trackbed").Begin();
-                return batch.Select(t => (t.Tile, Trackbed.Build(t.Tile, t.Pieces, t.Roads))).ToList();
+                return batch.Select(t => (t.Tile, Trackbed.Build(t.Tile, t.Pieces, t.Roads, t.Areas))).ToList();
             });
     }
 

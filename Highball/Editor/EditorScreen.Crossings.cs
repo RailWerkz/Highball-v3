@@ -219,31 +219,51 @@ public sealed partial class EditorScreen
             return;
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
-        if (Segment("Roads##roadspage", _roadsPage == RoadsPage.Roads, half, Accent))
-            _roadsPage = RoadsPage.Roads;
-        ImGui.SameLine();
-        if (Segment("Crossings##roadspage", _roadsPage == RoadsPage.Crossings, half, Accent))
-            _roadsPage = RoadsPage.Crossings;
-        if (_roadsPage == RoadsPage.Roads)
+        // (Its pages across the top, then each page's Lay or Place, or Edit; what's being laid or what's selected under them.)
+        var third = new float2((width - S(16f)) / 3f, 0f);
+        foreach (var (page, name) in (ReadOnlySpan<(RoadsPage, string)>)[(RoadsPage.Roads, "Roads"), (RoadsPage.Surfaces, "Surfaces"), (RoadsPage.Crossings, "Crossings")])
         {
-            DrawRoadsPage(width);
-            ImGui.PopStyleVar(2);
-            ImGui.End();
-            return;
+            if (page != RoadsPage.Roads)
+                ImGui.SameLine();
+            if (Segment($"{name}##roadspage", _roadsPage == page, third, Accent) && _roadsPage != page)
+            {
+                _roadsPage = page;
+                ClearRoad();
+                _surfaceCorners.Clear();
+            }
         }
 
-        Section("Crossings");
-        _roadsPlace = PlaceEditRow("roads", _roadsPlace, width);
-        if (_roadsPlace)
+        ImGui.Dummy(new float2(0f, S(2f)));
+        switch (_roadsPage)
         {
-            CrossingParts(_crossingKind, width, "place", changed => _crossingKind = changed);
-            if (!_crossingKind.Island)
-                Slider("##crossingapproach", "Past the tracks", ref _crossingApproach, (float)Crossings.MinApproach, (float)Crossings.MaxApproach, width, "", true,
-                    v => Units.Length(v));
+            case RoadsPage.Roads:
+                if (PlaceEditRow("roadlay", _roadLay, width, "Lay") is var lay && lay != _roadLay)
+                {
+                    _roadLay = lay;
+                    ClearRoad();
+                }
+                DrawRoadsPage(width);
+                break;
+            case RoadsPage.Surfaces:
+                _surfaceLay = PlaceEditRow("surfacelay", _surfaceLay, width, "Lay");
+                DrawSurfacesPage(width);
+                break;
+            default:
+                _roadsPlace = PlaceEditRow("roads", _roadsPlace, width);
+                if (_roadsPlace)
+                {
+                    CrossingParts(_crossingKind, width, "place", changed => _crossingKind = changed);
+                    if (!_crossingKind.Island)
+                    {
+                        Section("Placement");
+                        Slider("##crossingapproach", "Past the tracks", ref _crossingApproach, (float)Crossings.MinApproach, (float)Crossings.MaxApproach, width, "",
+                            true, v => Units.Length(v));
+                    }
+                }
+                else if (CrossingKept() && _selectedObject is { } crossing)
+                    CrossingSettings(crossing, width);
+                break;
         }
-        else if (CrossingKept() && _selectedObject is { } crossing)
-            CrossingSettings(crossing, width);
 
         ImGui.PopStyleVar(2);
         ImGui.End();
@@ -304,8 +324,23 @@ public sealed partial class EditorScreen
     /// flashers face; whether it's only its surface over the tracks.
     private void CrossingParts(RouteObject c, float width, string id, Action<RouteObject> changed)
     {
+        Section("Road");
+        var names = RoadSection.Crossable.Select(t => RoadSection.Of(t).Name).ToArray();
+        string? preset = RoadSection.Of(c.Preset).Name;
+        ModelList("Preset", $"##{id}preset", names, ref preset, width);
+        var picked = RoadSection.Crossable[Math.Max(0, Array.IndexOf(names, preset))];
+        if (picked != c.Preset)
+            changed(c with { Preset = picked });
+        var road = c.RoadSurface is "" ? Crossings.Roads[0].Name : c.RoadSurface;
+        if (Choice("Surface", $"##{id}road", [.. Crossings.Roads.Select(r => r.Name)], ref road, width))
+            changed(c with { RoadSurface = road });
+        var island = c.Island;
+        Toggle($"##{id}island", "Island only (no road)", ref island, width);
+        if (island != c.Island)
+            changed(c with { Island = island });
+
         var surface = c.Surface;
-        if (Choice("Surface", $"##{id}surface", Crossings.Surfaces, ref surface, width))
+        if (Choice("Panels", $"##{id}surface", Crossings.Surfaces, ref surface, width))
             changed(c with { Surface = surface });
 
         Section("Mast");
@@ -339,20 +374,6 @@ public sealed partial class EditorScreen
                 changed(c with { PoleFlashers = pole });
         }
 
-        Section("Road");
-        var names = RoadSection.Crossable.Select(t => RoadSection.Of(t).Name).ToArray();
-        string? preset = RoadSection.Of(c.Preset).Name;
-        ModelList("Preset", $"##{id}preset", names, ref preset, width);
-        var picked = RoadSection.Crossable[Math.Max(0, Array.IndexOf(names, preset))];
-        if (picked != c.Preset)
-            changed(c with { Preset = picked });
-        var road = c.RoadSurface is "" ? Crossings.Roads[0].Name : c.RoadSurface;
-        if (Choice("Surface", $"##{id}road", [.. Crossings.Roads.Select(r => r.Name)], ref road, width))
-            changed(c with { RoadSurface = road });
-        var island = c.Island;
-        Toggle($"##{id}island", "Island only (no road)", ref island, width);
-        if (island != c.Island)
-            changed(c with { Island = island });
     }
 
     /// The selected crossing's settings, each change put in as one change to undo (a slider's when it's let go).
@@ -373,6 +394,7 @@ public sealed partial class EditorScreen
 
         if (!ImGui.IsAnyItemActive())
             (_crossingApproachEdit, _crossingHeadingEdit) = ((float)crossing.Approach, (float)(crossing.Heading % 180.0));
+        Section("Placement");
         if (!crossing.Island)
         {
             Slider("##crossingapproachedit", "Past the tracks", ref _crossingApproachEdit, (float)Crossings.MinApproach, (float)Crossings.MaxApproach, width, "", true,
@@ -566,6 +588,12 @@ public sealed partial class EditorScreen
         if (OnRoadsPage)
         {
             RoadToolInput(over, source);
+            return;
+        }
+
+        if (OnSurfacesPage)
+        {
+            SurfaceInput(over, source);
             return;
         }
 

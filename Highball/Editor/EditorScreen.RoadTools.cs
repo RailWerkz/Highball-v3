@@ -1,5 +1,6 @@
 using Brutal.ImGuiApi;
 using Highball.World;
+using RailWerkz.Core.Settings;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 
@@ -21,8 +22,8 @@ public sealed partial class EditorScreen
 {
     private RoadNetwork _roadNetwork = null!;
 
-    /// The Roads window's pages: the roads themselves, or grade crossings.
-    private enum RoadsPage { Roads, Crossings }
+    /// The Roads window's pages: the roads themselves, paved surfaces, or grade crossings.
+    private enum RoadsPage { Roads, Surfaces, Crossings }
     private RoadsPage _roadsPage = RoadsPage.Roads;
 
     private enum RoadMode { Straight, Curve, Join }
@@ -80,18 +81,18 @@ public sealed partial class EditorScreen
         var loose = _roadNetwork.TileSegments.Values.SelectMany(s => s).Where(s => s.Heights.Length < 2 && GroundIn(source, s)).ToList();
         if (loose.Count > 0)
             _roadNetwork.Regrade(loose, LoadedGroundAt(source), CrossingHeightAt(source));
-        renderer.Roads.Set(_roadNetwork.TileSegments, CrossingEndAt(source));
+        renderer.Roads.Set(_roadNetwork.TileSegments, _roadNetwork.TileAreas, CrossingEndAt(source));
     }
 
     /// Whether the ground under a piece of road is in (at its ends and its middle).
     private static bool GroundIn(TerrainSource source, RoadSegment segment) =>
         new[] { 0.0, 0.5, 1.0 }.All(t => FromRoute(source, segment.Part.At(t)) is var (x, z) && source.HasGround(x, z));
 
-    /// The height a road's node is held at when roads are graded: a crossing's road's end's, where it's on one.
+    /// The height a road's node is held at when roads are graded: a crossing's road's end's, or a surface's edge's, where it's on one.
     private Func<RoadNode, double?> CrossingHeightAt(TerrainSource source)
     {
         var at = CrossingEndAt(source);
-        return node => at(node)?.Height;
+        return node => at(node)?.Height ?? SurfaceEdgeHeight((node.X, node.Z));
     }
 
     /// The crossing's road's end a road's node is on (within OnCrossingEnd of it), if it's on one.
@@ -118,12 +119,14 @@ public sealed partial class EditorScreen
     };
 
     /// The roads near a tile as the trackbed shapes the ground under them: the laid roads' pieces in it and the tiles round it, the
-    /// corners of the junctions among them, and the crossings' roads (those whose ground's in).
+    /// corners of the junctions among them and of their flares into surfaces, and the crossings' roads (those whose ground's in).
     private List<Trackbed.Road> RoadsNear(TerrainSource source, Tile tile)
     {
         var roads = CrossingRoadsNear(source, tile);
         var crossingEnd = CrossingEndAt(source);
         var junctions = new HashSet<RoadNode>();
+        var ends = new HashSet<RoadNode>();
+        var areas = new List<RoadArea>();
         for (var dj = -1; dj <= 1; dj++)
             for (var di = -1; di <= 1; di++)
             {
@@ -133,10 +136,16 @@ public sealed partial class EditorScreen
                     continue;
                 roads.AddRange(segments.Select(s => RoadMeshes.BedOf(s, crossingEnd)));
                 junctions.UnionWith(segments.SelectMany(s => (RoadNode[])[s.From, s.To]).Where(n => n.Segments.Count >= 3));
+                ends.UnionWith(segments.SelectMany(s => (RoadNode[])[s.From, s.To]).Where(n => n.Segments.Count == 1));
+                if (_roadNetwork.TileAreas.TryGetValue(round, out var filed))
+                    areas.AddRange(filed);
             }
 
         foreach (var node in junctions)
             roads.AddRange(RoadMeshes.JunctionBeds(node, crossingEnd));
+        if (areas.Count > 0)
+            foreach (var node in ends)
+                roads.AddRange(RoadMeshes.FlareBeds(node, areas, crossingEnd));
         return roads;
     }
 
@@ -147,19 +156,10 @@ public sealed partial class EditorScreen
         _roadNetwork.Open();
     }
 
-    /// The Roads window's Roads page: Lay or Edit; laying, the mode, the preset and the surface; editing, the selected piece's.
+    /// The Roads window's Roads page: laying, the mode, then the road's preset and surface; editing, the selected piece (what it is and
+    /// how long), its preset, surface and centre line.
     private void DrawRoadsPage(float width)
     {
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
-        if (Segment("Lay##roadlay", _roadLay, half, Accent))
-            _roadLay = true;
-        ImGui.SameLine();
-        if (Segment("Edit##roadlay", !_roadLay, half, Accent))
-        {
-            _roadLay = false;
-            ClearRoad();
-        }
-
         if (_roadLay)
         {
             Section("Mode");
@@ -175,10 +175,13 @@ public sealed partial class EditorScreen
                 }
             }
 
+            Section("Road");
             (_roadType, _roadSurface) = RoadLook(_roadType, _roadSurface, width, "lay");
         }
         else if (_selectedRoad is { } road && _roadNetwork.Segments.ContainsKey(road.Id))
         {
+            Section("Selected");
+            ImGui.TextColored(TextDim.Float4, $"{RoadSection.Of(road.Type).Name} · {Units.Length(road.Part.Length)}");
             var (type, surface) = RoadLook(road.Type, road.Surface, width, "edit");
             // (A new preset brings its own centre line; a divided road's carriageways have none.)
             var centre = type != road.Type ? RoadSection.Of(type).Centre : road.Centre;
@@ -262,7 +265,7 @@ public sealed partial class EditorScreen
                 .FirstOrDefault();
             if (junction is { } j)
                 (p, guided) = (ToRoute(source, j.X, j.Z), true);
-            end = RoadOnAt(p);
+            end = RoadOnAt(p) ?? SurfaceEdgeAt(p);
             if (end is { } on)
                 p = on.At;
             else if (junction is null && renderer.RoadGuides.Nearest(ground.X, ground.Z, RoadGuideReach) is { } snapped)
