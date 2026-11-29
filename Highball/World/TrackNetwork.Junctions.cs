@@ -391,26 +391,79 @@ public sealed partial class TrackNetwork
             TurnoutOn(atSecond, to, [secondLeg], numberSecond, other, Stand(other)) with { Controlled = controlled }, middle);
     }
 
+    /// Where a turnout's leg ends: along it from its points, through every joint it was laid in (a tile's edge splits it).
+    private TrackNode LegEnd(TrackJunction junction)
+    {
+        var legs = junction.Legs.ToHashSet();
+        var at = _nodes[junction.Points[0]];
+        var segment = _segments[junction.Legs[0]];
+        while (true)
+        {
+            at = Other(segment, at);
+            var next = at.Segments.FirstOrDefault(s => s != segment && legs.Contains(s.Id));
+            if (next is null)
+                return at;
+            segment = next;
+        }
+    }
+
+    /// A turnout on a straight (a ladder's lead) brought to another track's free end (a yard track's: JunctionGeometry.ToTrack): its
+    /// points where the straight's nearest a place, facing along it the way the yard track runs from its end (as trains run into the
+    /// yard), turning off to the side the end's on, the yard track heading away from the lead on that side. Of the numbers it could
+    /// be, the one whose frog's angle is nearest the yard track's (the least curve after it; of two as near, the wider curve). Its stand
+    /// opposite the way it turns off, or on that side. Null on a junction's own track or too near the straight's ends, where the end
+    /// isn't free (or is the straight's own), where the yard track doesn't head away from the lead, or where no number fits.
+    public ToTrackPlan? PlanToTrack(TrackSegment lead, (double X, double Z) near, TrackNode end, bool standOpposite, bool controlled)
+    {
+        if (lead.Part.Curve || IsLeg(lead) || !_nodes.ContainsKey(end.Id) || !IsFreeEnd(end) || _atPoints.ContainsKey(end.Id) || end.Segments[0] == lead)
+            return null;
+        var at = lead.Part.At(lead.Part.ShareOf(near));
+        if (!Fits(lead, at))
+            return null;
+        var (to, out_) = EndOf(end);
+        var into = (X: -out_.X, Z: -out_.Z);
+        var d = WayAlong(lead.Part, into);
+        var left = LeftOf(d);
+        var hand = (to.X - at.X) * left.X + (to.Z - at.Z) * left.Z >= 0.0 ? Hand.Left : Hand.Right;
+        var side = JunctionGeometry.SideOf(d, hand);
+        if (into.X * side.X + into.Z * side.Z <= 0.0)
+            return null;
+        var yard = Math.Acos(Math.Clamp(into.X * d.X + into.Z * d.Z, -1.0, 1.0));
+        ((TrackPart Leg, List<TrackPart> Closure, double Radius) Fit, int Number)? best = null;
+        foreach (var number in Numbers)
+        {
+            if (JunctionGeometry.ToTrack(at, d, number, hand, to, into) is not { } fit)
+                continue;
+            if (best is not { } held)
+            {
+                best = (fit, number);
+                continue;
+            }
+
+            var (off, heldOff) = (Math.Abs(yard - FrogAngle(number)), Math.Abs(yard - FrogAngle(held.Number)));
+            if (off < heldOff - 1e-6 || off < heldOff + 1e-6 && fit.Radius > held.Fit.Radius)
+                best = (fit, number);
+        }
+
+        if (best is not { } chosen)
+            return null;
+        var stand = standOpposite ? (hand == Hand.Left ? Hand.Right : Hand.Left) : hand;
+        return new ToTrackPlan(TurnoutOn(lead, at, [chosen.Fit.Leg], chosen.Number, hand, stand) with { Controlled = controlled }, chosen.Fit.Closure, end,
+            chosen.Fit.Radius);
+    }
+
+    /// A turnout brought to a track's free end placed, as part of the change being made: the turnout, and the track from its leg's end
+    /// to the free end laid as plain track, joined to it.
+    public void PlaceToTrack(ToTrackPlan plan, Func<double, double, double> heightAt)
+    {
+        var from = LegEnd(Place(plan.Turnout, heightAt));
+        LayChain(heightAt, plan.Closure, from, plan.End, plan.Turnout.TrackType);
+    }
+
     /// A connection worked out placed, as part of the change being made: its two turnouts, and the curve between their legs' ends laid
     /// as plain track.
     public void PlaceConnection(ConnectionPlan plan, Func<double, double, double> heightAt)
     {
-        // (Where a turnout's leg ends: along it from its points, through every joint it was laid in (a tile's edge splits it).)
-        TrackNode LegEnd(TrackJunction junction)
-        {
-            var legs = junction.Legs.ToHashSet();
-            var at = _nodes[junction.Points[0]];
-            var segment = _segments[junction.Legs[0]];
-            while (true)
-            {
-                at = Other(segment, at);
-                var next = at.Segments.FirstOrDefault(s => s != segment && legs.Contains(s.Id));
-                if (next is null)
-                    return at;
-                segment = next;
-            }
-        }
-
         var first = LegEnd(Place(plan.First, heightAt));
         var second = LegEnd(Place(plan.Second, heightAt));
         LayChain(heightAt, [plan.Middle], first, second, plan.First.TrackType);

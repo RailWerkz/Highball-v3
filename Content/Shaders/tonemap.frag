@@ -18,6 +18,13 @@ const float MeasuredBrightness = 0.42;
 // The tonemapper that already gives the display's gamma (Hejl and Burgess-Dawson's filmic): no sRGB encoding after it.
 const uint GammaBuiltIn = 4u;
 
+// How much each tonemapper's input is scaled (by tonemapSwitch's case) so mid grey (0.18) comes out as bright as ACES (the default)
+// puts it, whichever's chosen: each curve was made for its own exposure, and at ACES's they'd all be darker (Uncharted 2 nearly five
+// times, which its makers made up for with an exposure bias), so dull. Changing curve then changes how highlights and shadows roll
+// off, not how bright the picture is. Linear and the Reinhards are left as they are, as references; and Hable, whose own brightness is
+// what it's used at elsewhere (an exposure of about 1.25 on top: the Exposure setting's to give).
+const float MidGreyMatch[11] = float[](4.6977, 2.2408, 2.0102, 1.0, 1.2168, 1.2399, 1.0, 1.0, 1.4828, 1.0, 1.0);
+
 float hableNumber(int i)
 {
     return post.hable[i / 4][i % 4];
@@ -90,7 +97,7 @@ void main()
     // Dithered, so the sky's slow gradients don't show as bands in eight bits.
     // Exposed and graded already, so each curve gets an exposure of 1, and a gamma of 1 so it stays linear for the sRGB encoding.
     uint mapper = uint(post.mapping.x + 0.5);
-    vec3 mapped = tonemapSwitch(mapper, color, 1.0, 1.0, hableCurve());
+    vec3 mapped = tonemapSwitch(mapper, color * (mapper < 11u ? MidGreyMatch[mapper] : 1.0), 1.0, 1.0, hableCurve());
     vec3 fitted = mapper == GammaBuiltIn ? mapped : toSrgb(clamp(mapped, 0.0, 1.0));
     outColor = vec4(fitted + (noiseAt(gl_FragCoord.xy) - 0.5) / 255.0, 1.0);
 }

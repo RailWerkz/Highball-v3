@@ -181,7 +181,7 @@ public sealed partial class EditorScreen
         Heading("Details");
         var leads = Runs(node).Select(r => EndName(r.End)).Distinct();
         Rows("##node", [("Tracks", count.ToString(CultureInfo.InvariantCulture)), ("Leads to", string.Join(", ", leads))], width);
-        Location(at, node.Y, width);
+        Location(at, node.Segments.Count > 0 ? _network.GradedY(node) : node.Y, width);
     }
 
     private void InspectRun(List<TrackSegment> run, float width)
@@ -189,16 +189,19 @@ public sealed partial class EditorScreen
         var (_, a, b) = RunOf(run[0]);
         var length = run.Sum(s => s.Part.Length);
         var middle = run[run.Count / 2];
-        var rise = b.Y - a.Y;
+        // (As it's graded; marked where it's steeper than the track's kept to, where the ground's too steep to grade gently.)
+        var rise = _network.GradedY(b) - _network.GradedY(a);
+        var grade = Math.Abs(rise) / Math.Max(length, 1e-6);
+        var steep = grade > TrackNetwork.MaxGrade + 1e-4;
         Title($"{run[0].TrackType} track", $"{EndName(a)} to {EndName(b)}");
         Heading("Details");
         Rows("##track",
         [
             ("Length", Units.Length(length)), ("Curvature", CurvatureOf(run)),
-            ("Grade", string.Create(CultureInfo.InvariantCulture, $"{Math.Abs(rise) / Math.Max(length, 1e-6) * 100.0:0.00} %")),
+            ("Grade", string.Create(CultureInfo.InvariantCulture, $"{grade * 100.0:0.00} %{(steep ? " (too steep)" : "")}")),
             ("Rise", (rise >= 0 ? "+" : "-") + Units.Height(Math.Abs(rise))), ("From", EndName(a)), ("To", EndName(b)),
         ], width);
-        Location(middle.Part.At(0.5), (middle.From.Y + middle.To.Y) * 0.5, width);
+        Location(middle.Part.At(0.5), _network.ProfileOf(middle).HeightAt(0.5), width);
     }
 
     /// A junction: its routes (or a diamond's angle and what it crosses), then its settings, then where it is.

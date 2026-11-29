@@ -51,7 +51,7 @@ public sealed partial class EditorScreen
         _redo.Clear();
     }
 
-    /// Parts laid as segments (TrackNetwork.LayChain), new nodes at the height of the ground.
+    /// Parts laid as segments (TrackNetwork.LayChain), new nodes at the height of track beside them, or the ground (HeightAt).
     private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null) =>
         _network.LayChain(HeightAt(source), parts, from, to, trackType, inner);
 

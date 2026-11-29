@@ -169,6 +169,8 @@ public sealed partial class EditorScreen : Screen
             DrawFrameStatsWindow();
         if (_showGpuTimings)
             DrawGpuTimingsWindow();
+        if (_showThreads)
+            DrawThreadsWindow();
         if (_showSettings)
             DrawSettingsWindow();
         if (_showLighting)
@@ -244,6 +246,7 @@ public sealed partial class EditorScreen : Screen
             ImGui.MenuItem("Wireframe", "", ref _showWireframe);
             ImGui.MenuItem("Frame Statistics", "", ref _showFrameStats);
             ImGui.MenuItem("GPU Timings", "", ref _showGpuTimings);
+            ImGui.MenuItem("Threads", "", ref _showThreads);
             ImGui.EndMenu();
         }
 
@@ -736,12 +739,12 @@ public sealed partial class EditorScreen : Screen
 
     /// A floating panel over the viewport's top-left, a width wide (its height fitting what's in it), closable; whether it's open
     /// (End it either way).
-    private bool BeginPanel(string name, float width, ref bool shown)
+    private bool BeginPanel(string name, float width, ref bool shown, ImGuiWindowFlags flags = ImGuiWindowFlags.None)
     {
         ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(56f)), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
-        var open = ImGui.Begin(name, ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize);
+        var open = ImGui.Begin(name, ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize | flags);
         ImGui.PopStyleVar();
         return open;
     }

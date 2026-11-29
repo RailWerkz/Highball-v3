@@ -9,7 +9,7 @@
 
 // A plant's model (plant.vert), its texture (set 0) cut out by its alpha, lit as the world is (the sun, shadowed, the sky and the
 // lamps), in the haze: darker low down, where it shades itself. Bark (no lean) is lit on the side seen; leaves and grass keep their
-// soft normals whichever way they're seen, and take the sun as leaves do (foliage.glsl: wrapped round, and through them).
+// soft normals whichever way they're seen, and take the sun as leaves do (foliage.glsl: and a little through them).
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;

@@ -24,7 +24,11 @@ public sealed class TrackTextures : IDisposable
     private static string CacheFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Highball", "TextureCache", "Track");
 
-    private Task<(int Layers, byte[] Data, (int Offset, int Width, int Height)[] Levels)[]>? _baking = Task.Run(Bake);
+    private Task<(int Layers, byte[] Data, (int Offset, int Width, int Height)[] Levels)[]>? _baking = Task.Run(() =>
+    {
+        using var working = Workers.Pool("Track textures").Begin();
+        return Bake();
+    });
     private Texture2D[] _arrays = [];
 
     /// The textures, once they're ready (null until then, or if a category has no variant).

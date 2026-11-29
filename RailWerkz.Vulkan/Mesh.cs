@@ -7,6 +7,20 @@ namespace RailWerkz.Vulkan;
 /// One vertex attribute: shader location, float count and byte offset.
 public readonly record struct VertexAttribute(int Location, int Components, int Offset);
 
+/// Draws recorded and the triangles in them, counted as meshes are drawn (Mesh), for the frame statistics: whoever wants a stretch of a
+/// frame's takes the counts before and after it.
+public static class DrawCounts
+{
+    public static long Draws;
+    public static long Triangles;
+
+    internal static void Add(int vertices, int instances)
+    {
+        Draws++;
+        Triangles += (long)vertices / 3 * instances;
+    }
+}
+
 /// A device-local vertex buffer and an optional 32-bit index buffer. Pipelines take the layout and stride from here.
 public sealed class Mesh : IDisposable
 {
@@ -74,6 +88,7 @@ public sealed class Mesh : IDisposable
     public void Draw(CommandBuffer cmd, int instances = 1)
     {
         Bind(cmd);
+        DrawCounts.Add(IndexCount > 0 ? IndexCount : VertexCount, instances);
 
         if (IndexCount > 0)
             cmd.DrawIndexed(IndexCount, instances, 0, 0, 0);
@@ -87,6 +102,7 @@ public sealed class Mesh : IDisposable
     {
         Bind(cmd);
         cmd.BindVertexBuffer(1, instances.VkBuffer, ByteSize.Of(offset));
+        DrawCounts.Add(IndexCount > 0 ? IndexCount : VertexCount, count);
         if (IndexCount > 0)
             cmd.DrawIndexed(IndexCount, count, 0, 0, 0);
         else
@@ -97,6 +113,7 @@ public sealed class Mesh : IDisposable
     {
         cmd.BindVertexBuffer(0, _vertices.VkBuffer, ByteSize.Zero);
         cmd.BindIndexBuffer(indices, VkIndexType.UInt32);
+        DrawCounts.Add(count, 1);
         cmd.DrawIndexed(count, 1, 0, 0, 0);
     }
 

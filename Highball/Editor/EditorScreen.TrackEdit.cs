@@ -141,7 +141,7 @@ public sealed partial class EditorScreen
         foreach (var run in runs)
             _network.TakeUp(run.Segments);
         var (x, z) = FromRoute(source, at);
-        _network.MoveNode(node, at.X, source.HeightAt(x, z), at.Z);
+        _network.MoveNode(node, at.X, _network.TrackHeightNear(at, node) ?? source.HeightAt(x, z), at.Z);
         foreach (var (run, parts, inner) in reshaped)
             LayChain(source, parts, node, run.End, run.Segments[0].TrackType, inner);
         EndChange();

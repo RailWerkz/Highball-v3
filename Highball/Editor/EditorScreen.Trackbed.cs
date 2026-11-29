@@ -80,7 +80,11 @@ public sealed partial class EditorScreen
 
         _trackbedDue.Clear();
         if (batch.Count > 0)
-            _trackbedWork = Task.Run(() => batch.Select(t => (t.Tile, Trackbed.Build(t.Tile, t.Pieces))).ToList());
+            _trackbedWork = Task.Run(() =>
+            {
+                using var working = Workers.Pool("Trackbed").Begin();
+                return batch.Select(t => (t.Tile, Trackbed.Build(t.Tile, t.Pieces))).ToList();
+            });
     }
 
     /// A tile's trackbed worked out, laid over the ground: the patches where it was or now is built again, its dirt painted, saved.

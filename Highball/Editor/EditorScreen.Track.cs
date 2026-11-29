@@ -48,8 +48,9 @@ public sealed partial class EditorScreen
     private JunctionKind _junction = JunctionKind.Turnout;
     private int _turnoutNumber = 10;
 
-    /// A turnout's reverse route brought alongside the track (Parallel), and how far beside it.
-    private bool _turnoutParallel;
+    /// A turnout's reverse route brought alongside the track (Parallel), and how far beside it; or brought to a track's free end (To
+    /// track: a yard track off a ladder).
+    private bool _turnoutParallel, _turnoutToTrack;
     private float _turnoutSpacing = 4.2672f;
 
     /// The junctions in the list, each with its name; and a connection (two turnouts and a curve between: laid as turnouts).
@@ -632,7 +633,9 @@ public sealed partial class EditorScreen
             ? angle is { } a ? string.Create(CultureInfo.InvariantCulture, $"{a:0.#}°") : ""
             : _connection
                 ? _connectionPlan is { } c ? $"No. {c.First.Number} · No. {c.Second.Number}" : ""
-                : $"No. {_turnoutNumber}";
+                : ToTracking && _toTrackPlan is { } t
+                    ? double.IsPositiveInfinity(t.Radius) ? $"No. {t.Turnout.Number} · straight" : $"No. {t.Turnout.Number} · {RailWerkz.Core.Settings.Units.Length(t.Radius)} radius"
+                    : ToTracking ? "" : $"No. {_turnoutNumber}";
 
         // (The card.)
         ImGui.Dummy(new float2(0f, S(2f)));
@@ -676,15 +679,15 @@ public sealed partial class EditorScreen
         Section("Number");
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(0f, S(6f)));
-        // (A connection's numbers are the pair that fits, as it's laid.)
-        ImGui.BeginDisabled(_junction == JunctionKind.Diamond || _connection);
+        // (A connection's numbers are the pair that fits, as it's laid; a turnout to a track's, the one that fits its angle.)
+        ImGui.BeginDisabled(_junction == JunctionKind.Diamond || _connection || ToTracking);
         var numbers = JunctionGeometry.Numbers;
         var each = new float2((width - S(4f) * (numbers.Length - 1)) / numbers.Length, 0f);
         for (var k = 0; k < numbers.Length; k++)
         {
             if (k > 0)
                 ImGui.SameLine();
-            if (Segment(numbers[k].ToString(CultureInfo.InvariantCulture), numbers[k] == _turnoutNumber && _junction != JunctionKind.Diamond && !_connection, each,
+            if (Segment(numbers[k].ToString(CultureInfo.InvariantCulture), numbers[k] == _turnoutNumber && _junction != JunctionKind.Diamond && !_connection && !ToTracking, each,
                     Accent))
                 _turnoutNumber = numbers[k];
         }
@@ -692,7 +695,7 @@ public sealed partial class EditorScreen
         ImGui.EndDisabled();
         var turnout = _junction == JunctionKind.Turnout;
         var branching = turnout && !_connection;
-        _turnoutParallel = BranchRows("##lay", Section, branching, branching && _turnoutParallel, ref _turnoutSpacing, width);
+        (_turnoutParallel, _turnoutToTrack) = LayBranchRows(branching, branching && _turnoutParallel, branching && _turnoutToTrack, width);
 
         // (Which side of its points its stand goes, looking the way it divides: against the way it turns off, or with it.)
         Section("Stand");
@@ -737,6 +740,30 @@ public sealed partial class EditorScreen
         ImGui.Dummy(new float2(0f, S(2f)));
         SpacingSlider(id, ref spacing, enabled && parallel, width);
         return parallelOut;
+    }
+
+    /// A turnout's branch as it's laid: Angled (keeping the frog's angle), Parallel (brought alongside, so far: the slider) or To track
+    /// (brought to a track's free end: the yard track a ladder's turnout leads to). Whether it's parallel, and whether it's to a track.
+    private (bool Parallel, bool ToTrack) LayBranchRows(bool enabled, bool parallel, bool toTrack, float width)
+    {
+        var (parallelOut, toTrackOut) = (parallel, toTrack);
+        var gap = S(4f);
+        Section("Branch");
+        ImGui.BeginDisabled(!enabled);
+        var third = new float2((width - gap * 2f) / 3f, 0f);
+        if (Segment("Angled##lay", enabled && !parallel && !toTrack, third, Accent))
+            (parallelOut, toTrackOut) = (false, false);
+        ImGui.SameLine();
+        if (Segment("Parallel##lay", enabled && parallel, third, Accent))
+            (parallelOut, toTrackOut) = (true, false);
+        ImGui.SameLine();
+        if (Segment("To track##lay", enabled && toTrack, third, Accent))
+            (parallelOut, toTrackOut) = (false, true);
+        ImGui.EndDisabled();
+
+        ImGui.Dummy(new float2(0f, S(2f)));
+        SpacingSlider("##lay", ref _turnoutSpacing, enabled && parallel, width);
+        return (parallelOut, toTrackOut);
     }
 
     /// How far apart tracks side by side are: a slider from MinSpacing to MaxSpacing, to the whole foot (or the tenth of a metre).

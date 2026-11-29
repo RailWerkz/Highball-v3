@@ -87,6 +87,10 @@ public sealed class WorldRenderer : IDisposable
     /// How many lamps lit the last frame.
     public int LampsLit => _lights.Lit;
 
+    /// The last frame's draws and triangles: into the sun's shadows, and in the camera's view.
+    public (long Draws, long Triangles) ShadowDrawn { get; private set; }
+    public (long Draws, long Triangles) ViewDrawn { get; private set; }
+
     /// Which of what's drawn has its triangles' edges drawn over it too (the editor's wireframe).
     public bool WireTerrain { get; set; }
     public bool WireTrack { get; set; }
@@ -260,10 +264,13 @@ public sealed class WorldRenderer : IDisposable
         UpdateGroundLight(terrain.Source, camera);
         _horizon.Update(terrain.Source, terrain.Source.GroundVersion, camera.X, camera.Z);
         _shadows.UseHorizon(_horizon);
+        var (draws, triangles) = (DrawCounts.Draws, DrawCounts.Triangles);
         var span = GpuTimers.Begin(cmd, "Shadows");
         _shadows.Models = (shadowCmd, inCascade, push) => Signals.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
+        ShadowDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
+        (draws, triangles) = (DrawCounts.Draws, DrawCounts.Triangles);
 
         // (The lamps in view sorted and banded, and which reach each cell of the screen worked out: before the frame's drawing starts.)
         span = GpuTimers.Begin(cmd, "Lights");
@@ -414,6 +421,7 @@ public sealed class WorldRenderer : IDisposable
         GpuTimers.End(cmd, span);
 
         _target.End(cmd);
+        ViewDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
         span = GpuTimers.Begin(cmd, "Post-processing");
         _motion.Record(cmd);
         _post.Draw(cmd, _target, output, _motion.Image!, camera, aspect, Sky);

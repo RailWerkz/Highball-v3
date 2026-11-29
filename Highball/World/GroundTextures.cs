@@ -63,7 +63,11 @@ public sealed class GroundTextures : IDisposable
         if (_baking is null && wanted != _size)
         {
             _bakingSize = wanted;
-            _baking = Task.Run(() => Bake(wanted));
+            _baking = Task.Run(() =>
+            {
+                using var working = Workers.Pool("Terrain textures").Begin();
+                return Bake(wanted);
+            });
         }
 
         if (_baking is not { IsCompleted: true } baking)

@@ -66,7 +66,11 @@ public sealed class TerrainHorizon : IDisposable
 
         (_source, _epoch, _x, _z) = (source, epoch, cameraX, cameraZ);
         var (x, z) = (Math.Round(cameraX / Cell) * Cell, Math.Round(cameraZ / Cell) * Cell);
-        _building = Task.Run(() => Build(source, epoch, x, z));
+        _building = Task.Run(() =>
+        {
+            using var working = Workers.Pool("Horizon").Begin();
+            return Build(source, epoch, x, z);
+        });
     }
 
     private void TakeIn(Built built)

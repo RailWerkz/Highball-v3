@@ -379,6 +379,7 @@ public sealed partial class EditorScreen
         _meshDue.Clear();
         _meshWork = Task.Run(() =>
         {
+            using var working = Workers.Pool("Track meshes").Begin();
             var ballast = TrackTextures.SeedOf("Ballast", DefaultBallast);
             return batch.Select(t => (t.Tile, TrackMesh.Build(t.Tile, t.Pieces, t.Turnouts, t.Diamonds, ballast))).ToList();
         });

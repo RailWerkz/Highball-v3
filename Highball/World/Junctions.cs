@@ -63,6 +63,11 @@ public sealed record JunctionPlan(JunctionKind Kind, int Number, Hand Hand, Hand
 /// the curve between their legs' ends, laid as plain track.
 public sealed record ConnectionPlan(JunctionPlan First, JunctionPlan Second, TrackPart Middle);
 
+/// A turnout brought to a track's free end, worked out, not yet placed (TrackNetwork.PlaceToTrack): the turnout (its leg just its
+/// curve), the track from its leg's end to the free end (straight on, if it's needed, then the curve that meets the track in line with
+/// it), the free end, and that curve's radius (infinite where it's straight on all the way).
+public sealed record ToTrackPlan(JunctionPlan Turnout, List<TrackPart> Closure, TrackNode End, double Radius);
+
 /// The shapes of junctions (the route's metres: x east, z south). A turnout's reverse route leaves the points as a curve of the
 /// radius its frog number gives (about 7.8 N² ft, as standard turnouts have), turning through the frog's angle (2 atan(1 / 2N)), then
 /// runs straight on until it's Clearance metres out from the straight track, where it ends for track to be laid on from.
@@ -142,6 +147,44 @@ public static class JunctionGeometry
         var to = Add(Add(a2, d, radius * Math.Sin(angle)), side, radius * (1.0 - Math.Cos(angle)));
         var last = TrackGeometry.ArcTo(to, (-d.X, -d.Z), a2).Reversed();
         return across > 0.01 ? [first, TrackPart.Straight(a1, a2), last] : [first, last];
+    }
+
+    /// A turnout's reverse route brought to a track's free end (a yard track, off a ladder): from its points, the straight going a way,
+    /// out along its curve to the frog; then straight on, as far as it needs, and round the one curve that ends exactly at the free end,
+    /// going the way the track runs from it (into), so it meets it in line, never past it and back. Its leg (the turnout's curve), the
+    /// track from there to the end, and that curve's radius (infinite where the end's straight on from the frog); or null where it
+    /// can't: the end's behind the frog, it'd turn more than a right angle, or the curve would be tighter than ConnectionRadius.
+    public static (TrackPart Leg, List<TrackPart> Closure, double Radius)? ToTrack((double X, double Z) points, (double X, double Z) d, int number, Hand hand,
+        (double X, double Z) end, (double X, double Z) into)
+    {
+        var (leg, a, e) = Arc(points, d, SideOf(d, hand), RadiusOf(number), FrogAngle(number));
+        var v = (X: end.X - a.X, Z: end.Z - a.Z);
+        var det = e.X * into.Z - e.Z * into.X;
+        var turn = Math.Acos(Math.Clamp(e.X * into.X + e.Z * into.Z, -1.0, 1.0));
+
+        // (In line with the frog's way already: straight on to it, if it's ahead and on that line.)
+        if (Math.Abs(det) < 1e-4)
+        {
+            var ahead = v.X * e.X + v.Z * e.Z;
+            var off = Math.Abs(v.X * e.Z - v.Z * e.X);
+            return turn < 0.01 && ahead > 0.01 && off < 0.02 ? (leg, [TrackPart.Straight(a, end)], double.PositiveInfinity) : null;
+        }
+
+        // (Where the frog's line meets the track's: a + e s = end - into t. The curve reaches as far back along each line from there,
+        // t, so it starts s - t past the frog.)
+        var s = (v.X * into.Z - v.Z * into.X) / det;
+        var t = (e.X * v.Z - e.Z * v.X) / det;
+        if (turn > Math.PI * 0.5 || t <= 0.0 || s < t)
+            return null;
+        var radius = t / Math.Tan(turn * 0.5);
+        if (radius < ConnectionRadius)
+            return null;
+        var start = Add(a, e, s - t);
+        var closure = new List<TrackPart>();
+        if (s - t > 0.01)
+            closure.Add(TrackPart.Straight(a, start));
+        closure.Add(TrackGeometry.ArcTo(start, e, end));
+        return (leg, closure, radius);
     }
 
     /// Which joints along parts laid one after another are inner: all of them, the end not.

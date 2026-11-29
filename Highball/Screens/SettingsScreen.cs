@@ -25,6 +25,12 @@ public sealed class SettingsScreen : MenuScreen
             Value = () => World.GroundTextures.SizeName(Sizes[Index(s.TerrainTextures)]),
             OnChange = d => s.TerrainTextures = Sizes[Math.Clamp(Index(s.TerrainTextures) + d, 0, Sizes.Length - 1)],
         });
+        Menu.Add(new MenuItem
+        {
+            Label = "Vegetation textures",
+            Value = () => World.GroundTextures.SizeName(PlantSizes[PlantIndex(s.VegetationTextures)]),
+            OnChange = d => s.VegetationTextures = PlantSizes[Math.Clamp(PlantIndex(s.VegetationTextures) + d, 0, PlantSizes.Length - 1)],
+        });
         // (How much of the picture's size the world's drawn at, temporal anti-aliasing building the rest: WorldRenderer.WorldSize.)
         Menu.Add(new MenuItem
         {
@@ -138,6 +144,9 @@ public sealed class SettingsScreen : MenuScreen
 
     /// Where a size is among Sizes (2K if it's none of them).
     private static int Index(int size) => Array.IndexOf(Sizes, size) is var i and >= 0 ? i : Array.IndexOf(Sizes, 2048);
+
+    private static int[] PlantSizes => World.Vegetation.TextureSizes;
+    private static int PlantIndex(int size) => Array.IndexOf(PlantSizes, size) is var i and >= 0 ? i : 0;
 
     protected override void Back()
     {

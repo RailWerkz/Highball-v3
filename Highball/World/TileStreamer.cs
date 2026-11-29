@@ -64,6 +64,7 @@ public sealed class TileStreamer : IDisposable
 
     private void Work()
     {
+        var worker = Workers.OwnThread(Thread.CurrentThread.Name ?? "Tiles");
         while (!_stopping)
         {
             _ready.Wait();
@@ -73,6 +74,7 @@ public sealed class TileStreamer : IDisposable
                     continue;
             try
             {
+                using var _ = worker.Begin();
                 job.Work();
             }
             catch (Exception e)

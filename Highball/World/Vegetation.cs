@@ -29,7 +29,9 @@ public struct PlantInstance
 }
 
 /// What grows on the route: grass and flowers close to, bushes further, trees out to the horizon (Content/Meshes/Vegetation, their
-/// textures in its Textures; made by Tools/Vegetation/import_vegetation.py). Grown in cells round the camera (grass in 32 m cells,
+/// textures in its Textures/1K or Textures/2K, as the Vegetation textures setting asks: a texture missing at 2K is read at 1K; made by
+/// Tools/Vegetation/import_vegetation.py). When the setting changes, the plants' models and textures are loaded again and the trees'
+/// impostors baked again; the cells stand as they are. Grown in cells round the camera (grass in 32 m cells,
 /// bushes and trees in 128 m ones), each on a worker from its tile's land cover (WorldCover's 8 m classes), what's painted over it in
 /// the editor (TileEdits.Vegetation), its heights and its trackbed (nothing grows on the formation, and nothing woody near it); the
 /// same wherever it's seen from, each cell seeded by its place on the route. A cell's grown again only when what it stands on
@@ -72,8 +74,9 @@ public sealed class Vegetation : IDisposable
     /// half of them, then a quarter; a bush's or tree's full bark to its reduced bark; a tree to its impostor.
     private const float GrassHalf = 10f, GrassQuarter = 35f, BarkReduced = 55f, TreeImpostor = 300f;
 
-    /// How much a plant's normals lean up: a grass's, its leaves' (an impostor's as its leaves), its bark's (a solid thing).
-    private const float GrassLean = 0.8f, LeafLean = 0.35f;
+    /// How much a plant's normals lean up: a grass's nearly all the way (lit as the ground it grows from), its leaves' a little (their
+    /// cards already face out of the crown; an impostor's as its leaves'); its bark's not at all (a solid thing, under 0.1).
+    private const float GrassLean = 0.975f, LeafLean = 0.15f;
 
     /// Cells' sizes (metres a side, so many to a tile): grass's, and the bushes' and trees'.
     private const int GrassCell = 32, TreeCell = 128;
@@ -138,6 +141,13 @@ public sealed class Vegetation : IDisposable
     private readonly float[] _heights = new float[All.Length];
     private bool _loaded;
 
+    /// The sizes the Vegetation textures setting offers, and the size loaded.
+    public static readonly int[] TextureSizes = [1024, 2048];
+    private int _textureSize;
+    private static int WantedSize => TextureSizes.Contains(RailWerkz.Core.Settings.Settings.Current.VegetationTextures)
+        ? RailWerkz.Core.Settings.Settings.Current.VegetationTextures
+        : TextureSizes[0];
+
     private readonly Dictionary<CellKey, Cell> _cells = [];
     private readonly ConcurrentQueue<(CellKey Key, Cell Cell, PlantInstance[] Instances, int[] First, int[] Count, float Low, float High)> _grown = new();
     private int _building;
@@ -157,6 +167,7 @@ public sealed class Vegetation : IDisposable
     private void Load()
     {
         _loaded = true;
+        _textureSize = WantedSize;
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var quad = Own(Mesh.Create<PlantVertex>(
             [
@@ -256,7 +267,9 @@ public sealed class Vegetation : IDisposable
         if (_textures.TryGetValue(name, out var known))
             return known;
         Texture2D image;
-        var path = ContentPath.Get($"Meshes/Vegetation/Textures/{name}");
+        var path = ContentPath.Get($"Meshes/Vegetation/Textures/{GroundTextures.SizeName(_textureSize)}/{name}");
+        if (!File.Exists(path))
+            path = ContentPath.Get($"Meshes/Vegetation/Textures/{GroundTextures.SizeName(TextureSizes[0])}/{name}");
         try
         {
             image = name.Length > 0 && File.Exists(path) ? Texture2D.LoadFile(path, true, true, srgb: true) : Texture2D.Solid(new byte4(255, 255, 255, 255));
@@ -280,6 +293,8 @@ public sealed class Vegetation : IDisposable
     public void Update(CommandBuffer cmd, TerrainSource source, Camera camera, float aspect)
     {
         _frame++;
+        if (_loaded && WantedSize != _textureSize)
+            Unload();
         if (!_loaded)
             Load();
         if (_levels.Count == 0)
@@ -400,6 +415,7 @@ public sealed class Vegetation : IDisposable
             var quads = source.Quads;
             Task.Run(() =>
             {
+                using var working = Workers.Pool("Vegetation cells").Begin();
                 try
                 {
                     var edits = data.Edits ?? TerrainSource.Edits.Find(route);
@@ -852,6 +868,24 @@ public sealed class Vegetation : IDisposable
         }
     }
 
+    /// The plants' models, textures and impostors let go (once the frames drawing with them are done), to be loaded again.
+    private void Unload()
+    {
+        foreach (var mesh in _meshes)
+            mesh.Dispose();
+        foreach (var binding in _bindings)
+            binding.Dispose();
+        foreach (var image in _images)
+            image.Dispose();
+        _meshes.Clear();
+        _bindings.Clear();
+        _images.Clear();
+        _textures.Clear();
+        _levels.Clear();
+        Array.Clear(_present);
+        _loaded = false;
+    }
+
     public void Dispose()
     {
         foreach (var cell in _cells.Values)
@@ -870,16 +904,6 @@ public sealed class Vegetation : IDisposable
             Gpu.Defer(() => gathered.Dispose());
         }
 
-        foreach (var mesh in _meshes)
-            mesh.Dispose();
-        foreach (var binding in _bindings)
-            binding.Dispose();
-        foreach (var image in _images)
-            image.Dispose();
-        _meshes.Clear();
-        _bindings.Clear();
-        _images.Clear();
-        _textures.Clear();
-        _levels.Clear();
+        Unload();
     }
 }

@@ -112,7 +112,8 @@ vec3 tonemapACESFitted(vec3 color, in float exposure)
 // Minimal AGX implementation from: https://iolite-engine.com/blog_posts/minimal_agx_implementation
 // MIT licensed
 
-#define AGX_LOOK 0
+// (Punchy: AgX on its own is deliberately flat and grey, made to have a look laid over it.)
+#define AGX_LOOK 2
 
 // Mean error^2: 3.6705141e-06
 vec3 agxDefaultContrastApprox(vec3 x)

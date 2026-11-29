@@ -84,6 +84,8 @@ public sealed class Settings
     public bool SunShadows { get; set; } = true;
     /// The ground's materials' textures, pixels a side: 1024, 2048 or 4096 (the Terrain textures setting's 1K, 2K and 4K).
     public int TerrainTextures { get; set; } = 2048;
+    /// The plants' textures, pixels a side: 1024 or 2048 (the Vegetation textures setting's 1K and 2K).
+    public int VegetationTextures { get; set; } = 1024;
     public bool TemporalAA { get; set; } = true;
 
     /// The share of the screen's width and height the world is drawn at, 0.5 to 1, with temporal anti-aliasing building the

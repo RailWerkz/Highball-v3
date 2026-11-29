@@ -7,7 +7,8 @@ using static RailWerkz.UI.Style;
 namespace Highball.Editor;
 
 /// View > Frame Statistics: how long frames take (on average, the slowest of them, and the last few seconds' as a graph; the CPU's and
-/// GPU's shares) and how much the world drew. View > GPU Timings: what each part of the frame costs the GPU.
+/// GPU's shares) and how much the world drew (its draws and triangles in view and into the sun's shadows too). View > GPU Timings: what
+/// each part of the frame costs the GPU.
 public sealed partial class EditorScreen
 {
     private bool _showFrameStats, _showGpuTimings;
@@ -20,6 +21,7 @@ public sealed partial class EditorScreen
     {
         _frameTimes[_frameAt] = ImGui.GetIO().DeltaTime * 1000f;
         _frameAt = (_frameAt + 1) % _frameTimes.Length;
+        World.Workers.Sample(Game.Instance.CpuMs);
     }
 
     /// A row: its name dim on the left, its value on the right.
@@ -74,6 +76,10 @@ public sealed partial class EditorScreen
         if (_world3D && _terrain is { } terrain && _renderer is { } renderer)
         {
             Section("Drawn");
+            StatRow("Draw calls", renderer.ViewDrawn.Draws.ToString("N0", c), width);
+            StatRow("Triangles", renderer.ViewDrawn.Triangles.ToString("N0", c), width);
+            StatRow("Shadow draw calls", renderer.ShadowDrawn.Draws.ToString("N0", c), width);
+            StatRow("Shadow triangles", renderer.ShadowDrawn.Triangles.ToString("N0", c), width);
             StatRow("Terrain patches", terrain.PatchesDrawn.ToString(c), width);
             StatRow("Track tiles", renderer.Track.TilesDrawn.ToString(c), width);
             StatRow("Tie cells", renderer.Track.CellsDrawn.ToString(c), width);

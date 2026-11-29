@@ -43,6 +43,18 @@ public sealed partial class EditorScreen
                 (s.TerrainTextures, _settingsChanged) = (sizes[k], true);
         }
 
+        ImGui.TextColored(TextDim.Float4, "Vegetation textures");
+        var plantSizes = World.Vegetation.TextureSizes;
+        var plantCell = new float2((width - S(8f) * (plantSizes.Length - 1)) / plantSizes.Length, 0f);
+        for (var k = 0; k < plantSizes.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{World.GroundTextures.SizeName(plantSizes[k])}##settingsplanttextures", s.VegetationTextures == plantSizes[k], plantCell, Accent) &&
+                s.VegetationTextures != plantSizes[k])
+                (s.VegetationTextures, _settingsChanged) = (plantSizes[k], true);
+        }
+
         var scale = s.RenderScale;
         Slider("##settingsscale", "Render resolution", ref scale, Screens.SettingsScreen.MinRenderScale, 1f, width, "", true, v => $"{v * 100f:0}%");
         scale = MathF.Round(scale * 20f) / 20f;

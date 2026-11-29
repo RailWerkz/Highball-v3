@@ -11,7 +11,7 @@ namespace Highball.World;
 /// The model viewer's picture (ModelViewerScreen): one model's parts (a .glb's top-level nodes) about the origin, on a ground grid at
 /// its foot, lit by a sun and a sky (viewer.frag), drawn into a picture of its own and put on the screen (viewer_composite.frag). Each
 /// part painted as its name says (Part_Paint, as the world's painted models), or with its texture (Body|texture.png, Light|lens|
-/// texture.png: a converted Trainz model's, its textures in Textures beside it; a lens glowing), or grey; any part can be hidden.
+/// texture.png: a converted model's, its textures in Textures beside it (or its 1K folder); a lens glowing), or grey; any part can be hidden.
 public sealed unsafe class ModelView : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -98,8 +98,11 @@ public sealed unsafe class ModelView : IDisposable
             var pieces = name.Split('|');
             if (pieces.Length > 1)
             {
-                // (A converted model's part: its texture, a lens lit.)
-                texture = TextureOf(Path.Combine(Path.GetDirectoryName(path)!, "Textures", pieces[^1]));
+                // (A converted model's part: its texture, beside it in Textures, or in its 1K size's folder there, as the plants' are; a
+                // lens lit.)
+                var textures = Path.Combine(Path.GetDirectoryName(path)!, "Textures");
+                var file = Path.Combine(textures, pieces[^1]);
+                texture = TextureOf(File.Exists(file) ? file : Path.Combine(textures, "1K", pieces[^1]));
                 material = new float2(pieces[0] == "Light" ? 8f : 7f, 0f);
             }
             else

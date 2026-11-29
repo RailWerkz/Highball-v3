@@ -30,6 +30,15 @@ public sealed partial class EditorScreen
     private (TrackSegment Segment, (double X, double Z) At)? _connectionFrom;
     private ConnectionPlan? _connectionPlan;
 
+    /// Laying a turnout to a track (its branch To track): the place on the ladder's lead and the yard track's free end picked so far
+    /// (either first), and the turnout worked out to the pointer.
+    private (TrackSegment Segment, (double X, double Z) At)? _toTrackSpot;
+    private TrackNode? _toTrackEnd;
+    private ToTrackPlan? _toTrackPlan;
+
+    /// Whether a turnout's being laid to a track.
+    private bool ToTracking => _junction == JunctionKind.Turnout && !_connection && _turnoutToTrack;
+
     private TrackJunction? _selectedJunction;
 
     /// The selected turnout's spacing on the Edit page, and whether its slider's held.
@@ -52,11 +61,14 @@ public sealed partial class EditorScreen
     private static Hand Opposite(Hand hand) => hand == Hand.Left ? Hand.Right : Hand.Left;
 
     /// How far beside the track a turnout placed brings its reverse route (nothing: Angled).
-    private double LaySpacing => _turnoutParallel ? _turnoutSpacing : 0.0;
+    private double LaySpacing => _turnoutParallel && !_turnoutToTrack ? _turnoutSpacing : 0.0;
 
-    /// The height of the ground at a place, the route's metres.
-    private static Func<double, double, double> HeightAt(TerrainSource source) => (x, z) =>
+    /// The height a node's laid at, at a place (the route's metres): the height of track already laid within TrackNetwork.NearTrack
+    /// of it, so track beside track lies level with it; else the ground's.
+    private Func<double, double, double> HeightAt(TerrainSource source) => (x, z) =>
     {
+        if (_network.TrackHeightNear((x, z)) is { } track)
+            return track;
         var (wx, wz) = FromRoute(source, (x, z));
         return source.HeightAt(wx, wz);
     };
@@ -87,6 +99,13 @@ public sealed partial class EditorScreen
         }
 
         (_connectionFrom, _connectionPlan) = (null, null);
+        if (ToTracking)
+        {
+            ToTrackInput(over, source);
+            return;
+        }
+
+        (_toTrackSpot, _toTrackEnd, _toTrackPlan) = (null, null, null);
         var io = ImGui.GetIO();
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.F, false))
             _junctionFlipped = !_junctionFlipped;
@@ -131,6 +150,53 @@ public sealed partial class EditorScreen
         _network.PlaceConnection(laid, HeightAt(source));
         EndChange();
         (_junctionPlans, _connectionFrom, _connectionPlan) = ([], null, null);
+    }
+
+    /// Once a frame laying a turnout to a track: a click on a straight picks the place on the ladder's lead, a click by a free end picks
+    /// the yard track's, either first; with one picked, the turnout from that place to that end is worked out to the pointer (the
+    /// number that fits the yard track's angle best, its curve meeting the end in line with its track), and placed with the other click,
+    /// as one change. Escape, Delete or Backspace lets go of what's picked.
+    private void ToTrackInput(bool over, TerrainSource source)
+    {
+        var io = ImGui.GetIO();
+        if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Escape, false) || ImGui.IsKeyPressed(ImGuiKey.Delete, false) ||
+                ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
+            (_toTrackSpot, _toTrackEnd) = (null, null);
+        if (_toTrackSpot is { } held && !_network.Segments.ContainsKey(held.Segment.Id))
+            _toTrackSpot = null;
+        if (_toTrackEnd is { } kept && (!_network.Nodes.ContainsKey(kept.Id) || !IsFreeEnd(kept)))
+            _toTrackEnd = null;
+
+        // (What the pointer would pick: a free end, if the end isn't picked yet and one's near; else the straight under it.)
+        TrackNode? end = null;
+        (TrackSegment Segment, (double X, double Z) At)? spot = null;
+        if (over && !_looking)
+        {
+            if (_toTrackEnd is null)
+                end = NearestNode(io.MousePos, IsFreeEnd);
+            if (end is null && _toTrackSpot is null)
+                spot = StraightAtPointer(source);
+        }
+
+        _toTrackPlan = (_toTrackSpot ?? spot) is { } lead && (_toTrackEnd ?? end) is { } yard
+            ? _network.PlanToTrack(lead.Segment, lead.At, yard, _standOpposite, _layControlled)
+            : null;
+        (_junctionPlans, _tooClose) = (_toTrackPlan is { } plan ? [plan.Turnout] : [], false);
+        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || (end is null && spot is null))
+            return;
+        if (_toTrackPlan is { } laid && (_toTrackSpot is not null || _toTrackEnd is not null))
+        {
+            BeginChange();
+            _network.PlaceToTrack(laid, HeightAt(source));
+            EndChange();
+            (_junctionPlans, _toTrackSpot, _toTrackEnd, _toTrackPlan) = ([], null, null, null);
+            return;
+        }
+
+        if (end is not null)
+            _toTrackEnd = end;
+        else
+            _toTrackSpot = spot;
     }
 
     /// The straight nearest the pointer, and the place on it there.
@@ -398,6 +464,16 @@ public sealed partial class EditorScreen
             DrawPart(draw, source, connection.Middle, origin, size, Rgba.White.WithAlpha(0.7f), S(3f));
         if (_connectionFrom is { } from && Project(Ground(source, from.At), origin, size) is { } picked)
             PointsMark(draw, picked, true);
+        if (_toTrackPlan is { } toTrack)
+            foreach (var part in toTrack.Closure)
+                DrawPart(draw, source, part, origin, size, Rgba.White.WithAlpha(0.7f), S(3f));
+        if (_toTrackSpot is { } spot && Project(Ground(source, spot.At), origin, size) is { } spotAt)
+            PointsMark(draw, spotAt, true);
+        if (_toTrackEnd is { } end && ScreenOf(end) is { } endAt)
+        {
+            draw.AddCircle(endAt, S(7f), Rgba.Hex(0x101114, 0.85f), 0, S(4f));
+            draw.AddCircle(endAt, S(7f), Rgba.White, 0, S(2f));
+        }
 
         if (_tool == Tool.Track && _trackPage == TrackPage.Edit && JunctionArrow(source, origin, size) is { } arrow)
         {
