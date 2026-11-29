@@ -533,6 +533,8 @@ public sealed partial class EditorScreen
             DrawSignals(draw, source, origin, size);
         if (ObjectTool)
             DrawObjects(draw, source, origin, size);
+        if (OnRoads)
+            DrawCrossings(draw, source, origin, size);
         DrawBrush(draw, source, origin, size);
 
         var editing = _tool == Tool.Track && _trackPage == TrackPage.Edit;

@@ -4,14 +4,14 @@ using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// The track's textures: Content/Materials/Track/{Category}/{Variant}/{Size}/{Variant}_{Map}.png, each category its own texture arrays
+/// The track's textures (and a grade crossing's road and panels: Road, Crossing, in Content/Materials/Road and Crossing): Content/Materials/Track/{Category}/{Variant}/{Size}/{Variant}_{Map}.png, each category its own texture arrays
 /// (albedo, BC1 sRGB; normals, BC5; ambient occlusion and roughness, BC5), a layer for each of its variants (its folders, in name
 /// order), so a category can be its own size and adding a variant is adding a folder; track.frag picks a variant by layer. Bound in
 /// Categories' order, three arrays each. Compressed once and cached in %LocalAppData%/Highball/TextureCache/Track, as the terrain's are.
 public sealed class TrackTextures : IDisposable
 {
     /// The categories, in their bindings' order (track.frag's).
-    public static readonly string[] Categories = ["Ballast", "Sleepers", "BasePlate", "RailBase", "RailHead"];
+    public static readonly string[] Categories = ["Ballast", "Sleepers", "BasePlate", "RailBase", "RailHead", "Road", "Crossing"];
 
     /// The size each category's read at (all 1K for now).
     private const int Size = 1024;
@@ -68,10 +68,17 @@ public sealed class TrackTextures : IDisposable
         return k < 0 ? 0f : (k + 0.5f) / variants.Length;
     }
 
+    /// The categories kept in Content/Materials itself rather than its Track folder: a grade crossing's road and panels.
+    private static readonly string[] OwnFolders = ["Road", "Crossing"];
+
+    /// Where a category's variants are: Content/Materials/Track/{Category}, or Content/Materials/{Category} for the road's and panels'.
+    private static string FolderOf(string category) =>
+        ContentPath.Get(OwnFolders.Contains(category) ? Path.Combine("Materials", category) : Path.Combine("Materials", "Track", category));
+
     /// A category's variants: its folders with every map at the size.
     private static string[] VariantsOf(string category)
     {
-        var folder = ContentPath.Get(Path.Combine("Materials", "Track", category));
+        var folder = FolderOf(category);
         if (!Directory.Exists(folder))
             return [];
         var size = $"{Size / 1024}K";
@@ -96,7 +103,7 @@ public sealed class TrackTextures : IDisposable
                 var layers = new (byte[] Data, (int Offset, int Width, int Height)[] Levels)[variants.Length];
                 Parallel.For(0, variants.Length, v =>
                 {
-                    var source = ContentPath.Get(Path.Combine("Materials", "Track", category, variants[v], size, $"{variants[v]}_{Maps[m].Map}.png"));
+                    var source = Path.Combine(FolderOf(category), variants[v], size, $"{variants[v]}_{Maps[m].Map}.png");
                     var cache = Path.Combine(CacheFolder, category, size, $"{variants[v]}_{Maps[m].Map}.bc");
                     layers[v] = GroundTextures.Cached(source, cache, Size, Maps[m].Kind);
                 });

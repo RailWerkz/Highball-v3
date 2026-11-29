@@ -155,11 +155,13 @@ public sealed partial class EditorScreen
         StreamTrack(terrain.Source);
         UpdateTrackbed(terrain.Source);
         UpdateTrackMeshes();
+        UpdateCrossings(terrain.Source);
         CollectVisible(terrain.Source, origin, size);
         var over = !Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y;
         TrackInput(over);
         SignallingInput(over);
         ObjectsInput(over);
+        RoadsInput(over);
         BrushInput(over);
         _lighting!.Apply();
         terrain.DetailFactor = Quality.TerrainDetail;

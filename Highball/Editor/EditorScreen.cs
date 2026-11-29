@@ -37,7 +37,7 @@ public sealed partial class EditorScreen : Screen
     private bool _osmLayer = true, _showLayers;
 
     /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
-    private enum Tool { Look, Track, Signalling, Lineside, Buildings, Cover, Terrain, Tiles }
+    private enum Tool { Look, Track, Signalling, Roads, Lineside, Buildings, Cover, Terrain, Tiles }
     private Tool _tool = Tool.Look;
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
@@ -188,6 +188,7 @@ public sealed partial class EditorScreen : Screen
             DrawSignallingWindow();
         switch (_tool)
         {
+            case Tool.Roads: DrawRoadsWindow(); break;
             case Tool.Lineside: DrawLinesideWindow(); break;
             case Tool.Buildings: DrawBuildingsWindow(); break;
             case Tool.Cover: DrawCoverWindow(); break;
@@ -295,6 +296,10 @@ public sealed partial class EditorScreen : Screen
             _tool = _tool == Tool.Signalling ? Tool.Look : Tool.Signalling;
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Signalling");
+        if (RailButton("##roads", _tool == Tool.Roads, RoadsIcon))
+            _tool = _tool == Tool.Roads ? Tool.Look : Tool.Roads;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Roads");
         foreach (var (tool, name, icon) in (ReadOnlySpan<(Tool, string, Action<ImDrawListPtr, float2, float2, Rgba>)>)
                  [(Tool.Lineside, "Lights & Utility", LinesideIcon), (Tool.Buildings, "Buildings", BuildingsIcon), (Tool.Cover, "Cover", CoverIcon),
                   (Tool.Terrain, "Terrain", TerrainIcon)])

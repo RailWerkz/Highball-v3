@@ -530,7 +530,7 @@ public sealed partial class TrackNetwork
     }
 
     /// The segments passing within so far of a place.
-    private List<TrackSegment> SegmentsNear((double X, double Z) at, double reach)
+    public List<TrackSegment> SegmentsNear((double X, double Z) at, double reach)
     {
         var tile = Tiles.Under(at);
         var near = new List<TrackSegment>();

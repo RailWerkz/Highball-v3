@@ -4,11 +4,15 @@ using System.Text.Json;
 namespace Highball.World;
 
 /// A model's shape from a binary glTF (.glb): every mesh its nodes place, its triangles' corners (where, which way they face, where on
-/// their texture), the nodes' own moves, turns and sizes applied (their parents' too). Textures and materials aren't read: what draws
-/// a model brings its own.
+/// their texture), the nodes' own moves, turns and sizes applied (their parents' too). Its materials are read only by ReadLooks: else
+/// what draws a model brings its own.
 public static class ModelFile
 {
     public sealed record Shape(float3[] Positions, float3[] Normals, float2[] Uvs, uint[] Indices);
+
+    /// A material as the file has it: its name, its colour (linear; its texture's multiplied by it), and its colour texture's image
+    /// (the file's bytes, PNG or JPEG) if it has one.
+    public sealed record Look(string Name, float4 Colour, byte[]? Image);
 
     /// Every mesh in the file, as one shape.
     public static Shape Read(string path) => Load(path, null)[""];
@@ -16,8 +20,57 @@ public static class ModelFile
     /// Each top-level node's meshes (its children's with them) as a shape of its own, by the node's name: a kit of parts.
     public static Dictionary<string, Shape> ReadParts(string path) => Load(path, []);
 
-    /// The file's shapes: all as one (keyed ""), or each top node's apart (parts given).
-    private static Dictionary<string, Shape> Load(string path, Dictionary<string, Shape>? parts)
+    /// The file's meshes as a shape for each material, with the material: a model drawn as it comes.
+    public static List<(Shape Shape, Look Look)> ReadLooks(string path)
+    {
+        var shapes = Load(path, null, true);
+        var bytes = File.ReadAllBytes(path);
+        var jsonLength = BitConverter.ToInt32(bytes, 12);
+        using var document = JsonDocument.Parse(bytes.AsMemory(20, jsonLength));
+        var root = document.RootElement;
+        var binStart = 20 + jsonLength + 8;
+        var looks = new List<(Shape, Look)>();
+        // (An image the file's materials share: read once, the same bytes for each.)
+        var images = new Dictionary<int, byte[]>();
+        foreach (var (key, shape) in shapes)
+        {
+            var index = int.Parse(key, System.Globalization.CultureInfo.InvariantCulture);
+            var look = new Look("", new float4(1f, 1f, 1f, 1f), null);
+            if (index >= 0 && root.TryGetProperty("materials", out var materials))
+            {
+                var material = materials[index];
+                var name = material.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+                var colour = new float4(1f, 1f, 1f, 1f);
+                byte[]? image = null;
+                if (material.TryGetProperty("pbrMetallicRoughness", out var pbr))
+                {
+                    if (pbr.TryGetProperty("baseColorFactor", out var f))
+                        colour = new float4(f[0].GetSingle(), f[1].GetSingle(), f[2].GetSingle(), f[3].GetSingle());
+                    if (pbr.TryGetProperty("baseColorTexture", out var t)
+                        && root.GetProperty("textures")[t.GetProperty("index").GetInt32()].TryGetProperty("source", out var source)
+                        && root.GetProperty("images")[source.GetInt32()].TryGetProperty("bufferView", out var viewIndex))
+                    {
+                        if (!images.TryGetValue(source.GetInt32(), out image))
+                        {
+                            var view = root.GetProperty("bufferViews")[viewIndex.GetInt32()];
+                            var start = binStart + (view.TryGetProperty("byteOffset", out var o) ? o.GetInt32() : 0);
+                            images[source.GetInt32()] = image = bytes.AsSpan(start, view.GetProperty("byteLength").GetInt32()).ToArray();
+                        }
+                    }
+                }
+
+                look = new Look(name, colour, image);
+            }
+
+            looks.Add((shape, look));
+        }
+
+        return looks;
+    }
+
+    /// The file's shapes: all as one (keyed ""), each top node's apart (parts given), or each material's apart (byMaterial: keyed by
+    /// its number, -1 for none).
+    private static Dictionary<string, Shape> Load(string path, Dictionary<string, Shape>? parts, bool byMaterial = false)
     {
         var bytes = File.ReadAllBytes(path);
         if (bytes.Length < 20 || BitConverter.ToUInt32(bytes, 0) != 0x46546C67)
@@ -28,6 +81,7 @@ public static class ModelFile
         var binStart = 20 + jsonLength + 8;
 
         var (positions, normals, uvs, indices) = (new List<float3>(), new List<float3>(), new List<float2>(), new List<uint>());
+        var materials = new Dictionary<int, (List<float3>, List<float3>, List<float2>, List<uint>)>();
         var nodes = root.GetProperty("nodes");
 
         // (A node's mesh drawn where it, under its parents, puts it.)
@@ -52,6 +106,14 @@ public static class ModelFile
             if (node.TryGetProperty("mesh", out var meshIndex))
                 foreach (var primitive in root.GetProperty("meshes")[meshIndex.GetInt32()].GetProperty("primitives").EnumerateArray())
                 {
+                    if (byMaterial)
+                    {
+                        var material = primitive.TryGetProperty("material", out var mi) ? mi.GetInt32() : -1;
+                        if (!materials.TryGetValue(material, out var lists))
+                            materials[material] = lists = ([], [], [], []);
+                        (positions, normals, uvs, indices) = lists;
+                    }
+
                     var attributes = primitive.GetProperty("attributes");
                     var first = (uint)positions.Count;
                     var p = Floats(root, bytes, binStart, attributes.GetProperty("POSITION").GetInt32(), 3);
@@ -92,6 +154,9 @@ public static class ModelFile
             (positions, normals, uvs, indices) = ([], [], [], []);
         }
 
+        if (byMaterial)
+            return materials.ToDictionary(m => m.Key.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                m => new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4]));
         return parts ?? new Dictionary<string, Shape> { [""] = new Shape([.. positions], [.. normals], [.. uvs], [.. indices]) };
     }
 

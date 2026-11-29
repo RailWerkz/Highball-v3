@@ -14,11 +14,15 @@ public struct TrackbedSample
 /// tracks side by side it runs on across) at the height of the track's nodes, its sides sloping down to the ground below it on a fill
 /// (1 in 2) or up to the ground above it in a cut (1 in 1.5) until they meet it, as far as Reach. Worked out from the track, a tile at
 /// a time (Build: from the segments near it), kept with the tile's edits (TileEdits.Trackbed), and laid over the ground last (Apply),
-/// against whatever ground's there as it's read, so the slopes always meet it. The formation's ground is dirt (DirtOf).
+/// against whatever ground's there as it's read, so the slopes always meet it. The formation's ground is dirt (DirtOf). A grade
+/// crossing's road shapes it too (Road), as a formation of its own width: On 1 where a track's shaped it, 2 a road.
 public static class Trackbed
 {
     /// How far either side of a track's centreline its formation's flat (metres).
     public const double Formation = 3.66;
+
+    /// How far either side of a track's middle a crossing's road leaves the ground to the track (its ties' half length and a little).
+    public const double UnderTies = 1.4;
 
     /// How much a fill's side falls, and a cut's rises, a metre out.
     public const float FillSlope = 0.5f, CutSlope = 1f / 1.5f;
@@ -94,6 +98,20 @@ public static class Trackbed
         }
     }
 
+    /// A grade crossing's road (Crossings.RoadBed): its middle from one end to the other, the height the ground's shaped to under it
+    /// at evenly spaced places along it (Heights, the first at Part's From, the last at its To), and how far either side of its middle
+    /// that's flat (its half width and its shoulders). The ground's shaped to it as to a track's formation, its sides sloping to the
+    /// ground past that; never under a track's ties.
+    public sealed record Road(TrackPart Part, float[] Heights, double HalfWidth)
+    {
+        public double HeightAt(double t)
+        {
+            var x = Math.Clamp(t, 0.0, 1.0) * (Heights.Length - 1);
+            var k = Math.Min((int)x, Heights.Length - 2);
+            return Heights[k] + (Heights[k + 1] - Heights[k]) * (x - k);
+        }
+    }
+
     /// The ground's height at a sample shaped by the trackbed there: the formation's height on it; past it, the ground below a fill's
     /// side raised to it, or above a cut's side cut down to it.
     public static float Apply(TrackbedSample s, float ground)
@@ -109,8 +127,11 @@ public static class Trackbed
     public static int DirtOf(float distance) => (int)Math.Clamp((Formation + 1.0 - distance) * 255.0, 0.0, 255.0);
 
     /// A route tile's trackbed from the pieces of track near it (those within Reach of it, from its own and the tiles round it): each
-    /// sample within Reach of any takes the nearest's distance and height. Empty where there's none.
-    public static EditGrid<TrackbedSample> Build(Tile tile, List<Piece> pieces)
+    /// sample within Reach of any takes the nearest's distance and height. Then the crossings' roads near it, each as a formation of
+    /// its own width (its distance from its middle less its half width, so its flat ends at its edge as a track's does at Formation),
+    /// over any sample but those under a track's ties (so where the road crosses, the ground's filled up to it from the ties' ends,
+    /// over the ballast's shoulders). Empty where there's none.
+    public static EditGrid<TrackbedSample> Build(Tile tile, List<Piece> pieces, List<Road> roads)
     {
         var grid = new EditGrid<TrackbedSample>(TileEdits.HeightSamples);
         var (x0, z0) = (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size);
@@ -133,6 +154,30 @@ public static class Trackbed
                     ref var s = ref grid.At(sx, sz, null);
                     if (s.On == 0 || d < s.Distance)
                         s = new TrackbedSample { Level = (float)piece.HeightAt(t), Distance = (float)d, On = 1 };
+                }
+        }
+
+        foreach (var road in roads)
+        {
+            var part = road.Part;
+            var (minX, minZ, maxX, maxZ) = Bounds(part);
+            var reach = road.HalfWidth - Formation + Reach;
+            var (sx0, sx1) = (Math.Max((int)Math.Ceiling(minX - reach - x0), 0), Math.Min((int)Math.Floor(maxX + reach - x0), Last));
+            var (sz0, sz1) = (Math.Max((int)Math.Ceiling(minZ - reach - z0), 0), Math.Min((int)Math.Floor(maxZ + reach - z0), Last));
+            for (var sz = sz0; sz <= sz1; sz++)
+                for (var sx = sx0; sx <= sx1; sx++)
+                {
+                    var p = (x0 + sx, z0 + sz);
+                    var t = part.NearestShare(p);
+                    var (px, pz) = part.At(t);
+                    var d = Math.Max(Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz)) - road.HalfWidth + Formation, 0.0);
+                    if (d > Reach)
+                        continue;
+                    ref var s = ref grid.At(sx, sz, null);
+                    if (s.On == 1 && s.Distance <= UnderTies)
+                        continue;
+                    if (s.On == 0 || d < s.Distance)
+                        s = new TrackbedSample { Level = (float)road.HeightAt(t), Distance = (float)d, On = 2 };
                 }
         }
 

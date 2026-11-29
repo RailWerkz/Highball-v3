@@ -601,10 +601,13 @@ public sealed class TerrainSource : IDisposable
     /// tiles.
     public bool TryHeight(int gx, int gz, out float height) => TryHeight(gx, gz, out height, true);
 
+    /// The height at a sample shaped by hand but not by the trackbed: the ground a crossing's road is laid on.
+    private bool TryGround(int gx, int gz, out float height) => TryHeight(gx, gz, out height, true, false);
+
     /// The height at a sample as it was downloaded, its edits left out.
     public bool TryBaseHeight(int gx, int gz, out float height) => TryHeight(gx, gz, out height, false);
 
-    private bool TryHeight(int gx, int gz, out float height, bool edited)
+    private bool TryHeight(int gx, int gz, out float height, bool edited, bool trackbed = true)
     {
         var tiles = _tiles;
         if (!Locate(_built, gx, gz, out var id, out var sx, out var sz) || !tiles.TryGetValue(id, out var tile))
@@ -621,7 +624,7 @@ public sealed class TerrainSource : IDisposable
         {
             if (edits.Heights.Any && edits.Heights.Get(sx, sz) is { Mask: > 0 } edit)
                 height += (edit.Target - height) * (edit.Mask / 255f);
-            if (edits.Trackbed is { Any: true } bed && bed.Get(sx, sz) is { On: > 0 } sample)
+            if (trackbed && edits.Trackbed is { Any: true } bed && bed.Get(sx, sz) is { On: > 0 } sample)
                 height = Trackbed.Apply(sample, height);
         }
 
@@ -715,6 +718,26 @@ public sealed class TerrainSource : IDisposable
         if (!TryHeight(gx + 1, gz, out var b)) b = a;
         if (!TryHeight(gx, gz + 1, out var c)) c = a;
         if (!TryHeight(gx + 1, gz + 1, out var d)) d = a;
+        var top = a + (b - a) * tx;
+        var bottom = c + (d - c) * tx;
+        return top + (bottom - top) * tz;
+    }
+
+    /// The ground under a point in world metres as shaped by hand, the trackbed left out (TryGround), interpolated; outside the tiles
+    /// in, from what's known of them.
+    public float GroundAt(double x, double z)
+    {
+        var fx = x / Spacing;
+        var fz = z / Spacing;
+        var gx = (int)Math.Floor(fx);
+        var gz = (int)Math.Floor(fz);
+        var tx = (float)(fx - gx);
+        var tz = (float)(fz - gz);
+        if (!TryGround(gx, gz, out var a))
+            return KnownHeight(gx, gz);
+        if (!TryGround(gx + 1, gz, out var b)) b = a;
+        if (!TryGround(gx, gz + 1, out var c)) c = a;
+        if (!TryGround(gx + 1, gz + 1, out var d)) d = a;
         var top = a + (b - a) * tx;
         var bottom = c + (d - c) * tx;
         return top + (bottom - top) * tz;

@@ -86,6 +86,7 @@ public sealed class WorldRenderer : IDisposable
     /// The route's lights and poles, drawn with the track; their lamps light what's drawn (LocalLights).
     public ObjectMeshes Objects { get; } = new();
     public SignalMeshes Signals { get; } = new();
+    public CrossingMeshes Crossings { get; } = new();
     private readonly LocalLights _lights = new();
 
     /// How many lamps lit the last frame.
@@ -132,7 +133,7 @@ public sealed class WorldRenderer : IDisposable
                 InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None, DepthOnly = true,
                 DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
             });
-        _shadows.ModelsVersion = () => Signals.Version;
+        _shadows.ModelsVersion = () => HashCode.Combine(Signals.Version, Crossings.Version);
         CreateWorldPipelines();
     }
 
@@ -293,7 +294,11 @@ public sealed class WorldRenderer : IDisposable
         var (draws, triangles) = (DrawCounts.Draws, DrawCounts.Triangles);
         _shadows.Plants = (shadowCmd, light, reach) => _vegetation.DrawShadows(shadowCmd, camera, light, reach, _plantShadows, _plantShadowLayout);
         span = GpuTimers.Begin(cmd, "Shadows");
-        _shadows.Models = (shadowCmd, inCascade, push) => Signals.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
+        _shadows.Models = (shadowCmd, inCascade, push) =>
+        {
+            Signals.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
+            Crossings.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
+        };
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
         ShadowDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
@@ -360,6 +365,9 @@ public sealed class WorldRenderer : IDisposable
                 span = GpuTimers.Begin(cmd, "Ballast and rails");
                 Track.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
                 GpuTimers.End(cmd, span);
+                span = GpuTimers.Begin(cmd, "Grade crossings");
+                Crossings.DrawGround(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                GpuTimers.End(cmd, span);
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _ties);
                 span = GpuTimers.Begin(cmd, "Ties");
                 Track.DrawTies(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
@@ -374,6 +382,11 @@ public sealed class WorldRenderer : IDisposable
                 _shadows.Bind(cmd, _modelLayout);
                 _lights.Bind(cmd, _modelLayout, 3);
                 Signals.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
+                });
+                Crossings.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
                 {
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
@@ -517,6 +530,7 @@ public sealed class WorldRenderer : IDisposable
         Track.Dispose();
         Objects.Dispose();
         Signals.Dispose();
+        Crossings.Dispose();
         _lights.Dispose();
         _trackTextures.Dispose();
         _ground.Dispose();

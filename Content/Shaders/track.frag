@@ -11,8 +11,8 @@ layout(location = 2) in vec2 vUv;       // along the track, and across it (metre
 layout(location = 3) flat in vec2 vMaterial;
 layout(location = 0) out vec4 outColor;
 
-// TrackTextures, a category at a time (Ballast, Sleepers, BasePlate, RailBase, RailHead), three arrays each: albedo, normals, and
-// ambient occlusion and roughness; a layer for each of its variants.
+// TrackTextures, a category at a time (Ballast, Sleepers, BasePlate, RailBase, RailHead, Road, Crossing), three arrays each: albedo,
+// normals, and ambient occlusion and roughness; a layer for each of its variants.
 layout(set = 0, binding = 0) uniform sampler2DArray ballastAlbedo;
 layout(set = 0, binding = 1) uniform sampler2DArray ballastNormal;
 layout(set = 0, binding = 2) uniform sampler2DArray ballastSurface;
@@ -28,6 +28,12 @@ layout(set = 0, binding = 11) uniform sampler2DArray railBaseSurface;
 layout(set = 0, binding = 12) uniform sampler2DArray railHeadAlbedo;
 layout(set = 0, binding = 13) uniform sampler2DArray railHeadNormal;
 layout(set = 0, binding = 14) uniform sampler2DArray railHeadSurface;
+layout(set = 0, binding = 15) uniform sampler2DArray roadAlbedo;
+layout(set = 0, binding = 16) uniform sampler2DArray roadNormal;
+layout(set = 0, binding = 17) uniform sampler2DArray roadSurface;
+layout(set = 0, binding = 18) uniform sampler2DArray crossingAlbedo;
+layout(set = 0, binding = 19) uniform sampler2DArray crossingNormal;
+layout(set = 0, binding = 20) uniform sampler2DArray crossingSurface;
 
 layout(push_constant) uniform Push
 {
@@ -44,6 +50,9 @@ const int BasePlate = 2;
 const int RailBase = 3;
 const int RailHead = 4;
 const int Painted = 5;
+// A grade crossing's road and its panels (CrossingMeshes), after the paints so a painted part keeps its number.
+const int Road = 6;
+const int Crossing = 7;
 
 #include "paints.glsl"
 
@@ -53,7 +62,7 @@ const vec3 LensColour = vec3(1.0, 0.92, 0.80);
 // How many metres one repeat of each category's textures covers. The ballast's is a trackbed's, one repeat across it: its rusted
 // bands, under the rails, lie a quarter of its width apart (25.4%), and the rails' middles 1.51 m.
 const float BallastWidth = 1.51 / 0.254;
-const float Tile[6] = float[](BallastWidth, 1.0, 0.4, 0.5, 0.3, 1.0);
+const float Tile[8] = float[](BallastWidth, 1.0, 0.4, 0.5, 0.3, 1.0, 3.5, 2.4);
 
 // Past TieReach (TrackMeshes.TieReach: kept the same) the ties are painted on the ballast instead of drawn: one by one where they're
 // still far enough apart on screen to tell (every TieSpacing along each segment from its start, where TrackMesh lays them), as their
@@ -66,9 +75,9 @@ const float TieHalfLength = 1.2955;
 // How metallic each is: the rail's running surface bright steel, its sides and the plates rusted, the rest not at all. And how much of
 // its highlights show: the ballast and ties as the terrain's ground (terrain.frag's GroundSpecular: loose stone and weathered wood
 // are far bumpier than their maps), the steel all of them.
-const float Metallic[6] = float[](0.0, 0.0, 0.3, 0.3, 1.0, 0.0);
+const float Metallic[8] = float[](0.0, 0.0, 0.3, 0.3, 1.0, 0.0, 0.0, 0.0);
 const float GroundSpecular = 0.25;
-const float Specular[6] = float[](GroundSpecular, GroundSpecular, 1.0, 1.0, 1.0, 1.0);
+const float Specular[8] = float[](GroundSpecular, GroundSpecular, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5);
 
 // A variant (a layer of an array of n) from the piece's number.
 float layerOf(float seed, int n)
@@ -80,7 +89,8 @@ int layers(int category)
 {
     return category == Ballast ? textureSize(ballastAlbedo, 0).z : category == Sleepers ? textureSize(sleeperAlbedo, 0).z
         : category == BasePlate ? textureSize(plateAlbedo, 0).z : category == RailBase ? textureSize(railBaseAlbedo, 0).z
-        : category == RailHead ? textureSize(railHeadAlbedo, 0).z : 1;
+        : category == RailHead ? textureSize(railHeadAlbedo, 0).z : category == Road ? textureSize(roadAlbedo, 0).z
+        : category == Crossing ? textureSize(crossingAlbedo, 0).z : 1;
 }
 
 void readMaps(int category, vec3 uv, vec2 dx, vec2 dy, out vec3 albedo, out vec2 normal, out vec2 surface)
@@ -114,6 +124,18 @@ void readMaps(int category, vec3 uv, vec2 dx, vec2 dy, out vec3 albedo, out vec2
         albedo = textureGrad(railHeadAlbedo, uv, dx, dy).rgb;
         normal = textureGrad(railHeadNormal, uv, dx, dy).rg;
         surface = textureGrad(railHeadSurface, uv, dx, dy).rg;
+    }
+    else if (category == Road)
+    {
+        albedo = textureGrad(roadAlbedo, uv, dx, dy).rgb;
+        normal = textureGrad(roadNormal, uv, dx, dy).rg;
+        surface = textureGrad(roadSurface, uv, dx, dy).rg;
+    }
+    else if (category == Crossing)
+    {
+        albedo = textureGrad(crossingAlbedo, uv, dx, dy).rgb;
+        normal = textureGrad(crossingNormal, uv, dx, dy).rg;
+        surface = textureGrad(crossingSurface, uv, dx, dy).rg;
     }
     else
     {

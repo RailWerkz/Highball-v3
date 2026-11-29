@@ -4,14 +4,16 @@ using System.Xml.Linq;
 
 namespace Highball.World;
 
-public enum ObjectKind { Light, Structure, Pole, SignalBridge }
+public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing }
 
 /// A thing placed on the route that isn't track: a light, a structure, a pole. Where it stands (the route's metres, x east, z south;
 /// y the ground's height there), the way it faces (degrees clockwise from north), and its model (at its true size). A light or a pole
 /// stands by the track, so far off it (Offset): when the track by it's laid again it's put back beside it, and when the track's
 /// taken away it goes too. A structure (Offset nothing) stands where it was put. A signal bridge spans the tracks under it, its middle
 /// where it stands (y the track's height there), across the way it faces (the way the tracks under it run), Span from end to end;
-/// the signals on it say so (TrackSignal.Bridge).
+/// the signals on it say so (TrackSignal.Bridge). A grade crossing (Crossings) stands where its road's middle crosses the track,
+/// facing the way its road runs: its road Width wide, running on Approach past the tracks each side, its panels' Surface, what warns
+/// of it (Warning), and its masts on the left of each way in (Swap) rather than the right.
 public sealed record RouteObject
 {
     public int Id { get; init; }
@@ -35,6 +37,14 @@ public sealed record RouteObject
     public double Span { get; init; }
     public int Leg { get; init; }
 
+    /// A grade crossing's road: how wide (metres), how far it runs on past the tracks each side (metres), its panels (Crossings.Surfaces),
+    /// what warns of it (Crossings.Warnings), and whether its masts stand on the left of each way in.
+    public double Width { get; init; }
+    public double Approach { get; init; }
+    public string Surface { get; init; } = "";
+    public string Warning { get; init; } = "";
+    public bool Swap { get; init; }
+
     public bool ByTrack => Offset > 0.0;
 }
 
@@ -44,6 +54,7 @@ public sealed record RouteObject
 ///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Offset="5.00" Wires="2" />
 ///     <Object Id="2" Kind="Structure" Model="Station" Position="…" Heading="180.0" />
 ///     <Object Id="3" Kind="SignalBridge" Model="bridge" Position="…" Heading="74.0" Span="18.40" />
+///     <Object Id="4" Kind="Crossing" Model="crossing" Position="…" Heading="12.0" Width="7.30" Approach="30.48" Surface="Concrete" Warning="Gates" />
 ///   </Objects>
 public sealed partial class TrackNetwork
 {
@@ -267,6 +278,11 @@ public sealed partial class TrackNetwork
                 Wires = ((string?)e.Attribute("Wires") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => int.Parse(v, c)).ToArray(),
                 Span = (double?)e.Attribute("Span") ?? 0.0,
                 Leg = (int?)e.Attribute("Leg") ?? 0,
+                Width = (double?)e.Attribute("Width") ?? 0.0,
+                Approach = (double?)e.Attribute("Approach") ?? 0.0,
+                Surface = (string?)e.Attribute("Surface") ?? "",
+                Warning = (string?)e.Attribute("Warning") ?? "",
+                Swap = (bool?)e.Attribute("Swap") ?? false,
             });
         }
 
@@ -295,6 +311,13 @@ public sealed partial class TrackNetwork
                 text.Append(c, $" Leg=\"{o.Leg}\"");
             if (o.Wires.Length > 0)
                 text.Append(c, $" Wires=\"{string.Join(' ', o.Wires)}\"");
+            if (o.Kind == ObjectKind.Crossing)
+            {
+                text.Append(c, $" Width=\"{o.Width:0.00}\" Approach=\"{o.Approach:0.00}\"");
+                text.Append($" Surface=\"{System.Security.SecurityElement.Escape(o.Surface)}\" Warning=\"{System.Security.SecurityElement.Escape(o.Warning)}\"");
+                if (o.Swap)
+                    text.Append(" Swap=\"true\"");
+            }
             text.Append(" />\r\n");
         }
 
