@@ -101,7 +101,7 @@ public sealed class Lighting
         _renderer.Shadows = s.SunShadows;
         if (sky.Name == Sky.Procedural)
         {
-                const float overcast = 0f;
+            var overcast = CloudPreset.Find(s.Clouds).Overcast;
             var key = (sky.Name, sky.Version, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, s.SkyRegion, overcast, s.SkyLightingKey());
             if (key != _applied)
             {

@@ -16,7 +16,7 @@ layout(push_constant) uniform Push
     vec4 up;
     vec4 view;   // xyz: towards the viewer; w: the sphere's radius
     vec4 centre; // xyz: the sphere's centre; w: 0 colour, 1 normal and depth
-    vec4 cut;    // x: 1 cut out by its map's alpha, 0 solid
+    vec4 cut;    // x: 1 cut out, 0 solid; y: 1 its cut-out a map of its own (binding 1), 0 its colour map's alpha
 } pc;
 
 void main()

@@ -16,11 +16,11 @@ const float ThroughFloor = 0.01;
 const vec3 ThroughTint = vec3(1.0, 0.8, 0.7);
 
 // The sun's light on a leaf, its colour there (shadowed by the caller): as on any surface, and what comes through it seen against
-// the sun.
-vec3 shadeFoliageSun(Surface s, vec3 sun, vec3 light)
+// the sun (so much of it as the leaf lets through: thin, 1; KSA's leaves, by their thickness maps).
+vec3 shadeFoliageSun(Surface s, vec3 sun, vec3 light, float lets)
 {
     vec3 bent = sun + s.normal * ThroughDistortion;
-    float through = pow(clamp(dot(s.view, -bent), 0.0, 1.0), ThroughPower) * ThroughScale + ThroughFloor;
+    float through = (pow(clamp(dot(s.view, -bent), 0.0, 1.0), ThroughPower) * ThroughScale + ThroughFloor) * lets;
     return shadeLight(s, sun, light) + s.albedo * ThroughTint * light * through;
 }
 

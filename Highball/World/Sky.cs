@@ -44,8 +44,13 @@ public sealed unsafe class Sky : IDisposable
 
     private static VkDescriptorSetLayout _setLayout;
 
-    private readonly Texture2D _sun;
-    private readonly Texture2D _moon;
+    private Texture2D _sun;
+    private Texture2D _moon;
+
+    /// The sizes the Solar textures setting offers (the sun's and moon's maps: Sky/Planets/2k_sun.jpg, 8k_sun.jpg and the moon's), and
+    /// the size loaded.
+    public static readonly int[] SolarSizes = [2048, 8192];
+    private int _solarSize;
     private Texture2D? _map;
     private BufferEx _uniforms;
     private Uniforms _applied;
@@ -109,8 +114,30 @@ public sealed unsafe class Sky : IDisposable
 
     public Sky(string name)
     {
-        _sun = Texture2D.LoadOr("Sky/Planets/2k_sun.jpg", new byte4(255, 220, 160, 255));
-        _moon = Texture2D.LoadOr("Sky/Planets/2k_moon.jpg", new byte4(150, 150, 150, 255));        Use(name);
+        (_sun, _moon) = LoadSolar(_solarSize = Wanted(RailWerkz.Core.Settings.Settings.Current.SolarTextures));
+        Use(name);
+    }
+
+    private static int Wanted(int size) => SolarSizes.Contains(size) ? size : SolarSizes[0];
+
+    /// The sun's and moon's maps at a size (2k_ or 8k_).
+    private static (Texture2D Sun, Texture2D Moon) LoadSolar(int size)
+    {
+        var prefix = $"{size / 1024}k";
+        return (Texture2D.LoadOr($"Sky/Planets/{prefix}_sun.jpg", new byte4(255, 220, 160, 255)),
+            Texture2D.LoadOr($"Sky/Planets/{prefix}_moon.jpg", new byte4(150, 150, 150, 255)));
+    }
+
+    /// The sun's and moon's maps loaded at the size the Solar textures setting asks for, if that's changed (once a frame).
+    public void UseSolarTextures(int size)
+    {
+        size = Wanted(size);
+        if (size == _solarSize)
+            return;
+        _sun.Dispose();
+        _moon.Dispose();
+        (_sun, _moon) = LoadSolar(_solarSize = size);
+        Apply(in _applied);
     }
 
     /// Switches to a sky by name (Procedural, or a skybox's file name); an unknown one falls back to Procedural.

@@ -65,7 +65,7 @@ void main()
 
     vec3 sun = pc.sun.xyz;
     float shade = sunShadow(relative, foliageShadowNormal(n, sun), sun) * mix(0.6, 1.0, agree);
-    vec3 color = shadeFoliageSun(s, sun, SunColor * shade) + shadeSky(s, sun) + shadeLocalLights(s, relative);
+    vec3 color = shadeFoliageSun(s, sun, SunColor * shade, 1.0) + shadeSky(s, sun) + shadeLocalLights(s, relative);
 
     outColor = vec4(applyFog(color, away, dist, pc.camera.y + pc.cameraLow.y, sun), 1.0);
 }

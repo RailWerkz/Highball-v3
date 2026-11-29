@@ -52,6 +52,21 @@ public sealed unsafe class SunShadows : IDisposable
         public float4 Lights;
         public float4 Weather;
         public float4 TrackShadow; // x: the track cascade's texel, in metres; y: how far it reaches (0: none)
+        public float4 Clouds;      // the clouds' shadow map: xy its middle relative to the camera; z: one over its width; w: 1 when there is one
+    }
+
+    /// The clouds' shadow on the ground (Clouds), and where it lies (shadows.glsl's clouds): set once there are clouds.
+    private StorageImage? _cloudShadow;
+    private float4 _cloudArea;
+
+    /// The clouds' shadow map to read from now on, and where it lies this frame.
+    public void UseCloudShadow(StorageImage map, float4 area)
+    {
+        _cloudArea = area;
+        if (map == _cloudShadow)
+            return;
+        _cloudShadow = map;
+        MakeSet(_horizon0!, _horizon1!);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -74,6 +89,10 @@ public sealed unsafe class SunShadows : IDisposable
     /// that changes when they do (for the kept layers of what stands still).
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? Models;
     public Func<int>? ModelsVersion;
+
+    /// The plants' casters: draws them into a cascade (its matrix, and how far out it reaches), with their own pipeline. Drawn with what
+    /// moves, every frame, not into the kept layers (they come and go as their cells grow).
+    public Action<CommandBuffer, float4x4, float>? Plants;
     private readonly VkPipeline _models;
 
     private static VkDescriptorSetLayout _setLayout;
@@ -112,7 +131,7 @@ public sealed unsafe class SunShadows : IDisposable
 
     public bool Enabled { get; set; } = true;
 
-    /// The layout of the shadows' set: their uniforms, the depth array, and the horizon map's two images.
+    /// The layout of the shadows' set: their uniforms, the depth array, the horizon map's two images and the clouds' shadow.
     public static VkDescriptorSetLayout SetLayout
     {
         get
@@ -120,11 +139,11 @@ public sealed unsafe class SunShadows : IDisposable
             if (!_setLayout.IsNull())
                 return _setLayout;
 
-            var bindings = stackalloc VkDescriptorSetLayoutBinding[4];
+            var bindings = stackalloc VkDescriptorSetLayoutBinding[5];
             bindings[0] = new VkDescriptorSetLayoutBinding { Binding = 0, DescriptorType = VkDescriptorType.UniformBuffer, DescriptorCount = 1, StageFlags = VkShaderStageFlags.FragmentBit };
-            for (var i = 1; i < 4; i++)
+            for (var i = 1; i < 5; i++)
                 bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = VkShaderStageFlags.FragmentBit };
-            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 4, Bindings = bindings };
+            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 5, Bindings = bindings };
             _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
             return _setLayout;
         }
@@ -169,7 +188,7 @@ public sealed unsafe class SunShadows : IDisposable
 
         var sizes = stackalloc VkDescriptorPoolSize[2];
         sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 1 };
-        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 3 };
+        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 4 };
         var pool = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 2, PoolSizes = sizes };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
 
@@ -183,12 +202,16 @@ public sealed unsafe class SunShadows : IDisposable
         var image = new VkDescriptorImageInfo { Sampler = _map.Sampler, ImageView = _map.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
         var image0 = new VkDescriptorImageInfo { Sampler = horizon0.Sampler, ImageView = horizon0.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
         var image1 = new VkDescriptorImageInfo { Sampler = horizon1.Sampler, ImageView = horizon1.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+        var clouds = _cloudShadow is { } cloudShadow
+            ? new VkDescriptorImageInfo { Sampler = cloudShadow.Sampler, ImageView = cloudShadow.View, ImageLayout = VkImageLayout.General }
+            : new VkDescriptorImageInfo { Sampler = _noHorizon.Sampler, ImageView = _noHorizon.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
         VkWriteDescriptorSet[] writes =
         [
             new() { DstSet = _set, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.UniformBuffer, BufferInfo = &buffer },
             new() { DstSet = _set, DstBinding = 1, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &image },
             new() { DstSet = _set, DstBinding = 2, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &image0 },
             new() { DstSet = _set, DstBinding = 3, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &image1 },
+            new() { DstSet = _set, DstBinding = 4, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &clouds },
         ];
         Gpu.Device.UpdateDescriptorSets(writes, []);
     }
@@ -318,6 +341,7 @@ public sealed unsafe class SunShadows : IDisposable
         uniforms.Texels = new float4(texels[0], texels[1], texels[2], texels[3]);
 
         // Inline in the command stream, so a frame still in flight keeps the values it was recorded with.
+        uniforms.Clouds = _cloudShadow is null ? default : _cloudArea;
         cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)));
         var barrier = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.UniformReadBit };
         cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [barrier], [], []);
@@ -442,6 +466,9 @@ public sealed unsafe class SunShadows : IDisposable
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
             });
         }
+
+        if (Plants is { } plants && set != CasterSet.Still)
+            plants(cmd, light, seenTo);
 
         if (Models is { } models && set != CasterSet.Moving)
         {

@@ -208,6 +208,25 @@ public sealed unsafe class RenderTarget : IDisposable
             VkAccessFlags.DepthStencilAttachmentWriteBit | VkAccessFlags.ColorAttachmentWriteBit, VkAccessFlags.ShaderReadBit);
     }
 
+    /// Starts drawing over the resolved picture again, after End (its colour alone, kept, one sample a pixel: what's laid over the
+    /// world, such as the clouds); EndOverlay ends it.
+    public void BeginBlend(CommandBuffer cmd)
+    {
+        Gpu.Barrier(cmd, _color.VkImage, Subresources.Full(VkImageAspectFlags.ColorBit), VkImageLayout.ShaderReadOnlyOptimal, VkImageLayout.ColorAttachmentOptimal,
+            VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.FragmentShaderBit, VkPipelineStageFlags.ColorAttachmentOutputBit, VkAccessFlags.ShaderReadBit,
+            VkAccessFlags.ColorAttachmentReadBit | VkAccessFlags.ColorAttachmentWriteBit);
+        var color = new VkRenderingAttachmentInfo
+        {
+            ImageView = _colorView.VkImageView,
+            ImageLayout = VkImageLayout.ColorAttachmentOptimal,
+            LoadOp = VkAttachmentLoadOp.Load,
+            StoreOp = VkAttachmentStoreOp.Store,
+        };
+        var info = new VkRenderingInfo { RenderArea = new VkRect2D(Size.X, Size.Y), LayerCount = 1, ColorAttachmentCount = 1, ColorAttachments = &color };
+        cmd.BeginRendering(in info);
+        Pipelines.SetViewport(cmd, Size);
+    }
+
     /// Ends rendering and leaves the colour image ready to be sampled.
     public void EndOverlay(CommandBuffer cmd)
     {

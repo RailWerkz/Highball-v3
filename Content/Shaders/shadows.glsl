@@ -11,12 +11,15 @@ layout(set = 2, binding = 0) uniform ShadowUniforms
     vec4 lights;  // the lamps' grid: cells per pixel across and down; slices per log of a distance; w: 1 when there are lamps
     vec4 weather; // x: how wet; y: how much snow lies
     vec4 trackShadow; // x: the track cascade's texel, in metres; y: how far it reaches (0: none)
+    vec4 clouds;      // the clouds' shadow map (Clouds): xy its middle relative to the camera; z: one over its width; w: 1 when there is one
 } shadow;
 
 layout(set = 2, binding = 1) uniform sampler2DArrayShadow shadowMap;
 // How high the land rises round each point, in eight directions from east going round towards +z, as the sine of the angle.
 layout(set = 2, binding = 2) uniform sampler2D horizonMap0;
 layout(set = 2, binding = 3) uniform sampler2D horizonMap1;
+// How much of the light gets through the clouds over the ground round the camera (r).
+layout(set = 2, binding = 4) uniform sampler2D cloudShadowMap;
 
 // How lit a point is in a shadow layer, 0 to 1: four filtered taps (each the hardware's own 2 x 2 compare) three quarters of a
 // texel off each way, for an edge a couple of texels soft at under half the cost of a 3 x 3 grid. lift: how far off the
@@ -116,8 +119,18 @@ float horizonShadow(vec3 relative, vec3 sun)
     return mix(1.0, smoothstep(rise - 0.006, rise + 0.014, sun.y), inside);
 }
 
+// How much of the light the clouds let through to a point (relative to the camera): their shadow map's, where it reaches.
+float cloudShadow(vec3 relative)
+{
+    if (shadow.clouds.w < 0.5)
+        return 1.0;
+    vec2 uv = (relative.xz - shadow.clouds.xy) * shadow.clouds.z + 0.5;
+    float edge = smoothstep(0.5, 0.42, max(abs(uv.x - 0.5), abs(uv.y - 0.5)));
+    return mix(1.0, textureLod(cloudShadowMap, uv, 0.0).r, edge);
+}
+
 // How much of the sun reaches a point, 0 to 1.
 float sunShadow(vec3 relative, vec3 n, vec3 sun)
 {
-    return groundShadow(relative, n, sun) * horizonShadow(relative, sun);
+    return groundShadow(relative, n, sun) * horizonShadow(relative, sun) * cloudShadow(relative);
 }

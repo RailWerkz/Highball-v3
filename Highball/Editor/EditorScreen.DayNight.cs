@@ -82,6 +82,18 @@ public sealed partial class EditorScreen
                 (s.SkyHour, _settingsChanged) = ((float)presetHour, true);
         }
 
+        // (The sky's clouds, by preset: three to a row.)
+        Section("Clouds");
+        var skies = CloudPreset.All;
+        var third = new float2((width - S(8f) * 2f) / 3f, 0f);
+        for (var k = 0; k < skies.Length; k++)
+        {
+            if (k % 3 != 0)
+                ImGui.SameLine();
+            if (Segment($"{skies[k].Label}##daynightclouds", s.Clouds == skies[k].Id, third, Accent) && s.Clouds != skies[k].Id)
+                (s.Clouds, _settingsChanged) = (skies[k].Id, true);
+        }
+
         Section("Sun");
         SunFacts(width, latitude, longitude, zone);
 

@@ -43,16 +43,39 @@ public sealed partial class EditorScreen
                 (s.TerrainTextures, _settingsChanged) = (sizes[k], true);
         }
 
-        ImGui.TextColored(TextDim.Float4, "Vegetation textures");
+        ImGui.TextColored(TextDim.Float4, "Plant textures");
         var plantSizes = World.Vegetation.TextureSizes;
         var plantCell = new float2((width - S(8f) * (plantSizes.Length - 1)) / plantSizes.Length, 0f);
         for (var k = 0; k < plantSizes.Length; k++)
         {
             if (k > 0)
                 ImGui.SameLine();
-            if (Segment($"{World.GroundTextures.SizeName(plantSizes[k])}##settingsplanttextures", s.VegetationTextures == plantSizes[k], plantCell, Accent) &&
-                s.VegetationTextures != plantSizes[k])
-                (s.VegetationTextures, _settingsChanged) = (plantSizes[k], true);
+            if (Segment($"{World.GroundTextures.SizeName(plantSizes[k])}##settingsplanttextures", s.PlantTextures == plantSizes[k], plantCell, Accent) &&
+                s.PlantTextures != plantSizes[k])
+                (s.PlantTextures, _settingsChanged) = (plantSizes[k], true);
+        }
+
+        ImGui.TextColored(TextDim.Float4, "Solar textures");
+        var solarSizes = World.Sky.SolarSizes;
+        var solarCell = new float2((width - S(8f) * (solarSizes.Length - 1)) / solarSizes.Length, 0f);
+        for (var k = 0; k < solarSizes.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{World.GroundTextures.SizeName(solarSizes[k])}##settingssolartextures", s.SolarTextures == solarSizes[k], solarCell, Accent) &&
+                s.SolarTextures != solarSizes[k])
+                (s.SolarTextures, _settingsChanged) = (solarSizes[k], true);
+        }
+
+        ImGui.TextColored(TextDim.Float4, "Cloud quality");
+        string[] cloudLevels = ["Low", "Medium", "High", "Ultra"];
+        var cloudCell = new float2((width - S(8f) * (cloudLevels.Length - 1)) / cloudLevels.Length, 0f);
+        for (var k = 0; k < cloudLevels.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{cloudLevels[k]}##settingscloudquality", s.CloudQuality == k, cloudCell, Accent) && s.CloudQuality != k)
+                (s.CloudQuality, _settingsChanged) = (k, true);
         }
 
         var scale = s.RenderScale;

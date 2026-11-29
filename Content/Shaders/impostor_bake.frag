@@ -8,6 +8,8 @@ layout(location = 2) in float vDepth;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0) uniform sampler2D albedoMap;
+// Its cut-out where it's a map of its own (pc.cut.y 1); else the colour map's alpha's used.
+layout(set = 0, binding = 1) uniform sampler2D cutoutMap;
 
 layout(push_constant) uniform Push
 {
@@ -21,7 +23,8 @@ layout(push_constant) uniform Push
 void main()
 {
     vec4 map = texture(albedoMap, vUv);
-    float alpha = pc.cut.x > 0.5 ? map.a * (1.0 + max(textureQueryLod(albedoMap, vUv).x, 0.0) * 0.25) : 1.0;
+    float cutout = pc.cut.y > 0.5 ? texture(cutoutMap, vUv).r : map.a;
+    float alpha = pc.cut.x > 0.5 ? cutout * (1.0 + max(textureQueryLod(albedoMap, vUv).x, 0.0) * 0.25) : 1.0;
     if (alpha < 0.4)
         discard;
 

@@ -1,0 +1,62 @@
+#version 450
+// The clouds settled over frames (Clouds.cs): every pixel of their picture, those marched this frame from what was marched (blended
+// with where they were last frame, to quiet the march's noise), the rest from last frame's picture where what they showed then is now
+// (each cloud pixel taken at the distance it was, and found on last frame's screen, the wind's drift taken out), or, off it, from the
+// pixel marched in their block. Into the history the composite reads.
+
+#include "clouds_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D freshColor;
+layout(set = 0, binding = 5, r32f) uniform readonly image2D freshDistance;
+layout(set = 0, binding = 6) uniform sampler2D historyColor;
+layout(set = 0, binding = 7) uniform sampler2D historyDistance;
+layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D outColor;
+layout(set = 0, binding = 9, r32f) uniform writeonly image2D outDistance;
+
+void main()
+{
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = ivec2(clouds.lowSize.xy);
+    if (any(greaterThanEqual(pixel, size)))
+        return;
+    int n = int(clouds.frame.y);
+    ivec2 marched = min(MarchedIn(pixel / n, n), size - 1);
+    bool usable = clouds.frame.z > 0.5;
+
+    // (Where this pixel's cloud was on last frame's screen: at the distance it was, or far off where there's none.)
+    vec2 uv = (vec2(pixel) + 0.5) / clouds.lowSize.xy;
+    float was = texelFetch(historyDistance, pixel, 0).r;
+    float distance = was < 1e8 ? was : clouds.quality.z;
+    vec3 p = RayAt(uv) * distance + clouds.motion.xyz;
+    vec4 clip = clouds.previousViewProjection * vec4(p, 1.0);
+    vec2 then = clip.xy / max(clip.w, 1e-4) * vec2(0.5, -0.5) + 0.5;
+    bool onScreen = usable && clip.w > 0.0 && all(greaterThanEqual(then, vec2(0.0))) && all(lessThanEqual(then, vec2(1.0)));
+
+    vec4 colour;
+    float start;
+    if (pixel == marched)
+    {
+        colour = imageLoad(freshColor, pixel);
+        start = imageLoad(freshDistance, pixel).r;
+        if (onScreen)
+        {
+            colour = mix(textureLod(historyColor, then, 0.0), colour, n == 1 ? 0.35 : 0.6);
+            start = min(start, textureLod(historyDistance, then, 0.0).r);
+        }
+    }
+    else if (onScreen)
+    {
+        colour = textureLod(historyColor, then, 0.0);
+        start = textureLod(historyDistance, then, 0.0).r;
+    }
+    else
+    {
+        colour = imageLoad(freshColor, marched);
+        start = imageLoad(freshDistance, marched).r;
+    }
+
+    imageStore(outColor, pixel, colour);
+    imageStore(outDistance, pixel, vec4(start));
+}

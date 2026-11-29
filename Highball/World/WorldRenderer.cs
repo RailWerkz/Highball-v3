@@ -69,10 +69,14 @@ public sealed class WorldRenderer : IDisposable
     /// track's.
     private readonly VkPipelineLayout _modelLayout;
 
-    /// The vegetation's: its plants drawn with the models' layout (each level's texture at set 0), its trees' impostors with their
-    /// two atlases at set 0.
+    /// The vegetation's: its plants with their five maps at set 0 (plant_maps.glsl), its trees' impostors with their two atlases, the
+    /// sky, shadows and lamps as the models'; and the plants into the sun's shadows (their maps only, for their cut-outs).
     private readonly Vegetation _vegetation = new();
-    private readonly VkPipelineLayout _impostorLayout;
+
+    /// The sky's clouds: their shadow mapped before the world, marched and laid over it after.
+    private readonly Clouds _clouds = new();
+    private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
+    private readonly VkPipeline _plantShadows;
     private VkPipeline _plants, _impostors;
     private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _terrainWire, _trackWire, _tiesWire;
 
@@ -117,7 +121,17 @@ public sealed class WorldRenderer : IDisposable
             LocalLights.SetLayout);
         _trackLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(TrackTextures.Count), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _modelLayout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        _plantLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(5), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _impostorLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(2), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        _plantShadowLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(5));
+        using (var plantVert = Shader.Load("plant.vert"))
+        using (var shadowFrag = Shader.Load("shadow_plant.frag"))
+            _plantShadows = Pipelines.Create(new PipelineDesc
+            {
+                Vertex = plantVert, Fragment = shadowFrag, Layout = _plantShadowLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
+                InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None, DepthOnly = true,
+                DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
+            });
         _shadows.ModelsVersion = () => Signals.Version;
         CreateWorldPipelines();
     }
@@ -190,7 +204,7 @@ public sealed class WorldRenderer : IDisposable
         using var plantFrag = Shader.Load("plant.frag");
         _plants = Pipelines.Create(new PipelineDesc
         {
-            Vertex = plantVert, Fragment = plantFrag, Layout = _modelLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
+            Vertex = plantVert, Fragment = plantFrag, Layout = _plantLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
             InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None,
         });
         using var impostorVert = Shader.Load("impostor.vert");
@@ -262,10 +276,23 @@ public sealed class WorldRenderer : IDisposable
         var sun = new float4(Sun, 0f);
 
         UpdateGroundLight(terrain.Source, camera);
+        Sky.UseSolarTextures(RailWerkz.Core.Settings.Settings.Current.SolarTextures);
         _horizon.Update(terrain.Source, terrain.Source.GroundVersion, camera.X, camera.Z);
+        var cloudSpan = GpuTimers.Begin(cmd, "Cloud shadows");
+        _clouds.Prepare(cmd, camera, aspect, terrain.Source, Sky);
+        GpuTimers.End(cmd, cloudSpan);
+        _shadows.UseCloudShadow(_clouds.ShadowMap, _clouds.ShadowArea);
+        _post.SunVeil = _clouds.SunVeil;
         _shadows.UseHorizon(_horizon);
+        // (The plants round the camera kept, and those in view (and near) gathered for drawing and for the shadows: copies, so before
+        // anything's drawn.)
+        var span = GpuTimers.Begin(cmd, "Vegetation gathering");
+        _vegetation.Update(cmd, terrain.Source, camera, aspect);
+        GpuTimers.End(cmd, span);
+
         var (draws, triangles) = (DrawCounts.Draws, DrawCounts.Triangles);
-        var span = GpuTimers.Begin(cmd, "Shadows");
+        _shadows.Plants = (shadowCmd, light, reach) => _vegetation.DrawShadows(shadowCmd, camera, light, reach, _plantShadows, _plantShadowLayout);
+        span = GpuTimers.Begin(cmd, "Shadows");
         _shadows.Models = (shadowCmd, inCascade, push) => Signals.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
@@ -282,10 +309,6 @@ public sealed class WorldRenderer : IDisposable
         _cover.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z));
         GpuTimers.End(cmd, span);
 
-        // (The plants round the camera kept, and those in view gathered for drawing: copies, so before the frame's drawing starts.)
-        span = GpuTimers.Begin(cmd, "Vegetation gathering");
-        _vegetation.Update(cmd, terrain.Source, camera, aspect);
-        GpuTimers.End(cmd, span);
         _motion.BeginFrame(cmd, _target);
         _target.Begin(cmd, new float4(0f, 0f, 0f, 1f));
 
@@ -375,7 +398,7 @@ public sealed class WorldRenderer : IDisposable
 
             // (The plants, with the sky, shadows and lamps bound for each of their layouts.)
             span = GpuTimers.Begin(cmd, "Vegetation");
-            _vegetation.Draw(cmd, camera, camera.JitteredViewProjection(aspect), Sun, _plants, _modelLayout, _impostors, _impostorLayout, layout =>
+            _vegetation.Draw(cmd, camera, camera.JitteredViewProjection(aspect), Sun, _plants, _plantLayout, _impostors, _impostorLayout, layout =>
             {
                 Sky.Bind(cmd, layout);
                 _shadows.Bind(cmd, layout);
@@ -422,6 +445,18 @@ public sealed class WorldRenderer : IDisposable
 
         _target.End(cmd);
         ViewDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
+
+        // (The clouds marched against the world's depth, then laid over its picture.)
+        span = GpuTimers.Begin(cmd, "Clouds");
+        _clouds.March(cmd, camera, aspect, _target);
+        if (_clouds.Active)
+        {
+            _target.BeginBlend(cmd);
+            _clouds.Composite(cmd, camera, aspect, Sky);
+            _target.EndOverlay(cmd);
+        }
+
+        GpuTimers.End(cmd, span);
         span = GpuTimers.Begin(cmd, "Post-processing");
         _motion.Record(cmd);
         _post.Draw(cmd, _target, output, _motion.Image!, camera, aspect, Sky);
@@ -474,8 +509,11 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(default, _terrainLayout);
         Pipelines.Destroy(default, _trackLayout);
         Pipelines.Destroy(default, _modelLayout);
+        Pipelines.Destroy(default, _plantLayout);
         Pipelines.Destroy(default, _impostorLayout);
+        Pipelines.Destroy(_plantShadows, _plantShadowLayout);
         _vegetation.Dispose();
+        _clouds.Dispose();
         Track.Dispose();
         Objects.Dispose();
         Signals.Dispose();

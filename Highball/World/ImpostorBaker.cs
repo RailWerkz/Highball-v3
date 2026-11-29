@@ -25,8 +25,9 @@ public sealed unsafe class ImpostorBaker : IDisposable
     private const int Drawn = Frames * FrameSize * Super;
     private const int Size = Frames * FrameSize;
 
-    /// A piece of the tree: its mesh, its texture, and whether it's cut out by its map's alpha (leaves) or solid (bark).
-    public readonly record struct Part(Mesh Mesh, TextureBinding Texture, bool Cutout);
+    /// A piece of the tree: its mesh, its textures (colour, cut-out), whether it's cut out (leaves) or solid (bark), and whether its
+    /// cut-out's a map of its own (else its colour map's alpha).
+    public readonly record struct Part(Mesh Mesh, TextureBinding Texture, bool Cutout, bool OwnCutout = false);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Push
@@ -46,7 +47,7 @@ public sealed unsafe class ImpostorBaker : IDisposable
 
     public ImpostorBaker()
     {
-        _layout = Pipelines.Layout(Marshal.SizeOf<Push>(), TextureBinding.SetLayout);
+        _layout = Pipelines.Layout(Marshal.SizeOf<Push>(), TextureBinding.SetLayoutFor(5));
         using var vert = Shader.Load("impostor_bake.vert");
         using var frag = Shader.Load("impostor_bake.frag");
         PipelineDesc Desc(VkFormat format) => new()
@@ -157,7 +158,7 @@ public sealed unsafe class ImpostorBaker : IDisposable
                         var push = new Push
                         {
                             Right = new float4(right, 0f), Up = new float4(up, 0f), View = new float4(toward, radius), Centre = new float4(centre, normal ? 1f : 0f),
-                            Cut = new float4(part.Cutout ? 1f : 0f, 0f, 0f, 0f),
+                            Cut = new float4(part.Cutout ? 1f : 0f, part.OwnCutout ? 1f : 0f, 0f, 0f),
                         };
                         cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
                         part.Mesh.Draw(cmd);

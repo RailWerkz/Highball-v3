@@ -29,7 +29,7 @@ public struct PlantInstance
 }
 
 /// What grows on the route: grass and flowers close to, bushes further, trees out to the horizon (Content/Meshes/Vegetation, their
-/// textures in its Textures/1K or Textures/2K, as the Vegetation textures setting asks: a texture missing at 2K is read at 1K; made by
+/// textures in its Textures/1K or Textures/2K, as the Plant textures setting asks: a texture missing at 2K is read at 1K; made by
 /// Tools/Vegetation/import_vegetation.py). When the setting changes, the plants' models and textures are loaded again and the trees'
 /// impostors baked again; the cells stand as they are. Grown in cells round the camera (grass in 32 m cells,
 /// bushes and trees in 128 m ones), each on a worker from its tile's land cover (WorldCover's 8 m classes), what's painted over it in
@@ -48,7 +48,11 @@ public sealed class Vegetation : IDisposable
 
     /// A plant: its model's name, what it is, whether it's a conifer, how often it's picked of its group, how big it's drawn, and
     /// whether it keeps its own colours (a flower) rather than the ground's.
-    private sealed record Species(string Name, Group Group, bool Conifer, float Share, float Scale = 1f, bool Flower = false);
+    private sealed record Species(string Name, Group Group, bool Conifer, float Share, float Scale = 1f, bool Flower = false)
+    {
+        /// Whether it's one of KSA's (its colour maps' detail is round the ground's colour, so its tint's the ground's).
+        public bool Ksa => Name.StartsWith("ksa_", StringComparison.Ordinal);
+    }
 
     private static readonly Species[] All =
     [
@@ -57,14 +61,16 @@ public sealed class Vegetation : IDisposable
         new("flowers_orange_purple", Group.Grass, false, 22f, 0.6f, true), new("flowers_grass", Group.Grass, false, 55f, 0.6f, true),
         new("flowers_yellow", Group.Grass, false, 22f, 0.6f, true),
 
-        new("holly", Group.Bush, false, 4f), new("raspberry", Group.Bush, false, 4f), new("deciduous_shrub", Group.Bush, false, 4f),
-        new("coniferous_shrub", Group.Bush, true, 3f), new("coniferous_sapling", Group.Bush, true, 3f),
-        new("deciduous_sapling", Group.Bush, false, 2f), new("deciduous_sapling_2", Group.Bush, false, 2f),
+        // (The KSA saplings and seedlings in the bushes' place: three about 4 m, three about 1.5 m.)
+        new("ksa_tree_10", Group.Bush, false, 3f), new("ksa_tree_11", Group.Bush, false, 3f), new("ksa_tree_12", Group.Bush, false, 3f),
+        new("ksa_tree_13", Group.Bush, false, 2f), new("ksa_tree_14", Group.Bush, false, 2f), new("ksa_tree_15", Group.Bush, false, 2f),
 
-        new("oak", Group.Tree, false, 6f), new("maple", Group.Tree, false, 6f), new("pine", Group.Tree, true, 5f), new("ash", Group.Tree, false, 5f),
-        new("birch", Group.Tree, false, 5f), new("tall_birch", Group.Tree, false, 4f), new("common_birch", Group.Tree, false, 4f),
-        new("fir", Group.Tree, true, 4f), new("deciduous", Group.Tree, false, 3f), new("apple", Group.Tree, false, 3f),
-        new("cherry", Group.Tree, false, 3f), new("noble_fir", Group.Tree, true, 3f),
+        // (The KSA trees, for comparing (Tools/Vegetation/import_vegetation.py ksa): three tall, six middling. The forest pack's are
+        // oak, maple, pine (a conifer), ash, birch, tall_birch, common_birch, fir (a conifer), deciduous, apple, cherry and noble_fir
+        // (a conifer), 6, 6, 5, 5, 5, 4, 4, 4, 3, 3, 3 and 3.)
+        new("ksa_tree_1", Group.Tree, false, 5f), new("ksa_tree_2", Group.Tree, false, 5f), new("ksa_tree_3", Group.Tree, false, 5f),
+        new("ksa_tree_4", Group.Tree, false, 4f), new("ksa_tree_5", Group.Tree, false, 4f), new("ksa_tree_6", Group.Tree, false, 4f),
+        new("ksa_tree_7", Group.Tree, false, 4f), new("ksa_tree_8", Group.Tree, false, 4f), new("ksa_tree_9", Group.Tree, false, 4f),
     ];
 
     /// How far each group's seen (metres): it thins out to nothing by then.
@@ -73,6 +79,15 @@ public sealed class Vegetation : IDisposable
     /// Where a plant's detail changes (metres from the camera, each instance's own up to a tenth either way): a grass's every blade to
     /// half of them, then a quarter; a bush's or tree's full bark to its reduced bark; a tree to its impostor.
     private const float GrassHalf = 10f, GrassQuarter = 35f, BarkReduced = 55f, TreeImpostor = 300f;
+
+    /// Where a bush with far cards of its own (KSA's) changes to them (metres; a tree's at TreeImpostor).
+    private const float BushCards = 150f;
+
+    /// How much KSA's leaves' normals lean up: hardly (theirs already face out of the crown; above 0.1, so they're leaves, not bark).
+    private const float KsaLeafLean = 0.12f;
+
+    /// How near the camera plants are gathered whether or not they're in view, for the shadows they cast into it (metres).
+    private const float ShadowNear = 120f;
 
     /// How much a plant's normals lean up: a grass's nearly all the way (lit as the ground it grows from), its leaves' a little (their
     /// cards already face out of the crown; an impostor's as its leaves'); its bark's not at all (a solid thing, under 0.1).
@@ -107,6 +122,8 @@ public sealed class Vegetation : IDisposable
         public required float To { get; init; }
         public required float Lean { get; init; }
         public bool Impostor { get; init; }
+        /// Whether its cut-out's a map of its own (its texture's second; else its colour map's alpha).
+        public bool OwnCutout { get; init; }
         /// An impostor's sphere's centre's height and radius, at a size of 1.
         public float Centre { get; init; }
         public float Radius { get; init; }
@@ -135,17 +152,17 @@ public sealed class Vegetation : IDisposable
     private readonly List<Level> _levels = [];
     private readonly List<Mesh> _meshes = [];
     private readonly List<Texture2D> _images = [];
-    private readonly Dictionary<string, TextureBinding> _textures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PlantTexture> _textures = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<TextureBinding> _bindings = [];
     private readonly bool[] _present = new bool[All.Length];
     private readonly float[] _heights = new float[All.Length];
     private bool _loaded;
 
-    /// The sizes the Vegetation textures setting offers, and the size loaded.
+    /// The sizes the Plant textures setting offers, and the size loaded.
     public static readonly int[] TextureSizes = [1024, 2048];
     private int _textureSize;
-    private static int WantedSize => TextureSizes.Contains(RailWerkz.Core.Settings.Settings.Current.VegetationTextures)
-        ? RailWerkz.Core.Settings.Settings.Current.VegetationTextures
+    private static int WantedSize => TextureSizes.Contains(RailWerkz.Core.Settings.Settings.Current.PlantTextures)
+        ? RailWerkz.Core.Settings.Settings.Current.PlantTextures
         : TextureSizes[0];
 
     private readonly Dictionary<CellKey, Cell> _cells = [];
@@ -198,7 +215,7 @@ public sealed class Vegetation : IDisposable
                 continue;
             }
 
-            (Mesh Mesh, TextureBinding Texture)? Part(string name) =>
+            (Mesh Mesh, PlantTexture Texture)? Part(string name) =>
                 parts.TryGetValue(name, out var part) && part.Shape.Indices.Length > 0 ? (Own(MeshOf(part.Shape)), TextureOf(part.Texture)) : null;
 
             _heights[s] = parts.Values.SelectMany(p => p.Shape.Positions).Select(p => p.Y).DefaultIfEmpty(1f).Max();
@@ -206,7 +223,10 @@ public sealed class Vegetation : IDisposable
             {
                 foreach (var (name, from, to) in new[] { ("Lod0", 0f, GrassHalf), ("Lod1", GrassHalf, GrassQuarter), ("Lod2", GrassQuarter, float.PositiveInfinity) })
                     if (Part(name) is { } lod)
-                        _levels.Add(new Level { Species = s, Mesh = lod.Mesh, Texture = lod.Texture, From = from, To = to, Lean = GrassLean });
+                        _levels.Add(new Level
+                        {
+                            Species = s, Mesh = lod.Mesh, Texture = lod.Texture.Binding, OwnCutout = lod.Texture.OwnCutout, From = from, To = to, Lean = GrassLean,
+                        });
                 _present[s] = true;
                 continue;
             }
@@ -219,12 +239,31 @@ public sealed class Vegetation : IDisposable
 
             var ((bark, barkTexture), (leaves, leafTexture)) = (trunk, crown);
 
+            // (Its reduced bark, and its reduced leaves where it has them, past BarkReduced; past those, its far cards where it has them
+            // (KSA's), else a tree's impostor.)
             var reduced = Part("BarkReduced")?.Mesh ?? bark;
-            var far = species.Group == Group.Tree ? TreeImpostor : float.PositiveInfinity;
-            _levels.Add(new Level { Species = s, Mesh = bark, Texture = barkTexture, From = 0f, To = BarkReduced, Lean = 0f });
-            _levels.Add(new Level { Species = s, Mesh = reduced, Texture = barkTexture, From = BarkReduced, To = far, Lean = 0f });
-            _levels.Add(new Level { Species = s, Mesh = leaves, Texture = leafTexture, From = 0f, To = far, Lean = LeafLean });
+            var fewerLeaves = Part("LeavesReduced")?.Mesh;
+            var cards = Part("Cards");
+            var far = cards is not null ? species.Group == Group.Tree ? TreeImpostor : BushCards : species.Group == Group.Tree ? TreeImpostor : float.PositiveInfinity;
+            var leafLean = leafTexture.OwnCutout ? KsaLeafLean : LeafLean;
+            _levels.Add(new Level { Species = s, Mesh = bark, Texture = barkTexture.Binding, OwnCutout = barkTexture.OwnCutout, From = 0f, To = BarkReduced, Lean = 0f });
+            _levels.Add(new Level { Species = s, Mesh = reduced, Texture = barkTexture.Binding, OwnCutout = barkTexture.OwnCutout, From = BarkReduced, To = far, Lean = 0f });
+            _levels.Add(new Level
+            {
+                Species = s, Mesh = leaves, Texture = leafTexture.Binding, OwnCutout = leafTexture.OwnCutout, From = 0f, To = fewerLeaves is null ? far : BarkReduced, Lean = leafLean,
+            });
+            if (fewerLeaves is not null)
+                _levels.Add(new Level { Species = s, Mesh = fewerLeaves, Texture = leafTexture.Binding, OwnCutout = leafTexture.OwnCutout, From = BarkReduced, To = far, Lean = leafLean });
             _present[s] = true;
+            if (cards is { } flat)
+            {
+                _levels.Add(new Level
+                {
+                    Species = s, Mesh = flat.Mesh, Texture = flat.Texture.Binding, OwnCutout = flat.Texture.OwnCutout, From = far, To = float.PositiveInfinity, Lean = leafLean,
+                });
+                continue;
+            }
+
             if (species.Group != Group.Tree)
                 continue;
 
@@ -233,7 +272,8 @@ public sealed class Vegetation : IDisposable
             var (low, high) = (corners.Min(p => p.Y), corners.Max(p => p.Y));
             var centre = (low + high) * 0.5f;
             var radius = corners.Max(p => MathF.Sqrt(p.X * p.X + (p.Y - centre) * (p.Y - centre) + p.Z * p.Z)) * 1.02f;
-            var (color, normal) = baker.Bake([new(bark, barkTexture, false), new(leaves, leafTexture, true)], new float3(0f, centre, 0f), radius, species.Name);
+            var (color, normal) = baker.Bake([new(bark, barkTexture.Binding, false, barkTexture.OwnCutout), new(leaves, leafTexture.Binding, true, leafTexture.OwnCutout)],
+                new float3(0f, centre, 0f), radius, species.Name);
             _images.Add(color);
             _images.Add(normal);
             var atlases = new TextureBinding(color, normal);
@@ -261,29 +301,63 @@ public sealed class Vegetation : IDisposable
         return Mesh.Create<PlantVertex>(vertices, PlantVertex.Layout, shape.Indices);
     }
 
-    /// A texture's binding (white where there's none, or it won't load), made the first time it's wanted.
-    private TextureBinding TextureOf(string name)
+    /// A plant's part's maps as they're bound (plant_maps.glsl: colour, cut-out, normal, occlusion-roughness-metalness, thickness),
+    /// and whether they're KSA's (read as its clutter's are).
+    private sealed record PlantTexture(TextureBinding Binding, bool OwnCutout);
+
+    /// The maps a part goes without: a flat normal, no occlusion, roughness 0.85 and no metal, and nothing thick (all light through).
+    private Texture2D? _flatNormal, _plainSurface, _thin;
+
+    /// A texture's binding, made the first time it's wanted: a PNG (its cut-out in its alpha) from Textures at the size the setting
+    /// asks for, the other maps plain; or, named ksa/<name>, the KSA trees' block-compressed maps from Textures/KSA: <name>_Diffuse
+    /// (read linear: plant_maps.glsl decodes it), _Opacity, _Normal, _Pbr and _Thickness, those it has (solid, flat, plain or thin
+    /// where it hasn't: their colour maps' alpha isn't a cut-out). White where there's no colour map, or it won't load.
+    private PlantTexture TextureOf(string name)
     {
         if (_textures.TryGetValue(name, out var known))
             return known;
-        Texture2D image;
-        var path = ContentPath.Get($"Meshes/Vegetation/Textures/{GroundTextures.SizeName(_textureSize)}/{name}");
-        if (!File.Exists(path))
-            path = ContentPath.Get($"Meshes/Vegetation/Textures/{GroundTextures.SizeName(TextureSizes[0])}/{name}");
-        try
+        Texture2D Load(Func<Texture2D> load)
         {
-            image = name.Length > 0 && File.Exists(path) ? Texture2D.LoadFile(path, true, true, srgb: true) : Texture2D.Solid(new byte4(255, 255, 255, 255));
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException)
-        {
-            Log.Warn($"Vegetation: {name}: {e.Message}");
-            image = Texture2D.Solid(new byte4(255, 255, 255, 255));
+            Texture2D image;
+            try
+            {
+                image = load();
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException)
+            {
+                Log.Warn($"Vegetation: {name}: {e.Message}");
+                image = Texture2D.Solid(new byte4(255, 255, 255, 255));
+            }
+
+            _images.Add(image);
+            return image;
         }
 
-        _images.Add(image);
-        var binding = new TextureBinding(image);
+        var flatNormal = _flatNormal ??= Load(() => Texture2D.Solid(new byte4(128, 128, 255, 255)));
+        var plainSurface = _plainSurface ??= Load(() => Texture2D.Solid(new byte4(255, 217, 0, 255)));
+        var thin = _thin ??= Load(() => Texture2D.Solid(new byte4(0, 0, 0, 255)));
+        TextureBinding binding;
+        var ownCutout = false;
+        if (name.StartsWith("ksa/", StringComparison.Ordinal))
+        {
+            string Map(string kind) => ContentPath.Get($"Meshes/Vegetation/Textures/KSA/{name[4..]}_{kind}.ktx2");
+            Texture2D Or(string kind, bool srgb, Texture2D otherwise) => File.Exists(Map(kind)) ? Load(() => Texture2D.LoadKtx2File(Map(kind), srgb)) : otherwise;
+            var white = Load(() => Texture2D.Solid(new byte4(255, 255, 255, 255)));
+            ownCutout = true;
+            binding = new TextureBinding(Or("Diffuse", false, white), Or("Opacity", false, white), Or("Normal", false, flatNormal), Or("Pbr", false, plainSurface),
+                Or("Thickness", false, thin));
+        }
+        else
+        {
+            var path = ContentPath.Get($"Meshes/Vegetation/Textures/{GroundTextures.SizeName(_textureSize)}/{name}");
+            if (!File.Exists(path))
+                path = ContentPath.Get($"Meshes/Vegetation/Textures/{GroundTextures.SizeName(TextureSizes[0])}/{name}");
+            var image = Load(() => name.Length > 0 && File.Exists(path) ? Texture2D.LoadFile(path, true, true, srgb: true) : Texture2D.Solid(new byte4(255, 255, 255, 255)));
+            binding = new TextureBinding(image, image, flatNormal, plainSurface, thin);
+        }
+
         _bindings.Add(binding);
-        return _textures[name] = binding;
+        return _textures[name] = new PlantTexture(binding, ownCutout);
     }
 
     // --- Keeping the cells round the camera. ---
@@ -481,10 +555,11 @@ public sealed class Vegetation : IDisposable
             var hi = lo + new float3(key.Size, grown.High - grown.Low, key.Size);
             var centre = (lo + hi) * 0.5f;
             var half = (hi - lo) * 0.5f;
-            if (!view.Sees(centre, MathF.Sqrt(half.X * half.X + half.Y * half.Y + half.Z * half.Z)))
-                continue;
             var d = new float3(MathF.Max(0f, MathF.Max(lo.X, -hi.X)), MathF.Max(0f, MathF.Max(lo.Y, -hi.Y)), MathF.Max(0f, MathF.Max(lo.Z, -hi.Z)));
             var near = MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
+            // (Near the camera, out of view too: what's behind or beside it casts shadows into it.)
+            if (near > ShadowNear && !view.Sees(centre, MathF.Sqrt(half.X * half.X + half.Y * half.Y + half.Z * half.Z)))
+                continue;
             var f = new float3(MathF.Max(MathF.Abs(lo.X), MathF.Abs(hi.X)), MathF.Max(MathF.Abs(lo.Y), MathF.Abs(hi.Y)), MathF.Max(MathF.Abs(lo.Z), MathF.Abs(hi.Z)));
             var far = MathF.Sqrt(f.X * f.X + f.Y * f.Y + f.Z * f.Z);
             foreach (var level in _levels)
@@ -579,11 +654,40 @@ public sealed class Vegetation : IDisposable
 
                 level.Texture.Bind(cmd, layout);
                 push.Band = new float4(level.From, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, ReachOf(All[level.Species].Group), level.Lean);
+                // (An impostor's sphere in CameraLow.w and Sun.w; a model's whether its cut-out's a map of its own in Sun.w.)
                 push.CameraLow.W = level.Centre;
-                push.Sun.W = level.Radius;
+                push.Sun.W = level.Impostor ? level.Radius : level.OwnCutout ? 1f : 0f;
                 cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
                 level.Mesh.DrawInstances(cmd, _gathered, (long)level.First * stride, level.Count);
             }
+        }
+    }
+
+    /// Draws what Update gathered into a sun shadow cascade (light: its matrix, for places relative to the camera), with plant.vert and
+    /// shadow_plant.frag: every model's level that begins within the cascade's reach (not impostors: their trees' cards or models
+    /// cast instead, as far as they're drawn).
+    public void DrawShadows(CommandBuffer cmd, Camera camera, float4x4 light, float reach, VkPipeline pipeline, VkPipelineLayout layout)
+    {
+        if (_gathered.IsNull() || _levels.All(l => l.Count == 0))
+            return;
+        var (hx, hy, hz) = ((float)camera.X, (float)camera.Y, (float)camera.Z);
+        var push = new Push
+        {
+            ViewProjection = light,
+            Camera = new float4(hx, hy, hz, _frame % 4096 * 0.618034f % 1f),
+            CameraLow = new float4((float)(camera.X - hx), (float)(camera.Y - hy), (float)(camera.Z - hz), 0f),
+        };
+        var stride = Marshal.SizeOf<PlantInstance>();
+        cmd.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
+        foreach (var level in _levels)
+        {
+            if (level.Impostor || level.Count == 0 || level.From > reach)
+                continue;
+            level.Texture.Bind(cmd, layout);
+            push.Band = new float4(level.From, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, ReachOf(All[level.Species].Group), level.Lean);
+            push.Sun = new float4(0f, 1f, 0f, level.OwnCutout ? 1f : 0f);
+            cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
+            level.Mesh.DrawInstances(cmd, _gathered, (long)level.First * stride, level.Count);
         }
     }
 
@@ -616,14 +720,14 @@ public sealed class Vegetation : IDisposable
                 var (grass, bush, tree) = ground.Growth(sx, sz);
                 foreach (var group in key.Grass ? [Group.Grass] : (ReadOnlySpan<Group>)[Group.Bush, Group.Tree])
                 {
-                    var density = group switch { Group.Grass => grass * GrassPatch(rx, rz), Group.Bush => bush, _ => tree };
+                    var density = group switch { Group.Grass => grass * GrassPatch(rx, rz), Group.Bush => bush * Clustered(rx, rz, 22), _ => tree * Clustered(rx, rz, 21) };
                     var expected = density * Cover * Cover;
                     var count = (int)expected + (rng.Next() < expected - (int)expected ? 1 : 0);
                     for (var n = 0; n < count; n++)
                     {
                         var (px, pz) = (sx + rng.Next() * Cover, sz + rng.Next() * Cover);
                         var conifer = rng.Next() < conifers;
-                        var s = Pick(group, conifer, rng.Next(), present);
+                        var s = Pick(group, conifer, rng.Next(), present, px + tileX, pz + tileZ);
                         if (s < 0)
                             continue;
                         var size = group switch
@@ -639,7 +743,8 @@ public sealed class Vegetation : IDisposable
                         var random = rng.Next();
                         var brightness = 0.85f + 0.25f * rng.Next();
                         var warmth = rng.Next() * 2f - 1f;
-                        var tint = group == Group.Grass && !All[s].Flower ? ground.GrassTint(px, pz) * brightness : new float3(brightness);
+                        var tint = All[s].Ksa ? ground.Albedo(px, pz) * brightness
+                            : group == Group.Grass && !All[s].Flower ? ground.GrassTint(px, pz) * brightness : new float3(brightness);
                         tint = new float3(tint.X * (1f + warmth * 0.05f), tint.Y, tint.Z * (1f - warmth * 0.08f));
                         bySpecies[s].Add(new PlantInstance
                         {
@@ -664,22 +769,31 @@ public sealed class Vegetation : IDisposable
         return ([.. instances], first, counts, low <= high ? low : 0f, low <= high ? high : 0f);
     }
 
-    /// A species of a group (a conifer, or not, where the group has both), picked by their shares; -1 if none's loaded.
-    private static int Pick(Group group, bool conifer, float random, bool[] present)
+    /// A species of a group (a conifer, or not, where the group has both), picked by their shares; -1 if none's loaded. Bushes and
+    /// trees in clumps of their own kind, as KSA's clutter's object types fall: each species' share made more or less where it stands
+    /// (x, z) by a noise of its own, over about Clump metres.
+    private static int Pick(Group group, bool conifer, float random, bool[] present, double x, double z)
     {
         bool Fits(int s) => present[s] && All[s].Group == group && (group == Group.Grass || All[s].Conifer == conifer);
+        float Share(int s) => group == Group.Grass ? All[s].Share : All[s].Share * (0.15f + 1.7f * ValueNoise(x / Clump, z / Clump, 100 + s));
         var total = 0f;
         for (var s = 0; s < All.Length; s++)
             if (Fits(s))
-                total += All[s].Share;
+                total += Share(s);
         if (total <= 0f)
-            return conifer && group != Group.Grass ? Pick(group, false, random, present) : -1;
+            return conifer && group != Group.Grass ? Pick(group, false, random, present, x, z) : -1;
         var at = random * total;
         for (var s = 0; s < All.Length; s++)
-            if (Fits(s) && (at -= All[s].Share) <= 0f)
+            if (Fits(s) && (at -= Share(s)) <= 0f)
                 return s;
         return -1;
     }
+
+    /// How far across a clump of one species of bush or tree is, about (metres).
+    private const double Clump = 70.0;
+
+    /// Bushes and trees grown in clusters (as KSA's are: its distribution's clusters), thicker and thinner over about 45 m.
+    private static float Clustered(long x, long z, int salt) => 0.35f + 1.3f * ValueNoise(x / 45.0, z / 45.0, salt);
 
     /// How much of a wood is conifers here (0 to 1): stands of each, a few hundred metres across.
     private static float ConiferShare(long x, long z)
@@ -852,6 +966,16 @@ public sealed class Vegetation : IDisposable
             return (cz * TerrainSource.SplatCells + cx) * 2;
         }
 
+        /// The ground's colour here (linear albedo): its land cover's, as the splat has it (grassland's where there's none yet).
+        public float3 Albedo(double x, double z)
+        {
+            if (_splat is not { } splat)
+                return new float3(0.078f, 0.100f, 0.044f);
+            var word = splat[SplatIndex((int)x, (int)z)];
+            float Channel(int k) => MathF.Pow(((word >> (k * 8)) & 0xFF) / 255f, 2f);
+            return new float3(Channel(0), Channel(1), Channel(2));
+        }
+
         /// A grass's tint: the ground's colour here over grassland's own, so it's drier on farmland and lusher in the woods, within
         /// reason.
         public float3 GrassTint(double x, double z)
@@ -883,6 +1007,7 @@ public sealed class Vegetation : IDisposable
         _textures.Clear();
         _levels.Clear();
         Array.Clear(_present);
+        (_flatNormal, _plainSurface, _thin) = (null, null, null);
         _loaded = false;
     }
 

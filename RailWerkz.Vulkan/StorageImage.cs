@@ -51,6 +51,32 @@ public sealed unsafe class StorageImage : IDisposable
             VkPipelineStageFlags.TopOfPipeBit, VkPipelineStageFlags.ComputeShaderBit, VkAccessFlags.None, VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit));
     }
 
+    /// Each level below the first made from the one above, by halving (a blit, the image staying in the general layout); the levels then
+    /// readable by compute and fragment shaders. With the commands being recorded, after the first level's written.
+    public void GenerateMips(CommandBuffer cmd)
+    {
+        var (w, h, d) = (Width, Height, Depth);
+        for (var level = 1; level < MipLevels; level++)
+        {
+            var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit | VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.TransferReadBit };
+            cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [written], [], []);
+            var (nw, nh, nd) = (Math.Max(1, w / 2), Math.Max(1, h / 2), Math.Max(1, d / 2));
+            var blit = new VkImageBlit
+            {
+                SrcSubresource = new VkImageSubresourceLayers { AspectMask = VkImageAspectFlags.ColorBit, MipLevel = level - 1, LayerCount = 1 },
+                DstSubresource = new VkImageSubresourceLayers { AspectMask = VkImageAspectFlags.ColorBit, MipLevel = level, LayerCount = 1 },
+            };
+            blit.SrcOffsets[1] = new VkOffset3D { X = w, Y = h, Z = d };
+            blit.DstOffsets[1] = new VkOffset3D { X = nw, Y = nh, Z = nd };
+            cmd.BlitImage(_image.VkImage, VkImageLayout.General, _image.VkImage, VkImageLayout.General, [blit], VkFilter.Linear);
+            (w, h, d) = (nw, nh, nd);
+        }
+
+        var done = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit | VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit | VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.FragmentShaderBit,
+            VkDependencyFlags.None, [done], [], []);
+    }
+
     public void Dispose()
     {
         var (image, view, sampler) = (_image, _view, Sampler);

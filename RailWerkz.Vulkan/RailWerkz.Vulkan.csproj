@@ -11,5 +11,6 @@
         <PackageReference Include="Ahwoo.Brutal.Vulkan.Abstractions" />
         <PackageReference Include="Ahwoo.Brutal.Vulkan.Vma" />
         <PackageReference Include="Ahwoo.Brutal.Stb" />
+        <PackageReference Include="ZstdSharp.Port" />
     </ItemGroup>
 </Project>

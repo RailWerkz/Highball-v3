@@ -293,6 +293,9 @@ public sealed unsafe class PostProcess : IDisposable
     }
 
     /// Outside any render pass, with the world finished. motion: how what moves moved (MotionVectors).
+    /// How much of the sun's glare and rays get through the sky's cloud (Clouds.SunVeil).
+    public float SunVeil { get; set; } = 1f;
+
     public void Draw(CommandBuffer cmd, RenderTarget target, int2 output, StorageImage motion, Camera camera, float aspect, Sky sky)
     {
         Resize(target, output, motion);
@@ -325,7 +328,7 @@ public sealed unsafe class PostProcess : IDisposable
                 s.TemporalAA && _historyValid ? 1f : 0f),
             Sun = new float4(sun, inFront),
             SunUv = new float4(sunUv.X, sunUv.Y, aspect, Time.RealDelta),
-            SunColor = new float4(sky.SunColor, rays),
+            SunColor = new float4(sky.SunColor, rays * SunVeil),
             Grade = new float4(1f + warmth, 1f, 1f - warmth, grade.Saturation),
             Look = new float4(grade.Contrast, s.Bloom ? 0.05f : 0f, Exposure, MeasureExposure ? 1f : 0f),
             Jitter = new float4(camera.Jitter.X, camera.Jitter.Y, target.Size.X / (float)output.X, target.Size.Y / (float)output.Y),

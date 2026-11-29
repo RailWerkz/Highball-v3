@@ -27,9 +27,21 @@ public sealed class SettingsScreen : MenuScreen
         });
         Menu.Add(new MenuItem
         {
-            Label = "Vegetation textures",
-            Value = () => World.GroundTextures.SizeName(PlantSizes[PlantIndex(s.VegetationTextures)]),
-            OnChange = d => s.VegetationTextures = PlantSizes[Math.Clamp(PlantIndex(s.VegetationTextures) + d, 0, PlantSizes.Length - 1)],
+            Label = "Plant textures",
+            Value = () => World.GroundTextures.SizeName(PlantSizes[PlantIndex(s.PlantTextures)]),
+            OnChange = d => s.PlantTextures = PlantSizes[Math.Clamp(PlantIndex(s.PlantTextures) + d, 0, PlantSizes.Length - 1)],
+        });
+        Menu.Add(new MenuItem
+        {
+            Label = "Cloud quality",
+            Value = () => CloudLevels[Math.Clamp(s.CloudQuality, 0, CloudLevels.Length - 1)],
+            OnChange = d => s.CloudQuality = Math.Clamp(s.CloudQuality + d, 0, CloudLevels.Length - 1),
+        });
+        Menu.Add(new MenuItem
+        {
+            Label = "Solar textures",
+            Value = () => World.GroundTextures.SizeName(SolarSizes[SolarIndex(s.SolarTextures)]),
+            OnChange = d => s.SolarTextures = SolarSizes[Math.Clamp(SolarIndex(s.SolarTextures) + d, 0, SolarSizes.Length - 1)],
         });
         // (How much of the picture's size the world's drawn at, temporal anti-aliasing building the rest: WorldRenderer.WorldSize.)
         Menu.Add(new MenuItem
@@ -147,6 +159,10 @@ public sealed class SettingsScreen : MenuScreen
 
     private static int[] PlantSizes => World.Vegetation.TextureSizes;
     private static int PlantIndex(int size) => Array.IndexOf(PlantSizes, size) is var i and >= 0 ? i : 0;
+
+    private static int[] SolarSizes => World.Sky.SolarSizes;
+    private static readonly string[] CloudLevels = ["LOW", "MEDIUM", "HIGH", "ULTRA"];
+    private static int SolarIndex(int size) => Array.IndexOf(SolarSizes, size) is var i and >= 0 ? i : 0;
 
     protected override void Back()
     {

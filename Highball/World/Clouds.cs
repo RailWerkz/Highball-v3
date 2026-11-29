@@ -1,0 +1,541 @@
+using System.Runtime.InteropServices;
+using Brutal;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+using RailWerkz.Core.Time;
+using RailWerkz.Vulkan;
+
+namespace Highball.World;
+
+/// One volume of cloud (as v2's), in metres over the route's ground. Tiles are the noise's size in metres (where clouds are, in x and z;
+/// their shape; their detail), and must all divide Clouds.NoisePeriod (2,520 km) so nothing jumps when the camera's place in the noise
+/// wraps.
+public sealed record CloudShape(float Base, float Top, float Coverage, float Density, float TileX, float TileZ, float ShapeTile, float DetailTile)
+{
+    /// How much of where clouds are comes from honeycomb cells rather than smooth blobs, 0 to 1.
+    public float Cells { get; init; }
+    /// How slowly a cloud thickens from its edge to its middle: small makes cliffs, large makes domes.
+    public float Ramp { get; init; } = 0.3f;
+    /// How deep the billows bite, and how hard the edge they leave.
+    public float Erosion { get; init; } = 0.85f;
+    public float Sharpness { get; init; } = 0.35f;
+    /// How much skylight reaches it: low for a thick layer with more cloud above.
+    public float Ambient { get; init; } = 0.8f;
+    /// How much broad patches of cloud and clear sky show over the single clouds, 0 to 1.
+    public float Banks { get; init; } = 0.3f;
+    /// How far the top leans over the bottom, in metres.
+    public float Shear { get; init; } = 300f;
+    /// Where a cloud's top falls away, as parts of the layer's height: at the edge of a cloud, and how much higher in its middle.
+    public float TopStart { get; init; } = 0.05f;
+    public float TopReach { get; init; } = 0.6f;
+    /// How much of the sun gets into it: a sheet seen from under loses most of it on the way through.
+    public float SunGain { get; init; } = 1f;
+    /// How much of the layer's height its base fades in over: small is a flat base.
+    public float BottomFade { get; init; } = 0.05f;
+    /// How far a place's base can rise above the layer's bottom and its top fall below the layer's top, as parts of the layer's height.
+    public float BaseWobble { get; init; } = 0.1f;
+    public float TopWobble { get; init; } = 0.3f;
+    /// How far the top spreads into an anvil, 0 to 1.
+    public float Anvil { get; init; }
+
+    public static readonly CloudShape Cumulus = new(1100f, 3000f, 0.42f, 0.025f, 9000f, 9000f, 3000f, 700f)
+    {
+        Cells = 0.25f, Ramp = 0.3f, Banks = 0.4f, Ambient = 0.85f, Shear = 250f, TopStart = 0.04f, TopReach = 0.55f, BottomFade = 0.04f, BaseWobble = 0.06f, TopWobble = 0.25f,
+    };
+
+    public static readonly CloudShape Cumulonimbus = new(900f, 11000f, 0.28f, 0.02f, 60000f, 60000f, 8000f, 1800f)
+    {
+        Cells = 0.1f, Ramp = 0.45f, Banks = 0.2f, Ambient = 0.55f, Shear = 1200f, TopStart = 0.15f, TopReach = 0.85f, BottomFade = 0.015f, Anvil = 1f, BaseWobble = 0.02f, TopWobble = 0.15f,
+    };
+
+    public static readonly CloudShape Stratocumulus = new(650f, 1700f, 0.75f, 0.02f, 4000f, 6000f, 1600f, 500f)
+    {
+        Cells = 0.75f, Ramp = 0.25f, Banks = 0.25f, Ambient = 0.6f, Shear = 100f, TopStart = 0.45f, TopReach = 0.5f, BottomFade = 0.1f, BaseWobble = 0.15f, TopWobble = 0.35f,
+    };
+
+    public static readonly CloudShape Stratus = new(200f, 850f, 1.15f, 0.006f, 12000f, 12000f, 6000f, 1500f)
+    {
+        SunGain = 0.3f, Ramp = 0.5f, Banks = 0.2f, Ambient = 0.5f, Erosion = 0.5f, Sharpness = 0.15f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.25f, BaseWobble = 0.3f, TopWobble = 0.4f,
+    };
+
+    public static readonly CloudShape Nimbostratus = new(500f, 4300f, 1.2f, 0.012f, 20000f, 20000f, 5000f, 1200f)
+    {
+        SunGain = 0.5f, Ramp = 0.5f, Banks = 0.25f, Ambient = 0.42f, Erosion = 0.6f, Sharpness = 0.2f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.12f, BaseWobble = 0.2f, TopWobble = 0.45f,
+    };
+
+    public static readonly CloudShape Altostratus = new(2900f, 4600f, 1.2f, 0.0016f, 21000f, 21000f, 8000f, 1800f)
+    {
+        SunGain = 0.35f, Ramp = 0.5f, Banks = 0.3f, Ambient = 0.6f, Erosion = 0.4f, Sharpness = 0.1f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.2f, BaseWobble = 0.25f, TopWobble = 0.4f,
+    };
+
+    public static readonly CloudShape Altocumulus = new(3400f, 4000f, 0.62f, 0.012f, 2400f, 3600f, 1000f, 300f)
+    {
+        Cells = 0.85f, Ramp = 0.2f, Banks = 0.45f, Ambient = 0.85f, Shear = 60f, TopStart = 0.3f, TopReach = 0.6f, BottomFade = 0.12f, BaseWobble = 0.2f, TopWobble = 0.35f,
+    };
+}
+
+/// The thin ice cloud over the volumes, if there's one: cirrus (strands and tufts), cirrostratus (a veil, with a halo round the sun), or
+/// cirrocumulus (tiny flakes in rows).
+public enum HighCloud
+{
+    None = -1,
+    Cirrus = 0,
+    Cirrostratus = 1,
+    Cirrocumulus = 2,
+}
+
+/// One of the skies the Clouds setting offers (v2's cloud types, the ones worth having): up to two volumes, a thin ice cloud over them,
+/// and how far it greys the sky (Overcast, 0 to 1: the light, the shade and the haze; the sun's glare and rays dimmed with it).
+public sealed record CloudPreset(string Id, string Label, CloudShape? Lower = null, CloudShape? Upper = null, HighCloud High = HighCloud.None)
+{
+    public float HighHeight { get; init; } = 9000f;
+    public float HighOpacity { get; init; } = 0.6f;
+    public float Overcast { get; init; }
+
+    /// Ten skies: clear; fair weather (cumulus, cirrus over them); layered (stratocumulus under altostratus); storm (cumulonimbus under
+    /// a cirrostratus veil); and the types alone: cumulus, stratocumulus, altocumulus, nimbostratus (overcast), cumulonimbus (towers to
+    /// 11 km, 36,000 ft) and cirrus.
+    public static readonly CloudPreset[] All =
+    [
+        new("Clear", "Clear"),
+        new("FairWeather", "Fair weather", CloudShape.Cumulus, High: HighCloud.Cirrus) { HighOpacity = 0.45f },
+        new("Layered", "Layered", CloudShape.Stratocumulus, CloudShape.Altostratus) { Overcast = 0.7f },
+        new("Storm", "Storm", CloudShape.Cumulonimbus, High: HighCloud.Cirrostratus) { Overcast = 0.25f, HighOpacity = 0.3f },
+        new("Cumulus", "Cumulus", CloudShape.Cumulus),
+        new("Stratocumulus", "Stratocumulus", CloudShape.Stratocumulus) { Overcast = 0.45f },
+        new("Altocumulus", "Altocumulus", CloudShape.Altocumulus) { Overcast = 0.15f },
+        new("Nimbostratus", "Overcast", CloudShape.Nimbostratus) { Overcast = 1f },
+        new("Cumulonimbus", "Cumulonimbus", CloudShape.Cumulonimbus) { Overcast = 0.2f },
+        new("Cirrus", "Cirrus", High: HighCloud.Cirrus) { HighOpacity = 0.5f },
+    ];
+
+    /// By id, or fair weather for one that isn't known.
+    public static CloudPreset Find(string id) => Array.Find(All, p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)) ?? All[1];
+}
+
+/// Volumetric clouds over the procedural sky, as v2's were shaped and lit (clouds_common.glsl). Before the world's drawn, their shadow on
+/// the ground round the camera is mapped (clouds_shadow.comp; shadows.glsl reads it). After it, they're marched at a share of the
+/// screen's size, one pixel in each n x n block a frame (clouds_march.comp), settled with last frame's where the rest came from
+/// (clouds_resolve.comp), and laid over the world where they start nearer than its surface (cloud_composite.frag). Their noise is made
+/// once, on the GPU, with its mips (clouds_noise.comp).
+///
+/// How fine, by the Cloud quality setting: Low, a quarter the screen's size a side, one pixel in 16 a frame, at most 32 steps through a
+/// layer and 3 toward the sun, out to 70 km; Medium, a quarter, one in 4, 40 and 4, 100 km; High, a half, one in 4, 48 and 5, 140 km;
+/// Ultra, a half, every pixel, 64 and 6, 140 km. What's marched depends only on the screen, never on the route's size.
+public sealed unsafe class Clouds : IDisposable
+{
+    /// The quality levels: share of the screen a side, the march's grid, the most steps through a layer and toward the sun, how far.
+    private static readonly (int Scale, int Grid, int Steps, int LightSteps, float Reach)[] Levels =
+    [
+        (4, 4, 32, 3, 70000f), (4, 2, 40, 4, 100000f), (2, 2, 48, 5, 140000f), (2, 1, 64, 6, 140000f),
+    ];
+
+    /// The camera's place in the noise wraps at this, a whole number of every tile, so nothing jumps when it does.
+    private const double NoisePeriod = 2520000.0;
+
+    /// The noise's side (texels), and the shadow map's side and half its width (metres).
+    private const int NoiseSize = 128, ShadowSide = 256;
+    private const float ShadowHalfWidth = 20000f;
+
+    /// The wind the clouds drift on (metres a second, east; a third as much south).
+    private const double Wind = 7.0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Layer
+    {
+        public float4 Heights, Tiles, Profile, Look, Look2, Relief;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Uniforms
+    {
+        public float4x4 PreviousViewProjection;
+        public float4 Right, Up, Forward, Sun, SunColor, Zenith, Horizon, Offset, Frame, Ground, Motion, High, Quality, LowSize;
+        public Layer Layer0, Layer1;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CompositePush
+    {
+        public float4 Right, Up, Forward, Camera, Sun;
+    }
+
+    private const VkShaderStageFlags Stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit;
+
+    private readonly VkDescriptorSetLayout _setLayout, _noiseSetLayout, _compositeSetLayout;
+    private readonly VkPipelineLayout _layout, _noiseLayout, _compositeLayout;
+    private readonly VkPipeline _march, _resolve, _shadow;
+    private readonly VkPipeline _composite;
+    private readonly BufferEx _uniforms;
+    private readonly StorageImage _noise;
+
+    /// The clouds' shadow on the ground (r: how much light gets through), and where it lies: xy its middle relative to the camera, z
+    /// one over its width, w 1 (shadows.glsl's clouds).
+    public StorageImage ShadowMap { get; }
+    public float4 ShadowArea { get; private set; }
+
+    /// The picture's: what was marched this frame, and the settled history (two, last frame's read and this frame's written).
+    private StorageImage? _freshColor, _freshDistance;
+    private readonly StorageImage?[] _historyColor = new StorageImage?[2], _historyDistance = new StorageImage?[2];
+    private VkDescriptorPool _pool;
+    private readonly VkDescriptorSet[] _sets = new VkDescriptorSet[2], _compositeSets = new VkDescriptorSet[2];
+    private (int2 Size, int Level, int Version) _built = (default, -1, -1);
+    private int _current;
+    private long _frame;
+
+    private CloudPreset _preset = CloudPreset.All[0];
+    private (double X, double Z) _drift, _step;
+    private double? _ground;
+    private float4x4 _previousViewProjection;
+    private (double X, double Y, double Z) _previousCamera;
+    private Uniforms _values;
+
+    /// Whether there are clouds to march and lay over the world this frame.
+    public bool Active => _preset.Lower is not null || _preset.Upper is not null || _preset.High != HighCloud.None;
+
+    /// How much of the sun's glare and rays get through the sky's cloud (1 clear).
+    public float SunVeil => 1f - _preset.Overcast * 0.85f;
+
+    public Clouds()
+    {
+        VkDescriptorSetLayoutBinding Binding(int binding, VkDescriptorType type, VkShaderStageFlags stages) =>
+            new() { Binding = binding, DescriptorType = type, DescriptorCount = 1, StageFlags = stages };
+        const VkDescriptorType sampled = VkDescriptorType.CombinedImageSampler, storage = VkDescriptorType.StorageImage;
+        const VkShaderStageFlags compute = VkShaderStageFlags.ComputeBit;
+
+        // (0 the uniforms; 1 the noise; 3 the world's depth; 4, 5 what's marched; 6, 7 last frame's settled; 8, 9 this frame's; 10 the
+        // shadow map.)
+        var bindings = stackalloc VkDescriptorSetLayoutBinding[10];
+        bindings[0] = Binding(0, VkDescriptorType.UniformBuffer, compute);
+        bindings[1] = Binding(1, sampled, compute);
+        bindings[2] = Binding(3, sampled, compute);
+        bindings[3] = Binding(4, storage, compute);
+        bindings[4] = Binding(5, storage, compute);
+        bindings[5] = Binding(6, sampled, compute);
+        bindings[6] = Binding(7, sampled, compute);
+        bindings[7] = Binding(8, storage, compute);
+        bindings[8] = Binding(9, storage, compute);
+        bindings[9] = Binding(10, storage, compute);
+        var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 10, Bindings = bindings };
+        _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
+
+        var noiseBinding = Binding(0, storage, compute);
+        var noiseInfo = new VkDescriptorSetLayoutCreateInfo { BindingCount = 1, Bindings = &noiseBinding };
+        _noiseSetLayout = Gpu.Device.CreateDescriptorSetLayout(in noiseInfo, Gpu.Device.VkAllocator);
+
+        var compositeBindings = stackalloc VkDescriptorSetLayoutBinding[3];
+        for (var i = 0; i < 3; i++)
+            compositeBindings[i] = Binding(i, sampled, VkShaderStageFlags.FragmentBit);
+        var compositeInfo = new VkDescriptorSetLayoutCreateInfo { BindingCount = 3, Bindings = compositeBindings };
+        _compositeSetLayout = Gpu.Device.CreateDescriptorSetLayout(in compositeInfo, Gpu.Device.VkAllocator);
+
+        _layout = Pipelines.Layout(0, _setLayout);
+        _noiseLayout = Pipelines.Layout(0, _noiseSetLayout);
+        _compositeLayout = Pipelines.Layout(Marshal.SizeOf<CompositePush>(), _compositeSetLayout, Sky.SetLayout);
+
+        using var march = Shader.Load("clouds_march.comp");
+        using var resolve = Shader.Load("clouds_resolve.comp");
+        using var shadow = Shader.Load("clouds_shadow.comp");
+        _march = Pipelines.CreateCompute(march, _layout);
+        _resolve = Pipelines.CreateCompute(resolve, _layout);
+        _shadow = Pipelines.CreateCompute(shadow, _layout);
+        using var fullscreen = Shader.Load("fullscreen.vert");
+        using var frag = Shader.Load("cloud_composite.frag");
+        _composite = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = fullscreen, Fragment = frag, Layout = _compositeLayout, Cull = VkCullModeFlags.None, DepthTest = false, DepthWrite = false, Blend = true,
+            SingleSample = true, DepthFormat = VkFormat.Undefined,
+        });
+
+        _uniforms = Buffers.Create(sizeof(Uniforms), VkBufferUsageFlags.UniformBufferBit | VkBufferUsageFlags.TransferDstBit, MemoryPreference.PreferGpu, "clouds.uniforms");
+        _noise = new StorageImage(NoiseSize, NoiseSize, NoiseSize, VkFormat.R8G8B8A8UNorm, true, true, "clouds.noise");
+        ShadowMap = new StorageImage(ShadowSide, ShadowSide, 1, VkFormat.R16SFloat, false, false, "clouds.shadow");
+        MakeNoise();
+    }
+
+    /// The noise made, and its mips, once (and the shadow map cleared to full light).
+    private void MakeNoise()
+    {
+        var size = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 1 };
+        var poolInfo = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 1, PoolSizes = &size };
+        var pool = Gpu.Device.CreateDescriptorPool(in poolInfo, Gpu.Device.VkAllocator);
+        using var shader = Shader.Load("clouds_noise.comp");
+        var pipeline = Pipelines.CreateCompute(shader, _noiseLayout);
+        var layout = _noiseSetLayout;
+        var allocate = new VkDescriptorSetAllocateInfo { DescriptorPool = pool, DescriptorSetCount = 1, SetLayouts = &layout };
+        var sets = new VkDescriptorSet[1];
+        Gpu.Device.AllocateDescriptorSets(in allocate, sets);
+        var written = new VkDescriptorImageInfo { ImageView = _noise.View, ImageLayout = VkImageLayout.General };
+        Gpu.Device.UpdateDescriptorSets([new VkWriteDescriptorSet { DstSet = sets[0], DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageImage, ImageInfo = &written }], []);
+
+        Gpu.Submit(cmd =>
+        {
+            cmd.BindPipeline(VkPipelineBindPoint.Compute, pipeline);
+            cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _noiseLayout, 0, [sets[0]], []);
+            cmd.Dispatch(NoiseSize / 8, NoiseSize / 8, NoiseSize / 8);
+            _noise.GenerateMips(cmd);
+
+            var clear = new VkClearColorValue();
+            clear.Float32 = new float4(1f, 1f, 1f, 1f);
+            var range = Subresources.Full(VkImageAspectFlags.ColorBit);
+            cmd.ClearColorImage(ShadowMap.VkImage, VkImageLayout.General, &clear, [range]);
+            var done = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
+            cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [done], [], []);
+        });
+        Pipelines.Destroy(pipeline, default);
+        Gpu.Device.DestroyDescriptorPool(pool, Gpu.Device.VkAllocator);
+    }
+
+    /// The picture's images and their sets, for a target this size at this quality (and its depth's view).
+    private void Build(RenderTarget target, int level)
+    {
+        if (_built == (target.Size, level, target.Version))
+            return;
+        Release();
+        _built = (target.Size, level, target.Version);
+        var scale = Levels[level].Scale;
+        var (w, h) = (Math.Max(1, (target.Size.X + scale - 1) / scale), Math.Max(1, (target.Size.Y + scale - 1) / scale));
+        _freshColor = new StorageImage(w, h, 1, VkFormat.R16G16B16A16SFloat, false, false, "clouds.fresh");
+        _freshDistance = new StorageImage(w, h, 1, VkFormat.R32SFloat, false, false, "clouds.fresh.distance");
+        for (var k = 0; k < 2; k++)
+        {
+            _historyColor[k] = new StorageImage(w, h, 1, VkFormat.R16G16B16A16SFloat, false, false, $"clouds.history{k}");
+            _historyDistance[k] = new StorageImage(w, h, 1, VkFormat.R32SFloat, false, false, $"clouds.history{k}.distance");
+        }
+
+        var poolSizes = stackalloc VkDescriptorPoolSize[3];
+        poolSizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 2 };
+        poolSizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 14 };
+        poolSizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 10 };
+        var poolInfo = new VkDescriptorPoolCreateInfo { MaxSets = 4, PoolSizeCount = 3, PoolSizes = poolSizes };
+        _pool = Gpu.Device.CreateDescriptorPool(in poolInfo, Gpu.Device.VkAllocator);
+
+        VkDescriptorSet Allocate(VkDescriptorSetLayout layout)
+        {
+            var allocate = new VkDescriptorSetAllocateInfo { DescriptorPool = _pool, DescriptorSetCount = 1, SetLayouts = &layout };
+            var sets = new VkDescriptorSet[1];
+            Gpu.Device.AllocateDescriptorSets(in allocate, sets);
+            return sets[0];
+        }
+
+        static VkDescriptorImageInfo Read(StorageImage image) => new() { Sampler = image.Sampler, ImageView = image.View, ImageLayout = VkImageLayout.General };
+        static VkDescriptorImageInfo Write(StorageImage image) => new() { ImageView = image.View, ImageLayout = VkImageLayout.General };
+        var depth = new VkDescriptorImageInfo { Sampler = target.DepthSampler, ImageView = target.DepthView, ImageLayout = VkImageLayout.DepthStencilReadOnlyOptimal };
+        var buffer = new VkDescriptorBufferInfo { Buffer = _uniforms.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(sizeof(Uniforms)) };
+        const VkDescriptorType sampled = VkDescriptorType.CombinedImageSampler, storage = VkDescriptorType.StorageImage;
+        for (var k = 0; k < 2; k++)
+        {
+            // (Set k reads history k, last frame's, and writes the other.)
+            var set = _sets[k] = Allocate(_setLayout);
+            var images = stackalloc VkDescriptorImageInfo[9];
+            images[0] = Read(_noise);
+            images[1] = depth;
+            images[2] = Write(_freshColor);
+            images[3] = Write(_freshDistance);
+            images[4] = Read(_historyColor[k]!);
+            images[5] = Read(_historyDistance[k]!);
+            images[6] = Write(_historyColor[1 - k]!);
+            images[7] = Write(_historyDistance[1 - k]!);
+            images[8] = Write(ShadowMap);
+            int[] at = [1, 3, 4, 5, 6, 7, 8, 9, 10];
+            VkDescriptorType[] types = [sampled, sampled, storage, storage, sampled, sampled, storage, storage, storage];
+            var writes = new VkWriteDescriptorSet[10];
+            writes[0] = new VkWriteDescriptorSet { DstSet = set, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.UniformBuffer, BufferInfo = &buffer };
+            for (var b = 0; b < 9; b++)
+                writes[b + 1] = new VkWriteDescriptorSet { DstSet = set, DstBinding = at[b], DescriptorCount = 1, DescriptorType = types[b], ImageInfo = images + b };
+            Gpu.Device.UpdateDescriptorSets(writes, []);
+
+            // (Composite set k reads what set k wrote: history 1 - k.)
+            var composite = _compositeSets[k] = Allocate(_compositeSetLayout);
+            var reads = stackalloc VkDescriptorImageInfo[3];
+            reads[0] = Read(_historyColor[1 - k]!);
+            reads[1] = Read(_historyDistance[1 - k]!);
+            reads[2] = depth;
+            var compositeWrites = new VkWriteDescriptorSet[3];
+            for (var b = 0; b < 3; b++)
+                compositeWrites[b] = new VkWriteDescriptorSet { DstSet = composite, DstBinding = b, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = reads + b };
+            Gpu.Device.UpdateDescriptorSets(compositeWrites, []);
+        }
+
+        _frame = 0;
+    }
+
+    /// A layer as the shaders read it, its heights the world's (over the ground the clouds are over).
+    private static Layer Describe(CloudShape? shape, float ground) => shape is null
+        ? default
+        : new Layer
+        {
+            Heights = new float4(ground + shape.Base, ground + shape.Top, shape.Coverage, shape.Density),
+            Tiles = new float4(shape.TileX, shape.TileZ, shape.ShapeTile, shape.DetailTile),
+            Profile = new float4(shape.BottomFade, shape.TopStart, shape.TopReach, shape.Anvil),
+            Look = new float4(shape.Cells, shape.Ramp, shape.Erosion, shape.Sharpness),
+            Look2 = new float4(shape.Ambient, shape.Banks, shape.Shear, shape.SunGain),
+            Relief = new float4(shape.BaseWobble, shape.TopWobble, 0f, 0f),
+        };
+
+    /// The clouds' uniforms brought up to date and their shadow on the ground mapped. Before the world's drawn (outside any pass).
+    public void Prepare(CommandBuffer cmd, Camera camera, float aspect, TerrainSource source, Sky sky)
+    {
+        var s = RailWerkz.Core.Settings.Settings.Current;
+        _preset = sky.Name == Sky.Procedural ? CloudPreset.Find(s.Clouds) : CloudPreset.All[0];
+        var level = Levels[Math.Clamp(s.CloudQuality, 0, Levels.Length - 1)];
+
+        // (The ground they're over: the ground under the camera, followed slowly, so they don't bob as it crosses a hill.)
+        var under = source.HeightAt(camera.X, camera.Z);
+        _ground = _ground is { } was ? was + (under - was) * Math.Min(Time.RealDelta * 0.2, 1.0) : under;
+        var ground = (float)_ground.Value;
+
+        // (Wind pushes the noise east and a little south, so the clouds move the same whichever way the camera goes.)
+        _step = (Wind * Time.RealDelta, Wind * Time.RealDelta * 0.35);
+        _drift = (_drift.X + _step.X, _drift.Z + _step.Z);
+        static float Wrap(double value) => (float)(value - Math.Floor(value / NoisePeriod) * NoisePeriod);
+
+        // (The shadow map's middle on its grid as the camera moves, or its texels crawl over the ground.)
+        var texel = ShadowHalfWidth * 2.0 / ShadowSide;
+        var (mapX, mapZ) = (Math.Round(camera.X / texel) * texel, Math.Round(camera.Z / texel) * texel);
+        var middle = new float2((float)(mapX - camera.X), (float)(mapZ - camera.Z));
+        ShadowArea = new float4(middle.X, middle.Y, 1f / (ShadowHalfWidth * 2f), 1f);
+
+        var volumes = _preset.Lower is null ? 0 : _preset.Upper is null ? 1 : 2;
+        var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
+        var low = _freshColor is { } fresh ? new float2(fresh.Width, fresh.Height) : new float2(1f);
+        _values = new Uniforms
+        {
+            PreviousViewProjection = _previousViewProjection,
+            Right = new float4(camera.Right * (tanY * aspect), 0f),
+            Up = new float4(camera.Up * tanY, 0f),
+            Forward = new float4(camera.Forward, camera.Near),
+            Sun = new float4(sky.SunDirection, 0f),
+            SunColor = new float4(sky.SunColor, 0f),
+            Zenith = new float4(sky.Zenith, 0f),
+            Horizon = new float4(sky.Horizon, 0f),
+            Offset = new float4(Wrap(camera.X - _drift.X), (float)camera.Y, Wrap(camera.Z - _drift.Z), (float)camera.Y),
+            Frame = new float4(_frame % 1024, level.Grid, _frame > 0 ? 1f : 0f, ShadowHalfWidth),
+            Ground = new float4(ground - (float)camera.Y, volumes, middle.X, middle.Y),
+            Motion = new float4((float)(camera.X - _previousCamera.X - _step.X), (float)(camera.Y - _previousCamera.Y), (float)(camera.Z - _previousCamera.Z - _step.Z), 0f),
+            High = _preset.High == HighCloud.None ? new float4(1e30f, 0f, -1f, 0f) : new float4(ground + _preset.HighHeight, _preset.HighOpacity, (float)_preset.High, 0f),
+            Quality = new float4(level.Steps, level.LightSteps, level.Reach, 0f),
+            LowSize = new float4(low.X, low.Y, 0f, 0f),
+            Layer0 = Describe(_preset.Lower, ground),
+            Layer1 = Describe(_preset.Upper, ground),
+        };
+        Upload(cmd);
+
+        // (The shadow map, now, for the world's drawn with it.)
+        if (_sets[0].IsNull())
+            return;
+        cmd.BindPipeline(VkPipelineBindPoint.Compute, _shadow);
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _layout, 0, [_sets[_current]], []);
+        cmd.Dispatch((ShadowSide + 7) / 8, (ShadowSide + 7) / 8, 1);
+        var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [written], [], []);
+    }
+
+    private void Upload(CommandBuffer cmd)
+    {
+        var reading = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.UniformReadBit, DstAccessMask = VkAccessFlags.TransferWriteBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [reading], [], []);
+        cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in _values)));
+        var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.UniformReadBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [written], [], []);
+    }
+
+    /// The clouds marched and settled, after the world's drawn and its depth's readable (outside any pass).
+    public void March(CommandBuffer cmd, Camera camera, float aspect, RenderTarget target)
+    {
+        var s = RailWerkz.Core.Settings.Settings.Current;
+        var levelIndex = Math.Clamp(s.CloudQuality, 0, Levels.Length - 1);
+        var level = Levels[levelIndex];
+        var rebuilt = _built != (target.Size, levelIndex, target.Version);
+        Build(target, levelIndex);
+        if (rebuilt)
+        {
+            // (Its size known now: the uniforms again, with it, and no last frame to take from.)
+            _values.LowSize = new float4(_freshColor!.Width, _freshColor.Height, 0f, 0f);
+            _values.Frame = new float4(0f, level.Grid, 0f, ShadowHalfWidth);
+            Upload(cmd);
+        }
+
+        _previousViewProjection = camera.ViewProjection(aspect);
+        _previousCamera = (camera.X, camera.Y, camera.Z);
+        if (!Active)
+            return;
+
+        var (w, h) = (_freshColor!.Width, _freshColor.Height);
+        var between = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
+        cmd.BindPipeline(VkPipelineBindPoint.Compute, _march);
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _layout, 0, [_sets[_current]], []);
+        var blocks = ((w + level.Grid - 1) / level.Grid, (h + level.Grid - 1) / level.Grid);
+        cmd.Dispatch((blocks.Item1 + 7) / 8, (blocks.Item2 + 7) / 8, 1);
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [between], [], []);
+        cmd.BindPipeline(VkPipelineBindPoint.Compute, _resolve);
+        cmd.Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None,
+            [between], [], []);
+        _frame++;
+    }
+
+    /// The clouds laid over the world, inside a pass drawing over its resolved picture (RenderTarget.BeginBlend).
+    public void Composite(CommandBuffer cmd, Camera camera, float aspect, Sky sky)
+    {
+        if (!Active || _compositeSets[0].IsNull())
+            return;
+        var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
+        var push = new CompositePush
+        {
+            Right = new float4(camera.Right * (tanY * aspect), 0f),
+            Up = new float4(camera.Up * tanY, 0f),
+            Forward = new float4(camera.Forward, camera.Near),
+            Camera = new float4((float)camera.X, (float)camera.Y, (float)camera.Z, 0f),
+            Sun = new float4(sky.SunDirection, 0f),
+        };
+        cmd.BindPipeline(VkPipelineBindPoint.Graphics, _composite);
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Graphics, _compositeLayout, 0, [_compositeSets[_current]], []);
+        sky.Bind(cmd, _compositeLayout);
+        cmd.PushConstants(_compositeLayout, Stages, ByteSize.Zero, push);
+        cmd.Draw(3, 1, 0, 0);
+        // (Next frame reads what this one wrote.)
+        _current = 1 - _current;
+    }
+
+    private void Release()
+    {
+        _freshColor?.Dispose();
+        _freshDistance?.Dispose();
+        for (var k = 0; k < 2; k++)
+        {
+            _historyColor[k]?.Dispose();
+            _historyDistance[k]?.Dispose();
+        }
+
+        if (!_pool.IsNull())
+        {
+            var pool = _pool;
+            _pool = default;
+            Gpu.Defer(() => Gpu.Device.DestroyDescriptorPool(pool, Gpu.Device.VkAllocator));
+        }
+
+        _sets[0] = _sets[1] = _compositeSets[0] = _compositeSets[1] = default;
+    }
+
+    public void Dispose()
+    {
+        Release();
+        _noise.Dispose();
+        ShadowMap.Dispose();
+        var uniforms = _uniforms;
+        Gpu.Defer(uniforms.Dispose);
+        Pipelines.Destroy(_march, default);
+        Pipelines.Destroy(_resolve, default);
+        Pipelines.Destroy(_shadow, _layout);
+        Pipelines.Destroy(_composite, _compositeLayout);
+        Pipelines.Destroy(default, _noiseLayout);
+        var (set, noiseSet, compositeSet) = (_setLayout, _noiseSetLayout, _compositeSetLayout);
+        Gpu.Defer(() =>
+        {
+            Gpu.Device.DestroyDescriptorSetLayout(set, Gpu.Device.VkAllocator);
+            Gpu.Device.DestroyDescriptorSetLayout(noiseSet, Gpu.Device.VkAllocator);
+            Gpu.Device.DestroyDescriptorSetLayout(compositeSet, Gpu.Device.VkAllocator);
+        });
+    }
+}

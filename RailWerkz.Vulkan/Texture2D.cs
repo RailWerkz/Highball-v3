@@ -121,6 +121,56 @@ public sealed unsafe class Texture2D : IDisposable
         return texture;
     }
 
+    /// A block-compressed KTX2 file (BC1, BC3, BC4, BC5 or BC7, each level as it is or Zstandard-compressed), uploaded as it is, every
+    /// level the file has. srgb for colour maps (BC1, BC3, BC7): read back linear whatever the file says.
+    public static Texture2D LoadKtx2File(string path, bool srgb)
+    {
+        var file = File.ReadAllBytes(path);
+        ReadOnlySpan<byte> identifier = [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A];
+        if (file.Length < 80 || !file.AsSpan(0, 12).SequenceEqual(identifier))
+            throw new InvalidDataException($"{Path.GetFileName(path)} isn't a KTX2 file");
+
+        uint U32(int at) => BitConverter.ToUInt32(file, at);
+        var vkFormat = U32(12);
+        var (width, height) = ((int)U32(20), (int)U32(24));
+        var mips = Math.Max((int)U32(40), 1);
+        var supercompression = U32(44);
+        var format = vkFormat switch
+        {
+            131 or 132 or 133 or 134 => srgb ? VkFormat.Bc1RGBASRGBBlock : VkFormat.Bc1RGBAUNormBlock,
+            137 or 138 => srgb ? VkFormat.Bc3SRGBBlock : VkFormat.Bc3UNormBlock,
+            139 => VkFormat.Bc4UNormBlock,
+            141 => VkFormat.Bc5UNormBlock,
+            145 or 146 => srgb ? VkFormat.Bc7SRGBBlock : VkFormat.Bc7UNormBlock,
+            _ => throw new InvalidDataException($"{Path.GetFileName(path)}: VkFormat {vkFormat} isn't a format this reads"),
+        };
+        if (supercompression is not (0 or 2))
+            throw new InvalidDataException($"{Path.GetFileName(path)}: supercompression {supercompression} isn't one this reads");
+
+        // (The level index: biggest first, each its place in the file, its length there, and its length unpacked.)
+        var pieces = new byte[mips][];
+        using var zstd = supercompression == 2 ? new ZstdSharp.Decompressor() : null;
+        for (var level = 0; level < mips; level++)
+        {
+            var at = 80 + level * 24;
+            var (start, length, unpacked) = ((int)BitConverter.ToUInt64(file, at), (int)BitConverter.ToUInt64(file, at + 8), (int)BitConverter.ToUInt64(file, at + 16));
+            var stored = file.AsSpan(start, length);
+            pieces[level] = zstd is null ? stored.ToArray() : zstd.Unwrap(stored, unpacked).ToArray();
+        }
+
+        var levels = new (int Offset, int Width, int Height)[mips];
+        var data = new byte[pieces.Sum(p => p.Length)];
+        var offset = 0;
+        for (var level = 0; level < mips; level++)
+        {
+            pieces[level].CopyTo(data, offset);
+            levels[level] = (offset, Math.Max(width >> level, 1), Math.Max(height >> level, 1));
+            offset += pieces[level].Length;
+        }
+
+        return FromBlocks(Path.GetFileName(path), format, width, height, data, levels);
+    }
+
     /// An array of like textures of compressed blocks, sampled as one sampler2DArray (a set of maps the shader picks between by layer,
     /// such as the terrain's materials'): every layer's levels one after another in data, each layer as big as the last, levels as
     /// they fall in the first.
