@@ -523,10 +523,10 @@ public sealed partial class EditorScreen
     }
 
     /// A crossing put down, as one change, selected.
-    private void PlaceCrossing(TerrainSource source, (double X, double Z) at, double heading, RoadType preset)
+    private void PlaceCrossing(TerrainSource source, (double X, double Z) at, double heading, RoadType preset, string surface)
     {
         BeginChange();
-        _selectedObject = _network.PlaceObject(NewCrossing(source, at, heading, preset, _crossingKind.RoadSurface, _crossingApproach));
+        _selectedObject = _network.PlaceObject(NewCrossing(source, at, heading, preset, surface, _crossingApproach));
         EndChange();
     }
 
@@ -619,7 +619,7 @@ public sealed partial class EditorScreen
                     heading = TrackNetwork.BearingOf((dx / length, dz / length));
             }
 
-            PlaceCrossing(source, drag.At, heading, _crossingKind.Preset);
+            PlaceCrossing(source, drag.At, heading, _crossingKind.Preset, _crossingKind.RoadSurface);
             return;
         }
 
@@ -630,8 +630,15 @@ public sealed partial class EditorScreen
             .Where(s => s.At is { } at && Distance(at, mouse) < S(SpotPixels)).OrderBy(s => Distance(s.At!.Value, mouse)).Select(s => s.Spot).FirstOrDefault();
         if (_spotHovered is { } spot)
         {
+            // (On a laid road, as it's laid (its preset and surface, along it); else as the OpenStreetMap road's kind has it.)
             if (clicked)
-                PlaceCrossing(source, (spot.X, spot.Z), spot.Heading, RoadSection.CrossableFor(RoadSection.FromOsm(spot.Kind)));
+            {
+                if (LaidRoadAt((spot.X, spot.Z)) is ({ } laid, var along))
+                    PlaceCrossing(source, (spot.X, spot.Z), TrackNetwork.BearingOf(laid.Part.DirectionAt(along)), RoadSection.CrossableFor(laid.Type), laid.Surface);
+                else
+                    PlaceCrossing(source, (spot.X, spot.Z), spot.Heading, RoadSection.CrossableFor(RoadSection.FromOsm(spot.Kind)), _crossingKind.RoadSurface);
+            }
+
             return;
         }
 

@@ -38,6 +38,27 @@ public sealed class MeshBuilder((double X, double Z) corner)
             _indices.AddRange([first, first + 1, first + 2, first, first + 2, first + 3]);
     }
 
+    /// A triangle (route metres), its normal the way of hint (its corners' order turned so it faces that way), each corner's texture
+    /// place, of a material.
+    public void Triangle(double3 a, double3 b, double3 c, double3 hint, float2 ua, float2 ub, float2 uc, float2 material)
+    {
+        var (u, v) = (b - a, c - a);
+        var n = new double3(u.Y * v.Z - u.Z * v.Y, u.Z * v.X - u.X * v.Z, u.X * v.Y - u.Y * v.X);
+        var length = Math.Sqrt(n.X * n.X + n.Y * n.Y + n.Z * n.Z);
+        if (length < 1e-12)
+            return;
+        n = new double3(n.X / length, n.Y / length, n.Z / length);
+        var flip = n.X * hint.X + n.Y * hint.Y + n.Z * hint.Z < 0.0;
+        if (flip)
+            n = new double3(-n.X, -n.Y, -n.Z);
+        var normal = new float3((float)n.X, (float)n.Y, (float)n.Z);
+        var first = (uint)_vertices.Count;
+        _vertices.Add(new TrackVertex(Local(a), normal, ua, material));
+        _vertices.Add(new TrackVertex(Local(b), normal, ub, material));
+        _vertices.Add(new TrackVertex(Local(c), normal, uc, material));
+        _indices.AddRange(flip ? [first, first + 2, first + 1] : [first, first + 1, first + 2]);
+    }
+
     /// A box standing upright (route metres): its middle, the way its length runs (a unit vector, flat), half its length and width,
     /// and its bottom's and top's heights; its four sides and its top and bottom, all of a material, textured in metres (its sides along
     /// and up them, its top and bottom across the ground).

@@ -8,8 +8,10 @@ namespace Highball.Editor;
 /// The Roads window's Roads page: laying roads (World.RoadNetwork) and editing them. Lay: Straight (a straight from each click to the
 /// next), Curve (the first straight, each after it a curve on from the way the last one ends) or Join (a click on one road's free end,
 /// then another's: two curves joining them in line, JunctionGeometry.Join); each click on a road's node where there's one near, or the end
-/// of a grade crossing's road (a road from it runs on the way the crossing's does: Curve's first curve, Join's), else on a road guide
-/// (the OpenStreetMap road it's on picking the preset, as its kind has it: RoadSection.FromOsm), else on the ground. Enter (or a click on
+/// of a grade crossing's road (a road from it runs on the way the crossing's does: Curve's first curve, Join's), else on a junction of
+/// the road guides (where three or more meet, each ringed), else on a laid road's pavement (onto its middle: the piece cut in two there
+/// as it's laid, a junction made; its node where one's within RoadNodeReach), else on a road guide (the OpenStreetMap road it's on
+/// picking the preset, as its kind has it: RoadSection.FromOsm), else on the ground. Enter (or a click on
 /// the last point again, or on a node or a crossing's end) lays it, as one change to undo; Backspace takes the last point off, Delete
 /// lets it go. The preset and surface it's laid in are the window's. Edit: a click on a node selects it, with the track's gizmo (an arrow
 /// along the road there and one across it: dragging one moves the node along it, its pieces laid again to it, each straight still or
@@ -34,12 +36,15 @@ public sealed partial class EditorScreen
     private RoadNode? _roadFrom;
     private readonly List<TrackPart> _roadParts = [];
     private (double X, double Z)? _roadStartWay;
+    private bool _roadStartOnRoad;
     private RoadSegment? _selectedRoad;
     private RoadNode? _selectedRoadNode;
 
     /// A place a road can be laid from or to: a road's node, or the end of a crossing's road (and the crossing); and the way a road from
     /// it would run on (a free end's, out of it; a crossing's, out along its road), if it has one.
-    private readonly record struct RoadEnd((double X, double Z) At, RoadNode? Node, (double X, double Z)? Way, RouteObject? Crossing = null);
+    /// On: a place on that laid piece's middle, where it's cut in two to lay a road from or to it.
+    private readonly record struct RoadEnd((double X, double Z) At, RoadNode? Node, (double X, double Z)? Way, RouteObject? Crossing = null,
+        RoadSegment? On = null);
     private (double X, double Z)? _roadPointer;
     private RoadEnd? _roadPointerEnd;
 
@@ -48,9 +53,10 @@ public sealed partial class EditorScreen
     private (double X, double Z) _roadDragWay, _roadDragStart, _roadDragAt;
     private double _roadDragGrab;
 
-    /// How near a node has to be to the pointer on screen to be taken (pixels); how near a guide (metres, at the pointer).
+    /// How near a node has to be to the pointer on screen to be taken (pixels); how near a guide (metres, at the pointer); how near a
+    /// laid road's node a place on its middle has to be to be the node instead (metres).
     private const float RoadSnapPixels = 14f;
-    private const double RoadGuideReach = 12.0;
+    private const double RoadGuideReach = 12.0, RoadNodeReach = 5.0;
 
     private bool OnRoadsPage => OnRoads && _roadsPage == RoadsPage.Roads;
 
@@ -111,21 +117,26 @@ public sealed partial class EditorScreen
         return groundAt(x, z);
     };
 
-    /// The roads near a tile as the trackbed shapes the ground under them: the laid roads' pieces in it and the tiles round it, and the
-    /// crossings' roads (those whose ground's in).
+    /// The roads near a tile as the trackbed shapes the ground under them: the laid roads' pieces in it and the tiles round it, the
+    /// corners of the junctions among them, and the crossings' roads (those whose ground's in).
     private List<Trackbed.Road> RoadsNear(TerrainSource source, Tile tile)
     {
         var roads = CrossingRoadsNear(source, tile);
         var crossingEnd = CrossingEndAt(source);
+        var junctions = new HashSet<RoadNode>();
         for (var dj = -1; dj <= 1; dj++)
             for (var di = -1; di <= 1; di++)
             {
                 var round = new Tile(tile.I + di, tile.J + dj);
                 _roadNetwork.EnsureLoaded(round);
-                if (_roadNetwork.TileSegments.TryGetValue(round, out var segments))
-                    roads.AddRange(segments.Select(s => RoadMeshes.BedOf(s, crossingEnd)));
+                if (!_roadNetwork.TileSegments.TryGetValue(round, out var segments))
+                    continue;
+                roads.AddRange(segments.Select(s => RoadMeshes.BedOf(s, crossingEnd)));
+                junctions.UnionWith(segments.SelectMany(s => (RoadNode[])[s.From, s.To]).Where(n => n.Segments.Count >= 3));
             }
 
+        foreach (var node in junctions)
+            roads.AddRange(RoadMeshes.JunctionBeds(node, crossingEnd));
         return roads;
     }
 
@@ -201,7 +212,8 @@ public sealed partial class EditorScreen
     }
 
     /// The road being laid let go.
-    private void ClearRoad() => (_roadStart, _roadFrom, _roadStartWay, _roadPointer, _roadPointerEnd) = (null, null, null, null, null);
+    private void ClearRoad() =>
+        (_roadStart, _roadFrom, _roadStartWay, _roadStartOnRoad, _roadPointer, _roadPointerEnd) = (null, null, null, false, null, null);
 
     /// Once a frame in 3D on the Roads page: laying, the pointer snapped and clicks taken; editing, a click selects a piece and Delete
     /// takes it away.
@@ -242,8 +254,21 @@ public sealed partial class EditorScreen
         var end = RoadEndUnderPointer(io.MousePos, source, origin, size);
         var p = end is { } e ? e.At : ToRoute(source, ground.X, ground.Z);
         var guided = false;
-        if (end is null && _renderer is { } renderer && renderer.RoadGuides.Nearest(ground.X, ground.Z, RoadGuideReach) is { } snapped)
-            (p, guided) = (ToRoute(source, snapped.X, snapped.Z), true);
+        if (end is null && _renderer is { } renderer)
+        {
+            // (A guides' junction first; then a laid road's pavement, onto its middle there; else a guide.)
+            var junction = renderer.RoadGuides.JunctionsNear(ground.X, ground.Z, RoadGuideReach)
+                .OrderBy(j => (j.X - ground.X) * (j.X - ground.X) + (j.Z - ground.Z) * (j.Z - ground.Z)).Select(j => ((double X, double Z)?)(j.X, j.Z))
+                .FirstOrDefault();
+            if (junction is { } j)
+                (p, guided) = (ToRoute(source, j.X, j.Z), true);
+            end = RoadOnAt(p);
+            if (end is { } on)
+                p = on.At;
+            else if (junction is null && renderer.RoadGuides.Nearest(ground.X, ground.Z, RoadGuideReach) is { } snapped)
+                (p, guided) = (ToRoute(source, snapped.X, snapped.Z), true);
+        }
+
         (_roadPointer, _roadPointerEnd) = (p, end);
         if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
@@ -253,7 +278,7 @@ public sealed partial class EditorScreen
         {
             if (_roadMode == RoadMode.Join && end?.Way is null)
                 return;
-            (_roadStart, _roadFrom, _roadStartWay) = (p, end?.Node, end?.Way);
+            (_roadStart, _roadFrom, _roadStartWay, _roadStartOnRoad) = (p, end?.Node, end?.Way, end?.On is not null);
             _roadParts.Clear();
             if (end?.Crossing is { } crossing)
                 TakeCrossingLook(crossing);
@@ -287,12 +312,12 @@ public sealed partial class EditorScreen
         }
 
         _roadParts.Add(NextPart(from, p));
-        // (On to a node or a crossing's end, it's laid; to a crossing's end in its preset and surface.)
+        // (On to a node, a crossing's end or a laid road, it's laid; to a crossing's end in its preset and surface.)
         if (end is { } reached)
         {
             if (reached.Crossing is { } crossing)
                 TakeCrossingLook(crossing);
-            LayRoad(source, reached.Node);
+            LayRoad(source, reached.Node, reached.On is not null);
         }
     }
 
@@ -440,22 +465,57 @@ public sealed partial class EditorScreen
         return atFrom ? Reverse(d) : d;
     }
 
-    /// The road being laid laid (to a node, if it ends on one), as one change to undo; then let go. Where it crosses track (but where a
-    /// crossing already is), a crossing's put down there in its preset and surface (CrossingsOver), the road laid up to its road's ends
-    /// and on from them.
-    private void LayRoad(TerrainSource source, RoadNode? to)
+    /// The road being laid laid (to a node, if it ends on one; onto a laid road's middle, toOnRoad, a junction made there), as one change
+    /// to undo; then let go. Where it starts or ends on a laid road's middle, that piece cut in two there (JunctionAt). Where it crosses
+    /// track (but where a crossing already is), a crossing's put down there in its preset and surface (CrossingsOver), the road laid up
+    /// to its road's ends and on from them.
+    private void LayRoad(TerrainSource source, RoadNode? to, bool toOnRoad = false)
     {
         if (_roadParts.Count == 0)
             return;
         BeginChange();
+        var from = _roadFrom ?? (_roadStartOnRoad && _roadStart is { } start ? JunctionAt(start) : null);
+        to ??= toOnRoad ? JunctionAt(_roadParts[^1].To) : null;
         var ends = CrossingEnds(source);
         var pieces = CrossingsOver(source, [.. _roadParts], ends);
         var heightAt = WithCrossingEnds(GroundAtRoute(source), ends);
         foreach (var (parts, fromStart, toEnd) in pieces)
-            _roadNetwork.LayChain(heightAt, parts, fromStart ? _roadFrom : null, toEnd ? to : null, _roadType, _roadSurface);
+            _roadNetwork.LayChain(heightAt, parts, fromStart ? from : null, toEnd ? to : null, _roadType, _roadSurface);
         EndChange();
         _roadParts.Clear();
         ClearRoad();
+    }
+
+    /// The node at a place on a laid road's middle, as part of the change being made: the node there (within a metre), else the piece
+    /// there cut in two at it (RoadNetwork.Split); null where there's no road.
+    private RoadNode? JunctionAt((double X, double Z) p)
+    {
+        if (_roadNetwork.NodeAt(p, 1.0) is { } node)
+            return node;
+        var segment = _roadNetwork.SegmentsNear(p, 5.0).Where(s => s.Part.DistanceTo(p) < 0.5).MinBy(s => s.Part.DistanceTo(p));
+        return segment is null ? null : _roadNetwork.Split(segment, segment.Part.NearestShare(p));
+    }
+
+    /// The place on a laid road's middle nearest a place on its pavement (within its half width of its middle; the nearest road's): its
+    /// node there where one's within RoadNodeReach (a free end's way out of it), else the place, on the piece.
+    private RoadEnd? RoadOnAt((double X, double Z) p)
+    {
+        RoadEnd? best = null;
+        var nearest = double.MaxValue;
+        foreach (var segment in _roadNetwork.SegmentsNear(p, 40.0))
+        {
+            var at = segment.Part.At(segment.Part.NearestShare(p));
+            var distance = Math.Sqrt((at.X - p.X) * (at.X - p.X) + (at.Z - p.Z) * (at.Z - p.Z));
+            if (distance > RoadSection.Of(segment.Type).Outer || distance >= nearest)
+                continue;
+            nearest = distance;
+            var node = new[] { segment.From, segment.To }.MinBy(n => (n.X - at.X) * (n.X - at.X) + (n.Z - at.Z) * (n.Z - at.Z))!;
+            best = Math.Sqrt((node.X - at.X) * (node.X - at.X) + (node.Z - at.Z) * (node.Z - at.Z)) <= RoadNodeReach
+                ? new RoadEnd((node.X, node.Z), node, node.Segments.Count == 1 ? Away(node, node.Segments[0]) : null)
+                : new RoadEnd(at, null, null, On: segment);
+        }
+
+        return best;
     }
 
     /// How far apart along a road its crossings of track can be to be one crossing (tracks side by side: metres); how high over the ground
@@ -576,6 +636,21 @@ public sealed partial class EditorScreen
         }
     }
 
+    /// The laid road a place is on (within its paved width, and so far past it), the nearest if several: its piece, and how far along
+    /// it the place is.
+    private (RoadSegment Segment, double T)? LaidRoadAt((double X, double Z) p, double beyond = 0.0)
+    {
+        (RoadSegment Segment, double T, double Distance)? best = null;
+        foreach (var segment in _roadNetwork.SegmentsNear(p, 60.0 + beyond))
+        {
+            var distance = segment.Part.DistanceTo(p);
+            if (distance <= RoadSection.Of(segment.Type).Outer + beyond && (best is null || distance < best.Value.Distance))
+                best = (segment, segment.Part.NearestShare(p), distance);
+        }
+
+        return best is { } found ? (found.Segment, found.T) : null;
+    }
+
     /// The OpenStreetMap road kind of the road nearest a place (within RoadGuideReach and a little), if there's one.
     private int? OsmKindNear((double X, double Z) p)
     {
@@ -647,7 +722,8 @@ public sealed partial class EditorScreen
 
     /// The Roads page drawn: each road's middle line near the camera (the piece selected white) and its nodes' rings (filled at a free
     /// end; the node selected white, with its gizmo; dragged, its pieces as they'd be laid again); laying, the crossings' road ends' rings
-    /// too (each a place to lay from or to), the road so far and on to the pointer, faint, and the pointer's ring.
+    /// and the road guides' junctions' too (each a place to lay from or to), the road so far and on to the pointer, faint, and the
+    /// pointer's ring.
     private void DrawRoads(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
         if (!_roadLay && _selectedRoadNode is { Segments.Count: > 0 } node)
@@ -688,6 +764,12 @@ public sealed partial class EditorScreen
                     if (Math.Abs(end.X - centre.X) + Math.Abs(end.Z - centre.Z) < 1500.0 && Project(Ground(source, end), origin, size) is { } at)
                         RingDot(draw, at, false);
                 }
+
+        // (And the guides' junctions: where the roads they guide along meet.)
+        if (_renderer is { } renderer)
+            foreach (var junction in renderer.RoadGuides.JunctionsNear(_camera.X, _camera.Z, 1500.0))
+                if (Project(Ground(source, ToRoute(source, junction.X, junction.Z)), origin, size) is { } at)
+                    RingDot(draw, at, false);
 
         foreach (var part in _roadParts)
             DrawPart(draw, source, part, origin, size, Rgba.White.WithAlpha(0.8f), S(3f));

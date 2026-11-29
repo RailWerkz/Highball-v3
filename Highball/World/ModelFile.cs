@@ -71,8 +71,8 @@ public static class ModelFile
     /// The file's groups (each node, at any depth, whose name ends with suffix and is plain ASCII), by name (the suffix taken off): each
     /// its meshes (its children's with them) as a shape for each material, with the material, placed as the group's node has them, so its
     /// node's place is the group's origin (a sign pack's signs, each at the foot of its post), turned and sized as everything above it
-    /// has it (a file made z-up, stood y-up). And, given faces, the texture's rectangle each group's face uses (its child named as the
-    /// group is: a sign's plate), as its least and most texture places.
+    /// has it (a file made z-up, stood y-up). And, given faces, where each group's face is on it (its children named as the group is, or
+    /// starting so: a sign's plates), as the least and most of its front's (what faces +z) places across (x) and up (y).
     public static Dictionary<string, List<(Shape Shape, Look Look)>> ReadGroups(string path, string suffix,
         Dictionary<string, (float2 Min, float2 Max)>? faces = null)
     {
@@ -157,8 +157,8 @@ public static class ModelFile
                         normals.Add(new float3(facing.X, facing.Y, facing.Z));
                         uvs.Add(uv is null ? default : new float2(uv[k * 2], uv[k * 2 + 1]));
                         // (A face's front only: what faces +z.)
-                        if (uv is not null && facing.Z > 0.5f)
-                            face?.Add(new float2(uv[k * 2], uv[k * 2 + 1]));
+                        if (facing.Z > 0.5f)
+                            face?.Add(new float2(at.X, at.Y));
                     }
 
                     if (primitive.TryGetProperty("indices", out var ia))
@@ -191,7 +191,7 @@ public static class ModelFile
                     foreach (var child in parts.EnumerateArray())
                     {
                         var childName = nodes[child.GetInt32()].TryGetProperty("name", out var cn) ? cn.GetString() ?? "" : "";
-                        Gather(child.GetInt32(), basis, byMaterial, childName == group ? face : null);
+                        Gather(child.GetInt32(), basis, byMaterial, childName.StartsWith(group, StringComparison.Ordinal) ? face : null);
                     }
 
                 groups[group] = [.. byMaterial.Select(m => (new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4]), LookOf(m.Key)))];

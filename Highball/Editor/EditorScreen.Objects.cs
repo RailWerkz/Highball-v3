@@ -23,9 +23,10 @@ namespace Highball.Editor;
 /// screen is drawn as it'd be placed, the one selected in the accent.
 public sealed partial class EditorScreen
 {
-    /// Lights and utility poles: one at a click, a fence of them (trackside), or wiring poles together; where they go (Free: anywhere,
-    /// turned as set; Trackside: by the track, so far off it; Roadside to come), the models (light_… and pole_…) and the one picked, how
-    /// they're turned (free, degrees), how far off the track's middle they stand and a fence's spacing (metres).
+    /// Lights and utility poles: one at a click, a fence of them (along the track or a laid road), or wiring poles together; where they
+    /// go (Free: anywhere, turned as set; Trackside: by the track, so far off its middle; Roadside: by the road, so far past its paved
+    /// edge), the models (light_… and pole_…) and the one picked, how far off the track and past the road's edge they stand and a fence's
+    /// spacing (metres).
     private enum LinesideMode { Single, Fence, Wire }
     private enum LinesideAt { Free, Trackside, Roadside }
     private LinesideMode _linesideMode;
@@ -33,7 +34,7 @@ public sealed partial class EditorScreen
     private bool Fencing => _linesideMode == LinesideMode.Fence;
     private string[] _linesideModels = [];
     private string? _linesideModel;
-    private float _linesideOffset = 4.5f, _linesideSpacing = 50f;
+    private float _linesideOffset = 4.5f, _linesideRoadOffset = 1.8f, _linesideSpacing = 50f;
     private bool _linesideModelsRead;
 
     /// Whether a model's a light's (else a pole's).
@@ -83,20 +84,22 @@ public sealed partial class EditorScreen
     private bool OfTool(RouteObject routeObject) => OnLineside ? routeObject.Kind is ObjectKind.Light or ObjectKind.Pole
         : OnSignage ? routeObject.Kind == ObjectKind.Sign : routeObject.Kind == ObjectKind.Structure;
 
-    /// Signage: the sign pack's signs (SignMeshes.Names), and the one picked; where they go (Roadside: beside the road nearest, in line
+    /// Signage: the sign packs' signs (SignMeshes.Names), and the one picked; where they go (Roadside: beside the road nearest, in line
     /// with it, facing the traffic coming on that side; Free: anywhere, facing the camera) and how far past the road's edge (metres:
-    /// 6 ft, as the MUTCD has it); the pack's sheet for the picked sign's face, shown.
+    /// 6 ft, as the MUTCD has it); the packs' images for the signs' pictures (SignMeshes.PreviewImages, then plain white for those
+    /// with none), made the first time they're shown.
     private enum SignAt { Roadside, Free }
     private string? _signModel;
     private SignAt _signAt = SignAt.Roadside;
     private float _signOffset = 1.8f;
-    private (Texture2D Texture, ImTextureRef Ref)? _signSheet;
-    private bool _signSheetRead;
+    private List<(Texture2D Texture, ImTextureRef Ref)>? _signImages;
 
-    /// How far a road has to be from the pointer for a sign to go beside it (metres); each OpenStreetMap road kind's half width (metres:
-    /// Highways, Major roads, Collectors, Local streets, Service roads).
+    /// How many signs' pictures a row of the Signage window holds, and how tall their scrolling list is.
+    private const int SignsPerRow = 6;
+    private const float SignListHeight = 420f;
+
+    /// How far a road has to be from the pointer for a sign to go beside it (metres).
     private const double SignRoadReach = 40.0;
-    private static readonly double[] RoadHalfWidths = [7.3, 5.5, 4.0, 3.65, 2.5];
 
     /// The Signage window: Place or Edit; placing, where they go (and how far past the road's edge), the sign, and its face.
     private void DrawSignageWindow()
@@ -120,42 +123,112 @@ public sealed partial class EditorScreen
                 _signAt = SignAt.Free;
             if (_signAt == SignAt.Roadside)
                 Slider("##signoffset", "Past the road's edge", ref _signOffset, 0.3f, 6f, width, "", true, v => Units.Length(v));
-            ModelList("Sign", "##signmodel", names, ref _signModel, width);
-            SignPreview(width);
+            SignGrid(width, names);
         }
 
         ImGui.PopStyleVar(2);
         ImGui.End();
     }
 
-    /// The picked sign's face, from the pack's sheet, as wide as the window (and no taller than it's wide).
-    private void SignPreview(float width)
+    /// The signs, each a small picture of it from in front (its plates filling it, its post running off below), SignsPerRow to a row
+    /// in a list that scrolls; the one picked outlined, its name over them; a click picks one, and each shows its name when the
+    /// pointer's on it.
+    private void SignGrid(float width, string[] names)
     {
-        if (!_signSheetRead)
+        Section("Sign");
+        ImGui.TextColored(TextDim.Float4, _signModel ?? "");
+        _signImages ??= SignImages();
+        var gap = S(4f);
+        ImGui.BeginChild("##signgrid", new float2(width, S(SignListHeight)), ImGuiChildFlags.None, ImGuiWindowFlags.None);
+        var cell = MathF.Floor((ImGui.GetContentRegionAvail().X - gap * (SignsPerRow - 1)) / SignsPerRow);
+        var draw = ImGui.GetWindowDrawList();
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, gap));
+        for (var k = 0; k < names.Length; k++)
         {
-            _signSheetRead = true;
+            if (k % SignsPerRow != 0)
+                ImGui.SameLine();
+            var min = ImGui.GetCursorScreenPos();
+            var max = min + new float2(cell, cell);
+            if (ImGui.InvisibleButton($"##sign{k}", new float2(cell, cell), ImGuiButtonFlags.None))
+                _signModel = names[k];
+            var hovered = ImGui.IsItemHovered();
+            if (hovered)
+                ImGui.SetTooltip(names[k]);
+            if (!ImGui.IsRectVisible(min, max))
+                continue;
+            var picked = names[k] == _signModel;
+            draw.AddRectFilled(min, max, hovered ? RaisedHover : Raised, S(3f), ImDrawFlags.None);
+            if (SignMeshes.PreviewOf(names[k]) is { } preview)
+                DrawSign(draw, preview, min + new float2(S(3f), S(3f)), max - new float2(S(3f), S(3f)));
+            if (picked)
+                draw.AddRect(min, max, Accent, S(3f), ImDrawFlags.None, S(2f));
+        }
+
+        ImGui.PopStyleVar();
+        ImGui.EndChild();
+    }
+
+    /// The packs' images as textures for the signs' pictures, and plain white last (for what has none).
+    private static List<(Texture2D Texture, ImTextureRef Ref)> SignImages()
+    {
+        var images = new List<(Texture2D, ImTextureRef)>();
+        foreach (var bytes in SignMeshes.PreviewImages)
+        {
+            Texture2D texture;
             try
             {
-                if (SignMeshes.Sheet is { } bytes)
-                {
-                    using var decoded = Brutal.StbApi.Stb.LoadFromMemory(bytes, 4);
-                    var texture = Texture2D.FromPixels(decoded.Width, decoded.Height, decoded.AsSpan(), true, false, srgb: true, name: "signage.preview");
-                    _signSheet = (texture, Game.Instance.AddTexture(texture));
-                }
+                using var decoded = Brutal.StbApi.Stb.LoadFromMemory(bytes, 4);
+                texture = Texture2D.FromPixels(decoded.Width, decoded.Height, decoded.AsSpan(), true, true, srgb: true, name: "signage.preview");
             }
             catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException)
             {
                 RailWerkz.Core.Logging.Log.Warn($"Signage: {e.Message}");
+                texture = Texture2D.Solid(new byte4(255, 255, 255, 255));
             }
+
+            images.Add((texture, Game.Instance.AddTexture(texture)));
         }
 
-        if (_signSheet is not { } sheet || _signModel is null || SignMeshes.FaceOf(_signModel) is not { } face)
+        var white = Texture2D.Solid(new byte4(255, 255, 255, 255));
+        images.Add((white, Game.Instance.AddTexture(white)));
+        return images;
+    }
+
+    /// A sign as seen from in front, drawn into a box: its plates as big as fit (a little round them), what's past the box cut off.
+    private void DrawSign(ImDrawListPtr draw, SignMeshes.Preview preview, float2 min, float2 max)
+    {
+        if (_signImages is not { } images)
             return;
-        var (w, h) = ((face.Max.X - face.Min.X) * sheet.Texture.Width, (face.Max.Y - face.Min.Y) * sheet.Texture.Height);
-        var shown = h > w ? new float2(width * w / h, width) : new float2(width, width * h / w);
-        var min = ImGui.GetCursorScreenPos() + new float2((width - shown.X) * 0.5f, 0f);
-        ImGui.Dummy(new float2(width, shown.Y));
-        ImGui.GetWindowDrawList().AddImage(sheet.Ref, min, min + shown, face.Min, face.Max, Rgba.White);
+        var size = preview.Max - preview.Min;
+        var scale = MathF.Min((max.X - min.X) / MathF.Max(size.X, 1e-3f), (max.Y - min.Y) / MathF.Max(size.Y, 1e-3f)) * 0.94f;
+        var middle = (min + max) * 0.5f;
+        var centre = (preview.Min + preview.Max) * 0.5f;
+        float2 At(float2 p) => new(middle.X + (p.X - centre.X) * scale, middle.Y - (p.Y - centre.Y) * scale);
+        draw.PushClipRect(min, max, true);
+        var bound = -2;
+        foreach (var t in preview.Triangles)
+        {
+            var image = t.Image >= 0 && t.Image < images.Count - 1 ? t.Image : images.Count - 1;
+            if (image != bound)
+            {
+                if (bound != -2)
+                    draw.PopTexture();
+                draw.PushTexture(images[image].Ref);
+                bound = image;
+            }
+
+            var colour = new Rgba(t.Colour.X, t.Colour.Y, t.Colour.Z, 1f);
+            var (a, b, c) = (At(t.A), At(t.B), At(t.C));
+            var (ua, ub, uc) = (t.UvA, t.UvB, t.UvC);
+            draw.PrimReserve(3, 3);
+            draw.PrimVtx(ref a, ref ua, colour);
+            draw.PrimVtx(ref b, ref ub, colour);
+            draw.PrimVtx(ref c, ref uc, colour);
+        }
+
+        if (bound != -2)
+            draw.PopTexture();
+        draw.PopClipRect();
     }
 
     /// A way as a unit vector (north where it's nothing).
@@ -165,10 +238,20 @@ public sealed partial class EditorScreen
         return length > 1e-9 ? (v.X / length, v.Z / length) : (0.0, -1.0);
     }
 
-    /// Where a sign goes beside the road nearest a place (the route's metres): the laid crossings' roads and the OpenStreetMap roads of
-    /// the tiles round it, within SignRoadReach; on the place's side of it, so far past its edge, facing the traffic that keeps to that
-    /// side (coming toward it). Null with no road near.
+    /// Where a sign goes beside the road nearest a place (the route's metres: RoadBeside), so far past its paved edge on the place's side
+    /// of it, facing the traffic that keeps to that side (coming toward it). Null with no road near.
     private (double X, double Z, double Heading)? Roadside((double X, double Z) p, TerrainSource source)
+    {
+        if (RoadBeside(p, source) is not { } road)
+            return null;
+        var (x, z) = Beside(road.At, road.Way, road.Left, road.Half + _signOffset);
+        return (x, z, TrackNetwork.BearingOf(road.Left ? road.Way : (-road.Way.X, -road.Way.Z)));
+    }
+
+    /// The road nearest a place (the route's metres): the laid roads and crossings' roads, or with none of those near, the OpenStreetMap
+    /// roads of the tiles round it, within SignRoadReach: the point on its middle nearest, the way it runs there, half its paved width,
+    /// and whether the place is on its left. Null with no road near.
+    private ((double X, double Z) At, (double X, double Z) Way, double Half, bool Left)? RoadBeside((double X, double Z) p, TerrainSource source)
     {
         (double Distance, (double X, double Z) At, (double X, double Z) Way, double Half)? best = null;
         void Consider((double X, double Z) a, (double X, double Z) b, double half)
@@ -186,11 +269,21 @@ public sealed partial class EditorScreen
             best = (distance, at, (dx / length, dz / length), half);
         }
 
+        // (The laid roads and the crossings' roads, each its own paved width; only where there's none of those near, the OpenStreetMap
+        // roads, each as wide as its kind's preset (what a road laid along it is at first).)
+        foreach (var segment in _roadNetwork.SegmentsNear(p, SignRoadReach + 60.0))
+        {
+            var part = segment.Part;
+            var steps = Math.Max(1, (int)Math.Ceiling(part.Length / 2.0));
+            for (var k = 0; k < steps; k++)
+                Consider(part.At(k / (double)steps), part.At((k + 1) / (double)steps), RoadSection.Of(segment.Type).Outer);
+        }
+
         foreach (var layout in CrossingLayouts(source))
             for (var s = layout.RoadFrom; s < layout.RoadTo; s += 2.0)
                 Consider(layout.Point(s, 0.0), layout.Point(Math.Min(s + 2.0, layout.RoadTo), 0.0), layout.HalfWidth);
         var tile = Tiles.Under(p);
-        for (var dj = -1; dj <= 1; dj++)
+        for (var dj = -1; dj <= 1 && best is null; dj++)
             for (var di = -1; di <= 1; di++)
             {
                 var round = new Tile(tile.I + di, tile.J + dj);
@@ -198,19 +291,13 @@ public sealed partial class EditorScreen
                 foreach (var way in RoadWaysOf(round))
                     for (var k = 0; k + 3 < way.Points.Length; k += 2)
                         Consider((x0 + way.Points[k], z0 - way.Points[k + 1]), (x0 + way.Points[k + 2], z0 - way.Points[k + 3]),
-                            RoadHalfWidths[Math.Clamp(way.Kind, 0, RoadHalfWidths.Length - 1)]);
+                            RoadSection.Of(RoadSection.FromOsm(way.Kind)).Outer);
             }
 
         if (best is not { } road)
             return null;
-        // (Its right, looking along it: x east, z south.)
-        var right = (X: -road.Way.Z, Z: road.Way.X);
-        var onRight = (p.X - road.At.X) * right.X + (p.Z - road.At.Z) * right.Z >= 0.0;
-        var side = onRight ? 1.0 : -1.0;
-        var out_ = road.Half + _signOffset;
-        var facing = onRight ? (X: -road.Way.X, Z: -road.Way.Z) : road.Way;
-        var heading = TrackNetwork.BearingOf(facing);
-        return (road.At.X + right.X * side * out_, road.At.Z + right.Z * side * out_, heading);
+        var left = JunctionGeometry.LeftOf(road.Way);
+        return (road.At, road.Way, road.Half, (p.X - road.At.X) * left.X + (p.Z - road.At.Z) * left.Z >= 0.0);
     }
 
     /// The models in Content/Meshes (Lights, Utility) read, the first time a window wanting them is open: light_… and pole_…,
@@ -285,7 +372,7 @@ public sealed partial class EditorScreen
     }
 
     /// The Lights & Utility window: Place or Edit; Mode (Single, Fence or Wire); where they go (Free, Trackside, Roadside), the model,
-    /// and how far off the track and a fence's spacing (trackside).
+    /// and how far off the track (trackside) or past the road's edge (roadside), and a fence's spacing.
     private void DrawLinesideWindow()
     {
         var width = S(340f);
@@ -314,8 +401,8 @@ public sealed partial class EditorScreen
             if (Segment($"{name}##linesidemode", _linesideMode == mode, third, Accent))
             {
                 _linesideMode = mode;
-                // (A fence follows the track.)
-                if (mode == LinesideMode.Fence)
+                // (A fence follows the track or a road.)
+                if (mode == LinesideMode.Fence && _linesideAt == LinesideAt.Free)
                     _linesideAt = LinesideAt.Trackside;
             }
         }
@@ -323,24 +410,31 @@ public sealed partial class EditorScreen
         if (_linesideMode == LinesideMode.Wire)
             return;
 
-        // (Roadside's to come, with roads.)
         Section("Placement");
         foreach (var (at, name) in (ReadOnlySpan<(LinesideAt, string)>)[(LinesideAt.Free, "Free"), (LinesideAt.Trackside, "Trackside"), (LinesideAt.Roadside, "Roadside")])
         {
             if (at != LinesideAt.Free)
                 ImGui.SameLine();
-            ImGui.BeginDisabled(at == LinesideAt.Roadside || at == LinesideAt.Free && Fencing);
+            ImGui.BeginDisabled(at == LinesideAt.Free && Fencing);
             if (Segment($"{name}##linesideat", _objectsPlace && _linesideAt == at, third, Accent))
                 _linesideAt = at;
             ImGui.EndDisabled();
         }
 
-        var trackside = _linesideAt == LinesideAt.Trackside;
         ModelList("Model", "##linesidemodel", _linesideModels, ref _linesideModel, width);
-        if (trackside)
+        if (_linesideAt != LinesideAt.Free)
         {
-            Section("Track");
-            Slider("##linesideoffset", "Off the track", ref _linesideOffset, 1.5f, 40f, width, "", true, v => Units.Length(v));
+            if (_linesideAt == LinesideAt.Trackside)
+            {
+                Section("Track");
+                Slider("##linesideoffset", "Off the track", ref _linesideOffset, 1.5f, 40f, width, "", true, v => Units.Length(v));
+            }
+            else
+            {
+                Section("Road");
+                Slider("##linesideroadoffset", "Past the road's edge", ref _linesideRoadOffset, 0.3f, 20f, width, "", true, v => Units.Length(v));
+            }
+
             if (Fencing)
             {
                 ImGui.Dummy(new float2(0f, S(2f)));
@@ -351,10 +445,11 @@ public sealed partial class EditorScreen
 
     // --- Where they'd go (shown only; nothing's kept yet). ---
 
-    /// Where a fence started (the segment, how far along, and the place clicked, for which side), if one's being drawn; the lights or
-    /// poles that would go down this frame (each with the way the track goes by it and whether it's on its left); the structure that
-    /// would, if one would (where).
-    private (TrackSegment Segment, double T, (double X, double Z) Clicked)? _fenceStart;
+    /// Where a fence started, if one's being drawn: the way on from there along what it follows, one way or the other (each part, turned
+    /// to run the way walked, and how far beside it a light or pole stands), whether that's still there, and the place clicked (for which
+    /// side); the lights or poles that would go down this frame (each with the way the track or road goes by it and whether it's on its
+    /// left); the structure that would, if one would (where).
+    private (Func<bool, IEnumerable<(TrackPart Part, double Beside)>> Walk, Func<bool> Kept, (double X, double Z) Clicked)? _fenceStart;
     private readonly List<((double X, double Z) At, (double X, double Z) Way, bool Left)> _linesideGhost = [];
     private (double X, double Z)? _structureGhost, _freeLinesideGhost;
 
@@ -456,17 +551,21 @@ public sealed partial class EditorScreen
             return;
         }
 
-        if (_linesideAt != LinesideAt.Trackside)
-            return;
-        if (_fenceStart is { } start && _network.Segments.ContainsKey(start.Segment.Id))
+        if (_fenceStart is { } start && start.Kept())
         {
-            FenceGhost(start, p);
+            FenceGhost(start.Walk, start.Clicked, p);
             if (clicked)
             {
                 PlaceLineside(source);
                 _fenceStart = null;
             }
 
+            return;
+        }
+
+        if (_linesideAt == LinesideAt.Roadside)
+        {
+            RoadsideInput(p, source, clicked);
             return;
         }
 
@@ -482,12 +581,39 @@ public sealed partial class EditorScreen
         if (!clicked)
             return;
         if (Fencing)
-            _fenceStart = (segment, t, p);
+            _fenceStart = (forward => TrackNetwork.Walk(segment, t, forward).Select(w => (w.Part, (double)_linesideOffset)),
+                () => _network.Segments.ContainsKey(segment.Id), p);
         else
             PlaceLineside(source);
     }
 
-    /// The lights or poles where they'd go by the track put down, as one change.
+    /// Placing by the road: one beside the road nearest (RoadBeside), so far past its paved edge, put down at a click; fencing, a fence
+    /// started from a click by a laid road (it follows that road on).
+    private void RoadsideInput((double X, double Z) p, TerrainSource source, bool clicked)
+    {
+        if (Fencing)
+        {
+            if (LaidRoadAt(p, SignRoadReach) is not ({ } piece, var t))
+                return;
+            var section = RoadSection.Of(piece.Type);
+            var (foot, way) = (piece.Part.At(t), piece.Part.DirectionAt(t));
+            var left = JunctionGeometry.LeftOf(way);
+            var onLeft = (p.X - foot.X) * left.X + (p.Z - foot.Z) * left.Z >= 0.0;
+            _linesideGhost.Add((Beside(foot, way, onLeft, section.Outer + _linesideRoadOffset), way, onLeft));
+            if (clicked)
+                _fenceStart = (forward => RoadNetwork.Walk(piece, t, forward).Select(w => (w.Part, RoadSection.Of(w.Segment.Type).Outer + _linesideRoadOffset)),
+                    () => _roadNetwork.Segments.ContainsKey(piece.Id), p);
+            return;
+        }
+
+        if (RoadBeside(p, source) is not { } road)
+            return;
+        _linesideGhost.Add((Beside(road.At, road.Way, road.Left, road.Half + _linesideRoadOffset), road.Way, road.Left));
+        if (clicked)
+            PlaceLineside(source);
+    }
+
+    /// The lights or poles where they'd go by the track or road put down, as one change.
     private void PlaceLineside(TerrainSource source)
     {
         if (_linesideGhost.Count == 0 || _linesideModel is not { } model)
@@ -501,10 +627,11 @@ public sealed partial class EditorScreen
             var (at, way, onLeft) = _linesideGhost[k];
             // (A wired fence's first or last pole where one of its kind already stands is that one: the line carries on from it.)
             var pole = wired && (k == 0 || k == _linesideGhost.Count - 1) ? PoleNear(at, model) : null;
+            // (By the track, it keeps its offset (it follows the track); by a road, none.)
             pole ??= _network.PlaceObject(new RouteObject
             {
                 Kind = kind, Model = model, X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z,
-                Heading = TrackNetwork.FacingBy(kind, way, onLeft), Offset = _linesideOffset,
+                Heading = TrackNetwork.FacingBy(kind, way, onLeft), Offset = _linesideAt == LinesideAt.Trackside ? _linesideOffset : 0.0,
             });
             if (wired && last is not null && _network.CanWire(last, pole))
                 _network.Wire(last, pole);
@@ -678,15 +805,15 @@ public sealed partial class EditorScreen
         return (on.X + side.X * k, on.Z + side.Z * k);
     }
 
-    /// A fence from where it started along the track, whichever way gets nearer the pointer, as far as beside it: one every spacing,
-    /// on the side it was started on.
-    private void FenceGhost((TrackSegment Segment, double T, (double X, double Z) Clicked) start, (double X, double Z) p)
+    /// A fence from where it started along what it follows (walk: the way on, one way or the other), whichever way gets nearer the
+    /// pointer, as far as beside it: one every spacing, on the side it was started on, each as far beside it as the walk says there.
+    private void FenceGhost(Func<bool, IEnumerable<(TrackPart Part, double Beside)>> walk, (double X, double Z) clicked, (double X, double Z) p)
     {
         (bool Forward, double Length, double Distance) best = (true, 0.0, double.MaxValue);
         foreach (var forward in (ReadOnlySpan<bool>)[true, false])
         {
             var walked = 0.0;
-            foreach (var (_, part) in TrackNetwork.Walk(start.Segment, start.T, forward))
+            foreach (var (part, _) in walk(forward))
             {
                 var distance = part.DistanceTo(p);
                 if (distance < best.Distance)
@@ -697,22 +824,24 @@ public sealed partial class EditorScreen
             }
         }
 
-        var first = start.Segment.Part.At(start.T);
-        var startWay = start.Segment.Part.DirectionAt(start.T);
-        if (!best.Forward)
-            startWay = (-startWay.X, -startWay.Z);
-        var left = JunctionGeometry.LeftOf(startWay);
-        var onLeft = (start.Clicked.X - first.X) * left.X + (start.Clicked.Z - first.Z) * left.Z >= 0.0;
-
+        var onLeft = false;
         var count = Math.Min((int)(best.Length / Math.Max(_linesideSpacing, 1f)), 2000);
-        var (k, walkedTo) = (0, 0.0);
-        foreach (var (_, part) in TrackNetwork.Walk(start.Segment, start.T, best.Forward))
+        var (k, walkedTo, started) = (0, 0.0, false);
+        foreach (var (part, beside) in walk(best.Forward))
         {
+            if (!started)
+            {
+                // (Which side: where it was clicked, against the way it's walked from there.)
+                var (first, left) = (part.At(0.0), JunctionGeometry.LeftOf(part.DirectionAt(0.0)));
+                onLeft = (clicked.X - first.X) * left.X + (clicked.Z - first.Z) * left.Z >= 0.0;
+                started = true;
+            }
+
             for (; k <= count && k * _linesideSpacing <= walkedTo + part.Length + 1e-6; k++)
             {
                 var t = Math.Clamp((k * _linesideSpacing - walkedTo) / Math.Max(part.Length, 1e-9), 0.0, 1.0);
                 var way = part.DirectionAt(t);
-                _linesideGhost.Add((Beside(part.At(t), way, onLeft, _linesideOffset), way, onLeft));
+                _linesideGhost.Add((Beside(part.At(t), way, onLeft, beside), way, onLeft));
             }
 
             walkedTo += part.Length;

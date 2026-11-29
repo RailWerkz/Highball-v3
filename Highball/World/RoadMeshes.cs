@@ -10,7 +10,14 @@ namespace Highball.World;
 /// middle. Its height along it its own (RoadSegment.Heights, as laid); the ground shaped under it with the trackbed (BedOf). Each end
 /// cut along the line it meets what's there on (Joint): a crossing's road's end line where it's on one, the line halfway between the two
 /// pieces' ways where two meet, else square; so edges and paint meet with no gap or overlap; and an end on a crossing's road's end at
-/// that road's height there (Met), whatever its node's. A tile's pieces one mesh, built again when they change.
+/// that road's height there (Met), whatever its node's.
+///
+/// Where three or more pieces meet, a junction (JunctionOf): each piece (an arm) stopped short of the node, as far as its kerbs' corners
+/// need, and the space between them paved (Pad): a fan from the node out to each arm's end and round each corner between two arms, a
+/// kerb curving from one's edge to the next's (RoadSection.Corner, the smaller road's), straight across where they open past a straight
+/// line; its edges skirted; the arms' edge lines carried round the corners, and a stop line across the lanes coming in on each arm but
+/// those of the road running through (the straightest pair, the bigger road's). The ground under its corners shaped too (JunctionBeds).
+/// A tile's pieces, and the junctions whose nodes are in it, one mesh, built again when they change.
 public sealed class RoadMeshes : IDisposable
 {
     /// How far from the camera they're drawn (metres).
@@ -21,6 +28,11 @@ public sealed class RoadMeshes : IDisposable
     /// (Crossings.Crossfall, CrossingMeshes.Skirt, Crossings.Pavement, Crossings.Shoulder), so the two meet; its paint's as RoadSection
     /// measures it.
     private const double RowStep = 2.0;
+
+    /// A junction's: how far from the node an arm stops at least, and at most (a share of its length); how far apart its kerbs' points are
+    /// round a corner; how much short of a straight line two arms have to open for a curved kerb between them (radians); and how far into
+    /// an arm its stop line stands (metres).
+    private const double LeastSetback = 0.5, MostSetback = 0.45, KerbStep = 1.0, Straight = 0.05, StopIn = 1.0;
 
     private readonly Dictionary<Tile, (Mesh? Mesh, int Signature)> _tiles = [];
 
@@ -40,7 +52,6 @@ public sealed class RoadMeshes : IDisposable
         var n = heights.Length - 1;
         return [.. heights.Select((h, k) => h + d0 + (d1 - d0) * k / Math.Max(n, 1))];
     }
-
 
     private static double HeightAt(double[] heights, double t)
     {
@@ -63,33 +74,74 @@ public sealed class RoadMeshes : IDisposable
         return new Trackbed.Road(segment.Part, [.. heights.Select(h => (float)(h - edge))], section.Outer + Crossings.Shoulder);
     }
 
-    /// The roads to draw: each tile of the pieces given whose pieces (their ids, types, surfaces, nodes' heights, and how their ends are
-    /// cut) have changed built again, and those with none let go. crossingEnd: the crossing's road's end a node's on, or null where there's
-    /// none.
+    /// The ground under a junction's corners as the trackbed shapes it: for each curved corner, a strip from the node out past its kerb's
+    /// middle (by Crossings.Shoulder), as wide as the corner and its shoulders, Crossings.Pavement under the pavement's edge; none where
+    /// the node's no junction.
+    public static List<Trackbed.Road> JunctionBeds(RoadNode node, Func<RoadNode, CrossingEnd?> crossingEnd)
+    {
+        if (JunctionOf(node, crossingEnd) is not { } junction)
+            return [];
+        var edge = junction.Arms.Average(a => a.Shape.FromNode(node, 0.0, a.Half).Y) - Crossings.Pavement;
+        var beds = new List<Trackbed.Road>();
+        foreach (var corner in junction.Corners)
+        {
+            if (corner.Centre is null)
+                continue;
+            var middle = corner.Kerb[corner.Kerb.Count / 2].At;
+            var (vx, vz) = (middle.X - node.X, middle.Z - node.Z);
+            var length = Math.Sqrt(vx * vx + vz * vz);
+            if (length < 0.5)
+                continue;
+            var reach = (length + Crossings.Shoulder) / length;
+            var (first, last) = (corner.Kerb[0].At, corner.Kerb[^1].At);
+            var chord = Math.Sqrt((last.X - first.X) * (last.X - first.X) + (last.Z - first.Z) * (last.Z - first.Z));
+            beds.Add(new Trackbed.Road(TrackPart.Straight((node.X, node.Z), (node.X + vx * reach, node.Z + vz * reach)),
+                [(float)edge, (float)(middle.Y - Crossings.Pavement)], chord * 0.5 + Crossings.Shoulder));
+        }
+
+        return beds;
+    }
+
+    /// The roads to draw: each tile of the pieces given, and of the junctions among them (by their nodes' tiles), whose pieces (their
+    /// ids, looks, nodes' heights, and how their ends are cut or set back) or junctions (their arms) have changed built again, and those
+    /// with none let go. crossingEnd: the crossing's road's end a node's on, or null where there's none.
     public void Set(IReadOnlyDictionary<Tile, HashSet<RoadSegment>> byTile, Func<RoadNode, CrossingEnd?> crossingEnd)
     {
-        foreach (var tile in _tiles.Keys.Where(t => !byTile.TryGetValue(t, out var set) || set.Count == 0).ToList())
+        var junctions = new Dictionary<RoadNode, Junction>();
+        foreach (var segments in byTile.Values)
+            foreach (var segment in segments)
+                foreach (var node in (ReadOnlySpan<RoadNode>)[segment.From, segment.To])
+                    if (node.Segments.Count >= 3 && !junctions.ContainsKey(node) && JunctionOf(node, crossingEnd) is { } junction)
+                        junctions[node] = junction;
+        var pads = junctions.Values.GroupBy(j => Tiles.Under((j.Node.X, j.Node.Z))).ToDictionary(g => g.Key, g => g.OrderBy(j => j.Node.Id).ToList());
+        var wanted = byTile.Where(t => t.Value.Count > 0).Select(t => t.Key).Concat(pads.Keys).ToHashSet();
+        foreach (var tile in _tiles.Keys.Where(t => !wanted.Contains(t)).ToList())
         {
             _tiles[tile].Mesh?.Dispose();
             _tiles.Remove(tile);
         }
 
-        foreach (var (tile, segments) in byTile)
+        foreach (var tile in wanted)
         {
-            if (segments.Count == 0)
-                continue;
-            var signature = segments.Aggregate(segments.Count, (h, s) => HashCode.Combine(HashCode.Combine(h, s.Id, s.Type, s.Surface, s.Centre, s.From.Y, s.To.Y, s.Heights),
-                Joint(s, s.From, crossingEnd), Joint(s, s.To, crossingEnd), crossingEnd(s.From)?.Height, crossingEnd(s.To)?.Height));
+            var segments = byTile.TryGetValue(tile, out var filed) ? filed : new HashSet<RoadSegment>();
+            var here = pads.TryGetValue(tile, out var found) ? found : new List<Junction>();
+            var signature = segments.Aggregate(segments.Count, (h, s) => HashCode.Combine(
+                HashCode.Combine(h, s.Id, s.Type, s.Surface, s.Centre, s.From.Y, s.To.Y, s.Heights),
+                Joint(s, s.From, crossingEnd), Joint(s, s.To, crossingEnd), crossingEnd(s.From)?.Height, crossingEnd(s.To)?.Height,
+                SetbackOf(junctions, s, s.From), SetbackOf(junctions, s, s.To)));
+            signature = here.Aggregate(signature, (h, j) => HashCode.Combine(h, j.Node.Id, j.Node.Y,
+                j.Arms.Aggregate(0, (g, a) => HashCode.Combine(g, a.Shape.Segment.Id, a.Shape.Segment.Type, a.Shape.Segment.Surface,
+                    a.Shape.Segment.Centre, a.Shape.Segment.Heights, a.Setback))));
             if (_tiles.TryGetValue(tile, out var was) && was.Signature == signature)
                 continue;
             was.Mesh?.Dispose();
-            _tiles[tile] = (Build(tile, segments, crossingEnd), signature);
+            _tiles[tile] = (Build(tile, segments, here, junctions, crossingEnd), signature);
         }
     }
 
     /// The way across a piece's end at one of its nodes, as it's cut (its left, as the piece's part runs, to go so far out from its
     /// middle): along a crossing's road's end line where the node's on one; along the line halfway between the two pieces' ways where two
-    /// meet there, stretched so its edges stay its width from its middle; null (square) where it meets nothing.
+    /// meet there, stretched so its edges stay its width from its middle; null (square) where it meets nothing, or at a junction.
     private static (double X, double Z)? Joint(RoadSegment segment, RoadNode node, Func<RoadNode, CrossingEnd?> crossingEnd)
     {
         var own = AcrossAt(segment, node);
@@ -113,61 +165,423 @@ public sealed class RoadMeshes : IDisposable
     private static (double X, double Z) AcrossAt(RoadSegment segment, RoadNode node) =>
         JunctionGeometry.LeftOf(segment.Part.DirectionAt(RoadNetwork.EndsOf(segment).First == node ? 0.0 : 1.0));
 
-    /// A tile's pieces built (metres from its corner).
-    private static Mesh? Build(Tile tile, IEnumerable<RoadSegment> segments, Func<RoadNode, CrossingEnd?> crossingEnd)
+    // --- A piece's shape. ---
+
+    /// A piece as it's laid: its preset, its part, its heights (Met) and how its ends are cut (Joint); the surface at any place on it.
+    private sealed class Shape
+    {
+        public readonly RoadSegment Segment;
+        public readonly RoadSection Section;
+        public readonly TrackPart Part;
+        public readonly double Length;
+        private readonly double[] _heights;
+        private readonly (double X, double Z)? _startCut, _endCut;
+
+        public Shape(RoadSegment segment, Func<RoadNode, CrossingEnd?> crossingEnd)
+        {
+            Segment = segment;
+            Section = RoadSection.Of(segment.Type);
+            Part = segment.Part;
+            Length = Math.Max(Part.Length, 1e-6);
+            _heights = Met(segment, crossingEnd);
+            var (first, last) = RoadNetwork.EndsOf(segment);
+            (_startCut, _endCut) = (Joint(segment, first, crossingEnd), Joint(segment, last, crossingEnd));
+        }
+
+        /// Its surface so far along its part and so far left of its middle (and so far under it): over its first and last RowStep (or
+        /// half its length) its way across turned from its own to the line its end's cut along.
+        public double3 At(double s, double left, double down = 0.0)
+        {
+            var t = s / Length;
+            var (x, z) = Part.At(t);
+            var side = JunctionGeometry.LeftOf(Part.DirectionAt(t));
+            var turn = Math.Min(RowStep, Length * 0.5);
+            if (_startCut is { } a && s < turn)
+                side = (a.X + (side.X - a.X) * (s / turn), a.Z + (side.Z - a.Z) * (s / turn));
+            else if (_endCut is { } e && s > Length - turn)
+                side = (e.X + (side.X - e.X) * ((Length - s) / turn), e.Z + (side.Z - e.Z) * ((Length - s) / turn));
+            var paved = Math.Clamp(Math.Abs(left), Section.Inner, Section.Outer) * Math.Sign(left);
+            return new double3(x + side.X * left, HeightAt(_heights, t) - Fall(Section, paved) - down, z + side.Z * left);
+        }
+
+        /// Whether its part starts at a node.
+        public bool StartsAt(RoadNode node) => RoadNetwork.EndsOf(Segment).First == node;
+
+        /// Its surface seen from one of its nodes: so far along it from there, so far left of the way out of the node along it.
+        public double3 FromNode(RoadNode node, double s, double left, double down = 0.0) =>
+            StartsAt(node) ? At(s, left, down) : At(Length - s, -left, down);
+
+        /// The way along it out of one of its nodes, so far along it from there.
+        public (double X, double Z) WayOut(RoadNode node, double s)
+        {
+            if (StartsAt(node))
+                return Part.DirectionAt(Math.Clamp(s / Length, 0.0, 1.0));
+            var d = Part.DirectionAt(Math.Clamp(1.0 - s / Length, 0.0, 1.0));
+            return (-d.X, -d.Z);
+        }
+
+        /// Where across it a carriageway's edges, crown or lanes are (left of its middle, from its left edge to its right): its rows'
+        /// points across.
+        public double[] Across() => Section.Divided
+            ? [Section.Outer, (Section.Outer + Section.Inner) * 0.5, Section.Inner, -Section.Inner, -(Section.Outer + Section.Inner) * 0.5, -Section.Outer]
+            : [Section.Outer, Section.Outer * 0.5, 0.0, -Section.Outer * 0.5, -Section.Outer];
+
+        /// How far its edge lines are from its middle, and the inner edge of its lanes (a divided road's carriageway's).
+        public double EdgeLine => LaneFrom + Section.LanesEach * Section.Lane;
+        public double LaneFrom => Section.Inner + Section.InnerShoulder;
+    }
+
+    // --- Junctions. ---
+
+    /// A junction's arm: a piece meeting it, its half width (to its pavement's edge), and how far from the node its own mesh starts.
+    private sealed record Arm(Shape Shape, double Half, double Setback);
+
+    /// A kerb's corner between one arm and the next round (clockwise, seen from above): its points from the first's right edge to the
+    /// next's left edge, each with the way off the road there; its curve's centre and radius (no centre: straight across), and the ways
+    /// off the road across the first arm's edge and the next's.
+    private sealed record Corner(List<(double3 At, (double X, double Z) Out)> Kerb, (double X, double Z)? Centre, double Radius,
+        (double X, double Z) OffA, (double X, double Z) OffB);
+
+    /// A junction: its node, its arms round it (clockwise, seen from above), the corners between each and the next, and which arms stop.
+    private sealed record Junction(RoadNode Node, Arm[] Arms, Corner[] Corners, bool[] Stops);
+
+    /// How far from its node a piece's mesh starts, at a junction there (0 where there's none).
+    private static double SetbackOf(Dictionary<RoadNode, Junction> junctions, RoadSegment segment, RoadNode node) =>
+        junctions.TryGetValue(node, out var junction) && Array.Find(junction.Arms, a => a.Shape.Segment == segment) is { } arm ? arm.Setback : 0.0;
+
+    private static double Dot((double X, double Z) a, (double X, double Z) b) => a.X * b.X + a.Z * b.Z;
+
+    /// A way turned a right angle to its right (clockwise, seen from above).
+    private static (double X, double Z) Right((double X, double Z) d) => (-d.Z, d.X);
+
+    /// The kerb's curve of a radius between two edges, each a place on it, the way along it out of the junction and the way off the road
+    /// across it: its centre, and how far along each edge from its place it touches it (null where they're parallel).
+    private static ((double X, double Z) Centre, double A, double B)? Fillet((double X, double Z) pa, (double X, double Z) da, (double X, double Z) na,
+        (double X, double Z) pb, (double X, double Z) db, (double X, double Z) nb, double radius)
+    {
+        var (ca, cb) = (Dot(na, pa) + radius, Dot(nb, pb) + radius);
+        var det = na.X * nb.Z - na.Z * nb.X;
+        if (Math.Abs(det) < 1e-9)
+            return null;
+        var c = ((ca * nb.Z - na.Z * cb) / det, (na.X * cb - ca * nb.X) / det);
+        var ta = (c.Item1 - na.X * radius - pa.X, c.Item2 - na.Z * radius - pa.Z);
+        var tb = (c.Item1 - nb.X * radius - pb.X, c.Item2 - nb.Z * radius - pb.Z);
+        return (c, Dot(ta, da), Dot(tb, db));
+    }
+
+    /// A unit way a share of the way round from one to another (the shorter way round).
+    private static (double X, double Z) Slerp((double X, double Z) u, (double X, double Z) v, double t)
+    {
+        var angle = Math.Acos(Math.Clamp(Dot(u, v), -1.0, 1.0));
+        if (angle < 1e-6)
+            return u;
+        var (a, b) = (Math.Sin((1.0 - t) * angle) / Math.Sin(angle), Math.Sin(t * angle) / Math.Sin(angle));
+        return (u.X * a + v.X * b, u.Z * a + v.Z * b);
+    }
+
+    /// The junction at a node (null where fewer than three pieces meet). Its arms round it; each corner's kerb curved at the smaller road's
+    /// radius where two arms open less than a straight line, worked out first from the node along each arm's way out (how far each arm
+    /// has to stop short: the furthest its corners touch it, at most MostSetback of its length, the radius brought down to keep within
+    /// that), then again from each arm's end as it's laid (its edges' places there and its way there, so a curved arm meets its kerb
+    /// exactly).
+    private static Junction? JunctionOf(RoadNode node, Func<RoadNode, CrossingEnd?> crossingEnd)
+    {
+        if (node.Segments.Count < 3)
+            return null;
+        var shapes = node.Segments.Where(s => s.From != s.To).Select(s => new Shape(s, crossingEnd))
+            .OrderBy(s => s.WayOut(node, 0.0) is var d ? Math.Atan2(d.Z, d.X) : 0.0).ToArray();
+        var n = shapes.Length;
+        if (n < 3)
+            return null;
+        var ways = shapes.Select(s => s.WayOut(node, 0.0)).ToArray();
+        var halves = shapes.Select(s => s.Section.Outer).ToArray();
+        var setbacks = Enumerable.Repeat(LeastSetback, n).ToArray();
+        var radii = new double[n];
+
+        // (Each corner from the node: its radius, and how far along each arm it touches.)
+        for (var i = 0; i < n; i++)
+        {
+            var j = (i + 1) % n;
+            var (da, db) = (ways[i], ways[j]);
+            var opening = Math.Atan2(db.Z, db.X) - Math.Atan2(da.Z, da.X);
+            if (opening <= 0.0)
+                opening += Math.PI * 2.0;
+            if (opening >= Math.PI - Straight || opening < Straight)
+                continue;
+            var (na, nb) = (Right(da), JunctionGeometry.LeftOf(db));
+            var (pa, pb) = ((na.X * halves[i], na.Z * halves[i]), (nb.X * halves[j], nb.Z * halves[j]));
+            var radius = Math.Min(shapes[i].Section.Corner, shapes[j].Section.Corner);
+            if (Fillet(pa, da, na, pb, db, nb, radius) is not { } full || Fillet(pa, da, na, pb, db, nb, 0.0) is not { } none)
+                continue;
+            var (limitA, limitB) = (shapes[i].Length * MostSetback, shapes[j].Length * MostSetback);
+            var scale = 1.0;
+            if (full.A > limitA)
+                scale = Math.Min(scale, (limitA - none.A) / Math.Max(full.A - none.A, 1e-9));
+            if (full.B > limitB)
+                scale = Math.Min(scale, (limitB - none.B) / Math.Max(full.B - none.B, 1e-9));
+            radius *= Math.Clamp(scale, 0.0, 1.0);
+            if (Fillet(pa, da, na, pb, db, nb, radius) is not { } fit)
+                continue;
+            radii[i] = radius;
+            setbacks[i] = Math.Max(setbacks[i], fit.A);
+            setbacks[j] = Math.Max(setbacks[j], fit.B);
+        }
+
+        for (var k = 0; k < n; k++)
+            setbacks[k] = Math.Min(setbacks[k], shapes[k].Length * MostSetback);
+        var arms = shapes.Select((s, k) => new Arm(s, halves[k], setbacks[k])).ToArray();
+
+        // (Each corner again from the arms' ends as laid: its kerb from one's right edge, round its curve, to the next's left edge.)
+        var corners = new Corner[n];
+        for (var i = 0; i < n; i++)
+        {
+            var j = (i + 1) % n;
+            var (a, b) = (arms[i], arms[j]);
+            var (da, db) = (a.Shape.WayOut(node, a.Setback), b.Shape.WayOut(node, b.Setback));
+            var (na, nb) = (Right(da), JunctionGeometry.LeftOf(db));
+            var (endA, endB) = (a.Shape.FromNode(node, a.Setback, -a.Half), b.Shape.FromNode(node, b.Setback, b.Half));
+            var kerb = new List<(double3, (double X, double Z))> { (endA, na) };
+            (double X, double Z)? centre = null;
+            if (radii[i] > 0.0 && Fillet((endA.X, endA.Z), da, na, (endB.X, endB.Z), db, nb, radii[i]) is { A: <= 0.01, B: <= 0.01 } fit)
+            {
+                var r = radii[i];
+                centre = fit.Centre;
+                var c = fit.Centre;
+                var hA = a.Shape.FromNode(node, Math.Max(a.Setback + fit.A, 0.0), -a.Half).Y;
+                var hB = b.Shape.FromNode(node, Math.Max(b.Setback + fit.B, 0.0), b.Half).Y;
+                if (fit.A < -0.01)
+                    kerb.Add((new double3(endA.X + da.X * fit.A, hA, endA.Z + da.Z * fit.A), na));
+                var (u, v) = ((-na.X, -na.Z), (-nb.X, -nb.Z));
+                var sweep = Math.Acos(Math.Clamp(Dot(u, v), -1.0, 1.0));
+                var steps = Math.Max(2, (int)Math.Ceiling(sweep * r / KerbStep));
+                for (var k = 1; k < steps; k++)
+                {
+                    var t = (double)k / steps;
+                    var w = Slerp(u, v, t);
+                    kerb.Add((new double3(c.X + w.X * r, hA + (hB - hA) * t, c.Z + w.Z * r), (-w.X, -w.Z)));
+                }
+
+                if (fit.B < -0.01)
+                    kerb.Add((new double3(endB.X + db.X * fit.B, hB, endB.Z + db.Z * fit.B), nb));
+            }
+
+            kerb.Add((endB, nb));
+            corners[i] = new Corner(kerb, centre, radii[i], na, nb);
+        }
+
+        return new Junction(node, arms, corners, StopsOf(shapes, ways));
+    }
+
+    /// Which of a junction's arms stop: all but the two the road runs straight through on, where there's a pair within 30° of a straight
+    /// line (the bigger road's pair, or the straightest of the biggest); all, where two pairs tie (a four-way stop), or five or more
+    /// meet.
+    private static bool[] StopsOf(Shape[] shapes, (double X, double Z)[] ways)
+    {
+        var n = shapes.Length;
+        var stops = Enumerable.Repeat(true, n).ToArray();
+        if (n > 4)
+            return stops;
+        var pairs = new List<(int I, int J, int Class, double Straightness)>();
+        for (var i = 0; i < n; i++)
+            for (var j = i + 1; j < n; j++)
+                if (Dot(ways[i], ways[j]) is var dot && dot < -Math.Cos(Math.PI / 6.0))
+                    pairs.Add((i, j, Math.Max((int)shapes[i].Segment.Type, (int)shapes[j].Segment.Type), dot));
+        if (pairs.Count == 0)
+            return stops;
+        var best = pairs.OrderBy(p => p.Class).ThenBy(p => p.Straightness).First();
+        if (pairs.Count(p => p.Class == best.Class) > 1 && n == 4)
+            return stops;
+        (stops[best.I], stops[best.J]) = (false, false);
+        return stops;
+    }
+
+    /// A junction's ring: each arm's end across it (left edge to right), then its corner's kerb to the next's; with the pad's middle (its
+    /// node, at its arms' crowns' height there).
+    private static (List<double3> Ring, double3 Middle) RingOf(Junction junction)
+    {
+        var node = junction.Node;
+        var ring = new List<double3>();
+        for (var k = 0; k < junction.Arms.Length; k++)
+        {
+            var arm = junction.Arms[k];
+            foreach (var left in arm.Shape.Across())
+                ring.Add(arm.Shape.FromNode(node, arm.Setback, left));
+            var kerb = junction.Corners[k].Kerb;
+            for (var p = 1; p + 1 < kerb.Count; p++)
+                ring.Add(kerb[p].At);
+        }
+
+        var middle = junction.Arms.Average(a => a.Shape.FromNode(node, 0.0, 0.0).Y);
+        return (ring, new double3(node.X, middle, node.Z));
+    }
+
+    /// The pad's surface over a place: on the fan from its middle to its ring, where a line out from its middle through the place meets
+    /// the ring (its middle's height where it meets none).
+    private static double PadHeight(List<double3> ring, double3 middle, (double X, double Z) p)
+    {
+        var (rx, rz) = (p.X - middle.X, p.Z - middle.Z);
+        var best = double.MaxValue;
+        var height = middle.Y;
+        for (var k = 0; k < ring.Count; k++)
+        {
+            var (a, b) = (ring[k], ring[(k + 1) % ring.Count]);
+            var (ex, ez) = (b.X - a.X, b.Z - a.Z);
+            var det = rx * ez - rz * ex;
+            if (Math.Abs(det) < 1e-12)
+                continue;
+            var (ax, az) = (a.X - middle.X, a.Z - middle.Z);
+            var t = (ax * ez - az * ex) / det;
+            var u = (ax * rz - az * rx) / det;
+            if (t <= 1e-9 || u < -1e-6 || u > 1.0 + 1e-6 || t >= best)
+                continue;
+            best = t;
+            var edge = a.Y + (b.Y - a.Y) * Math.Clamp(u, 0.0, 1.0);
+            height = middle.Y + (edge - middle.Y) * Math.Min(1.0 / t, 1.0);
+        }
+
+        return height;
+    }
+
+    /// A line of paint along points on the road (their heights the paint's), so wide: its texture along it in metres and across it from
+    /// its left edge to its right, as a road's lines have it.
+    private static void Strip(MeshBuilder b, List<double3> points, double width, float2 material)
+    {
+        var along = 0.0;
+        for (var k = 0; k + 1 < points.Count; k++)
+        {
+            var (p, q) = (points[k], points[k + 1]);
+            var (dx, dz) = (q.X - p.X, q.Z - p.Z);
+            var length = Math.Sqrt(dx * dx + dz * dz);
+            if (length < 1e-6)
+                continue;
+            var side = JunctionGeometry.LeftOf((dx / length, dz / length));
+            var o = new double3(side.X * width * 0.5, 0.0, side.Z * width * 0.5);
+            b.Quad(p + o, q + o, q - o, p - o, MeshBuilder.Up, new float2((float)along, 0f), new float2((float)(along + length), 0f),
+                new float2((float)(along + length), 1f), new float2((float)along, 1f), material);
+            along += length;
+        }
+    }
+
+    /// A junction's pad: its surface (the biggest arm's), a fan from its middle round its ring; its kerbs' skirts sloping out and down;
+    /// and (but where the biggest arm's dirt) its paint: each corner's edge line where both its arms have them, round the kerb's curve
+    /// (or straight across), and each stopping arm's stop line.
+    private static void Pad(MeshBuilder b, Junction junction)
+    {
+        var node = junction.Node;
+        var major = junction.Arms.MinBy(a => (int)a.Shape.Segment.Type)!.Shape.Segment;
+        var material = new float2(6f, TrackTextures.SeedOf("Road", Crossings.RoadVariant(major.Surface)));
+        var (ring, middle) = RingOf(junction);
+        float2 Uv(double3 p) => new((float)(p.X - node.X), (float)(p.Z - node.Z));
+        for (var k = 0; k < ring.Count; k++)
+        {
+            var (p, q) = (ring[k], ring[(k + 1) % ring.Count]);
+            b.Triangle(middle, p, q, MeshBuilder.Up, Uv(middle), Uv(p), Uv(q), material);
+        }
+
+        var skirt = CrossingMeshes.Skirt;
+        foreach (var corner in junction.Corners)
+            for (var k = 0; k + 1 < corner.Kerb.Count; k++)
+            {
+                var ((p, op), (q, oq)) = (corner.Kerb[k], corner.Kerb[k + 1]);
+                var (po, qo) = (new double3(p.X + op.X * skirt * 1.5, p.Y - skirt, p.Z + op.Z * skirt * 1.5),
+                    new double3(q.X + oq.X * skirt * 1.5, q.Y - skirt, q.Z + oq.Z * skirt * 1.5));
+                b.Quad(p, q, qo, po, MeshBuilder.Up, Uv(p), Uv(q), Uv(qo), Uv(po), material);
+            }
+
+        if (major.Surface == "Dirt")
+            return;
+        double3 Painted((double X, double Z) p) => new(p.X, PadHeight(ring, middle, p) + RoadSection.PaintLift, p.Z);
+        for (var i = 0; i < junction.Arms.Length; i++)
+        {
+            var (a, c) = (junction.Arms[i], junction.Arms[(i + 1) % junction.Arms.Length]);
+            if (!a.Shape.Section.EdgeLines || !c.Shape.Section.EdgeLines)
+                continue;
+            var corner = junction.Corners[i];
+            var (ea, ec) = (a.Shape.EdgeLine, c.Shape.EdgeLine);
+            var from = a.Shape.FromNode(node, a.Setback, -ea);
+            var to = c.Shape.FromNode(node, c.Setback, ec);
+            var line = new List<(double X, double Z)> { (from.X, from.Z) };
+            if (corner.Centre is { } centre)
+            {
+                var (ia, ic) = (a.Half - ea, c.Half - ec);
+                var (u, v) = ((-corner.OffA.X, -corner.OffA.Z), (-corner.OffB.X, -corner.OffB.Z));
+                var sweep = Math.Acos(Math.Clamp(Dot(u, v), -1.0, 1.0));
+                var steps = Math.Max(2, (int)Math.Ceiling(sweep * corner.Radius / KerbStep));
+                for (var k = 0; k <= steps; k++)
+                {
+                    var t = (double)k / steps;
+                    var w = Slerp(u, v, t);
+                    var r = corner.Radius + ia + (ic - ia) * t;
+                    line.Add((centre.X + w.X * r, centre.Z + w.Z * r));
+                }
+            }
+
+            line.Add((to.X, to.Z));
+            Strip(b, [.. line.Select(Painted)], RoadSection.LineWidth, RoadSection.LineMaterial(false, node.Id * 7 + i));
+        }
+
+        // (The traffic coming in on an arm keeps to its right: the arm's left, as its way out of the node runs.)
+        for (var k = 0; k < junction.Arms.Length; k++)
+        {
+            var arm = junction.Arms[k];
+            var s = arm.Setback + StopIn + CrossingMeshes.StopWidth * 0.5;
+            if (!junction.Stops[k] || s > arm.Shape.Length * 0.5)
+                continue;
+            var shape = arm.Shape;
+            var middleOf = shape.Section.Divided ? shape.LaneFrom
+                : shape.Segment.Centre != CentreLine.None ? RoadSection.DoubleOffset + RoadSection.LineWidth * 0.5 : 0.0;
+            var edge = shape.EdgeLine;
+            Strip(b, [.. new[] { middleOf, (middleOf + edge) * 0.5, edge }.Select(l => shape.FromNode(node, s, l, -RoadSection.PaintLift))],
+                CrossingMeshes.StopWidth, RoadSection.LineMaterial(false, node.Id * 7 + junction.Arms.Length + k));
+        }
+    }
+
+    // --- Building. ---
+
+    /// A tile's pieces and junctions built (metres from its corner): each piece from where a junction at either end has it start.
+    private static Mesh? Build(Tile tile, IEnumerable<RoadSegment> segments, List<Junction> pads, Dictionary<RoadNode, Junction> junctions,
+        Func<RoadNode, CrossingEnd?> crossingEnd)
     {
         var b = new MeshBuilder((tile.I * Tiles.Size, -tile.J * Tiles.Size));
         foreach (var segment in segments)
         {
-            var section = RoadSection.Of(segment.Type);
-            var heights = Met(segment, crossingEnd);
-            var part = segment.Part;
-            var length = part.Length;
-            var rows = Math.Max(1, (int)Math.Ceiling(length / RowStep));
-            var material = new float2(6f, TrackTextures.SeedOf("Road", Crossings.RoadVariant(segment.Surface)));
-            // (Its ends cut as they meet what's there: its part's From's node, and its To's.)
+            var shape = new Shape(segment, crossingEnd);
+            var section = shape.Section;
             var (first, last) = RoadNetwork.EndsOf(segment);
-            var (startCut, endCut) = (Joint(segment, first, crossingEnd), Joint(segment, last, crossingEnd));
-            var row = length / rows;
-
-            double3 At(double s, double left, double down = 0.0)
-            {
-                var t = s / length;
-                var (x, z) = part.At(t);
-                var side = JunctionGeometry.LeftOf(part.DirectionAt(t));
-                // (Over its first and last rows, turned from its own way across to the line its end's cut along.)
-                if (startCut is { } a && s < row)
-                    side = (a.X + (side.X - a.X) * (s / row), a.Z + (side.Z - a.Z) * (s / row));
-                else if (endCut is { } e && s > length - row)
-                    side = (e.X + (side.X - e.X) * ((length - s) / row), e.Z + (side.Z - e.Z) * ((length - s) / row));
-                var paved = Math.Clamp(Math.Abs(left), section.Inner, section.Outer) * Math.Sign(left);
-                return new double3(x + side.X * left, HeightAt(heights, t) - Fall(section, paved) - down, z + side.Z * left);
-            }
+            var (from, to) = (SetbackOf(junctions, segment, first), shape.Length - SetbackOf(junctions, segment, last));
+            if (to - from < 0.25)
+                continue;
+            var rows = Math.Max(1, (int)Math.Ceiling((to - from) / RowStep));
+            var material = new float2(6f, TrackTextures.SeedOf("Road", Crossings.RoadVariant(segment.Surface)));
+            double S(int k) => from + (to - from) * k / rows;
 
             // (Across each carriageway: its edges, and a crown or its lanes between.)
-            var carriageways = section.Divided
-                ? new[] { new[] { section.Outer, (section.Outer + section.Inner) * 0.5, section.Inner }, new[] { -section.Inner, -(section.Outer + section.Inner) * 0.5, -section.Outer } }
-                : new[] { new[] { section.Outer, section.Outer * 0.5, 0.0, -section.Outer * 0.5, -section.Outer } };
+            var across = shape.Across();
+            var carriageways = section.Divided ? new[] { across[..3], across[3..] } : [across];
             for (var k = 0; k < rows; k++)
             {
-                var (s0, s1) = (length * k / rows, length * (k + 1) / rows);
-                foreach (var across in carriageways)
+                var (s0, s1) = (S(k), S(k + 1));
+                foreach (var row in carriageways)
                 {
-                    for (var c = 0; c + 1 < across.Length; c++)
-                        b.Quad(At(s0, across[c]), At(s1, across[c]), At(s1, across[c + 1]), At(s0, across[c + 1]), MeshBuilder.Up,
-                            new float2((float)s0, (float)across[c]), new float2((float)s1, (float)across[c]), new float2((float)s1, (float)across[c + 1]),
-                            new float2((float)s0, (float)across[c + 1]), material);
+                    for (var c = 0; c + 1 < row.Length; c++)
+                        b.Quad(shape.At(s0, row[c]), shape.At(s1, row[c]), shape.At(s1, row[c + 1]), shape.At(s0, row[c + 1]), MeshBuilder.Up,
+                            new float2((float)s0, (float)row[c]), new float2((float)s1, (float)row[c]), new float2((float)s1, (float)row[c + 1]),
+                            new float2((float)s0, (float)row[c + 1]), material);
 
                     // (Its edges' skirts, sloping out and down.)
-                    foreach (var edge in (ReadOnlySpan<double>)[across[0], across[^1]])
+                    foreach (var edge in (ReadOnlySpan<double>)[row[0], row[^1]])
                     {
                         var out_ = edge + Math.Sign(edge) * CrossingMeshes.Skirt * 1.5;
-                        b.Quad(At(s0, edge), At(s1, edge), At(s1, out_, CrossingMeshes.Skirt), At(s0, out_, CrossingMeshes.Skirt), MeshBuilder.Up,
-                            new float2((float)s0, (float)edge), new float2((float)s1, (float)edge), new float2((float)s1, (float)out_), new float2((float)s0, (float)out_),
-                            material);
+                        b.Quad(shape.At(s0, edge), shape.At(s1, edge), shape.At(s1, out_, CrossingMeshes.Skirt), shape.At(s0, out_, CrossingMeshes.Skirt),
+                            MeshBuilder.Up, new float2((float)s0, (float)edge), new float2((float)s1, (float)edge), new float2((float)s1, (float)out_),
+                            new float2((float)s0, (float)out_), material);
                     }
                 }
             }
+
+            // (A dirt road's not painted, as a crossing's isn't.)
+            if (segment.Surface == "Dirt")
+                continue;
 
             // (A line of paint so far from the middle, yellow or white, solid or dashed: each line its own worn stripe of the paint's
             // texture, along it in metres and across it from its left edge to its right.)
@@ -177,7 +591,7 @@ public sealed class RoadMeshes : IDisposable
                 var paint = RoadSection.LineMaterial(yellow, segment.Id * 7 + lines++);
                 for (var k = 0; k < rows; k++)
                 {
-                    var (s0, s1) = (length * k / rows, length * (k + 1) / rows);
+                    var (s0, s1) = (S(k), S(k + 1));
                     if (dashed)
                     {
                         var period = RoadSection.Dash + RoadSection.Gap;
@@ -188,26 +602,23 @@ public sealed class RoadMeshes : IDisposable
                     }
 
                     var w = RoadSection.LineWidth * 0.5;
-                    b.Quad(At(s0, left + w, -RoadSection.PaintLift), At(s1, left + w, -RoadSection.PaintLift), At(s1, left - w, -RoadSection.PaintLift), At(s0, left - w, -RoadSection.PaintLift), MeshBuilder.Up,
+                    b.Quad(shape.At(s0, left + w, -RoadSection.PaintLift), shape.At(s1, left + w, -RoadSection.PaintLift),
+                        shape.At(s1, left - w, -RoadSection.PaintLift), shape.At(s0, left - w, -RoadSection.PaintLift), MeshBuilder.Up,
                         new float2((float)s0, 0f), new float2((float)s1, 0f), new float2((float)s1, 1f), new float2((float)s0, 1f), paint);
                 }
             }
 
-            // (A dirt road's not painted, as a crossing's isn't.)
-            if (segment.Surface == "Dirt")
-                continue;
-            var laneFrom = section.Inner + section.InnerShoulder;
             foreach (var sign in (ReadOnlySpan<double>)[1.0, -1.0])
             {
                 if (section.EdgeLines)
                 {
-                    Line(sign * (laneFrom + section.LanesEach * section.Lane), false, false);
+                    Line(sign * shape.EdgeLine, false, false);
                     if (section.Divided)
-                        Line(sign * laneFrom, true, false);
+                        Line(sign * shape.LaneFrom, true, false);
                 }
 
                 for (var lane = 1; lane < section.LanesEach; lane++)
-                    Line(sign * (laneFrom + lane * section.Lane), false, true);
+                    Line(sign * (shape.LaneFrom + lane * section.Lane), false, true);
             }
 
             if (!section.Divided)
@@ -215,6 +626,8 @@ public sealed class RoadMeshes : IDisposable
                     Line(left, true, dashed);
         }
 
+        foreach (var junction in pads)
+            Pad(b, junction);
         return b.Build();
     }
 

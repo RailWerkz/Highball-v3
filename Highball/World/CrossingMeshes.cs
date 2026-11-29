@@ -29,7 +29,7 @@ public sealed class CrossingMeshes : IDisposable
     private const float DrawReach = 2500f;
 
     /// A stop line's width (metres); the rest of the paint's as RoadSection measures it.
-    private const double StopWidth = 0.6;
+    internal const double StopWidth = 0.6;
 
     /// Where a stop line stands before the nearest rail (15 ft, as the MUTCD has it).
     private const double StopBefore = 4.6;

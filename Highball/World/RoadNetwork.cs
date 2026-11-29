@@ -16,9 +16,10 @@ public enum CentreLine { None, Dashed, Double, SolidDashed, DashedSolid }
 
 /// A road's cross-section, as its preset has it (metres): lanes each way and how wide each is; the shoulder outside them and (divided)
 /// inside them; the median between its two carriageways (none: one carriageway, crowned in its middle); how its centre's painted, whether
-/// its edges are (white outside, yellow inside a divided road's), and its lanes dashed white between; the surface it's laid in at first.
+/// its edges are (white outside, yellow inside a divided road's), and its lanes dashed white between; the surface it's laid in at first;
+/// and the radius of its kerbs' corners where it meets another road at a junction (the smaller of the two roads' taken).
 public sealed record RoadSection(string Name, int LanesEach, double Lane, double Shoulder, double InnerShoulder, double Median, CentreLine Centre,
-    bool EdgeLines, string Surface)
+    bool EdgeLines, string Surface, double Corner)
 {
     /// How far a carriageway's paved from the road's middle to its outer edge, and from its middle to its inner edge (a divided road's;
     /// nothing for one carriageway).
@@ -64,14 +65,14 @@ public sealed record RoadSection(string Name, int LanesEach, double Lane, double
     /// Each preset (US practice: AASHTO's lane and shoulder widths, the MUTCD's lines), in RoadType's order.
     private static readonly RoadSection[] All =
     [
-        new("Freeway", 2, 3.66, 3.0, 1.2, 8.0, CentreLine.None, true, "Asphalt"),
-        new("Divided highway", 2, 3.66, 2.4, 1.0, 12.0, CentreLine.None, true, "Asphalt"),
-        new("4-lane arterial", 2, 3.35, 0.6, 0.0, 0.0, CentreLine.Double, true, "Asphalt"),
-        new("2-lane highway", 1, 3.66, 2.4, 0.0, 0.0, CentreLine.Dashed, true, "Asphalt"),
-        new("2-lane collector", 1, 3.35, 0.6, 0.0, 0.0, CentreLine.Double, true, "Asphalt"),
-        new("Local street", 1, 3.0, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt"),
-        new("Service road", 1, 2.0, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt"),
-        new("Dirt road", 1, 2.5, 0.0, 0.0, 0.0, CentreLine.None, false, "Dirt"),
+        new("Freeway", 2, 3.66, 3.0, 1.2, 8.0, CentreLine.None, true, "Asphalt", 15.0),
+        new("Divided highway", 2, 3.66, 2.4, 1.0, 12.0, CentreLine.None, true, "Asphalt", 15.0),
+        new("4-lane arterial", 2, 3.35, 0.6, 0.0, 0.0, CentreLine.Double, true, "Asphalt", 12.0),
+        new("2-lane highway", 1, 3.66, 2.4, 0.0, 0.0, CentreLine.Dashed, true, "Asphalt", 15.0),
+        new("2-lane collector", 1, 3.35, 0.6, 0.0, 0.0, CentreLine.Double, true, "Asphalt", 9.0),
+        new("Local street", 1, 3.0, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt", 7.5),
+        new("Service road", 1, 2.0, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt", 4.5),
+        new("Dirt road", 1, 2.5, 0.0, 0.0, 0.0, CentreLine.None, false, "Dirt", 6.0),
     ];
 
     public static RoadSection Of(RoadType type) => All[(int)type];
@@ -378,6 +379,25 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         SegmentsNear(at, reach).SelectMany(s => (RoadNode[])[s.From, s.To]).Distinct()
             .Where(n => Squared(at, n) <= reach * reach).MinBy(n => Squared(at, n));
 
+    /// The road on from a place on a piece, one way or the other (forward: toward its part's To): each piece's part from there, turned
+    /// to run the way walked, on through the nodes with two pieces, to the next junction or end; with its piece.
+    public static IEnumerable<(RoadSegment Segment, TrackPart Part)> Walk(RoadSegment segment, double t, bool forward)
+    {
+        yield return (segment, forward ? segment.Part.Between(t, 1.0) : segment.Part.Between(0.0, t).Reversed());
+        var (first, last) = EndsOf(segment);
+        var (node, current) = (forward ? last : first, segment);
+        var seen = new HashSet<RoadSegment> { segment };
+        while (node.Segments.Count == 2)
+        {
+            var next = node.Segments[0] == current ? node.Segments[1] : node.Segments[0];
+            if (!seen.Add(next))
+                yield break;
+            var (from, to) = EndsOf(next);
+            yield return (next, from == node ? next.Part : next.Part.Reversed());
+            (node, current) = (from == node ? to : from, next);
+        }
+    }
+
     /// The road on from a node: its pieces, each on through the nodes with two pieces, to the next junction or end.
     public List<RoadSegment> ChainFrom(RoadNode node)
     {
@@ -460,6 +480,29 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         var reshaped = AddSegment(segment.From, segment.To, part, segment.Type, segment.Surface);
         reshaped.Centre = segment.Centre;
         return reshaped;
+    }
+
+    /// A piece cut in two a share of the way along its part, as part of the change being made: a new node there (at the piece's height
+    /// there), the two pieces either side of it in its look, each with its heights as the piece had them; the new node.
+    public RoadNode Split(RoadSegment segment, double t)
+    {
+        var heights = HeightsFor(segment);
+        var at = segment.Part.At(t);
+        var node = NewNode(at.X, Interpolate(heights, t), at.Z);
+        var (first, last) = EndsOf(segment);
+        Detach(segment);
+        if (_change is { } change && !change.Added.Remove(segment))
+            change.Removed.Add(segment);
+        foreach (var (from, to, t0, t1) in (ReadOnlySpan<(RoadNode, RoadNode, double, double)>)[(first, node, 0.0, t), (node, last, t, 1.0)])
+        {
+            var part = segment.Part.Between(t0, t1);
+            var piece = AddSegment(from, to, part, segment.Type, segment.Surface);
+            piece.Centre = segment.Centre;
+            var n = GradeRules.Roads.Intervals(part.Length);
+            piece.Heights = [.. Enumerable.Range(0, n + 1).Select(k => Interpolate(heights, t0 + (t1 - t0) * k / n))];
+        }
+
+        return node;
     }
 
     /// A node moved, as part of the change being made.

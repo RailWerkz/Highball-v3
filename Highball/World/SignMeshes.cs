@@ -6,57 +6,128 @@ using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// The route's road signs (RouteObject, Kind Sign), drawn: the sign pack (Content/Meshes/Signage/road_signs_pack_revamped_{1k,2k}.glb,
-/// at the Signage textures setting's size), each of its signs (its "… Sign Parent" nodes: the sign as named, at the foot of its post,
-/// facing +z) placed where a sign stands, turned to face the way it's set to; a tile's signs one mesh for each of the pack's textures,
-/// drawn with the models' pipeline as the crossings' masts are, and into the sun's shadows. When the setting changes the pack's read
-/// again at the new size and every tile built again.
+/// The route's road signs (RouteObject, Kind Sign), drawn: the sign packs (Packs: Content/Meshes/Signage, at the Signage textures
+/// setting's size), each of their signs (their "... Parent" nodes: the sign as named, at the foot of its post, facing +z) placed where a
+/// sign stands, turned to face the way it's set to; a tile's signs one mesh for each of the packs' textures, drawn with the models'
+/// pipeline as the crossings' masts are, and into the sun's shadows. When the setting changes the packs are read again at the new size
+/// and every tile built again.
 public sealed class SignMeshes : IDisposable
 {
     /// How far from the camera they're drawn (metres).
     private const float DrawReach = 1500f;
 
     /// The sizes the Signage textures setting offers.
-    public static readonly int[] TextureSizes = [1024, 2048];
+    public static readonly int[] TextureSizes = [1024, 4096];
+
+    /// The packs, each its file at the smaller size and the larger: the revamped pack (1k, 2k), and the Australian/American one (1k, 4k:
+    /// as Tools/Signage/au_us_pack.py makes it from the download, grouped and sized to match the revamped).
+    private static readonly (string Stem, string Small, string Large)[] Packs =
+        [("road_signs_pack_revamped", "1k", "2k"), ("road_signs_au_us", "1k", "4k")];
 
     private static int WantedSize => TextureSizes.Contains(RailWerkz.Core.Settings.Settings.Current.SignageTextures)
         ? RailWerkz.Core.Settings.Settings.Current.SignageTextures
         : TextureSizes[0];
 
-    private static string PackPath(int size) => ContentPath.Get($"Meshes/Signage/road_signs_pack_revamped_{size / 1024}k.glb");
+    /// The packs' signs at a size, by name (one already read from an earlier pack kept), and, given faces, where each one's plates are
+    /// on it; a pack that can't be read left out.
+    private static Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>> ReadPacks(int size,
+        Dictionary<string, (float2 Min, float2 Max)>? faces = null)
+    {
+        var signs = new Dictionary<string, List<(ModelFile.Shape, ModelFile.Look)>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (stem, small, large) in Packs)
+        {
+            var path = ContentPath.Get($"Meshes/Signage/{stem}_{(size == TextureSizes[0] ? small : large)}.glb");
+            try
+            {
+                if (File.Exists(path))
+                    foreach (var (name, looks) in ModelFile.ReadGroups(path, " Parent", faces))
+                        signs.TryAdd(name, looks);
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
+            {
+                Log.Warn($"Signage: {Path.GetFileName(path)}: {e.Message}");
+            }
+        }
+
+        return signs;
+    }
+
+    /// A triangle of a sign as seen from in front: its corners across and up it, their texture places, and the image (PreviewImages'
+    /// number, or -1 for none) and colour it's drawn in.
+    public readonly record struct PreviewTriangle(int Image, float4 Colour, float2 A, float2 B, float2 C, float2 UvA, float2 UvB, float2 UvC);
+
+    /// A sign as seen from in front, for the Signage window: its triangles that face +z, farthest first; and where its plates are.
+    public sealed record Preview(PreviewTriangle[] Triangles, float2 Min, float2 Max);
 
     private static string[]? _names;
-    private static readonly Dictionary<string, (float2 Min, float2 Max)> FaceRects = new(StringComparer.OrdinalIgnoreCase);
-    private static byte[]? _sheet;
+    private static readonly Dictionary<string, Preview> Previews = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly List<byte[]> Images = [];
 
-    /// The pack's signs' names, in order (read the first time they're wanted, from the smaller file, with their faces).
+    /// The packs' signs' names, in order (read the first time they're wanted, from the smaller files, with their previews).
     public static string[] Names
     {
         get
         {
             if (_names is not null)
                 return _names;
-            try
-            {
-                var path = PackPath(TextureSizes[0]);
-                var groups = File.Exists(path) ? ModelFile.ReadGroups(path, " Parent", FaceRects) : [];
-                _names = [.. groups.Keys.Order(StringComparer.OrdinalIgnoreCase)];
-                _sheet = groups.Values.SelectMany(g => g).Select(l => l.Look.Image).FirstOrDefault(i => i is not null);
-            }
-            catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
-            {
-                Log.Warn($"Signage: {e.Message}");
-                _names = [];
-            }
+            var faces = new Dictionary<string, (float2 Min, float2 Max)>(StringComparer.OrdinalIgnoreCase);
+            var signs = ReadPacks(TextureSizes[0], faces);
+            var images = new Dictionary<byte[], int>(ReferenceEqualityComparer.Instance);
+            foreach (var (name, looks) in signs)
+                if (PreviewFrom(looks, images) is { } triangles)
+                {
+                    var (min, max) = faces.TryGetValue(name, out var face) ? face : Bounds(triangles);
+                    Previews[name] = new Preview(triangles, min, max);
+                }
 
+            _names = [.. signs.Keys.Order(StringComparer.OrdinalIgnoreCase)];
             return _names;
         }
     }
 
-    /// The pack's texture sheet (its image file's bytes, the smaller file's), for a sign's preview; and where on it a sign's face is.
-    public static byte[]? Sheet => Names.Length >= 0 ? _sheet : null;
+    /// A sign's triangles that face +z (their normals' mean), farthest first, each with its image's number (added to Images the first
+    /// time it's seen); null if none do.
+    private static PreviewTriangle[]? PreviewFrom(List<(ModelFile.Shape Shape, ModelFile.Look Look)> looks, Dictionary<byte[], int> images)
+    {
+        var triangles = new List<(float Depth, PreviewTriangle Triangle)>();
+        foreach (var (shape, look) in looks)
+        {
+            var image = -1;
+            if (look.Image is { } bytes && !images.TryGetValue(bytes, out image))
+            {
+                images[bytes] = image = Images.Count;
+                Images.Add(bytes);
+            }
 
-    public static (float2 Min, float2 Max)? FaceOf(string name) => Names.Length >= 0 && FaceRects.TryGetValue(name, out var face) ? face : null;
+            var (p, n, uv) = (shape.Positions, shape.Normals, shape.Uvs);
+            for (var k = 0; k + 2 < shape.Indices.Length; k += 3)
+            {
+                var (a, b, c) = ((int)shape.Indices[k], (int)shape.Indices[k + 1], (int)shape.Indices[k + 2]);
+                if (n[a].Z + n[b].Z + n[c].Z < 0.6f)
+                    continue;
+                triangles.Add(((p[a].Z + p[b].Z + p[c].Z) / 3f, new PreviewTriangle(image, look.Colour, new float2(p[a].X, p[a].Y),
+                    new float2(p[b].X, p[b].Y), new float2(p[c].X, p[c].Y), uv[a], uv[b], uv[c])));
+            }
+        }
+
+        return triangles.Count == 0 ? null : [.. triangles.OrderBy(t => t.Depth).Select(t => t.Triangle)];
+    }
+
+    /// The least and most corners of triangles.
+    private static (float2 Min, float2 Max) Bounds(PreviewTriangle[] triangles)
+    {
+        var (min, max) = (new float2(float.MaxValue, float.MaxValue), new float2(float.MinValue, float.MinValue));
+        foreach (var t in triangles)
+            foreach (var p in (ReadOnlySpan<float2>)[t.A, t.B, t.C])
+                (min, max) = (new float2(MathF.Min(min.X, p.X), MathF.Min(min.Y, p.Y)), new float2(MathF.Max(max.X, p.X), MathF.Max(max.Y, p.Y)));
+        return (min, max);
+    }
+
+    /// The images the previews are drawn with (their files' bytes), by number.
+    public static IReadOnlyList<byte[]> PreviewImages => Names.Length >= 0 ? Images : [];
+
+    /// A sign as seen from in front, if it has a face to show.
+    public static Preview? PreviewOf(string name) => Names.Length >= 0 && Previews.TryGetValue(name, out var preview) ? preview : null;
 
     private Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>>? _signs;
     private int _size;
@@ -68,7 +139,7 @@ public sealed class SignMeshes : IDisposable
     /// Counts the times what's drawn changed (for the shadows' kept layers).
     public int Version { get; private set; }
 
-    /// The pack read at the setting's size, if it isn't already (and, if that's changed, everything built again).
+    /// The packs read at the setting's size, if they aren't already (and, if that's changed, everything built again).
     private void Load()
     {
         var size = WantedSize;
@@ -76,23 +147,14 @@ public sealed class SignMeshes : IDisposable
             return;
         Unload();
         _size = size;
-        try
-        {
-            var path = PackPath(size);
-            _signs = File.Exists(path) ? ModelFile.ReadGroups(path, " Parent") : [];
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
-        {
-            Log.Warn($"Signage: {e.Message}");
-            _signs = [];
-        }
+        _signs = ReadPacks(size);
 
         foreach (var (tile, here) in _all.GroupBy(s => s.Tile).ToDictionary(g => g.Key, g => g.ToList()))
             _tiles[tile] = Build(tile, here);
         Version++;
     }
 
-    /// Once a frame: the pack read again if the Signage textures setting's changed.
+    /// Once a frame: the packs read again if the Signage textures setting's changed.
     public void Update()
     {
         if (_signs is not null && WantedSize != _size)

@@ -55,6 +55,7 @@ public sealed class TrackGuides(string fileName = "Guides.bin") : IDisposable
         public float3 Origin;
         public float Low, High;
         public List<float3[]> Lines = [];
+        public List<float3> Junctions = [];
         public bool Loaded;
     }
 
@@ -107,7 +108,7 @@ public sealed class TrackGuides(string fileName = "Guides.bin") : IDisposable
             if (done.Baked is not { } baked)
                 continue;
             guide.Mesh = baked.Vertices.Length > 0 ? Mesh.Create<GuideVertex>(baked.Vertices, GuideVertex.Layout, baked.Indices, later: true) : null;
-            (guide.Low, guide.High, guide.Lines) = (baked.Low, baked.High, baked.Lines);
+            (guide.Low, guide.High, guide.Lines, guide.Junctions) = (baked.Low, baked.High, baked.Lines, JunctionsOf(baked.Lines));
         }
     }
 
@@ -118,7 +119,45 @@ public sealed class TrackGuides(string fileName = "Guides.bin") : IDisposable
             return;
         guide.Mesh?.Dispose();
         guide.Mesh = baked.Vertices.Length > 0 ? Mesh.Create<GuideVertex>(baked.Vertices, GuideVertex.Layout, baked.Indices, later: true) : null;
-        (guide.Low, guide.High, guide.Lines, guide.Loaded) = (baked.Low, baked.High, baked.Lines, true);
+        (guide.Low, guide.High, guide.Lines, guide.Junctions, guide.Loaded) = (baked.Low, baked.High, baked.Lines, JunctionsOf(baked.Lines), true);
+    }
+
+    /// Where three or more of a tile's lines meet (an intersection of the roads they guide along): each place (to a quarter metre) lines
+    /// pass through or end at, a line through it two of its arms and one ending there one, with three arms or more.
+    private static List<float3> JunctionsOf(List<float3[]> lines)
+    {
+        var arms = new Dictionary<(int, int), (int Count, float3 At)>();
+        foreach (var line in lines)
+            for (var k = 0; k < line.Length; k++)
+            {
+                var key = ((int)MathF.Round(line[k].X * 4f), (int)MathF.Round(line[k].Z * 4f));
+                var count = k == 0 || k == line.Length - 1 ? 1 : 2;
+                arms[key] = arms.TryGetValue(key, out var known) ? (known.Count + count, known.At) : (count, line[k]);
+            }
+
+        return [.. arms.Values.Where(a => a.Count >= 3).Select(a => a.At)];
+    }
+
+    /// The guides' junctions (JunctionsOf) within reach metres of a place on the ground (world metres, x east, z south), across the
+    /// ground: where each is (its guide's height there). Only the tiles the reach gets into.
+    public List<(double X, double Y, double Z)> JunctionsNear(double x, double z, double reach)
+    {
+        var near = new List<(double X, double Y, double Z)>();
+        var size = Tiles.Size;
+        for (var j = (int)Math.Floor((-z - reach) / size); j <= (int)Math.Floor((-z + reach) / size); j++)
+            for (var i = (int)Math.Floor((x - reach) / size); i <= (int)Math.Floor((x + reach) / size); i++)
+            {
+                if (!_guides.TryGetValue(new Tile(i, j), out var guide))
+                    continue;
+                foreach (var p in guide.Junctions)
+                {
+                    var (px, pz) = (guide.Origin.X + p.X, guide.Origin.Z + p.Z);
+                    if ((px - x) * (px - x) + (pz - z) * (pz - z) <= reach * reach)
+                        near.Add((px, p.Y, pz));
+                }
+            }
+
+        return near;
     }
 
     /// Ways with the stretches nearer laid track than covered taken out (distance: how far a place, in metres from the tile's south-west
