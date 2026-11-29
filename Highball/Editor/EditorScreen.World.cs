@@ -153,6 +153,7 @@ public sealed partial class EditorScreen
         // (The track near the camera read in, and what's on screen of it found, before it's drawn or picked.)
         var mouse = ImGui.GetIO().MousePos;
         StreamTrack(terrain.Source);
+        UpdateGrading(terrain.Source);
         UpdateTrackbed(terrain.Source);
         UpdateTrackMeshes();
         UpdateCrossings(terrain.Source);

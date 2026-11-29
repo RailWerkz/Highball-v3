@@ -38,7 +38,8 @@ public sealed partial class EditorScreen
         if (_network.End() is { } change)
         {
             Keep(new EditStep(change, null));
-            TrackbedDue(change.Tiles().Union(_network.GradedTiles(change)));
+            TrackbedDue(change.Tiles());
+            GradeDue(change.Tiles());
         }
     }
 
@@ -71,7 +72,8 @@ public sealed partial class EditorScreen
         if (step.Change is { } change)
         {
             _network.Undo(change);
-            TrackbedDue(change.Tiles().Union(_network.GradedTiles(change)));
+            TrackbedDue(change.Tiles());
+            GradeDue(change.Tiles());
         }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, false);
@@ -96,7 +98,8 @@ public sealed partial class EditorScreen
         if (step.Change is { } change)
         {
             _network.Redo(change);
-            TrackbedDue(change.Tiles().Union(_network.GradedTiles(change)));
+            TrackbedDue(change.Tiles());
+            GradeDue(change.Tiles());
         }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, true);

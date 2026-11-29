@@ -1,149 +1,47 @@
 namespace Highball.World;
 
-/// A run of track's grade, along it from one end (s, metres, 0 to Length): starting at YA rising GA a metre, easing over CA into a
-/// steady GM, and over the last CB into GB at its end, so that it comes out at the other end's height. The slope's continuous along
-/// it, and the same either side of the nodes at its ends (both runs ease to the slope there), so the track has no kink anywhere.
-public readonly record struct GradeProfile(double Length, double YA, double GA, double GM, double GB, double CA, double CB)
+/// A segment's grade: its heights at evenly spaced stations along its part, the first at its part's From, the last at its To (the
+/// grading worker's, GradeSolver; or, till it's been graded, just its two nodes'), eased between them (Catmull-Rom: no kink at a
+/// station). And where its part lies along its run (S0 at its part's From, S1 at its To; its run's length): the ties are laid evenly
+/// through a whole run. Turned (S0 and S1 swapped, its part reversed), its heights are read the other way with it (they're kept by
+/// where along the run they are: From0 and To0, as made).
+public readonly record struct SegmentProfile(double[] Heights, double S0, double S1, double RunLength, double From0, double To0)
 {
-    public double HeightAt(double s)
+    public SegmentProfile(double[] heights, double s0, double s1, double runLength) : this(heights, s0, s1, runLength, s0, s1)
     {
-        s = Math.Clamp(s, 0.0, Length);
-        if (s <= CA)
-            return YA + GA * s + (CA > 0.0 ? (GM - GA) * s * s / (2.0 * CA) : 0.0);
-        var eased = YA + (GA + GM) * 0.5 * CA;
-        var steady = Length - CB;
-        if (s <= steady)
-            return eased + GM * (s - CA);
-        var u = s - steady;
-        return eased + GM * (steady - CA) + GM * u + (GB - GM) * u * u / (2.0 * CB);
+    }
+
+    /// Its run, as far as its length.
+    public SegmentRun Run => new(RunLength);
+
+    /// The track's height a share t of the way along the segment's part.
+    public double HeightAt(double t)
+    {
+        var s = S0 + (S1 - S0) * Math.Clamp(t, 0.0, 1.0);
+        var u = Math.Abs(To0 - From0) > 1e-9 ? (s - From0) / (To0 - From0) : t;
+        var h = Heights;
+        var n = h.Length - 1;
+        if (n <= 0)
+            return h.Length == 1 ? h[0] : 0.0;
+        var x = Math.Clamp(u, 0.0, 1.0) * n;
+        var k = Math.Min((int)Math.Floor(x), n - 1);
+        var f = x - k;
+        var (p1, p2) = (h[k], h[k + 1]);
+        var p0 = k > 0 ? h[k - 1] : 2.0 * p1 - p2;
+        var p3 = k + 2 <= n ? h[k + 2] : 2.0 * p2 - p1;
+        return 0.5 * (2.0 * p1 + (p2 - p0) * f + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f * f + (3.0 * p1 - p0 - 3.0 * p2 + p3) * f * f * f);
     }
 }
 
-/// A segment's share of its run's grade: where along the run its part starts (S0, at the part's From) and ends (S1).
-public readonly record struct SegmentProfile(GradeProfile Run, double S0, double S1)
-{
-    /// The track's height a share t of the way along the segment's part.
-    public double HeightAt(double t) => Run.HeightAt(S0 + (S1 - S0) * t);
-}
+/// A run of track, as long as it is.
+public readonly record struct SegmentRun(double Length);
 
-/// The track's vertical alignment. Only the nodes laid set it: a run of track between two of them (or a junction or an end) is one
-/// grade, straight through the nodes made on the way (where it crosses a tile's edge, or between the pieces of a curve), whatever their
-/// own heights. At a node laid between two runs both ease to the same slope there (the mean of their grades), over up to VerticalCurve
-/// either side of it, so a change of grade is a vertical curve, not a kink; at a junction a run pairs with the run most nearly straight
-/// on from it there; at an end it keeps its own grade. Worked out from the track as it is, for whatever draws or shapes the ground to it.
-///
-/// A node laid keeps the height it was laid at (its Y: the ground's there, or track's beside it) as its target; the track's graded
-/// through it at its graded height (GradedY): the targets round it along the track smoothed, so the ground's bumps don't become humps
-/// in the track, and kept to MaxGrade, so it climbs and falls only as track does. Each node's graded height is worked out only from
-/// the track within GradeReach of it (twice that for what it's kept to), so an edit regrades only the track near it.
+/// The track's vertical alignment: worked out by the grading worker (GradeSolver, a window of tiles at a time; TrackNetwork.Grading),
+/// kept as each segment's heights at its stations and saved with its tile. Till a segment's been graded (laid just now), it runs
+/// straight between its nodes' heights. A node's height is a placed node's target as laid (its Y: the ground under the trackbed there,
+/// or the height of track beside it), or held exactly where it's held (set by hand).
 public sealed partial class TrackNetwork
 {
-    /// How far either side of a node a change of grade eases over at most (metres; no more than half a run).
-    public const double VerticalCurve = 100.0;
-
-    /// How far along the track the targets round a node are smoothed from (metres), and over how far their weight falls away (a
-    /// Gaussian's width: bumps shorter than a few of these smooth out).
-    public const double GradeReach = 300.0, GradeSpread = 100.0;
-
-    /// The steepest the track's graded (rising or falling a metre in so many): 1.5%.
-    public const double MaxGrade = 0.015;
-
-    /// The nodes' smoothed targets and graded heights worked out (by their ids), for the network as it was (its Version): worked out
-    /// again as they're asked for once it's changed.
-    private readonly Dictionary<int, double> _smoothed = [], _graded = [];
-    private int _gradedVersion = -1;
-
-    /// A node laid's graded height: its own and the nodes round it's smoothed targets (Smoothed) kept to MaxGrade, as the mean of the
-    /// highest and lowest they allow (each, the smoothed height of a node within GradeReach climbing or falling MaxGrade the way along
-    /// the track to it). Where the smoothed heights already keep to it, it's this node's own.
-    public double GradedY(TrackNode node)
-    {
-        Fresh();
-        if (_graded.TryGetValue(node.Id, out var known))
-            return known;
-        var (highest, lowest) = (double.MaxValue, double.MinValue);
-        foreach (var (other, along) in Within(node, GradeReach))
-        {
-            var smoothed = Smoothed(other);
-            highest = Math.Min(highest, smoothed + MaxGrade * along);
-            lowest = Math.Max(lowest, smoothed - MaxGrade * along);
-        }
-
-        return _graded[node.Id] = (highest + lowest) * 0.5;
-    }
-
-    /// The grade the track's graded at between two nodes laid, so far apart along it (rising from the first).
-    public double GradeBetween(TrackNode a, TrackNode b, double length) => length > 1e-6 ? (GradedY(b) - GradedY(a)) / length : 0.0;
-
-    private void Fresh()
-    {
-        if (_gradedVersion == Version)
-            return;
-        _smoothed.Clear();
-        _graded.Clear();
-        _gradedVersion = Version;
-    }
-
-    /// A node laid's target smoothed: the targets of the nodes laid within GradeReach of it along the track (itself among them), each
-    /// weighted by how much track it stands for (half of every run from it) and by how near it is (a Gaussian of GradeSpread).
-    private double Smoothed(TrackNode node)
-    {
-        if (_smoothed.TryGetValue(node.Id, out var known))
-            return known;
-        var (sum, weight) = (0.0, 0.0);
-        foreach (var (other, along) in Within(node, GradeReach))
-        {
-            var share = Math.Max(GradeRuns(other).Sum(r => Math.Min(r.Length, GradeReach)) * 0.5, 1.0);
-            var w = share * Math.Exp(-(along / GradeSpread) * (along / GradeSpread));
-            (sum, weight) = (sum + other.Y * w, weight + w);
-        }
-
-        return _smoothed[node.Id] = weight > 0.0 ? sum / weight : node.Y;
-    }
-
-    /// The runs from a node laid, each as its far end and its length.
-    private List<(TrackNode Far, double Length)> GradeRuns(TrackNode node)
-    {
-        var runs = new List<(TrackNode, double)>();
-        var seen = new HashSet<TrackSegment>();
-        foreach (var segment in node.Segments)
-        {
-            if (seen.Contains(segment))
-                continue;
-            var run = GradeRunOf(segment);
-            seen.UnionWith(run.Segments.Select(s => s.Segment));
-            runs.Add((run.Start == node ? run.End : run.Start, run.Length));
-        }
-
-        return runs;
-    }
-
-    /// The nodes laid within so far of a node along the track (itself first, at nothing), each at its nearest along it: from run to run
-    /// through every node laid, junctions too.
-    private List<(TrackNode Node, double Along)> Within(TrackNode start, double reach)
-    {
-        var best = new Dictionary<TrackNode, double> { [start] = 0.0 };
-        var queue = new PriorityQueue<TrackNode, double>();
-        queue.Enqueue(start, 0.0);
-        var found = new List<(TrackNode, double)>();
-        while (queue.TryDequeue(out var node, out var along))
-        {
-            if (along > best[node])
-                continue;
-            found.Add((node, along));
-            foreach (var (far, length) in GradeRuns(node))
-            {
-                var next = along + length;
-                if (next > reach || best.TryGetValue(far, out var was) && was <= next)
-                    continue;
-                best[far] = next;
-                queue.Enqueue(far, next);
-            }
-        }
-
-        return found;
-    }
-
     /// A run: its segments in order from one laid node to the next (each with which way it's walked: from its From, or its To), their
     /// lengths, and its two end nodes.
     private sealed record Run(List<(TrackSegment Segment, bool Forward)> Segments, TrackNode Start, TrackNode End, double Length);
@@ -199,85 +97,7 @@ public sealed partial class TrackNetwork
         return new Run(segments, start, node, segments.Sum(s => s.Segment.Part.Length));
     }
 
-    /// The node at a run's far end from a node, and its mean grade going away from it (as graded).
-    private (TrackNode Far, double Grade) Away(Run run, TrackNode from)
-    {
-        var far = run.Start == from ? run.End : run.Start;
-        return (far, GradeBetween(from, far, run.Length));
-    }
-
     private static double Squared((double X, double Z) p, TrackNode n) => (p.X - n.X) * (p.X - n.X) + (p.Z - n.Z) * (p.Z - n.Z);
-
-    /// The slope a run has at one of its end nodes, going away from the node into it: the mean of its own grade and the grade of the
-    /// run straight on from it there (coming in), or its own where there's none.
-    private double SlopeAt(Run run, TrackNode node, TrackSegment first)
-    {
-        var own = Away(run, node).Grade;
-        var leaving = Leaving(first, node);
-        TrackSegment? straightOn = null;
-        var best = 0.0;
-        foreach (var other in node.Segments)
-        {
-            if (other == first)
-                continue;
-            var way = Leaving(other, node);
-            var against = -(way.X * leaving.X + way.Z * leaving.Z);
-            if (against > best)
-                (best, straightOn) = (against, other);
-        }
-
-        if (straightOn is null)
-            return own;
-        var coming = -Away(GradeRunOf(straightOn), node).Grade;
-        return (own + coming) * 0.5;
-    }
-
-    /// The tiles whose track's grade a change reaches: those of every run it touched, and of the runs on from their ends (whose ease
-    /// into them changes with them); and of every run within twice GradeReach of them (and a vertical curve more), whose nodes' graded
-    /// heights the change's nodes are smoothed and kept to grade with.
-    public HashSet<Tile> GradedTiles(TrackChange change)
-    {
-        var tiles = Touched(change);
-        var ends = new HashSet<TrackNode>();
-        foreach (var node in change.Moved.Keys.Concat(change.Added.Where(s => _segments.ContainsKey(s.Id)).SelectMany(s => (TrackNode[])[s.From, s.To]))
-                     .Concat(change.Removed.SelectMany(s => (TrackNode[])[s.From, s.To])))
-            foreach (var segment in node.Segments.Where(s => _segments.ContainsKey(s.Id)))
-            {
-                var run = GradeRunOf(segment);
-                ends.Add(run.Start);
-                ends.Add(run.End);
-            }
-
-        foreach (var end in ends)
-            foreach (var (near, _) in Within(end, GradeReach * 2.0 + VerticalCurve))
-                foreach (var segment in near.Segments)
-                    tiles.UnionWith(GradeRunOf(segment).Segments.Select(s => s.Segment.Tile));
-        return tiles;
-    }
-
-    /// The tiles of every run a change touched, and of the runs on from their ends.
-    private HashSet<Tile> Touched(TrackChange change)
-    {
-        var tiles = new HashSet<Tile>();
-        var touched = change.Added.Where(s => _segments.ContainsKey(s.Id)).ToList();
-        foreach (var node in change.Moved.Keys.Concat(change.Removed.SelectMany(s => (TrackNode[])[s.From, s.To])))
-            touched.AddRange(node.Segments.Where(s => _segments.ContainsKey(s.Id)));
-        var seen = new HashSet<TrackSegment>();
-        foreach (var segment in touched)
-        {
-            if (!seen.Add(segment))
-                continue;
-            var run = GradeRunOf(segment);
-            seen.UnionWith(run.Segments.Select(s => s.Segment));
-            tiles.UnionWith(run.Segments.Select(s => s.Segment.Tile));
-            foreach (var end in (ReadOnlySpan<TrackNode>)[run.Start, run.End])
-                foreach (var beside in end.Segments)
-                    if (seen.Add(beside))
-                        tiles.UnionWith(GradeRunOf(beside).Segments.Select(s => s.Segment.Tile));
-        }
-
-        return tiles;
-    }
 
     /// How near track already laid a node has to be laid (metres to the side, about two tracks' spacing) to take its height rather than
     /// the ground's: track beside track (double track, a siding, a yard's tracks) lies level with it.
@@ -315,21 +135,20 @@ public sealed partial class TrackNetwork
     private bool Laying(TrackSegment segment) =>
         _change is { } change && change.Added.Contains(segment) && !change.Removed.Any(r => r.Part.DistanceTo(segment.Part.At(0.5)) < 0.01);
 
-    /// A segment's grade: its run's (easing at its ends into the runs on from them) and where along it the segment's part lies.
+    /// A segment's grade: its solved heights, or its nodes' joined straight till it's been graded.
     public SegmentProfile ProfileOf(TrackSegment segment)
     {
         var run = GradeRunOf(segment);
-        var (firstSegment, firstForward) = run.Segments[0];
-        var (lastSegment, lastForward) = run.Segments[^1];
-        var length = run.Length;
-        var ga = SlopeAt(run, run.Start, firstSegment);
-        var gb = -SlopeAt(run, run.End, lastSegment);
-        var (ca, cb) = (Math.Min(VerticalCurve, length * 0.5), Math.Min(VerticalCurve, length * 0.5));
-        var (ya, yb) = (GradedY(run.Start), GradedY(run.End));
-        var gm = length - (ca + cb) * 0.5 > 1e-6 ? (yb - ya - ga * ca * 0.5 - gb * cb * 0.5) / (length - (ca + cb) * 0.5) : 0.0;
-        var grade = new GradeProfile(length, ya, ga, gm, gb, ca, cb);
+        var (s0, s1) = SpanOf(run, segment);
+        if (_solved.TryGetValue(segment.Id, out var solved) && solved.Length == GradeSolver.Intervals(segment.Part.Length) + 1)
+            return new SegmentProfile(solved, s0, s1, run.Length);
+        var (first, last) = EndsOf(segment);
+        return new SegmentProfile([NodeHeight(first), NodeHeight(last)], s0, s1, run.Length);
+    }
 
-        // (Where the segment lies along the run, and which of its part's ends comes first.)
+    /// Where along its run a segment's part starts (S0, at its From) and ends (S1).
+    private static (double S0, double S1) SpanOf(Run run, TrackSegment segment)
+    {
         var s = 0.0;
         foreach (var (each, forward) in run.Segments)
         {
@@ -338,13 +157,27 @@ public sealed partial class TrackNetwork
             {
                 // The part's From is at the segment's From end if they match by place.
                 var partFromAtFrom = Squared(each.Part.From, each.From) <= Squared(each.Part.From, each.To);
-                var partFromFirst = partFromAtFrom == forward;
-                return partFromFirst ? new SegmentProfile(grade, s, s + piece) : new SegmentProfile(grade, s + piece, s);
+                return partFromAtFrom == forward ? (s, s + piece) : (s + piece, s);
             }
 
             s += piece;
         }
 
-        return new SegmentProfile(grade, 0.0, segment.Part.Length);
+        return (0.0, segment.Part.Length);
+    }
+
+    /// The nodes at a segment's part's From and its To.
+    private static (TrackNode First, TrackNode Last) EndsOf(TrackSegment segment) =>
+        Squared(segment.Part.From, segment.From) <= Squared(segment.Part.From, segment.To) ? (segment.From, segment.To) : (segment.To, segment.From);
+
+    /// A node's height as graded: held, its own; else the solved height of a segment from it, or its own where none's been graded.
+    public double NodeHeight(TrackNode node)
+    {
+        if (node.Held)
+            return node.Y;
+        foreach (var segment in node.Segments)
+            if (_solved.TryGetValue(segment.Id, out var solved) && solved.Length == GradeSolver.Intervals(segment.Part.Length) + 1)
+                return EndsOf(segment).First == node ? solved[0] : solved[^1];
+        return node.Y;
     }
 }

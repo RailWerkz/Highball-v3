@@ -64,13 +64,14 @@ public sealed partial class EditorScreen
     private double LaySpacing => _turnoutParallel && !_turnoutToTrack ? _turnoutSpacing : 0.0;
 
     /// The height a node's laid at, at a place (the route's metres): the height of track already laid within TrackNetwork.NearTrack
-    /// of it, so track beside track lies level with it; else the ground's.
+    /// of it, so track beside track lies level with it; else the ground's, as it lies under the trackbed (the ground the track's own
+    /// bed has raised or cut left out, so laying beside it doesn't take the bed's slopes).
     private Func<double, double, double> HeightAt(TerrainSource source) => (x, z) =>
     {
         if (_network.TrackHeightNear((x, z)) is { } track)
             return track;
         var (wx, wz) = FromRoute(source, (x, z));
-        return source.HeightAt(wx, wz);
+        return source.GroundAt(wx, wz);
     };
 
     /// The way the camera faces over the ground (with the way up the screen, so looking straight down still has one).

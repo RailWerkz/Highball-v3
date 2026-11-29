@@ -83,9 +83,9 @@ public sealed partial class EditorScreen
     /// once its ground's in, its tiles' trackbed then worked out again: else the ground would be dug or heaped to the stand-in heights.
     private IEnumerable<CrossingLayout> CrossingLayouts(TerrainSource source)
     {
-        if (_crossingsLaid != _network.Version)
+        if (_crossingsLaid != HashCode.Combine(_network.Version, _network.GradeVersion))
         {
-            _crossingsLaid = _network.Version;
+            _crossingsLaid = HashCode.Combine(_network.Version, _network.GradeVersion);
             _crossingsAsLaid.Clear();
             _crossingsWaiting.Clear();
             foreach (var o in _network.Objects.Values)

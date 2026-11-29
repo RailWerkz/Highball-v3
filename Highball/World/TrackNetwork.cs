@@ -22,6 +22,10 @@ public sealed class TrackNode
     /// Whether a track circuit ends here (an insulated joint, or where a jointless circuit's tuned ends meet): circuits are worked out
     /// between these (TrackNetwork.CircuitOf).
     public bool CircuitJoint;
+
+    /// Whether its height's held as set by hand (the Edit page's Page Up and Page Down): the track's graded through it at exactly its
+    /// height, the track round it eased to it (GradeSolver).
+    public bool Held;
 }
 
 public enum NodeKind { Placed, TileEdge, CurveJoint }
@@ -46,10 +50,10 @@ public sealed class TrackChange
     public readonly List<TrackSignal> AddedSignals = [], RemovedSignals = [];
     public readonly List<RouteObject> AddedObjects = [], RemovedObjects = [];
     public readonly Dictionary<TrackNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
-    public readonly Dictionary<TrackNode, (bool Before, bool After)> Joints = [];
+    public readonly Dictionary<TrackNode, (bool Before, bool After)> Joints = [], Holds = [];
 
     public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Moved.Count == 0 &&
-                         AddedJunctions.Count == 0 && RemovedJunctions.Count == 0 && Joints.Count == 0 &&
+                         AddedJunctions.Count == 0 && RemovedJunctions.Count == 0 && Joints.Count == 0 && Holds.Count == 0 &&
                          AddedSignals.Count == 0 && RemovedSignals.Count == 0 && AddedObjects.Count == 0 && RemovedObjects.Count == 0;
 
     /// The tiles whose files it touches: where its segments and junctions are, and where the segments of the nodes it moved are.
@@ -59,7 +63,7 @@ public sealed class TrackChange
         tiles.UnionWith(AddedJunctions.Concat(RemovedJunctions).Select(j => j.Tile));
         tiles.UnionWith(AddedSignals.Concat(RemovedSignals).Select(s => s.Tile));
         tiles.UnionWith(AddedObjects.Concat(RemovedObjects).Select(o => o.Tile));
-        foreach (var node in Moved.Keys.Concat(Joints.Keys))
+        foreach (var node in Moved.Keys.Concat(Joints.Keys).Concat(Holds.Keys))
             tiles.UnionWith(node.Segments.Select(s => s.Tile));
         return tiles;
     }
@@ -82,6 +86,7 @@ public sealed class TrackChange
 ///       <Node Id="1" Position="1834512.204 31.250 512334.870" />       (east, height, north: the projection's metres)
 ///       <Node Id="5" Position="…" Kind="TileEdge" />                   (made: TileEdge, or CurveJoint between two parts)
 ///       <Node Id="7" Position="…" CircuitJoint="true" />               (a track circuit ends here)
+///       <Node Id="9" Position="…" Held="true" />                       (its height held as set by hand)
 ///     </TrackDatabase.Nodes>
 ///     <TrackDatabase.Segments>
 ///       <Segment Id="1" From="1" To="2" TrackType="Main" />           (a straight)
@@ -103,9 +108,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     public const int Band = 2;
 
     /// What a tile's file holds, read.
-    private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind, bool CircuitJoint)> Nodes,
+    private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind, bool CircuitJoint, bool Held)> Nodes,
         List<(int Id, int From, int To, (double X, double Z)? Mid, string Type)> Segments, List<TrackJunction> Junctions, List<TrackSignal> Signals,
-        List<RouteObject> Objects);
+        List<RouteObject> Objects, Dictionary<int, double[]> Grades);
 
     private readonly Dictionary<int, TrackNode> _nodes = [];
     private readonly Dictionary<int, TrackSegment> _segments = [];
@@ -279,12 +284,12 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     {
         var c = CultureInfo.InvariantCulture;
         var root = file is null ? new XElement("TrackDatabase") : XDocument.Load(file).Root!;
-        var nodes = new List<(int, double, double, double, NodeKind, bool)>();
+        var nodes = new List<(int, double, double, double, NodeKind, bool, bool)>();
         foreach (var e in root.Element("TrackDatabase.Nodes")?.Elements("Node") ?? [])
         {
             var p = ((string)e.Attribute("Position")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
             var kind = Enum.TryParse<NodeKind>((string?)e.Attribute("Kind"), out var k) ? k : NodeKind.Placed;
-            nodes.Add(((int)e.Attribute("Id")!, p[0], p[1], -p[2], kind, (bool?)e.Attribute("CircuitJoint") ?? false));
+            nodes.Add(((int)e.Attribute("Id")!, p[0], p[1], -p[2], kind, (bool?)e.Attribute("CircuitJoint") ?? false, (bool?)e.Attribute("Held") ?? false));
         }
 
         var segments = new List<(int, int, int, (double, double)?, string)>();
@@ -301,7 +306,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
 
         return new TileTrack(nodes, segments, junctionFile is null ? [] : ReadJunctions(tile, junctionFile), signalFile is null ? [] : ReadSignals(tile, signalFile),
-            objectFile is null ? [] : ReadObjects(tile, objectFile));
+            objectFile is null ? [] : ReadObjects(tile, objectFile), ReadGrades(file));
     }
 
     /// A tile's file, read, taken in: its nodes (one node however many tiles' files it's in) and segments.
@@ -310,7 +315,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         _loadedTiles.Add(tile);
         foreach (var n in read.Nodes)
             if (!_nodes.ContainsKey(n.Id))
-                _nodes[n.Id] = new TrackNode { Id = n.Id, X = n.X, Y = n.Y, Z = n.Z, Kind = n.Kind, CircuitJoint = n.CircuitJoint };
+                _nodes[n.Id] = new TrackNode { Id = n.Id, X = n.X, Y = n.Y, Z = n.Z, Kind = n.Kind, CircuitJoint = n.CircuitJoint, Held = n.Held };
         foreach (var s in read.Segments)
             if (!_segments.ContainsKey(s.Id) && _nodes.TryGetValue(s.From, out var from) && _nodes.TryGetValue(s.To, out var to))
             {
@@ -326,6 +331,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         foreach (var routeObject in read.Objects)
             if (!_objects.ContainsKey(routeObject.Id))
                 AttachObject(routeObject);
+        foreach (var (id, heights) in read.Grades)
+            _solved.TryAdd(id, heights);
     }
 
     /// A tile read now, if it has a file and isn't yet (after what's being read and written before it): before a change saves it.
@@ -424,7 +431,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         text.Append(c, $"<TrackDatabase Region=\"{System.Security.SecurityElement.Escape(RegionOf(tile))}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"2\">\r\n\r\n");
         text.Append("  <TrackDatabase.Nodes>\r\n");
         foreach (var n in nodes)
-            text.Append(c, $"    <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\"{(n.Made ? $" Kind=\"{n.Kind}\"" : "")}{(n.CircuitJoint ? " CircuitJoint=\"true\"" : "")} />\r\n");
+            text.Append(c, $"    <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\"{(n.Made ? $" Kind=\"{n.Kind}\"" : "")}{(n.CircuitJoint ? " CircuitJoint=\"true\"" : "")}{(n.Held ? " Held=\"true\"" : "")} />\r\n");
         text.Append("  </TrackDatabase.Nodes>\r\n\r\n");
         text.Append("  <TrackDatabase.Segments>\r\n");
         foreach (var s in segments)
@@ -531,6 +538,19 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         Version++;
     }
 
+    /// A node's height held as set by hand (or let go), at a height, as part of the change being made.
+    public void HoldNode(TrackNode node, bool held, double y)
+    {
+        if (node.Held != held)
+        {
+            if (_change is { } change)
+                change.Holds[node] = (change.Holds.TryGetValue(node, out var known) ? known.Before : node.Held, held);
+            node.Held = held;
+        }
+
+        MoveNode(node, node.X, y, node.Z);
+    }
+
     /// Parts one after another laid as segments of a kind of track: each split where it crosses a tile's edge (a tile-edge node
     /// there), from a node (or a new one where the first starts), through a new node between each, to a node (or a new one where the
     /// last ends), new nodes at the height given. Where a part's marked inner, the node after it is a joint. The segments laid, in order.
@@ -583,6 +603,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     {
         foreach (var (node, (before, _)) in change.Joints)
             node.CircuitJoint = before;
+        foreach (var (node, (before, _)) in change.Holds)
+            node.Held = before;
         foreach (var routeObject in change.AddedObjects)
             DetachObject(routeObject);
         foreach (var signal in change.AddedSignals)
@@ -635,6 +657,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             AttachObject(routeObject);
         foreach (var (node, (_, after)) in change.Joints)
             node.CircuitJoint = after;
+        foreach (var (node, (_, after)) in change.Holds)
+            node.Held = after;
         Version++;
         SaveTiles(change.Tiles());
     }

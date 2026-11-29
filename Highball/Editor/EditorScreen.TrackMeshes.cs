@@ -352,9 +352,9 @@ public sealed partial class EditorScreen
         }
 
         // (The lights and poles drawn as the network has them, whenever it's changed.)
-        if (_objectsShown != _network.Version)
+        if (_objectsShown != HashCode.Combine(_network.Version, _network.GradeVersion))
         {
-            _objectsShown = _network.Version;
+            _objectsShown = HashCode.Combine(_network.Version, _network.GradeVersion);
             renderer.Objects.Set(_network.Objects.Values, _network.Spans());
             renderer.Signals.Set(SignalPlacements(), BridgePlacements());
         }

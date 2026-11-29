@@ -171,6 +171,8 @@ public sealed partial class EditorScreen : Screen
             DrawGpuTimingsWindow();
         if (_showThreads)
             DrawThreadsWindow();
+        if (_showProfile)
+            DrawProfileWindow();
         if (_showSettings)
             DrawSettingsWindow();
         if (_showLighting)
@@ -248,6 +250,7 @@ public sealed partial class EditorScreen : Screen
             ImGui.MenuItem("Frame Statistics", "", ref _showFrameStats);
             ImGui.MenuItem("GPU Timings", "", ref _showGpuTimings);
             ImGui.MenuItem("Threads", "", ref _showThreads);
+            ImGui.MenuItem("Grade Profile", "", ref _showProfile);
             ImGui.EndMenu();
         }
 

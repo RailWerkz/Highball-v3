@@ -181,7 +181,7 @@ public sealed partial class EditorScreen
         Heading("Details");
         var leads = Runs(node).Select(r => EndName(r.End)).Distinct();
         Rows("##node", [("Tracks", count.ToString(CultureInfo.InvariantCulture)), ("Leads to", string.Join(", ", leads))], width);
-        Location(at, node.Segments.Count > 0 ? _network.GradedY(node) : node.Y, width);
+        Location(at, node.Segments.Count > 0 ? _network.NodeHeight(node) : node.Y, width);
     }
 
     private void InspectRun(List<TrackSegment> run, float width)
@@ -190,9 +190,9 @@ public sealed partial class EditorScreen
         var length = run.Sum(s => s.Part.Length);
         var middle = run[run.Count / 2];
         // (As it's graded; marked where it's steeper than the track's kept to, where the ground's too steep to grade gently.)
-        var rise = _network.GradedY(b) - _network.GradedY(a);
+        var rise = _network.NodeHeight(b) - _network.NodeHeight(a);
         var grade = Math.Abs(rise) / Math.Max(length, 1e-6);
-        var steep = grade > TrackNetwork.MaxGrade + 1e-4;
+        var steep = grade > GradeSolver.MaxGrade + 1e-4;
         Title($"{run[0].TrackType} track", $"{EndName(a)} to {EndName(b)}");
         Heading("Details");
         Rows("##track",

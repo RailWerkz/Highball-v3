@@ -147,14 +147,19 @@ public static class TurnoutMesh
         return spread.Count > 0 ? (spread[^1].U, spread[^1].Along) : (0.0, 0.0);
     }
 
-    /// How far along each route the turnout's own track reaches.
+    /// How far along each route the turnout's own track reaches: its timbers till the routes are a tie and a little apart, its bed till
+    /// their own beds no longer overlap; and no further along either than its straight route runs (it stops at the next junction's
+    /// points: a ladder's next turnout, whose own track takes over there), the reverse route's reach cut back with it to where it's
+    /// square across from there, so neither route's own ties or ballast are left out where the turnout's don't reach.
     public static TurnoutZone Zone(TurnoutPlan plan)
     {
         var spread = Spread(plan);
         var (u, along) = Where(spread, Apart);
         var (bu, bAlong) = Where(spread, 2.0 * TrackMesh.Shoulder);
         var normal = LengthOf(plan.Normal);
-        return new TurnoutZone(Math.Min(along, normal), u, Math.Min(bAlong, normal), bu);
+        var uAtEnd = AtAlong(spread, normal).U;
+        return new TurnoutZone(Math.Min(along, normal), along > normal ? Math.Min(u, uAtEnd) : u, Math.Min(bAlong, normal),
+            bAlong > normal ? Math.Min(bu, uAtEnd) : bu);
     }
 
     /// A turnout's track added to a tile's (its corner's place in the route's metres; the number that picks the ballast's variant).

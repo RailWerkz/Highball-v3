@@ -34,6 +34,30 @@ public sealed partial class EditorScreen
     /// The gizmo's arrows, pixels long; how near the pointer has to be to one to take it, or to a run to select it.
     private const float GizmoPixels = 72f, GizmoPickPixels = 8f, RunPickPixels = 8f;
 
+    /// How far Page Up and Page Down raise and lower the selected node (metres): 2 in, or with Shift 1 ft.
+    private const double Nudge = 0.0508, NudgeShift = 0.3048;
+
+    /// Page Up and Page Down raise and lower the selected node (held there: the track graded through it at that height), each press
+    /// one change to undo, holding the key repeating it; Home lets it go, back to the height it'd be laid at there (the track beside
+    /// it, or the ground under the trackbed).
+    private void NudgeInput(TrackNode node, TerrainSource source, bool shift)
+    {
+        var step = shift ? NudgeShift : Nudge;
+        double? height = ImGui.IsKeyPressed(ImGuiKey.PageUp, true) ? node.Y + step : ImGui.IsKeyPressed(ImGuiKey.PageDown, true) ? node.Y - step : null;
+        var release = height is null && node.Held && ImGui.IsKeyPressed(ImGuiKey.Home, false);
+        if (height is null && !release)
+            return;
+        if (release)
+        {
+            var (x, z) = FromRoute(source, (node.X, node.Z));
+            height = _network.TrackHeightNear((node.X, node.Z), node) ?? source.GroundAt(x, z);
+        }
+
+        BeginChange();
+        _network.HoldNode(node, !release, height!.Value);
+        EndChange();
+    }
+
     private static readonly Rgba ForwardColor = Rgba.Hex(0xE5484D), AcrossColor = Rgba.Hex(0x3E8EF7);
 
     /// Once a frame on the Edit page: dragging an arrow moves the node along it; Delete takes away what's selected; otherwise a click
@@ -81,6 +105,9 @@ public sealed partial class EditorScreen
             else
                 DeleteSelectedTrack();
         }
+
+        if (!io.WantTextInput && _selected is { } nudged)
+            NudgeInput(nudged, source, io.KeyShift);
 
         if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
@@ -141,7 +168,7 @@ public sealed partial class EditorScreen
         foreach (var run in runs)
             _network.TakeUp(run.Segments);
         var (x, z) = FromRoute(source, at);
-        _network.MoveNode(node, at.X, _network.TrackHeightNear(at, node) ?? source.HeightAt(x, z), at.Z);
+        _network.MoveNode(node, at.X, node.Held ? node.Y : _network.TrackHeightNear(at, node) ?? source.GroundAt(x, z), at.Z);
         foreach (var (run, parts, inner) in reshaped)
             LayChain(source, parts, node, run.End, run.Segments[0].TrackType, inner);
         EndChange();
