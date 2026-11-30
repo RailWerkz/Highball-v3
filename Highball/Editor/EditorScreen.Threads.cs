@@ -36,7 +36,9 @@ public sealed partial class EditorScreen
             if (ImGui.MenuItem("Reset"))
                 Workers.Reset();
             var busy = string.Create(c, $"Workers {workers.Where(w => w != Workers.Main).Sum(w => w.Current):0.00}ms");
-            ImGui.SameLine(ImGui.GetWindowWidth() - ImGui.CalcTextSize(busy).X - S(14f));
+            // (Its right edge on the table's, as the table's numbers sit in their cells.)
+            var style = ImGui.GetStyle();
+            ImGui.SameLine(style.WindowPadding.X + width - style.CellPadding.X - ImGui.CalcTextSize(busy).X);
             ImGui.TextColored(TextDim.Float4, busy);
             ImGui.EndMenuBar();
         }
