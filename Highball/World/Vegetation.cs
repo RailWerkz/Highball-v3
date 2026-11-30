@@ -225,7 +225,8 @@ public sealed class Vegetation : IDisposable
             }
 
             (Mesh Mesh, PlantTexture Texture)? Part(string name) =>
-                parts.TryGetValue(name, out var part) && part.Shape.Indices.Length > 0 ? (Own(MeshOf(part.Shape)), TextureOf(part.Texture)) : null;
+                parts.TryGetValue(name, out var part) && (name == "Cards" ? Upright(part.Shape) : part.Shape) is { Indices.Length: > 0 } shape
+                    ? (Own(MeshOf(shape)), TextureOf(part.Texture)) : null;
 
             _heights[s] = parts.Values.SelectMany(p => p.Shape.Positions).Select(p => p.Y).DefaultIfEmpty(1f).Max();
             if (species.Group == Group.Grass)
@@ -294,6 +295,27 @@ public sealed class Vegetation : IDisposable
 
         Log.Info($"Vegetation: {_present.Count(p => p)} plants of {All.Length}, {_levels.Count} levels, loaded and baked in {watch.ElapsedMilliseconds} ms");
     }
+
+    /// A plant's far cards with only their upright ones: KSA's have a card lying flat across the middle of the crown as well, which from
+    /// above shows as a disc over the tree, and shades its trunk and the ground under it as one.
+    private static ModelFile.Shape Upright(ModelFile.Shape shape)
+    {
+        var kept = new List<uint>(shape.Indices.Length);
+        for (var k = 0; k + 2 < shape.Indices.Length; k += 3)
+        {
+            var (a, b, c) = (shape.Positions[shape.Indices[k]], shape.Positions[shape.Indices[k + 1]], shape.Positions[shape.Indices[k + 2]]);
+            var (u, v) = (b - a, c - a);
+            var n = new float3(u.Y * v.Z - u.Z * v.Y, u.Z * v.X - u.X * v.Z, u.X * v.Y - u.Y * v.X);
+            var length = MathF.Sqrt(n.X * n.X + n.Y * n.Y + n.Z * n.Z);
+            if (length > 0f && MathF.Abs(n.Y) / length < FlatCard)
+                kept.AddRange([shape.Indices[k], shape.Indices[k + 1], shape.Indices[k + 2]]);
+        }
+
+        return shape with { Indices = [.. kept] };
+    }
+
+    /// How near level (the share of a card's facing that's up) a card has to lie to be left out of the far cards.
+    private const float FlatCard = 0.7f;
 
     private Mesh Own(Mesh mesh)
     {

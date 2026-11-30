@@ -18,7 +18,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 3;
+    public const int Version = 4;
 
     public const int DefaultPort = 27960;
 
@@ -93,7 +93,8 @@ public static class Protocol
     /// under it (each its segment, the tile it's filed in and the way it's run), how far along the first its rear is and the last its
     /// front, its speed, its engines' pull and dynamic braking, its lights, its throttle's notch and dynamic brake (what its engines' exhaust
     /// shows), how many cars it has, each coupling's slack, and each car's roll, handbrake and load (an engine's), and the lead's brake pipe
-    /// and cylinder (what the driving HUD shows).
+    /// and cylinder (what the driving HUD shows); then every grade crossing working or with its gates not yet up (its id, whether it's on,
+    /// how far down its gates are).
     public static void WriteSnapshot(MessageWriter w, Simulation simulation)
     {
         w.Begin(Message.Snapshot);
@@ -117,6 +118,11 @@ public static class Protocol
                 w.F64(car.Rolled).Bool(car.Handbrake).U8((byte)Math.Round(Math.Clamp(car.Load, 0.0, 1.0) * 255.0));
             w.F32((float)train.Cars[0].BrakePipe).F32((float)train.Cars[0].Cylinder);
         }
+
+        var warnings = simulation.Crossings.Warnings;
+        w.I32(warnings.Count);
+        foreach (var (crossing, warning) in warnings)
+            w.I32(crossing).Bool(warning.On).F32((float)warning.Gates);
     }
 
     /// A host's snapshot taken into a joined player's copy: its turnouts thrown, and each train it knows (TrainPlaced) put where the host
@@ -186,6 +192,11 @@ public static class Protocol
             (train.Cars[0].BrakePipe, train.Cars[0].Cylinder) = (pipe, cylinder);
         }
 
+        var told = new List<(int, bool, double)>();
+        var crossings = Math.Clamp(r.I32(), 0, 100000);
+        for (var k = 0; k < crossings; k++)
+            told.Add((r.I32(), r.Bool(), r.F32()));
+        simulation.Crossings.Take(told);
         simulation.Snapped();
     }
 }

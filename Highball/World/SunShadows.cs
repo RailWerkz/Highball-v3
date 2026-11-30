@@ -98,6 +98,10 @@ public sealed unsafe class SunShadows : IDisposable
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? Models;
     public Func<int>? ModelsVersion;
 
+    /// What of those moves (grade crossings' gates' arms): drawn with what moves, every frame, with the models' casters' pipeline bound,
+    /// pushing each tile's offset.
+    public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? MovingModels;
+
     /// The rail vehicles' casters: drawn with what moves, every frame, each part pushing its offset (and how far it's squashed
     /// upright, its w) and its turn (VehicleMeshes); and whether any could shade a cascade (a cached one's then drawn every frame while
     /// one does, not every other: else a moving train's shadow there would only move every other frame, flickering between the two).
@@ -496,6 +500,16 @@ public sealed unsafe class SunShadows : IDisposable
         {
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
             models(cmd, InCascade, offset =>
+            {
+                var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
+                cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+            });
+        }
+
+        if (MovingModels is { } moving && set != CasterSet.Still)
+        {
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
+            moving(cmd, InCascade, offset =>
             {
                 var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);

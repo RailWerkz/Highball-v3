@@ -82,6 +82,9 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     public double Speed { get; internal set; }
     public double LastMoved { get; internal set; }
 
+    /// Which way its lead engine faces (+1 the train's front's way, -1 turned round): the way its reverser's Forward drives it.
+    public int LeadFacing => Cars.FirstOrDefault(car => car.IsLocomotive)?.Facing ?? 1;
+
     /// How much track its path covers past each of its ends (metres): more than a step's travel at any speed.
     public const double Margin = 1.0;
 
@@ -146,7 +149,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     public void Step(double h, Railway railway)
     {
         var c = Controls;
-        var leadFacing = Cars.FirstOrDefault(car => car.IsLocomotive)?.Facing ?? 1;
+        var leadFacing = LeadFacing;
         var pipeTarget = c.Emergency ? 0.0 : PipeCharged - Math.Clamp(c.Automatic, 0.0, 1.0) * FullService;
         var (active, passive, inertia) = (0.0, 0.0, 0.0);
         var (traction, dynamic) = (0.0, 0.0);

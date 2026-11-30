@@ -161,6 +161,10 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                     link.Send(new ThrowCommand(junction));
             }
             world.Renderer.Vehicles.Set(_poses);
+            // (Each crossing's gates drawn between its last two steps, as the trains are; following a host, where they've been moved to.)
+            var alpha = simulation.Remote ? 1.0 : simulation.Alpha;
+            world.Renderer.Crossings.WarningOf = id => simulation.Crossings.Warnings.TryGetValue(id, out var warning)
+                ? (warning.Lit, warning.Before + (warning.Gates - warning.Before) * alpha) : default;
             world.UpdateTerrain(_camera);
         }
 

@@ -71,6 +71,10 @@ public sealed record RouteObject
     /// its road (the way it runs) and to its left: two numbers for each, in the order Crossings.DeviceOf numbers them; none, none moved.
     public double[] Moves { get; init; } = [];
 
+    /// Where a crossing's approach circuits start (CrossingCircuits), out along the tracks it crosses: each a place on the track (the
+    /// route's metres, x then z), found on the track again however it's re-laid; none, each where it'd stand of itself.
+    public double[] Circuits { get; init; } = [];
+
     public bool ByTrack => Offset > 0.0;
 }
 
@@ -83,7 +87,8 @@ public sealed record RouteObject
 ///     <Object Id="6" Kind="Bridge" Model="bridge" Position="…" Heading="0.0" End="1834600.000 512400.000" Piers="0.3300 0.6700" />
 ///                                                                             (a bridge's ends and piers, set by hand)
 ///     <Object Id="3" Kind="SignalBridge" Model="bridge" Position="…" Heading="74.0" Span="18.40" />
-///     <Object Id="4" Kind="Crossing" Model="crossing" Position="…" Heading="12.0" Approach="30.48" Preset="Collector" Surface="Concrete" MastCrossbuck="true" MastGate="true" Flashers="Facing" Cantilever="false" />
+///     <Object Id="4" Kind="Crossing" Model="crossing" Position="…" Heading="12.0" Approach="30.48" Preset="Collector" Surface="Concrete" MastCrossbuck="true" MastGate="true" Flashers="Facing" Cantilever="false"
+///             Circuits="1834100.000 512300.000 1835200.000 512900.000" />   (where its approach circuits start, set by hand)
 ///   </Objects>
 public sealed partial class TrackNetwork
 {
@@ -159,7 +164,7 @@ public sealed partial class TrackNetwork
     }
 
     /// The objects filed in a tile and the eight round it.
-    private IEnumerable<RouteObject> ObjectsAround(Tile tile)
+    public IEnumerable<RouteObject> ObjectsAround(Tile tile)
     {
         for (var dj = -1; dj <= 1; dj++)
             for (var di = -1; di <= 1; di++)
@@ -325,6 +330,7 @@ public sealed partial class TrackNetwork
                 ArmFlashers = cantilever.Arm,
                 Swap = (bool?)e.Attribute("Swap") ?? false,
                 Moves = ((string?)e.Attribute("Moves") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray(),
+                Circuits = [.. ((string?)e.Attribute("Circuits") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select((v, k) => k % 2 == 1 ? -double.Parse(v, c) : double.Parse(v, c))],
             });
         }
 
@@ -402,6 +408,8 @@ public sealed partial class TrackNetwork
                     text.Append(" Swap=\"true\"");
                 if (o.Moves.Any(m => m != 0.0))
                     text.Append(c, $" Moves=\"{string.Join(' ', o.Moves.Select(m => m.ToString("0.00", c)))}\"");
+                if (o.Circuits.Length >= 2)
+                    text.Append(c, $" Circuits=\"{string.Join(' ', o.Circuits.Select((v, k) => (k % 2 == 1 ? -v : v).ToString("0.000", c)))}\"");
             }
             text.Append(" />\r\n");
         }

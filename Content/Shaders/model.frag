@@ -7,7 +7,8 @@
 
 // Textured models (SignalMeshes: the Trainz signals and gantries, drawn with track.vert): each part's own texture (set 0), its holes
 // (alpha under a half) left out, lit as the world is (the sun, shadowed, the sky and the lamps), both sides of a face alike, in the
-// haze. A lit lens (vMaterial.x 1) glows in its own colour, day and night.
+// haze. A lit lens (vMaterial.x 1) glows in its own colour, day and night; so does a flasher's lens (vMaterial.y its lamp: 1 or 2)
+// while its lamp's lit (texOrigin.w: a mask of the lamps lit, pushed for a crossing's lenses as its flashers flash: CrossingMeshes).
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
@@ -52,7 +53,8 @@ void main()
 
     vec3 sun = pc.sun.xyz;
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
-    if (vMaterial.x > 0.5)
+    int lamp = int(vMaterial.y + 0.5);
+    if (vMaterial.x > 0.5 || (lamp > 0 && (lamp & int(pc.texOrigin.w + 0.5)) != 0))
         color += texel.rgb * SignalGlow * LensBright;
     outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun), 1.0);
 }

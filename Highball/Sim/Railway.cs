@@ -79,6 +79,34 @@ public sealed class Railway(TrackNetwork network)
 
     private static Leg LegFrom(TrackSegment segment, TrackNode node) => new(segment, segment.From == node);
 
+    /// Every leg on from the end of one, however its turnouts are set, throwing none: from a turnout's toe both its routes, from either
+    /// route its toe; the one way on anywhere else (as Onward: the other segment, or the way nearest straight ahead).
+    public List<Leg> Branches(Leg leg)
+    {
+        var node = leg.End;
+        var from = leg.Segment;
+        var segments = node.Segments;
+        if (segments.Count <= 1)
+            return [];
+        if (segments.Count == 2)
+            return [LegFrom(segments[0] == from ? segments[1] : segments[0], node)];
+        if (Network.JunctionAt(node) is { } junction && PointsOf(junction, node) is var (toe, normal, reverse))
+        {
+            if (from == toe)
+                return [LegFrom(normal, node), LegFrom(reverse, node)];
+            if (from == normal || from == reverse)
+                return [LegFrom(toe, node)];
+        }
+
+        var arriving = TrackNetwork.Leaving(from, node);
+        var best = segments.Where(s => s != from).MaxBy(s =>
+        {
+            var (x, z) = TrackNetwork.Leaving(s, node);
+            return -(x * arriving.X + z * arriving.Z);
+        });
+        return best is null ? [] : [LegFrom(best, node)];
+    }
+
     /// A turnout's three ways at its points node, if it's one there (a crossover's each points apart). Kept once found while its three
     /// segments are still those at the node; not kept while it isn't whole (a crossover's other end, or its legs, not read in yet: the
     /// track's streamed a tile at a time, so it's looked for again till it is).
@@ -108,7 +136,7 @@ public sealed class Railway(TrackNetwork network)
     private readonly Dictionary<TrackSegment, SegmentProfile> _profiles = [];
     private (int Version, int Grade) _profilesOf = (-1, -1);
 
-    private SegmentProfile ProfileOf(TrackSegment segment)
+    public SegmentProfile ProfileOf(TrackSegment segment)
     {
         if (_profilesOf != (Network.Version, Network.GradeVersion))
         {

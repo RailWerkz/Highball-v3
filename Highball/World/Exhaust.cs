@@ -29,11 +29,16 @@ public sealed class Exhaust
     /// Faster than this between frames (metres a second), a stack's jumped, not moved.
     private const float MostSpeed = 80f;
 
+    /// How long a puff's heat takes to fade (seconds, to about a third) in still air, and how fast the air past a stack has to go (metres
+    /// a second) to mix it away twice as fast; and how fast to halve how long its smoke lasts. Under way the air tears the exhaust apart
+    /// and mixes it in, so its heat and smoke don't trail far behind.
+    private const float HeatFade = 0.9f, HeatMixing = 5f, SmokeMixing = 18f;
+
     private struct Puff
     {
         public double X, Y, Z;
         public float3 Velocity, Drift;
-        public float Radius0, Growth, Density0, Heat0, Soot, Age, Life, Lift, Billow;
+        public float Radius0, Growth, Density0, Heat0, HeatLife, Soot, Age, Life, Lift, Billow;
         public long Chain;
         public float Radius, Density, Heat;
     }
@@ -116,7 +121,8 @@ public sealed class Exhaust
         var billow = 0.6f * rich;
         var exit = 1.5f + 3f * revs + 4f * black;
         var lift = 0.6f + 1.2f * black + 0.8f * e.Heat;
-        var life = 1.8f + 2.8f * black;
+        var life = (1.8f + 2.8f * black) / (1f + speed / SmokeMixing);
+        var heatLife = HeatFade / (1f + speed / HeatMixing);
         var growth = 0.6f + 0.9f * black + 0.03f * speed + 0.4f * billow;
 
         // Enough of them that each is well inside the one before as it leaves: the faster it goes (out of the stack, or past in the
@@ -146,6 +152,7 @@ public sealed class Exhaust
                 Growth = growth * (0.8f + 0.4f * (float)_random.NextDouble()),
                 Density0 = plume * (0.7f + 0.6f * (float)_random.NextDouble()),
                 Heat0 = e.Heat,
+                HeatLife = heatLife,
                 Soot = soot,
                 Age = lag,
                 Life = life * (0.75f + 0.5f * (float)_random.NextDouble()),
@@ -158,7 +165,7 @@ public sealed class Exhaust
 
     /// Every puff on by dt: the air takes it (a small one slowed to it quickly, a big one more slowly, harder the faster it's going
     /// through it, so under way the plume's laid back flat), it rises while it's hot and drifts with the gusts; it grows, its smoke
-    /// spreading thinner, in over its first moments and out over its last; its heat gone in about a second.
+    /// spreading thinner, in over its first moments and out over its last; its heat gone in about a second standing, sooner under way.
     private void Move(float dt)
     {
         for (var i = _puffs.Count - 1; i >= 0; i--)
@@ -184,7 +191,7 @@ public sealed class Exhaust
             var fade = Math.Clamp(p.Age / 0.1f, 0f, 1f) * (1f - Smooth(p.Life * 0.3f, p.Life, p.Age));
             p.Radius = radius;
             p.Density = p.Density0 * thin * thin * fade;
-            p.Heat = p.Heat0 * Math.Clamp(p.Age / 0.05f, 0f, 1f) * MathF.Exp(-p.Age / 0.9f);
+            p.Heat = p.Heat0 * Math.Clamp(p.Age / 0.05f, 0f, 1f) * MathF.Exp(-p.Age / p.HeatLife);
             _puffs[i] = p;
         }
     }

@@ -19,6 +19,10 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     public Railway Railway { get; } = new(network);
     public List<Train> Trains { get; } = [];
 
+    /// Every grade crossing's warning, worked from where the trains are (or, following a host, as its snapshots have it).
+    public CrossingCircuits Crossings => _crossings ??= new CrossingCircuits(Railway);
+    private CrossingCircuits? _crossings;
+
     /// Whether it follows a host's snapshots rather than running.
     public bool Remote { get; } = remote;
 
@@ -117,6 +121,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         if (Remote)
         {
             _owed += seconds;
+            Crossings.Follow(seconds);
             return;
         }
 
@@ -126,6 +131,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             _owed -= Step;
             foreach (var train in Trains)
                 train.Step(Step, Railway);
+            Crossings.Step(Step, Trains);
         }
     }
 

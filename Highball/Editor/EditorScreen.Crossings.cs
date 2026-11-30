@@ -1,4 +1,5 @@
 using Brutal.ImGuiApi;
+using Highball.Sim;
 using Highball.World;
 using RailWerkz.Core.Settings;
 using RailWerkz.UI;
@@ -16,7 +17,11 @@ namespace Highball.Editor;
 ///
 /// Editing: a click on a crossing's ring selects it; the window changes it (each change one to undo), Delete or Backspace takes it
 /// away. A selected crossing's masts and cantilevers each have a ring at their foot: a click on one picks it, and its gizmo's arrows
-/// (along the road, across it) move it, let go one change to undo; the window puts it back where it stands of itself.
+/// (along the road, across it) move it, let go one change to undo; the window puts it back where it stands of itself. Its track
+/// circuits' starts (Sim's CrossingCircuits: where each approach begins, out along each track and branch) each have a ring on the
+/// track, hollow where it stands of itself: a press on one picks it and drags it along the track, let go one change to undo (every
+/// start then set where it is); the window adds one (a click on the track), takes the picked one away (Delete too: its branch's
+/// start goes back to where it stands of itself), or puts them all back.
 ///
 /// The crossings are laid out again from the track whenever the network changes (RouteWorld.CrossingLayouts), drawn (CrossingMeshes)
 /// and their roads given to the trackbed to shape the ground under (Trackbed.Road).
@@ -71,6 +76,15 @@ public sealed partial class EditorScreen
     private DeviceHandle _deviceHandle;
     private RouteObject? _deviceFrom, _deviceTo;
     private double _deviceGrab;
+
+    /// The selected crossing's circuit start picked (its place among CrossingCircuits.EndsOf's; -1, none), the crossing as it was and as
+    /// it's being dragged to while it's dragged, and whether a click on the track adds one.
+    private int _circuitPicked = -1;
+    private RouteObject? _circuitFrom, _circuitTo;
+    private bool _addingCircuit;
+
+    /// How far from the pointer's place on the ground a circuit start finds its track (metres).
+    private const double CircuitSnap = 12.0;
 
     /// How far from the camera rings are looked for (metres); how near the pointer has to be to one on screen (pixels); how near an
     /// existing crossing hides one (metres); how far a press has to be dragged to set the road's way (metres).
@@ -254,6 +268,21 @@ public sealed partial class EditorScreen
     private void CrossingSettings(RouteObject crossing, float width)
     {
         CrossingParts(crossing, width, "selected", changed => ChangeCrossing(crossing, changed));
+
+        Section("Track circuits");
+        var half = new float2((width - S(8f)) * 0.5f, 0f);
+        if (Segment("Add start##circuitadd", _addingCircuit, half, Accent))
+            _addingCircuit = !_addingCircuit;
+        ImGui.SameLine();
+        ImGui.BeginDisabled(crossing.Circuits.Length == 0);
+        if (Segment("Reset##circuitreset", false, half, Accent))
+        {
+            ChangeCrossing(crossing, crossing with { Circuits = [] });
+            _circuitPicked = -1;
+        }
+        ImGui.EndDisabled();
+        if (_circuitPicked >= 0 && Segment("Remove start##circuitremove", false, new float2(width, 0f), Accent))
+            RemoveCircuitStart(crossing);
 
         if (_crossingDevice >= 0)
         {
@@ -479,15 +508,25 @@ public sealed partial class EditorScreen
             _crossingDrag = null;
             if (!CrossingKept())
                 _crossingDevice = -1;
+            if (!CrossingKept())
+                (_circuitPicked, _addingCircuit, _circuitFrom, _circuitTo) = (-1, false, null, null);
             if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false))
                 && CrossingKept() && _selectedObject is { } doomed)
             {
-                BeginChange();
-                _world.Track.DeleteObject(doomed);
-                EndChange();
-                (_selectedObject, _crossingDevice) = (null, -1);
+                if (_circuitPicked >= 0)
+                    RemoveCircuitStart(doomed);
+                else
+                {
+                    BeginChange();
+                    _world.Track.DeleteObject(doomed);
+                    EndChange();
+                    (_selectedObject, _crossingDevice) = (null, -1);
+                }
             }
 
+            if (CrossingKept() && _selectedObject is { } circuited && (_circuitFrom is not null || over && !_fly.Looking)
+                && CircuitInput(circuited, mouse, source, origin, size))
+                return;
             if ((_deviceHandle != DeviceHandle.None || over && !_fly.Looking) && DeviceGizmoInput(mouse, source, origin, size))
                 return;
             if (over && !_fly.Looking && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -495,13 +534,13 @@ public sealed partial class EditorScreen
                 // (A ring of the selected crossing's masts or cantilevers picks it; else a crossing's ring selects it.)
                 if (CrossingKept() && _selectedObject is { } selected && DeviceUnderPointer(selected, mouse, source, origin, size) is { } device)
                 {
-                    _crossingDevice = device;
+                    (_crossingDevice, _circuitPicked) = (device, -1);
                     return;
                 }
 
                 ClearSelection();
                 _selectedObject = CrossingUnderPointer(mouse, source, origin, size);
-                _crossingDevice = -1;
+                (_crossingDevice, _circuitPicked, _addingCircuit) = (-1, -1, false);
             }
 
             return;
@@ -583,6 +622,11 @@ public sealed partial class EditorScreen
             foreach (var (device, at) in DevicesOf(crossing, source))
                 Ring(at, device == _crossingDevice, true);
             DrawDeviceGizmo(draw, crossing, source, origin, size);
+            var ends = Circuits.EndsOf(_circuitTo ?? selected);
+            for (var k = 0; k < ends.Count; k++)
+                Ring((ends[k].X, ends[k].Z), k == _circuitPicked, ends[k].Set);
+            if (_addingCircuit && _pointerGround is { } pointed && OnTrack(source.ToRoute(pointed.X, pointed.Z)) is { } ghost)
+                Ring(ghost, true, false);
         }
 
         if (_crossingDrag is { } drag)
@@ -594,6 +638,96 @@ public sealed partial class EditorScreen
         }
         else if (_crossingGhost is { } ghost)
             Ring(ghost.At, true, false);
+    }
+
+    // --- Its track circuits. ---
+
+    /// Where crossings' circuits lie on the track as it's laid here (Sim's own, on a railway of the editor's track).
+    private CrossingCircuits Circuits
+    {
+        get
+        {
+            if (_circuits is null || !ReferenceEquals(_circuitsTrack, _world.Track))
+                (_circuits, _circuitsTrack) = (new CrossingCircuits(new Railway(_world.Track)), _world.Track);
+            return _circuits;
+        }
+    }
+
+    private CrossingCircuits? _circuits;
+    private TrackNetwork? _circuitsTrack;
+
+    /// The place on the track nearest a place (the route's metres), within CircuitSnap.
+    private (double X, double Z)? OnTrack((double X, double Z) at) =>
+        _world.Track.SegmentsNear(at, CircuitSnap).MinBy(s => s.Part.DistanceTo(at)) is { } segment && segment.Part.DistanceTo(at) <= CircuitSnap
+            ? segment.Part.At(segment.Part.NearestShare(at)) : null;
+
+    /// Places as a crossing's Circuits have them (x then z of each).
+    private static double[] Starts(IEnumerable<(double X, double Z)> places) => [.. places.SelectMany(p => (double[])[p.X, p.Z])];
+
+    /// The start nearest a place among a crossing's, as its circuits lie now.
+    private int NearestStart(RouteObject crossing, (double X, double Z) at) =>
+        Circuits.EndsOf(crossing).Select((e, k) => (K: k, D: (e.X - at.X) * (e.X - at.X) + (e.Z - at.Z) * (e.Z - at.Z))).DefaultIfEmpty((K: -1, D: 0.0)).MinBy(e => e.D).K;
+
+    /// The picked start taken away, as one change to undo (the rest set where they are; its branch's goes back to where it stands of
+    /// itself).
+    private void RemoveCircuitStart(RouteObject crossing)
+    {
+        var ends = Circuits.EndsOf(crossing);
+        if (_circuitPicked < 0 || _circuitPicked >= ends.Count)
+            return;
+        var kept = ends.Where((_, k) => k != _circuitPicked).Select(e => (e.X, e.Z)).ToList();
+        ChangeCrossing(crossing, crossing with { Circuits = kept.Count > 0 ? Starts(kept) : [] });
+        _circuitPicked = -1;
+    }
+
+    /// The selected crossing's circuits' input: a start being dragged carried on (along the track under the pointer; let go, every start
+    /// set where it is, as one change to undo); adding, a click on the track puts one there; else a press on a start's ring picks it and
+    /// takes it to drag. Whether it had the pointer.
+    private bool CircuitInput(RouteObject crossing, float2 mouse, TerrainSource source, float2 origin, float2 size)
+    {
+        if (_circuitFrom is { } start)
+        {
+            var ends = Circuits.EndsOf(start).Select(e => (e.X, e.Z)).ToList();
+            if (Pick(mouse, origin, size, source) is { } ground && OnTrack(source.ToRoute(ground.X, ground.Z)) is { } on && _circuitPicked < ends.Count)
+            {
+                ends[_circuitPicked] = on;
+                _circuitTo = start with { Circuits = Starts(ends) };
+            }
+
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                return true;
+            var to = _circuitTo;
+            (_circuitFrom, _circuitTo) = (null, null);
+            if (to is not null && !to.Circuits.SequenceEqual(start.Circuits))
+            {
+                var at = (to.Circuits[_circuitPicked * 2], to.Circuits[_circuitPicked * 2 + 1]);
+                ChangeCrossing(start, to);
+                _circuitPicked = NearestStart(to, at);
+            }
+
+            return true;
+        }
+
+        if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            return false;
+        if (_addingCircuit)
+        {
+            if (Pick(mouse, origin, size, source) is { } ground && OnTrack(source.ToRoute(ground.X, ground.Z)) is { } on)
+            {
+                var now = crossing with { Circuits = Starts(Circuits.EndsOf(crossing).Select(e => (e.X, e.Z)).Append(on)) };
+                ChangeCrossing(crossing, now);
+                (_circuitPicked, _addingCircuit) = (NearestStart(now, on), false);
+            }
+
+            return true;
+        }
+
+        var hit = Circuits.EndsOf(crossing).Select((e, k) => (k, At: Project(Ground(source, (e.X, e.Z)), origin, size)))
+            .Where(e => e.At is { } p && Distance(p, mouse) < S(SpotPixels)).OrderBy(e => Distance(e.At!.Value, mouse)).Select(e => (int?)e.k).FirstOrDefault();
+        if (hit is not { } picked)
+            return false;
+        (_circuitPicked, _crossingDevice, _circuitFrom, _circuitTo) = (picked, -1, crossing, crossing);
+        return true;
     }
 
     // --- Its masts and cantilevers. ---

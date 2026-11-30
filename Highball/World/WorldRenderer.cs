@@ -382,6 +382,8 @@ public sealed class WorldRenderer : IDisposable
             Bridges.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         };
         Vehicles.Update();
+        Crossings.Update(terrain.Source.Origin, camera.X, camera.Z);
+        _shadows.MovingModels = (shadowCmd, inCascade, push) => Crossings.DrawSwinging(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         _exhaust.Update(Vehicles.Stacks(), Time.RealDelta);
         _shadows.Vehicles = (shadowCmd, inCascade, push) => Vehicles.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         _shadows.VehiclesIn = inCascade => Vehicles.AnyIn(terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade);
@@ -493,11 +495,13 @@ public sealed class WorldRenderer : IDisposable
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
-                Crossings.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
+                Crossings.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, (offset, lamps) =>
                 {
                     push.Offset = new float4(offset, 0f);
+                    push.TexOrigin.W = lamps;
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
+                push.TexOrigin.W = 0f;
                 Signage.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
                 {
                     push.Offset = new float4(offset, 0f);

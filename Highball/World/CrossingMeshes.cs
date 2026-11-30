@@ -2,6 +2,7 @@ using Brutal.StbApi;
 using Brutal.VulkanApi;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
+using RailWerkz.Core.Time;
 using RailWerkz.Vulkan;
 
 namespace Highball.World;
@@ -22,7 +23,10 @@ namespace Highball.World;
 ///   (Tools/Crossings/linc_heads.py: those facing either way).
 ///
 /// The road, panels and paint are drawn with the track (its pipeline and textures: DrawGround); the masts and cantilevers with the
-/// models (Draw), and they cast shadows (DrawCasters).
+/// models (Draw), and they cast shadows (DrawCasters). What moves or lights as a crossing's warning has it (WarningOf: Sim's
+/// CrossingCircuits) is kept apart for each crossing: its flashers' lenses, each lens its lamp's (the two of a set flash in turn,
+/// model.frag), and its gates' arm assemblies, swung about their shaft (rebuilt every frame they swing, before anything's drawn, drawn
+/// the frame after; into the shadows with what moves: DrawSwinging).
 public sealed class CrossingMeshes : IDisposable
 {
     /// How far from the camera they're drawn (metres).
@@ -53,6 +57,59 @@ public sealed class CrossingMeshes : IDisposable
     /// The mast's materials that are its gate's (its arm, its tape, its counterweight and its mechanism), its flashers' (their heads,
     /// lenses, backplate and bracket) and its control box's; the rest (its pole, its foundation, its crossbuck) shown with any masts.
     private static readonly HashSet<string> GateLooks = new(StringComparer.Ordinal) { "Material.001", "Material.005", "Material.006", "redwhite_tape" };
+
+    /// The gate's arm assembly, which swings as one: its arm, its tape and the clamp that holds it (all of those materials), and the L
+    /// shaped plates either side of the mechanism from the clamp down round the main shaft's hub (its mechanism's faces with every
+    /// corner above AssemblyFrom; the rest, the housing, stays put: the back plate runs on down into it, fanned from a corner down there,
+    /// so a face reaching below is the housing's). And the mast's lenses.
+    private static readonly HashSet<string> ArmLooks = new(StringComparer.Ordinal) { "Material.005", "Material.006", "redwhite_tape" };
+    private const string Mechanism = "Material.001", LensLook = "Material.031";
+
+    /// Where the gate's main shaft is in the mast's frame (its hub, the bolt circle on the mechanism's side plates: x, y; the shaft runs
+    /// along z), and how high a face of its mechanism has to lie wholly to swing with the arm (just under the hub's disc). The arm's
+    /// modelled up, on the mast's -x; a turn about +z brings it down over the road.
+    private static readonly float3 Shaft = new(0.1966f, 1.368f, 0f), ShaftAxis = new(0f, 0f, 1f);
+    private const float AssemblyFrom = 1.206f;
+
+    /// What of a cantilever's heads is a lamp's lens (its model's Point|a.redN, at the lens's middle): faces turned out the way its head
+    /// faces (the share of their facing that way), at most so far in front of the lamp or behind it, and so far out from it across the
+    /// way it faces (metres); and, as its rim's faces lie right by its edge, on the same patch of the texture as its middle's (LensSeed out:
+    /// that patch's middle, and as far out on it as they reach, LensPatch times over). Its rims, its visor and the backs of the heads behind
+    /// it aren't.
+    private const float LensFacing = 0.9f, LensAhead = 0.03f, LensBehind = 0.05f, LensRadius = 0.2f, LensSeed = 0.15f, LensPatch = 1.25f;
+
+    /// How often a crossing's flashers flash, each lamp (a minute: the standard's 45).
+    private const double FlashesAMinute = 45.0;
+
+    /// A crossing's warning: whether its flashers flash and how far down its gates are (0 up, 1 down); none, off with its gates up.
+    public Func<int, (bool Lit, double Gates)>? WarningOf { get; set; }
+
+    /// A crossing's parts that move or light as its warning has it: its lenses (each texture's), and its gates' arms.
+    private sealed class Working(int crossing)
+    {
+        public int Crossing { get; } = crossing;
+        public List<(TextureBinding Texture, Mesh Mesh)> Lenses { get; } = [];
+        public List<Arm> Arms { get; } = [];
+    }
+
+    /// A piece of a gate's arm assembly: its model's shape (the mast's own frame; it swings about the Shaft), where its mast stands and
+    /// turns (in its tile: corner), and its mesh as built at an angle (and one built for a new angle, drawn next frame).
+    private sealed class Arm(TextureBinding texture, ModelFile.Shape shape, float3 foot, float3 xAxis, float3 zAxis, (double X, double Z) corner)
+    {
+        public TextureBinding Texture { get; } = texture;
+        public ModelFile.Shape Shape { get; } = shape;
+        public float3 Foot { get; } = foot;
+        public float3 XAxis { get; } = xAxis;
+        public float3 ZAxis { get; } = zAxis;
+        public (double X, double Z) Corner { get; } = corner;
+        public double Angle = double.NaN, NextAngle;
+        public Mesh? Mesh, Next;
+    }
+
+    /// A tile's: its ground (road, panels, paint), its masts and cantilevers by texture, the crossings they were built from, and their
+    /// parts that move or light.
+    private sealed record Built(Mesh? Ground, List<(TextureBinding Texture, Mesh Mesh)> Models, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> Layouts,
+        List<Working> Working);
     private static readonly HashSet<string> FlasherLooks = new(StringComparer.Ordinal)
         { "visor", "inner_visor", "crossing_lamp_housing", "lens", "backplate", "bolt", "Material.030", "Material.031", "bracket" };
     private static readonly HashSet<string> BoxLooks = new(StringComparer.Ordinal) { "Material", "Material.002", "Material.003" };
@@ -85,8 +142,7 @@ public sealed class CrossingMeshes : IDisposable
     private readonly Dictionary<string, TextureBinding> _textures = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Texture2D> _images = [];
 
-    /// Each tile's: its ground (road, panels, paint), its masts and cantilevers by texture, and the crossings they were built from.
-    private readonly Dictionary<Tile, (Mesh? Ground, List<(TextureBinding Texture, Mesh Mesh)> Models, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> Layouts)> _tiles = [];
+    private readonly Dictionary<Tile, Built> _tiles = [];
 
     /// Counts the times what's drawn changed (for the shadows' kept layers).
     public int Version { get; private set; }
@@ -181,26 +237,37 @@ public sealed class CrossingMeshes : IDisposable
         {
             if (_tiles.TryGetValue(tile, out var was) && was.Layouts.SequenceEqual(here))
                 continue;
-            if (was.Layouts is not null)
+            if (was is not null)
                 Free(was);
             _tiles[tile] = Build(tile, here);
             Version++;
         }
     }
 
-    private static void Free((Mesh? Ground, List<(TextureBinding Texture, Mesh Mesh)> Models, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> Layouts) built)
+    private static void Free(Built built)
     {
         built.Ground?.Dispose();
         foreach (var (_, mesh) in built.Models)
             mesh.Dispose();
+        foreach (var working in built.Working)
+        {
+            foreach (var (_, mesh) in working.Lenses)
+                mesh.Dispose();
+            foreach (var arm in working.Arms)
+            {
+                arm.Mesh?.Dispose();
+                arm.Next?.Dispose();
+            }
+        }
     }
 
     /// A tile's crossings built (metres from its south-west corner).
-    private (Mesh?, List<(TextureBinding, Mesh)>, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)>) Build(Tile tile, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> crossings)
+    private Built Build(Tile tile, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> crossings)
     {
         var corner = (X: tile.I * Tiles.Size, Z: -tile.J * Tiles.Size);
         var ground = new MeshBuilder(corner);
         var models = new Dictionary<string, MeshBuilder>(StringComparer.OrdinalIgnoreCase);
+        var working = new List<Working>();
         foreach (var (layout, fromEnd, toEnd) in crossings)
         {
             Road(layout, ground);
@@ -210,10 +277,15 @@ public sealed class CrossingMeshes : IDisposable
             if (layout.Crossing.Surface != "Asphalt")
                 foreach (var track in layout.Tracks)
                     Panels(layout, track, ground);
-            Warn(layout, models, corner);
+            var parts = new Working(layout.Crossing.Id);
+            var lenses = new Dictionary<string, MeshBuilder>(StringComparer.OrdinalIgnoreCase);
+            Warn(layout, models, lenses, parts, corner);
+            parts.Lenses.AddRange(lenses.Where(m => m.Value.Count > 0).Select(m => (TextureOf(m.Key), m.Value.Build()!)));
+            if (parts.Lenses.Count > 0 || parts.Arms.Count > 0)
+                working.Add(parts);
         }
 
-        return (ground.Build(), [.. models.Where(m => m.Value.Count > 0).Select(m => (TextureOf(m.Key), m.Value.Build()!))], crossings);
+        return new Built(ground.Build(), [.. models.Where(m => m.Value.Count > 0).Select(m => (TextureOf(m.Key), m.Value.Build()!))], crossings, working);
     }
 
     // --- The road. ---
@@ -431,18 +503,25 @@ public sealed class CrossingMeshes : IDisposable
 
     /// Its masts or cantilevers, one each way in: on the right of the traffic coming (its left, swapped), off the road's edge, as far
     /// back from the nearest rail as a gate needs, facing the traffic.
-    private void Warn(CrossingLayout layout, Dictionary<string, MeshBuilder> models, (double X, double Z) corner)
+    private void Warn(CrossingLayout layout, Dictionary<string, MeshBuilder> models, Dictionary<string, MeshBuilder> lenses, Working working, (double X, double Z) corner)
     {
         var crossing = layout.Crossing;
+        MeshBuilder Into(Dictionary<string, MeshBuilder> builders, string key) => builders.TryGetValue(key, out var b) ? b : builders[key] = new MeshBuilder(corner);
 
-        // (A textured part (Body|<texture>) with the models, by its texture.)
-        void Textured(string name, ModelFile.Shape shape, float3 foot, float3 xAxis, float3 zAxis)
+        // (A textured part (Body|<texture>) with the models, by its texture; its faces at a lamp (lamps: the model's) with the lenses,
+        // each its lamp's.)
+        void Textured(string name, ModelFile.Shape shape, float3 foot, float3 xAxis, float3 zAxis, List<(float3 At, int Lamp, float3 Facing)> lamps)
         {
             var words = name.Split('|');
             var texture = words.Length > 1 ? words[1] : "";
-            if (!models.TryGetValue(texture, out var builder))
-                models[texture] = builder = new MeshBuilder(corner);
-            builder.Place(shape, foot, xAxis, zAxis, default);
+            if (lamps.Count == 0)
+            {
+                Into(models, texture).Place(shape, foot, xAxis, zAxis, default);
+                return;
+            }
+
+            foreach (var (part, lamp) in ByLamp(shape, lamps))
+                Into(lamp == 0 ? models : lenses, texture).Place(part, foot, xAxis, zAxis, new float2(0f, lamp));
         }
 
         var mast = Crossings.HasMasts(crossing) ? ModelOf("crossing", true) : null;
@@ -479,14 +558,38 @@ public sealed class CrossingMeshes : IDisposable
                         continue;
                     var sharing = look.Image is null ? k : mast.Looks.FindIndex(l => ReferenceEquals(l.Look.Image, look.Image));
                     var key = $"crossing#{sharing}";
-                    LookOf(key, look);
-                    if (!models.TryGetValue(key, out var builder))
-                        models[key] = builder = new MeshBuilder(corner);
+                    var texture = LookOf(key, look);
+                    if (ArmLooks.Contains(look.Name))
+                    {
+                        working.Arms.Add(new Arm(texture, shape, foot, xAxis, zAxis, corner));
+                        continue;
+                    }
+
+                    // (The mechanism's L plates swing with the arm; its housing stays.)
+                    var placed = shape;
+                    if (look.Name == Mechanism)
+                    {
+                        var (swinging, still) = Split(shape, (a, b, c) => MathF.Min(a.Y, MathF.Min(b.Y, c.Y)) > AssemblyFrom);
+                        if (swinging.Indices.Length > 0)
+                            working.Arms.Add(new Arm(texture, swinging, foot, xAxis, zAxis, corner));
+                        placed = still;
+                    }
+
+                    // (Its lenses each their lamp's: the two either side of the pole, flashing in turn.)
                     var flasher = FlasherLooks.Contains(look.Name);
+                    void Put(float3 x, float3 z)
+                    {
+                        if (look.Name != LensLook)
+                            Into(models, key).Place(placed, foot, x, z, default);
+                        else
+                            foreach (var (part, lamp) in MastLenses(placed))
+                                Into(lenses, key).Place(part, foot, x, z, new float2(0f, lamp));
+                    }
+
                     if (!flasher || crossing.Flashers != "Away")
-                        builder.Place(shape, foot, xAxis, zAxis, default);
+                        Put(xAxis, zAxis);
                     if (flasher && crossing.Flashers is "Away" or "Both")
-                        builder.Place(shape, foot, -xAxis, -zAxis, default);
+                        Put(-xAxis, -zAxis);
                 }
             }
 
@@ -512,11 +615,195 @@ public sealed class CrossingMeshes : IDisposable
                         _ => false,
                     };
                     if (shown && shape.Positions.Length > 0)
-                        Textured(name, shape, foot, xAxis, zAxis);
+                        Textured(name, shape, foot, xAxis, zAxis, name.EndsWith("safetranlight.png", StringComparison.Ordinal) ? LampsOf(crossing.Width > 9.0 ? "linc_3l" : "linc") : []);
                 }
             }
         }
     }
+
+    /// A model's faces split by the lamp each is a lens of (as LensFacing and the rest have it; 0 none).
+    private static IEnumerable<(ModelFile.Shape Part, int Lamp)> ByLamp(ModelFile.Shape shape, List<(float3 At, int Lamp, float3 Facing)> lamps)
+    {
+        static float Dot(float3 u, float3 v) => u.X * v.X + u.Y * v.Y + u.Z * v.Z;
+        var count = shape.Indices.Length / 3;
+        var centres = new float3[count];
+        var normals = new float3[count];
+        var uvs = new float2[count];
+        for (var f = 0; f < count; f++)
+        {
+            var (i, j, l) = (shape.Indices[f * 3], shape.Indices[f * 3 + 1], shape.Indices[f * 3 + 2]);
+            centres[f] = (shape.Positions[i] + shape.Positions[j] + shape.Positions[l]) * (1f / 3f);
+            var normal = shape.Normals[i] + shape.Normals[j] + shape.Normals[l];
+            normals[f] = normal * (1f / MathF.Max(MathF.Sqrt(Dot(normal, normal)), 1e-6f));
+            uvs[f] = (shape.Uvs[i] + shape.Uvs[j] + shape.Uvs[l]) * (1f / 3f);
+        }
+
+        // (Each lamp's faces near enough, and the patch of the texture its middle's faces are on.)
+        var near = lamps.Select(lamp =>
+        {
+            var (at, _, facing) = lamp;
+            var picked = new List<(int Face, float Out)>();
+            for (var f = 0; f < count; f++)
+            {
+                var d = centres[f] - at;
+                var ahead = Dot(d, facing);
+                var out_ = MathF.Sqrt(MathF.Max(Dot(d, d) - ahead * ahead, 0f));
+                if (Dot(normals[f], facing) >= LensFacing && ahead <= LensAhead && ahead >= -LensBehind && out_ <= LensRadius)
+                    picked.Add((f, out_));
+            }
+
+            var seeds = picked.Where(p => p.Out <= LensSeed).Select(p => uvs[p.Face]).ToList();
+            var middle = seeds.Count == 0 ? default : new float2(seeds.Average(u => u.X), seeds.Average(u => u.Y));
+            var reach = seeds.Count == 0 ? 0f : seeds.Max(u => MathF.Sqrt((u.X - middle.X) * (u.X - middle.X) + (u.Y - middle.Y) * (u.Y - middle.Y))) * LensPatch;
+            return picked.Where(p => MathF.Sqrt((uvs[p.Face].X - middle.X) * (uvs[p.Face].X - middle.X) + (uvs[p.Face].Y - middle.Y) * (uvs[p.Face].Y - middle.Y)) <= reach)
+                .Select(p => p.Face).ToHashSet();
+        }).ToList();
+
+        var faces = new Dictionary<int, List<uint>>();
+        for (var f = 0; f < count; f++)
+        {
+            var k = f * 3;
+            var lamp = 0;
+            for (var n = 0; n < lamps.Count; n++)
+                if (near[n].Contains(f))
+                    lamp = lamps[n].Lamp;
+
+            if (!faces.TryGetValue(lamp, out var list))
+                faces[lamp] = list = [];
+            list.AddRange([shape.Indices[k], shape.Indices[k + 1], shape.Indices[k + 2]]);
+        }
+
+        return faces.Select(f => (shape with { Indices = [.. f.Value] }, f.Key));
+    }
+
+    /// The mast's lenses split into the two lamps, either side of the pole: along the way they're furthest apart, below their middle
+    /// lamp 1, above it lamp 2.
+    private static IEnumerable<(ModelFile.Shape Part, int Lamp)> MastLenses(ModelFile.Shape lens)
+    {
+        if (lens.Positions.Length == 0)
+            return [];
+        var (minX, maxX) = (lens.Positions.Min(p => p.X), lens.Positions.Max(p => p.X));
+        var (minZ, maxZ) = (lens.Positions.Min(p => p.Z), lens.Positions.Max(p => p.Z));
+        var acrossX = maxX - minX >= maxZ - minZ;
+        var middle = acrossX ? (minX + maxX) * 0.5f : (minZ + maxZ) * 0.5f;
+        var lamps = new List<(float3, int)>();
+        // (A lamp at each half's middle, reaching all of it: the faces nearest each.)
+        foreach (var side in (ReadOnlySpan<int>)[1, 2])
+        {
+            var half = lens.Positions.Where(p => (acrossX ? p.X : p.Z) < middle == (side == 1)).ToArray();
+            if (half.Length > 0)
+                lamps.Add((new float3(half.Average(p => p.X), half.Average(p => p.Y), half.Average(p => p.Z)), side));
+        }
+
+        var faces = new Dictionary<int, List<uint>>();
+        for (var k = 0; k + 2 < lens.Indices.Length; k += 3)
+        {
+            var centre = (lens.Positions[lens.Indices[k]] + lens.Positions[lens.Indices[k + 1]] + lens.Positions[lens.Indices[k + 2]]) * (1f / 3f);
+            var lamp = (acrossX ? centre.X : centre.Z) < middle ? 1 : 2;
+            if (!faces.TryGetValue(lamp, out var list))
+                faces[lamp] = list = [];
+            list.AddRange([lens.Indices[k], lens.Indices[k + 1], lens.Indices[k + 2]]);
+        }
+
+        return faces.Select(f => (lens with { Indices = [.. f.Value] }, f.Key));
+    }
+
+    /// A cantilever model's lamps (its Point|a.redN nodes: each pair's first lamp 1, its second 2), and the way each faces (along its x:
+    /// away from the middle of the lamps at its height, the heads there facing each way back to back), read the first time they're wanted.
+    private List<(float3 At, int Lamp, float3 Facing)> LampsOf(string file)
+    {
+        if (_lamps.TryGetValue(file, out var known))
+            return known;
+        var lamps = new List<(float3, int, float3)>();
+        try
+        {
+            var origins = new Dictionary<string, float3>();
+            ModelFile.ReadNodes(ContentPath.Get($"Meshes/Crossings/{file}.glb"), n => n.StartsWith("Point|a.red", StringComparison.Ordinal), origins);
+            foreach (var (name, at) in origins)
+            {
+                if (!int.TryParse(name["Point|a.red".Length..], out var n))
+                    continue;
+                var middle = origins.Values.Where(o => MathF.Abs(o.Y - at.Y) < 0.3f).Average(o => o.X);
+                lamps.Add((at, n % 2 == 0 ? 1 : 2, new float3(at.X >= middle ? 1f : -1f, 0f, 0f)));
+            }
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
+        {
+            Log.Warn($"Crossings: {file}: {e.Message}");
+        }
+
+        return _lamps[file] = lamps;
+    }
+
+    private readonly Dictionary<string, List<(float3 At, int Lamp, float3 Facing)>> _lamps = [];
+
+    /// A shape's faces split by their corners: those test says, and the rest.
+    private static (ModelFile.Shape Yes, ModelFile.Shape No) Split(ModelFile.Shape shape, Func<float3, float3, float3, bool> test)
+    {
+        var (yes, no) = (new List<uint>(), new List<uint>());
+        for (var k = 0; k + 2 < shape.Indices.Length; k += 3)
+        {
+            var (a, b, c) = (shape.Indices[k], shape.Indices[k + 1], shape.Indices[k + 2]);
+            (test(shape.Positions[a], shape.Positions[b], shape.Positions[c]) ? yes : no).AddRange([a, b, c]);
+        }
+
+        return (shape with { Indices = [.. yes] }, shape with { Indices = [.. no] });
+    }
+
+    /// Every arm near enough to draw swung to where its crossing's gates are (WarningOf), once a frame before anything's drawn (the
+    /// shadows too): each one that's moved built again, drawn from next frame (its upload done then), the one built last frame drawn now.
+    public void Update(Tile origin, double cx, double cz)
+    {
+        foreach (var (tile, built) in _tiles)
+        {
+            if (built.Working.Count == 0 || Where(tile, origin, cx, 0.0, cz, (_, _) => true) is not { Drawn: true })
+                continue;
+            foreach (var working in built.Working)
+            {
+                var (_, gates) = WarningOf?.Invoke(working.Crossing) ?? default;
+                foreach (var arm in working.Arms)
+                    Swing(arm, gates);
+            }
+        }
+    }
+
+    /// An arm's mesh for its gates so far down (0 up, 1 down): the one built last frame put in, and one built again for where they are
+    /// now if that's anywhere else.
+    private static void Swing(Arm arm, double gates)
+    {
+        if (arm.Next is { } next)
+        {
+            arm.Mesh?.Dispose();
+            (arm.Mesh, arm.Angle, arm.Next) = (next, arm.NextAngle, null);
+        }
+
+        // (Eased in and out, as a gate's motor brings it up to speed and its buffer slows it at each end.)
+        var down = double.IsFinite(gates) ? 0.5 - 0.5 * Math.Cos(Math.Clamp(gates, 0.0, 1.0) * Math.PI) : 0.0;
+        var angle = down * Math.PI * 0.5;
+        if (angle == arm.Angle)
+            return;
+
+        // (Each corner turned up about the hub: Rodrigues's rotation about the arm's axis.)
+        var (sin, cos) = ((float)Math.Sin(angle), (float)Math.Cos(angle));
+        var a = ShaftAxis;
+        float3 Turn(float3 v) => v * cos + new float3(a.Y * v.Z - a.Z * v.Y, a.Z * v.X - a.X * v.Z, a.X * v.Y - a.Y * v.X) * sin + a * ((a.X * v.X + a.Y * v.Y + a.Z * v.Z) * (1f - cos));
+        var shape = arm.Shape;
+        var turned = shape with
+        {
+            Positions = [.. shape.Positions.Select(p => Shaft + Turn(p - Shaft))],
+            Normals = [.. shape.Normals.Select(Turn)],
+        };
+        var builder = new MeshBuilder(arm.Corner);
+        builder.Place(turned, arm.Foot, arm.XAxis, arm.ZAxis, default);
+        arm.Next = builder.Build();
+        arm.NextAngle = angle;
+        // (The first: nothing drawn till it's up, next frame.)
+        if (double.IsNaN(arm.Angle))
+            arm.Angle = angle;
+    }
+
+    /// Which of a set's lamps are lit now (a mask: 1 the first, 2 the second; none off), for a crossing's warning: the two in turn.
+    private static float LampsLit(bool lit) => !lit ? 0f : (Time.Now * FlashesAMinute / 60.0 % 1.0) < 0.5 ? 1f : 2f;
 
     /// The offset of a tile's corner from the camera, and whether it's near enough (and, as sees says, where it's wanted) to draw (its
     /// crossings' roads may reach a little past its edge).
@@ -532,43 +819,84 @@ public sealed class CrossingMeshes : IDisposable
     /// offset).
     public void DrawGround(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
     {
-        foreach (var (tile, (ground, _, _)) in _tiles)
+        foreach (var (tile, built) in _tiles)
         {
-            if (ground is null || Where(tile, origin, cx, cy, cz, view.Sees) is not { Drawn: true } at)
+            if (built.Ground is not { } ground || Where(tile, origin, cx, cy, cz, view.Sees) is not { Drawn: true } at)
                 continue;
             push(at.Offset);
             ground.Draw(cmd);
         }
     }
 
-    /// Draws their masts and cantilevers in view within DrawReach, with the models' pipeline bound (its layout's set 0 each texture; push as the
-    /// track's).
-    public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    /// Draws their masts and cantilevers in view within DrawReach, with the models' pipeline bound (its layout's set 0 each texture; push
+    /// each tile's offset, and which of a set's lamps are lit: none, but for a crossing's lenses); each crossing's gates' arms swung as
+    /// far down as its warning has them.
+    public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3, float> push)
     {
-        foreach (var (tile, (_, models, _)) in _tiles)
+        foreach (var (tile, built) in _tiles)
         {
-            if (models.Count == 0 || Where(tile, origin, cx, cy, cz, view.Sees) is not { Drawn: true } at)
+            if (Where(tile, origin, cx, cy, cz, view.Sees) is not { Drawn: true } at)
                 continue;
-            push(at.Offset);
-            foreach (var (texture, mesh) in models)
+            push(at.Offset, 0f);
+            foreach (var (texture, mesh) in built.Models)
             {
                 texture.Bind(cmd, layout);
                 mesh.Draw(cmd);
+            }
+
+            foreach (var working in built.Working)
+            {
+                var (lit, _) = WarningOf?.Invoke(working.Crossing) ?? default;
+                foreach (var arm in working.Arms)
+                {
+                    if (arm.Mesh is { } mesh)
+                    {
+                        arm.Texture.Bind(cmd, layout);
+                        mesh.Draw(cmd);
+                    }
+                }
+
+                push(at.Offset, LampsLit(lit));
+                foreach (var (texture, mesh) in working.Lenses)
+                {
+                    texture.Bind(cmd, layout);
+                    mesh.Draw(cmd);
+                }
+
+                push(at.Offset, 0f);
             }
         }
     }
 
     /// Draws their masts and cantilevers into the sun's shadows, those that could shade the cascade (with its casters' pipeline bound;
-    /// push each tile's offset).
+    /// push each tile's offset): all but their gates' arms, which move (DrawSwinging).
     public void DrawCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float3> push)
     {
-        foreach (var (tile, (_, models, _)) in _tiles)
+        foreach (var (tile, built) in _tiles)
         {
-            if (models.Count == 0 || Where(tile, origin, cx, cy, cz, inCascade) is not { Drawn: true } at)
+            if (Where(tile, origin, cx, cy, cz, inCascade) is not { Drawn: true } at)
                 continue;
             push(at.Offset);
-            foreach (var (_, mesh) in models)
+            foreach (var (_, mesh) in built.Models)
                 mesh.Draw(cmd);
+            foreach (var working in built.Working)
+                foreach (var (_, mesh) in working.Lenses)
+                    mesh.Draw(cmd);
+        }
+    }
+
+    /// Draws their gates' arms into the sun's shadows with what moves, every frame (SunShadows.MovingModels), those that could shade the
+    /// cascade (with the models' casters' pipeline bound; push each tile's offset).
+    public void DrawSwinging(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float3> push)
+    {
+        foreach (var (tile, built) in _tiles)
+        {
+            if (built.Working.Count == 0 || Where(tile, origin, cx, cy, cz, inCascade) is not { Drawn: true } at)
+                continue;
+            push(at.Offset);
+            foreach (var working in built.Working)
+                foreach (var arm in working.Arms)
+                    arm.Mesh?.Draw(cmd);
         }
     }
 
