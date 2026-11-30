@@ -24,6 +24,20 @@ public sealed class WorldRenderer : IDisposable
         public float4 TexOrigin;
     }
 
+    /// A vehicle part's push (vehicle.vert): the frame's, its place and turn, its lenses' glow in the camera's and the sun's spare w, and
+    /// where it was last frame from where it is now and how it was turned then.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct VehiclePush
+    {
+        public float4x4 ViewProjection;
+        public float4 Offset;
+        public float4 Camera;
+        public float4 Sun;
+        public float4 Turn;
+        public float4 Moved;
+        public float4 Before;
+    }
+
     /// How far texture coordinates run before they wrap. The camera's own position is a float in the shaders, which 100 km
     /// out can only move in steps of centimetres; textures laid from it would step with it. Laid from the camera's place
     /// within this period instead (exact to half a millimetre), they glide. It's a whole number of every ground texture's repeat
@@ -70,7 +84,8 @@ public sealed class WorldRenderer : IDisposable
     private readonly VkPipelineLayout _modelLayout;
 
     /// The rail vehicles' (vehicle.frag, vehicle_glass.frag): each material's three maps at set 0, the sky, shadows and lamps as the
-    /// models'.
+    /// models', and the motion image they write how they've moved into at set 4 (its push 160 bytes, past Vulkan's least of 128: every
+    /// desktop GPU takes 256).
     private readonly VkPipelineLayout _vehicleLayout;
 
     /// The vegetation's: its plants with their five maps at set 0 (plant_maps.glsl), its trees' impostors with their two atlases, the
@@ -140,7 +155,8 @@ public sealed class WorldRenderer : IDisposable
             LocalLights.SetLayout);
         _trackLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(TrackTextures.Count), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _modelLayout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
-        _vehicleLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(3), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        _vehicleLayout = Pipelines.Layout(Marshal.SizeOf<VehiclePush>(), TextureBinding.SetLayoutFor(3), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout,
+            MotionVectors.SetLayout);
         _plantLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(5), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _impostorLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(2), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _plantShadowLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(5));
@@ -271,11 +287,16 @@ public sealed class WorldRenderer : IDisposable
         });
     }
 
-    /// What pushes a vehicle part's place (and squash) and turn, over the frame's push.
-    private Action<float4, System.Numerics.Quaternion> VehiclePart(CommandBuffer cmd, TerrainPush frame) => (offset, turn) =>
+    /// What pushes a vehicle part (VehiclePush), over the frame's push.
+    private Action<PartPush> VehiclePart(CommandBuffer cmd, TerrainPush frame) => part =>
     {
-        (frame.Offset, frame.TexOrigin) = (offset, new float4(turn.X, turn.Y, turn.Z, turn.W));
-        cmd.PushConstants(_vehicleLayout, Stages, ByteSize.Zero, frame);
+        var push = new VehiclePush
+        {
+            ViewProjection = frame.ViewProjection, Offset = part.Offset, Camera = new float4(frame.Camera.X, frame.Camera.Y, frame.Camera.Z, part.Glow.X),
+            Sun = new float4(frame.Sun.X, frame.Sun.Y, frame.Sun.Z, part.Glow.Y), Turn = new float4(part.Turn.X, part.Turn.Y, part.Turn.Z, part.Turn.W),
+            Moved = new float4(part.Moved, 0f), Before = new float4(part.Before.X, part.Before.Y, part.Before.Z, part.Before.W),
+        };
+        cmd.PushConstants(_vehicleLayout, Stages, ByteSize.Zero, push);
     };
 
     private void DestroyWorldPipelines()
@@ -364,7 +385,8 @@ public sealed class WorldRenderer : IDisposable
 
         // (The lamps in view sorted and banded, and which reach each cell of the screen worked out: before the frame's drawing starts.)
         span = GpuTimers.Begin(cmd, "Lights");
-        _lights.Upload(cmd, camera, size, aspect, Sky.RealSunDirection, Objects.Lamps(terrain.Source.Origin).Concat(Signals.Lamps(terrain.Source.Origin)));
+        _lights.Upload(cmd, camera, size, aspect, Sky.RealSunDirection,
+            Objects.Lamps(terrain.Source.Origin).Concat(Signals.Lamps(terrain.Source.Origin)).Concat(Vehicles.Lamps(terrain.Source.Origin)));
         GpuTimers.End(cmd, span);
 
         // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
@@ -480,6 +502,7 @@ public sealed class WorldRenderer : IDisposable
                 Sky.Bind(cmd, _vehicleLayout);
                 _shadows.Bind(cmd, _vehicleLayout);
                 _lights.Bind(cmd, _vehicleLayout, 3);
+                _motion.Bind(cmd, _vehicleLayout, 4);
                 Vehicles.Draw(cmd, _vehicleLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, VehiclePart(cmd, push));
                 GpuTimers.End(cmd, span);
                 if (WireTrack)

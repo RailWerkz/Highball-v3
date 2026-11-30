@@ -16,7 +16,8 @@ public readonly record struct CarSpec(string Vehicle, int Livery, bool Flipped, 
 /// place of the one they had: its front on a segment, run the way given, so far along it), a turnout thrown (anyone's).
 public abstract record Command;
 
-public sealed record ControlsCommand(int Train, int Reverser, int Notch, double Dynamic, double Automatic, bool Emergency, double Independent) : Command;
+public sealed record ControlsCommand(int Train, int Reverser, int Notch, double Dynamic, double Automatic, bool Emergency, double Independent,
+    Headlight Front, Headlight Rear, bool Ditch) : Command;
 
 public sealed record HandbrakesCommand(int Train, bool On) : Command;
 

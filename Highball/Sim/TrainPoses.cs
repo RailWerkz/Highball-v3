@@ -26,6 +26,7 @@ public static class TrainPoses
         var first = into.Count;
         var ends = new List<((double X, double Y, double Z) Front, (double X, double Y, double Z) Rear)>();
         var slack = 0.0;
+        var lead = train.Cars.FindIndex(c => c.IsLocomotive);
         for (var i = 0; i < train.Cars.Count; i++)
         {
             var car = train.Cars[i];
@@ -50,14 +51,15 @@ public static class TrainPoses
             var rearPivot = Placed(origin + Vector3.Transform(new Vector3(0f, height, -pivot), body));
 
             var spin = (car.Rolled - back) * facing / Math.Max(def.WheelDiameter * 0.5, 0.1);
-            into.Add(new VehiclePose(car.Livery.Model, def.Hide, def.Trucks is { } trucks ? VehicleLibrary.TruckModel(trucks) : null, coupler.Model,
+            into.Add(new VehiclePose(train.Id * 4096L + i, car.Livery.Model, def.Hide, def.Trucks is { } trucks ? VehicleLibrary.TruckModel(trucks) : null, coupler.Model,
                 new PartPose(Placed(origin), body),
                 new PartPose(anchor, Basis(frontWay * facing)),
                 new PartPose(rearAt, Basis(rearWay * facing)),
                 spin, spin,
                 new PartPose(frontPivot, body),
                 new PartPose(rearPivot, body * turnRound),
-                sag));
+                sag,
+                i == lead ? LightsOf(train.Controls, facing) : default));
             // (Its pivots as the train has them: towards its front, and towards its rear.)
             ends.Add(facing > 0 ? (frontPivot, rearPivot) : (rearPivot, frontPivot));
         }
@@ -80,6 +82,14 @@ public static class TrainPoses
             into[first + k] = train.Cars[k].Facing > 0 ? carA with { RearCoupler = ahead } : carA with { FrontCoupler = ahead };
             into[first + k + 1] = train.Cars[k + 1].Facing > 0 ? carB with { FrontCoupler = behind } : carB with { RearCoupler = behind };
         }
+    }
+
+    /// The lead engine's lamps as its controls light them, on its model's own ends: its headlight at the train's front and at its rear
+    /// (the other way round on an engine turned round), and its ditch lights, lit only facing the train's front.
+    private static VehicleLights LightsOf(TrainControls c, int facing)
+    {
+        static float Level(Headlight h) => h switch { Headlight.Bright => 1f, Headlight.Dim => VehicleMeshes.Dim, _ => 0f };
+        return facing > 0 ? new VehicleLights(Level(c.Front), Level(c.Rear), c.Ditch) : new VehicleLights(Level(c.Rear), Level(c.Front), false);
     }
 
     private static PartPose PoseAt((double X, double Y, double Z) at, Vector3 by, Quaternion turn) => new((at.X + by.X, at.Y + by.Y, at.Z + by.Z), turn);

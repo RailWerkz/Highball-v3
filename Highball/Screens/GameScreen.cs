@@ -37,7 +37,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// This player's controls as they've set them in the driving HUD, for the train they're driving (by its id); and what was last sent.
     private TrainControls _controls = new();
     private int _controlsFor = -1;
-    private (int, int, double, double, bool, double) _sent;
+    private (int, int, double, double, bool, double, Headlight, Headlight, bool) _sent;
 
     /// How high over the ground the camera starts, and how far from the middle of the view a train's put on the track (metres).
     private const double StartHeight = 300.0, PlaceReach = 60.0;
@@ -168,11 +168,11 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                 link.Send(new HandbrakesCommand(driven.Id, on));
         });
         var c = _controls;
-        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent);
+        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Front, c.Rear, c.Ditch);
         if (driven is not null && now != _sent)
         {
             _sent = now;
-            link.Send(new ControlsCommand(driven.Id, c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent));
+            link.Send(new ControlsCommand(driven.Id, c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Front, c.Rear, c.Ditch));
         }
     }
 

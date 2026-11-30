@@ -42,6 +42,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     Math.Clamp(c.Dynamic, 0.0, 1.0));
                 (train.Controls.Automatic, train.Controls.Emergency, train.Controls.Independent) = (Math.Clamp(c.Automatic, 0.0, 1.0), c.Emergency,
                     Math.Clamp(c.Independent, 0.0, 1.0));
+                (train.Controls.Front, train.Controls.Rear, train.Controls.Ditch) = (Lit(c.Front), Lit(c.Rear), c.Ditch);
                 return null;
             case HandbrakesCommand h when Owned(h.Train, player) is { } train:
                 foreach (var car in train.Cars)
@@ -65,6 +66,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     }
 
     private Train? Owned(int id, int player) => Trains.FirstOrDefault(t => t.Id == id && t.Owner == player);
+
+    private static Headlight Lit(Headlight asked) => Enum.IsDefined(asked) ? asked : Headlight.Off;
 
     /// A train made up of cars put on the track for a player with its front at a place (its leg run the way it's to face), in place of
     /// the one they had; none if the track there isn't long enough for it.

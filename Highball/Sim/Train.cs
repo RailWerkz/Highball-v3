@@ -35,7 +35,8 @@ public sealed class TrainCar(VehicleDef def)
 /// What the lead engine's driver has set, sent down the train to every engine in it (multiple unit): the reverser (+1 forward, the
 /// lead's front's way; -1 reverse; 0 neutral), the throttle notch (0 idle to 8), the dynamic brake (0 to 1: on, the throttle's
 /// ignored), the automatic (train) brake (0 released to 1 full service; Emergency dumps the brake pipe), the independent (the engines'
-/// own) brake (0 to 1).
+/// own) brake (0 to 1); and the lead engine's lights: its headlight at its front and at its rear (each Off, Dim or Bright) and its
+/// ditch lights.
 public sealed class TrainControls
 {
     public int Reverser { get; set; }
@@ -44,9 +45,15 @@ public sealed class TrainControls
     public double Automatic { get; set; }
     public bool Emergency { get; set; }
     public double Independent { get; set; }
+    public Headlight Front { get; set; }
+    public Headlight Rear { get; set; }
+    public bool Ditch { get; set; }
 
     public const int Notches = 8;
 }
+
+/// How a headlight's switched.
+public enum Headlight { Off, Dim, Bright }
 
 /// A train on the track: its cars, front to rear, coupled solid, on the track it covers (TrackPath: its own length and Margin more at
 /// each end, so it can be drawn up to a step behind or ahead of where it is), moving as one at its speed along

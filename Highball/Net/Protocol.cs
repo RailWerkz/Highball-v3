@@ -18,7 +18,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 1;
+    public const int Version = 2;
 
     public const int DefaultPort = 27960;
 
@@ -34,7 +34,7 @@ public static class Protocol
         {
             case ControlsCommand c:
                 w.U8((byte)CommandKind.Controls).I32(c.Train).I32(c.Reverser).I32(c.Notch).F32((float)c.Dynamic).F32((float)c.Automatic).Bool(c.Emergency)
-                    .F32((float)c.Independent);
+                    .F32((float)c.Independent).U8((byte)c.Front).U8((byte)c.Rear).Bool(c.Ditch);
                 break;
             case HandbrakesCommand h:
                 w.U8((byte)CommandKind.Handbrakes).I32(h.Train).Bool(h.On);
@@ -51,7 +51,7 @@ public static class Protocol
 
     public static Command? ReadCommand(ref MessageReader r) => (CommandKind)r.U8() switch
     {
-        CommandKind.Controls => new ControlsCommand(r.I32(), r.I32(), r.I32(), r.F32(), r.F32(), r.Bool(), r.F32()),
+        CommandKind.Controls => new ControlsCommand(r.I32(), r.I32(), r.I32(), r.F32(), r.F32(), r.Bool(), r.F32(), (Headlight)r.U8(), (Headlight)r.U8(), r.Bool()),
         CommandKind.Handbrakes => new HandbrakesCommand(r.I32(), r.Bool()),
         CommandKind.Place => ReadPlace(ref r),
         CommandKind.Throw => new ThrowCommand(r.I32()),
@@ -91,8 +91,8 @@ public static class Protocol
 
     /// The host's snapshot: every turnout a train or a player has thrown (its junction, its route), then every train: its id, the legs
     /// under it (each its segment, the tile it's filed in and the way it's run), how far along the first its rear is and the last its
-    /// front, its speed, its engines' pull and dynamic braking, how many cars it has, each coupling's slack, and each car's roll and
-    /// handbrake, and the lead's brake pipe and cylinder (what the driving HUD shows).
+    /// front, its speed, its engines' pull and dynamic braking, its lights, how many cars it has, each coupling's slack, and each car's
+    /// roll and handbrake, and the lead's brake pipe and cylinder (what the driving HUD shows).
     public static void WriteSnapshot(MessageWriter w, Simulation simulation)
     {
         w.Begin(Message.Snapshot);
@@ -107,6 +107,7 @@ public static class Protocol
             foreach (var leg in train.Path.Legs)
                 w.I32(leg.Segment.Id).I32(leg.Segment.Tile.I).I32(leg.Segment.Tile.J).Bool(leg.Forward);
             w.F64(train.Path.Rear).F64(train.Path.Front).F32((float)train.Speed).F32((float)train.Traction).F32((float)train.Dynamic);
+            w.U8((byte)train.Controls.Front).U8((byte)train.Controls.Rear).Bool(train.Controls.Ditch);
             w.I32(train.Cars.Count);
             foreach (var x in train.Extension)
                 w.F32((float)x);
@@ -151,6 +152,7 @@ public static class Protocol
             }
 
             var (rear, front, speed, traction, dynamic) = (r.F64(), r.F64(), r.F32(), r.F32(), r.F32());
+            var (frontLight, rearLight, ditch) = ((Headlight)r.U8(), (Headlight)r.U8(), r.Bool());
             var train = simulation.Trains.FirstOrDefault(t => t.Id == id);
             if (train is null && whole && legs.Count > 0 && pending.Remove(id, out var made))
             {
@@ -173,6 +175,7 @@ public static class Protocol
             if (whole && legs.Count > 0)
                 train.Path = TrackPath.Of(railway, legs, rear, front);
             (train.Speed, train.Traction, train.Dynamic, train.LastMoved) = (speed, traction, dynamic, speed * Simulation.SnapshotEvery);
+            (train.Controls.Front, train.Controls.Rear, train.Controls.Ditch) = (frontLight, rearLight, ditch);
             extensions.CopyTo(train.Extension, 0);
             for (var c = 0; c < rolls.Length; c++)
                 (train.Cars[c].Rolled, train.Cars[c].Handbrake) = rolls[c];

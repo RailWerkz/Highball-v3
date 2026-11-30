@@ -13,6 +13,8 @@ layout(location = 0) out vec3 vRelative;
 layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec2 vUv;
 layout(location = 3) flat out vec2 vMaterial;
+layout(location = 4) out vec3 vModel; // where on its model (a lamp's lens glows by which end it's at: vehicle.frag)
+layout(location = 5) out vec3 vBack;  // where this point was last frame, from where it is now (MotionVectors)
 
 layout(push_constant) uniform Push
 {
@@ -21,6 +23,8 @@ layout(push_constant) uniform Push
     vec4 camera;         // camera position in world metres
     vec4 sun;
     vec4 turn;           // the part's turn (x, y, z, w)
+    vec4 moved;          // where the part's origin was last frame, from where it is now
+    vec4 before;         // how the part was turned last frame
 } pc;
 
 vec3 turned(vec4 q, vec3 v)
@@ -30,10 +34,13 @@ vec3 turned(vec4 q, vec3 v)
 
 void main()
 {
-    vec3 relative = turned(pc.turn, inPosition * vec3(1.0, pc.offset.w, 1.0)) + pc.offset.xyz;
+    vec3 model = inPosition * vec3(1.0, pc.offset.w, 1.0);
+    vec3 relative = turned(pc.turn, model) + pc.offset.xyz;
+    vBack = pc.moved.xyz + turned(pc.before, model) - turned(pc.turn, model);
     vRelative = relative;
     vNormal = turned(pc.turn, normalize(inNormal * vec3(1.0, 1.0 / pc.offset.w, 1.0)));
     vUv = inUv;
     vMaterial = inMaterial;
+    vModel = inPosition;
     gl_Position = pc.viewProjection * vec4(relative, 1.0);
 }

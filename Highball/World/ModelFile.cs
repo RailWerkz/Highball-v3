@@ -88,8 +88,8 @@ public static class ModelFile
     /// The file's nodes of the names given (at any depth), as ReadGroups has its groups (each its meshes about its node's place, turned
     /// as everything above it has it), and where each node's place is in the whole model: a kit of parts that move (a vehicle's body,
     /// its trucks, their axles).
-    public static Dictionary<string, List<(Shape Shape, Look Look)>> ReadNodes(string path, IReadOnlyCollection<string> names, Dictionary<string, float3> origins) =>
-        Groups(path, name => names.Contains(name) ? name : null, null, origins);
+    public static Dictionary<string, List<(Shape Shape, Look Look)>> ReadNodes(string path, Func<string, bool> wanted, Dictionary<string, float3> origins) =>
+        Groups(path, name => wanted(name) ? name : null, null, origins);
 
     private static Dictionary<string, List<(Shape Shape, Look Look)>> Groups(string path, Func<string, string?> groupOf,
         Dictionary<string, (float2 Min, float2 Max)>? faces, Dictionary<string, float3>? origins)

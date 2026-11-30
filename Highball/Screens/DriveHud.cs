@@ -10,7 +10,8 @@ namespace Highball.Screens;
 /// F1 in a game: driving the train, with the mouse, along the bottom of the screen. Its speed and whether the camera follows it (Follow:
 /// ChaseCamera), then the lead engine's controls (sent to every engine in it): the reverser (R, N, F), the throttle (idle, notches 1 to 8), the dynamic brake (taken up, the throttle's put to
 /// idle; the throttle opened, it's let off), the train's air brake (released to full service; emergency), the engines' independent
-/// brake, and every car's handbrake; then what the brakes and engines are doing (the brake pipe's and the lead's brake cylinder's
+/// brake, every car's handbrake, and the lead engine's lights (its headlight front and rear: off, dim, bright; its ditch lights); then
+/// what the brakes and engines are doing (the brake pipe's and the lead's brake cylinder's
 /// pressures, the engines' pull).
 public sealed class DriveHud
 {
@@ -32,7 +33,7 @@ public sealed class DriveHud
         if (!Shown || train is null)
             return;
         var column = S(150f);
-        var width = column * 6f + S(16f) * 7f;
+        var width = column * 7f + S(16f) * 8f;
         ImGui.SetNextWindowPos(new float2((size.X - width) * 0.5f, size.Y - S(24f)), ImGuiCond.Always, new float2(0f, 1f));
         ImGui.SetNextWindowSize(new float2(width, 0f), ImGuiCond.Always);
         ImGui.SetNextWindowBgAlpha(0.72f);
@@ -110,6 +111,14 @@ public sealed class DriveHud
                 ImGui.TextColored(TextDim.Float4, string.Create(inv, $"{set} of {train.Cars.Count} set"));
             });
 
+            Column(column, "Lights", () =>
+            {
+                c.Front = Switch("Front", c.Front, column);
+                c.Rear = Switch("Rear", c.Rear, column);
+                if (Segment("Ditch##ditch", c.Ditch, new float2(column, 0f), Accent))
+                    c.Ditch = !c.Ditch;
+            });
+
             // (What the brakes and the engines are doing, under them.)
             ImGui.NewLine();
             var pull = train.Traction - Math.Sign(train.Speed) * train.Dynamic;
@@ -131,6 +140,22 @@ public sealed class DriveHud
         ImGui.PopItemWidth();
         ImGui.EndGroup();
         ImGui.SameLine();
+    }
+
+    /// A headlight's switch: its end's name, then Off, Dim and Bright, the one it's at lit.
+    private static Headlight Switch(string end, Headlight at, float width)
+    {
+        var third = new float2((width - S(8f)) / 3f, 0f);
+        ImGui.TextColored(TextDim.Float4, end);
+        foreach (var (label, setting) in new[] { ("Off", Headlight.Off), ("Dim", Headlight.Dim), ("Bright", Headlight.Bright) })
+        {
+            if (setting != Headlight.Off)
+                ImGui.SameLine(0f, S(4f));
+            if (Segment($"{label}##{end}", at == setting, third, Accent))
+                at = setting;
+        }
+
+        return at;
     }
 
     /// A handle from 0 to 1, shown as a percentage (none: its name for that); its new place if it's moved.

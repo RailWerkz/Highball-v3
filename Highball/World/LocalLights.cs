@@ -10,8 +10,10 @@ namespace Highball.World;
 
 /// One lamp in the world (the world's metres, as the camera's): where it is, the way it points, how far its light reaches, its light a
 /// metre away (as the sun's light's measured), and its beam: where it starts to fade, where it ends, and where it ends on its pole's
-/// side (cosines of their angles off the way it points; Street -1 for all round), and which way, level, its pole is.
-public readonly record struct Lamp(double X, double Y, double Z, float3 Facing, float Range, float3 Light, float Inner, float Street, float Pole, float2 Back)
+/// side (cosines of their angles off the way it points; Street -1 for all round), which way, level, its pole is, and whether it's on its
+/// own switch (a train's headlight: lit day and night, not only as the sun goes down).
+public readonly record struct Lamp(double X, double Y, double Z, float3 Facing, float Range, float3 Light, float Inner, float Street, float Pole, float2 Back,
+    bool Own = false)
 {
     /// Where its beam ends furthest out, whichever side.
     public float Outer => Street <= -0.99f ? -1f : MathF.Min(Street, Pole);
@@ -152,13 +154,14 @@ public sealed unsafe class LocalLights : IDisposable
 
         // (In view and near enough: its sphere ahead of the camera, within the view's sides, and not past Reach.)
         _visible.Clear();
-        if (on > 0f)
         {
             var (sideX, sideY) = (new float2(1f, tanY * aspect), new float2(1f, tanY));
             var (lengthX, lengthY) = (MathF.Sqrt(1f + sideX.Y * sideX.Y), MathF.Sqrt(1f + sideY.Y * sideY.Y));
             var (rightUnit, upUnit) = (camera.Right, camera.Up);
             foreach (var lamp in lamps)
             {
+                if (!lamp.Own && on <= 0f)
+                    continue;
                 var place = new float3((float)(lamp.X - camera.X), (float)(lamp.Y - camera.Y), (float)(lamp.Z - camera.Z));
                 var (centre, radius) = Sphere(place, lamp.Facing, lamp.Range, lamp.Outer);
                 var ahead = Dot(centre, forward);
@@ -193,7 +196,7 @@ public sealed unsafe class LocalLights : IDisposable
             _gpu[i] = new GpuLight
             {
                 PlaceRange = new float4(new float3((float)lamp.X, (float)lamp.Y, (float)lamp.Z), lamp.Range),
-                LightOuter = new float4(lamp.Light * on, lamp.Outer),
+                LightOuter = new float4(lamp.Light * (lamp.Own ? 1f : on), lamp.Outer),
                 FacingInner = new float4(lamp.Facing, lamp.Inner),
                 Sides = new float4(lamp.Back.X, lamp.Back.Y, lamp.Street, lamp.Pole),
             };
