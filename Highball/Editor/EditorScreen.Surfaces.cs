@@ -9,8 +9,8 @@ namespace Highball.Editor;
 /// corner, snapped to a road's node or a crossing road's end (at its height), another surface's corner, or a guides' junction, else on
 /// the ground; a click on the first corner again (or Enter) lays it, with three or more, as one change to undo; Backspace takes the last
 /// corner off, Delete lets it go. Edit: a click inside one selects it, its corners ringed; a corner dragged moves it (snapped as laying
-/// does), set once let go, as one change; Delete takes it away; its surface changed in the window. A road laid to a surface's edge joins
-/// it (RoadMeshes: kerbs curving into its edge).
+/// does), set once let go, as one change; Delete takes it away; its surface changed in the window, and its parking bays drawn
+/// (EditorScreen.Bays). A road laid to a surface's edge joins it (RoadMeshes: kerbs curving into its edge).
 public sealed partial class EditorScreen
 {
     private bool _surfaceLay = true;
@@ -65,9 +65,12 @@ public sealed partial class EditorScreen
         if (Choice("Surface", "##surfaceedit", surfaces, ref surface, width) && surface != area.Surface)
         {
             BeginChange();
-            _roadNetwork.SetArea(area, area.Corners, surface);
+            _roadNetwork.SetArea(area, area.Look with { Surface = surface });
             EndChange();
         }
+
+        if (area.Surface != "Dirt")
+            BaySettings(area, width);
     }
 
     /// Where the pointer would put a surface's corner: on a road's node or a crossing road's end (at its height), on a surface's corner
@@ -195,6 +198,8 @@ public sealed partial class EditorScreen
     private void SurfaceEditInput(bool over, TerrainSource source, float2 origin, float2 size)
     {
         var io = ImGui.GetIO();
+        if (_selectedArea is { } chosen && BayInput(chosen, over, source, origin, size))
+            return;
         if (_areaCorner >= 0 && _selectedArea is { } dragged)
         {
             if (SurfaceSnap(source, origin, size, (dragged, _areaCorner)) is { } at)
@@ -205,7 +210,7 @@ public sealed partial class EditorScreen
             corners[_areaCorner] = _areaDragAt;
             _areaCorner = -1;
             BeginChange();
-            _roadNetwork.SetArea(dragged, corners, dragged.Surface);
+            _roadNetwork.SetArea(dragged, dragged.Look with { Corners = corners });
             EndChange();
             return;
         }
@@ -231,6 +236,7 @@ public sealed partial class EditorScreen
         var p = ToRoute(source, ground.X, ground.Z);
         ClearSelection();
         _selectedArea = _roadNetwork.AreasNear(p, 0.0).FirstOrDefault(a => Outline.Contains(a.Corners, p));
+        (_selectedBay, _bayEnd, _bayDrawing, _bayStart) = (-1, -1, false, null);
     }
 
     /// The Surfaces page drawn: each surface's outline near the camera (the one selected white, its corners ringed, a corner being dragged
@@ -253,9 +259,12 @@ public sealed partial class EditorScreen
             var ring = picked && _areaCorner >= 0 ? area.Corners.Select((c, k) => k == _areaCorner ? _areaDragAt : c).ToArray() : area.Corners;
             Loop(ring, true, picked ? Rgba.White : NodeColor, S(picked ? 3f : 2f));
             if (picked && !_surfaceLay)
+            {
                 for (var k = 0; k < ring.Length; k++)
                     if (Project(Ground(source, (ring[k].X, ring[k].Z)), origin, size) is { } at)
                         RingDot(draw, at, k == _areaCorner, false);
+                DrawBays(draw, area, source, origin, size);
+            }
         }
 
         if (!_surfaceLay)

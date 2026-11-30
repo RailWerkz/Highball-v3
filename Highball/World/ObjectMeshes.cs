@@ -8,9 +8,8 @@ using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// The route's lights, poles and buildings (RouteObject), drawn: each model (Content/Meshes: Lights' light_…, Utility's pole_…,
-/// Buildings' any other name) one mesh,
-/// its parts painted as they're named (Fixed_<Paint>: the track's painted material, track.frag), every one placed a copy of it
+/// The route's lights and poles (RouteObject), drawn (the buildings are BuildingMeshes'): each model (Content/Meshes: Lights' light_…,
+/// Utility's pole_…) one mesh, its parts painted as they're named (Fixed_<Paint>: the track's painted material, track.frag), every one placed a copy of it
 /// (tie.vert, as the ties are), a tile's copies at a time. A light's lamps found from its model: its White part's pieces, each a lens
 /// (where it is, the way it faces), lit as its kind of lamp is (LampSpec) and aimed as the light's set to (its lamps' tilt and turn).
 /// The spans of wire between poles (RouteObject.Wires), hanging from insulator to insulator (WirePoints), a tile's at a time (cable.vert).
@@ -91,7 +90,7 @@ public sealed class ObjectMeshes : IDisposable
         Model? model = null;
         var light = name.StartsWith("light_", StringComparison.OrdinalIgnoreCase);
         var pole = name.StartsWith("pole_", StringComparison.OrdinalIgnoreCase);
-        var path = ContentPath.Get($"Meshes/{(light ? "Lights" : pole ? "Utility" : "Buildings")}/{name}.glb");
+        var path = ContentPath.Get($"Meshes/{(light ? "Lights" : "Utility")}/{name}.glb");
         try
         {
             if (File.Exists(path))
@@ -309,7 +308,7 @@ public sealed class ObjectMeshes : IDisposable
     public void Set(IEnumerable<RouteObject> objects, IEnumerable<(RouteObject From, RouteObject To)> spans)
     {
         SetWires(spans);
-        _objects = [.. objects.Where(o => o.Kind is ObjectKind.Light or ObjectKind.Pole or ObjectKind.Structure)];
+        _objects = [.. objects.Where(o => o.Kind is ObjectKind.Light or ObjectKind.Pole)];
         foreach (var placed in _placed.Values)
         {
             var buffer = placed.Buffer;

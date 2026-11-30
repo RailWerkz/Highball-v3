@@ -145,8 +145,7 @@ public sealed class RoadChange
     public readonly Dictionary<RoadNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
     public readonly Dictionary<RoadSegment, (double[] Before, double[] After)> Regraded = [];
     public readonly List<RoadArea> AddedAreas = [], RemovedAreas = [];
-    public readonly Dictionary<RoadArea, ((((double X, double Y, double Z)[] Corners, string Surface) Look, Tile Tile) Before,
-        (((double X, double Y, double Z)[] Corners, string Surface) Look, Tile Tile) After)> ChangedAreas = [];
+    public readonly Dictionary<RoadArea, ((AreaLook Look, Tile Tile) Before, (AreaLook Look, Tile Tile) After)> ChangedAreas = [];
 
     public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Changed.Count == 0 && Moved.Count == 0 &&
                          Regraded.Count == 0 && AddedAreas.Count == 0 && RemovedAreas.Count == 0 && ChangedAreas.Count == 0;
@@ -165,7 +164,9 @@ public sealed class RoadChange
 ///     <Node Id="1" Position="1834512.204 31.250 512334.870" />      (east, height, north: the projection's metres)
 ///     <Segment Id="4" From="1" To="2" Type="Local" Surface="Asphalt" Heights="31.250 31.410 …" />   (its heights as laid)
 ///     <Segment Id="5" From="2" To="3" MidPoint="1834600.0 512400.0" Type="Dirt" Surface="Dirt" Heights="…" />   (a curve, through its middle)
-///     <Area Id="2" Surface="Concrete" Corners="1834512.2 31.25 512334.8 …" />   (a surface: its corners round it, east, height, north)
+///     <Area Id="2" Surface="Concrete" Corners="1834512.2 31.25 512334.8 …">   (a surface: its corners round it, east, height, north)
+///       <Bays A="1834515.0 512330.0" B="1834560.0 512330.0" Angle="90" Double="true" Left="true" Width="2.74" Depth="5.49" />
+///     </Area>
 ///   </RoadDatabase>
 ///
 /// in each region's Roads folder (beside its Track folder), every node a tile's pieces reach written in its file; the next ids in
@@ -196,7 +197,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
     /// its type, surface, centre line and heights), and its surfaces (their corners and surface).
     private sealed record TileRoads(List<(int Id, double X, double Y, double Z)> Nodes,
         List<(int Id, int From, int To, (double X, double Z)? Mid, RoadType Type, string Surface, CentreLine Centre, double[] Heights)> Segments,
-        List<(int Id, (double X, double Y, double Z)[] Corners, string Surface)> Areas);
+        List<(int Id, AreaLook Look)> Areas);
 
     /// Counts up whenever the roads change.
     public int Version { get; private set; }
@@ -336,12 +337,17 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                 (string?)e.Attribute("Heights") is { } heights ? [.. heights.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))] : []));
         }
 
-        var areas = new List<(int, (double, double, double)[], string)>();
+        var areas = new List<(int, AreaLook)>();
+        (double, double) Place(string text) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(x => double.Parse(x, c)).ToArray() is var p
+            ? (p[0], -p[1]) : default;
         foreach (var e in root.Elements("Area"))
         {
             var v = ((string)e.Attribute("Corners")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(x => double.Parse(x, c)).ToArray();
-            areas.Add(((int)e.Attribute("Id")!, [.. Enumerable.Range(0, v.Length / 3).Select(k => (v[k * 3], v[k * 3 + 1], -v[k * 3 + 2]))],
-                (string?)e.Attribute("Surface") ?? "Asphalt"));
+            var bays = e.Elements("Bays").Select(b => new BayRow(Place((string)b.Attribute("A")!), Place((string)b.Attribute("B")!),
+                (int?)b.Attribute("Angle") ?? 90, (bool?)b.Attribute("Double") ?? false, (bool?)b.Attribute("Left") ?? true,
+                (double?)b.Attribute("Width") ?? BayRow.UsualWidth, (double?)b.Attribute("Depth") ?? BayRow.UsualDepth)).ToArray();
+            areas.Add(((int)e.Attribute("Id")!, new AreaLook([.. Enumerable.Range(0, v.Length / 3).Select(k => (v[k * 3], v[k * 3 + 1], -v[k * 3 + 2]))],
+                (string?)e.Attribute("Surface") ?? "Asphalt", bays)));
         }
 
         return new TileRoads(nodes, segments, areas);
@@ -361,9 +367,9 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
             Attach(new RoadSegment { Id = id, From = from, To = to, Part = part, Type = type, Surface = surface, Centre = centre, Tile = tile, Heights = heights });
         }
 
-        foreach (var (id, corners, surface) in read.Areas)
-            if (!_areas.ContainsKey(id) && corners.Length >= 3)
-                AttachArea(new RoadArea { Id = id, Corners = corners, Surface = surface, Tile = tile });
+        foreach (var (id, look) in read.Areas)
+            if (!_areas.ContainsKey(id) && look.Corners.Length >= 3)
+                AttachArea(new RoadArea { Id = id, Look = look, Tile = tile });
     }
 
     /// A tile let go: its pieces, any node left with none, and its surfaces.
@@ -679,7 +685,19 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
             }
 
             foreach (var a in _tileAreas.TryGetValue(tile, out var areas) ? areas.OrderBy(a => a.Id) : Enumerable.Empty<RoadArea>())
-                text.Append(c, $"  <Area Id=\"{a.Id}\" Surface=\"{System.Security.SecurityElement.Escape(a.Surface)}\" Corners=\"{string.Join(' ', a.Corners.Select(p => string.Create(c, $"{p.X:0.000} {p.Y:0.000} {-p.Z:0.000}")))}\" />\r\n");
+            {
+                text.Append(c, $"  <Area Id=\"{a.Id}\" Surface=\"{System.Security.SecurityElement.Escape(a.Surface)}\" Corners=\"{string.Join(' ', a.Corners.Select(p => string.Create(c, $"{p.X:0.000} {p.Y:0.000} {-p.Z:0.000}")))}\"");
+                if (a.Bays.Length == 0)
+                {
+                    text.Append(" />\r\n");
+                    continue;
+                }
+
+                text.Append(">\r\n");
+                foreach (var r in a.Bays)
+                    text.Append(c, $"    <Bays A=\"{r.A.X:0.000} {-r.A.Z:0.000}\" B=\"{r.B.X:0.000} {-r.B.Z:0.000}\" Angle=\"{r.Angle}\" Double=\"{(r.Double ? "true" : "false")}\" Left=\"{(r.Left ? "true" : "false")}\" Width=\"{r.Width:0.00}\" Depth=\"{r.Depth:0.00}\" />\r\n");
+                text.Append("  </Area>\r\n");
+            }
             text.Append("</RoadDatabase>\r\n");
             _files[tile] = file;
             _loaded.Add(tile);

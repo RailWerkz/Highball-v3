@@ -1,20 +1,91 @@
 namespace Highball.World;
 
-/// A paved surface laid by its outline (a parking lot, a yard, a forecourt): its corners in order round it (the route's metres, each at
-/// its height: a road node's or crossing road's end's where it was put on one, else the ground's), and what it's surfaced in
-/// (Crossings.Roads' names); filed in the tile its first corner's in, saved in that tile's file with the roads.
+/// A paved surface laid by its outline (a parking lot, a yard, a forecourt): how it looks (AreaLook); filed in the tile its first
+/// corner's in, saved in that tile's file with the roads.
 public sealed class RoadArea
 {
     public int Id;
-    public (double X, double Y, double Z)[] Corners = [];
-    public string Surface = "Asphalt";
+    public AreaLook Look = new([], "Asphalt", []);
     public Tile Tile;
 
-    /// Its corners and surface together.
-    public ((double X, double Y, double Z)[] Corners, string Surface) Look
+    public (double X, double Y, double Z)[] Corners => Look.Corners;
+    public string Surface => Look.Surface;
+    public BayRow[] Bays => Look.Bays;
+}
+
+/// How a surface looks: its corners in order round it (the route's metres, each at its height: a road node's or crossing road's end's
+/// where it was put on one, else the ground's), what it's surfaced in (Crossings.Roads' names), and its rows of parking bays.
+public sealed record AreaLook((double X, double Y, double Z)[] Corners, string Surface, BayRow[] Bays);
+
+/// A row of parking bays painted on a surface: its back line from A to B (the route's metres), the bays standing off it on its left (or
+/// its right), or on both sides back to back (Double); each so wide along the row and so deep off it (metres), at an angle to it
+/// (degrees: 90, 60 or 45), leaning toward B.
+public sealed record BayRow((double X, double Z) A, (double X, double Z) B, int Angle, bool Double, bool Left, double Width, double Depth)
+{
+    /// The usual bay (9 ft by 18 ft), and the aisle between rows (24 ft), in metres.
+    public const double UsualWidth = 2.74, UsualDepth = 5.49, Aisle = 7.32;
+
+    /// Each line painted: the stall lines between its bays (as many whole bays as fit along it, a line at each end of each), each from
+    /// its back line out along its angle; and, a double row, its back line too.
+    public List<((double X, double Z) From, (double X, double Z) To)> Lines()
     {
-        get => (Corners, Surface);
-        set => (Corners, Surface) = value;
+        var lines = new List<((double, double), (double, double))>();
+        var (dx, dz) = (B.X - A.X, B.Z - A.Z);
+        var length = Math.Sqrt(dx * dx + dz * dz);
+        if (length < 0.5)
+            return lines;
+        var u = (dx / length, dz / length);
+        var angle = Math.Clamp(Angle, 30, 90) * Math.PI / 180.0;
+        var (sin, cos) = Math.SinCos(angle);
+        var spacing = Width / sin;
+        var reach = Depth / sin;
+        var bays = (int)Math.Floor(length / spacing);
+        foreach (var side in Double ? (ReadOnlySpan<double>)[1.0, -1.0] : [Left ? 1.0 : -1.0])
+        {
+            // (Off the row's left is LeftOf its way; each line leaning toward B.)
+            var n = (u.Item2 * side, -u.Item1 * side);
+            var v = (n.Item1 * sin + u.Item1 * cos, n.Item2 * sin + u.Item2 * cos);
+            for (var k = 0; k <= bays; k++)
+            {
+                var at = (A.X + u.Item1 * spacing * k, A.Z + u.Item2 * spacing * k);
+                lines.Add((at, (at.Item1 + v.Item1 * reach, at.Item2 + v.Item2 * reach)));
+            }
+        }
+
+        if (Double && bays > 0)
+            lines.Add((A, (A.X + u.Item1 * spacing * bays, A.Z + u.Item2 * spacing * bays)));
+        return lines;
+    }
+
+    /// The rows filling a surface: double rows along its longest edge, an aisle between each and on the outside of the outer ones, as
+    /// many as fit across it, each as long as the surface is along that edge.
+    public static BayRow[] Fill(IReadOnlyList<(double X, double Y, double Z)> ring, int angle, double width, double depth)
+    {
+        var longest = Enumerable.Range(0, ring.Count).MaxBy(k =>
+            Math.Pow(ring[(k + 1) % ring.Count].X - ring[k].X, 2) + Math.Pow(ring[(k + 1) % ring.Count].Z - ring[k].Z, 2));
+        var (a, b) = (ring[longest], ring[(longest + 1) % ring.Count]);
+        var length = Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Z - a.Z) * (b.Z - a.Z));
+        if (length < 1e-6)
+            return [];
+        var u = ((b.X - a.X) / length, (b.Z - a.Z) / length);
+        var n = (-u.Item2, u.Item1);
+        var (along, across) = (ring.Select(p => (p.X - a.X) * u.Item1 + (p.Z - a.Z) * u.Item2).ToArray(), ring.Select(p => (p.X - a.X) * n.Item1 + (p.Z - a.Z) * n.Item2).ToArray());
+        var (s0, s1, t0, t1) = (along.Min(), along.Max(), across.Min(), across.Max());
+        var reach = depth / Math.Sin(Math.Clamp(angle, 30, 90) * Math.PI / 180.0);
+        var module = reach * 2.0 + Aisle;
+        var count = (int)Math.Floor((t1 - t0 - Aisle) / module);
+        if (count < 1)
+            return [];
+        var margin = (t1 - t0 - count * module + Aisle) * 0.5;
+        var rows = new BayRow[count];
+        for (var k = 0; k < count; k++)
+        {
+            var t = t0 + margin + reach + k * module;
+            rows[k] = new BayRow((a.X + u.Item1 * s0 + n.Item1 * t, a.Z + u.Item2 * s0 + n.Item2 * t),
+                (a.X + u.Item1 * s1 + n.Item1 * t, a.Z + u.Item2 * s1 + n.Item2 * t), angle, true, true, width, depth);
+        }
+
+        return rows;
     }
 }
 
@@ -148,7 +219,7 @@ public sealed partial class RoadNetwork
     /// A surface laid by its outline, as part of the change being made.
     public RoadArea AddArea((double X, double Y, double Z)[] corners, string surface)
     {
-        var area = new RoadArea { Id = _nextAreaId++, Corners = corners, Surface = surface, Tile = Tiles.Under((corners[0].X, corners[0].Z)) };
+        var area = new RoadArea { Id = _nextAreaId++, Look = new AreaLook(corners, surface, []), Tile = Tiles.Under((corners[0].X, corners[0].Z)) };
         EnsureLoaded(area.Tile);
         AttachArea(area);
         _change?.AddedAreas.Add(area);
@@ -163,13 +234,13 @@ public sealed partial class RoadNetwork
             change.RemovedAreas.Add(area);
     }
 
-    /// A surface's outline and surface changed, as part of the change being made (filed again where its first corner now is).
-    public void SetArea(RoadArea area, (double X, double Y, double Z)[] corners, string surface)
+    /// A surface's look changed, as part of the change being made (filed again where its first corner now is).
+    public void SetArea(RoadArea area, AreaLook look)
     {
+        var tile = Tiles.Under((look.Corners[0].X, look.Corners[0].Z));
         if (_change is { } change)
-            change.ChangedAreas[area] = (change.ChangedAreas.TryGetValue(area, out var known) ? known.Before : (area.Look, area.Tile),
-                ((corners, surface), Tiles.Under((corners[0].X, corners[0].Z))));
-        Refile(area, (corners, surface), Tiles.Under((corners[0].X, corners[0].Z)));
+            change.ChangedAreas[area] = (change.ChangedAreas.TryGetValue(area, out var known) ? known.Before : (area.Look, area.Tile), (look, tile));
+        Refile(area, look, tile);
     }
 
     /// The surfaces in the tiles round a place (read first where they weren't) whose outlines come within so far of it.
@@ -189,7 +260,7 @@ public sealed partial class RoadNetwork
         return near;
     }
 
-    private void Refile(RoadArea area, ((double X, double Y, double Z)[] Corners, string Surface) look, Tile tile)
+    private void Refile(RoadArea area, AreaLook look, Tile tile)
     {
         DetachArea(area);
         (area.Look, area.Tile) = (look, tile);

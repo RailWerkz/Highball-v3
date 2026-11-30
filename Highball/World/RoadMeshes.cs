@@ -167,7 +167,7 @@ public sealed class RoadMeshes : IDisposable
             signature = here.Aggregate(signature, (h, j) => HashCode.Combine(h, j.Node.Id, j.Node.Y,
                 j.Arms.Aggregate(0, (g, a) => HashCode.Combine(g, a.Shape.Segment.Id, a.Shape.Segment.Type, a.Shape.Segment.Surface,
                     a.Shape.Segment.Centre, a.Shape.Segment.Heights, a.Setback))));
-            signature = lots.Aggregate(signature, (h, a) => HashCode.Combine(h, a.Id, a.Corners, a.Surface));
+            signature = lots.Aggregate(signature, (h, a) => HashCode.Combine(h, a.Id, a.Look));
             signature = joins.Aggregate(signature, (h, m) => HashCode.Combine(h, m.Node.Id, m.Node.X, m.Node.Z, m.Shape.Segment.Heights,
                 m.Shape.Segment.Type, m.Area.Corners, m.Area.Surface));
             if (_tiles.TryGetValue(tile, out var was) && was.Signature == signature)
@@ -688,7 +688,8 @@ public sealed class RoadMeshes : IDisposable
     }
 
     /// A surface drawn: its outline's triangles at its corners' heights, its edges' skirts sloping out and down, in its surface's Road
-    /// texture (metres from its first corner).
+    /// texture (metres from its first corner); then its parking bays' lines (BayRow.Lines), in the roads' white paint, on it where
+    /// they're over it (none on dirt).
     private static void Surface(MeshBuilder b, RoadArea area)
     {
         var ring = area.Corners;
@@ -698,7 +699,8 @@ public sealed class RoadMeshes : IDisposable
         var origin = ring[0];
         float2 Uv(double3 p) => new((float)(p.X - origin.X), (float)(p.Z - origin.Z));
         double3 At(int k) => new(ring[k].X, ring[k].Y, ring[k].Z);
-        foreach (var (a, c, d) in Outline.Triangles(ring))
+        var triangles = Outline.Triangles(ring);
+        foreach (var (a, c, d) in triangles)
             b.Triangle(At(a), At(c), At(d), MeshBuilder.Up, Uv(At(a)), Uv(At(c)), Uv(At(d)), material);
         var skirt = CrossingMeshes.Skirt;
         for (var k = 0; k < ring.Length; k++)
@@ -709,7 +711,39 @@ public sealed class RoadMeshes : IDisposable
                 new double3(q.X + off.X * skirt * 1.5, q.Y - skirt, q.Z + off.Z * skirt * 1.5));
             b.Quad(p, q, qo, po, MeshBuilder.Up, Uv(p), Uv(q), Uv(qo), Uv(po), material);
         }
+
+        if (area.Surface == "Dirt")
+            return;
+        var lines = 0;
+        foreach (var row in area.Bays)
+            foreach (var (from, to) in row.Lines())
+            {
+                // (Along it in steps of half a metre or so, each run of steps over the surface a stroke of its own.)
+                var (dx, dz) = (to.X - from.X, to.Z - from.Z);
+                var steps = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(dx * dx + dz * dz) / BayStep));
+                var run = new List<double3>();
+                for (var k = 0; k <= steps + 1; k++)
+                {
+                    var over = k <= steps && Outline.HeightAt(ring, triangles, (from.X + dx * k / steps, from.Z + dz * k / steps)) is { } height
+                        ? new double3(from.X + dx * k / steps, height + RoadSection.PaintLift, from.Z + dz * k / steps)
+                        : (double3?)null;
+                    if (over is { } point)
+                    {
+                        run.Add(point);
+                        continue;
+                    }
+
+                    if (run.Count >= 2)
+                        Strip(b, run, RoadSection.LineWidth, RoadSection.LineMaterial(false, area.Id * 7 + lines));
+                    run = [];
+                }
+
+                lines++;
+            }
     }
+
+    /// How far apart a bay's line is followed over its surface (metres).
+    private const double BayStep = 1.0;
 
     /// A road's flare into a surface drawn: fanned from the middle of the road's end to its rim, its kerbs' skirts, in the road's surface.
     private static void Flare(MeshBuilder b, Mouth mouth)

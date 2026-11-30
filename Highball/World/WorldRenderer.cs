@@ -88,6 +88,7 @@ public sealed class WorldRenderer : IDisposable
     public SignalMeshes Signals { get; } = new();
     public CrossingMeshes Crossings { get; } = new();
     public SignMeshes Signage { get; } = new();
+    public BuildingMeshes Buildings { get; } = new();
     public RoadMeshes Roads { get; } = new();
     public BridgeMeshes Bridges { get; } = new();
     private readonly LocalLights _lights = new();
@@ -137,7 +138,7 @@ public sealed class WorldRenderer : IDisposable
                 InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None, DepthOnly = true,
                 DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
             });
-        _shadows.ModelsVersion = () => HashCode.Combine(Signals.Version, Crossings.Version, Signage.Version, Bridges.Version);
+        _shadows.ModelsVersion = () => HashCode.Combine(Signals.Version, Crossings.Version, Signage.Version, Bridges.Version, Buildings.Version);
         CreateWorldPipelines();
     }
 
@@ -303,6 +304,7 @@ public sealed class WorldRenderer : IDisposable
             Signals.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
             Crossings.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
             Signage.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
+            Buildings.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
             Bridges.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         };
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
@@ -401,6 +403,11 @@ public sealed class WorldRenderer : IDisposable
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
                 Signage.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
+                });
+                Buildings.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
                 {
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
@@ -552,6 +559,7 @@ public sealed class WorldRenderer : IDisposable
         Signals.Dispose();
         Crossings.Dispose();
         Signage.Dispose();
+        Buildings.Dispose();
         Roads.Dispose();
         Bridges.Dispose();
         _lights.Dispose();

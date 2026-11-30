@@ -390,6 +390,7 @@ public sealed partial class EditorScreen
             _objectsShown = HashCode.Combine(_network.Version, _network.GradeVersion);
             renderer.Objects.Set(_network.Objects.Values, _network.Spans());
             renderer.Signage.Set(_network.Objects.Values);
+            renderer.Buildings.Set(_network.Objects.Values);
             renderer.Signals.Set(SignalPlacements(), BridgePlacements());
         }
 

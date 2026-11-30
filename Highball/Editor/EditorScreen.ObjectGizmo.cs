@@ -22,8 +22,9 @@ public sealed partial class EditorScreen
     private RouteObject? _gizmoFrom, _gizmoTo;
     private double _gizmoGrab;
 
-    /// How far out a rotate ring is from an object, metres (a structure's, past half its length).
-    private static double GizmoReach(RouteObject o) => (o.Kind == ObjectKind.Structure ? StructureLength * 0.5 : 3.0) + 2.0;
+    /// How far out a rotate ring is from an object, metres (a building's, past the furthest its footprint reaches from its foot).
+    private double GizmoReach(RouteObject o) =>
+        (o.Kind == ObjectKind.Structure && FootprintOf(o.Model) is var (x0, z0, x1, z1) ? Math.Max(Math.Max(-x0, x1), Math.Max(-z0, z1)) : 3.0) + 2.0;
 
     /// Whether the selected object's gizmo is up: the Objects tool, editing, with one selected.
     private bool GizmoShown => ObjectTool && !_objectsPlace && _world3D && ObjectKept();

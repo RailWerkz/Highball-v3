@@ -78,7 +78,7 @@ public sealed record RouteObject
 ///
 ///   <Objects Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
 ///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Offset="5.00" Wires="2" />
-///     <Object Id="2" Kind="Structure" Model="Station" Position="…" Heading="180.0" />
+///     <Object Id="2" Kind="Structure" Model="jr_town_house_17" Position="…" Heading="180.0" />   (a building: BuildingMeshes', by name)
 ///     <Object Id="5" Kind="Sign" Model="Stop Sign" Position="…" Heading="90.0" />   (a road sign: SignMeshes' pack, by name)
 ///     <Object Id="6" Kind="Bridge" Model="bridge" Position="…" Heading="0.0" End="1834600.000 512400.000" Piers="0.3300 0.6700" />
 ///                                                                             (a bridge's ends and piers, set by hand)

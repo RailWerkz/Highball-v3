@@ -41,13 +41,28 @@ public sealed partial class EditorScreen
     private static bool IsLight(string? model) => model?.StartsWith("light_", StringComparison.OrdinalIgnoreCase) ?? false;
     private static readonly string[] LinesideFolders = ["Meshes/Lights", "Meshes/Utility"];
 
-    /// Buildings: the stand-ins (a footprint only) and the models in Content/Meshes/Buildings (by name, read the first time the window's
-    /// open), and the one picked.
-    private static readonly string[] StandIns = ["Station", "Freight shed"];
-    private string[] _structureModels = StandIns;
+    /// Buildings: the models in Content/Meshes/Buildings (by name, read the first time the window's open), and the one picked; where
+    /// they go (Free: anywhere; Roadside: beside the road nearest, its front toward it, so far past its edge) and which way they're
+    /// turned (degrees: their front facing the way it's set to, or turned from the road by that); their pictures (Previews/<name>.png,
+    /// Tools/Trainz/building_previews.py's).
+    private string[] _structureModels = [];
     private readonly HashSet<string> _buildingModels = new(StringComparer.OrdinalIgnoreCase);
     private bool _buildingModelsRead;
-    private string? _structureModel = StandIns[0];
+    private string? _structureModel;
+    private enum BuildingAt { Free, Roadside }
+    private BuildingAt _buildingAt = BuildingAt.Roadside;
+    private float _buildingOffset = 3f;
+    private static readonly string[] BuildingTurns = ["0°", "90°", "180°", "270°"];
+    private string _buildingTurn = BuildingTurns[0];
+    private readonly PictureFiles _buildingPictures = new("Meshes/Buildings/Previews", "buildings.preview");
+
+    /// Where the building being placed would go: its foot, the way its front faces (a bearing), and its footprint (its own axes).
+    private ((double X, double Z) At, double Heading, (double MinX, double MinZ, double MaxX, double MaxZ) Footprint)? _buildingGhost;
+
+    private double BuildingTurn => double.Parse(_buildingTurn.TrimEnd('°'), System.Globalization.CultureInfo.InvariantCulture);
+
+    /// A building's footprint in its own axes (its model's), if it has a model.
+    private (double MinX, double MinZ, double MaxX, double MaxZ)? FootprintOf(string model) => _renderer?.Buildings.FootprintOf(model);
 
     /// The models in Content/Meshes/Buildings read.
     private void ReadBuildingModels()
@@ -58,7 +73,8 @@ public sealed partial class EditorScreen
             ? Directory.EnumerateFiles(folder, "*.glb").Select(Path.GetFileNameWithoutExtension).OfType<string>().Order(StringComparer.OrdinalIgnoreCase).ToList()
             : [];
         _buildingModels.UnionWith(names);
-        _structureModels = [.. StandIns, .. names];
+        _structureModels = [.. names];
+        _structureModel ??= names.FirstOrDefault();
     }
 
     /// The object selected, if one is; the objects in tiles on screen this frame.
@@ -89,17 +105,86 @@ public sealed partial class EditorScreen
 
     /// Signage: the sign packs' signs (SignMeshes.Names), and the one picked; where they go (Roadside: beside the road nearest, in line
     /// with it, facing the traffic coming on that side; Free: anywhere, facing the camera) and how far past the road's edge (metres:
-    /// 6 ft, as the MUTCD has it); the packs' images for the signs' pictures (SignMeshes.PreviewImages, then plain white for those
-    /// with none), made the first time they're shown.
+    /// 6 ft, as the MUTCD has it); the textures the signs' pictures are drawn with.
     private enum SignAt { Roadside, Free }
     private string? _signModel;
     private SignAt _signAt = SignAt.Roadside;
     private float _signOffset = 1.8f;
-    private List<(Texture2D Texture, ImTextureRef Ref)>? _signImages;
+    private readonly PreviewTextures _signPictures = new(() => SignMeshes.PreviewImages, "signage.preview");
 
-    /// How many signs' pictures a row of the Signage window holds, and how tall their scrolling list is.
-    private const int SignsPerRow = 6;
-    private const float SignListHeight = 420f;
+    /// How many models' pictures a row of a window's list holds, and how tall the list is.
+    private const int PicturesPerRow = 6;
+    private const float PictureListHeight = 420f;
+
+    /// The textures a window's pictures are drawn with (the images its models' pictures name, by number), each made the first time
+    /// it's wanted (shrunk to PictureSize across at most, a couple a frame so a list scrolled into view doesn't stall), and plain white
+    /// (for what has no image, or whose image isn't made yet).
+    private sealed class PreviewTextures(Func<IReadOnlyList<byte[]>> images, string name)
+    {
+        private const int PictureSize = 256, MadeAFrame = 2;
+        private readonly Dictionary<int, ImTextureRef> _made = [];
+        private readonly List<Texture2D> _textures = [];
+        private ImTextureRef? _white;
+        private (int Frame, int Made) _today;
+
+        public ImTextureRef White => _white ??= Add(Texture2D.Solid(new byte4(255, 255, 255, 255)));
+
+        /// An image's texture, if it's made (or can be this frame).
+        public ImTextureRef? Of(int image)
+        {
+            if (image < 0)
+                return null;
+            if (_made.TryGetValue(image, out var known))
+                return known;
+            var frame = ImGui.GetFrameCount();
+            if (_today.Frame != frame)
+                _today = (frame, 0);
+            var all = images();
+            if (image >= all.Count || _today.Made >= MadeAFrame)
+                return null;
+            _today.Made++;
+            Texture2D texture;
+            try
+            {
+                using var decoded = Brutal.StbApi.Stb.LoadFromMemory(all[image], 4);
+                var (w, h, pixels) = Shrunk(decoded.Width, decoded.Height, decoded.AsSpan());
+                texture = Texture2D.FromPixels(w, h, pixels, true, true, srgb: true, name: name);
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException)
+            {
+                RailWerkz.Core.Logging.Log.Warn($"{name}: {e.Message}");
+                texture = Texture2D.Solid(new byte4(255, 255, 255, 255));
+            }
+
+            return _made[image] = Add(texture);
+        }
+
+        private ImTextureRef Add(Texture2D texture)
+        {
+            _textures.Add(texture);
+            return Game.Instance.AddTexture(texture);
+        }
+
+        /// An image (RGBA) shrunk by whole steps (each pixel the mean of a square of them) to PictureSize across at most.
+        private static (int Width, int Height, byte[] Pixels) Shrunk(int width, int height, ReadOnlySpan<byte> pixels)
+        {
+            var step = Math.Max(1, (int)Math.Ceiling(Math.Max(width, height) / (double)PictureSize));
+            var (w, h) = (Math.Max(1, width / step), Math.Max(1, height / step));
+            var shrunk = new byte[w * h * 4];
+            for (var y = 0; y < h; y++)
+                for (var x = 0; x < w; x++)
+                    for (var c = 0; c < 4; c++)
+                    {
+                        var sum = 0;
+                        for (var dy = 0; dy < step; dy++)
+                            for (var dx = 0; dx < step; dx++)
+                                sum += pixels[((y * step + dy) * width + x * step + dx) * 4 + c];
+                        shrunk[(y * w + x) * 4 + c] = (byte)(sum / (step * step));
+                    }
+
+            return (w, h, shrunk);
+        }
+    }
 
     /// How far a road has to be from the pointer for a sign to go beside it (metres).
     private const double SignRoadReach = 40.0;
@@ -126,44 +211,50 @@ public sealed partial class EditorScreen
                 _signAt = SignAt.Free;
             if (_signAt == SignAt.Roadside)
                 Slider("##signoffset", "Past the road's edge", ref _signOffset, 0.3f, 6f, width, "", true, v => Units.Length(v));
-            SignGrid(width, names);
+            ModelGrid("Sign", "sign", names, ref _signModel, width,
+                (draw, name, min, max) => SignMeshes.PreviewOf(name) is { } preview && DrawPicture(draw, preview, _signPictures, min, max));
         }
 
         ImGui.PopStyleVar(2);
         ImGui.End();
     }
 
-    /// The signs, each a small picture of it from in front (its plates filling it, its post running off below), SignsPerRow to a row
-    /// in a list that scrolls; the one picked outlined, its name over them; a click picks one, and each shows its name when the
-    /// pointer's on it.
-    private void SignGrid(float width, string[] names)
+    /// Models to pick from, each a small picture of it (drawn into its box by picture: whether it had one to draw; its name where it
+    /// hadn't), PicturesPerRow to a row in a list that scrolls, under a heading and the name of the one picked (outlined); a click
+    /// picks one, and each shows its name when the pointer's on it.
+    private static void ModelGrid(string title, string id, string[] names, ref string? picked, float width,
+        Func<ImDrawListPtr, string, float2, float2, bool> picture)
     {
-        Section("Sign");
-        ImGui.TextColored(TextDim.Float4, _signModel ?? "");
-        _signImages ??= SignImages();
+        Section(title);
+        ImGui.TextColored(TextDim.Float4, picked is { } shown ? ModelName(shown) : "");
         var gap = S(4f);
-        ImGui.BeginChild("##signgrid", new float2(width, S(SignListHeight)), ImGuiChildFlags.None, ImGuiWindowFlags.None);
-        var cell = MathF.Floor((ImGui.GetContentRegionAvail().X - gap * (SignsPerRow - 1)) / SignsPerRow);
+        ImGui.BeginChild($"##{id}grid", new float2(width, S(PictureListHeight)), ImGuiChildFlags.None, ImGuiWindowFlags.None);
+        var cell = MathF.Floor((ImGui.GetContentRegionAvail().X - gap * (PicturesPerRow - 1)) / PicturesPerRow);
         var draw = ImGui.GetWindowDrawList();
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, gap));
         for (var k = 0; k < names.Length; k++)
         {
-            if (k % SignsPerRow != 0)
+            if (k % PicturesPerRow != 0)
                 ImGui.SameLine();
             var min = ImGui.GetCursorScreenPos();
             var max = min + new float2(cell, cell);
-            if (ImGui.InvisibleButton($"##sign{k}", new float2(cell, cell), ImGuiButtonFlags.None))
-                _signModel = names[k];
+            if (ImGui.InvisibleButton($"##{id}{k}", new float2(cell, cell), ImGuiButtonFlags.None))
+                picked = names[k];
             var hovered = ImGui.IsItemHovered();
             if (hovered)
-                ImGui.SetTooltip(names[k]);
+                ImGui.SetTooltip(ModelName(names[k]));
             if (!ImGui.IsRectVisible(min, max))
                 continue;
-            var picked = names[k] == _signModel;
             draw.AddRectFilled(min, max, hovered ? RaisedHover : Raised, S(3f), ImDrawFlags.None);
-            if (SignMeshes.PreviewOf(names[k]) is { } preview)
-                DrawSign(draw, preview, min + new float2(S(3f), S(3f)), max - new float2(S(3f), S(3f)));
-            if (picked)
+            var inner = (min + new float2(S(3f), S(3f)), max - new float2(S(3f), S(3f)));
+            if (!picture(draw, names[k], inner.Item1, inner.Item2))
+            {
+                draw.PushClipRect(inner.Item1, inner.Item2, true);
+                draw.AddText(inner.Item1, TextDim, ModelName(names[k]));
+                draw.PopClipRect();
+            }
+
+            if (names[k] == picked)
                 draw.AddRect(min, max, Accent, S(3f), ImDrawFlags.None, S(2f));
         }
 
@@ -171,67 +262,94 @@ public sealed partial class EditorScreen
         ImGui.EndChild();
     }
 
-    /// The packs' images as textures for the signs' pictures, and plain white last (for what has none).
-    private static List<(Texture2D Texture, ImTextureRef Ref)> SignImages()
+    /// A model's picture drawn into a box: what it's framed on as big as fits (a little round it), what's past the box cut off; each
+    /// triangle in its image (white, its colour, till that's made). Always drawn.
+    private static bool DrawPicture(ImDrawListPtr draw, Preview preview, PreviewTextures pictures, float2 min, float2 max)
     {
-        var images = new List<(Texture2D, ImTextureRef)>();
-        foreach (var bytes in SignMeshes.PreviewImages)
-        {
-            Texture2D texture;
-            try
-            {
-                using var decoded = Brutal.StbApi.Stb.LoadFromMemory(bytes, 4);
-                texture = Texture2D.FromPixels(decoded.Width, decoded.Height, decoded.AsSpan(), true, true, srgb: true, name: "signage.preview");
-            }
-            catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException)
-            {
-                RailWerkz.Core.Logging.Log.Warn($"Signage: {e.Message}");
-                texture = Texture2D.Solid(new byte4(255, 255, 255, 255));
-            }
-
-            images.Add((texture, Game.Instance.AddTexture(texture)));
-        }
-
-        var white = Texture2D.Solid(new byte4(255, 255, 255, 255));
-        images.Add((white, Game.Instance.AddTexture(white)));
-        return images;
-    }
-
-    /// A sign as seen from in front, drawn into a box: its plates as big as fit (a little round them), what's past the box cut off.
-    private void DrawSign(ImDrawListPtr draw, SignMeshes.Preview preview, float2 min, float2 max)
-    {
-        if (_signImages is not { } images)
-            return;
         var size = preview.Max - preview.Min;
         var scale = MathF.Min((max.X - min.X) / MathF.Max(size.X, 1e-3f), (max.Y - min.Y) / MathF.Max(size.Y, 1e-3f)) * 0.94f;
         var middle = (min + max) * 0.5f;
         var centre = (preview.Min + preview.Max) * 0.5f;
         float2 At(float2 p) => new(middle.X + (p.X - centre.X) * scale, middle.Y - (p.Y - centre.Y) * scale);
         draw.PushClipRect(min, max, true);
-        var bound = -2;
+        ImTextureRef? bound = null;
         foreach (var t in preview.Triangles)
         {
-            var image = t.Image >= 0 && t.Image < images.Count - 1 ? t.Image : images.Count - 1;
-            if (image != bound)
+            var image = pictures.Of(t.Image);
+            var texture = image ?? pictures.White;
+            if (bound is not { } b || !b.Equals(texture))
             {
-                if (bound != -2)
+                if (bound is not null)
                     draw.PopTexture();
-                draw.PushTexture(images[image].Ref);
-                bound = image;
+                draw.PushTexture(texture);
+                bound = texture;
             }
 
-            var colour = new Rgba(t.Colour.X, t.Colour.Y, t.Colour.Z, 1f);
-            var (a, b, c) = (At(t.A), At(t.B), At(t.C));
-            var (ua, ub, uc) = (t.UvA, t.UvB, t.UvC);
+            // (Its colour; grey where its image isn't made yet.)
+            var colour = image is null && t.Image >= 0 ? new Rgba(0.45f, 0.45f, 0.45f, 1f) : new Rgba(t.Colour.X, t.Colour.Y, t.Colour.Z, 1f);
+            var (a, c, d) = (At(t.A), At(t.B), At(t.C));
+            var (ua, uc, ud) = (t.UvA, t.UvB, t.UvC);
             draw.PrimReserve(3, 3);
             draw.PrimVtx(ref a, ref ua, colour);
-            draw.PrimVtx(ref b, ref ub, colour);
             draw.PrimVtx(ref c, ref uc, colour);
+            draw.PrimVtx(ref d, ref ud, colour);
         }
 
-        if (bound != -2)
+        if (bound is not null)
             draw.PopTexture();
         draw.PopClipRect();
+        return true;
+    }
+
+    /// Pictures from image files (a folder under Content, each <name>.png), each made a texture the first time it's wanted (a few a
+    /// frame, so a list scrolled into view doesn't stall); none where there's no file.
+    private sealed class PictureFiles(string folder, string name)
+    {
+        private const int MadeAFrame = 4;
+        private readonly Dictionary<string, (ImTextureRef Ref, float2 Size)?> _made = new(StringComparer.OrdinalIgnoreCase);
+        private (int Frame, int Made) _today;
+
+        /// A model's picture, if it has one (and it's made, or can be this frame).
+        public (ImTextureRef Ref, float2 Size)? Of(string model)
+        {
+            if (_made.TryGetValue(model, out var known))
+                return known;
+            var frame = ImGui.GetFrameCount();
+            if (_today.Frame != frame)
+                _today = (frame, 0);
+            if (_today.Made >= MadeAFrame)
+                return null;
+            _today.Made++;
+            (ImTextureRef, float2)? made = null;
+            var path = ContentPath.Get($"{folder}/{model}.png");
+            try
+            {
+                if (File.Exists(path))
+                {
+                    using var image = Brutal.StbApi.Stb.Load(path, 4);
+                    var texture = Texture2D.FromPixels(image.Width, image.Height, image.AsSpan(), true, false, srgb: true, name: name);
+                    made = (Game.Instance.AddTexture(texture), new float2(image.Width, image.Height));
+                }
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException)
+            {
+                RailWerkz.Core.Logging.Log.Warn($"{name}: {model}: {e.Message}");
+            }
+
+            return _made[model] = made;
+        }
+
+        /// A model's picture drawn into a box, as big as fits; whether it had one to draw.
+        public bool Draw(ImDrawListPtr draw, string model, float2 min, float2 max)
+        {
+            if (Of(model) is not var (texture, size))
+                return _made.ContainsKey(model) is false;
+            var scale = MathF.Min((max.X - min.X) / size.X, (max.Y - min.Y) / size.Y);
+            var shown = size * scale;
+            var at = min + (max - min - shown) * 0.5f;
+            draw.AddImage(texture, at, at + shown, new float2(0f, 0f), new float2(1f, 1f), Rgba.White);
+            return true;
+        }
     }
 
     /// A way as a unit vector (north where it's nothing).
@@ -357,7 +475,8 @@ public sealed partial class EditorScreen
     /// Whether the object tools place (or edit what's there).
     private bool _objectsPlace = true;
 
-    /// The Buildings window: Place or Edit; the model.
+    /// The Buildings window: Place or Edit; placing, where they go (and how far past the road's edge), which way they're turned, and the
+    /// building (a picture of each); editing, the building selected and turning it.
     private void DrawBuildingsWindow()
     {
         var width = S(340f);
@@ -369,9 +488,76 @@ public sealed partial class EditorScreen
             ReadBuildingModels();
         _objectsPlace = PlaceEditRow("buildings", _objectsPlace, width);
         if (_objectsPlace)
-            ModelList("Model", "##structuremodel", _structureModels, ref _structureModel, width);
+        {
+            Section("Placement");
+            var half = new float2((width - S(8f)) * 0.5f, 0f);
+            if (Segment("Roadside##buildingat", _buildingAt == BuildingAt.Roadside, half, Accent))
+                _buildingAt = BuildingAt.Roadside;
+            ImGui.SameLine();
+            if (Segment("Free##buildingat", _buildingAt == BuildingAt.Free, half, Accent))
+                _buildingAt = BuildingAt.Free;
+            if (_buildingAt == BuildingAt.Roadside)
+                Slider("##buildingoffset", "Past the road's edge", ref _buildingOffset, 0f, 30f, width, "", true, v => Units.Length(v));
+            Choice(_buildingAt == BuildingAt.Roadside ? "Turned from the road" : "Facing", "##buildingturn", BuildingTurns, ref _buildingTurn, width);
+            ModelGrid("Building", "building", _structureModels, ref _structureModel, width, _buildingPictures.Draw);
+        }
+        else if (ObjectKept() && _selectedObject is { Kind: ObjectKind.Structure } building)
+        {
+            Section("Selected");
+            ImGui.TextColored(TextDim.Float4, ModelName(building.Model));
+            var half = new float2((width - S(8f)) * 0.5f, 0f);
+            foreach (var (label, by) in (ReadOnlySpan<(string, double)>)[("Turn left##buildingleft", -90.0), ("Turn right##buildingright", 90.0)])
+            {
+                if (by > 0.0)
+                    ImGui.SameLine();
+                if (Segment(label, false, half, Accent))
+                {
+                    var turned = building with { Heading = ((building.Heading + by) % 360.0 + 360.0) % 360.0 };
+                    BeginChange();
+                    _network.Replace(building, turned);
+                    EndChange();
+                    _selectedObject = turned;
+                }
+            }
+        }
+
         ImGui.PopStyleVar(2);
         ImGui.End();
+    }
+
+    /// Placing a building: where it'd go (Free: at the pointer, facing as set; Roadside: beside the road nearest, its front toward it
+    /// turned as set, its nearest side to the road so far past its edge), put down at a click, as one change.
+    private void BuildingInput((double X, double Z) p, TerrainSource source, bool clicked)
+    {
+        if (_structureModel is not { } model || FootprintOf(model) is not { } footprint)
+            return;
+        var (at, heading) = (p, BuildingTurn);
+        if (_buildingAt == BuildingAt.Roadside)
+        {
+            if (RoadBeside(p, source) is not { } road)
+                return;
+            // (Toward the road from its side, the front turned from that; then how far its footprint reaches toward the road from its foot.)
+            var left = JunctionGeometry.LeftOf(road.Way);
+            var toward = road.Left ? (X: -left.X, Z: -left.Z) : left;
+            heading = (TrackNetwork.BearingOf(toward) + BuildingTurn) % 360.0;
+            var front = TrackNetwork.WayOf(heading);
+            var across = (X: front.Z, Z: -front.X);
+            var (lx, lz) = (toward.X * across.X + toward.Z * across.Z, toward.X * front.X + toward.Z * front.Z);
+            var reach = new[] { (footprint.MinX, footprint.MinZ), (footprint.MaxX, footprint.MinZ), (footprint.MinX, footprint.MaxZ), (footprint.MaxX, footprint.MaxZ) }
+                .Max(c => c.Item1 * lx + c.Item2 * lz);
+            var away = road.Half + _buildingOffset + reach;
+            at = (road.At.X - toward.X * away, road.At.Z - toward.Z * away);
+        }
+
+        _buildingGhost = (at, heading, footprint);
+        if (!clicked)
+            return;
+        BeginChange();
+        _selectedObject = _network.PlaceObject(new RouteObject
+        {
+            Kind = ObjectKind.Structure, Model = model, X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z, Heading = heading,
+        });
+        EndChange();
     }
 
     /// The Lights & Utility window: Place or Edit; Mode (Single, Fence or Wire); where they go (Free, Trackside, Roadside), the model,
@@ -456,17 +642,15 @@ public sealed partial class EditorScreen
     private readonly List<((double X, double Z) At, (double X, double Z) Way, bool Left)> _linesideGhost = [];
     private (double X, double Z)? _structureGhost, _freeLinesideGhost;
 
-    /// How near the pointer has to be to track on screen for a light or pole to go by it, pixels; how tall they're drawn, metres; a
-    /// structure's footprint, metres.
+    /// How near the pointer has to be to track on screen for a light or pole to go by it, pixels.
     private const float LinesidePickPixels = 60f;
-    private const double StructureLength = 14.0, StructureWidth = 9.0;
 
     /// Once a frame in 3D with an object tool: placing, where they'd go worked out and a click puts them down; editing, a click selects
     /// one and Delete takes it away.
     private void ObjectsInput(bool over)
     {
         _linesideGhost.Clear();
-        (_structureGhost, _freeLinesideGhost) = (null, null);
+        (_structureGhost, _freeLinesideGhost, _buildingGhost) = (null, null, null);
         var objectTool = ObjectTool;
         var placing = objectTool && _world3D && _terrain is not null && _objectsPlace;
         if (!placing || !OnLineside || !Fencing)
@@ -530,22 +714,27 @@ public sealed partial class EditorScreen
             return;
         }
 
-        // (Anywhere: a structure, a sign (facing the camera), or a light or pole set free.)
-        if (!OnLineside || _linesideAt == LinesideAt.Free)
+        if (!OnLineside && !OnSignage)
         {
-            var structure = !OnLineside;
-            if (structure)
+            BuildingInput(p, source, clicked);
+            return;
+        }
+
+        // (Anywhere: a sign (facing the camera), or a light or pole set free.)
+        if (OnSignage || _linesideAt == LinesideAt.Free)
+        {
+            if (OnSignage)
                 _structureGhost = p;
             else
                 _freeLinesideGhost = p;
-            if (clicked && (OnSignage ? _signModel : structure ? _structureModel : _linesideModel) is { } model)
+            if (clicked && (OnSignage ? _signModel : _linesideModel) is { } model)
             {
                 var camera = ToRoute(source, _camera.X, _camera.Z);
                 var heading = OnSignage ? TrackNetwork.BearingOf(Unit((camera.X - p.X, camera.Z - p.Z))) : 0.0;
                 BeginChange();
                 _selectedObject = _network.PlaceObject(new RouteObject
                 {
-                    Kind = OnSignage ? ObjectKind.Sign : structure ? ObjectKind.Structure : IsLight(model) ? ObjectKind.Light : ObjectKind.Pole, Model = model,
+                    Kind = OnSignage ? ObjectKind.Sign : IsLight(model) ? ObjectKind.Light : ObjectKind.Pole, Model = model,
                     X = p.X, Y = OnSignage ? source.HeightAt(ground.X, ground.Z) : HeightAt(source)(p.X, p.Z), Z = p.Z, Heading = heading,
                 });
                 EndChange();
@@ -861,9 +1050,9 @@ public sealed partial class EditorScreen
         {
             var o = ReferenceEquals(listed, _gizmoFrom) && _gizmoTo is { } dragged ? dragged : listed;
             var picked = ReferenceEquals(listed, selected);
-            // (Each picked by its ring, blue, white selected; a stand-in building's footprint round it too.)
-            if (o.Kind == ObjectKind.Structure && !_buildingModels.Contains(o.Model))
-                Footprint(draw, source, (o.X, o.Z), o.Heading, picked ? Rgba.White : NodeColor, origin, size);
+            // (Each picked by its ring, blue, white selected; the selected building's footprint round it too.)
+            if (picked && o.Kind == ObjectKind.Structure && FootprintOf(o.Model) is { } footprint)
+                Footprint(draw, source, (o.X, o.Z), o.Heading, footprint, Rgba.White, origin, size);
             Lineside(draw, source, (o.X, o.Z), picked, origin, size);
         }
 
@@ -874,10 +1063,11 @@ public sealed partial class EditorScreen
             Lineside(draw, source, free, false, origin, size, 0.6f);
 
         if (_structureGhost is { } here)
-        {
-            if (!OnSignage && !(_structureModel is { } model && _buildingModels.Contains(model)))
-                Footprint(draw, source, here, 0.0, faint, origin, size);
             Lineside(draw, source, here, false, origin, size, 0.6f);
+        if (_buildingGhost is { } ghost)
+        {
+            Footprint(draw, source, ghost.At, ghost.Heading, ghost.Footprint, faint, origin, size);
+            Lineside(draw, source, ghost.At, false, origin, size, 0.6f);
         }
         DrawWiring(draw, source, origin, size);
         DrawObjectGizmo(draw, source, origin, size);
@@ -890,21 +1080,23 @@ public sealed partial class EditorScreen
             RingDot(draw, foot, picked, true, alpha);
     }
 
-    /// A structure's footprint, turned clockwise from north (its front the long side to the south of it unturned), with a tick on its
-    /// front.
-    private void Footprint(ImDrawListPtr draw, TerrainSource source, (double X, double Z) here, double rotation, Rgba color, float2 origin, float2 size)
+    /// A building's footprint (in its own axes: x across, z its front's way) where it stands, its front facing the way given (a bearing),
+    /// with a tick out of the middle of its front.
+    private void Footprint(ImDrawListPtr draw, TerrainSource source, (double X, double Z) here, double heading,
+        (double MinX, double MinZ, double MaxX, double MaxZ) footprint, Rgba color, float2 origin, float2 size)
     {
-        var forward = TrackNetwork.WayOf(rotation);
-        var side = JunctionGeometry.LeftOf(forward);
-        var (l, w) = (StructureLength * 0.5, StructureWidth * 0.5);
-        (double X, double Z) Corner(double a, double b) => (here.X + side.X * a + forward.X * b, here.Z + side.Z * a + forward.Z * b);
-        var corners = new[] { Corner(-l, -w), Corner(l, -w), Corner(l, w), Corner(-l, w) }.Select(c => Project(Ground(source, c), origin, size)).ToArray();
+        var front = TrackNetwork.WayOf(heading);
+        var across = (X: front.Z, Z: -front.X);
+        (double X, double Z) Corner(double x, double z) => (here.X + across.X * x + front.X * z, here.Z + across.Z * x + front.Z * z);
+        var (x0, z0, x1, z1) = footprint;
+        var corners = new[] { Corner(x0, z0), Corner(x1, z0), Corner(x1, z1), Corner(x0, z1) }.Select(c => Project(Ground(source, c), origin, size)).ToArray();
         if (corners.Any(c => c is null))
             return;
         for (var k = 0; k < 4; k++)
             draw.AddLine(corners[k]!.Value, corners[(k + 1) % 4]!.Value, color, S(2f));
-        if (Project(Ground(source, Corner(0.0, w)), origin, size) is { } front && Project(Ground(source, Corner(0.0, w + 3.0)), origin, size) is { } tick)
-            draw.AddLine(front, tick, color, S(2f));
+        var middle = (x0 + x1) * 0.5;
+        if (Project(Ground(source, Corner(middle, z1)), origin, size) is { } face && Project(Ground(source, Corner(middle, z1 + 3.0)), origin, size) is { } tick)
+            draw.AddLine(face, tick, color, S(2f));
     }
 
     /// The object selected, in the Inspector: its model and kind; its placement (and, trackside, how far off the track) and rotation;
