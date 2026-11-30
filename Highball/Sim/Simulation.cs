@@ -2,13 +2,14 @@ using Highball.World;
 
 namespace Highball.Sim;
 
-/// The trains on a route, run at a fixed step (Step: sixty a second, whatever the frame rate), on its track (Railway). Plain code: no
-/// drawing, no input; the host runs it (a single player's game is its own host).
+/// The trains on a route, run at a fixed step (Step: 120 a second, whatever the frame rate), on its track (Railway). Plain code: no
+/// drawing, no input; the host runs it (a single player's game is its own host). Drawn between their last two steps, as far as the
+/// clock's gone into the next (Alpha), so they move smoothly at any frame rate.
 public sealed class Simulation(TrackNetwork network)
 {
     /// A step's length, seconds; how many a frame may catch up at most (so a long hitch doesn't make the next frame longer still).
-    public const double Step = 1.0 / 60.0;
-    private const int MostSteps = 8;
+    public const double Step = 1.0 / 120.0;
+    private const int MostSteps = 16;
 
     public Railway Railway { get; } = new(network);
     public List<Train> Trains { get; } = [];
@@ -21,7 +22,7 @@ public sealed class Simulation(TrackNetwork network)
     {
         if (cars.Count == 0)
             return null;
-        var length = cars.Sum(c => c.Def.Length);
+        var length = cars.Sum(c => c.Def.Length) + 2.0 * Train.Margin;
         if (TrackPath.Lay(Railway, leg, along, length) is not { } path)
             return null;
         var train = new Train(_nextId++, cars, path);
@@ -30,6 +31,9 @@ public sealed class Simulation(TrackNetwork network)
     }
 
     public void Remove(Train train) => Trains.Remove(train);
+
+    /// How far the clock's gone into the next step, 0 to 1.
+    public double Alpha => Math.Clamp(_owed / Step, 0.0, 1.0);
 
     /// Runs on for as many whole steps as the time passed owes it.
     public void Advance(double seconds)

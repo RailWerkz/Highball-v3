@@ -5,12 +5,14 @@ namespace Highball.Sim;
 
 /// Where a train's vehicles are drawn (VehiclePose): each body on its two truck pins (its middle between them, along the line from its
 /// rear pin to its front, level across), each truck along the track under it, each truck's axles turned as far as its car's rolled,
-/// and a coupler at each of its pulling faces. Worked out about each car's front pin (the route's metres are too big for floats), its
-/// places given back in doubles.
+/// and a coupler at each of its pulling faces; drawn back along the track by the part of its last step the clock hasn't reached yet
+/// (alpha: how far it's gone into the next), so it's between its last two steps. Worked out about each car's front pin (the route's
+/// metres are too big for floats), its places given back in doubles.
 public static class TrainPoses
 {
-    public static void Add(Train train, Railway railway, List<VehiclePose> into)
+    public static void Add(Train train, Railway railway, double alpha, List<VehiclePose> into)
     {
+        var back = (1.0 - alpha) * train.LastMoved;
         var coupler = VehicleLibrary.Coupler;
         var turnRound = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
         for (var i = 0; i < train.Cars.Count; i++)
@@ -18,7 +20,7 @@ public static class TrainPoses
             var car = train.Cars[i];
             var def = car.Def;
             var facing = car.Facing;
-            var centre = train.CentreOf(i);
+            var centre = train.CentreOf(i) + back;
             var (anchor, frontWay) = At(train, railway, centre - def.FrontTruck * facing);
             var (rearAt, rearWay) = At(train, railway, centre - def.RearTruck * facing);
             var rear = new Vector3((float)(rearAt.X - anchor.X), (float)(rearAt.Y - anchor.Y), (float)(rearAt.Z - anchor.Z));
@@ -31,7 +33,7 @@ public static class TrainPoses
             var height = (float)coupler.Height;
             (double, double, double) Placed(Vector3 p) => (anchor.X + p.X, anchor.Y + p.Y, anchor.Z + p.Z);
 
-            var spin = car.Rolled * facing / Math.Max(def.WheelDiameter * 0.5, 0.1);
+            var spin = (car.Rolled - back) * facing / Math.Max(def.WheelDiameter * 0.5, 0.1);
             into.Add(new VehiclePose(car.Livery.Model, def.Hide, def.Trucks is { } trucks ? VehicleLibrary.TruckModel(trucks) : null, coupler.Model,
                 new PartPose(Placed(origin), body),
                 new PartPose(anchor, Basis(frontWay * facing)),

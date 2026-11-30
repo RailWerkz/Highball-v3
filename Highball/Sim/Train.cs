@@ -48,7 +48,8 @@ public sealed class TrainControls
     public const int Notches = 8;
 }
 
-/// A train on the track: its cars, front to rear, coupled solid, on the track it covers (TrackPath), moving as one at its speed along
+/// A train on the track: its cars, front to rear, coupled solid, on the track it covers (TrackPath: its own length and Margin more at
+/// each end, so it can be drawn up to a step behind or ahead of where it is), moving as one at its speed along
 /// the rails (+ towards its front). Each step the forces on each car are added up where that car is: its engines' traction (as much as
 /// their power and their wheels' grip give, built up as their load control lets it) or dynamic brake; gravity on its grade; its rolling,
 /// air and curve resistance (Davis's, AREMA's curve allowance); and its brakes (its air brake's cylinder, worked by the brake pipe's
@@ -61,8 +62,12 @@ public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
     public TrackPath Path { get; } = path;
     public TrainControls Controls { get; } = new();
 
-    /// Metres a second along the rails, + towards its front.
+    /// Metres a second along the rails, + towards its front; how far it went in its last step.
     public double Speed { get; private set; }
+    public double LastMoved { get; private set; }
+
+    /// How much track its path covers past each of its ends (metres): more than a step's travel at any speed.
+    public const double Margin = 1.0;
 
     /// What its engines are pulling with (newtons, + towards its front) and its dynamic brakes holding back with, this step.
     public double Traction { get; private set; }
@@ -71,10 +76,10 @@ public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
     /// Its length over its couplers, metres.
     public double Length => Cars.Sum(c => c.Def.Length);
 
-    /// How far back from its front a car's middle is.
+    /// How far back from its path's front a car's middle is.
     public double CentreOf(int index)
     {
-        var at = 0.0;
+        var at = Margin;
         for (var k = 0; k < index; k++)
             at += Cars[k].Def.Length;
         return at + Cars[index].Def.Length * 0.5;
@@ -114,7 +119,7 @@ public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
         var (traction, dynamic) = (0.0, 0.0);
         var v = Speed;
         var mph = Math.Abs(v) * MphPerMs;
-        var fromFront = 0.0;
+        var fromFront = Margin;
         for (var i = 0; i < Cars.Count; i++)
         {
             var car = Cars[i];
@@ -189,6 +194,7 @@ public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
         }
 
         var moved = Path.Move(next * h);
+        LastMoved = moved;
         Speed = Math.Abs(moved - next * h) > 1e-9 ? 0.0 : next;
         foreach (var car in Cars)
             car.Rolled += moved;

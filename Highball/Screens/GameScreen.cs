@@ -77,7 +77,7 @@ public sealed class GameScreen(string route) : Screen
             world.Update(_camera, trains: simulation.Tiles());
             _poses.Clear();
             foreach (var train in simulation.Trains)
-                TrainPoses.Add(train, simulation.Railway, _poses);
+                TrainPoses.Add(train, simulation.Railway, simulation.Alpha, _poses);
             world.Renderer!.Vehicles.Set(_poses);
             world.UpdateTerrain(_camera);
         }
