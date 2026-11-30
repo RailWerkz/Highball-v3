@@ -16,27 +16,29 @@ public static class BlockCompress
         TwoChannels,
         /// One data channel (R), BC4.
         OneChannel,
+        /// Three data channels (R, G and B: a model's ambient occlusion, roughness and metalness), BC1, as they are (not sRGB).
+        Data,
     }
 
-    public static int BlockBytes(Kind kind) => kind is Kind.Color or Kind.OneChannel ? 8 : 16;
+    public static int BlockBytes(Kind kind) => kind is Kind.Color or Kind.OneChannel or Kind.Data ? 8 : 16;
 
-    /// A square RGBA8 image (a power of two a side) as its whole mip chain, compressed: every level's blocks one after another, and
-    /// where each level starts.
-    public static (byte[] Data, (int Offset, int Width, int Height)[] Levels) Chain(byte[] rgba, int size, Kind kind)
+    /// An RGBA8 image (any size) as its whole mip chain, compressed: every level's blocks one after another, and where each level starts
+    /// (each level half the last each way, down to a pixel; a level a block doesn't fit repeats its edge).
+    public static (byte[] Data, (int Offset, int Width, int Height)[] Levels) Chain(byte[] rgba, int width, int height, Kind kind)
     {
         var levels = new List<(int Offset, int Width, int Height)>();
         var pieces = new List<byte[]>();
         var offset = 0;
         var level = rgba;
-        for (var s = size; ; s /= 2)
+        for (var (w, h) = (width, height); ; (w, h) = (Math.Max(w / 2, 1), Math.Max(h / 2, 1)))
         {
-            var blocks = Compress(level, s, kind);
-            levels.Add((offset, s, s));
+            var blocks = Compress(level, w, h, kind);
+            levels.Add((offset, w, h));
             pieces.Add(blocks);
             offset += blocks.Length;
-            if (s == 1)
+            if (w == 1 && h == 1)
                 break;
-            level = Half(level, s, kind);
+            level = Half(level, w, h, kind);
         }
 
         var data = new byte[offset];
@@ -61,17 +63,17 @@ public static class BlockCompress
 
     /// The next level down: each pixel the average of four (colour averaged as light, in linear; a normal's direction averaged and
     /// made whole again; data as it is).
-    private static byte[] Half(byte[] rgba, int size, Kind kind)
+    private static byte[] Half(byte[] rgba, int width, int height, Kind kind)
     {
-        var half = Math.Max(size / 2, 1);
-        var result = new byte[half * half * 4];
-        Parallel.For(0, half, y =>
+        var (halfWidth, halfHeight) = (Math.Max(width / 2, 1), Math.Max(height / 2, 1));
+        var result = new byte[halfWidth * halfHeight * 4];
+        Parallel.For(0, halfHeight, y =>
         {
-            for (var x = 0; x < half; x++)
+            for (var x = 0; x < halfWidth; x++)
             {
-                int At(int dx, int dy) => ((Math.Min(y * 2 + dy, size - 1)) * size + Math.Min(x * 2 + dx, size - 1)) * 4;
+                int At(int dx, int dy) => (Math.Min(y * 2 + dy, height - 1) * width + Math.Min(x * 2 + dx, width - 1)) * 4;
                 var (a, b, c, d) = (At(0, 0), At(1, 0), At(0, 1), At(1, 1));
-                var o = (y * half + x) * 4;
+                var o = (y * halfWidth + x) * 4;
                 switch (kind)
                 {
                     case Kind.Color:
@@ -106,22 +108,22 @@ public static class BlockCompress
 
     // --- Blocks. ---
 
-    private static byte[] Compress(byte[] rgba, int size, Kind kind)
+    private static byte[] Compress(byte[] rgba, int width, int height, Kind kind)
     {
-        var across = Math.Max((size + 3) / 4, 1);
+        var (across, down) = ((width + 3) / 4, (height + 3) / 4);
         var bytes = BlockBytes(kind);
-        var output = new byte[across * across * bytes];
-        Parallel.For(0, across, by =>
+        var output = new byte[across * down * bytes];
+        Parallel.For(0, down, by =>
         {
             Span<byte> block = stackalloc byte[64];
             for (var bx = 0; bx < across; bx++)
             {
-                // (The block's pixels, edges repeated where a level's smaller than a block.)
+                // (The block's pixels, edges repeated where a level's smaller than a block or doesn't fill its last.)
                 for (var py = 0; py < 4; py++)
                     for (var px = 0; px < 4; px++)
                     {
-                        var (x, y) = (Math.Min(bx * 4 + px, size - 1), Math.Min(by * 4 + py, size - 1));
-                        var i = (y * size + x) * 4;
+                        var (x, y) = (Math.Min(bx * 4 + px, width - 1), Math.Min(by * 4 + py, height - 1));
+                        var i = (y * width + x) * 4;
                         var o = (py * 4 + px) * 4;
                         (block[o], block[o + 1], block[o + 2], block[o + 3]) = (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]);
                     }
@@ -129,7 +131,7 @@ public static class BlockCompress
                 var target = output.AsSpan((by * across + bx) * bytes, bytes);
                 switch (kind)
                 {
-                    case Kind.Color:
+                    case Kind.Color or Kind.Data:
                         Bc1(block, target);
                         break;
                     case Kind.OneChannel:

@@ -99,6 +99,11 @@ public sealed class Settings
     public int SolarTextures { get; set; } = 2048;
     /// How fine the clouds are: 0 Low, 1 Medium, 2 High, 3 Ultra (the Cloud quality setting).
     public int CloudQuality { get; set; } = 2;
+    /// How fine engines' exhaust smoke is: 0 Low, 1 Medium, 2 High, 3 Ultra (the Volumetric exhaust smoke setting).
+    public int SmokeQuality { get; set; } = 2;
+    /// How fine and how far off the shimmer of the hot air over engines' stacks is: 0 Low, 1 Medium, 2 High, 3 Ultra (the Volumetric
+    /// heat blur setting).
+    public int HeatBlurQuality { get; set; } = 2;
     /// How many trees grow: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Tree density setting: a quarter, half, three quarters, all
     /// and a quarter more again of what the land calls for).
     public int TreeDensity { get; set; } = 3;

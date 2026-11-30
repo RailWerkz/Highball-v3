@@ -177,9 +177,14 @@ public sealed unsafe class Texture2D : IDisposable
     public static Texture2D FromBlockLayers(string name, VkFormat format, int width, int height, int layers, byte[] data, (int Offset, int Width, int Height)[] levels) =>
         FromBlocks(name, format, width, height, data, levels, layers, array: true);
 
+    /// A texture of compressed blocks, every level in data one after another, uploaded at the top of the next frame rather than waiting
+    /// for the GPU now (so not drawn before that frame: Buffers.RecordLater).
+    public static Texture2D FromBlockLevels(string name, VkFormat format, int width, int height, byte[] data, (int Offset, int Width, int Height)[] levels) =>
+        FromBlocks(name, format, width, height, data, levels, later: true);
+
     /// A texture of compressed blocks, every level in data one after another (and, for an array, every layer after the last).
     private static Texture2D FromBlocks(string name, VkFormat format, int width, int height, byte[] data, (int Offset, int Width, int Height)[] levels, int layers = 1,
-        bool array = false)
+        bool array = false, bool later = false)
     {
         var mips = levels.Length;
         var texture = new Texture2D(width, height, mips) { Layers = layers };
@@ -214,9 +219,17 @@ public sealed unsafe class Texture2D : IDisposable
                 };
             }
 
-        using var staging = Buffers.Staging(data, "texture.staging");
+        var staging = Buffers.Staging(data, "texture.staging");
         var image = texture._image.VkImage;
-        Gpu.Submit(cmd =>
+        if (later)
+            Buffers.RecordLater(staging, Record);
+        else
+        {
+            Gpu.Submit(Record);
+            staging.Dispose();
+        }
+
+        void Record(CommandBuffer cmd)
         {
             var all = Subresources.Full(VkImageAspectFlags.ColorBit);
             Gpu.Barrier(cmd, image, all, VkImageLayout.Undefined, VkImageLayout.TransferDstOptimal,
@@ -224,7 +237,7 @@ public sealed unsafe class Texture2D : IDisposable
             cmd.CopyBufferToImage(staging.VkBuffer, image, VkImageLayout.TransferDstOptimal, regions);
             Gpu.Barrier(cmd, image, all, VkImageLayout.TransferDstOptimal, VkImageLayout.ShaderReadOnlyOptimal,
                 VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit, VkAccessFlags.TransferWriteBit, VkAccessFlags.ShaderReadBit);
-        });
+        }
 
         var sampler = Presets.Sampler.SamplerLinearRepeat;
         sampler.MaxLod = mips;

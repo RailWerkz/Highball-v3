@@ -39,8 +39,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private int _controlsFor = -1;
     private (int, int, double, double, bool, double, Headlight, Headlight, bool) _sent;
 
-    /// How high over the ground the camera starts, and how far from the middle of the view a train's put on the track (metres).
-    private const double StartHeight = 300.0, PlaceReach = 60.0;
+    /// How high over the ground the camera starts, and how far from where the track's clicked a train's put on it (metres).
+    private const double StartHeight = 300.0, PlaceReach = 15.0;
 
     /// How near the camera a turnout's stand can be thrown from (100 ft), how near the pointer's ray it has to pass (metres), and how
     /// high over its foot it's picked by.
@@ -54,7 +54,6 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     public override void Enter()
     {
         (_fly, _chase) = (new FlyCamera(_camera), new ChaseCamera(_camera));
-        _consist.Place = PlaceTrain;
         if (role == GameRole.Join)
         {
             _link = new ClientLink(address, port);
@@ -124,7 +123,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     }
 
     /// A frame of the game: the trains run (or the host's followed), the camera flown or following, the world brought up to date round
-    /// it, the stand under the pointer outlined (and thrown on a click), the trains drawn; the windows and their commands.
+    /// it, the stand under the pointer outlined (and thrown on a click) or, waiting to place a train, the train put where the track's
+    /// clicked; the trains drawn; the windows and their commands.
     private void Play(RouteWorld world, Simulation simulation, GameLink link, float2 size, float dt)
     {
         if (world.TakeOpened() is { } opened)
@@ -150,10 +150,16 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             Fly(terrain.Source, driven, lead);
             world.Update(_camera, dt, trains: simulation.Tiles());
             var looking = _following ? _chase.Looking : _fly.Looking;
-            var hovered = !Keyboard.PointerBlocked && !looking ? StandUnderPointer(world, terrain.Source, size) : null;
+            var pointing = !Keyboard.PointerBlocked && !looking;
+            var hovered = pointing && !_consist.Placing ? StandUnderPointer(world, terrain.Source, size) : null;
             world.Renderer!.HoveredSwitch = hovered;
-            if (hovered is { } junction && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
-                link.Send(new ThrowCommand(junction));
+            if (pointing && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            {
+                if (_consist.Placing)
+                    PlaceTrain(terrain.Source, simulation, link, size);
+                else if (hovered is { } junction)
+                    link.Send(new ThrowCommand(junction));
+            }
             world.Renderer.Vehicles.Set(_poses);
             world.UpdateTerrain(_camera);
         }
@@ -206,12 +212,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// the camera through the pointer (within StandPick of it), the nearest along the ray of those that do.
     private int? StandUnderPointer(RouteWorld world, TerrainSource source, float2 size)
     {
-        var mouse = ImGui.GetIO().MousePos;
-        var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
-        var (u, v) = (mouse.X / size.X * 2f - 1f, 1f - mouse.Y / size.Y * 2f);
-        var d = _camera.Forward + _camera.Right * (u * tanY * size.X / size.Y) + _camera.Up * (v * tanY);
-        var length = MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
-        var (dx, dy, dz) = (d.X / length, d.Y / length, d.Z / length);
+        var (dx, dy, dz) = PointerRay(size);
         (int Junction, double Along)? best = null;
         foreach (var (junction, (x, y, z)) in world.Renderer!.Switches.Stands())
         {
@@ -228,6 +229,17 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         return best?.Junction;
     }
 
+    /// Which way the ray from the camera through the pointer goes (a unit vector).
+    private (double X, double Y, double Z) PointerRay(float2 size)
+    {
+        var mouse = ImGui.GetIO().MousePos;
+        var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
+        var (u, v) = (mouse.X / size.X * 2f - 1f, 1f - mouse.Y / size.Y * 2f);
+        var d = _camera.Forward + _camera.Right * (u * tanY * size.X / size.Y) + _camera.Up * (v * tanY);
+        var length = MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
+        return (d.X / length, d.Y / length, d.Z / length);
+    }
+
     public override void RenderWorld(CommandBuffer cmd)
     {
         if (_world is { Terrain: { } terrain, Renderer: { } renderer } && _size.X > 0 && _size.Y > 0)
@@ -240,27 +252,28 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             renderer.Composite(cmd, new int2(0, 0), _size);
     }
 
-    /// The train made up asked to be put on the track nearest the ground at the middle of the view, facing the way the camera looks, in
-    /// place of this player's last; why not, if it can't be.
-    private void PlaceTrain()
+    /// The train made up asked to be put on the track nearest where the pointer's clicked the ground, its front facing the camera, in
+    /// place of this player's last; placing done once it's asked for, why not shown if it can't be (still placing, to click again).
+    private void PlaceTrain(TerrainSource source, Simulation simulation, GameLink link, float2 size)
     {
-        if (_world?.Terrain is not { } terrain || _simulation is not { } simulation || _link is not { } link)
-            return;
-        var source = terrain.Source;
-        var forward = _camera.Forward;
-        if (source.RayToGround((_camera.X, _camera.Y, _camera.Z), (forward.X, forward.Y, forward.Z), 20000.0) is not { } ground)
+        var ray = PointerRay(size);
+        if (source.RayToGround((_camera.X, _camera.Y, _camera.Z), ray, 20000.0) is not { } ground)
         {
-            _consist.Refused = "The middle of the view isn't on the ground";
+            _consist.Refused = "That isn't on the ground";
             return;
         }
 
-        var heading = Math.Sqrt(forward.X * forward.X + forward.Z * forward.Z) is var flat and > 1e-6 ? (forward.X / flat, forward.Z / flat) : (0.0, -1.0);
+        // (Its front toward the camera: the way from the ground clicked to it, along the ground; straight down, back along the view.)
+        var (tx, tz) = (_camera.X - ground.X, _camera.Z - ground.Z);
+        var flat = Math.Sqrt(tx * tx + tz * tz);
+        var heading = flat > 1e-6 ? (tx / flat, tz / flat) : (-(double)_camera.Forward.X, -(double)_camera.Forward.Z);
         if (simulation.Railway.Nearest(source.ToRoute(ground.X, ground.Z), heading, PlaceReach) is not var (leg, along))
         {
-            _consist.Refused = "No track near the middle of the view";
+            _consist.Refused = "No track there";
             return;
         }
 
         _consist.Refused = link.Send(new PlaceCommand([.. _consist.Cars.Select(CarSpec.Of)], leg.Segment.Id, leg.Forward, along));
+        _consist.Placing = _consist.Refused is not null;
     }
 }

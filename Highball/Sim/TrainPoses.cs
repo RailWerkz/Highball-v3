@@ -11,6 +11,9 @@ namespace Highball.Sim;
 /// out about each car's front pin (the route's metres are too big for floats), its places given back in doubles.
 public static class TrainPoses
 {
+    /// A vehicle's key (VehiclePose.Key): its train's id times this, plus its place in the train; so a key over this is its train.
+    public const long KeysPerTrain = 4096;
+
     /// A shared truck's springs: how stiff each truck's two nests are together (newtons a metre: a 70-ton car's full load presses them
     /// about 1.75 in).
     private const double SpringRate = 9.0e6;
@@ -51,7 +54,7 @@ public static class TrainPoses
             var rearPivot = Placed(origin + Vector3.Transform(new Vector3(0f, height, -pivot), body));
 
             var spin = (car.Rolled - back) * facing / Math.Max(def.WheelDiameter * 0.5, 0.1);
-            into.Add(new VehiclePose(train.Id * 4096L + i, car.Livery.Model, def.Hide, def.Trucks is { } trucks ? VehicleLibrary.TruckModel(trucks) : null, coupler.Model,
+            into.Add(new VehiclePose(train.Id * KeysPerTrain + i, car.Livery.Model, def.Hide, def.Trucks is { } trucks ? VehicleLibrary.TruckModel(trucks) : null, coupler.Model,
                 new PartPose(Placed(origin), body),
                 new PartPose(anchor, Basis(frontWay * facing)),
                 new PartPose(rearAt, Basis(rearWay * facing)),
@@ -59,7 +62,8 @@ public static class TrainPoses
                 new PartPose(frontPivot, body),
                 new PartPose(rearPivot, body * turnRound),
                 sag,
-                i == lead ? LightsOf(train.Controls, facing) : default));
+                i == lead ? LightsOf(train.Controls, facing) : default,
+                car.IsLocomotive ? EngineOf(train.Controls, car) : null));
             // (Its pivots as the train has them: towards its front, and towards its rear.)
             ends.Add(facing > 0 ? (frontPivot, rearPivot) : (rearPivot, frontPivot));
         }
@@ -86,6 +90,11 @@ public static class TrainPoses
 
     /// The lead engine's lamps as its controls light them, on its model's own ends: its headlight at the train's front and at its rear
     /// (the other way round on an engine turned round), and its ditch lights, lit only facing the train's front.
+    /// An engine's diesel: revved by its throttle's notch (by its dynamic brake, which drives its grids' blowers, while that's on), its load
+    /// what its traction's built up to.
+    private static VehicleEngine EngineOf(TrainControls c, TrainCar car) =>
+        new(c.Dynamic > 0.0 ? (float)(0.25 + 0.5 * c.Dynamic) : c.Notch / (float)TrainControls.Notches, (float)car.Load);
+
     private static VehicleLights LightsOf(TrainControls c, int facing)
     {
         static float Level(Headlight h) => h switch { Headlight.Bright => 1f, Headlight.Dim => VehicleMeshes.Dim, _ => 0f };

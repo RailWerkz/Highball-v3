@@ -128,6 +128,24 @@ public sealed partial class EditorScreen
                 (s.CloudQuality, _settingsChanged) = (k, true);
         }
 
+        ImGui.TextColored(TextDim.Float4, "Volumetric heat blur");
+        for (var k = 0; k < cloudLevels.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{cloudLevels[k]}##settingsheatblur", s.HeatBlurQuality == k, cloudCell, Accent) && s.HeatBlurQuality != k)
+                (s.HeatBlurQuality, _settingsChanged) = (k, true);
+        }
+
+        ImGui.TextColored(TextDim.Float4, "Volumetric exhaust smoke");
+        for (var k = 0; k < cloudLevels.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{cloudLevels[k]}##settingssmoke", s.SmokeQuality == k, cloudCell, Accent) && s.SmokeQuality != k)
+                (s.SmokeQuality, _settingsChanged) = (k, true);
+        }
+
         var scale = s.RenderScale;
         Slider("##settingsscale", "Render resolution", ref scale, Screens.SettingsScreen.MinRenderScale, 1f, width, "", true, v => $"{v * 100f:0}%");
         scale = MathF.Round(scale * 20f) / 20f;

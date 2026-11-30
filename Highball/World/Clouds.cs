@@ -172,6 +172,9 @@ public sealed unsafe class Clouds : IDisposable
     /// The clouds' shadow on the ground (r: how much light gets through), and where it lies: xy its middle relative to the camera, z
     /// one over its width, w 1 (shadows.glsl's clouds).
     public StorageImage ShadowMap { get; }
+
+    /// The noise the clouds are carved from (red billows; green the same, finer; blue smooth), which the exhaust's carved from too.
+    public StorageImage Noise => _noise;
     public float4 ShadowArea { get; private set; }
 
     /// The picture's: what was marched this frame, and the settled history (two, last frame's read and this frame's written).

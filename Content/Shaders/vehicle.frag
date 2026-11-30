@@ -48,7 +48,9 @@ void main()
 {
     // (The maps read before anything's discarded, so their mips are taken in uniform control flow.)
     vec4 texel = texture(albedoMap, vUv);
-    vec3 bump = texture(normalMap, vUv).xyz * 2.0 - 1.0;
+    // (Its normal map's x and y; z made up from them, as a compressed one keeps only those.)
+    vec2 tilt = texture(normalMap, vUv).xy * 2.0 - 1.0;
+    vec3 bump = vec3(tilt, sqrt(max(1.0 - dot(tilt, tilt), 0.0)));
     vec3 arm = texture(aoRoughMetalMap, vUv).rgb;
     float dist = length(vRelative);
     vec3 view = vRelative / max(dist, 1e-3);

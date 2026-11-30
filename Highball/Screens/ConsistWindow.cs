@@ -10,8 +10,8 @@ namespace Highball.Screens;
 /// F2 in a game: making up a train. Two panes: the vehicles there are (VehicleLibrary) on the left, the train being made up on the
 /// right, front first; between them what's done to them: Add puts the vehicle picked on the train's end, Remove takes the car picked
 /// off it, Copy puts another like it behind it, Load loads or empties it, Flip turns it round, Livery paints it the next of its
-/// liveries. Place puts the train on the track at the middle of the view (as the game screen finds it), facing the way the camera
-/// looks; what came of that shown under it.
+/// liveries. Place waits for a click on the track, which the game screen puts the train on (its front facing the camera); pressed
+/// again, it stops waiting. What came of the last click shown beside it.
 public sealed class ConsistWindow
 {
     public bool Shown { get; private set; }
@@ -19,11 +19,11 @@ public sealed class ConsistWindow
     /// The train being made up, front first.
     public List<TrainCar> Cars { get; } = [];
 
-    /// What came of the last Place, if it didn't (shown under the button).
+    /// What came of the last click on the track, if the train couldn't be put there (shown beside the button).
     public string? Refused { get; set; }
 
-    /// Asked to put the train on the track.
-    public Action? Place { get; set; }
+    /// Waiting for a click on the track to put the train there (until it's put on, or Place is pressed again).
+    public bool Placing { get; set; }
 
     private int _vehicle, _car = -1;
 
@@ -134,9 +134,10 @@ public sealed class ConsistWindow
             var length = Cars.Sum(c => c.Def.Length);
             var mass = Cars.Sum(c => c.Mass);
             ImGui.TextColored(TextDim.Float4, Cars.Count == 0 ? "" : string.Create(CultureInfo.InvariantCulture, $"{Cars.Count} vehicles · {Units.Length(length)} · {Mass(mass)}"));
+            Placing &= Cars.Count > 0;
             ImGui.BeginDisabled(Cars.Count == 0);
-            if (ImGui.Button("Place at the view", new float2(S(200f), 0f)))
-                Place?.Invoke();
+            if (Segment(Placing ? "Cancel placing" : "Place on the track", Placing, new float2(S(200f), 0f), Accent))
+                (Placing, Refused) = (!Placing, null);
             ImGui.EndDisabled();
             if (Refused is { } why)
             {

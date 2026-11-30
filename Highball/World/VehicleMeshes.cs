@@ -1,5 +1,7 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Brutal.VulkanApi;
+using Highball.Sim;
 using RailWerkz.Core.Logging;
 using RailWerkz.Vulkan;
 
@@ -14,8 +16,13 @@ public readonly record struct PartPose((double X, double Y, double Z) At, Quater
 /// each truck's axles have turned (radians), and how much further its weight presses a shared truck's springs than as modelled (metres:
 /// its bolster and its springs' tops ride down by it; its body's put down by it already).
 /// Key: which vehicle it is, the same from frame to frame (where its parts were last frame are kept by it, for temporal anti-aliasing).
+/// Engine: a locomotive's diesel, as its exhaust takes it (none for a car).
 public sealed record VehiclePose(long Key, string Model, string[] Hide, string? Trucks, string Coupler, PartPose Body, PartPose FrontTruck, PartPose RearTruck,
-    double FrontSpin, double RearSpin, PartPose FrontCoupler, PartPose RearCoupler, double Sag, VehicleLights Lights = default);
+    double FrontSpin, double RearSpin, PartPose FrontCoupler, PartPose RearCoupler, double Sag, VehicleLights Lights = default, VehicleEngine? Engine = null);
+
+/// A locomotive's diesel as its exhaust shows it: how fast it's turning (0 idle to 1, notch 8), and how much of the load it's been asked
+/// for it's carrying (0 to 1: its traction's built up so far).
+public readonly record struct VehicleEngine(float Revs, float Load);
 
 /// What's pushed for a vehicle part as it's drawn: where its origin is from the camera (w how much of its height it keeps), its turn,
 /// its lenses' glow (VehicleMeshes.Glow), and where its origin was last frame from where it is now and how it was turned then (for
@@ -32,11 +39,13 @@ public readonly record struct VehicleLights(float Front, float Rear, bool Ditch)
 /// The rail vehicles drawn: each vehicle's parts (its body, its two trucks, a shared truck's frame and axles, its couplers), each a mesh
 /// for each of its materials about its own origin, put and turned where it is this frame (vehicle.vert), lit with its material's maps
 /// (vehicle.frag: colour, normal, occlusion, roughness and metalness), and into the sun's shadows with what moves; its glass drawn after
-/// everything else, seen through (vehicle_glass.frag; it casts no shadow). A material's maps are its texture set's (Textures/<its
+/// everything else, seen through (vehicle_glass.frag; it casts shadow as the rest does). A material's maps are its texture set's (Textures/<its
 /// colour image's name>/<size>/, beside its model's LOD0: Tools/Vehicles/texture_sets.py), at the Vehicle textures size (or the
-/// biggest it has under it); with none, its model's own colour, and its roughness and metalness as its material says, flat. A model's
-/// read the first time it's wanted, in the background (its files read and its maps decoded), its meshes and textures made once it's in;
-/// till then it's not drawn. All read again at another size when the setting's changed.
+/// biggest it has under it), block-compressed (and kept so: ModelTextures.Compressed); with none, its model's own colour, and its
+/// roughness and metalness as its material says, flat. A model's read the first time it's wanted, in the background (its files read,
+/// its maps compressed or read from where they're kept), then made a piece at a time, no more uploaded in a frame than UploadBudget;
+/// a train's drawn once every model of every one of its vehicles is made, so it comes in whole. All read again at another size when
+/// the setting's changed.
 public sealed class VehicleMeshes : IDisposable
 {
     /// How far from the camera they're drawn (metres).
@@ -49,18 +58,23 @@ public sealed class VehicleMeshes : IDisposable
     private enum LampKind { Headlight, Ditch }
 
     /// A model read: each part's pieces, by name, where each part's origin is in the whole model, how tall its springs stand (a shared
-    /// truck's: over their node, at their foot), and its lamps (its nodes named for them: where each is, and whether it's at its front).
+    /// truck's: over their node, at their foot), its lamps (its nodes named for them: where each is, and whether it's at its front), and
+    /// its exhaust stacks' mouths (its nodes named Exhaust).
     private sealed class Kit
     {
         public readonly Dictionary<string, List<Piece>> Parts = [];
         public Dictionary<string, float3> Origins = [];
         public float SpringHeight;
         public List<(LampKind Kind, float3 At)> Lamps = [];
+        public List<float3> Stacks = [];
     }
 
-    /// A material's maps decoded: its colour (its alpha its holes, or a glass's opacity), its normal map, and its occlusion, roughness and
+    /// A material's maps read: its colour (its alpha its holes, or a glass's opacity), its normal map, and its occlusion, roughness and
     /// metalness; whether it's glass, and whether it's a lamp's lens (a material named for its light).
-    private sealed record Maps(ModelTextures.Pixels Albedo, ModelTextures.Pixels Normal, ModelTextures.Pixels AoRoughMetal, bool Glass, bool Lens);
+    private sealed record Maps(ModelTextures.Map Albedo, ModelTextures.Map Normal, ModelTextures.Map AoRoughMetal, bool Glass, bool Lens);
+
+    /// The most bytes of meshes and maps a frame uploads of the models being made (at least a piece a frame).
+    private const int UploadBudget = 96 << 20;
 
     /// A loco's lamps (Lamps): a headlight's light a metre off (as the sun's is measured: some 200,000 candela, a sealed beam's), its
     /// colour, how far it's drawn, and its beam (where it starts to fade and where it ends, degrees off its axis); a ditch light's; how much
@@ -76,6 +90,14 @@ public sealed class VehicleMeshes : IDisposable
 
     private readonly Dictionary<string, Kit?> _kits = [];
     private readonly Dictionary<string, Task<Read?>> _reading = [];
+
+    /// The model being made (its key, its kit so far, and its pieces left to make), and those made last frame: drawn from this frame on,
+    /// as what they upload goes up at the top of the frame after they're made (none where a model wouldn't read).
+    private (string Key, Kit Kit, IEnumerator<int> Pieces)? _making;
+    private readonly Dictionary<string, Kit?> _made = [];
+
+    /// The trains (VehiclePose.Key over TrainPoses.KeysPerTrain) with a model not made yet: none of their vehicles is drawn.
+    private readonly HashSet<long> _waiting = [];
     private readonly List<Texture2D> _images = [];
     private readonly List<TextureBinding> _bindings = [];
     private List<VehiclePose> _poses = [];
@@ -90,8 +112,11 @@ public sealed class VehicleMeshes : IDisposable
     private static readonly string[] BodyParts = ["Body", "Truck_Front", "Truck_Rear"], TruckParts = ["Frame", "Bolster", "Springs", "Axle_0", "Axle_1"],
         Axles = ["Axle_0", "Axle_1"];
 
-    /// What of a vehicle's model is read: its body and trucks, and its lamps' nodes (any whose name says Headlight or DitchLight).
-    private static bool BodyOrLamp(string name) => BodyParts.Contains(name) || LampOf(name) is not null;
+    /// What of a vehicle's model is read: its body and trucks, its lamps' nodes (any whose name says Headlight or DitchLight), and its
+    /// exhaust stacks' (Exhaust).
+    private static bool BodyOrLamp(string name) => BodyParts.Contains(name) || LampOf(name) is not null || IsStack(name);
+
+    private static bool IsStack(string node) => node.Contains("Exhaust", StringComparison.OrdinalIgnoreCase);
 
     private static LampKind? LampOf(string node) =>
         node.Contains("DitchLight", StringComparison.OrdinalIgnoreCase) ? LampKind.Ditch
@@ -100,8 +125,9 @@ public sealed class VehicleMeshes : IDisposable
     /// The vehicles to draw this frame.
     public void Set(List<VehiclePose> poses) => _poses = poses;
 
-    /// The models read in the background made ready to draw (once a frame, before they're drawn): those read at another size than the
-    /// setting's now let go, and all read again at it.
+    /// The models read in the background made ready to draw (once a frame, before they're drawn, the vehicles to draw set): those read
+    /// at another size than the setting's now let go, and all read again at it; those made last frame put in; then pieces of those read
+    /// made, up to UploadBudget; then which trains wait for a model.
     public void Update()
     {
         (_before, _now) = (_now, _before);
@@ -112,28 +138,77 @@ public sealed class VehicleMeshes : IDisposable
             _size = size;
         }
 
-        foreach (var (key, task) in _reading.Where(r => r.Value.IsCompleted).ToList())
+        foreach (var (key, kit) in _made)
+            _kits[key] = kit;
+        _made.Clear();
+
+        for (var budget = UploadBudget; budget > 0;)
         {
+            if (_making is not { } making)
+            {
+                if (NextRead() is not var (key, read))
+                    break;
+                if (read is null)
+                {
+                    _made[key] = null;
+                    continue;
+                }
+
+                var kit = Begin(read);
+                _making = making = (key, kit, Build(read, key, kit).GetEnumerator());
+            }
+
+            if (making.Pieces.MoveNext())
+                budget -= making.Pieces.Current;
+            else
+            {
+                _made[making.Key] = making.Kit;
+                _making = null;
+            }
+        }
+
+        // (Every model of a train asked for at once, so it comes in whole.)
+        _waiting.Clear();
+        foreach (var pose in _poses)
+            if (!Done(pose.Model, BodyOrLamp, pose.Hide) | (pose.Trucks is { } trucks && !Done(trucks, TruckParts.Contains, [])) | !Done(pose.Coupler, _ => false, [], whole: true))
+                _waiting.Add(pose.Key / TrainPoses.KeysPerTrain);
+    }
+
+    /// A model read in the background that's come back (and its key; none where it wouldn't read), those read at another size let go.
+    private (string Key, Read? Read)? NextRead()
+    {
+        foreach (var (key, task) in _reading)
+        {
+            if (!task.IsCompleted)
+                continue;
             _reading.Remove(key);
             if (key.EndsWith(SizeKey, StringComparison.Ordinal))
-                _kits[key] = task.IsCompletedSuccessfully && task.Result is { } read ? Make(read, key) : null;
+                return (key, task.IsCompletedSuccessfully ? task.Result : null);
         }
+
+        return null;
     }
 
     private string SizeKey => "|" + _size.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-    /// A model's kit by its key (its file, the materials left out, and the size its maps are read at), asked for the first time it's
-    /// wanted.
+    /// A model's key: its file, the materials left out, and the size its maps are read at.
+    private string KeyOf(string path, string[] hide) => path + "|" + string.Join(',', hide) + SizeKey;
+
+    /// A model's kit, asked for the first time it's wanted (none till it's made, or if it wouldn't read).
     private Kit? KitOf(string path, Func<string, bool> names, string[] hide, bool whole = false)
     {
-        var key = path + "|" + string.Join(',', hide) + SizeKey;
+        var key = KeyOf(path, hide);
         if (_kits.TryGetValue(key, out var kit))
             return kit;
         var size = _size;
-        if (!_reading.ContainsKey(key))
+        if (!_reading.ContainsKey(key) && !_made.ContainsKey(key) && _making?.Key != key)
             _reading[key] = Task.Run(() => ReadModel(path, names, hide, whole, size));
         return null;
     }
+
+    /// Whether a model's done with: made, or found not to read (asked for, if it hasn't been).
+    private bool Done(string path, Func<string, bool> names, string[] hide, bool whole = false) =>
+        KitOf(path, names, hide, whole) is not null || _kits.ContainsKey(KeyOf(path, hide));
 
     private static Read? ReadModel(string path, Func<string, bool> names, string[] hide, bool whole, int size)
     {
@@ -145,77 +220,108 @@ public sealed class VehicleMeshes : IDisposable
                 .Select(l => (l.Shape, MapsOf(path, l.Look, size))).ToList());
             return new Read(parts, origins);
         }
-        catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
+        catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or System.Text.Json.JsonException or KeyNotFoundException
+            or IndexOutOfRangeException or UnauthorizedAccessException)
         {
             Log.Warn($"Vehicles: {path}: {e.Message}");
             return null;
         }
     }
 
-    /// A material's maps: its texture set's (Textures/<its colour image's name, less _Colour>/<size>/, beside the model's folder), at the
-    /// size given or the biggest it has under it (else its smallest), its Opacity map its colour's alpha; with none, its model's own
-    /// colour, a flat normal map, and its roughness and metalness as its material says. A glass's colour's alpha its material's.
+    /// A material's maps: its texture set's (Textures/<its colour image's name, less _Colour>/<size>/, beside the model's folder, or
+    /// Textures/<size>/ for a model with just the one), at the size given or the biggest it has under it (else its smallest),
+    /// compressed, but a colour with an Opacity map (its alpha) or a glass's (its alpha its material's), kept whole so its alpha's kept;
+    /// a map the set hasn't, flat; with no set, its model's own colour, a flat normal map, and its roughness and metalness as its
+    /// material says.
     private static Maps MapsOf(string model, ModelFile.Look look, int size)
     {
         var name = look.ImageName is { } image && image.EndsWith("_Colour", StringComparison.Ordinal) ? image[..^"_Colour".Length] : look.ImageName;
-        var set = name is null ? null : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(model)!, "..", "Textures", name));
-        var sizes = set is not null && Directory.Exists(set)
-            ? GroundTextures.Sizes.Where(s => File.Exists(Path.Combine(set, GroundTextures.SizeName(s), $"{name}_Albedo.png"))).ToList()
-            : [];
+        // (Its set's own folder under Textures; or, a model with one set (the coupler's), Textures itself.)
+        var textures = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(model)!, "..", "Textures"));
+        List<int> SizesIn(string folder) => GroundTextures.Sizes.Where(s => File.Exists(Path.Combine(folder, GroundTextures.SizeName(s), $"{name}_Albedo.png"))).ToList();
+        string? set = null;
+        List<int> sizes = [];
+        foreach (var folder in name is null ? [] : new[] { Path.Combine(textures, name), textures })
+            if (Directory.Exists(folder) && SizesIn(folder) is { Count: > 0 } found)
+            {
+                (set, sizes) = (folder, found);
+                break;
+            }
+
         Maps maps;
         if (sizes.Count > 0)
         {
             var folder = Path.Combine(set!, GroundTextures.SizeName(sizes.Where(s => s <= size).DefaultIfEmpty(sizes.Min()).Max()));
-            var albedo = ModelTextures.Decode(Path.Combine(folder, $"{name}_Albedo.png"));
-            var opacity = Path.Combine(folder, $"{name}_Opacity.png");
-            if (File.Exists(opacity) && ModelTextures.Decode(opacity) is { } holes && holes.Width == albedo.Width && holes.Height == albedo.Height)
-                for (var k = 0; k < albedo.Rgba.Length; k += 4)
-                    albedo.Rgba[k + 3] = holes.Rgba[k];
-            maps = new Maps(albedo, ModelTextures.Decode(Path.Combine(folder, $"{name}_Normal.png")),
-                ModelTextures.Decode(Path.Combine(folder, $"{name}_AoRoughMetal.png")), look.Blend, IsLens(look));
+            var (colour, opacity) = (Path.Combine(folder, $"{name}_Albedo.png"), Path.Combine(folder, $"{name}_Opacity.png"));
+            ModelTextures.Map albedo;
+            if (File.Exists(opacity) || look.Blend)
+            {
+                var whole = ModelTextures.Decode(colour);
+                if (File.Exists(opacity) && ModelTextures.Decode(opacity) is { } holes && holes.Width == whole.Width && holes.Height == whole.Height)
+                    for (var k = 0; k < whole.Rgba.Length; k += 4)
+                        whole.Rgba[k + 3] = holes.Rgba[k];
+                albedo = Faded(whole, look);
+            }
+            else
+                albedo = ModelTextures.Compressed(colour, BlockCompress.Kind.Color);
+
+            var (normal, arm) = (Path.Combine(folder, $"{name}_Normal.png"), Path.Combine(folder, $"{name}_AoRoughMetal.png"));
+            maps = new Maps(albedo, File.Exists(normal) ? ModelTextures.Compressed(normal, BlockCompress.Kind.Normal) : ModelTextures.Solid(0.5f, 0.5f, 1f),
+                File.Exists(arm) ? ModelTextures.Compressed(arm, BlockCompress.Kind.Data) : ModelTextures.Solid(1f, look.Roughness, look.Metallic), look.Blend, IsLens(look));
         }
         else
-            maps = new Maps(ModelTextures.Decode(look, Path.GetFileNameWithoutExtension(model)), ModelTextures.Solid(0.5f, 0.5f, 1f),
+            maps = new Maps(Faded(ModelTextures.Decode(look, Path.GetFileNameWithoutExtension(model)), look), ModelTextures.Solid(0.5f, 0.5f, 1f),
                 ModelTextures.Solid(1f, look.Roughness, look.Metallic), look.Blend, IsLens(look));
 
-        if (look.Blend)
-            for (var k = 3; k < maps.Albedo.Rgba.Length; k += 4)
-                maps.Albedo.Rgba[k] = (byte)Math.Clamp((int)MathF.Round(maps.Albedo.Rgba[k] * look.Colour.W), 0, 255);
         return maps;
     }
 
-    /// Whether a material's a lamp's lens or reflector: its name ends with Light (the AC4400CW's Light and M-Light), its glass apart.
-    private static bool IsLens(ModelFile.Look look) => !look.Blend && look.Name.EndsWith("Light", StringComparison.OrdinalIgnoreCase);
-
-    private Kit Make(Read read, string key)
+    /// A colour's pixels, a glass's alpha taken down by its material's.
+    private static ModelTextures.Pixels Faded(ModelTextures.Pixels albedo, ModelFile.Look look)
     {
-        var kit = new Kit
-        {
-            Origins = read.Origins,
-            SpringHeight = read.Parts.TryGetValue("Springs", out var springs) ? springs.SelectMany(l => l.Shape.Positions).Select(p => p.Y).DefaultIfEmpty().Max() : 0f,
-            Lamps = [.. read.Origins.Where(o => LampOf(o.Key) is not null).Select(o => (LampOf(o.Key)!.Value, o.Value))],
-        };
+        if (look.Blend)
+            for (var k = 3; k < albedo.Rgba.Length; k += 4)
+                albedo.Rgba[k] = (byte)Math.Clamp((int)MathF.Round(albedo.Rgba[k] * look.Colour.W), 0, 255);
+        return albedo;
+    }
+
+    /// Whether a material's a lamp's lens: its name ends with _Light (the AC4400CW's AC44_Light; not its AC44_M-Light, the black housing
+    /// round it), its glass apart.
+    private static bool IsLens(ModelFile.Look look) => !look.Blend && look.Name.EndsWith("_Light", StringComparison.OrdinalIgnoreCase);
+
+    /// A model read's kit, its parts still to make (Build): where its parts' origins are, how tall its springs stand, and its lamps.
+    private static Kit Begin(Read read) => new()
+    {
+        Origins = read.Origins,
+        SpringHeight = read.Parts.TryGetValue("Springs", out var springs) ? springs.SelectMany(l => l.Shape.Positions).Select(p => p.Y).DefaultIfEmpty().Max() : 0f,
+        // (Its lamps' and stacks' places from its body's origin, as its body's drawn about it.)
+        Lamps = [.. read.Origins.Where(o => LampOf(o.Key) is not null).Select(o => (LampOf(o.Key)!.Value, o.Value - read.Origins.GetValueOrDefault("Body")))],
+        Stacks = [.. read.Origins.Where(o => IsStack(o.Key)).Select(o => o.Value - read.Origins.GetValueOrDefault("Body"))],
+    };
+
+    /// A model read's pieces made into its kit one at a time (each its mesh and its maps, uploaded at the top of the next frame), giving
+    /// how many bytes each uploads.
+    private IEnumerable<int> Build(Read read, string key, Kit kit)
+    {
         var name = Path.GetFileNameWithoutExtension(key.Split('|')[0]);
         foreach (var (part, looks) in read.Parts)
         {
-            var pieces = new List<Piece>();
+            var pieces = kit.Parts[part] = [];
             foreach (var (shape, maps) in looks)
             {
                 var vertices = new TrackVertex[shape.Positions.Length];
                 for (var k = 0; k < vertices.Length; k++)
                     vertices[k] = new TrackVertex(shape.Positions[k], shape.Normals[k], shape.Uvs[k], default);
-                Texture2D[] images = [ModelTextures.Make(maps.Albedo, name), ModelTextures.Make(maps.Normal, name, colour: false),
-                    ModelTextures.Make(maps.AoRoughMetal, name, colour: false)];
+                Texture2D[] images = [ModelTextures.Make(maps.Albedo, name, later: true), ModelTextures.Make(maps.Normal, name, colour: false, later: true),
+                    ModelTextures.Make(maps.AoRoughMetal, name, colour: false, later: true)];
                 var binding = new TextureBinding(images);
                 _images.AddRange(images);
                 _bindings.Add(binding);
                 pieces.Add(new Piece(binding, Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, shape.Indices, later: true), maps.Glass, maps.Lens));
+                yield return maps.Albedo.Bytes + maps.Normal.Bytes + maps.AoRoughMetal.Bytes + vertices.Length * Marshal.SizeOf<TrackVertex>()
+                    + shape.Indices.Length * sizeof(uint);
             }
-
-            kit.Parts[part] = pieces;
         }
-
-        return kit;
     }
 
     /// Each part of each vehicle that's drawn (near enough, and as sees says), with where its origin is from the camera (and, its w,
@@ -229,6 +335,8 @@ public sealed class VehicleMeshes : IDisposable
 
         foreach (var pose in _poses)
         {
+            if (_waiting.Contains(pose.Key / TrainPoses.KeysPerTrain))
+                continue;
             var part = 0;
             var centre = Offset(pose.Body.At);
             if (MathF.Sqrt(centre.X * centre.X + centre.Z * centre.Z) > DrawReach || !sees(centre + new float3(0f, 2f, 0f), 18f))
@@ -325,7 +433,7 @@ public sealed class VehicleMeshes : IDisposable
         static float Cosine(float degrees) => MathF.Cos(degrees * MathF.PI / 180f);
         foreach (var pose in _poses)
         {
-            if (!pose.Lights.Any || !_kits.TryGetValue(pose.Model + "|" + string.Join(',', pose.Hide) + SizeKey, out var kit) || kit is null)
+            if (!pose.Lights.Any || _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain) || !_kits.TryGetValue(KeyOf(pose.Model, pose.Hide), out var kit) || kit is null)
                 continue;
             foreach (var (kind, at) in kit.Lamps)
             {
@@ -348,35 +456,63 @@ public sealed class VehicleMeshes : IDisposable
         }
     }
 
+    /// Every exhaust stack of the engines drawn (their models made): where its mouth is (the route's metres), and its engine.
+    public IEnumerable<ExhaustStack> Stacks()
+    {
+        foreach (var pose in _poses)
+        {
+            if (pose.Engine is not { } engine || _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain)
+                || !_kits.TryGetValue(KeyOf(pose.Model, pose.Hide), out var kit) || kit is null)
+                continue;
+            var turn = pose.Body.Turn;
+            var along = Vector3.Transform(Vector3.UnitZ, turn);
+            var across = Vector3.Transform(Vector3.UnitX, turn);
+            for (var k = 0; k < kit.Stacks.Count; k++)
+            {
+                var at = Vector3.Transform(new Vector3(kit.Stacks[k].X, kit.Stacks[k].Y, kit.Stacks[k].Z), turn);
+                yield return new ExhaustStack(pose.Key * StacksPerVehicle + k, (pose.Body.At.X + at.X, pose.Body.At.Y + at.Y, pose.Body.At.Z + at.Z),
+                    new float3(along.X, along.Y, along.Z), new float3(across.X, across.Y, across.Z), engine);
+            }
+        }
+    }
+
+    /// A stack's key: its vehicle's times this, plus its place among the vehicle's stacks.
+    private const long StacksPerVehicle = 8;
+
     /// Whether any's near enough to draw, and where test says (a shadow's cascade: SunShadows.VehiclesIn).
     public bool AnyIn(Tile origin, double cx, double cy, double cz, Func<float3, float, bool> test) => _poses.Any(pose =>
     {
+        if (_waiting.Contains(pose.Key / TrainPoses.KeysPerTrain))
+            return false;
         var centre = new float3((float)(pose.Body.At.X - origin.I * Tiles.Size - cx), (float)(pose.Body.At.Y - cy), (float)(pose.Body.At.Z + origin.J * Tiles.Size - cz));
         return MathF.Sqrt(centre.X * centre.X + centre.Z * centre.Z) <= DrawReach && test(centre + new float3(0f, 2f, 0f), 18f);
     });
 
-    /// Draws them (but their glass) into the sun's shadows, those that could shade the cascade (with their casters' pipeline bound).
+    /// Draws them into the sun's shadows, those that could shade the cascade (with their casters' pipeline bound): their glass too, as
+    /// a cab's windows and the dark cab behind them stop most of the sun (left out, the sun shone through a hollow cab wherever its
+    /// windows lined up with it, patches of light on the ground in its shadow at some angles and not others).
     public void DrawCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float4, Quaternion> push)
     {
         foreach (var (pieces, offset, turn, _, _) in Placed(origin, cx, cy, cz, inCascade))
         {
             push(offset, turn);
             foreach (var piece in pieces)
-                if (!piece.Glass)
-                    piece.Mesh.Draw(cmd);
+                piece.Mesh.Draw(cmd);
         }
     }
 
     /// Every kit let go (and what's being read with them).
     private void Unload()
     {
-        foreach (var kit in _kits.Values.OfType<Kit>())
+        foreach (var kit in _kits.Values.Concat(_made.Values).Append(_making?.Kit).OfType<Kit>())
             foreach (var piece in kit.Parts.Values.SelectMany(p => p))
                 piece.Mesh.Dispose();
         foreach (var binding in _bindings)
             binding.Dispose();
         foreach (var image in _images)
             image.Dispose();
+        _making = null;
+        _made.Clear();
         _kits.Clear();
         _bindings.Clear();
         _images.Clear();

@@ -18,7 +18,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 2;
+    public const int Version = 3;
 
     public const int DefaultPort = 27960;
 
@@ -91,8 +91,9 @@ public static class Protocol
 
     /// The host's snapshot: every turnout a train or a player has thrown (its junction, its route), then every train: its id, the legs
     /// under it (each its segment, the tile it's filed in and the way it's run), how far along the first its rear is and the last its
-    /// front, its speed, its engines' pull and dynamic braking, its lights, how many cars it has, each coupling's slack, and each car's
-    /// roll and handbrake, and the lead's brake pipe and cylinder (what the driving HUD shows).
+    /// front, its speed, its engines' pull and dynamic braking, its lights, its throttle's notch and dynamic brake (what its engines' exhaust
+    /// shows), how many cars it has, each coupling's slack, and each car's roll, handbrake and load (an engine's), and the lead's brake pipe
+    /// and cylinder (what the driving HUD shows).
     public static void WriteSnapshot(MessageWriter w, Simulation simulation)
     {
         w.Begin(Message.Snapshot);
@@ -108,11 +109,12 @@ public static class Protocol
                 w.I32(leg.Segment.Id).I32(leg.Segment.Tile.I).I32(leg.Segment.Tile.J).Bool(leg.Forward);
             w.F64(train.Path.Rear).F64(train.Path.Front).F32((float)train.Speed).F32((float)train.Traction).F32((float)train.Dynamic);
             w.U8((byte)train.Controls.Front).U8((byte)train.Controls.Rear).Bool(train.Controls.Ditch);
+            w.U8((byte)train.Controls.Notch).F32((float)train.Controls.Dynamic);
             w.I32(train.Cars.Count);
             foreach (var x in train.Extension)
                 w.F32((float)x);
             foreach (var car in train.Cars)
-                w.F64(car.Rolled).Bool(car.Handbrake);
+                w.F64(car.Rolled).Bool(car.Handbrake).U8((byte)Math.Round(Math.Clamp(car.Load, 0.0, 1.0) * 255.0));
             w.F32((float)train.Cars[0].BrakePipe).F32((float)train.Cars[0].Cylinder);
         }
     }
@@ -153,6 +155,7 @@ public static class Protocol
 
             var (rear, front, speed, traction, dynamic) = (r.F64(), r.F64(), r.F32(), r.F32(), r.F32());
             var (frontLight, rearLight, ditch) = ((Headlight)r.U8(), (Headlight)r.U8(), r.Bool());
+            var (notch, dynamicSet) = (Math.Clamp((int)r.U8(), 0, TrainControls.Notches), Math.Clamp(r.F32(), 0f, 1f));
             var train = simulation.Trains.FirstOrDefault(t => t.Id == id);
             if (train is null && whole && legs.Count > 0 && pending.Remove(id, out var made))
             {
@@ -166,9 +169,9 @@ public static class Protocol
             var extensions = new double[Math.Max(cars - 1, 0)];
             for (var c = 0; c < extensions.Length; c++)
                 extensions[c] = r.F32();
-            var rolls = new (double Rolled, bool Handbrake)[cars];
+            var rolls = new (double Rolled, bool Handbrake, double Load)[cars];
             for (var c = 0; c < cars; c++)
-                rolls[c] = (r.F64(), r.Bool());
+                rolls[c] = (r.F64(), r.Bool(), r.U8() / 255.0);
             var (pipe, cylinder) = (r.F32(), r.F32());
             if (train is null || train.Cars.Count != cars)
                 continue;
@@ -176,9 +179,10 @@ public static class Protocol
                 train.Path = TrackPath.Of(railway, legs, rear, front);
             (train.Speed, train.Traction, train.Dynamic, train.LastMoved) = (speed, traction, dynamic, speed * Simulation.SnapshotEvery);
             (train.Controls.Front, train.Controls.Rear, train.Controls.Ditch) = (frontLight, rearLight, ditch);
+            (train.Controls.Notch, train.Controls.Dynamic) = (notch, dynamicSet);
             extensions.CopyTo(train.Extension, 0);
             for (var c = 0; c < rolls.Length; c++)
-                (train.Cars[c].Rolled, train.Cars[c].Handbrake) = rolls[c];
+                (train.Cars[c].Rolled, train.Cars[c].Handbrake, train.Cars[c].Load) = rolls[c];
             (train.Cars[0].BrakePipe, train.Cars[0].Cylinder) = (pipe, cylinder);
         }
 

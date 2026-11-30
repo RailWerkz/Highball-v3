@@ -130,7 +130,8 @@ public sealed class GroundTextures : IDisposable
     }
 
     /// One map's compressed mip chain: read from its cache file when that was made from this PNG (its length and time) by this
-    /// compressor; otherwise compressed and written there. (The track's textures are kept the same way.)
+    /// compressor; otherwise compressed and written there. size: how big a side it has to be (0: any size). (The track's textures and
+    /// the vehicles' are kept the same way.)
     internal static (byte[] Data, (int Offset, int Width, int Height)[] Levels) Cached(string source, string cache, int size, BlockCompress.Kind kind)
     {
         var info = new FileInfo(source);
@@ -158,14 +159,16 @@ public sealed class GroundTextures : IDisposable
         }
 
         byte[] pixels;
+        int imageWidth, imageHeight;
         using (var image = Stb.Load(source, 4))
         {
-            if (image.Width != size || image.Height != size)
+            if (size != 0 && (image.Width != size || image.Height != size))
                 throw new InvalidDataException($"{source} is {image.Width} x {image.Height}, not {size} x {size}");
+            (imageWidth, imageHeight) = (image.Width, image.Height);
             pixels = MemoryMarshal.AsBytes(image.AsSpan<byte4>()).ToArray();
         }
 
-        var made = BlockCompress.Chain(pixels, size, kind);
+        var made = BlockCompress.Chain(pixels, imageWidth, imageHeight, kind);
         Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
         var part = cache + ".part";
         using (var w = new BinaryWriter(File.Create(part)))

@@ -169,6 +169,20 @@ public static class ModelFile
                 }
         }
 
+        // (Down from a group's node, where each node under it that's wanted is (a lamp's, a stack's: their places alone, as what's
+        // under a group is drawn with it).)
+        void Places(int index, Matrix4x4 above)
+        {
+            var node = nodes[index];
+            var name = node.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+            var world = LocalOf(node) * above;
+            if (groupOf(name) is { } wanted)
+                origins![wanted] = new float3(world.Translation.X, world.Translation.Y, world.Translation.Z);
+            if (node.TryGetProperty("children", out var children))
+                foreach (var child in children.EnumerateArray())
+                    Places(child.GetInt32(), world);
+        }
+
         // (Down from the scene's nodes to each group's node, turned and sized as all above it are: there its place is left out, so it's
         // the origin.)
         void Find(int index, Matrix4x4 above)
@@ -179,7 +193,12 @@ public static class ModelFile
             if (groupOf(name) is { } group)
             {
                 if (origins is not null)
+                {
                     origins[group] = new float3(world.Translation.X, world.Translation.Y, world.Translation.Z);
+                    if (node.TryGetProperty("children", out var under))
+                        foreach (var child in under.EnumerateArray())
+                            Places(child.GetInt32(), world);
+                }
                 var basis = world;
                 basis.Translation = Vector3.Zero;
                 var byMaterial = new Dictionary<int, (List<float3>, List<float3>, List<float2>, List<uint>)>();

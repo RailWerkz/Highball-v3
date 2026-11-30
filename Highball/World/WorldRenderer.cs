@@ -2,6 +2,7 @@
 using Brutal;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
+using RailWerkz.Core.Time;
 using RailWerkz.Vulkan;
 
 namespace Highball.World;
@@ -94,6 +95,11 @@ public sealed class WorldRenderer : IDisposable
 
     /// The sky's clouds: their shadow mapped before the world, marched and laid over it after.
     private readonly Clouds _clouds = new();
+
+    /// The engines' exhaust: put out from their stacks as they're drawn, then its smoke and heat marched and laid over the world after
+    /// the clouds.
+    private readonly Exhaust _exhaust = new();
+    private readonly Smoke _smoke = new();
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
     private VkPipeline _plants, _impostors;
@@ -376,6 +382,7 @@ public sealed class WorldRenderer : IDisposable
             Bridges.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         };
         Vehicles.Update();
+        _exhaust.Update(Vehicles.Stacks(), Time.RealDelta);
         _shadows.Vehicles = (shadowCmd, inCascade, push) => Vehicles.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         _shadows.VehiclesIn = inCascade => Vehicles.AnyIn(terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
@@ -388,6 +395,9 @@ public sealed class WorldRenderer : IDisposable
         _lights.Upload(cmd, camera, size, aspect, Sky.RealSunDirection,
             Objects.Lamps(terrain.Source.Origin).Concat(Signals.Lamps(terrain.Source.Origin)).Concat(Vehicles.Lamps(terrain.Source.Origin)));
         GpuTimers.End(cmd, span);
+
+        // (The exhaust's capsules sorted to the screen's tiles and copied up: before the frame's drawing starts.)
+        _smoke.Upload(cmd, camera, aspect, size, terrain.Source.Origin, _exhaust.Segments, Sky);
 
         // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
         span = GpuTimers.Begin(cmd, "Land cover copies");
@@ -597,6 +607,18 @@ public sealed class WorldRenderer : IDisposable
         }
 
         GpuTimers.End(cmd, span);
+
+        // (The exhaust marched against the world's depth, the hot air's bending and the smoke worked out over the picture, then laid on.)
+        if (_smoke.Any)
+        {
+            span = GpuTimers.Begin(cmd, "Exhaust");
+            _smoke.March(cmd, _target, _clouds);
+            _target.BeginBlend(cmd);
+            _smoke.Composite(cmd, size);
+            _target.EndOverlay(cmd);
+            GpuTimers.End(cmd, span);
+        }
+
         span = GpuTimers.Begin(cmd, "Post-processing");
         _motion.Record(cmd);
         _post.Draw(cmd, _target, output, _motion.Image!, camera, aspect, Sky);
@@ -655,6 +677,7 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_plantShadows, _plantShadowLayout);
         _vegetation.Dispose();
         _clouds.Dispose();
+        _smoke.Dispose();
         Track.Dispose();
         Switches.Dispose();
         Objects.Dispose();
