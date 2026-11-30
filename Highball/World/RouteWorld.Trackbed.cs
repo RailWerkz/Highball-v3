@@ -1,6 +1,5 @@
-﻿using Highball.World;
 
-namespace Highball.Editor;
+namespace Highball.World;
 
 /// The ground under the track (World.Trackbed) kept in step with it: worked out again for the tiles any change to the track reaches
 /// (and its undoing and redoing: the tiles round it, and those of the runs whose grade it changes; a grade crossing's road with it), and once a session for every tile of
@@ -11,7 +10,7 @@ namespace Highball.Editor;
 /// again from its ways: gone where they run within GuideCovered of laid track (the trackbed knows how far every metre is from it), and
 /// what's left gone too if it never gets GuideKept from it (running along it, just off it), its roads' guides likewise where laid roads
 /// cover them (RoadGuideCovered, RoadGuideKept); draped on the ground as it is now. Once its full heights are in, a couple of tiles a frame; its Guides.bin written in the background.
-public sealed partial class EditorScreen
+public sealed partial class RouteWorld
 {
     /// The route tiles whose trackbed is to be worked out again; those with track already looked at for one; the batch being worked
     /// out.
@@ -36,19 +35,25 @@ public sealed partial class EditorScreen
     /// never gets RoadGuideKept past it (running along it, just off it).
     private const float RoadGuideCovered = 0.5f, RoadGuideKept = 3f;
 
-    /// The tiles round each tile given (their track's trackbed reaches into the tiles beside them) marked to be worked out again.
-    private void TrackbedDue(IEnumerable<Tile> tiles)
+    /// Each tile given built again, and (editing) the tiles round it (their track's trackbed reaches into the tiles beside them) marked to
+    /// be worked out again.
+    public void TrackbedDue(IEnumerable<Tile> tiles)
     {
         foreach (var tile in tiles)
         {
             _meshDue.Add(tile);
+            if (!Editing)
+                continue;
             for (var dj = -1; dj <= 1; dj++)
                 for (var di = -1; di <= 1; di++)
                     _trackbedDue.Add(new Tile(tile.I + di, tile.J + dj));
         }
     }
 
-    /// Once a frame in 3D: a batch worked out taken in; tiles of track read without a trackbed marked; and, with none being worked out,
+    /// A tile's guides due baked again (its ground's been shaped by hand).
+    public void GuidesDue(Tile tile) => _guidesDue.Add(tile);
+
+    /// Once a frame, editing: a batch worked out taken in; tiles of track read without a trackbed marked; and, with none being worked out,
     /// the tiles due started (the track near each copied now, worked out in the background).
     private void UpdateTrackbed(TerrainSource source)
     {
@@ -70,7 +75,7 @@ public sealed partial class EditorScreen
                 _guidesDue.Add(tile);
         }
 
-        foreach (var (tile, segments) in _network.TileSegments)
+        foreach (var (tile, segments) in Track.TileSegments)
         {
             // (Worked out again once a session, the first time its track's read: what's saved always matches how it's graded now.)
             if (segments.Count > 0 && _trackbedLooked.Add(tile))
@@ -86,7 +91,7 @@ public sealed partial class EditorScreen
         {
             if (!Directory.Exists(TileFiles.FolderOf(tile)))
                 continue;
-            var pieces = _network.SegmentsNear(tile).Where(s => Trackbed.Near(s.Part, tile))
+            var pieces = Track.SegmentsNear(tile).Where(s => Trackbed.Near(s.Part, tile))
                 .Select(s => clipped.TryGetValue(s.Id, out var c) ? c : PieceOf(s)).ToList();
 
             batch.Add((tile, pieces, RoadsNear(source, tile), AreasNear(tile)));
@@ -130,7 +135,7 @@ public sealed partial class EditorScreen
     /// The guides due baked again, a couple of tiles a frame: each once it's held with its full heights in (so they're draped on those).
     private void RebakeGuides(TerrainSource source)
     {
-        if (_guidesDue.Count == 0 || _renderer is not { } renderer)
+        if (_guidesDue.Count == 0 || Renderer is not { } renderer)
             return;
         var q = source.Quads;
         var done = 0;
@@ -155,12 +160,12 @@ public sealed partial class EditorScreen
             if (File.Exists(roadWays))
             {
                 var roadLines = TileFiles.ReadWays(roadWays);
-                var laid = _roadNetwork.SegmentsNear(ToRoute(source, ox + Tiles.Size * 0.5, oz - Tiles.Size * 0.5), Tiles.Size * 0.75 + 60.0);
+                var laid = Roads.SegmentsNear(source.ToRoute(ox + Tiles.Size * 0.5, oz - Tiles.Size * 0.5), Tiles.Size * 0.75 + 60.0);
                 if (laid.Count > 0)
                 {
                     float PastLaid(float x, float z)
                     {
-                        var p = ToRoute(source, ox + x, oz + z);
+                        var p = source.ToRoute(ox + x, oz + z);
                         return (float)laid.Min(r => r.Part.DistanceTo(p) - r.Section.Outer);
                     }
 

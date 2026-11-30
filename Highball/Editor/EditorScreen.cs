@@ -8,7 +8,7 @@ using RailWerkz.Core.Settings;
 
 namespace Highball.Editor;
 
-/// The route editor (NorthAmerica): the menu bar across the top, the tools down the left, the panels docked round the
+/// The route editor (the route chosen last: TileFiles.Route): the menu bar across the top, the tools down the left, the panels docked round the
 /// viewport (rearranged by dragging their tabs), and the status bar along the bottom. The viewport shows the 2D map (the layers that
 /// are on, the tiles, opening on the contiguous United States with all of it in view) or the 3D world (EditorScreen.World).
 public sealed partial class EditorScreen : Screen
@@ -84,9 +84,8 @@ public sealed partial class EditorScreen : Screen
     public override void Enter()
     {
         UseEditor(true);
-        _regions = Regions.Load(TileFiles.RouteFolder);
-        OpenTrack();
-        OpenRoads();
+        _world = new RouteWorld(TileFiles.RouteFolder, editing: true);
+        _fly = new FlyCamera(_camera);
         _downloaded = TileFiles.Downloaded();
         _drawOrder = null;
         (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
@@ -99,10 +98,10 @@ public sealed partial class EditorScreen : Screen
         UseEditor(false);
         SaveView(wait: true);
         _download?.Cancel();
-        DisposeWorld();
+        _world.Dispose();
         try
         {
-            _network.Flush();
+            _world.Track.Flush();
             TerrainSource.Edits.Flush();
         }
         catch (AggregateException)
@@ -867,7 +866,7 @@ public sealed partial class EditorScreen : Screen
             return;
         var list = ImGui.GetWindowDrawList();
         var (chip, height) = (S(14f), S(22f));
-        foreach (var (name, _) in _regions.Outlines)
+        foreach (var (name, _) in _world.Regions.Outlines)
         {
             ImGui.TableNextColumn();
             var at = ImGui.GetCursorScreenPos();
@@ -890,7 +889,7 @@ public sealed partial class EditorScreen : Screen
     /// couple of pixels to the last one kept are left out, so what's drawn stays a few thousand points however far in or out.
     private void DrawRegions(ImDrawListPtr draw)
     {
-        _regionRings ??= [.. _regions.Outlines.SelectMany(o => o.Rings.Select(ring =>
+        _regionRings ??= [.. _world.Regions.Outlines.SelectMany(o => o.Rings.Select(ring =>
         {
             var points = new double[ring.Length * 2];
             for (var k = 0; k < ring.Length; k++)
@@ -1102,7 +1101,7 @@ public sealed partial class EditorScreen : Screen
             var (px, py) = Tiles.Forward(at.Lat, at.Lon);
             var key = ((long)Math.Floor(px / 10.0), (long)Math.Floor(py / 10.0));
             if (_pointerRegion.Key != key)
-                _pointerRegion = (key, _regions.At(px, py));
+                _pointerRegion = (key, _world.Regions.At(px, py));
             if (_pointerRegion.Name.Length > 0)
                 leftParts.Add($"Region: {_pointerRegion.Name}");
             leftParts.Add($"Tile: {TileFiles.NameOf(Tiles.At(at.Lat, at.Lon))}");
@@ -1111,7 +1110,7 @@ public sealed partial class EditorScreen : Screen
         if (_world3D)
         {
             // (The speed set to fly at, as the Units setting has it, and the lens's zoom.)
-            leftParts.Add($"Speed {Units.Speed(_flySpeed)}");
+            leftParts.Add($"Speed {Units.Speed(_fly.Speed)}");
             leftParts.Add(string.Create(c, $"Zoom {_camera.Zoom:0.0}x"));
         }
         else
@@ -1261,7 +1260,7 @@ public sealed partial class EditorScreen : Screen
         {
             // (Its height too, where the ground's been read for 3D.)
             float? alt = null;
-            if (_terrain is { } terrain)
+            if (_world.Terrain is { } terrain)
             {
                 var (wx, wz) = ToWorld(terrain.Source, place.Lat, place.Lon);
                 if (terrain.Source.TryHeightAt(wx, wz, out var h))

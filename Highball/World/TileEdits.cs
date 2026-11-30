@@ -414,4 +414,11 @@ public sealed class TileEditStore
 
     /// Every save started written.
     public void Flush() => _saving.Wait();
+
+    /// Every tile's edits let go of, once they're written (another route's to be read).
+    public void Clear()
+    {
+        Flush();
+        _tiles.Clear();
+    }
 }

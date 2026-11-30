@@ -66,7 +66,7 @@ public sealed partial class EditorScreen
     private void SetBays(RoadArea area, BayRow[] bays)
     {
         BeginChange();
-        _roadNetwork.SetArea(area, area.Look with { Bays = bays });
+        _world.Roads.SetArea(area, area.Look with { Bays = bays });
         EndChange();
         (_selectedBay, _bayEnd) = (-1, -1);
     }
@@ -76,7 +76,7 @@ public sealed partial class EditorScreen
     private bool BayInput(RoadArea area, bool over, TerrainSource source, float2 origin, float2 size)
     {
         var io = ImGui.GetIO();
-        var at = _pointerGround is { } g ? ToRoute(source, g.X, g.Z) : ((double X, double Z)?)null;
+        var at = _pointerGround is { } g ? source.ToRoute(g.X, g.Z) : ((double X, double Z)?)null;
         if (_bayEnd >= 0 && _selectedBay >= 0 && _selectedBay < area.Bays.Length)
         {
             if (at is { } p)
@@ -94,7 +94,7 @@ public sealed partial class EditorScreen
         {
             if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
                 (_bayDrawing, _bayStart) = (false, null);
-            if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || at is not { } p)
+            if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || at is not { } p)
                 return true;
             if (_bayStart is not { } start)
             {
@@ -118,7 +118,7 @@ public sealed partial class EditorScreen
             return true;
         }
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return false;
         var mouse = io.MousePos;
         if (_selectedBay >= 0 && _selectedBay < area.Bays.Length)
@@ -161,6 +161,6 @@ public sealed partial class EditorScreen
         }
 
         if (_bayDrawing && _bayStart is { } start && _pointerGround is { } ground)
-            DrawPart(draw, source, TrackPart.Straight(start, ToRoute(source, ground.X, ground.Z)), origin, size, Rgba.White.WithAlpha(0.6f), S(2f));
+            DrawPart(draw, source, TrackPart.Straight(start, source.ToRoute(ground.X, ground.Z)), origin, size, Rgba.White.WithAlpha(0.6f), S(2f));
     }
 }

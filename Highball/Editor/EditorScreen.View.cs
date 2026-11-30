@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using Highball.App;
+using System.Globalization;
 using System.Xml.Linq;
 using Brutal.ImGuiApi;
 
@@ -48,9 +49,7 @@ public sealed partial class EditorScreen
             var in3D = (string?)root.Attribute("View") == "3D";
             if (!in3D && _restoreCamera is { } look)
             {
-                (_camera.Yaw, _camera.Pitch) = (_yawTarget, _pitchTarget) = (look.Yaw * MathF.PI / 180f, Math.Clamp(look.Pitch * MathF.PI / 180f, -1.55f, 1.55f));
-                _camera.Zoom = _zoomTarget = Math.Clamp(look.Zoom, 1f, MaxLensZoom);
-                _flySpeed = Math.Clamp(look.Speed, MinFlySpeed, MaxFlySpeed);
+                _fly.Look(look.Yaw * MathF.PI / 180f, look.Pitch * MathF.PI / 180f, look.Zoom, look.Speed);
                 _restoreCamera = null;
             }
             _viewWritten = File.ReadAllText(ViewFile);
@@ -69,14 +68,11 @@ public sealed partial class EditorScreen
         if (_restoreCamera is not { } r)
             return false;
         _restoreCamera = null;
-        var (x, z) = FromRoute(source, (r.East, -r.North));
+        var (x, z) = source.FromRoute((r.East, -r.North));
         (_camera.X, _camera.Z) = (x, z);
         // (Only above ground that's in: what's known of a tile still being read is just its middle height.)
-        _camera.Y = source.TryHeightAt(x, z, out var ground) ? Math.Max(r.Height, ground + GroundClearance) : r.Height;
-        (_camera.Yaw, _camera.Pitch) = (_yawTarget, _pitchTarget) = (r.Yaw * MathF.PI / 180f, Math.Clamp(r.Pitch * MathF.PI / 180f, -1.55f, 1.55f));
-        _camera.Zoom = _zoomTarget = Math.Clamp(r.Zoom, 1f, MaxLensZoom);
-        _flySpeed = Math.Clamp(r.Speed, MinFlySpeed, MaxFlySpeed);
-        _velocity = default;
+        _camera.Y = source.TryHeightAt(x, z, out var ground) ? Math.Max(r.Height, ground + FlyCamera.GroundClearance) : r.Height;
+        _fly.Look(r.Yaw * MathF.PI / 180f, r.Pitch * MathF.PI / 180f, r.Zoom, r.Speed);
         return true;
     }
 
@@ -93,15 +89,15 @@ public sealed partial class EditorScreen
     /// The view written (in the background, unless it's to be waited for), if it's not what was written last.
     private void SaveView(bool wait = false)
     {
-        if (_terrain is { } terrain && _restoreCamera is null)
+        if (_world.Terrain is { } terrain && _restoreCamera is null)
         {
-            var (east, south) = ToRoute(terrain.Source, _camera.X, _camera.Z);
+            var (east, south) = terrain.Source.ToRoute(_camera.X, _camera.Z);
             _cameraAt = (east, _camera.Y, -south);
         }
 
         // (In 3D the map's middle is where the camera is, as switching to 2D would make it.)
         var (lat, lon) = (Lat(_y), Lon(_x));
-        if (_world3D && _terrain is { } t)
+        if (_world3D && _world.Terrain is { } t)
             (lat, lon) = ToLatLon(t.Source, _camera.X, _camera.Z);
 
         var c = CultureInfo.InvariantCulture;
@@ -111,7 +107,7 @@ public sealed partial class EditorScreen
         if (_restoreCamera is { } r)
             root.Add(CameraElement(c, (r.East, r.Height, r.North), r.Yaw, r.Pitch, r.Zoom, r.Speed));
         else if (_cameraAt is { } at)
-            root.Add(CameraElement(c, at, _yawTarget * 180f / MathF.PI, _pitchTarget * 180f / MathF.PI, _zoomTarget, _flySpeed));
+            root.Add(CameraElement(c, at, _fly.YawTarget * 180f / MathF.PI, _fly.PitchTarget * 180f / MathF.PI, _fly.ZoomTarget, _fly.Speed));
         var text = new XDocument(new XDeclaration("1.0", "utf-8", null), root).Declaration + "\r\n" + root;
         if (text == _viewWritten)
             return;

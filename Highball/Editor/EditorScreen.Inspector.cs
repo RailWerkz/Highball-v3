@@ -72,7 +72,7 @@ public sealed partial class EditorScreen
 
     /// What's at the end of a run: the junction whose points it is, or the node (a free end said so).
     private string EndName(TrackNode node) =>
-        _network.JunctionAt(node) is { } junction ? NameOf(junction) : IsFreeEnd(node) ? $"Free end ({NameOf(node)})" : NameOf(node);
+        _world.Track.JunctionAt(node) is { } junction ? NameOf(junction) : IsFreeEnd(node) ? $"Free end ({NameOf(node)})" : NameOf(node);
 
     /// A run's curves (pieces cut at tiles' edges counted as one): how many, and the tightest's radius.
     private static (int Count, double Tightest) CurvesOf(List<TrackSegment> run)
@@ -114,10 +114,10 @@ public sealed partial class EditorScreen
     {
         var c = CultureInfo.InvariantCulture;
         var (lat, lon) = Tiles.Inverse(at.X, -at.Z);
-        var region = _regions.At(at.X, -at.Z);
+        var region = _world.Regions.At(at.X, -at.Z);
         var tile = Tiles.Under(at);
         return (string.Create(c, $"{Math.Abs(lat):0.00000}° {(lat >= 0 ? 'N' : 'S')}"), string.Create(c, $"{Math.Abs(lon):0.00000}° {(lon >= 0 ? 'E' : 'W')}"),
-            region == "" ? _regions.Nearest(at.X, -at.Z) : region, string.Create(c, $"{tile.I}, {tile.J}"));
+            region == "" ? _world.Regions.Nearest(at.X, -at.Z) : region, string.Create(c, $"{tile.I}, {tile.J}"));
     }
 
     // --- The Inspector. ---
@@ -127,7 +127,7 @@ public sealed partial class EditorScreen
     private void DrawInspector()
     {
         var width = ImGui.GetContentRegionAvail().X;
-        if (_selectedRoad is { } road && _roadNetwork.Segments.ContainsKey(road.Id))
+        if (_selectedRoad is { } road && _world.Roads.Segments.ContainsKey(road.Id))
             InspectRoad(road, width);
         else if (ObjectKept() && _selectedObject is { } routeObject)
             InspectObject(routeObject, width);
@@ -139,9 +139,9 @@ public sealed partial class EditorScreen
             InspectJoint(joint, width);
         else if (SelectedCircuit is { } circuit)
             InspectCircuit(circuit, width);
-        else if (_selectedRun is { Count: > 0 } run && run.All(s => _network.Segments.ContainsKey(s.Id)))
+        else if (_selectedRun is { Count: > 0 } run && run.All(s => _world.Track.Segments.ContainsKey(s.Id)))
             InspectRun(run, width);
-        else if (_selected is { } node && _network.Nodes.ContainsKey(node.Id))
+        else if (_selected is { } node && _world.Track.Nodes.ContainsKey(node.Id))
             InspectNode(node, width);
     }
 
@@ -240,7 +240,7 @@ public sealed partial class EditorScreen
         Heading("Details");
         var leads = Runs(node).Select(r => EndName(r.End)).Distinct();
         Rows("##node", [("Tracks", count.ToString(CultureInfo.InvariantCulture)), ("Leads to", string.Join(", ", leads))], width);
-        Location(at, node.Segments.Count > 0 ? _network.NodeHeight(node) : node.Y, width);
+        Location(at, node.Segments.Count > 0 ? _world.Track.NodeHeight(node) : node.Y, width);
     }
 
     private void InspectRun(List<TrackSegment> run, float width)
@@ -249,7 +249,7 @@ public sealed partial class EditorScreen
         var length = run.Sum(s => s.Part.Length);
         var middle = run[run.Count / 2];
         // (As it's graded; marked where it's steeper than the track's kept to, where the ground's too steep to grade gently.)
-        var rise = _network.NodeHeight(b) - _network.NodeHeight(a);
+        var rise = _world.Track.NodeHeight(b) - _world.Track.NodeHeight(a);
         var grade = Math.Abs(rise) / Math.Max(length, 1e-6);
         var steep = grade > GradeRules.Track.MaxGrade + 1e-4;
         Title($"{run[0].TrackType} track", $"{EndName(a)} to {EndName(b)}");
@@ -260,7 +260,7 @@ public sealed partial class EditorScreen
             ("Grade", string.Create(CultureInfo.InvariantCulture, $"{grade * 100.0:0.00} %{(steep ? " (too steep)" : "")}")),
             ("Rise", (rise >= 0 ? "+" : "-") + Units.Height(Math.Abs(rise))), ("From", EndName(a)), ("To", EndName(b)),
         ], width);
-        Location(middle.Part.At(0.5), _network.ProfileOf(middle).HeightAt(0.5), width);
+        Location(middle.Part.At(0.5), _world.Track.ProfileOf(middle).HeightAt(0.5), width);
     }
 
     /// A junction: its routes (or a diamond's angle and what it crosses), then its settings, then where it is.
@@ -270,14 +270,14 @@ public sealed partial class EditorScreen
         Heading("Details");
         if (junction.Kind == JunctionKind.Diamond)
         {
-            var crosses = junction.Crossing.Where(_network.Segments.ContainsKey).Select(id => _network.Segments[id].TrackType);
+            var crosses = junction.Crossing.Where(_world.Track.Segments.ContainsKey).Select(id => _world.Track.Segments[id].TrackType);
             Rows("##junction", [("Angle", string.Create(CultureInfo.InvariantCulture, $"{junction.Angle:0.#}°")), ("Crosses", string.Join(" and ", crosses))], width);
         }
         else
         {
             // (Each route: how long, and its tightest curve.)
             var names = RouteNames(junction.Kind);
-            var routes = _network.RoutesOf(junction);
+            var routes = _world.Track.RoutesOf(junction);
             Rows("##junction", [.. routes.Take(names.Length).Select((route, k) =>
             {
                 var curves = route.Where(r => r.Curve).ToList();
@@ -286,7 +286,7 @@ public sealed partial class EditorScreen
             DrawJunctionControls(junction, width);
         }
 
-        var points = junction.Points.Length > 0 && _network.Nodes.TryGetValue(junction.Points[0], out var p) ? p : null;
+        var points = junction.Points.Length > 0 && _world.Track.Nodes.TryGetValue(junction.Points[0], out var p) ? p : null;
         Location(points is not null ? (points.X, points.Z) : junction.At, points?.Y, width);
     }
 
@@ -303,7 +303,7 @@ public sealed partial class EditorScreen
     /// selects it and takes the view to it.
     private void DrawOutliner()
     {
-        var version = HashCode.Combine(_network.Version, _network.GradeVersion, _roadNetwork.Version, _terrain?.Source.TilesVersion ?? -1);
+        var version = HashCode.Combine(_world.Track.Version, _world.Track.GradeVersion, _world.Roads.Version, _world.Terrain?.Source.TilesVersion ?? -1);
         if (version != _outlineVersion)
             BuildOutline(version);
         foreach (var (region, groups) in _outline)
@@ -332,7 +332,7 @@ public sealed partial class EditorScreen
                 { Area: { } a } => ReferenceEquals(a, _selectedArea),
                 { Bridge: { } b } => _bridgePicked is { } picked && picked.Run == b.Along.Run[0].Segment && picked.At >= b.From && picked.At <= b.To,
                 { Junction: { } j } => ReferenceEquals(j, _selectedJunction) && JunctionKept(),
-                { Circuit: { } c } => SelectedCircuit is { } chosen && chosen == _network.CircuitOf(c),
+                { Circuit: { } c } => SelectedCircuit is { } chosen && chosen == _world.Track.CircuitOf(c),
                 _ => _selectedRun?.Contains(item.Run![0]) ?? false,
             };
             var flags = ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen | ImGuiTreeNodeFlags.SpanAvailWidth |
@@ -355,19 +355,19 @@ public sealed partial class EditorScreen
             _selectedSignal = signal;
         else if (item.Object is { } routeObject)
             _selectedObject = routeObject;
-        else if (item.Road is { } road && _roadNetwork.Segments.ContainsKey(road[0].Id))
+        else if (item.Road is { } road && _world.Roads.Segments.ContainsKey(road[0].Id))
             _selectedRoad = road[0];
-        else if (item.Area is { } area && _roadNetwork.Areas.ContainsKey(area.Id))
+        else if (item.Area is { } area && _world.Roads.Areas.ContainsKey(area.Id))
             _selectedArea = area;
         else if (item.Bridge is { } bridge)
             (_bridgePicked, _bridgeDragAt) = ((bridge.Along.Run[0].Segment, (bridge.From + bridge.To) * 0.5, BridgePart.First), null);
         else if (item.Circuit is { } circuit)
             _selectedCircuit = circuit;
-        else if (item.Run is { } run && _network.Segments.ContainsKey(run[0].Id))
+        else if (item.Run is { } run && _world.Track.Segments.ContainsKey(run[0].Id))
             _selectedRun = RunOf(run[0]).Segments;
 
         var (lat, lon) = Tiles.Inverse(item.At.X, -item.At.Z);
-        if (!_world3D || _terrain is not { } terrain)
+        if (!_world3D || _world.Terrain is not { } terrain)
         {
             (_x, _y) = (MapX(lon), MapY(lat));
             return;
@@ -376,7 +376,7 @@ public sealed partial class EditorScreen
         var (x, y, z) = Ground(terrain.Source, item.At);
         var f = _camera.Forward;
         (_camera.X, _camera.Y, _camera.Z) = (x - f.X * FlyBack, y - f.Y * FlyBack, z - f.Z * FlyBack);
-        _velocity = default;
+        _fly.Stop();
     }
 
     /// The Outliner's lines made again from what's streamed in, under the region each is in: every run (but those a junction laid) by
@@ -396,52 +396,52 @@ public sealed partial class EditorScreen
         }
 
         var seen = new HashSet<TrackSegment>();
-        foreach (var segment in _network.Segments.Values)
+        foreach (var segment in _world.Track.Segments.Values)
         {
             if (seen.Contains(segment))
                 continue;
             var run = RunOf(segment).Segments;
             seen.UnionWith(run);
-            if (run.TrueForAll(_network.IsLeg))
+            if (run.TrueForAll(_world.Track.IsLeg))
                 continue;
             var at = run[run.Count / 2].Part.At(0.5);
             In(at, 0).Add(new OutlineItem(RunLabel(run), run, null, null, at));
         }
 
         var inCircuit = new HashSet<TrackSegment>();
-        foreach (var segment in _network.Segments.Values)
+        foreach (var segment in _world.Track.Segments.Values)
         {
             if (inCircuit.Contains(segment))
                 continue;
-            var circuit = _network.CircuitOf(segment);
+            var circuit = _world.Track.CircuitOf(segment);
             inCircuit.UnionWith(circuit.Segments);
             var at = segment.Part.At(0.5);
             var joints = circuit.Joints.Count == 1 ? "1 joint" : $"{circuit.Joints.Count} joints";
             In(at, 2).Add(new OutlineItem($"{Distance(circuit.Length)} · {joints}", null, null, segment, at));
         }
 
-        foreach (var junction in _network.Junctions.Values)
+        foreach (var junction in _world.Track.Junctions.Values)
         {
-            var at = junction.Points.Length > 0 && _network.Nodes.TryGetValue(junction.Points[0], out var points) ? (points.X, points.Z) : junction.At;
+            var at = junction.Points.Length > 0 && _world.Track.Nodes.TryGetValue(junction.Points[0], out var points) ? (points.X, points.Z) : junction.At;
             In(at, 1).Add(new OutlineItem($"{NameOf(junction)} · {SummaryOf(junction)}", null, junction, null, at));
         }
 
-        foreach (var signal in _network.Signals.Values)
-            if (_network.Nodes.TryGetValue(signal.Joint, out var joint))
+        foreach (var signal in _world.Track.Signals.Values)
+            if (_world.Track.Nodes.TryGetValue(signal.Joint, out var joint))
                 In((joint.X, joint.Z), 3).Add(new OutlineItem($"Signal {signal.Id} · {signal.Kind}", null, null, null, (joint.X, joint.Z)) { Signal = signal });
 
-        if (_terrain is { } terrain)
+        if (_world.Terrain is { } terrain)
         {
-            var groundAt = LoadedGroundAt(terrain.Source);
+            var groundAt = terrain.Source.LoadedGroundAtRoute();
             var bridges = new List<TrackBridge>();
             var found = new HashSet<(TrackSegment, double)>();
-            foreach (var segment in _network.Segments.Values)
-                foreach (var bridge in _network.BridgesOf(segment, groundAt))
+            foreach (var segment in _world.Track.Segments.Values)
+                foreach (var bridge in _world.Track.BridgesOf(segment, groundAt))
                     if (found.Add(bridge.Key))
                         bridges.Add(bridge);
-            foreach (var group in TrackNetwork.Groups(bridges, _network))
+            foreach (var group in TrackNetwork.Groups(bridges, _world.Track))
             {
-                var at = group.Along.Point(_network, (group.From + group.To) * 0.5).At;
+                var at = group.Along.Point(_world.Track, (group.From + group.To) * 0.5).At;
                 var tracks = group.Members.Count == 1 ? "1 track" : $"{group.Members.Count} tracks";
                 var spans = group.Piers.Length + 1;
                 In(at, 4).Add(new OutlineItem($"{Distance(group.To - group.From)} · {tracks} · {spans} {(spans == 1 ? "span" : "spans")}", null, null, null, at)
@@ -449,7 +449,7 @@ public sealed partial class EditorScreen
             }
         }
 
-        foreach (var routeObject in _network.Objects.Values)
+        foreach (var routeObject in _world.Track.Objects.Values)
             if (GroupOf(routeObject) is var group and >= 0)
             {
                 var label = routeObject.Kind == ObjectKind.Crossing ? $"Crossing {routeObject.Id} · {RoadSection.Of(routeObject.Preset).Name}" : ObjectName(routeObject);
@@ -457,7 +457,7 @@ public sealed partial class EditorScreen
             }
 
         var onRoad = new HashSet<RoadSegment>();
-        foreach (var segment in _roadNetwork.Segments.Values)
+        foreach (var segment in _world.Roads.Segments.Values)
         {
             if (onRoad.Contains(segment))
                 continue;
@@ -472,7 +472,7 @@ public sealed partial class EditorScreen
             In(at, 7).Add(new OutlineItem(label, null, null, null, at) { Road = road });
         }
 
-        foreach (var area in _roadNetwork.Areas.Values)
+        foreach (var area in _world.Roads.Areas.Values)
         {
             var (cx, cz) = (area.Corners.Average(c => c.X), area.Corners.Average(c => c.Z));
             var size = 0.0;
@@ -487,7 +487,7 @@ public sealed partial class EditorScreen
                 ? byType
                 : q.Run.Sum(s => s.Part.Length).CompareTo(p.Run.Sum(s => s.Part.Length)));
             groups[1].Sort((p, q) => p.Junction!.Id.CompareTo(q.Junction!.Id));
-            groups[2].Sort((p, q) => _network.CircuitOf(q.Circuit!).Length.CompareTo(_network.CircuitOf(p.Circuit!).Length));
+            groups[2].Sort((p, q) => _world.Track.CircuitOf(q.Circuit!).Length.CompareTo(_world.Track.CircuitOf(p.Circuit!).Length));
             groups[3].Sort((p, q) => p.Signal!.Id.CompareTo(q.Signal!.Id));
             groups[4].Sort((p, q) => (q.Bridge!.To - q.Bridge.From).CompareTo(p.Bridge!.To - p.Bridge.From));
             groups[7].Sort((p, q) => q.Road!.Sum(r => r.Part.Length).CompareTo(p.Road!.Sum(r => r.Part.Length)));

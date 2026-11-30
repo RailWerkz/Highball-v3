@@ -97,7 +97,8 @@ public sealed partial class TrackNetwork
         return new Run(segments, start, node, segments.Sum(s => s.Segment.Part.Length));
     }
 
-    private static double Squared((double X, double Z) p, TrackNode n) => (p.X - n.X) * (p.X - n.X) + (p.Z - n.Z) * (p.Z - n.Z);
+    /// How far a place is from a node, squared.
+    public static double Squared((double X, double Z) p, TrackNode n) => (p.X - n.X) * (p.X - n.X) + (p.Z - n.Z) * (p.Z - n.Z);
 
     /// How near track already laid a node has to be laid (metres to the side, about two tracks' spacing) to take its height rather than
     /// the ground's: track beside track (double track, a siding, a yard's tracks) lies level with it.

@@ -35,7 +35,7 @@ public sealed partial class EditorScreen
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
 
         // (Where the route is; before its ground's open, where the map's looking.)
-        var (latitude, longitude) = _lighting is { } lighting ? (lighting.Latitude, lighting.Longitude) : (Lat(_y), Lon(_x));
+        var (latitude, longitude) = _world.Lighting is { } lighting ? (lighting.Latitude, lighting.Longitude) : (Lat(_y), Lon(_x));
         var zone = LocalTime.Offset(s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour);
         DayNightMap(width, latitude, longitude, zone);
 

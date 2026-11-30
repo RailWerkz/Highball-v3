@@ -108,7 +108,7 @@ public sealed partial class EditorScreen
         // (Editing's done on what's selected: a bridge's part picked, its Bridge section; nothing more.)
         if (_trackPage == TrackPage.Edit)
         {
-            if (_terrain is { } terrain)
+            if (_world.Terrain is { } terrain)
                 BridgeSection(terrain.Source, width);
             ImGui.PopStyleVar(2);
             ImGui.End();
@@ -214,7 +214,7 @@ public sealed partial class EditorScreen
     private void TrackInput(bool over)
     {
         var io = ImGui.GetIO();
-        if (_tool != Tool.Track || !_world3D || _terrain is not { } terrain)
+        if (_tool != Tool.Track || !_world3D || _world.Terrain is not { } terrain)
         {
             _joinEnds.Clear();
             _parallelStart = null;
@@ -271,17 +271,17 @@ public sealed partial class EditorScreen
             end = NearestNode(io.MousePos, IsFreeEnd);
             if (end is { } e)
             {
-                var (wx, wz) = FromRoute(source, (e.X, e.Z));
+                var (wx, wz) = source.FromRoute((e.X, e.Z));
                 _pointerGround = (wx, source.HeightAt(wx, wz), wz);
                 _snapAt = Project(Ground(source, (e.X, e.Z)), min, max - min);
                 _snapIsEnd = true;
             }
         }
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _pointerGround is not { } ground)
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _pointerGround is not { } ground)
             return;
 
-        var at = end is { } node ? (node.X, node.Z) : ToRoute(source, ground.X, ground.Z);
+        var at = end is { } node ? (node.X, node.Z) : source.ToRoute(ground.X, ground.Z);
         if (_layStart is null)
         {
             (_layStart, _layFrom) = (at, end);
@@ -364,7 +364,7 @@ public sealed partial class EditorScreen
                 BackOne();
         }
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _joinEnds.Count >= (Laying ? 1 : 2))
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _joinEnds.Count >= (Laying ? 1 : 2))
             return;
         var (min, max) = _viewport;
         if (NearestNode(io.MousePos, IsFreeEnd) is { } end && !_joinEnds.Contains(end))
@@ -500,7 +500,7 @@ public sealed partial class EditorScreen
     /// curve, its degrees and radius beside the pointer).
     private void DrawTrack(ImDrawListPtr draw)
     {
-        if (_terrain is not { } terrain)
+        if (_world.Terrain is not { } terrain)
             return;
         var (min, max) = _viewport;
         var (origin, size) = (min, max - min);
@@ -521,7 +521,7 @@ public sealed partial class EditorScreen
                 break;
             if (_dragHidden.Contains(segment))
                 continue;
-            var circuit = circuits ? _network.CircuitOf(segment) : null;
+            var circuit = circuits ? _world.Track.CircuitOf(segment) : null;
             var isLit = lit.Contains(segment) || (_selectedRun?.Contains(segment) ?? false) || (circuit is not null && circuit == selectedCircuit);
             // (Signalling shows only the circuits, not the plain track's line.)
             if (_tool == Tool.Signalling && !isLit && circuit is null)
@@ -607,7 +607,7 @@ public sealed partial class EditorScreen
             if (Project(Ground(source, part.To), origin, size) is { } joint)
                 draw.AddCircleFilled(joint, S(3.5f), Rgba.White);
 
-        if (_pointerGround is not { } pointer || _trackMode == TrackMode.Join || Next(ToRoute(source, pointer.X, pointer.Z)) is not { } next)
+        if (_pointerGround is not { } pointer || _trackMode == TrackMode.Join || Next(source.ToRoute(pointer.X, pointer.Z)) is not { } next)
             return;
         _preview = next;
         DrawPart(draw, source, next, origin, size, Rgba.White.WithAlpha(0.55f), S(2f));
@@ -875,17 +875,10 @@ public sealed partial class EditorScreen
         }
     }
 
-    /// The route's metres (x east, z south) from the world's (metres from the terrain's origin tile), and back.
-    private static (double X, double Z) ToRoute(TerrainSource source, double x, double z) =>
-        (x + source.Origin.I * Tiles.Size, z - source.Origin.J * Tiles.Size);
-
-    private static (double X, double Z) FromRoute(TerrainSource source, (double X, double Z) p) =>
-        (p.X - source.Origin.I * Tiles.Size, p.Z + source.Origin.J * Tiles.Size);
-
     /// A place in the route's metres on the ground in the world, a little above it.
     private static (double X, double Y, double Z) Ground(TerrainSource source, (double X, double Z) p)
     {
-        var (x, z) = FromRoute(source, p);
+        var (x, z) = source.FromRoute(p);
         return (x, source.HeightAt(x, z) + 0.3, z);
     }
 
@@ -893,7 +886,7 @@ public sealed partial class EditorScreen
     /// to it), so far track costs little.
     private int Steps(TerrainSource source, Part part)
     {
-        var (x, z) = FromRoute(source, part.At(0.5));
+        var (x, z) = source.FromRoute(part.At(0.5));
         var away = Math.Sqrt((x - _camera.X) * (x - _camera.X) + (z - _camera.Z) * (z - _camera.Z));
         return Math.Clamp((int)Math.Ceiling(part.Length / Math.Max(4.0, away * 0.01)), 1, 2000);
     }

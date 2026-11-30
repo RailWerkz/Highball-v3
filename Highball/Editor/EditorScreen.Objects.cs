@@ -62,7 +62,7 @@ public sealed partial class EditorScreen
     private double BuildingTurn => double.Parse(_buildingTurn.TrimEnd('°'), System.Globalization.CultureInfo.InvariantCulture);
 
     /// A building's footprint in its own axes (its model's), if it has a model.
-    private (double MinX, double MinZ, double MaxX, double MaxZ)? FootprintOf(string model) => _renderer?.Buildings.FootprintOf(model);
+    private (double MinX, double MinZ, double MaxX, double MaxZ)? FootprintOf(string model) => _world.Renderer?.Buildings.FootprintOf(model);
 
     /// The models in Content/Meshes/Buildings read.
     private void ReadBuildingModels()
@@ -82,7 +82,7 @@ public sealed partial class EditorScreen
     private readonly List<RouteObject> _visibleObjects = [];
 
     /// Whether the object selected is still there as it was.
-    private bool ObjectKept() => _selectedObject is { } o && _network.Objects.TryGetValue(o.Id, out var known) && ReferenceEquals(known, o);
+    private bool ObjectKept() => _selectedObject is { } o && _world.Track.Objects.TryGetValue(o.Id, out var known) && ReferenceEquals(known, o);
 
     /// Nothing selected, of any kind.
     private void ClearSelection()
@@ -392,7 +392,7 @@ public sealed partial class EditorScreen
 
         // (The laid roads and the crossings' roads, each its own paved width; only where there's none of those near, the OpenStreetMap
         // roads, each as wide as its kind's preset (what a road laid along it is at first).)
-        foreach (var segment in _roadNetwork.SegmentsNear(p, SignRoadReach + 60.0))
+        foreach (var segment in _world.Roads.SegmentsNear(p, SignRoadReach + 60.0))
         {
             var part = segment.Part;
             var steps = Math.Max(1, (int)Math.Ceiling(part.Length / 2.0));
@@ -400,7 +400,7 @@ public sealed partial class EditorScreen
                 Consider(part.At(k / (double)steps), part.At((k + 1) / (double)steps), segment.Section.Outer);
         }
 
-        foreach (var layout in CrossingLayouts(source))
+        foreach (var layout in _world.CrossingLayouts(source))
             for (var s = layout.RoadFrom; s < layout.RoadTo; s += 2.0)
                 Consider(layout.Point(s, 0.0), layout.Point(Math.Min(s + 2.0, layout.RoadTo), 0.0), layout.HalfWidth);
         var tile = Tiles.Under(p);
@@ -514,7 +514,7 @@ public sealed partial class EditorScreen
                 {
                     var turned = building with { Heading = ((building.Heading + by) % 360.0 + 360.0) % 360.0 };
                     BeginChange();
-                    _network.Replace(building, turned);
+                    _world.Track.Replace(building, turned);
                     EndChange();
                     _selectedObject = turned;
                 }
@@ -553,7 +553,7 @@ public sealed partial class EditorScreen
         if (!clicked)
             return;
         BeginChange();
-        _selectedObject = _network.PlaceObject(new RouteObject
+        _selectedObject = _world.Track.PlaceObject(new RouteObject
         {
             Kind = ObjectKind.Structure, Model = model, X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z, Heading = heading,
         });
@@ -652,25 +652,25 @@ public sealed partial class EditorScreen
         _linesideGhost.Clear();
         (_structureGhost, _freeLinesideGhost, _buildingGhost) = (null, null, null);
         var objectTool = ObjectTool;
-        var placing = objectTool && _world3D && _terrain is not null && _objectsPlace;
+        var placing = objectTool && _world3D && _world.Terrain is not null && _objectsPlace;
         if (!placing || !OnLineside || !Fencing)
             _fenceStart = null;
         if (!placing || !OnLineside || _linesideMode != LinesideMode.Wire)
             (_wireFrom, _selectedSpan, _wireTo) = (null, null, null);
         var io = ImGui.GetIO();
-        if (objectTool && !placing && _world3D && _terrain is { } edited)
+        if (objectTool && !placing && _world3D && _world.Terrain is { } edited)
         {
             if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && ObjectKept() && _selectedObject is { } doomed)
             {
                 BeginChange();
-                _network.DeleteObject(doomed);
+                _world.Track.DeleteObject(doomed);
                 EndChange();
                 _selectedObject = null;
             }
 
-            if ((_gizmoHandle != GizmoHandle.None || over && !_looking) && GizmoInput(io.MousePos, edited.Source, _viewport.Min, _viewport.Max - _viewport.Min))
+            if ((_gizmoHandle != GizmoHandle.None || over && !_fly.Looking) && GizmoInput(io.MousePos, edited.Source, _viewport.Min, _viewport.Max - _viewport.Min))
                 return;
-            if (over && !_looking && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            if (over && !_fly.Looking && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             {
                 ClearSelection();
                 _selectedObject = ObjectUnderPointer(io.MousePos, edited.Source, _viewport.Min, _viewport.Max - _viewport.Min, OfTool);
@@ -689,10 +689,10 @@ public sealed partial class EditorScreen
 
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
             _fenceStart = null;
-        if (!over || _looking || _pointerGround is not { } ground)
+        if (!over || _fly.Looking || _pointerGround is not { } ground)
             return;
-        var source = _terrain!.Source;
-        var p = ToRoute(source, ground.X, ground.Z);
+        var source = _world.Terrain!.Source;
+        var p = source.ToRoute(ground.X, ground.Z);
         var clicked = ImGui.IsMouseClicked(ImGuiMouseButton.Left);
         // (A sign beside the road nearest, in line with it.)
         if (OnSignage && _signAt == SignAt.Roadside)
@@ -702,9 +702,9 @@ public sealed partial class EditorScreen
             _structureGhost = (spot.X, spot.Z);
             if (clicked && _signModel is { } sign)
             {
-                var (wx, wz) = FromRoute(source, (spot.X, spot.Z));
+                var (wx, wz) = source.FromRoute((spot.X, spot.Z));
                 BeginChange();
-                _selectedObject = _network.PlaceObject(new RouteObject
+                _selectedObject = _world.Track.PlaceObject(new RouteObject
                 {
                     Kind = ObjectKind.Sign, Model = sign, X = spot.X, Y = source.HeightAt(wx, wz), Z = spot.Z, Heading = spot.Heading,
                 });
@@ -729,10 +729,10 @@ public sealed partial class EditorScreen
                 _freeLinesideGhost = p;
             if (clicked && (OnSignage ? _signModel : _linesideModel) is { } model)
             {
-                var camera = ToRoute(source, _camera.X, _camera.Z);
+                var camera = source.ToRoute(_camera.X, _camera.Z);
                 var heading = OnSignage ? TrackNetwork.BearingOf(Unit((camera.X - p.X, camera.Z - p.Z))) : 0.0;
                 BeginChange();
-                _selectedObject = _network.PlaceObject(new RouteObject
+                _selectedObject = _world.Track.PlaceObject(new RouteObject
                 {
                     Kind = OnSignage ? ObjectKind.Sign : IsLight(model) ? ObjectKind.Light : ObjectKind.Pole, Model = model,
                     X = p.X, Y = OnSignage ? source.HeightAt(ground.X, ground.Z) : HeightAt(source)(p.X, p.Z), Z = p.Z, Heading = heading,
@@ -774,7 +774,7 @@ public sealed partial class EditorScreen
             return;
         if (Fencing)
             _fenceStart = (forward => TrackNetwork.Walk(segment, t, forward).Select(w => (w.Part, (double)_linesideOffset)),
-                () => _network.Segments.ContainsKey(segment.Id), p);
+                () => _world.Track.Segments.ContainsKey(segment.Id), p);
         else
             PlaceLineside(source);
     }
@@ -794,7 +794,7 @@ public sealed partial class EditorScreen
             _linesideGhost.Add((Beside(foot, way, onLeft, section.Outer + _linesideRoadOffset), way, onLeft));
             if (clicked)
                 _fenceStart = (forward => RoadNetwork.Walk(piece, t, forward).Select(w => (w.Part, w.Segment.Section.Outer + _linesideRoadOffset)),
-                    () => _roadNetwork.Segments.ContainsKey(piece.Id), p);
+                    () => _world.Roads.Segments.ContainsKey(piece.Id), p);
             return;
         }
 
@@ -820,13 +820,13 @@ public sealed partial class EditorScreen
             // (A wired fence's first or last pole where one of its kind already stands is that one: the line carries on from it.)
             var pole = wired && (k == 0 || k == _linesideGhost.Count - 1) ? PoleNear(at, model) : null;
             // (By the track, it keeps its offset (it follows the track); by a road, none.)
-            pole ??= _network.PlaceObject(new RouteObject
+            pole ??= _world.Track.PlaceObject(new RouteObject
             {
                 Kind = kind, Model = model, X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z,
                 Heading = TrackNetwork.FacingBy(kind, way, onLeft), Offset = _linesideAt == LinesideAt.Trackside ? _linesideOffset : 0.0,
             });
-            if (wired && last is not null && _network.CanWire(last, pole))
-                _network.Wire(last, pole);
+            if (wired && last is not null && _world.Track.CanWire(last, pole))
+                _world.Track.Wire(last, pole);
             last = pole;
             _selectedObject = pole;
         }
@@ -843,7 +843,7 @@ public sealed partial class EditorScreen
     private RouteObject? PoleNear((double X, double Z) at, string model) =>
         _visibleObjects.Where(o => o.Kind == ObjectKind.Pole && o.Model.Equals(model, StringComparison.OrdinalIgnoreCase))
             .Select(o => (Pole: o, Distance: Math.Sqrt((o.X - at.X) * (o.X - at.X) + (o.Z - at.Z) * (o.Z - at.Z))))
-            .Where(p => p.Distance < CarryOnReach && _network.Objects.TryGetValue(p.Pole.Id, out var now) && ReferenceEquals(now, p.Pole))
+            .Where(p => p.Distance < CarryOnReach && _world.Track.Objects.TryGetValue(p.Pole.Id, out var now) && ReferenceEquals(now, p.Pole))
             .OrderBy(p => p.Distance).Select(p => p.Pole).FirstOrDefault();
 
     // --- Wiring. ---
@@ -863,17 +863,17 @@ public sealed partial class EditorScreen
     private void WireInput(bool over, float2 mouse)
     {
         _wireTo = null;
-        if (_wireFrom is { } fromId && !_network.Objects.ContainsKey(fromId))
+        if (_wireFrom is { } fromId && !_world.Track.Objects.ContainsKey(fromId))
             _wireFrom = null;
         if (_selectedSpan is { } kept && !SpanStands(kept))
             _selectedSpan = null;
         var io = ImGui.GetIO();
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
         {
-            if (_selectedSpan is { } doomed && _network.Objects.TryGetValue(doomed.A, out var a) && _network.Objects.TryGetValue(doomed.B, out var b))
+            if (_selectedSpan is { } doomed && _world.Track.Objects.TryGetValue(doomed.A, out var a) && _world.Track.Objects.TryGetValue(doomed.B, out var b))
             {
                 BeginChange();
-                _network.Unwire(a, b);
+                _world.Track.Unwire(a, b);
                 EndChange();
                 _selectedSpan = null;
             }
@@ -881,7 +881,7 @@ public sealed partial class EditorScreen
                 _wireFrom = null;
         }
 
-        if (!over || _looking || _terrain is not { } terrain)
+        if (!over || _fly.Looking || _world.Terrain is not { } terrain)
             return;
         var (origin, size) = (_viewport.Min, _viewport.Max - _viewport.Min);
         var pole = ObjectUnderPointer(mouse, terrain.Source, origin, size, o => o.Kind == ObjectKind.Pole);
@@ -898,10 +898,10 @@ public sealed partial class EditorScreen
             return;
         }
 
-        if (_wireFrom is { } start && _network.Objects.TryGetValue(start, out var first) && _network.CanWire(first, pole))
+        if (_wireFrom is { } start && _world.Track.Objects.TryGetValue(start, out var first) && _world.Track.CanWire(first, pole))
         {
             BeginChange();
-            _network.Wire(first, pole);
+            _world.Track.Wire(first, pole);
             EndChange();
         }
 
@@ -911,13 +911,13 @@ public sealed partial class EditorScreen
 
     /// Whether a span's still strung.
     private bool SpanStands((int A, int B) span) =>
-        _network.Objects.TryGetValue(span.A, out var a) && _network.Objects.TryGetValue(span.B, out var b) && TrackNetwork.Wired(a, b);
+        _world.Track.Objects.TryGetValue(span.A, out var a) && _world.Track.Objects.TryGetValue(span.B, out var b) && TrackNetwork.Wired(a, b);
 
     /// Where a pole's wires are on the whole, in the world.
     private (double X, double Y, double Z) WireTop(TerrainSource source, RouteObject pole)
     {
         var foot = Ground(source, (pole.X, pole.Z));
-        return (foot.X, foot.Y + (_renderer?.Objects.WireHeight(pole.Model) ?? 0f), foot.Z);
+        return (foot.X, foot.Y + (_world.Renderer?.Objects.WireHeight(pole.Model) ?? 0f), foot.Z);
     }
 
     /// The spans of the poles on screen: each pole that keeps one, the pole at its other end.
@@ -925,7 +925,7 @@ public sealed partial class EditorScreen
     {
         foreach (var o in _visibleObjects)
             foreach (var id in o.Wires)
-                if (_network.Objects.TryGetValue(id, out var other))
+                if (_world.Track.Objects.TryGetValue(id, out var other))
                     yield return (o, other);
     }
 
@@ -953,14 +953,14 @@ public sealed partial class EditorScreen
     /// to the pole under the pointer (or toward the pointer), faint.
     private void DrawWiring(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
-        if (_selectedSpan is { } span && _network.Objects.TryGetValue(span.A, out var a) && _network.Objects.TryGetValue(span.B, out var b)
+        if (_selectedSpan is { } span && _world.Track.Objects.TryGetValue(span.A, out var a) && _world.Track.Objects.TryGetValue(span.B, out var b)
             && Project(WireTop(source, a), origin, size) is { } pa && Project(WireTop(source, b), origin, size) is { } pb)
         {
             draw.AddLine(pa, pb, Rgba.Hex(0x101114, 0.6f), S(5f));
             draw.AddLine(pa, pb, Accent, S(2.5f));
         }
 
-        if (_wireFrom is not { } fromId || !_network.Objects.TryGetValue(fromId, out var from))
+        if (_wireFrom is not { } fromId || !_world.Track.Objects.TryGetValue(fromId, out var from))
             return;
         Lineside(draw, source, (from.X, from.Z), true, origin, size);
         if (Project(WireTop(source, from), origin, size) is not { } start)
@@ -968,7 +968,7 @@ public sealed partial class EditorScreen
         float2? end = _wireTo is { } to ? Project(WireTop(source, to), origin, size)
             : _pointerGround is not null ? ImGui.GetIO().MousePos : null;
         if (end is { } e)
-            draw.AddLine(start, e, _wireTo is { } target && _network.CanWire(from, target) ? Rgba.White.WithAlpha(0.8f) : Rgba.White.WithAlpha(0.35f), S(2f));
+            draw.AddLine(start, e, _wireTo is { } target && _world.Track.CanWire(from, target) ? Rgba.White.WithAlpha(0.8f) : Rgba.White.WithAlpha(0.35f), S(2f));
     }
 
     /// The object of those wanted under the pointer: its foot (its dot and ring) within reach on screen.
@@ -1124,7 +1124,7 @@ public sealed partial class EditorScreen
             {
                 var turned = TurnedRound(routeObject);
                 BeginChange();
-                _network.Replace(routeObject, turned);
+                _world.Track.Replace(routeObject, turned);
                 EndChange();
                 _selectedObject = turned;
             }

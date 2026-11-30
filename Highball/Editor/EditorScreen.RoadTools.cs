@@ -20,8 +20,6 @@ namespace Highball.Editor;
 /// window; Delete takes either away.
 public sealed partial class EditorScreen
 {
-    private RoadNetwork _roadNetwork = null!;
-
     /// The Roads window's pages: the roads themselves, paved surfaces, or grade crossings.
     private enum RoadsPage { Roads, Surfaces, Crossings }
     private RoadsPage _roadsPage = RoadsPage.Roads;
@@ -64,100 +62,15 @@ public sealed partial class EditorScreen
 
     private bool OnRoadsPage => OnRoads && _roadsPage == RoadsPage.Roads;
 
-    /// The roads' and crossings' versions last drawn.
-    private int _roadsShown = -1;
-
-    /// How near a crossing's road's end a road's node has to be to be on it (metres).
-    private const double OnCrossingEnd = 0.05;
-
-    /// Once a frame in 3D: the roads (streamed with the track: StreamTrack) drawn again whenever they or the crossings have changed.
-    private void UpdateRoads(TerrainSource source)
-    {
-        PruneRoadCaches(source);
-        if (_renderer is not { } renderer)
-            return;
-        var shown = HashCode.Combine(_roadNetwork.Version, _crossingsChanged);
-        if (_roadsShown == shown)
-            return;
-        _roadsShown = shown;
-        // (Pieces read with no heights (saved before roads were graded) graded once their ground's in.)
-        var loose = _roadNetwork.TileSegments.Values.SelectMany(s => s).Where(s => s.Heights.Length < 2 && GroundIn(source, s)).ToList();
-        if (loose.Count > 0)
-            _roadNetwork.Regrade(loose, LoadedGroundAt(source), CrossingHeightAt(source));
-        renderer.Roads.Set(_roadNetwork.TileSegments, _roadNetwork.TileAreas, CrossingEndAt(source));
-    }
-
-    /// Whether the ground under a piece of road is in (at its ends and its middle).
-    private static bool GroundIn(TerrainSource source, RoadSegment segment) =>
-        new[] { 0.0, 0.5, 1.0 }.All(t => FromRoute(source, segment.Part.At(t)) is var (x, z) && source.HasGround(x, z));
-
-    /// The height a road's node is held at when roads are graded: a crossing's road's end's, or a surface's edge's, where it's on one.
-    private Func<RoadNode, double?> CrossingHeightAt(TerrainSource source)
-    {
-        var at = CrossingEndAt(source);
-        return node => at(node)?.Height ?? SurfaceEdgeHeight((node.X, node.Z));
-    }
-
-    /// The crossing's road's end a road's node is on (within OnCrossingEnd of it), if it's on one.
-    private Func<RoadNode, RoadMeshes.CrossingEnd?> CrossingEndAt(TerrainSource source)
-    {
-        var ends = CrossingEnds(source);
-        return node => ends.Where(e => Math.Abs(e.At.X - node.X) + Math.Abs(e.At.Z - node.Z) < OnCrossingEnd)
-            .Select(e => (RoadMeshes.CrossingEnd?)new RoadMeshes.CrossingEnd(e.Across, e.Height)).FirstOrDefault();
-    }
-
-    /// The crossings' road ends (but an island's): each where it is, the way across it (the crossing's left), and the road's height
-    /// there at its middle.
-    private List<((double X, double Z) At, (double X, double Z) Across, double Height)> CrossingEnds(TerrainSource source) =>
-        [.. CrossingLayouts(source).Where(l => !l.Island).SelectMany(l => new[] { l.RoadFrom, l.RoadTo }.Select(s => (l.Point(s, 0.0), l.Left, l.HeightAt(s, 0.0))))];
-
     /// The ground (groundAt) but at a crossing's road's end given, the road's height there: a node laid on one sits where its road does.
     private static Func<double, double, double> WithCrossingEnds(Func<double, double, double> groundAt,
         List<((double X, double Z) At, (double X, double Z) Across, double Height)> ends) => (x, z) =>
     {
         foreach (var (at, _, height) in ends)
-            if (Math.Abs(at.X - x) + Math.Abs(at.Z - z) < OnCrossingEnd)
+            if (Math.Abs(at.X - x) + Math.Abs(at.Z - z) < RouteWorld.OnCrossingEnd)
                 return height;
         return groundAt(x, z);
     };
-
-    /// The roads near a tile as the trackbed shapes the ground under them: the laid roads' pieces in it and the tiles round it, the
-    /// corners of the junctions among them and of their flares into surfaces, and the crossings' roads (those whose ground's in).
-    private List<Trackbed.Road> RoadsNear(TerrainSource source, Tile tile)
-    {
-        var roads = CrossingRoadsNear(source, tile);
-        var crossingEnd = CrossingEndAt(source);
-        var junctions = new HashSet<RoadNode>();
-        var ends = new HashSet<RoadNode>();
-        var areas = new List<RoadArea>();
-        for (var dj = -1; dj <= 1; dj++)
-            for (var di = -1; di <= 1; di++)
-            {
-                var round = new Tile(tile.I + di, tile.J + dj);
-                _roadNetwork.EnsureLoaded(round);
-                if (!_roadNetwork.TileSegments.TryGetValue(round, out var segments))
-                    continue;
-                roads.AddRange(segments.Select(s => RoadMeshes.BedOf(s, crossingEnd)));
-                junctions.UnionWith(segments.SelectMany(s => (RoadNode[])[s.From, s.To]).Where(n => n.Segments.Count >= 3));
-                ends.UnionWith(segments.SelectMany(s => (RoadNode[])[s.From, s.To]).Where(n => n.Segments.Count == 1));
-                if (_roadNetwork.TileAreas.TryGetValue(round, out var filed))
-                    areas.AddRange(filed);
-            }
-
-        foreach (var node in junctions)
-            roads.AddRange(RoadMeshes.JunctionBeds(node, crossingEnd));
-        if (areas.Count > 0)
-            foreach (var node in ends)
-                roads.AddRange(RoadMeshes.FlareBeds(node, areas, crossingEnd));
-        return roads;
-    }
-
-    /// On opening the editor: the route's roads, with which tiles have them found.
-    private void OpenRoads()
-    {
-        _roadNetwork = new RoadNetwork(TileFiles.RouteFolder, _regions);
-        _roadNetwork.Open();
-    }
 
     /// The Roads window's Roads page: laying, the mode, then the road's preset and surface; editing, the selected piece (what it is and
     /// how long), its preset, surface and centre line.
@@ -181,7 +94,7 @@ public sealed partial class EditorScreen
             Section("Road");
             (_roadType, _roadSurface) = RoadLook(_roadType, _roadSurface, width, "lay");
         }
-        else if (_selectedRoad is { } road && _roadNetwork.Segments.ContainsKey(road.Id))
+        else if (_selectedRoad is { } road && _world.Roads.Segments.ContainsKey(road.Id))
         {
             Section("Selected");
             ImGui.TextColored(TextDim.Float4, $"{road.Section.Name} · {Units.Length(road.Part.Length)}");
@@ -210,7 +123,7 @@ public sealed partial class EditorScreen
             if ((type, surface, centre, paved) != road.Look)
             {
                 BeginChange();
-                _roadNetwork.SetLook(road, type, surface, centre, paved);
+                _world.Roads.SetLook(road, type, surface, centre, paved);
                 EndChange();
             }
         }
@@ -239,9 +152,9 @@ public sealed partial class EditorScreen
     {
         var io = ImGui.GetIO();
         var (origin, size) = (_viewport.Min, _viewport.Max - _viewport.Min);
-        if (_selectedRoad is { } gone && !_roadNetwork.Segments.ContainsKey(gone.Id))
+        if (_selectedRoad is { } gone && !_world.Roads.Segments.ContainsKey(gone.Id))
             _selectedRoad = null;
-        if (_selectedRoadNode is { } lost && !_roadNetwork.Nodes.ContainsKey(lost.Id))
+        if (_selectedRoadNode is { } lost && !_world.Roads.Nodes.ContainsKey(lost.Id))
             (_selectedRoadNode, _roadDragAxis) = (null, Axis.None);
         if (!_roadLay)
         {
@@ -267,24 +180,24 @@ public sealed partial class EditorScreen
         }
 
         (_roadPointer, _roadPointerEnd) = (null, null);
-        if (!over || _looking || _pointerGround is not { } ground)
+        if (!over || _fly.Looking || _pointerGround is not { } ground)
             return;
         var end = RoadEndUnderPointer(io.MousePos, source, origin, size);
-        var p = end is { } e ? e.At : ToRoute(source, ground.X, ground.Z);
+        var p = end is { } e ? e.At : source.ToRoute(ground.X, ground.Z);
         var guided = false;
-        if (end is null && _renderer is { } renderer)
+        if (end is null && _world.Renderer is { } renderer)
         {
             // (A guides' junction first; then a laid road's pavement, onto its middle there; else a guide.)
             var junction = renderer.RoadGuides.JunctionsNear(ground.X, ground.Z, RoadGuideReach)
                 .OrderBy(j => (j.X - ground.X) * (j.X - ground.X) + (j.Z - ground.Z) * (j.Z - ground.Z)).Select(j => ((double X, double Z)?)(j.X, j.Z))
                 .FirstOrDefault();
             if (junction is { } j)
-                (p, guided) = (ToRoute(source, j.X, j.Z), true);
+                (p, guided) = (source.ToRoute(j.X, j.Z), true);
             end = RoadOnAt(p) ?? SurfaceEdgeAt(p);
             if (end is { } on)
                 p = on.At;
             else if (junction is null && renderer.RoadGuides.Nearest(ground.X, ground.Z, RoadGuideReach) is { } snapped)
-                (p, guided) = (ToRoute(source, snapped.X, snapped.Z), true);
+                (p, guided) = (source.ToRoute(snapped.X, snapped.Z), true);
         }
 
         (_roadPointer, _roadPointerEnd) = (p, end);
@@ -364,7 +277,7 @@ public sealed partial class EditorScreen
 
             if (Pick(io.MousePos, origin, size, source) is { } ground)
             {
-                var p = ToRoute(source, ground.X, ground.Z);
+                var p = source.ToRoute(ground.X, ground.Z);
                 var along = (p.X - _roadDragStart.X) * _roadDragWay.X + (p.Z - _roadDragStart.Z) * _roadDragWay.Z - _roadDragGrab;
                 _roadDragAt = (_roadDragStart.X + _roadDragWay.X * along, _roadDragStart.Z + _roadDragWay.Z * along);
             }
@@ -377,14 +290,14 @@ public sealed partial class EditorScreen
             BeginChange();
             if (_selectedRoadNode is { } node)
                 foreach (var segment in node.Segments.ToList())
-                    _roadNetwork.RemoveSegment(segment);
+                    _world.Roads.RemoveSegment(segment);
             else if (_selectedRoad is { } doomed)
-                _roadNetwork.RemoveSegment(doomed);
+                _world.Roads.RemoveSegment(doomed);
             EndChange();
             (_selectedRoad, _selectedRoadNode) = (null, null);
         }
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
         if (_selectedRoadNode is { Segments.Count: > 0 } selected && Gizmo(source, (selected.X, selected.Z), RoadForward(selected), origin, size) is { } gizmo)
         {
@@ -395,7 +308,7 @@ public sealed partial class EditorScreen
                 _roadDragAxis = forward <= across ? Axis.Forward : Axis.Across;
                 _roadDragWay = _roadDragAxis == Axis.Forward ? way : (-way.Z, way.X);
                 (_roadDragStart, _roadDragAt) = ((selected.X, selected.Z), (selected.X, selected.Z));
-                var g = ToRoute(source, grabbed.X, grabbed.Z);
+                var g = source.ToRoute(grabbed.X, grabbed.Z);
                 _roadDragGrab = (g.X - selected.X) * _roadDragWay.X + (g.Z - selected.Z) * _roadDragWay.Z;
                 return;
             }
@@ -440,10 +353,10 @@ public sealed partial class EditorScreen
     private void RelayRoadNode(TerrainSource source, RoadNode node, (double X, double Z) to, double? height = null)
     {
         var reshaped = RoadReshaped(node, to);
-        var (wx, wz) = FromRoute(source, to);
-        _roadNetwork.MoveNode(node, to.X, height ?? source.GroundAt(wx, wz), to.Z);
+        var (wx, wz) = source.FromRoute(to);
+        _world.Roads.MoveNode(node, to.X, height ?? source.GroundAt(wx, wz), to.Z);
         foreach (var (was, _, part) in reshaped)
-            _roadNetwork.Reshape(was, part);
+            _world.Roads.Reshape(was, part);
     }
 
     /// The preset and surface a road laid from or to a crossing's end takes: the crossing's.
@@ -461,13 +374,13 @@ public sealed partial class EditorScreen
         foreach (var (before, after) in (ReadOnlySpan<(double, double)>)[(was.RoadFrom, now.RoadFrom), (was.RoadTo, now.RoadTo)])
         {
             var (from, to) = (was.Point(before, 0.0), now.Point(after, 0.0));
-            if (_roadNetwork.NodeAt(from, 0.5) is not { } node)
+            if (_world.Roads.NodeAt(from, 0.5) is not { } node)
                 continue;
             var height = now.HeightAt(after, 0.0);
             if (Math.Abs(to.X - node.X) + Math.Abs(to.Z - node.Z) > 1e-3 || Math.Abs(height - node.Y) > 1e-3)
                 RelayRoadNode(source, node, to, height);
-            foreach (var segment in _roadNetwork.ChainFrom(node))
-                _roadNetwork.SetLook(segment, now.Crossing.Preset, surface);
+            foreach (var segment in _world.Roads.ChainFrom(node))
+                _world.Roads.SetLook(segment, now.Crossing.Preset, surface);
         }
     }
 
@@ -494,11 +407,11 @@ public sealed partial class EditorScreen
         BeginChange();
         var from = _roadFrom ?? (_roadStartOnRoad && _roadStart is { } start ? JunctionAt(start) : null);
         to ??= toOnRoad ? JunctionAt(_roadParts[^1].To) : null;
-        var ends = CrossingEnds(source);
+        var ends = _world.CrossingEnds(source);
         var pieces = CrossingsOver(source, [.. _roadParts], ends);
-        var heightAt = WithCrossingEnds(GroundAtRoute(source), ends);
+        var heightAt = WithCrossingEnds(source.GroundAtRoute(), ends);
         foreach (var (parts, fromStart, toEnd) in pieces)
-            _roadNetwork.LayChain(heightAt, parts, fromStart ? from : null, toEnd ? to : null, _roadType, _roadSurface);
+            _world.Roads.LayChain(heightAt, parts, fromStart ? from : null, toEnd ? to : null, _roadType, _roadSurface);
         foreach (var node in (ReadOnlySpan<RoadNode?>)[from, to])
             if (node is { Segments.Count: >= 3 })
                 SignStops(source, node);
@@ -512,12 +425,12 @@ public sealed partial class EditorScreen
     /// where a sign already stands near that place.
     private void SignStops(TerrainSource source, RoadNode node)
     {
-        foreach (var (at, facing) in RoadMeshes.StopSigns(node, CrossingEndAt(source), _signOffset))
+        foreach (var (at, facing) in RoadMeshes.StopSigns(node, _world.CrossingEndAt(source), _signOffset))
         {
-            if (_network.Objects.Values.Any(o => o.Kind == ObjectKind.Sign && Math.Abs(o.X - at.X) + Math.Abs(o.Z - at.Z) < StopSignApart))
+            if (_world.Track.Objects.Values.Any(o => o.Kind == ObjectKind.Sign && Math.Abs(o.X - at.X) + Math.Abs(o.Z - at.Z) < StopSignApart))
                 continue;
-            var (wx, wz) = FromRoute(source, at);
-            _network.PlaceObject(new RouteObject
+            var (wx, wz) = source.FromRoute(at);
+            _world.Track.PlaceObject(new RouteObject
             {
                 Kind = ObjectKind.Sign, Model = StopSign, X = at.X, Y = source.HeightAt(wx, wz), Z = at.Z, Heading = TrackNetwork.BearingOf(facing),
             });
@@ -533,10 +446,10 @@ public sealed partial class EditorScreen
     /// there cut in two at it (RoadNetwork.Split); null where there's no road.
     private RoadNode? JunctionAt((double X, double Z) p)
     {
-        if (_roadNetwork.NodeAt(p, 1.0) is { } node)
+        if (_world.Roads.NodeAt(p, 1.0) is { } node)
             return node;
-        var segment = _roadNetwork.SegmentsNear(p, 5.0).Where(s => s.Part.DistanceTo(p) < 0.5).MinBy(s => s.Part.DistanceTo(p));
-        return segment is null ? null : _roadNetwork.Split(segment, segment.Part.NearestShare(p));
+        var segment = _world.Roads.SegmentsNear(p, 5.0).Where(s => s.Part.DistanceTo(p) < 0.5).MinBy(s => s.Part.DistanceTo(p));
+        return segment is null ? null : _world.Roads.Split(segment, segment.Part.NearestShare(p));
     }
 
     /// The place on a laid road's middle nearest a place on its pavement (within its half width of its middle; the nearest road's): its
@@ -545,7 +458,7 @@ public sealed partial class EditorScreen
     {
         RoadEnd? best = null;
         var nearest = double.MaxValue;
-        foreach (var segment in _roadNetwork.SegmentsNear(p, 40.0))
+        foreach (var segment in _world.Roads.SegmentsNear(p, 40.0))
         {
             var at = segment.Part.At(segment.Part.NearestShare(p));
             var distance = Math.Sqrt((at.X - p.X) * (at.X - p.X) + (at.Z - p.Z) * (at.Z - p.Z));
@@ -593,8 +506,8 @@ public sealed partial class EditorScreen
         // (Where it crosses track, but under a crossing already there.)
         var segments = new HashSet<TrackSegment>();
         for (var s = 0.0; s <= total + 50.0; s += 50.0)
-            segments.UnionWith(_network.SegmentsNear(At(Math.Min(s, total)), 60.0));
-        var existing = CrossingLayouts(source).Where(l => !l.Island).ToList();
+            segments.UnionWith(_world.Track.SegmentsNear(At(Math.Min(s, total)), 60.0));
+        var existing = _world.CrossingLayouts(source).Where(l => !l.Island).ToList();
         bool Covered((double X, double Z) p) => existing.Any(l =>
         {
             var along = (p.X - l.At.X) * l.Way.X + (p.Z - l.At.Z) * l.Way.Z;
@@ -602,8 +515,8 @@ public sealed partial class EditorScreen
             return along >= l.RoadFrom - 1.0 && along <= l.RoadTo + 1.0 && across <= l.HalfWidth + 2.0;
         });
         bool Overhead((double X, double Z) p) =>
-            segments.MinBy(s => s.Part.DistanceTo(p)) is { } track && GroundAtRoute(source) is var groundAt &&
-            _network.ProfileOf(track).HeightAt(track.Part.NearestShare(p)) - groundAt(p.X, p.Z) > PassesUnder;
+            segments.MinBy(s => s.Part.DistanceTo(p)) is { } track && source.GroundAtRoute() is var groundAt &&
+            _world.Track.ProfileOf(track).HeightAt(track.Part.NearestShare(p)) - groundAt(p.X, p.Z) > PassesUnder;
         var crossed = TrackCrossings(u => At(u * total), total, segments).Select(u => u * total).Where(s => !Covered(At(s)) && !Overhead(At(s))).Order().ToList();
         if (crossed.Count == 0)
             return [(parts, true, true)];
@@ -620,9 +533,9 @@ public sealed partial class EditorScreen
             k++;
             var (part, t) = Locate(s);
             // (Never an island: the road it's laid for runs on from its ends.)
-            var crossing = _network.PlaceObject(NewCrossing(source, At(s), TrackNetwork.BearingOf(parts[part].DirectionAt(t)), preset, _roadSurface,
+            var crossing = _world.Track.PlaceObject(NewCrossing(source, At(s), TrackNetwork.BearingOf(parts[part].DirectionAt(t)), preset, _roadSurface,
                 Crossings.MinApproach) with { Island = false });
-            if (LayCrossing(crossing, source).Layout is not { } layout || layout.Island)
+            if (_world.LayCrossing(crossing, source).Layout is not { } layout || layout.Island)
                 continue;
             foreach (var end in (ReadOnlySpan<double>)[layout.RoadFrom, layout.RoadTo])
                 ends.Add((layout.Point(end, 0.0), layout.Left, layout.HeightAt(end, 0.0)));
@@ -684,7 +597,7 @@ public sealed partial class EditorScreen
     private (RoadSegment Segment, double T)? LaidRoadAt((double X, double Z) p, double beyond = 0.0)
     {
         (RoadSegment Segment, double T, double Distance)? best = null;
-        foreach (var segment in _roadNetwork.SegmentsNear(p, 60.0 + beyond))
+        foreach (var segment in _world.Roads.SegmentsNear(p, 60.0 + beyond))
         {
             var distance = segment.Part.DistanceTo(p);
             if (distance <= segment.Section.Outer + beyond && (best is null || distance < best.Value.Distance))
@@ -724,12 +637,12 @@ public sealed partial class EditorScreen
             return null;
         RoadEnd? best = null;
         var nearest = S(RoadSnapPixels);
-        var here = ToRoute(source, ground.X, ground.Z);
-        foreach (var segment in _roadNetwork.SegmentsNear(here, 200.0))
+        var here = source.ToRoute(ground.X, ground.Z);
+        foreach (var segment in _world.Roads.SegmentsNear(here, 200.0))
             foreach (var node in (ReadOnlySpan<RoadNode>)[segment.From, segment.To])
                 if (Project(Ground(source, (node.X, node.Z)), origin, size) is { } at && Distance(at, mouse) is var d && d < nearest)
                     (best, nearest) = (new RoadEnd((node.X, node.Z), node, node.Segments.Count == 1 ? Away(node, node.Segments[0]) : null), d);
-        foreach (var layout in CrossingLayouts(source))
+        foreach (var layout in _world.CrossingLayouts(source))
         {
             if (layout.Island)
                 continue;
@@ -753,7 +666,7 @@ public sealed partial class EditorScreen
             return null;
         RoadSegment? best = null;
         var nearest = S(RoadSnapPixels);
-        foreach (var segment in _roadNetwork.SegmentsNear(ToRoute(source, ground.X, ground.Z), 200.0))
+        foreach (var segment in _world.Roads.SegmentsNear(source.ToRoute(ground.X, ground.Z), 200.0))
         {
             float2? previous = null;
             for (var k = 0; k <= 16; k++)
@@ -789,9 +702,9 @@ public sealed partial class EditorScreen
             }
         }
 
-        var centre = ToRoute(source, _camera.X, _camera.Z);
+        var centre = source.ToRoute(_camera.X, _camera.Z);
         var seen = new HashSet<RoadNode>();
-        foreach (var segment in _roadNetwork.SegmentsNear(centre, 1500.0))
+        foreach (var segment in _world.Roads.SegmentsNear(centre, 1500.0))
         {
             var picked = ReferenceEquals(segment, _selectedRoad);
             DrawPart(draw, source, segment.Part, origin, size, picked ? Rgba.White : NodeColor, S(picked ? 3f : 2f));
@@ -804,7 +717,7 @@ public sealed partial class EditorScreen
             return;
 
         // (Laying, the crossings' road ends too: a road can be laid from or to them.)
-        foreach (var layout in CrossingLayouts(source))
+        foreach (var layout in _world.CrossingLayouts(source))
             if (!layout.Island)
                 foreach (var s in (ReadOnlySpan<double>)[layout.RoadFrom, layout.RoadTo])
                 {
@@ -814,9 +727,9 @@ public sealed partial class EditorScreen
                 }
 
         // (And the guides' junctions: where the roads they guide along meet.)
-        if (_renderer is { } renderer)
+        if (_world.Renderer is { } renderer)
             foreach (var junction in renderer.RoadGuides.JunctionsNear(_camera.X, _camera.Z, 1500.0))
-                if (Project(Ground(source, ToRoute(source, junction.X, junction.Z)), origin, size) is { } at)
+                if (Project(Ground(source, source.ToRoute(junction.X, junction.Z)), origin, size) is { } at)
                     RingDot(draw, at, false);
 
         foreach (var part in _roadParts)

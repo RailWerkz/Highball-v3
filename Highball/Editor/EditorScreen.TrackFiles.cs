@@ -3,22 +3,13 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The track round the camera in 3D: the route's track (TrackNetwork) streamed round it, as far as the view reaches and one tile more,
-/// holding the tiles the editor still needs; and what of it is on screen this frame, all that's drawn and picked.
+/// The tiles the editor still needs held as the route's streamed round the camera (RouteWorld.Update); and what of the track is on
+/// screen this frame, all that's drawn and picked.
 public sealed partial class EditorScreen
 {
     /// The segments in tiles on screen this frame, and their nodes.
     private readonly List<TrackSegment> _visibleSegments = [];
     private readonly HashSet<TrackNode> _visibleNodes = [];
-
-    /// Once a frame in 3D: the track and the roads streamed round the camera.
-    private void StreamTrack(TerrainSource source)
-    {
-        var reach = (int)Math.Ceiling(Math.Min(_viewLimit, 200000.0) / Tiles.Size) + 1;
-        var centre = Tiles.Under(ToRoute(source, _camera.X, _camera.Z));
-        _network.Stream(centre, reach, HeldTiles);
-        _roadNetwork.Stream(centre, reach, HeldRoadTiles);
-    }
 
     /// The road tiles something still holds: what can be undone or redone, the piece or node selected, the node a road being laid
     /// starts at.
@@ -67,7 +58,7 @@ public sealed partial class EditorScreen
         if (_selectedJunction is { } junction)
         {
             held.Add(junction.Tile);
-            held.UnionWith(junction.Legs.Concat(junction.Crossing).Where(_network.Segments.ContainsKey).Select(id => _network.Segments[id].Tile));
+            held.UnionWith(junction.Legs.Concat(junction.Crossing).Where(_world.Track.Segments.ContainsKey).Select(id => _world.Track.Segments[id].Tile));
         }
 
         return held;
@@ -103,17 +94,17 @@ public sealed partial class EditorScreen
         _visibleJunctions.Clear();
         _visibleSignals.Clear();
         _visibleObjects.Clear();
-        foreach (var (tile, objects) in _network.TileObjects)
+        foreach (var (tile, objects) in _world.Track.TileObjects)
             if (objects.Count > 0 && TileInView(tile, source, size))
                 _visibleObjects.AddRange(objects.Values);
-        foreach (var (tile, signals) in _network.TileSignals)
+        foreach (var (tile, signals) in _world.Track.TileSignals)
             if (signals.Count > 0 && TileInView(tile, source, size))
                 _visibleSignals.AddRange(signals.Values);
         _nodeScreen.Clear();
-        foreach (var (tile, junctions) in _network.TileJunctions)
+        foreach (var (tile, junctions) in _world.Track.TileJunctions)
             if (junctions.Count > 0 && TileInView(tile, source, size))
                 _visibleJunctions.AddRange(junctions.Values);
-        foreach (var (tile, segments) in _network.TileSegments)
+        foreach (var (tile, segments) in _world.Track.TileSegments)
         {
             if (segments.Count == 0 || !TileInView(tile, source, size))
                 continue;
@@ -134,11 +125,11 @@ public sealed partial class EditorScreen
     /// corners from 300 m under the ground at its middle to 300 m over).
     private bool TileInView(Tile tile, TerrainSource source, float2 size)
     {
-        var (x0, z0) = FromRoute(source, (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size));
+        var (x0, z0) = source.FromRoute((tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size));
         var (x1, z1) = (x0 + Tiles.Size, z0 + Tiles.Size);
         var dx = Math.Max(0.0, Math.Max(x0 - _camera.X, _camera.X - x1));
         var dz = Math.Max(0.0, Math.Max(z0 - _camera.Z, _camera.Z - z1));
-        if (dx * dx + dz * dz > _viewLimit * _viewLimit)
+        if (dx * dx + dz * dz > _world.ViewLimit * _world.ViewLimit)
             return false;
         var h = source.HeightAt((x0 + x1) * 0.5, (z0 + z1) * 0.5);
         var (f, r, u) = (_camera.Forward, _camera.Right, _camera.Up);

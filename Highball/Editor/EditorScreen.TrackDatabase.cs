@@ -8,8 +8,6 @@ namespace Highball.Editor;
 /// to undo and redo: a change to the track, a line being laid thrown away, or a brush stroke (painting the ground or shaping it).
 public sealed partial class EditorScreen
 {
-    private TrackNetwork _network = null!;
-
     /// A step to undo or redo: a change to the track, a line being laid that was thrown away (where it started, its parts, and the
     /// nodes it started and finished at), or a brush stroke.
     private sealed record EditStep(TrackChange? Change, ((double X, double Z) Start, List<Part> Parts, TrackNode? From, List<TrackNode?> To)? Discarded,
@@ -21,20 +19,11 @@ public sealed partial class EditorScreen
     private bool CanUndo => Laying || _undo.Count > 0;
     private bool CanRedo => !Laying && _redo.Count > 0;
 
-    /// On opening the editor: the route's track, with which tiles have track found.
-    private void OpenTrack()
-    {
-        _network = new TrackNetwork(TileFiles.RouteFolder, _regions);
-        _network.Open();
-        _undo.Clear();
-        _redo.Clear();
-    }
-
     /// A change begun, to the track and the roads together.
     private void BeginChange()
     {
-        _network.Begin();
-        _roadNetwork.Begin();
+        _world.Track.Begin();
+        _world.Roads.Begin();
     }
 
     /// The change made finished (its tiles saved) and kept to undo as one step, the track's and the roads' together (the roads it laid or
@@ -42,21 +31,21 @@ public sealed partial class EditorScreen
     private void EndChange()
     {
         // (The roads it laid or moved graded, with those round them, as part of it.)
-        if (_terrain is { } terrain && _roadNetwork.Touched() is { Count: > 0 } touched)
-            _roadNetwork.Regrade(touched, LoadedGroundAt(terrain.Source), CrossingHeightAt(terrain.Source));
-        var (track, roads) = (_network.End(), _roadNetwork.End());
+        if (_world.Terrain is { } terrain && _world.Roads.Touched() is { Count: > 0 } touched)
+            _world.Roads.Regrade(touched, terrain.Source.LoadedGroundAtRoute(), _world.CrossingHeightAt(terrain.Source));
+        var (track, roads) = (_world.Track.End(), _world.Roads.End());
         if (track is null && roads is null)
             return;
         Keep(new EditStep(track, null, null, roads));
-        _edits++;
+        _world.Edited();
         if (track is not null)
         {
-            TrackbedDue(track.Tiles());
-            GradeDue(track.Tiles());
+            _world.TrackbedDue(track.Tiles());
+            _world.GradeDue(track.Tiles());
         }
 
         if (roads is not null)
-            TrackbedDue(roads.Tiles());
+            _world.TrackbedDue(roads.Tiles());
     }
 
     /// A step kept to undo; what could be redone gone.
@@ -70,7 +59,7 @@ public sealed partial class EditorScreen
 
     /// Parts laid as segments (TrackNetwork.LayChain), new nodes at the height of track beside them, or the ground (HeightAt).
     private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null) =>
-        _network.LayChain(HeightAt(source), parts, from, to, trackType, inner);
+        _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner);
 
     /// The last step undone (with a line being laid, its last point taken off instead).
     private void Undo()
@@ -85,19 +74,19 @@ public sealed partial class EditorScreen
             return;
         var step = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
-        _edits++;
+        _world.Edited();
         if (step.Change is { } change)
         {
-            _network.Undo(change);
-            TrackbedDue(change.Tiles());
-            GradeDue(change.Tiles());
+            _world.Track.Undo(change);
+            _world.TrackbedDue(change.Tiles());
+            _world.GradeDue(change.Tiles());
         }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, false);
         if (step.Roads is { } roads)
         {
-            _roadNetwork.Undo(roads);
-            TrackbedDue(roads.Tiles());
+            _world.Roads.Undo(roads);
+            _world.TrackbedDue(roads.Tiles());
         }
         if (step.Discarded is { } line)
         {
@@ -117,19 +106,19 @@ public sealed partial class EditorScreen
             return;
         var step = _redo[^1];
         _redo.RemoveAt(_redo.Count - 1);
-        _edits++;
+        _world.Edited();
         if (step.Change is { } change)
         {
-            _network.Redo(change);
-            TrackbedDue(change.Tiles());
-            GradeDue(change.Tiles());
+            _world.Track.Redo(change);
+            _world.TrackbedDue(change.Tiles());
+            _world.GradeDue(change.Tiles());
         }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, true);
         if (step.Roads is { } roads)
         {
-            _roadNetwork.Redo(roads);
-            TrackbedDue(roads.Tiles());
+            _world.Roads.Redo(roads);
+            _world.TrackbedDue(roads.Tiles());
         }
         if (step.Discarded is not null)
             ClearLine();
@@ -143,12 +132,12 @@ public sealed partial class EditorScreen
         EndDrag();
         _joinEnds.Clear();
         _parallelStart = null;
-        if (_selected is { } node && !_network.Nodes.ContainsKey(node.Id))
+        if (_selected is { } node && !_world.Track.Nodes.ContainsKey(node.Id))
             _selected = null;
-        if (_selectedRun is { } run && run.Any(s => !_network.Segments.ContainsKey(s.Id)))
+        if (_selectedRun is { } run && run.Any(s => !_world.Track.Segments.ContainsKey(s.Id)))
             _selectedRun = null;
         _sliding = false;
-        if (_selectedCircuit is { } circuit && !_network.Segments.ContainsKey(circuit.Id))
+        if (_selectedCircuit is { } circuit && !_world.Track.Segments.ContainsKey(circuit.Id))
             _selectedCircuit = null;
         if (SelectedJoint is null)
             _selectedJoint = null;

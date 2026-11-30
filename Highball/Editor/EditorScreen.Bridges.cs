@@ -44,16 +44,8 @@ public sealed partial class EditorScreen
 
     /// The bridge over a place, the nearest if there's more than one, or none.
     private RouteObject? BridgeOver((double X, double Z) at) =>
-        _network.Objects.Values.Where(o => o.Kind == ObjectKind.SignalBridge && Covers(o, at))
+        _world.Track.Objects.Values.Where(o => o.Kind == ObjectKind.SignalBridge && Covers(o, at))
             .OrderBy(o => (o.X - at.X) * (o.X - at.X) + (o.Z - at.Z) * (o.Z - at.Z)).FirstOrDefault();
-
-    /// Where a place is on a bridge: over it, on the line along its middle.
-    private static (double X, double Z) OnBridge(RouteObject bridge, (double X, double Z) at)
-    {
-        var across = AcrossOf(WayOf(bridge.Heading));
-        var t = (at.X - bridge.X) * across.X + (at.Z - bridge.Z) * across.Z;
-        return (bridge.X + across.X * t, bridge.Z + across.Z * t);
-    }
 
     /// Once a frame on the Signals page putting down bridges: the bridge being put down worked out (as it'd stand: turned as the signals
     /// under it would have it), a click starting or finishing it.
@@ -63,10 +55,10 @@ public sealed partial class EditorScreen
         var io = ImGui.GetIO();
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
             _bridgeStart = null;
-        if (!over || _looking || _pointerGround is not { } ground)
+        if (!over || _fly.Looking || _pointerGround is not { } ground)
             return;
         var (origin, size) = (_viewport.Min, _viewport.Max - _viewport.Min);
-        var p = ToRoute(source, ground.X, ground.Z);
+        var p = source.ToRoute(ground.X, ground.Z);
         var clicked = ImGui.IsMouseClicked(ImGuiMouseButton.Left);
         if (_bridgeStart is not { } start)
         {
@@ -90,19 +82,19 @@ public sealed partial class EditorScreen
             Kind = ObjectKind.SignalBridge, Model = "bridge", X = start.At.X + across.X * middle, Y = HeightAt(source)(start.At.X, start.At.Z),
             Z = start.At.Z + across.Z * middle, Heading = BearingOf(start.Way), Span = to - from, Leg = leg,
         };
-        var under = _network.Signals.Values.Where(s => s.Bridge == 0 && _network.Nodes.TryGetValue(s.Joint, out var joint) && Covers(bridge, (joint.X, joint.Z))).ToList();
+        var under = _world.Track.Signals.Values.Where(s => s.Bridge == 0 && _world.Track.Nodes.TryGetValue(s.Joint, out var joint) && Covers(bridge, (joint.X, joint.Z))).ToList();
         // (Its front, where the heads hang, the way the signals under it face: toward the trains coming, against the way they govern; its
         // catwalk behind.)
-        if (under.Count > 0 && MastOf(under[0]) is { } first && first.Way.X * WayOf(bridge.Heading).X + first.Way.Z * WayOf(bridge.Heading).Z > 0.0)
+        if (under.Count > 0 && _world.Track.MastOf(under[0]) is { } first && first.Way.X * WayOf(bridge.Heading).X + first.Way.Z * WayOf(bridge.Heading).Z > 0.0)
             bridge = TurnedRound(bridge);
         _bridgeGhost = bridge;
         if (!clicked)
             return;
 
         BeginChange();
-        var placed = _network.PlaceObject(bridge);
+        var placed = _world.Track.PlaceObject(bridge);
         foreach (var signal in under)
-            _network.Replace(signal, signal with { Bridge = placed.Id });
+            _world.Track.Replace(signal, signal with { Bridge = placed.Id });
         EndChange();
         _bridgeStart = null;
         _bridgeGhost = null;
@@ -119,7 +111,7 @@ public sealed partial class EditorScreen
     {
         var front = WayOf(bridge.Heading);
         var across = AcrossOf(front);
-        var (x, z) = FromRoute(source, (bridge.X + across.X * along + front.X * outward, bridge.Z + across.Z * along + front.Z * outward));
+        var (x, z) = source.FromRoute((bridge.X + across.X * along + front.X * outward, bridge.Z + across.Z * along + front.Z * outward));
         return (x, bridge.Y + up, z);
     }
 

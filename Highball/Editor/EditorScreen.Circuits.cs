@@ -42,11 +42,11 @@ public sealed partial class EditorScreen
 
     /// The circuit selected, if its segment's still there.
     private TrackCircuit? SelectedCircuit =>
-        _selectedCircuit is { } segment && _network.Segments.ContainsKey(segment.Id) ? _network.CircuitOf(segment) : null;
+        _selectedCircuit is { } segment && _world.Track.Segments.ContainsKey(segment.Id) ? _world.Track.CircuitOf(segment) : null;
 
     /// The joint selected, if it's still there and still a joint.
     private TrackNode? SelectedJoint =>
-        _selectedJoint is { CircuitJoint: true } joint && _network.Nodes.ContainsKey(joint.Id) && joint.Segments.Count > 0 ? joint : null;
+        _selectedJoint is { CircuitJoint: true } joint && _world.Track.Nodes.ContainsKey(joint.Id) && joint.Segments.Count > 0 ? joint : null;
 
     /// A circuit's colour: a hue of its own (spread round the wheel by the golden ratio, so circuits side by side seldom match).
     private static Rgba CircuitColor(TrackCircuit circuit)
@@ -98,17 +98,17 @@ public sealed partial class EditorScreen
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && SelectedJoint is { } doomed)
         {
             BeginChange();
-            _network.RemoveJoint(doomed, HeightAt(source));
+            _world.Track.RemoveJoint(doomed, HeightAt(source));
             EndChange();
             _selectedJoint = null;
         }
 
         var joint = over ? NearestNode(io.MousePos, n => n.CircuitJoint) : null;
         var onArrow = JointArrow(source, origin, size) is { } arrow && DistanceToLine(io.MousePos, arrow.Middle, arrow.Tip) <= S(GizmoPickPixels);
-        if (_signallingPlace && over && !_looking && joint is null && !onArrow)
+        if (_signallingPlace && over && !_fly.Looking && joint is null && !onArrow)
             _jointGhost = GhostAt(io.MousePos, source, origin, size, io.KeyShift);
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || TakeJointArrow(io.MousePos, source, origin, size))
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || TakeJointArrow(io.MousePos, source, origin, size))
             return;
         ClearSelection();
         if (joint is not null)
@@ -120,7 +120,7 @@ public sealed partial class EditorScreen
         if (_jointGhost is not { } ghost)
             return;
         BeginChange();
-        _selectedJoint = _network.PlaceJoint(ghost.Segment, ghost.At);
+        _selectedJoint = _world.Track.PlaceJoint(ghost.Segment, ghost.At);
         EndChange();
     }
 
@@ -132,7 +132,7 @@ public sealed partial class EditorScreen
         (_jointSliding, _jointWay, _jointGrab) = (true, TrackNetwork.Forward(held), 0.0);
         if (Pick(mouse, origin, size, source) is { } grabbed)
         {
-            var p = ToRoute(source, grabbed.X, grabbed.Z);
+            var p = source.ToRoute(grabbed.X, grabbed.Z);
             _jointGrab = (p.X - held.X) * _jointWay.X + (p.Z - held.Z) * _jointWay.Z;
         }
 
@@ -150,7 +150,7 @@ public sealed partial class EditorScreen
 
         if (Pick(ImGui.GetIO().MousePos, origin, size, source) is { } ground)
         {
-            var p = ToRoute(source, ground.X, ground.Z);
+            var p = source.ToRoute(ground.X, ground.Z);
             var by = (p.X - joint.X) * _jointWay.X + (p.Z - joint.Z) * _jointWay.Z - _jointGrab;
             (double X, double Z) way = by >= 0.0 ? _jointWay : (-_jointWay.X, -_jointWay.Z);
             var leaving = joint.Segments.MaxBy(s => TrackNetwork.Leaving(s, joint) is var d ? d.X * way.X + d.Z * way.Z : 0.0)!;
@@ -158,7 +158,7 @@ public sealed partial class EditorScreen
             {
                 var t = to.Segment.Part.NearestShare(to.At);
                 _jointGhost = (to.Segment, to.At, to.Segment.Part.DirectionAt(t),
-                    _network.ToJoint(to.Segment, t, true, joint).Distance, _network.ToJoint(to.Segment, t, false, joint).Distance);
+                    _world.Track.ToJoint(to.Segment, t, true, joint).Distance, _world.Track.ToJoint(to.Segment, t, false, joint).Distance);
             }
         }
 
@@ -168,7 +168,7 @@ public sealed partial class EditorScreen
         if (_jointGhost is not { } ghost)
             return;
         BeginChange();
-        if (_network.MoveJoint(joint, ghost.Segment, ghost.At, HeightAt(source)) is { } moved)
+        if (_world.Track.MoveJoint(joint, ghost.Segment, ghost.At, HeightAt(source)) is { } moved)
             _selectedJoint = moved;
         EndChange();
         _jointGhost = null;
@@ -187,9 +187,9 @@ public sealed partial class EditorScreen
     {
         if (_pointerGround is not { } ground || SegmentUnderPointer(mouse, source, origin, size) is not { } segment)
             return null;
-        var t = segment.Part.NearestShare(ToRoute(source, ground.X, ground.Z));
-        var (ahead, aheadJoint) = _network.ToJoint(segment, t, true);
-        var (behind, behindJoint) = _network.ToJoint(segment, t, false);
+        var t = segment.Part.NearestShare(source.ToRoute(ground.X, ground.Z));
+        var (ahead, aheadJoint) = _world.Track.ToJoint(segment, t, true);
+        var (behind, behindJoint) = _world.Track.ToJoint(segment, t, false);
         if (snap && (aheadJoint is not null || behindJoint is not null))
         {
             // (Towards the nearer joint, or away from it, until it's a block length off.)
@@ -200,8 +200,8 @@ public sealed partial class EditorScreen
             {
                 segment = snapped.Segment;
                 t = segment.Part.NearestShare(snapped.At);
-                (ahead, _) = _network.ToJoint(segment, t, true);
-                (behind, _) = _network.ToJoint(segment, t, false);
+                (ahead, _) = _world.Track.ToJoint(segment, t, true);
+                (behind, _) = _world.Track.ToJoint(segment, t, false);
             }
         }
 
@@ -258,7 +258,7 @@ public sealed partial class EditorScreen
     /// The joint selected, in the Inspector: the circuits it parts, how long each is, and where it is.
     private void InspectJoint(TrackNode joint, float width)
     {
-        var circuits = joint.Segments.Select(_network.CircuitOf).Distinct().ToList();
+        var circuits = joint.Segments.Select(_world.Track.CircuitOf).Distinct().ToList();
         Title("Circuit joint", circuits.Count > 1 ? $"Between {circuits.Count} circuits" : "End of a circuit");
         Heading("Details");
         Rows("##joint", [.. circuits.Select((circuit, k) => ($"Circuit {k + 1}", Distance(circuit.Length)))], width);
@@ -272,7 +272,7 @@ public sealed partial class EditorScreen
         Title("Track circuit", Distance(circuit.Length));
         Heading("Details");
         var nodes = circuit.Segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Distinct().ToList();
-        var junctions = nodes.Select(_network.JunctionAt).OfType<TrackJunction>().Distinct().Count();
+        var junctions = nodes.Select(_world.Track.JunctionAt).OfType<TrackJunction>().Distinct().Count();
         Rows("##circuit",
         [
             ("Length", Distance(circuit.Length)), ("Joints", circuit.Joints.Count.ToString(c)), ("Free ends", nodes.Count(TrackNetwork.IsFreeEnd).ToString(c)),
@@ -280,18 +280,18 @@ public sealed partial class EditorScreen
         ], width);
 
         // (Into as many equal blocks as the block length goes into it; off where it can't be: a junction in it, a branch, a ring.)
-        if (_network.Splittable(circuit))
+        if (_world.Track.Splittable(circuit))
         {
             Heading("Blocks");
             Slider("##inspectblocklength", "Length", ref _blockLength, 400f, 8000f, width, "", true, v => Distance(v));
-            if (_network.Blocks(circuit, _blockLength) is var blocks and > 0 && _terrain is not null)
+            if (_world.Track.Blocks(circuit, _blockLength) is var blocks and > 0 && _world.Terrain is not null)
             {
                 ImGui.Dummy(new float2(0f, S(2f)));
                 if (ImGui.Button($"Split into {blocks} blocks of {Distance(circuit.Length / blocks)}##splitblocks", new float2(width, 0f)) &&
                     _selectedCircuit is { } segment)
                 {
                     BeginChange();
-                    _network.SplitIntoBlocks(segment, _blockLength);
+                    _world.Track.SplitIntoBlocks(segment, _blockLength);
                     EndChange();
                 }
             }

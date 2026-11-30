@@ -38,9 +38,9 @@ public sealed partial class EditorScreen
         }
 
         var start = _selectedRun is { Count: > 0 } run ? run[run.Count / 2] : _selected is { Segments.Count: > 0 } node ? node.Segments[0] : null;
-        if (start is not null && _network.Segments.ContainsKey(start.Id) && _terrain is { } terrain)
+        if (start is not null && _world.Track.Segments.ContainsKey(start.Id) && _world.Terrain is { } terrain)
         {
-            var key = (start.Id, _network.Version, _network.GradeVersion);
+            var key = (start.Id, _world.Track.Version, _world.Track.GradeVersion);
             if (_profileOf != key)
                 (_profile, _profileOf) = (Trace(start, terrain.Source), key);
         }
@@ -111,7 +111,7 @@ public sealed partial class EditorScreen
         var back = Follow(start, start.From, ProfileReach);
         back.Reverse();
         path.AddRange(back.Select(p => (p.Segment, !p.Forward)));
-        var forwardPart = Squared(start.Part.From, start.From) <= Squared(start.Part.From, start.To);
+        var forwardPart = TrackNetwork.Squared(start.Part.From, start.From) <= TrackNetwork.Squared(start.Part.From, start.To);
         path.Add((start, forwardPart));
         path.AddRange(Follow(start, start.To, ProfileReach));
 
@@ -125,7 +125,7 @@ public sealed partial class EditorScreen
         for (var i = 0; i < path.Count; i++)
         {
             var (segment, forward) = path[i];
-            var profile = _network.ProfileOf(segment);
+            var profile = _world.Track.ProfileOf(segment);
             var length = segment.Part.Length;
             if (segment == start)
                 selected = along + length * 0.5;
@@ -134,24 +134,24 @@ public sealed partial class EditorScreen
             {
                 var t = forward ? (double)k / pieces : 1.0 - (double)k / pieces;
                 var at = segment.Part.At(t);
-                var (wx, wz) = FromRoute(source, at);
+                var (wx, wz) = source.FromRoute(at);
                 var s = along + length * k / pieces;
                 samples.Add((s, profile.HeightAt(t), source.GroundAt(wx, wz)));
                 if (s < nextBeside)
                     continue;
                 nextBeside = s + BesideStep;
-                foreach (var other in _network.SegmentsNear(at, GradeSolver.Beside))
+                foreach (var other in _world.Track.SegmentsNear(at, GradeSolver.Beside))
                 {
                     if (on.Contains(other) || other.Part.DistanceTo(at) > GradeSolver.Beside)
                         continue;
                     if (!beside.TryGetValue(other.Id, out var line))
                         beside[other.Id] = line = [];
-                    line.Add((s, _network.ProfileOf(other).HeightAt(other.Part.ShareOf(at))));
+                    line.Add((s, _world.Track.ProfileOf(other).HeightAt(other.Part.ShareOf(at))));
                 }
             }
 
             // (What's at the node it ends at.)
-            var end = forward == (Squared(segment.Part.From, segment.From) <= Squared(segment.Part.From, segment.To)) ? segment.To : segment.From;
+            var end = forward == (TrackNetwork.Squared(segment.Part.From, segment.From) <= TrackNetwork.Squared(segment.Part.From, segment.To)) ? segment.To : segment.From;
             along += length;
             if (end.Held)
                 marks.Add((along, MarkHeld));
@@ -168,10 +168,10 @@ public sealed partial class EditorScreen
             walked += segment.Part.Length;
         }
 
-        foreach (var junction in _network.Junctions.Values)
+        foreach (var junction in _world.Track.Junctions.Values)
             if (junction.Kind == JunctionKind.Diamond)
                 foreach (var id in junction.Crossing)
-                    if (_network.Segments.TryGetValue(id, out var crossing) && starts.TryGetValue(crossing, out var from))
+                    if (_world.Track.Segments.TryGetValue(id, out var crossing) && starts.TryGetValue(crossing, out var from))
                     {
                         var forward = path.First(p => p.Segment == crossing).Forward;
                         var t = crossing.Part.ShareOf(junction.At);
@@ -205,7 +205,7 @@ public sealed partial class EditorScreen
 
             if (next is null || !seen.Add(next))
                 break;
-            var forward = Squared(next.Part.From, at) <= Squared(next.Part.To, at);
+            var forward = TrackNetwork.Squared(next.Part.From, at) <= TrackNetwork.Squared(next.Part.To, at);
             path.Add((next, forward));
             gone += next.Part.Length;
             (segment, at) = (next, next.From == at ? next.To : next.From);

@@ -35,18 +35,18 @@ public sealed partial class EditorScreen
     private void ParallelInput(bool over, TerrainSource source)
     {
         var io = ImGui.GetIO();
-        if (_parallelStart is { } stale && (!_network.Segments.ContainsKey(stale.Along.Id) || stale.From is { } f && !IsFreeEnd(f)))
+        if (_parallelStart is { } stale && (!_world.Track.Segments.ContainsKey(stale.Along.Id) || stale.From is { } f && !IsFreeEnd(f)))
             _parallelStart = null;
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
             _parallelStart = null;
         (_parallelLine, _parallelTo) = (null, null);
         if (!over || _pointerGround is not { } ground)
             return;
-        var p = ToRoute(source, ground.X, ground.Z);
+        var p = source.ToRoute(ground.X, ground.Z);
         var end = NearestNode(io.MousePos, IsFreeEnd);
         if (_parallelStart is { } start)
             Follow(start, p, end);
-        if (_looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (_fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
 
         if (_parallelStart is not { } begun)

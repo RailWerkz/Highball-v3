@@ -1,7 +1,6 @@
-using Highball.World;
 using RailWerkz.Core.Logging;
 
-namespace Highball.Editor;
+namespace Highball.World;
 
 /// The grading worker: a thread of its own (Grading, in View > Threads) that works out the track's grade a window at a time
 /// (GradeSolver: the tiles round one, and a margin past them for what lies beyond their edges), over and over. First round every
@@ -10,7 +9,7 @@ namespace Highball.Editor;
 /// as the grading round it settles. Each
 /// window's track is taken on the main thread (TrackNetwork.GradeWindowAt) and solved on the worker; what comes back taken in, the
 /// tiles whose track's heights changed drawn again and their trackbed worked out again.
-public sealed partial class EditorScreen
+public sealed partial class RouteWorld
 {
     private Thread? _gradeThread;
     private readonly object _gradeLock = new();
@@ -30,16 +29,20 @@ public sealed partial class EditorScreen
     /// How many edits (changes, undos, redos) have been made: what a window's due again for, not the track's tiles coming and going.
     private int _edits;
 
+    /// An edit made (a change, an undo or a redo): the windows round the camera due again.
+    public void Edited() => _edits++;
+
     /// Windows due round the tiles a change touched.
-    private void GradeDue(IEnumerable<Tile> tiles)
+    public void GradeDue(IEnumerable<Tile> tiles)
     {
         foreach (var tile in tiles)
             if (!_gradeDue.Contains(tile))
                 _gradeDue.Add(tile);
     }
 
-    /// Once a frame in 3D: a window solved taken in; with none being solved, the next one started.
-    private void UpdateGrading(TerrainSource source)
+    /// Once a frame: a window solved taken in; with none being solved, the next one started (round the camera's tile, with no change
+    /// waiting).
+    private void UpdateGrading(TerrainSource source, Tile camera)
     {
         (GradeWindow Window, Dictionary<int, double[]> Solved)? done;
         lock (_gradeLock)
@@ -47,7 +50,7 @@ public sealed partial class EditorScreen
         if (done is { } taken)
         {
             _grading = false;
-            var changed = _network.TakeGrades(taken.Window, taken.Solved);
+            var changed = Track.TakeGrades(taken.Window, taken.Solved);
             if (changed.Count > 0)
                 TrackbedDue(changed);
         }
@@ -63,25 +66,24 @@ public sealed partial class EditorScreen
         else
         {
             // (Due once the track's changed since it was solved; or, a few times after that, once the grading round it has.)
-            var camera = Tiles.Under(ToRoute(source, _camera.X, _camera.Z));
             for (var k = 0; k < 9 && centre is null; k++)
             {
                 var tile = new Tile(camera.I + k % 3 - 1, camera.J + k / 3 - 1);
                 if (_gradeStamps.TryGetValue(tile, out var was) && was.Edits == _edits &&
-                    (was.Grade == _network.GradeVersion || was.Passes >= SettlingPasses))
+                    (was.Grade == Track.GradeVersion || was.Passes >= SettlingPasses))
                     continue;
                 if (TrackRound(tile))
                     centre = tile;
                 else
-                    _gradeStamps[tile] = (_edits, _network.GradeVersion, SettlingPasses);
+                    _gradeStamps[tile] = (_edits, Track.GradeVersion, SettlingPasses);
             }
         }
 
         if (centre is not { } at)
             return;
         var passes = _gradeStamps.TryGetValue(at, out var last) && last.Edits == _edits ? last.Passes + 1 : 1;
-        _gradeStamps[at] = (_edits, _network.GradeVersion, passes);
-        var window = _network.GradeWindowAt(at, LoadedGroundAt(source));
+        _gradeStamps[at] = (_edits, Track.GradeVersion, passes);
+        var window = Track.GradeWindowAt(at, source.LoadedGroundAtRoute());
         if (!window.Segments.Any(s => s.Inner))
             return;
 
@@ -99,7 +101,7 @@ public sealed partial class EditorScreen
     {
         for (var dj = -1; dj <= 1; dj++)
             for (var di = -1; di <= 1; di++)
-                if (_network.TileSegments.TryGetValue(new Tile(tile.I + di, tile.J + dj), out var segments) && segments.Count > 0)
+                if (Track.TileSegments.TryGetValue(new Tile(tile.I + di, tile.J + dj), out var segments) && segments.Count > 0)
                     return true;
         return false;
     }

@@ -177,6 +177,26 @@ public sealed class TerrainSource : IDisposable
     /// The route's tile from one here.
     public Tile Route(Tile local) => new(local.I + Origin.I, local.J + Origin.J);
 
+    /// The route's metres (x east, z south) from the world's (metres from the origin tile), and back.
+    public (double X, double Z) ToRoute(double x, double z) => (x + Origin.I * Tiles.Size, z - Origin.J * Tiles.Size);
+
+    public (double X, double Z) FromRoute((double X, double Z) p) => (p.X - Origin.I * Tiles.Size, p.Z + Origin.J * Tiles.Size);
+
+    /// The ground under the trackbed at a place in the route's metres.
+    public Func<double, double, double> GroundAtRoute() => (x, z) =>
+    {
+        var (wx, wz) = FromRoute((x, z));
+        return GroundAt(wx, wz);
+    };
+
+    /// The ground under the trackbed at a place in the route's metres where it's in; nothing (NaN) where it isn't yet (so what's worked
+    /// out from it waits for it rather than taking a guess).
+    public Func<double, double, double> LoadedGroundAtRoute() => (x, z) =>
+    {
+        var (wx, wz) = FromRoute((x, z));
+        return HasGround(wx, wz) ? GroundAt(wx, wz) : double.NaN;
+    };
+
     private void AddChange(Tile id)
     {
         lock (_changes)

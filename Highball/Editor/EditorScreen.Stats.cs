@@ -73,7 +73,7 @@ public sealed partial class EditorScreen
 
         ImGui.Dummy(size);
 
-        if (_world3D && _terrain is { } terrain && _renderer is { } renderer)
+        if (_world3D && _world.Terrain is { } terrain && _world.Renderer is { } renderer)
         {
             Section("Drawn");
             StatRow("Draw calls", renderer.ViewDrawn.Draws.ToString("N0", c), width);

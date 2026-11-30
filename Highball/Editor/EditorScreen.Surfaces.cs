@@ -27,22 +27,6 @@ public sealed partial class EditorScreen
 
     private bool OnSurfacesPage => OnRoads && _roadsPage == RoadsPage.Surfaces;
 
-    /// The surfaces near a tile as the trackbed shapes the ground under them (those filed in it and the tiles round it).
-    private List<Trackbed.Area> AreasNear(Tile tile)
-    {
-        var areas = new List<Trackbed.Area>();
-        for (var dj = -1; dj <= 1; dj++)
-            for (var di = -1; di <= 1; di++)
-            {
-                var round = new Tile(tile.I + di, tile.J + dj);
-                _roadNetwork.EnsureLoaded(round);
-                if (_roadNetwork.TileAreas.TryGetValue(round, out var filed))
-                    areas.AddRange(filed.Where(a => a.Corners.Length >= 3).Select(RoadMeshes.BedOf));
-            }
-
-        return areas;
-    }
-
     /// The Surfaces page's settings: laying, the surface laid in; editing, the selected surface (how many corners and how big) and its
     /// surface.
     private void DrawSurfacesPage(float width)
@@ -54,7 +38,7 @@ public sealed partial class EditorScreen
             return;
         }
 
-        if (_selectedArea is not { } area || !_roadNetwork.Areas.ContainsKey(area.Id))
+        if (_selectedArea is not { } area || !_world.Roads.Areas.ContainsKey(area.Id))
             return;
         var size = 0.0;
         for (int i = 0, j = area.Corners.Length - 1; i < area.Corners.Length; j = i++)
@@ -65,7 +49,7 @@ public sealed partial class EditorScreen
         if (Choice("Surface", "##surfaceedit", surfaces, ref surface, width) && surface != area.Surface)
         {
             BeginChange();
-            _roadNetwork.SetArea(area, area.Look with { Surface = surface });
+            _world.Roads.SetArea(area, area.Look with { Surface = surface });
             EndChange();
         }
 
@@ -80,24 +64,24 @@ public sealed partial class EditorScreen
         if (_pointerGround is not { } ground)
             return null;
         var mouse = ImGui.GetIO().MousePos;
-        var groundAt = GroundAtRoute(source);
+        var groundAt = source.GroundAtRoute();
         if (RoadEndUnderPointer(mouse, source, origin, size) is { } end)
             return (end.At.X, end.Node?.Y ?? CrossingEndHeight(end.At) ?? groundAt(end.At.X, end.At.Z), end.At.Z);
-        var here = ToRoute(source, ground.X, ground.Z);
+        var here = source.ToRoute(ground.X, ground.Z);
         var nearest = S(RoadSnapPixels);
         (double X, double Y, double Z)? best = null;
-        foreach (var area in _roadNetwork.AreasNear(here, 200.0))
+        foreach (var area in _world.Roads.AreasNear(here, 200.0))
             for (var k = 0; k < area.Corners.Length; k++)
                 if ((area, k) != dragging && Project(Ground(source, (area.Corners[k].X, area.Corners[k].Z)), origin, size) is { } at &&
                     Distance(at, mouse) is var d && d < nearest)
                     (best, nearest) = (area.Corners[k], d);
         if (best is not null)
             return best;
-        if (_renderer is { } renderer && renderer.RoadGuides.JunctionsNear(ground.X, ground.Z, RoadGuideReach)
+        if (_world.Renderer is { } renderer && renderer.RoadGuides.JunctionsNear(ground.X, ground.Z, RoadGuideReach)
                 .OrderBy(j => (j.X - ground.X) * (j.X - ground.X) + (j.Z - ground.Z) * (j.Z - ground.Z)).Select(j => ((double X, double Z)?)(j.X, j.Z))
                 .FirstOrDefault() is { } junction)
         {
-            var p = ToRoute(source, junction.X, junction.Z);
+            var p = source.ToRoute(junction.X, junction.Z);
             return (p.X, groundAt(p.X, p.Z), p.Z);
         }
 
@@ -106,14 +90,14 @@ public sealed partial class EditorScreen
 
     /// The height of a crossing's road's end at a place, if one's there.
     private double? CrossingEndHeight((double X, double Z) at) =>
-        _terrain is { } terrain && CrossingEnds(terrain.Source).Where(e => Math.Abs(e.At.X - at.X) + Math.Abs(e.At.Z - at.Z) < OnCrossingEnd)
+        _world.Terrain is { } terrain && _world.CrossingEnds(terrain.Source).Where(e => Math.Abs(e.At.X - at.X) + Math.Abs(e.At.Z - at.Z) < RouteWorld.OnCrossingEnd)
             .Select(e => (double?)e.Height).FirstOrDefault() is { } h ? h : null;
 
     /// The place on a surface's edge a road can be laid from or to, near a place (within SurfaceEdgeReach of an edge, a corner within
     /// SurfaceCornerReach taken), with the way out of the surface there (a road laid from it runs straight off it); null with none near.
     private RoadEnd? SurfaceEdgeAt((double X, double Z) p)
     {
-        foreach (var area in _roadNetwork.AreasNear(p, SurfaceEdgeReach).Where(a => a.Corners.Length >= 3))
+        foreach (var area in _world.Roads.AreasNear(p, SurfaceEdgeReach).Where(a => a.Corners.Length >= 3))
         {
             var (edge, t, at, distance) = Outline.Nearest(area.Corners, p);
             if (distance > SurfaceEdgeReach)
@@ -130,22 +114,13 @@ public sealed partial class EditorScreen
     /// How near a surface's edge, and its corner, the pointer has to be for a road to be laid to it (metres).
     private const double SurfaceEdgeReach = 4.0, SurfaceCornerReach = 2.0;
 
-    /// The height of a surface's edge at a road's node on it (within a few centimetres), if it's on one.
-    private double? SurfaceEdgeHeight((double X, double Z) at)
-    {
-        foreach (var area in _roadNetwork.AreasNear(at, 1.0).Where(a => a.Corners.Length >= 3))
-            if (Outline.Nearest(area.Corners, at) is { Distance: <= 0.75 } hit)
-                return Outline.EdgeHeight(area.Corners, hit.Edge, hit.T);
-        return null;
-    }
-
     /// Once a frame in 3D on the Surfaces page: laying, corners clicked down and the surface laid; editing, a surface selected, its
     /// corners dragged, Delete taking it away.
     private void SurfaceInput(bool over, TerrainSource source)
     {
         var io = ImGui.GetIO();
         var (origin, size) = (_viewport.Min, _viewport.Max - _viewport.Min);
-        if (_selectedArea is { } gone && !_roadNetwork.Areas.ContainsKey(gone.Id))
+        if (_selectedArea is { } gone && !_world.Roads.Areas.ContainsKey(gone.Id))
             (_selectedArea, _areaCorner) = (null, -1);
         if (!_surfaceLay)
         {
@@ -165,7 +140,7 @@ public sealed partial class EditorScreen
         }
 
         _surfacePointer = null;
-        if (!over || _looking || SurfaceSnap(source, origin, size, null) is not { } p)
+        if (!over || _fly.Looking || SurfaceSnap(source, origin, size, null) is not { } p)
             return;
         _surfacePointer = p;
         if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -188,7 +163,7 @@ public sealed partial class EditorScreen
         if (_surfaceCorners.Count < 3)
             return;
         BeginChange();
-        _selectedArea = _roadNetwork.AddArea([.. _surfaceCorners], _surfaceKind);
+        _selectedArea = _world.Roads.AddArea([.. _surfaceCorners], _surfaceKind);
         EndChange();
         _surfaceCorners.Clear();
     }
@@ -210,7 +185,7 @@ public sealed partial class EditorScreen
             corners[_areaCorner] = _areaDragAt;
             _areaCorner = -1;
             BeginChange();
-            _roadNetwork.SetArea(dragged, dragged.Look with { Corners = corners });
+            _world.Roads.SetArea(dragged, dragged.Look with { Corners = corners });
             EndChange();
             return;
         }
@@ -218,12 +193,12 @@ public sealed partial class EditorScreen
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && _selectedArea is { } doomed)
         {
             BeginChange();
-            _roadNetwork.RemoveArea(doomed);
+            _world.Roads.RemoveArea(doomed);
             EndChange();
             _selectedArea = null;
         }
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _pointerGround is not { } ground)
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _pointerGround is not { } ground)
             return;
         if (_selectedArea is { } selected)
             for (var k = 0; k < selected.Corners.Length; k++)
@@ -233,9 +208,9 @@ public sealed partial class EditorScreen
                     return;
                 }
 
-        var p = ToRoute(source, ground.X, ground.Z);
+        var p = source.ToRoute(ground.X, ground.Z);
         ClearSelection();
-        _selectedArea = _roadNetwork.AreasNear(p, 0.0).FirstOrDefault(a => Outline.Contains(a.Corners, p));
+        _selectedArea = _world.Roads.AreasNear(p, 0.0).FirstOrDefault(a => Outline.Contains(a.Corners, p));
         (_selectedBay, _bayEnd, _bayDrawing, _bayStart) = (-1, -1, false, null);
     }
 
@@ -252,8 +227,8 @@ public sealed partial class EditorScreen
             }
         }
 
-        var centre = ToRoute(source, _camera.X, _camera.Z);
-        foreach (var area in _roadNetwork.AreasNear(centre, 1500.0))
+        var centre = source.ToRoute(_camera.X, _camera.Z);
+        foreach (var area in _world.Roads.AreasNear(centre, 1500.0))
         {
             var picked = ReferenceEquals(area, _selectedArea);
             var ring = picked && _areaCorner >= 0 ? area.Corners.Select((c, k) => k == _areaCorner ? _areaDragAt : c).ToArray() : area.Corners;

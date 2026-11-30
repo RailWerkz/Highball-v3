@@ -301,4 +301,59 @@ public sealed partial class TrackNetwork
         _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
         Write(file, text.ToString(), tile);
     }
+
+    // --- Where signals stand. ---
+
+    /// How far beside the track a signal's mast stands, metres.
+    public const double MastOffset = 3.0;
+
+    /// Where a dwarf stands: on the ballast's shoulder just past the ties' ends (from the track's middle), its foot on the ballast there
+    /// (over the formation: the crib's top, down the shoulder's slope of 1 in 2 past its flat).
+    private const double DwarfOffset = 1.75;
+    private static readonly double DwarfRise = TrackMesh.Crib - Math.Max(DwarfOffset - TrackMesh.Shoulder, 0.0) * 0.5;
+
+    /// Where a signal's mast stands (the route's metres), the way it governs, the height its foot's at (the ground by the track, or a
+    /// bridge's deck) and whether it's on a bridge, if its joint's in.
+    public ((double X, double Z) At, (double X, double Z) Way, double Y, bool OnBridge)? MastOf(TrackSignal signal)
+    {
+        if (!_nodes.TryGetValue(signal.Joint, out var joint))
+            return null;
+        var way = FacingSegment(signal) is { } onto ? Leaving(onto, joint) : WayOf(signal.Facing);
+        if (signal.Bridge != 0 && Objects.TryGetValue(signal.Bridge, out var bridge))
+        {
+            // (On the gantry over its track, at its catwalk.)
+            return (OnBridge(bridge, (joint.X, joint.Z)), way, bridge.Y + SignalMeshes.Floor, true);
+        }
+        // (A dwarf stands nearer the track than a mast, in the ballast.)
+        var side = JunctionGeometry.SideOf(way, signal.Side);
+        var (offset, rise) = signal.Dwarf ? (DwarfOffset, DwarfRise) : (MastOffset, 0.0);
+        return ((joint.X + side.X * offset, joint.Z + side.Z * offset), way, joint.Y + rise, false);
+    }
+
+    /// Where a place is on a signal bridge: over it, on the line along its middle.
+    public static (double X, double Z) OnBridge(RouteObject bridge, (double X, double Z) at)
+    {
+        var way = WayOf(bridge.Heading);
+        var (ax, az) = (way.Z, -way.X);
+        var t = (at.X - bridge.X) * ax + (at.Z - bridge.Z) * az;
+        return (bridge.X + ax * t, bridge.Z + az * t);
+    }
+
+    /// Every signal as it's drawn (SignalMeshes): where it stands, its heads facing the trains coming to it (against the way it
+    /// governs), lit stop if it's Controlled, clear if Automatic.
+    public IEnumerable<SignalPlacement> SignalPlacements()
+    {
+        foreach (var signal in Signals.Values)
+            if (MastOf(signal) is { } at)
+                yield return new SignalPlacement(Tiles.Under(at.At), at.At.X, at.Y, at.At.Z, -at.Way.X, -at.Way.Z, string.Join(' ', signal.Heads),
+                    at.OnBridge, signal.Kind == SignalKind.Automatic);
+    }
+
+    /// Every signal bridge as it's drawn (SignalMeshes), as tall as the most heads a signal on it has need.
+    public IEnumerable<BridgePlacement> BridgePlacements()
+    {
+        var heads = Signals.Values.Where(s => s.Bridge != 0).GroupBy(s => s.Bridge).ToDictionary(g => g.Key, g => g.Max(s => s.Heads.Length));
+        return Objects.Values.Where(o => o.Kind == ObjectKind.SignalBridge)
+            .Select(o => new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, heads.GetValueOrDefault(o.Id, 1)));
+    }
 }

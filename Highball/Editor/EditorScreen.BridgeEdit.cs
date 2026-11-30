@@ -36,14 +36,14 @@ public sealed partial class EditorScreen
     /// The bridges of the track on screen, gathered into those carrying tracks side by side.
     private List<BridgeGroup> BridgesInView(TerrainSource source)
     {
-        var groundAt = LoadedGroundAt(source);
+        var groundAt = source.LoadedGroundAtRoute();
         var bridges = new List<TrackBridge>();
         var seen = new HashSet<(TrackSegment, double)>();
         foreach (var segment in _visibleSegments)
-            foreach (var bridge in _network.BridgesOf(segment, groundAt))
+            foreach (var bridge in _world.Track.BridgesOf(segment, groundAt))
                 if (seen.Add(bridge.Key))
                     bridges.Add(bridge);
-        return TrackNetwork.Groups(bridges, _network);
+        return TrackNetwork.Groups(bridges, _world.Track);
     }
 
     /// Where along Along's run a part of a bridge is.
@@ -53,7 +53,7 @@ public sealed partial class EditorScreen
     /// Where a part of a bridge's ring is: on its deck, between its outer tracks, so far along Along's run.
     private (double X, double Y, double Z) RingOf(TerrainSource source, BridgeGroup group, double s)
     {
-        var (at, way, height) = group.Along.Point(_network, s);
+        var (at, way, height) = group.Along.Point(_world.Track, s);
         var left = JunctionGeometry.LeftOf(way);
         var ground = Ground(source, (at.X + left.X * group.Middle, at.Z + left.Z * group.Middle));
         return (ground.X, height, ground.Z);
@@ -87,7 +87,7 @@ public sealed partial class EditorScreen
             if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
             {
                 if (Pick(io.MousePos, origin, size, source) is { } ground)
-                    _bridgeDragAt = Dragged(dragged, held.Part, dragged.Along.Nearest(ToRoute(source, ground.X, ground.Z)).S);
+                    _bridgeDragAt = Dragged(dragged, held.Part, dragged.Along.Nearest(source.ToRoute(ground.X, ground.Z)).S);
                 return true;
             }
 
@@ -116,7 +116,7 @@ public sealed partial class EditorScreen
             return true;
         }
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return false;
         var hit = BridgeRings(source, groups, origin, size).Where(r => Distance(r.At, io.MousePos) < S(SpotPixels)).OrderBy(r => Distance(r.At, io.MousePos))
             .Select(r => ((BridgeGroup, BridgePart)?)(r.Group, r.Part)).FirstOrDefault();
@@ -155,23 +155,23 @@ public sealed partial class EditorScreen
         {
             (double X, double Y, double Z) EndOf(double s)
             {
-                var (at, way, _) = group.Along.Point(_network, s);
+                var (at, way, _) = group.Along.Point(_world.Track, s);
                 var left = JunctionGeometry.LeftOf(way);
                 var on = member.Nearest((at.X + left.X * offset, at.Z + left.Z * offset)).S;
-                var (point, _, height) = member.Point(_network, on);
+                var (point, _, height) = member.Point(_world.Track, on);
                 return (point.X, height, point.Z);
             }
 
             var (a, b) = (EndOf(from), EndOf(to));
             var set = new RouteObject { Kind = ObjectKind.Bridge, Model = "bridge", X = a.X, Y = a.Y, Z = a.Z, EndX = b.X, EndZ = b.Z, Piers = piers };
-            if (_network.BridgeObjectOf(member) is { } was)
-                _network.Replace(was, set with { Id = was.Id, Tile = Tiles.Under((set.X, set.Z)) });
+            if (_world.Track.BridgeObjectOf(member) is { } was)
+                _world.Track.Replace(was, set with { Id = was.Id, Tile = Tiles.Under((set.X, set.Z)) });
             else
-                _network.PlaceObject(set);
+                _world.Track.PlaceObject(set);
         }
 
         EndChange();
-        TrackbedDue(TilesOf(group));
+        _world.TrackbedDue(TilesOf(group));
     }
 
     /// The tiles a bridge's tracks run through: its ground and its meshes built again with it.
@@ -197,10 +197,10 @@ public sealed partial class EditorScreen
     {
         BeginChange();
         foreach (var member in group.Members)
-            if (_network.BridgeObjectOf(member) is { } was)
-                _network.DeleteObject(was);
+            if (_world.Track.BridgeObjectOf(member) is { } was)
+                _world.Track.DeleteObject(was);
         EndChange();
-        TrackbedDue(TilesOf(group));
+        _world.TrackbedDue(TilesOf(group));
         _bridgePicked = null;
     }
 
@@ -218,7 +218,7 @@ public sealed partial class EditorScreen
         if (Segment("Delete pier##bridge", false, half, Accent))
             DeletePier(group, held.Part.Pier);
         ImGui.EndDisabled();
-        ImGui.BeginDisabled(group.Members.All(m => _network.BridgeObjectOf(m) is null));
+        ImGui.BeginDisabled(group.Members.All(m => _world.Track.BridgeObjectOf(m) is null));
         if (Segment("Reset to automatic##bridge", false, new float2(width, 0f), Accent))
             ResetBridge(group);
         ImGui.EndDisabled();

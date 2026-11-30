@@ -45,13 +45,8 @@ public sealed partial class EditorScreen
     /// How near the pointer has to be to a joint on screen to put a signal at it, pixels.
     private const float JointPickPixels = 32f;
 
-    /// How far beside the track a signal's mast stands (a dwarf), and how tall it's taken to be for picking it, metres.
-    private const double MastOffset = 3.0, MastHeight = 5.0;
-
-    /// Where a dwarf stands: on the ballast's shoulder just past the ties' ends (from the track's middle), its foot on the ballast there
-    /// (over the formation: the crib's top, down the shoulder's slope of 1 in 2 past its flat).
-    private const double DwarfOffset = 1.75;
-    private static readonly double DwarfRise = TrackMesh.Crib - Math.Max(DwarfOffset - TrackMesh.Shoulder, 0.0) * 0.5;
+    /// How tall a signal's mast is taken to be for picking it, metres.
+    private const double MastHeight = 5.0;
 
     private static readonly Rgba AutomaticColor = Rgba.Hex(0x4CC38A), ControlledColor = Rgba.Hex(0xE5484D);
 
@@ -106,7 +101,7 @@ public sealed partial class EditorScreen
     }
 
     /// Whether the signal selected is still there as it was.
-    private bool SignalKept() => _selectedSignal is { } s && _network.Signals.TryGetValue(s.Id, out var known) && ReferenceEquals(known, s);
+    private bool SignalKept() => _selectedSignal is { } s && _world.Track.Signals.TryGetValue(s.Id, out var known) && ReferenceEquals(known, s);
 
     /// The Signalling window: Place or Edit across the top, Circuits or Signals under it, then the page chosen.
     private void DrawSignallingWindow()
@@ -166,7 +161,7 @@ public sealed partial class EditorScreen
     {
         _signalGhost = null;
         _bridgeGhost = null;
-        if (_tool != Tool.Signalling || !_world3D || _terrain is not { } terrain)
+        if (_tool != Tool.Signalling || !_world3D || _world.Terrain is not { } terrain)
         {
             (_jointGhost, _jointSliding, _bridgeStart) = (null, false, null);
             return;
@@ -202,16 +197,16 @@ public sealed partial class EditorScreen
         {
             BeginChange();
             if (SignalKept() && _selectedSignal is { } signal)
-                _network.RemoveSignal(signal);
+                _world.Track.RemoveSignal(signal);
             else if (ObjectKept() && _selectedObject is { Kind: ObjectKind.SignalBridge } doomedBridge)
-                _network.DeleteObject(doomedBridge);
+                _world.Track.DeleteObject(doomedBridge);
             else if (SelectedJoint is { } joint)
-                _network.RemoveJoint(joint, HeightAt(source));
+                _world.Track.RemoveJoint(joint, HeightAt(source));
             EndChange();
             (_selectedSignal, _selectedJoint, _selectedObject) = (null, null, null);
         }
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || TakeJointArrow(io.MousePos, source, origin, size))
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || TakeJointArrow(io.MousePos, source, origin, size))
             return;
         var mast = SignalUnderPointer(io.MousePos, source, origin, size);
         var bridge = mast is null ? BridgeUnderPointer(io.MousePos, source, origin, size) : null;
@@ -232,24 +227,24 @@ public sealed partial class EditorScreen
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && SignalKept() && _selectedSignal is { } doomed)
         {
             BeginChange();
-            _network.RemoveSignal(doomed);
+            _world.Track.RemoveSignal(doomed);
             EndChange();
             _selectedSignal = null;
         }
 
-        if (!over || _looking)
+        if (!over || _fly.Looking)
             return;
         var hovered = SignalUnderPointer(io.MousePos, source, origin, size);
         if (_signallingPlace && hovered is null && NearestNode(io.MousePos, n => n.CircuitJoint, JointPickPixels) is { } joint && _pointerGround is { } ground &&
             joint.Segments.Count > 0)
         {
             // (Governing travel across the joint towards the pointer, on the side of the track it's on: one of four corners round it.)
-            var p = ToRoute(source, ground.X, ground.Z);
+            var p = source.ToRoute(ground.X, ground.Z);
             var (dx, dz) = (p.X - joint.X, p.Z - joint.Z);
             var onto = joint.Segments.MaxBy(s => Leaving(s, joint) is var d ? d.X * dx + d.Z * dz : 0.0)!;
             var left = JunctionGeometry.LeftOf(Leaving(onto, joint));
             var side = (p.X - joint.X) * left.X + (p.Z - joint.Z) * left.Z >= 0.0 ? Hand.Left : Hand.Right;
-            _signalGhost = _network.SignalFor(joint, onto, side, _signalType) with { Bridge = BridgeOver((joint.X, joint.Z))?.Id ?? 0 };
+            _signalGhost = _world.Track.SignalFor(joint, onto, side, _signalType) with { Bridge = BridgeOver((joint.X, joint.Z))?.Id ?? 0 };
         }
 
         if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -267,59 +262,23 @@ public sealed partial class EditorScreen
 
         // (One there already governing that way is selected instead.)
         var way = WayOf(ghost.Facing);
-        var at = _network.Nodes[ghost.Joint];
-        if (_network.SignalsAt(at).FirstOrDefault(s => WayOf(s.Facing) is var w && w.X * way.X + w.Z * way.Z > 0.0) is { } there)
+        var at = _world.Track.Nodes[ghost.Joint];
+        if (_world.Track.SignalsAt(at).FirstOrDefault(s => WayOf(s.Facing) is var w && w.X * way.X + w.Z * way.Z > 0.0) is { } there)
         {
             _selectedSignal = there;
             return;
         }
 
         BeginChange();
-        if (_network.FacingSegment(ghost) is { } governed)
+        if (_world.Track.FacingSegment(ghost) is { } governed)
         {
-            var placed = _network.PlaceSignal(at, governed, ghost.Side, _signalType);
+            var placed = _world.Track.PlaceSignal(at, governed, ghost.Side, _signalType);
             if (ghost.Bridge != 0)
-                _network.Replace(placed, placed = placed with { Bridge = ghost.Bridge });
+                _world.Track.Replace(placed, placed = placed with { Bridge = ghost.Bridge });
             _selectedSignal = placed;
         }
 
         EndChange();
-    }
-
-    /// Where a signal stands (the route's metres), the way it governs, its foot's height (a mast's, the track's by it; on a bridge, the
-    /// bridge's deck) and whether it's on a bridge, if its joint's in.
-    private ((double X, double Z) At, (double X, double Z) Way, double Y, bool OnBridge)? MastOf(TrackSignal signal)
-    {
-        if (!_network.Nodes.TryGetValue(signal.Joint, out var joint))
-            return null;
-        var way = _network.FacingSegment(signal) is { } onto ? Leaving(onto, joint) : WayOf(signal.Facing);
-        if (signal.Bridge != 0 && _network.Objects.TryGetValue(signal.Bridge, out var bridge))
-        {
-            // (On the gantry over its track, at its catwalk.)
-            return (OnBridge(bridge, (joint.X, joint.Z)), way, bridge.Y + SignalMeshes.Floor, true);
-        }
-        // (A dwarf stands nearer the track than a mast, in the ballast.)
-        var side = JunctionGeometry.SideOf(way, signal.Side);
-        var (offset, rise) = signal.Dwarf ? (DwarfOffset, DwarfRise) : (MastOffset, 0.0);
-        return ((joint.X + side.X * offset, joint.Z + side.Z * offset), way, joint.Y + rise, false);
-    }
-
-    /// Every signal as it's drawn (SignalMeshes): where it stands, its heads facing the trains coming to it (against the way it
-    /// governs), lit stop if it's Controlled, clear if Automatic.
-    private IEnumerable<SignalPlacement> SignalPlacements()
-    {
-        foreach (var signal in _network.Signals.Values)
-            if (MastOf(signal) is { } at)
-                yield return new SignalPlacement(Tiles.Under(at.At), at.At.X, at.Y, at.At.Z, -at.Way.X, -at.Way.Z, string.Join(' ', signal.Heads),
-                    at.OnBridge, signal.Kind == SignalKind.Automatic);
-    }
-
-    /// Every signal bridge as it's drawn (SignalMeshes), as tall as the most heads a signal on it has need.
-    private IEnumerable<BridgePlacement> BridgePlacements()
-    {
-        var heads = _network.Signals.Values.Where(s => s.Bridge != 0).GroupBy(s => s.Bridge).ToDictionary(g => g.Key, g => g.Max(s => s.Heads.Length));
-        return _network.Objects.Values.Where(o => o.Kind == ObjectKind.SignalBridge)
-            .Select(o => new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, heads.GetValueOrDefault(o.Id, 1)));
     }
 
     /// How high over the ground a signal's foot is (on a bridge, the catwalk; a mast's, the ground).
@@ -332,7 +291,7 @@ public sealed partial class EditorScreen
         var nearest = S(EndPickPixels);
         foreach (var signal in _visibleSignals)
         {
-            if (MastOf(signal) is not { } mast || Project(Lifted(source, mast.At, FootLift(mast.OnBridge)), origin, size) is not { } foot)
+            if (_world.Track.MastOf(signal) is not { } mast || Project(Lifted(source, mast.At, FootLift(mast.OnBridge)), origin, size) is not { } foot)
                 continue;
             var top = Project(Lifted(source, mast.At, FootLift(mast.OnBridge) + MastHeight), origin, size) ?? foot;
             var distance = DistanceToLine(mouse, foot, top);
@@ -355,18 +314,18 @@ public sealed partial class EditorScreen
     private void DrawSignals(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
         var selected = SignalKept() ? _selectedSignal : null;
-        if (selected is not null && _selectedRoute >= 0 && _network.RoutesOf(selected) is var routes && _selectedRoute < routes.Count)
+        if (selected is not null && _selectedRoute >= 0 && _world.Track.RoutesOf(selected) is var routes && _selectedRoute < routes.Count)
             foreach (var segment in routes[_selectedRoute].Path)
                 DrawPart(draw, source, segment.Part, origin, size, Rgba.White, S(5f));
 
         if (_tool == Tool.Signalling && !_signallingPlace)
             foreach (var signal in _visibleSignals)
-                if (MastOf(signal) is { } mast && Project(Lifted(source, mast.At, FootLift(mast.OnBridge) + (mast.OnBridge ? 0.0 : 0.3)), origin, size) is { } foot)
+                if (_world.Track.MastOf(signal) is { } mast && Project(Lifted(source, mast.At, FootLift(mast.OnBridge) + (mast.OnBridge ? 0.0 : 0.3)), origin, size) is { } foot)
                 {
                     RingDot(draw, foot, ReferenceEquals(signal, selected));
                 }
 
-        if (_tool == Tool.Signalling && _signalPage == SignalPage.Signals && _signalGhost is { } ghost && MastOf(ghost) is { } at)
+        if (_tool == Tool.Signalling && _signalPage == SignalPage.Signals && _signalGhost is { } ghost && _world.Track.MastOf(ghost) is { } at)
             Mast(draw, source, at.At, at.Way, ghost.Heads, Rgba.White, false, 0.6f, origin, size);
         DrawBridges(draw, source, origin, size);
     }
@@ -427,7 +386,7 @@ public sealed partial class EditorScreen
         void Change(TrackSignal changed)
         {
             BeginChange();
-            _network.Replace(signal, changed);
+            _world.Track.Replace(signal, changed);
             EndChange();
             _selectedSignal = changed;
         }
@@ -468,7 +427,7 @@ public sealed partial class EditorScreen
         }
 
         // (On its own mast, or the bridge over its joint, if there's one.)
-        var over = _network.Nodes.TryGetValue(signal.Joint, out var at) ? BridgeOver((at.X, at.Z)) : null;
+        var over = _world.Track.Nodes.TryGetValue(signal.Joint, out var at) ? BridgeOver((at.X, at.Z)) : null;
         Heading("Mount");
         if (Segment("Mast##inspectmount", signal.Bridge == 0, half, Accent) && signal.Bridge != 0)
             Change(signal with { Bridge = 0 });
@@ -489,8 +448,8 @@ public sealed partial class EditorScreen
 
         // (Turned round: governing the other way across its joint, if track leaves that way.)
         ImGui.Dummy(new float2(0f, S(2f)));
-        var behind = _network.Nodes.TryGetValue(signal.Joint, out var joint)
-            ? joint.Segments.Where(s => s != _network.FacingSegment(signal)).MaxBy(s => Leaving(s, joint) is var d ? -(d.X * WayOf(signal.Facing).X + d.Z * WayOf(signal.Facing).Z) : 0.0)
+        var behind = _world.Track.Nodes.TryGetValue(signal.Joint, out var joint)
+            ? joint.Segments.Where(s => s != _world.Track.FacingSegment(signal)).MaxBy(s => Leaving(s, joint) is var d ? -(d.X * WayOf(signal.Facing).X + d.Z * WayOf(signal.Facing).Z) : 0.0)
             : null;
         ImGui.BeginDisabled(behind is null);
         if (ImGui.Button("Turn round##turnsignal", new float2(width, 0f)) && behind is not null && joint is not null)
@@ -500,12 +459,12 @@ public sealed partial class EditorScreen
 
         // (Every route it can clear: where to, how far, its circuits and the junctions it sets.)
         Heading("Routes");
-        var routes = _network.RoutesOf(signal);
+        var routes = _world.Track.RoutesOf(signal);
         for (var k = 0; k < routes.Count; k++)
         {
             var route = routes[k];
             var to = route.Next is { } next ? $"Signal {next.Id}" : "End of track";
-            var circuits = route.Path.Select(_network.CircuitOf).Distinct().Count();
+            var circuits = route.Path.Select(_world.Track.CircuitOf).Distinct().Count();
             var sets = route.Switches.Count == 0 ? "no junctions"
                 : string.Join(", ", route.Switches.Select(s => $"{NameOf(s.Junction)} {RouteNames(s.Junction.Kind)[Math.Min(s.Set, RouteNames(s.Junction.Kind).Length - 1)].ToLowerInvariant()}"));
             if (ImGui.Selectable($"To {to} · {Distance(route.Length)}##route{k}", _selectedRoute == k))

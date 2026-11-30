@@ -68,9 +68,9 @@ public sealed partial class EditorScreen
     /// bed has raised or cut left out, so laying beside it doesn't take the bed's slopes).
     private Func<double, double, double> HeightAt(TerrainSource source) => (x, z) =>
     {
-        if (_network.TrackHeightNear((x, z)) is { } track)
+        if (_world.Track.TrackHeightNear((x, z)) is { } track)
             return track;
-        var (wx, wz) = FromRoute(source, (x, z));
+        var (wx, wz) = source.FromRoute((x, z));
         return source.GroundAt(wx, wz);
     };
 
@@ -85,7 +85,7 @@ public sealed partial class EditorScreen
 
     /// Whether the selected junction is still there as it was (undone, redone or taken away, it isn't).
     private bool JunctionKept() =>
-        _selectedJunction is { } j && _network.Junctions.TryGetValue(j.Id, out var known) && ReferenceEquals(known, j);
+        _selectedJunction is { } j && _world.Track.Junctions.TryGetValue(j.Id, out var known) && ReferenceEquals(known, j);
 
     // --- Placing. ---
 
@@ -110,14 +110,14 @@ public sealed partial class EditorScreen
         var io = ImGui.GetIO();
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.F, false))
             _junctionFlipped = !_junctionFlipped;
-        var plan = over && !_looking ? PlanAtPointer(source) : null;
-        _junctionPlans = plan is null ? [] : plan.Kind == JunctionKind.Diamond ? _network.DiamondGroup(plan) : [plan];
-        _tooClose = plan is { Kind: JunctionKind.Diamond } && _network.TooClose(_junctionPlans);
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _junctionPlans.Count == 0 || _tooClose)
+        var plan = over && !_fly.Looking ? PlanAtPointer(source) : null;
+        _junctionPlans = plan is null ? [] : plan.Kind == JunctionKind.Diamond ? _world.Track.DiamondGroup(plan) : [plan];
+        _tooClose = plan is { Kind: JunctionKind.Diamond } && _world.Track.TooClose(_junctionPlans);
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _junctionPlans.Count == 0 || _tooClose)
             return;
         BeginChange();
         foreach (var each in _junctionPlans)
-            _network.Place(each with { Controlled = _layControlled }, HeightAt(source));
+            _world.Track.Place(each with { Controlled = _layControlled }, HeightAt(source));
         EndChange();
         _junctionPlans = [];
     }
@@ -130,14 +130,14 @@ public sealed partial class EditorScreen
         if (!ImGui.GetIO().WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Escape, false) || ImGui.IsKeyPressed(ImGuiKey.Delete, false) ||
                 ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
             _connectionFrom = null;
-        if (_connectionFrom is { } held && !_network.Segments.ContainsKey(held.Segment.Id))
+        if (_connectionFrom is { } held && !_world.Track.Segments.ContainsKey(held.Segment.Id))
             _connectionFrom = null;
-        var at = over && !_looking ? StraightAtPointer(source) : null;
+        var at = over && !_fly.Looking ? StraightAtPointer(source) : null;
         _connectionPlan = _connectionFrom is { } first && at is { } second && second.Segment != first.Segment
-            ? _network.PlanConnection(first.Segment, first.At, second.Segment, second.At, _standOpposite, _layControlled)
+            ? _world.Track.PlanConnection(first.Segment, first.At, second.Segment, second.At, _standOpposite, _layControlled)
             : null;
         (_junctionPlans, _tooClose) = (_connectionPlan is { } plan ? [plan.First, plan.Second] : [], false);
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || at is null)
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || at is null)
             return;
         if (_connectionFrom is null)
         {
@@ -148,7 +148,7 @@ public sealed partial class EditorScreen
         if (_connectionPlan is not { } laid)
             return;
         BeginChange();
-        _network.PlaceConnection(laid, HeightAt(source));
+        _world.Track.PlaceConnection(laid, HeightAt(source));
         EndChange();
         (_junctionPlans, _connectionFrom, _connectionPlan) = ([], null, null);
     }
@@ -163,15 +163,15 @@ public sealed partial class EditorScreen
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Escape, false) || ImGui.IsKeyPressed(ImGuiKey.Delete, false) ||
                 ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
             (_toTrackSpot, _toTrackEnd) = (null, null);
-        if (_toTrackSpot is { } held && !_network.Segments.ContainsKey(held.Segment.Id))
+        if (_toTrackSpot is { } held && !_world.Track.Segments.ContainsKey(held.Segment.Id))
             _toTrackSpot = null;
-        if (_toTrackEnd is { } kept && (!_network.Nodes.ContainsKey(kept.Id) || !IsFreeEnd(kept)))
+        if (_toTrackEnd is { } kept && (!_world.Track.Nodes.ContainsKey(kept.Id) || !IsFreeEnd(kept)))
             _toTrackEnd = null;
 
         // (What the pointer would pick: a free end, if the end isn't picked yet and one's near; else the straight under it.)
         TrackNode? end = null;
         (TrackSegment Segment, (double X, double Z) At)? spot = null;
-        if (over && !_looking)
+        if (over && !_fly.Looking)
         {
             if (_toTrackEnd is null)
                 end = NearestNode(io.MousePos, IsFreeEnd);
@@ -180,15 +180,15 @@ public sealed partial class EditorScreen
         }
 
         _toTrackPlan = (_toTrackSpot ?? spot) is { } lead && (_toTrackEnd ?? end) is { } yard
-            ? _network.PlanToTrack(lead.Segment, lead.At, yard, _standOpposite, _layControlled)
+            ? _world.Track.PlanToTrack(lead.Segment, lead.At, yard, _standOpposite, _layControlled)
             : null;
         (_junctionPlans, _tooClose) = (_toTrackPlan is { } plan ? [plan.Turnout] : [], false);
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || (end is null && spot is null))
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || (end is null && spot is null))
             return;
         if (_toTrackPlan is { } laid && (_toTrackSpot is not null || _toTrackEnd is not null))
         {
             BeginChange();
-            _network.PlaceToTrack(laid, HeightAt(source));
+            _world.Track.PlaceToTrack(laid, HeightAt(source));
             EndChange();
             (_junctionPlans, _toTrackSpot, _toTrackEnd, _toTrackPlan) = ([], null, null, null);
             return;
@@ -205,7 +205,7 @@ public sealed partial class EditorScreen
     {
         if (_pointerGround is not { } ground)
             return null;
-        var p = ToRoute(source, ground.X, ground.Z);
+        var p = source.ToRoute(ground.X, ground.Z);
         return NearestStraight(p, PickReach(ground), null) is { } segment ? (segment, segment.Part.At(segment.Part.ShareOf(p))) : null;
     }
 
@@ -218,7 +218,7 @@ public sealed partial class EditorScreen
     {
         if (_pointerGround is not { } ground)
             return null;
-        var p = ToRoute(source, ground.X, ground.Z);
+        var p = source.ToRoute(ground.X, ground.Z);
         var reach = PickReach(ground);
         var facing = Facing();
         if (_junctionFlipped)
@@ -239,17 +239,17 @@ public sealed partial class EditorScreen
                 {
                     var (at, way) = EndOf(free);
                     var side = Side(at, way);
-                    return _network.PlanTurnoutAt(free, _turnoutNumber, side, _standOpposite ? Opposite(side) : side, LaySpacing);
+                    return _world.Track.PlanTurnoutAt(free, _turnoutNumber, side, _standOpposite ? Opposite(side) : side, LaySpacing);
                 }
 
                 if (NearestStraight(p, reach, null) is not { } segment)
                     return null;
                 var d = WayAlong(segment.Part, facing);
                 var hand = Side(segment.Part.At(segment.Part.ShareOf(p)), d);
-                return _network.PlanTurnout(segment, p, d, _turnoutNumber, hand, _standOpposite ? Opposite(hand) : hand, LaySpacing);
+                return _world.Track.PlanTurnout(segment, p, d, _turnoutNumber, hand, _standOpposite ? Opposite(hand) : hand, LaySpacing);
             }
             case JunctionKind.Wye:
-                return NearestNode(ImGui.GetIO().MousePos, IsFreeEnd) is { } end ? _network.PlanWye(end, _turnoutNumber, Hand.Right) : null;
+                return NearestNode(ImGui.GetIO().MousePos, IsFreeEnd) is { } end ? _world.Track.PlanWye(end, _turnoutNumber, Hand.Right) : null;
             case JunctionKind.Crossover:
             {
                 // (The straight nearest the pointer, and the one beside it the pointer's towards.)
@@ -260,7 +260,7 @@ public sealed partial class EditorScreen
                 var nearest = double.MaxValue;
                 foreach (var other in _visibleSegments)
                 {
-                    if (other == first || other.Part.Curve || _network.IsLeg(other) || other.Part.ShareOf(foot) is <= 0.0 or >= 1.0)
+                    if (other == first || other.Part.Curve || _world.Track.IsLeg(other) || other.Part.ShareOf(foot) is <= 0.0 or >= 1.0)
                         continue;
                     var across = other.Part.At(other.Part.ShareOf(foot));
                     var (vx, vz) = (across.X - foot.X, across.Z - foot.Z);
@@ -274,17 +274,17 @@ public sealed partial class EditorScreen
 
                 if (second is null)
                     return null;
-                return _network.PlanCrossover(first, second, p, facing, _turnoutNumber, null);
+                return _world.Track.PlanCrossover(first, second, p, facing, _turnoutNumber, null);
             }
             case JunctionKind.Diamond:
             {
-                var near = _visibleSegments.Where(s => !_network.IsLeg(s) && s.Part.DistanceTo(p) < reach * 2.0).ToList();
+                var near = _visibleSegments.Where(s => !_world.Track.IsLeg(s) && s.Part.DistanceTo(p) < reach * 2.0).ToList();
                 JunctionPlan? best = null;
                 var bestDistance = reach * reach;
                 for (var i = 0; i < near.Count; i++)
                     for (var k = i + 1; k < near.Count; k++)
                     {
-                        if (_network.PlanDiamond(near[i], near[k], p) is not { } plan)
+                        if (_world.Track.PlanDiamond(near[i], near[k], p) is not { } plan)
                             continue;
                         var distance = (plan.At.X - p.X) * (plan.At.X - p.X) + (plan.At.Z - p.Z) * (plan.At.Z - p.Z);
                         if (distance < bestDistance)
@@ -305,7 +305,7 @@ public sealed partial class EditorScreen
         var nearest = reach;
         foreach (var segment in _visibleSegments)
         {
-            if (segment == but || segment.Part.Curve || _network.IsLeg(segment) || segment.Part.ShareOf(p) is <= 0.0 or >= 1.0)
+            if (segment == but || segment.Part.Curve || _world.Track.IsLeg(segment) || segment.Part.ShareOf(p) is <= 0.0 or >= 1.0)
                 continue;
             var off = OffLine(segment.Part, p);
             if (off < nearest)
@@ -338,7 +338,7 @@ public sealed partial class EditorScreen
     private IEnumerable<float2> MarksOf(TrackJunction junction, TerrainSource source, float2 origin, float2 size)
     {
         foreach (var id in junction.Points)
-            if (_network.Nodes.TryGetValue(id, out var node) && ScreenOf(node) is { } at)
+            if (_world.Track.Nodes.TryGetValue(id, out var node) && ScreenOf(node) is { } at)
                 yield return at;
         if (junction.Crossing.Length > 0 && Project(Ground(source, junction.At), origin, size) is { } crossing)
             yield return crossing;
@@ -346,13 +346,13 @@ public sealed partial class EditorScreen
 
     /// Whether a junction slides along its track (a turnout on a straight, a crossover, laid as it can be again).
     private bool Slides(TrackJunction junction) =>
-        junction.Kind is JunctionKind.Turnout or JunctionKind.Crossover && !_network.AtEnd(junction) &&
-        _network.Relayable(junction);
+        junction.Kind is JunctionKind.Turnout or JunctionKind.Crossover && !_world.Track.AtEnd(junction) &&
+        _world.Track.Relayable(junction);
 
     /// The selected junction's arrow on screen: its middle and its tip, if it slides.
     private (float2 Middle, float2 Tip)? JunctionArrow(TerrainSource source, float2 origin, float2 size)
     {
-        if (_selectedJunction is not { } junction || !Slides(junction) || _network.FrameOf(junction) is not { } frame)
+        if (_selectedJunction is not { } junction || !Slides(junction) || _world.Track.FrameOf(junction) is not { } frame)
             return null;
         var by = _sliding ? _slideBy : 0.0;
         var at = (frame.At.X + frame.Way.X * by, frame.At.Z + frame.Way.Z * by);
@@ -363,12 +363,12 @@ public sealed partial class EditorScreen
     private bool TakeJunctionArrow(float2 mouse, TerrainSource source, float2 origin, float2 size)
     {
         if (JunctionArrow(source, origin, size) is not { } arrow || DistanceToLine(mouse, arrow.Middle, arrow.Tip) > S(GizmoPickPixels) ||
-            _network.FrameOf(_selectedJunction!) is not { } frame)
+            _world.Track.FrameOf(_selectedJunction!) is not { } frame)
             return false;
         (_sliding, _slideWay, _slideFrom, _slideBy, _slideGrab) = (true, frame.Way, frame.At, 0.0, 0.0);
         if (Pick(mouse, origin, size, source) is { } grabbed)
         {
-            var p = ToRoute(source, grabbed.X, grabbed.Z);
+            var p = source.ToRoute(grabbed.X, grabbed.Z);
             _slideGrab = (p.X - frame.At.X) * frame.Way.X + (p.Z - frame.At.Z) * frame.Way.Z;
         }
 
@@ -389,7 +389,7 @@ public sealed partial class EditorScreen
 
         if (Pick(mouse, origin, size, source) is { } ground)
         {
-            var p = ToRoute(source, ground.X, ground.Z);
+            var p = source.ToRoute(ground.X, ground.Z);
             _slideBy = (p.X - _slideFrom.X) * _slideWay.X + (p.Z - _slideFrom.Z) * _slideWay.Z - _slideGrab;
         }
     }
@@ -398,20 +398,20 @@ public sealed partial class EditorScreen
     private void Relay(TerrainSource source, TrackJunction junction, int number, Hand hand, double spacing, double slide)
     {
         BeginChange();
-        if (_network.Rebuild(junction, number, hand, spacing, slide, HeightAt(source)) is { } relaid)
+        if (_world.Track.Rebuild(junction, number, hand, spacing, slide, HeightAt(source)) is { } relaid)
         {
             EndChange();
             _selectedJunction = relaid;
         }
         else
-            _network.Abandon();
+            _world.Track.Abandon();
     }
 
     /// The selected junction's record changed (its stand, its route), as one change.
     private void ChangeJunction(TrackJunction junction, TrackJunction changed)
     {
         BeginChange();
-        _network.Replace(junction, changed);
+        _world.Track.Replace(junction, changed);
         EndChange();
         _selectedJunction = changed;
     }
@@ -422,7 +422,7 @@ public sealed partial class EditorScreen
         if (_selectedJunction is not { } junction)
             return;
         BeginChange();
-        _network.TakeAway(junction, HeightAt(source));
+        _world.Track.TakeAway(junction, HeightAt(source));
         EndChange();
         _selectedJunction = null;
     }
@@ -436,12 +436,12 @@ public sealed partial class EditorScreen
         foreach (var junction in _visibleJunctions)
         {
             var selected = ReferenceEquals(junction, _selectedJunction);
-            var routes = _network.RoutesOf(junction);
+            var routes = _world.Track.RoutesOf(junction);
             if (junction.Set < routes.Count)
                 foreach (var part in routes[junction.Set])
                     DrawPart(draw, source, part, origin, size, selected ? Rgba.White : SetColor, S(4f));
 
-            foreach (var (points, way) in _network.FacingOf(junction))
+            foreach (var (points, way) in _world.Track.FacingOf(junction))
             {
                 var side = JunctionGeometry.SideOf(way, junction.Stand);
                 if (Project(Ground(source, (points.X + side.X * 3.0, points.Z + side.Z * 3.0)), origin, size) is { } stand)
@@ -449,7 +449,7 @@ public sealed partial class EditorScreen
             }
 
             foreach (var id in junction.Points)
-                if (_network.Nodes.TryGetValue(id, out var node) && ScreenOf(node) is { } at)
+                if (_world.Track.Nodes.TryGetValue(id, out var node) && ScreenOf(node) is { } at)
                     PointsMark(draw, at, selected);
             if (junction.Crossing.Length > 0 && Project(Ground(source, junction.At), origin, size) is { } crossing)
             {
@@ -479,7 +479,7 @@ public sealed partial class EditorScreen
         if (_tool == Tool.Track && _trackPage == TrackPage.Edit && JunctionArrow(source, origin, size) is { } arrow)
         {
             if (_sliding && _selectedJunction is { } slid)
-                foreach (var route in _network.RoutesOf(slid))
+                foreach (var route in _world.Track.RoutesOf(slid))
                     foreach (var part in route)
                         DrawPart(draw, source, Moved(part, (_slideWay.X * _slideBy, _slideWay.Z * _slideBy)), origin, size, Rgba.White.WithAlpha(0.55f), S(2f));
             var lit = _sliding || DistanceToLine(ImGui.GetIO().MousePos, arrow.Middle, arrow.Tip) <= S(GizmoPickPixels);
@@ -533,8 +533,8 @@ public sealed partial class EditorScreen
     /// the route it's set to.
     private void DrawJunctionControls(TrackJunction? junction, float width)
     {
-        var source = _terrain?.Source;
-        var relayable = junction is not null && source is not null && _network.Relayable(junction);
+        var source = _world.Terrain?.Source;
+        var relayable = junction is not null && source is not null && _world.Track.Relayable(junction);
         var gap = S(4f);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(0f, S(6f)));

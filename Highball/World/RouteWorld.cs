@@ -1,0 +1,132 @@
+using RailWerkz.Core.Logging;
+using RailWerkz.Core.Settings;
+
+namespace Highball.World;
+
+/// A route as it's drawn, the editor's and the game's alike: its track (TrackNetwork) and roads (RoadNetwork) streamed round the
+/// camera, its ground (Terrain) opened from the tiles' index, and what's worked out from them built a tile at a time as they come in
+/// and change (WorldRenderer draws it): the track and its junctions' own track, its bridges, the lights, poles, signs, buildings and
+/// signals (RouteWorld.TrackMeshes), the grade crossings and the roads (RouteWorld.Roads).
+///
+/// Editing, it also keeps what's saved in step with the route as it's changed: the track graded (RouteWorld.Grading), the ground under
+/// it shaped and the guides baked again (RouteWorld.Trackbed). Not editing (the game), it draws the route as it was saved and writes
+/// nothing.
+public sealed partial class RouteWorld : IDisposable
+{
+    public RouteWorld(string folder, bool editing)
+    {
+        Editing = editing;
+        Regions = Regions.Load(folder);
+        Track = new TrackNetwork(folder, Regions);
+        Track.Open();
+        Roads = new RoadNetwork(folder, Regions);
+        Roads.Open();
+    }
+
+    public bool Editing { get; }
+    public Regions Regions { get; }
+    public TrackNetwork Track { get; }
+    public RoadNetwork Roads { get; }
+
+    /// What draws it, made by Open; its ground and lighting, once the ground's open.
+    public WorldRenderer? Renderer { get; private set; }
+    public Terrain? Terrain { get; private set; }
+    public Lighting? Lighting { get; private set; }
+    private Task<TerrainSource>? _opening;
+
+    /// How far the world reaches from the camera this frame (the View distance setting, past its height above the ground).
+    public double ViewLimit { get; private set; } = double.MaxValue;
+
+    /// The world made ready to draw: its renderer made and its ground opened (the tiles known from the index; nothing's read until the
+    /// camera's near it), or, open already, told of the tiles downloaded since.
+    public void Open()
+    {
+        Renderer ??= new WorldRenderer();
+        if (Terrain is null)
+            _opening ??= TerrainSource.Open(TileFiles.Known());
+        else
+            Terrain.Source.Know(TileFiles.Known());
+    }
+
+    /// Once a frame, first: the ground taken in (its lighting with it) if it's opened since; its source then, to put the camera over.
+    public TerrainSource? TakeOpened()
+    {
+        if (Terrain is not null || _opening is not { IsCompleted: true } opening)
+            return null;
+        _opening = null;
+        if (!opening.IsCompletedSuccessfully)
+        {
+            Log.Warn($"Terrain: {opening.Exception?.GetBaseException().Message}");
+            return null;
+        }
+
+        var source = opening.Result;
+        Terrain = new Terrain(source);
+        Track.UseStreamer(source.Streamer);
+        Roads.UseStreamer(source.Streamer);
+        var (lat, lon) = Tiles.Inverse((source.Origin.I + 0.5) * Tiles.Size, (source.Origin.J + 0.5) * Tiles.Size);
+        Lighting = new Lighting(Renderer!, lat, lon, Tiles.Convergence(lon));
+        return source;
+    }
+
+    /// Once a frame, the camera moved: how far the world reaches set (wholly faded into the haze there, and nothing drawn past it); the
+    /// track and the roads streamed round the camera, as far as the view reaches and a tile more, holding the tiles the editor still
+    /// needs (held, heldRoads); and what's worked out from them brought up to date.
+    public void Update(Camera camera, Func<HashSet<Tile>>? held = null, Func<HashSet<Tile>>? heldRoads = null)
+    {
+        if (Terrain is not { } terrain || Renderer is not { } renderer)
+            return;
+        var source = terrain.Source;
+        var above = Math.Max(0.0, camera.Y - source.HeightAt(camera.X, camera.Z));
+        ViewLimit = Settings.Current.ViewDistance + above;
+        renderer.Sky.SetViewLimit((float)ViewLimit);
+        terrain.ViewLimit = ViewLimit;
+
+        var reach = (int)Math.Ceiling(Math.Min(ViewLimit, 200000.0) / Tiles.Size) + 1;
+        var centre = Tiles.Under(source.ToRoute(camera.X, camera.Z));
+        Track.Stream(centre, reach, held ?? NoneHeld);
+        Roads.Stream(centre, reach, heldRoads ?? NoneHeld);
+        if (Editing)
+        {
+            UpdateGrading(source, centre);
+            UpdateTrackbed(source);
+        }
+
+        UpdateTrackMeshes(source);
+        UpdateCrossings(source);
+        UpdateRoads(source);
+    }
+
+    private static HashSet<Tile> NoneHeld() => [];
+
+    /// Once a frame, last (after anything that changed the ground): the lighting put on, and the ground's patches chosen round the
+    /// camera.
+    public void UpdateTerrain(Camera camera)
+    {
+        if (Terrain is not { } terrain)
+            return;
+        Lighting!.Apply();
+        terrain.DetailFactor = Quality.TerrainDetail;
+        var forward = camera.Forward;
+        terrain.Facing = (forward.X, forward.Z);
+        terrain.Update(camera.X, camera.Y, camera.Z);
+    }
+
+    /// The world let go: waited on until the GPU's done with it.
+    public void Dispose()
+    {
+        if (Renderer is null && Terrain is null)
+            return;
+        RailWerkz.Vulkan.Gpu.WaitIdle();
+        Track.UseStreamer(null);
+        Roads.UseStreamer(null);
+        Terrain?.Dispose();
+        Terrain?.Source.Dispose();
+        Renderer?.Dispose();
+        (Terrain, Renderer, Lighting, _opening) = (null, null, null, null);
+        Sky.Shutdown();
+        SunShadows.Shutdown();
+        TerrainCover.Shutdown();
+        LocalLights.Shutdown();
+    }
+}

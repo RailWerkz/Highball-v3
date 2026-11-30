@@ -16,7 +16,7 @@ public sealed record TileWay(long Id, byte Kind, float[] Points, OsmRoad? Road =
 /// limit ("55 mph"; a bare number is km/h), how many lanes it has (both ways), and whether it's one way.
 public sealed record OsmRoad(string? Name, string? Ref, string? MaxSpeed, int? Lanes, bool OneWay);
 
-/// The route's tiles on disk: Content/Route/NorthAmerica/Tiles/Tile_{column}_{row}, each with its Tile.xml (its detail, region, the
+/// The route's tiles on disk: Content/Route/{route}/Tiles/Tile_{column}_{row}, each with its Tile.xml (its detail, region, the
 /// filters it came with, when), Heights.bin (its heights, 32-bit floats, rows south to north, deflated), Cover.bin (its land cover, a
 /// WorldCover class a byte for each 8 m cell, rows south to north, deflated), Track.bin and Roads.bin (its ways), and what's worked out
 /// once as it's written so streaming it in is only reading: Coarse.bin (its heights every 8 m, with its lowest and highest ground) and
@@ -37,7 +37,30 @@ public static class TileFiles
             ? new Tile(i, j) : null;
     }
 
-    public static string RouteFolder => Path.Combine(RailWerkz.Core.IO.ContentPath.SourceRoot, "Route", "NorthAmerica");
+    /// The route being edited or played: a folder of Content/Route (Routes), NorthAmerica until another's chosen (Use).
+    public static string Route { get; private set; } = "NorthAmerica";
+
+    public static string RouteFolder => Path.Combine(RailWerkz.Core.IO.ContentPath.SourceRoot, "Route", Route);
+
+    /// The routes there are: each folder of Content/Route with its Route.xml, in their names' order.
+    public static string[] Routes()
+    {
+        var folder = Path.Combine(RailWerkz.Core.IO.ContentPath.SourceRoot, "Route");
+        return Directory.Exists(folder)
+            ? [.. Directory.EnumerateDirectories(folder).Where(d => File.Exists(Path.Combine(d, "Route.xml"))).Select(Path.GetFileName).OfType<string>()
+                .Order(StringComparer.OrdinalIgnoreCase)]
+            : [];
+    }
+
+    /// A route chosen to edit or play: what's known of the last one's tiles (their index, their edits) let go of.
+    public static void Use(string route)
+    {
+        if (route == Route)
+            return;
+        TerrainSource.Edits.Clear();
+        lock (IndexLock)
+            (Route, _index) = (route, null);
+    }
     public static string TilesFolder => Path.Combine(RouteFolder, "Tiles");
 
     /// The files of a tile's edits (TileEdits), made in the editor, which downloading it again carries over.

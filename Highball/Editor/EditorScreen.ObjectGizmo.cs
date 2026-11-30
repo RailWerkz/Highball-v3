@@ -71,7 +71,7 @@ public sealed partial class EditorScreen
         switch (_objectGizmo)
         {
             case ObjectGizmo.Move when o.ByTrack:
-                if (_network.TrackBeside(o) is { } track && Gizmo(source, at, track.Way, origin, size) is { } along)
+                if (_world.Track.TrackBeside(o) is { } track && Gizmo(source, at, track.Way, origin, size) is { } along)
                     handles.Add((GizmoHandle.Track, along.Middle, along.Forward));
                 break;
             case ObjectGizmo.Move:
@@ -100,7 +100,7 @@ public sealed partial class EditorScreen
         if (_gizmoHandle != GizmoHandle.None && _gizmoFrom is { } start)
         {
             if (Pick(mouse, origin, size, source) is { } ground)
-                _gizmoTo = Dragged(start, ToRoute(source, ground.X, ground.Z), source) ?? _gizmoTo;
+                _gizmoTo = Dragged(start, source.ToRoute(ground.X, ground.Z), source) ?? _gizmoTo;
             if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
                 return true;
             var to = _gizmoTo;
@@ -108,7 +108,7 @@ public sealed partial class EditorScreen
             if (to is not null && to != start)
             {
                 BeginChange();
-                _network.Replace(start, to);
+                _world.Track.Replace(start, to);
                 EndChange();
                 _selectedObject = to;
             }
@@ -123,13 +123,13 @@ public sealed partial class EditorScreen
             var near = a == b ? Distance2(mouse, a) <= S(10f) : DistanceToLine(mouse, a, b) <= S(GizmoPickPixels);
             if (!near || Pick(mouse, origin, size, source) is not { } grabbed)
                 continue;
-            var p = ToRoute(source, grabbed.X, grabbed.Z);
+            var p = source.ToRoute(grabbed.X, grabbed.Z);
             (_gizmoHandle, _gizmoFrom, _gizmoTo) = (handle, selected, selected);
             _gizmoGrab = handle switch
             {
                 GizmoHandle.North => -(p.Z - selected.Z),
                 GizmoHandle.East => p.X - selected.X,
-                GizmoHandle.Track => _network.TrackBeside(selected) is { } track ? (p.X - selected.X) * track.Way.X + (p.Z - selected.Z) * track.Way.Z : 0.0,
+                GizmoHandle.Track => _world.Track.TrackBeside(selected) is { } track ? (p.X - selected.X) * track.Way.X + (p.Z - selected.Z) * track.Way.Z : 0.0,
                 _ => TrackNetwork.BearingOf((p.X - selected.X, p.Z - selected.Z)),
             };
             return true;
@@ -150,15 +150,15 @@ public sealed partial class EditorScreen
                 var along = _gizmoHandle == GizmoHandle.North ? -(p.Z - start.Z) - _gizmoGrab : p.X - start.X - _gizmoGrab;
                 var (x, z) = _gizmoHandle == GizmoHandle.North ? (start.X, start.Z - along) : (start.X + along, start.Z);
                 // (A sign on the ground as it's drawn; the rest at the height they're laid at.)
-                var (wx, wz) = FromRoute(source, (x, z));
+                var (wx, wz) = source.FromRoute((x, z));
                 return start with { X = x, Z = z, Y = start.Kind == ObjectKind.Sign ? source.HeightAt(wx, wz) : HeightAt(source)(x, z), Tile = Tiles.Under((x, z)) };
             }
             case GizmoHandle.Track:
             {
-                if (_network.TrackBeside(start) is not { } track)
+                if (_world.Track.TrackBeside(start) is not { } track)
                     return null;
                 var along = (p.X - start.X) * track.Way.X + (p.Z - start.Z) * track.Way.Z - _gizmoGrab;
-                return _network.SlidAlong(start, along) is { } slid ? slid with { Y = HeightAt(source)(slid.X, slid.Z) } : null;
+                return _world.Track.SlidAlong(start, along) is { } slid ? slid with { Y = HeightAt(source)(slid.X, slid.Z) } : null;
             }
             case GizmoHandle.Ring:
                 return start with { Heading = ((start.Heading + TrackNetwork.BearingOf((p.X - start.X, p.Z - start.Z)) - _gizmoGrab) % 360.0 + 360.0) % 360.0 };

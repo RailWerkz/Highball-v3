@@ -49,12 +49,12 @@ public sealed partial class EditorScreen
             return;
         if (release)
         {
-            var (x, z) = FromRoute(source, (node.X, node.Z));
-            height = _network.TrackHeightNear((node.X, node.Z), node) ?? source.GroundAt(x, z);
+            var (x, z) = source.FromRoute((node.X, node.Z));
+            height = _world.Track.TrackHeightNear((node.X, node.Z), node) ?? source.GroundAt(x, z);
         }
 
         BeginChange();
-        _network.HoldNode(node, !release, height!.Value);
+        _world.Track.HoldNode(node, !release, height!.Value);
         EndChange();
     }
 
@@ -67,9 +67,9 @@ public sealed partial class EditorScreen
         var io = ImGui.GetIO();
         var (min, max) = _viewport;
         var (origin, size) = (min, max - min);
-        if (_selected is { } gone && !_network.Nodes.ContainsKey(gone.Id))
+        if (_selected is { } gone && !_world.Track.Nodes.ContainsKey(gone.Id))
             _selected = null;
-        if (_selectedRun is { } run && run.Any(s => !_network.Segments.ContainsKey(s.Id)))
+        if (_selectedRun is { } run && run.Any(s => !_world.Track.Segments.ContainsKey(s.Id)))
             _selectedRun = null;
         if (!JunctionKept())
             (_selectedJunction, _sliding) = (null, false);
@@ -90,7 +90,7 @@ public sealed partial class EditorScreen
 
             if (Pick(io.MousePos, origin, size, source) is { } ground)
             {
-                var p = ToRoute(source, ground.X, ground.Z);
+                var p = source.ToRoute(ground.X, ground.Z);
                 var along = (p.X - _dragStart.X) * _dragWay.X + (p.Z - _dragStart.Z) * _dragWay.Z - _dragGrab;
                 _dragAt = (_dragStart.X + _dragWay.X * along, _dragStart.Z + _dragWay.Z * along);
             }
@@ -112,7 +112,7 @@ public sealed partial class EditorScreen
         if (!io.WantTextInput && _selected is { } nudged)
             NudgeInput(nudged, source, io.KeyShift);
 
-        if (!over || _looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
         if (TakeJunctionArrow(io.MousePos, source, origin, size))
             return;
@@ -120,7 +120,7 @@ public sealed partial class EditorScreen
         {
             // (Not if track runs from it round to itself: that couldn't follow it; nor track a junction laid.)
             var runs = Runs(node);
-            if (node.Segments.Any(s => !runs.Any(r => r.Segments.Contains(s))) || runs.Any(r => r.Segments.Any(_network.IsLeg)))
+            if (node.Segments.Any(s => !runs.Any(r => r.Segments.Contains(s))) || runs.Any(r => r.Segments.Any(_world.Track.IsLeg)))
                 return;
             var forward = Forward(node);
             _dragWay = axis == Axis.Forward ? forward : (-forward.Z, forward.X);
@@ -133,7 +133,7 @@ public sealed partial class EditorScreen
             _dragGrab = 0.0;
             if (Pick(io.MousePos, origin, size, source) is { } grabbed)
             {
-                var p = ToRoute(source, grabbed.X, grabbed.Z);
+                var p = source.ToRoute(grabbed.X, grabbed.Z);
                 _dragGrab = (p.X - node.X) * _dragWay.X + (p.Z - node.Z) * _dragWay.Z;
             }
 
@@ -148,13 +148,13 @@ public sealed partial class EditorScreen
         _selected = NearestNode(io.MousePos, Editable);
         if (_selected is not null || SegmentUnderPointer(io.MousePos, source, origin, size) is not { } segment)
             return;
-        _selectedJunction = _network.JunctionOfLeg(segment);
+        _selectedJunction = _world.Track.JunctionOfLeg(segment);
         if (_selectedJunction is null)
             _selectedRun = RunOf(segment).Segments;
     }
 
     /// Whether a node's one to edit: placed, and not a junction's (its points, or on track it laid).
-    private bool Editable(TrackNode node) => !node.Made && _network.JunctionAt(node) is null && !node.Segments.Exists(_network.IsLeg);
+    private bool Editable(TrackNode node) => !node.Made && _world.Track.JunctionAt(node) is null && !node.Segments.Exists(_world.Track.IsLeg);
 
     /// The drag finished: if the node moved, its runs taken up (their segments and made nodes), the node put where it's got to, and
     /// the runs laid again to it, as one change.
@@ -169,9 +169,9 @@ public sealed partial class EditorScreen
         BeginChange();
         var reshaped = Reshaped(runs, at);
         foreach (var run in runs)
-            _network.TakeUp(run.Segments);
-        var (x, z) = FromRoute(source, at);
-        _network.MoveNode(node, at.X, node.Held ? node.Y : _network.TrackHeightNear(at, node) ?? source.GroundAt(x, z), at.Z);
+            _world.Track.TakeUp(run.Segments);
+        var (x, z) = source.FromRoute(at);
+        _world.Track.MoveNode(node, at.X, node.Held ? node.Y : _world.Track.TrackHeightNear(at, node) ?? source.GroundAt(x, z), at.Z);
         foreach (var (run, parts, inner) in reshaped)
             LayChain(source, parts, node, run.End, run.Segments[0].TrackType, inner);
         EndChange();
@@ -204,7 +204,7 @@ public sealed partial class EditorScreen
             return;
 
         BeginChange();
-        _network.TakeUp(segments, ends);
+        _world.Track.TakeUp(segments, ends);
         EndChange();
         (_selected, _selectedRun) = (null, null);
     }

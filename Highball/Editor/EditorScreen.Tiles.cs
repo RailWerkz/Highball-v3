@@ -63,7 +63,6 @@ public sealed partial class EditorScreen
         var c = CornersOnMap(tile);
         return (MapToScreen(c[0].X, c[0].Y), MapToScreen(c[1].X, c[1].Y), MapToScreen(c[2].X, c[2].Y), MapToScreen(c[3].X, c[3].Y));
     }
-    private Regions _regions = new();
     private TileDownload? _download;
     private bool _workedOut;
     private readonly HashSet<Tile> _written = [];
@@ -273,7 +272,7 @@ public sealed partial class EditorScreen
         _removing.Clear();
         _download = new TileDownload(
             _picked.Select(p => new TileDownload.Ask(p.Key, p.Value switch { Detail.Fine => TileDetail.Fine, Detail.Coarse => TileDetail.Coarse, _ => null })),
-            _roads, _track, RoadKinds, TrackKinds, _regions, MostSelected, _downloaded.Keys);
+            _roads, _track, RoadKinds, TrackKinds, _world.Regions, MostSelected, _downloaded.Keys);
     }
 
     /// Once a frame: what Auto worked the selection out as made the selection, and the tiles written shown as downloaded (and no

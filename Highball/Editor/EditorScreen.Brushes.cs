@@ -152,8 +152,8 @@ public sealed partial class EditorScreen
     private void BrushInput(bool over)
     {
         _brushAt = null;
-        var brushing = _tool is Tool.Cover or Tool.Terrain && _world3D && _terrain is not null;
-        if (_renderer is { } renderer)
+        var brushing = _tool is Tool.Cover or Tool.Terrain && _world3D && _world.Terrain is not null;
+        if (_world.Renderer is { } renderer)
             renderer.Overlay = !brushing ? GroundOverlay.None
                 : _tool == Tool.Terrain ? _terrainBrush == TerrainBrush.Erase ? GroundOverlay.ShapedHeights : GroundOverlay.None
                 : _coverLayer == CoverLayer.Ground ? _coverPaint ? GroundOverlay.None : GroundOverlay.PaintedGround
@@ -161,13 +161,13 @@ public sealed partial class EditorScreen
         if (brushing)
             BrushKeys();
         var down = ImGui.IsMouseDown(ImGuiMouseButton.Left);
-        if (brushing && over && !_looking && _pointerGround is { } ground)
-            _brushAt = ToRoute(_terrain!.Source, ground.X, ground.Z);
+        if (brushing && over && !_fly.Looking && _pointerGround is { } ground)
+            _brushAt = _world.Terrain!.Source.ToRoute(ground.X, ground.Z);
 
         if (_stroke is not null && (!down || !brushing))
         {
             if (brushing && Sloping && _slopeFrom is { } start && _brushAt is { } end)
-                Slope(_terrain!.Source, start, end);
+                Slope(_world.Terrain!.Source, start, end);
             EndStroke();
         }
 
@@ -175,11 +175,11 @@ public sealed partial class EditorScreen
             _slopeFrom = null;
         if (!brushing || _brushAt is not { } at)
             return;
-        var source = _terrain!.Source;
+        var source = _world.Terrain!.Source;
         var alt = ImGui.IsKeyDown(ImGuiKey.LeftAlt) || ImGui.IsKeyDown(ImGuiKey.RightAlt);
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && _tool == Tool.Terrain && alt)
         {
-            var (sx, sz) = FromRoute(source, at);
+            var (sx, sz) = source.FromRoute(at);
             _sampledHeight = source.HeightAt(sx, sz);
             return;
         }
@@ -189,7 +189,7 @@ public sealed partial class EditorScreen
             (_stroke, _strokeShaped) = (new BrushStroke(), false);
             _strokeTiles.Clear();
             _vegetationStroke.Clear();
-            var (x, z) = FromRoute(source, at);
+            var (x, z) = source.FromRoute(at);
             _flattenTo = _sampledHeight ?? source.HeightAt(x, z);
             if (Sloping)
                 _slopeFrom = at;
@@ -197,7 +197,7 @@ public sealed partial class EditorScreen
 
         if (_stroke is null || !down || Sloping)
             return;
-        var (bx, bz) = FromRoute(source, at);
+        var (bx, bz) = source.FromRoute(at);
         var (radius, strength) = _tool == Tool.Cover ? (_coverSize * 0.5, _coverStrength) : (_terrainSize * 0.5, _terrainStrength);
         // (How far it goes this frame at full strength: a stronger brush much faster, the same over a second whatever the frame rate.)
         var rate = 1.0 - Math.Exp(-12.0 * strength * strength * ImGui.GetIO().DeltaTime);
@@ -238,11 +238,11 @@ public sealed partial class EditorScreen
             Keep(new EditStep(null, null, stroke));
         foreach (var edits in _strokeTiles.Values)
             TerrainSource.Edits.Save(edits);
-        if (_strokeShaped && _terrain is { } terrain)
+        if (_strokeShaped && _world.Terrain is { } terrain)
         {
             terrain.Source.GroundEdited();
             foreach (var id in _strokeTiles.Keys)
-                _guidesDue.Add(terrain.Source.Route(id));
+                _world.GuidesDue(terrain.Source.Route(id));
         }
         _strokeTiles.Clear();
         _vegetationStroke.Clear();
@@ -434,8 +434,8 @@ public sealed partial class EditorScreen
     /// second), by the brush's strength.
     private void Slope(TerrainSource source, (double X, double Z) start, (double X, double Z) end)
     {
-        var (ax, az) = FromRoute(source, start);
-        var (bx, bz) = FromRoute(source, end);
+        var (ax, az) = source.FromRoute(start);
+        var (bx, bz) = source.FromRoute(end);
         var (ha, hb) = (source.HeightAt(ax, az), _sampledHeight ?? source.HeightAt(bx, bz));
         var radius = _terrainSize * 0.5;
         var (lx, lz) = (bx - ax, bz - az);
@@ -496,7 +496,7 @@ public sealed partial class EditorScreen
     /// A stroke put back as it was before it (undoing) or after it (redoing): its tiles' paint and heights brought up to date, and saved.
     private void PutStroke(BrushStroke stroke, bool after)
     {
-        var source = _terrain?.Source;
+        var source = _world.Terrain?.Source;
         var q = (int)Tiles.Size;
         foreach (var (edits, grid, block) in stroke.Put(after))
         {
@@ -512,7 +512,7 @@ public sealed partial class EditorScreen
                 var (x0, z0) = (local!.Value.I * q + bx, -(local.Value.J + 1) * q + bz);
                 source.HeightsEdited(x0 - 1, z0 - 1, x0 + Block + 1, z0 + Block + 1);
                 source.GroundEdited();
-                _guidesDue.Add(edits.Tile);
+                _world.GuidesDue(edits.Tile);
                 edits.Painted(bz / 2, Math.Min((bz + Block) / 2, TileEdits.GroundCells - 1));
                 TerrainSource.Edits.PaintChanged();
             }
