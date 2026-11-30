@@ -69,7 +69,7 @@ void main()
     s.roughness = arm.g;
     s.normal = n;
     s.view = -view;
-    s.occlusion = arm.r;
+    s.occlusion = arm.r * screenOcclusion(vRelative, vBack);
     s.specular = 1.0;
 
     vec3 sun = pc.sun.xyz;

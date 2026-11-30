@@ -8,7 +8,8 @@
 // Rail vehicles' glass (VehicleMeshes, vehicle.vert, drawn after the rest, over it): its colour (its map's times its material's) seen
 // through as much as its material's alpha lets it, and the sky and sun mirrored off it, more at a glancing look (Fresnel), lit as the
 // world is, in the haze. Written premultiplied (its colour times how much of it there is, and how much of what's behind shows: the
-// blend's over), so what's behind it shows through.
+// blend's over), so what's behind it shows through. Its pixels marked as ones whose history can't be trusted (MotionVectors.Reactive):
+// what's seen through it and in it doesn't move with it.
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
@@ -19,6 +20,7 @@ layout(location = 0) out vec4 outColor;
 layout(set = 0, binding = 0) uniform sampler2D albedoMap;
 layout(set = 0, binding = 1) uniform sampler2D normalMap;
 layout(set = 0, binding = 2) uniform sampler2D aoRoughMetalMap;
+layout(set = 4, binding = 1, r32f) uniform writeonly image2D reactiveOut;
 
 layout(push_constant) uniform Push
 {
@@ -56,4 +58,5 @@ void main()
     float opacity = clamp(mix(texel.a, 1.0, fresnel), 0.0, 1.0);
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
     outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun) * opacity, 1.0 - opacity);
+    imageStore(reactiveOut, ivec2(gl_FragCoord.xy), vec4(1.0));
 }

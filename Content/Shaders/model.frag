@@ -48,7 +48,7 @@ void main()
     s.roughness = 0.6;
     s.normal = n;
     s.view = -view;
-    s.occlusion = 1.0;
+    s.occlusion = screenOcclusion(vRelative);
     s.specular = 0.6;
 
     vec3 sun = pc.sun.xyz;

@@ -128,6 +128,17 @@ public sealed partial class EditorScreen
                 (s.CloudQuality, _settingsChanged) = (k, true);
         }
 
+        ImGui.TextColored(TextDim.Float4, "Ambient occlusion");
+        string[] occlusionLevels = ["Off", "Low", "Medium", "High", "Ultra"];
+        var occlusionCell = new float2((width - S(8f) * (occlusionLevels.Length - 1)) / occlusionLevels.Length, 0f);
+        for (var k = 0; k < occlusionLevels.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{occlusionLevels[k]}##settingsocclusion", s.AmbientOcclusion == k, occlusionCell, Accent) && s.AmbientOcclusion != k)
+                (s.AmbientOcclusion, _settingsChanged) = (k, true);
+        }
+
         ImGui.TextColored(TextDim.Float4, "Volumetric heat blur");
         for (var k = 0; k < cloudLevels.Length; k++)
         {

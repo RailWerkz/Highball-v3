@@ -294,7 +294,7 @@ void main()
     s.roughness = surface.y;
     s.normal = surfaceNormal;
     s.view = -view;
-    s.occlusion = surface.x;
+    s.occlusion = surface.x * screenOcclusion(vRelative);
     s.specular = Specular[category];
 
     vec3 sun = pc.sun.xyz;
@@ -302,5 +302,8 @@ void main()
     // (A lamp's lens lit as the lamps come on, by the sun itself: LocalLights.LampsOn.)
     if (category == Painted && paintOf(seed) == Lens)
         color += LensColour * LensGlow * (1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y));
-    outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun), 1.0);
+    color = applyFog(color, view, dist, pc.camera.y, sun);
+    // (A cable thinner than its pixel, over what's behind as much as it covers: its pipeline blends, what's behind kept by alpha.)
+    float cover = category == Cable ? vMaterial.y : 1.0;
+    outColor = vec4(color * cover, category == Cable ? 1.0 - cover : 1.0);
 }

@@ -12,6 +12,9 @@ layout(set = 2, binding = 0) uniform ShadowUniforms
     vec4 weather; // x: how wet; y: how much snow lies
     vec4 trackShadow; // x: the track cascade's texel, in metres; y: how far it reaches (0: none)
     vec4 clouds;      // the clouds' shadow map (Clouds): xy its middle relative to the camera; z: one over its width; w: 1 when there is one
+    mat4 occlusionViewProjection; // the camera as it was when the ambient occlusion was worked out (Gtao: last frame's)
+    vec4 occlusion;   // x: 1 when there's ambient occlusion to read; y: how much of it's taken
+    vec4 occlusionMoved; // how far the camera's moved since then
 } shadow;
 
 layout(set = 2, binding = 1) uniform sampler2DArrayShadow shadowMap;
@@ -20,6 +23,8 @@ layout(set = 2, binding = 2) uniform sampler2D horizonMap0;
 layout(set = 2, binding = 3) uniform sampler2D horizonMap1;
 // How much of the light gets through the clouds over the ground round the camera (r).
 layout(set = 2, binding = 4) uniform sampler2D cloudShadowMap;
+// The ambient occlusion worked out last frame (Gtao): r what of the sky's open at a point; g its distance from the eye then.
+layout(set = 2, binding = 5) uniform sampler2D occlusionMap;
 
 // How lit a point is in a shadow layer, 0 to 1: four filtered taps (each the hardware's own 2 x 2 compare) three quarters of a
 // texel off each way, for an edge a couple of texels soft at under half the cost of a 3 x 3 grid. lift: how far off the
@@ -127,6 +132,30 @@ float cloudShadow(vec3 relative)
     vec2 uv = (relative.xz - shadow.clouds.xy) * shadow.clouds.z + 0.5;
     float edge = smoothstep(0.5, 0.42, max(abs(uv.x - 0.5), abs(uv.y - 0.5)));
     return mix(1.0, textureLod(cloudShadowMap, uv, 0.0).r, edge);
+}
+
+// How much of the sky a point sees past what's round it (ambient occlusion), 0 to 1: last frame's, found where the point was then (its
+// own move given, for one that moves: a rail vehicle's), taken only where what was there was the point (as far from the eye as it would
+// be), else none: what's just come into view has no occlusion of its own yet.
+float screenOcclusion(vec3 relative, vec3 ownMove)
+{
+    if (shadow.occlusion.x < 0.5)
+        return 1.0;
+    vec3 then = relative + shadow.occlusionMoved.xyz + ownMove;
+    vec4 clip = shadow.occlusionViewProjection * vec4(then, 1.0);
+    if (clip.w <= 0.0)
+        return 1.0;
+    vec2 uv = vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+        return 1.0;
+    vec2 found = textureLod(occlusionMap, uv, 0.0).rg;
+    float distance = length(then);
+    return abs(found.y - distance) <= distance * 0.06 + 0.1 ? mix(1.0, found.x, shadow.occlusion.y) : 1.0;
+}
+
+float screenOcclusion(vec3 relative)
+{
+    return screenOcclusion(relative, vec3(0.0));
 }
 
 // How much of the sun reaches a point, 0 to 1.

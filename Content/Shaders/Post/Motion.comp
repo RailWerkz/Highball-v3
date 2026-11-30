@@ -1,0 +1,40 @@
+#version 450
+// Where each of the world's pixels was last frame (PostProcess), one image for all that reads it: temporal anti-aliasing now, an upscaler
+// later. The still world's from its depth and the camera's move; what moves on its own (rail vehicles: MotionVectors) by how far it says
+// it moved, where it's still what's seen there. And how far its history can be trusted: not where something's laid over the world that
+// changes by itself from frame to frame (exhaust smoke and the heat's bending, a vehicle's glass: MotionVectors.Reactive).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// xy: from this pixel to where its point was last frame, on the picture (a share of it across and down); z: 1 where its history can be
+// trusted, less where not; w: 1 where its point was on screen last frame.
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D velocity;
+layout(set = 0, binding = 1) uniform sampler2D sceneDepth;
+// xyz: from this pixel's point to where it was last frame (metres); w: minus the depth it was drawn at (where it's still what's seen).
+layout(set = 0, binding = 2) uniform sampler2D motion;
+// How little this pixel's history is to be trusted: 0 not at all to 1 fully untrusted.
+layout(set = 0, binding = 3) uniform sampler2D reactive;
+#include "PostData.glsl"
+
+void main()
+{
+    ivec2 size = imageSize(velocity);
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= size.x || pixel.y >= size.y)
+        return;
+
+    // (Where this pixel's sample is on the picture, the jitter it was drawn with taken out; the image's y runs down.)
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size) - vec2(post.jitter.x, -post.jitter.y) * 0.5;
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float depth = texelFetch(sceneDepth, pixel, 0).r;
+    vec3 here = (post.forward.xyz + ndc.x * post.right.xyz + ndc.y * post.up.xyz) * (post.forward.w / max(depth, 1e-8));
+
+    vec4 moving = texelFetch(motion, pixel, 0);
+    bool own = moving.w > 0.5 || moving.w < 0.0 && abs(-moving.w / max(depth, 1e-8) - 1.0) < 0.01;
+    vec4 clip = post.previousViewProjection * vec4(here + post.moved.xyz + (own ? moving.xyz : vec3(0.0)), 1.0);
+    vec2 previous = clip.w > 0.0 ? vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5) : uv;
+    bool seen = clip.w > 0.0 && all(greaterThanEqual(previous, vec2(0.0))) && all(lessThanEqual(previous, vec2(1.0)));
+
+    float trust = 1.0 - clamp(texelFetch(reactive, pixel, 0).r, 0.0, 1.0);
+    imageStore(velocity, pixel, vec4(previous - uv, trust, seen ? 1.0 : 0.0));
+}

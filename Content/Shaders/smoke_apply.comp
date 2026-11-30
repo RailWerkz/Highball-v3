@@ -32,6 +32,8 @@ layout(set = 0, binding = 3) uniform sampler2D smokeBend;
 layout(set = 0, binding = 4) uniform sampler2D sceneDepth;
 layout(set = 0, binding = 5) uniform sampler2D sceneColor;
 layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D picture;
+// How little each pixel's history is to be trusted (MotionVectors.Reactive): the smoke and the heat's bending change by themselves.
+layout(set = 0, binding = 7, r32f) uniform writeonly image2D reactive;
 
 float Along(ivec2 at)
 {
@@ -82,4 +84,6 @@ void main()
 
     bool changed = bent || smoke.a < 0.999;
     imageStore(picture, pixel, changed ? vec4(behind * smoke.a + smoke.rgb, 1.0) : vec4(0.0));
+    if (changed)
+        imageStore(reactive, pixel, vec4(bent ? 1.0 : 1.0 - smoke.a));
 }

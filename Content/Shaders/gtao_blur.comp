@@ -1,0 +1,45 @@
+#version 450
+// The ambient occlusion smoothed (Gtao.cs): each of its pixels the mean of the 4 x 4 round it (as wide as gtao.comp's pattern, which it
+// takes away whole, so it's steady frame to frame), each weighted by how near its point is to this one's (an edge isn't smudged across),
+// then made deeper by Gtao's power. Written with this pixel's distance, for finding it again next frame.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 2) uniform sampler2D raw; // gtao.comp's: r what's open, g its point's distance (none: the sky)
+
+layout(push_constant) uniform Push
+{
+    vec4 right;
+    vec4 up;
+    vec4 forward;
+    vec4 look; // x: how far it looks; y: steps; z: slices; w: the world's pixels a side for each of these
+    vec4 shade; // x: how much deeper (the power the open share's raised to)
+} pc;
+
+void main()
+{
+    ivec2 size = imageSize(result);
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= size.x || pixel.y >= size.y)
+        return;
+    vec2 here = texelFetch(raw, pixel, 0).rg;
+    if (here.g <= 0.0)
+    {
+        imageStore(result, pixel, vec4(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+
+    float sum = 0.0, weights = 0.0;
+    for (int y = -1; y <= 2; y++)
+        for (int x = -1; x <= 2; x++)
+        {
+            vec2 there = texelFetch(raw, clamp(pixel + ivec2(x, y), ivec2(0), size - 1), 0).rg;
+            float w = there.g > 0.0 ? exp(-abs(there.g - here.g) / (here.g * 0.04 + 0.05)) : 0.0;
+            sum += there.r * w;
+            weights += w;
+        }
+
+    float open = weights > 1e-4 ? sum / weights : here.r;
+    imageStore(result, pixel, vec4(pow(open, pc.shade.x), here.g, 0.0, 0.0));
+}

@@ -1,0 +1,129 @@
+#version 450
+// Ground-truth ambient occlusion (Gtao.cs; Jimenez et al.'s GTAO, as XeGTAO lays it out): how much of the sky each point of the world sees
+// past what's round it, from the world's depth alone. At each of its pixels (a share of the world's, Gtao.Scale), the point and its
+// facing (from the depth round it), then across the screen a few ways (slices) each way, a few steps out to Radius metres: in each, the
+// highest the surroundings rise above the point seen from the eye (its horizons), what of the arc over the point's facing they leave
+// open, summed. Each pixel's slices turned by a 4 x 4 pattern (gtao_blur.comp smooths it away, steady from frame to frame, with or
+// without temporal anti-aliasing). Written with how far its point is from the eye, so it can be found again next frame
+// (shadows.glsl's screenOcclusion).
+
+#define PI 3.14159265
+#define saturate(x) clamp(x, 0.0, 1.0)
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D result; // r: what's open (1 all, 0 none); g: its point's distance
+layout(set = 0, binding = 1) uniform sampler2D sceneDepth;
+
+layout(push_constant) uniform Push
+{
+    vec4 right;   // across the view, scaled to its edge
+    vec4 up;      // up the view, scaled to its edge
+    vec4 forward; // w: the near distance
+    vec4 look;    // x: how far it looks (metres); y: steps each way; z: slices; w: the world's pixels a side for each of these
+} pc;
+
+ivec2 depthSize;
+
+// The point a pixel of the world's depth shows (metres from the eye), or none (the sky: depth 0).
+vec3 PointAt(ivec2 at, out bool sky)
+{
+    at = clamp(at, ivec2(0), depthSize - 1);
+    float depth = texelFetch(sceneDepth, at, 0).r;
+    sky = depth <= 0.0;
+    vec2 uv = (vec2(at) + 0.5) / vec2(depthSize);
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    return (pc.forward.xyz + ndc.x * pc.right.xyz + ndc.y * pc.up.xyz) * (pc.forward.w / max(depth, 1e-8));
+}
+
+void main()
+{
+    ivec2 size = imageSize(result);
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= size.x || pixel.y >= size.y)
+        return;
+    depthSize = textureSize(sceneDepth, 0);
+    int scale = int(pc.look.w);
+    ivec2 at = pixel * scale + scale / 2;
+
+    bool sky;
+    vec3 p = PointAt(at, sky);
+    float distance = length(p);
+    if (sky)
+    {
+        imageStore(result, pixel, vec4(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+
+    // (Its facing from the points beside it, each way the nearer of the two: an edge doesn't bend it.)
+    bool s0, s1, s2, s3;
+    vec3 l = PointAt(at - ivec2(1, 0), s0), r = PointAt(at + ivec2(1, 0), s1);
+    vec3 d = PointAt(at + ivec2(0, 1), s2), u = PointAt(at - ivec2(0, 1), s3);
+    vec3 dx = abs(length(r) - distance) < abs(length(l) - distance) ? r - p : p - l;
+    vec3 dy = abs(length(u) - distance) < abs(length(d) - distance) ? u - p : p - d;
+    vec3 normal = normalize(cross(dx, dy));
+    vec3 view = -p / distance;
+    if (dot(normal, view) < 0.0)
+        normal = -normal;
+
+    // (How many of the world's pixels its radius spans here; too few, nothing to find.)
+    float radius = pc.look.x;
+    float pixels = radius * float(depthSize.y) * 0.5 / (length(pc.up.xyz) * dot(p, normalize(pc.forward.xyz)));
+    if (pixels < 1.0)
+    {
+        imageStore(result, pixel, vec4(1.0, distance, 0.0, 0.0));
+        return;
+    }
+    pixels = min(pixels, 96.0);
+
+    // (A 4 x 4 pattern turning the slices and starting the steps, each pixel of a block differently.)
+    const float Bayer[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    float turn = (Bayer[(pixel.x & 3) + (pixel.y & 3) * 4] + 0.5) / 16.0;
+    float start = fract(turn * 7.0 + 0.37);
+
+    int steps = int(pc.look.y);
+    int slices = int(pc.look.z);
+    vec3 across = normalize(pc.right.xyz), upward = normalize(pc.up.xyz);
+    float open = 0.0;
+    for (int k = 0; k < slices; k++)
+    {
+        float phi = (float(k) + turn) * PI / float(slices);
+        vec2 dir = vec2(cos(phi), sin(phi));
+        // (The slice's way in the world: the screen's x across the view, its y down it.)
+        vec3 way = across * dir.x - upward * dir.y;
+        vec3 ortho = way - dot(way, view) * view;
+        vec3 axis = normalize(cross(ortho, view));
+        vec3 projected = normal - axis * dot(normal, axis);
+        float projectedLength = max(length(projected), 1e-4);
+        float cosN = saturate(dot(projected, view) / projectedLength);
+        float n = sign(dot(ortho, projected)) * acos(cosN);
+
+        // (Each way along the slice, the highest the surroundings rise, as the cosine of its angle off the view; nearer, more.)
+        float horizon0 = -1.0, horizon1 = -1.0;
+        for (int j = 0; j < steps; j++)
+        {
+            float t = (float(j) + start) / float(steps);
+            vec2 offset = dir * max(t * t * pixels, float(j + 1));
+            bool skyA, skyB;
+            vec3 a = PointAt(at + ivec2(round(offset * vec2(1.0, 1.0))), skyA) - p;
+            vec3 b = PointAt(at - ivec2(round(offset * vec2(1.0, 1.0))), skyB) - p;
+            float la = length(a), lb = length(b);
+            float fa = skyA ? 0.0 : saturate(1.0 - la * la / (radius * radius));
+            float fb = skyB ? 0.0 : saturate(1.0 - lb * lb / (radius * radius));
+            horizon1 = max(horizon1, mix(-1.0, dot(a, view) / max(la, 1e-4), fa));
+            horizon0 = max(horizon0, mix(-1.0, dot(b, view) / max(lb, 1e-4), fb));
+        }
+
+        // (The arc each side leaves open over the point's facing, the horizons kept within a quarter turn of it.)
+        float h0 = -acos(clamp(horizon0, -1.0, 1.0));
+        float h1 = acos(clamp(horizon1, -1.0, 1.0));
+        h0 = n + max(h0 - n, -PI * 0.5);
+        h1 = n + min(h1 - n, PI * 0.5);
+        float sinN = sin(n);
+        float arc0 = (cosN + 2.0 * h0 * sinN - cos(2.0 * h0 - n)) * 0.25;
+        float arc1 = (cosN + 2.0 * h1 * sinN - cos(2.0 * h1 - n)) * 0.25;
+        open += projectedLength * (arc0 + arc1);
+    }
+
+    imageStore(result, pixel, vec4(saturate(open / float(slices)), distance, 0.0, 0.0));
+}

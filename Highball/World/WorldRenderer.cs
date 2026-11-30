@@ -100,6 +100,11 @@ public sealed class WorldRenderer : IDisposable
     /// the clouds.
     private readonly Exhaust _exhaust = new();
     private readonly Smoke _smoke = new();
+
+    /// The ambient occlusion: worked out from the world's depth once it's drawn, read by the next frame's world (through the shadows'
+    /// set), with the camera it was worked out with (and whether there is any: none the first frame, or with it off).
+    private readonly Gtao _gtao = new();
+    private (float4x4 ViewProjection, (double X, double Y, double Z) Camera, bool Made) _occlusionFrom;
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
     private VkPipeline _plants, _impostors;
@@ -279,11 +284,11 @@ public sealed class WorldRenderer : IDisposable
             Vertex = impostorVert, Fragment = impostorFrag, Layout = _impostorLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
             InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None,
         });
-        // The wires between poles: ribbons turned to the eye (either side may face it).
+        // The wires between poles: ribbons turned to the eye (either side may face it), a far one faded to what of its pixel it covers.
         _cables = Pipelines.Create(new PipelineDesc
         {
             Vertex = cableVert, Fragment = trackFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
-            Cull = VkCullModeFlags.None,
+            Cull = VkCullModeFlags.None, Blend = true,
         });
         _tiesWire = Pipelines.Create(new PipelineDesc
         {
@@ -387,6 +392,9 @@ public sealed class WorldRenderer : IDisposable
         _exhaust.Update(Vehicles.Stacks(), Time.RealDelta);
         _shadows.Vehicles = (shadowCmd, inCascade, push) => Vehicles.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         _shadows.VehiclesIn = inCascade => Vehicles.AnyIn(terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade);
+        var (seen, from, made) = _occlusionFrom;
+        _shadows.UseOcclusion(_gtao.Image, seen, new float3((float)(camera.X - from.X), (float)(camera.Y - from.Y), (float)(camera.Z - from.Z)),
+            made && Gtao.Enabled);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
         ShadowDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
@@ -485,7 +493,9 @@ public sealed class WorldRenderer : IDisposable
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _objects);
                 Objects.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _cables);
+                push.Camera.W = 2f * MathF.Tan(camera.FieldOfView * 0.5f) / size.Y; // (cable.vert: a pixel, as an angle)
                 Objects.DrawWires(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                push.Camera.W = 0f;
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
                 Sky.Bind(cmd, _modelLayout);
                 _shadows.Bind(cmd, _modelLayout);
@@ -594,6 +604,7 @@ public sealed class WorldRenderer : IDisposable
         Sky.Bind(cmd, _vehicleLayout);
         _shadows.Bind(cmd, _vehicleLayout);
         _lights.Bind(cmd, _vehicleLayout, 3);
+        _motion.Bind(cmd, _vehicleLayout, 4);
         var glass = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun };
         Vehicles.Draw(cmd, _vehicleLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, camera.View(aspect), VehiclePart(cmd, glass), glass: true);
 
@@ -616,16 +627,20 @@ public sealed class WorldRenderer : IDisposable
         if (_smoke.Any)
         {
             span = GpuTimers.Begin(cmd, "Exhaust");
-            _smoke.March(cmd);
+            _smoke.March(cmd, _motion.Reactive!);
             _target.BeginBlend(cmd);
             _smoke.Composite(cmd, size);
             _target.EndOverlay(cmd);
             GpuTimers.End(cmd, span);
         }
 
+        span = GpuTimers.Begin(cmd, "Ambient occlusion");
+        _occlusionFrom = (camera.JitteredViewProjection(aspect), (camera.X, camera.Y, camera.Z), _gtao.Run(cmd, _target, camera, aspect));
+        GpuTimers.End(cmd, span);
+
         span = GpuTimers.Begin(cmd, "Post-processing");
         _motion.Record(cmd);
-        _post.Draw(cmd, _target, output, _motion.Image!, camera, aspect, Sky);
+        _post.Draw(cmd, _target, output, _motion, camera, aspect, Sky);
         GpuTimers.End(cmd, span);
     }
 
@@ -682,6 +697,7 @@ public sealed class WorldRenderer : IDisposable
         _vegetation.Dispose();
         _clouds.Dispose();
         _smoke.Dispose();
+        _gtao.Dispose();
         Track.Dispose();
         Switches.Dispose();
         Objects.Dispose();

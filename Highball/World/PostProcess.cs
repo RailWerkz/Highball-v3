@@ -10,8 +10,9 @@ using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// What happens to the picture once the world's drawn (Content/Shaders/Post): temporal anti-aliasing, bloom, measuring its brightness,
-/// god rays and the sun's glare, and then, over the screen, exposure, grading and the tonemap.
+/// What happens to the picture once the world's drawn (Content/Shaders/Post): where each of its pixels was last frame worked out (the
+/// motion pass: one image for whatever needs it), temporal anti-aliasing, bloom, measuring its brightness, god rays and the sun's
+/// glare, and then, over the screen, exposure, grading and the tonemap.
 public sealed unsafe class PostProcess : IDisposable
 {
     private const int BloomLevels = 6;
@@ -44,6 +45,7 @@ public sealed unsafe class PostProcess : IDisposable
     private readonly VkPipelineLayout _computeLayout;
     private readonly VkPipelineLayout _tonemapLayout;
     private readonly VkPipeline _temporal;
+    private readonly VkPipeline _motionPass;
     private readonly VkPipeline _down;
     private readonly VkPipeline _up;
     private readonly VkPipeline _measure;
@@ -71,7 +73,12 @@ public sealed unsafe class PostProcess : IDisposable
     private bool _historyValid;
     private int _frame;
     private float4x4 _previousViewProjection;
-    private StorageImage? _motion;
+    private StorageImage? _motionImage;
+
+    /// Where each of the world's pixels was last frame, and how far its history can be trusted (Post/Motion.comp), at the world's size;
+    /// and the set its pass writes it through.
+    private StorageImage? _velocity;
+    private VkDescriptorSet _motionSet;
     private (double X, double Y, double Z) _previousCamera;
 
     /// The most the measured exposure opens up in the dark (tonemap.frag), from the Night visibility setting (0 to 1): 5 times, v2's,
@@ -107,6 +114,7 @@ public sealed unsafe class PostProcess : IDisposable
         _tonemapLayout = Pipelines.Layout(0, _tonemapSetLayout);
 
         using var temporal = Shader.Load("Post/TemporalAA.comp");
+        using var motion = Shader.Load("Post/Motion.comp");
         using var down = Shader.Load("Post/BloomDown.comp");
         using var up = Shader.Load("Post/BloomUp.comp");
         using var measure = Shader.Load("Post/Measure.comp");
@@ -114,6 +122,7 @@ public sealed unsafe class PostProcess : IDisposable
         using var fullscreen = Shader.Load("fullscreen.vert");
         using var tonemap = Shader.Load("tonemap.frag");
         _temporal = Pipelines.CreateCompute(temporal, _computeLayout);
+        _motionPass = Pipelines.CreateCompute(motion, _computeLayout);
         _down = Pipelines.CreateCompute(down, _computeLayout);
         _up = Pipelines.CreateCompute(up, _computeLayout);
         _measure = Pipelines.CreateCompute(measure, _computeLayout);
@@ -146,6 +155,7 @@ public sealed unsafe class PostProcess : IDisposable
         foreach (var image in _ups)
             image?.Dispose();
         _shafts?.Dispose();
+        _velocity?.Dispose();
     }
 
     private VkDescriptorSet Allocate(VkDescriptorSetLayout layout)
@@ -207,11 +217,11 @@ public sealed unsafe class PostProcess : IDisposable
     }
 
     /// New images and sets when the window or the world's target changes. Rare enough to afford to wait for the GPU.
-    private void Resize(RenderTarget target, int2 output, StorageImage motion)
+    private void Resize(RenderTarget target, int2 output, MotionVectors motion)
     {
-        if (output == _size && _targetVersion == target.Version && _history[0] is not null && ReferenceEquals(motion, _motion))
+        if (output == _size && _targetVersion == target.Version && _history[0] is not null && ReferenceEquals(motion.Image, _motionImage))
             return;
-        _motion = motion;
+        _motionImage = motion.Image;
 
         Gpu.WaitIdle();
         DisposeImages();
@@ -229,8 +239,9 @@ public sealed unsafe class PostProcess : IDisposable
         for (var i = 0; i < BloomLevels - 1; i++)
             _ups[i] = Hdr(w >> (i + 1), h >> (i + 1), "post.up");
         _shafts = Hdr(w / 4, h / 4, "post.rays");
+        _velocity = new StorageImage(Math.Max(target.Size.X, 1), Math.Max(target.Size.Y, 1), 1, VkFormat.R16G16B16A16SFloat, false, false, "post.velocity");
 
-        const int sets = 8 + BloomLevels * 2 + 4;
+        const int sets = 9 + BloomLevels * 2 + 4;
         var sizes = stackalloc VkDescriptorPoolSize[3];
         sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = sets };
         sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = sets * 5 };
@@ -240,10 +251,11 @@ public sealed unsafe class PostProcess : IDisposable
 
         var color = new VkDescriptorImageInfo { Sampler = target.Sampler, ImageView = target.ColorView, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
         var depth = new VkDescriptorImageInfo { Sampler = target.DepthSampler, ImageView = target.DepthView, ImageLayout = VkImageLayout.DepthStencilReadOnlyOptimal };
+        _motionSet = ComputeSet(_velocity, depth, Read(motion.Image!), Read(motion.Reactive!));
         for (var i = 0; i < 2; i++)
         {
             var (picture, past) = (_history[i]!, _history[1 - i]!);
-            _temporalSets[i] = ComputeSet(picture, color, Read(past), depth, Read(motion));
+            _temporalSets[i] = ComputeSet(picture, color, Read(past), null, Read(_velocity));
             _firstDownSets[i] = ComputeSet(_downs[0]!, Read(picture));
             _measureSets[i] = ComputeSet(_measured, Read(_downs[MeasuredLevel]!), Read(picture), depth);
             _raysSets[i] = ComputeSet(_shafts, Read(picture), null, depth);
@@ -292,11 +304,11 @@ public sealed unsafe class PostProcess : IDisposable
         Between(cmd);
     }
 
-    /// Outside any render pass, with the world finished. motion: how what moves moved (MotionVectors).
+    /// Outside any render pass, with the world finished. motion: how what moves moved, and what's not to be trusted (MotionVectors).
     /// How much of the sun's glare and rays get through the sky's cloud (Clouds.SunVeil).
     public float SunVeil { get; set; } = 1f;
 
-    public void Draw(CommandBuffer cmd, RenderTarget target, int2 output, StorageImage motion, Camera camera, float aspect, Sky sky)
+    public void Draw(CommandBuffer cmd, RenderTarget target, int2 output, MotionVectors motion, Camera camera, float aspect, Sky sky)
     {
         Resize(target, output, motion);
 
@@ -342,6 +354,7 @@ public sealed unsafe class PostProcess : IDisposable
 
         _current = 1 - _current;
         var (w, h) = (_size.X, _size.Y);
+        Run(cmd, _motionPass, _motionSet, target.Size.X, target.Size.Y);
         Run(cmd, _temporal, _temporalSets[_current], w, h);
 
         // Bloom: down the chain, then back up it.
@@ -386,6 +399,7 @@ public sealed unsafe class PostProcess : IDisposable
         var (pool, uniforms) = (_pool, _uniforms);
         var (computeSets, tonemapSets, computeLayout, tonemapLayout) = (_computeSetLayout, _tonemapSetLayout, _computeLayout, _tonemapLayout);
         Pipelines.Destroy(_temporal, default);
+        Pipelines.Destroy(_motionPass, default);
         Pipelines.Destroy(_down, default);
         Pipelines.Destroy(_up, default);
         Pipelines.Destroy(_measure, default);

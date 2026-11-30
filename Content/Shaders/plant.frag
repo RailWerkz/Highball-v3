@@ -51,7 +51,7 @@ void main()
     s.roughness = ksaBark ? m.roughness : 0.85;
     s.normal = m.ksa && !solid ? mesh : n;
     s.view = -away;
-    s.occlusion = ksaBark ? m.occlusion : mix(0.55, 1.0, clamp(vHeight * 1.4, 0.0, 1.0));
+    s.occlusion = (ksaBark ? m.occlusion : mix(0.55, 1.0, clamp(vHeight * 1.4, 0.0, 1.0))) * screenOcclusion(vRelative);
     s.specular = ksaBark ? 1.0 : 0.3;
 
     vec3 sun = pc.sun.xyz;

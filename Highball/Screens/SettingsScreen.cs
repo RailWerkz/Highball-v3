@@ -75,6 +75,12 @@ public sealed class SettingsScreen : MenuScreen
         });
         Menu.Add(new MenuItem
         {
+            Label = "Ambient occlusion",
+            Value = () => OcclusionLevels[Math.Clamp(s.AmbientOcclusion, 0, OcclusionLevels.Length - 1)],
+            OnChange = d => s.AmbientOcclusion = Math.Clamp(s.AmbientOcclusion + d, 0, OcclusionLevels.Length - 1),
+        });
+        Menu.Add(new MenuItem
+        {
             Label = "Volumetric heat blur",
             Value = () => CloudLevels[Math.Clamp(s.HeatBlurQuality, 0, CloudLevels.Length - 1)],
             OnChange = d => s.HeatBlurQuality = Math.Clamp(s.HeatBlurQuality + d, 0, CloudLevels.Length - 1),
@@ -224,6 +230,7 @@ public sealed class SettingsScreen : MenuScreen
 
     private static int[] SolarSizes => World.Sky.SolarSizes;
     private static readonly string[] CloudLevels = ["LOW", "MEDIUM", "HIGH", "ULTRA"];
+    private static readonly string[] OcclusionLevels = ["OFF", "LOW", "MEDIUM", "HIGH", "ULTRA"];
     private static readonly string[] DensityLevels = ["LOW", "MEDIUM", "HIGH", "ULTRA", "INSANE"];
     private static int SolarIndex(int size) => Array.IndexOf(SolarSizes, size) is var i and >= 0 ? i : 0;
 

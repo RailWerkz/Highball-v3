@@ -690,7 +690,7 @@ void main()
     s.roughness = finish.y;
     s.normal = surface;
     s.view = -view;
-    s.occlusion = finish.x;
+    s.occlusion = finish.x * screenOcclusion(vRelative);
     // Soil and grass at this scale are far bumpier than their maps say; water isn't.
     s.specular = mix(GroundSpecular, 1.0, clamp(m.z + m.w, 0.0, 1.0));
 

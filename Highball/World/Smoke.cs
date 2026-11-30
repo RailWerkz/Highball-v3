@@ -88,6 +88,9 @@ public sealed unsafe class Smoke : IDisposable
     private VkDescriptorSet _marchSet, _compositeSet;
     private readonly VkDescriptorSet[] _resolveSets = new VkDescriptorSet[2], _applySets = new VkDescriptorSet[2];
     private (int Version, int Scale) _built = (-1, -1);
+
+    /// The reactive image the apply passes mark (MotionVectors.Reactive), as their sets have it: written again when it's a new one.
+    private StorageImage? _reactiveOf;
     private int _count, _frame, _current;
 
     /// Where the camera was and how it looked last frame, and whether the exhaust was drawn then (else there's nothing to take from it).
@@ -105,7 +108,7 @@ public sealed unsafe class Smoke : IDisposable
             uniform = VkDescriptorType.UniformBuffer;
         _marchSetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, storage, storage, storage, image, image, sampled, sampled);
         _resolveSetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, image, image, sampled, sampled, sampled, image, image, image, image);
-        _applySetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, sampled, sampled, sampled, sampled, sampled, image);
+        _applySetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, sampled, sampled, sampled, sampled, sampled, image, image);
         _compositeSetLayout = SetLayout(VkShaderStageFlags.FragmentBit, sampled);
         _marchLayout = Pipelines.Layout(0, _marchSetLayout);
         _resolveLayout = Pipelines.Layout(0, _resolveSetLayout);
@@ -183,7 +186,7 @@ public sealed unsafe class Smoke : IDisposable
         var sizes = stackalloc VkDescriptorPoolSize[4];
         sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 5 };
         sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 3 };
-        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 16 };
+        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 18 };
         sizes[3] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 19 };
         var pool = new VkDescriptorPoolCreateInfo { MaxSets = 6, PoolSizeCount = 4, PoolSizes = sizes };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
@@ -227,6 +230,7 @@ public sealed unsafe class Smoke : IDisposable
             Write(apply, 4, depth);
             Write(apply, 5, scene);
             Write(apply, 6, Written(_picture));
+            _reactiveOf = null;
         }
 
         Write(_compositeSet, 0, Read(_picture));
@@ -388,12 +392,21 @@ public sealed unsafe class Smoke : IDisposable
     /// Whether there's exhaust to draw this frame.
     public bool Any => _count > 0;
 
-    /// Marches the exhaust, settles it with last frame's, and works out the patch of the picture it covers. Outside any render pass, the
-    /// world (and what's laid over it before, the clouds) finished and readable.
-    public void March(CommandBuffer cmd)
+    /// Marches the exhaust, settles it with last frame's, and works out the patch of the picture it covers, marking it in the reactive
+    /// image (its history not to be trusted). Outside any render pass, the world (and what's laid over it before, the clouds) finished
+    /// and readable.
+    public void March(CommandBuffer cmd, StorageImage reactive)
     {
         if (_count == 0)
             return;
+
+        // (A new reactive image only comes with the target made again, the GPU waited on: its sets written to it now.)
+        if (!ReferenceEquals(reactive, _reactiveOf))
+        {
+            foreach (var apply in _applySets)
+                Write(apply, 7, Written(reactive));
+            _reactiveOf = reactive;
+        }
 
         // (The world's picture and depth written, and last frame's apply and composite done reading what's about to be written over.)
         var before = new VkMemoryBarrier
