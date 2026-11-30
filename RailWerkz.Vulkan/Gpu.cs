@@ -226,6 +226,19 @@ public static unsafe class Gpu
         Log.Info($"GPU: {Name} // Vulkan {ApiVersion} // driver {VulkanDeviceInfo.FormatDriverVersion(in chosen)}");
     }
 
+    /// The GPU's own memory (its device-local heaps): how much the game has in use, and how much the driver says it can have (bytes).
+    public static (long Used, long Budget) VideoMemory()
+    {
+        var memory = PhysicalDevice.GetMemoryProperties();
+        Span<VmaBudget> budgets = stackalloc VmaBudget[(int)memory.MemoryHeapCount];
+        Allocator.GetHeapBudgets(budgets);
+        var (used, budget) = (0L, 0L);
+        for (var k = 0; k < budgets.Length; k++)
+            if ((memory.MemoryHeaps[k].Flags & VkMemoryHeapFlags.DeviceLocalBit) != 0)
+                (used, budget) = (used + (long)budgets[k].Usage, budget + (long)budgets[k].Budget);
+        return (used, budget);
+    }
+
     /// Whether a multisampled depth can be resolved to its greatest sample (VK_RESOLVE_MODE_MAX_BIT).
     public static bool DepthResolveNearest { get; private set; }
 
@@ -242,6 +255,11 @@ public static unsafe class Gpu
         _noExclusiveFullscreen = _surfaceCapabilities2 && PhysicalDevice.SupportsExtension("VK_EXT_full_screen_exclusive"u8);
         if (_noExclusiveFullscreen)
             extensions.Add("VK_EXT_full_screen_exclusive");
+
+        // (What the driver says each heap can take and has in use, for VideoMemory; without it VMA guesses from its own allocations.)
+        var memoryBudget = PhysicalDevice.SupportsExtension("VK_EXT_memory_budget"u8);
+        if (memoryBudget)
+            extensions.Add("VK_EXT_memory_budget");
 
         var supported = PhysicalDevice.GetFeatures();
         var v13 = new VkPhysicalDeviceVulkan13Features
@@ -289,7 +307,8 @@ public static unsafe class Gpu
 
         Allocator = Device.CreateVmaAllocator(new VmaAllocatorCreateInfo
         {
-            Flags = VmaAllocatorCreateFlags.BufferDeviceAddressBit, // the device enables bufferDeviceAddress above
+            Flags = VmaAllocatorCreateFlags.BufferDeviceAddressBit // the device enables bufferDeviceAddress above
+                    | (memoryBudget ? VmaAllocatorCreateFlags.ExtMemoryBudgetBit : 0),
             PhysicalDevice = PhysicalDevice.Handle,
             Device = Device.Handle,
             VulkanApiVersion = Api13,

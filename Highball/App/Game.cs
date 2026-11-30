@@ -198,6 +198,9 @@ public sealed class Game : IDisposable
         ApplyVSync();
     }
 
+    /// How many times a second the monitor the window's on refreshes.
+    public int RefreshRate => MonitorUnderWindow() is { VideoMode.RefreshRate: > 0 and var rate } ? rate : 60;
+
     private GlfwMonitor? MonitorUnderWindow()
     {
         var middle = _window.Position + _window.Size / 2;
