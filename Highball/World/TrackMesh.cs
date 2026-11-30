@@ -69,6 +69,9 @@ public static class TrackMesh
     private const float RailCentre = (Gauge + HeadWidth) * 0.5f;
     private const float TieTop = BallastUnder + TieDepth, RailFoot = TieTop + PlateSeat;
 
+    /// How high the rail tops stand over the track's grade (its formation).
+    internal const float RailTop = RailFoot + RailHeight;
+
     /// How big a cell of a tile's ties is (metres a side).
     public const float CellSize = 128f;
 

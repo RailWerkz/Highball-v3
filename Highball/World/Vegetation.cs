@@ -83,15 +83,14 @@ public sealed class Vegetation : IDisposable
     /// Where a bush with far cards of its own (KSA's) changes to them (metres; a tree's at TreeImpostor).
     private const float BushCards = 150f;
 
-    /// How much KSA's leaves' normals lean up: hardly (theirs already face out of the crown; above 0.1, so they're leaves, not bark).
-    private const float KsaLeafLean = 0.12f;
-
     /// How near the camera plants are gathered whether or not they're in view, for the shadows they cast into it (metres).
     private const float ShadowNear = 120f;
 
-    /// How much a plant's normals lean up: a grass's nearly all the way (lit as the ground it grows from), its leaves' a little (their
-    /// cards already face out of the crown; an impostor's as its leaves'); its bark's not at all (a solid thing, under 0.1).
-    private const float GrassLean = 0.975f, LeafLean = 0.15f;
+    /// How much a plant's normals lean up: a grass's nearly all the way (lit as the ground it grows from); its leaves' a third of the
+    /// way (their cards face out of the crown, so unleaned its far side and its underside go dark against the sun, where light through
+    /// and between the leaves keeps a real crown soft: v1 leaned them so, and its trees looked the better for it; an impostor's as its
+    /// leaves'); its bark's not at all (a solid thing, under 0.1).
+    private const float GrassLean = 0.975f, LeafLean = 0.35f;
 
     /// Cells' sizes (metres a side, so many to a tile): grass's, and the bushes' and trees'.
     private const int GrassCell = 32, TreeCell = 128;
@@ -255,21 +254,20 @@ public sealed class Vegetation : IDisposable
             var fewerLeaves = Part("LeavesReduced")?.Mesh;
             var cards = Part("Cards");
             var far = cards is not null ? species.Group == Group.Tree ? TreeImpostor : BushCards : species.Group == Group.Tree ? TreeImpostor : float.PositiveInfinity;
-            var leafLean = leafTexture.OwnCutout ? KsaLeafLean : LeafLean;
             _levels.Add(new Level { Species = s, Mesh = bark, Texture = barkTexture.Binding, OwnCutout = barkTexture.OwnCutout, From = 0f, To = BarkReduced, Lean = 0f });
             _levels.Add(new Level { Species = s, Mesh = reduced, Texture = barkTexture.Binding, OwnCutout = barkTexture.OwnCutout, From = BarkReduced, To = far, Lean = 0f });
             _levels.Add(new Level
             {
-                Species = s, Mesh = leaves, Texture = leafTexture.Binding, OwnCutout = leafTexture.OwnCutout, From = 0f, To = fewerLeaves is null ? far : BarkReduced, Lean = leafLean,
+                Species = s, Mesh = leaves, Texture = leafTexture.Binding, OwnCutout = leafTexture.OwnCutout, From = 0f, To = fewerLeaves is null ? far : BarkReduced, Lean = LeafLean,
             });
             if (fewerLeaves is not null)
-                _levels.Add(new Level { Species = s, Mesh = fewerLeaves, Texture = leafTexture.Binding, OwnCutout = leafTexture.OwnCutout, From = BarkReduced, To = far, Lean = leafLean });
+                _levels.Add(new Level { Species = s, Mesh = fewerLeaves, Texture = leafTexture.Binding, OwnCutout = leafTexture.OwnCutout, From = BarkReduced, To = far, Lean = LeafLean });
             _present[s] = true;
             if (cards is { } flat)
             {
                 _levels.Add(new Level
                 {
-                    Species = s, Mesh = flat.Mesh, Texture = flat.Texture.Binding, OwnCutout = flat.Texture.OwnCutout, From = far, To = float.PositiveInfinity, Lean = leafLean,
+                    Species = s, Mesh = flat.Mesh, Texture = flat.Texture.Binding, OwnCutout = flat.Texture.OwnCutout, From = far, To = float.PositiveInfinity, Lean = LeafLean,
                 });
                 continue;
             }

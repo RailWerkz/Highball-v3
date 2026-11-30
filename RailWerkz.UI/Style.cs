@@ -249,4 +249,19 @@ public static class Style
     public static float Scale { get; set; } = 1f;
 
     public static float S(float v) => v * Scale;
+
+    /// One of a choice's buttons, lit in its colour when it's the one chosen.
+    public static bool Segment(string label, bool on, float2 size, Rgba color)
+    {
+        if (on)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, color.WithAlpha(0.30f).Float4);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, color.WithAlpha(0.38f).Float4);
+        }
+
+        var clicked = ImGui.Button(label, size);
+        if (on)
+            ImGui.PopStyleColor(2);
+        return clicked;
+    }
 }

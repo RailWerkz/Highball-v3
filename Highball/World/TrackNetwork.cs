@@ -133,7 +133,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     private TileStreamer? _streamer;
 
     /// The tile streamed round, and how many tiles round it, when the tiles were last chosen.
-    private (Tile Tile, int Reach)? _streamedAt;
+    private (Tile Tile, int Reach, int Trains)? _streamedAt;
 
     /// The change being made, if one is.
     private TrackChange? _change;
@@ -190,8 +190,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     }
 
     /// Once a frame: tiles read in the background taken in; and when the place streamed round has moved into another tile (or the
-    /// reach has changed), the tiles within reach of it with files read, and tiles well behind let go unless held.
-    public void Stream(Tile centre, int reach, Func<HashSet<Tile>> held)
+    /// reach has changed, or the trains have moved onto others), the tiles within reach of it and round each train's (trains: the tiles
+    /// under them) with files read, and tiles well behind both let go unless held.
+    public void Stream(Tile centre, int reach, Func<HashSet<Tile>> held, IReadOnlyCollection<Tile>? trains = null)
     {
         while (_read.TryDequeue(out var done))
         {
@@ -202,38 +203,48 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 TakeIn(done.Tile, done.Read);
         }
 
-        if (_streamedAt == (centre, reach))
+        trains ??= [];
+        var trainsAt = trains.Aggregate(trains.Count, (hash, tile) => unchecked(hash + tile.GetHashCode()));
+        if (_streamedAt == (centre, reach, trainsAt))
             return;
-        _streamedAt = (centre, reach);
+        _streamedAt = (centre, reach, trainsAt);
 
+        // (Round the camera as far as the view; round each train's tiles one more, the track it's running onto.)
+        var wanted = new HashSet<Tile>();
         for (var dj = -reach; dj <= reach; dj++)
             for (var di = -reach; di <= reach; di++)
+                wanted.Add(new Tile(centre.I + di, centre.J + dj));
+        foreach (var at in trains)
+            for (var dj = -1; dj <= 1; dj++)
+                for (var di = -1; di <= 1; di++)
+                    wanted.Add(new Tile(at.I + di, at.J + dj));
+        foreach (var tile in wanted)
+        {
+            if (IsLoaded(tile) || _loading.Contains(tile) || _unreadable.Contains(tile))
+                continue;
+            _loading.Add(tile);
+            var (file, junctionFile, signalFile, objectFile) =
+                (_files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile), _signalFiles.GetValueOrDefault(tile), _objectFiles.GetValueOrDefault(tile));
+            void Read()
             {
-                var tile = new Tile(centre.I + di, centre.J + dj);
-                if (IsLoaded(tile) || _loading.Contains(tile) || _unreadable.Contains(tile))
-                    continue;
-                _loading.Add(tile);
-                var (file, junctionFile, signalFile, objectFile) =
-                    (_files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile), _signalFiles.GetValueOrDefault(tile), _objectFiles.GetValueOrDefault(tile));
-                void Read()
+                try
                 {
-                    try
-                    {
-                        _read.Enqueue((tile, ReadTile(tile, file, junctionFile, signalFile, objectFile)));
-                    }
-                    catch (Exception)
-                    {
-                        _read.Enqueue((tile, null));
-                    }
+                    _read.Enqueue((tile, ReadTile(tile, file, junctionFile, signalFile, objectFile)));
                 }
-
-                if (_streamer is { } streamer)
-                    streamer.Enqueue(tile, Band, Read);
-                else
-                    _io = _io.ContinueWith(_ => Read(), TaskScheduler.Default);
+                catch (Exception)
+                {
+                    _read.Enqueue((tile, null));
+                }
             }
 
-        var far = _loadedTiles.Where(t => Math.Max(Math.Abs(t.I - centre.I), Math.Abs(t.J - centre.J)) > reach + 2).ToList();
+            if (_streamer is { } streamer)
+                streamer.Enqueue(tile, Band, Read);
+            else
+                _io = _io.ContinueWith(_ => Read(), TaskScheduler.Default);
+        }
+
+        var far = _loadedTiles.Where(t => Math.Max(Math.Abs(t.I - centre.I), Math.Abs(t.J - centre.J)) > reach + 2 &&
+                                          !trains.Any(at => Math.Max(Math.Abs(t.I - at.I), Math.Abs(t.J - at.J)) <= 3)).ToList();
         if (far.Count == 0)
             return;
         // (A tile still being written isn't let go: read again before it's written, it'd come back as it was.)

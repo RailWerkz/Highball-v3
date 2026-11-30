@@ -182,45 +182,14 @@ public sealed partial class EditorScreen
     }
 
     /// Where the ray from the camera through a point of the viewport first meets the ground (world metres), if it does within
-    /// PickReach: marched out in steps growing with the distance, then narrowed down between the last step above and the first below.
+    /// PickReach (TerrainSource.RayToGround).
     private (double X, double Y, double Z)? Pick(float2 at, float2 origin, float2 size, TerrainSource source)
     {
         const double PickReach = 40000.0;
         var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
         var (u, v) = ((at.X - origin.X) / size.X * 2f - 1f, 1f - (at.Y - origin.Y) / size.Y * 2f);
         var d = _camera.Forward + _camera.Right * (u * tanY * size.X / size.Y) + _camera.Up * (v * tanY);
-        var length = MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
-        var (dx, dy, dz) = (d.X / (double)length, d.Y / (double)length, d.Z / (double)length);
-
-        bool Below(double t, out float ground)
-        {
-            var (x, z) = (_camera.X + dx * t, _camera.Z + dz * t);
-            return source.TryHeightAt(x, z, out ground) && _camera.Y + dy * t <= ground;
-        }
-
-        var (near, t) = (0.0, 0.5);
-        while (t < PickReach)
-        {
-            if (Below(t, out _))
-            {
-                for (var k = 0; k < 24; k++)
-                {
-                    var mid = (near + t) * 0.5;
-                    if (Below(mid, out _))
-                        t = mid;
-                    else
-                        near = mid;
-                }
-
-                var (x, z) = (_camera.X + dx * t, _camera.Z + dz * t);
-                return (x, source.HeightAt(x, z), z);
-            }
-
-            near = t;
-            t += Math.Max(0.5, t * 0.01);
-        }
-
-        return null;
+        return source.RayToGround((_camera.X, _camera.Y, _camera.Z), (d.X, d.Y, d.Z), PickReach);
     }
 
     /// A place in the world (metres from the source's origin, x east, z south) as latitude and longitude, and back.

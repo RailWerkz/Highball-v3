@@ -74,7 +74,17 @@ public static class ModelFile
     /// has it (a file made z-up, stood y-up). And, given faces, where each group's face is on it (its children named as the group is, or
     /// starting so: a sign's plates), as the least and most of its front's (what faces +z) places across (x) and up (y).
     public static Dictionary<string, List<(Shape Shape, Look Look)>> ReadGroups(string path, string suffix,
-        Dictionary<string, (float2 Min, float2 Max)>? faces = null)
+        Dictionary<string, (float2 Min, float2 Max)>? faces = null) =>
+        Groups(path, name => name.EndsWith(suffix, StringComparison.Ordinal) && name.All(c => c < 128) ? name[..^suffix.Length] : null, faces, null);
+
+    /// The file's nodes of the names given (at any depth), as ReadGroups has its groups (each its meshes about its node's place, turned
+    /// as everything above it has it), and where each node's place is in the whole model: a kit of parts that move (a vehicle's body,
+    /// its trucks, their axles).
+    public static Dictionary<string, List<(Shape Shape, Look Look)>> ReadNodes(string path, IReadOnlyCollection<string> names, Dictionary<string, float3> origins) =>
+        Groups(path, name => names.Contains(name) ? name : null, null, origins);
+
+    private static Dictionary<string, List<(Shape Shape, Look Look)>> Groups(string path, Func<string, string?> groupOf,
+        Dictionary<string, (float2 Min, float2 Max)>? faces, Dictionary<string, float3>? origins)
     {
         var bytes = File.ReadAllBytes(path);
         if (bytes.Length < 20 || BitConverter.ToUInt32(bytes, 0) != 0x46546C67)
@@ -134,6 +144,15 @@ public static class ModelFile
         {
             var node = nodes[index];
             var world = LocalOf(node) * transform;
+            Meshes(node, world, byMaterial, face);
+            if (node.TryGetProperty("children", out var children))
+                foreach (var child in children.EnumerateArray())
+                    Gather(child.GetInt32(), world, byMaterial, face);
+        }
+
+        // (A node's own mesh, where it's put.)
+        void Meshes(JsonElement node, Matrix4x4 world, Dictionary<int, (List<float3>, List<float3>, List<float2>, List<uint>)> byMaterial, List<float2>? face)
+        {
             if (node.TryGetProperty("mesh", out var meshIndex))
                 foreach (var primitive in root.GetProperty("meshes")[meshIndex.GetInt32()].GetProperty("primitives").EnumerateArray())
                 {
@@ -167,10 +186,6 @@ public static class ModelFile
                         for (var k = 0u; k < count; k++)
                             indices.Add(first + k);
                 }
-
-            if (node.TryGetProperty("children", out var children))
-                foreach (var child in children.EnumerateArray())
-                    Gather(child.GetInt32(), world, byMaterial, face);
         }
 
         // (Down from the scene's nodes to each group's node, turned and sized as all above it are: there its place is left out, so it's
@@ -180,13 +195,15 @@ public static class ModelFile
             var node = nodes[index];
             var name = node.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
             var world = LocalOf(node) * above;
-            if (name.EndsWith(suffix, StringComparison.Ordinal) && name.All(c => c < 128))
+            if (groupOf(name) is { } group)
             {
-                var group = name[..^suffix.Length];
+                if (origins is not null)
+                    origins[group] = new float3(world.Translation.X, world.Translation.Y, world.Translation.Z);
                 var basis = world;
                 basis.Translation = Vector3.Zero;
                 var byMaterial = new Dictionary<int, (List<float3>, List<float3>, List<float2>, List<uint>)>();
                 var face = new List<float2>();
+                Meshes(node, basis, byMaterial, null);
                 if (node.TryGetProperty("children", out var parts))
                     foreach (var child in parts.EnumerateArray())
                     {

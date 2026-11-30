@@ -78,7 +78,7 @@ public sealed class WorldRenderer : IDisposable
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
     private VkPipeline _plants, _impostors;
-    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _terrainWire, _trackWire, _tiesWire;
+    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicles, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
     public TrackMeshes Track { get; } = new();
@@ -89,6 +89,7 @@ public sealed class WorldRenderer : IDisposable
     public CrossingMeshes Crossings { get; } = new();
     public SignMeshes Signage { get; } = new();
     public BuildingMeshes Buildings { get; } = new();
+    public VehicleMeshes Vehicles { get; } = new();
     public RoadMeshes Roads { get; } = new();
     public BridgeMeshes Bridges { get; } = new();
     private readonly LocalLights _lights = new();
@@ -205,6 +206,13 @@ public sealed class WorldRenderer : IDisposable
             Vertex = trackVert, Fragment = modelFrag, Layout = _modelLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             Cull = VkCullModeFlags.None,
         });
+        // The rail vehicles' parts: the models' material, each part turned where it is (vehicle.vert).
+        using var vehicleVert = Shader.Load("vehicle.vert");
+        _vehicles = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = vehicleVert, Fragment = modelFrag, Layout = _modelLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            Cull = VkCullModeFlags.None,
+        });
         // The plants: each level of each drawn once for each of its instances, seen from both sides (leaves and blades are cards).
         using var plantVert = Shader.Load("plant.vert");
         using var plantFrag = Shader.Load("plant.frag");
@@ -246,6 +254,7 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_objects, default);
         Pipelines.Destroy(_cables, default);
         Pipelines.Destroy(_models, default);
+        Pipelines.Destroy(_vehicles, default);
         Pipelines.Destroy(_plants, default);
         Pipelines.Destroy(_impostors, default);
         Pipelines.Destroy(_tiesWire, default);
@@ -307,6 +316,8 @@ public sealed class WorldRenderer : IDisposable
             Buildings.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
             Bridges.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         };
+        Vehicles.Update();
+        _shadows.Vehicles = (shadowCmd, inCascade, push) => Vehicles.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
         ShadowDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
@@ -411,6 +422,13 @@ public sealed class WorldRenderer : IDisposable
                 {
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
+                });
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
+                var part = push;
+                Vehicles.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, (offset, turn) =>
+                {
+                    (part.Offset, part.TexOrigin) = (new float4(offset, 0f), new float4(turn.X, turn.Y, turn.Z, turn.W));
+                    cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, part);
                 });
                 GpuTimers.End(cmd, span);
                 if (WireTrack)
@@ -560,6 +578,7 @@ public sealed class WorldRenderer : IDisposable
         Crossings.Dispose();
         Signage.Dispose();
         Buildings.Dispose();
+        Vehicles.Dispose();
         Roads.Dispose();
         Bridges.Dispose();
         _lights.Dispose();

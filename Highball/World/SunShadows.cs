@@ -77,6 +77,14 @@ public sealed unsafe class SunShadows : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct VehiclePush
+    {
+        public float4x4 Light;
+        public float4 Offset;
+        public float4 Turn;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct ModelPush
     {
         public float4x4 Light;
@@ -90,10 +98,13 @@ public sealed unsafe class SunShadows : IDisposable
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? Models;
     public Func<int>? ModelsVersion;
 
+    /// The rail vehicles' casters: drawn with what moves, every frame, each part pushing its offset and turn (VehicleMeshes).
+    public Action<CommandBuffer, Func<float3, float, bool>, Action<float3, System.Numerics.Quaternion>>? Vehicles;
+
     /// The plants' casters: draws them into a cascade (its matrix, and how far out it reaches), with their own pipeline. Drawn with what
     /// moves, every frame, not into the kept layers (they come and go as their cells grow).
     public Action<CommandBuffer, float4x4, float>? Plants;
-    private readonly VkPipeline _models;
+    private readonly VkPipeline _models, _vehicles;
 
     private static VkDescriptorSetLayout _setLayout;
 
@@ -174,6 +185,12 @@ public sealed unsafe class SunShadows : IDisposable
         _models = Pipelines.Create(new PipelineDesc
         {
             Vertex = terrainVert, Layout = _layout, Attributes = position, Stride = Marshal.SizeOf<TrackVertex>(), Cull = VkCullModeFlags.None, DepthOnly = true,
+            DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
+        });
+        using var vehicleVert = Shader.Load("shadow_vehicle.vert");
+        _vehicles = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = vehicleVert, Layout = _layout, Attributes = position, Stride = Marshal.SizeOf<TrackVertex>(), Cull = VkCullModeFlags.None, DepthOnly = true,
             DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
         });
     }
@@ -477,6 +494,16 @@ public sealed unsafe class SunShadows : IDisposable
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
             });
         }
+
+        if (Vehicles is { } vehicles && set != CasterSet.Still)
+        {
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
+            vehicles(cmd, InCascade, (offset, turn) =>
+            {
+                var push = new VehiclePush { Light = light, Offset = new float4(offset, 0f), Turn = new float4(turn.X, turn.Y, turn.Z, turn.W) };
+                cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+            });
+        }
     }
 
     /// Which casters a draw takes: everything; only what stands still (the ground, the track, standing stock and objects), into a
@@ -578,6 +605,7 @@ public sealed unsafe class SunShadows : IDisposable
         var (uniforms, pool, layout) = (_uniforms, _pool, _layout);
         Pipelines.Destroy(_terrain, default);
         Pipelines.Destroy(_models, default);
+        Pipelines.Destroy(_vehicles, default);
         Gpu.Defer(() =>
         {
             uniforms.Dispose();

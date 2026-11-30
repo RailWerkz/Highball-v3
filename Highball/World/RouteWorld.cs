@@ -71,8 +71,8 @@ public sealed partial class RouteWorld : IDisposable
 
     /// Once a frame, the camera moved: how far the world reaches set (wholly faded into the haze there, and nothing drawn past it); the
     /// track and the roads streamed round the camera, as far as the view reaches and a tile more, holding the tiles the editor still
-    /// needs (held, heldRoads); and what's worked out from them brought up to date.
-    public void Update(Camera camera, Func<HashSet<Tile>>? held = null, Func<HashSet<Tile>>? heldRoads = null)
+    /// needs (held, heldRoads) and round the trains (the tiles under them); and what's worked out from them brought up to date.
+    public void Update(Camera camera, Func<HashSet<Tile>>? held = null, Func<HashSet<Tile>>? heldRoads = null, IReadOnlyCollection<Tile>? trains = null)
     {
         if (Terrain is not { } terrain || Renderer is not { } renderer)
             return;
@@ -84,7 +84,7 @@ public sealed partial class RouteWorld : IDisposable
 
         var reach = (int)Math.Ceiling(Math.Min(ViewLimit, 200000.0) / Tiles.Size) + 1;
         var centre = Tiles.Under(source.ToRoute(camera.X, camera.Z));
-        Track.Stream(centre, reach, held ?? NoneHeld);
+        Track.Stream(centre, reach, held ?? NoneHeld, trains);
         Roads.Stream(centre, reach, heldRoads ?? NoneHeld);
         if (Editing)
         {

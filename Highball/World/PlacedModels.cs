@@ -1,4 +1,3 @@
-using Brutal.StbApi;
 using Brutal.VulkanApi;
 using RailWerkz.Core.Logging;
 using RailWerkz.Vulkan;
@@ -89,31 +88,12 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
         return (meshes, placed);
     }
 
-    /// A look's texture: its image (sRGB), or (none) its colour; made the first time it's wanted.
+    /// A look's texture (ModelTextures), made the first time it's wanted.
     private TextureBinding TextureOf(int key, ModelFile.Look look)
     {
         if (_textures.TryGetValue(key, out var known))
             return known;
-        Texture2D image;
-        try
-        {
-            if (look.Image is { } bytes)
-            {
-                using var decoded = Stb.LoadFromMemory(bytes, 4);
-                image = Texture2D.FromPixels(decoded.Width, decoded.Height, decoded.AsSpan(), true, true, srgb: true, name: name);
-            }
-            else
-            {
-                static byte Of(float v) => (byte)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
-                image = Texture2D.FromPixels(1, 1, [Of(look.Colour.X), Of(look.Colour.Y), Of(look.Colour.Z), 255], true, false, name: name);
-            }
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException)
-        {
-            Log.Warn($"{name}: {e.Message}");
-            image = Texture2D.Solid(new byte4(255, 255, 255, 255));
-        }
-
+        var image = ModelTextures.Make(ModelTextures.Decode(look, name), name);
         _images.Add(image);
         return _textures[key] = new TextureBinding(image);
     }

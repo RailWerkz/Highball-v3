@@ -1,0 +1,133 @@
+namespace Highball.Sim;
+
+/// The track a train covers, from its rear to its front: the legs under it, in order, and how far along the first its rear is and along
+/// the last its front. It moves as the train does: the end leading takes the way on (Railway.Onward: at a facing turnout, the route
+/// it's set to), the end trailing follows over the legs already under the train, so every car takes the way its front did, however a
+/// turnout's thrown under it.
+public sealed class TrackPath
+{
+    private readonly Railway _railway;
+    private readonly List<Leg> _legs;
+    private double _rear, _front;
+
+    private TrackPath(Railway railway, Leg leg, double along)
+    {
+        _railway = railway;
+        _legs = [leg];
+        (_rear, _front) = (along, along);
+    }
+
+    /// A path so long with its front at a place (its leg run the way the train faces), backing as far as the track behind goes and
+    /// running on ahead for what's left; none if the track there isn't so long.
+    public static TrackPath? Lay(Railway railway, Leg leg, double along, double length)
+    {
+        var path = new TrackPath(railway, leg, along);
+        var behind = path.ExtendRear(length);
+        if (behind < length && path.ExtendFront(length - behind) < length - behind - 1e-6)
+            return null;
+        return path;
+    }
+
+    /// The leg under the front, and under the rear.
+    public Leg FrontLeg => _legs[^1];
+    public Leg RearLeg => _legs[0];
+
+    public IReadOnlyList<Leg> Legs => _legs;
+
+    /// Moves it along the track by a distance (+ its front leading, - its rear), as far as the track goes. Returns how far it went.
+    public double Move(double distance)
+    {
+        if (distance > 0.0)
+        {
+            var moved = ExtendFront(distance);
+            TrimRear(moved);
+            return moved;
+        }
+
+        if (distance < 0.0)
+        {
+            var moved = ExtendRear(-distance);
+            TrimFront(moved);
+            return -moved;
+        }
+
+        return 0.0;
+    }
+
+    /// The place so far back from its front: its leg, and how far along it.
+    public (Leg Leg, double Along) At(double fromFront)
+    {
+        var (k, along) = (_legs.Count - 1, _front - fromFront);
+        while (along < 0.0 && k > 0)
+            along += _legs[--k].Length;
+        return (_legs[k], Math.Clamp(along, 0.0, _legs[k].Length));
+    }
+
+    private double ExtendFront(double distance)
+    {
+        var left = distance;
+        while (true)
+        {
+            var room = _legs[^1].Length - _front;
+            if (left <= room)
+            {
+                _front += left;
+                return distance;
+            }
+
+            if (_railway.Onward(_legs[^1]) is not { } next)
+            {
+                _front = _legs[^1].Length;
+                return distance - left + room;
+            }
+
+            left -= room;
+            _legs.Add(next);
+            _front = 0.0;
+        }
+    }
+
+    private double ExtendRear(double distance)
+    {
+        var left = distance;
+        while (true)
+        {
+            if (left <= _rear)
+            {
+                _rear -= left;
+                return distance;
+            }
+
+            if (_railway.Onward(_legs[0].Reversed) is not { } next)
+            {
+                var moved = distance - left + _rear;
+                _rear = 0.0;
+                return moved;
+            }
+
+            left -= _rear;
+            _legs.Insert(0, next.Reversed);
+            _rear = next.Length;
+        }
+    }
+
+    private void TrimRear(double distance)
+    {
+        _rear += distance;
+        while (_legs.Count > 1 && _rear > _legs[0].Length)
+        {
+            _rear -= _legs[0].Length;
+            _legs.RemoveAt(0);
+        }
+    }
+
+    private void TrimFront(double distance)
+    {
+        _front -= distance;
+        while (_legs.Count > 1 && _front < 0.0)
+        {
+            _legs.RemoveAt(_legs.Count - 1);
+            _front += _legs[^1].Length;
+        }
+    }
+}

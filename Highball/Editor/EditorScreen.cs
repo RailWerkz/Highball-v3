@@ -786,21 +786,6 @@ public sealed partial class EditorScreen : Screen
         return open;
     }
 
-    /// One half of a two-way choice, lit in its colour when it's the one chosen.
-    private static bool Segment(string label, bool on, float2 size, Rgba color)
-    {
-        if (on)
-        {
-            ImGui.PushStyleColor(ImGuiCol.Button, color.WithAlpha(0.30f).Float4);
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, color.WithAlpha(0.38f).Float4);
-        }
-
-        var clicked = ImGui.Button(label, size);
-        if (on)
-            ImGui.PopStyleColor(2);
-        return clicked;
-    }
-
     /// The Layers window: what the viewport shows, and how.
     private void DrawLayers()
     {

@@ -182,6 +182,44 @@ public sealed class TerrainSource : IDisposable
 
     public (double X, double Z) FromRoute((double X, double Z) p) => (p.X - Origin.I * Tiles.Size, p.Z + Origin.J * Tiles.Size);
 
+    /// Where a ray from a place (world metres) the way given first meets the ground, if it does within reach: marched out in steps
+    /// growing with the distance, then narrowed down between the last step above and the first below.
+    public (double X, double Y, double Z)? RayToGround((double X, double Y, double Z) from, (double X, double Y, double Z) way, double reach)
+    {
+        var length = Math.Sqrt(way.X * way.X + way.Y * way.Y + way.Z * way.Z);
+        var (dx, dy, dz) = (way.X / length, way.Y / length, way.Z / length);
+
+        bool Below(double t)
+        {
+            var (x, z) = (from.X + dx * t, from.Z + dz * t);
+            return TryHeightAt(x, z, out var ground) && from.Y + dy * t <= ground;
+        }
+
+        var (near, t) = (0.0, 0.5);
+        while (t < reach)
+        {
+            if (Below(t))
+            {
+                for (var k = 0; k < 24; k++)
+                {
+                    var mid = (near + t) * 0.5;
+                    if (Below(mid))
+                        t = mid;
+                    else
+                        near = mid;
+                }
+
+                var (x, z) = (from.X + dx * t, from.Z + dz * t);
+                return (x, HeightAt(x, z), z);
+            }
+
+            near = t;
+            t += Math.Max(0.5, t * 0.01);
+        }
+
+        return null;
+    }
+
     /// The ground under the trackbed at a place in the route's metres.
     public Func<double, double, double> GroundAtRoute() => (x, z) =>
     {
