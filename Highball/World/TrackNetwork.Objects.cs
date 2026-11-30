@@ -168,10 +168,8 @@ public sealed partial class TrackNetwork
                         yield return o;
     }
 
-    /// Whether two poles can be wired together: poles of one model, not the same one, not wired already.
-    public bool CanWire(RouteObject a, RouteObject b) =>
-        a.Kind == ObjectKind.Pole && b.Kind == ObjectKind.Pole && a.Id != b.Id && a.Model.Equals(b.Model, StringComparison.OrdinalIgnoreCase)
-        && !Wired(a, b);
+    /// Whether two poles can be wired together: poles (of any models), not the same one, not wired already.
+    public bool CanWire(RouteObject a, RouteObject b) => a.Kind == ObjectKind.Pole && b.Kind == ObjectKind.Pole && a.Id != b.Id && !Wired(a, b);
 
     /// Whether two poles have a span between them.
     public static bool Wired(RouteObject a, RouteObject b) => a.Wires.Contains(b.Id) || b.Wires.Contains(a.Id);

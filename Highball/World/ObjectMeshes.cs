@@ -424,9 +424,9 @@ public sealed class ObjectMeshes : IDisposable
         }
     }
 
-    /// A tile's spans' wires as one mesh (metres from the tile's south-west corner): each insulator on one pole to the one in the same
-    /// place on the other (row by row down the poles, and across each row as the span sees it, so a pole turned the other way round
-    /// still wires straight across), hanging in a curve. Each wire a ribbon along it, its middle and the way it runs at each point
+    /// A tile's spans' wires as one mesh (metres from the tile's south-west corner): the insulators on one pole to those on the other
+    /// (Paired: row by row down the poles, and across each row as the span sees it, so a pole turned the other way round still wires
+    /// straight across; poles of different kinds as far as the one with fewer goes), hanging in a curve. Each wire a ribbon along it, its middle and the way it runs at each point
     /// (cable.vert turns it to the eye and keeps it at least a pixel wide), in track.frag's black insulated Cable.
     private Mesh? HangWires(Tile tile, List<(RouteObject From, RouteObject To)> spans)
     {
@@ -435,32 +435,48 @@ public sealed class ObjectMeshes : IDisposable
         var indices = new List<uint>();
         foreach (var (start, to) in spans)
         {
-            if (ModelOf(start.Model) is not { Wires.Count: > 0 } a || ModelOf(to.Model) is not { } b || b.Wires.Count != a.Wires.Count)
+            if (ModelOf(start.Model) is not { Wires.Count: > 0 } a || ModelOf(to.Model) is not { Wires.Count: > 0 } b)
                 continue;
             var (dx, dz) = (to.X - start.X, to.Z - start.Z);
             var flat = Math.Sqrt(dx * dx + dz * dz);
             if (flat < 0.5)
                 continue;
             var side = (X: -dz / flat, Z: dx / flat);
-            var starts = TiedOn(start, a, side, x0, z0);
-            var ends = TiedOn(to, b, side, x0, z0);
-            for (var k = 0; k < starts.Count; k++)
-                Hang(starts[k], ends[k], vertices, indices);
+            foreach (var (from, end) in Paired(TiedOn(start, a, side, x0, z0), TiedOn(to, b, side, x0, z0)))
+                Hang(from, end, vertices, indices);
         }
 
         return vertices.Count == 0 ? null : Mesh.Create<TrackVertex>([.. vertices], TrackVertex.Layout, [.. indices], later: true);
     }
 
-    /// Where a pole's wires are tied on (metres from a tile's corner), row by row from the top, each row across from one side of the
-    /// span to the other.
-    private static List<float3> TiedOn(RouteObject pole, Model model, (double X, double Z) side, double x0, double z0)
+    /// Which of two poles' insulators (TiedOn's: row by row from the top, each across) are wired to which: each row to the other's row
+    /// as far down (the rows past the shorter's left unwired); in a row with fewer, each wired to one of the other's spread evenly across
+    /// it (two to four: its outer two), the rest left unwired, so no wire's doubled up on one insulator.
+    private static IEnumerable<(float3 From, float3 To)> Paired(List<List<float3>> from, List<List<float3>> to)
+    {
+        for (var row = 0; row < Math.Min(from.Count, to.Count); row++)
+        {
+            var (a, b) = (from[row], to[row]);
+            var (fewer, more) = a.Count <= b.Count ? (a, b) : (b, a);
+            for (var k = 0; k < fewer.Count; k++)
+            {
+                var other = more[fewer.Count == 1 ? more.Count / 2 : (int)Math.Round(k * (more.Count - 1) / (double)(fewer.Count - 1))];
+                yield return ReferenceEquals(fewer, a) ? (fewer[k], other) : (other, fewer[k]);
+            }
+        }
+    }
+
+    /// Where a pole's wires are tied on (metres from a tile's corner): its rows from the top, each across from one side of the span to
+    /// the other.
+    private static List<List<float3>> TiedOn(RouteObject pole, Model model, (double X, double Z) side, double x0, double z0)
     {
         var way = TrackNetwork.WayOf(pole.Heading);
         var along = new float3((float)way.X, 0f, (float)way.Z);
         var across = new float3((float)way.Z, 0f, (float)-way.X);
         return [.. model.Wires.Select(w => across * w.X + new float3(0f, w.Y, 0f) + along * w.Z)
-            .OrderByDescending(p => MathF.Round(p.Y * 5f)).ThenBy(p => p.X * side.X + p.Z * side.Z)
-            .Select(p => new float3((float)(pole.X - x0) + p.X, (float)pole.Y + p.Y, (float)(pole.Z - z0) + p.Z))];
+            .GroupBy(p => MathF.Round(p.Y * 5f)).OrderByDescending(r => r.Key)
+            .Select(r => r.OrderBy(p => p.X * side.X + p.Z * side.Z)
+                .Select(p => new float3((float)(pole.X - x0) + p.X, (float)pole.Y + p.Y, (float)(pole.Z - z0) + p.Z)).ToList())];
     }
 
     /// One wire from one point to another, sagging at its middle (a parabola, near enough to the catenary at such a sag), as a ribbon of

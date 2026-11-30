@@ -96,16 +96,16 @@ public sealed class TrackTextures : IDisposable
     }
 
     /// The categories kept outside Content/Materials/Track: where (under Content/Materials), whether they're read at the Road textures
-    /// size (else the Track's), and which of the folder's variants are theirs (all, none given). The roads' surfaces, a grade crossing's
-    /// panels and the roads' paint (the road's size); the lights' and poles' wood and concrete, and their metals (the metals apart, so
-    /// track.frag lights them as metal: the arrays keep no metalness).
+    /// size (else the Track's), and which of the folder's variants are theirs (all, none given): the roads' surfaces, a grade crossing's
+    /// panels, the roads' paint, and the lights' and poles' wood and concrete, and their metals (the metals apart, so track.frag lights
+    /// them as metal: the arrays keep no metalness), all at the road's size.
     private static readonly Dictionary<string, (string Folder, bool RoadSize, Func<string, bool>? Takes)> OwnFolders = new()
     {
         ["Road"] = ("Road", true, null),
         ["Crossing"] = ("Crossing", true, null),
         ["Lines"] = (Path.Combine("Road", "Lines"), true, null),
-        ["Utility"] = ("LightsAndUtility", false, name => !IsMetal(name)),
-        ["UtilityMetal"] = ("LightsAndUtility", false, IsMetal),
+        ["Utility"] = ("LightsAndUtility", true, name => !IsMetal(name)),
+        ["UtilityMetal"] = ("LightsAndUtility", true, IsMetal),
     };
 
     private static bool IsMetal(string variant) => variant.StartsWith("Metal", StringComparison.OrdinalIgnoreCase);

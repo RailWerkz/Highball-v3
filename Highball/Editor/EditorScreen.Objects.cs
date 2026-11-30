@@ -17,7 +17,7 @@ namespace Highball.Editor;
 /// Placing shows where they'd go, faint, and a click puts them down (TrackNetwork.Objects), each one change to undo: a light or pole
 /// by the track nearest the pointer, on the pointer's side; a fence of them from a click along the track towards the pointer, put
 /// down by a second click (Delete or Backspace lets it go), a fence of poles wired pole to pole (on from a pole of theirs it starts or
-/// ends at); a structure at the pointer, turned and sized. Wire: a click on a pole, then on another of its kind, strings a span between
+/// ends at); a structure at the pointer, turned and sized. Wire: a click on a pole, then on another (of any kind), strings a span between
 /// them, and on from there to the next clicked; a click on a span selects it, Delete takes it down (or, with none selected, lets the
 /// wiring go). Edit: a click on one selects it, shown in the Inspector; Delete takes it away (a pole's spans with it). Every object on
 /// screen is drawn as it'd be placed, the one selected in the accent.
@@ -857,8 +857,8 @@ public sealed partial class EditorScreen
     /// How near the pointer has to be to a span on screen to pick it, pixels.
     private const float SpanPickPixels = 8f;
 
-    /// Wiring, once a frame: a click on a pole starts from it, or strings a span to it from the pole before (if it's of the same kind
-    /// and not wired to it already) and carries on from it; a click on a span selects it; anywhere else lets the wiring go. Delete or
+    /// Wiring, once a frame: a click on a pole starts from it, or strings a span to it from the pole before (if it's not wired to it
+    /// already) and carries on from it; a click on a span selects it; anywhere else lets the wiring go. Delete or
     /// Backspace takes down the span selected, or lets the wiring go.
     private void WireInput(bool over, float2 mouse)
     {
