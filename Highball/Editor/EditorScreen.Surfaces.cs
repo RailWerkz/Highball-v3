@@ -58,8 +58,8 @@ public sealed partial class EditorScreen
     }
 
     /// Where the pointer would put a surface's corner: on a road's node or a crossing road's end (at its height), on a surface's corner
-    /// (but the one being dragged), on a guides' junction, else on the ground under it.
-    private (double X, double Y, double Z)? SurfaceSnap(TerrainSource source, float2 origin, float2 size, (RoadArea Area, int Corner)? dragging)
+    /// (but the one being dragged), on a guides' junction (where guides says), else on the ground under it.
+    private (double X, double Y, double Z)? SurfaceSnap(TerrainSource source, float2 origin, float2 size, (RoadArea Area, int Corner)? dragging, bool guides = true)
     {
         if (_pointerGround is not { } ground)
             return null;
@@ -77,7 +77,7 @@ public sealed partial class EditorScreen
                     (best, nearest) = (area.Corners[k], d);
         if (best is not null)
             return best;
-        if (_world.Renderer is { } renderer && renderer.RoadGuides.JunctionsNear(ground.X, ground.Z, RoadGuideReach)
+        if (guides && _world.Renderer is { } renderer && renderer.RoadGuides.JunctionsNear(ground.X, ground.Z, RoadGuideReach)
                 .OrderBy(j => (j.X - ground.X) * (j.X - ground.X) + (j.Z - ground.Z) * (j.Z - ground.Z)).Select(j => ((double X, double Z)?)(j.X, j.Z))
                 .FirstOrDefault() is { } junction)
         {

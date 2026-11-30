@@ -16,7 +16,8 @@ namespace Highball.World;
 /// need, and the space between them paved (Pad): a fan from the node out to each arm's end and round each corner between two arms, a
 /// kerb curving from one's edge to the next's (RoadSection.Corner, the smaller road's), straight across where they open past a straight
 /// line; its edges skirted; the arms' edge lines carried round the corners, and a stop line across the lanes coming in on each arm but
-/// those of the road running through (the straightest pair, the bigger road's). The ground under its corners shaped too (JunctionBeds).
+/// those of the road running through (the straightest pair, the bigger road's), an arm signed with a stop sign of itself (SignedStops)
+/// only while its sign stands (StopSigned: taken away, its line goes with it). The ground under its corners shaped too (JunctionBeds).
 /// A tile's pieces, and the junctions whose nodes are in it, one mesh, built again when they change.
 public sealed class RoadMeshes : IDisposable
 {
@@ -78,6 +79,26 @@ public sealed class RoadMeshes : IDisposable
     /// (A bigger road stopping is left to be signed by hand: a four-way stop of arterials is signals' work.)
     private static readonly RoadType[] SignedStops = [RoadType.Local, RoadType.Service, RoadType.Dirt];
 
+    /// The road sign a junction's stopping arms are signed with (the revamped pack's US stop sign).
+    public const string StopSignModel = "Stop Sign";
+
+    /// Whether a stop sign stands by a place (an arm's stop line's outer end), facing a way (towards the traffic coming in on it).
+    public delegate bool StopSigned((double X, double Z) at, (double X, double Z) facing);
+
+    /// Whether an arm of a junction has its stop line painted: it stops (and isn't a driveway, nor too short for one); and, one signed of
+    /// itself (SignedStops), while its stop sign stands.
+    private static bool StopLined(Junction junction, int k, StopSigned signed)
+    {
+        var arm = junction.Arms[k];
+        var s = arm.Setback + StopIn + CrossingMeshes.StopWidth * 0.5;
+        if (!junction.Stops[k] || s > arm.Shape.Length * 0.5 || arm.Shape.Segment.Type == RoadType.Driveway)
+            return false;
+        if (!SignedStops.Contains(arm.Shape.Segment.Type))
+            return true;
+        var edge = arm.Shape.FromNode(junction.Node, s, arm.Half);
+        return signed((edge.X, edge.Z), arm.Shape.WayOut(junction.Node, s));
+    }
+
     /// Where a junction's stop signs go: on each arm that stops and is one of SignedStops, beside its stop line on the side its traffic
     /// comes in on (the arm's left, as its way out of the node runs), so far past its paved edge, facing the traffic coming; none where
     /// the node's no junction.
@@ -129,10 +150,11 @@ public sealed class RoadMeshes : IDisposable
     }
 
     /// The roads to draw: each tile of the pieces given, and of the junctions among them (by their nodes' tiles), whose pieces (their
-    /// ids, looks, nodes' heights, and how their ends are cut or set back) or junctions (their arms) have changed built again, and those
-    /// with none let go. crossingEnd: the crossing's road's end a node's on, or null where there's none.
+    /// ids, looks, nodes' heights, and how their ends are cut or set back) or junctions (their arms, and which have their stop lines)
+    /// have changed built again, and those with none let go. crossingEnd: the crossing's road's end a node's on, or null where there's
+    /// none; signed: whether a stop sign stands by an arm.
     public void Set(IReadOnlyDictionary<Tile, HashSet<RoadSegment>> byTile, IReadOnlyDictionary<Tile, HashSet<RoadArea>> areasByTile,
-        Func<RoadNode, CrossingEnd?> crossingEnd)
+        Func<RoadNode, CrossingEnd?> crossingEnd, StopSigned signed)
     {
         var junctions = new Dictionary<RoadNode, Junction>();
         var mouths = new Dictionary<RoadNode, Mouth>();
@@ -166,14 +188,15 @@ public sealed class RoadMeshes : IDisposable
                 SetbackOf(junctions, mouths, s, s.From), SetbackOf(junctions, mouths, s, s.To)));
             signature = here.Aggregate(signature, (h, j) => HashCode.Combine(h, j.Node.Id, j.Node.Y,
                 j.Arms.Aggregate(0, (g, a) => HashCode.Combine(g, a.Shape.Segment.Id, a.Shape.Segment.Type, a.Shape.Segment.Surface,
-                    a.Shape.Segment.Centre, a.Shape.Segment.Heights, a.Setback, a.Shape.Segment.Width))));
+                    a.Shape.Segment.Centre, a.Shape.Segment.Heights, a.Setback, a.Shape.Segment.Width)),
+                Enumerable.Range(0, j.Arms.Length).Aggregate(0, (g, k) => g * 2 + (StopLined(j, k, signed) ? 1 : 0))));
             signature = lots.Aggregate(signature, (h, a) => HashCode.Combine(h, a.Id, a.Look));
             signature = joins.Aggregate(signature, (h, m) => HashCode.Combine(h, m.Node.Id, m.Node.X, m.Node.Z, m.Shape.Segment.Heights,
                 m.Shape.Segment.Look, m.Area.Look));
             if (_tiles.TryGetValue(tile, out var was) && was.Signature == signature)
                 continue;
             was.Mesh?.Dispose();
-            _tiles[tile] = (Build(tile, segments, here, junctions, mouths, lots, joins, crossingEnd), signature);
+            _tiles[tile] = (Build(tile, segments, here, junctions, mouths, lots, joins, crossingEnd, signed), signature);
         }
     }
 
@@ -503,8 +526,8 @@ public sealed class RoadMeshes : IDisposable
 
     /// A junction's pad: its surface (the biggest arm's), a fan from its middle round its ring; its kerbs' skirts sloping out and down;
     /// and (but where the biggest arm's dirt) its paint: each corner's edge line where both its arms have them, round the kerb's curve
-    /// (or straight across), and each stopping arm's stop line.
-    private static void Pad(MeshBuilder b, Junction junction)
+    /// (or straight across), and each stopping arm's stop line (StopLined).
+    private static void Pad(MeshBuilder b, Junction junction, StopSigned signed)
     {
         var node = junction.Node;
         var major = junction.Arms.MinBy(a => (int)a.Shape.Segment.Type)!.Shape.Segment;
@@ -562,10 +585,10 @@ public sealed class RoadMeshes : IDisposable
         // (The traffic coming in on an arm keeps to its right: the arm's left, as its way out of the node runs.)
         for (var k = 0; k < junction.Arms.Length; k++)
         {
+            if (!StopLined(junction, k, signed))
+                continue;
             var arm = junction.Arms[k];
             var s = arm.Setback + StopIn + CrossingMeshes.StopWidth * 0.5;
-            if (!junction.Stops[k] || s > arm.Shape.Length * 0.5 || arm.Shape.Segment.Type == RoadType.Driveway)
-                continue;
             var shape = arm.Shape;
             var middleOf = shape.Section.Divided ? shape.LaneFrom
                 : shape.Segment.Centre != CentreLine.None ? RoadSection.DoubleOffset + RoadSection.LineWidth * 0.5 : 0.0;
@@ -800,7 +823,7 @@ public sealed class RoadMeshes : IDisposable
 
     /// A tile's pieces and junctions built (metres from its corner): each piece from where a junction at either end has it start.
     private static Mesh? Build(Tile tile, IEnumerable<RoadSegment> segments, List<Junction> pads, Dictionary<RoadNode, Junction> junctions,
-        Dictionary<RoadNode, Mouth> mouths, List<RoadArea> areas, List<Mouth> joins, Func<RoadNode, CrossingEnd?> crossingEnd)
+        Dictionary<RoadNode, Mouth> mouths, List<RoadArea> areas, List<Mouth> joins, Func<RoadNode, CrossingEnd?> crossingEnd, StopSigned signed)
     {
         var b = new MeshBuilder((tile.I * Tiles.Size, -tile.J * Tiles.Size));
         foreach (var segment in segments)
@@ -887,7 +910,7 @@ public sealed class RoadMeshes : IDisposable
         }
 
         foreach (var junction in pads)
-            Pad(b, junction);
+            Pad(b, junction, signed);
         foreach (var area in areas)
             Surface(b, area);
         foreach (var mouth in joins)

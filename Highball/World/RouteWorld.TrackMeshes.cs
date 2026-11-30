@@ -359,9 +359,9 @@ public sealed partial class RouteWorld
         }
 
         // (The lights and poles drawn as the network has them, whenever it's changed.)
-        if (_objectsShown != HashCode.Combine(Track.Version, Track.GradeVersion))
+        if (_objectsShown != HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion))
         {
-            _objectsShown = HashCode.Combine(Track.Version, Track.GradeVersion);
+            _objectsShown = HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion);
             renderer.Objects.Set(Track.Objects.Values, Track.Spans());
             renderer.Signage.Set(Track.Objects.Values);
             renderer.Buildings.Set(Track.Objects.Values);

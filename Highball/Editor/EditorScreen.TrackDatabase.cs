@@ -27,7 +27,8 @@ public sealed partial class EditorScreen
     }
 
     /// The change made finished (its tiles saved) and kept to undo as one step, the track's and the roads' together (the roads it laid or
-    /// moved graded first); the ground under what it touched worked out again, and the track it touched graded again.
+    /// moved graded first); where it reshaped the track or the ground (TrackChange.GroundTiles: not where it only moved a pole, a light
+    /// or a sign), the trackbed worked out again and the track graded again.
     private void EndChange()
     {
         // (The roads it laid or moved graded, with those round them, as part of it.)
@@ -37,15 +38,20 @@ public sealed partial class EditorScreen
         if (track is null && roads is null)
             return;
         Keep(new EditStep(track, null, null, roads));
-        _world.Edited();
-        if (track is not null)
-        {
-            _world.TrackbedDue(track.Tiles());
-            _world.GradeDue(track.Tiles());
-        }
-
+        GroundReshaped(track);
         if (roads is not null)
             _world.TrackbedDue(roads.Tiles());
+    }
+
+    /// A change made, undone or redone that reshaped the track or the ground: the grading round the camera due again, and the trackbed
+    /// and grading of the tiles it reshaped.
+    private void GroundReshaped(TrackChange? change)
+    {
+        if (change?.GroundTiles() is not { Count: > 0 } tiles)
+            return;
+        _world.Edited();
+        _world.TrackbedDue(tiles);
+        _world.GradeDue(tiles);
     }
 
     /// A step kept to undo; what could be redone gone.
@@ -74,12 +80,10 @@ public sealed partial class EditorScreen
             return;
         var step = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
-        _world.Edited();
         if (step.Change is { } change)
         {
             _world.Track.Undo(change);
-            _world.TrackbedDue(change.Tiles());
-            _world.GradeDue(change.Tiles());
+            GroundReshaped(change);
         }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, false);
@@ -106,12 +110,10 @@ public sealed partial class EditorScreen
             return;
         var step = _redo[^1];
         _redo.RemoveAt(_redo.Count - 1);
-        _world.Edited();
         if (step.Change is { } change)
         {
             _world.Track.Redo(change);
-            _world.TrackbedDue(change.Tiles());
-            _world.GradeDue(change.Tiles());
+            GroundReshaped(change);
         }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, true);

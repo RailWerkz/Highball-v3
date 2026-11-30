@@ -103,9 +103,29 @@ public sealed partial class TrackNetwork
     /// The objects filed in each tile taken in.
     public IReadOnlyDictionary<Tile, Dictionary<int, RouteObject>> TileObjects => _tileObjects;
 
+    /// Goes up whenever a road sign comes or goes (or moves): what the roads' stop lines are painted by (RoadMeshes.StopSigned).
+    public int SignsVersion { get; private set; }
+
+    /// Goes up whenever any object comes or goes (or moves): what draws them is told by it. Only a grade crossing or a bridge changes the
+    /// track's Version too (they shape the ground and lie on the track: ShapesGround); a pole, a light, a sign or a building doesn't, so
+    /// moving one lays nothing else out again.
+    public int ObjectsVersion { get; private set; }
+
+    /// Whether an object shapes the ground or lies on the track: a grade crossing's road, a bridge's deck.
+    public static bool ShapesGround(RouteObject routeObject) => routeObject.Kind is ObjectKind.Crossing or ObjectKind.Bridge;
+
+    private void Changed(RouteObject routeObject)
+    {
+        ObjectsVersion++;
+        if (ShapesGround(routeObject))
+            Version++;
+        if (routeObject.Kind == ObjectKind.Sign)
+            SignsVersion++;
+    }
+
     private void AttachObject(RouteObject routeObject)
     {
-        Version++;
+        Changed(routeObject);
         _objects[routeObject.Id] = routeObject;
         if (!_tileObjects.TryGetValue(routeObject.Tile, out var inTile))
             _tileObjects[routeObject.Tile] = inTile = [];
@@ -114,7 +134,7 @@ public sealed partial class TrackNetwork
 
     private void DetachObject(RouteObject routeObject)
     {
-        Version++;
+        Changed(routeObject);
         if (_objects.TryGetValue(routeObject.Id, out var known) && ReferenceEquals(known, routeObject))
             _objects.Remove(routeObject.Id);
         if (_tileObjects.TryGetValue(routeObject.Tile, out var inTile) && inTile.TryGetValue(routeObject.Id, out var there) && ReferenceEquals(there, routeObject))

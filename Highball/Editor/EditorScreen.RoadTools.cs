@@ -11,10 +11,9 @@ namespace Highball.Editor;
 /// then another's: two curves joining them in line, JunctionGeometry.Join); each click on a road's node where there's one near, or the end
 /// of a grade crossing's road (a road from it runs on the way the crossing's does: Curve's first curve, Join's), else on a junction of
 /// the road guides (where three or more meet, each ringed), else on a laid road's pavement (onto its middle: the piece cut in two there
-/// as it's laid, a junction made; its node where one's within RoadNodeReach), else on a road guide (the OpenStreetMap road it's on
-/// picking the preset, as its kind has it: RoadSection.FromOsm), else on the ground. Enter (or a click on
-/// the last point again, or on a node or a crossing's end) lays it, as one change to undo; Backspace takes the last point off, Delete
-/// lets it go. The preset and surface it's laid in are the window's. Edit: a click on a node selects it, with the track's gizmo (an arrow
+/// as it's laid, a junction made; its node where one's within RoadNodeReach), else on a road guide, else on the ground. Enter (or a
+/// click on the last point again, or on a node or a crossing's end) lays it, as one change to undo; Backspace takes the last point off,
+/// Delete lets it go. The preset and surface it's laid in are the window's, whatever it's laid on or to. Edit: a click on a node selects it, with the track's gizmo (an arrow
 /// along the road there and one across it: dragging one moves the node along it, its pieces laid again to it, each straight still or
 /// curving on from its other end as it did, as one change to undo); else on a piece selects it, its preset and surface changed in the
 /// window; Delete takes either away.
@@ -42,11 +41,10 @@ public sealed partial class EditorScreen
     private RoadSegment? _selectedRoad;
     private RoadNode? _selectedRoadNode;
 
-    /// A place a road can be laid from or to: a road's node, or the end of a crossing's road (and the crossing); and the way a road from
-    /// it would run on (a free end's, out of it; a crossing's, out along its road), if it has one.
+    /// A place a road can be laid from or to: a road's node, or the end of a crossing's road; and the way a road from it would run on (a
+    /// free end's, out of it; a crossing's, out along its road), if it has one.
     /// On: a place on that laid piece's middle, where it's cut in two to lay a road from or to it.
-    private readonly record struct RoadEnd((double X, double Z) At, RoadNode? Node, (double X, double Z)? Way, RouteObject? Crossing = null,
-        RoadSegment? On = null);
+    private readonly record struct RoadEnd((double X, double Z) At, RoadNode? Node, (double X, double Z)? Way, RoadSegment? On = null);
     private (double X, double Z)? _roadPointer;
     private RoadEnd? _roadPointerEnd;
 
@@ -184,7 +182,6 @@ public sealed partial class EditorScreen
             return;
         var end = RoadEndUnderPointer(io.MousePos, source, origin, size);
         var p = end is { } e ? e.At : source.ToRoute(ground.X, ground.Z);
-        var guided = false;
         if (end is null && _world.Renderer is { } renderer)
         {
             // (A guides' junction first; then a laid road's pavement, onto its middle there; else a guide.)
@@ -192,29 +189,25 @@ public sealed partial class EditorScreen
                 .OrderBy(j => (j.X - ground.X) * (j.X - ground.X) + (j.Z - ground.Z) * (j.Z - ground.Z)).Select(j => ((double X, double Z)?)(j.X, j.Z))
                 .FirstOrDefault();
             if (junction is { } j)
-                (p, guided) = (source.ToRoute(j.X, j.Z), true);
+                p = source.ToRoute(j.X, j.Z);
             end = RoadOnAt(p) ?? SurfaceEdgeAt(p);
             if (end is { } on)
                 p = on.At;
             else if (junction is null && renderer.RoadGuides.Nearest(ground.X, ground.Z, RoadGuideReach) is { } snapped)
-                (p, guided) = (source.ToRoute(snapped.X, snapped.Z), true);
+                p = source.ToRoute(snapped.X, snapped.Z);
         }
 
         (_roadPointer, _roadPointerEnd) = (p, end);
         if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
 
-        // (Starting: from a node or a crossing's end, the way on from it kept; on a guide, the preset its road's kind has.)
+        // (Starting: from a node or a crossing's end, the way on from it kept.)
         if (_roadStart is null)
         {
             if (_roadMode == RoadMode.Join && end?.Way is null)
                 return;
             (_roadStart, _roadFrom, _roadStartWay, _roadStartOnRoad) = (p, end?.Node, end?.Way, end?.On is not null);
             _roadParts.Clear();
-            if (end?.Crossing is { } crossing)
-                TakeCrossingLook(crossing);
-            else if (guided && OsmRoadNear(p, RoadGuideReach * 2.0) is { } way)
-                (_roadType, _roadSurface) = (RoadSection.FromOsm(way), RoadSection.Of(RoadSection.FromOsm(way)).Surface);
             return;
         }
 
@@ -226,8 +219,6 @@ public sealed partial class EditorScreen
             if (JunctionGeometry.Join(from, away, target.At, Reverse(into)) is { } join)
             {
                 _roadParts.AddRange(join.Parts);
-                if (target.Crossing is { } crossing)
-                    TakeCrossingLook(crossing);
                 LayRoad(source, target.Node);
             }
 
@@ -243,13 +234,9 @@ public sealed partial class EditorScreen
         }
 
         _roadParts.Add(NextPart(from, p));
-        // (On to a node, a crossing's end or a laid road, it's laid; to a crossing's end in its preset and surface.)
+        // (On to a node, a crossing's end or a laid road, it's laid.)
         if (end is { } reached)
-        {
-            if (reached.Crossing is { } crossing)
-                TakeCrossingLook(crossing);
             LayRoad(source, reached.Node, reached.On is not null);
-        }
     }
 
     /// The next part of the road being laid, from where it's got to to a place: Curve's, after its first, curving on from the way the
@@ -359,10 +346,6 @@ public sealed partial class EditorScreen
             _world.Roads.Reshape(was, part);
     }
 
-    /// The preset and surface a road laid from or to a crossing's end takes: the crossing's.
-    private void TakeCrossingLook(RouteObject crossing) =>
-        (_roadType, _roadSurface) = (crossing.Preset, crossing.RoadSurface is "" ? Crossings.Roads[0].Name : crossing.RoadSurface);
-
     /// A crossing changed (laid out as it was, and as it is now), as part of the change being made: the road node at each of its road's
     /// ends moved to where that end now is, at its road's height there (its pieces laid again to it), and the road on from it (to the
     /// next junction or end) given the crossing's preset and surface.
@@ -432,14 +415,12 @@ public sealed partial class EditorScreen
             var (wx, wz) = source.FromRoute(at);
             _world.Track.PlaceObject(new RouteObject
             {
-                Kind = ObjectKind.Sign, Model = StopSign, X = at.X, Y = source.HeightAt(wx, wz), Z = at.Z, Heading = TrackNetwork.BearingOf(facing),
+                Kind = ObjectKind.Sign, Model = RoadMeshes.StopSignModel, X = at.X, Y = source.HeightAt(wx, wz), Z = at.Z, Heading = TrackNetwork.BearingOf(facing),
             });
         }
     }
 
-    /// The sign a junction's stopping arms get (the revamped pack's US stop sign), and how near another sign has to be for one not to
-    /// go down (metres).
-    private const string StopSign = "Stop Sign";
+    /// How near another sign has to be for a junction's stop sign not to go down (metres).
     private const double StopSignApart = 3.0;
 
     /// The node at a place on a laid road's middle, as part of the change being made: the node there (within a metre), else the piece
@@ -652,7 +633,7 @@ public sealed partial class EditorScreen
                 if (Math.Abs(at.X - here.X) + Math.Abs(at.Z - here.Z) > 400.0 || Project(Ground(source, at), origin, size) is not { } p ||
                     Distance(p, mouse) is var d && d >= nearest)
                     continue;
-                (best, nearest) = (new RoadEnd(at, null, (layout.Way.X * out_, layout.Way.Z * out_), layout.Crossing), d);
+                (best, nearest) = (new RoadEnd(at, null, (layout.Way.X * out_, layout.Way.Z * out_)), d);
             }
         }
 

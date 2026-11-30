@@ -149,7 +149,7 @@ public sealed partial class RouteWorld
     {
         if (Renderer is not { } renderer)
             return;
-        var shown = HashCode.Combine(Roads.Version, _crossingsChanged);
+        var shown = HashCode.Combine(Roads.Version, _crossingsChanged, Track.SignsVersion);
         if (_roadsShown == shown)
             return;
         _roadsShown = shown;
@@ -157,7 +157,28 @@ public sealed partial class RouteWorld
         var loose = Editing ? Roads.TileSegments.Values.SelectMany(s => s).Where(s => s.Heights.Length < 2 && GroundIn(source, s)).ToList() : [];
         if (loose.Count > 0)
             Roads.Regrade(loose, source.LoadedGroundAtRoute(), CrossingHeightAt(source));
-        renderer.Roads.Set(Roads.TileSegments, Roads.TileAreas, CrossingEndAt(source));
+        renderer.Roads.Set(Roads.TileSegments, Roads.TileAreas, CrossingEndAt(source), StopSignedAt);
+    }
+
+    /// How near an arm's stop line's outer end its stop sign has to stand (metres), and how near the way it faces the traffic coming
+    /// (degrees), to be its sign.
+    private const double StopSignNear = 8.0, StopSignTurned = 45.0;
+
+    /// Whether a stop sign stands by a place, facing a way (RoadMeshes.StopSigned): a road sign of the stop sign's model, near it and
+    /// turned near that way.
+    private bool StopSignedAt((double X, double Z) at, (double X, double Z) facing)
+    {
+        var heading = TrackNetwork.BearingOf(facing);
+        foreach (var o in Track.ObjectsAround(Tiles.Under(at)))
+        {
+            if (o.Kind != ObjectKind.Sign || o.Model != RoadMeshes.StopSignModel)
+                continue;
+            var turned = Math.Abs((o.Heading - heading + 540.0) % 360.0 - 180.0);
+            if ((o.X - at.X) * (o.X - at.X) + (o.Z - at.Z) * (o.Z - at.Z) <= StopSignNear * StopSignNear && turned <= StopSignTurned)
+                return true;
+        }
+
+        return false;
     }
 
     /// Whether the ground under a piece of road is in (at its ends and its middle).

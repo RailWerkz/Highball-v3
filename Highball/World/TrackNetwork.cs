@@ -67,6 +67,19 @@ public sealed class TrackChange
             tiles.UnionWith(node.Segments.Select(s => s.Tile));
         return tiles;
     }
+
+    /// The tiles whose track or ground it reshapes (their track meshes, trackbed and grading worked out again): where its segments and
+    /// junctions are, the segments of the nodes it moved or held, and its grade crossings and bridges (their roads and decks shape the
+    /// ground). Not its signals, joints, or other objects (a pole, a light, a sign, a building): none of them shapes anything.
+    public HashSet<Tile> GroundTiles()
+    {
+        var tiles = new HashSet<Tile>(Added.Concat(Removed).Select(s => s.Tile));
+        tiles.UnionWith(AddedJunctions.Concat(RemovedJunctions).Select(j => j.Tile));
+        tiles.UnionWith(AddedObjects.Concat(RemovedObjects).Where(TrackNetwork.ShapesGround).Select(o => o.Tile));
+        foreach (var node in Moved.Keys.Concat(Holds.Keys))
+            tiles.UnionWith(node.Segments.Select(s => s.Tile));
+        return tiles;
+    }
 }
 
 /// The route's track: nodes and the segments between them, every segment in one tile; what the editor lays and edits, and what the

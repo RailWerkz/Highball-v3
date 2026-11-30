@@ -7,10 +7,12 @@ using static RailWerkz.UI.Style;
 namespace Highball.Editor;
 
 /// The Surfaces page's parking bays (World.BayRow), on the surface selected: a row drawn by two clicks along its back line (the bays
-/// standing off it toward the surface's middle, or both sides of it, a double row); Fill laying double rows across the whole surface;
-/// Clear taking them all away. A click on a row's back line selects it, its ends ringed; an end dragged moves it, set once let go; the
-/// window's settings change the row selected (else the next one drawn); Delete takes the selected row away. Each change one change to
-/// undo, with the surface.
+/// standing off it toward the surface's middle, or both sides of it, a double row), selected once it's drawn; Fill laying double rows
+/// across the whole surface; Clear taking them all away. A click on a row's back line selects it, its ends ringed; an end dragged
+/// moves it, set once let go; the window's settings change the row selected (else the next one drawn), Flip side puts its bays on the
+/// other side of its back line, Mirror leans them the other way along it; Delete takes the selected row away. Its ends, drawn or
+/// dragged, snap as a surface's corners do (to a road's node or a crossing road's end, or a surface's corner). Each change one change
+/// to undo, with the surface.
 public sealed partial class EditorScreen
 {
     /// The settings a row's drawn in (or the selected one has): its angle, whether it's double, its bays' width and depth.
@@ -48,6 +50,30 @@ public sealed partial class EditorScreen
         if (changed && row is not null)
             SetBays(area, [.. area.Bays.Select((r, k) => k == _selectedBay ? r with { Angle = BayAngle, Double = _bayDouble, Width = _bayWidth, Depth = _bayDepth } : r)]);
 
+        // (The selected row turned over: its bays on the other side of its back line; or leaning the other way along it, its ends
+        // swapped (which swaps its sides too, so its bays are put back on the side they were).)
+        if (row is not null)
+        {
+            ImGui.Dummy(new float2(0f, S(2f)));
+            var half = new float2((width - S(8f)) * 0.5f, 0f);
+            var selected = _selectedBay;
+            ImGui.BeginDisabled(row.Double);
+            if (Segment("Flip side##bayflip", false, half, Accent))
+            {
+                SetBays(area, [.. area.Bays.Select((r, k) => k == selected ? r with { Left = !r.Left } : r)]);
+                _selectedBay = selected;
+            }
+            ImGui.EndDisabled();
+            ImGui.SameLine();
+            ImGui.BeginDisabled(row.Angle == 90);
+            if (Segment("Mirror##baymirror", false, half, Accent))
+            {
+                SetBays(area, [.. area.Bays.Select((r, k) => k == selected ? r with { A = r.B, B = r.A, Left = !r.Left } : r)]);
+                _selectedBay = selected;
+            }
+            ImGui.EndDisabled();
+        }
+
         ImGui.Dummy(new float2(0f, S(2f)));
         var third = new float2((width - S(16f)) / 3f, 0f);
         if (Segment("Draw row##baydraw", _bayDrawing, third, Accent))
@@ -76,7 +102,7 @@ public sealed partial class EditorScreen
     private bool BayInput(RoadArea area, bool over, TerrainSource source, float2 origin, float2 size)
     {
         var io = ImGui.GetIO();
-        var at = _pointerGround is { } g ? source.ToRoute(g.X, g.Z) : ((double X, double Z)?)null;
+        var at = SurfaceSnap(source, origin, size, null, guides: false) is { } snapped ? (snapped.X, snapped.Z) : ((double X, double Z)?)null;
         if (_bayEnd >= 0 && _selectedBay >= 0 && _selectedBay < area.Bays.Length)
         {
             if (at is { } p)
@@ -107,7 +133,7 @@ public sealed partial class EditorScreen
             var left = JunctionGeometry.LeftOf((p.X - start.X, p.Z - start.Z));
             var row = new BayRow(start, p, BayAngle, _bayDouble, (cx - start.X) * left.X + (cz - start.Z) * left.Z >= 0.0, _bayWidth, _bayDepth);
             SetBays(area, [.. area.Bays, row]);
-            _bayStart = null;
+            (_bayStart, _selectedBay) = (null, area.Bays.Length);
             return true;
         }
 
@@ -160,7 +186,7 @@ public sealed partial class EditorScreen
                         RingDot(draw, ring, false, false);
         }
 
-        if (_bayDrawing && _bayStart is { } start && _pointerGround is { } ground)
-            DrawPart(draw, source, TrackPart.Straight(start, source.ToRoute(ground.X, ground.Z)), origin, size, Rgba.White.WithAlpha(0.6f), S(2f));
+        if (_bayDrawing && _bayStart is { } start && SurfaceSnap(source, origin, size, null, guides: false) is { } to)
+            DrawPart(draw, source, TrackPart.Straight(start, (to.X, to.Z)), origin, size, Rgba.White.WithAlpha(0.6f), S(2f));
     }
 }
