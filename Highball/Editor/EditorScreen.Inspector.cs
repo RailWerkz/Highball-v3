@@ -198,7 +198,7 @@ public sealed partial class EditorScreen
     /// what OpenStreetMap says of the road under it (its middle within its paved width), as far as it's tagged.
     private void InspectRoad(RoadSegment road, float width)
     {
-        var section = RoadSection.Of(road.Type);
+        var section = road.Section;
         var middle = road.Part.At(0.5);
         var osm = OsmRoadNear(middle, section.Outer + RoadGuideReach);
         Title(osm?.Road?.Name ?? section.Name, $"{section.Name} · {road.Surface}");
@@ -465,7 +465,7 @@ public sealed partial class EditorScreen
             onRoad.UnionWith(road);
             var length = road.Sum(r => r.Part.Length);
             var at = road[road.Count / 2].Part.At(0.5);
-            var section = RoadSection.Of(segment.Type);
+            var section = segment.Section;
             var label = $"{section.Name} · {Units.Length(length)}";
             if (OsmRoadNear(at, section.Outer + RoadGuideReach)?.Road?.Name is { } name)
                 label = $"{name} · {label}";

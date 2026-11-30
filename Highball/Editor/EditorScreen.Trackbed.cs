@@ -161,7 +161,7 @@ public sealed partial class EditorScreen
                     float PastLaid(float x, float z)
                     {
                         var p = ToRoute(source, ox + x, oz + z);
-                        return (float)laid.Min(r => r.Part.DistanceTo(p) - RoadSection.Of(r.Type).Outer);
+                        return (float)laid.Min(r => r.Part.DistanceTo(p) - r.Section.Outer);
                     }
 
                     roadLines = TrackGuides.Cut(roadLines, PastLaid, RoadGuideCovered, RoadGuideKept);

@@ -397,7 +397,7 @@ public sealed partial class EditorScreen
             var part = segment.Part;
             var steps = Math.Max(1, (int)Math.Ceiling(part.Length / 2.0));
             for (var k = 0; k < steps; k++)
-                Consider(part.At(k / (double)steps), part.At((k + 1) / (double)steps), RoadSection.Of(segment.Type).Outer);
+                Consider(part.At(k / (double)steps), part.At((k + 1) / (double)steps), segment.Section.Outer);
         }
 
         foreach (var layout in CrossingLayouts(source))
@@ -787,13 +787,13 @@ public sealed partial class EditorScreen
         {
             if (LaidRoadAt(p, SignRoadReach) is not ({ } piece, var t))
                 return;
-            var section = RoadSection.Of(piece.Type);
+            var section = piece.Section;
             var (foot, way) = (piece.Part.At(t), piece.Part.DirectionAt(t));
             var left = JunctionGeometry.LeftOf(way);
             var onLeft = (p.X - foot.X) * left.X + (p.Z - foot.Z) * left.Z >= 0.0;
             _linesideGhost.Add((Beside(foot, way, onLeft, section.Outer + _linesideRoadOffset), way, onLeft));
             if (clicked)
-                _fenceStart = (forward => RoadNetwork.Walk(piece, t, forward).Select(w => (w.Part, RoadSection.Of(w.Segment.Type).Outer + _linesideRoadOffset)),
+                _fenceStart = (forward => RoadNetwork.Walk(piece, t, forward).Select(w => (w.Part, w.Segment.Section.Outer + _linesideRoadOffset)),
                     () => _roadNetwork.Segments.ContainsKey(piece.Id), p);
             return;
         }

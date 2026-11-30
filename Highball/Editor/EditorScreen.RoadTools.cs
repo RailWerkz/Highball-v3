@@ -30,6 +30,9 @@ public sealed partial class EditorScreen
     private RoadMode _roadMode;
     private bool _roadLay = true;
     private RoadType _roadType = RoadType.Local;
+
+    /// The width a selected driveway's slider stands at (metres).
+    private float _drivewayWidth;
     private string _roadSurface = "Asphalt";
 
     /// The road being laid: where it starts (and the node, if it's one), its parts, the way its last part ends; and the piece selected.
@@ -181,7 +184,7 @@ public sealed partial class EditorScreen
         else if (_selectedRoad is { } road && _roadNetwork.Segments.ContainsKey(road.Id))
         {
             Section("Selected");
-            ImGui.TextColored(TextDim.Float4, $"{RoadSection.Of(road.Type).Name} · {Units.Length(road.Part.Length)}");
+            ImGui.TextColored(TextDim.Float4, $"{road.Section.Name} · {Units.Length(road.Part.Length)}");
             var (type, surface) = RoadLook(road.Type, road.Surface, width, "edit");
             // (A new preset brings its own centre line; a divided road's carriageways have none.)
             var centre = type != road.Type ? RoadSection.Of(type).Centre : road.Centre;
@@ -192,10 +195,22 @@ public sealed partial class EditorScreen
                 centre = (CentreLine)Math.Max(0, Array.IndexOf(RoadSection.CentreNames, name));
             }
 
-            if ((type, surface, centre) != road.Look)
+            // (A driveway's width set by hand: a new preset brings its own.)
+            var paved = type != road.Type ? 0.0 : road.Width;
+            if (type == RoadType.Driveway)
+            {
+                if (!ImGui.IsAnyItemActive())
+                    _drivewayWidth = (float)RoadSection.Of(type, paved).Width;
+                Slider("##drivewaywidth", "Width", ref _drivewayWidth, (float)RoadSection.NarrowestDriveway, (float)RoadSection.WidestDriveway, width, "", true,
+                    v => Units.Length(v));
+                if (ImGui.IsItemDeactivatedAfterEdit())
+                    paved = _drivewayWidth;
+            }
+
+            if ((type, surface, centre, paved) != road.Look)
             {
                 BeginChange();
-                _roadNetwork.SetLook(road, type, surface, centre);
+                _roadNetwork.SetLook(road, type, surface, centre, paved);
                 EndChange();
             }
         }
@@ -534,7 +549,7 @@ public sealed partial class EditorScreen
         {
             var at = segment.Part.At(segment.Part.NearestShare(p));
             var distance = Math.Sqrt((at.X - p.X) * (at.X - p.X) + (at.Z - p.Z) * (at.Z - p.Z));
-            if (distance > RoadSection.Of(segment.Type).Outer || distance >= nearest)
+            if (distance > segment.Section.Outer || distance >= nearest)
                 continue;
             nearest = distance;
             var node = new[] { segment.From, segment.To }.MinBy(n => (n.X - at.X) * (n.X - at.X) + (n.Z - at.Z) * (n.Z - at.Z))!;
@@ -672,7 +687,7 @@ public sealed partial class EditorScreen
         foreach (var segment in _roadNetwork.SegmentsNear(p, 60.0 + beyond))
         {
             var distance = segment.Part.DistanceTo(p);
-            if (distance <= RoadSection.Of(segment.Type).Outer + beyond && (best is null || distance < best.Value.Distance))
+            if (distance <= segment.Section.Outer + beyond && (best is null || distance < best.Value.Distance))
                 best = (segment, segment.Part.NearestShare(p), distance);
         }
 

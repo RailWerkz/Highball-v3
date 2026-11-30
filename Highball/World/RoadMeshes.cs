@@ -68,7 +68,7 @@ public sealed class RoadMeshes : IDisposable
     /// far as Crossings.Shoulder past its outer edges (as a crossing's road's is).
     public static Trackbed.Road BedOf(RoadSegment segment, Func<RoadNode, CrossingEnd?> crossingEnd)
     {
-        var section = RoadSection.Of(segment.Type);
+        var section = segment.Section;
         var heights = Met(segment, crossingEnd);
         var edge = Fall(section, section.Outer) + Crossings.Pavement;
         return new Trackbed.Road(segment.Part, [.. heights.Select(h => (float)(h - edge))], section.Outer + Crossings.Shoulder);
@@ -161,15 +161,15 @@ public sealed class RoadMeshes : IDisposable
             var lots = areasByTile.TryGetValue(tile, out var filedAreas) ? filedAreas.OrderBy(a => a.Id).ToList() : [];
             var joins = flares.TryGetValue(tile, out var flared) ? flared : [];
             var signature = segments.Aggregate(segments.Count, (h, s) => HashCode.Combine(
-                HashCode.Combine(h, s.Id, s.Type, s.Surface, s.Centre, s.From.Y, s.To.Y, s.Heights),
+                HashCode.Combine(h, s.Id, s.Look, s.From.Y, s.To.Y, s.Heights),
                 Joint(s, s.From, crossingEnd), Joint(s, s.To, crossingEnd), crossingEnd(s.From)?.Height, crossingEnd(s.To)?.Height,
                 SetbackOf(junctions, mouths, s, s.From), SetbackOf(junctions, mouths, s, s.To)));
             signature = here.Aggregate(signature, (h, j) => HashCode.Combine(h, j.Node.Id, j.Node.Y,
                 j.Arms.Aggregate(0, (g, a) => HashCode.Combine(g, a.Shape.Segment.Id, a.Shape.Segment.Type, a.Shape.Segment.Surface,
-                    a.Shape.Segment.Centre, a.Shape.Segment.Heights, a.Setback))));
+                    a.Shape.Segment.Centre, a.Shape.Segment.Heights, a.Setback, a.Shape.Segment.Width))));
             signature = lots.Aggregate(signature, (h, a) => HashCode.Combine(h, a.Id, a.Look));
             signature = joins.Aggregate(signature, (h, m) => HashCode.Combine(h, m.Node.Id, m.Node.X, m.Node.Z, m.Shape.Segment.Heights,
-                m.Shape.Segment.Type, m.Area.Corners, m.Area.Surface));
+                m.Shape.Segment.Look, m.Area.Look));
             if (_tiles.TryGetValue(tile, out var was) && was.Signature == signature)
                 continue;
             was.Mesh?.Dispose();
@@ -218,7 +218,7 @@ public sealed class RoadMeshes : IDisposable
         public Shape(RoadSegment segment, Func<RoadNode, CrossingEnd?> crossingEnd)
         {
             Segment = segment;
-            Section = RoadSection.Of(segment.Type);
+            Section = segment.Section;
             Part = segment.Part;
             Length = Math.Max(Part.Length, 1e-6);
             _heights = Met(segment, crossingEnd);
@@ -564,7 +564,7 @@ public sealed class RoadMeshes : IDisposable
         {
             var arm = junction.Arms[k];
             var s = arm.Setback + StopIn + CrossingMeshes.StopWidth * 0.5;
-            if (!junction.Stops[k] || s > arm.Shape.Length * 0.5)
+            if (!junction.Stops[k] || s > arm.Shape.Length * 0.5 || arm.Shape.Segment.Type == RoadType.Driveway)
                 continue;
             var shape = arm.Shape;
             var middleOf = shape.Section.Divided ? shape.LaneFrom
