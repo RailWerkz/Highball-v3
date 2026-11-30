@@ -105,7 +105,26 @@ public sealed class ObjectMeshes : IDisposable
         return model;
     }
 
-    /// A model from its parts: each painted as it's named (a light's White its lenses, glowing as its lamps do); its lamps its lenses.
+    /// What a part named for a paint is textured as instead (track.frag's Utility or UtilityMetal, and which of their textures):
+    /// wood, concrete, galvanized steel, black metal, stainless steel. The rest (insulators, lenses, a guy's guard) painted; but a light's
+    /// Yellow (a yard mast's bollards) concrete painted yellow (YellowConcrete).
+    private static readonly Dictionary<string, (float Category, string Texture)> Textured = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Wood"] = (11f, "Wood035"),
+        ["Concrete"] = (11f, "Concrete012"),
+        ["Galv"] = (12f, "Metal038"),
+        ["Black"] = (12f, "Metal027"),
+        ["Grey"] = (12f, "Metal009"),
+        ["Iron"] = (12f, "Metal009"),
+        ["Steel"] = (12f, "Metal009"),
+        ["Stainless"] = (12f, "Metal009"),
+    };
+
+    /// A light's yellow-painted concrete: the concrete's texture, its number past 2 (track.frag's yellow).
+    private static float2 YellowConcrete => new(11f, TrackTextures.SeedOf("Utility", "Concrete012") + 2f);
+
+    /// A model from its parts: each textured or painted as it's named (Textured; a light's White its lenses, glowing as its lamps do);
+    /// its lamps its lenses.
     private static Model Read(Dictionary<string, ModelFile.Shape> parts, bool light, bool pole)
     {
         var vertices = new List<TrackVertex>();
@@ -118,7 +137,10 @@ public sealed class ObjectMeshes : IDisposable
             var paintName = words.Length > 1 ? words[1] : "Grey";
             var lens = light && IsLens(name);
             var paint = Array.FindIndex(TrackMesh.Paints, p => p.Equals(lens ? "Lens" : paintName, StringComparison.OrdinalIgnoreCase));
-            var material = new float2(5f, TrackMesh.PaintNumber(Math.Max(paint, 0)));
+            var material = light && paintName.Equals("Yellow", StringComparison.OrdinalIgnoreCase) ? YellowConcrete
+                : !lens && Textured.TryGetValue(paintName, out var textured)
+                    ? new float2(textured.Category, TrackTextures.SeedOf(textured.Category == 11f ? "Utility" : "UtilityMetal", textured.Texture))
+                    : new float2(5f, TrackMesh.PaintNumber(Math.Max(paint, 0)));
             var first = (uint)vertices.Count;
             for (var k = 0; k < part.Positions.Length; k++)
                 vertices.Add(new TrackVertex(part.Positions[k], part.Normals[k], TrackMesh.BoxUv(part.Positions[k], part.Normals[k]), material));

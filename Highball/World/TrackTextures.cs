@@ -15,7 +15,8 @@ namespace Highball.World;
 public sealed class TrackTextures : IDisposable
 {
     /// The categories, in their bindings' order (track.frag's).
-    public static readonly string[] Categories = ["Ballast", "Sleepers", "BasePlate", "RailBase", "RailHead", "Road", "Crossing", "Bridges", "Lines"];
+    public static readonly string[] Categories =
+        ["Ballast", "Sleepers", "BasePlate", "RailBase", "RailHead", "Road", "Crossing", "Bridges", "Lines", "Utility", "UtilityMetal"];
 
     /// Each category's maps, as they're bound: its colour, its normals and its surface; the paint's surface its opacity (a road line's
     /// worn stripes: RoadSection.LineMaterial), its colour its grime.
@@ -94,36 +95,45 @@ public sealed class TrackTextures : IDisposable
         return k < 0 ? 0f : (k + 0.5f) / variants.Length;
     }
 
-    /// The categories kept outside Content/Materials/Track, and where (under Content/Materials): the roads' surfaces, a grade crossing's
-    /// panels, and the roads' paint. Read at the Road textures size.
-    private static readonly Dictionary<string, string> OwnFolders = new()
+    /// The categories kept outside Content/Materials/Track: where (under Content/Materials), whether they're read at the Road textures
+    /// size (else the Track's), and which of the folder's variants are theirs (all, none given). The roads' surfaces, a grade crossing's
+    /// panels and the roads' paint (the road's size); the lights' and poles' wood and concrete, and their metals (the metals apart, so
+    /// track.frag lights them as metal: the arrays keep no metalness).
+    private static readonly Dictionary<string, (string Folder, bool RoadSize, Func<string, bool>? Takes)> OwnFolders = new()
     {
-        ["Road"] = "Road",
-        ["Crossing"] = "Crossing",
-        ["Lines"] = Path.Combine("Road", "Lines"),
+        ["Road"] = ("Road", true, null),
+        ["Crossing"] = ("Crossing", true, null),
+        ["Lines"] = (Path.Combine("Road", "Lines"), true, null),
+        ["Utility"] = ("LightsAndUtility", false, name => !IsMetal(name)),
+        ["UtilityMetal"] = ("LightsAndUtility", false, IsMetal),
     };
 
+    private static bool IsMetal(string variant) => variant.StartsWith("Metal", StringComparison.OrdinalIgnoreCase);
+
     /// The size a category's read at: the road's or the track's.
-    private static int SizeOf(string category, (int Track, int Road) sizes) => OwnFolders.ContainsKey(category) ? sizes.Road : sizes.Track;
+    private static int SizeOf(string category, (int Track, int Road) sizes) =>
+        OwnFolders.TryGetValue(category, out var own) && own.RoadSize ? sizes.Road : sizes.Track;
 
     /// Where a category's variants are: Content/Materials/Track/{Category}, or its own folder.
     private static string FolderOf(string category) =>
-        ContentPath.Get(Path.Combine("Materials", OwnFolders.TryGetValue(category, out var own) ? own : Path.Combine("Track", category)));
+        ContentPath.Get(Path.Combine("Materials", OwnFolders.TryGetValue(category, out var own) ? own.Folder : Path.Combine("Track", category)));
 
     /// The folders under a category that aren't its variants: the road's paint (Road/Lines), a category of its own.
     private static readonly string[] NotVariants = ["Lines"];
 
     /// A category's variants, in their names' order: every folder under it, at any depth, that has a 1K, 2K or 4K folder in it (its
-    /// name, and where it is), but those under NotVariants.
+    /// name, and where it is), but those under NotVariants, and only those its own folder says are its.
     private static (string Name, string Folder)[] VariantsOf(string category)
     {
         var folder = FolderOf(category);
         if (!Directory.Exists(folder))
             return [];
+        var takes = OwnFolders.TryGetValue(category, out var own) ? own.Takes : null;
         return [.. Directory.EnumerateDirectories(folder, "*", SearchOption.AllDirectories)
             .Where(d => !Path.GetRelativePath(folder, d).Split(Path.DirectorySeparatorChar).Any(NotVariants.Contains))
             .Where(d => GroundTextures.Sizes.Any(size => Directory.Exists(Path.Combine(d, GroundTextures.SizeName(size)))))
             .Select(d => (Name: Path.GetFileName(d), Folder: d))
+            .Where(v => takes is null || takes(v.Name))
             .OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
