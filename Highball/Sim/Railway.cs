@@ -28,10 +28,8 @@ public sealed class Railway(TrackNetwork network)
     /// How each turnout's set for trains (by its junction's id): as it's laid (its Set) until a train or a driver throws it.
     private readonly Dictionary<int, int> _set = [];
 
-    /// A turnout's points' three ways (its toe, normal and reverse routes' first segments), by junction, as worked out for the network's
-    /// version.
-    private readonly Dictionary<int, (TrackSegment Toe, TrackSegment Normal, TrackSegment Reverse)?> _points = [];
-    private int _pointsOf = -1;
+    /// A turnout's points' three ways (its toe, normal and reverse routes' first segments), by junction and points node, as found.
+    private readonly Dictionary<int, (TrackSegment Toe, TrackSegment Normal, TrackSegment Reverse)> _points = [];
 
     /// How high the rail tops stand over the track's grade (its formation): the ballast and ties under them, and the rail.
     public const double RailTop = TrackMesh.RailTop;
@@ -78,17 +76,13 @@ public sealed class Railway(TrackNetwork network)
 
     private static Leg LegFrom(TrackSegment segment, TrackNode node) => new(segment, segment.From == node);
 
-    /// A turnout's three ways at its points node, if it's one there (a crossover's each points apart).
+    /// A turnout's three ways at its points node, if it's one there (a crossover's each points apart). Kept once found while its three
+    /// segments are still those at the node; not kept while it isn't whole (a crossover's other end, or its legs, not read in yet: the
+    /// track's streamed a tile at a time, so it's looked for again till it is).
     private (TrackSegment Toe, TrackSegment Normal, TrackSegment Reverse)? PointsOf(TrackJunction junction, TrackNode node)
     {
-        if (_pointsOf != Network.Version)
-        {
-            _points.Clear();
-            _pointsOf = Network.Version;
-        }
-
         var key = HashCode.Combine(junction.Id, node.Id);
-        if (_points.TryGetValue(key, out var known))
+        if (_points.TryGetValue(key, out var known) && node.Segments.Contains(known.Toe) && node.Segments.Contains(known.Normal) && node.Segments.Contains(known.Reverse))
             return known;
         (TrackSegment, TrackSegment, TrackSegment)? found = null;
         foreach (var (points, normalRoute, reverseRoute, _) in Network.TurnoutEnds(junction))
@@ -100,7 +94,11 @@ public sealed class Railway(TrackNetwork network)
                 found = (toe, normal, reverse);
         }
 
-        return _points[key] = found;
+        if (found is { } ways)
+            _points[key] = ways;
+        else
+            _points.Remove(key);
+        return found;
     }
 
     /// Each segment's grade (TrackNetwork.ProfileOf, which walks its whole run), kept for the network's version and its grading's.

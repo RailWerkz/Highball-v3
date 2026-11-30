@@ -32,16 +32,12 @@ public sealed class Simulation(TrackNetwork network)
 
     public void Remove(Train train) => Trains.Remove(train);
 
-    /// A turnout thrown over to its other route, unless a train's on its points (they'd move under it); whether it was.
-    public bool Throw(int junction)
+    /// A turnout thrown over to its other route, whatever's on it or near it: the next train to come to its points facing takes the route
+    /// it's set to; one already over them keeps to the way its front went (its cars follow it: TrackPath).
+    public void Throw(int junction)
     {
-        if (!Railway.Network.Junctions.TryGetValue(junction, out var j))
-            return false;
-        var under = j.Points.Where(Railway.Network.Nodes.ContainsKey).SelectMany(id => Railway.Network.Nodes[id].Segments).ToHashSet();
-        if (Trains.Any(t => t.Path.Legs.Any(l => under.Contains(l.Segment))))
-            return false;
-        Railway.Throw(j, 1 - Railway.SetOf(j));
-        return true;
+        if (Railway.Network.Junctions.TryGetValue(junction, out var j))
+            Railway.Throw(j, 1 - Railway.SetOf(j));
     }
 
     /// How far the clock's gone into the next step, 0 to 1.
