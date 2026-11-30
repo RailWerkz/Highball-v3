@@ -14,11 +14,16 @@ public sealed unsafe class StorageImage : IDisposable
     public VkImage VkImage => _image.VkImage;
     public VkImageView View => _view.VkImageView;
     public VkSampler Sampler { get; }
+    public VkFormat Format { get; }
+    /// What it can be used for (its image's usage flags), for what's handed it outside Vulkan.
+    public VkImageUsageFlags Usage { get; }
 
     /// depth: 1 for a 2D image. repeat: the sampler wraps rather than clamps.
     public StorageImage(int width, int height, int depth, VkFormat format, bool mipmaps, bool repeat, string name, bool drawnTo = false)
     {
-        (Width, Height, Depth) = (width, height, depth);
+        (Width, Height, Depth, Format) = (width, height, depth, format);
+        Usage = VkImageUsageFlags.StorageBit | VkImageUsageFlags.SampledBit | VkImageUsageFlags.TransferSrcBit | VkImageUsageFlags.TransferDstBit
+            | (drawnTo ? VkImageUsageFlags.ColorAttachmentBit : 0);
         MipLevels = mipmaps ? VulkanHelpers.MaxMipLevels(width, Math.Max(height, depth)) : 1;
         var is3D = depth > 1;
 
@@ -32,8 +37,7 @@ public sealed unsafe class StorageImage : IDisposable
             ImageArrayLayers = 1,
             ImageSamples = VkSampleCountFlags._1Bit,
             ImageTiling = VkImageTiling.Optimal,
-            ImageUsage = VkImageUsageFlags.StorageBit | VkImageUsageFlags.SampledBit | VkImageUsageFlags.TransferSrcBit | VkImageUsageFlags.TransferDstBit
-                | (drawnTo ? VkImageUsageFlags.ColorAttachmentBit : 0),
+            ImageUsage = Usage,
             ImageSharingMode = VkSharingMode.Exclusive,
             ImageInitialLayout = VkImageLayout.Undefined,
             AllocPreference = MemoryPreference.PreferGpu,

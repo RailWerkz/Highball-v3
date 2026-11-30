@@ -16,6 +16,9 @@ layout(location = 3) flat out vec2 vMaterial;
 layout(location = 4) out vec3 vModel; // where on its model (a lamp's lens glows by which end it's at: vehicle.frag)
 layout(location = 5) out vec3 vBack;  // where this point was last frame, from where it is now (MotionVectors)
 
+// (Placed exactly alike in the depth pass and the colour pass, which draws only where the depth pass left it: vehicle_depth.frag.)
+invariant gl_Position;
+
 layout(push_constant) uniform Push
 {
     mat4 viewProjection; // camera at the origin

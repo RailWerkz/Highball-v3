@@ -80,6 +80,7 @@ public sealed class Game : IDisposable
             var result = Glfw.CreateWindowSurface(instance, _window, out var surface);
             return result == 0 ? surface : throw new InvalidOperationException($"Vulkan: no window surface ({result})");
         }, _window.FramebufferSize, VSyncWanted, false);
+        World.Upscaling.Apply(); // (before any texture's made: they're read as sharp as the share the world's drawn at needs)
 
         _window.OnClose += _ => _quit = true;
         _window.OnChar += (_, codepoint) => Keyboard.Feed(codepoint);

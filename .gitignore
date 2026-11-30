@@ -22,3 +22,8 @@ Content/*
 
 # Python caches (Tools)
 __pycache__/
+
+# Upscalers' libraries (Vendor/FidelityFX, Vendor/Streamline): AMD's and NVIDIA's binaries, kept on each machine like Content; their
+# licences are in git beside where they go.
+Vendor/FidelityFX/*.dll
+Vendor/Streamline/*.dll

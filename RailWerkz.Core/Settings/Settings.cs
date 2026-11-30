@@ -114,12 +114,13 @@ public sealed class Settings
     public int GrassDensity { get; set; } = 0;
     /// The sky's clouds, by its preset's id (World.CloudPreset: Clear, FairWeather, Layered, Storm, Cumulus, Stratocumulus, Altocumulus, Nimbostratus, Cumulonimbus, Cirrus).
     public string Clouds { get; set; } = "FairWeather";
-    public bool TemporalAA { get; set; } = true;
+    /// What builds the full-size picture from the jittered frames: 0 nothing (Off), 1 our temporal anti-aliasing (TAA), 2 AMD FSR, 3
+    /// NVIDIA DLSS (the Anti-aliasing setting). A choice the GPU can't run is taken as TAA (World.Upscaling.Mode).
+    public int AntiAliasing { get; set; } = 1;
 
-    /// The share of the screen's width and height the world is drawn at, 0.5 to 1, with temporal anti-aliasing building the
-    /// full-size picture from the jittered frames (temporal upscaling). Ignored (1) with TemporalAA off. 1 by default: the
-    /// picture drawn at its own size, TAA only anti-aliasing it.
-    public float RenderScale { get; set; } = 1f;
+    /// How much smaller than the screen the world is drawn, for the Anti-aliasing setting's choice to build up: 0 Native (all of it:
+    /// DLAA, FSR's native AA), 1 Quality (two thirds), 2 Balanced, 3 Performance (half) (the Upscaling setting). Ignored with it Off.
+    public int Upscaling { get; set; }
 
     public bool Bloom { get; set; } = true;
     public bool GodRays { get; set; } = true;
@@ -129,7 +130,8 @@ public sealed class Settings
 
     /// The curve that fits the picture to the screen, by Tonemapper's id. ACES (Narkowicz's fit) is the one it always had.
     public string Tonemapper { get; set; } = "Aces";
-    /// Samples per pixel in the 3D view: 1 (off), 2, 4 or 8, with or without TemporalAA.
+    /// Samples per pixel in the 3D view: 1 (off), 2, 4 or 8, with or without temporal anti-aliasing (not under FSR or DLSS, which want
+    /// one: RenderTarget.Wanted).
     public int Msaa { get; set; } = 2;
 
     // Audio
@@ -156,13 +158,31 @@ public sealed class Settings
         try
         {
             if (File.Exists(FilePath))
-                Current = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), Options) ?? new Settings();
+            {
+                var text = File.ReadAllText(FilePath);
+                Current = JsonSerializer.Deserialize<Settings>(text, Options) ?? new Settings();
+                Carry(text);
+            }
         }
         catch (Exception e)
         {
             Log.Warn($"Settings unreadable, starting fresh: {e.Message}");
             Current = new Settings();
         }
+    }
+
+    /// Settings saved before Anti-aliasing and Upscaling took the place of Temporal AA (on or off) and Render resolution (a share of
+    /// the screen): taken across to the nearest of the new ones, once (saving writes the new ones and drops the old).
+    private static void Carry(string text)
+    {
+        using var saved = JsonDocument.Parse(text);
+        var root = saved.RootElement;
+        if (root.TryGetProperty("AntiAliasing", out _))
+            return;
+        if (root.TryGetProperty("TemporalAA", out var temporal) && temporal.ValueKind == JsonValueKind.False)
+            Current.AntiAliasing = 0;
+        if (root.TryGetProperty("RenderScale", out var scale) && scale.TryGetSingle(out var share))
+            Current.Upscaling = share >= 0.83f ? 0 : share >= 0.62f ? 1 : share >= 0.54f ? 2 : 3;
     }
 
     public static void Save()

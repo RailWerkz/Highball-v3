@@ -36,6 +36,9 @@ public sealed class PipelineDesc
     /// Colour added over what's there, which is kept by the alpha (premultiplied, the way volumes composite).
     public bool Blend { get; init; }
 
+    /// Writes none of the colour (depth alone, into the world's target as it's drawn: a depth pass before the colour's).
+    public bool NoColor { get; init; }
+
     /// Only the triangles' edges drawn (where the device can: Gpu.Wireframe).
     public bool Wireframe { get; init; }
 
@@ -99,7 +102,8 @@ public static unsafe class Pipelines
             };
             var attachment = new VkPipelineColorBlendAttachmentState
             {
-                ColorWriteMask = VkColorComponentFlags.RBit | VkColorComponentFlags.GBit | VkColorComponentFlags.BBit | VkColorComponentFlags.ABit,
+                ColorWriteMask = desc.NoColor ? 0
+                    : VkColorComponentFlags.RBit | VkColorComponentFlags.GBit | VkColorComponentFlags.BBit | VkColorComponentFlags.ABit,
                 BlendEnable = new Bool32(desc.Blend),
                 SrcColorBlendFactor = VkBlendFactor.One,
                 DstColorBlendFactor = VkBlendFactor.SrcAlpha,

@@ -9,8 +9,11 @@ public sealed unsafe class RenderTarget : IDisposable
 {
     public const VkFormat DepthFormat = VkFormat.D32SFloat;
 
-    /// The samples the setting asks for (1, 2, 4 or 8), drawn as asked whether temporal anti-aliasing is on or off.
-    public static int Wanted => RailWerkz.Core.Settings.Settings.Current.Msaa;
+    /// Whether what builds the picture from it wants one sample a pixel (FSR, DLSS): set by the world before it's drawn.
+    public static bool OneSample { get; set; }
+
+    /// The samples the setting asks for (1, 2, 4 or 8), drawn as asked with or without temporal anti-aliasing; one under OneSample.
+    public static int Wanted => OneSample ? 1 : RailWerkz.Core.Settings.Settings.Current.Msaa;
 
     /// Samples per pixel: the setting's (Wanted), or the most under it the GPU can do for both colour and depth.
     public static VkSampleCountFlags Samples
@@ -62,6 +65,9 @@ public sealed unsafe class RenderTarget : IDisposable
     public VkFormat ColorFormat { get; }
     public int2 Size { get; private set; }
     public VkImageView ColorView => _colorView.VkImageView;
+    /// The colour (resolved, where multisampled) and depth images themselves, for what's handed them outside Vulkan (an upscaler).
+    public VkImage ColorImage => _color.VkImage;
+    public VkImage DepthImage => _depth.VkImage;
     public VkSampler Sampler { get; }
 
     /// One sample per pixel, readable after End.

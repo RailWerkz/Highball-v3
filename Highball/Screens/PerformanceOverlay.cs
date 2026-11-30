@@ -11,7 +11,8 @@ namespace Highball.Screens;
 /// slowest hundredth of the last thousand frames), the GPU and the API it's driven through, the GPU's memory and the game's, and what a
 /// frame costs the GPU and the CPU. Each figure coloured from green to red by how near it is to holding the game back (the frame
 /// rate against the monitor's refresh, the frame costs against a refresh's time, the memory against how much there is). Read twice a
-/// second, so it can be read.
+/// second, so it can be read. While it's shown, Page Up and Page Down step through the anti-aliasing runs to compare (Runs), the one
+/// on shown at the top.
 public sealed class PerformanceOverlay
 {
     private bool _shown;
@@ -26,6 +27,15 @@ public sealed class PerformanceOverlay
     private (string Name, string Value, float? Bad)[] _rows = [];
     private double _readAt;
 
+    /// The runs to compare, in order: each one's name, the Anti-aliasing setting and the Upscaling step (World.Upscaling).
+    private static readonly (string Name, int Mode, int Step)[] Runs =
+    [
+        ("1", World.Upscaling.Taa, 0), ("2", World.Upscaling.Dlss, 0), ("3a", World.Upscaling.Dlss, 1), ("3b", World.Upscaling.Dlss, 3),
+        ("4", World.Upscaling.Fsr, 0), ("5a", World.Upscaling.Fsr, 1), ("5b", World.Upscaling.Fsr, 3), ("6", World.Upscaling.Off, 0),
+    ];
+
+    private int _run = -1;
+
     private static readonly Rgba Good = Rgba.Hex(0x3DDC97), Middling = Rgba.Hex(0xFFD23F), Bad = Rgba.Hex(0xFF5A5F);
     private const double Gigabyte = 1024.0 * 1024.0 * 1024.0;
 
@@ -34,6 +44,14 @@ public sealed class PerformanceOverlay
     {
         if (ImGui.IsKeyPressed(ImGuiKey.F12, false))
             (_shown, _readAt) = (!_shown, 0.0);
+        // (Shown the first time in this game: the first run set. Then each page key a step.)
+        var step = !_shown ? 0 : _run < 0 ? 1 : ImGui.IsKeyPressed(ImGuiKey.PageDown, false) ? 1 : ImGui.IsKeyPressed(ImGuiKey.PageUp, false) ? -1 : 0;
+        if (step != 0)
+        {
+            _run = _run < 0 ? 0 : (_run + step + Runs.Length) % Runs.Length;
+            var s = RailWerkz.Core.Settings.Settings.Current;
+            (s.AntiAliasing, s.Upscaling, _readAt) = (Runs[_run].Mode, Runs[_run].Step, 0.0);
+        }
         _frames[_at] = ImGui.GetIO().DeltaTime * 1000f;
         _at = (_at + 1) % _frames.Length;
         _count = Math.Min(_count + 1, _frames.Length);
@@ -63,8 +81,10 @@ public sealed class PerformanceOverlay
         var ram = Environment.WorkingSet;
         var installed = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
         var (gpu, cpu) = (Game.Instance.GpuMs, Game.Instance.CpuMs);
+        var run = _run >= 0 ? $"{Runs[_run].Name} " : "";
         _rows =
         [
+            ("RUN", World.Upscaling.Mode == World.Upscaling.Off ? $"{run}OFF" : $"{run}{World.Upscaling.Names[World.Upscaling.Mode]} {World.Upscaling.Steps[World.Upscaling.Step]}", null),
             ("FPS", string.Create(c, $"{fps:0}"), Scale(fps, refresh * 0.95f, refresh * 0.5f)),
             ("1% LOW", string.Create(c, $"{low:0}"), Scale(low, refresh * 0.8f, refresh * 0.4f)),
             ("GPU", Gpu.Name, null),

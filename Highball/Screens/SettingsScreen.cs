@@ -97,22 +97,26 @@ public sealed class SettingsScreen : MenuScreen
             Value = () => World.GroundTextures.SizeName(SolarSizes[SolarIndex(s.SolarTextures)]),
             OnChange = d => s.SolarTextures = SolarSizes[Math.Clamp(SolarIndex(s.SolarTextures) + d, 0, SolarSizes.Length - 1)],
         });
-        // (Anti-aliasing: temporal, over frames; and multisampled, each pixel's edges sampled 2, 4 or 8 times (the most the GPU can
-        // under it: RenderTarget.Samples), which keeps thin things like wires and rails whole.)
-        Menu.Add(new MenuItem { Label = "Temporal AA", Value = () => s.TemporalAA ? "ON" : "OFF", OnChange = _ => s.TemporalAA = !s.TemporalAA });
+        // (Anti-aliasing: over frames, by ours, FSR or DLSS (those this GPU runs: World.Upscaling); and multisampled, each pixel's edges
+        // sampled 2, 4 or 8 times (the most the GPU can under it: RenderTarget.Samples; not under FSR or DLSS, which take one).)
+        Menu.Add(new MenuItem
+        {
+            Label = "Anti-aliasing",
+            Value = () => World.Upscaling.Names[World.Upscaling.Mode],
+            OnChange = d => s.AntiAliasing = World.Upscaling.Next(World.Upscaling.Mode, d),
+        });
         Menu.Add(new MenuItem
         {
             Label = "MSAA",
             Value = () => s.Msaa > 1 ? $"{s.Msaa}X" : "OFF",
             OnChange = d => s.Msaa = MsaaSteps[Math.Clamp(Array.IndexOf(MsaaSteps, s.Msaa) + d, 0, MsaaSteps.Length - 1)],
         });
-        // (How much of the picture's size the world's drawn at, temporal anti-aliasing building the rest: WorldRenderer.WorldSize.)
+        // (How much smaller than the picture the world's drawn, what Anti-aliasing picked building the rest: WorldRenderer.WorldSize.)
         Menu.Add(new MenuItem
         {
-            Label = "Render resolution",
-            Value = () => $"{s.RenderScale * 100f:0}%",
-            Meter = () => (s.RenderScale - MinRenderScale) / (1f - MinRenderScale),
-            OnChange = d => s.RenderScale = StepRenderScale(s.RenderScale, d),
+            Label = "Upscaling",
+            Value = () => World.Upscaling.Steps[World.Upscaling.Step],
+            OnChange = d => s.Upscaling = Math.Clamp(World.Upscaling.Step + d, 0, World.Upscaling.Steps.Length - 1),
             SeparatorAfter = true,
         });
 
@@ -201,10 +205,6 @@ public sealed class SettingsScreen : MenuScreen
     /// The samples MSAA steps through (1: off).
     private static readonly int[] MsaaSteps = [1, 2, 4, 8];
 
-    /// The least of the picture the world's drawn at, and the steps it goes in.
-    public const float MinRenderScale = 0.5f;
-
-    public static float StepRenderScale(float scale, int direction) => MathF.Round(Math.Clamp(scale + direction * 0.05f, MinRenderScale, 1f), 2);
 
     private const float MetersPerMile = (float)Units.MetresPerMile;
     private static bool Imperial => Units.Imperial;

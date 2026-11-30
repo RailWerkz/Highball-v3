@@ -108,7 +108,7 @@ public sealed class WorldRenderer : IDisposable
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
     private VkPipeline _plants, _impostors;
-    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicles, _vehicleGlass, _outline, _terrainWire, _trackWire, _tiesWire;
+    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicleDepth, _vehicles, _vehicleGlass, _outline, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
     public TrackMeshes Track { get; } = new();
@@ -254,15 +254,22 @@ public sealed class WorldRenderer : IDisposable
             Vertex = trackVert, Fragment = modelFrag, Layout = _modelLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             Cull = VkCullModeFlags.None,
         });
-        // The rail vehicles' parts, each turned where it is (vehicle.vert), lit with their materials' maps; and their glass, seen through,
-        // over what's behind it (blended, writing no depth).
+        // The rail vehicles' parts, each turned where it is (vehicle.vert): their depth first, then lit with their materials' maps over
+        // it (writing no depth: only what's nearest drawn, so only what's seen writes its motion); and their glass, seen through, over
+        // what's behind it (blended, writing no depth).
         using var vehicleVert = Shader.Load("vehicle.vert");
+        using var vehicleDepthFrag = Shader.Load("vehicle_depth.frag");
         using var vehicleFrag = Shader.Load("vehicle.frag");
         using var glassFrag = Shader.Load("vehicle_glass.frag");
+        _vehicleDepth = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = vehicleVert, Fragment = vehicleDepthFrag, Layout = _vehicleLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            Cull = VkCullModeFlags.None, NoColor = true,
+        });
         _vehicles = Pipelines.Create(new PipelineDesc
         {
             Vertex = vehicleVert, Fragment = vehicleFrag, Layout = _vehicleLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
-            Cull = VkCullModeFlags.None,
+            Cull = VkCullModeFlags.None, DepthWrite = false,
         });
         _vehicleGlass = Pipelines.Create(new PipelineDesc
         {
@@ -322,6 +329,7 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_objects, default);
         Pipelines.Destroy(_cables, default);
         Pipelines.Destroy(_models, default);
+        Pipelines.Destroy(_vehicleDepth, default);
         Pipelines.Destroy(_vehicles, default);
         Pipelines.Destroy(_vehicleGlass, default);
         Pipelines.Destroy(_plants, default);
@@ -334,19 +342,19 @@ public sealed class WorldRenderer : IDisposable
     private double _groundLightX;
     private double _groundLightZ;
 
-    /// The size the world's drawn at for a picture this size: the Render resolution setting's share of it with temporal
-    /// anti-aliasing on (which builds the full-size picture from it), all of it without.
+    /// The size the world's drawn at for a picture this size: the Upscaling setting's share of it, for what the Anti-aliasing setting
+    /// picks to build the full-size picture from it (all of it with that Off).
     public static int2 WorldSize(int2 output)
     {
-        var s = RailWerkz.Core.Settings.Settings.Current;
-        var scale = s.TemporalAA ? Math.Clamp(s.RenderScale, 0.5f, 1f) : 1f;
-        return new int2(Math.Max(1, (int)MathF.Round(output.X * scale)), Math.Max(1, (int)MathF.Round(output.Y * scale)));
+        var share = Upscaling.Share;
+        return new int2(Math.Max(1, (int)MathF.Round(output.X * share)), Math.Max(1, (int)MathF.Round(output.Y * share)));
     }
 
     /// Records the world into the HDR target, at WorldSize(output), and the finished picture at output. Outside any render pass.
     /// guides: the tiles' OpenStreetMap track drawn on the ground (TrackGuides).
     public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain, bool guides, bool roadGuides = false)
     {
+        Upscaling.Apply();
         var size = WorldSize(output);
         if (_pipelineSamples != RenderTarget.Samples)
         {
@@ -355,7 +363,7 @@ public sealed class WorldRenderer : IDisposable
         }
 
         _target.Resize(size);
-        _post.Jitter(camera, size);
+        _post.Jitter(camera, size, output);
         var aspect = size.X / (float)size.Y;
         var camPos = new float4((float)camera.X, (float)camera.Y, (float)camera.Z, 0f);
         var sun = new float4(Sun, 0f);
@@ -522,11 +530,13 @@ public sealed class WorldRenderer : IDisposable
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
-                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicleDepth);
                 Sky.Bind(cmd, _vehicleLayout);
                 _shadows.Bind(cmd, _vehicleLayout);
                 _lights.Bind(cmd, _vehicleLayout, 3);
                 _motion.Bind(cmd, _vehicleLayout, 4);
+                Vehicles.Draw(cmd, _vehicleLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, VehiclePart(cmd, push));
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
                 Vehicles.Draw(cmd, _vehicleLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, VehiclePart(cmd, push));
                 GpuTimers.End(cmd, span);
                 if (WireTrack)

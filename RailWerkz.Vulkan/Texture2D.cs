@@ -53,17 +53,10 @@ public sealed unsafe class Texture2D : IDisposable
         }
     }
 
-    /// With the world drawn smaller than the screen (temporal upscaling), textures are read as sharp as they'd be at full size:
-    /// the GPU picks mips for the smaller image, so they're biased by log2 of its share (-0.42 at 75%). Temporal anti-aliasing
-    /// settles the extra detail. Read when a texture's made (a change of Render resolution applies to textures loaded after).
-    public static float UpscaleLodBias
-    {
-        get
-        {
-            var s = RailWerkz.Core.Settings.Settings.Current;
-            return s.TemporalAA ? MathF.Log2(Math.Clamp(s.RenderScale, 0.5f, 1f)) : 0f;
-        }
-    }
+    /// With the world drawn smaller than the screen (upscaled), textures are read as sharp as they'd be at full size: the GPU picks
+    /// mips for the smaller image, so they're biased by log2 of its share (-0.58 at two thirds), set by the world (Upscaling). The
+    /// temporal pass settles the extra detail. Read when a texture's made (a change of Upscaling applies to textures loaded after).
+    public static float UpscaleLodBias { get; set; }
 
     public static Texture2D Solid(byte4 color)
     {

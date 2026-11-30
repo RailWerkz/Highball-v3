@@ -107,10 +107,13 @@ public static unsafe class Gpu
     public static void Init(IEnumerable<string> instanceExtensions, Func<nint, ulong> createSurface, int2 size, bool vsync, bool validation)
     {
         _vsync = vsync;
+        Streamline.Start();
         CreateInstance(instanceExtensions, validation);
         _surface = new VkSurfaceKHR((nint)createSurface(Instance.VkHandle));
         PickPhysicalDevice();
+        Streamline.Supports(PhysicalDevice.Handle);
         CreateDevice();
+        Streamline.Attach(Instance.Handle, PhysicalDevice.Handle, Device.Handle, QueueFamily);
 
         var poolInfo = new VkCommandPoolCreateInfo { Flags = VkCommandPoolCreateFlags.TransientBit | VkCommandPoolCreateFlags.ResetCommandBufferBit, QueueFamilyIndex = QueueFamily };
         _oneShotPool = Device.CreateCommandPool(in poolInfo, Device.VkAllocator);
@@ -134,6 +137,12 @@ public static unsafe class Gpu
     private static void CreateInstance(IEnumerable<string> instanceExtensions, bool validation)
     {
         var extensions = new HashSet<string>(instanceExtensions);
+        // (DLSS's, all of them or none: without one it can't run, and Streamline's let go.)
+        var dlss = Streamline.Requirements.Instance;
+        if (dlss.All(InstanceSupports))
+            extensions.UnionWith(dlss);
+        else
+            Streamline.Stop();
         var layers = new HashSet<string>();
         VulkanHelpers.AddPlatformRequiredExtensions(extensions);
 
@@ -295,8 +304,36 @@ public static unsafe class Gpu
         PhysicalDevice.GetProperties2(ref properties);
         DepthResolveNearest = (resolve.SupportedDepthResolveModes & VkResolveModeFlags.MaxBit) != 0;
 
-        var priority = 1f;
-        var queue = new VkDeviceQueueCreateInfo { QueueFamilyIndex = QueueFamily, QueueCount = 1, QueuePriorities = &priority };
+        // (What DLSS asks for besides, if Streamline's running and this GPU has it all; if not, DLSS is let go, never the game.)
+        var dlss = Streamline.Requirements;
+        var queues = 1;
+        if (dlss.Device.Length + dlss.Features12.Length + dlss.Features13.Length + dlss.Queues > 0)
+        {
+            var familyCount = PhysicalDevice.GetQueueFamilyProperties_Count();
+            var families = new VkQueueFamilyProperties[familyCount];
+            PhysicalDevice.GetQueueFamilyProperties_Write(families);
+            var has12 = new VkPhysicalDeviceVulkan12Features();
+            var has13 = new VkPhysicalDeviceVulkan13Features { Next = &has12 };
+            var has = new VkPhysicalDeviceFeatures2 { Next = &has13 };
+            PhysicalDevice.GetFeatures2(ref has);
+            var missing = dlss.Device.Where(e => !PhysicalDevice.SupportsExtension(e)).ToList();
+            if (missing.Count == 0 && families[QueueFamily].QueueCount >= 1 + dlss.Queues
+                && Enable(ref v12, has12, dlss.Features12, missing) && Enable(ref v13, has13, dlss.Features13, missing))
+            {
+                extensions.UnionWith(dlss.Device);
+                queues += dlss.Queues;
+            }
+            else
+            {
+                Log.Info($"DLSS: this GPU lacks {(missing.Count > 0 ? string.Join(", ", missing) : "the queues it needs")}");
+                Streamline.Stop();
+            }
+        }
+
+        var priorities = stackalloc float[queues];
+        for (var k = 0; k < queues; k++)
+            priorities[k] = 1f;
+        var queue = new VkDeviceQueueCreateInfo { QueueFamilyIndex = QueueFamily, QueueCount = queues, QueuePriorities = priorities };
 
         Device = PhysicalDevice.CreateDevice(new DeviceEx.CreateInfo
         {
@@ -316,6 +353,24 @@ public static unsafe class Gpu
 
         Queue = Device.GetQueue(QueueFamily, 0);
         MaxAnisotropy = (bool)supported.SamplerAnisotropy ? MathF.Min(8f, PhysicalDevice.GetProperties().Limits.MaxSamplerAnisotropy) : 0f;
+    }
+
+    /// Turns on each feature named (Vulkan's own names, as Streamline gives them) in wanted, if the GPU has it (in has); the names
+    /// it hasn't added to missing. Whether it has them all.
+    private static bool Enable<T>(ref T wanted, T has, string[] names, List<string> missing) where T : struct
+    {
+        object boxed = wanted;
+        foreach (var name in names)
+        {
+            var field = typeof(T).GetField(char.ToUpperInvariant(name[0]) + name[1..]);
+            if (field?.GetValue(has) is Bool32 supported && (bool)supported)
+                field.SetValue(boxed, new Bool32(true));
+            else
+                missing.Add(name);
+        }
+
+        wanted = (T)boxed;
+        return missing.Count == 0;
     }
 
     private static VkSurfaceFormatKHR ChooseFormat()
@@ -379,14 +434,29 @@ public static unsafe class Gpu
             Clipped = new Bool32(true),
             OldSwapchain = old,
         };
-        _swapchain = Device.CreateSwapchainKHR(in info, Device.VkAllocator);
+        if (Streamline.Proxies is { } sl)
+        {
+            VkSwapchainKHR made;
+            Check(sl.CreateSwapchain(Device.Handle.VkHandle, &info, null, &made), "swapchain");
+            _swapchain = made;
+            if (!old.IsNull())
+                sl.DestroySwapchain(Device.Handle.VkHandle, old, null);
+            uint images;
+            Check(sl.GetSwapchainImages(Device.Handle.VkHandle, _swapchain, &images, null), "swapchain images");
+            _images = new VkImage[images];
+            fixed (VkImage* written = _images)
+                Check(sl.GetSwapchainImages(Device.Handle.VkHandle, _swapchain, &images, written), "swapchain images");
+        }
+        else
+        {
+            _swapchain = Device.CreateSwapchainKHR(in info, Device.VkAllocator);
+            if (!old.IsNull())
+                Device.DestroySwapchainKHR(old, Device.VkAllocator);
+            _images = new VkImage[Device.GetSwapchainImagesKHR_Count(_swapchain)];
+            Device.GetSwapchainImagesKHR_Write(_swapchain, _images);
+        }
 
-        if (!old.IsNull())
-            Device.DestroySwapchainKHR(old, Device.VkAllocator);
-
-        var count = Device.GetSwapchainImagesKHR_Count(_swapchain);
-        _images = new VkImage[count];
-        Device.GetSwapchainImagesKHR_Write(_swapchain, _images);
+        var count = _images.Length;
 
         if (PresentPass.IsNull())
         {
@@ -504,7 +574,14 @@ public static unsafe class Gpu
         VkResult result;
         try
         {
-            result = Device.AcquireNextImageKHR(_swapchain, -1, frame.ImageReady, default, out _image);
+            if (Streamline.Proxies is { } sl)
+            {
+                uint index;
+                result = sl.AcquireNextImage(Device.Handle.VkHandle, _swapchain, ulong.MaxValue, frame.ImageReady, default, &index);
+                _image = (int)index;
+            }
+            else
+                result = Device.AcquireNextImageKHR(_swapchain, -1, frame.ImageReady, default, out _image);
         }
         catch (VkResultError e) when (e.Result == VkResult.ErrorOutOfDateKHR) // the wrapper throws this rather than returning it
         {
@@ -581,7 +658,7 @@ public static unsafe class Gpu
         VkResult result;
         try
         {
-            result = Queue.PresentKHR(present);
+            result = Streamline.Proxies is { } sl ? sl.QueuePresent(Queue.Handle.VkHandle, &present) : Queue.PresentKHR(present);
         }
         catch (VkResultError e) when (e.Result == VkResult.ErrorOutOfDateKHR)
         {
@@ -655,6 +732,13 @@ public static unsafe class Gpu
         cmd.PipelineBarrier(srcStage, dstStage, VkDependencyFlags.None, [], [], [barrier]);
     }
 
+    /// A Vulkan result from a call made through Streamline's proxies (which return it, where Brutal's own calls throw).
+    private static void Check(VkResult result, string what)
+    {
+        if (result is not (VkResult.Success or VkResult.SuboptimalKHR or VkResult.Incomplete))
+            throw new InvalidOperationException($"Vulkan: {what} failed ({result})");
+    }
+
     public static void WaitIdle()
     {
         if (Device is null || Device.IsNull())
@@ -663,7 +747,13 @@ public static unsafe class Gpu
         // A lost GPU has nothing left to wait for. Throwing here would also replace, on the way out, the error that says what lost it.
         try
         {
-            Device.WaitIdle();
+            var result = Streamline.Proxies is { } sl ? sl.DeviceWaitIdle(Device.Handle.VkHandle) : VkResult.Success;
+            if (result == VkResult.ErrorDeviceLost)
+                Log.Error("Vulkan: device lost");
+            else if (Streamline.Proxies is null)
+                Device.WaitIdle();
+            else
+                Check(result, "wait");
         }
         catch (VkResultError e) when (e.Result == VkResult.ErrorDeviceLost)
         {
@@ -727,7 +817,11 @@ public static unsafe class Gpu
         GpuTimers.Shutdown();
         TextureBinding.Shutdown();
         DestroySwapchainViews();
-        Device.DestroySwapchainKHR(_swapchain, Device.VkAllocator);
+        if (Streamline.Proxies is { } sl)
+            sl.DestroySwapchain(Device.Handle.VkHandle, _swapchain, null);
+        else
+            Device.DestroySwapchainKHR(_swapchain, Device.VkAllocator);
+        Streamline.Stop();
         Device.DestroyRenderPass(PresentPass, Device.VkAllocator);
         Device.DestroyCommandPool(_oneShotPool, Device.VkAllocator);
         DestroyAllocator();

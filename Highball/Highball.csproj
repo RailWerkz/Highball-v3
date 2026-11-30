@@ -25,6 +25,8 @@
         <None Include="$(RwRoot)Content/**/*" Exclude="$(RwRoot)Content/Route/**;$(RwRoot)Content/Shaders/**;$(RwRoot)Content/**/*.cdp" LinkBase="Content" CopyToOutputDirectory="PreserveNewest" />
         <!-- BRUTAL's logo, shown at startup as its licence requires. -->
         <None Include="$(RwRoot)Vendor/Brutal/*.png" LinkBase="Content/Vendor/Brutal" CopyToOutputDirectory="PreserveNewest" />
+        <!-- The upscalers' libraries, beside the exe where Fsr and Streamline look for them (and Streamline for its plugins). -->
+        <None Include="$(RwRoot)Vendor/FidelityFX/*.dll;$(RwRoot)Vendor/Streamline/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
     <!-- GLSL in Content/Shaders compiles to SPIR-V in the output (name.vert -> name.vert.spv), with glslc from the Vulkan SDK
          (VULKAN_SDK, else the newest install under C:\VulkanSDK) or the PATH. -->

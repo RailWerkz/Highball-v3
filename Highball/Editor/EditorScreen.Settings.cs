@@ -157,11 +157,30 @@ public sealed partial class EditorScreen
                 (s.SmokeQuality, _settingsChanged) = (k, true);
         }
 
-        var scale = s.RenderScale;
-        Slider("##settingsscale", "Render resolution", ref scale, Screens.SettingsScreen.MinRenderScale, 1f, width, "", true, v => $"{v * 100f:0}%");
-        scale = MathF.Round(scale * 20f) / 20f;
-        if (scale != s.RenderScale)
-            (s.RenderScale, _settingsChanged) = (scale, true);
+        // (What builds the picture over frames, of those this GPU runs (World.Upscaling), and how much smaller the world's drawn for it.)
+        ImGui.TextColored(TextDim.Float4, "Anti-aliasing");
+        string[] modes = ["Off", "TAA", "FSR", "DLSS"];
+        var offered = Enumerable.Range(0, modes.Length).Where(World.Upscaling.Offered).ToArray();
+        var modeCell = new float2((width - S(8f) * (offered.Length - 1)) / offered.Length, 0f);
+        for (var k = 0; k < offered.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            var mode = offered[k];
+            if (Segment($"{modes[mode]}##settingsaa", World.Upscaling.Mode == mode, modeCell, Accent) && World.Upscaling.Mode != mode)
+                (s.AntiAliasing, _settingsChanged) = (mode, true);
+        }
+
+        ImGui.TextColored(TextDim.Float4, "Upscaling");
+        string[] steps = ["Native", "Quality", "Balanced", "Performance"];
+        var stepCell = new float2((width - S(8f) * (steps.Length - 1)) / steps.Length, 0f);
+        for (var k = 0; k < steps.Length; k++)
+        {
+            if (k > 0)
+                ImGui.SameLine();
+            if (Segment($"{steps[k]}##settingsupscaling", World.Upscaling.Step == k, stepCell, Accent) && World.Upscaling.Step != k)
+                (s.Upscaling, _settingsChanged) = (k, true);
+        }
 
         Section("Picture");
         Pick("Tonemapper", "##settingstonemapper", World.Tonemapper.All.Select(t => (t.Id, t.Label)).ToArray(), s.Tonemapper, id => s.Tonemapper = id, width);

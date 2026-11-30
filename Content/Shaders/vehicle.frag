@@ -12,7 +12,10 @@
 // laid on with its green turned over. A lamp's lens glows as its lamp's lit, as a signal's lens does (atmosphere.glsl's SignalGlow):
 // pushed in the camera's and the sun's spare w (VehicleMeshes.Glow) for a lens, nothing for anything else: its front headlight's,
 // and its rear's plus 2 where its ditch lights are lit; which a lens is, by where it is on its model (its front's +z; low at the front,
-// a ditch light).
+// a ditch light). Drawn over their depth (vehicle_depth.frag), its tests made before it runs, so it runs only for what's seen there
+// and only that writes the motion.
+
+layout(early_fragment_tests) in;
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;

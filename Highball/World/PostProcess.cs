@@ -11,8 +11,9 @@ using RailWerkz.Vulkan;
 namespace Highball.World;
 
 /// What happens to the picture once the world's drawn (Content/Shaders/Post): where each of its pixels was last frame worked out (the
-/// motion pass: one image for whatever needs it), temporal anti-aliasing, bloom, measuring its brightness, god rays and the sun's
-/// glare, and then, over the screen, exposure, grading and the tonemap.
+/// motion pass: one image for whatever needs it), the full-size picture built from the jittered frames (our temporal anti-aliasing,
+/// AMD FSR or NVIDIA DLSS: the Anti-aliasing setting, Upscaling), bloom, measuring its brightness, god rays and the sun's glare, and
+/// then, over the screen, exposure, grading and the tonemap.
 public sealed unsafe class PostProcess : IDisposable
 {
     private const int BloomLevels = 6;
@@ -74,6 +75,14 @@ public sealed unsafe class PostProcess : IDisposable
     private int _frame;
     private float4x4 _previousViewProjection;
     private StorageImage? _motionImage;
+
+    /// FSR, when it's what builds the picture; and what built it last frame (a change starts its history again, and lets go of what
+    /// the one before held).
+    private readonly Fsr _fsr = new();
+    private int _builtWith = -1;
+
+    /// The camera's view and projection last frame (no jitter), for what DLSS is told of the camera's move.
+    private System.Numerics.Matrix4x4 _previousView, _previousProjection;
 
     /// Where each of the world's pixels was last frame, and how far its history can be trusted (Post/Motion.comp), at the world's size;
     /// and the set its pass writes it through.
@@ -224,6 +233,8 @@ public sealed unsafe class PostProcess : IDisposable
         _motionImage = motion.Image;
 
         Gpu.WaitIdle();
+        _fsr.Release();
+        Streamline.Release();
         DisposeImages();
         if (!_pool.IsNull())
             Gpu.Device.DestroyDescriptorPool(_pool, Gpu.Device.VkAllocator);
@@ -268,10 +279,11 @@ public sealed unsafe class PostProcess : IDisposable
             _upSets[i] = ComputeSet(_ups[i]!, Read(_downs[i]!), Read(i == BloomLevels - 2 ? _downs[i + 1]! : _ups[i + 1]!));
     }
 
-    /// Where to draw the world this frame, a fraction of a pixel off each time. Before anything's recorded with the camera.
-    public void Jitter(Camera camera, int2 size)
+    /// Where to draw the world this frame (size: the world's; output: the picture's), a fraction of a pixel off each time. Before
+    /// anything's recorded with the camera.
+    public void Jitter(Camera camera, int2 size, int2 output)
     {
-        if (!Settings.Current.TemporalAA)
+        if (Upscaling.Mode == Upscaling.Off)
         {
             camera.Jitter = default;
             return;
@@ -285,8 +297,11 @@ public sealed unsafe class PostProcess : IDisposable
             return result;
         }
 
-        // More positions when the world's drawn smaller than the picture, so each of the picture's pixels is landed on now and then.
-        var n = _frame % 16 + 1;
+        // More positions when the world's drawn smaller than the picture, so each of the picture's pixels is landed on now and then:
+        // FSR's and DLSS's own count (eight for each of the picture's pixels a world's pixel covers), sixteen for ours.
+        var ratio = output.X / (float)Math.Max(size.X, 1);
+        var phases = Upscaling.External ? Math.Max(8, (int)MathF.Ceiling(8f * ratio * ratio)) : 16;
+        var n = _frame % phases + 1;
         camera.Jitter = new float2((Halton(n, 2) - 0.5f) * 2f / size.X, (Halton(n, 3) - 0.5f) * 2f / size.Y);
     }
 
@@ -311,6 +326,16 @@ public sealed unsafe class PostProcess : IDisposable
     public void Draw(CommandBuffer cmd, RenderTarget target, int2 output, MotionVectors motion, Camera camera, float aspect, Sky sky)
     {
         Resize(target, output, motion);
+        if (Upscaling.Mode != _builtWith)
+        {
+            // (What builds the picture changed: what the one before held let go, and the new one's history started afresh.)
+            Gpu.WaitIdle();
+            if (_builtWith == Upscaling.Fsr)
+                _fsr.Release();
+            if (_builtWith == Upscaling.Dlss)
+                Streamline.Release();
+            (_builtWith, _historyValid) = (Upscaling.Mode, false);
+        }
 
         var s = Settings.Current;
         var grade = ColorGrade.Find(s.ColorGrade);
@@ -337,7 +362,7 @@ public sealed unsafe class PostProcess : IDisposable
             Forward = new float4(camera.Forward, camera.Near),
             Moved = new float4(
                 (float)(camera.X - _previousCamera.X), (float)(camera.Y - _previousCamera.Y), (float)(camera.Z - _previousCamera.Z),
-                s.TemporalAA && _historyValid ? 1f : 0f),
+                Upscaling.Mode != Upscaling.Off && _historyValid ? 1f : 0f),
             Sun = new float4(sun, inFront),
             SunUv = new float4(sunUv.X, sunUv.Y, aspect, Time.RealDelta),
             SunColor = new float4(sky.SunColor, rays * SunVeil),
@@ -355,7 +380,7 @@ public sealed unsafe class PostProcess : IDisposable
         _current = 1 - _current;
         var (w, h) = (_size.X, _size.Y);
         Run(cmd, _motionPass, _motionSet, target.Size.X, target.Size.Y);
-        Run(cmd, _temporal, _temporalSets[_current], w, h);
+        Build(cmd, target, motion, camera, aspect);
 
         // Bloom: down the chain, then back up it.
         Run(cmd, _down, _firstDownSets[_current], w >> 1, h >> 1);
@@ -374,10 +399,92 @@ public sealed unsafe class PostProcess : IDisposable
         Between(cmd, VkPipelineStageFlags.FragmentShaderBit);
 
         _previousViewProjection = viewProjection;
+        (_previousView, _previousProjection) = (Numerics(MathEx.LookTo(default, camera.Forward, new float3(0f, 1f, 0f))),
+            Numerics(MathEx.Perspective(camera.FieldOfView, aspect, camera.Near)));
         _previousCamera = (camera.X, camera.Y, camera.Z);
         _historyValid = true;
         _frame++;
     }
+
+    /// The full-size picture (_history[_current]) from the world's jittered frame: by FSR or DLSS when that's the setting and it runs,
+    /// by our temporal pass otherwise.
+    private void Build(CommandBuffer cmd, RenderTarget target, MotionVectors motion, Camera camera, float aspect)
+    {
+        var mode = Upscaling.Mode;
+        // (The jitter in the world's pixels, y down, as FSR and DLSS take it.)
+        var jitter = new float2(camera.Jitter.X * target.Size.X * 0.5f, -camera.Jitter.Y * target.Size.Y * 0.5f);
+        var picture = _history[_current]!;
+        var built = mode switch
+        {
+            Upscaling.Fsr => _fsr.Run(cmd, target, _velocity!, motion.Reactive!, picture, jitter, Time.RealDelta * 1000f, !_historyValid, camera),
+            Upscaling.Dlss => Streamline.Evaluate(cmd.Handle.VkHandle, (uint)_frame, Upscaling.Step, DlssConstants(camera, aspect, jitter),
+                new Streamline.Image(target.ColorImage, target.ColorView, VkImageLayout.ShaderReadOnlyOptimal, target.Size.X, target.Size.Y,
+                    target.ColorFormat, VkImageUsageFlags.ColorAttachmentBit | VkImageUsageFlags.SampledBit),
+                Storage(picture), new Streamline.Image(target.DepthImage, target.DepthView, VkImageLayout.DepthStencilReadOnlyOptimal,
+                    target.Size.X, target.Size.Y, RenderTarget.DepthFormat, VkImageUsageFlags.DepthStencilAttachmentBit | VkImageUsageFlags.SampledBit),
+                Storage(_velocity!), Storage(motion.Reactive!)),
+            _ => false,
+        };
+        if (built)
+            Between(cmd, VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.FragmentShaderBit);
+        else
+            Run(cmd, _temporal, _temporalSets[_current], _size.X, _size.Y);
+    }
+
+    /// One of our storage images (General) as Streamline's told of it.
+    private static Streamline.Image Storage(StorageImage image) =>
+        new(image.VkImage, image.View, VkImageLayout.General, image.Width, image.Height, image.Format, image.Usage);
+
+    /// The frame's camera as DLSS wants it: its projection without the jitter, and how a point on this frame's clip maps to last
+    /// frame's (back through this frame's projection and view, along the camera's move, forward through last frame's), all as rows
+    /// with points as row vectors, as ours are. The motion image has the camera's move in it already, a share of the picture.
+    private Streamline.Constants DlssConstants(Camera camera, float aspect, float2 jitter)
+    {
+        var view = Numerics(MathEx.LookTo(default, camera.Forward, new float3(0f, 1f, 0f)));
+        var projection = Numerics(MathEx.Perspective(camera.FieldOfView, aspect, camera.Near));
+        System.Numerics.Matrix4x4.Invert(projection, out var unproject);
+        var moved = System.Numerics.Matrix4x4.CreateTranslation((float)(camera.X - _previousCamera.X), (float)(camera.Y - _previousCamera.Y),
+            (float)(camera.Z - _previousCamera.Z));
+        var toPrevious = unproject * System.Numerics.Matrix4x4.Transpose(view) * moved * _previousView * _previousProjection;
+        if (!_historyValid)
+            toPrevious = System.Numerics.Matrix4x4.Identity;
+        System.Numerics.Matrix4x4.Invert(toPrevious, out var fromPrevious);
+        var (right, up, forward) = (camera.Right, camera.Up, camera.Forward);
+        return new Streamline.Constants
+        {
+            CameraViewToClip = Sl(projection),
+            ClipToCameraView = Sl(unproject),
+            ClipToLensClip = Sl(System.Numerics.Matrix4x4.Identity),
+            ClipToPrevClip = Sl(toPrevious),
+            PrevClipToClip = Sl(fromPrevious),
+            JitterX = jitter.X,
+            JitterY = jitter.Y,
+            MvecScaleX = 1f,
+            MvecScaleY = 1f,
+            PosX = (float)camera.X, PosY = (float)camera.Y, PosZ = (float)camera.Z,
+            UpX = up.X, UpY = up.Y, UpZ = up.Z,
+            RightX = right.X, RightY = right.Y, RightZ = right.Z,
+            FwdX = forward.X, FwdY = forward.Y, FwdZ = forward.Z,
+            Near = camera.Near,
+            Far = 100000f,
+            Fov = camera.FieldOfView,
+            AspectRatio = aspect,
+            MotionVectorsInvalidValue = float.MaxValue,
+            DepthInverted = 1,
+            CameraMotionIncluded = 1,
+            Reset = (byte)(_historyValid ? 0 : 1),
+            MinRelativeLinearDepthObjectSeparation = 40f,
+        };
+    }
+
+    private static System.Numerics.Matrix4x4 Numerics(float4x4 m) => new(m.M11, m.M12, m.M13, m.M14, m.M21, m.M22, m.M23, m.M24,
+        m.M31, m.M32, m.M33, m.M34, m.M41, m.M42, m.M43, m.M44);
+
+    private static Streamline.Matrix Sl(System.Numerics.Matrix4x4 m) => new()
+    {
+        M11 = m.M11, M12 = m.M12, M13 = m.M13, M14 = m.M14, M21 = m.M21, M22 = m.M22, M23 = m.M23, M24 = m.M24,
+        M31 = m.M31, M32 = m.M32, M33 = m.M33, M34 = m.M34, M41 = m.M41, M42 = m.M42, M43 = m.M43, M44 = m.M44,
+    };
 
     /// Draws the finished picture into a rectangle of the screen (pixels). Inside the present pass, before the interface.
     public void Composite(CommandBuffer cmd, int2 at, int2 size)
@@ -394,6 +501,8 @@ public sealed unsafe class PostProcess : IDisposable
 
     public void Dispose()
     {
+        _fsr.Dispose();
+        Streamline.Release();
         DisposeImages();
         _measured.Dispose();
         var (pool, uniforms) = (_pool, _uniforms);
