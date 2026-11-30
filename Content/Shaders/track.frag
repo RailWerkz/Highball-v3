@@ -80,8 +80,8 @@ const float LineRough = 0.55;
 const int Cable = 10;
 const float CableLay = 0.12;
 // The lights' and poles' textured parts (ObjectMeshes): their wood and concrete, and their metals (lit as metal); their textures (the
-// box projection's) turned a quarter round, so a pole's grain runs up it. A Utility part's number past 2: painted safety yellow over its
-// texture (a yard mast's bollards), the texture's light and dark kept.
+// box projection's) turned a quarter round, so a pole's grain runs up it. A part's number past 2: painted safety yellow over its texture
+// (a yard mast's bollards, its plate), the texture's light and dark kept, and lit as paint (not metal).
 const int Utility = 11;
 const int UtilityMetal = 12;
 
@@ -212,7 +212,7 @@ void main()
 {
     int category = int(vMaterial.x + 0.5);
     float seed = vMaterial.y;
-    bool yellow = category == Utility && seed >= 2.0;
+    bool yellow = (category == Utility || category == UtilityMetal) && seed >= 2.0;
     if (yellow)
         seed -= 2.0;
     // The ballast's texture across the track (centred on it) and along it; the rest's along and round, each piece's shifted by its
@@ -290,7 +290,7 @@ void main()
 
     Surface s;
     s.albedo = albedo;
-    s.metallic = category == Painted ? PaintMetal[paintOf(seed)] : Metallic[category];
+    s.metallic = category == Painted ? PaintMetal[paintOf(seed)] : yellow ? 0.0 : Metallic[category];
     s.roughness = surface.y;
     s.normal = surfaceNormal;
     s.view = -view;

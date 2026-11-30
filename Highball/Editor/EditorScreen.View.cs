@@ -6,28 +6,27 @@ namespace Highball.Editor;
 
 /// Where the editor was looking, kept for next time in %LocalAppData%/Highball/Editor.xml: 2D or 3D, the map's middle and zoom, and the
 /// 3D camera (where it is in the route's metres, which way it looks, its lens zoom and the speed set to fly at). Written every few
-/// seconds while it changes, on switching between 2D and 3D, and on leaving the editor; read on coming in, the camera put back once the
-/// ground's open.
+/// seconds while it changes, on switching between 2D and 3D, and on leaving the editor; read on coming in (straight into 3D, before the
+/// first frame, where it was left in 3D), the camera put back once the ground's open.
 public sealed partial class EditorScreen
 {
     private static string ViewFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Highball", "Editor.xml");
 
-    /// The camera to put back when the ground opens (east, height, north; yaw and pitch in degrees; lens zoom; speed), and whether to
-    /// go into 3D on the first frame.
+    /// The camera to put back when the ground opens (east, height, north; yaw and pitch in degrees; lens zoom; speed).
     private (double East, double Height, double North, float Yaw, float Pitch, float Zoom, float Speed)? _restoreCamera;
-    private bool _restore3D;
 
     /// The camera last known, in the route's metres (kept while the ground's closed), what was last written, and when.
     private (double East, double Height, double North)? _cameraAt;
     private string _viewWritten = "";
     private double _viewCheckedAt;
 
-    private void LoadView()
+    /// The view kept read: the map, and the camera to put back; whether it was left in 3D.
+    private bool LoadView()
     {
         try
         {
             if (!File.Exists(ViewFile))
-                return;
+                return false;
             var root = XDocument.Load(ViewFile).Root!;
             if (root.Element("Map") is { } map)
             {
@@ -46,8 +45,8 @@ public sealed partial class EditorScreen
             }
 
             // (Left in 2D, it's the map that's kept: going into 3D puts the camera over it, looking the way it was looking.)
-            _restore3D = (string?)root.Attribute("View") == "3D";
-            if (!_restore3D && _restoreCamera is { } look)
+            var in3D = (string?)root.Attribute("View") == "3D";
+            if (!in3D && _restoreCamera is { } look)
             {
                 (_camera.Yaw, _camera.Pitch) = (_yawTarget, _pitchTarget) = (look.Yaw * MathF.PI / 180f, Math.Clamp(look.Pitch * MathF.PI / 180f, -1.55f, 1.55f));
                 _camera.Zoom = _zoomTarget = Math.Clamp(look.Zoom, 1f, MaxLensZoom);
@@ -55,11 +54,12 @@ public sealed partial class EditorScreen
                 _restoreCamera = null;
             }
             _viewWritten = File.ReadAllText(ViewFile);
+            return in3D;
         }
         catch (Exception)
         {
             _restoreCamera = null;
-            _restore3D = false;
+            return false;
         }
     }
 
@@ -80,15 +80,9 @@ public sealed partial class EditorScreen
         return true;
     }
 
-    /// Once a frame: into 3D on the first, if that's where it was left; and every few seconds, the view written if it's changed.
+    /// Once a frame: every few seconds, the view written if it's changed.
     private void KeepView()
     {
-        if (_restore3D)
-        {
-            _restore3D = false;
-            SetWorld3D(true);
-        }
-
         var now = ImGui.GetTime();
         if (now - _viewCheckedAt < 3.0)
             return;
@@ -111,7 +105,7 @@ public sealed partial class EditorScreen
             (lat, lon) = ToLatLon(t.Source, _camera.X, _camera.Z);
 
         var c = CultureInfo.InvariantCulture;
-        var root = new XElement("Editor", new XAttribute("View", _world3D || _restore3D ? "3D" : "2D"),
+        var root = new XElement("Editor", new XAttribute("View", _world3D ? "3D" : "2D"),
             new XElement("Map", new XAttribute("Lat", lat.ToString("0.0000000", c)), new XAttribute("Lon", lon.ToString("0.0000000", c)),
                 new XAttribute("Zoom", _zoom.ToString("0.000", c))));
         if (_restoreCamera is { } r)

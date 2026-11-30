@@ -90,7 +90,8 @@ public sealed partial class EditorScreen : Screen
         _downloaded = TileFiles.Downloaded();
         _drawOrder = null;
         (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
-        LoadView();
+        if (LoadView())
+            SetWorld3D(true);
     }
 
     public override void Exit()

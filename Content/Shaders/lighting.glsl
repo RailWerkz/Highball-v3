@@ -70,7 +70,9 @@ vec3 skyReflection(vec3 dir, float roughness, vec3 sun)
     // Fading to the average hides the seams of a skybox's cross, which its blurrier levels can't blend across.
     vec3 sharp = sky.mode.x > 0.5 ? textureLod(skyMap, skyMapUv(dir, 0.02), roughness * 6.0).rgb : analyticSky(dir, sun);
     sharp *= 1.0 - clamp(sky.groundLit.w * 9000.0, 0.0, 1.0) * 0.5; // the thick cloud of rain or snow is darker than the sky under it
-    sharp = mix(sharp, sky.groundLit.rgb, smoothstep(0.0, 0.06, -dir.y));
+    // (Below the horizon the ground: a mirror's edge sharp, a rough surface's blurred over as much of the sky as its roughness spreads its
+    // reflection, so a rough metal pole shows no line where it reflects the horizon.)
+    sharp = mix(sharp, sky.groundLit.rgb, smoothstep(-roughness * 0.25, 0.06 + roughness * 0.6, -dir.y));
     return mix(sharp, skyIrradiance(dir), roughness * roughness);
 }
 
