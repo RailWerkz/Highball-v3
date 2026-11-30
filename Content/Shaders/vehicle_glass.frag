@@ -1,0 +1,59 @@
+#version 450
+#include "atmosphere.glsl"
+#include "lighting.glsl"
+#include "shadows.glsl"
+#define LIGHT_SET 3
+#include "lights.glsl"
+
+// Rail vehicles' glass (VehicleMeshes, vehicle.vert, drawn after the rest, over it): its colour (its map's times its material's) seen
+// through as much as its material's alpha lets it, and the sky and sun mirrored off it, more at a glancing look (Fresnel), lit as the
+// world is, in the haze. Written premultiplied (its colour times how much of it there is, and how much of what's behind shows: the
+// blend's over), so what's behind it shows through.
+
+layout(location = 0) in vec3 vRelative;
+layout(location = 1) in vec3 vNormal;
+layout(location = 2) in vec2 vUv;
+layout(location = 3) flat in vec2 vMaterial;
+layout(location = 0) out vec4 outColor;
+
+layout(set = 0, binding = 0) uniform sampler2D albedoMap;
+layout(set = 0, binding = 1) uniform sampler2D normalMap;
+layout(set = 0, binding = 2) uniform sampler2D aoRoughMetalMap;
+
+layout(push_constant) uniform Push
+{
+    mat4 viewProjection;
+    vec4 offset;
+    vec4 camera;
+    vec4 sun;
+    vec4 turn;
+} pc;
+
+// Glass's reflectance looking square on to it.
+const float GlassF0 = 0.04;
+
+void main()
+{
+    vec4 texel = texture(albedoMap, vUv);
+    float dist = length(vRelative);
+    vec3 view = vRelative / max(dist, 1e-3);
+    vec3 n = normalize(vNormal);
+    if (dot(n, view) > 0.0)
+        n = -n;
+
+    Surface s;
+    s.albedo = texel.rgb;
+    s.metallic = 0.0;
+    s.roughness = 0.05;
+    s.normal = n;
+    s.view = -view;
+    s.occlusion = 1.0;
+    s.specular = 1.0;
+
+    vec3 sun = pc.sun.xyz;
+    float facing = clamp(dot(n, -view), 0.0, 1.0);
+    float fresnel = GlassF0 + (1.0 - GlassF0) * pow(1.0 - facing, 5.0);
+    float opacity = clamp(mix(texel.a, 1.0, fresnel), 0.0, 1.0);
+    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
+    outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun) * opacity, 1.0 - opacity);
+}

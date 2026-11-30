@@ -99,8 +99,10 @@ public sealed unsafe class SunShadows : IDisposable
     public Func<int>? ModelsVersion;
 
     /// The rail vehicles' casters: drawn with what moves, every frame, each part pushing its offset (and how far it's squashed
-    /// upright, its w) and its turn (VehicleMeshes).
+    /// upright, its w) and its turn (VehicleMeshes); and whether any could shade a cascade (a cached one's then drawn every frame while
+    /// one does, not every other: else a moving train's shadow there would only move every other frame, flickering between the two).
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float4, System.Numerics.Quaternion>>? Vehicles;
+    public Func<Func<float3, float, bool>, bool>? VehiclesIn;
 
     /// The plants' casters: draws them into a cascade (its matrix, and how far out it reaches), with their own pipeline. Drawn with what
     /// moves, every frame, not into the kept layers (they come and go as their cells grow).
@@ -303,7 +305,7 @@ public sealed unsafe class SunShadows : IDisposable
             // In whole texels of the world, not of the camera, so the map's grid stays put as the camera moves.
             centre += right * Snap(centre, right, camera, texel) + up * Snap(centre, up, camera, texel);
 
-            if (cached && !Redraw(c, camera, centre, radius, sun, active))
+            if (cached && !Redraw(c, camera, centre, radius, sun, active) && VehiclesIn?.Invoke(Within(centre, radius, right, up, sun)) != true)
             {
                 // As it was drawn: the same place in the world, relative to where the camera is now.
                 var (x, y, z) = _drawnCentre[c];
@@ -416,6 +418,14 @@ public sealed unsafe class SunShadows : IDisposable
         return (_frame + c) % 2 == 0;
     }
 
+    /// Whether something this size at this place (relative to the camera) could shade anything in a cascade (its centre and radius):
+    /// within it across the sun, or anywhere towards the sun from it.
+    private static Func<float3, float, bool> Within(float3 centre, float radius, float3 right, float3 up, float3 sun) => (relative, size) =>
+    {
+        var d = relative - centre;
+        return MathF.Abs(MathEx.Dot(d, right)) <= radius + size && MathF.Abs(MathEx.Dot(d, up)) <= radius + size && MathEx.Dot(d, sun) >= -radius - size;
+    };
+
     /// The sphere round the part of the view between two distances, relative to the camera.
     private static (float3 Centre, float Radius) Slice(Camera camera, float aspect, float near, float far)
     {
@@ -466,11 +476,7 @@ public sealed unsafe class SunShadows : IDisposable
         float4x4 light, CasterSet set = CasterSet.All)
     {
         // Could something this size at this place shade anything in the cascade? Anywhere towards the sun can.
-        bool InCascade(float3 relative, float size)
-        {
-            var d = relative - centre;
-            return MathF.Abs(MathEx.Dot(d, right)) <= radius + size && MathF.Abs(MathEx.Dot(d, up)) <= radius + size && MathEx.Dot(d, sun) >= -radius - size;
-        }
+        var InCascade = Within(centre, radius, right, up, sun);
 
         // (The ground and the signals cast shadows yet: the track, the other models and plants come back with them.)
         if (terrain is not null && set != CasterSet.Moving)

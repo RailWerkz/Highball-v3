@@ -7,8 +7,8 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F1 in a game: driving the train, with the mouse, along the bottom of the screen. Its speed, then the lead engine's controls (sent to
-/// every engine in it): the reverser (R, N, F), the throttle (idle, notches 1 to 8), the dynamic brake (taken up, the throttle's put to
+/// F1 in a game: driving the train, with the mouse, along the bottom of the screen. Its speed and whether the camera follows it (Follow:
+/// ChaseCamera), then the lead engine's controls (sent to every engine in it): the reverser (R, N, F), the throttle (idle, notches 1 to 8), the dynamic brake (taken up, the throttle's put to
 /// idle; the throttle opened, it's let off), the train's air brake (released to full service; emergency), the engines' independent
 /// brake, and every car's handbrake; then what the brakes and engines are doing (the brake pipe's and the lead's brake cylinder's
 /// pressures, the engines' pull).
@@ -16,17 +16,21 @@ public sealed class DriveHud
 {
     public bool Shown { get; private set; }
 
+    /// Whether the camera follows the train.
+    public bool Follow { get; private set; }
+
     public void Update()
     {
         if (ImGui.IsKeyPressed(ImGuiKey.F1, false))
             Shown = !Shown;
     }
 
-    public void Draw(float2 size, Train? train)
+    /// Drawn for a train (what it's doing: its speed, brakes and pull, its handbrakes set), with this player's controls for it (set here,
+    /// sent as they change), and what's done when its handbrakes are set or let off (on: set).
+    public void Draw(float2 size, Train? train, TrainControls c, Action<bool> handbrakes)
     {
         if (!Shown || train is null)
             return;
-        var c = train.Controls;
         var column = S(150f);
         var width = column * 6f + S(16f) * 7f;
         ImGui.SetNextWindowPos(new float2((size.X - width) * 0.5f, size.Y - S(24f)), ImGuiCond.Always, new float2(0f, 1f));
@@ -53,6 +57,9 @@ public sealed class DriveHud
                     if (Segment(label + "##reverser", c.Reverser == way, third, Accent))
                         c.Reverser = way;
                 }
+
+                if (Segment("Follow##follow", Follow, new float2(column, 0f), Accent))
+                    Follow = !Follow;
             });
 
             Column(column, "Throttle", () =>
@@ -96,12 +103,10 @@ public sealed class DriveHud
                 var set = train.Cars.Count(car => car.Handbrake);
                 var half = new float2((column - S(4f)) * 0.5f, 0f);
                 if (ImGui.Button("Set all", half))
-                    foreach (var car in train.Cars)
-                        car.Handbrake = true;
+                    handbrakes(true);
                 ImGui.SameLine(0f, S(4f));
                 if (ImGui.Button("Release", half))
-                    foreach (var car in train.Cars)
-                        car.Handbrake = false;
+                    handbrakes(false);
                 ImGui.TextColored(TextDim.Float4, string.Create(inv, $"{set} of {train.Cars.Count} set"));
             });
 

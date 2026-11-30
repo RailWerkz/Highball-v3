@@ -51,6 +51,12 @@ public sealed class SettingsScreen : MenuScreen
         });
         Menu.Add(new MenuItem
         {
+            Label = "Vehicle textures",
+            Value = () => World.GroundTextures.SizeName(Sizes[Index(s.VehicleTextures)]),
+            OnChange = d => s.VehicleTextures = Sizes[Math.Clamp(Index(s.VehicleTextures) + d, 0, Sizes.Length - 1)],
+        });
+        Menu.Add(new MenuItem
+        {
             Label = "Tree density",
             Value = () => DensityLevels[Math.Clamp(s.TreeDensity, 0, DensityLevels.Length - 1)],
             OnChange = d => s.TreeDensity = Math.Clamp(s.TreeDensity + d, 0, DensityLevels.Length - 1),

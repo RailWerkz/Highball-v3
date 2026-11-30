@@ -41,6 +41,9 @@ public sealed class Railway(TrackNetwork network)
 
     public void Throw(TrackJunction junction, int route) => _set[junction.Id] = route;
 
+    /// Every turnout thrown since the route was opened (its junction's id, its route), for the host to tell its players.
+    public IEnumerable<(int Junction, int Route)> Thrown => _set.Select(kv => (kv.Key, kv.Value));
+
     /// The leg on from the end of one: none where the track ends (or isn't read in yet).
     public Leg? Onward(Leg leg)
     {

@@ -69,6 +69,10 @@ public sealed class WorldRenderer : IDisposable
     /// track's.
     private readonly VkPipelineLayout _modelLayout;
 
+    /// The rail vehicles' (vehicle.frag, vehicle_glass.frag): each material's three maps at set 0, the sky, shadows and lamps as the
+    /// models'.
+    private readonly VkPipelineLayout _vehicleLayout;
+
     /// The vegetation's: its plants with their five maps at set 0 (plant_maps.glsl), its trees' impostors with their two atlases, the
     /// sky, shadows and lamps as the models'; and the plants into the sun's shadows (their maps only, for their cut-outs).
     private readonly Vegetation _vegetation = new();
@@ -78,7 +82,7 @@ public sealed class WorldRenderer : IDisposable
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
     private VkPipeline _plants, _impostors;
-    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicles, _outline, _terrainWire, _trackWire, _tiesWire;
+    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicles, _vehicleGlass, _outline, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
     public TrackMeshes Track { get; } = new();
@@ -136,6 +140,7 @@ public sealed class WorldRenderer : IDisposable
             LocalLights.SetLayout);
         _trackLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(TrackTextures.Count), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _modelLayout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        _vehicleLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(3), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _plantLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(5), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _impostorLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(2), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _plantShadowLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(5));
@@ -222,12 +227,20 @@ public sealed class WorldRenderer : IDisposable
             Vertex = trackVert, Fragment = modelFrag, Layout = _modelLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             Cull = VkCullModeFlags.None,
         });
-        // The rail vehicles' parts: the models' material, each part turned where it is (vehicle.vert).
+        // The rail vehicles' parts, each turned where it is (vehicle.vert), lit with their materials' maps; and their glass, seen through,
+        // over what's behind it (blended, writing no depth).
         using var vehicleVert = Shader.Load("vehicle.vert");
+        using var vehicleFrag = Shader.Load("vehicle.frag");
+        using var glassFrag = Shader.Load("vehicle_glass.frag");
         _vehicles = Pipelines.Create(new PipelineDesc
         {
-            Vertex = vehicleVert, Fragment = modelFrag, Layout = _modelLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            Vertex = vehicleVert, Fragment = vehicleFrag, Layout = _vehicleLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             Cull = VkCullModeFlags.None,
+        });
+        _vehicleGlass = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = vehicleVert, Fragment = glassFrag, Layout = _vehicleLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            Cull = VkCullModeFlags.None, DepthWrite = false, Blend = true,
         });
         // The plants: each level of each drawn once for each of its instances, seen from both sides (leaves and blades are cards).
         using var plantVert = Shader.Load("plant.vert");
@@ -258,6 +271,13 @@ public sealed class WorldRenderer : IDisposable
         });
     }
 
+    /// What pushes a vehicle part's place (and squash) and turn, over the frame's push.
+    private Action<float4, System.Numerics.Quaternion> VehiclePart(CommandBuffer cmd, TerrainPush frame) => (offset, turn) =>
+    {
+        (frame.Offset, frame.TexOrigin) = (offset, new float4(turn.X, turn.Y, turn.Z, turn.W));
+        cmd.PushConstants(_vehicleLayout, Stages, ByteSize.Zero, frame);
+    };
+
     private void DestroyWorldPipelines()
     {
         Pipelines.Destroy(_sky, default);
@@ -271,6 +291,7 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_cables, default);
         Pipelines.Destroy(_models, default);
         Pipelines.Destroy(_vehicles, default);
+        Pipelines.Destroy(_vehicleGlass, default);
         Pipelines.Destroy(_plants, default);
         Pipelines.Destroy(_impostors, default);
         Pipelines.Destroy(_tiesWire, default);
@@ -335,6 +356,7 @@ public sealed class WorldRenderer : IDisposable
         };
         Vehicles.Update();
         _shadows.Vehicles = (shadowCmd, inCascade, push) => Vehicles.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
+        _shadows.VehiclesIn = inCascade => Vehicles.AnyIn(terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
         ShadowDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
@@ -455,12 +477,10 @@ public sealed class WorldRenderer : IDisposable
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
-                var part = push;
-                Vehicles.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, (offset, turn) =>
-                {
-                    (part.Offset, part.TexOrigin) = (offset, new float4(turn.X, turn.Y, turn.Z, turn.W));
-                    cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, part);
-                });
+                Sky.Bind(cmd, _vehicleLayout);
+                _shadows.Bind(cmd, _vehicleLayout);
+                _lights.Bind(cmd, _vehicleLayout, 3);
+                Vehicles.Draw(cmd, _vehicleLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, VehiclePart(cmd, push));
                 GpuTimers.End(cmd, span);
                 if (WireTrack)
                 {
@@ -532,6 +552,14 @@ public sealed class WorldRenderer : IDisposable
         cmd.Draw(3, 1, 0, 0);
         GpuTimers.End(cmd, span);
 
+        // (The vehicles' glass last of all, over everything behind it, the sky too.)
+        cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicleGlass);
+        Sky.Bind(cmd, _vehicleLayout);
+        _shadows.Bind(cmd, _vehicleLayout);
+        _lights.Bind(cmd, _vehicleLayout, 3);
+        var glass = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun };
+        Vehicles.Draw(cmd, _vehicleLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, camera.View(aspect), VehiclePart(cmd, glass), glass: true);
+
         _target.End(cmd);
         ViewDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
 
@@ -598,6 +626,7 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(default, _terrainLayout);
         Pipelines.Destroy(default, _trackLayout);
         Pipelines.Destroy(default, _modelLayout);
+        Pipelines.Destroy(default, _vehicleLayout);
         Pipelines.Destroy(default, _plantLayout);
         Pipelines.Destroy(default, _impostorLayout);
         Pipelines.Destroy(_plantShadows, _plantShadowLayout);

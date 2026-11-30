@@ -28,6 +28,20 @@ public sealed class TrackPath
         return path;
     }
 
+    /// A path over legs given (rear first), its rear and front so far along the first and last (a host's snapshot's, as a joined player
+    /// takes it in).
+    public static TrackPath Of(Railway railway, List<Leg> legs, double rear, double front)
+    {
+        var path = new TrackPath(railway, legs[0], rear);
+        path._legs.AddRange(legs.Skip(1));
+        path._front = front;
+        return path;
+    }
+
+    /// How far along the first leg its rear is, and along the last its front.
+    public double Rear => _rear;
+    public double Front => _front;
+
     /// The leg under the front, and under the rear.
     public Leg FrontLeg => _legs[^1];
     public Leg RearLeg => _legs[0];

@@ -10,9 +10,51 @@ public static class ModelFile
 {
     public sealed record Shape(float3[] Positions, float3[] Normals, float2[] Uvs, uint[] Indices);
 
-    /// A material as the file has it: its name, its colour (linear; its texture's multiplied by it), and its colour texture's image
-    /// (the file's bytes, PNG or JPEG) if it has one.
-    public sealed record Look(string Name, float4 Colour, byte[]? Image);
+    /// A material as the file has it: its name, its colour (linear; its texture's multiplied by it), its colour texture's image (the
+    /// file's bytes, PNG or JPEG) and that image's name if it has one, how rough and how metallic it is (glTF's own, 1 and 1, where it
+    /// doesn't say), and whether it's seen through (its alpha blended: glass).
+    public sealed record Look(string Name, float4 Colour, byte[]? Image, string? ImageName = null, float Roughness = 1f, float Metallic = 1f,
+        bool Blend = false)
+    {
+        public static readonly Look Plain = new("", new float4(1f, 1f, 1f, 1f), null);
+    }
+
+    /// A material of a file (its JSON, its bytes, where its binary chunk starts), by its number: Plain where there's none. The images its
+    /// materials share read once (images: by their number).
+    private static Look LookOf(JsonElement root, byte[] bytes, int binStart, int index, Dictionary<int, byte[]> images)
+    {
+        if (index < 0 || !root.TryGetProperty("materials", out var materials))
+            return Look.Plain;
+        var material = materials[index];
+        var name = material.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+        var (colour, roughness, metallic) = (new float4(1f, 1f, 1f, 1f), 1f, 1f);
+        (byte[]? Bytes, string? Name) image = (null, null);
+        if (material.TryGetProperty("pbrMetallicRoughness", out var pbr))
+        {
+            if (pbr.TryGetProperty("baseColorFactor", out var f))
+                colour = new float4(f[0].GetSingle(), f[1].GetSingle(), f[2].GetSingle(), f[3].GetSingle());
+            if (pbr.TryGetProperty("roughnessFactor", out var r))
+                roughness = r.GetSingle();
+            if (pbr.TryGetProperty("metallicFactor", out var m))
+                metallic = m.GetSingle();
+            if (pbr.TryGetProperty("baseColorTexture", out var t)
+                && root.GetProperty("textures")[t.GetProperty("index").GetInt32()].TryGetProperty("source", out var source)
+                && root.GetProperty("images")[source.GetInt32()] is var img && img.TryGetProperty("bufferView", out var viewIndex))
+            {
+                if (!images.TryGetValue(source.GetInt32(), out var data))
+                {
+                    var view = root.GetProperty("bufferViews")[viewIndex.GetInt32()];
+                    var start = binStart + (view.TryGetProperty("byteOffset", out var o) ? o.GetInt32() : 0);
+                    images[source.GetInt32()] = data = bytes.AsSpan(start, view.GetProperty("byteLength").GetInt32()).ToArray();
+                }
+
+                image = (data, img.TryGetProperty("name", out var named) ? named.GetString() : null);
+            }
+        }
+
+        var blend = material.TryGetProperty("alphaMode", out var mode) && mode.GetString() == "BLEND";
+        return new Look(name, colour, image.Bytes, image.Name, roughness, metallic, blend);
+    }
 
     /// Every mesh in the file, as one shape.
     public static Shape Read(string path) => Load(path, null)[""];
@@ -29,43 +71,9 @@ public static class ModelFile
         using var document = JsonDocument.Parse(bytes.AsMemory(20, jsonLength));
         var root = document.RootElement;
         var binStart = 20 + jsonLength + 8;
-        var looks = new List<(Shape, Look)>();
         // (An image the file's materials share: read once, the same bytes for each.)
         var images = new Dictionary<int, byte[]>();
-        foreach (var (key, shape) in shapes)
-        {
-            var index = int.Parse(key, System.Globalization.CultureInfo.InvariantCulture);
-            var look = new Look("", new float4(1f, 1f, 1f, 1f), null);
-            if (index >= 0 && root.TryGetProperty("materials", out var materials))
-            {
-                var material = materials[index];
-                var name = material.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-                var colour = new float4(1f, 1f, 1f, 1f);
-                byte[]? image = null;
-                if (material.TryGetProperty("pbrMetallicRoughness", out var pbr))
-                {
-                    if (pbr.TryGetProperty("baseColorFactor", out var f))
-                        colour = new float4(f[0].GetSingle(), f[1].GetSingle(), f[2].GetSingle(), f[3].GetSingle());
-                    if (pbr.TryGetProperty("baseColorTexture", out var t)
-                        && root.GetProperty("textures")[t.GetProperty("index").GetInt32()].TryGetProperty("source", out var source)
-                        && root.GetProperty("images")[source.GetInt32()].TryGetProperty("bufferView", out var viewIndex))
-                    {
-                        if (!images.TryGetValue(source.GetInt32(), out image))
-                        {
-                            var view = root.GetProperty("bufferViews")[viewIndex.GetInt32()];
-                            var start = binStart + (view.TryGetProperty("byteOffset", out var o) ? o.GetInt32() : 0);
-                            images[source.GetInt32()] = image = bytes.AsSpan(start, view.GetProperty("byteLength").GetInt32()).ToArray();
-                        }
-                    }
-                }
-
-                look = new Look(name, colour, image);
-            }
-
-            looks.Add((shape, look));
-        }
-
-        return looks;
+        return [.. shapes.Select(s => (s.Value, LookOf(root, bytes, binStart, int.Parse(s.Key, System.Globalization.CultureInfo.InvariantCulture), images)))];
     }
 
     /// The file's groups (each node, at any depth, whose name ends with suffix and is plain ASCII), by name (the suffix taken off): each
@@ -94,34 +102,7 @@ public static class ModelFile
         var root = document.RootElement;
         var binStart = 20 + jsonLength + 8;
         var nodes = root.GetProperty("nodes");
-        var materials = root.TryGetProperty("materials", out var mats) ? mats : default;
         var images = new Dictionary<int, byte[]>();
-
-        Look LookOf(int index)
-        {
-            if (index < 0 || materials.ValueKind != JsonValueKind.Array)
-                return new Look("", new float4(1f, 1f, 1f, 1f), null);
-            var material = materials[index];
-            var name = material.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-            var colour = new float4(1f, 1f, 1f, 1f);
-            byte[]? image = null;
-            if (material.TryGetProperty("pbrMetallicRoughness", out var pbr))
-            {
-                if (pbr.TryGetProperty("baseColorFactor", out var f))
-                    colour = new float4(f[0].GetSingle(), f[1].GetSingle(), f[2].GetSingle(), f[3].GetSingle());
-                if (pbr.TryGetProperty("baseColorTexture", out var t)
-                    && root.GetProperty("textures")[t.GetProperty("index").GetInt32()].TryGetProperty("source", out var source)
-                    && root.GetProperty("images")[source.GetInt32()].TryGetProperty("bufferView", out var viewIndex)
-                    && !images.TryGetValue(source.GetInt32(), out image))
-                {
-                    var view = root.GetProperty("bufferViews")[viewIndex.GetInt32()];
-                    var start = binStart + (view.TryGetProperty("byteOffset", out var o) ? o.GetInt32() : 0);
-                    images[source.GetInt32()] = image = bytes.AsSpan(start, view.GetProperty("byteLength").GetInt32()).ToArray();
-                }
-            }
-
-            return new Look(name, colour, image);
-        }
 
         static Matrix4x4 LocalOf(JsonElement node)
         {
@@ -211,7 +192,7 @@ public static class ModelFile
                         Gather(child.GetInt32(), basis, byMaterial, childName.StartsWith(group, StringComparison.Ordinal) ? face : null);
                     }
 
-                groups[group] = [.. byMaterial.Select(m => (new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4]), LookOf(m.Key)))];
+                groups[group] = [.. byMaterial.Select(m => (new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4]), LookOf(root, bytes, binStart, m.Key, images)))];
                 if (faces is not null && face.Count > 0)
                     faces[group] = (new float2(face.Min(f => f.X), face.Min(f => f.Y)), new float2(face.Max(f => f.X), face.Max(f => f.Y)));
                 return;

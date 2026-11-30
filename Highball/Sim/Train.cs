@@ -59,23 +59,28 @@ public sealed class TrainControls
 /// Its cars move as one, but each coupling carries what the cars ahead of it need to move as they do, less what's pushing them on
 /// (CouplerForce): pulling stretches it, pushing bunches it, through its knuckles' play and then its draft gears' (Extension, eased
 /// after the force: what's drawn, the cars put that much further apart; not yet in the physics).
-public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
+public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path)
 {
     public int Id { get; } = id;
+
+    /// The player who put it on the track, and drives it (Simulation.Apply).
+    public int Owner { get; } = owner;
+
     public List<TrainCar> Cars { get; } = cars;
-    public TrackPath Path { get; } = path;
+    public TrackPath Path { get; internal set; } = path;
     public TrainControls Controls { get; } = new();
 
-    /// Metres a second along the rails, + towards its front; how far it went in its last step.
-    public double Speed { get; private set; }
-    public double LastMoved { get; private set; }
+    /// Metres a second along the rails, + towards its front; how far it went in its last step (a joined player's: since the last
+    /// snapshot).
+    public double Speed { get; internal set; }
+    public double LastMoved { get; internal set; }
 
     /// How much track its path covers past each of its ends (metres): more than a step's travel at any speed.
     public const double Margin = 1.0;
 
     /// What its engines are pulling with (newtons, + towards its front) and its dynamic brakes holding back with, this step.
-    public double Traction { get; private set; }
-    public double Dynamic { get; private set; }
+    public double Traction { get; internal set; }
+    public double Dynamic { get; internal set; }
 
     /// How far apart two coupled cars' lengths overlap: their knuckles' noses past their pulling faces, each over the other's.
     public static double Overlap => 2.0 * VehicleLibrary.Coupler.KnuckleNose;
