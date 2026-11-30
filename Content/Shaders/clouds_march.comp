@@ -25,12 +25,11 @@ float gDistanceSum;
 float gWeightSum;
 float gNearest;
 
-// A different start for every pixel, walking evenly through 0..1 from frame to frame, which the blend with last frame averages out.
+// A different start for every pixel, walking evenly through 0..1 from frame to frame, which the blend with last frame averages out:
+// interleaved gradient noise, its neighbours as unlike as can be (no clumps, as a hash's are, for the upscale to spread into grain).
 float Dither(vec2 pixel, float frame)
 {
-    vec3 p = fract(vec3(pixel.xyx) * 0.1031);
-    p += dot(p, p.yzx + 33.33);
-    return fract((p.x + p.y) * p.z + frame * GOLDEN_RATIO);
+    return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))) + frame * GOLDEN_RATIO);
 }
 
 float DensityToLight(int index, vec3 position, vec3 sun, float lod, float dither)

@@ -397,7 +397,7 @@ public sealed class WorldRenderer : IDisposable
         GpuTimers.End(cmd, span);
 
         // (The exhaust's capsules sorted to the screen's tiles and copied up: before the frame's drawing starts.)
-        _smoke.Upload(cmd, camera, aspect, size, terrain.Source.Origin, _exhaust.Segments, Sky);
+        _smoke.Upload(cmd, camera, aspect, _target, _clouds, terrain.Source.Origin, _exhaust.Segments, Sky);
 
         // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
         span = GpuTimers.Begin(cmd, "Land cover copies");
@@ -612,7 +612,7 @@ public sealed class WorldRenderer : IDisposable
         if (_smoke.Any)
         {
             span = GpuTimers.Begin(cmd, "Exhaust");
-            _smoke.March(cmd, _target, _clouds);
+            _smoke.March(cmd);
             _target.BeginBlend(cmd);
             _smoke.Composite(cmd, size);
             _target.EndOverlay(cmd);

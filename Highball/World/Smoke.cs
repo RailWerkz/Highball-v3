@@ -9,11 +9,12 @@ namespace Highball.World;
 
 /// Engines' exhaust drawn (Exhaust's plumes): their smoke, and the shimmer of the hot air over their stacks, both marched through as a
 /// volume against the world's depth (smoke_march.comp), at a share of the screen's size the finer of the Volumetric exhaust smoke and
-/// Volumetric heat blur settings picks. Each frame
-/// the plumes' capsules are sorted into tiles of the screen, so a pixel only looks at those its tile's crossed by. Then, at the full
-/// size, over just the patch of the picture the exhaust may cover, what's behind the hot air is read from where it bends it and the
-/// smoke laid over that (smoke_apply.comp), and that put back over the picture (smoke_composite.frag), before temporal anti-aliasing,
-/// which smooths the march's steps. The cost is the exhaust on screen only, wherever on the map it is.
+/// Volumetric heat blur settings picks, and on the higher settings one pixel of each 2 x 2 block a frame. Each frame the plumes'
+/// capsules are sorted into tiles of the screen, so a pixel only looks at those its tile's crossed by. What's marched is settled with
+/// last frame's, found where it was (smoke_resolve.comp), as the clouds are: the march's noise averages out, the blocks fill in. Then,
+/// at the full size, over just the patch of the picture the exhaust may cover, what's behind the hot air is read from where it bends it
+/// and the smoke laid over that (smoke_apply.comp), and that put back over the picture (smoke_composite.frag), before temporal
+/// anti-aliasing. The cost is the exhaust on screen only, wherever on the map it is.
 public sealed unsafe class Smoke : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -31,7 +32,9 @@ public sealed unsafe class Smoke : IDisposable
         public float4 Quality;  // steps, 1 where the heat bends the light, 1 where its stirring has its finer ripple, picture pixels a side per march pixel
         public float4 Jitter;   // xy: the world's jitter (clip space); zw: the picture's size
         public float4 Rect;     // the picture's pixels the exhaust may cover: x, y, width, height
-        public float4 Frame;    // x: frames drawn
+        public float4 Frame;    // x: frames drawn; y: the march's block (n x n pixels, one marched a frame); z: 1 where last frame's can be used
+        public float4x4 PreviousViewProjection;
+        public float4 Moved;    // how far the camera's moved since last frame
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -44,9 +47,9 @@ public sealed unsafe class Smoke : IDisposable
     }
 
     /// The quality levels, Low to Ultra: the smoke's (the Volumetric exhaust smoke setting's: the picture's pixels a side for each marched
-    /// one, and the most steps through it), and the heat's (the Volumetric heat blur setting's: the pixels a side, how far off it shows,
+    /// one, the most steps through it, and the march's block: 1 every pixel a frame, 2 one of each 2 x 2), and the heat's (the Volumetric heat blur setting's: the pixels a side, how far off it shows,
     /// and whether its stirring has its finer ripple). The march goes at the finer of the two.
-    private static readonly (int Scale, int Steps)[] SmokeLevels = [(4, 16), (2, 24), (2, 32), (1, 48)];
+    private static readonly (int Scale, int Steps, int Block)[] SmokeLevels = [(4, 16, 1), (2, 24, 2), (2, 32, 2), (1, 40, 2)];
     private static readonly (int Scale, float Reach, bool Ripple)[] HeatLevels = [(4, 150f, false), (2, 300f, true), (2, 600f, true), (1, 600f, true)];
 
     public const int MaxSegments = Exhaust.MaxPuffs;
@@ -65,9 +68,9 @@ public sealed unsafe class Smoke : IDisposable
     /// How far off smoke's drawn (metres).
     private const float SmokeReach = 3000f;
 
-    private readonly VkDescriptorSetLayout _marchSetLayout, _applySetLayout, _compositeSetLayout;
-    private readonly VkPipelineLayout _marchLayout, _applyLayout, _compositeLayout;
-    private readonly VkPipeline _march, _apply, _composite;
+    private readonly VkDescriptorSetLayout _marchSetLayout, _resolveSetLayout, _applySetLayout, _compositeSetLayout;
+    private readonly VkPipelineLayout _marchLayout, _resolveLayout, _applyLayout, _compositeLayout;
+    private readonly VkPipeline _march, _resolve, _apply, _composite;
     private readonly BufferEx _uniforms, _segments, _tiles, _indices;
     private readonly GpuSegment[] _gpu = new GpuSegment[MaxSegments];
     private readonly uint[] _tileRanges = new uint[TilesX * TilesY * 2];
@@ -77,11 +80,20 @@ public sealed unsafe class Smoke : IDisposable
     private readonly (int X0, int Y0, int X1, int Y1)[] _covers = new (int, int, int, int)[MaxSegments];
     private readonly int[] _thickest = new int[MaxSegments];
     private readonly Comparer<int> _thickerFirst;
-    private StorageImage? _color, _along, _bend, _picture;
+    /// What the march writes (its marched pixels'), the settled picture and its smoke's distance (this frame's and last's, taking turns),
+    /// how far ahead the world is and how far the heat bends at each of its pixels, and what the apply pass makes at the full size.
+    private StorageImage? _fresh, _freshBend, _along, _bend, _picture;
+    private readonly StorageImage?[] _settled = new StorageImage?[2], _distance = new StorageImage?[2];
     private VkDescriptorPool _pool;
-    private VkDescriptorSet _marchSet, _applySet, _compositeSet;
+    private VkDescriptorSet _marchSet, _compositeSet;
+    private readonly VkDescriptorSet[] _resolveSets = new VkDescriptorSet[2], _applySets = new VkDescriptorSet[2];
     private (int Version, int Scale) _built = (-1, -1);
-    private int _count, _frame;
+    private int _count, _frame, _current;
+
+    /// Where the camera was and how it looked last frame, and whether the exhaust was drawn then (else there's nothing to take from it).
+    private float4x4 _previousViewProjection;
+    private (double X, double Y, double Z) _previousCamera;
+    private bool _drawnLast;
 
     /// The picture's pixels the exhaust may cover this frame (x, y, width, height).
     private (int X, int Y, int Width, int Height) _rect;
@@ -91,14 +103,18 @@ public sealed unsafe class Smoke : IDisposable
         _thickerFirst = Comparer<int>.Create((p, q) => _thickness[q].CompareTo(_thickness[p]));
         const VkDescriptorType storage = VkDescriptorType.StorageBuffer, image = VkDescriptorType.StorageImage, sampled = VkDescriptorType.CombinedImageSampler,
             uniform = VkDescriptorType.UniformBuffer;
-        _marchSetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, storage, storage, storage, image, image, image, sampled, sampled);
+        _marchSetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, storage, storage, storage, image, image, sampled, sampled);
+        _resolveSetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, image, image, sampled, sampled, sampled, image, image, image, image);
         _applySetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, sampled, sampled, sampled, sampled, sampled, image);
         _compositeSetLayout = SetLayout(VkShaderStageFlags.FragmentBit, sampled);
         _marchLayout = Pipelines.Layout(0, _marchSetLayout);
+        _resolveLayout = Pipelines.Layout(0, _resolveSetLayout);
         _applyLayout = Pipelines.Layout(0, _applySetLayout);
         _compositeLayout = Pipelines.Layout(0, _compositeSetLayout);
         using (var march = Shader.Load("smoke_march.comp"))
             _march = Pipelines.CreateCompute(march, _marchLayout);
+        using (var resolve = Shader.Load("smoke_resolve.comp"))
+            _resolve = Pipelines.CreateCompute(resolve, _resolveLayout);
         using (var apply = Shader.Load("smoke_apply.comp"))
             _apply = Pipelines.CreateCompute(apply, _applyLayout);
         using var vertex = Shader.Load("fullscreen.vert");
@@ -132,81 +148,120 @@ public sealed unsafe class Smoke : IDisposable
         return sets[0];
     }
 
-    private static (int Scale, int Steps) Smoky => SmokeLevels[Math.Clamp(RailWerkz.Core.Settings.Settings.Current.SmokeQuality, 0, SmokeLevels.Length - 1)];
+    private static (int Scale, int Steps, int Block) Smoky => SmokeLevels[Math.Clamp(RailWerkz.Core.Settings.Settings.Current.SmokeQuality, 0, SmokeLevels.Length - 1)];
     private static (int Scale, float Reach, bool Ripple) Hot => HeatLevels[Math.Clamp(RailWerkz.Core.Settings.Settings.Current.HeatBlurQuality, 0, HeatLevels.Length - 1)];
     private static int Scale => Math.Min(Smoky.Scale, Hot.Scale);
 
-    /// The images the march writes and the apply pass, and the sets that bind them, made again when the picture's size or the quality
-    /// changes.
-    private void Build(RenderTarget target, Clouds clouds)
+    /// The images the march, the settling and the apply pass write, and the sets that bind them, made again when the picture's size or the
+    /// march's scale changes. Whether they were (so there's no last frame to take from).
+    private bool Build(RenderTarget target, Clouds clouds)
     {
         var scale = Scale;
-        if (_built == (target.Version, scale) && _color is not null)
-            return;
+        if (_built == (target.Version, scale) && _fresh is not null)
+            return false;
 
         _built = (target.Version, scale);
         var oldPool = _pool;
         if (!oldPool.IsNull())
             Gpu.Defer(() => Gpu.Device.DestroyDescriptorPool(oldPool, Gpu.Device.VkAllocator));
-        _color?.Dispose();
-        _along?.Dispose();
-        _bend?.Dispose();
-        _picture?.Dispose();
+        Release();
 
         var (w, h) = (Math.Max(1, target.Size.X / scale), Math.Max(1, target.Size.Y / scale));
-        _color = new StorageImage(w, h, 1, VkFormat.R16G16B16A16SFloat, false, false, "smoke.color");
-        _along = new StorageImage(w, h, 1, VkFormat.R32SFloat, false, false, "smoke.along");
-        _bend = new StorageImage(w, h, 1, VkFormat.R16G16B16A16SFloat, false, false, "smoke.bend");
+        StorageImage Make(VkFormat format, string name) => new(w, h, 1, format, false, false, name);
+        _fresh = Make(VkFormat.R16G16B16A16SFloat, "smoke.fresh");
+        _freshBend = Make(VkFormat.R16G16B16A16SFloat, "smoke.fresh.bend");
+        _along = Make(VkFormat.R32SFloat, "smoke.along");
+        _bend = Make(VkFormat.R16G16B16A16SFloat, "smoke.bend");
+        for (var k = 0; k < 2; k++)
+        {
+            _settled[k] = Make(VkFormat.R16G16B16A16SFloat, "smoke.settled");
+            _distance[k] = Make(VkFormat.R32SFloat, "smoke.distance");
+        }
+
         _picture = new StorageImage(Math.Max(1, target.Size.X), Math.Max(1, target.Size.Y), 1, VkFormat.R16G16B16A16SFloat, false, false, "smoke.picture");
 
         var sizes = stackalloc VkDescriptorPoolSize[4];
-        sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 2 };
+        sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 5 };
         sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 3 };
-        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 4 };
-        sizes[3] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 8 };
-        var pool = new VkDescriptorPoolCreateInfo { MaxSets = 3, PoolSizeCount = 4, PoolSizes = sizes };
+        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 16 };
+        sizes[3] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 19 };
+        var pool = new VkDescriptorPoolCreateInfo { MaxSets = 6, PoolSizeCount = 4, PoolSizes = sizes };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
-        (_marchSet, _applySet, _compositeSet) = (Allocate(_marchSetLayout), Allocate(_applySetLayout), Allocate(_compositeSetLayout));
+        (_marchSet, _compositeSet) = (Allocate(_marchSetLayout), Allocate(_compositeSetLayout));
+        for (var k = 0; k < 2; k++)
+            (_resolveSets[k], _applySets[k]) = (Allocate(_resolveSetLayout), Allocate(_applySetLayout));
 
         var uniforms = new VkDescriptorBufferInfo { Buffer = _uniforms.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(sizeof(Uniforms)) };
         var segments = new VkDescriptorBufferInfo { Buffer = _segments.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(MaxSegments * sizeof(GpuSegment)) };
         var tiles = new VkDescriptorBufferInfo { Buffer = _tiles.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(_tileRanges.Length * sizeof(uint)) };
         var indices = new VkDescriptorBufferInfo { Buffer = _indices.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(MaxIndices * sizeof(uint)) };
-        static VkDescriptorImageInfo Written(StorageImage image) => new() { ImageView = image.View, ImageLayout = VkImageLayout.General };
-        static VkDescriptorImageInfo Read(StorageImage image) => new() { Sampler = image.Sampler, ImageView = image.View, ImageLayout = VkImageLayout.General };
-        var (colorOut, alongOut, bendOut, pictureOut) = (Written(_color), Written(_along), Written(_bend), Written(_picture));
-        var (colorIn, alongIn, bendIn, pictureIn) = (Read(_color), Read(_along), Read(_bend), Read(_picture));
         var depth = new VkDescriptorImageInfo { Sampler = target.DepthSampler, ImageView = target.DepthView, ImageLayout = VkImageLayout.DepthStencilReadOnlyOptimal };
         var scene = new VkDescriptorImageInfo { Sampler = target.Sampler, ImageView = target.ColorView, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
         var noise = new VkDescriptorImageInfo { Sampler = clouds.Noise.Sampler, ImageView = clouds.Noise.View, ImageLayout = VkImageLayout.General };
-        const VkDescriptorType sampled = VkDescriptorType.CombinedImageSampler, image = VkDescriptorType.StorageImage, buffer = VkDescriptorType.StorageBuffer;
-        Gpu.Device.UpdateDescriptorSets(
-        [
-            new VkWriteDescriptorSet { DstSet = _marchSet, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.UniformBuffer, BufferInfo = &uniforms },
-            new VkWriteDescriptorSet { DstSet = _marchSet, DstBinding = 1, DescriptorCount = 1, DescriptorType = buffer, BufferInfo = &segments },
-            new VkWriteDescriptorSet { DstSet = _marchSet, DstBinding = 2, DescriptorCount = 1, DescriptorType = buffer, BufferInfo = &tiles },
-            new VkWriteDescriptorSet { DstSet = _marchSet, DstBinding = 3, DescriptorCount = 1, DescriptorType = buffer, BufferInfo = &indices },
-            new VkWriteDescriptorSet { DstSet = _marchSet, DstBinding = 4, DescriptorCount = 1, DescriptorType = image, ImageInfo = &colorOut },
-            new VkWriteDescriptorSet { DstSet = _marchSet, DstBinding = 5, DescriptorCount = 1, DescriptorType = image, ImageInfo = &alongOut },
-            new VkWriteDescriptorSet { DstSet = _marchSet, DstBinding = 6, DescriptorCount = 1, DescriptorType = image, ImageInfo = &bendOut },
-            new VkWriteDescriptorSet { DstSet = _marchSet, DstBinding = 7, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &depth },
-            new VkWriteDescriptorSet { DstSet = _marchSet, DstBinding = 8, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &noise },
-            new VkWriteDescriptorSet { DstSet = _applySet, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.UniformBuffer, BufferInfo = &uniforms },
-            new VkWriteDescriptorSet { DstSet = _applySet, DstBinding = 1, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &colorIn },
-            new VkWriteDescriptorSet { DstSet = _applySet, DstBinding = 2, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &alongIn },
-            new VkWriteDescriptorSet { DstSet = _applySet, DstBinding = 3, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &bendIn },
-            new VkWriteDescriptorSet { DstSet = _applySet, DstBinding = 4, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &depth },
-            new VkWriteDescriptorSet { DstSet = _applySet, DstBinding = 5, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &scene },
-            new VkWriteDescriptorSet { DstSet = _applySet, DstBinding = 6, DescriptorCount = 1, DescriptorType = image, ImageInfo = &pictureOut },
-            new VkWriteDescriptorSet { DstSet = _compositeSet, DstBinding = 0, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &pictureIn },
-        ], []);
+        Write(_marchSet, 0, &uniforms);
+        Write(_marchSet, 1, &segments, VkDescriptorType.StorageBuffer);
+        Write(_marchSet, 2, &tiles, VkDescriptorType.StorageBuffer);
+        Write(_marchSet, 3, &indices, VkDescriptorType.StorageBuffer);
+        Write(_marchSet, 4, Written(_fresh));
+        Write(_marchSet, 5, Written(_freshBend));
+        Write(_marchSet, 6, depth);
+        Write(_marchSet, 7, noise);
+        for (var k = 0; k < 2; k++)
+        {
+            // (Settling k reads what settling 1 - k wrote, last frame; the apply pass after it, what it wrote.)
+            var (set, apply) = (_resolveSets[k], _applySets[k]);
+            Write(set, 0, &uniforms);
+            Write(set, 1, Written(_fresh));
+            Write(set, 2, Written(_freshBend));
+            Write(set, 3, Read(_settled[1 - k]!));
+            Write(set, 4, Read(_distance[1 - k]!));
+            Write(set, 5, depth);
+            Write(set, 6, Written(_settled[k]!));
+            Write(set, 7, Written(_distance[k]!));
+            Write(set, 8, Written(_along));
+            Write(set, 9, Written(_bend));
+            Write(apply, 0, &uniforms);
+            Write(apply, 1, Read(_settled[k]!));
+            Write(apply, 2, Read(_along));
+            Write(apply, 3, Read(_bend));
+            Write(apply, 4, depth);
+            Write(apply, 5, scene);
+            Write(apply, 6, Written(_picture));
+        }
+
+        Write(_compositeSet, 0, Read(_picture));
+        return true;
+    }
+
+    private static VkDescriptorImageInfo Written(StorageImage image) => new() { ImageView = image.View, ImageLayout = VkImageLayout.General };
+    private static VkDescriptorImageInfo Read(StorageImage image) => new() { Sampler = image.Sampler, ImageView = image.View, ImageLayout = VkImageLayout.General };
+
+    /// One binding of a set: an image (a storage image where it has no sampler, else sampled), or a buffer.
+    private static void Write(VkDescriptorSet set, int binding, VkDescriptorImageInfo image)
+    {
+        var type = image.Sampler.IsNull() ? VkDescriptorType.StorageImage : VkDescriptorType.CombinedImageSampler;
+        Gpu.Device.UpdateDescriptorSets([new VkWriteDescriptorSet { DstSet = set, DstBinding = binding, DescriptorCount = 1, DescriptorType = type, ImageInfo = &image }], []);
+    }
+
+    private static void Write(VkDescriptorSet set, int binding, VkDescriptorBufferInfo* buffer, VkDescriptorType type = VkDescriptorType.UniformBuffer) =>
+        Gpu.Device.UpdateDescriptorSets([new VkWriteDescriptorSet { DstSet = set, DstBinding = binding, DescriptorCount = 1, DescriptorType = type, BufferInfo = buffer }], []);
+
+    private void Release()
+    {
+        foreach (var image in (ReadOnlySpan<StorageImage?>)[_fresh, _freshBend, _along, _bend, _picture, _settled[0], _settled[1], _distance[0], _distance[1]])
+            image?.Dispose();
     }
 
     /// Sorts this frame's capsules into the screen's tiles (those in front, near enough and thick or hot enough to show), thickest first
     /// in every tile, and writes them, with where the camera is, for the march; and the patch of the picture they may cover. The plumes
-    /// are in the route's metres, the camera's from the terrain's origin tile. Outside any render pass, before the world's drawn.
-    public void Upload(CommandBuffer cmd, Camera camera, float aspect, int2 size, Tile origin, IReadOnlyList<SmokeSegment> segments, Sky sky)
+    /// are in the route's metres, the camera's from the terrain's origin tile. Outside any render pass, before the world's drawn (its
+    /// target sized for this frame).
+    public void Upload(CommandBuffer cmd, Camera camera, float aspect, RenderTarget target, Clouds clouds, Tile origin, IReadOnlyList<SmokeSegment> segments, Sky sky)
     {
+        // (Where the camera was last frame, and whether there's a last frame to take from: the exhaust drawn then, into these images.)
+        var (previousViewProjection, previousCamera, drawnLast) = (_previousViewProjection, _previousCamera, _drawnLast);
+        (_previousViewProjection, _previousCamera, _drawnLast) = (camera.ViewProjection(aspect), (camera.X, camera.Y, camera.Z), false);
+        var size = target.Size;
         var (right, up, forward) = (camera.Right, camera.Up, camera.Forward);
         var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
         var tanX = tanY * aspect;
@@ -263,6 +318,8 @@ public sealed unsafe class Smoke : IDisposable
 
         if (_count == 0)
             return;
+        var usable = !Build(target, clouds) && drawnLast;
+        _drawnLast = true;
 
         // (Into the tiles thickest first, so each tile's list is too: the march keeps the first it can, a tile the first PerTile.)
         for (var k = 0; k < _count; k++)
@@ -309,7 +366,9 @@ public sealed unsafe class Smoke : IDisposable
             Quality = new float4(smoky.Steps, 1f, hot.Ripple ? 1f : 0f, Scale),
             Jitter = new float4(camera.Jitter.X, camera.Jitter.Y, size.X, size.Y),
             Rect = new float4(_rect.X, _rect.Y, _rect.Width, _rect.Height),
-            Frame = new float4(_frame++ % 4096, 0f, 0f, 0f),
+            Frame = new float4(_frame++ % 4096, smoky.Block, usable ? 1f : 0f, 0f),
+            PreviousViewProjection = previousViewProjection,
+            Moved = new float4((float)(camera.X - previousCamera.X), (float)(camera.Y - previousCamera.Y), (float)(camera.Z - previousCamera.Z), 0f),
         };
         cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)));
         Write(cmd, _segments, MemoryMarshal.AsBytes(_gpu.AsSpan(0, _count)));
@@ -329,14 +388,13 @@ public sealed unsafe class Smoke : IDisposable
     /// Whether there's exhaust to draw this frame.
     public bool Any => _count > 0;
 
-    /// Marches the exhaust and works out the patch of the picture it covers. Outside any render pass, the world (and what's laid over
-    /// it before, the clouds) finished and readable.
-    public void March(CommandBuffer cmd, RenderTarget target, Clouds clouds)
+    /// Marches the exhaust, settles it with last frame's, and works out the patch of the picture it covers. Outside any render pass, the
+    /// world (and what's laid over it before, the clouds) finished and readable.
+    public void March(CommandBuffer cmd)
     {
         if (_count == 0)
             return;
 
-        Build(target, clouds);
         // (The world's picture and depth written, and last frame's apply and composite done reading what's about to be written over.)
         var before = new VkMemoryBarrier
         {
@@ -345,15 +403,22 @@ public sealed unsafe class Smoke : IDisposable
         };
         cmd.PipelineBarrier(VkPipelineStageFlags.ColorAttachmentOutputBit | VkPipelineStageFlags.LateFragmentTestsBit | VkPipelineStageFlags.FragmentShaderBit
             | VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [before], [], []);
+        var (w, h, n) = (_fresh!.Width, _fresh.Height, Smoky.Block);
+        var done = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
         cmd.BindPipeline(VkPipelineBindPoint.Compute, _march);
         cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _marchLayout, 0, [_marchSet], []);
-        cmd.Dispatch((_color!.Width + 7) / 8, (_color.Height + 7) / 8, 1);
-        var marched = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
-        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [marched], [], []);
+        cmd.Dispatch(((w + n - 1) / n + 7) / 8, ((h + n - 1) / n + 7) / 8, 1);
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [done], [], []);
+        cmd.BindPipeline(VkPipelineBindPoint.Compute, _resolve);
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _resolveLayout, 0, [_resolveSets[_current]], []);
+        cmd.Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [done], [], []);
         cmd.BindPipeline(VkPipelineBindPoint.Compute, _apply);
-        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _applyLayout, 0, [_applySet], []);
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _applyLayout, 0, [_applySets[_current]], []);
         cmd.Dispatch((_rect.Width + 7) / 8, (_rect.Height + 7) / 8, 1);
-        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [marched], [], []);
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [done], [], []);
+        // (Next frame settles over what this one did.)
+        _current = 1 - _current;
     }
 
     /// Puts what the apply pass made over the picture, over its patch alone. Inside a pass drawing over the world's resolved picture
@@ -375,13 +440,11 @@ public sealed unsafe class Smoke : IDisposable
     public void Dispose()
     {
         var pool = _pool;
-        _color?.Dispose();
-        _along?.Dispose();
-        _bend?.Dispose();
-        _picture?.Dispose();
-        var (marchLayout, applyLayout, compositeLayout) = (_marchLayout, _applyLayout, _compositeLayout);
-        var (marchSetLayout, applySetLayout, compositeSetLayout) = (_marchSetLayout, _applySetLayout, _compositeSetLayout);
+        Release();
+        var (marchLayout, resolveLayout, applyLayout, compositeLayout) = (_marchLayout, _resolveLayout, _applyLayout, _compositeLayout);
+        var (marchSetLayout, resolveSetLayout, applySetLayout, compositeSetLayout) = (_marchSetLayout, _resolveSetLayout, _applySetLayout, _compositeSetLayout);
         Pipelines.Destroy(_march, default);
+        Pipelines.Destroy(_resolve, default);
         Pipelines.Destroy(_apply, default);
         Pipelines.Destroy(_composite, default);
         var (uniforms, segments, tiles, indices) = (_uniforms, _segments, _tiles, _indices);
@@ -394,9 +457,11 @@ public sealed unsafe class Smoke : IDisposable
             if (!pool.IsNull())
                 Gpu.Device.DestroyDescriptorPool(pool, Gpu.Device.VkAllocator);
             Gpu.Device.DestroyPipelineLayout(marchLayout, Gpu.Device.VkAllocator);
+            Gpu.Device.DestroyPipelineLayout(resolveLayout, Gpu.Device.VkAllocator);
             Gpu.Device.DestroyPipelineLayout(applyLayout, Gpu.Device.VkAllocator);
             Gpu.Device.DestroyPipelineLayout(compositeLayout, Gpu.Device.VkAllocator);
             Gpu.Device.DestroyDescriptorSetLayout(marchSetLayout, Gpu.Device.VkAllocator);
+            Gpu.Device.DestroyDescriptorSetLayout(resolveSetLayout, Gpu.Device.VkAllocator);
             Gpu.Device.DestroyDescriptorSetLayout(applySetLayout, Gpu.Device.VkAllocator);
             Gpu.Device.DestroyDescriptorSetLayout(compositeSetLayout, Gpu.Device.VkAllocator);
         });

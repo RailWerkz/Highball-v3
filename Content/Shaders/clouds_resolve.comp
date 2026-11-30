@@ -1,6 +1,7 @@
 #version 450
 // The clouds settled over frames (Clouds.cs): every pixel of their picture, those marched this frame from what was marched (blended
-// with where they were last frame, to quiet the march's noise), the rest from last frame's picture where what they showed then is now
+// with where they were last frame, mostly last frame's, to quiet the march's noise, held within what the marched pixels round it show
+// now so a cloud that's changed doesn't leave a ghost), the rest from last frame's picture where what they showed then is now
 // (each cloud pixel taken at the distance it was, and found on last frame's screen, the wind's drift taken out), or, off it, from the
 // pixel marched in their block. Into the history the composite reads.
 
@@ -14,6 +15,10 @@ layout(set = 0, binding = 6) uniform sampler2D historyColor;
 layout(set = 0, binding = 7) uniform sampler2D historyDistance;
 layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D outColor;
 layout(set = 0, binding = 9, r32f) uniform writeonly image2D outDistance;
+
+// How much of a marched pixel is this frame's: one marched every frame, or one in a block.
+const float FreshEvery = 0.12;
+const float FreshBlock = 0.25;
 
 void main()
 {
@@ -42,7 +47,16 @@ void main()
         start = imageLoad(freshDistance, pixel).r;
         if (onScreen)
         {
-            colour = mix(textureLod(historyColor, then, 0.0), colour, n == 1 ? 0.35 : 0.6);
+            vec4 low = vec4(1e9), high = vec4(-1e9);
+            ivec2 block = pixel / n, lastBlock = (size - 1) / n;
+            for (int y = -1; y <= 1; y++)
+                for (int x = -1; x <= 1; x++)
+                {
+                    vec4 c = imageLoad(freshColor, min(MarchedIn(clamp(block + ivec2(x, y), ivec2(0), lastBlock), n), size - 1));
+                    low = min(low, c);
+                    high = max(high, c);
+                }
+            colour = mix(clamp(textureLod(historyColor, then, 0.0), low, high), colour, n == 1 ? FreshEvery : FreshBlock);
             start = min(start, textureLod(historyDistance, then, 0.0).r);
         }
     }

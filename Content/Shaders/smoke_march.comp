@@ -1,8 +1,9 @@
 #version 450
 // Engines' exhaust (Exhaust; Smoke.cs), marched through as a volume at a share of the screen's size. Each plume is a chain of capsules;
 // a pixel looks up its tile's list, keeps the capsules its ray crosses (and where along the ray each starts and ends), and marches only
-// the stretches of the ray they span, stopping at the world's depth, its steps' start moved each frame so temporal anti-aliasing
-// smooths them out. Each step looks only at the capsules that span it: a ray down the length of a plume, from inside it, crosses
+// the stretches of the ray they span, stopping at the world's depth, its steps' start moved each frame so the blend with last frame
+// (smoke_resolve.comp) smooths them out. Where the setting asks, one pixel of each 2 x 2 block's marched a frame, going round it, the
+// rest taken from last frame. Each step looks only at the capsules that span it: a ray down the length of a plume, from inside it, crosses
 // dozens, but at any one place only the few chained there, so being in the smoke costs about what looking at it does.
 //
 // The smoke: where capsules overlap their falloffs blend into one shape, carved by the clouds' noise fixed in the world (rising slowly,
@@ -34,7 +35,9 @@ layout(set = 0, binding = 0) uniform SmokeUniforms
     vec4 quality; // steps, 1 where the heat bends the light, 1 where its stirring has its finer ripple, the picture's pixels a side per march pixel
     vec4 jitter;  // xy: the world's jitter this frame (clip space); zw: the picture's size
     vec4 rect;    // the picture's pixels the exhaust may cover: x, y, width, height
-    vec4 frame;   // x: frames drawn (for the steps' start)
+    vec4 frame;   // x: frames drawn (for the steps' start, and which of its block's pixels is marched); y: the block (n x n pixels)
+    mat4 previousViewProjection;
+    vec4 moved;
 } u;
 
 struct Segment
@@ -49,10 +52,10 @@ layout(std430, set = 0, binding = 1) readonly buffer Segments { Segment segments
 layout(std430, set = 0, binding = 2) readonly buffer Tiles { uvec2 tiles[]; };
 layout(std430, set = 0, binding = 3) readonly buffer Indices { uint indices[]; };
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D result;     // rgb: the light the smoke adds; a: how much of what's behind shows
-layout(set = 0, binding = 5, r32f) uniform writeonly image2D resultAlong;   // how far ahead the world was
-layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D resultBend; // xy: how far what's behind is seen moved (pixels); z: how far the heat starts
-layout(set = 0, binding = 7) uniform sampler2D sceneDepth;
-layout(set = 0, binding = 8) uniform sampler3D noiseTexture; // the clouds': red billows, green finer, blue smooth
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D resultBend; // xy: how far what's behind is seen moved (pixels); z: how far the heat
+                                                                             // starts; w: how far the smoke does
+layout(set = 0, binding = 6) uniform sampler2D sceneDepth;
+layout(set = 0, binding = 7) uniform sampler3D noiseTexture; // the clouds': red billows, green finer, blue smooth
 
 const int MaxHits = 64;
 const int MaxSteps = 64;
@@ -152,10 +155,18 @@ float Eroded(vec3 p, float shape, float billow, float age)
     return mix(frayed, puffy, billow);
 }
 
+// Which pixel of its n x n block a frame marches, going round it (smoke_resolve.comp's too).
+ivec2 MarchedIn(ivec2 block, int n)
+{
+    int k = int(u.frame.x) % (n * n);
+    int at = n == 2 ? (k == 0 ? 0 : k == 1 ? 3 : k == 2 ? 1 : 2) : 0;
+    return block * n + ivec2(at % n, at / n);
+}
+
 void main()
 {
     ivec2 size = imageSize(result);
-    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 pixel = MarchedIn(ivec2(gl_GlobalInvocationID.xy), int(u.frame.y));
     if (pixel.x >= size.x || pixel.y >= size.y)
         return;
 
@@ -166,7 +177,6 @@ void main()
     vec3 ray = normalize(u.forward.xyz + ndc.x * u.right.xyz + ndc.y * u.up.xyz);
     float depth = textureLod(sceneDepth, uv, 0.0).r;
     float along = depth > 0.0 ? u.forward.w / depth : 1e9;
-    imageStore(resultAlong, pixel, vec4(along));
     float solid = along / max(dot(ray, forward), 1e-3);
 
     // The capsules this ray crosses, from its tile's list, which comes thickest first (Smoke.Upload): past MaxHits it's the thinnest that
@@ -227,7 +237,7 @@ void main()
     if (merged == 0)
     {
         imageStore(result, pixel, vec4(0.0, 0.0, 0.0, 1.0));
-        imageStore(resultBend, pixel, vec4(0.0, 0.0, 1e4, 0.0));
+        imageStore(resultBend, pixel, vec4(0.0, 0.0, 1e4, 1e4));
         return;
     }
 
@@ -253,7 +263,7 @@ void main()
     float transmit = 1.0;
     vec3 light = vec3(0.0);
     vec2 bent = vec2(0.0);
-    float heatFrom = 1e4;
+    float heatFrom = 1e4, smokeFrom = 1e4;
     int span = 0;
     float t = spanFrom[0] + jitter * step_;
     for (int i = 0; i < MaxSteps; i++)
@@ -294,6 +304,7 @@ void main()
         float d = eroded * eroded * density;
         if (d <= 1e-4)
             continue;
+        smokeFrom = min(smokeFrom, t - step_);
 
         float extinction = d * mix(1.6, 3.0, soot);
         // How much sun gets this far in: through about as much of the plume as it's deep in (a capsule's radius, more nearer its axis).
@@ -331,5 +342,5 @@ void main()
         if (length_ > most)
             offset *= most / length_;
     }
-    imageStore(resultBend, pixel, vec4(offset, heatFrom, 0.0));
+    imageStore(resultBend, pixel, vec4(offset, heatFrom, smokeFrom));
 }

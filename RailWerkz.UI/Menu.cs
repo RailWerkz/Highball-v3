@@ -43,8 +43,8 @@ public sealed class Menu
     private float _scroll;
     private bool _reveal;
 
-    /// Split-flap characters a meter row's readout always takes, so its arrow stays put as the value changes.
-    private const int MeterChars = 6;
+    /// The widest a meter row's readout gets, so its arrow stays put as the value changes.
+    private const string MeterWidest = "100.0%";
 
     public string Title { get; set; }
     public List<MenuItem> Items { get; } = [];
@@ -303,8 +303,8 @@ public sealed class Menu
         return y;
     }
 
-    /// Settings rows on one plate, like the switches of a control panel: a lamp per row (lit on the selection),
-    /// the label engraved on the left, the value on a split-flap readout on the right.
+    /// Settings rows on one plate, like the switches of a control panel: a lamp per row (lit on the selection), the label on the left,
+    /// the value on the right, plain and bold, between its arrows.
     private float DrawRows(ImDrawListPtr draw, float left, float top, bool focused)
     {
         DrawHeader(draw, left, top, out var listTop);
@@ -353,15 +353,15 @@ public sealed class Menu
 
             // The value's layout first, so clicks can be aimed at its parts: [<] readout [bar] [>].
             var right = left + width - S(10f);
-            var flapHeight = S(24f);
+            var valueSize = S(16f);
             var changeable = item.OnChange is not null && enabled;
             var value = item.Value?.Invoke() ?? "";
             var valueRight = changeable ? right - S(18f) : right;
             var barWidth = S(160f);
             var barMin = new float2(valueRight - barWidth, mid - S(6f));
-            var flapRight = item.Meter is not null ? barMin.X - S(14f) : valueRight;
-            var flapChars = item.Meter is not null ? Math.Max(MeterChars, value.Length) : value.Length;
-            var leftArrowX = flapRight - SplitFlap.Width(flapChars, flapHeight) - S(14f);
+            var readoutRight = item.Meter is not null ? barMin.X - S(14f) : valueRight;
+            var readoutWidth = Canvas.TextSize(Bold, valueSize, item.Meter is not null && MeterWidest.Length > value.Length ? MeterWidest : value).X;
+            var leftArrowX = readoutRight - readoutWidth - S(14f);
             var rightArrowX = right - S(4f);
             var hit = S(14f);
 
@@ -427,8 +427,8 @@ public sealed class Menu
 
             Canvas.Lamp(draw, new float2(left + S(10f), mid), S(3.5f), Accent, enter, selected);
             var labelColor = (!enabled ? TextFaint : selected ? Style.Text : TextDim).Fade(enter);
-            var label = item.Label.ToUpperInvariant();
-            Canvas.Spaced(draw, Medium, S(14f), new float2(left + S(32f), mid - S(8.5f)), labelColor, label, 0.08f);
+            var labelHeight = Canvas.TextSize(Medium, S(16f), item.Label).Y;
+            Canvas.Text(draw, Medium, S(16f), new float2(left + S(32f), mid - labelHeight * 0.5f), labelColor, item.Label);
 
             var arrowColor = (selected ? Accent : TextFaint).Fade(enter);
             var hotColor = Style.Text.Fade(enter);
@@ -436,14 +436,9 @@ public sealed class Menu
             if (item.Value is not null)
             {
                 if (item.Meter is not null)
-                {
                     Canvas.SegmentBar(draw, barMin, barMin + new float2(barWidth, S(12f)), item.Meter(), selected ? Accent : TextDim, 16, enter);
-                    SplitFlap.Draw(draw, $"{_id}.v{i}", value, new float2(flapRight, mid - flapHeight * 0.5f), flapHeight, Style.Text, MeterChars, Align.Right, enter);
-                }
-                else
-                {
-                    SplitFlap.Draw(draw, $"{_id}.v{i}", value, new float2(flapRight, mid - flapHeight * 0.5f), flapHeight, Style.Text, 0, Align.Right, enter * (enabled ? 1f : 0.5f));
-                }
+                var valueHeight = Canvas.TextSize(Bold, valueSize, value).Y;
+                Canvas.Text(draw, Bold, valueSize, new float2(readoutRight, mid - valueHeight * 0.5f), (enabled ? Style.Text : TextFaint).Fade(enter), value, Align.Right);
 
                 if (changeable)
                 {

@@ -1,0 +1,101 @@
+#version 450
+// The exhaust settled over frames (Smoke.cs), as the clouds are (clouds_resolve.comp): every pixel of the march's picture, those
+// marched this frame blended with where their smoke was last frame (so the steps' noise, different every frame, averages out, with or
+// without temporal anti-aliasing), the rest taken from last frame where what they showed is now (found at the distance their smoke was,
+// the camera's move taken out), or, off it or with none to take, from the pixel marched in their block. What's taken from last frame
+// is held to what the marched pixels round it show now, so smoke that's moved on doesn't leave a ghost. Also, at every pixel, how far
+// ahead the world is, and how far the hot air bends what's behind (its block's marched pixel's), for smoke_apply.comp.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform SmokeUniforms
+{
+    vec4 right;
+    vec4 up;
+    vec4 forward; // w: the near distance
+    vec4 sun;
+    vec4 sunColor;
+    vec4 skyTop;
+    vec4 skyLow;
+    vec4 noise;
+    vec4 info;
+    vec4 quality;
+    vec4 jitter;
+    vec4 rect;
+    vec4 frame;   // x: frames drawn; y: the march's block (n x n pixels, one marched a frame); z: 1 where last frame's picture can be used
+    mat4 previousViewProjection;
+    vec4 moved;   // how far the camera's moved since last frame
+} u;
+
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D freshColor;
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D freshBend;
+layout(set = 0, binding = 3) uniform sampler2D historyColor;
+layout(set = 0, binding = 4) uniform sampler2D historyDistance;
+layout(set = 0, binding = 5) uniform sampler2D sceneDepth;
+layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D outColor;
+layout(set = 0, binding = 7, r32f) uniform writeonly image2D outDistance;
+layout(set = 0, binding = 8, r32f) uniform writeonly image2D outAlong;
+layout(set = 0, binding = 9, rgba16f) uniform writeonly image2D outBend;
+
+// How much of a marched pixel is this frame's: one marched every frame, or one in a block of four.
+const float FreshEvery = 0.15;
+const float FreshBlock = 0.25;
+
+// Which pixel of its n x n block a frame marches (as smoke_march.comp's).
+ivec2 MarchedIn(ivec2 block, int n)
+{
+    int k = int(u.frame.x) % (n * n);
+    int at = n == 2 ? (k == 0 ? 0 : k == 1 ? 3 : k == 2 ? 1 : 2) : 0;
+    return block * n + ivec2(at % n, at / n);
+}
+
+void main()
+{
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(outColor);
+    if (any(greaterThanEqual(pixel, size)))
+        return;
+    int n = int(u.frame.y);
+    ivec2 block = pixel / n;
+    ivec2 lastBlock = (size - 1) / n;
+    ivec2 marched = min(MarchedIn(block, n), size - 1);
+
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    float depth = textureLod(sceneDepth, uv, 0.0).r;
+    imageStore(outAlong, pixel, vec4(depth > 0.0 ? u.forward.w / depth : 1e9));
+    vec4 bend = imageLoad(freshBend, marched);
+    imageStore(outBend, pixel, bend);
+
+    // (What the marched pixels round it show now: last frame's held within it.)
+    vec4 low = vec4(1e9), high = vec4(-1e9);
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+        {
+            vec4 c = imageLoad(freshColor, min(MarchedIn(clamp(block + ivec2(x, y), ivec2(0), lastBlock), n), size - 1));
+            low = min(low, c);
+            high = max(high, c);
+        }
+    vec4 fresh = imageLoad(freshColor, marched);
+
+    // (Where its smoke was on last frame's screen: at the distance it was, or the world's, where there was none.)
+    float was = texelFetch(historyDistance, pixel, 0).r;
+    float distance = was < 1e4 ? was : min(depth > 0.0 ? u.forward.w / depth : 1e4, 1e4);
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    vec3 p = normalize(u.forward.xyz + ndc.x * u.right.xyz + ndc.y * u.up.xyz) * distance + u.moved.xyz;
+    vec4 clip = u.previousViewProjection * vec4(p, 1.0);
+    vec2 then = clip.xy / max(clip.w, 1e-4) * vec2(0.5, -0.5) + 0.5;
+    bool onScreen = u.frame.z > 0.5 && clip.w > 0.0 && all(greaterThanEqual(then, vec2(0.0))) && all(lessThanEqual(then, vec2(1.0)));
+
+    vec4 colour = fresh;
+    float start = bend.w;
+    if (onScreen)
+    {
+        vec4 past = clamp(textureLod(historyColor, then, 0.0), low, high);
+        colour = pixel == marched ? mix(past, fresh, n == 1 ? FreshEvery : FreshBlock) : past;
+        if (start >= 1e4)
+            start = textureLod(historyDistance, then, 0.0).r;
+    }
+
+    imageStore(outColor, pixel, colour);
+    imageStore(outDistance, pixel, vec4(start));
+}
