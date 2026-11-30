@@ -16,6 +16,7 @@ public sealed partial class RouteWorld : IDisposable
     public RouteWorld(string folder, bool editing)
     {
         Editing = editing;
+        SetOf = LaidSet;
         Regions = Regions.Load(folder);
         Track = new TrackNetwork(folder, Regions);
         Track.Open();
@@ -36,6 +37,12 @@ public sealed partial class RouteWorld : IDisposable
 
     /// How far the world reaches from the camera this frame (the View distance setting, past its height above the ground).
     public double ViewLimit { get; private set; } = double.MaxValue;
+
+    /// Which route each turnout's set to (0 straight, 1 reverse), by its junction's id: as it's laid, editing; the game's trains' own
+    /// (Railway.SetOf, as they and the player throw them).
+    public Func<int, int> SetOf { get; set; }
+
+    private int LaidSet(int junction) => Track.Junctions.TryGetValue(junction, out var j) ? j.Set : 0;
 
     /// The world made ready to draw: its renderer made and its ground opened (the tiles known from the index; nothing's read until the
     /// camera's near it), or, open already, told of the tiles downloaded since.
@@ -69,10 +76,11 @@ public sealed partial class RouteWorld : IDisposable
         return source;
     }
 
-    /// Once a frame, the camera moved: how far the world reaches set (wholly faded into the haze there, and nothing drawn past it); the
-    /// track and the roads streamed round the camera, as far as the view reaches and a tile more, holding the tiles the editor still
-    /// needs (held, heldRoads) and round the trains (the tiles under them); and what's worked out from them brought up to date.
-    public void Update(Camera camera, Func<HashSet<Tile>>? held = null, Func<HashSet<Tile>>? heldRoads = null, IReadOnlyCollection<Tile>? trains = null)
+    /// Once a frame (so many seconds on from the last), the camera moved: how far the world reaches set (wholly faded into the haze there,
+    /// and nothing drawn past it); the track and the roads streamed round the camera, as far as the view reaches and a tile more, holding
+    /// the tiles the editor still needs (held, heldRoads) and round the trains (the tiles under them); what's worked out from them brought
+    /// up to date; and the turnouts eased towards the routes they're set to.
+    public void Update(Camera camera, float seconds, Func<HashSet<Tile>>? held = null, Func<HashSet<Tile>>? heldRoads = null, IReadOnlyCollection<Tile>? trains = null)
     {
         if (Terrain is not { } terrain || Renderer is not { } renderer)
             return;
@@ -95,6 +103,7 @@ public sealed partial class RouteWorld : IDisposable
         UpdateTrackMeshes(source);
         UpdateCrossings(source);
         UpdateRoads(source);
+        renderer.Switches.Update(seconds, SetOf);
     }
 
     private static HashSet<Tile> NoneHeld() => [];

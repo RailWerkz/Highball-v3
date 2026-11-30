@@ -7,7 +7,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F2 in a game: driving the train, with the mouse, along the bottom of the screen. Its speed, then the lead engine's controls (sent to
+/// F1 in a game: driving the train, with the mouse, along the bottom of the screen. Its speed, then the lead engine's controls (sent to
 /// every engine in it): the reverser (R, N, F), the throttle (idle, notches 1 to 8), the dynamic brake (taken up, the throttle's put to
 /// idle; the throttle opened, it's let off), the train's air brake (released to full service; emergency), the engines' independent
 /// brake, and every car's handbrake; then what the brakes and engines are doing (the brake pipe's and the lead's brake cylinder's
@@ -18,7 +18,7 @@ public sealed class DriveHud
 
     public void Update()
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F2, false))
+        if (ImGui.IsKeyPressed(ImGuiKey.F1, false))
             Shown = !Shown;
     }
 

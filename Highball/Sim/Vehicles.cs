@@ -28,9 +28,9 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     public double RearTruck => FrontTruck - TruckCentres;
 }
 
-/// The shared coupler (Couplers/Coupler.xml): its model, the height of its pivot over the railhead, and how far its knuckle's nose is
-/// from it (metres).
-public sealed record CouplerDef(string Model, double Height, double Reach);
+/// The shared coupler (Couplers/Coupler.xml): its model, the height of its pivot over the railhead, how far its knuckle's nose is from
+/// it, and how far that nose stands past its pulling face (metres; two coupled overlap by twice this).
+public sealed record CouplerDef(string Model, double Height, double Reach, double KnuckleNose);
 
 /// Every vehicle there is (each Vehicle.xml under Content/Meshes/RailVehicles), by id, in their names' order; the shared coupler; and
 /// where the shared freight trucks' models are. Read once.
@@ -106,6 +106,6 @@ public static class VehicleLibrary
     {
         var file = Path.Combine(Folder, "Couplers", "Coupler.xml");
         var root = XDocument.Load(file).Root ?? throw new InvalidDataException("Coupler.xml is empty");
-        return new CouplerDef(Path.Combine(Folder, "Couplers", (string?)root.Attribute("Model") ?? "coupler.glb"), Number(root, "Height"), Number(root, "Reach"));
+        return new CouplerDef(Path.Combine(Folder, "Couplers", (string?)root.Attribute("Model") ?? "coupler.glb"), Number(root, "Height"), Number(root, "Reach"), Number(root, "KnuckleNose"));
     }
 }

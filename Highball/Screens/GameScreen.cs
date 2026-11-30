@@ -9,9 +9,10 @@ using static RailWerkz.UI.Style;
 namespace Highball.Screens;
 
 /// Playing a route: the route as it was saved (RouteWorld, not editing: nothing worked out again, nothing written), drawn across the
-/// whole window, flown round (FlyCamera) from over its middle tile, and its trains run (Simulation) and drawn. F1 makes up a train and
-/// puts it on the track (ConsistWindow), F2 drives the one put on last (DriveHud), F4 shows how it's running (PerformanceOverlay);
-/// Escape goes back.
+/// whole window, flown round (FlyCamera) from over its middle tile, and its trains run (Simulation) and drawn. F1 drives the train put
+/// on last (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow), F12 shows how it's running (PerformanceOverlay);
+/// the pointer over a turnout's stand within SwitchReach outlines it, and a click throws it (as the trains have it: Railway). Escape
+/// goes back.
 public sealed class GameScreen(string route) : Screen
 {
     private RouteWorld? _world;
@@ -30,6 +31,10 @@ public sealed class GameScreen(string route) : Screen
     /// How high over the ground the camera starts, and how far from the middle of the view a train's put on the track (metres).
     private const double StartHeight = 300.0, PlaceReach = 60.0;
 
+    /// How near the camera a turnout's stand can be thrown from (100 ft), how near the pointer's ray it has to pass (metres), and how
+    /// high over its foot it's picked by.
+    private const double SwitchReach = 30.48, StandPick = 0.8, StandMiddle = 0.5;
+
     public override bool CapturesMouse => _fly?.Looking ?? false;
 
     public override void Enter()
@@ -37,6 +42,7 @@ public sealed class GameScreen(string route) : Screen
         TileFiles.Use(route);
         _world = new RouteWorld(TileFiles.RouteFolder, editing: false);
         _simulation = new Simulation(_world.Track);
+        _world.SetOf = _simulation.Railway.SetOf;
         _fly = new FlyCamera(_camera);
         _consist.Place = PlaceTrain;
         _world.Open();
@@ -74,7 +80,11 @@ public sealed class GameScreen(string route) : Screen
         {
             fly.Update(!Keyboard.PointerBlocked, terrain.Source);
             simulation.Advance(ImGui.GetIO().DeltaTime);
-            world.Update(_camera, trains: simulation.Tiles());
+            world.Update(_camera, ImGui.GetIO().DeltaTime, trains: simulation.Tiles());
+            var hovered = !Keyboard.PointerBlocked && !fly.Looking ? StandUnderPointer(world, terrain.Source, size) : null;
+            world.Renderer!.HoveredSwitch = hovered;
+            if (hovered is { } junction && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                simulation.Throw(junction);
             _poses.Clear();
             foreach (var train in simulation.Trains)
                 TrainPoses.Add(train, simulation.Railway, simulation.Alpha, _poses);
@@ -87,6 +97,32 @@ public sealed class GameScreen(string route) : Screen
         _consist.Draw(size);
         _drive.Draw(size, _driven);
         _overlay.Draw(draw, size);
+    }
+
+    /// The junction whose stand the pointer's over, within SwitchReach of the camera: the stand whose middle passes nearest the ray from
+    /// the camera through the pointer (within StandPick of it), the nearest along the ray of those that do.
+    private int? StandUnderPointer(RouteWorld world, TerrainSource source, float2 size)
+    {
+        var mouse = ImGui.GetIO().MousePos;
+        var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
+        var (u, v) = (mouse.X / size.X * 2f - 1f, 1f - mouse.Y / size.Y * 2f);
+        var d = _camera.Forward + _camera.Right * (u * tanY * size.X / size.Y) + _camera.Up * (v * tanY);
+        var length = MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
+        var (dx, dy, dz) = (d.X / length, d.Y / length, d.Z / length);
+        (int Junction, double Along)? best = null;
+        foreach (var (junction, (x, y, z)) in world.Renderer!.Switches.Stands())
+        {
+            var (wx, wz) = source.FromRoute((x, z));
+            var (rx, ry, rz) = (wx - _camera.X, y + StandMiddle - _camera.Y, wz - _camera.Z);
+            var along = rx * dx + ry * dy + rz * dz;
+            if (along <= 0.0 || rx * rx + ry * ry + rz * rz > SwitchReach * SwitchReach)
+                continue;
+            var (ox, oy, oz) = (rx - dx * along, ry - dy * along, rz - dz * along);
+            if (ox * ox + oy * oy + oz * oz <= StandPick * StandPick && (best is null || along < best.Value.Along))
+                best = (junction, along);
+        }
+
+        return best?.Junction;
     }
 
     public override void RenderWorld(CommandBuffer cmd)

@@ -7,7 +7,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F1 in a game: making up a train. Two panes: the vehicles there are (VehicleLibrary) on the left, the train being made up on the
+/// F2 in a game: making up a train. Two panes: the vehicles there are (VehicleLibrary) on the left, the train being made up on the
 /// right, front first; between them what's done to them: Add puts the vehicle picked on the train's end, Remove takes the car picked
 /// off it, Copy puts another like it behind it, Load loads or empties it, Flip turns it round, Livery paints it the next of its
 /// liveries. Place puts the train on the track at the middle of the view (as the game screen finds it), facing the way the camera
@@ -29,7 +29,7 @@ public sealed class ConsistWindow
 
     public void Update()
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F1, false))
+        if (ImGui.IsKeyPressed(ImGuiKey.F2, false))
             Shown = !Shown;
     }
 
@@ -41,6 +41,11 @@ public sealed class ConsistWindow
         ImGui.SetNextWindowPos((size - new float2(width, height)) * 0.5f, ImGuiCond.Appearing);
         ImGui.SetNextWindowSize(new float2(width, height), ImGuiCond.Appearing);
         var shown = Shown;
+        // (Room round its edges and between its parts, its buttons and rows given space inside them.)
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(20f), S(16f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(12f), S(10f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(12f), S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemInnerSpacing, new float2(S(8f), S(6f)));
         if (ImGui.Begin("Consist", ref shown, ImGuiWindowFlags.NoCollapse))
         {
             var vehicles = VehicleLibrary.All;
@@ -49,11 +54,13 @@ public sealed class ConsistWindow
             var middle = S(120f);
             var gap = ImGui.GetStyle().ItemSpacing.X;
             var pane = (ImGui.GetContentRegionAvail().X - middle - gap * 2f) * 0.5f;
-            var paneHeight = ImGui.GetContentRegionAvail().Y - ImGui.GetFrameHeightWithSpacing() * 2f;
+            var paneHeight = ImGui.GetContentRegionAvail().Y - ImGui.GetFrameHeightWithSpacing() * 2f - ImGui.GetTextLineHeightWithSpacing();
 
             // (The vehicles there are.)
             ImGui.BeginGroup();
             ImGui.TextColored(TextDim.Float4, "Vehicles");
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(10f)));
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(6f)));
             if (ImGui.BeginChild("##vehicles", new float2(pane, paneHeight), ImGuiChildFlags.Borders))
                 for (var k = 0; k < vehicles.Count; k++)
                 {
@@ -65,6 +72,7 @@ public sealed class ConsistWindow
                 }
 
             ImGui.EndChild();
+            ImGui.PopStyleVar(2);
             ImGui.EndGroup();
 
             // (What's done to them.)
@@ -107,6 +115,8 @@ public sealed class ConsistWindow
             ImGui.SameLine();
             ImGui.BeginGroup();
             ImGui.TextColored(TextDim.Float4, "Consist");
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(10f)));
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(6f)));
             if (ImGui.BeginChild("##consist", new float2(pane, paneHeight), ImGuiChildFlags.Borders))
                 for (var k = 0; k < Cars.Count; k++)
                 {
@@ -117,6 +127,7 @@ public sealed class ConsistWindow
                 }
 
             ImGui.EndChild();
+            ImGui.PopStyleVar(2);
             ImGui.EndGroup();
 
             // (The whole train, and putting it on the track.)
@@ -135,6 +146,7 @@ public sealed class ConsistWindow
         }
 
         ImGui.End();
+        ImGui.PopStyleVar(4);
         Shown = shown;
     }
 

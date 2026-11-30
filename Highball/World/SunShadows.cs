@@ -98,8 +98,9 @@ public sealed unsafe class SunShadows : IDisposable
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? Models;
     public Func<int>? ModelsVersion;
 
-    /// The rail vehicles' casters: drawn with what moves, every frame, each part pushing its offset and turn (VehicleMeshes).
-    public Action<CommandBuffer, Func<float3, float, bool>, Action<float3, System.Numerics.Quaternion>>? Vehicles;
+    /// The rail vehicles' casters: drawn with what moves, every frame, each part pushing its offset (and how far it's squashed
+    /// upright, its w) and its turn (VehicleMeshes).
+    public Action<CommandBuffer, Func<float3, float, bool>, Action<float4, System.Numerics.Quaternion>>? Vehicles;
 
     /// The plants' casters: draws them into a cascade (its matrix, and how far out it reaches), with their own pipeline. Drawn with what
     /// moves, every frame, not into the kept layers (they come and go as their cells grow).
@@ -500,7 +501,7 @@ public sealed unsafe class SunShadows : IDisposable
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
             vehicles(cmd, InCascade, (offset, turn) =>
             {
-                var push = new VehiclePush { Light = light, Offset = new float4(offset, 0f), Turn = new float4(turn.X, turn.Y, turn.Z, turn.W) };
+                var push = new VehiclePush { Light = light, Offset = offset, Turn = new float4(turn.X, turn.Y, turn.Z, turn.W) };
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
             });
         }

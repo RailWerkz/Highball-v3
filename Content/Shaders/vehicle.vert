@@ -1,7 +1,8 @@
 #version 450
 
-// Rail vehicles' parts (VehicleMeshes): each part's mesh about its own origin (a car's body, a truck, an axle, a coupler), turned and
-// put where it is this frame. The models' push block (model.frag's), its last vector the part's turn: a unit quaternion.
+// Rail vehicles' parts (VehicleMeshes): each part's mesh about its own origin (a car's body, a truck, an axle, a coupler), squashed
+// upright about it (a truck's springs, pressed by the car's weight), turned and put where it is this frame. The models' push block
+// (model.frag's), its last vector the part's turn: a unit quaternion.
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
@@ -16,7 +17,7 @@ layout(location = 3) flat out vec2 vMaterial;
 layout(push_constant) uniform Push
 {
     mat4 viewProjection; // camera at the origin
-    vec4 offset;         // the part's origin relative to the camera
+    vec4 offset;         // the part's origin relative to the camera; w: how much of its height it keeps (1: all)
     vec4 camera;         // camera position in world metres
     vec4 sun;
     vec4 turn;           // the part's turn (x, y, z, w)
@@ -29,9 +30,9 @@ vec3 turned(vec4 q, vec3 v)
 
 void main()
 {
-    vec3 relative = turned(pc.turn, inPosition) + pc.offset.xyz;
+    vec3 relative = turned(pc.turn, inPosition * vec3(1.0, pc.offset.w, 1.0)) + pc.offset.xyz;
     vRelative = relative;
-    vNormal = turned(pc.turn, inNormal);
+    vNormal = turned(pc.turn, normalize(inNormal * vec3(1.0, 1.0 / pc.offset.w, 1.0)));
     vUv = inUv;
     vMaterial = inMaterial;
     gl_Position = pc.viewProjection * vec4(relative, 1.0);

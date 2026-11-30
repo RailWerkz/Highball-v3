@@ -78,10 +78,18 @@ public sealed class WorldRenderer : IDisposable
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
     private VkPipeline _plants, _impostors;
-    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicles, _terrainWire, _trackWire, _tiesWire;
+    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicles, _outline, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
     public TrackMeshes Track { get; } = new();
+
+    /// The turnouts' moving parts, and the junction whose stand the pointer's over (drawn outlined), if there is one.
+    public SwitchMeshes Switches { get; } = new();
+    public int? HoveredSwitch { get; set; }
+
+    /// The outline's colour (linear) and how far it swells round what it outlines (metres).
+    private static readonly float4 OutlineColour = new(1.0f, 0.36f, 0.01f, 1f);
+    private const float OutlineSwell = 0.025f;
 
     /// The route's lights and poles, drawn with the track; their lamps light what's drawn (LocalLights).
     public ObjectMeshes Objects { get; } = new();
@@ -187,6 +195,14 @@ public sealed class WorldRenderer : IDisposable
             Vertex = trackVert, Fragment = wireFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             Cull = VkCullModeFlags.None, DepthWrite = false, Wireframe = true, DepthBiasConstant = 4f, DepthBiasSlope = 2f,
         });
+        // An outline: what it's round swelled out, its front faces culled, so only its rim shows behind it.
+        using var outlineVert = Shader.Load("outline.vert");
+        using var outlineFrag = Shader.Load("outline.frag");
+        _outline = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = outlineVert, Fragment = outlineFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            Cull = VkCullModeFlags.FrontBit,
+        });
         // The ties: one model drawn for each tie, its place and turn from its instance.
         _ties = Pipelines.Create(new PipelineDesc
         {
@@ -258,6 +274,7 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_plants, default);
         Pipelines.Destroy(_impostors, default);
         Pipelines.Destroy(_tiesWire, default);
+        Pipelines.Destroy(_outline, default);
     }
 
     private TerrainSource? _groundLightSource;
@@ -384,6 +401,20 @@ public sealed class WorldRenderer : IDisposable
 
                 span = GpuTimers.Begin(cmd, "Ballast and rails");
                 Track.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                Switches.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
+                if (HoveredSwitch is { } hovered)
+                {
+                    cmd.BindPipeline(VkPipelineBindPoint.Graphics, _outline);
+                    var rim = push;
+                    rim.TexOrigin = OutlineColour;
+                    Switches.DrawOutline(cmd, hovered, terrain.Source.Origin, camera.X, camera.Y, camera.Z, offset =>
+                    {
+                        rim.Offset = new float4(offset, OutlineSwell);
+                        cmd.PushConstants(_trackLayout, Stages, ByteSize.Zero, rim);
+                    });
+                    cmd.BindPipeline(VkPipelineBindPoint.Graphics, _track);
+                }
+
                 GpuTimers.End(cmd, span);
                 span = GpuTimers.Begin(cmd, "Grade crossings");
                 Crossings.DrawGround(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
@@ -427,7 +458,7 @@ public sealed class WorldRenderer : IDisposable
                 var part = push;
                 Vehicles.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, (offset, turn) =>
                 {
-                    (part.Offset, part.TexOrigin) = (new float4(offset, 0f), new float4(turn.X, turn.Y, turn.Z, turn.W));
+                    (part.Offset, part.TexOrigin) = (offset, new float4(turn.X, turn.Y, turn.Z, turn.W));
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, part);
                 });
                 GpuTimers.End(cmd, span);
@@ -573,6 +604,7 @@ public sealed class WorldRenderer : IDisposable
         _vegetation.Dispose();
         _clouds.Dispose();
         Track.Dispose();
+        Switches.Dispose();
         Objects.Dispose();
         Signals.Dispose();
         Crossings.Dispose();

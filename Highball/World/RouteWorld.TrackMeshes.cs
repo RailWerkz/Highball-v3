@@ -58,9 +58,10 @@ public sealed partial class RouteWorld
     /// The junctions' own track: the turnouts (a turnout, a wye, each end of a crossover) and the diamond groups, each as the tile it's
     /// built in and what to build; and, for the segments their own track lies over, the pieces with it clipped (from each that covers
     /// it: its stretch, its inner rail, its ballast let down, a turnout's reverse route at its straight's height, a diamond's level).
-    private (List<(Tile Tile, TurnoutPlan Plan)> Turnouts, List<(Tile Tile, DiamondPlan Plan)> Diamonds, Dictionary<int, Trackbed.Piece> Clipped) JunctionTrack()
+    private (List<(Tile Tile, TurnoutPlan Plan, SwitchPlan Switch)> Turnouts, List<(Tile Tile, DiamondPlan Plan)> Diamonds, Dictionary<int, Trackbed.Piece> Clipped)
+        JunctionTrack()
     {
-        var turnouts = new List<(Tile, TurnoutPlan)>();
+        var turnouts = new List<(Tile, TurnoutPlan, SwitchPlan)>();
         var covered = new Dictionary<int, Covered>();
         Covered Cover(TrackSegment segment) => covered.TryGetValue(segment.Id, out var c) ? c : covered[segment.Id] = new Covered(segment);
 
@@ -109,7 +110,7 @@ public sealed partial class RouteWorld
             {
                 var way = normalRoute[0].Piece.Part.DirectionAt(0.0);
                 (SegmentProfile, double)[] straight = [.. normalRoute.Select(r => (r.Piece.Profile, r.Piece.Part.Length))];
-                var plain = new TurnoutPlan(junction.Number, endHand == Hand.Right ? 1 : -1, junction.Stand, junction.Controlled, junction.Set,
+                var plain = new TurnoutPlan(junction.Number, endHand == Hand.Right ? 1 : -1, junction.Stand, junction.Controlled,
                     [.. normalRoute.Select(r => r.Piece)], [.. reverseRoute.Select(r => r.Piece)], beside, half);
                 var zone = TurnoutMesh.Zone(plain);
                 var legLength = reverseRoute.Sum(r => r.Piece.Part.Length);
@@ -135,7 +136,8 @@ public sealed partial class RouteWorld
                 {
                     Follows = [.. Cover(r.Segment).Follows.Select(f => r.Turned ? f with { Turned = !f.Turned } : f)],
                 }).ToList();
-                turnouts.Add((junction.Tile, plain with { Reverse = reversePieces }));
+                var plan = plain with { Reverse = reversePieces };
+                turnouts.Add((junction.Tile, plan, new SwitchPlan(junction.Id, k, plan)));
 
                 // (Over the turnout's stretch of each route: its plain ties and inner rail left out, and its ballast as far as the
                 // turnout's bed reaches; a crossover end's ties and bed on to its middle.)
@@ -380,6 +382,7 @@ public sealed partial class RouteWorld
         if (_meshWork is not null || _meshDue.Count == 0)
             return;
         var (turnouts, diamonds, clipped) = JunctionTrack();
+        renderer.Switches.Set(turnouts.Select(t => t.Switch), SetOf);
         // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it; those found
         // before their ground was in, again once more of it is.)
         if (_bridgesGround != source.GroundVersion)

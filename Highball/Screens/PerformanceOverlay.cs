@@ -7,7 +7,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F4 in a game: how it's running, as text down the top right corner: the frame rate (over the last second) and its 1% low (the
+/// F12 in a game: how it's running, as text down the top right corner: the frame rate (over the last second) and its 1% low (the
 /// slowest hundredth of the last thousand frames), the GPU and the API it's driven through, the GPU's memory and the game's, and what a
 /// frame costs the GPU and the CPU. Each figure coloured from green to red by how near it is to holding the game back (the frame
 /// rate against the monitor's refresh, the frame costs against a refresh's time, the memory against how much there is). Read twice a
@@ -32,7 +32,7 @@ public sealed class PerformanceOverlay
     /// Once a frame: F4 shows or hides it; the frame's time kept; twice a second, shown, its figures read.
     public void Update()
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F4, false))
+        if (ImGui.IsKeyPressed(ImGuiKey.F12, false))
             (_shown, _readAt) = (!_shown, 0.0);
         _frames[_at] = ImGui.GetIO().DeltaTime * 1000f;
         _at = (_at + 1) % _frames.Length;

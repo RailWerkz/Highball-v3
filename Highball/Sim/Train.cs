@@ -55,6 +55,10 @@ public sealed class TrainControls
 /// air and curve resistance (Davis's, AREMA's curve allowance); and its brakes (its air brake's cylinder, worked by the brake pipe's
 /// pressure as a reduction travels back from the lead; an engine's independent; its handbrake). What holds it back can stop it but
 /// never drive it back: standing, it moves only once what's pushing it beats all that holds it.
+///
+/// Its cars move as one, but each coupling carries what the cars ahead of it need to move as they do, less what's pushing them on
+/// (CouplerForce): pulling stretches it, pushing bunches it, through its knuckles' play and then its draft gears' (Extension, eased
+/// after the force: what's drawn, the cars put that much further apart; not yet in the physics).
 public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
 {
     public int Id { get; } = id;
@@ -73,17 +77,34 @@ public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
     public double Traction { get; private set; }
     public double Dynamic { get; private set; }
 
-    /// Its length over its couplers, metres.
-    public double Length => Cars.Sum(c => c.Def.Length);
+    /// How far apart two coupled cars' lengths overlap: their knuckles' noses past their pulling faces, each over the other's.
+    public static double Overlap => 2.0 * VehicleLibrary.Coupler.KnuckleNose;
 
-    /// How far back from its path's front a car's middle is.
+    /// Its length, knuckle to knuckle, its couplings closed up.
+    public static double LengthOf(IReadOnlyList<TrainCar> cars) => cars.Sum(c => c.Def.Length) - Overlap * Math.Max(cars.Count - 1, 0);
+
+    /// How far back from its path's front a car's middle is, its couplings closed up.
     public double CentreOf(int index)
     {
         var at = Margin;
         for (var k = 0; k < index; k++)
-            at += Cars[k].Def.Length;
+            at += Cars[k].Def.Length - Overlap;
         return at + Cars[index].Def.Length * 0.5;
     }
+
+    /// What each coupling carries (newtons, + pulling, - pushing; car k to k + 1), and how far it's stretched (metres, + apart, -
+    /// together) as drawn.
+    public double[] CouplerForce { get; } = new double[Math.Max(cars.Count - 1, 0)];
+    public double[] Extension { get; } = new double[Math.Max(cars.Count - 1, 0)];
+
+    /// Each car's own forces this step (newtons, + towards the front): what pushes it, what holds it (a magnitude), and its inertia.
+    private readonly double[] _pushing = new double[cars.Count], _holding = new double[cars.Count], _inertia = new double[cars.Count];
+
+    // --- The couplings: AAR knuckles' play each way from centred, then two friction draft gears in series (v2's). ---
+
+    /// The knuckles' play (metres; an inch in all), the force that takes it up, the draft gears' travel past it and their rate (about
+    /// 600 klbf on each gear at full travel), and how quickly what's drawn follows the force (seconds).
+    private const double FreeSlack = 0.0127, TakeUp = 20000.0, GearTravel = 0.165, GearStiffness = 1.6e7, SlackEase = 0.25;
 
     // --- The air brake (pounds per square inch, gauge). ---
 
@@ -119,15 +140,15 @@ public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
         var (traction, dynamic) = (0.0, 0.0);
         var v = Speed;
         var mph = Math.Abs(v) * MphPerMs;
-        var fromFront = Margin;
         for (var i = 0; i < Cars.Count; i++)
         {
             var car = Cars[i];
             var def = car.Def;
-            var centre = fromFront + def.Length * 0.5;
-            fromFront += def.Length;
+            var centre = CentreOf(i);
             var mass = car.Mass;
-            inertia += mass * (car.IsLocomotive ? 1.15 : 1.05);
+            _inertia[i] = mass * (car.IsLocomotive ? 1.15 : 1.05);
+            inertia += _inertia[i];
+            var (pushing, holding) = (0.0, 0.0);
 
             // (The brake pipe at it follows the lead's as fast as a change travels back; its cylinder fills from the reduction.)
             var lag = 0.3 + centre / PipeSpeed;
@@ -140,12 +161,12 @@ public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
             var wound = car.Handbrake ? 1.0 : 0.0;
             car.HandbrakeTaken += Math.Clamp(wound - car.HandbrakeTaken, -h / HandbrakeSeconds, h / HandbrakeSeconds);
             var fullBrake = BrakeShare * def.MassEmpty * Gravity;
-            passive += fullBrake * (car.Cylinder / ServiceCylinder + car.HandbrakeTaken * HandbrakeShare);
+            holding += fullBrake * (car.Cylinder / ServiceCylinder + car.HandbrakeTaken * HandbrakeShare);
 
             // (Gravity on its grade, and how sharply the track curves under it.)
             var (leg, along) = Path.At(centre);
             var (_, way) = railway.Place(leg, along);
-            active -= mass * Gravity * way.Y;
+            pushing -= mass * Gravity * way.Y;
 
             // (Davis: rolling, journal and air resistance, pounds a ton; the curve's 0.8 lb a ton a degree.)
             var tons = mass / KgPerTon;
@@ -153,30 +174,35 @@ public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
             var (b, area) = car.IsLocomotive ? (0.03, i == 0 ? 0.0024 * 120.0 : 0.0005 * 120.0) : (0.045, 0.0005 * 85.0);
             var poundsPerTon = 1.3 + 29.0 / perAxle + b * mph + area * mph * mph / (perAxle * Math.Max(def.Axles, 1));
             var degrees = 1746.4 * Railway.Curvature(leg);
-            passive += (poundsPerTon + 0.8 * degrees) * tons * NewtonsPerPound;
+            holding += (poundsPerTon + 0.8 * degrees) * tons * NewtonsPerPound;
 
-            if (!car.IsLocomotive)
-                continue;
+            if (car.IsLocomotive)
+            {
 
             // (Traction: the notch's share of its power, built up as its load control lets it; its effort the least of what that power
             // gives at its speed, its rated starting effort and its wheels' grip, which falls with speed (Curtius and Kniffler).)
-            var powering = c.Reverser != 0 && c.Dynamic <= 0.0 && !c.Emergency;
-            var want = powering ? NotchPower[Math.Clamp(c.Notch, 0, TrainControls.Notches)] : 0.0;
-            car.Load += Math.Clamp(want - car.Load, -h / LoadDown, h / LoadUp);
-            var grip = def.Adhesion * mass * Gravity * (0.161 + 7.5 / (Math.Abs(v) * 3.6 + 44.0)) / (0.161 + 7.5 / 44.0);
-            var effort = Math.Min(Math.Min(def.StartingEffort * car.Load, def.Power * car.Load / Math.Max(Math.Abs(v), 0.1)), grip);
-            var pull = effort * c.Reverser * leadFacing;
-            traction += pull;
-            active += pull;
+                var powering = c.Reverser != 0 && c.Dynamic <= 0.0 && !c.Emergency;
+                var want = powering ? NotchPower[Math.Clamp(c.Notch, 0, TrainControls.Notches)] : 0.0;
+                car.Load += Math.Clamp(want - car.Load, -h / LoadDown, h / LoadUp);
+                var grip = def.Adhesion * mass * Gravity * (0.161 + 7.5 / (Math.Abs(v) * 3.6 + 44.0)) / (0.161 + 7.5 / 44.0);
+                var effort = Math.Min(Math.Min(def.StartingEffort * car.Load, def.Power * car.Load / Math.Max(Math.Abs(v), 0.1)), grip);
+                var pull = effort * c.Reverser * leadFacing;
+                traction += pull;
+                pushing += pull;
 
-            // (Dynamic brake: its blowers' grids take what its motors make, rising from standing to full by about 7 mph, held to about
-            // 27 mph, then falling as its power limit takes over.)
-            var dynamicWant = c.Reverser != 0 ? Math.Clamp(c.Dynamic, 0.0, 1.0) : 0.0;
-            car.DynamicLoad += Math.Clamp(dynamicWant - car.DynamicLoad, -h / DynamicUp, h / DynamicUp);
-            var speed = Math.Abs(v);
-            var curve = speed < 3.0 ? speed / 3.0 : speed < 12.0 ? 1.0 : 12.0 / speed;
-            var holding = def.DynamicEffort * car.DynamicLoad * curve;
-            dynamic += holding;
+                // (Dynamic brake: its blowers' grids take what its motors make, rising from standing to full by about 7 mph, held to
+                // about 27 mph, then falling as its power limit takes over.)
+                var dynamicWant = c.Reverser != 0 ? Math.Clamp(c.Dynamic, 0.0, 1.0) : 0.0;
+                car.DynamicLoad += Math.Clamp(dynamicWant - car.DynamicLoad, -h / DynamicUp, h / DynamicUp);
+                var speed = Math.Abs(v);
+                var curve = speed < 3.0 ? speed / 3.0 : speed < 12.0 ? 1.0 : 12.0 / speed;
+                var braking = def.DynamicEffort * car.DynamicLoad * curve;
+                dynamic += braking;
+                holding += braking;
+            }
+
+            (_pushing[i], _holding[i]) = (pushing, holding);
+            active += pushing;
             passive += holding;
         }
 
@@ -198,5 +224,25 @@ public sealed class Train(int id, List<TrainCar> cars, TrackPath path)
         Speed = Math.Abs(moved - next * h) > 1e-9 ? 0.0 : next;
         foreach (var car in Cars)
             car.Rolled += moved;
+        Couplings((Speed - v) / h, v, active, passive, h);
+    }
+
+    /// What each coupling carries, with the train speeding up as it did (acceleration a): the cars ahead of it need their inertia times
+    /// it, less what's pushing them and plus what's holding them (against the way it's moving; standing, against what's pushing it, as
+    /// much of all that holds it as it takes); and how far that stretches or bunches it, eased.
+    private void Couplings(double a, double v, double active, double passive, double h)
+    {
+        var against = Math.Abs(v) > 1e-4 ? Math.Sign(v) : Math.Sign(active);
+        var share = Math.Abs(v) > 1e-4 || passive <= 0.0 ? 1.0 : Math.Min(Math.Abs(active) / passive, 1.0);
+        var ahead = 0.0;
+        var ease = 1.0 - Math.Exp(-h / SlackEase);
+        for (var k = 0; k < CouplerForce.Length; k++)
+        {
+            ahead += _pushing[k] - against * _holding[k] * share - _inertia[k] * a;
+            CouplerForce[k] = ahead;
+            var force = Math.Abs(ahead);
+            var stretch = FreeSlack * Math.Min(force / TakeUp, 1.0) + Math.Min(GearTravel, Math.Max(force - TakeUp, 0.0) / GearStiffness);
+            Extension[k] += (Math.Sign(ahead) * stretch - Extension[k]) * ease;
+        }
     }
 }

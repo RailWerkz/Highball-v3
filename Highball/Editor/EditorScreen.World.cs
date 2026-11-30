@@ -112,7 +112,7 @@ public sealed partial class EditorScreen
 
         // (The track near the camera read in, and what's on screen of it found, before it's drawn or picked.)
         (_world.Renderer!.WireTerrain, _world.Renderer.WireTrack) = (_wireTerrain, _wireTrack);
-        _world.Update(_camera, HeldTiles, HeldRoadTiles);
+        _world.Update(_camera, ImGui.GetIO().DeltaTime, HeldTiles, HeldRoadTiles);
         PruneRoadCaches(terrain.Source);
         CollectVisible(terrain.Source, origin, size);
         TrackInput(over);

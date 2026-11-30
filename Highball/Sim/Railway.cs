@@ -38,6 +38,9 @@ public sealed class Railway(TrackNetwork network)
 
     public int SetOf(TrackJunction junction) => _set.TryGetValue(junction.Id, out var set) ? set : junction.Set;
 
+    /// Which route a turnout's set to, by its junction's id (straight, where it isn't read in).
+    public int SetOf(int junction) => _set.TryGetValue(junction, out var set) ? set : Network.Junctions.TryGetValue(junction, out var j) ? j.Set : 0;
+
     public void Throw(TrackJunction junction, int route) => _set[junction.Id] = route;
 
     /// The leg on from the end of one: none where the track ends (or isn't read in yet).
