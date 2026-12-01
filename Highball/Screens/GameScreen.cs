@@ -171,6 +171,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         // (This player's controls: fresh for each train they put on; sent whenever they're changed.)
         if (driven?.Id != _controlsFor)
             (_controls, _controlsFor) = (new TrainControls(), driven?.Id ?? -1);
+        _overlay.Drive(driven, _controls, _drive, () => link.Send(new HandbrakesCommand(driven!.Id, false)));
         _consist.Draw(size);
         _drive.Draw(size, driven, _controls, on =>
         {

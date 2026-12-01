@@ -9,13 +9,10 @@ public sealed unsafe class RenderTarget : IDisposable
 {
     public const VkFormat DepthFormat = VkFormat.D32SFloat;
 
-    /// Whether what builds the picture from it wants one sample a pixel (FSR, DLSS): set by the world before it's drawn.
-    public static bool OneSample { get; set; }
+    /// The samples a pixel asked for (1, 2, 4 or 8: the Anti-aliasing setting's), set by the world before it's drawn.
+    public static int Wanted { get; set; } = 1;
 
-    /// The samples the setting asks for (1, 2, 4 or 8), drawn as asked with or without temporal anti-aliasing; one under OneSample.
-    public static int Wanted => OneSample ? 1 : RailWerkz.Core.Settings.Settings.Current.Msaa;
-
-    /// Samples per pixel: the setting's (Wanted), or the most under it the GPU can do for both colour and depth.
+    /// Samples per pixel: those asked for (Wanted), or the most under that the GPU can do for both colour and depth.
     public static VkSampleCountFlags Samples
     {
         get

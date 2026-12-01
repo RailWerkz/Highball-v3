@@ -64,6 +64,10 @@ public sealed class WorldRenderer : IDisposable
 
     private const VkShaderStageFlags Stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit;
 
+    /// The bands the ground's drawn in, nearest first (metres off across it, from and short of), each timed on the GPU by its name.
+    private static readonly (float From, float To, string Name)[] GroundBands =
+        [(0f, 100f, "Terrain within 100 m"), (100f, 500f, "Terrain 100 to 500 m"), (500f, float.PositiveInfinity, "Terrain past 500 m")];
+
     private readonly RenderTarget _target = new();
     private readonly VkPipelineLayout _layout;
     private readonly VkPipelineLayout _terrainLayout;
@@ -384,7 +388,7 @@ public sealed class WorldRenderer : IDisposable
         GpuTimers.End(cmd, span);
 
         var (draws, triangles) = (DrawCounts.Draws, DrawCounts.Triangles);
-        _shadows.Plants = (shadowCmd, light, reach) => _vegetation.DrawShadows(shadowCmd, camera, light, reach, _plantShadows, _plantShadowLayout);
+        _shadows.Plants = (shadowCmd, light, reach, cascade) => _vegetation.DrawShadows(shadowCmd, camera, light, reach, cascade, _plantShadows, _plantShadowLayout);
         span = GpuTimers.Begin(cmd, "Shadows");
         _shadows.Models = (shadowCmd, inCascade, push) =>
         {
@@ -399,7 +403,6 @@ public sealed class WorldRenderer : IDisposable
         _shadows.MovingModels = (shadowCmd, inCascade, push) => Crossings.DrawSwinging(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
         _exhaust.Update(Vehicles.Stacks(), Time.RealDelta);
         _shadows.Vehicles = (shadowCmd, inCascade, push) => Vehicles.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
-        _shadows.VehiclesIn = inCascade => Vehicles.AnyIn(terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade);
         var (seen, from, made) = _occlusionFrom;
         _shadows.UseOcclusion(_gtao.Image, seen, new float3((float)(camera.X - from.X), (float)(camera.Y - from.Y), (float)(camera.Z - from.Z)),
             made && Gtao.Enabled);
@@ -438,11 +441,17 @@ public sealed class WorldRenderer : IDisposable
             _cover.Bind(cmd, _terrainLayout);
             _lights.Bind(cmd, _terrainLayout, 4);
             span = GpuTimers.Begin(cmd, "Terrain");
-            terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
+            foreach (var (nearest, farthest, name) in GroundBands)
             {
-                push.Offset = new float4(offset, 0f);
-                cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
-            });
+                var band = GpuTimers.Begin(cmd, name);
+                terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
+                }, nearest, farthest);
+                GpuTimers.End(cmd, band);
+            }
+
             GpuTimers.End(cmd, span);
 
             if (WireTerrain)
@@ -520,6 +529,8 @@ public sealed class WorldRenderer : IDisposable
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
                 push.TexOrigin.W = 0f;
+                GpuTimers.End(cmd, span);
+                span = GpuTimers.Begin(cmd, "Signs and buildings");
                 Signage.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
                 {
                     push.Offset = new float4(offset, 0f);
@@ -530,6 +541,8 @@ public sealed class WorldRenderer : IDisposable
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
+                GpuTimers.End(cmd, span);
+                span = GpuTimers.Begin(cmd, "Trains");
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicleDepth);
                 Sky.Bind(cmd, _vehicleLayout);
                 _shadows.Bind(cmd, _vehicleLayout);

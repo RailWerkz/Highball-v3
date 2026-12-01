@@ -283,7 +283,7 @@ public sealed unsafe class PostProcess : IDisposable
     /// anything's recorded with the camera.
     public void Jitter(Camera camera, int2 size, int2 output)
     {
-        if (Upscaling.Mode == Upscaling.Off)
+        if (!Upscaling.Temporal)
         {
             camera.Jitter = default;
             return;
@@ -362,7 +362,7 @@ public sealed unsafe class PostProcess : IDisposable
             Forward = new float4(camera.Forward, camera.Near),
             Moved = new float4(
                 (float)(camera.X - _previousCamera.X), (float)(camera.Y - _previousCamera.Y), (float)(camera.Z - _previousCamera.Z),
-                Upscaling.Mode != Upscaling.Off && _historyValid ? 1f : 0f),
+                Upscaling.Temporal && _historyValid ? 1f : 0f),
             Sun = new float4(sun, inFront),
             SunUv = new float4(sunUv.X, sunUv.Y, aspect, Time.RealDelta),
             SunColor = new float4(sky.SunColor, rays * SunVeil),

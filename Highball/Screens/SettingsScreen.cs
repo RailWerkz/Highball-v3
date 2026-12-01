@@ -97,21 +97,16 @@ public sealed class SettingsScreen : MenuScreen
             Value = () => World.GroundTextures.SizeName(SolarSizes[SolarIndex(s.SolarTextures)]),
             OnChange = d => s.SolarTextures = SolarSizes[Math.Clamp(SolarIndex(s.SolarTextures) + d, 0, SolarSizes.Length - 1)],
         });
-        // (Anti-aliasing: over frames, by ours, FSR or DLSS (those this GPU runs: World.Upscaling); and multisampled, each pixel's edges
-        // sampled 2, 4 or 8 times (the most the GPU can under it: RenderTarget.Samples; not under FSR or DLSS, which take one).)
+        // (Anti-aliasing: multisampled, each pixel's edges sampled 2, 4 or 8 times (the most the GPU can under it: RenderTarget.Samples),
+        // or over frames, by ours, FSR or DLSS (those this GPU runs: World.Upscaling).)
         Menu.Add(new MenuItem
         {
             Label = "Anti-aliasing",
             Value = () => World.Upscaling.Names[World.Upscaling.Mode],
             OnChange = d => s.AntiAliasing = World.Upscaling.Next(World.Upscaling.Mode, d),
         });
-        Menu.Add(new MenuItem
-        {
-            Label = "MSAA",
-            Value = () => s.Msaa > 1 ? $"{s.Msaa}X" : "OFF",
-            OnChange = d => s.Msaa = MsaaSteps[Math.Clamp(Array.IndexOf(MsaaSteps, s.Msaa) + d, 0, MsaaSteps.Length - 1)],
-        });
-        // (How much smaller than the picture the world's drawn, what Anti-aliasing picked building the rest: WorldRenderer.WorldSize.)
+        // (How much smaller than the picture the world's drawn, what Anti-aliasing picked building the rest, over frames:
+        // WorldRenderer.WorldSize.)
         Menu.Add(new MenuItem
         {
             Label = "Upscaling",
@@ -201,9 +196,6 @@ public sealed class SettingsScreen : MenuScreen
     }
 
     private static int[] Sizes => World.GroundTextures.Sizes;
-
-    /// The samples MSAA steps through (1: off).
-    private static readonly int[] MsaaSteps = [1, 2, 4, 8];
 
 
     private const float MetersPerMile = (float)Units.MetresPerMile;

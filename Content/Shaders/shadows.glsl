@@ -3,14 +3,10 @@
 layout(set = 2, binding = 0) uniform ShadowUniforms
 {
     mat4 cascades[4];
-    mat4 trackCascade; // the thin parts of the track alone, out to trackShadow.y (SunShadows.TrackReach)
     vec4 splits;  // how far each cascade reaches along the view
     vec4 forward; // the view's direction; w: 1 when there are shadows to read
     vec4 texels;  // each cascade's texel, in metres
     vec4 horizon; // xy: the horizon map's middle relative to the camera; z: 1 / its width; w: 1 when there is one
-    vec4 lights;  // the lamps' grid: cells per pixel across and down; slices per log of a distance; w: 1 when there are lamps
-    vec4 weather; // x: how wet; y: how much snow lies
-    vec4 trackShadow; // x: the track cascade's texel, in metres; y: how far it reaches (0: none)
     vec4 clouds;      // the clouds' shadow map (Clouds): xy its middle relative to the camera; z: one over its width; w: 1 when there is one
     mat4 occlusionViewProjection; // the camera as it was when the ambient occlusion was worked out (Gtao: last frame's)
     vec4 occlusion;   // x: 1 when there's ambient occlusion to read; y: how much of it's taken
@@ -63,19 +59,7 @@ float groundShadow(vec3 relative, vec3 n, vec3 sun)
     if (nl <= 0.0)
         return 1.0; // already facing away: no direct light for a shadow to take
 
-    float depth = dot(relative, shadow.forward.xyz);
-
-    // The track's own cascade, for the rails' and ties' shadows out past the second: only the track's thin parts are in it, so
-    // the ballast and ground reading it can't shadow themselves, and it's looked up barely off the surface.
-    float track = 1.0;
-    float trackReach = shadow.trackShadow.y;
-    if (depth < trackReach)
-    {
-        float t = shadowInLayer(4, shadow.trackCascade, relative, n, shadow.trackShadow.x * 0.5);
-        track = mix(t, 1.0, smoothstep(trackReach * 0.85, trackReach, depth));
-    }
-
-    return min(track, cascadeShadow(relative, n, nl, depth));
+    return cascadeShadow(relative, n, nl, dot(relative, shadow.forward.xyz));
 }
 
 float cascadeShadow(vec3 relative, vec3 n, float nl, float depth)

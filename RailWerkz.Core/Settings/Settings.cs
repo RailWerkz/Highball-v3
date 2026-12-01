@@ -114,8 +114,9 @@ public sealed class Settings
     public int GrassDensity { get; set; } = 0;
     /// The sky's clouds, by its preset's id (World.CloudPreset: Clear, FairWeather, Layered, Storm, Cumulus, Stratocumulus, Altocumulus, Nimbostratus, Cumulonimbus, Cirrus).
     public string Clouds { get; set; } = "FairWeather";
-    /// What builds the full-size picture from the jittered frames: 0 nothing (Off), 1 our temporal anti-aliasing (TAA), 2 AMD FSR, 3
-    /// NVIDIA DLSS (the Anti-aliasing setting). A choice the GPU can't run is taken as TAA (World.Upscaling.Mode).
+    /// How the picture's edges are smoothed (the Anti-aliasing setting): 0 not at all (Off); built up over jittered frames by 1 our
+    /// temporal anti-aliasing (TAA), 2 AMD FSR or 3 NVIDIA DLSS; or multisampled, each pixel's edges sampled 4: 2, 5: 4 or 6: 8 times. A
+    /// choice the GPU can't run is taken as TAA (World.Upscaling.Mode).
     public int AntiAliasing { get; set; } = 1;
 
     /// How much smaller than the screen the world is drawn, for the Anti-aliasing setting's choice to build up: 0 Native (all of it:
@@ -130,9 +131,6 @@ public sealed class Settings
 
     /// The curve that fits the picture to the screen, by Tonemapper's id. ACES (Narkowicz's fit) is the one it always had.
     public string Tonemapper { get; set; } = "Aces";
-    /// Samples per pixel in the 3D view: 1 (off), 2, 4 or 8, with or without temporal anti-aliasing (not under FSR or DLSS, which want
-    /// one: RenderTarget.Wanted).
-    public int Msaa { get; set; } = 2;
 
     // Audio
     public float MasterVolume { get; set; } = 0.8f;
@@ -171,18 +169,23 @@ public sealed class Settings
         }
     }
 
-    /// Settings saved before Anti-aliasing and Upscaling took the place of Temporal AA (on or off) and Render resolution (a share of
-    /// the screen): taken across to the nearest of the new ones, once (saving writes the new ones and drops the old).
+    /// Settings saved before Anti-aliasing and Upscaling took the place of Temporal AA (on or off), Render resolution (a share of the
+    /// screen) and MSAA (samples a pixel, on top of either): taken across to the nearest of the new ones, once (saving writes the new
+    /// ones and drops the old). MSAA's kept only where nothing smoothed the picture over frames.
     private static void Carry(string text)
     {
         using var saved = JsonDocument.Parse(text);
         var root = saved.RootElement;
-        if (root.TryGetProperty("AntiAliasing", out _))
-            return;
-        if (root.TryGetProperty("TemporalAA", out var temporal) && temporal.ValueKind == JsonValueKind.False)
-            Current.AntiAliasing = 0;
-        if (root.TryGetProperty("RenderScale", out var scale) && scale.TryGetSingle(out var share))
-            Current.Upscaling = share >= 0.83f ? 0 : share >= 0.62f ? 1 : share >= 0.54f ? 2 : 3;
+        if (!root.TryGetProperty("AntiAliasing", out _))
+        {
+            if (root.TryGetProperty("TemporalAA", out var temporal) && temporal.ValueKind == JsonValueKind.False)
+                Current.AntiAliasing = 0;
+            if (root.TryGetProperty("RenderScale", out var scale) && scale.TryGetSingle(out var share))
+                Current.Upscaling = share >= 0.83f ? 0 : share >= 0.62f ? 1 : share >= 0.54f ? 2 : 3;
+        }
+
+        if (Current.AntiAliasing == 0 && root.TryGetProperty("Msaa", out var msaa) && msaa.TryGetInt32(out var samples) && samples > 1)
+            Current.AntiAliasing = samples >= 8 ? 6 : samples >= 4 ? 5 : 4;
     }
 
     public static void Save()

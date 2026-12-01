@@ -41,7 +41,7 @@ public struct PlantInstance
 /// a tree's octahedral impostor far off, baked when it loads: ImpostorBaker) draw the same instances, each collapsing outside its
 /// distances and dithering into the next across the change (plant_common.glsl). Every frame the cells in view are gathered on the
 /// GPU into one buffer, each level's together, so a level's one draw however many cells there are (Update, before the frame's
-/// drawing; Draw, in it). Lit as the world is (plant.frag, impostor.frag), shadowed by the sun; they cast none yet.
+/// drawing; Draw, in it). Lit as the world is (plant.frag, impostor.frag), shadowed by the sun, and casting shadows into it (DrawShadows).
 public sealed class Vegetation : IDisposable
 {
     private enum Group { Grass, Bush, Tree }
@@ -85,6 +85,13 @@ public sealed class Vegetation : IDisposable
 
     /// How near the camera plants are gathered whether or not they're in view, for the shadows they cast into it (metres).
     private const float ShadowNear = 120f;
+
+    /// The farthest sun shadow cascade each group casts into (SunShadows: 0 the nearest, out to 15 m; 1 out to 60 m): grass only the
+    /// nearest, bushes the near two, trees all of them. Past those a blade's or a sapling's a fraction of a cascade's texel.
+    private static int LastCascadeOf(Group group) => group switch { Group.Grass => 0, Group.Bush => 1, _ => int.MaxValue };
+
+    /// The first cascade trees cast into as their plainest model (texels a fifth of a metre and more: finer than it).
+    private const int CoarseFrom = 2;
 
     /// How much a plant's normals lean up: a grass's nearly all the way (lit as the ground it grows from); its leaves' a third of the
     /// way (their cards face out of the crown, so unleaned its far side and its underside go dark against the sun, where light through
@@ -662,8 +669,16 @@ public sealed class Vegetation : IDisposable
         cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.VertexInputBit, VkDependencyFlags.None, [written], [], []);
     }
 
+    /// What Draw draws in turn, each timed on the GPU by its name: the grasses', bushes' and trees' models, then the trees' impostors.
+    private static readonly (bool Impostor, Group Group, string Name)[] DrawnInTurn =
+    [
+        (false, Group.Grass, "Vegetation grass"), (false, Group.Bush, "Vegetation bushes"), (false, Group.Tree, "Vegetation trees"),
+        (true, Group.Tree, "Vegetation impostors"),
+    ];
+
     /// Draws what Update gathered: every model's level with plants (its layout's set 0 each texture), then every impostor with
-    /// impostors' (set 0 its atlases), bindShared binding the sky, shadows and lamps (sets 1 to 3) for each layout.
+    /// impostors' (set 0 its atlases), bindShared binding the sky, shadows and lamps (sets 1 to 3) for each layout; a group at a time
+    /// (DrawnInTurn).
     public void Draw(CommandBuffer cmd, Camera camera, float4x4 viewProjection, float3 sun, VkPipeline plants, VkPipelineLayout plantLayout, VkPipeline impostors,
         VkPipelineLayout impostorLayout, Action<VkPipelineLayout> bindShared)
     {
@@ -678,19 +693,20 @@ public sealed class Vegetation : IDisposable
             Sun = new float4(sun, 0f),
         };
         var stride = Marshal.SizeOf<PlantInstance>();
-        foreach (var impostor in (ReadOnlySpan<bool>)[false, true])
+        bool? bound = null;
+        foreach (var (impostor, group, name) in DrawnInTurn)
         {
             var (pipeline, layout) = impostor ? (impostors, impostorLayout) : (plants, plantLayout);
-            var bound = false;
+            var span = GpuTimers.Begin(cmd, name);
             foreach (var level in _levels)
             {
-                if (level.Impostor != impostor || level.Count == 0)
+                if (level.Impostor != impostor || All[level.Species].Group != group || level.Count == 0)
                     continue;
-                if (!bound)
+                if (bound != impostor)
                 {
                     cmd.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
                     bindShared(layout);
-                    bound = true;
+                    bound = impostor;
                 }
 
                 level.Texture.Bind(cmd, layout);
@@ -701,13 +717,18 @@ public sealed class Vegetation : IDisposable
                 cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
                 level.Mesh.DrawInstances(cmd, _gathered, (long)level.First * stride, level.Count);
             }
+
+            GpuTimers.End(cmd, span);
         }
     }
 
-    /// Draws what Update gathered into a sun shadow cascade (light: its matrix, for places relative to the camera), with plant.vert and
-    /// shadow_plant.frag: every model's level that begins within the cascade's reach (not impostors: their trees' cards or models
-    /// cast instead, as far as they're drawn).
-    public void DrawShadows(CommandBuffer cmd, Camera camera, float4x4 light, float reach, VkPipeline pipeline, VkPipelineLayout layout)
+    /// Draws what Update gathered into a sun shadow cascade (light: its matrix, for places relative to the camera; reach: how far along
+    /// the view it reaches; cascade: which, 0 the nearest), with plant.vert and shadow_plant.frag: each group into the cascades it shows
+    /// in (LastCascadeOf), every model's level that begins within the cascade's reach (not impostors: their trees' cards or models cast
+    /// instead, as far as they're drawn). From CoarseFrom on, each tree as its plainest model wherever it stands: its full bark and
+    /// leaves left out, the reduced ones that follow them drawn from its foot (every tree cell's gathered into those, its far corner
+    /// always past where they begin).
+    public void DrawShadows(CommandBuffer cmd, Camera camera, float4x4 light, float reach, int cascade, VkPipeline pipeline, VkPipelineLayout layout)
     {
         if (_gathered.IsNull() || _levels.All(l => l.Count == 0))
             return;
@@ -722,10 +743,13 @@ public sealed class Vegetation : IDisposable
         cmd.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
         foreach (var level in _levels)
         {
-            if (level.Impostor || level.Count == 0 || level.From > reach)
+            var group = All[level.Species].Group;
+            var coarse = cascade >= CoarseFrom && group == Group.Tree;
+            if (level.Impostor || level.Count == 0 || level.From > reach || cascade > LastCascadeOf(group) || coarse && level.To <= BarkReduced)
                 continue;
             level.Texture.Bind(cmd, layout);
-            push.Band = new float4(level.From, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, ReachOf(All[level.Species].Group), level.Lean);
+            var from = coarse && level.From == BarkReduced ? 0f : level.From;
+            push.Band = new float4(from, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, ReachOf(group), level.Lean);
             push.Sun = new float4(0f, 1f, 0f, level.OwnCutout ? 1f : 0f);
             cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
             level.Mesh.DrawInstances(cmd, _gathered, (long)level.First * stride, level.Count);

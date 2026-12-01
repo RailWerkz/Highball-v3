@@ -10,7 +10,9 @@ namespace Highball.World;
 
 /// The sun's shadows: four cascades of depth drawn from the sun, each wider and coarser than the last, which shadows.glsl
 /// reads through set 2. Everything is relative to the camera, like the rest of the world. Each cascade is a sphere round its
-/// slice of the view, so its size doesn't change as the camera turns, and it moves in whole texels, so edges don't crawl.
+/// slice of the view, so its size doesn't change as the camera turns, and it moves in whole texels, so edges don't crawl. Each is
+/// drawn in two parts: what stays put into a kept layer of its own (after the four read ones), drawn again only when it has to be;
+/// and each frame that copied into the cascade and what moves drawn over it (PlanNear, PlanFar).
 public sealed unsafe class SunShadows : IDisposable
 {
     public const int Cascades = 4;
@@ -28,12 +30,6 @@ public sealed unsafe class SunShadows : IDisposable
         (Reach[2], Reach[3]) = (MathF.Max(120f, 250f * far / 1500f), far);
     }
 
-    /// The track's own cascade, a fifth layer after the four: only the thin parts of the track (rails, ties, plates, switch
-    /// blades), out to TrackReach, so their shadows on the ballast carry on past the second cascade without the others drawing
-    /// them coarser or blurring everything else. The ballast and ground aren't in it, so nothing reading it shadows itself.
-    public const float TrackReach = 120f;
-    private const int TrackLayer = Cascades;
-
     /// How much of the ambient occlusion the world takes (1 all of it).
     private const float OcclusionStrength = 1f;
 
@@ -47,14 +43,10 @@ public sealed unsafe class SunShadows : IDisposable
         public float4x4 Cascade1;
         public float4x4 Cascade2;
         public float4x4 Cascade3;
-        public float4x4 Track;
         public float4 Splits;
         public float4 Forward; // w: 1 when there are shadows to read
         public float4 Texels;  // each cascade's texel, in metres
         public float4 Horizon; // xy: the horizon map's middle relative to the camera; z: 1 / its width; w: 1 when there is one
-        public float4 Lights;
-        public float4 Weather;
-        public float4 TrackShadow; // x: the track cascade's texel, in metres; y: how far it reaches (0: none)
         public float4 Clouds;      // the clouds' shadow map: xy its middle relative to the camera; z: one over its width; w: 1 when there is one
         public float4x4 OcclusionViewProjection; // the camera as it was when the ambient occlusion was worked out (Gtao)
         public float4 Occlusion;   // x: 1 when there's ambient occlusion to read; y: how much of it's taken
@@ -128,19 +120,18 @@ public sealed unsafe class SunShadows : IDisposable
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? MovingModels;
 
     /// The rail vehicles' casters: drawn with what moves, every frame, each part pushing its offset (and how far it's squashed
-    /// upright, its w) and its turn (VehicleMeshes); and whether any could shade a cascade (a cached one's then drawn every frame while
-    /// one does, not every other: else a moving train's shadow there would only move every other frame, flickering between the two).
+    /// upright, its w) and its turn (VehicleMeshes).
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float4, System.Numerics.Quaternion>>? Vehicles;
-    public Func<Func<float3, float, bool>, bool>? VehiclesIn;
 
-    /// The plants' casters: draws them into a cascade (its matrix, and how far out it reaches), with their own pipeline. Drawn with what
-    /// moves, every frame, not into the kept layers (they come and go as their cells grow).
-    public Action<CommandBuffer, float4x4, float>? Plants;
+    /// The plants' casters: draws them into a cascade (its matrix, how far along the view it reaches, and which it is: what casts into
+    /// each is theirs to say), with their own pipeline. Into the near cascades with what moves, every frame (they sway, and come and go
+    /// as their cells grow); into the far ones' kept layers, with what stays put (drawn again every other frame).
+    public Action<CommandBuffer, float4x4, float, int>? Plants;
     private readonly VkPipeline _models, _vehicles;
 
     private static VkDescriptorSetLayout _setLayout;
 
-    private ShadowMap _map = new(Quality.ShadowSize, Cascades + 1 + StillSlots);
+    private ShadowMap _map = new(Quality.ShadowSize, Cascades * 2);
     private Texture2D? _horizon0;
     private Texture2D? _horizon1;
     private readonly BufferEx _uniforms;
@@ -153,22 +144,21 @@ public sealed unsafe class SunShadows : IDisposable
     private readonly VkPipeline _terrain;
     private readonly float4x4[] _matrices = new float4x4[Cascades];
 
-    /// The cascades from this one on are cached: drawn every other frame (taking turns), and in between read as they were
-    /// drawn, through their matrix moved to where the camera's gone. Far off, nothing moves enough in a frame to show it,
-    /// and they're half the casters. The near ones, what's seen up close, are drawn every frame.
+    /// The cascades from this one on are far: their kept layers (their plants in them) drawn again every other frame (taking turns),
+    /// and in between read as they were drawn, through their matrix moved to where the camera's gone. Far off, nothing moves enough in
+    /// a frame to show it, and they're half the casters. What moves (trains, crossing arms) is drawn over each every frame.
     private const int CachedFrom = 2;
 
     /// How far a cached cascade's centre may lag where it would be drawn now, as a share of its radius, before it's drawn
     /// again whatever the turn. Cached cascades are drawn this much wider, so the view they're read for stays inside them.
     private const float CacheDrift = 0.05f;
 
-    /// What each cascade was last drawn with: its centre in the world, its radius, the sun, the shadow map it went into
-    /// (and whether casters were drawn at all): a cached one is redrawn when any of these no longer holds.
+    /// What each far cascade's kept layer was last drawn with: its centre in the world, its radius, the sun, the shadow map it went
+    /// into (none: drawn again next), its texel: it's drawn again when any of these no longer holds.
     private readonly (double X, double Y, double Z)[] _drawnCentre = new (double, double, double)[Cascades];
     private readonly float[] _drawnRadius = new float[Cascades];
     private readonly float3[] _drawnSun = new float3[Cascades];
     private readonly ShadowMap?[] _drawnInto = new ShadowMap?[Cascades];
-    private readonly bool[] _drawnActive = new bool[Cascades];
     private readonly float[] _drawnTexel = new float[Cascades];
     private long _frame;
 
@@ -292,7 +282,7 @@ public sealed unsafe class SunShadows : IDisposable
         if (_map.Size != Quality.ShadowSize)
         {
             var old = _map;
-            _map = new ShadowMap(Quality.ShadowSize, Cascades + 1 + StillSlots);
+            _map = new ShadowMap(Quality.ShadowSize, Cascades * 2);
             Gpu.Defer(old.Dispose);
             MakeSet(_horizon0!, _horizon1!);
         }
@@ -318,70 +308,32 @@ public sealed unsafe class SunShadows : IDisposable
         _draws.Clear();
         for (var c = 0; c < Cascades; c++)
         {
-            var cascade = c;
             var far = Reach[c];
             var (centre, radius) = Slice(camera, aspect, near, far);
             near = far;
-            var cached = c >= CachedFrom;
-            if (!cached && active)
+            if (active)
             {
-                var (matrix, splitTexel, draw) = PlanSplit(camera, c, c, centre, radius, far, right, up, sun, terrain);
-                (_matrices[c], texels[c]) = (matrix, splitTexel);
+                (_matrices[c], texels[c], var draw) = c < CachedFrom
+                    ? PlanNear(camera, c, centre, radius, far, right, up, sun, terrain)
+                    : PlanFar(camera, c, centre, radius, far, right, up, sun, terrain);
                 _draws.Add(draw);
-                _drawnInto[c] = null;
                 continue;
             }
 
-            if (cached)
-                radius *= 1f + CacheDrift;
+            // (No shadows: the cascade left empty, and its kept layer drawn again once there are.)
             var texel = radius * 2f / _map.Size;
-
-            // In whole texels of the world, not of the camera, so the map's grid stays put as the camera moves.
             centre += right * Snap(centre, right, camera, texel) + up * Snap(centre, up, camera, texel);
-
-            if (cached && !Redraw(c, camera, centre, radius, sun, active) && VehiclesIn?.Invoke(Within(centre, radius, right, up, sun)) != true)
-            {
-                // As it was drawn: the same place in the world, relative to where the camera is now.
-                var (x, y, z) = _drawnCentre[c];
-                var then = new float3((float)(x - camera.X), (float)(y - camera.Y), (float)(z - camera.Z));
-                _matrices[c] = Matrix(then, right, up, sun, _drawnRadius[c]);
-                texels[c] = _drawnTexel[c];
-                continue;
-            }
-
-            texels[c] = texel;
-            var light = _matrices[c] = Matrix(centre, right, up, sun, radius);
-            _drawnCentre[c] = (camera.X + centre.X, camera.Y + centre.Y, camera.Z + centre.Z);
-            _drawnRadius[c] = radius;
-            _drawnSun[c] = sun;
-            _drawnInto[c] = _map;
-            _drawnActive[c] = active;
-            _drawnTexel[c] = texel;
-
-            var low = LowestGround(terrain, camera, centre, radius);
+            (_matrices[c], texels[c]) = (Matrix(centre, right, up, sun, radius), texel);
+            if (c < CachedFrom)
+                _still[c].Map = null;
+            else
+                _drawnInto[c] = null;
+            var layer = c;
             _draws.Add(cmd =>
             {
-                _map.BeginLayer(cmd, cascade);
-                if (active)
-                    DrawCasters(cmd, camera, centre, right, up, sun, radius, far, terrain, light);
+                _map.BeginLayer(cmd, layer);
                 _map.EndLayer(cmd);
             });
-        }
-
-        // The track's cascade: the view out to TrackReach, with the thin parts of the track alone.
-        {
-            var (centre, radius) = Slice(camera, aspect, camera.Near, TrackReach);
-            {
-                var texel = radius * 2f / _map.Size;
-                centre += right * Snap(centre, right, camera, texel) + up * Snap(centre, up, camera, texel);
-                uniforms.Track = Matrix(centre, right, up, sun, radius);
-                uniforms.TrackShadow = new float4(texel, 0f, 0f, 0f);
-                _draws.Add(cmd =>
-                {
-                    _map.BeginLayer(cmd, TrackLayer);
-                    _map.EndLayer(cmd);
-                });
-            }
         }
 
         _map.BeginFrame(cmd);
@@ -401,49 +353,11 @@ public sealed unsafe class SunShadows : IDisposable
         cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [barrier], [], []);
     }
 
-    /// The lowest ground under a cascade's sphere (relative to the camera's height), less ReceiverMargin: nothing it shades lies
-    /// lower. Measured at every sample of the ground's grid under it, where that's
-    /// at most ReceiverSamples across; the ground's bilinear between its samples, so its lowest is at one of them. Wider, from the
-    /// tiles' own ranges, which can only be lower. Without terrain, negative infinity (casters reach as far as ShadowSlack says).
-    private static float LowestGround(Terrain? terrain, Camera camera, float3 centre, float radius)
+    /// Whether a far cascade's kept layer has to be drawn this frame: on its turn, or whenever what it holds no longer fits (the sun's
+    /// moved, the view's left the room it was drawn with, the map's new, shadows came back).
+    private bool Redraw(int c, Camera camera, float3 centre, float radius, float3 sun)
     {
-        if (terrain is null)
-            return float.NegativeInfinity;
-        var source = terrain.Source;
-        var spacing = source.Spacing;
-        var (x, z) = (camera.X + centre.X, camera.Z + centre.Z);
-        var across = (int)Math.Ceiling(2.0 * radius / spacing) + 2;
-        if (across <= ReceiverSamples)
-        {
-            var (sx, sz) = ((int)Math.Floor((x - radius) / spacing), (int)Math.Floor((z - radius) / spacing));
-            var lowest = float.MaxValue;
-            for (var j = 0; j < across; j++)
-            {
-                for (var i = 0; i < across; i++)
-                {
-                    var (px, pz) = ((sx + i) * (double)spacing, (sz + j) * (double)spacing);
-                    lowest = MathF.Min(lowest, source.HeightAt(px, pz));
-                }
-            }
-
-            return (float)(lowest - camera.Y) - ReceiverMargin;
-        }
-
-        var gx0 = (int)Math.Floor((x - radius) / spacing);
-        var gz0 = (int)Math.Floor((z - radius) / spacing);
-        var gx1 = (int)Math.Ceiling((x + radius) / spacing) + 1;
-        var gz1 = (int)Math.Ceiling((z + radius) / spacing) + 1;
-        var (min, max) = source.HeightRange(gx0, gz0, gx1, gz1);
-        if (min >= max && min == 0f)
-            return float.NegativeInfinity; // no tiles there: no knowing
-        return (float)(min - camera.Y) - ReceiverMargin;
-    }
-
-    /// Whether a cached cascade has to be drawn this frame: on its turn, or whenever what it holds no longer fits (the sun's
-    /// moved, the view's left the room it was drawn with, the map's new, shadows came or went).
-    private bool Redraw(int c, Camera camera, float3 centre, float radius, float3 sun, bool active)
-    {
-        if (_drawnInto[c] != _map || _drawnActive[c] != active || MathEx.Dot(_drawnSun[c], sun) < 0.99999f)
+        if (_drawnInto[c] != _map || MathEx.Dot(_drawnSun[c], sun) < 0.99999f)
             return true;
         var (x, y, z) = _drawnCentre[c];
         var (dx, dy, dz) = (camera.X + centre.X - x, camera.Y + centre.Y - y, camera.Z + centre.Z - z);
@@ -496,79 +410,73 @@ public sealed unsafe class SunShadows : IDisposable
         return new float4x4(m);
     }
 
-    /// How far below a caster's foot its shadow is followed (ground lower than it: a cutting, a bank), and the tallest anything
-    /// but the ground stands (a yard mast): a caster's sphere may be as wide as a patch of trees, but its shadow only reaches as
-    /// far as its height throws it. (The terrain's own shadows aren't culled this way: a ridge can shade a valley kilometres off.)
-    private const float ShadowSlack = 20f;
-
-    /// How far under the lowest ground sampled anything a cascade shades might still lie: between samples, the detail the track's
-    /// cells carve (a ditch) and what's drawn just over the ground's own surface.
-    private const float ReceiverMargin = 3f;
-
-    /// The most samples across a cascade the lowest ground is measured from; wider ones take the tiles' own ranges.
-    private const int ReceiverSamples = 33;
-
-    private void DrawCasters(CommandBuffer cmd, Camera camera, float3 centre, float3 right, float3 up, float3 sun, float radius, float seenTo, Terrain? terrain,
-        float4x4 light, CasterSet set = CasterSet.All)
+    /// Draws casters into a cascade's layer (kept: its kept layer), those of them asked for, each kind timed on the GPU under the
+    /// layer's name ("Shadow 0", "Shadow 0 kept") and the kind's.
+    private void DrawCasters(CommandBuffer cmd, Camera camera, int cascade, bool kept, float3 centre, float3 right, float3 up, float3 sun, float radius,
+        float seenTo, Terrain? terrain, float4x4 light, Casters casters)
     {
         // Could something this size at this place shade anything in the cascade? Anywhere towards the sun can.
         var InCascade = Within(centre, radius, right, up, sun);
+        var timed = kept ? $"Shadow {cascade} kept" : $"Shadow {cascade}";
 
-        // (The ground and the signals cast shadows yet: the track, the other models and plants come back with them.)
-        if (terrain is not null && set != CasterSet.Moving)
+        if (terrain is not null && casters.HasFlag(Casters.Ground))
         {
+            var span = GpuTimers.Begin(cmd, $"{timed} ground");
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
             terrain.DrawCasters(cmd, camera.X, camera.Y, camera.Z, InCascade, offset =>
             {
                 var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
             });
+            GpuTimers.End(cmd, span);
         }
 
-        if (Plants is { } plants && set != CasterSet.Still)
-            plants(cmd, light, seenTo);
-
-        if (Models is { } models && set != CasterSet.Moving)
+        if (Plants is { } plants && casters.HasFlag(Casters.Plants))
         {
-            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
-            models(cmd, InCascade, offset =>
+            var span = GpuTimers.Begin(cmd, $"{timed} plants");
+            plants(cmd, light, seenTo, cascade);
+            GpuTimers.End(cmd, span);
+        }
+
+        if ((casters & (Casters.Models | Casters.MovingModels)) != 0)
+        {
+            var span = GpuTimers.Begin(cmd, $"{timed} models");
+            foreach (var (draw, kind) in new[] { (Models, Casters.Models), (MovingModels, Casters.MovingModels) })
             {
-                var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
-                cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
-            });
+                if (draw is null || !casters.HasFlag(kind))
+                    continue;
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
+                draw(cmd, InCascade, offset =>
+                {
+                    var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
+                    cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+                });
+            }
+
+            GpuTimers.End(cmd, span);
         }
 
-        if (MovingModels is { } moving && set != CasterSet.Still)
+        if (Vehicles is { } vehicles && casters.HasFlag(Casters.Trains))
         {
-            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
-            moving(cmd, InCascade, offset =>
-            {
-                var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
-                cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
-            });
-        }
-
-        if (Vehicles is { } vehicles && set != CasterSet.Still)
-        {
+            var span = GpuTimers.Begin(cmd, $"{timed} trains");
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
             vehicles(cmd, InCascade, (offset, turn) =>
             {
                 var push = new VehiclePush { Light = light, Offset = offset, Turn = new float4(turn.X, turn.Y, turn.Z, turn.W) };
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
             });
+            GpuTimers.End(cmd, span);
         }
     }
 
-    /// Which casters a draw takes: everything; only what stands still (the ground, the track, standing stock and objects), into a
-    /// cascade's cached layer; or only what moves (plants in the wind, rolling stock, switch blades, crossing arms), over a copy of it.
-    private enum CasterSet { All, Still, Moving }
+    /// The kinds of casters a draw takes: the ground, the models that stand still (signals and their bridges, signs, buildings, the
+    /// crossings' still parts), plants, the models that move (crossing arms), trains.
+    [Flags]
+    private enum Casters { Ground = 1, Models = 2, Plants = 4, MovingModels = 8, Trains = 16 }
 
-
-    /// The near cascades and the track's are drawn in two parts. What stands still goes into a layer of its own (after the five
-    /// read ones), drawn StillMargin wider than the view needs, and kept while the view stays inside it, the sun doesn't move and
-    /// what stands still there doesn't change; each frame it's copied into the cascade and what moves is drawn over it. Standing
-    /// still (or riding slowly), most frames draw just what moves.
-    private const int StillSlots = 3;
+    /// A near cascade's kept layer holds the ground and the models that stand still, drawn StillMargin wider than the view needs, and
+    /// is kept while the view stays inside it, the sun doesn't move and what stands still there doesn't change; plants, crossing arms
+    /// and trains are drawn over its copy every frame. Standing still (or riding slowly), most frames draw just those.
     private const float StillMargin = 0.12f;
 
     private sealed class StillCache
@@ -576,13 +484,12 @@ public sealed unsafe class SunShadows : IDisposable
         public (double X, double Y, double Z) Centre;
         public float Radius;
         public float Texel;
-        public float Low;
         public float3 Sun;
         public ShadowMap? Map;
         public int Signature;
     }
 
-    private readonly StillCache[] _still = [new(), new(), new()];
+    private readonly StillCache[] _still = [new(), new()];
 
     /// What stands still in a cascade's sphere (relative to the camera), as one number (see StillCache).
     private static int StillSignature(Camera camera, float3 centre, float radius, float3 right, float3 up, float3 sun, Terrain? terrain)
@@ -596,12 +503,12 @@ public sealed unsafe class SunShadows : IDisposable
         return terrain?.CasterSignature(camera.X, camera.Y, camera.Z, InCascade) ?? 0;
     }
 
-    /// Plans a near cascade (or the track's) in its two parts (StillCache): returns the matrix and texel it's read with, and what
-    /// draws it (the still layer if that's due, then the copy and what moves).
-    private (float4x4 Matrix, float Texel, Action<CommandBuffer> Draw) PlanSplit(Camera camera, int slot, int layer, float3 centre, float radius, float seenTo,
+    /// Plans a near cascade in its two parts (StillCache): returns the matrix and texel it's read with, and what draws it (its kept
+    /// layer if that's due, then the copy and what moves over it).
+    private (float4x4 Matrix, float Texel, Action<CommandBuffer> Draw) PlanNear(Camera camera, int c, float3 centre, float radius, float seenTo,
         float3 right, float3 up, float3 sun, Terrain? terrain)
     {
-        var cache = _still[slot];
+        var cache = _still[c];
         var fits = false;
         var drawn = default(float3);
         if (cache.Map == _map && MathEx.Dot(cache.Sun, sun) >= 0.99999f)
@@ -620,31 +527,70 @@ public sealed unsafe class SunShadows : IDisposable
             drawn = centre + right * Snap(centre, right, camera, texel) + up * Snap(centre, up, camera, texel);
             var stillCentre = drawn;
             var stillLight = Matrix(drawn, right, up, sun, wide);
-            var stillLow = LowestGround(terrain, camera, drawn, wide);
             still = cmd =>
             {
-                _map.BeginLayer(cmd, Cascades + 1 + slot);
-                DrawCasters(cmd, camera, stillCentre, right, up, sun, wide, seenTo, terrain, stillLight, CasterSet.Still);
+                _map.BeginLayer(cmd, Cascades + c);
+                DrawCasters(cmd, camera, c, true, stillCentre, right, up, sun, wide, seenTo, terrain, stillLight, Casters.Ground | Casters.Models);
                 _map.EndLayer(cmd);
             };
 
             cache.Centre = (camera.X + drawn.X, camera.Y + drawn.Y, camera.Z + drawn.Z);
             cache.Radius = wide;
             cache.Texel = texel;
-            cache.Low = stillLow;
             cache.Sun = sun;
             cache.Map = _map;
             cache.Signature = HashCode.Combine(StillSignature(camera, drawn, wide, right, up, sun, terrain), ModelsVersion?.Invoke() ?? 0);
         }
 
-        var (at, size, low) = (drawn, cache.Radius, cache.Low);
+        var (at, size) = (drawn, cache.Radius);
         var matrix = Matrix(at, right, up, sun, size);
         return (matrix, cache.Texel, cmd =>
         {
             still?.Invoke(cmd);
-            _map.CopyLayer(cmd, Cascades + 1 + slot, layer);
-            _map.BeginLayer(cmd, layer, keep: true);
-            DrawCasters(cmd, camera, at, right, up, sun, size, seenTo, null, matrix, CasterSet.Moving);
+            _map.CopyLayer(cmd, Cascades + c, c);
+            _map.BeginLayer(cmd, c, keep: true);
+            DrawCasters(cmd, camera, c, false, at, right, up, sun, size, seenTo, null, matrix, Casters.Plants | Casters.MovingModels | Casters.Trains);
+            _map.EndLayer(cmd);
+        });
+    }
+
+    /// Plans a far cascade in its two parts: its kept layer (the ground, the models that stand still and the plants) drawn again when
+    /// Redraw says, CacheDrift wider than the view needs, else read where it was drawn; each frame copied into the cascade, crossing
+    /// arms and trains drawn over it. Returns the matrix and texel it's read with, and what draws it.
+    private (float4x4 Matrix, float Texel, Action<CommandBuffer> Draw) PlanFar(Camera camera, int c, float3 centre, float radius, float seenTo,
+        float3 right, float3 up, float3 sun, Terrain? terrain)
+    {
+        radius *= 1f + CacheDrift;
+        var texel = radius * 2f / _map.Size;
+        // (In whole texels of the world, not of the camera, so the map's grid stays put as the camera moves.)
+        centre += right * Snap(centre, right, camera, texel) + up * Snap(centre, up, camera, texel);
+        Action<CommandBuffer>? kept = null;
+        if (Redraw(c, camera, centre, radius, sun))
+        {
+            (_drawnCentre[c], _drawnRadius[c], _drawnSun[c], _drawnInto[c], _drawnTexel[c]) =
+                ((camera.X + centre.X, camera.Y + centre.Y, camera.Z + centre.Z), radius, sun, _map, texel);
+            var (keptCentre, keptRadius) = (centre, radius);
+            var keptLight = Matrix(centre, right, up, sun, radius);
+            kept = cmd =>
+            {
+                _map.BeginLayer(cmd, Cascades + c);
+                DrawCasters(cmd, camera, c, true, keptCentre, right, up, sun, keptRadius, seenTo, terrain, keptLight,
+                    Casters.Ground | Casters.Models | Casters.Plants);
+                _map.EndLayer(cmd);
+            };
+        }
+
+        // (As it was drawn: the same place in the world, relative to where the camera is now.)
+        var (x, y, z) = _drawnCentre[c];
+        var at = new float3((float)(x - camera.X), (float)(y - camera.Y), (float)(z - camera.Z));
+        var size = _drawnRadius[c];
+        var matrix = Matrix(at, right, up, sun, size);
+        return (matrix, _drawnTexel[c], cmd =>
+        {
+            kept?.Invoke(cmd);
+            _map.CopyLayer(cmd, Cascades + c, c);
+            _map.BeginLayer(cmd, c, keep: true);
+            DrawCasters(cmd, camera, c, false, at, right, up, sun, size, seenTo, null, matrix, Casters.MovingModels | Casters.Trains);
             _map.EndLayer(cmd);
         });
     }

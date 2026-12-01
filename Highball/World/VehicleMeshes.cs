@@ -479,15 +479,6 @@ public sealed class VehicleMeshes : IDisposable
     /// A stack's key: its vehicle's times this, plus its place among the vehicle's stacks.
     private const long StacksPerVehicle = 8;
 
-    /// Whether any's near enough to draw, and where test says (a shadow's cascade: SunShadows.VehiclesIn).
-    public bool AnyIn(Tile origin, double cx, double cy, double cz, Func<float3, float, bool> test) => _poses.Any(pose =>
-    {
-        if (_waiting.Contains(pose.Key / TrainPoses.KeysPerTrain))
-            return false;
-        var centre = new float3((float)(pose.Body.At.X - origin.I * Tiles.Size - cx), (float)(pose.Body.At.Y - cy), (float)(pose.Body.At.Z + origin.J * Tiles.Size - cz));
-        return MathF.Sqrt(centre.X * centre.X + centre.Z * centre.Z) <= DrawReach && test(centre + new float3(0f, 2f, 0f), 18f);
-    });
-
     /// Draws them into the sun's shadows, those that could shade the cascade (with their casters' pipeline bound): their glass too, as
     /// a cab's windows and the dark cab behind them stop most of the sun (left out, the sun shone through a hollow cab wherever its
     /// windows lined up with it, patches of light on the ground in its shadow at some angles and not others).

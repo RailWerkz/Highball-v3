@@ -584,12 +584,16 @@ public sealed class Terrain : IDisposable
     /// How many patches were chosen to draw this frame.
     public int PatchesDrawn => _drawList.Count;
 
-    public void Draw(CommandBuffer cmd, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    /// Those whose middle is from metres off across the ground and short of to (the ground drawn in bands, the nearest first, so what's
+    /// nearer hides what's behind it before that's shaded).
+    public void Draw(CommandBuffer cmd, double cx, double cy, double cz, ViewCone view, Action<float3> push, float from = 0f, float to = float.PositiveInfinity)
     {
         foreach (var (patch, indices, count) in _drawList)
         {
             var offset = new float3((float)(patch.Origin.X - cx), (float)-cy, (float)(patch.Origin.Z - cz));
-            if (!view.Sees(offset + patch.Centre, patch.Radius + 2f))
+            var middle = offset + patch.Centre;
+            var away = MathF.Sqrt(middle.X * middle.X + middle.Z * middle.Z);
+            if (away < from || away >= to || !view.Sees(middle, patch.Radius + 2f))
                 continue;
 
             push(offset);

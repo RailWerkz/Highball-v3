@@ -157,18 +157,24 @@ public sealed partial class EditorScreen
                 (s.SmokeQuality, _settingsChanged) = (k, true);
         }
 
-        // (What builds the picture over frames, of those this GPU runs (World.Upscaling), and how much smaller the world's drawn for it.)
+        // (How the edges are smoothed, of the choices this GPU runs (World.Upscaling), and how much smaller the world's drawn for what
+        // builds it over frames.)
         ImGui.TextColored(TextDim.Float4, "Anti-aliasing");
-        string[] modes = ["Off", "TAA", "FSR", "DLSS"];
-        var offered = Enumerable.Range(0, modes.Length).Where(World.Upscaling.Offered).ToArray();
-        var modeCell = new float2((width - S(8f) * (offered.Length - 1)) / offered.Length, 0f);
-        for (var k = 0; k < offered.Length; k++)
+        // (Two rows: none and multisampled, then over frames.)
+        string[] modes = ["Off", "TAA", "FSR", "DLSS", "MSAA 2x", "MSAA 4x", "MSAA 8x"];
+        int[][] rows = [[World.Upscaling.Off, World.Upscaling.Msaa2, World.Upscaling.Msaa4, World.Upscaling.Msaa8], [World.Upscaling.Taa, World.Upscaling.Fsr, World.Upscaling.Dlss]];
+        foreach (var row in rows)
         {
-            if (k > 0)
-                ImGui.SameLine();
-            var mode = offered[k];
-            if (Segment($"{modes[mode]}##settingsaa", World.Upscaling.Mode == mode, modeCell, Accent) && World.Upscaling.Mode != mode)
-                (s.AntiAliasing, _settingsChanged) = (mode, true);
+            var offered = row.Where(World.Upscaling.Offered).ToArray();
+            var modeCell = new float2((width - S(8f) * (offered.Length - 1)) / offered.Length, 0f);
+            for (var k = 0; k < offered.Length; k++)
+            {
+                if (k > 0)
+                    ImGui.SameLine();
+                var mode = offered[k];
+                if (Segment($"{modes[mode]}##settingsaa", World.Upscaling.Mode == mode, modeCell, Accent) && World.Upscaling.Mode != mode)
+                    (s.AntiAliasing, _settingsChanged) = (mode, true);
+            }
         }
 
         ImGui.TextColored(TextDim.Float4, "Upscaling");
