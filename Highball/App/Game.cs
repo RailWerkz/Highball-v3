@@ -75,6 +75,7 @@ public sealed class Game : IDisposable
         for (var i = 0; i < count; i++)
             extensions.Add(System.Runtime.InteropServices.Marshal.PtrToStringUTF8((nint)names[i])!);
 
+        FrameGeneration.Setting = Settings.Current.FrameGenerator; // (it says whose swapchain the GPU makes)
         Gpu.Init(extensions, instance =>
         {
             var result = Glfw.CreateWindowSurface(instance, _window, out var surface);
@@ -367,10 +368,12 @@ public sealed class Game : IDisposable
             ImGui.Render();
             Keyboard.EndFrame();
 
-            // (Frames generated between those drawn only where the world fills the screen; VSync off while they are, as DLSS Frame
-            // Generation needs: it paces what it presents itself.)
-            Streamline.Generating = top?.GeneratesFrames == true && Settings.Current.FrameGeneration && Streamline.FrameGenerationReady;
-            Gpu.VSync = VSyncWanted && !Streamline.Generating;
+            // (Frames generated between those drawn only where the world fills the screen, by whichever the setting picks (the GPU
+            // switching to its swapchain as the frame begins); VSync off while they are, as DLSS Frame Generation needs: it paces what it
+            // presents itself.)
+            FrameGeneration.Setting = Settings.Current.FrameGenerator;
+            FrameGeneration.Generating = top?.GeneratesFrames == true && FrameGeneration.Mode != FrameGeneration.Off;
+            Gpu.VSync = VSyncWanted && !FrameGeneration.Generating;
             var cpu = _frameClock.Elapsed.TotalMilliseconds;
             if (Gpu.BeginFrame(size))
             {
@@ -378,7 +381,7 @@ public sealed class Game : IDisposable
                 var span = GpuTimers.Begin(Gpu.Cmd, FrameSpan);
                 top?.RenderWorld(Gpu.Cmd);
                 var clear = new float4(Style.Background.R, Style.Background.G, Style.Background.B, 1f);
-                if (Streamline.Generating && Gpu.Hudless is { } hudless)
+                if (FrameGeneration.Generating && Gpu.Hudless is { } hudless)
                 {
                     // (The world as it's put on screen without the interface, for frame generation to tell the interface apart.)
                     var picture = GpuTimers.Begin(Gpu.Cmd, "Picture for frame generation");
@@ -386,10 +389,11 @@ public sealed class Game : IDisposable
                     top!.CompositeWorld(Gpu.Cmd);
                     Gpu.EndHudlessPass();
                     GpuTimers.End(Gpu.Cmd, picture);
-                    Streamline.Tag(Gpu.Cmd.Handle.VkHandle, (hudless, Streamline.Hudless));
+                    if (Streamline.Generating)
+                        Streamline.Tag(Gpu.Cmd.Handle.VkHandle, (hudless, Streamline.Hudless));
                 }
 
-                Streamline.SetFrameGeneration(Streamline.Generating);
+                FrameGeneration.BeforePresent();
                 Gpu.BeginPresentPass(clear);
                 top?.CompositeWorld(Gpu.Cmd);
                 var ui = GpuTimers.Begin(Gpu.Cmd, "Interface");

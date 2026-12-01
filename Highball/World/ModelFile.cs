@@ -87,12 +87,14 @@ public static class ModelFile
 
     /// The file's nodes of the names given (at any depth), as ReadGroups has its groups (each its meshes about its node's place, turned
     /// as everything above it has it), and where each node's place is in the whole model: a kit of parts that move (a vehicle's body,
-    /// its trucks, their axles).
-    public static Dictionary<string, List<(Shape Shape, Look Look)>> ReadNodes(string path, Func<string, bool> wanted, Dictionary<string, float3> origins) =>
-        Groups(path, name => wanted(name) ? name : null, null, origins);
+    /// its trucks, their axles). A wanted node under another that apart says is a part of its own (a loco's wheelset under its truck:
+    /// left out of the truck's meshes, a group of its own); any other under one (a lamp's, a stack's) only its place, drawn with it.
+    public static Dictionary<string, List<(Shape Shape, Look Look)>> ReadNodes(string path, Func<string, bool> wanted, Dictionary<string, float3> origins,
+        Func<string, bool>? apart = null) =>
+        Groups(path, name => wanted(name) ? name : null, null, origins, apart);
 
     private static Dictionary<string, List<(Shape Shape, Look Look)>> Groups(string path, Func<string, string?> groupOf,
-        Dictionary<string, (float2 Min, float2 Max)>? faces, Dictionary<string, float3>? origins)
+        Dictionary<string, (float2 Min, float2 Max)>? faces, Dictionary<string, float3>? origins, Func<string, bool>? apart = null)
     {
         var bytes = File.ReadAllBytes(path);
         if (bytes.Length < 20 || BitConverter.ToUInt32(bytes, 0) != 0x46546C67)
@@ -119,10 +121,14 @@ public static class ModelFile
         }
 
         var groups = new Dictionary<string, List<(Shape, Look)>>(StringComparer.OrdinalIgnoreCase);
+        string NameOf(int index) => nodes[index].TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+        bool Apart(int index) => apart is not null && NameOf(index) is var name && groupOf(name) is not null && apart(name);
 
-        // (A group's meshes gathered, each where it is under the group's node.)
+        // (A group's meshes gathered, each where it is under the group's node: those parts apart left out.)
         void Gather(int index, Matrix4x4 transform, Dictionary<int, (List<float3>, List<float3>, List<float2>, List<uint>)> byMaterial, List<float2>? face)
         {
+            if (Apart(index))
+                return;
             var node = nodes[index];
             var world = LocalOf(node) * transform;
             Meshes(node, world, byMaterial, face);
@@ -173,6 +179,12 @@ public static class ModelFile
         // under a group is drawn with it).)
         void Places(int index, Matrix4x4 above)
         {
+            if (Apart(index))
+            {
+                Find(index, above);
+                return;
+            }
+
             var node = nodes[index];
             var name = node.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
             var world = LocalOf(node) * above;

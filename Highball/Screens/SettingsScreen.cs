@@ -112,15 +112,16 @@ public sealed class SettingsScreen : MenuScreen
             Label = "Upscaling",
             Value = () => World.AntiAliasing.Steps[World.AntiAliasing.Step],
             OnChange = d => s.Upscaling = Math.Clamp(World.AntiAliasing.Step + d, 0, World.AntiAliasing.Steps.Length - 1),
-            SeparatorAfter = !RailWerkz.Vulkan.Streamline.FrameGenerationReady,
+            SeparatorAfter = !RailWerkz.Vulkan.FrameGeneration.Any,
         });
-        // (A frame made between each two drawn, in a game, where the GPU runs DLSS Frame Generation; VSync's off while it runs.)
-        if (RailWerkz.Vulkan.Streamline.FrameGenerationReady)
+        // (A frame made between each two drawn, in a game, by DLSS Frame Generation or FSR frame generation (those this GPU runs);
+        // VSync's off while it runs.)
+        if (RailWerkz.Vulkan.FrameGeneration.Any)
             Menu.Add(new MenuItem
             {
                 Label = "Frame generation",
-                Value = () => s.FrameGeneration ? "ON" : "OFF",
-                OnChange = _ => s.FrameGeneration = !s.FrameGeneration,
+                Value = () => RailWerkz.Vulkan.FrameGeneration.Names[RailWerkz.Vulkan.FrameGeneration.Running(s.FrameGenerator)],
+                OnChange = d => s.FrameGenerator = RailWerkz.Vulkan.FrameGeneration.Next(RailWerkz.Vulkan.FrameGeneration.Running(s.FrameGenerator), d),
                 SeparatorAfter = true,
             });
 

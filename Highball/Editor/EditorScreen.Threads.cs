@@ -8,7 +8,8 @@ namespace Highball.Editor;
 
 /// View > Threads: the Thread Profiler. Every worker (World.Workers: the main thread, each tile streamer's thread, each kind of job on
 /// the thread pool) as a row: its name, its priority, whether it's running or idle, how long it worked in the last frame and the most it
-/// has in a frame; the main thread's steps (World.MainSteps) under Main, indented, each its share of its time. Its menu: View (whether
+/// has in a frame; the main thread's steps (World.MainSteps) under Main, indented, each its share of its time (a step's parts further
+/// in, each its share of the step's). Its menu: View (whether
 /// idle workers are shown) and Reset (the most forgotten); the background workers' time last frame, all told, on the right.
 public sealed partial class EditorScreen
 {
@@ -61,11 +62,14 @@ public sealed partial class EditorScreen
                     continue;
                 ImGui.TableNextRow();
                 ImGui.TableNextColumn();
-                if (worker.IsStep)
-                    ImGui.Indent(S(14f));
+                var indent = 0f;
+                for (var step = worker.IsStep ? worker : null; step is not null; step = step.Within)
+                    indent += S(14f);
+                if (indent > 0f)
+                    ImGui.Indent(indent);
                 ImGui.TextColored(worker.IsStep ? TextDim.Float4 : Text.Float4, worker.Name);
-                if (worker.IsStep)
-                    ImGui.Unindent(S(14f));
+                if (indent > 0f)
+                    ImGui.Unindent(indent);
                 ImGui.TableNextColumn();
                 ImGui.TextColored(TextDim.Float4, worker.Priority);
                 ImGui.TableNextColumn();

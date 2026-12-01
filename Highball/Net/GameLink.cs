@@ -38,7 +38,8 @@ public sealed class LocalLink(Simulation simulation) : GameLink
 /// Hosting: the host's own commands carried out at once, as a lone player's are; players joining (on Protocol.DefaultPort or another)
 /// welcomed once they say they speak this protocol, told the route (its name and fingerprint, once it's worked out) and the trains on
 /// it; their commands carried out as theirs (Simulation.Apply), and their trains taken off when they leave; trains put on and taken off
-/// told to them all; and a snapshot sent to them all every Simulation.SnapshotEvery.
+/// told to them all; a snapshot sent to them all every Simulation.SnapshotEvery (its standing trains in every Protocol.QuietEvery'th);
+/// and their pings sent straight back.
 public sealed class HostLink : GameLink
 {
     private readonly Simulation _simulation;
@@ -49,7 +50,7 @@ public sealed class HostLink : GameLink
     private readonly HashSet<PeerId> _waiting = [];
     private readonly List<Session.Event> _events = [];
     private readonly MessageWriter _writer = new();
-    private int _nextPlayer = 1;
+    private int _nextPlayer = 1, _snapshots;
     private double _sinceSnapshot;
     private string? _status;
 
@@ -109,8 +110,9 @@ public sealed class HostLink : GameLink
         if (_sinceSnapshot >= Simulation.SnapshotEvery)
         {
             _sinceSnapshot %= Simulation.SnapshotEvery;
+            var every = _snapshots++ % Protocol.QuietEvery == 0;
             if (_players.Count > 0)
-                Broadcast(w => Protocol.WriteSnapshot(w, _simulation), Delivery.Latest);
+                Broadcast(w => Protocol.WriteSnapshot(w, _simulation, every), Delivery.Latest);
         }
     }
 
@@ -133,6 +135,9 @@ public sealed class HostLink : GameLink
                 if (Protocol.ReadCommand(ref r) is { } command && _simulation.Apply(command, player) is { } why)
                     _session.Send(peer, _writer.Begin(Message.Refused).Str(why).Bytes, Delivery.Reliable);
                 break;
+            case Message.Ping when _players.ContainsKey(peer):
+                _session.Send(peer, data, Delivery.Latest);
+                break;
         }
     }
 
@@ -153,10 +158,17 @@ public sealed class HostLink : GameLink
 }
 
 /// Joined to a host: it's asked in (Hello), and once it's welcomed, the route it names is checked (this player has it, and its
-/// fingerprint's the host's) before the game's opened on it (Ready: Route); then commands are sent to the host, and the trains it puts
-/// on and takes off and its snapshots are taken into the simulation it's given (Attach: a remote one).
+/// fingerprint's the host's) before the game's opened on it (Ready: Route); then commands are sent to the host (a train's controls and
+/// handbrakes put into this player's own copy at once too, so driving answers without waiting for the host), and the trains it puts on
+/// and takes off and its snapshots are taken into the simulation it's given (Attach: a remote one), each snapshot as old as half the time
+/// a ping takes there and back (pinged every PingEvery).
 public sealed class ClientLink : GameLink
 {
+    /// How often the host's pinged, seconds; how much of each new ping's time is taken into what's known of it.
+    private const double PingEvery = 1.0, PingTaken = 0.2;
+
+    private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+    private double _sincePing = PingEvery, _roundTrip = -1.0;
     private readonly Session _session = new();
     private readonly List<Session.Event> _events = [];
     private readonly MessageWriter _writer = new();
@@ -198,6 +210,8 @@ public sealed class ClientLink : GameLink
 
     public override string? Send(Command command)
     {
+        if (command is ControlsCommand or HandbrakesCommand)
+            _simulation?.Apply(command, _player);
         Protocol.Write(_writer, command);
         _session.SendToHost(_writer.Bytes, Delivery.Reliable);
         return null;
@@ -222,6 +236,13 @@ public sealed class ClientLink : GameLink
                     Take(data);
                     break;
             }
+
+        _sincePing += seconds;
+        if (_player >= 0 && _sincePing >= PingEvery)
+        {
+            _sincePing = 0.0;
+            _session.SendToHost(_writer.Begin(Message.Ping).F64(_clock.Elapsed.TotalSeconds).Bytes, Delivery.Latest);
+        }
 
         // (The route the host named checked against this player's own, once its fingerprint's worked out.)
         if (_checking is { IsCompleted: true } checking && _fingerprint is { } theirs)
@@ -271,7 +292,11 @@ public sealed class ClientLink : GameLink
                     _simulation.Remove(train);
                 break;
             case Message.Snapshot when _simulation is { } simulation:
-                Protocol.ReadSnapshot(ref r, simulation, _pending);
+                Protocol.ReadSnapshot(ref r, simulation, _pending, _player, Math.Max(_roundTrip, 0.0) * 0.5);
+                break;
+            case Message.Ping:
+                var took = _clock.Elapsed.TotalSeconds - r.F64();
+                _roundTrip = _roundTrip < 0.0 ? took : _roundTrip + (took - _roundTrip) * PingTaken;
                 break;
         }
     }

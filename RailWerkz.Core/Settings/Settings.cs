@@ -27,6 +27,25 @@ public sealed class LampSetting
     public float Aim { get; set; }
 }
 
+/// A locomotive's lamp's light (Settings.LocoLamps): its colour temperature (kelvin), its light a metre off (as LampSetting.Power), how
+/// far it reaches (metres), its beam's fade and edge (degrees off its middle), and how far its beam's tipped down (degrees).
+public sealed class LocoLamp
+{
+    public float Kelvin { get; set; }
+    public float Power { get; set; }
+    public float Range { get; set; }
+    public float Inner { get; set; }
+    public float Outer { get; set; }
+    public float Down { get; set; }
+}
+
+/// A kind of locomotive's lamps (Settings.LocoLamps): its headlights', and its ditch lights'.
+public sealed class LocoLamps
+{
+    public LocoLamp Headlight { get; set; } = new() { Kelvin = 4300f, Power = 12000f, Range = 450f, Inner = 3f, Outer = 10f, Down = 2f };
+    public LocoLamp Ditch { get; set; } = new() { Kelvin = 4300f, Power = 4000f, Range = 160f, Inner = 6f, Outer = 18f, Down = 3.4f };
+}
+
 public sealed class Settings
 {
     // Display
@@ -77,6 +96,10 @@ public sealed class Settings
         ["light_yard_mast"] = new LampSetting { Kelvin = 2900f, Power = 900f, Range = 70f, Inner = 37f, Outer = 62f, PoleSide = 50f },
     };
 
+    /// Each kind of locomotive's lamps (by its vehicle's id), as set in a game (LocoLightsWindow); a kind not here lit as LocoLamps is
+    /// at first.
+    public Dictionary<string, LocoLamps> LocoLamps { get; set; } = [];
+
     /// What the sky's built from that these change, to tell when it's to be built again.
     public int SkyLightingKey() => HashCode.Combine(StarBrightness, Moonlight, LampSwitchDegrees);
     /// Open up as the light falls, the way an eye or a camera does.
@@ -123,9 +146,10 @@ public sealed class Settings
     /// DLAA, FSR's native AA), 1 Quality (two thirds), 2 Balanced, 3 Performance (half) (the Upscaling setting). Taken only where it's built up over frames (TAA, FSR, DLSS).
     public int Upscaling { get; set; }
 
-    /// Whether a frame's made between each two drawn, in a game (NVIDIA DLSS Frame Generation, where the GPU runs it; VSync off while it
-    /// does).
-    public bool FrameGeneration { get; set; }
+    /// Whether a frame's made between each two drawn, in a game, and by what: 0 Off, 1 NVIDIA DLSS Frame Generation, 2 AMD FSR frame
+    /// generation (the Frame generation setting; VSync off while it runs). A choice the GPU can't run is taken as the other, where that
+    /// one runs (RailWerkz.Vulkan.FrameGeneration.Mode).
+    public int FrameGenerator { get; set; }
 
     public bool Bloom { get; set; } = true;
     public bool GodRays { get; set; } = true;
@@ -190,6 +214,11 @@ public sealed class Settings
 
         if (Current.AntiAliasing == 0 && root.TryGetProperty("Msaa", out var msaa) && msaa.TryGetInt32(out var samples) && samples > 1)
             Current.AntiAliasing = samples >= 8 ? 6 : samples >= 4 ? 5 : 4;
+
+        // (Frame generation saved as on or off, from before FSR's was offered beside DLSS's: on taken as DLSS's.)
+        if (!root.TryGetProperty("FrameGenerator", out _) && root.TryGetProperty("FrameGeneration", out var generation)
+            && generation.ValueKind == JsonValueKind.True)
+            Current.FrameGenerator = 1;
     }
 
     public static void Save()

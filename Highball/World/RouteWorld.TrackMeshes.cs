@@ -379,6 +379,7 @@ public sealed partial class RouteWorld
             return;
         if (_meshWork is { IsCompleted: true } work)
         {
+            using var timed = MainSteps.TrackMeshesTakingIn.Begin();
             _meshWork = null;
             if (work.IsCompletedSuccessfully)
                 foreach (var (tile, built) in work.Result)
@@ -434,6 +435,7 @@ public sealed partial class RouteWorld
             return;
         // (The junctions two tiles round those due worked out: whole for the segments a tile round them, and for the junctions a tile
         // round them, whose points and stands are replaced; those of junctions taken away let go.)
+        var junctions = MainSteps.Junctions.Begin();
         var (turnouts, diamonds, clipped) = JunctionTrack(Round(_meshDue, 2));
         var redone = Round(_meshDue, 1);
         foreach (var key in _switchPlans.Keys.Where(k => !Track.Junctions.TryGetValue(k.Junction, out var j) || redone.Contains(j.Tile)).ToList())
@@ -442,6 +444,7 @@ public sealed partial class RouteWorld
             if (redone.Contains(tile))
                 _switchPlans[(plan.Junction, plan.End)] = plan;
         renderer.Switches.Set(_switchPlans.Values, SetOf);
+        junctions.Dispose();
         // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it; those found
         // before their ground was in, again once more of it is.)
         if (_bridgesGround != source.GroundVersion)
@@ -451,8 +454,10 @@ public sealed partial class RouteWorld
                 TrackbedDue(ready);
         }
 
-        foreach (var tile in _meshDue)
-            renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute());
+        using (MainSteps.Bridges.Begin())
+            foreach (var tile in _meshDue)
+                renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute());
+        using var copying = MainSteps.TrackMeshesGettingReady.Begin();
         var batch = _meshDue.Select(tile => (Tile: tile,
             Pieces: segments.TryGetValue(tile, out var set) ? set.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : PieceOf(s)).ToList() : [],
             Turnouts: turnouts.Where(t => t.Tile == tile).Select(t => t.Plan).ToList(),

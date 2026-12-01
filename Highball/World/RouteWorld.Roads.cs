@@ -248,7 +248,8 @@ public sealed partial class RouteWorld
     {
         if (Renderer is not { } renderer)
             return;
-        Relay(source);
+        using (MainSteps.CrossingsLayingOut.Begin())
+            Relay(source);
         if (_crossingTilesDue.Count > 0)
         {
             TrackbedDue(_crossingTilesDue);
@@ -259,6 +260,7 @@ public sealed partial class RouteWorld
         _crossingRoadWatch.Clear();
         if (_crossingTilesToDraw.Count == 0)
             return;
+        using var building = MainSteps.CrossingsBuilding.Begin();
         var only = new HashSet<Tile>(_crossingTilesToDraw);
         _crossingTilesToDraw.Clear();
         var layouts = only.SelectMany(t => _crossingsIn.TryGetValue(t, out var filed) ? filed : []).Select(id => _crossingLayouts.GetValueOrDefault(id))

@@ -22,6 +22,9 @@ public sealed class TrainCar(VehicleDef def)
     public double BrakePipe { get; internal set; } = Train.PipeCharged;
     public double Cylinder { get; internal set; }
     public double HandbrakeTaken { get; internal set; }
+
+    /// How much of its power its traction's built up to (-1 to 1, + pulling towards the train's front: its load control takes it off
+    /// through nought before it builds the other way), and its dynamic brake's (0 to 1).
     public double Load { get; internal set; }
     public double DynamicLoad { get; internal set; }
 
@@ -50,22 +53,32 @@ public sealed class TrainControls
     public bool Ditch { get; set; }
 
     public const int Notches = 8;
+
+    /// Every control set as another's are.
+    public void Set(TrainControls c) =>
+        (Reverser, Notch, Dynamic, Automatic, Emergency, Independent, Front, Rear, Ditch) =
+        (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Front, c.Rear, c.Ditch);
 }
+
+/// A train as a host's snapshot has it (Net.Protocol), for a joined player's copy to take in (Train.Take): the track it covers, how far
+/// its front's gone, its controls, each car's handbrake, speed, engine's loads (traction, signed, and dynamic), brake pipe and cylinder
+/// and how far its handbrake's taken up, and each coupling's stretch.
+public sealed record TrainState(TrackPath Path, double Odometer, TrainControls Controls, bool[] Handbrakes, double[] Velocity, double[] Extension,
+    (double Load, double DynamicLoad, double BrakePipe, double Cylinder, double HandbrakeTaken)[] Cars);
 
 /// How a headlight's switched.
 public enum Headlight { Off, Dim, Bright }
 
-/// A train on the track: its cars, front to rear, coupled solid, on the track it covers (TrackPath: its own length and Margin more at
-/// each end, so it can be drawn up to a step behind or ahead of where it is), moving as one at its speed along
-/// the rails (+ towards its front). Each step the forces on each car are added up where that car is: its engines' traction (as much as
-/// their power and their wheels' grip give, built up as their load control lets it) or dynamic brake; gravity on its grade; its rolling,
-/// air and curve resistance (Davis's, AREMA's curve allowance); and its brakes (its air brake's cylinder, worked by the brake pipe's
-/// pressure as a reduction travels back from the lead; an engine's independent; its handbrake). What holds it back can stop it but
-/// never drive it back: standing, it moves only once what's pushing it beats all that holds it.
-///
-/// Its cars move as one, but each coupling carries what the cars ahead of it need to move as they do, less what's pushing them on
-/// (CouplerForce): pulling stretches it, pushing bunches it, through its knuckles' play and then its draft gears' (Extension, eased
-/// after the force: what's drawn, the cars put that much further apart; not yet in the physics).
+/// A train on the track: its cars, front to rear, each moving at its own speed along the rails (+ towards its front), joined by couplings
+/// that stretch and bunch (Extension: each car that much further back than closed up), on the track it covers (TrackPath: from its
+/// front car's knuckle to its rear car's, Margin more at each end, so it can be drawn up to a step behind or ahead of where it is; its
+/// rear let out or drawn in as its couplings stretch or bunch). Each step the forces on each car are added up where that car is: its
+/// engines' traction (as much as their power and their wheels' grip give, built up as their load control lets it) or dynamic brake;
+/// gravity on its grade; its rolling, air and curve resistance (Davis's, AREMA's curve allowance); and its brakes (its air brake's
+/// cylinder, worked by the brake pipe's pressure as a reduction travels back from the lead; an engine's independent; its handbrake).
+/// Then, in steps short enough for the stiffest coupling (Substeps), each coupling's force from how far it's stretched and how fast
+/// (Coupler), and each car moved by all of it: what holds it back can stop it but never drive it back (standing, it moves only once
+/// what's pushing it beats all that holds it). So slack runs in and out car by car, as v2's did.
 public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path)
 {
     public int Id { get; } = id;
@@ -77,10 +90,24 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     public TrackPath Path { get; internal set; } = path;
     public TrainControls Controls { get; } = new();
 
-    /// Metres a second along the rails, + towards its front; how far it went in its last step (a joined player's: since the last
-    /// snapshot).
-    public double Speed { get; internal set; }
+    /// Its front car's speed (metres a second along the rails, + towards its front); how far its front went in its last step (a joined
+    /// player's: since the last snapshot).
+    public double Speed => Velocity.Length > 0 ? Velocity[0] : 0.0;
     public double LastMoved { get; internal set; }
+
+    /// How far its front's gone along the rails since it was put on the track (metres, + towards its front): where a joined player's
+    /// copy and the host's are told apart.
+    public double Odometer { get; internal set; }
+
+    /// How much further back than where it is it's drawn (metres along the rails): what a host's snapshot moved a joined player's copy
+    /// by, let go of over CorrectionEase so the correction isn't seen as a jump.
+    public double Correction { get; internal set; }
+
+    /// How long a correction takes to be let go of, seconds.
+    private const double CorrectionEase = 0.3;
+
+    /// Each car's speed (metres a second, + towards the train's front).
+    public double[] Velocity { get; } = new double[cars.Count];
 
     /// Which way its lead engine faces (+1 the train's front's way, -1 turned round): the way its reverser's Forward drives it.
     public int LeadFacing => Cars.FirstOrDefault(car => car.IsLocomotive)?.Facing ?? 1;
@@ -107,19 +134,32 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         return at + Cars[index].Def.Length * 0.5;
     }
 
-    /// What each coupling carries (newtons, + pulling, - pushing; car k to k + 1), and how far it's stretched (metres, + apart, -
-    /// together) as drawn.
-    public double[] CouplerForce { get; } = new double[Math.Max(cars.Count - 1, 0)];
+    /// How far each coupling's stretched from centred (metres, + apart, - together; car k to k + 1), and how far it was at the start of
+    /// the last step (it's drawn between the two, as the train is).
     public double[] Extension { get; } = new double[Math.Max(cars.Count - 1, 0)];
+    public double[] ExtensionBefore { get; } = new double[Math.Max(cars.Count - 1, 0)];
 
-    /// Each car's own forces this step (newtons, + towards the front): what pushes it, what holds it (a magnitude), and its inertia.
+    /// Each car's own forces this step (newtons, + towards the front): what pushes it, what holds it (a magnitude), and its inertia (its
+    /// mass, and its wheels' and motors' turning); and each coupling's pull this substep.
     private readonly double[] _pushing = new double[cars.Count], _holding = new double[cars.Count], _inertia = new double[cars.Count];
+    private readonly double[] _pull = new double[Math.Max(cars.Count - 1, 0)];
 
-    // --- The couplings: AAR knuckles' play each way from centred, then two friction draft gears in series (v2's). ---
+    // --- The couplings: AAR knuckles' play each way from centred, then two friction draft gears in series, then solid (v2's). ---
 
-    /// The knuckles' play (metres; an inch in all), the force that takes it up, the draft gears' travel past it and their rate (about
-    /// 600 klbf on each gear at full travel), and how quickly what's drawn follows the force (seconds).
-    private const double FreeSlack = 0.0127, TakeUp = 20000.0, GearTravel = 0.165, GearStiffness = 1.6e7, SlackEase = 0.25;
+    /// The knuckles' play (metres; an inch in all); the draft gears' travel past it and their rate (about 600 klbf on each at full
+    /// travel); the rate once they're solid; how much of their force friction lets them give back as they ease off (where a run-in's
+    /// energy goes); their damping, and solid's; and how fast a coupling has to be easing off for its friction to let go wholly
+    /// (metres a second: eased over, so it doesn't chatter).
+    private const double FreeSlack = 0.0127, GearTravel = 0.165, GearStiffness = 1.6e7, SolidStiffness = 1.5e8, Unloading = 0.45;
+    private const double Damping = 6e5, SolidDamping = 2.5e6, LetGo = 0.02;
+
+    /// How far through a substep the stiffest coupling's swing may go at most (radians; well inside what the stepping keeps steady), and
+    /// how many substeps a step has at least.
+    private const double MostSwing = 0.12;
+    private const int FewestSubsteps = 10;
+
+    /// Below this a car's standing (metres a second).
+    private const double Still = 1e-4;
 
     // --- The air brake (pounds per square inch, gauge). ---
 
@@ -151,19 +191,21 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         var c = Controls;
         var leadFacing = LeadFacing;
         var pipeTarget = c.Emergency ? 0.0 : PipeCharged - Math.Clamp(c.Automatic, 0.0, 1.0) * FullService;
-        var (active, passive, inertia) = (0.0, 0.0, 0.0);
         var (traction, dynamic) = (0.0, 0.0);
-        var v = Speed;
-        var mph = Math.Abs(v) * MphPerMs;
+        Array.Copy(Extension, ExtensionBefore, Extension.Length);
+        var slack = 0.0;
         for (var i = 0; i < Cars.Count; i++)
         {
             var car = Cars[i];
             var def = car.Def;
-            var centre = CentreOf(i);
+            var centre = CentreOf(i) + slack;
+            if (i < Extension.Length)
+                slack += Extension[i];
             var mass = car.Mass;
             _inertia[i] = mass * (car.IsLocomotive ? 1.15 : 1.05);
-            inertia += _inertia[i];
             var (pushing, holding) = (0.0, 0.0);
+            var v = Velocity[i];
+            var mph = Math.Abs(v) * MphPerMs;
 
             // (The brake pipe at it follows the lead's as fast as a change travels back; its cylinder fills from the reduction.)
             var lag = 0.3 + centre / PipeSpeed;
@@ -193,15 +235,15 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 
             if (car.IsLocomotive)
             {
-
-            // (Traction: the notch's share of its power, built up as its load control lets it; its effort the least of what that power
-            // gives at its speed, its rated starting effort and its wheels' grip, which falls with speed (Curtius and Kniffler).)
+                // (Traction: the notch's share of its power, the way the reverser sets it, built up as its load control lets it (the
+                // reverser thrown over, taken off through nought first); its effort the least of what that power gives at its speed,
+                // its rated starting effort and its wheels' grip, which falls with speed (Curtius and Kniffler).)
                 var powering = c.Reverser != 0 && c.Dynamic <= 0.0 && !c.Emergency;
-                var want = powering ? NotchPower[Math.Clamp(c.Notch, 0, TrainControls.Notches)] : 0.0;
-                car.Load += Math.Clamp(want - car.Load, -h / LoadDown, h / LoadUp);
+                var want = powering ? NotchPower[Math.Clamp(c.Notch, 0, TrainControls.Notches)] * c.Reverser * leadFacing : 0.0;
+                car.Load = Loaded(car.Load, want, h);
                 var grip = def.Adhesion * mass * Gravity * (0.161 + 7.5 / (Math.Abs(v) * 3.6 + 44.0)) / (0.161 + 7.5 / 44.0);
-                var effort = Math.Min(Math.Min(def.StartingEffort * car.Load, def.Power * car.Load / Math.Max(Math.Abs(v), 0.1)), grip);
-                var pull = effort * c.Reverser * leadFacing;
+                var load = Math.Abs(car.Load);
+                var pull = Math.Sign(car.Load) * Math.Min(Math.Min(def.StartingEffort * load, def.Power * load / Math.Max(Math.Abs(v), 0.1)), grip);
                 traction += pull;
                 pushing += pull;
 
@@ -217,47 +259,125 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             }
 
             (_pushing[i], _holding[i]) = (pushing, holding);
-            active += pushing;
-            passive += holding;
         }
 
         (Traction, Dynamic) = (traction, dynamic);
 
-        // (Standing, it moves only once what's pushing it beats all that holds it; moving, what holds it can stop it but not reverse it.)
-        double next;
-        if (Math.Abs(v) < 1e-4)
-            next = Math.Abs(active) <= passive ? 0.0 : (active - Math.Sign(active) * passive) / inertia * h;
-        else
+        // (Each substep: every coupling's pull from how it's stretched now; every car's new speed from all that's on it; then every
+        // coupling stretched by how its two cars moved (semi-implicit Euler).)
+        var substeps = Substeps(h);
+        var hs = h / substeps;
+        var front = 0.0;
+        for (var s = 0; s < substeps; s++)
         {
-            next = v + (active - Math.Sign(v) * passive) / inertia * h;
-            if (Math.Sign(next) != Math.Sign(v))
-                next = 0.0;
+            for (var k = 0; k < _pull.Length; k++)
+                _pull[k] = Coupler(Extension[k], Velocity[k] - Velocity[k + 1]);
+            for (var i = 0; i < Velocity.Length; i++)
+            {
+                var active = _pushing[i] + (i > 0 ? _pull[i - 1] : 0.0) - (i < _pull.Length ? _pull[i] : 0.0);
+                var (v, passive) = (Velocity[i], _holding[i]);
+                double next;
+                if (Math.Abs(v) < Still)
+                    next = Math.Abs(active) <= passive ? 0.0 : v + (active - Math.Sign(active) * passive) / _inertia[i] * hs;
+                else
+                {
+                    next = v + (active - Math.Sign(v) * passive) / _inertia[i] * hs;
+                    if (Math.Sign(next) != Math.Sign(v))
+                        next = 0.0;
+                }
+
+                Velocity[i] = next;
+                Cars[i].Rolled += next * hs;
+            }
+
+            for (var k = 0; k < Extension.Length; k++)
+                Extension[k] += (Velocity[k] - Velocity[k + 1]) * hs;
+            front += Velocity[0] * hs;
         }
 
-        var moved = Path.Move(next * h);
-        LastMoved = moved;
-        Speed = Math.Abs(moved - next * h) > 1e-9 ? 0.0 : next;
-        foreach (var car in Cars)
-            car.Rolled += moved;
-        Couplings((Speed - v) / h, v, active, passive, h);
+        // (Its front moved as its front car went, and its rear let out or drawn in to its cars' length as its couplings now have it. At
+        // the end of the track, what's going on into it stopped there.)
+        var moved = Path.Move(front);
+        if (Math.Abs(moved - front) > 1e-9)
+            Stop(Math.Sign(front));
+        var pushed = Path.Fit(LengthOf(Cars) + 2.0 * Margin + Extension.Sum());
+        if (pushed > 0.0)
+            Stop(-1);
+        LastMoved = moved + pushed;
+        Odometer += LastMoved;
+        Correction *= Math.Exp(-h / CorrectionEase);
     }
 
-    /// What each coupling carries, with the train speeding up as it did (acceleration a): the cars ahead of it need their inertia times
-    /// it, less what's pushing them and plus what's holding them (against the way it's moving; standing, against what's pushing it, as
-    /// much of all that holds it as it takes); and how far that stretches or bunches it, eased.
-    private void Couplings(double a, double v, double active, double passive, double h)
+    /// A host's state taken into a joined player's copy, as it was age seconds ago (half the time a message takes there and back), and
+    /// run on to now: its path, each car's speed and each coupling's stretch, its engines' loads, its brakes (and its controls, but
+    /// those of the player driving it, whose own go into it as they're set). Where that moves it, it's drawn where it was and let go of
+    /// over CorrectionEase; a correction too big for its path's margins is a jump.
+    public void Take(TrainState state, bool driving, double age, Railway railway)
     {
-        var against = Math.Abs(v) > 1e-4 ? Math.Sign(v) : Math.Sign(active);
-        var share = Math.Abs(v) > 1e-4 || passive <= 0.0 ? 1.0 : Math.Min(Math.Abs(active) / passive, 1.0);
-        var ahead = 0.0;
-        var ease = 1.0 - Math.Exp(-h / SlackEase);
-        for (var k = 0; k < CouplerForce.Length; k++)
+        // (Where it's drawn: Correction behind where it is.)
+        var before = Odometer - Correction;
+        Path = state.Path;
+        Odometer = state.Odometer;
+        state.Velocity.CopyTo(Velocity, 0);
+        state.Extension.CopyTo(Extension, 0);
+        for (var i = 0; i < Cars.Count; i++)
+            (Cars[i].Load, Cars[i].DynamicLoad, Cars[i].BrakePipe, Cars[i].Cylinder, Cars[i].HandbrakeTaken) = state.Cars[i];
+        if (!driving)
         {
-            ahead += _pushing[k] - against * _holding[k] * share - _inertia[k] * a;
-            CouplerForce[k] = ahead;
-            var force = Math.Abs(ahead);
-            var stretch = FreeSlack * Math.Min(force / TakeUp, 1.0) + Math.Min(GearTravel, Math.Max(force - TakeUp, 0.0) / GearStiffness);
-            Extension[k] += (Math.Sign(ahead) * stretch - Extension[k]) * ease;
+            Controls.Set(state.Controls);
+            for (var i = 0; i < Cars.Count; i++)
+                Cars[i].Handbrake = state.Handbrakes[i];
         }
+
+        var steps = (int)Math.Round(Math.Clamp(age, 0.0, MostAhead) / Simulation.Step);
+        for (var s = 0; s < steps; s++)
+            Step(Simulation.Step, railway);
+        var correction = Odometer - before;
+        Correction = Math.Abs(correction) < Margin * 0.5 ? correction : 0.0;
+    }
+
+    /// The furthest a host's state is run on when it's taken in (seconds).
+    private const double MostAhead = 0.25;
+
+    /// Every car going one way (+1 towards the front, -1 the rear) stopped: the train's come up against the end of the track.
+    private void Stop(int way)
+    {
+        for (var i = 0; i < Velocity.Length; i++)
+            if (Math.Sign(Velocity[i]) == way)
+                Velocity[i] = 0.0;
+    }
+
+    /// How many substeps a step of h seconds takes, for its lightest car's couplings once they're solid to swing no more than MostSwing
+    /// in one (it's coupled at both ends at worst).
+    private int Substeps(double h)
+    {
+        var lightest = _inertia.Length > 0 ? _inertia.Min() : 1.0;
+        return Math.Max(FewestSubsteps, (int)Math.Ceiling(h * Math.Sqrt(2.0 * SolidStiffness / lightest) / MostSwing));
+    }
+
+    /// A coupling's pull (newtons, + stretched, - bunched) at how far it's stretched from centred and how fast (metres a second, +
+    /// coming apart): nothing within its knuckles' play; then its draft gears' rate, and solid's past their travel, each giving back
+    /// only Unloading of it as it eases off (friction), with damping; never pushing while it's stretched, nor pulling while bunched.
+    private static double Coupler(double extension, double rate)
+    {
+        var engaged = Math.Abs(extension) - FreeSlack;
+        if (engaged <= 0.0)
+            return 0.0;
+        var way = Math.Sign(extension);
+        var solid = engaged > GearTravel;
+        var spring = solid ? GearStiffness * GearTravel + SolidStiffness * (engaged - GearTravel) : GearStiffness * engaged;
+        var holding = Math.Clamp(1.0 + rate * way / LetGo, 0.0, 1.0);
+        var force = way * spring * (Unloading + (1.0 - Unloading) * holding) + (solid ? SolidDamping : Damping) * rate;
+        return way > 0 ? Math.Max(force, 0.0) : Math.Min(force, 0.0);
+    }
+
+    /// A traction load built up towards what's wanted (signed) over a step of h seconds: up at LoadUp's pace, down at LoadDown's; wanted
+    /// the other way, taken off through nought first.
+    private static double Loaded(double load, double want, double h)
+    {
+        if (load != 0.0 && Math.Sign(want) != Math.Sign(load))
+            return Math.Sign(load) * Math.Max(Math.Abs(load) - h / LoadDown, 0.0);
+        var rate = Math.Abs(want) > Math.Abs(load) ? h / LoadUp : h / LoadDown;
+        return load + Math.Clamp(want - load, -rate, rate);
     }
 }

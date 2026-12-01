@@ -7,7 +7,8 @@ namespace Highball.Sim;
 /// rear pin to its front, level across), let down by its load on its springs; each truck along the track under it, its axles turned as
 /// far as its car's rolled; the cars spaced by their couplings' slack; and a coupler at each pulling face, each coupled pair swung to
 /// point at each other and slid to meet, knuckle in knuckle (a train's two ends straight out). Drawn back along the track by the part
-/// of its last step the clock hasn't reached yet (alpha: how far it's gone into the next), so it's between its last two steps. Worked
+/// of its last step the clock hasn't reached yet (alpha: how far it's gone into the next), so it's between its last two steps, its
+/// couplings' stretch between theirs (and, a joined player's copy, by what a host's snapshot's just moved it: Train.Correction). Worked
 /// out about each car's front pin (the route's metres are too big for floats), its places given back in doubles.
 public static class TrainPoses
 {
@@ -24,7 +25,7 @@ public static class TrainPoses
     {
         var coupler = VehicleLibrary.Coupler;
         var turnRound = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
-        var back = (1.0 - alpha) * train.LastMoved;
+        var back = (1.0 - alpha) * train.LastMoved + train.Correction;
         var reach = coupler.Reach;
         var first = into.Count;
         var ends = new List<((double X, double Y, double Z) Front, (double X, double Y, double Z) Rear)>();
@@ -36,7 +37,7 @@ public static class TrainPoses
             var def = car.Def;
             var facing = car.Facing;
             if (i > 0)
-                slack += train.Extension[i - 1];
+                slack += train.ExtensionBefore[i - 1] + (train.Extension[i - 1] - train.ExtensionBefore[i - 1]) * alpha;
             var centre = train.CentreOf(i) + slack + back;
             var (anchor, frontWay) = At(train, railway, centre - def.FrontTruck * facing);
             var (rearAt, rearWay) = At(train, railway, centre - def.RearTruck * facing);
@@ -54,7 +55,7 @@ public static class TrainPoses
             var rearPivot = Placed(origin + Vector3.Transform(new Vector3(0f, height, -pivot), body));
 
             var spin = (car.Rolled - back) * facing / Math.Max(def.WheelDiameter * 0.5, 0.1);
-            into.Add(new VehiclePose(train.Id * KeysPerTrain + i, car.Livery.Model, def.Hide, def.Trucks is { } trucks ? VehicleLibrary.TruckModel(trucks) : null, coupler.Model,
+            into.Add(new VehiclePose(train.Id * KeysPerTrain + i, def.Id, car.Livery.Model, def.Hide, def.Trucks is { } trucks ? VehicleLibrary.TruckModel(trucks) : null, coupler.Model,
                 new PartPose(Placed(origin), body),
                 new PartPose(anchor, Basis(frontWay * facing)),
                 new PartPose(rearAt, Basis(rearWay * facing)),
@@ -93,7 +94,7 @@ public static class TrainPoses
     /// An engine's diesel: revved by its throttle's notch (by its dynamic brake, which drives its grids' blowers, while that's on), its load
     /// what its traction's built up to.
     private static VehicleEngine EngineOf(TrainControls c, TrainCar car) =>
-        new(c.Dynamic > 0.0 ? (float)(0.25 + 0.5 * c.Dynamic) : c.Notch / (float)TrainControls.Notches, (float)car.Load);
+        new(c.Dynamic > 0.0 ? (float)(0.25 + 0.5 * c.Dynamic) : c.Notch / (float)TrainControls.Notches, (float)Math.Abs(car.Load));
 
     private static VehicleLights LightsOf(TrainControls c, int facing)
     {

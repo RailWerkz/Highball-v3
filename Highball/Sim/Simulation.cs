@@ -4,9 +4,10 @@ namespace Highball.Sim;
 
 /// The trains on a route, run at a fixed step (Step: 120 a second, whatever the frame rate), on its track (Railway). Plain code: no
 /// drawing, no input. The host runs it, applying every player's commands (Apply: a single player's game is its own host, its own
-/// commands applied at once); a joined player's copy isn't run but follows the host's snapshots (Remote: Net.Snapshots), the trains
-/// drawn between the last two. Either way they're drawn between their last two steps (or snapshots), as far as the clock's gone into
-/// the next (Alpha), so they move smoothly at any frame rate.
+/// commands applied at once). A joined player's copy (Remote) runs its trains too, so they move at once and smoothly, each put right
+/// as the host's snapshots come (Train.Take), its own train's controls going into it as they're set; its turnouts and grade crossings
+/// are the host's. Either way they're drawn between their last two steps, as far as the clock's gone into the next (Alpha), so they move
+/// smoothly at any frame rate.
 public sealed class Simulation(TrackNetwork network, bool remote = false)
 {
     /// A step's length, seconds; how many a frame may catch up at most (so a long hitch doesn't make the next frame longer still).
@@ -112,31 +113,25 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             Railway.Throw(j, 1 - Railway.SetOf(j));
     }
 
-    /// How far the clock's gone into the next step (or, following a host, towards the next snapshot), 0 to 1.
-    public double Alpha => Math.Clamp(_owed / (Remote ? SnapshotEvery : Step), 0.0, 1.0);
+    /// How far the clock's gone into the next step, 0 to 1.
+    public double Alpha => Math.Clamp(_owed / Step, 0.0, 1.0);
 
-    /// Runs on for as many whole steps as the time passed owes it; following a host, only the clock towards its next snapshot.
+    /// Runs on for as many whole steps as the time passed owes it (following a host, its grade crossings as it has them).
     public void Advance(double seconds)
     {
-        if (Remote)
-        {
-            _owed += seconds;
-            Crossings.Follow(seconds);
-            return;
-        }
-
         _owed = Math.Min(_owed + seconds, Step * MostSteps);
         while (_owed >= Step)
         {
             _owed -= Step;
             foreach (var train in Trains)
                 train.Step(Step, Railway);
-            Crossings.Step(Step, Trains);
+            if (!Remote)
+                Crossings.Step(Step, Trains);
         }
-    }
 
-    /// A host's snapshot taken in (Net.Snapshots): the clock towards the next starts again.
-    public void Snapped() => _owed = 0.0;
+        if (Remote)
+            Crossings.Follow(seconds);
+    }
 
     /// The tiles under the trains (and, following a host, under those not drawn yet: Wanted), for the track round them to be kept read in.
     public HashSet<Tile> Tiles() => [.. Trains.SelectMany(t => t.Path.Legs).Select(l => l.Segment.Tile).Concat(Wanted)];

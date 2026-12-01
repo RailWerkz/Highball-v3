@@ -10,7 +10,8 @@ namespace Highball.Screens;
 /// F1 in a game: driving the train, with the mouse, along the bottom of the screen. Its speed and whether the camera follows it (Follow:
 /// ChaseCamera), then the lead engine's controls (sent to every engine in it): the reverser (R, N, F), the throttle (idle, notches 1 to 8), the dynamic brake (taken up, the throttle's put to
 /// idle; the throttle opened, it's let off), the train's air brake (released to full service; emergency), the engines' independent
-/// brake, every car's handbrake, and the lead engine's lights (its headlight front and rear: off, dim, bright; its ditch lights); then
+/// brake, every car's handbrake, and the lead engine's lights (its headlight front and rear: off, dim, bright; its ditch lights; Adjust
+/// opens its kind's lamps' settings, LocoLightsWindow); then
 /// what the brakes and engines are doing (the brake pipe's and the lead's brake cylinder's
 /// pressures, the engines' pull).
 public sealed class DriveHud
@@ -19,6 +20,9 @@ public sealed class DriveHud
 
     /// Whether the camera follows the train.
     public bool Follow { get; private set; }
+
+    /// The lead engine's lamps' settings (Adjust, under Lights).
+    private readonly LocoLightsWindow _lights = new();
 
     public void Update()
     {
@@ -30,6 +34,7 @@ public sealed class DriveHud
     /// sent as they change), and what's done when its handbrakes are set or let off (on: set).
     public void Draw(float2 size, Train? train, TrainControls c, Action<bool> handbrakes)
     {
+        _lights.Draw(size, Shown ? train : null);
         if (!Shown || train is null)
             return;
         var column = S(150f);
@@ -115,8 +120,12 @@ public sealed class DriveHud
             {
                 c.Front = Switch("Front", c.Front, column);
                 c.Rear = Switch("Rear", c.Rear, column);
-                if (Segment("Ditch##ditch", c.Ditch, new float2(column, 0f), Accent))
+                var half = new float2((column - S(4f)) * 0.5f, 0f);
+                if (Segment("Ditch##ditch", c.Ditch, half, Accent))
                     c.Ditch = !c.Ditch;
+                ImGui.SameLine(0f, S(4f));
+                if (Segment("Adjust##locolights", _lights.Shown, half, Accent))
+                    _lights.Shown = !_lights.Shown;
             });
 
             // (What the brakes and the engines are doing, under them.)

@@ -68,6 +68,35 @@ public sealed class TrackPath
         return 0.0;
     }
 
+    /// How long it is, rear to front (metres).
+    public double Length
+    {
+        get
+        {
+            if (_legs.Count == 1)
+                return _front - _rear;
+            var length = _legs[0].Length - _rear + _front;
+            for (var k = 1; k < _legs.Count - 1; k++)
+                length += _legs[k].Length;
+            return length;
+        }
+    }
+
+    /// Its rear let out or drawn in to make it so long (its train's couplings stretched or bunched). Where the track behind ends first,
+    /// its front's pushed on for the rest (the train's up against the end); how far that is.
+    public double Fit(double length)
+    {
+        var now = Length;
+        if (length <= now)
+        {
+            TrimRear(now - length);
+            return 0.0;
+        }
+
+        var shortfall = length - now - ExtendRear(length - now);
+        return shortfall > 1e-9 ? ExtendFront(shortfall) : 0.0;
+    }
+
     /// The place so far back from its front: its leg, and how far along it.
     public (Leg Leg, double Along) At(double fromFront)
     {

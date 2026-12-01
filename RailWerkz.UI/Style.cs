@@ -264,4 +264,37 @@ public static class Style
             ImGui.PopStyleColor(2);
         return clicked;
     }
+
+    /// A slider: its label on the left and its value on the right, then a thin rounded track filled in the accent up to the value, with
+    /// a round knob (bigger while it's hovered or dragged). Dim, and not to be moved, when it's off.
+    public static void Slider(string id, string label, ref float value, float min, float max, float width, string format, bool enabled = true,
+        Func<float, string>? show = null)
+    {
+        var list = ImGui.GetWindowDrawList();
+        var at = ImGui.GetCursorScreenPos();
+        var text = enabled ? Text : TextFaint;
+        var shown = show?.Invoke(value) ?? value.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+        var labelHeight = ImGui.CalcTextSize(label).Y;
+        list.AddText(at, enabled ? TextDim : TextFaint, label);
+        list.AddText(new float2(at.X + width - ImGui.CalcTextSize(shown).X, at.Y), text, shown);
+
+        var (track, knob, height) = (S(4f), S(6f), S(22f));
+        var top = at.Y + labelHeight + S(4f);
+        ImGui.SetCursorScreenPos(new float2(at.X, top));
+        ImGui.BeginDisabled(!enabled);
+        ImGui.InvisibleButton(id, new float2(width, height));
+        var active = ImGui.IsItemActive();
+        var hovered = ImGui.IsItemHovered();
+        ImGui.EndDisabled();
+        var (left, right) = (at.X + knob, at.X + width - knob);
+        if (enabled && active)
+            value = Math.Clamp(min + (ImGui.GetIO().MousePos.X - left) / (right - left) * (max - min), min, max);
+
+        var middle = top + height * 0.5f;
+        var t = (value - min) / (max - min);
+        var knobX = left + (right - left) * t;
+        list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(right, middle + track * 0.5f), Rgba.Hex(0x34373E), track * 0.5f);
+        list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(knobX, middle + track * 0.5f), enabled ? Accent : TextFaint, track * 0.5f);
+        list.AddCircleFilled(new float2(knobX, middle), enabled && (active || hovered) ? knob * 1.25f : knob, enabled ? Text : TextFaint);
+    }
 }

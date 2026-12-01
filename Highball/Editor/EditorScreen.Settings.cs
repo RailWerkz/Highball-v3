@@ -188,13 +188,22 @@ public sealed partial class EditorScreen
                 (s.Upscaling, _settingsChanged) = (k, true);
         }
 
-        // (A frame made between each two drawn, in a game (not here), where the GPU runs DLSS Frame Generation; VSync off while it runs.)
-        if (RailWerkz.Vulkan.Streamline.FrameGenerationReady)
+        // (A frame made between each two drawn, in a game (not here), by DLSS Frame Generation or FSR frame generation (those this GPU
+        // runs); VSync off while it runs.)
+        if (RailWerkz.Vulkan.FrameGeneration.Any)
         {
-            var generate = s.FrameGeneration;
-            Toggle("##settingsframegeneration", "Frame generation", ref generate, width);
-            if (generate != s.FrameGeneration)
-                (s.FrameGeneration, _settingsChanged) = (generate, true);
+            ImGui.TextColored(TextDim.Float4, "Frame generation");
+            string[] generators = ["Off", "DLSS", "FSR"];
+            var generation = RailWerkz.Vulkan.FrameGeneration.Running(s.FrameGenerator);
+            var offered = Enumerable.Range(0, generators.Length).Where(RailWerkz.Vulkan.FrameGeneration.Offered).ToArray();
+            var generatorCell = new float2((width - S(8f) * (offered.Length - 1)) / offered.Length, 0f);
+            for (var k = 0; k < offered.Length; k++)
+            {
+                if (k > 0)
+                    ImGui.SameLine();
+                if (Segment($"{generators[offered[k]]}##settingsframegeneration", generation == offered[k], generatorCell, Accent) && generation != offered[k])
+                    (s.FrameGenerator, _settingsChanged) = (offered[k], true);
+            }
         }
 
         Section("Picture");

@@ -66,8 +66,8 @@ public sealed class PerformanceOverlay
         var slowest = _sorted[Math.Clamp((int)Math.Ceiling(_count * 0.99) - 1, 0, _count - 1)];
         var low = slowest > 0f ? 1000f / slowest : 0f;
 
-        var generation = Streamline.FrameGenerationReady;
-        var shown = fps * Streamline.Presented();
+        var generation = FrameGeneration.Any;
+        var shown = fps * FrameGeneration.Presented();
         var (used, available) = Gpu.VideoMemory();
         var ram = Environment.WorkingSet;
         var installed = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
@@ -76,11 +76,11 @@ public sealed class PerformanceOverlay
 
         var rows = new List<Row> { Row.Heading("GRAPHICS"), new("ANTI-ALIASING", AntiAliasingRunning()) };
         if (generation)
-            rows.Add(new("FRAME GEN", Streamline.Generating ? "ON" : "OFF"));
+            rows.Add(new("FRAME GEN", FrameGeneration.Generating ? FrameGeneration.Names[FrameGeneration.Mode] : "OFF"));
         rows.Add(Row.Heading("PERFORMANCE"));
         rows.Add(new("FPS", string.Create(c, $"{fps:0}"), Rate(fps)));
         if (generation)
-            rows.Add(Streamline.Generating && shown > fps ? new("FINAL FPS", string.Create(c, $"{shown:0}"), Rate(shown)) : new("FINAL FPS", "—"));
+            rows.Add(FrameGeneration.Generating && shown > fps ? new("FINAL FPS", string.Create(c, $"{shown:0}"), Rate(shown)) : new("FINAL FPS", "—"));
         rows.Add(new("1% LOW", string.Create(c, $"{low:0}"), OverlayCard.Scale(low, refresh * 0.8f, refresh * 0.4f)));
         rows.Add(new("GPU TIME", string.Create(c, $"{_gpu:0.0} ms"), OverlayCard.Scale(_gpu, budget * 0.6f, budget)));
         rows.Add(new("CPU TIME", string.Create(c, $"{cpu:0.0} ms"), OverlayCard.Scale(cpu, budget * 0.6f, budget)));

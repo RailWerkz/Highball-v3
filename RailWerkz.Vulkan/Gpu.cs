@@ -73,6 +73,17 @@ public static unsafe class Gpu
     private static long _frameNumber;
     private static VkSurfaceKHR _surface;
     private static bool _surfaceThroughStreamline;
+    private static Func<nint, ulong> _createSurface = null!;
+    private static nint _window;
+
+    /// What makes the swapchain and presents: Vulkan itself, Streamline (its proxies: for DLSS and DLSS Frame Generation) or FSR frame
+    /// generation's swapchain (when it's the frame generation picked).
+    private enum Presenter { Vulkan, Streamline, Fsr }
+
+    private static Presenter _presenter;
+
+    private static Presenter Wanted => FrameGeneration.Mode == FrameGeneration.Fsr ? Presenter.Fsr
+        : Streamline.Proxies is not null ? Presenter.Streamline : Presenter.Vulkan;
     private static VkDebugUtilsMessengerEXT _messenger;
     private static VkSwapchainKHR _swapchain;
     private static bool _noExclusiveFullscreen;
@@ -104,10 +115,11 @@ public static unsafe class Gpu
     private static int _image;
 
     /// instanceExtensions: what the window system needs (GLFW's list). createSurface: makes the window's surface from
-    /// the VkInstance handle; window: its HWND, for frame generation's surface (Streamline has to know the window).
+    /// the VkInstance handle; window: its HWND, for frame generation's surface (Streamline has to know the window). The Frame
+    /// generation setting's given first (FrameGeneration.Setting): it says whose swapchain's made.
     public static void Init(IEnumerable<string> instanceExtensions, Func<nint, ulong> createSurface, nint window, int2 size, bool vsync, bool validation)
     {
-        _vsync = vsync;
+        (_vsync, _createSurface, _window) = (vsync, createSurface, window);
         Streamline.Start();
         CreateInstance(instanceExtensions, validation);
         _surface = new VkSurfaceKHR((nint)createSurface(Instance.VkHandle));
@@ -115,9 +127,10 @@ public static unsafe class Gpu
         Streamline.Supports(PhysicalDevice.Handle);
         CreateDevice();
         Streamline.Attach(Instance.Handle, PhysicalDevice.Handle, Device.Handle, QueueFamily);
-        // (Frame generation's swapchain needs the window's surface made through Streamline, which it can make only once told the
-        // device: the one the GPU was picked with given up for it.)
-        if (Streamline.CreateSurface(Instance.Handle, window) is { } surface)
+        // (DLSS Frame Generation's swapchain needs the window's surface made through Streamline, which it can make only once told the
+        // device: the one the GPU was picked with given up for it. Not for FSR frame generation's, which takes the window's own.)
+        _presenter = Wanted;
+        if (_presenter == Presenter.Streamline && Streamline.CreateSurface(Instance.Handle, window) is { } surface)
         {
             Instance.DestroySurfaceKHR(_surface, null);
             (_surface, _surfaceThroughStreamline) = (surface, true);
@@ -339,17 +352,30 @@ public static unsafe class Gpu
                 break;
         }
 
-        var priorities = stackalloc float[queues];
-        for (var k = 0; k < queues; k++)
+        // (FSR frame generation's swapchain presents on a queue of its own and acquires its images on another, beside ours: taken from
+        // whichever families have them free, those that do least else first, as AMD's own samples take them. Without both it isn't
+        // offered.)
+        var taken = new int[familyCount];
+        taken[QueueFamily] = queues;
+        var (present, acquire) = FsrFrameGeneration.Installed ? FrameGenerationQueues(families, taken) : (null, null);
+
+        var priorities = stackalloc float[taken.Max()];
+        for (var k = 0; k < taken.Max(); k++)
             priorities[k] = 1f;
-        var queue = new VkDeviceQueueCreateInfo { QueueFamilyIndex = QueueFamily, QueueCount = queues, QueuePriorities = priorities };
+        var queueInfos = stackalloc VkDeviceQueueCreateInfo[familyCount];
+        var queueFamilies = 0;
+        for (var f = 0; f < familyCount; f++)
+            if (taken[f] > 0)
+                queueInfos[queueFamilies++] = new VkDeviceQueueCreateInfo { QueueFamilyIndex = f, QueueCount = taken[f], QueuePriorities = priorities };
 
         Device = PhysicalDevice.CreateDevice(new DeviceEx.CreateInfo
         {
             Extensions = extensions,
-            QueueCreateInfos = new ReadOnlySpan<VkDeviceQueueCreateInfo>(&queue, 1),
+            QueueCreateInfos = new ReadOnlySpan<VkDeviceQueueCreateInfo>(queueInfos, queueFamilies),
             Next = new Ptr(&features),
         });
+        if (present is { } p && acquire is { } a)
+            FsrFrameGeneration.Queues((Device.GetQueue(p.Family, p.Index).Handle, p.Family), (Device.GetQueue(a.Family, a.Index).Handle, a.Family));
 
         Allocator = Device.CreateVmaAllocator(new VmaAllocatorCreateInfo
         {
@@ -362,6 +388,35 @@ public static unsafe class Gpu
 
         Queue = Device.GetQueue(QueueFamily, 0);
         MaxAnisotropy = (bool)supported.SamplerAnisotropy ? MathF.Min(8f, PhysicalDevice.GetProperties().Limits.MaxSamplerAnisotropy) : 0f;
+    }
+
+    /// FSR frame generation's present queue (one that can present to the window, on a family that draws or computes if one has a queue
+    /// free, else one that copies) and image-acquire queue (one that does nothing else if there is one, else not draw or compute, else
+    /// not draw), as family and index, each counted in taken (queues already taken a family); none if either can't be had.
+    private static ((int Family, int Index)? Present, (int Family, int Index)? Acquire) FrameGenerationQueues(VkQueueFamilyProperties[] families, int[] taken)
+    {
+        (int Family, int Index)? Take(Func<int, bool> fits)
+        {
+            for (var f = 0; f < families.Length; f++)
+                if (taken[f] < families[f].QueueCount && fits(f))
+                    return (f, taken[f]++);
+            return null;
+        }
+
+        bool Can(int f, VkQueueFlags flags) => (families[f].QueueFlags & flags) != 0;
+        bool Presents(int f) => (bool)PhysicalDevice.GetSurfaceSupportKHR(f, _surface);
+        const VkQueueFlags draws = VkQueueFlags.GraphicsBit | VkQueueFlags.ComputeBit;
+        var present = Take(f => Can(f, draws) && Presents(f)) ?? Take(f => Can(f, VkQueueFlags.TransferBit) && Presents(f));
+        var acquire = Take(f => !Can(f, draws | VkQueueFlags.TransferBit)) ?? Take(f => !Can(f, draws)) ?? Take(f => !Can(f, VkQueueFlags.GraphicsBit));
+        if (present is { } p && acquire is { } a)
+            return (p, a);
+
+        if (present is { } unused)
+            taken[unused.Family]--;
+        if (acquire is { } unusedToo)
+            taken[unusedToo.Family]--;
+        Log.Info("FSR frame generation: this GPU has no queues free for its swapchain");
+        return (null, null);
     }
 
     /// Turns on each feature named (Vulkan's own names, as Streamline gives them) in wanted, if the GPU has it (in has); the names
@@ -444,7 +499,7 @@ public static unsafe class Gpu
             OldSwapchain = old,
         };
         VkSwapchainKHR made = default;
-        if (Streamline.Proxies is { } sl && sl.CreateSwapchain(Device.Handle.VkHandle, &info, null, &made) is var result
+        if (_presenter == Presenter.Streamline && Streamline.Proxies is { } sl && sl.CreateSwapchain(Device.Handle.VkHandle, &info, null, &made) is var result
             && result is not (VkResult.Success or VkResult.SuboptimalKHR))
         {
             // (Streamline couldn't make it: let go of it, and make the swapchain ourselves, the game as it is without it.)
@@ -452,18 +507,26 @@ public static unsafe class Gpu
             sl.DestroySwapchain(Device.Handle.VkHandle, old, null);
             (old, info.OldSwapchain) = (default, default);
             Streamline.Stop();
+            _presenter = Presenter.Vulkan;
         }
 
-        if (Streamline.Proxies is { } proxies)
+        // (FSR frame generation's makes its own again in place, or, couldn't it, has let go of it: then ours, and next frame whose
+        // swapchain's wanted now.)
+        if (_presenter == Presenter.Fsr && !FsrFrameGeneration.Make(info, out made))
+            (_presenter, old, info.OldSwapchain) = (Presenter.Vulkan, default, default);
+
+        Streamline.Presenting = _presenter == Presenter.Streamline;
+        if (_presenter == Presenter.Streamline && Streamline.Proxies is { } proxies)
         {
             _swapchain = made;
             if (!old.IsNull())
                 proxies.DestroySwapchain(Device.Handle.VkHandle, old, null);
-            uint images;
-            Check(proxies.GetSwapchainImages(Device.Handle.VkHandle, _swapchain, &images, null), "swapchain images");
-            _images = new VkImage[images];
-            fixed (VkImage* written = _images)
-                Check(proxies.GetSwapchainImages(Device.Handle.VkHandle, _swapchain, &images, written), "swapchain images");
+            _images = Images(proxies.GetSwapchainImages);
+        }
+        else if (_presenter == Presenter.Fsr)
+        {
+            _swapchain = made;
+            _images = Images(FsrFrameGeneration.Functions.GetSwapchainImages);
         }
         else
         {
@@ -484,7 +547,7 @@ public static unsafe class Gpu
         }
 
         Extent = new int2(extent.Width, extent.Height);
-        if (Streamline.FrameGenerationReady)
+        if (FrameGeneration.Any)
             CreateHudless(format.Format);
         _views = new VkImageView[count];
         _framebuffers = new VkFramebuffer[count];
@@ -518,6 +581,17 @@ public static unsafe class Gpu
         }
 
         _swapchainDirty = false;
+    }
+
+    /// The swapchain's images, through Streamline's or FSR frame generation's own call.
+    private static VkImage[] Images(delegate* unmanaged<nint, VkSwapchainKHR, uint*, VkImage*, VkResult> get)
+    {
+        uint count;
+        Check(get(Device.Handle.VkHandle, _swapchain, &count, null), "swapchain images");
+        var images = new VkImage[count];
+        fixed (VkImage* written = images)
+            Check(get(Device.Handle.VkHandle, _swapchain, &count, written), "swapchain images");
+        return images;
     }
 
     /// The picture without the interface (the world as it's put on screen, nothing over it), the swapchain's size and format, for frame
@@ -648,7 +722,42 @@ public static unsafe class Gpu
     {
         WaitIdle();
         DestroySwapchainViews();
+        if (Wanted != _presenter)
+            SwitchPresenter();
         CreateSwapchain(size);
+    }
+
+    /// Lets the swapchain go, and the window's surface, and makes the surface again for whose swapchain's wanted now (through
+    /// Streamline for DLSS Frame Generation's): when the frame generation picked changes. With the GPU idle; the swapchain's made after.
+    private static void SwitchPresenter()
+    {
+        DestroySwapchain();
+        // (Through Streamline, if it made the surface and is still running: stopped, it has nothing to go through.)
+        if (_surfaceThroughStreamline && Streamline.Proxies is not null)
+            Streamline.DestroySurface(Instance.Handle, _surface);
+        else
+            Instance.DestroySurfaceKHR(_surface, null);
+        _presenter = Wanted;
+        if (_presenter == Presenter.Streamline && Streamline.CreateSurface(Instance.Handle, _window) is { } surface)
+            (_surface, _surfaceThroughStreamline) = (surface, true);
+        else
+            (_surface, _surfaceThroughStreamline) = (new VkSurfaceKHR((nint)_createSurface(Instance.VkHandle)), false);
+        Log.Info($"Vulkan: swapchain now made by {_presenter}");
+    }
+
+    /// Lets the swapchain go, through whoever made it.
+    private static void DestroySwapchain()
+    {
+        if (_presenter == Presenter.Streamline && Streamline.Proxies is { } sl)
+        {
+            Streamline.SetFrameGeneration(false);
+            sl.DestroySwapchain(Device.Handle.VkHandle, _swapchain, null);
+        }
+        else if (_presenter == Presenter.Fsr)
+            FsrFrameGeneration.Release();
+        else
+            Device.DestroySwapchainKHR(_swapchain, Device.VkAllocator);
+        _swapchain = default;
     }
 
     /// Waits for this frame slot, frees what it held, and acquires a swapchain image. False when there is nothing to
@@ -660,7 +769,7 @@ public static unsafe class Gpu
 
         Streamline.Mark(Streamline.SimulationEnd);
         Streamline.Mark(Streamline.RenderSubmitStart);
-        if (_swapchainDirty || size != Extent)
+        if (_swapchainDirty || size != Extent || Wanted != _presenter)
             RecreateSwapchain(size);
 
         var frame = _frames[_frame];
@@ -674,10 +783,16 @@ public static unsafe class Gpu
         VkResult result;
         try
         {
-            if (Streamline.Proxies is { } sl)
+            var acquire = _presenter switch
+            {
+                Presenter.Streamline => Streamline.Proxies!.AcquireNextImage,
+                Presenter.Fsr => FsrFrameGeneration.Functions.AcquireNextImage,
+                _ => null,
+            };
+            if (acquire != null)
             {
                 uint index;
-                result = sl.AcquireNextImage(Device.Handle.VkHandle, _swapchain, ulong.MaxValue, frame.ImageReady, default, &index);
+                result = acquire(Device.Handle.VkHandle, _swapchain, ulong.MaxValue, frame.ImageReady, default, &index);
                 _image = (int)index;
             }
             else
@@ -760,7 +875,13 @@ public static unsafe class Gpu
         Streamline.Mark(Streamline.PresentStart);
         try
         {
-            result = Streamline.Proxies is { } sl ? sl.QueuePresent(Queue.Handle.VkHandle, &present) : Queue.PresentKHR(present);
+            var queuePresent = _presenter switch
+            {
+                Presenter.Streamline => Streamline.Proxies!.QueuePresent,
+                Presenter.Fsr => FsrFrameGeneration.Functions.QueuePresent,
+                _ => null,
+            };
+            result = queuePresent != null ? queuePresent(Queue.Handle.VkHandle, &present) : Queue.PresentKHR(present);
         }
         catch (VkResultError e) when (e.Result == VkResult.ErrorOutOfDateKHR)
         {
@@ -921,17 +1042,13 @@ public static unsafe class Gpu
         GpuTimers.Shutdown();
         TextureBinding.Shutdown();
         DestroySwapchainViews();
-        if (Streamline.Proxies is { } sl)
+        DestroySwapchain();
+        if (_surfaceThroughStreamline && Streamline.Proxies is not null)
         {
-            sl.DestroySwapchain(Device.Handle.VkHandle, _swapchain, null);
-            if (_surfaceThroughStreamline)
-            {
-                Streamline.DestroySurface(Instance.Handle, _surface);
-                _surface = default;
-            }
+            Streamline.DestroySurface(Instance.Handle, _surface);
+            _surface = default;
         }
-        else
-            Device.DestroySwapchainKHR(_swapchain, Device.VkAllocator);
+
         Streamline.Stop();
         Device.DestroyRenderPass(PresentPass, Device.VkAllocator);
         if (!_hudlessPass.IsNull())

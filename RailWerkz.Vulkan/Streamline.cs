@@ -63,6 +63,12 @@ public static unsafe class Streamline
     /// VSync's off while they are.
     public static bool Generating { get; set; }
 
+    /// Whether its swapchain's the one up (Gpu's: not while FSR frame generation's is), and with it Reflex, which sees each frame
+    /// through its present.
+    public static bool Presenting { get; set; }
+
+    private static bool Reflex => FrameGenerationReady && Presenting;
+
     /// Loads Streamline from beside the game and starts it, asking for DLSS, frame generation and Reflex. Before the Vulkan instance.
     public static void Start()
     {
@@ -327,7 +333,7 @@ public static unsafe class Streamline
     {
         if (_started)
             _shutdown();
-        (_started, DlssReady, FrameGenerationReady, Generating, Proxies) = (false, false, false, false, null);
+        (_started, DlssReady, FrameGenerationReady, Generating, Presenting, Proxies) = (false, false, false, false, false, null);
         _token = null;
         _kept.Clear();
     }
@@ -358,7 +364,7 @@ public static unsafe class Streamline
         var index = ++_frameIndex;
         void* token;
         _token = _getNewFrameToken(&token, &index) == 0 ? token : null;
-        if (_token is null || !FrameGenerationReady)
+        if (_token is null || !Reflex)
             return;
         _reflexSleep(_token);
         Mark(SimulationStart);
@@ -367,7 +373,7 @@ public static unsafe class Streamline
     /// Marks where the frame's got to, for Reflex.
     public static void Mark(uint marker)
     {
-        if (FrameGenerationReady && _token is not null)
+        if (Reflex && _token is not null)
             _pclSetMarker(marker, _token);
     }
 

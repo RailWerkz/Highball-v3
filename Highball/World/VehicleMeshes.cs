@@ -16,8 +16,9 @@ public readonly record struct PartPose((double X, double Y, double Z) At, Quater
 /// each truck's axles have turned (radians), and how much further its weight presses a shared truck's springs than as modelled (metres:
 /// its bolster and its springs' tops ride down by it; its body's put down by it already).
 /// Key: which vehicle it is, the same from frame to frame (where its parts were last frame are kept by it, for temporal anti-aliasing).
+/// Vehicle: its kind's id (VehicleDef.Id: its lamps lit as Settings.LocoLamps has that kind's).
 /// Engine: a locomotive's diesel, as its exhaust takes it (none for a car).
-public sealed record VehiclePose(long Key, string Model, string[] Hide, string? Trucks, string Coupler, PartPose Body, PartPose FrontTruck, PartPose RearTruck,
+public sealed record VehiclePose(long Key, string Vehicle, string Model, string[] Hide, string? Trucks, string Coupler, PartPose Body, PartPose FrontTruck, PartPose RearTruck,
     double FrontSpin, double RearSpin, PartPose FrontCoupler, PartPose RearCoupler, double Sag, VehicleLights Lights = default, VehicleEngine? Engine = null);
 
 /// A locomotive's diesel as its exhaust shows it: how fast it's turning (0 idle to 1, notch 8), and how much of the load it's been asked
@@ -59,7 +60,8 @@ public sealed class VehicleMeshes : IDisposable
 
     /// A model read: each part's pieces, by name, where each part's origin is in the whole model, how tall its springs stand (a shared
     /// truck's: over their node, at their foot), its lamps (its nodes named for them: where each is, and whether it's at its front), and
-    /// its exhaust stacks' mouths (its nodes named Exhaust).
+    /// its exhaust stacks' mouths (its nodes named Exhaust), and its own trucks' wheelsets (each its part, whether it's under its front
+    /// truck, and where its axle is from that truck's origin).
     private sealed class Kit
     {
         public readonly Dictionary<string, List<Piece>> Parts = [];
@@ -67,6 +69,7 @@ public sealed class VehicleMeshes : IDisposable
         public float SpringHeight;
         public List<(LampKind Kind, float3 At)> Lamps = [];
         public List<float3> Stacks = [];
+        public List<(string Part, bool Front, float3 At)> Wheelsets = [];
     }
 
     /// A material's maps read: its colour (its alpha its holes, or a glass's opacity), its normal map, and its occlusion, roughness and
@@ -76,14 +79,10 @@ public sealed class VehicleMeshes : IDisposable
     /// The most bytes of meshes and maps a frame uploads of the models being made (at least a piece a frame).
     private const int UploadBudget = 96 << 20;
 
-    /// A loco's lamps (Lamps): a headlight's light a metre off (as the sun's is measured: some 200,000 candela, a sealed beam's), its
-    /// colour, how far it's drawn, and its beam (where it starts to fade and where it ends, degrees off its axis); a ditch light's; how much
-    /// of it Dim leaves; and how far ahead of its node a lamp's light starts, and how far down its beam's tipped (a headlight's, a ditch
-    /// light's, which is turned out a little to its side too).
-    private const float HeadlightPower = 12000f, HeadlightKelvin = 4300f, HeadlightRange = 450f, HeadlightInner = 3f, HeadlightOuter = 10f;
-    private const float DitchPower = 4000f, DitchRange = 160f, DitchInner = 6f, DitchOuter = 18f, DitchOut = 0.12f;
+    /// A loco's lamps (Lamps; their light as Settings.LocoLamps has its kind's): how much of a lamp's light Dim leaves, how far a ditch
+    /// light's beam is turned out to its side, and how far ahead of its node a lamp's light starts.
     public const float Dim = 0.22f;
-    private const float LampAhead = 0.15f, HeadlightDown = 0.035f, DitchDown = 0.06f;
+    private const float DitchOut = 0.12f, LampAhead = 0.15f;
 
     /// A model's files read and its maps decoded, as they come back from the background.
     private sealed record Read(Dictionary<string, List<(ModelFile.Shape Shape, Maps Maps)>> Parts, Dictionary<string, float3> Origins);
@@ -112,9 +111,11 @@ public sealed class VehicleMeshes : IDisposable
     private static readonly string[] BodyParts = ["Body", "Truck_Front", "Truck_Rear"], TruckParts = ["Frame", "Bolster", "Springs", "Axle_0", "Axle_1"],
         Axles = ["Axle_0", "Axle_1"];
 
-    /// What of a vehicle's model is read: its body and trucks, its lamps' nodes (any whose name says Headlight or DitchLight), and its
-    /// exhaust stacks' (Exhaust).
-    private static bool BodyOrLamp(string name) => BodyParts.Contains(name) || LampOf(name) is not null || IsStack(name);
+    /// What of a vehicle's model is read: its body and trucks, its lamps' nodes (any whose name says Headlight or DitchLight), its
+    /// exhaust stacks' (Exhaust), and its own trucks' wheelsets (a node whose name starts Wheelset: drawn apart from its truck, turning).
+    private static bool BodyOrLamp(string name) => BodyParts.Contains(name) || LampOf(name) is not null || IsStack(name) || IsWheelset(name);
+
+    private static bool IsWheelset(string node) => node.StartsWith("Wheelset", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsStack(string node) => node.Contains("Exhaust", StringComparison.OrdinalIgnoreCase);
 
@@ -215,7 +216,7 @@ public sealed class VehicleMeshes : IDisposable
         try
         {
             var origins = new Dictionary<string, float3>();
-            var groups = whole ? new Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>> { ["Whole"] = ModelFile.ReadLooks(path) } : ModelFile.ReadNodes(path, names, origins);
+            var groups = whole ? new Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>> { ["Whole"] = ModelFile.ReadLooks(path) } : ModelFile.ReadNodes(path, names, origins, IsWheelset);
             var parts = groups.ToDictionary(g => g.Key, g => g.Value.Where(l => !hide.Contains(l.Look.Name) && l.Shape.Indices.Length > 0)
                 .Select(l => (l.Shape, MapsOf(path, l.Look, size))).ToList());
             return new Read(parts, origins);
@@ -297,7 +298,19 @@ public sealed class VehicleMeshes : IDisposable
         // (Its lamps' and stacks' places from its body's origin, as its body's drawn about it.)
         Lamps = [.. read.Origins.Where(o => LampOf(o.Key) is not null).Select(o => (LampOf(o.Key)!.Value, o.Value - read.Origins.GetValueOrDefault("Body")))],
         Stacks = [.. read.Origins.Where(o => IsStack(o.Key)).Select(o => o.Value - read.Origins.GetValueOrDefault("Body"))],
+        Wheelsets = [.. read.Origins.Where(o => IsWheelset(o.Key)).Select(o => WheelsetOf(o.Key, o.Value, read.Origins))],
     };
+
+    /// A wheelset's part, whether it's under the front truck (whichever of the two trucks' origins is nearer it), and where its axle is
+    /// from that truck's.
+    private static (string, bool, float3) WheelsetOf(string part, float3 at, Dictionary<string, float3> origins)
+    {
+        var (front, rear) = (origins.GetValueOrDefault("Truck_Front"), origins.GetValueOrDefault("Truck_Rear"));
+        var nearFront = Vector3.DistanceSquared(Of(at), Of(front)) <= Vector3.DistanceSquared(Of(at), Of(rear));
+        return (part, nearFront, at - (nearFront ? front : rear));
+    }
+
+    private static Vector3 Of(float3 v) => new(v.X, v.Y, v.Z);
 
     /// A model read's pieces made into its kit one at a time (each its mesh and its maps, uploaded at the top of the next frame), giving
     /// how many bytes each uploads.
@@ -351,6 +364,16 @@ public sealed class VehicleMeshes : IDisposable
                         yield return (front, Whole(Offset(pose.FrontTruck.At)), pose.FrontTruck.Turn, default, (pose.Key, part++));
                     if (body.Parts.TryGetValue("Truck_Rear", out var rear))
                         yield return (rear, Whole(Offset(pose.RearTruck.At)), pose.RearTruck.Turn, default, (pose.Key, part++));
+                    // (Each wheelset where its axle is on its truck, turned with it, and about its axle as far as it's rolled.)
+                    foreach (var (name, onFront, axle) in body.Wheelsets)
+                    {
+                        var (at, spin) = onFront ? (pose.FrontTruck, pose.FrontSpin) : (pose.RearTruck, pose.RearSpin);
+                        if (!body.Parts.TryGetValue(name, out var wheels))
+                            continue;
+                        var p = Vector3.Transform(Of(axle), at.Turn);
+                        yield return (wheels, Whole(Offset(at.At) + new float3(p.X, p.Y, p.Z)), at.Turn * Quaternion.CreateFromAxisAngle(Vector3.UnitX, (float)spin),
+                            default, (pose.Key, part++));
+                    }
                 }
             }
 
@@ -426,32 +449,32 @@ public sealed class VehicleMeshes : IDisposable
     private static float2 Glow(VehicleLights lights) => new(lights.Front, lights.Rear + (lights.Ditch ? 2f : 0f));
 
     /// Every lit lamp of the vehicles drawn (the world's metres, from the terrain's origin tile, as the camera's): each a little ahead of
-    /// its node, its beam along its end's way, tipped down (a ditch light's turned out a little to its side too), lit on its own switch.
+    /// its node, its beam along its end's way, tipped down (a ditch light's turned out a little to its side too), lit on its own switch,
+    /// as its kind's set (Settings.LocoLamps).
     public IEnumerable<Lamp> Lamps(Tile origin)
     {
         var (ox, oz) = (origin.I * Tiles.Size, -origin.J * Tiles.Size);
         static float Cosine(float degrees) => MathF.Cos(degrees * MathF.PI / 180f);
+        var unset = new RailWerkz.Core.Settings.LocoLamps();
         foreach (var pose in _poses)
         {
             if (!pose.Lights.Any || _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain) || !_kits.TryGetValue(KeyOf(pose.Model, pose.Hide), out var kit) || kit is null)
                 continue;
+            var lamps = RailWerkz.Core.Settings.Settings.Current.LocoLamps.GetValueOrDefault(pose.Vehicle) ?? unset;
             foreach (var (kind, at) in kit.Lamps)
             {
                 var front = at.Z > 0f;
                 var level = kind == LampKind.Ditch ? (front && pose.Lights.Ditch ? 1f : 0f) : front ? pose.Lights.Front : pose.Lights.Rear;
                 if (level <= 0f)
                     continue;
+                var lamp = kind == LampKind.Ditch ? lamps.Ditch : lamps.Headlight;
                 var way = front ? 1f : -1f;
-                var aim = kind == LampKind.Ditch
-                    ? new Vector3(MathF.Sign(at.X) * DitchOut, -DitchDown, way)
-                    : new Vector3(0f, -HeadlightDown, way);
+                var down = MathF.Tan(lamp.Down * MathF.PI / 180f);
+                var aim = kind == LampKind.Ditch ? new Vector3(MathF.Sign(at.X) * DitchOut, -down, way) : new Vector3(0f, -down, way);
                 var facing = Vector3.Normalize(Vector3.Transform(aim, pose.Body.Turn));
                 var place = Vector3.Transform(new Vector3(at.X, at.Y, at.Z + LampAhead * way), pose.Body.Turn);
-                var (power, range, inner, outer) = kind == LampKind.Ditch
-                    ? (DitchPower, DitchRange, DitchInner, DitchOuter)
-                    : (HeadlightPower, HeadlightRange, HeadlightInner, HeadlightOuter);
                 yield return new Lamp(pose.Body.At.X - ox + place.X, pose.Body.At.Y + place.Y, pose.Body.At.Z - oz + place.Z, new float3(facing.X, facing.Y, facing.Z),
-                    range, LocalLights.ColourOf(HeadlightKelvin) * (power * level), Cosine(inner), Cosine(outer), Cosine(outer), default, Own: true);
+                    lamp.Range, LocalLights.ColourOf(lamp.Kelvin) * (lamp.Power * level), Cosine(lamp.Inner), Cosine(lamp.Outer), Cosine(lamp.Outer), default, Own: true);
             }
         }
     }

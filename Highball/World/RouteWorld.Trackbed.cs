@@ -65,30 +65,35 @@ public sealed partial class RouteWorld
     {
         if (_trackbedWork is { IsCompleted: true } work)
         {
+            using var timed = MainSteps.TrackbedTakingIn.Begin();
             _trackbedWork = null;
             if (work.IsCompletedSuccessfully)
                 foreach (var (tile, grid, changed) in work.Result)
                     LayTrackbed(source, tile, grid, changed);
         }
 
-        // (A tile held without its roads' guides (downloaded before they were baked) gets them baked, once.)
-        foreach (var local in source.TilesHeld.Keys)
+        using (MainSteps.TrackbedFindingDue.Begin())
         {
-            var tile = source.Route(local);
-            if (_roadGuidesLooked.Add(tile) && File.Exists(Path.Combine(TileFiles.FolderOf(tile), "Roads.bin")) &&
-                !File.Exists(Path.Combine(TileFiles.FolderOf(tile), "RoadGuides.bin")))
-                _guidesDue.Add(tile);
-        }
+            // (A tile held without its roads' guides (downloaded before they were baked) gets them baked, once.)
+            foreach (var local in source.TilesHeld.Keys)
+            {
+                var tile = source.Route(local);
+                if (_roadGuidesLooked.Add(tile) && File.Exists(Path.Combine(TileFiles.FolderOf(tile), "Roads.bin")) &&
+                    !File.Exists(Path.Combine(TileFiles.FolderOf(tile), "RoadGuides.bin")))
+                    _guidesDue.Add(tile);
+            }
 
-        // (Worked out again once a session, the first time its track's read (a tile read touches it: Track.Changed): what's saved always
-        // matches how it's graded now.)
-        foreach (var tile in _trackbedTileWatch)
-            if (Track.TileSegments.TryGetValue(tile, out var segments) && segments.Count > 0 && _trackbedLooked.Add(tile))
-                TrackbedDue([tile]);
-        _trackbedTileWatch.Clear();
+            // (Worked out again once a session, the first time its track's read (a tile read touches it: Track.Changed): what's saved
+            // always matches how it's graded now.)
+            foreach (var tile in _trackbedTileWatch)
+                if (Track.TileSegments.TryGetValue(tile, out var segments) && segments.Count > 0 && _trackbedLooked.Add(tile))
+                    TrackbedDue([tile]);
+            _trackbedTileWatch.Clear();
+        }
 
         if (_trackbedWork is not null || _trackbedDue.Count == 0)
             return;
+        using var copying = MainSteps.TrackbedGettingReady.Begin();
         var batch = new List<(Tile Tile, List<Trackbed.Piece> Pieces, List<Trackbed.Road> Roads, List<Trackbed.Area> Areas)>();
         // (Turnouts' reverse routes at their straights' heights, as the track's drawn.)
         var clipped = JunctionTrack(Round(_trackbedDue, 2)).Clipped;
