@@ -32,9 +32,9 @@ public readonly record struct PartPush(float4 Offset, Quaternion Turn, float2 Gl
 
 /// How a vehicle's lamps are lit (its model's own ends: 0 off to 1 bright): its headlight at its front and at its rear, and its ditch
 /// lights (at its front).
-public readonly record struct VehicleLights(float Front, float Rear, bool Ditch)
+public readonly record struct VehicleLights(float Front, float Rear, float Ditch)
 {
-    public bool Any => Front > 0f || Rear > 0f || Ditch;
+    public bool Any => Front > 0f || Rear > 0f || Ditch > 0f;
 }
 
 /// The rail vehicles drawn: each vehicle's parts (its body, its two trucks, a shared truck's frame and axles, its couplers), each a mesh
@@ -446,7 +446,7 @@ public sealed class VehicleMeshes : IDisposable
     }
 
     /// How a vehicle's lenses glow, as vehicle.frag takes it: its front headlight's, and its rear's plus 2 where its ditch lights are lit.
-    private static float2 Glow(VehicleLights lights) => new(lights.Front, lights.Rear + (lights.Ditch ? 2f : 0f));
+    private static float2 Glow(VehicleLights lights) => new(lights.Front, lights.Rear + (lights.Ditch > 0f ? 2f : 0f));
 
     /// Every lit lamp of the vehicles drawn (the world's metres, from the terrain's origin tile, as the camera's): each a little ahead of
     /// its node, its beam along its end's way, tipped down (a ditch light's turned out a little to its side too), lit on its own switch,
@@ -464,7 +464,7 @@ public sealed class VehicleMeshes : IDisposable
             foreach (var (kind, at) in kit.Lamps)
             {
                 var front = at.Z > 0f;
-                var level = kind == LampKind.Ditch ? (front && pose.Lights.Ditch ? 1f : 0f) : front ? pose.Lights.Front : pose.Lights.Rear;
+                var level = kind == LampKind.Ditch ? (front ? pose.Lights.Ditch : 0f) : front ? pose.Lights.Front : pose.Lights.Rear;
                 if (level <= 0f)
                     continue;
                 var lamp = kind == LampKind.Ditch ? lamps.Ditch : lamps.Headlight;

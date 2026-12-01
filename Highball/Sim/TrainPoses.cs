@@ -63,8 +63,8 @@ public static class TrainPoses
                 new PartPose(frontPivot, body),
                 new PartPose(rearPivot, body * turnRound),
                 sag,
-                i == lead ? LightsOf(train.Controls, facing) : default,
-                car.IsLocomotive ? EngineOf(train.Controls, car) : null));
+                i == lead ? LightsOf(train.Controls, facing, car.Systems?.LampBrightness ?? 1.0) : default,
+                EngineOf(car)));
             // (Its pivots as the train has them: towards its front, and towards its rear.)
             ends.Add(facing > 0 ? (frontPivot, rearPivot) : (rearPivot, frontPivot));
         }
@@ -89,17 +89,21 @@ public static class TrainPoses
         }
     }
 
-    /// The lead engine's lamps as its controls light them, on its model's own ends: its headlight at the train's front and at its rear
-    /// (the other way round on an engine turned round), and its ditch lights, lit only facing the train's front.
-    /// An engine's diesel: revved by its throttle's notch (by its dynamic brake, which drives its grids' blowers, while that's on), its load
-    /// what its traction's built up to.
-    private static VehicleEngine EngineOf(TrainControls c, TrainCar car) =>
-        new(c.Dynamic > 0.0 ? (float)(0.25 + 0.5 * c.Dynamic) : c.Notch / (float)TrainControls.Notches, (float)Math.Abs(car.Load));
+    /// An engine's diesel as its exhaust shows it, while it turns (cranking, running or running down; none stopped, or for a car): its
+    /// governor's setting, its load what its traction's built up to.
+    private static VehicleEngine? EngineOf(TrainCar car) => car.Systems is { State: not EngineState.Stopped and not EngineState.Priming } systems
+        ? new VehicleEngine((float)systems.Revs, (float)Math.Abs(car.Load))
+        : null;
 
-    private static VehicleLights LightsOf(TrainControls c, int facing)
+    /// The lead engine's lamps as its controls light them, as bright as its supply lets them, on its model's own ends: its headlight at
+    /// the train's front and at its rear (the other way round on an engine turned round), and its ditch lights, lit only facing the
+    /// train's front (none with its lamps dark).
+    private static VehicleLights LightsOf(TrainControls c, int facing, double brightness)
     {
-        static float Level(Headlight h) => h switch { Headlight.Bright => 1f, Headlight.Dim => VehicleMeshes.Dim, _ => 0f };
-        return facing > 0 ? new VehicleLights(Level(c.Front), Level(c.Rear), c.Ditch) : new VehicleLights(Level(c.Rear), Level(c.Front), false);
+        var b = (float)brightness;
+        float Level(Headlight h) => b * h switch { Headlight.Bright => 1f, Headlight.Dim => VehicleMeshes.Dim, _ => 0f };
+        var ditch = c.Ditch ? b : 0f;
+        return facing > 0 ? new VehicleLights(Level(c.Front), Level(c.Rear), ditch) : new VehicleLights(Level(c.Rear), Level(c.Front), 0f);
     }
 
     private static PartPose PoseAt((double X, double Y, double Z) at, Vector3 by, Quaternion turn) => new((at.X + by.X, at.Y + by.Y, at.Z + by.Z), turn);

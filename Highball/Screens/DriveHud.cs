@@ -8,12 +8,13 @@ using static RailWerkz.UI.Style;
 namespace Highball.Screens;
 
 /// F1 in a game: driving the train, with the mouse, along the bottom of the screen. Its speed and whether the camera follows it (Follow:
-/// ChaseCamera), then the lead engine's controls (sent to every engine in it): the reverser (R, N, F), the throttle (idle, notches 1 to 8), the dynamic brake (taken up, the throttle's put to
+/// ChaseCamera), then the lead engine's controls (sent to every engine in it): the reverser (R, N, F), the throttle (idle, notches 1 to
+/// 8) and the sanders, the dynamic brake (taken up, the throttle's put to
 /// idle; the throttle opened, it's let off), the train's air brake (released to full service; emergency), the engines' independent
 /// brake, every car's handbrake, and the lead engine's lights (its headlight front and rear: off, dim, bright; its ditch lights; Adjust
 /// opens its kind's lamps' settings, LocoLightsWindow); then
 /// what the brakes and engines are doing (the brake pipe's and the lead's brake cylinder's
-/// pressures, the engines' pull).
+/// pressures, the engines' pull) and the one thing most worth the driver's notice.
 public sealed class DriveHud
 {
     public bool Shown { get; private set; }
@@ -78,6 +79,9 @@ public sealed class DriveHud
                     if (notch > 0)
                         c.Dynamic = 0.0;
                 }
+
+                if (Segment("Sand##sand", c.Sand, new float2(column, 0f), Accent))
+                    c.Sand = !c.Sand;
             });
 
             Column(column, "Dynamic brake", () =>
@@ -133,10 +137,31 @@ public sealed class DriveHud
             var pull = train.Traction - Math.Sign(train.Speed) * train.Dynamic;
             ImGui.TextColored(TextDim.Float4, string.Create(inv,
                 $"Brake pipe {lead.BrakePipe:0} psi    Brake cylinder {lead.Cylinder:0} psi    {(train.Dynamic > 1.0 ? "Dynamic" : "Pull")} {Force(train.Dynamic > 1.0 ? train.Dynamic : Math.Abs(pull))}"));
+            if (Warning(train, c) is { } warning)
+            {
+                ImGui.SameLine(0f, S(24f));
+                ImGui.TextColored(Stop.Float4, warning);
+            }
         }
 
         ImGui.End();
         ImGui.PopStyleVar(2);
+    }
+
+    /// The one thing most worth the driver's notice, if there's anything: the train in emergency, its wheels spinning, no engine making
+    /// power, or sanding with no sand left.
+    private static string? Warning(Train train, TrainControls c)
+    {
+        var engines = train.Cars.Select(car => car.Systems).OfType<LocoSystems>().ToList();
+        if (c.Emergency)
+            return "In emergency";
+        if (engines.Any(e => e.WheelSlip > 0.05))
+            return "Wheel slip";
+        if (engines.Count > 0 && !engines.Any(e => e.MakesPower))
+            return "No engine on line";
+        if (c.Sand && engines.Any(e => e.ControlPowered && e.Sand <= 0.0))
+            return "Out of sand";
+        return null;
     }
 
     /// A control's column: its name over it.

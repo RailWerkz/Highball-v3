@@ -27,6 +27,10 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// Whether it follows a host's snapshots rather than running.
     public bool Remote { get; } = remote;
 
+    /// The ground's height at a place on the route (its metres, x east, z south), for DP radios' line of sight (the host's: a joined
+    /// player's copy runs no radio); none, every path's taken as open.
+    public Func<double, double, double>? Ground { get; set; }
+
     /// A train put on the track, or taken off it (the host tells its players).
     public event Action<Train>? Placed, Removed;
 
@@ -45,13 +49,29 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             case ControlsCommand c when Owned(c.Train, player) is { } train:
                 (train.Controls.Reverser, train.Controls.Notch, train.Controls.Dynamic) = (Math.Clamp(c.Reverser, -1, 1), Math.Clamp(c.Notch, 0, TrainControls.Notches),
                     Math.Clamp(c.Dynamic, 0.0, 1.0));
-                (train.Controls.Automatic, train.Controls.Emergency, train.Controls.Independent) = (Math.Clamp(c.Automatic, 0.0, 1.0), c.Emergency,
-                    Math.Clamp(c.Independent, 0.0, 1.0));
+                (train.Controls.Automatic, train.Controls.Emergency, train.Controls.Independent, train.Controls.Sand) = (Math.Clamp(c.Automatic, 0.0, 1.0),
+                    c.Emergency, Math.Clamp(c.Independent, 0.0, 1.0), c.Sand);
                 (train.Controls.Front, train.Controls.Rear, train.Controls.Ditch) = (Lit(c.Front), Lit(c.Rear), c.Ditch);
                 return null;
             case HandbrakesCommand h when Owned(h.Train, player) is { } train:
                 foreach (var car in train.Cars)
                     car.Handbrake = h.On;
+                return null;
+            case LocoCommand l when Owned(l.Train, player) is { } train && Enum.IsDefined(l.Action):
+                if (l.Car == LocoCommand.AllEngines)
+                {
+                    var engines = train.Cars.Select(c => c.Systems).OfType<LocoSystems>().ToList();
+                    for (var k = 0; k < engines.Count; k++)
+                        if (l.Action == LocoAction.Start)
+                            engines[k].Start(k * LocoSystems.StartApart, onLine: true);
+                        else
+                            engines[k].Do(l.Action);
+                }
+                else if (l.Car >= 0 && l.Car < train.Cars.Count && train.Cars[l.Car].Systems is { } systems)
+                    systems.Do(l.Action);
+                return null;
+            case DpCommand d when Owned(d.Train, player) is { } train && Enum.IsDefined(d.Action):
+                train.Dp.Do(d.Action, d.Remote, d.Value, train.Dp.Lead is { } leadGroup && train.Cars[leadGroup.Head].Systems?.ComputerReady == true);
                 return null;
             case PlaceCommand p:
                 if (!Railway.Network.Segments.TryGetValue(p.Segment, out var segment))
@@ -75,14 +95,17 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     private static Headlight Lit(Headlight asked) => Enum.IsDefined(asked) ? asked : Headlight.Off;
 
     /// A train made up of cars put on the track for a player with its front at a place (its leg run the way it's to face), in place of
-    /// the one they had; none if the track there isn't long enough for it.
+    /// the one they had, its engines ready to go (LocoSystems.Ready); none if the track there isn't long enough for it.
     private Train? Place(List<TrainCar> cars, Leg leg, double along, int player)
     {
         var length = Train.LengthOf(cars) + 2.0 * Train.Margin;
         if (TrackPath.Lay(Railway, leg, along, length) is not { } path)
             return null;
         RemoveOf(player);
+        foreach (var car in cars)
+            car.Systems?.Ready();
         var train = new Train(_nextId++, player, cars, path);
+        train.Dp.LinkAllNow();
         Trains.Add(train);
         Placed?.Invoke(train);
         return train;
@@ -116,7 +139,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// How far the clock's gone into the next step, 0 to 1.
     public double Alpha => Math.Clamp(_owed / Step, 0.0, 1.0);
 
-    /// Runs on for as many whole steps as the time passed owes it (following a host, its grade crossings as it has them).
+    /// Runs on for as many whole steps as the time passed owes it, each train's DP radio before it (following a host, no radio, and its
+    /// grade crossings as it has them).
     public void Advance(double seconds)
     {
         _owed = Math.Min(_owed + seconds, Step * MostSteps);
@@ -124,7 +148,12 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         {
             _owed -= Step;
             foreach (var train in Trains)
+            {
+                if (!Remote)
+                    train.Radio(Step, Railway, Ground);
                 train.Step(Step, Railway);
+            }
+
             if (!Remote)
                 Crossings.Step(Step, Trains);
         }

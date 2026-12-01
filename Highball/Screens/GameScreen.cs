@@ -16,7 +16,8 @@ public enum GameRole { Alone, Host, Join }
 /// whole window, flown round (FlyCamera) from over its middle tile or following the train driven (ChaseCamera), and its trains run
 /// (Simulation) and drawn. Alone or hosting, the route's the one picked and the trains are run here; joined, the route's the host's
 /// (once this player's copy is checked against it) and the trains are the host's snapshots (GameLink). F1 drives this player's train
-/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow), F12 shows how it's running (PerformanceOverlay), F11 the hardware (HardwareOverlay); the
+/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow), F3 works its engines (PowerWindow), F12 shows how it's
+/// running (PerformanceOverlay), F11 the hardware (HardwareOverlay); the
 /// pointer over a turnout's stand within SwitchReach outlines it, and a click throws it. Everything the player does to the trains is a
 /// command, carried out by whoever runs them (GameLink.Send). Escape goes back.
 public sealed class GameScreen(GameRole role, string route = "", string address = "", int port = Protocol.DefaultPort) : Screen
@@ -33,12 +34,13 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private readonly HardwareOverlay _hardware = new();
     private readonly ConsistWindow _consist = new();
     private readonly DriveHud _drive = new();
+    private readonly PowerWindow _power = new();
     private readonly List<VehiclePose> _poses = [];
 
     /// This player's controls as they've set them in the driving HUD, for the train they're driving (by its id); and what was last sent.
     private TrainControls _controls = new();
     private int _controlsFor = -1;
-    private (int, int, double, double, bool, double, Headlight, Headlight, bool) _sent;
+    private (int, int, double, double, bool, double, bool, Headlight, Headlight, bool) _sent;
 
     /// How high over the ground the camera starts, and how far from where the track's clicked a train's put on it (metres).
     private const double StartHeight = 300.0, PlaceReach = 15.0;
@@ -71,6 +73,14 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         TileFiles.Use(name);
         _world = new RouteWorld(TileFiles.RouteFolder, editing: false);
         _simulation = new Simulation(_world.Track, remote);
+        var world = _world;
+        _simulation.Ground = (x, z) =>
+        {
+            if (world.Terrain is not { } terrain)
+                return double.NegativeInfinity;
+            var (wx, wz) = terrain.Source.FromRoute((x, z));
+            return terrain.Source.HeightAt(wx, wz);
+        };
         _world.SetOf = _simulation.Railway.SetOf;
         _world.Open();
     }
@@ -90,6 +100,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         _hardware.Update();
         _consist.Update();
         _drive.Update();
+        _power.Update();
     }
 
     public override void Draw(ImDrawListPtr draw, float2 size)
@@ -181,12 +192,14 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                 link.Send(new HandbrakesCommand(driven.Id, on));
         });
         var c = _controls;
-        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Front, c.Rear, c.Ditch);
+        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch);
         if (driven is not null && now != _sent)
         {
             _sent = now;
-            link.Send(new ControlsCommand(driven.Id, c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Front, c.Rear, c.Ditch));
+            link.Send(new ControlsCommand(driven.Id, c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch));
         }
+
+        _power.Draw(size, driven, command => link.Send(command));
     }
 
     /// The camera flown, or (Follow set in the driving HUD, with a train being driven) following the train's lead car (its pose, lead): a

@@ -187,7 +187,6 @@ public sealed class Settings
             {
                 var text = File.ReadAllText(FilePath);
                 Current = JsonSerializer.Deserialize<Settings>(text, Options) ?? new Settings();
-                Carry(text);
             }
         }
         catch (Exception e)
@@ -195,30 +194,6 @@ public sealed class Settings
             Log.Warn($"Settings unreadable, starting fresh: {e.Message}");
             Current = new Settings();
         }
-    }
-
-    /// Settings saved before Anti-aliasing and Upscaling took the place of Temporal AA (on or off), Render resolution (a share of the
-    /// screen) and MSAA (samples a pixel, on top of either): taken across to the nearest of the new ones, once (saving writes the new
-    /// ones and drops the old). MSAA's kept only where nothing smoothed the picture over frames.
-    private static void Carry(string text)
-    {
-        using var saved = JsonDocument.Parse(text);
-        var root = saved.RootElement;
-        if (!root.TryGetProperty("AntiAliasing", out _))
-        {
-            if (root.TryGetProperty("TemporalAA", out var temporal) && temporal.ValueKind == JsonValueKind.False)
-                Current.AntiAliasing = 0;
-            if (root.TryGetProperty("RenderScale", out var scale) && scale.TryGetSingle(out var share))
-                Current.Upscaling = share >= 0.83f ? 0 : share >= 0.62f ? 1 : share >= 0.54f ? 2 : 3;
-        }
-
-        if (Current.AntiAliasing == 0 && root.TryGetProperty("Msaa", out var msaa) && msaa.TryGetInt32(out var samples) && samples > 1)
-            Current.AntiAliasing = samples >= 8 ? 6 : samples >= 4 ? 5 : 4;
-
-        // (Frame generation saved as on or off, from before FSR's was offered beside DLSS's: on taken as DLSS's.)
-        if (!root.TryGetProperty("FrameGenerator", out _) && root.TryGetProperty("FrameGeneration", out var generation)
-            && generation.ValueKind == JsonValueKind.True)
-            Current.FrameGenerator = 1;
     }
 
     public static void Save()

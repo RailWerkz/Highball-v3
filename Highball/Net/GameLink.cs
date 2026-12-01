@@ -158,8 +158,8 @@ public sealed class HostLink : GameLink
 }
 
 /// Joined to a host: it's asked in (Hello), and once it's welcomed, the route it names is checked (this player has it, and its
-/// fingerprint's the host's) before the game's opened on it (Ready: Route); then commands are sent to the host (a train's controls and
-/// handbrakes put into this player's own copy at once too, so driving answers without waiting for the host), and the trains it puts on
+/// fingerprint's the host's) before the game's opened on it (Ready: Route); then commands are sent to the host (a train's controls,
+/// handbrakes and engines' switches put into this player's own copy at once too, so driving answers without waiting for the host), and the trains it puts on
 /// and takes off and its snapshots are taken into the simulation it's given (Attach: a remote one), each snapshot as old as half the time
 /// a ping takes there and back (pinged every PingEvery).
 public sealed class ClientLink : GameLink
@@ -210,7 +210,7 @@ public sealed class ClientLink : GameLink
 
     public override string? Send(Command command)
     {
-        if (command is ControlsCommand or HandbrakesCommand)
+        if (command is ControlsCommand or HandbrakesCommand or LocoCommand or DpCommand)
             _simulation?.Apply(command, _player);
         Protocol.Write(_writer, command);
         _session.SendToHost(_writer.Bytes, Delivery.Reliable);

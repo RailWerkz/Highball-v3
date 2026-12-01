@@ -1,0 +1,278 @@
+namespace Highball.Sim;
+
+/// Where a locomotive's diesel is in its life: stopped, its fuel primed, cranking, running, or running down.
+public enum EngineState : byte { Stopped, Priming, Cranking, Running, Stopping }
+
+/// What a locomotive's switches are asked to do (LocoCommand): its battery switch, its control, fuel pump and lights breakers and its
+/// isolation switch thrown over; its engine started or shut down.
+public enum LocoAction : byte { Battery, Control, FuelPump, Lights, Isolation, Start, Stop }
+
+/// Why a locomotive's engine stopped or wouldn't start, the last time it did (as its cab would say it).
+public enum LocoNotice : byte
+{
+    None, ControlPowerLost, FuelPumpOff, NoBattery, NoControlPower, ComputerBooting, NoFuelPump, OnLine,
+}
+
+/// One locomotive's own systems, as v2's ran them. Its battery (32 cells, 450 Ah) works its control circuits, fuel pump and lights,
+/// and cranks its engine; once the engine runs, the auxiliary alternator holds the supply at AlternatorVolts and charges it again
+/// (cranking draws over a thousand amps, so the volts sag, and the lamps dim with them). Its computer boots once control power's on.
+/// Its engine starts only with the battery on, the control and fuel pump breakers in, the computer up and the isolation switch at
+/// start/stop: it primes, cranks, then runs, and shuts itself down if it loses control power or its fuel pump. Running and on line
+/// (isolation at run), its governor brings it up to the throttle's notch and down again as fast as its engine's spool lets it, and
+/// its traction can't ask for more of its power than the engine's turning out (Train.Step). Its sanders put sand down (as long as it
+/// has some) and add SandGrip to its wheels' grip; its wheel slip control cuts its traction back while its wheels spin, more quickly
+/// and lightly with AC motors than DC.
+public sealed class LocoSystems(VehicleDef def)
+{
+    public bool Battery { get; private set; }
+    public bool ControlBreaker { get; private set; }
+    public bool FuelPumpBreaker { get; private set; }
+    public bool LightsBreaker { get; private set; }
+
+    /// The isolation switch at run: its engine running, it takes the throttle and makes power (at start/stop, it idles).
+    public bool OnLine { get; private set; }
+
+    /// Its battery's charge (LowestCharge to 1), the supply's volts, and the amps out of the battery (- charging).
+    public double Charge { get; private set; } = 1.0;
+    public double Volts { get; private set; }
+    public double Amps { get; private set; }
+
+    /// How long its control power's been on, seconds (its computer's up once it's been on BootSeconds).
+    public double Booted { get; private set; }
+
+    public EngineState State { get; private set; }
+
+    /// Seconds left of what its engine's doing (priming, cranking, running down).
+    public double StateLeft { get; private set; }
+
+    /// Its governor's setting: 0 idle to 1 notch 8.
+    public double Revs { get; private set; }
+
+    /// The sand left (cubic metres), and whether it's going down now.
+    public double Sand { get; private set; } = def.Sand;
+    public bool Sanding { get; private set; }
+
+    /// Whether its wheels are spinning, its wheel slip control's cut (1 none, down to LeastCut), and how much they've been spinning,
+    /// eased (0 to 1: what the cab shows).
+    public bool Slipping { get; private set; }
+    public double SlipControl { get; private set; } = 1.0;
+    public double WheelSlip { get; private set; }
+
+    public LocoNotice Notice { get; private set; }
+
+    /// Whether, once its engine's running, it goes on line by itself (Start all).
+    private bool _onLineOnceRunning;
+
+    // --- The battery and supply (v2's). ---
+
+    /// A cell's volts open: OpenVolts with the battery flat, ChargeVolts more full; its resistance (ohms), its amp hours, and the least
+    /// charge it's let go down to.
+    private const double OpenVolts = 58.0, ChargeVolts = 8.0, InternalResistance = 0.012, AmpHours = 450.0, LowestCharge = 0.35;
+
+    /// The auxiliary alternator's volts, the resistance it charges through (ohms) and the most it charges with (amps).
+    private const double AlternatorVolts = 74.0, ChargeResistance = 0.08, MostCharge = 120.0;
+
+    /// What its control circuits and fuel pump draw (amps); what cranking draws at first, how much of that it eases off, and over how
+    /// long (seconds).
+    private const double ControlAmps = 30.0, PumpAmps = 12.0, CrankAmps = 1400.0, CrankEase = 0.45, CrankEaseSeconds = 4.5;
+
+    /// A headlight's draw, bright and dim, and a ditch light pair's (amps).
+    public const double BrightAmps = 9.0, DimAmps = 4.0, DitchAmps = 8.0;
+
+    /// The least volts its control circuits work on.
+    private const double ControlVolts = 40.0;
+
+    /// How long its computer takes to boot, its fuel to prime, and its engine to run down (seconds); Start all's wait between engines.
+    private const double BootSeconds = 6.0, PrimeSeconds = 3.0, StopSeconds = 8.0;
+    public const double StartApart = 3.0;
+
+    // --- The governor. ---
+
+    /// Its governor's least setting in gear (the reverser out of neutral), and its setting with the dynamic brake at none and full (its
+    /// grids' blowers driven).
+    private const double GearIdle = 0.08, DynamicLeast = 0.25, DynamicMost = 0.75;
+
+    // --- Sand and wheel slip. ---
+
+    /// The sanders' flow (cubic metres a second: about 0.6 cu ft a minute), and how much they add to its wheels' grip.
+    private const double SandFlow = 0.6 * 0.0283168 / 60.0;
+    public const double SandGrip = 1.2;
+
+    /// Its wheel slip control's least cut, and how quickly its spinning shown follows (seconds).
+    private const double LeastCut = 0.2, SlipEase = 0.3;
+
+    public bool ControlPowered => Battery && ControlBreaker && Volts >= ControlVolts;
+
+    public bool ComputerReady => ControlPowered && Booted >= BootSeconds;
+
+    /// Running and on line: it takes the throttle.
+    public bool MakesPower => State == EngineState.Running && OnLine;
+
+    /// Its engine's speed (rpm): its governor's while it runs, low while it cranks, falling as it runs down.
+    public double Rpm => State switch
+    {
+        EngineState.Running => def.Engine.RpmAt(Revs),
+        EngineState.Cranking => def.Engine.NotchRpm[0] * 0.25,
+        EngineState.Stopping => def.Engine.NotchRpm[0] * StateLeft / StopSeconds,
+        _ => 0.0,
+    };
+
+    /// How bright its lamps are for the supply's volts (1 at the alternator's; none with its lights breaker out).
+    public double LampBrightness => Battery && LightsBreaker ? Math.Clamp(Math.Pow(Volts / AlternatorVolts, 3.4), 0.0, 1.0) : 0.0;
+
+    /// Its sand left as a share of full.
+    public double SandShare => def.Sand > 0.0 ? Sand / def.Sand : 0.0;
+
+    /// Put on the track ready to go: battery on, every breaker in, its computer up, its engine running and on line.
+    public void Ready()
+    {
+        (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine) = (true, true, true, true, true);
+        (Volts, Booted, State, Revs, Notice) = (AlternatorVolts, BootSeconds, EngineState.Running, 0.0, LocoNotice.None);
+    }
+
+    /// One of its switches thrown, or its engine started (if it can be: else why not, its notice) or shut down.
+    public void Do(LocoAction action)
+    {
+        switch (action)
+        {
+            case LocoAction.Battery:
+                Battery = !Battery;
+                break;
+            case LocoAction.Control:
+                ControlBreaker = !ControlBreaker;
+                break;
+            case LocoAction.FuelPump:
+                FuelPumpBreaker = !FuelPumpBreaker;
+                break;
+            case LocoAction.Lights:
+                LightsBreaker = !LightsBreaker;
+                break;
+            case LocoAction.Isolation:
+                OnLine = !OnLine;
+                break;
+            case LocoAction.Start:
+                Start(0.0, false);
+                break;
+            case LocoAction.Stop:
+                Stop(LocoNotice.None);
+                break;
+        }
+    }
+
+    /// Its engine started after a wait (seconds), going on line once it's running if asked to; if it can't start, why not.
+    public void Start(double after, bool onLine)
+    {
+        if (State != EngineState.Stopped)
+            return;
+        var why = !Battery ? LocoNotice.NoBattery : !ControlPowered ? LocoNotice.NoControlPower : !ComputerReady ? LocoNotice.ComputerBooting
+            : !FuelPumpBreaker ? LocoNotice.NoFuelPump : OnLine && !onLine ? LocoNotice.OnLine : LocoNotice.None;
+        Notice = why;
+        if (why != LocoNotice.None)
+            return;
+        if (onLine)
+            OnLine = false;
+        (State, StateLeft, _onLineOnceRunning) = (EngineState.Priming, PrimeSeconds + after, onLine);
+    }
+
+    /// Its engine shut down (running down over StopSeconds), and why.
+    public void Stop(LocoNotice why)
+    {
+        if (State is EngineState.Stopped or EngineState.Stopping)
+            return;
+        (State, StateLeft, Notice, _onLineOnceRunning) = (EngineState.Stopping, StopSeconds, why, false);
+    }
+
+    /// Runs on for a step of h seconds, with the lead's controls (its notch, reverser and dynamic brake), whether it's asked to sand,
+    /// and what its lamps draw (amps).
+    public void Step(double h, int notch, int reverser, double dynamic, bool sand, double lamps)
+    {
+        // (The supply: the alternator's while the engine runs, charging the battery; else the battery's, sagging under its load.)
+        if (!Battery)
+            (Volts, Amps) = (0.0, 0.0);
+        else
+        {
+            var open = OpenVolts + ChargeVolts * Charge;
+            if (State == EngineState.Running)
+                (Volts, Amps) = (AlternatorVolts, -Math.Clamp((AlternatorVolts - open) / ChargeResistance, 0.0, MostCharge));
+            else
+            {
+                var load = (ControlBreaker ? ControlAmps : 0.0) + (FuelPumpBreaker ? PumpAmps : 0.0) + (LightsBreaker ? lamps : 0.0);
+                if (State == EngineState.Cranking)
+                    load += CrankAmps * (1.0 - CrankEase * Math.Min((def.Engine.Crank - StateLeft) / CrankEaseSeconds, 1.0));
+                (Volts, Amps) = (Math.Max(open - load * InternalResistance, 0.0), load);
+            }
+
+            Charge = Math.Clamp(Charge - Amps * h / 3600.0 / AmpHours, LowestCharge, 1.0);
+        }
+
+        Booted = ControlPowered ? Booted + h : 0.0;
+
+        // (Its engine through its start, and run down; shut down if it loses control power or its fuel pump.)
+        if (State is EngineState.Priming or EngineState.Cranking or EngineState.Running)
+        {
+            if (!ControlPowered)
+                Stop(LocoNotice.ControlPowerLost);
+            else if (!FuelPumpBreaker)
+                Stop(LocoNotice.FuelPumpOff);
+        }
+
+        StateLeft = Math.Max(StateLeft - h, 0.0);
+        if (StateLeft <= 0.0)
+            switch (State)
+            {
+                case EngineState.Priming:
+                    (State, StateLeft) = (EngineState.Cranking, def.Engine.Crank);
+                    break;
+                case EngineState.Cranking:
+                    (State, Revs, Notice) = (EngineState.Running, 0.0, LocoNotice.None);
+                    OnLine |= _onLineOnceRunning;
+                    _onLineOnceRunning = false;
+                    break;
+                case EngineState.Stopping:
+                    (State, Revs) = (EngineState.Stopped, 0.0);
+                    break;
+            }
+
+        // (Its governor: up to the notch (in gear, at least GearIdle; the dynamic brake's blowers' setting while that's on), eased in
+        // at the end.)
+        var target = !MakesPower ? 0.0
+            : dynamic > 0.0 ? DynamicLeast + (DynamicMost - DynamicLeast) * Math.Clamp(dynamic, 0.0, 1.0)
+            : Math.Max(notch / (double)TrainControls.Notches, reverser != 0 ? GearIdle : 0.0);
+        var change = target - Revs;
+        var rate = (change > 0.0 ? 1.0 / def.Engine.SpoolUp : 1.0 / def.Engine.SpoolDown) * Math.Min(1.0, 0.25 + 4.0 * Math.Abs(change));
+        Revs += Math.Clamp(change, -rate * h, rate * h);
+
+        Sanding = sand && ControlPowered && Sand > 0.0;
+        if (Sanding)
+            Sand = Math.Max(Sand - SandFlow * h, 0.0);
+    }
+
+    /// What its traction pulls with (newtons, a magnitude) for what it's asking for and its wheels' grip, over a step of h seconds: its
+    /// wheels start to spin once what it asks for (as its wheel slip control lets it) is more than they grip, and grip again once it's
+    /// well under (AC motors sooner); while they spin, it pulls with only part of their grip, and its control cuts back what it asks
+    /// for, letting it back as they grip.
+    public double Adhere(double asked, double grip, double h)
+    {
+        var (regrip, spinning, cut, uncut) = def.Ac ? (0.97, 0.90, 3.0, 0.6) : (0.85, 0.75, 0.9, 0.18);
+        if (!Slipping && asked * SlipControl > grip)
+            Slipping = true;
+        else if (Slipping && asked * SlipControl < grip * regrip)
+            Slipping = false;
+        SlipControl = Slipping ? Math.Max(SlipControl - cut * h, LeastCut) : Math.Min(SlipControl + uncut * h, 1.0);
+        WheelSlip += ((Slipping ? 1.0 : 0.0) - WheelSlip) * (1.0 - Math.Exp(-h / SlipEase));
+        return Slipping ? grip * spinning : Math.Min(asked * SlipControl, grip);
+    }
+
+    /// Its state as a host's snapshot carries it, and back (a joined player's copy: Net.Protocol).
+    public LocoState Save() => new(Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine, Charge, Booted, State, StateLeft, Revs, Sand,
+        Sanding, Slipping, SlipControl, WheelSlip, Notice);
+
+    public void Take(LocoState s) =>
+        (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine, Charge, Booted, State, StateLeft, Revs, Sand, Sanding, Slipping, SlipControl, WheelSlip, Notice) =
+        (s.Battery, s.Control, s.FuelPump, s.Lights, s.OnLine, s.Charge, s.Booted, s.State, s.StateLeft, s.Revs, s.Sand, s.Sanding, s.Slipping, s.SlipControl,
+            s.WheelSlip, s.Notice);
+}
+
+/// A locomotive's systems' state, as a host's snapshot carries it (LocoSystems.Save, Take).
+public readonly record struct LocoState(bool Battery, bool Control, bool FuelPump, bool Lights, bool OnLine, double Charge, double Booted, EngineState State,
+    double StateLeft, double Revs, double Sand, bool Sanding, bool Slipping, double SlipControl, double WheelSlip, LocoNotice Notice);

@@ -13,11 +13,12 @@ public sealed record Livery(string Id, string Name, string Model);
 
 /// A vehicle as its Vehicle.xml has it (Content/Meshes/RailVehicles/.../Vehicle.xml), in SI units: its sizes (metres), masses (kg),
 /// traction (watts, newtons; a locomotive's), top speed (metres a second), how its model's put together (its own trucks, or the
-/// shared freight trucks' model of a name; its model's materials left out), and its liveries.
+/// shared freight trucks' model of a name; its model's materials left out), its liveries; and a locomotive's: whether its traction
+/// motors are AC (else DC: how its wheel slip control acts), its diesel (EngineDef), and how much sand it carries (cubic metres).
 public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string KindName, string Type, double Length, double TruckCentres,
     double FrontOverhang, int Axles, double WheelDiameter, double MassEmpty, double MassLoaded, double Adhesion, double Power,
     double StartingEffort, double ContinuousEffort, double DynamicEffort, double MaxSpeed, string? Trucks, string[] Hide,
-    IReadOnlyList<Livery> Liveries)
+    IReadOnlyList<Livery> Liveries, bool Ac, EngineDef Engine, double Sand)
 {
     /// Whether it carries a load (a car whose loaded mass is more than its empty).
     public bool Loads => MassLoaded > MassEmpty;
@@ -26,6 +27,22 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     /// pulling faces, as its overhangs put them.
     public double FrontTruck => Length * 0.5 - FrontOverhang;
     public double RearTruck => FrontTruck - TruckCentres;
+}
+
+/// A locomotive's diesel: its governor's speed (rpm) at idle and in each notch, 1 to 8; how long it cranks before it runs, and how long
+/// it takes to come up from idle to notch 8 and back down (seconds).
+public sealed record EngineDef(double[] NotchRpm, double Crank, double SpoolUp, double SpoolDown)
+{
+    /// A GE 7FDL-16's, about: what a locomotive whose file says nothing of its engine has.
+    public static readonly EngineDef Usual = new([440, 440, 515, 590, 665, 740, 815, 890, 1050], 15.0, 8.0, 5.0);
+
+    /// Its speed (rpm) at a governor setting (0 idle to 1 notch 8), between its notches'.
+    public double RpmAt(double revs)
+    {
+        var at = Math.Clamp(revs, 0.0, 1.0) * (NotchRpm.Length - 1);
+        var k = Math.Min((int)at, NotchRpm.Length - 2);
+        return NotchRpm[k] + (NotchRpm[k + 1] - NotchRpm[k]) * (at - k);
+    }
 }
 
 /// The shared coupler (Couplers/Coupler.xml): its model, the height of its pivot over the railhead, how far its knuckle's nose is from
@@ -86,6 +103,12 @@ public static class VehicleLibrary
         if (liveries.Count == 0)
             throw new InvalidDataException("no liveries");
         var trucks = (string?)model?.Attribute("Trucks");
+        var engine = root.Element("Engine") is { } e
+            ? new EngineDef(((string?)e.Attribute("NotchRpm") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(n => double.Parse(n, CultureInfo.InvariantCulture)).ToArray() is { Length: TrainControls.Notches + 1 } rpm
+                    ? rpm : throw new InvalidDataException("Engine NotchRpm wants idle and eight notches"),
+                Number(e, "Crank", EngineDef.Usual.Crank), Number(e, "SpoolUp", EngineDef.Usual.SpoolUp), Number(e, "SpoolDown", EngineDef.Usual.SpoolDown))
+            : EngineDef.Usual;
         return new VehicleDef(
             (string?)root.Attribute("Id") ?? throw new InvalidDataException("no Id"),
             (string?)root.Attribute("Name") ?? "",
@@ -99,7 +122,10 @@ public static class VehicleLibrary
             Number(speed, "Max", 100.0) / 3.6,
             trucks == "Own" ? null : trucks,
             ((string?)model?.Attribute("Hide") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries),
-            liveries);
+            liveries,
+            (string?)traction?.Attribute("Kind") != "DC",
+            engine,
+            Number(root.Element("Supplies"), "Sand"));
     }
 
     private static CouplerDef ReadCoupler()
