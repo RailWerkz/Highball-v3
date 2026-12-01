@@ -70,6 +70,7 @@ public sealed partial class EditorScreen
     /// The last step undone (with a line being laid, its last point taken off instead).
     private void Undo()
     {
+        using var timed = MainSteps.UndoRedo.Begin();
         if (Laying)
         {
             BackOne();
@@ -106,6 +107,7 @@ public sealed partial class EditorScreen
     /// The last step undone made again.
     private void Redo()
     {
+        using var timed = MainSteps.UndoRedo.Begin();
         if (Laying || _redo.Count == 0)
             return;
         var step = _redo[^1];

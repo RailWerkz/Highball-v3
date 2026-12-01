@@ -115,11 +115,15 @@ public sealed partial class EditorScreen
         _world.Update(_camera, ImGui.GetIO().DeltaTime, HeldTiles, HeldRoadTiles);
         PruneRoadCaches(terrain.Source);
         CollectVisible(terrain.Source, origin, size);
-        TrackInput(over);
-        SignallingInput(over);
-        ObjectsInput(over);
-        RoadsInput(over);
-        BrushInput(over);
+        using (MainSteps.Editing.Begin())
+        {
+            TrackInput(over);
+            SignallingInput(over);
+            ObjectsInput(over);
+            RoadsInput(over);
+            BrushInput(over);
+        }
+
         _world.UpdateTerrain(_camera);
     }
 
@@ -205,7 +209,8 @@ public sealed partial class EditorScreen
     public override void RenderWorld(CommandBuffer cmd)
     {
         if (_world3D && _world.Terrain is { } terrain && _world.Renderer is { } renderer && _worldRect.Size.X > 0 && _worldRect.Size.Y > 0)
-            renderer.Render(cmd, _worldRect.Size, _camera, terrain, _trackGuides, _roadGuides);
+            using (MainSteps.Drawing.Begin())
+                renderer.Render(cmd, _worldRect.Size, _camera, terrain, _trackGuides, _roadGuides);
     }
 
     public override void CompositeWorld(CommandBuffer cmd)

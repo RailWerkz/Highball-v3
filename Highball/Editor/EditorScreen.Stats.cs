@@ -21,7 +21,7 @@ public sealed partial class EditorScreen
     {
         _frameTimes[_frameAt] = ImGui.GetIO().DeltaTime * 1000f;
         _frameAt = (_frameAt + 1) % _frameTimes.Length;
-        World.Workers.Sample(Game.Instance.CpuMs);
+        World.Workers.Sample(Game.Instance.FrameCpuMs);
     }
 
     /// A row: its name dim on the left, its value on the right.

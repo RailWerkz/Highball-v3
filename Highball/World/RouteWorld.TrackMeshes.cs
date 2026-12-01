@@ -361,18 +361,21 @@ public sealed partial class RouteWorld
 
         // (The lights, poles, signs and buildings drawn as the network has them, whenever its objects have changed; the signals and
         // bridges' kit whenever its track, its grading or its objects have: each tile only where what's in it has.)
-        if (_objectsShown != Track.ObjectsVersion)
+        using (MainSteps.Objects.Begin())
         {
-            _objectsShown = Track.ObjectsVersion;
-            renderer.Objects.Set(Track.Objects.Values, Track.Spans());
-            renderer.Signage.Set(Track.Objects.Values);
-            renderer.Buildings.Set(Track.Objects.Values);
-        }
+            if (_objectsShown != Track.ObjectsVersion)
+            {
+                _objectsShown = Track.ObjectsVersion;
+                renderer.Objects.Set(Track.Objects.Values, Track.Spans());
+                renderer.Signage.Set(Track.Objects.Values);
+                renderer.Buildings.Set(Track.Objects.Values);
+            }
 
-        if (_signalsShown != HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion))
-        {
-            _signalsShown = HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion);
-            renderer.Signals.Set(Track.SignalPlacements(), Track.BridgePlacements());
+            if (_signalsShown != HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion))
+            {
+                _signalsShown = HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion);
+                renderer.Signals.Set(Track.SignalPlacements(), Track.BridgePlacements());
+            }
         }
 
         var segments = Track.TileSegments;

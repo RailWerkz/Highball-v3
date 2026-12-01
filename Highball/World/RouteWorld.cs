@@ -92,17 +92,28 @@ public sealed partial class RouteWorld : IDisposable
 
         var reach = (int)Math.Ceiling(Math.Min(ViewLimit, 200000.0) / Tiles.Size) + 1;
         var centre = Tiles.Under(source.ToRoute(camera.X, camera.Z));
-        Track.Stream(centre, reach, held ?? NoneHeld, trains);
-        Roads.Stream(centre, reach, heldRoads ?? NoneHeld);
-        if (Editing)
+        using (MainSteps.Streaming.Begin())
         {
-            UpdateGrading(source, centre);
-            UpdateTrackbed(source);
+            Track.Stream(centre, reach, held ?? NoneHeld, trains);
+            Roads.Stream(centre, reach, heldRoads ?? NoneHeld);
         }
 
-        UpdateTrackMeshes(source);
-        UpdateCrossings(source);
-        UpdateRoads(source);
+        if (Editing)
+        {
+            using (MainSteps.Grading.Begin())
+                UpdateGrading(source, centre);
+            using (MainSteps.Trackbed.Begin())
+                UpdateTrackbed(source);
+            using (MainSteps.Guides.Begin())
+                RebakeGuides(source);
+        }
+
+        using (MainSteps.TrackMeshes.Begin())
+            UpdateTrackMeshes(source);
+        using (MainSteps.Crossings.Begin())
+            UpdateCrossings(source);
+        using (MainSteps.Roads.Begin())
+            UpdateRoads(source);
         renderer.Switches.Update(seconds, SetOf);
     }
 
@@ -118,7 +129,8 @@ public sealed partial class RouteWorld : IDisposable
         terrain.DetailFactor = Quality.TerrainDetail;
         var forward = camera.Forward;
         terrain.Facing = (forward.X, forward.Z);
-        terrain.Update(camera.X, camera.Y, camera.Z);
+        using (MainSteps.Terrain.Begin())
+            terrain.Update(camera.X, camera.Y, camera.Z);
     }
 
     /// The world let go: waited on until the GPU's done with it.

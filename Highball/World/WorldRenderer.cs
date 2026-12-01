@@ -350,10 +350,29 @@ public sealed class WorldRenderer : IDisposable
         return new int2(Math.Max(1, (int)MathF.Round(output.X * share)), Math.Max(1, (int)MathF.Round(output.Y * share)));
     }
 
-    /// Records the world into the HDR target, at WorldSize(output), and the finished picture at output. Outside any render pass.
-    /// guides: the tiles' OpenStreetMap track drawn on the ground (TrackGuides).
+    /// The picture's size as last taken; the size asked for, and since when it's been asked for unchanged. A size that's changing (a panel
+    /// dragged, the window resized) is taken once it's held for SettleSeconds: everything sized to the picture is made again then (each
+    /// time waiting for the GPU, DLSS and FSR starting afresh), and till then the picture as it's sized is stretched to fit (Composite).
+    private int2 _settled, _asked;
+    private long _askedSince;
+    private bool _anySettled;
+    private const double SettleSeconds = 0.25;
+
+    private int2 Settled(int2 output)
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (output.X != _asked.X || output.Y != _asked.Y)
+            (_asked, _askedSince) = (output, now);
+        if (!_anySettled || System.Diagnostics.Stopwatch.GetElapsedTime(_askedSince, now).TotalSeconds >= SettleSeconds)
+            (_settled, _anySettled) = (_asked, true);
+        return _settled;
+    }
+
+    /// Records the world into the HDR target, at WorldSize(output), and the finished picture at output (once it's settled: Settled).
+    /// Outside any render pass. guides: the tiles' OpenStreetMap track drawn on the ground (TrackGuides).
     public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain, bool guides, bool roadGuides = false)
     {
+        output = Settled(output);
         AntiAliasing.Apply();
         var size = WorldSize(output);
         if (_pipelineSamples != RenderTarget.Samples)

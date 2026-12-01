@@ -152,15 +152,19 @@ public sealed class RoadMeshes : IDisposable
     /// The roads to draw: each tile of the pieces given, and of the junctions among them (by their nodes' tiles), whose pieces (their
     /// ids, looks, nodes' heights, and how their ends are cut or set back) or junctions (their arms, and which have their stop lines)
     /// have changed built again, and those with none let go. crossingEnd: the crossing's road's end a node's on, or null where there's
-    /// none; signed: whether a stop sign stands by an arm.
+    /// none; signed: whether a stop sign stands by an arm. only: just those tiles looked at (the rest as they are), their junctions and
+    /// mouths from the pieces in them and the tiles round them (a piece's ends lie in its tile or the next).
     public void Set(IReadOnlyDictionary<Tile, HashSet<RoadSegment>> byTile, IReadOnlyDictionary<Tile, HashSet<RoadArea>> areasByTile,
-        Func<RoadNode, CrossingEnd?> crossingEnd, StopSigned signed)
+        Func<RoadNode, CrossingEnd?> crossingEnd, StopSigned signed, IReadOnlySet<Tile>? only = null)
     {
         var junctions = new Dictionary<RoadNode, Junction>();
         var mouths = new Dictionary<RoadNode, Mouth>();
         var areas = areasByTile.Values.SelectMany(a => a).ToList();
-        foreach (var segments in byTile.Values)
-            foreach (var segment in segments)
+        var near = only is null ? null : only.SelectMany(t => Enumerable.Range(-1, 3).SelectMany(dj => Enumerable.Range(-1, 3).Select(di => new Tile(t.I + di, t.J + dj))))
+            .ToHashSet();
+        foreach (var (tile, segments) in byTile)
+            if (near is null || near.Contains(tile))
+                foreach (var segment in segments)
                 foreach (var node in (ReadOnlySpan<RoadNode>)[segment.From, segment.To])
                     if (node.Segments.Count >= 3 && !junctions.ContainsKey(node) && JunctionOf(node, crossingEnd) is { } junction)
                         junctions[node] = junction;
@@ -169,8 +173,8 @@ public sealed class RoadMeshes : IDisposable
         var pads = junctions.Values.GroupBy(j => Tiles.Under((j.Node.X, j.Node.Z))).ToDictionary(g => g.Key, g => g.OrderBy(j => j.Node.Id).ToList());
         var flares = mouths.Values.GroupBy(m => Tiles.Under((m.Node.X, m.Node.Z))).ToDictionary(g => g.Key, g => g.OrderBy(m => m.Node.Id).ToList());
         var wanted = byTile.Where(t => t.Value.Count > 0).Select(t => t.Key).Concat(pads.Keys).Concat(flares.Keys)
-            .Concat(areasByTile.Where(t => t.Value.Count > 0).Select(t => t.Key)).ToHashSet();
-        foreach (var tile in _tiles.Keys.Where(t => !wanted.Contains(t)).ToList())
+            .Concat(areasByTile.Where(t => t.Value.Count > 0).Select(t => t.Key)).Where(t => only is null || only.Contains(t)).ToHashSet();
+        foreach (var tile in _tiles.Keys.Where(t => !wanted.Contains(t) && (only is null || only.Contains(t))).ToList())
         {
             _tiles[tile].Mesh?.Dispose();
             _tiles.Remove(tile);

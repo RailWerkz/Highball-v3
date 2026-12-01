@@ -9,7 +9,8 @@ namespace Highball.World;
 /// The OpenStreetMap guides (World.TrackGuides) of a tile whose ground's changed (its trackbed, or its heights shaped by hand) baked
 /// again from its ways: gone where they run within GuideCovered of laid track (the trackbed knows how far every metre is from it), and
 /// what's left gone too if it never gets GuideKept from it (running along it, just off it), its roads' guides likewise where laid roads
-/// cover them (RoadGuideCovered, RoadGuideKept); draped on the ground as it is now. Once its full heights are in, a couple of tiles a frame; its Guides.bin written in the background.
+/// cover them (RoadGuideCovered, RoadGuideKept); draped on the ground as it is now. Once its full heights are in, baked in the background
+/// (a batch at a time), taken in and its Guides.bin written after.
 public sealed partial class RouteWorld
 {
     /// The route tiles whose trackbed is to be worked out again; those with track already looked at for one; the batch being worked
@@ -18,8 +19,10 @@ public sealed partial class RouteWorld
     private readonly HashSet<Tile> _trackbedLooked = [];
     private Task<List<(Tile Tile, EditGrid<TrackbedSample> Grid, (int X0, int Z0, int X1, int Z1)? Changed)>>? _trackbedWork;
 
-    /// The route tiles whose guides are to be baked again; the writing of their files, one after another.
+    /// The route tiles whose guides are to be baked again; the batch being baked (each tile's roads' and track's guides, none where it
+    /// has no such ways); the writing of their files, one after another.
     private readonly HashSet<Tile> _guidesDue = [], _roadGuidesLooked = [];
+    private Task<List<(Tile Tile, TrackGuides.Baked? Roads, TrackGuides.Baked? Track)>>? _guidesWork;
     private Task _guidesWriting = Task.CompletedTask;
 
     /// How near laid track a guide's middle is gone (metres): track laid on a guide is snapped to its middle, so lies well within this
@@ -65,7 +68,6 @@ public sealed partial class RouteWorld
                     LayTrackbed(source, tile, grid, changed);
         }
 
-        RebakeGuides(source);
         // (A tile held without its roads' guides (downloaded before they were baked) gets them baked, once.)
         foreach (var local in source.TilesHeld.Keys)
         {
@@ -133,13 +135,43 @@ public sealed partial class RouteWorld
         _guidesDue.Add(tile);
     }
 
-    /// The guides due baked again, a couple of tiles a frame: each once it's held with its full heights in (so they're draped on those).
+    /// Once a frame, editing: a batch of guides baked taken in (and their files written); and, with none being baked, those due started,
+    /// each once it's held with its full heights in (so they're draped on those): the laid roads near each copied now, the rest (its
+    /// ways read, cut, draped) in the background. A tile due again while it's being baked is baked again after.
     private void RebakeGuides(TerrainSource source)
     {
-        if (_guidesDue.Count == 0 || Renderer is not { } renderer)
+        if (Renderer is not { } renderer)
+            return;
+        if (_guidesWork is { IsCompleted: true } work)
+        {
+            _guidesWork = null;
+            if (work.IsCompletedSuccessfully)
+                foreach (var (tile, roads, track) in work.Result)
+                {
+                    var local = new Tile(tile.I - source.Origin.I, tile.J - source.Origin.J);
+                    var folder = TileFiles.FolderOf(tile);
+                    if (roads is not null)
+                    {
+                        renderer.RoadGuides.Replace(local, roads);
+                        var roadPath = Path.Combine(folder, "RoadGuides.bin");
+                        _guidesWriting = _guidesWriting.ContinueWith(_ => TrackGuides.Write(roadPath, roads), TaskScheduler.Default);
+                    }
+
+                    if (track is not null)
+                    {
+                        renderer.Guides.Replace(local, track);
+                        var path = Path.Combine(folder, "Guides.bin");
+                        _guidesWriting = _guidesWriting.ContinueWith(_ => TrackGuides.Write(path, track), TaskScheduler.Default);
+                    }
+                }
+            else
+                RailWerkz.Core.Logging.Log.Warn($"Guides: {work.Exception?.GetBaseException()}");
+        }
+
+        if (_guidesWork is not null || _guidesDue.Count == 0)
             return;
         var q = source.Quads;
-        var done = 0;
+        var batch = new List<(Tile Tile, Tile Local, List<(TrackPart Part, double Outer)> Laid)>();
         foreach (var tile in _guidesDue.ToList())
         {
             var local = new Tile(tile.I - source.Origin.I, tile.J - source.Origin.J);
@@ -153,44 +185,58 @@ public sealed partial class RouteWorld
             if (!source.FullReady(x0, z0, x0 + q, z0 + q))
                 continue;
             _guidesDue.Remove(tile);
-            var folder = TileFiles.FolderOf(tile);
             var (ox, oz) = (local.I * Tiles.Size, -local.J * Tiles.Size);
-            // (Its roads' guides with them, draped on the ground as it is now: gone where a laid road covers them, as the track's are
-            // where track's laid.)
-            var roadWays = Path.Combine(folder, "Roads.bin");
-            if (File.Exists(roadWays))
-            {
-                var roadLines = TileFiles.ReadWays(roadWays);
-                var laid = Roads.SegmentsNear(source.ToRoute(ox + Tiles.Size * 0.5, oz - Tiles.Size * 0.5), Tiles.Size * 0.75 + 60.0);
-                if (laid.Count > 0)
-                {
-                    float PastLaid(float x, float z)
-                    {
-                        var p = source.ToRoute(ox + x, oz + z);
-                        return (float)laid.Min(r => r.Part.DistanceTo(p) - r.Section.Outer);
-                    }
+            var laid = Roads.SegmentsNear(source.ToRoute(ox + Tiles.Size * 0.5, oz - Tiles.Size * 0.5), Tiles.Size * 0.75 + 60.0)
+                .Select(r => (r.Part, r.Section.Outer)).ToList();
+            batch.Add((tile, local, laid));
+        }
 
-                    roadLines = TrackGuides.Cut(roadLines, PastLaid, RoadGuideCovered, RoadGuideKept);
+        if (batch.Count > 0)
+            _guidesWork = Task.Run(() =>
+            {
+                using var working = Workers.Pool("Guides").Begin();
+                return batch.Select(t => BakeGuides(source, t.Tile, t.Local, t.Laid)).ToList();
+            });
+    }
+
+    /// A tile's guides baked (on a worker): its roads' (where it has them), gone where a laid road covers them; its track's (where it has
+    /// them), gone where its trackbed says laid track covers them; both draped on the ground as it is now. The terrain's heights and the
+    /// tile's trackbed (replaced whole when it's worked out again, never changed in place) are read as they are.
+    private static (Tile Tile, TrackGuides.Baked? Roads, TrackGuides.Baked? Track) BakeGuides(TerrainSource source, Tile tile, Tile local,
+        List<(TrackPart Part, double Outer)> laid)
+    {
+        var q = source.Quads;
+        var folder = TileFiles.FolderOf(tile);
+        var (ox, oz) = (local.I * Tiles.Size, -local.J * Tiles.Size);
+        float HeightAt(float x, float z) => source.HeightAt(ox + x, oz + z);
+        TrackGuides.Baked? roads = null, track = null;
+        var roadWays = Path.Combine(folder, "Roads.bin");
+        if (File.Exists(roadWays))
+        {
+            var roadLines = TileFiles.ReadWays(roadWays);
+            if (laid.Count > 0)
+            {
+                float PastLaid(float x, float z)
+                {
+                    var p = source.ToRoute(ox + x, oz + z);
+                    return (float)laid.Min(r => r.Part.DistanceTo(p) - r.Outer);
                 }
 
-                var roads = TrackGuides.Bake(roadLines, (x, z) => source.HeightAt(ox + x, oz + z), true);
-                renderer.RoadGuides.Replace(local, roads);
-                var roadPath = Path.Combine(folder, "RoadGuides.bin");
-                _guidesWriting = _guidesWriting.ContinueWith(_ => TrackGuides.Write(roadPath, roads), TaskScheduler.Default);
+                roadLines = TrackGuides.Cut(roadLines, PastLaid, RoadGuideCovered, RoadGuideKept);
             }
 
-            var ways = Path.Combine(folder, "Track.bin");
-            if (!File.Exists(ways))
-                continue;
+            roads = TrackGuides.Bake(roadLines, HeightAt, true);
+        }
+
+        var ways = Path.Combine(folder, "Track.bin");
+        if (File.Exists(ways))
+        {
             var bed = TerrainSource.Edits.Find(tile)?.Trackbed;
             float Distance(float x, float z) =>
                 bed is { Any: true } && bed.Get((int)MathF.Round(x), (int)MathF.Round(z + q)) is { On: > 0 } s ? s.Distance : float.MaxValue;
-            var baked = TrackGuides.Bake(TrackGuides.Cut(TileFiles.ReadWays(ways), Distance, GuideCovered, GuideKept), (x, z) => source.HeightAt(ox + x, oz + z));
-            renderer.Guides.Replace(local, baked);
-            var path = Path.Combine(folder, "Guides.bin");
-            _guidesWriting = _guidesWriting.ContinueWith(_ => TrackGuides.Write(path, baked), TaskScheduler.Default);
-            if (++done == 2)
-                return;
+            track = TrackGuides.Bake(TrackGuides.Cut(TileFiles.ReadWays(ways), Distance, GuideCovered, GuideKept), HeightAt);
         }
+
+        return (tile, roads, track);
     }
 }

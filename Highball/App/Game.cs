@@ -258,6 +258,9 @@ public sealed class Game : IDisposable
 
     /// What a frame costs the CPU (everything but waiting for the GPU) and the GPU itself, in milliseconds, smoothed.
     public float CpuMs { get; private set; }
+
+    /// What the last frame cost the CPU, not smoothed (milliseconds).
+    public float FrameCpuMs { get; private set; }
     public float GpuMs { get; private set; }
 
     /// What each timed part of a frame costs the GPU (its name, in milliseconds, smoothed), in the order they're first timed: those
@@ -399,6 +402,7 @@ public sealed class Game : IDisposable
                 Gpu.EndFrame();
             }
 
+            FrameCpuMs = (float)cpu;
             CpuMs += ((float)cpu - CpuMs) * 0.1f;
 
             // Changes can queue more changes (a screen pushing another as it enters); run until there are none.

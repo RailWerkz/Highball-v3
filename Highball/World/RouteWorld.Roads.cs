@@ -15,6 +15,10 @@ public sealed partial class RouteWorld
     private readonly Dictionary<int, int> _crossingInputs = [];
     private readonly HashSet<int> _crossingsWaiting = [];
     private readonly List<Tile> _crossingTilesDue = [];
+
+    /// The tiles of the crossings whose layouts have changed since the roads were last drawn (as laid and as met, before and after): the
+    /// roads drawn again only round them, when nothing else has changed.
+    private readonly HashSet<Tile> _crossingTilesChanged = [];
     private int _crossingsLaid = -1, _crossingsChanged, _crossingsGround = -1;
     private (int Crossings, int Roads) _crossingsShown = (-1, -1);
 
@@ -103,16 +107,32 @@ public sealed partial class RouteWorld
         return (layout, ready);
     }
 
-    /// The crossings as laid met (Crossings.Meet).
+    /// The crossings as laid met (Crossings.Meet); counted as changed, and their tiles kept, only where one's come out otherwise than it
+    /// was (Meet gives back the same layout, or one equal to it, for one it leaves as it was).
     private void MeetCrossings()
     {
-        var met = Crossings.Meet([.. _crossingsAsLaid.Values.OfType<CrossingLayout>()]);
+        var met = Crossings.Meet([.. _crossingsAsLaid.Values.OfType<CrossingLayout>()]).ToDictionary(l => l.Crossing.Id);
+        var changed = false;
+        foreach (var (id, was) in _crossingLayouts)
+            if (!_crossingsAsLaid.ContainsKey(id) || !Equals(was, met.GetValueOrDefault(id)))
+            {
+                changed = true;
+                if (was is not null)
+                    _crossingTilesChanged.Add(was.Crossing.Tile);
+            }
+
+        foreach (var (id, layout) in met)
+            if (!_crossingLayouts.TryGetValue(id, out var was) || !Equals(was, layout))
+            {
+                changed = true;
+                _crossingTilesChanged.Add(layout.Crossing.Tile);
+            }
+
         _crossingLayouts.Clear();
         foreach (var id in _crossingsAsLaid.Keys)
-            _crossingLayouts[id] = null;
-        foreach (var layout in met)
-            _crossingLayouts[layout.Crossing.Id] = layout;
-        _crossingsChanged++;
+            _crossingLayouts[id] = met.GetValueOrDefault(id);
+        if (changed)
+            _crossingsChanged++;
     }
 
     /// The crossings' roads near a tile, for its trackbed (those filed in it and the tiles round it), those still waiting for their
@@ -156,8 +176,8 @@ public sealed partial class RouteWorld
         return into != atTo ? piece.Centre : RoadSection.Reversed(piece.Centre);
     }
 
-    /// The roads' and crossings' versions last drawn.
-    private int _roadsShown = -1;
+    /// The roads' and the stop signs' versions, and the crossings', last drawn.
+    private int _roadsShown = -1, _roadCrossingsShown = -1;
 
     /// How near a crossing's road's end a road's node has to be to be on it (metres).
     public const double OnCrossingEnd = 0.05;
@@ -167,15 +187,27 @@ public sealed partial class RouteWorld
     {
         if (Renderer is not { } renderer)
             return;
-        var shown = HashCode.Combine(Roads.Version, _crossingsChanged, Track.SignsVersion);
-        if (_roadsShown == shown)
+        var shown = HashCode.Combine(Roads.Version, Track.SignsVersion);
+        if (_roadsShown == shown && _roadCrossingsShown == _crossingsChanged)
             return;
-        _roadsShown = shown;
+        // (Only the crossings changed: only the tiles round them looked at again.)
+        HashSet<Tile>? only = null;
+        if (_roadsShown == shown)
+        {
+            only = [];
+            foreach (var tile in _crossingTilesChanged)
+                for (var dj = -1; dj <= 1; dj++)
+                    for (var di = -1; di <= 1; di++)
+                        only.Add(new Tile(tile.I + di, tile.J + dj));
+        }
+
+        (_roadsShown, _roadCrossingsShown) = (shown, _crossingsChanged);
+        _crossingTilesChanged.Clear();
         // (Pieces read with no heights (saved before roads were graded) graded once their ground's in, editing: grading saves them.)
-        var loose = Editing ? Roads.TileSegments.Values.SelectMany(s => s).Where(s => s.Heights.Length < 2 && GroundIn(source, s)).ToList() : [];
+        var loose = Editing && only is null ? Roads.TileSegments.Values.SelectMany(s => s).Where(s => s.Heights.Length < 2 && GroundIn(source, s)).ToList() : [];
         if (loose.Count > 0)
             Roads.Regrade(loose, source.LoadedGroundAtRoute(), CrossingHeightAt(source));
-        renderer.Roads.Set(Roads.TileSegments, Roads.TileAreas, CrossingEndAt(source), StopSignedAt);
+        renderer.Roads.Set(Roads.TileSegments, Roads.TileAreas, CrossingEndAt(source), StopSignedAt, only);
     }
 
     /// How near an arm's stop line's outer end its stop sign has to stand (metres), and how near the way it faces the traffic coming
@@ -210,12 +242,31 @@ public sealed partial class RouteWorld
         return node => at(node)?.Height ?? SurfaceEdgeHeight((node.X, node.Z));
     }
 
-    /// The crossing's road's end a road's node is on (within OnCrossingEnd of it), if it's on one.
+    /// The crossing's road's end a road's node is on (within OnCrossingEnd of it), if it's on one: the ends filed by the cell (OnCrossingEnd
+    /// a side) they're in, only those in the cells round the node's looked at.
     public Func<RoadNode, RoadMeshes.CrossingEnd?> CrossingEndAt(TerrainSource source)
     {
-        var ends = CrossingEnds(source);
-        return node => ends.Where(e => Math.Abs(e.At.X - node.X) + Math.Abs(e.At.Z - node.Z) < OnCrossingEnd)
-            .Select(e => (RoadMeshes.CrossingEnd?)new RoadMeshes.CrossingEnd(e.Across, e.Height)).FirstOrDefault();
+        static (long, long) CellOf(double x, double z) => ((long)Math.Floor(x / OnCrossingEnd), (long)Math.Floor(z / OnCrossingEnd));
+        var cells = new Dictionary<(long, long), List<((double X, double Z) At, (double X, double Z) Across, double Height)>>();
+        foreach (var end in CrossingEnds(source))
+        {
+            var cell = CellOf(end.At.X, end.At.Z);
+            if (!cells.TryGetValue(cell, out var inCell))
+                cells[cell] = inCell = [];
+            inCell.Add(end);
+        }
+
+        return node =>
+        {
+            var (ci, cj) = CellOf(node.X, node.Z);
+            for (var dj = -1; dj <= 1; dj++)
+                for (var di = -1; di <= 1; di++)
+                    if (cells.TryGetValue((ci + di, cj + dj), out var inCell))
+                        foreach (var e in inCell)
+                            if (Math.Abs(e.At.X - node.X) + Math.Abs(e.At.Z - node.Z) < OnCrossingEnd)
+                                return new RoadMeshes.CrossingEnd(e.Across, e.Height);
+            return null;
+        };
     }
 
     /// The crossings' road ends (but an island's): each where it is, the way across it (the crossing's left), and the road's height
