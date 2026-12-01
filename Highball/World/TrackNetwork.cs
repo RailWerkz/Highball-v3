@@ -156,6 +156,17 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// Counts every change to what's held (segments and junctions in and out, nodes moved), for what's made from it to know when to
     /// be made again.
     public int Version { get; private set; }
+
+    /// The tiles each change (its grading's too) touches, for what's made from the network to make again only round them.
+    public ChangedTiles Changed { get; } = new();
+
+    /// The tiles a node's in: where it is, and where its segments are filed.
+    private void TouchNode(TrackNode node)
+    {
+        Changed.Touch(Tiles.Under((node.X, node.Z)));
+        foreach (var segment in node.Segments)
+            Changed.Touch(segment.Tile);
+    }
     public IReadOnlyDictionary<int, TrackSegment> Segments => _segments;
 
     /// The segments in each tile taken in.
@@ -562,7 +573,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     {
         if (_change is { } change)
             change.Moved[node] = (change.Moved.TryGetValue(node, out var known) ? known.Before : (node.X, node.Y, node.Z), (x, y, z));
+        TouchNode(node);
         (node.X, node.Y, node.Z) = (x, y, z);
+        TouchNode(node);
         Version++;
     }
 
@@ -629,6 +642,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// A change put back as it was.
     private void Revert(TrackChange change)
     {
+        Changed.Touch(change.Tiles());
+        foreach (var node in change.Moved.Keys)
+            Changed.Touch(Tiles.Under((node.X, node.Z)));
         foreach (var (node, (before, _)) in change.Joints)
             node.CircuitJoint = before;
         foreach (var (node, (before, _)) in change.Holds)
@@ -688,12 +704,16 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         foreach (var (node, (_, after)) in change.Holds)
             node.Held = after;
         Version++;
+        Changed.Touch(change.Tiles());
+        foreach (var node in change.Moved.Keys)
+            Changed.Touch(Tiles.Under((node.X, node.Z)));
         SaveTiles(change.Tiles());
     }
 
     private void Attach(TrackSegment segment)
     {
         Version++;
+        Changed.Touch(segment.Tile);
         _segments[segment.Id] = segment;
         if (!_tileSegments.TryGetValue(segment.Tile, out var inTile))
             _tileSegments[segment.Tile] = inTile = [];
@@ -705,6 +725,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     private void Detach(TrackSegment segment)
     {
         Version++;
+        Changed.Touch(segment.Tile);
         _segments.Remove(segment.Id);
         if (_tileSegments.TryGetValue(segment.Tile, out var inTile))
             inTile.Remove(segment);

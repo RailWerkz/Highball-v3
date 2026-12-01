@@ -435,14 +435,14 @@ public sealed partial class EditorScreen
     private IEnumerable<RoadSpot> SpotsShown(TerrainSource source)
     {
         var camera = source.ToRoute(_camera.X, _camera.Z);
-        var crossings = _world.Track.Objects.Values.Where(o => o.Kind == ObjectKind.Crossing).ToList();
         foreach (var (tile, segments) in _world.Track.TileSegments)
         {
             var (cx, cz) = ((tile.I + 0.5) * Tiles.Size, -(tile.J + 0.5) * Tiles.Size);
             if (Math.Max(Math.Abs(cx - camera.X), Math.Abs(cz - camera.Z)) > SpotReach + Tiles.Size * 0.5 || segments.Count == 0)
                 continue;
             foreach (var spot in SpotsOf(tile, segments))
-                if (!crossings.Any(c => Math.Abs(c.X - spot.X) < SpotHidden && Math.Abs(c.Z - spot.Z) < SpotHidden))
+                if (!_world.Track.ObjectsAround(Tiles.Under((spot.X, spot.Z)))
+                        .Any(c => c.Kind == ObjectKind.Crossing && Math.Abs(c.X - spot.X) < SpotHidden && Math.Abs(c.Z - spot.Z) < SpotHidden))
                     yield return spot;
         }
     }
@@ -469,7 +469,7 @@ public sealed partial class EditorScreen
 
     /// The crossing whose ring is under the pointer, if one's within reach on screen.
     private RouteObject? CrossingUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size) =>
-        _world.Track.Objects.Values.Where(o => o.Kind == ObjectKind.Crossing)
+        _visibleObjects.Where(o => o.Kind == ObjectKind.Crossing)
             .Select(o => (Crossing: o, At: Project(Ground(source, (o.X, o.Z)), origin, size)))
             .Where(c => c.At is { } at && Distance(at, mouse) < S(SpotPixels))
             .OrderBy(c => Distance(c.At!.Value, mouse)).Select(c => c.Crossing).FirstOrDefault();
@@ -612,7 +612,7 @@ public sealed partial class EditorScreen
             foreach (var spot in SpotsShown(source))
                 Ring((spot.X, spot.Z), false, ReferenceEquals(spot, _spotHovered));
         var selected = CrossingKept() ? _selectedObject : null;
-        foreach (var o in _world.Track.Objects.Values)
+        foreach (var o in _visibleObjects)
             if (o.Kind == ObjectKind.Crossing)
                 Ring((o.X, o.Z), ReferenceEquals(o, selected), true);
 

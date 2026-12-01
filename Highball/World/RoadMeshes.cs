@@ -159,9 +159,10 @@ public sealed class RoadMeshes : IDisposable
     {
         var junctions = new Dictionary<RoadNode, Junction>();
         var mouths = new Dictionary<RoadNode, Mouth>();
-        var areas = areasByTile.Values.SelectMany(a => a).ToList();
         var near = only is null ? null : only.SelectMany(t => Enumerable.Range(-1, 3).SelectMany(dj => Enumerable.Range(-1, 3).Select(di => new Tile(t.I + di, t.J + dj))))
             .ToHashSet();
+        // (The surfaces a road's end may flare into: those filed near the tiles looked at.)
+        var areas = areasByTile.Where(t => near is null || near.Contains(t.Key)).SelectMany(t => t.Value).ToList();
         foreach (var (tile, segments) in byTile)
             if (near is null || near.Contains(tile))
                 foreach (var segment in segments)

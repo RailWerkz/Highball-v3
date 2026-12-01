@@ -135,12 +135,13 @@ public sealed class SignalMeshes : IDisposable
         return lit;
     }
 
-    /// The signals and bridges to draw, in place of those before.
-    public void Set(IEnumerable<SignalPlacement> signals, IEnumerable<BridgePlacement> bridges)
+    /// The signals and bridges to draw in the tiles given (only: those given standing elsewhere left out), in place of those there
+    /// before.
+    public void Set(IEnumerable<SignalPlacement> signals, IEnumerable<BridgePlacement> bridges, IReadOnlySet<Tile> only)
     {
-        var signalsBy = signals.GroupBy(s => s.Tile).ToDictionary(g => g.Key, g => g.ToList());
-        var bridgesBy = bridges.GroupBy(b => b.Tile).ToDictionary(g => g.Key, g => g.ToList());
-        foreach (var tile in _tiles.Keys.Where(t => !signalsBy.ContainsKey(t) && !bridgesBy.ContainsKey(t)).ToList())
+        var signalsBy = signals.Where(s => only.Contains(s.Tile)).GroupBy(s => s.Tile).ToDictionary(g => g.Key, g => g.ToList());
+        var bridgesBy = bridges.Where(b => only.Contains(b.Tile)).GroupBy(b => b.Tile).ToDictionary(g => g.Key, g => g.ToList());
+        foreach (var tile in _tiles.Keys.Where(t => only.Contains(t) && !signalsBy.ContainsKey(t) && !bridgesBy.ContainsKey(t)).ToList())
         {
             foreach (var (_, mesh) in _tiles[tile].Meshes)
                 mesh.Dispose();

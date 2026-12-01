@@ -83,7 +83,6 @@ public sealed class SignMeshes : IDisposable
     private Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>>? _signs;
     private int _size;
     private readonly PlacedModels _placed;
-    private List<RouteObject> _all = [];
 
     public SignMeshes() => _placed = new PlacedModels("signage", DrawReach, name => _signs?.GetValueOrDefault(name));
 
@@ -98,7 +97,6 @@ public sealed class SignMeshes : IDisposable
             return;
         _size = size;
         _signs = ReadPacks(size);
-        _placed.Set(_all);
         _placed.Rebuild();
     }
 
@@ -109,14 +107,12 @@ public sealed class SignMeshes : IDisposable
             Load();
     }
 
-    /// The signs to draw, in place of those before: each tile whose signs changed built again.
-    public void Set(IEnumerable<RouteObject> objects)
+    /// The signs to draw in the tiles given, in place of those there before: each tile whose signs changed built again.
+    public void Set(IEnumerable<RouteObject> objects, IReadOnlySet<Tile> only)
     {
-        _all = [.. objects.Where(o => o.Kind == ObjectKind.Sign)];
         if (_signs is null)
             Load();
-        else
-            _placed.Set(_all);
+        _placed.Set(objects.Where(o => o.Kind == ObjectKind.Sign), only);
     }
 
     public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push) =>

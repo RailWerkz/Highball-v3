@@ -28,6 +28,7 @@ public sealed partial class RoadNetwork
         if (_change is { } change)
             change.Regraded[segment] = (change.Regraded.TryGetValue(segment, out var known) ? known.Before : segment.Heights, heights);
         segment.Heights = heights;
+        Changed.Touch(segment.Tile);
         Version++;
     }
 

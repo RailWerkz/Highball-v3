@@ -17,6 +17,9 @@ public sealed partial class RouteWorld
     /// out.
     private readonly HashSet<Tile> _trackbedDue = [];
     private readonly HashSet<Tile> _trackbedLooked = [];
+
+    /// The tiles the network's changes have touched since the trackbed last looked for tiles of track read (Track.Changed).
+    private readonly HashSet<Tile> _trackbedTileWatch;
     private Task<List<(Tile Tile, EditGrid<TrackbedSample> Grid, (int X0, int Z0, int X1, int Z1)? Changed)>>? _trackbedWork;
 
     /// The route tiles whose guides are to be baked again; the batch being baked (each tile's roads' and track's guides, none where it
@@ -77,12 +80,12 @@ public sealed partial class RouteWorld
                 _guidesDue.Add(tile);
         }
 
-        foreach (var (tile, segments) in Track.TileSegments)
-        {
-            // (Worked out again once a session, the first time its track's read: what's saved always matches how it's graded now.)
-            if (segments.Count > 0 && _trackbedLooked.Add(tile))
+        // (Worked out again once a session, the first time its track's read (a tile read touches it: Track.Changed): what's saved always
+        // matches how it's graded now.)
+        foreach (var tile in _trackbedTileWatch)
+            if (Track.TileSegments.TryGetValue(tile, out var segments) && segments.Count > 0 && _trackbedLooked.Add(tile))
                 TrackbedDue([tile]);
-        }
+        _trackbedTileWatch.Clear();
 
         if (_trackbedWork is not null || _trackbedDue.Count == 0)
             return;

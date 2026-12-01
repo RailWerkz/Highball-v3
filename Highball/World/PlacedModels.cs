@@ -14,17 +14,16 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
     private readonly Dictionary<int, TextureBinding> _textures = [];
     private readonly List<Texture2D> _images = [];
     private readonly Dictionary<Tile, (List<(TextureBinding Texture, Mesh Mesh)> Meshes, List<RouteObject> Placed)> _tiles = [];
-    private List<RouteObject> _all = [];
 
     /// Counts the times what's drawn changed (for the shadows' kept layers).
     public int Version { get; private set; }
 
-    /// The models to draw, in place of those before: each tile whose models changed built again.
-    public void Set(IEnumerable<RouteObject> placed)
+    /// The models to draw in the tiles given (only; every tile, none given), in place of those there before: each tile whose models
+    /// changed built again.
+    public void Set(IEnumerable<RouteObject> placed, IReadOnlySet<Tile>? only = null)
     {
-        _all = [.. placed];
-        var byTile = _all.GroupBy(o => o.Tile).ToDictionary(g => g.Key, g => g.OrderBy(o => o.Id).ToList());
-        foreach (var tile in _tiles.Keys.Where(t => !byTile.ContainsKey(t)).ToList())
+        var byTile = placed.Where(o => only is null || only.Contains(o.Tile)).GroupBy(o => o.Tile).ToDictionary(g => g.Key, g => g.OrderBy(o => o.Id).ToList());
+        foreach (var tile in _tiles.Keys.Where(t => (only is null || only.Contains(t)) && !byTile.ContainsKey(t)).ToList())
         {
             Free(_tiles[tile]);
             _tiles.Remove(tile);
@@ -45,7 +44,7 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
     /// Every tile built again from scratch, its textures made again (the models' looks have changed: read at another size).
     public void Rebuild()
     {
-        var all = _all;
+        var all = _tiles.Values.SelectMany(t => t.Placed).ToList();
         Unload();
         Set(all);
     }
@@ -203,8 +202,8 @@ public sealed class BuildingMeshes : IDisposable
         return points.Count == 0 ? null : (points.Min(p => p.X), points.Min(p => p.Z), points.Max(p => p.X), points.Max(p => p.Z));
     }
 
-    /// The buildings to draw (the route's structures), in place of those before.
-    public void Set(IEnumerable<RouteObject> objects) => _placed.Set(objects.Where(o => o.Kind == ObjectKind.Structure));
+    /// The buildings to draw (the route's structures) in the tiles given, in place of those there before.
+    public void Set(IEnumerable<RouteObject> objects, IReadOnlySet<Tile> only) => _placed.Set(objects.Where(o => o.Kind == ObjectKind.Structure), only);
 
     public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push) =>
         _placed.Draw(cmd, layout, origin, cx, cy, cz, view, push);

@@ -19,8 +19,11 @@ public sealed partial class RouteWorld : IDisposable
         SetOf = LaidSet;
         Regions = Regions.Load(folder);
         Track = new TrackNetwork(folder, Regions);
+        (_crossingWatch, _roadSignWatch, _signalWatch, _objectWatch) = (Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen());
+        (_trackbedTileWatch, _meshTileWatch) = (Track.Changed.Listen(), Track.Changed.Listen());
         Track.Open();
         Roads = new RoadNetwork(folder, Regions);
+        (_crossingRoadWatch, _roadWatch) = (Roads.Changed.Listen(), Roads.Changed.Listen());
         Roads.Open();
     }
 

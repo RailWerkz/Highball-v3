@@ -623,7 +623,7 @@ public sealed partial class EditorScreen
             foreach (var node in (ReadOnlySpan<RoadNode>)[segment.From, segment.To])
                 if (Project(Ground(source, (node.X, node.Z)), origin, size) is { } at && Distance(at, mouse) is var d && d < nearest)
                     (best, nearest) = (new RoadEnd((node.X, node.Z), node, node.Segments.Count == 1 ? Away(node, node.Segments[0]) : null), d);
-        foreach (var layout in _world.CrossingLayouts(source))
+        foreach (var layout in _world.CrossingLayoutsNear(here, 400.0, source))
         {
             if (layout.Island)
                 continue;
@@ -698,7 +698,7 @@ public sealed partial class EditorScreen
             return;
 
         // (Laying, the crossings' road ends too: a road can be laid from or to them.)
-        foreach (var layout in _world.CrossingLayouts(source))
+        foreach (var layout in _world.CrossingLayoutsNear(centre, 1500.0, source))
             if (!layout.Island)
                 foreach (var s in (ReadOnlySpan<double>)[layout.RoadFrom, layout.RoadTo])
                 {

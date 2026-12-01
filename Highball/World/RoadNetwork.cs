@@ -221,6 +221,17 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
     /// Counts up whenever the roads change.
     public int Version { get; private set; }
 
+    /// The tiles each change touches, for what's made from the roads to make again only round them.
+    public ChangedTiles Changed { get; } = new();
+
+    /// The tiles a node's in: where it is, and where its pieces are filed.
+    private void TouchNode(RoadNode node)
+    {
+        Changed.Touch(Tiles.Under((node.X, node.Z)));
+        foreach (var segment in node.Segments)
+            Changed.Touch(segment.Tile);
+    }
+
     public IReadOnlyDictionary<int, RoadNode> Nodes => _nodes;
     public IReadOnlyDictionary<int, RoadSegment> Segments => _segments;
     public IReadOnlyDictionary<Tile, HashSet<RoadSegment>> TileSegments => _tileSegments;
@@ -570,7 +581,9 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
     {
         if (_change is { } change)
             change.Moved[node] = (change.Moved.TryGetValue(node, out var known) ? known.Before : (node.X, node.Y, node.Z), (x, y, z));
+        TouchNode(node);
         (node.X, node.Y, node.Z) = (x, y, z);
+        TouchNode(node);
         Version++;
     }
 
@@ -585,6 +598,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         if (_change is { } change)
             change.Changed[segment] = (change.Changed.TryGetValue(segment, out var known) ? known.Before : segment.Look, look);
         segment.Look = look;
+        Changed.Touch(segment.Tile);
         Version++;
     }
 
@@ -629,6 +643,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         foreach (var (area, (before, _)) in change.ChangedAreas)
             Refile(area, before.Look, before.Tile);
         Version++;
+        TouchChange(change);
         Save(change.Tiles());
     }
 
@@ -656,11 +671,21 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         foreach (var (area, (_, after)) in change.ChangedAreas)
             Refile(area, after.Look, after.Tile);
         Version++;
+        TouchChange(change);
         Save(change.Tiles());
+    }
+
+    /// The tiles a change undone or made again touches: its files', and where the nodes it moved are.
+    private void TouchChange(RoadChange change)
+    {
+        Changed.Touch(change.Tiles());
+        foreach (var node in change.Moved.Keys)
+            TouchNode(node);
     }
 
     private void Attach(RoadSegment segment)
     {
+        Changed.Touch(segment.Tile);
         _segments[segment.Id] = segment;
         segment.From.Segments.Add(segment);
         segment.To.Segments.Add(segment);
@@ -672,6 +697,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
 
     private void Detach(RoadSegment segment)
     {
+        Changed.Touch(segment.Tile);
         _segments.Remove(segment.Id);
         segment.From.Segments.Remove(segment);
         segment.To.Segments.Remove(segment);

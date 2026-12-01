@@ -44,7 +44,7 @@ public sealed partial class EditorScreen
 
     /// The bridge over a place, the nearest if there's more than one, or none.
     private RouteObject? BridgeOver((double X, double Z) at) =>
-        _world.Track.Objects.Values.Where(o => o.Kind == ObjectKind.SignalBridge && Covers(o, at))
+        _world.Track.ObjectsAround(Tiles.Under(at)).Where(o => o.Kind == ObjectKind.SignalBridge && Covers(o, at))
             .OrderBy(o => (o.X - at.X) * (o.X - at.X) + (o.Z - at.Z) * (o.Z - at.Z)).FirstOrDefault();
 
     /// Once a frame on the Signals page putting down bridges: the bridge being put down worked out (as it'd stand: turned as the signals

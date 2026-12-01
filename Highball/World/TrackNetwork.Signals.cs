@@ -97,6 +97,7 @@ public sealed partial class TrackNetwork
     private void AttachSignal(TrackSignal signal)
     {
         Version++;
+        Changed.Touch(signal.Tile);
         _signals[signal.Id] = signal;
         if (!_tileSignals.TryGetValue(signal.Tile, out var inTile))
             _tileSignals[signal.Tile] = inTile = [];
@@ -109,6 +110,7 @@ public sealed partial class TrackNetwork
     private void DetachSignal(TrackSignal signal)
     {
         Version++;
+        Changed.Touch(signal.Tile);
         if (_signals.TryGetValue(signal.Id, out var known) && ReferenceEquals(known, signal))
             _signals.Remove(signal.Id);
         if (_tileSignals.TryGetValue(signal.Tile, out var inTile) && inTile.TryGetValue(signal.Id, out var there) && ReferenceEquals(there, signal))
@@ -346,21 +348,26 @@ public sealed partial class TrackNetwork
         return (bridge.X + ax * t, bridge.Z + az * t);
     }
 
-    /// Every signal as it's drawn (SignalMeshes): where it stands, its heads facing the trains coming to it (against the way it
-    /// governs), lit stop if it's Controlled, clear if Automatic.
-    public IEnumerable<SignalPlacement> SignalPlacements()
+    /// The signals filed in some tiles as they're drawn (SignalMeshes): where each stands, its heads facing the trains coming to it
+    /// (against the way it governs), lit stop if it's Controlled, clear if Automatic.
+    public IEnumerable<SignalPlacement> SignalPlacements(IEnumerable<Tile> tiles)
     {
-        foreach (var signal in Signals.Values)
-            if (MastOf(signal) is { } at)
-                yield return new SignalPlacement(Tiles.Under(at.At), at.At.X, at.Y, at.At.Z, -at.Way.X, -at.Way.Z, string.Join(' ', signal.Heads),
-                    at.OnBridge, signal.Kind == SignalKind.Automatic);
+        foreach (var tile in tiles)
+            if (_tileSignals.TryGetValue(tile, out var filed))
+                foreach (var signal in filed.Values)
+                    if (MastOf(signal) is { } at)
+                        yield return new SignalPlacement(Tiles.Under(at.At), at.At.X, at.Y, at.At.Z, -at.Way.X, -at.Way.Z, string.Join(' ', signal.Heads),
+                            at.OnBridge, signal.Kind == SignalKind.Automatic);
     }
 
-    /// Every signal bridge as it's drawn (SignalMeshes), as tall as the most heads a signal on it has need.
-    public IEnumerable<BridgePlacement> BridgePlacements()
+    /// The signal bridges filed in some tiles as they're drawn (SignalMeshes), each as tall as the most heads a signal on it has need
+    /// (of those filed in the tiles given: a bridge's signals stand by it).
+    public IEnumerable<BridgePlacement> BridgePlacements(IReadOnlyCollection<Tile> tiles)
     {
-        var heads = Signals.Values.Where(s => s.Bridge != 0).GroupBy(s => s.Bridge).ToDictionary(g => g.Key, g => g.Max(s => s.Heads.Length));
-        return Objects.Values.Where(o => o.Kind == ObjectKind.SignalBridge)
+        var heads = tiles.SelectMany(t => _tileSignals.TryGetValue(t, out var filed) ? filed.Values : Enumerable.Empty<TrackSignal>())
+            .Where(s => s.Bridge != 0).GroupBy(s => s.Bridge).ToDictionary(g => g.Key, g => g.Max(s => s.Heads.Length));
+        return tiles.SelectMany(t => _tileObjects.TryGetValue(t, out var filed) ? filed.Values : Enumerable.Empty<RouteObject>())
+            .Where(o => o.Kind == ObjectKind.SignalBridge)
             .Select(o => new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, heads.GetValueOrDefault(o.Id, 1)));
     }
 }

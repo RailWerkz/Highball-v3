@@ -9,14 +9,23 @@ public sealed partial class RouteWorld
     /// The route tiles whose track is to be built again; those read already looked at; the batch being built.
     private readonly HashSet<Tile> _meshDue = [];
     private readonly HashSet<Tile> _meshLooked = [];
+
+    /// The tiles the network's changes have touched since the track meshes last looked for tiles read and let go (Track.Changed).
+    private readonly HashSet<Tile> _meshTileWatch;
     private Task<List<(Tile Tile, BuiltTrack Built)>>? _meshWork;
 
     /// The ballast all track's laid on, for now.
     private const string DefaultBallast = "GravelStones";
 
     /// The network's objects' version the renderer's lights, poles, signs and buildings were last set from; and its version, its
-    /// grading's and its objects' the signals were (a signal's mast stands by its track).
+    /// grading's and its objects' the signals were (a signal's mast stands by its track); the tiles the network's changes have touched
+    /// since the signals were (Track.Changed: those round them set again).
     private int _objectsShown = -1, _signalsShown = -1;
+    private readonly HashSet<Tile> _signalWatch;
+
+    /// The tiles the network's changes have touched since the lights, poles, signs and buildings were last set (those round them set
+    /// again: a span of wire's kept by one of its poles, the other maybe in the tile beside it).
+    private readonly HashSet<Tile> _objectWatch;
 
     /// The ground's version when the bridges waiting for it were last looked at again.
     private int _bridgesGround = -1;
@@ -385,28 +394,41 @@ public sealed partial class RouteWorld
             if (_objectsShown != Track.ObjectsVersion)
             {
                 _objectsShown = Track.ObjectsVersion;
-                renderer.Objects.Set(Track.Objects.Values, Track.Spans());
-                renderer.Signage.Set(Track.Objects.Values);
-                renderer.Buildings.Set(Track.Objects.Values);
+                var only = Round(_objectWatch, 1);
+                _objectWatch.Clear();
+                var objects = only.SelectMany(t => Track.TileObjects.TryGetValue(t, out var filed) ? filed.Values : Enumerable.Empty<RouteObject>()).ToList();
+                renderer.Objects.Set(objects, Track.Spans(only), only);
+                renderer.Signage.Set(objects, only);
+                renderer.Buildings.Set(objects, only);
             }
 
             if (_signalsShown != HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion))
             {
+                // (Those standing in the tiles round the changes set again: from the signals and bridges filed a tile further out, a
+                // mast standing just over its joint's tile's edge.)
                 _signalsShown = HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion);
-                renderer.Signals.Set(Track.SignalPlacements(), Track.BridgePlacements());
+                var only = Round(_signalWatch, 1);
+                var filed = Round(_signalWatch, 2);
+                _signalWatch.Clear();
+                renderer.Signals.Set(Track.SignalPlacements(filed), Track.BridgePlacements(filed), only);
             }
         }
 
+        // (Tiles of track read built, and those let go let go: each touches its tile, Track.Changed.)
         var segments = Track.TileSegments;
-        foreach (var tile in segments.Keys)
-            if (_meshLooked.Add(tile))
-                _meshDue.Add(tile);
-        foreach (var tile in renderer.Track.Tiles.Where(t => !segments.ContainsKey(t)).ToList())
-        {
-            renderer.Track.Remove(tile);
-            renderer.Bridges.Remove(tile);
-            _meshLooked.Remove(tile);
-        }
+        foreach (var tile in _meshTileWatch)
+            if (segments.ContainsKey(tile))
+            {
+                if (_meshLooked.Add(tile))
+                    _meshDue.Add(tile);
+            }
+            else if (_meshLooked.Remove(tile))
+            {
+                renderer.Track.Remove(tile);
+                renderer.Bridges.Remove(tile);
+            }
+
+        _meshTileWatch.Clear();
 
         if (_meshWork is not null || _meshDue.Count == 0)
             return;

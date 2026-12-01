@@ -221,12 +221,12 @@ public sealed class CrossingMeshes : IDisposable
         return _textures[key] = new TextureBinding(image);
     }
 
-    /// The crossings to draw, in place of those before (each filed under its crossing's tile), each with the centre line painted from
-    /// its road's From end to the tracks and from them to its To end (as the crossing's Way runs).
-    public void Set(IEnumerable<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> crossings)
+    /// The crossings to draw in the tiles given (only), in place of those there before (each filed under its crossing's tile), each with
+    /// the centre line painted from its road's From end to the tracks and from them to its To end (as the crossing's Way runs).
+    public void Set(IEnumerable<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> crossings, IReadOnlySet<Tile> only)
     {
         var byTile = crossings.GroupBy(c => c.Layout.Crossing.Tile).ToDictionary(g => g.Key, g => g.OrderBy(c => c.Layout.Crossing.Id).ToList());
-        foreach (var tile in _tiles.Keys.Where(t => !byTile.ContainsKey(t)).ToList())
+        foreach (var tile in _tiles.Keys.Where(t => only.Contains(t) && !byTile.ContainsKey(t)).ToList())
         {
             Free(_tiles[tile]);
             _tiles.Remove(tile);

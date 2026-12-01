@@ -13,7 +13,7 @@ public sealed record CrossingTrack(double S, double Y, (double X, double Z) Way,
 /// eases from them down (or up) to the ground over a ramp the whole way to its end (RampFrom, RampTo), there meeting the ground (Ground:
 /// the ground along its middle, smoothed, every Crossings.GroundStep metres from From), shedding water to its edges.
 /// It's laid from RoadFrom to RoadTo: From to To, or, an island, only over the tracks; or short of either where another crossing's
-/// road runs on along it (Crossings.Meet), the two meeting halfway between their tracks.
+/// road runs on along it (Crossings.MeetOne), the two meeting halfway between their tracks.
 public sealed record CrossingLayout(RouteObject Crossing, (double X, double Z) At, (double X, double Z) Way, CrossingTrack[] Tracks,
     double PlateauFrom, double PlateauTo, double From, double To, double RampFrom, double RampTo, float[] Ground, double RoadFrom, double RoadTo)
 {
@@ -345,42 +345,38 @@ public static class Crossings
         return new CrossingLayout(crossing, at, way, tracks, plateauFrom, plateauTo, start, end, approach, approach, ground, roadFrom, roadTo);
     }
 
-    /// The crossings laid out with each road stopped where another's runs on along it (roads in line, side by side across no more than
-    /// their widths, their tracks apart, near enough that their roads overlap): the two meeting halfway between their tracks. One over
-    /// the same tracks as an older one (a lower id) is left out: the older one's drawn. Each looks only at those near it.
-    public static List<CrossingLayout> Meet(List<CrossingLayout> layouts)
+    /// A crossing as laid (a) with its road stopped where another's runs on along it (roads in line, side by side across no more than
+    /// their widths, their tracks apart, near enough that their roads overlap; of those given: those near it), the two meeting halfway
+    /// between their tracks; or none, where it's over the same tracks as an older one (a lower id): the older one's drawn. The same
+    /// layout back where nothing meets it.
+    public static CrossingLayout? MeetOne(CrossingLayout a, IEnumerable<CrossingLayout> layouts)
     {
-        var met = new List<CrossingLayout>(layouts.Count);
         const double Near = 2.0 * MaxApproach + 60.0;
-        foreach (var a in layouts)
+        var (from, to) = (a.RoadFrom, a.RoadTo);
+        var again = false;
+        foreach (var b in layouts)
         {
-            var (from, to) = (a.RoadFrom, a.RoadTo);
-            var again = false;
-            foreach (var b in layouts)
-            {
-                if (ReferenceEquals(a, b) || Math.Abs(a.Way.X * b.Way.Z - a.Way.Z * b.Way.X) > InLine)
-                    continue;
-                var (dx, dz) = (b.At.X - a.At.X, b.At.Z - a.At.Z);
-                if (dx * dx + dz * dz > Near * Near || Math.Abs(dx * a.Left.X + dz * a.Left.Z) > a.HalfWidth + b.HalfWidth)
-                    continue;
+            if (ReferenceEquals(a, b) || Math.Abs(a.Way.X * b.Way.Z - a.Way.Z * b.Way.X) > InLine)
+                continue;
+            var (dx, dz) = (b.At.X - a.At.X, b.At.Z - a.At.Z);
+            if (dx * dx + dz * dz > Near * Near || Math.Abs(dx * a.Left.X + dz * a.Left.Z) > a.HalfWidth + b.HalfWidth)
+                continue;
 
-                // (b's tracks, and its road's ends, along a's road.)
-                double Along(double s) => (b.At.X + b.Way.X * s - a.At.X) * a.Way.X + (b.At.Z + b.Way.Z * s - a.At.Z) * a.Way.Z;
-                var (lo, hi) = (Math.Min(Along(b.PlateauOuterFrom), Along(b.PlateauOuterTo)), Math.Max(Along(b.PlateauOuterFrom), Along(b.PlateauOuterTo)));
-                var (roadLo, roadHi) = (Math.Min(Along(b.RoadFrom), Along(b.RoadTo)), Math.Max(Along(b.RoadFrom), Along(b.RoadTo)));
-                if (lo > a.PlateauOuterTo && roadLo < a.RoadTo)
-                    to = Math.Min(to, (a.PlateauOuterTo + lo) * 0.5);
-                else if (hi < a.PlateauOuterFrom && roadHi > a.RoadFrom)
-                    from = Math.Max(from, (hi + a.PlateauOuterFrom) * 0.5);
-                else if (lo <= a.PlateauOuterTo && hi >= a.PlateauOuterFrom && b.Crossing.Id < a.Crossing.Id)
-                    again = true;
-            }
-
-            if (!again)
-                met.Add(from == a.RoadFrom && to == a.RoadTo ? a : a with { RoadFrom = from, RoadTo = to });
+            // (b's tracks, and its road's ends, along a's road.)
+            double Along(double s) => (b.At.X + b.Way.X * s - a.At.X) * a.Way.X + (b.At.Z + b.Way.Z * s - a.At.Z) * a.Way.Z;
+            var (lo, hi) = (Math.Min(Along(b.PlateauOuterFrom), Along(b.PlateauOuterTo)), Math.Max(Along(b.PlateauOuterFrom), Along(b.PlateauOuterTo)));
+            var (roadLo, roadHi) = (Math.Min(Along(b.RoadFrom), Along(b.RoadTo)), Math.Max(Along(b.RoadFrom), Along(b.RoadTo)));
+            if (lo > a.PlateauOuterTo && roadLo < a.RoadTo)
+                to = Math.Min(to, (a.PlateauOuterTo + lo) * 0.5);
+            else if (hi < a.PlateauOuterFrom && roadHi > a.RoadFrom)
+                from = Math.Max(from, (hi + a.PlateauOuterFrom) * 0.5);
+            else if (lo <= a.PlateauOuterTo && hi >= a.PlateauOuterFrom && b.Crossing.Id < a.Crossing.Id)
+                again = true;
         }
 
-        return met;
+        if (again)
+            return null;
+        return from == a.RoadFrom && to == a.RoadTo ? a : a with { RoadFrom = from, RoadTo = to };
     }
 
     /// The most two roads' ways may differ (the sine of the angle between them) to be taken as in line.

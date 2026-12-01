@@ -104,6 +104,7 @@ public sealed partial class TrackNetwork
         if (changed.Count == 0)
             return changed;
         GradeVersion++;
+        Changed.Touch(changed);
         foreach (var tile in changed)
             SaveGrades(tile);
         return changed;

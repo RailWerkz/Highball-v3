@@ -25,6 +25,7 @@ public sealed partial class TrackNetwork
         if (_change is { } change)
             change.Joints[node] = (change.Joints.TryGetValue(node, out var known) ? known.Before : node.CircuitJoint, joint);
         node.CircuitJoint = joint;
+        TouchNode(node);
         Version++;
     }
 

@@ -78,7 +78,9 @@ public sealed class ObjectMeshes : IDisposable
 
     /// Each model's copies, by tile.
     private readonly Dictionary<string, Dictionary<Tile, Placed>> _placed = new(StringComparer.OrdinalIgnoreCase);
-    private List<RouteObject> _objects = [];
+
+    /// The lights and poles, by tile.
+    private readonly Dictionary<Tile, List<RouteObject>> _objectsIn = [];
 
     /// Each tile's wires (the spans its poles keep): their mesh (none if nothing to draw), and the poles they were hung from, as they
     /// were (to tell when they've changed).
@@ -353,31 +355,29 @@ public sealed class ObjectMeshes : IDisposable
     /// How high up a pole's wires are tied on, on the whole (metres; nothing for a model with none).
     public float WireHeight(string model) => ModelOf(model) is { Wires.Count: > 0 } m ? m.Wires.Average(w => w.Y) : 0f;
 
-    /// The route's lights and poles to draw, and the spans of wire between its poles, in place of those before (those with no model of
-    /// their own aren't). A model's copies in a tile are placed again only where its objects there have changed; a tile's wires hung
-    /// again only where its spans or the poles at either end of them have.
-    public void Set(IEnumerable<RouteObject> objects, IEnumerable<(RouteObject From, RouteObject To)> spans)
+    /// The route's lights and poles to draw in the tiles given (only), and the spans of wire their poles keep, in place of those there
+    /// before (those with no model of their own aren't). A model's copies in a tile are placed again only where its objects there have
+    /// changed; a tile's wires hung again only where its spans or the poles at either end of them have.
+    public void Set(IEnumerable<RouteObject> objects, IEnumerable<(RouteObject From, RouteObject To)> spans, IReadOnlySet<Tile> only)
     {
-        SetWires(spans);
-        _objects = [.. objects.Where(o => o.Kind is ObjectKind.Light or ObjectKind.Pole)];
-        var wanted = _objects.Where(o => ModelOf(o.Model) is not null).GroupBy(o => o.Model, StringComparer.OrdinalIgnoreCase)
+        SetWires(spans, only);
+        var given = objects.Where(o => o.Kind is ObjectKind.Light or ObjectKind.Pole && only.Contains(o.Tile)).ToList();
+        foreach (var tile in only)
+            _objectsIn.Remove(tile);
+        foreach (var inTile in given.GroupBy(o => o.Tile))
+            _objectsIn[inTile.Key] = [.. inTile];
+        var wanted = given.Where(o => ModelOf(o.Model) is not null).GroupBy(o => o.Model, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(m => m.Key, m => m.GroupBy(o => o.Tile).ToDictionary(t => t.Key, t => t.OrderBy(o => o.Id).ToList()),
                 StringComparer.OrdinalIgnoreCase);
         foreach (var (model, tiles) in _placed)
-            foreach (var (tile, placed) in tiles)
-                if (!wanted.TryGetValue(model, out var now) || !now.ContainsKey(tile))
-                    Free(placed);
-        foreach (var model in _placed.Keys.ToList())
-        {
-            if (!wanted.TryGetValue(model, out var now))
+            foreach (var tile in tiles.Keys.Where(t => only.Contains(t) && !(wanted.TryGetValue(model, out var now) && now.ContainsKey(t))).ToList())
             {
-                _placed.Remove(model);
-                continue;
+                Free(tiles[tile]);
+                tiles.Remove(tile);
             }
 
-            foreach (var tile in _placed[model].Keys.Where(t => !now.ContainsKey(t)).ToList())
-                _placed[model].Remove(tile);
-        }
+        foreach (var model in _placed.Keys.Where(m => _placed[m].Count == 0).ToList())
+            _placed.Remove(model);
 
         foreach (var (model, tiles) in wanted)
         {
@@ -423,11 +423,11 @@ public sealed class ObjectMeshes : IDisposable
         }
     }
 
-    private void SetWires(IEnumerable<(RouteObject From, RouteObject To)> spans)
+    private void SetWires(IEnumerable<(RouteObject From, RouteObject To)> spans, IReadOnlySet<Tile> only)
     {
-        var byTile = spans.Where(s => s.From.Kind == ObjectKind.Pole && s.To.Kind == ObjectKind.Pole).GroupBy(s => s.From.Tile)
+        var byTile = spans.Where(s => s.From.Kind == ObjectKind.Pole && s.To.Kind == ObjectKind.Pole && only.Contains(s.From.Tile)).GroupBy(s => s.From.Tile)
             .ToDictionary(g => g.Key, g => g.OrderBy(s => s.From.Id).ThenBy(s => s.To.Id).ToList());
-        foreach (var tile in _wires.Keys.Where(t => !byTile.ContainsKey(t)).ToList())
+        foreach (var tile in _wires.Keys.Where(t => only.Contains(t) && !byTile.ContainsKey(t)).ToList())
         {
             _wires[tile].Mesh?.Dispose();
             _wires.Remove(tile);
@@ -543,7 +543,7 @@ public sealed class ObjectMeshes : IDisposable
     public IEnumerable<Lamp> Lamps(Tile origin)
     {
         var (ox, oz) = (origin.I * Tiles.Size, -origin.J * Tiles.Size);
-        foreach (var o in _objects)
+        foreach (var o in _objectsIn.Values.SelectMany(l => l))
         {
             if (o.Kind != ObjectKind.Light || ModelOf(o.Model) is not { Lamps.Count: > 0 } model)
                 continue;

@@ -269,6 +269,7 @@ public sealed partial class RoadNetwork
 
     private void AttachArea(RoadArea area)
     {
+        Changed.Touch(area.Tile);
         _areas[area.Id] = area;
         if (!_tileAreas.TryGetValue(area.Tile, out var set))
             _tileAreas[area.Tile] = set = [];
@@ -278,6 +279,7 @@ public sealed partial class RoadNetwork
 
     private void DetachArea(RoadArea area)
     {
+        Changed.Touch(area.Tile);
         _areas.Remove(area.Id);
         if (_tileAreas.TryGetValue(area.Tile, out var set))
             set.Remove(area);

@@ -90,8 +90,7 @@ public sealed partial class EditorScreen
 
     /// The height of a crossing's road's end at a place, if one's there.
     private double? CrossingEndHeight((double X, double Z) at) =>
-        _world.Terrain is { } terrain && _world.CrossingEnds(terrain.Source).Where(e => Math.Abs(e.At.X - at.X) + Math.Abs(e.At.Z - at.Z) < RouteWorld.OnCrossingEnd)
-            .Select(e => (double?)e.Height).FirstOrDefault() is { } h ? h : null;
+        _world.Terrain is { } terrain && _world.CrossingEndNear(at, terrain.Source) is { } end ? end.Height : null;
 
     /// The place on a surface's edge a road can be laid from or to, near a place (within SurfaceEdgeReach of an edge, a corner within
     /// SurfaceCornerReach taken), with the way out of the surface there (a road laid from it runs straight off it); null with none near.

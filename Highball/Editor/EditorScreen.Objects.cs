@@ -400,7 +400,7 @@ public sealed partial class EditorScreen
                 Consider(part.At(k / (double)steps), part.At((k + 1) / (double)steps), segment.Section.Outer);
         }
 
-        foreach (var layout in _world.CrossingLayouts(source))
+        foreach (var layout in _world.CrossingLayoutsNear(p, SignRoadReach, source))
             for (var s = layout.RoadFrom; s < layout.RoadTo; s += 2.0)
                 Consider(layout.Point(s, 0.0), layout.Point(Math.Min(s + 2.0, layout.RoadTo), 0.0), layout.HalfWidth);
         var tile = Tiles.Under(p);
