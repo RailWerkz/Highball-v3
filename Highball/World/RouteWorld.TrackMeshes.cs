@@ -21,6 +21,21 @@ public sealed partial class RouteWorld
     /// The ground's version when the bridges waiting for it were last looked at again.
     private int _bridgesGround = -1;
 
+    /// Each turnout end's points and stand as last worked out, by its junction and end: those near the tiles built again replaced
+    /// (JunctionTrack), the rest kept.
+    private readonly Dictionary<(int Junction, int End), SwitchPlan> _switchPlans = [];
+
+    /// The tiles round some (so many tiles out from each).
+    private static HashSet<Tile> Round(IEnumerable<Tile> tiles, int reach)
+    {
+        var round = new HashSet<Tile>();
+        foreach (var tile in tiles)
+            for (var dj = -reach; dj <= reach; dj++)
+                for (var di = -reach; di <= reach; di++)
+                    round.Add(new Tile(tile.I + di, tile.J + dj));
+        return round;
+    }
+
     /// A segment as a piece of track: its shape and its grade, and the stretches of it bridges carry.
     private Trackbed.Piece PieceOf(TrackSegment segment) =>
         new(segment.Part, Track.ProfileOf(segment), Bridged: Terrain is { } terrain ? Track.BridgedOf(segment, terrain.Source.LoadedGroundAtRoute()) : null);
@@ -56,11 +71,13 @@ public sealed partial class RouteWorld
         };
     }
 
-    /// The junctions' own track: the turnouts (a turnout, a wye, each end of a crossover) and the diamond groups, each as the tile it's
-    /// built in and what to build; and, for the segments their own track lies over, the pieces with it clipped (from each that covers
-    /// it: its stretch, its inner rail, its ballast let down, a turnout's reverse route at its straight's height, a diamond's level).
+    /// The junctions' own track, of those in the tiles given: the turnouts (a turnout, a wye, each end of a crossover) and the diamond
+    /// groups, each as the tile it's built in and what to build; and, for the segments their own track lies over, the pieces with it
+    /// clipped (from each that covers it: its stretch, its inner rail, its ballast let down, a turnout's reverse route at its straight's
+    /// height, a diamond's level). A junction's track reaches far less than a tile, so what's worked out for a tile is whole when the
+    /// junctions a tile out round it are given; for a junction itself, when those a tile out round it are.
     private (List<(Tile Tile, TurnoutPlan Plan, SwitchPlan Switch)> Turnouts, List<(Tile Tile, DiamondPlan Plan)> Diamonds, Dictionary<int, Trackbed.Piece> Clipped)
-        JunctionTrack()
+        JunctionTrack(HashSet<Tile> near)
     {
         var turnouts = new List<(Tile, TurnoutPlan, SwitchPlan)>();
         var covered = new Dictionary<int, Covered>();
@@ -68,6 +85,8 @@ public sealed partial class RouteWorld
 
         foreach (var junction in Track.Junctions.Values)
         {
+            if (!near.Contains(junction.Tile))
+                continue;
             var ends = Track.TurnoutEnds(junction);
             if (ends.Count == 0)
                 continue;
@@ -176,7 +195,7 @@ public sealed partial class RouteWorld
             }
         }
 
-        var diamonds = Diamonds(Cover);
+        var diamonds = Diamonds(Cover, near);
         var clipped = covered.ToDictionary(c => c.Key, c => c.Value.Over(PieceOf(c.Value.Segment)));
         return (turnouts, diamonds, clipped);
     }
@@ -187,11 +206,11 @@ public sealed partial class RouteWorld
 
     /// The diamond groups: diamonds whose tracks share track close by, built as one (one track over another, several side by side over
     /// one); each group's tracks as routes through it, each kept to the group's level (its tracks' mean height where they cross), and
-    /// what it lays over each segment marked on it.
-    private List<(Tile Tile, DiamondPlan Plan)> Diamonds(Func<TrackSegment, Covered> cover)
+    /// what it lays over each segment marked on it. Those in the tiles given.
+    private List<(Tile Tile, DiamondPlan Plan)> Diamonds(Func<TrackSegment, Covered> cover, HashSet<Tile> near)
     {
-        var diamonds = Track.Junctions.Values.Where(j => j.Kind == JunctionKind.Diamond && j.Crossing.Length == 2 && j.Crossing.All(Track.Segments.ContainsKey))
-            .ToList();
+        var diamonds = Track.Junctions.Values.Where(j => near.Contains(j.Tile) && j.Kind == JunctionKind.Diamond && j.Crossing.Length == 2 &&
+            j.Crossing.All(Track.Segments.ContainsKey)).ToList();
         if (diamonds.Count == 0)
             return [];
 
@@ -391,8 +410,16 @@ public sealed partial class RouteWorld
 
         if (_meshWork is not null || _meshDue.Count == 0)
             return;
-        var (turnouts, diamonds, clipped) = JunctionTrack();
-        renderer.Switches.Set(turnouts.Select(t => t.Switch), SetOf);
+        // (The junctions two tiles round those due worked out: whole for the segments a tile round them, and for the junctions a tile
+        // round them, whose points and stands are replaced; those of junctions taken away let go.)
+        var (turnouts, diamonds, clipped) = JunctionTrack(Round(_meshDue, 2));
+        var redone = Round(_meshDue, 1);
+        foreach (var key in _switchPlans.Keys.Where(k => !Track.Junctions.TryGetValue(k.Junction, out var j) || redone.Contains(j.Tile)).ToList())
+            _switchPlans.Remove(key);
+        foreach (var (tile, _, plan) in turnouts)
+            if (redone.Contains(tile))
+                _switchPlans[(plan.Junction, plan.End)] = plan;
+        renderer.Switches.Set(_switchPlans.Values, SetOf);
         // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it; those found
         // before their ground was in, again once more of it is.)
         if (_bridgesGround != source.GroundVersion)

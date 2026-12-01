@@ -387,58 +387,65 @@ public sealed partial class TrackNetwork
         if (_unreadable.Contains(tile) || (objects.Count == 0 && !_objectFiles.ContainsKey(tile)))
             return;
         var c = CultureInfo.InvariantCulture;
-        var text = new StringBuilder();
-        text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
-        text.Append(c, $"<Objects Region=\"{System.Security.SecurityElement.Escape(RegionOf(tile))}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
-        foreach (var o in objects)
+        // (Its text made as it's written, in the background: the objects are records, never changed in place.)
+        var region = RegionOf(tile);
+        string Text()
         {
-            text.Append(c, $"  <Object Id=\"{o.Id}\" Kind=\"{o.Kind}\" Model=\"{System.Security.SecurityElement.Escape(o.Model)}\" Position=\"{o.X:0.000} {o.Y:0.000} {-o.Z:0.000}\"");
-            text.Append(c, $" Heading=\"{o.Heading:0.0}\"");
-            if (o.ByTrack)
-                text.Append(c, $" Offset=\"{o.Offset:0.00}\"");
-            if (o.Span > 0.0)
-                text.Append(c, $" Span=\"{o.Span:0.00}\"");
-            if (o.Leg != 0)
-                text.Append(c, $" Leg=\"{o.Leg}\"");
-            if (o.Wires.Length > 0)
-                text.Append(c, $" Wires=\"{string.Join(' ', o.Wires)}\"");
-            if (o.Kind == ObjectKind.Bridge)
+            var text = new StringBuilder();
+            text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
+            text.Append(c, $"<Objects Region=\"{System.Security.SecurityElement.Escape(region)}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
+            foreach (var o in objects)
             {
-                text.Append(c, $" End=\"{o.EndX:0.000} {-o.EndZ:0.000}\"");
-                if (o.Piers is { } piers)
-                    text.Append(c, $" Piers=\"{string.Join(' ', piers.Select(p => p.ToString("0.0000", c)))}\"");
-            }
-            if (o.Kind == ObjectKind.Crossing)
-            {
-                text.Append(c, $" Approach=\"{o.Approach:0.00}\"");
-                if (o.Island)
-                    text.Append(" Island=\"true\"");
-                text.Append($" Preset=\"{o.Preset}\"");
-                if (o.RoadSurface is not ("" or "Asphalt"))
-                    text.Append($" Road=\"{System.Security.SecurityElement.Escape(o.RoadSurface)}\"");
-                text.Append($" Surface=\"{System.Security.SecurityElement.Escape(o.Surface)}\"");
-                text.Append($" MastCrossbuck=\"{(o.MastCrossbuck ? "true" : "false")}\" MastGate=\"{(o.MastGate ? "true" : "false")}\"");
-                text.Append($" Flashers=\"{System.Security.SecurityElement.Escape(o.Flashers)}\" Cantilever=\"{(o.Cantilever ? "true" : "false")}\"");
-                if (o.Cantilever)
+                text.Append(c, $"  <Object Id=\"{o.Id}\" Kind=\"{o.Kind}\" Model=\"{System.Security.SecurityElement.Escape(o.Model)}\" Position=\"{o.X:0.000} {o.Y:0.000} {-o.Z:0.000}\"");
+                text.Append(c, $" Heading=\"{o.Heading:0.0}\"");
+                if (o.ByTrack)
+                    text.Append(c, $" Offset=\"{o.Offset:0.00}\"");
+                if (o.Span > 0.0)
+                    text.Append(c, $" Span=\"{o.Span:0.00}\"");
+                if (o.Leg != 0)
+                    text.Append(c, $" Leg=\"{o.Leg}\"");
+                if (o.Wires.Length > 0)
+                    text.Append(c, $" Wires=\"{string.Join(' ', o.Wires)}\"");
+                if (o.Kind == ObjectKind.Bridge)
                 {
-                    text.Append($" CantileverCrossbuck=\"{(o.CantileverCrossbuck ? "true" : "false")}\"");
-                    text.Append($" PoleFlashers=\"{System.Security.SecurityElement.Escape(o.PoleFlashers)}\" ArmFlashers=\"{System.Security.SecurityElement.Escape(o.ArmFlashers)}\"");
+                    text.Append(c, $" End=\"{o.EndX:0.000} {-o.EndZ:0.000}\"");
+                    if (o.Piers is { } piers)
+                        text.Append(c, $" Piers=\"{string.Join(' ', piers.Select(p => p.ToString("0.0000", c)))}\"");
                 }
-                if (o.Swap)
-                    text.Append(" Swap=\"true\"");
-                if (o.Moves.Any(m => m != 0.0))
-                    text.Append(c, $" Moves=\"{string.Join(' ', o.Moves.Select(m => m.ToString("0.00", c)))}\"");
-                if (o.Circuits.Length >= 2)
-                    text.Append(c, $" Circuits=\"{string.Join(' ', o.Circuits.Select((v, k) => (k % 2 == 1 ? -v : v).ToString("0.000", c)))}\"");
+                if (o.Kind == ObjectKind.Crossing)
+                {
+                    text.Append(c, $" Approach=\"{o.Approach:0.00}\"");
+                    if (o.Island)
+                        text.Append(" Island=\"true\"");
+                    text.Append($" Preset=\"{o.Preset}\"");
+                    if (o.RoadSurface is not ("" or "Asphalt"))
+                        text.Append($" Road=\"{System.Security.SecurityElement.Escape(o.RoadSurface)}\"");
+                    text.Append($" Surface=\"{System.Security.SecurityElement.Escape(o.Surface)}\"");
+                    text.Append($" MastCrossbuck=\"{(o.MastCrossbuck ? "true" : "false")}\" MastGate=\"{(o.MastGate ? "true" : "false")}\"");
+                    text.Append($" Flashers=\"{System.Security.SecurityElement.Escape(o.Flashers)}\" Cantilever=\"{(o.Cantilever ? "true" : "false")}\"");
+                    if (o.Cantilever)
+                    {
+                        text.Append($" CantileverCrossbuck=\"{(o.CantileverCrossbuck ? "true" : "false")}\"");
+                        text.Append($" PoleFlashers=\"{System.Security.SecurityElement.Escape(o.PoleFlashers)}\" ArmFlashers=\"{System.Security.SecurityElement.Escape(o.ArmFlashers)}\"");
+                    }
+                    if (o.Swap)
+                        text.Append(" Swap=\"true\"");
+                    if (o.Moves.Any(m => m != 0.0))
+                        text.Append(c, $" Moves=\"{string.Join(' ', o.Moves.Select(m => m.ToString("0.00", c)))}\"");
+                    if (o.Circuits.Length >= 2)
+                        text.Append(c, $" Circuits=\"{string.Join(' ', o.Circuits.Select((v, k) => (k % 2 == 1 ? -v : v).ToString("0.000", c)))}\"");
+                }
+                text.Append(" />\r\n");
             }
-            text.Append(" />\r\n");
+
+            text.Append("</Objects>\r\n");
+            return text.ToString();
         }
 
-        text.Append("</Objects>\r\n");
         var file = FileOf(tile, ObjectFolderName);
         _objectFiles[tile] = file;
         _loadedTiles.Add(tile);
         _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
-        Write(file, text.ToString(), tile);
+        Write(file, Text, tile);
     }
 }

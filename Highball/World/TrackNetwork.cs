@@ -436,7 +436,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             $"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<NextIds NextNode=\"{_nextNodeId}\" NextSegment=\"{_nextSegmentId}\" NextJunction=\"{_nextJunctionId}\" NextSignal=\"{_nextSignalId}\" NextObject=\"{_nextObjectId}\" />\r\n"));
     }
 
-    /// A tile's file written again with the segments in it and their nodes, in the background.
+    /// A tile's file written again with the segments in it and their nodes, in the background: what's written copied now (the nodes and
+    /// segments change as the track's edited), its text made as it's written.
     private void SaveTile(Tile tile)
     {
         if (_unreadable.Contains(tile))
@@ -445,45 +446,52 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         var segments = (_tileSegments.TryGetValue(tile, out var set) ? set : []).OrderBy(s => s.Id).ToList();
         if (segments.Count == 0 && !_files.ContainsKey(tile))
             return;
-        var nodes = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Distinct().OrderBy(n => n.Id).ToList();
-        var text = new StringBuilder();
-        text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
-        text.Append(c, $"<TrackDatabase Region=\"{System.Security.SecurityElement.Escape(RegionOf(tile))}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"2\">\r\n\r\n");
-        text.Append("  <TrackDatabase.Nodes>\r\n");
-        foreach (var n in nodes)
-            text.Append(c, $"    <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\"{(n.Made ? $" Kind=\"{n.Kind}\"" : "")}{(n.CircuitJoint ? " CircuitJoint=\"true\"" : "")}{(n.Held ? " Held=\"true\"" : "")} />\r\n");
-        text.Append("  </TrackDatabase.Nodes>\r\n\r\n");
-        text.Append("  <TrackDatabase.Segments>\r\n");
-        foreach (var s in segments)
+        var nodes = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Distinct().OrderBy(n => n.Id)
+            .Select(n => (n.Id, n.X, n.Y, n.Z, n.Made, n.Kind, n.CircuitJoint, n.Held)).ToList();
+        var pieces = segments.Select(s => (s.Id, From: s.From.Id, To: s.To.Id, s.TrackType, Middle: s.Part.Curve ? s.Part.At(0.5) : ((double X, double Z)?)null))
+            .ToList();
+        var region = RegionOf(tile);
+        string Text()
         {
-            text.Append(c, $"    <Segment Id=\"{s.Id}\" From=\"{s.From.Id}\" To=\"{s.To.Id}\" TrackType=\"{s.TrackType}\"");
-            if (s.Part.Curve)
+            var text = new StringBuilder();
+            text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
+            text.Append(c, $"<TrackDatabase Region=\"{System.Security.SecurityElement.Escape(region)}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"2\">\r\n\r\n");
+            text.Append("  <TrackDatabase.Nodes>\r\n");
+            foreach (var n in nodes)
+                text.Append(c, $"    <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\"{(n.Made ? $" Kind=\"{n.Kind}\"" : "")}{(n.CircuitJoint ? " CircuitJoint=\"true\"" : "")}{(n.Held ? " Held=\"true\"" : "")} />\r\n");
+            text.Append("  </TrackDatabase.Nodes>\r\n\r\n");
+            text.Append("  <TrackDatabase.Segments>\r\n");
+            foreach (var s in pieces)
             {
-                var m = s.Part.At(0.5);
-                text.Append(c, $" MidPoint=\"{m.X:0.000} {-m.Z:0.000}\"");
+                text.Append(c, $"    <Segment Id=\"{s.Id}\" From=\"{s.From}\" To=\"{s.To}\" TrackType=\"{s.TrackType}\"");
+                if (s.Middle is { } m)
+                    text.Append(c, $" MidPoint=\"{m.X:0.000} {-m.Z:0.000}\"");
+                text.Append(" />\r\n");
             }
 
-            text.Append(" />\r\n");
+            text.Append("  </TrackDatabase.Segments>\r\n\r\n");
+            text.Append("</TrackDatabase>\r\n");
+            return text.ToString();
         }
-
-        text.Append("  </TrackDatabase.Segments>\r\n\r\n");
-        text.Append("</TrackDatabase>\r\n");
 
         var file = FileOf(tile);
         _files[tile] = file;
         _loadedTiles.Add(tile);
         _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
-        Write(file, text.ToString(), tile);
+        Write(file, Text, tile);
     }
 
     /// A file written in the background (after what's written before it): to a file beside it, then put in its place; the tile it's
     /// for, if it's one, marked written when it's done.
-    private void Write(string file, string content, Tile? tile = null) =>
+    private void Write(string file, string content, Tile? tile = null) => Write(file, () => content, tile);
+
+    /// A file written in the background as Write, its text made there (from what was copied for it: nothing it reads may change).
+    private void Write(string file, Func<string> content, Tile? tile = null) =>
         _io = _io.ContinueWith(previous =>
         {
             try
             {
-                Files.ReplaceText(file, content);
+                Files.ReplaceText(file, content());
             }
             finally
             {

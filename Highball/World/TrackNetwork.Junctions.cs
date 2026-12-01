@@ -177,35 +177,42 @@ public sealed partial class TrackNetwork
             return;
         var c = CultureInfo.InvariantCulture;
         static string Ids(int[] ids) => string.Join(' ', ids.Select(i => i.ToString(CultureInfo.InvariantCulture)));
-        var text = new StringBuilder();
-        text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
-        text.Append(c, $"<Junctions Region=\"{System.Security.SecurityElement.Escape(RegionOf(tile))}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
-        foreach (var j in junctions)
+        // (Its text made as it's written, in the background: the junctions are records, never changed in place.)
+        var region = RegionOf(tile);
+        string Text()
         {
-            text.Append(c, $"  <Junction Id=\"{j.Id}\" Kind=\"{j.Kind}\"");
-            if (j.Points.Length > 0)
-                text.Append(c, $" Points=\"{Ids(j.Points)}\" Legs=\"{Ids(j.Legs)}\" Number=\"{j.Number}\"");
-            if (j.Kind is JunctionKind.Turnout or JunctionKind.Crossover)
-                text.Append(c, $" Hand=\"{j.Hand}\"");
-            if (j.Spacing > 0.0)
-                text.Append(c, $" Spacing=\"{j.Spacing:0.000}\"");
-            if (j.Kind != JunctionKind.Diamond)
-                text.Append(c, $" Stand=\"{j.Stand}\"");
-            if (j.Controlled)
-                text.Append(" Controlled=\"true\"");
-            if (j.Set != 0)
-                text.Append(c, $" Set=\"{j.Set}\"");
-            if (j.Crossing.Length > 0)
-                text.Append(c, $" Crossing=\"{Ids(j.Crossing)}\" At=\"{j.At.X:0.000} {-j.At.Z:0.000}\" Angle=\"{j.Angle:0.00}\"");
-            text.Append(" />\r\n");
+            var text = new StringBuilder();
+            text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
+            text.Append(c, $"<Junctions Region=\"{System.Security.SecurityElement.Escape(region)}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
+            foreach (var j in junctions)
+            {
+                text.Append(c, $"  <Junction Id=\"{j.Id}\" Kind=\"{j.Kind}\"");
+                if (j.Points.Length > 0)
+                    text.Append(c, $" Points=\"{Ids(j.Points)}\" Legs=\"{Ids(j.Legs)}\" Number=\"{j.Number}\"");
+                if (j.Kind is JunctionKind.Turnout or JunctionKind.Crossover)
+                    text.Append(c, $" Hand=\"{j.Hand}\"");
+                if (j.Spacing > 0.0)
+                    text.Append(c, $" Spacing=\"{j.Spacing:0.000}\"");
+                if (j.Kind != JunctionKind.Diamond)
+                    text.Append(c, $" Stand=\"{j.Stand}\"");
+                if (j.Controlled)
+                    text.Append(" Controlled=\"true\"");
+                if (j.Set != 0)
+                    text.Append(c, $" Set=\"{j.Set}\"");
+                if (j.Crossing.Length > 0)
+                    text.Append(c, $" Crossing=\"{Ids(j.Crossing)}\" At=\"{j.At.X:0.000} {-j.At.Z:0.000}\" Angle=\"{j.Angle:0.00}\"");
+                text.Append(" />\r\n");
+            }
+
+            text.Append("</Junctions>\r\n");
+            return text.ToString();
         }
 
-        text.Append("</Junctions>\r\n");
         var file = FileOf(tile, JunctionFolderName);
         _junctionFiles[tile] = file;
         _loadedTiles.Add(tile);
         _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
-        Write(file, text.ToString(), tile);
+        Write(file, Text, tile);
     }
 
     // --- Working them out. ---

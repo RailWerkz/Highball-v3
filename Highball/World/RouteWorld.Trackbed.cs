@@ -88,7 +88,7 @@ public sealed partial class RouteWorld
             return;
         var batch = new List<(Tile Tile, List<Trackbed.Piece> Pieces, List<Trackbed.Road> Roads, List<Trackbed.Area> Areas)>();
         // (Turnouts' reverse routes at their straights' heights, as the track's drawn.)
-        var clipped = JunctionTrack().Clipped;
+        var clipped = JunctionTrack(Round(_trackbedDue, 2)).Clipped;
         foreach (var tile in _trackbedDue)
         {
             if (!Directory.Exists(TileFiles.FolderOf(tile)))

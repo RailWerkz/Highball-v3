@@ -283,23 +283,30 @@ public sealed partial class TrackNetwork
         if (_unreadable.Contains(tile) || (signals.Count == 0 && !_signalFiles.ContainsKey(tile)))
             return;
         var c = CultureInfo.InvariantCulture;
-        var text = new StringBuilder();
-        text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
-        text.Append(c, $"<Signals Region=\"{System.Security.SecurityElement.Escape(RegionOf(tile))}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
-        foreach (var s in signals)
+        // (Its text made as it's written, in the background: the signals are records, never changed in place.)
+        var region = RegionOf(tile);
+        string Text()
         {
-            text.Append(c, $"  <Signal Id=\"{s.Id}\" Joint=\"{s.Joint}\" Facing=\"{s.Facing:0.0}\" Side=\"{s.Side}\" Kind=\"{s.Kind}\" Heads=\"{string.Join(' ', s.Heads)}\"");
-            if (s.Bridge != 0)
-                text.Append(c, $" Bridge=\"{s.Bridge}\"");
-            text.Append(" />\r\n");
+            var text = new StringBuilder();
+            text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
+            text.Append(c, $"<Signals Region=\"{System.Security.SecurityElement.Escape(region)}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
+            foreach (var s in signals)
+            {
+                text.Append(c, $"  <Signal Id=\"{s.Id}\" Joint=\"{s.Joint}\" Facing=\"{s.Facing:0.0}\" Side=\"{s.Side}\" Kind=\"{s.Kind}\" Heads=\"{string.Join(' ', s.Heads)}\"");
+                if (s.Bridge != 0)
+                    text.Append(c, $" Bridge=\"{s.Bridge}\"");
+                text.Append(" />\r\n");
+            }
+
+            text.Append("</Signals>\r\n");
+            return text.ToString();
         }
 
-        text.Append("</Signals>\r\n");
         var file = FileOf(tile, SignalFolderName);
         _signalFiles[tile] = file;
         _loadedTiles.Add(tile);
         _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
-        Write(file, text.ToString(), tile);
+        Write(file, Text, tile);
     }
 
     // --- Where signals stand. ---

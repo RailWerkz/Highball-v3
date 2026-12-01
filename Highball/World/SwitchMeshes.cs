@@ -28,7 +28,7 @@ public sealed class SwitchMeshes : IDisposable
     private readonly Dictionary<(int Junction, int End), Built> _built = [];
 
     /// The turnouts' ends to draw, in place of those before (each as far over as it was, a new one as its junction's set now); only
-    /// those whose plans have changed (SamePlan) built again: the junctions' plans are all worked out afresh whenever any tile's track is.
+    /// those whose plans have changed (SamePlan) built again.
     public void Set(IEnumerable<SwitchPlan> plans, Func<int, int> setOf)
     {
         var wanted = plans.ToDictionary(p => (p.Junction, p.End));
