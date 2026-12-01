@@ -123,6 +123,10 @@ public sealed class Settings
     /// DLAA, FSR's native AA), 1 Quality (two thirds), 2 Balanced, 3 Performance (half) (the Upscaling setting). Ignored with it Off.
     public int Upscaling { get; set; }
 
+    /// Whether a frame's made between each two drawn, in a game (NVIDIA DLSS Frame Generation, where the GPU runs it; VSync off while it
+    /// does).
+    public bool FrameGeneration { get; set; }
+
     public bool Bloom { get; set; } = true;
     public bool GodRays { get; set; } = true;
 

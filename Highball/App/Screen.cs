@@ -30,7 +30,11 @@ public abstract class Screen
     /// picture is put together.
     public virtual void RenderWorld(CommandBuffer cmd) { }
 
-    /// Puts the world it recorded on the screen: inside the present pass, under the interface.
+    /// Puts the world it recorded on the screen: inside the present pass, under the interface (and, generating frames, alone into the
+    /// picture without the interface: Gpu.BeginHudlessPass).
     public virtual void CompositeWorld(CommandBuffer cmd) { }
+
+    /// Whether frames can be generated between those it draws (the Frame generation setting): the world fills the screen.
+    public virtual bool GeneratesFrames => false;
 }
 

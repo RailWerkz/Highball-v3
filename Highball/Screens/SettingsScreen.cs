@@ -112,8 +112,17 @@ public sealed class SettingsScreen : MenuScreen
             Label = "Upscaling",
             Value = () => World.Upscaling.Steps[World.Upscaling.Step],
             OnChange = d => s.Upscaling = Math.Clamp(World.Upscaling.Step + d, 0, World.Upscaling.Steps.Length - 1),
-            SeparatorAfter = true,
+            SeparatorAfter = !RailWerkz.Vulkan.Streamline.FrameGenerationReady,
         });
+        // (A frame made between each two drawn, in a game, where the GPU runs DLSS Frame Generation; VSync's off while it runs.)
+        if (RailWerkz.Vulkan.Streamline.FrameGenerationReady)
+            Menu.Add(new MenuItem
+            {
+                Label = "Frame generation",
+                Value = () => s.FrameGeneration ? "ON" : "OFF",
+                OnChange = _ => s.FrameGeneration = !s.FrameGeneration,
+                SeparatorAfter = true,
+            });
 
         // The picture's look: the curve that fits it to the screen, its grade, and how bright it's exposed.
         Menu.Add(new MenuItem

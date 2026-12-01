@@ -257,6 +257,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             renderer.Composite(cmd, new int2(0, 0), _size);
     }
 
+    public override bool GeneratesFrames => _world is { Terrain: not null, Renderer: not null } && _size.X > 0 && _size.Y > 0;
+
     /// The train made up asked to be put on the track nearest where the pointer's clicked the ground, its front facing the camera, in
     /// place of this player's last; placing done once it's asked for, why not shown if it can't be (still placing, to click again).
     private void PlaceTrain(TerrainSource source, Simulation simulation, GameLink link, float2 size)

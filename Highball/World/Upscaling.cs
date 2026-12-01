@@ -26,7 +26,7 @@ public static class Upscaling
     {
         Off or Taa or Msaa2 or Msaa4 or Msaa8 => true,
         Fsr => World.Fsr.Available,
-        Dlss => Streamline.Ready,
+        Dlss => Streamline.DlssReady,
         _ => false,
     };
 

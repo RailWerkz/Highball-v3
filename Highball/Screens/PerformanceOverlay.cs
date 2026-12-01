@@ -9,13 +9,14 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F12 in a game: how it's running, as text down the top right corner: the frame rate (over the last second) and its 1% low (the
+/// F12 in a game: how it's running, as text down the top right corner: the frame rate (over the last second; generating frames, the
+/// frames shown besides, drawn and made) and its 1% low (the
 /// slowest hundredth of the last thousand frames), the GPU and the API it's driven through, the GPU's memory and the game's, and what a
 /// frame costs the GPU and the CPU. Each figure coloured from green to red by how near it is to holding the game back (the frame
 /// rate against the monitor's refresh, the frame costs against a refresh's time, the memory against how much there is); under them,
 /// what each timed part of the frame costs the GPU (Game.GpuPasses), in the order they were first timed. Read twice a second, so it can
-/// be read. With a train being driven, the audit: the train driven at AuditSpeed, following it, through each of the anti-aliasing
-/// runs to compare (Runs) in turn, the one on shown at the top: settled
+/// be read. With a train being driven, the audit: the train driven at AuditSpeed, following it, through each of the runs to compare
+/// (Runs: frame generation off and on, over the anti-aliasing it's most used with) in turn, the one on shown at the top: settled
 /// (SettleSeconds, and at its speed), measured (MeasureSeconds), then held with that run's averages shown to be screenshot (and
 /// written to the log) until the next's asked for.
 public sealed class PerformanceOverlay
@@ -32,11 +33,13 @@ public sealed class PerformanceOverlay
     private (string Name, string Value, float? Bad)[] _rows = [];
     private double _readAt;
 
-    /// The runs the audit compares, in order: each one's name, the Anti-aliasing setting and the Upscaling step (World.Upscaling).
-    private static readonly (string Name, int Mode, int Step)[] Runs =
+    /// The runs the audit compares, in order: each one's name, the Anti-aliasing setting, the Upscaling step (World.Upscaling) and the
+    /// Frame generation setting.
+    private static readonly (string Name, int Mode, int Step, bool Generate)[] Runs =
     [
-        ("1", World.Upscaling.Taa, 0), ("2", World.Upscaling.Dlss, 0), ("3a", World.Upscaling.Dlss, 1), ("3b", World.Upscaling.Dlss, 3),
-        ("4", World.Upscaling.Fsr, 0), ("5a", World.Upscaling.Fsr, 1), ("5b", World.Upscaling.Fsr, 3), ("6", World.Upscaling.Off, 0),
+        ("1a", World.Upscaling.Taa, 0, false), ("1b", World.Upscaling.Taa, 0, true),
+        ("2a", World.Upscaling.Dlss, 1, false), ("2b", World.Upscaling.Dlss, 1, true),
+        ("3a", World.Upscaling.Fsr, 1, false), ("3b", World.Upscaling.Fsr, 1, true),
     ];
 
     private int _run = -1;
@@ -90,7 +93,7 @@ public sealed class PerformanceOverlay
     {
         _run = run;
         var s = RailWerkz.Core.Settings.Settings.Current;
-        (s.AntiAliasing, s.Upscaling, _readAt) = (Runs[run].Mode, Runs[run].Step, 0.0);
+        (s.AntiAliasing, s.Upscaling, s.FrameGeneration, _readAt) = (Runs[run].Mode, Runs[run].Step, Runs[run].Generate, 0.0);
     }
 
     /// Once a frame, with the train being driven (if there is one), this player's controls for it and the driving HUD: in an audit, the
@@ -156,7 +159,7 @@ public sealed class PerformanceOverlay
         _audit = AuditStep.Done;
         _rows = Rows(fps, low, gpu, cpu, passes);
         var c = CultureInfo.InvariantCulture;
-        Log.Info(string.Create(c, $"Audit run {Runs[_run].Name} ({RunName()}): {fps:0.0} fps, 1% low {low:0.0}, GPU {gpu:0.00} ms, CPU {cpu:0.00} ms; ")
+        Log.Info(string.Create(c, $"Audit run {Runs[_run].Name} ({RunName()}): {fps:0.0} fps, shown {fps * Math.Max(_presentedEach, 1):0.0}, 1% low {low:0.0}, GPU {gpu:0.00} ms, CPU {cpu:0.00} ms; ")
                  + string.Join(", ", passes.Select(p => string.Create(c, $"{p.Name} {p.Item2:0.00}"))));
     }
 
@@ -171,8 +174,14 @@ public sealed class PerformanceOverlay
         Array.Sort(_sorted, 0, _count);
         var slowest = _sorted[Math.Clamp((int)Math.Ceiling(_count * 0.99) - 1, 0, _count - 1)];
         var low = slowest > 0f ? 1000f / slowest : 0f;
+
+        // (Generating frames: how many each drawn frame's presented as.)
+        _presentedEach = Streamline.Presented();
         _rows = Rows(fps, low, Game.Instance.GpuMs, Game.Instance.CpuMs, Game.Instance.GpuPasses);
     }
+
+    /// How many frames each drawn frame was presented as when last read (2 generating one between; none not generating).
+    private int _presentedEach;
 
     /// What's shown for these figures: the run, the audit's step in one, the figures and the machine's, each timed part.
     private (string, string, float?)[] Rows(float fps, float low, float gpu, float cpu, IEnumerable<(string Name, float Milliseconds)> passes)
@@ -197,6 +206,9 @@ public sealed class PerformanceOverlay
             ("RUN", (_run >= 0 ? $"{Runs[_run].Name} " : "") + RunName(), null),
             .. audit is null ? [] : new (string, string, float?)[] { ("AUDIT", audit, null) },
             ("FPS", string.Create(c, $"{fps:0}"), Scale(fps, refresh * 0.95f, refresh * 0.5f)),
+            .. Streamline.Generating && _presentedEach > 1
+                ? new (string, string, float?)[] { ("SHOWN FPS", string.Create(c, $"{fps * _presentedEach:0}"), Scale(fps * _presentedEach, refresh * 0.95f, refresh * 0.5f)) }
+                : [],
             ("1% LOW", string.Create(c, $"{low:0}"), Scale(low, refresh * 0.8f, refresh * 0.4f)),
             ("GPU", Gpu.Name, null),
             ("API", $"Vulkan {Gpu.ApiVersion}", null),
@@ -208,10 +220,11 @@ public sealed class PerformanceOverlay
         ];
     }
 
-    /// The anti-aliasing the world's running with (its fallback, where the setting's can't run here) and its step.
-    private static string RunName() => World.Upscaling.Temporal
+    /// The anti-aliasing the world's running with (its fallback, where the setting's can't run here), its step, and frame generation
+    /// when frames are being generated.
+    private static string RunName() => (World.Upscaling.Temporal
         ? $"{World.Upscaling.Names[World.Upscaling.Mode]} {World.Upscaling.Steps[World.Upscaling.Step]}"
-        : World.Upscaling.Names[World.Upscaling.Mode];
+        : World.Upscaling.Names[World.Upscaling.Mode]) + (Streamline.Generating ? " + FRAME GEN" : "");
 
     /// How far a figure's gone from good to bad (0 at good or better, 1 at bad or worse; either way round).
     private static float Scale(float value, float good, float bad) => Math.Clamp((value - good) / (bad - good), 0f, 1f);

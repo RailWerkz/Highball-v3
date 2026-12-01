@@ -11,8 +11,9 @@ namespace Highball.World;
 /// The sun's shadows: four cascades of depth drawn from the sun, each wider and coarser than the last, which shadows.glsl
 /// reads through set 2. Everything is relative to the camera, like the rest of the world. Each cascade is a sphere round its
 /// slice of the view, so its size doesn't change as the camera turns, and it moves in whole texels, so edges don't crawl. Each is
-/// drawn in two parts: what stays put into a kept layer of its own (after the four read ones), drawn again only when it has to be;
-/// and each frame that copied into the cascade and what moves drawn over it (PlanNear, PlanFar).
+/// drawn in two parts: what stays put into its own layer, kept and drawn again only when it has to be; and what moves into a layer of
+/// its own four on, cleared and drawn each frame, shadows.glsl taking the darker of the two where anything moving's in it (PlanNear,
+/// PlanFar).
 public sealed unsafe class SunShadows : IDisposable
 {
     public const int Cascades = 4;
@@ -51,6 +52,7 @@ public sealed unsafe class SunShadows : IDisposable
         public float4x4 OcclusionViewProjection; // the camera as it was when the ambient occlusion was worked out (Gtao)
         public float4 Occlusion;   // x: 1 when there's ambient occlusion to read; y: how much of it's taken
         public float4 OcclusionMoved; // how far the camera's moved since then
+        public float4 Moving;      // each cascade's: 1 where anything moving was drawn into its moving layer
     }
 
     /// The ambient occlusion to read (Gtao.Image, worked out last frame), the camera it was worked out with, how far the camera's moved
@@ -146,7 +148,7 @@ public sealed unsafe class SunShadows : IDisposable
 
     /// The cascades from this one on are far: their kept layers (their plants in them) drawn again every other frame (taking turns),
     /// and in between read as they were drawn, through their matrix moved to where the camera's gone. Far off, nothing moves enough in
-    /// a frame to show it, and they're half the casters. What moves (trains, crossing arms) is drawn over each every frame.
+    /// a frame to show it, and they're half the casters. What moves (trains, crossing arms) is drawn into their moving layers every frame.
     private const int CachedFrom = 2;
 
     /// How far a cached cascade's centre may lag where it would be drawn now, as a share of its radius, before it's drawn
@@ -320,20 +322,14 @@ public sealed unsafe class SunShadows : IDisposable
                 continue;
             }
 
-            // (No shadows: the cascade left empty, and its kept layer drawn again once there are.)
+            // (No shadows: nothing read, and what stays put drawn again once there are.)
             var texel = radius * 2f / _map.Size;
             centre += right * Snap(centre, right, camera, texel) + up * Snap(centre, up, camera, texel);
-            (_matrices[c], texels[c]) = (Matrix(centre, right, up, sun, radius), texel);
+            (_matrices[c], texels[c], _moving[c]) = (Matrix(centre, right, up, sun, radius), texel, false);
             if (c < CachedFrom)
                 _still[c].Map = null;
             else
                 _drawnInto[c] = null;
-            var layer = c;
-            _draws.Add(cmd =>
-            {
-                _map.BeginLayer(cmd, layer);
-                _map.EndLayer(cmd);
-            });
         }
 
         _map.BeginFrame(cmd);
@@ -343,6 +339,7 @@ public sealed unsafe class SunShadows : IDisposable
 
         (uniforms.Cascade0, uniforms.Cascade1, uniforms.Cascade2, uniforms.Cascade3) = (_matrices[0], _matrices[1], _matrices[2], _matrices[3]);
         uniforms.Texels = new float4(texels[0], texels[1], texels[2], texels[3]);
+        uniforms.Moving = new float4(_moving[0] ? 1f : 0f, _moving[1] ? 1f : 0f, _moving[2] ? 1f : 0f, _moving[3] ? 1f : 0f);
 
         // Inline in the command stream, so a frame still in flight keeps the values it was recorded with.
         uniforms.Clouds = _cloudShadow is null ? default : _cloudArea;
@@ -410,14 +407,18 @@ public sealed unsafe class SunShadows : IDisposable
         return new float4x4(m);
     }
 
-    /// Draws casters into a cascade's layer (kept: its kept layer), those of them asked for, each kind timed on the GPU under the
-    /// layer's name ("Shadow 0", "Shadow 0 kept") and the kind's.
-    private void DrawCasters(CommandBuffer cmd, Camera camera, int cascade, bool kept, float3 centre, float3 right, float3 up, float3 sun, float radius,
+    /// Whether anything was drawn into each cascade's moving layer this frame (else shadows.glsl leaves it unread).
+    private readonly bool[] _moving = new bool[Cascades];
+
+    /// Draws casters into a cascade's layer (kept: what stays put; else its moving layer), those of them asked for, each kind timed on
+    /// the GPU under the layer's name ("Shadow 0 kept", "Shadow 0") and the kind's. Whether anything was drawn (plants taken as drawn).
+    private bool DrawCasters(CommandBuffer cmd, Camera camera, int cascade, bool kept, float3 centre, float3 right, float3 up, float3 sun, float radius,
         float seenTo, Terrain? terrain, float4x4 light, Casters casters)
     {
         // Could something this size at this place shade anything in the cascade? Anywhere towards the sun can.
         var InCascade = Within(centre, radius, right, up, sun);
         var timed = kept ? $"Shadow {cascade} kept" : $"Shadow {cascade}";
+        var drew = false;
 
         if (terrain is not null && casters.HasFlag(Casters.Ground))
         {
@@ -427,6 +428,7 @@ public sealed unsafe class SunShadows : IDisposable
             {
                 var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+                drew = true;
             });
             GpuTimers.End(cmd, span);
         }
@@ -436,6 +438,7 @@ public sealed unsafe class SunShadows : IDisposable
             var span = GpuTimers.Begin(cmd, $"{timed} plants");
             plants(cmd, light, seenTo, cascade);
             GpuTimers.End(cmd, span);
+            drew = true;
         }
 
         if ((casters & (Casters.Models | Casters.MovingModels)) != 0)
@@ -450,6 +453,7 @@ public sealed unsafe class SunShadows : IDisposable
                 {
                     var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
                     cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+                    drew = true;
                 });
             }
 
@@ -464,9 +468,12 @@ public sealed unsafe class SunShadows : IDisposable
             {
                 var push = new VehiclePush { Light = light, Offset = offset, Turn = new float4(turn.X, turn.Y, turn.Z, turn.W) };
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+                drew = true;
             });
             GpuTimers.End(cmd, span);
         }
+
+        return drew;
     }
 
     /// The kinds of casters a draw takes: the ground, the models that stand still (signals and their bridges, signs, buildings, the
@@ -476,7 +483,7 @@ public sealed unsafe class SunShadows : IDisposable
 
     /// A near cascade's kept layer holds the ground and the models that stand still, drawn StillMargin wider than the view needs, and
     /// is kept while the view stays inside it, the sun doesn't move and what stands still there doesn't change; plants, crossing arms
-    /// and trains are drawn over its copy every frame. Standing still (or riding slowly), most frames draw just those.
+    /// and trains are drawn into its moving layer every frame. Standing still (or riding slowly), most frames draw just those.
     private const float StillMargin = 0.12f;
 
     private sealed class StillCache
@@ -503,8 +510,8 @@ public sealed unsafe class SunShadows : IDisposable
         return terrain?.CasterSignature(camera.X, camera.Y, camera.Z, InCascade) ?? 0;
     }
 
-    /// Plans a near cascade in its two parts (StillCache): returns the matrix and texel it's read with, and what draws it (its kept
-    /// layer if that's due, then the copy and what moves over it).
+    /// Plans a near cascade in its two parts (StillCache): returns the matrix and texel it's read with, and what draws it (what stays
+    /// put if that's due, then what moves).
     private (float4x4 Matrix, float Texel, Action<CommandBuffer> Draw) PlanNear(Camera camera, int c, float3 centre, float radius, float seenTo,
         float3 right, float3 up, float3 sun, Terrain? terrain)
     {
@@ -529,7 +536,7 @@ public sealed unsafe class SunShadows : IDisposable
             var stillLight = Matrix(drawn, right, up, sun, wide);
             still = cmd =>
             {
-                _map.BeginLayer(cmd, Cascades + c);
+                _map.BeginLayer(cmd, c);
                 DrawCasters(cmd, camera, c, true, stillCentre, right, up, sun, wide, seenTo, terrain, stillLight, Casters.Ground | Casters.Models);
                 _map.EndLayer(cmd);
             };
@@ -547,16 +554,16 @@ public sealed unsafe class SunShadows : IDisposable
         return (matrix, cache.Texel, cmd =>
         {
             still?.Invoke(cmd);
-            _map.CopyLayer(cmd, Cascades + c, c);
-            _map.BeginLayer(cmd, c, keep: true);
-            DrawCasters(cmd, camera, c, false, at, right, up, sun, size, seenTo, null, matrix, Casters.Plants | Casters.MovingModels | Casters.Trains);
+            _map.BeginLayer(cmd, Cascades + c);
+            _moving[c] = DrawCasters(cmd, camera, c, false, at, right, up, sun, size, seenTo, null, matrix,
+                Casters.Plants | Casters.MovingModels | Casters.Trains);
             _map.EndLayer(cmd);
         });
     }
 
     /// Plans a far cascade in its two parts: its kept layer (the ground, the models that stand still and the plants) drawn again when
-    /// Redraw says, CacheDrift wider than the view needs, else read where it was drawn; each frame copied into the cascade, crossing
-    /// arms and trains drawn over it. Returns the matrix and texel it's read with, and what draws it.
+    /// Redraw says, CacheDrift wider than the view needs, else read where it was drawn; each frame crossing arms and trains drawn into its
+    /// moving layer. Returns the matrix and texel it's read with, and what draws it.
     private (float4x4 Matrix, float Texel, Action<CommandBuffer> Draw) PlanFar(Camera camera, int c, float3 centre, float radius, float seenTo,
         float3 right, float3 up, float3 sun, Terrain? terrain)
     {
@@ -573,7 +580,7 @@ public sealed unsafe class SunShadows : IDisposable
             var keptLight = Matrix(centre, right, up, sun, radius);
             kept = cmd =>
             {
-                _map.BeginLayer(cmd, Cascades + c);
+                _map.BeginLayer(cmd, c);
                 DrawCasters(cmd, camera, c, true, keptCentre, right, up, sun, keptRadius, seenTo, terrain, keptLight,
                     Casters.Ground | Casters.Models | Casters.Plants);
                 _map.EndLayer(cmd);
@@ -588,9 +595,8 @@ public sealed unsafe class SunShadows : IDisposable
         return (matrix, _drawnTexel[c], cmd =>
         {
             kept?.Invoke(cmd);
-            _map.CopyLayer(cmd, Cascades + c, c);
-            _map.BeginLayer(cmd, c, keep: true);
-            DrawCasters(cmd, camera, c, false, at, right, up, sun, size, seenTo, null, matrix, Casters.MovingModels | Casters.Trains);
+            _map.BeginLayer(cmd, Cascades + c);
+            _moving[c] = DrawCasters(cmd, camera, c, false, at, right, up, sun, size, seenTo, null, matrix, Casters.MovingModels | Casters.Trains);
             _map.EndLayer(cmd);
         });
     }

@@ -11,6 +11,7 @@ layout(set = 2, binding = 0) uniform ShadowUniforms
     mat4 occlusionViewProjection; // the camera as it was when the ambient occlusion was worked out (Gtao: last frame's)
     vec4 occlusion;   // x: 1 when there's ambient occlusion to read; y: how much of it's taken
     vec4 occlusionMoved; // how far the camera's moved since then
+    vec4 moving;      // each cascade's: 1 where anything moving was drawn into its moving layer
 } shadow;
 
 layout(set = 2, binding = 1) uniform sampler2DArrayShadow shadowMap;
@@ -40,10 +41,16 @@ float shadowInLayer(int layer, mat4 cascade, vec3 relative, vec3 n, float lift)
     return lit * 0.25;
 }
 
+// A cascade's what stays put (its layer) and, where anything moving was drawn into it, what moves (the layer four on, drawn the same
+// way): the darker of the two.
 float shadowInCascade(int cascade, vec3 relative, vec3 n, float nl)
 {
     // Off the surface along its normal, more when the sun grazes it.
-    return shadowInLayer(cascade, shadow.cascades[cascade], relative, n, shadow.texels[cascade] * (1.0 + 2.0 * (1.0 - nl)));
+    float lift = shadow.texels[cascade] * (1.0 + 2.0 * (1.0 - nl));
+    float lit = shadowInLayer(cascade, shadow.cascades[cascade], relative, n, lift);
+    if (shadow.moving[cascade] > 0.5)
+        lit = min(lit, shadowInLayer(cascade + 4, shadow.cascades[cascade], relative, n, lift));
+    return lit;
 }
 
 float cascadeShadow(vec3 relative, vec3 n, float nl, float depth);

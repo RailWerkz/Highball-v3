@@ -235,6 +235,7 @@ public sealed unsafe class PostProcess : IDisposable
         Gpu.WaitIdle();
         _fsr.Release();
         Streamline.Release();
+        Streamline.Untag(Streamline.Depth, Streamline.MotionVectors);
         DisposeImages();
         if (!_pool.IsNull())
             Gpu.Device.DestroyDescriptorPool(_pool, Gpu.Device.VkAllocator);
@@ -407,22 +408,30 @@ public sealed unsafe class PostProcess : IDisposable
     }
 
     /// The full-size picture (_history[_current]) from the world's jittered frame: by FSR or DLSS when that's the setting and it runs,
-    /// by our temporal pass otherwise.
+    /// by our temporal pass otherwise. First, when DLSS builds it or frames are generated, Streamline's told the camera and given the
+    /// world's depth and motion (kept as they are till the frame's presented: neither's touched again before the next frame's world).
     private void Build(CommandBuffer cmd, RenderTarget target, MotionVectors motion, Camera camera, float aspect)
     {
         var mode = Upscaling.Mode;
         // (The jitter in the world's pixels, y down, as FSR and DLSS take it.)
         var jitter = new float2(camera.Jitter.X * target.Size.X * 0.5f, -camera.Jitter.Y * target.Size.Y * 0.5f);
+        if (Streamline.WantsCamera(mode == Upscaling.Dlss))
+        {
+            Streamline.SetConstants(DlssConstants(camera, aspect, jitter));
+            Streamline.Tag(cmd.Handle.VkHandle,
+                (new Streamline.Image(target.DepthImage, target.DepthView, VkImageLayout.DepthStencilReadOnlyOptimal, target.Size.X, target.Size.Y,
+                    RenderTarget.DepthFormat, VkImageUsageFlags.DepthStencilAttachmentBit | VkImageUsageFlags.SampledBit), Streamline.Depth),
+                (Storage(_velocity!), Streamline.MotionVectors));
+        }
+
         var picture = _history[_current]!;
         var built = mode switch
         {
             Upscaling.Fsr => _fsr.Run(cmd, target, _velocity!, motion.Reactive!, picture, jitter, Time.RealDelta * 1000f, !_historyValid, camera),
-            Upscaling.Dlss => Streamline.Evaluate(cmd.Handle.VkHandle, (uint)_frame, Upscaling.Step, DlssConstants(camera, aspect, jitter),
+            Upscaling.Dlss => Streamline.Evaluate(cmd.Handle.VkHandle, Upscaling.Step,
                 new Streamline.Image(target.ColorImage, target.ColorView, VkImageLayout.ShaderReadOnlyOptimal, target.Size.X, target.Size.Y,
                     target.ColorFormat, VkImageUsageFlags.ColorAttachmentBit | VkImageUsageFlags.SampledBit),
-                Storage(picture), new Streamline.Image(target.DepthImage, target.DepthView, VkImageLayout.DepthStencilReadOnlyOptimal,
-                    target.Size.X, target.Size.Y, RenderTarget.DepthFormat, VkImageUsageFlags.DepthStencilAttachmentBit | VkImageUsageFlags.SampledBit),
-                Storage(_velocity!), Storage(motion.Reactive!)),
+                Storage(picture), Storage(motion.Reactive!)),
             _ => false,
         };
         if (built)

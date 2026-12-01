@@ -79,7 +79,7 @@ public sealed class Game : IDisposable
         {
             var result = Glfw.CreateWindowSurface(instance, _window, out var surface);
             return result == 0 ? surface : throw new InvalidOperationException($"Vulkan: no window surface ({result})");
-        }, _window.FramebufferSize, VSyncWanted, false);
+        }, Brutal.GlfwApi.Win32.Win32Extensions.GetWin32Window(_window), _window.FramebufferSize, VSyncWanted, false);
         World.Upscaling.Apply(); // (before any texture's made: they're read as sharp as the share the world's drawn at needs)
 
         _window.OnClose += _ => _quit = true;
@@ -305,6 +305,7 @@ public sealed class Game : IDisposable
     {
         while (!_quit && !_window.ShouldClose)
         {
+            Streamline.BeginFrame();
             Glfw.PollEvents();
             _frameClock.Restart();
             MouseInput.BeginFrame();
@@ -362,13 +363,30 @@ public sealed class Game : IDisposable
             ImGui.Render();
             Keyboard.EndFrame();
 
+            // (Frames generated between those drawn only where the world fills the screen; VSync off while they are, as DLSS Frame
+            // Generation needs: it paces what it presents itself.)
+            Streamline.Generating = top?.GeneratesFrames == true && Settings.Current.FrameGeneration && Streamline.FrameGenerationReady;
+            Gpu.VSync = VSyncWanted && !Streamline.Generating;
             var cpu = _frameClock.Elapsed.TotalMilliseconds;
             if (Gpu.BeginFrame(size))
             {
                 _frameClock.Restart();
                 var span = GpuTimers.Begin(Gpu.Cmd, FrameSpan);
                 top?.RenderWorld(Gpu.Cmd);
-                Gpu.BeginPresentPass(new float4(Style.Background.R, Style.Background.G, Style.Background.B, 1f));
+                var clear = new float4(Style.Background.R, Style.Background.G, Style.Background.B, 1f);
+                if (Streamline.Generating && Gpu.Hudless is { } hudless)
+                {
+                    // (The world as it's put on screen without the interface, for frame generation to tell the interface apart.)
+                    var picture = GpuTimers.Begin(Gpu.Cmd, "Picture for frame generation");
+                    Gpu.BeginHudlessPass(clear);
+                    top!.CompositeWorld(Gpu.Cmd);
+                    Gpu.EndHudlessPass();
+                    GpuTimers.End(Gpu.Cmd, picture);
+                    Streamline.Tag(Gpu.Cmd.Handle.VkHandle, (hudless, Streamline.Hudless));
+                }
+
+                Streamline.SetFrameGeneration(Streamline.Generating);
+                Gpu.BeginPresentPass(clear);
                 top?.CompositeWorld(Gpu.Cmd);
                 var ui = GpuTimers.Begin(Gpu.Cmd, "Interface");
                 _vulkanBackend.RenderDrawData(ImGui.GetDrawData(), Gpu.Cmd);

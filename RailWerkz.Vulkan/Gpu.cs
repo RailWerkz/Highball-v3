@@ -72,6 +72,7 @@ public static unsafe class Gpu
     private static readonly Queue<(long LastUse, Action Release)> Retiring = new();
     private static long _frameNumber;
     private static VkSurfaceKHR _surface;
+    private static bool _surfaceThroughStreamline;
     private static VkDebugUtilsMessengerEXT _messenger;
     private static VkSwapchainKHR _swapchain;
     private static bool _noExclusiveFullscreen;
@@ -103,8 +104,8 @@ public static unsafe class Gpu
     private static int _image;
 
     /// instanceExtensions: what the window system needs (GLFW's list). createSurface: makes the window's surface from
-    /// the VkInstance handle.
-    public static void Init(IEnumerable<string> instanceExtensions, Func<nint, ulong> createSurface, int2 size, bool vsync, bool validation)
+    /// the VkInstance handle; window: its HWND, for frame generation's surface (Streamline has to know the window).
+    public static void Init(IEnumerable<string> instanceExtensions, Func<nint, ulong> createSurface, nint window, int2 size, bool vsync, bool validation)
     {
         _vsync = vsync;
         Streamline.Start();
@@ -114,6 +115,13 @@ public static unsafe class Gpu
         Streamline.Supports(PhysicalDevice.Handle);
         CreateDevice();
         Streamline.Attach(Instance.Handle, PhysicalDevice.Handle, Device.Handle, QueueFamily);
+        // (Frame generation's swapchain needs the window's surface made through Streamline, which it can make only once told the
+        // device: the one the GPU was picked with given up for it.)
+        if (Streamline.CreateSurface(Instance.Handle, window) is { } surface)
+        {
+            Instance.DestroySurfaceKHR(_surface, null);
+            (_surface, _surfaceThroughStreamline) = (surface, true);
+        }
 
         var poolInfo = new VkCommandPoolCreateInfo { Flags = VkCommandPoolCreateFlags.TransientBit | VkCommandPoolCreateFlags.ResetCommandBufferBit, QueueFamilyIndex = QueueFamily };
         _oneShotPool = Device.CreateCommandPool(in poolInfo, Device.VkAllocator);
@@ -304,30 +312,31 @@ public static unsafe class Gpu
         PhysicalDevice.GetProperties2(ref properties);
         DepthResolveNearest = (resolve.SupportedDepthResolveModes & VkResolveModeFlags.MaxBit) != 0;
 
-        // (What DLSS asks for besides, if Streamline's running and this GPU has it all; if not, DLSS is let go, never the game.)
-        var dlss = Streamline.Requirements;
+        // (What Streamline's features ask for besides, if it's running and this GPU has it all; if not, frame generation's let go, then
+        // DLSS, never the game.)
         var queues = 1;
-        if (dlss.Device.Length + dlss.Features12.Length + dlss.Features13.Length + dlss.Queues > 0)
+        var familyCount = PhysicalDevice.GetQueueFamilyProperties_Count();
+        var families = new VkQueueFamilyProperties[familyCount];
+        PhysicalDevice.GetQueueFamilyProperties_Write(families);
+        var has12 = new VkPhysicalDeviceVulkan12Features();
+        var has13 = new VkPhysicalDeviceVulkan13Features { Next = &has12 };
+        var has = new VkPhysicalDeviceFeatures2 { Next = &has13 };
+        PhysicalDevice.GetFeatures2(ref has);
+        for (var sl = Streamline.Requirements; sl.Device.Length + sl.Features12.Length + sl.Features13.Length + sl.Graphics + sl.Compute > 0; sl = Streamline.Requirements)
         {
-            var familyCount = PhysicalDevice.GetQueueFamilyProperties_Count();
-            var families = new VkQueueFamilyProperties[familyCount];
-            PhysicalDevice.GetQueueFamilyProperties_Write(families);
-            var has12 = new VkPhysicalDeviceVulkan12Features();
-            var has13 = new VkPhysicalDeviceVulkan13Features { Next = &has12 };
-            var has = new VkPhysicalDeviceFeatures2 { Next = &has13 };
-            PhysicalDevice.GetFeatures2(ref has);
-            var missing = dlss.Device.Where(e => !PhysicalDevice.SupportsExtension(e)).ToList();
-            if (missing.Count == 0 && families[QueueFamily].QueueCount >= 1 + dlss.Queues
-                && Enable(ref v12, has12, dlss.Features12, missing) && Enable(ref v13, has13, dlss.Features13, missing))
+            var missing = sl.Device.Where(e => !PhysicalDevice.SupportsExtension(e)).ToList();
+            var extra = sl.Graphics + sl.Compute;
+            if (missing.Count == 0 && families[QueueFamily].QueueCount >= 1 + extra
+                && Enable(ref v12, has12, sl.Features12, missing) && Enable(ref v13, has13, sl.Features13, missing))
             {
-                extensions.UnionWith(dlss.Device);
-                queues += dlss.Queues;
+                extensions.UnionWith(sl.Device);
+                queues += extra;
+                break;
             }
-            else
-            {
-                Log.Info($"DLSS: this GPU lacks {(missing.Count > 0 ? string.Join(", ", missing) : "the queues it needs")}");
-                Streamline.Stop();
-            }
+
+            Log.Info($"Streamline: this GPU lacks {(missing.Count > 0 ? string.Join(", ", missing) : "the queues asked for")}");
+            if (!Streamline.Drop())
+                break;
         }
 
         var priorities = stackalloc float[queues];
@@ -434,18 +443,27 @@ public static unsafe class Gpu
             Clipped = new Bool32(true),
             OldSwapchain = old,
         };
-        if (Streamline.Proxies is { } sl)
+        VkSwapchainKHR made = default;
+        if (Streamline.Proxies is { } sl && sl.CreateSwapchain(Device.Handle.VkHandle, &info, null, &made) is var result
+            && result is not (VkResult.Success or VkResult.SuboptimalKHR))
         {
-            VkSwapchainKHR made;
-            Check(sl.CreateSwapchain(Device.Handle.VkHandle, &info, null, &made), "swapchain");
+            // (Streamline couldn't make it: let go of it, and make the swapchain ourselves, the game as it is without it.)
+            Log.Warn($"Streamline: no swapchain ({result}); DLSS and frame generation off");
+            sl.DestroySwapchain(Device.Handle.VkHandle, old, null);
+            (old, info.OldSwapchain) = (default, default);
+            Streamline.Stop();
+        }
+
+        if (Streamline.Proxies is { } proxies)
+        {
             _swapchain = made;
             if (!old.IsNull())
-                sl.DestroySwapchain(Device.Handle.VkHandle, old, null);
+                proxies.DestroySwapchain(Device.Handle.VkHandle, old, null);
             uint images;
-            Check(sl.GetSwapchainImages(Device.Handle.VkHandle, _swapchain, &images, null), "swapchain images");
+            Check(proxies.GetSwapchainImages(Device.Handle.VkHandle, _swapchain, &images, null), "swapchain images");
             _images = new VkImage[images];
             fixed (VkImage* written = _images)
-                Check(sl.GetSwapchainImages(Device.Handle.VkHandle, _swapchain, &images, written), "swapchain images");
+                Check(proxies.GetSwapchainImages(Device.Handle.VkHandle, _swapchain, &images, written), "swapchain images");
         }
         else
         {
@@ -466,6 +484,8 @@ public static unsafe class Gpu
         }
 
         Extent = new int2(extent.Width, extent.Height);
+        if (Streamline.FrameGenerationReady)
+            CreateHudless(format.Format);
         _views = new VkImageView[count];
         _framebuffers = new VkFramebuffer[count];
         _renderFinished = new VkSemaphore[count];
@@ -500,8 +520,77 @@ public static unsafe class Gpu
         _swapchainDirty = false;
     }
 
-    /// One colour attachment, cleared, finishing ready to present. ImGui's renderer needs a render pass object.
-    private static VkRenderPass CreatePresentPass(VkFormat format)
+    /// The picture without the interface (the world as it's put on screen, nothing over it), the swapchain's size and format, for frame
+    /// generation to tell what's the interface in the picture presented: its image, view, and the pass and framebuffer onto it.
+    private static ImageEx _hudless;
+    private static ImageViewEx _hudlessView;
+    private static VkFramebuffer _hudlessFramebuffer;
+    private static bool _hasHudless;
+    private static VkRenderPass _hudlessPass;
+
+    private static void CreateHudless(VkFormat format)
+    {
+        if (_hudlessPass.IsNull())
+            _hudlessPass = CreatePresentPass(format, VkImageLayout.ShaderReadOnlyOptimal, VkPipelineStageFlags.AllCommandsBit);
+        _hudless = Allocator.CreateImage(new ImageEx.CreateInfo
+        {
+            Name = "frame.hudless",
+            ImageType = VkImageType._2D,
+            ImageFormat = format,
+            ImageExtent = new VkExtent3D { Width = Extent.X, Height = Extent.Y, Depth = 1 },
+            ImageMipLevels = 1,
+            ImageArrayLayers = 1,
+            ImageSamples = VkSampleCountFlags._1Bit,
+            ImageTiling = VkImageTiling.Optimal,
+            ImageUsage = VkImageUsageFlags.ColorAttachmentBit | VkImageUsageFlags.SampledBit | VkImageUsageFlags.TransferSrcBit,
+            ImageSharingMode = VkSharingMode.Exclusive,
+            ImageInitialLayout = VkImageLayout.Undefined,
+            AllocPreference = MemoryPreference.PreferGpu,
+            AllocRequiredProperties = VkMemoryPropertyFlags.DeviceLocalBit,
+        });
+        _hudlessView = _hudless.CreateImageView(VkImageViewType._2D, Subresources.Full(VkImageAspectFlags.ColorBit), Device.VkAllocator);
+        _hasHudless = true;
+        var attachment = _hudlessView.VkImageView;
+        var framebuffer = new VkFramebufferCreateInfo
+        {
+            RenderPass = _hudlessPass,
+            AttachmentCount = 1,
+            Attachments = &attachment,
+            Width = Extent.X,
+            Height = Extent.Y,
+            Layers = 1,
+        };
+        _hudlessFramebuffer = Device.CreateFramebuffer(in framebuffer, Device.VkAllocator);
+    }
+
+    /// The picture without the interface as frame generation's told of it (read as a texture once drawn), when frame generation can run.
+    public static Streamline.Image? Hudless => !_hasHudless ? null
+        : new Streamline.Image(_hudless.VkImage, _hudlessView.VkImageView, VkImageLayout.ShaderReadOnlyOptimal, Extent.X, Extent.Y, SwapchainFormat,
+            VkImageUsageFlags.ColorAttachmentBit | VkImageUsageFlags.SampledBit | VkImageUsageFlags.TransferSrcBit);
+
+    /// Starts the pass onto the picture without the interface, cleared to colour (what's drawn in the present pass under the
+    /// interface is drawn the same here: its pipelines fit both). Only while Hudless is there.
+    public static void BeginHudlessPass(float4 clear)
+    {
+        var value = new VkClearValue();
+        value.Color.Float32 = clear;
+        var info = new VkRenderPassBeginInfo
+        {
+            RenderPass = _hudlessPass,
+            Framebuffer = _hudlessFramebuffer,
+            RenderArea = new VkRect2D(Extent.X, Extent.Y),
+            ClearValueCount = 1,
+            ClearValues = &value,
+        };
+        Cmd.BeginRenderPass(in info, VkSubpassContents.Inline);
+    }
+
+    public static void EndHudlessPass() => Cmd.EndRenderPass();
+
+    /// One colour attachment, cleared, finishing in the layout given (to present, or to be read), after whatever came before it in
+    /// the stage given. ImGui's renderer needs a render pass object.
+    private static VkRenderPass CreatePresentPass(VkFormat format, VkImageLayout final = VkImageLayout.PresentSrcKHR,
+        VkPipelineStageFlags after = VkPipelineStageFlags.ColorAttachmentOutputBit)
     {
         var attachment = new VkAttachmentDescription
         {
@@ -512,7 +601,7 @@ public static unsafe class Gpu
             StencilLoadOp = VkAttachmentLoadOp.DontCare,
             StencilStoreOp = VkAttachmentStoreOp.DontCare,
             InitialLayout = VkImageLayout.Undefined,
-            FinalLayout = VkImageLayout.PresentSrcKHR,
+            FinalLayout = final,
         };
         var reference = new VkAttachmentReference { Attachment = 0, Layout = VkImageLayout.ColorAttachmentOptimal };
         var subpass = new VkSubpassDescription { PipelineBindPoint = VkPipelineBindPoint.Graphics, ColorAttachmentCount = 1, ColorAttachments = &reference };
@@ -520,7 +609,7 @@ public static unsafe class Gpu
         {
             SrcSubpass = -1, // VK_SUBPASS_EXTERNAL
             DstSubpass = 0,
-            SrcStageMask = VkPipelineStageFlags.ColorAttachmentOutputBit,
+            SrcStageMask = after,
             DstStageMask = VkPipelineStageFlags.ColorAttachmentOutputBit,
             DstAccessMask = VkAccessFlags.ColorAttachmentWriteBit,
         };
@@ -538,6 +627,15 @@ public static unsafe class Gpu
 
     private static void DestroySwapchainViews()
     {
+        if (_hasHudless)
+        {
+            Streamline.Untag(Streamline.Hudless);
+            Device.DestroyFramebuffer(_hudlessFramebuffer, Device.VkAllocator);
+            _hudlessView.Dispose();
+            _hudless.Dispose();
+            _hasHudless = false;
+        }
+
         for (var i = 0; i < _views.Length; i++)
         {
             Device.DestroyFramebuffer(_framebuffers[i], Device.VkAllocator);
@@ -560,6 +658,8 @@ public static unsafe class Gpu
         if (size.X <= 0 || size.Y <= 0)
             return false;
 
+        Streamline.Mark(Streamline.SimulationEnd);
+        Streamline.Mark(Streamline.RenderSubmitStart);
         if (_swapchainDirty || size != Extent)
             RecreateSwapchain(size);
 
@@ -644,6 +744,7 @@ public static unsafe class Gpu
             SignalSemaphores = &signal,
         };
         Queue.Submit([submit], frame.Fence);
+        Streamline.Mark(Streamline.RenderSubmitEnd);
 
         var swapchain = _swapchain;
         var index = _image;
@@ -656,6 +757,7 @@ public static unsafe class Gpu
             ImageIndices = &index,
         };
         VkResult result;
+        Streamline.Mark(Streamline.PresentStart);
         try
         {
             result = Streamline.Proxies is { } sl ? sl.QueuePresent(Queue.Handle.VkHandle, &present) : Queue.PresentKHR(present);
@@ -664,6 +766,8 @@ public static unsafe class Gpu
         {
             result = e.Result;
         }
+
+        Streamline.Mark(Streamline.PresentEnd);
 
         if (result is VkResult.ErrorOutOfDateKHR or VkResult.SuboptimalKHR)
             _swapchainDirty = true;
@@ -818,16 +922,26 @@ public static unsafe class Gpu
         TextureBinding.Shutdown();
         DestroySwapchainViews();
         if (Streamline.Proxies is { } sl)
+        {
             sl.DestroySwapchain(Device.Handle.VkHandle, _swapchain, null);
+            if (_surfaceThroughStreamline)
+            {
+                Streamline.DestroySurface(Instance.Handle, _surface);
+                _surface = default;
+            }
+        }
         else
             Device.DestroySwapchainKHR(_swapchain, Device.VkAllocator);
         Streamline.Stop();
         Device.DestroyRenderPass(PresentPass, Device.VkAllocator);
+        if (!_hudlessPass.IsNull())
+            Device.DestroyRenderPass(_hudlessPass, Device.VkAllocator);
         Device.DestroyCommandPool(_oneShotPool, Device.VkAllocator);
         DestroyAllocator();
         Device.Dispose();
 
-        Instance.DestroySurfaceKHR(_surface, null);
+        if (!_surface.IsNull())
+            Instance.DestroySurfaceKHR(_surface, null);
         if (!_messenger.IsNull())
             Instance.DestroyDebugUtilsMessengerEXT(_messenger, null);
         Instance.Dispose();

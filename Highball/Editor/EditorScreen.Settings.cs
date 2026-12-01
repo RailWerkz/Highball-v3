@@ -188,6 +188,15 @@ public sealed partial class EditorScreen
                 (s.Upscaling, _settingsChanged) = (k, true);
         }
 
+        // (A frame made between each two drawn, in a game (not here), where the GPU runs DLSS Frame Generation; VSync off while it runs.)
+        if (RailWerkz.Vulkan.Streamline.FrameGenerationReady)
+        {
+            var generate = s.FrameGeneration;
+            Toggle("##settingsframegeneration", "Frame generation", ref generate, width);
+            if (generate != s.FrameGeneration)
+                (s.FrameGeneration, _settingsChanged) = (generate, true);
+        }
+
         Section("Picture");
         Pick("Tonemapper", "##settingstonemapper", World.Tonemapper.All.Select(t => (t.Id, t.Label)).ToArray(), s.Tonemapper, id => s.Tonemapper = id, width);
         Pick("Color grade", "##settingsgrade", World.ColorGrade.All.Select(g => (g.Id, g.Label)).ToArray(), s.ColorGrade, id => s.ColorGrade = id, width);
