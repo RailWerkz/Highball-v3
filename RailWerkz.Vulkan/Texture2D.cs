@@ -54,8 +54,8 @@ public sealed unsafe class Texture2D : IDisposable
     }
 
     /// With the world drawn smaller than the screen (upscaled), textures are read as sharp as they'd be at full size: the GPU picks
-    /// mips for the smaller image, so they're biased by log2 of its share (-0.58 at two thirds), set by the world (Upscaling). The
-    /// temporal pass settles the extra detail. Read when a texture's made (a change of Upscaling applies to textures loaded after).
+    /// mips for the smaller image, so they're biased by log2 of its share (-0.58 at two thirds), set by the world (World.AntiAliasing). The
+    /// temporal pass settles the extra detail. Read when a texture's made (a change of the Upscaling setting applies to textures loaded after).
     public static float UpscaleLodBias { get; set; }
 
     public static Texture2D Solid(byte4 color)

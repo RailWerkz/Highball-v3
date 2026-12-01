@@ -145,10 +145,10 @@ public static unsafe class Gpu
     private static void CreateInstance(IEnumerable<string> instanceExtensions, bool validation)
     {
         var extensions = new HashSet<string>(instanceExtensions);
-        // (DLSS's, all of them or none: without one it can't run, and Streamline's let go.)
-        var dlss = Streamline.Requirements.Instance;
-        if (dlss.All(InstanceSupports))
-            extensions.UnionWith(dlss);
+        // (Streamline's features', all of them or none: without one they can't run, and Streamline's let go.)
+        var streamline = Streamline.Requirements.Instance;
+        if (streamline.All(InstanceSupports))
+            extensions.UnionWith(streamline);
         else
             Streamline.Stop();
         var layers = new HashSet<string>();

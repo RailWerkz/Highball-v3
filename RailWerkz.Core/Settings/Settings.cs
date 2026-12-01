@@ -116,11 +116,11 @@ public sealed class Settings
     public string Clouds { get; set; } = "FairWeather";
     /// How the picture's edges are smoothed (the Anti-aliasing setting): 0 not at all (Off); built up over jittered frames by 1 our
     /// temporal anti-aliasing (TAA), 2 AMD FSR or 3 NVIDIA DLSS; or multisampled, each pixel's edges sampled 4: 2, 5: 4 or 6: 8 times. A
-    /// choice the GPU can't run is taken as TAA (World.Upscaling.Mode).
+    /// choice the GPU can't run is taken as TAA (World.AntiAliasing.Mode).
     public int AntiAliasing { get; set; } = 1;
 
     /// How much smaller than the screen the world is drawn, for the Anti-aliasing setting's choice to build up: 0 Native (all of it:
-    /// DLAA, FSR's native AA), 1 Quality (two thirds), 2 Balanced, 3 Performance (half) (the Upscaling setting). Ignored with it Off.
+    /// DLAA, FSR's native AA), 1 Quality (two thirds), 2 Balanced, 3 Performance (half) (the Upscaling setting). Taken only where it's built up over frames (TAA, FSR, DLSS).
     public int Upscaling { get; set; }
 
     /// Whether a frame's made between each two drawn, in a game (NVIDIA DLSS Frame Generation, where the GPU runs it; VSync off while it

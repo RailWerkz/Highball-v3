@@ -157,22 +157,22 @@ public sealed partial class EditorScreen
                 (s.SmokeQuality, _settingsChanged) = (k, true);
         }
 
-        // (How the edges are smoothed, of the choices this GPU runs (World.Upscaling), and how much smaller the world's drawn for what
+        // (How the edges are smoothed, of the choices this GPU runs (World.AntiAliasing), and how much smaller the world's drawn for what
         // builds it over frames.)
         ImGui.TextColored(TextDim.Float4, "Anti-aliasing");
         // (Two rows: none and multisampled, then over frames.)
         string[] modes = ["Off", "TAA", "FSR", "DLSS", "MSAA 2x", "MSAA 4x", "MSAA 8x"];
-        int[][] rows = [[World.Upscaling.Off, World.Upscaling.Msaa2, World.Upscaling.Msaa4, World.Upscaling.Msaa8], [World.Upscaling.Taa, World.Upscaling.Fsr, World.Upscaling.Dlss]];
+        int[][] rows = [[World.AntiAliasing.Off, World.AntiAliasing.Msaa2, World.AntiAliasing.Msaa4, World.AntiAliasing.Msaa8], [World.AntiAliasing.Taa, World.AntiAliasing.Fsr, World.AntiAliasing.Dlss]];
         foreach (var row in rows)
         {
-            var offered = row.Where(World.Upscaling.Offered).ToArray();
+            var offered = row.Where(World.AntiAliasing.Offered).ToArray();
             var modeCell = new float2((width - S(8f) * (offered.Length - 1)) / offered.Length, 0f);
             for (var k = 0; k < offered.Length; k++)
             {
                 if (k > 0)
                     ImGui.SameLine();
                 var mode = offered[k];
-                if (Segment($"{modes[mode]}##settingsaa", World.Upscaling.Mode == mode, modeCell, Accent) && World.Upscaling.Mode != mode)
+                if (Segment($"{modes[mode]}##settingsaa", World.AntiAliasing.Mode == mode, modeCell, Accent) && World.AntiAliasing.Mode != mode)
                     (s.AntiAliasing, _settingsChanged) = (mode, true);
             }
         }
@@ -184,7 +184,7 @@ public sealed partial class EditorScreen
         {
             if (k > 0)
                 ImGui.SameLine();
-            if (Segment($"{steps[k]}##settingsupscaling", World.Upscaling.Step == k, stepCell, Accent) && World.Upscaling.Step != k)
+            if (Segment($"{steps[k]}##settingsupscaling", World.AntiAliasing.Step == k, stepCell, Accent) && World.AntiAliasing.Step != k)
                 (s.Upscaling, _settingsChanged) = (k, true);
         }
 

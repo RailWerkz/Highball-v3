@@ -80,7 +80,7 @@ public sealed class Game : IDisposable
             var result = Glfw.CreateWindowSurface(instance, _window, out var surface);
             return result == 0 ? surface : throw new InvalidOperationException($"Vulkan: no window surface ({result})");
         }, Brutal.GlfwApi.Win32.Win32Extensions.GetWin32Window(_window), _window.FramebufferSize, VSyncWanted, false);
-        World.Upscaling.Apply(); // (before any texture's made: they're read as sharp as the share the world's drawn at needs)
+        World.AntiAliasing.Apply(); // (before any texture's made: they're read as sharp as the share the world's drawn at needs)
 
         _window.OnClose += _ => _quit = true;
         _window.OnChar += (_, codepoint) => Keyboard.Feed(codepoint);
@@ -115,9 +115,8 @@ public sealed class Game : IDisposable
         Push(new BrutalScreen());
     }
 
+    /// The VSync setting (set on the GPU each frame, off while frames are generated: Loop).
     private static bool VSyncWanted => Settings.Current.VSync;
-
-    public void ApplyVSync() => Gpu.VSync = VSyncWanted;
 
     public void ApplyTheme()
     {
@@ -195,8 +194,6 @@ public sealed class Game : IDisposable
             if (_maximizedBeforeFullscreen)
                 _window.Maximize();
         }
-
-        ApplyVSync();
     }
 
     /// How many times a second the monitor the window's on refreshes.
@@ -264,9 +261,13 @@ public sealed class Game : IDisposable
     public float GpuMs { get; private set; }
 
     /// What each timed part of a frame costs the GPU (its name, in milliseconds, smoothed), in the order they're first timed: those
-    /// timed by name (GpuTimers.Begin with a string), and the interface.
-    public IReadOnlyList<(string Name, float Milliseconds)> GpuPasses => _gpuPasses;
-    private readonly List<(string Name, float Milliseconds)> _gpuPasses = [];
+    /// timed by name (GpuTimers.Begin with a string), and the interface; only those timed in the last PassKept seconds (a part no
+    /// longer drawn drops out).
+    public IEnumerable<(string Name, float Milliseconds)> GpuPasses =>
+        _gpuPasses.Where(p => Time.Now - p.Seen < PassKept).Select(p => (p.Name, p.Milliseconds));
+
+    private readonly List<(string Name, float Milliseconds, double Seen)> _gpuPasses = [];
+    private const double PassKept = 1.0;
 
     private void TakeGpuTime(object owner, float ms)
     {
@@ -280,9 +281,9 @@ public sealed class Game : IDisposable
             return;
         var k = _gpuPasses.FindIndex(p => p.Name == name);
         if (k < 0)
-            _gpuPasses.Add((name, ms));
+            _gpuPasses.Add((name, ms, Time.Now));
         else
-            _gpuPasses[k] = (name, _gpuPasses[k].Milliseconds + (ms - _gpuPasses[k].Milliseconds) * 0.1f);
+            _gpuPasses[k] = (name, _gpuPasses[k].Milliseconds + (ms - _gpuPasses[k].Milliseconds) * 0.1f, Time.Now);
     }
 
     private static readonly object FrameSpan = new();

@@ -64,10 +64,6 @@ public sealed class WorldRenderer : IDisposable
 
     private const VkShaderStageFlags Stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit;
 
-    /// The bands the ground's drawn in, nearest first (metres off across it, from and short of), each timed on the GPU by its name.
-    private static readonly (float From, float To, string Name)[] GroundBands =
-        [(0f, 100f, "Terrain within 100 m"), (100f, 500f, "Terrain 100 to 500 m"), (500f, float.PositiveInfinity, "Terrain past 500 m")];
-
     private readonly RenderTarget _target = new();
     private readonly VkPipelineLayout _layout;
     private readonly VkPipelineLayout _terrainLayout;
@@ -350,7 +346,7 @@ public sealed class WorldRenderer : IDisposable
     /// picks to build the full-size picture from it (all of it with that Off).
     public static int2 WorldSize(int2 output)
     {
-        var share = Upscaling.Share;
+        var share = AntiAliasing.Share;
         return new int2(Math.Max(1, (int)MathF.Round(output.X * share)), Math.Max(1, (int)MathF.Round(output.Y * share)));
     }
 
@@ -358,7 +354,7 @@ public sealed class WorldRenderer : IDisposable
     /// guides: the tiles' OpenStreetMap track drawn on the ground (TrackGuides).
     public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain, bool guides, bool roadGuides = false)
     {
-        Upscaling.Apply();
+        AntiAliasing.Apply();
         var size = WorldSize(output);
         if (_pipelineSamples != RenderTarget.Samples)
         {
@@ -441,17 +437,11 @@ public sealed class WorldRenderer : IDisposable
             _cover.Bind(cmd, _terrainLayout);
             _lights.Bind(cmd, _terrainLayout, 4);
             span = GpuTimers.Begin(cmd, "Terrain");
-            foreach (var (nearest, farthest, name) in GroundBands)
+            terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
             {
-                var band = GpuTimers.Begin(cmd, name);
-                terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
-                {
-                    push.Offset = new float4(offset, 0f);
-                    cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
-                }, nearest, farthest);
-                GpuTimers.End(cmd, band);
-            }
-
+                push.Offset = new float4(offset, 0f);
+                cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, push);
+            });
             GpuTimers.End(cmd, span);
 
             if (WireTerrain)

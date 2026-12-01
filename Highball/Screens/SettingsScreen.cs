@@ -98,20 +98,20 @@ public sealed class SettingsScreen : MenuScreen
             OnChange = d => s.SolarTextures = SolarSizes[Math.Clamp(SolarIndex(s.SolarTextures) + d, 0, SolarSizes.Length - 1)],
         });
         // (Anti-aliasing: multisampled, each pixel's edges sampled 2, 4 or 8 times (the most the GPU can under it: RenderTarget.Samples),
-        // or over frames, by ours, FSR or DLSS (those this GPU runs: World.Upscaling).)
+        // or over frames, by ours, FSR or DLSS (those this GPU runs: World.AntiAliasing).)
         Menu.Add(new MenuItem
         {
             Label = "Anti-aliasing",
-            Value = () => World.Upscaling.Names[World.Upscaling.Mode],
-            OnChange = d => s.AntiAliasing = World.Upscaling.Next(World.Upscaling.Mode, d),
+            Value = () => World.AntiAliasing.Names[World.AntiAliasing.Mode],
+            OnChange = d => s.AntiAliasing = World.AntiAliasing.Next(World.AntiAliasing.Mode, d),
         });
         // (How much smaller than the picture the world's drawn, what Anti-aliasing picked building the rest, over frames:
         // WorldRenderer.WorldSize.)
         Menu.Add(new MenuItem
         {
             Label = "Upscaling",
-            Value = () => World.Upscaling.Steps[World.Upscaling.Step],
-            OnChange = d => s.Upscaling = Math.Clamp(World.Upscaling.Step + d, 0, World.Upscaling.Steps.Length - 1),
+            Value = () => World.AntiAliasing.Steps[World.AntiAliasing.Step],
+            OnChange = d => s.Upscaling = Math.Clamp(World.AntiAliasing.Step + d, 0, World.AntiAliasing.Steps.Length - 1),
             SeparatorAfter = !RailWerkz.Vulkan.Streamline.FrameGenerationReady,
         });
         // (A frame made between each two drawn, in a game, where the GPU runs DLSS Frame Generation; VSync's off while it runs.)

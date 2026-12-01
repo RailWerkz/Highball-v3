@@ -71,7 +71,7 @@ vec3 sharpHistory(vec2 uv, vec2 size)
     return any(isnan(past)) || any(isinf(past)) ? vec3(-1.0) : max(past, vec3(0.0));
 }
 
-// The world may be drawn smaller than the picture (Render resolution): each of the picture's pixels then gathers the world's
+// The world may be drawn smaller than the picture (the Upscaling setting): each of the picture's pixels then gathers the world's
 // samples round where it falls in this frame's jittered image, weighted by how near each one landed to its middle, and leans on
 // last frame's picture for the rest. Over the jitter's sixteen positions every pixel's middle is landed near, so the history
 // converges to the full-size picture. Drawn at full size, it's the plain temporal anti-aliasing it always was.

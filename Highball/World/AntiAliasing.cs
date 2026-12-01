@@ -7,7 +7,7 @@ namespace Highball.World;
 /// pixel's edges sampled 2, 4 or 8 times; or built up over jittered frames by our temporal anti-aliasing, AMD FSR or NVIDIA DLSS: only
 /// those this GPU can run offered, a saved one it can't taken as TAA), and, built over frames, how much smaller than the screen the
 /// world's drawn for it to build up. One or the other, as most games have it: over frames the world's drawn one sample a pixel.
-public static class Upscaling
+public static class AntiAliasing
 {
     public const int Off = 0, Taa = 1, Fsr = 2, Dlss = 3, Msaa2 = 4, Msaa4 = 5, Msaa8 = 6;
 

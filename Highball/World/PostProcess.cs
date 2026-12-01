@@ -12,7 +12,7 @@ namespace Highball.World;
 
 /// What happens to the picture once the world's drawn (Content/Shaders/Post): where each of its pixels was last frame worked out (the
 /// motion pass: one image for whatever needs it), the full-size picture built from the jittered frames (our temporal anti-aliasing,
-/// AMD FSR or NVIDIA DLSS: the Anti-aliasing setting, Upscaling), bloom, measuring its brightness, god rays and the sun's glare, and
+/// AMD FSR or NVIDIA DLSS: the Anti-aliasing setting, AntiAliasing), bloom, measuring its brightness, god rays and the sun's glare, and
 /// then, over the screen, exposure, grading and the tonemap.
 public sealed unsafe class PostProcess : IDisposable
 {
@@ -284,7 +284,7 @@ public sealed unsafe class PostProcess : IDisposable
     /// anything's recorded with the camera.
     public void Jitter(Camera camera, int2 size, int2 output)
     {
-        if (!Upscaling.Temporal)
+        if (!AntiAliasing.Temporal)
         {
             camera.Jitter = default;
             return;
@@ -301,7 +301,7 @@ public sealed unsafe class PostProcess : IDisposable
         // More positions when the world's drawn smaller than the picture, so each of the picture's pixels is landed on now and then:
         // FSR's and DLSS's own count (eight for each of the picture's pixels a world's pixel covers), sixteen for ours.
         var ratio = output.X / (float)Math.Max(size.X, 1);
-        var phases = Upscaling.External ? Math.Max(8, (int)MathF.Ceiling(8f * ratio * ratio)) : 16;
+        var phases = AntiAliasing.External ? Math.Max(8, (int)MathF.Ceiling(8f * ratio * ratio)) : 16;
         var n = _frame % phases + 1;
         camera.Jitter = new float2((Halton(n, 2) - 0.5f) * 2f / size.X, (Halton(n, 3) - 0.5f) * 2f / size.Y);
     }
@@ -327,15 +327,15 @@ public sealed unsafe class PostProcess : IDisposable
     public void Draw(CommandBuffer cmd, RenderTarget target, int2 output, MotionVectors motion, Camera camera, float aspect, Sky sky)
     {
         Resize(target, output, motion);
-        if (Upscaling.Mode != _builtWith)
+        if (AntiAliasing.Mode != _builtWith)
         {
             // (What builds the picture changed: what the one before held let go, and the new one's history started afresh.)
             Gpu.WaitIdle();
-            if (_builtWith == Upscaling.Fsr)
+            if (_builtWith == AntiAliasing.Fsr)
                 _fsr.Release();
-            if (_builtWith == Upscaling.Dlss)
+            if (_builtWith == AntiAliasing.Dlss)
                 Streamline.Release();
-            (_builtWith, _historyValid) = (Upscaling.Mode, false);
+            (_builtWith, _historyValid) = (AntiAliasing.Mode, false);
         }
 
         var s = Settings.Current;
@@ -363,7 +363,7 @@ public sealed unsafe class PostProcess : IDisposable
             Forward = new float4(camera.Forward, camera.Near),
             Moved = new float4(
                 (float)(camera.X - _previousCamera.X), (float)(camera.Y - _previousCamera.Y), (float)(camera.Z - _previousCamera.Z),
-                Upscaling.Temporal && _historyValid ? 1f : 0f),
+                AntiAliasing.Temporal && _historyValid ? 1f : 0f),
             Sun = new float4(sun, inFront),
             SunUv = new float4(sunUv.X, sunUv.Y, aspect, Time.RealDelta),
             SunColor = new float4(sky.SunColor, rays * SunVeil),
@@ -412,12 +412,12 @@ public sealed unsafe class PostProcess : IDisposable
     /// world's depth and motion (kept as they are till the frame's presented: neither's touched again before the next frame's world).
     private void Build(CommandBuffer cmd, RenderTarget target, MotionVectors motion, Camera camera, float aspect)
     {
-        var mode = Upscaling.Mode;
+        var mode = AntiAliasing.Mode;
         // (The jitter in the world's pixels, y down, as FSR and DLSS take it.)
         var jitter = new float2(camera.Jitter.X * target.Size.X * 0.5f, -camera.Jitter.Y * target.Size.Y * 0.5f);
-        if (Streamline.WantsCamera(mode == Upscaling.Dlss))
+        if (Streamline.WantsCamera(mode == AntiAliasing.Dlss))
         {
-            Streamline.SetConstants(DlssConstants(camera, aspect, jitter));
+            Streamline.SetConstants(StreamlineCamera(camera, aspect, jitter));
             Streamline.Tag(cmd.Handle.VkHandle,
                 (new Streamline.Image(target.DepthImage, target.DepthView, VkImageLayout.DepthStencilReadOnlyOptimal, target.Size.X, target.Size.Y,
                     RenderTarget.DepthFormat, VkImageUsageFlags.DepthStencilAttachmentBit | VkImageUsageFlags.SampledBit), Streamline.Depth),
@@ -427,8 +427,8 @@ public sealed unsafe class PostProcess : IDisposable
         var picture = _history[_current]!;
         var built = mode switch
         {
-            Upscaling.Fsr => _fsr.Run(cmd, target, _velocity!, motion.Reactive!, picture, jitter, Time.RealDelta * 1000f, !_historyValid, camera),
-            Upscaling.Dlss => Streamline.Evaluate(cmd.Handle.VkHandle, Upscaling.Step,
+            AntiAliasing.Fsr => _fsr.Run(cmd, target, _velocity!, motion.Reactive!, picture, jitter, Time.RealDelta * 1000f, !_historyValid, camera),
+            AntiAliasing.Dlss => Streamline.Evaluate(cmd.Handle.VkHandle, AntiAliasing.Step,
                 new Streamline.Image(target.ColorImage, target.ColorView, VkImageLayout.ShaderReadOnlyOptimal, target.Size.X, target.Size.Y,
                     target.ColorFormat, VkImageUsageFlags.ColorAttachmentBit | VkImageUsageFlags.SampledBit),
                 Storage(picture), Storage(motion.Reactive!)),
@@ -444,10 +444,11 @@ public sealed unsafe class PostProcess : IDisposable
     private static Streamline.Image Storage(StorageImage image) =>
         new(image.VkImage, image.View, VkImageLayout.General, image.Width, image.Height, image.Format, image.Usage);
 
-    /// The frame's camera as DLSS wants it: its projection without the jitter, and how a point on this frame's clip maps to last
-    /// frame's (back through this frame's projection and view, along the camera's move, forward through last frame's), all as rows
-    /// with points as row vectors, as ours are. The motion image has the camera's move in it already, a share of the picture.
-    private Streamline.Constants DlssConstants(Camera camera, float aspect, float2 jitter)
+    /// The frame's camera as Streamline wants it (for DLSS and frame generation): its projection without the jitter, and how a point
+    /// on this frame's clip maps to last frame's (back through this frame's projection and view, along the camera's move, forward
+    /// through last frame's), all as rows with points as row vectors, as ours are. The motion image has the camera's move in it
+    /// already, a share of the picture.
+    private Streamline.Constants StreamlineCamera(Camera camera, float aspect, float2 jitter)
     {
         var view = Numerics(MathEx.LookTo(default, camera.Forward, new float3(0f, 1f, 0f)));
         var projection = Numerics(MathEx.Perspective(camera.FieldOfView, aspect, camera.Near));

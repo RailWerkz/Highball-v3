@@ -410,19 +410,16 @@ public sealed unsafe class SunShadows : IDisposable
     /// Whether anything was drawn into each cascade's moving layer this frame (else shadows.glsl leaves it unread).
     private readonly bool[] _moving = new bool[Cascades];
 
-    /// Draws casters into a cascade's layer (kept: what stays put; else its moving layer), those of them asked for, each kind timed on
-    /// the GPU under the layer's name ("Shadow 0 kept", "Shadow 0") and the kind's. Whether anything was drawn (plants taken as drawn).
-    private bool DrawCasters(CommandBuffer cmd, Camera camera, int cascade, bool kept, float3 centre, float3 right, float3 up, float3 sun, float radius,
+    /// Draws casters into one of a cascade's layers, those of them asked for. Whether anything was drawn (plants taken as drawn).
+    private bool DrawCasters(CommandBuffer cmd, Camera camera, int cascade, float3 centre, float3 right, float3 up, float3 sun, float radius,
         float seenTo, Terrain? terrain, float4x4 light, Casters casters)
     {
         // Could something this size at this place shade anything in the cascade? Anywhere towards the sun can.
         var InCascade = Within(centre, radius, right, up, sun);
-        var timed = kept ? $"Shadow {cascade} kept" : $"Shadow {cascade}";
         var drew = false;
 
         if (terrain is not null && casters.HasFlag(Casters.Ground))
         {
-            var span = GpuTimers.Begin(cmd, $"{timed} ground");
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
             terrain.DrawCasters(cmd, camera.X, camera.Y, camera.Z, InCascade, offset =>
             {
@@ -430,39 +427,29 @@ public sealed unsafe class SunShadows : IDisposable
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
                 drew = true;
             });
-            GpuTimers.End(cmd, span);
         }
 
         if (Plants is { } plants && casters.HasFlag(Casters.Plants))
         {
-            var span = GpuTimers.Begin(cmd, $"{timed} plants");
             plants(cmd, light, seenTo, cascade);
-            GpuTimers.End(cmd, span);
             drew = true;
         }
 
-        if ((casters & (Casters.Models | Casters.MovingModels)) != 0)
+        foreach (var (draw, kind) in new[] { (Models, Casters.Models), (MovingModels, Casters.MovingModels) })
         {
-            var span = GpuTimers.Begin(cmd, $"{timed} models");
-            foreach (var (draw, kind) in new[] { (Models, Casters.Models), (MovingModels, Casters.MovingModels) })
+            if (draw is null || !casters.HasFlag(kind))
+                continue;
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
+            draw(cmd, InCascade, offset =>
             {
-                if (draw is null || !casters.HasFlag(kind))
-                    continue;
-                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
-                draw(cmd, InCascade, offset =>
-                {
-                    var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
-                    cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
-                    drew = true;
-                });
-            }
-
-            GpuTimers.End(cmd, span);
+                var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
+                cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+                drew = true;
+            });
         }
 
         if (Vehicles is { } vehicles && casters.HasFlag(Casters.Trains))
         {
-            var span = GpuTimers.Begin(cmd, $"{timed} trains");
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
             vehicles(cmd, InCascade, (offset, turn) =>
             {
@@ -470,7 +457,6 @@ public sealed unsafe class SunShadows : IDisposable
                 cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
                 drew = true;
             });
-            GpuTimers.End(cmd, span);
         }
 
         return drew;
@@ -537,7 +523,7 @@ public sealed unsafe class SunShadows : IDisposable
             still = cmd =>
             {
                 _map.BeginLayer(cmd, c);
-                DrawCasters(cmd, camera, c, true, stillCentre, right, up, sun, wide, seenTo, terrain, stillLight, Casters.Ground | Casters.Models);
+                DrawCasters(cmd, camera, c, stillCentre, right, up, sun, wide, seenTo, terrain, stillLight, Casters.Ground | Casters.Models);
                 _map.EndLayer(cmd);
             };
 
@@ -555,7 +541,7 @@ public sealed unsafe class SunShadows : IDisposable
         {
             still?.Invoke(cmd);
             _map.BeginLayer(cmd, Cascades + c);
-            _moving[c] = DrawCasters(cmd, camera, c, false, at, right, up, sun, size, seenTo, null, matrix,
+            _moving[c] = DrawCasters(cmd, camera, c, at, right, up, sun, size, seenTo, null, matrix,
                 Casters.Plants | Casters.MovingModels | Casters.Trains);
             _map.EndLayer(cmd);
         });
@@ -581,7 +567,7 @@ public sealed unsafe class SunShadows : IDisposable
             kept = cmd =>
             {
                 _map.BeginLayer(cmd, c);
-                DrawCasters(cmd, camera, c, true, keptCentre, right, up, sun, keptRadius, seenTo, terrain, keptLight,
+                DrawCasters(cmd, camera, c, keptCentre, right, up, sun, keptRadius, seenTo, terrain, keptLight,
                     Casters.Ground | Casters.Models | Casters.Plants);
                 _map.EndLayer(cmd);
             };
@@ -596,7 +582,7 @@ public sealed unsafe class SunShadows : IDisposable
         {
             kept?.Invoke(cmd);
             _map.BeginLayer(cmd, Cascades + c);
-            _moving[c] = DrawCasters(cmd, camera, c, false, at, right, up, sun, size, seenTo, null, matrix, Casters.MovingModels | Casters.Trains);
+            _moving[c] = DrawCasters(cmd, camera, c, at, right, up, sun, size, seenTo, null, matrix, Casters.MovingModels | Casters.Trains);
             _map.EndLayer(cmd);
         });
     }

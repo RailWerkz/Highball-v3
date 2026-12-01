@@ -18,7 +18,7 @@ public sealed class DriveHud
     public bool Shown { get; private set; }
 
     /// Whether the camera follows the train.
-    public bool Follow { get; set; }
+    public bool Follow { get; private set; }
 
     public void Update()
     {

@@ -16,7 +16,7 @@ public enum GameRole { Alone, Host, Join }
 /// whole window, flown round (FlyCamera) from over its middle tile or following the train driven (ChaseCamera), and its trains run
 /// (Simulation) and drawn. Alone or hosting, the route's the one picked and the trains are run here; joined, the route's the host's
 /// (once this player's copy is checked against it) and the trains are the host's snapshots (GameLink). F1 drives this player's train
-/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow), F12 shows how it's running (PerformanceOverlay); the
+/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow), F12 shows how it's running (PerformanceOverlay), F11 the hardware (HardwareOverlay); the
 /// pointer over a turnout's stand within SwitchReach outlines it, and a click throws it. Everything the player does to the trains is a
 /// command, carried out by whoever runs them (GameLink.Send). Escape goes back.
 public sealed class GameScreen(GameRole role, string route = "", string address = "", int port = Protocol.DefaultPort) : Screen
@@ -30,6 +30,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private bool _following;
     private int2 _size;
     private readonly PerformanceOverlay _overlay = new();
+    private readonly HardwareOverlay _hardware = new();
     private readonly ConsistWindow _consist = new();
     private readonly DriveHud _drive = new();
     private readonly List<VehiclePose> _poses = [];
@@ -86,6 +87,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         if (ImGui.IsKeyPressed(ImGuiKey.Escape, false))
             Game.Instance.Pop();
         _overlay.Update();
+        _hardware.Update();
         _consist.Update();
         _drive.Update();
     }
@@ -120,6 +122,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         }
 
         _overlay.Draw(draw, size);
+        _hardware.Draw(draw, size);
     }
 
     /// A frame of the game: the trains run (or the host's followed), the camera flown or following, the world brought up to date round
@@ -171,7 +174,6 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         // (This player's controls: fresh for each train they put on; sent whenever they're changed.)
         if (driven?.Id != _controlsFor)
             (_controls, _controlsFor) = (new TrainControls(), driven?.Id ?? -1);
-        _overlay.Drive(driven, _controls, _drive, () => link.Send(new HandbrakesCommand(driven!.Id, false)));
         _consist.Draw(size);
         _drive.Draw(size, driven, _controls, on =>
         {

@@ -669,16 +669,8 @@ public sealed class Vegetation : IDisposable
         cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.VertexInputBit, VkDependencyFlags.None, [written], [], []);
     }
 
-    /// What Draw draws in turn, each timed on the GPU by its name: the grasses', bushes' and trees' models, then the trees' impostors.
-    private static readonly (bool Impostor, Group Group, string Name)[] DrawnInTurn =
-    [
-        (false, Group.Grass, "Vegetation grass"), (false, Group.Bush, "Vegetation bushes"), (false, Group.Tree, "Vegetation trees"),
-        (true, Group.Tree, "Vegetation impostors"),
-    ];
-
     /// Draws what Update gathered: every model's level with plants (its layout's set 0 each texture), then every impostor with
-    /// impostors' (set 0 its atlases), bindShared binding the sky, shadows and lamps (sets 1 to 3) for each layout; a group at a time
-    /// (DrawnInTurn).
+    /// impostors' (set 0 its atlases), bindShared binding the sky, shadows and lamps (sets 1 to 3) for each layout.
     public void Draw(CommandBuffer cmd, Camera camera, float4x4 viewProjection, float3 sun, VkPipeline plants, VkPipelineLayout plantLayout, VkPipeline impostors,
         VkPipelineLayout impostorLayout, Action<VkPipelineLayout> bindShared)
     {
@@ -693,20 +685,19 @@ public sealed class Vegetation : IDisposable
             Sun = new float4(sun, 0f),
         };
         var stride = Marshal.SizeOf<PlantInstance>();
-        bool? bound = null;
-        foreach (var (impostor, group, name) in DrawnInTurn)
+        foreach (var impostor in (ReadOnlySpan<bool>)[false, true])
         {
             var (pipeline, layout) = impostor ? (impostors, impostorLayout) : (plants, plantLayout);
-            var span = GpuTimers.Begin(cmd, name);
+            var bound = false;
             foreach (var level in _levels)
             {
-                if (level.Impostor != impostor || All[level.Species].Group != group || level.Count == 0)
+                if (level.Impostor != impostor || level.Count == 0)
                     continue;
-                if (bound != impostor)
+                if (!bound)
                 {
                     cmd.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
                     bindShared(layout);
-                    bound = impostor;
+                    bound = true;
                 }
 
                 level.Texture.Bind(cmd, layout);
@@ -717,8 +708,6 @@ public sealed class Vegetation : IDisposable
                 cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
                 level.Mesh.DrawInstances(cmd, _gathered, (long)level.First * stride, level.Count);
             }
-
-            GpuTimers.End(cmd, span);
         }
     }
 
