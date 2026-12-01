@@ -43,8 +43,14 @@ public readonly record struct SegmentRun(double Length);
 public sealed partial class TrackNetwork
 {
     /// A run: its segments in order from one laid node to the next (each with which way it's walked: from its From, or its To), their
-    /// lengths, and its two end nodes.
-    private sealed record Run(List<(TrackSegment Segment, bool Forward)> Segments, TrackNode Start, TrackNode End, double Length);
+    /// lengths, its two end nodes, and where along it each segment's part starts and ends (by segment id: SpanOf).
+    private sealed record Run(List<(TrackSegment Segment, bool Forward)> Segments, TrackNode Start, TrackNode End, double Length,
+        Dictionary<int, (double S0, double S1)> Spans);
+
+    /// Each segment's run as last walked, by its id, and the track's Version then: walked again (when it's asked for) once the track's
+    /// changed, the same Run for all its segments.
+    private readonly Dictionary<int, Run> _runs = [];
+    private int _runsOf = -1;
 
     /// Whether a node's made (a tile's edge, a curve's joint) and the track runs straight through it: the tiles round it read first, so
     /// one at a tile's edge has both its segments.
@@ -59,8 +65,26 @@ public sealed partial class TrackNetwork
     }
 
     /// The run a segment's in (as RunOf, the tiles a tile-edge node leads into read on the way), walked from its laid node behind it to
-    /// the one ahead.
+    /// the one ahead: kept till the track next changes (not kept if reading tiles on the way changed it: walked again next time).
     private Run GradeRunOf(TrackSegment segment)
+    {
+        if (_runsOf != Version)
+        {
+            _runs.Clear();
+            _runsOf = Version;
+        }
+
+        if (_runs.TryGetValue(segment.Id, out var known))
+            return known;
+        var version = Version;
+        var run = WalkRun(segment);
+        if (Version == version)
+            foreach (var (each, _) in run.Segments)
+                _runs[each.Id] = run;
+        return run;
+    }
+
+    private Run WalkRun(TrackSegment segment)
     {
         var behind = new List<(TrackSegment Segment, bool Forward)>();
         var node = segment.From;
@@ -94,7 +118,18 @@ public sealed partial class TrackNetwork
             from = next;
         }
 
-        return new Run(segments, start, node, segments.Sum(s => s.Segment.Part.Length));
+        // (Where along it each segment's part starts and ends: the part's From at the segment's From end if they match by place.)
+        var spans = new Dictionary<int, (double S0, double S1)>(segments.Count);
+        var s = 0.0;
+        foreach (var (each, forward) in segments)
+        {
+            var piece = each.Part.Length;
+            var partFromAtFrom = Squared(each.Part.From, each.From) <= Squared(each.Part.From, each.To);
+            spans[each.Id] = partFromAtFrom == forward ? (s, s + piece) : (s + piece, s);
+            s += piece;
+        }
+
+        return new Run(segments, start, node, s, spans);
     }
 
     /// How far a place is from a node, squared.
@@ -136,6 +171,13 @@ public sealed partial class TrackNetwork
     private bool Laying(TrackSegment segment) =>
         _change is { } change && change.Added.Contains(segment) && !change.Removed.Any(r => r.Part.DistanceTo(segment.Part.At(0.5)) < 0.01);
 
+    /// What a segment's grade's made from, as one number: the segment, and when its solved heights last changed (or, not solved yet,
+    /// its nodes' heights). What's laid out from its grade is laid out again only when this changes.
+    public int ProfileStamp(TrackSegment segment) =>
+        _gradedAt.TryGetValue(segment.Id, out var at) && _solved.ContainsKey(segment.Id)
+            ? HashCode.Combine(segment, at)
+            : HashCode.Combine(segment, NodeHeight(segment.From), NodeHeight(segment.To));
+
     /// A segment's grade: its solved heights, or its nodes' joined straight till it's been graded.
     public SegmentProfile ProfileOf(TrackSegment segment)
     {
@@ -148,24 +190,8 @@ public sealed partial class TrackNetwork
     }
 
     /// Where along its run a segment's part starts (S0, at its From) and ends (S1).
-    private static (double S0, double S1) SpanOf(Run run, TrackSegment segment)
-    {
-        var s = 0.0;
-        foreach (var (each, forward) in run.Segments)
-        {
-            var piece = each.Part.Length;
-            if (each == segment)
-            {
-                // The part's From is at the segment's From end if they match by place.
-                var partFromAtFrom = Squared(each.Part.From, each.From) <= Squared(each.Part.From, each.To);
-                return partFromAtFrom == forward ? (s, s + piece) : (s + piece, s);
-            }
-
-            s += piece;
-        }
-
-        return (0.0, segment.Part.Length);
-    }
+    private static (double S0, double S1) SpanOf(Run run, TrackSegment segment) =>
+        run.Spans.TryGetValue(segment.Id, out var span) ? span : (0.0, segment.Part.Length);
 
     /// The nodes at a segment's part's From and its To.
     private static (TrackNode First, TrackNode Last) EndsOf(TrackSegment segment) =>

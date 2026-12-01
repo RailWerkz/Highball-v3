@@ -14,8 +14,9 @@ public sealed partial class RouteWorld
     /// The ballast all track's laid on, for now.
     private const string DefaultBallast = "GravelStones";
 
-    /// The network's version the renderer's lights and poles were last set from.
-    private int _objectsShown = -1;
+    /// The network's objects' version the renderer's lights, poles, signs and buildings were last set from; and its version, its
+    /// grading's and its objects' the signals were (a signal's mast stands by its track).
+    private int _objectsShown = -1, _signalsShown = -1;
 
     /// The ground's version when the bridges waiting for it were last looked at again.
     private int _bridgesGround = -1;
@@ -358,13 +359,19 @@ public sealed partial class RouteWorld
                 RailWerkz.Core.Logging.Log.Warn($"Track meshes: {work.Exception?.GetBaseException()}");
         }
 
-        // (The lights and poles drawn as the network has them, whenever it's changed.)
-        if (_objectsShown != HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion))
+        // (The lights, poles, signs and buildings drawn as the network has them, whenever its objects have changed; the signals and
+        // bridges' kit whenever its track, its grading or its objects have: each tile only where what's in it has.)
+        if (_objectsShown != Track.ObjectsVersion)
         {
-            _objectsShown = HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion);
+            _objectsShown = Track.ObjectsVersion;
             renderer.Objects.Set(Track.Objects.Values, Track.Spans());
             renderer.Signage.Set(Track.Objects.Values);
             renderer.Buildings.Set(Track.Objects.Values);
+        }
+
+        if (_signalsShown != HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion))
+        {
+            _signalsShown = HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion);
             renderer.Signals.Set(Track.SignalPlacements(), Track.BridgePlacements());
         }
 

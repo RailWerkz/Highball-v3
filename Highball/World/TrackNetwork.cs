@@ -371,7 +371,10 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     {
         if (IsLoaded(tile) || _unreadable.Contains(tile))
             return;
-        Flush();
+        // (Its own writes finished first: not everything being written. A tile written is held till its writes are done, so one that
+        // isn't held has none.)
+        if (_writing.ContainsKey(tile))
+            Flush();
         try
         {
             TakeIn(tile, ReadTile(tile, _files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile), _signalFiles.GetValueOrDefault(tile),
@@ -403,6 +406,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             {
                 Detach(segment);
                 _solved.Remove(segment.Id);
+                _gradedAt.Remove(segment.Id);
                 foreach (var end in (ReadOnlySpan<TrackNode>)[segment.From, segment.To])
                     if (end.Segments.Count == 0)
                         _nodes.Remove(end.Id);

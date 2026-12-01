@@ -71,11 +71,13 @@ public sealed class ObjectMeshes : IDisposable
         return words.Length > 1 && words[1].Equals("White", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// A model's copies, a tile's at a time (where in the buffer each tile's start, how many).
-    private sealed record Placed(BufferEx Buffer, List<(Tile Tile, int First, int Count)> Tiles);
+    /// A model's copies in a tile, and the objects they were placed from, as they were (to tell when they've changed).
+    private sealed record Placed(BufferEx Buffer, List<RouteObject> Objects);
 
     private readonly Dictionary<string, Model?> _models = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Placed> _placed = new(StringComparer.OrdinalIgnoreCase);
+
+    /// Each model's copies, by tile.
+    private readonly Dictionary<string, Dictionary<Tile, Placed>> _placed = new(StringComparer.OrdinalIgnoreCase);
     private List<RouteObject> _objects = [];
 
     /// Each tile's wires (the spans its poles keep): their mesh (none if nothing to draw), and the poles they were hung from, as they
@@ -352,46 +354,63 @@ public sealed class ObjectMeshes : IDisposable
     public float WireHeight(string model) => ModelOf(model) is { Wires.Count: > 0 } m ? m.Wires.Average(w => w.Y) : 0f;
 
     /// The route's lights and poles to draw, and the spans of wire between its poles, in place of those before (those with no model of
-    /// their own aren't). A tile's wires are hung again only where its spans or the poles at either end of them have changed.
+    /// their own aren't). A model's copies in a tile are placed again only where its objects there have changed; a tile's wires hung
+    /// again only where its spans or the poles at either end of them have.
     public void Set(IEnumerable<RouteObject> objects, IEnumerable<(RouteObject From, RouteObject To)> spans)
     {
         SetWires(spans);
         _objects = [.. objects.Where(o => o.Kind is ObjectKind.Light or ObjectKind.Pole)];
-        foreach (var placed in _placed.Values)
+        var wanted = _objects.Where(o => ModelOf(o.Model) is not null).GroupBy(o => o.Model, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(m => m.Key, m => m.GroupBy(o => o.Tile).ToDictionary(t => t.Key, t => t.OrderBy(o => o.Id).ToList()),
+                StringComparer.OrdinalIgnoreCase);
+        foreach (var (model, tiles) in _placed)
+            foreach (var (tile, placed) in tiles)
+                if (!wanted.TryGetValue(model, out var now) || !now.ContainsKey(tile))
+                    Free(placed);
+        foreach (var model in _placed.Keys.ToList())
         {
-            var buffer = placed.Buffer;
-            Gpu.Defer(buffer.Dispose);
-        }
-
-        _placed.Clear();
-        foreach (var byModel in _objects.GroupBy(o => o.Model, StringComparer.OrdinalIgnoreCase))
-        {
-            if (ModelOf(byModel.Key) is null)
-                continue;
-            var copies = new List<TieInstance>();
-            var tiles = new List<(Tile, int, int)>();
-            foreach (var byTile in byModel.GroupBy(o => o.Tile))
+            if (!wanted.TryGetValue(model, out var now))
             {
-                var (x0, z0) = (byTile.Key.I * Tiles.Size, -byTile.Key.J * Tiles.Size);
-                tiles.Add((byTile.Key, copies.Count, byTile.Count()));
-                copies.AddRange(byTile.Select(o =>
-                    TieInstance.At(new float3((float)(o.X - x0), (float)o.Y, (float)(o.Z - z0)), TrackNetwork.WayOf(o.Heading))));
+                _placed.Remove(model);
+                continue;
             }
 
-            var buffer = Buffers.UploadLater(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(copies)), VkBufferUsageFlags.VertexBufferBit, "objects." + byModel.Key);
-            _placed[byModel.Key] = new Placed(buffer, tiles);
+            foreach (var tile in _placed[model].Keys.Where(t => !now.ContainsKey(t)).ToList())
+                _placed[model].Remove(tile);
         }
+
+        foreach (var (model, tiles) in wanted)
+        {
+            if (!_placed.TryGetValue(model, out var placed))
+                _placed[model] = placed = [];
+            foreach (var (tile, here) in tiles)
+            {
+                if (placed.TryGetValue(tile, out var was) && was.Objects.SequenceEqual(here))
+                    continue;
+                if (was is not null)
+                    Free(was);
+                var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
+                var copies = here.Select(o => TieInstance.At(new float3((float)(o.X - x0), (float)o.Y, (float)(o.Z - z0)), TrackNetwork.WayOf(o.Heading))).ToArray();
+                placed[tile] = new Placed(Buffers.UploadLater(MemoryMarshal.AsBytes(copies.AsSpan()), VkBufferUsageFlags.VertexBufferBit, "objects." + model), here);
+            }
+        }
+    }
+
+    /// A tile's copies' buffer let go once the GPU's done with it.
+    private static void Free(Placed placed)
+    {
+        var buffer = placed.Buffer;
+        Gpu.Defer(buffer.Dispose);
     }
 
     /// Draws the objects in view within DrawReach, with the ties' pipeline bound (its layout's; push as the track's).
     public void Draw(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
     {
-        var stride = Marshal.SizeOf<TieInstance>();
-        foreach (var (name, placed) in _placed)
+        foreach (var (name, tiles) in _placed)
         {
             if (ModelOf(name) is not { } model)
                 continue;
-            foreach (var (tile, first, count) in placed.Tiles)
+            foreach (var (tile, placed) in tiles)
             {
                 var offset = new float3((float)((tile.I - origin.I) * Tiles.Size - cx), (float)-cy, (float)(-(tile.J - origin.J) * Tiles.Size - cz));
                 var centre = offset + new float3((float)Tiles.Size * 0.5f, 0f, (float)-Tiles.Size * 0.5f);
@@ -399,7 +418,7 @@ public sealed class ObjectMeshes : IDisposable
                 if (far > DrawReach || !view.Sees(centre, (float)Tiles.Size * 0.75f + 30f))
                     continue;
                 push(offset);
-                model.Mesh.DrawInstances(cmd, placed.Buffer, (long)first * stride, count);
+                model.Mesh.DrawInstances(cmd, placed.Buffer, 0, placed.Objects.Count);
             }
         }
     }
@@ -572,12 +591,8 @@ public sealed class ObjectMeshes : IDisposable
 
     public void Dispose()
     {
-        foreach (var placed in _placed.Values)
-        {
-            var buffer = placed.Buffer;
-            Gpu.Defer(buffer.Dispose);
-        }
-
+        foreach (var placed in _placed.Values.SelectMany(t => t.Values))
+            Free(placed);
         foreach (var model in _models.Values)
             model?.Mesh.Dispose();
         foreach (var (mesh, _) in _wires.Values)

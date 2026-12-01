@@ -74,8 +74,9 @@ public sealed record BridgeGroup(TrackBridge Along, double From, double To, doub
 /// Where the track's carried over gaps (BridgesOf): along each run, every stretch where the track as graded stands more than BridgeAbove
 /// over the ground under the trackbed for at least BridgeLeast (dips back under it shorter than BridgeGap bridged over with the rest);
 /// and where a bridge's ends are set by hand (a Bridge object, both its ends on the run), that stretch, in place of those it overlaps.
-/// The trackbed builds nothing under a bridge (BridgedOf); BridgeMeshes builds it. Worked out for a run the first time it's asked for,
-/// again once the track or its grading's changed.
+/// The trackbed builds nothing under a bridge (BridgedOf); BridgeMeshes builds it. Worked out for a run the first time it's asked for, and
+/// kept while what it's worked out from is the same (RunStamp: the run's segments, their heights, the bridges set by hand on it): after a
+/// change, each run's checked once, and only those it touched looked for again.
 public sealed partial class TrackNetwork
 {
     /// How high over the ground the track has to stand to be bridged, for how far at least, and how short a stretch nearer it can be
@@ -87,7 +88,14 @@ public sealed partial class TrackNetwork
     private const double BridgeOnRun = 3.0, BridgeTogether = 7.0;
     public const double BridgeSpanMost = 22.0;
 
-    private readonly Dictionary<(int, int), List<TrackBridge>> _bridges = [];
+    private readonly Dictionary<(int, int), (List<TrackBridge> Bridges, int Stamp)> _bridges = [];
+
+    /// Goes up when a run's bridges, looked for again, aren't what they were (what lists them is told by it, not by every grading).
+    public int BridgesVersion { get; private set; }
+
+    /// The runs checked against their stamps since the track, its grading or its objects last changed (and when that was).
+    private readonly HashSet<(int, int)> _bridgesChecked = [];
+    private (int Track, int Grade, int Objects) _bridgesOf = (-1, -1, -1);
 
     /// The runs whose bridges were looked for before all the ground under them was in, each as the tiles it runs through
     /// (TakeBridgesWaiting).
@@ -107,7 +115,6 @@ public sealed partial class TrackNetwork
 
         return taken;
     }
-    private (int Track, int Grade) _bridgesOf = (-1, -1);
 
     /// The run a segment's on, each of its segments with where along the run its part starts and ends.
     public List<(TrackSegment Segment, double S0, double S1)> RunPieces(TrackSegment segment)
@@ -120,16 +127,19 @@ public sealed partial class TrackNetwork
     /// none found there, and what's found not kept but the run's tiles marked waiting).
     public List<TrackBridge> BridgesOf(TrackSegment segment, Func<double, double, double> groundAt)
     {
-        if (_bridgesOf != (Version, GradeVersion))
+        if (_bridgesOf != (Version, GradeVersion, ObjectsVersion))
         {
-            _bridges.Clear();
-            _bridgesOf = (Version, GradeVersion);
+            _bridgesChecked.Clear();
+            _bridgesOf = (Version, GradeVersion, ObjectsVersion);
         }
 
         var run = GradeRunOf(segment);
         var key = (Math.Min(run.Start.Id, run.End.Id), Math.Max(run.Start.Id, run.End.Id));
-        if (_bridges.TryGetValue(key, out var known))
-            return known;
+        if (_bridges.TryGetValue(key, out var known) && (_bridgesChecked.Contains(key) || known.Stamp == RunStamp(run)))
+        {
+            _bridgesChecked.Add(key);
+            return known.Bridges;
+        }
 
         var pieces = RunPieces(segment);
         var length = run.Length;
@@ -171,12 +181,46 @@ public sealed partial class TrackNetwork
         found.Sort((a, b) => a.From.CompareTo(b.From));
         if (complete)
         {
-            _bridges[key] = found;
+            if (known.Bridges is { } had && !SameBridges(had, found))
+                BridgesVersion++;
+            _bridges[key] = (found, RunStamp(run));
+            _bridgesChecked.Add(key);
             _bridgesWaiting.Remove(key);
         }
         else
             _bridgesWaiting[key] = [.. pieces.Select(p => p.Segment.Tile).Distinct()];
         return found;
+    }
+
+    /// Whether two runs' bridges are the same: as many, each over the same stretch with the same piers.
+    private static bool SameBridges(List<TrackBridge> a, List<TrackBridge> b) =>
+        a.Count == b.Count && a.Zip(b).All(p => Math.Abs(p.First.From - p.Second.From) < 0.01 && Math.Abs(p.First.To - p.Second.To) < 0.01 &&
+            (p.First.Piers ?? []).SequenceEqual(p.Second.Piers ?? []));
+
+    /// What a run's bridges are worked out from, as one number: its segments (the same ones, in order), each one's heights (when they
+    /// were solved; or, not solved yet, its nodes' heights), and the bridges set by hand round it (their places).
+    private int RunStamp(Run run)
+    {
+        var stamp = new HashCode();
+        var tiles = new HashSet<Tile>();
+        foreach (var (segment, _) in run.Segments)
+        {
+            stamp.Add(ProfileStamp(segment));
+            tiles.Add(segment.Tile);
+        }
+
+        foreach (var tile in tiles)
+            for (var dj = -1; dj <= 1; dj++)
+                for (var di = -1; di <= 1; di++)
+                    if (_tileObjects.TryGetValue(new Tile(tile.I + di, tile.J + dj), out var objects))
+                        foreach (var o in objects.Values)
+                            if (o.Kind == ObjectKind.Bridge)
+                            {
+                                stamp.Add((o.Id, o.X, o.Z, o.EndX, o.EndZ));
+                                foreach (var pier in o.Piers ?? [])
+                                    stamp.Add(pier);
+                            }
+        return stamp.ToHashCode();
     }
 
     /// The bridges set by hand on a bridge's run (both their ends on it), each with the stretch of the run it sets.

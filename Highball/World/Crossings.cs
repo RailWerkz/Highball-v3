@@ -222,6 +222,17 @@ public static class Crossings
         return -(left.X * across.X + left.Z * across.Z) / along;
     }
 
+    /// What a crossing's laid out from (Lay), as one number: the crossing as it's set, and each segment near enough to be read, by what
+    /// its grade's made from (stampOf: TrackNetwork.ProfileStamp). Laid out again only when this changes.
+    public static int Inputs(RouteObject crossing, Func<(double X, double Z), double, List<TrackSegment>> segmentsNear, Func<TrackSegment, int> stampOf)
+    {
+        var inputs = new HashCode();
+        inputs.Add(crossing);
+        foreach (var segment in segmentsNear((crossing.X, crossing.Z), Search + 5.0))
+            inputs.Add(stampOf(segment));
+        return inputs.ToHashCode();
+    }
+
     /// A crossing laid out from the track there (segmentsNear: the segments within so far of a place; profileOf: a segment's grade;
     /// groundAt: the ground's height at a place, the route's metres). Null where there's no track at its place.
     public static CrossingLayout? Lay(RouteObject crossing, Func<(double X, double Z), double, List<TrackSegment>> segmentsNear,

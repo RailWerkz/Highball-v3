@@ -31,10 +31,16 @@ public sealed partial class EditorScreen
         ["Track", "Junctions", "Track circuits", "Signals", "Bridges", "Signal bridges", "Crossings", "Roads", "Signs", "Lights & utility", "Buildings",
             "Surfaces"];
 
-    /// The Outliner's lines by region, each group's (OutlineGroups), and what they were made from (the track's, its grade's, the roads'
-    /// and the streamed tiles' versions).
-    private readonly SortedDictionary<string, List<OutlineItem>[]> _outline = new(StringComparer.OrdinalIgnoreCase);
+    /// The Outliner's lines by region, each group's (OutlineGroups), and what they were made from (the track's, its bridges', the roads'
+    /// and the streamed tiles' versions); and those being made again (BuildOutline, a little a frame), from what.
+    private SortedDictionary<string, List<OutlineItem>[]> _outline = new(StringComparer.OrdinalIgnoreCase);
     private int _outlineVersion = -1;
+    private IEnumerator<bool>? _outlining;
+    private int _outliningVersion = -1;
+
+    /// How long a frame the Outliner's lines are made again for (milliseconds), and how many items between looks at the time.
+    private const double OutlineBudget = 2.0;
+    private const int OutlineSlice = 32;
 
     /// The Outliner's group an object's listed in (OutlineGroups' number), or -1 for none (a bridge set by hand: listed as its bridge).
     private static int GroupOf(RouteObject routeObject) => routeObject.Kind switch
@@ -303,9 +309,22 @@ public sealed partial class EditorScreen
     /// selects it and takes the view to it.
     private void DrawOutliner()
     {
-        var version = HashCode.Combine(_world.Track.Version, _world.Track.GradeVersion, _world.Roads.Version, _world.Terrain?.Source.TilesVersion ?? -1);
-        if (version != _outlineVersion)
-            BuildOutline(version);
+        // (Made again when what it lists changes: not when grading only moves heights, unless that moves bridges; a little a frame, the
+        // lines as they were shown till it's done.)
+        var version = HashCode.Combine(_world.Track.Version, _world.Track.BridgesVersion, _world.Roads.Version, _world.Terrain?.Source.TilesVersion ?? -1);
+        if (version != _outlineVersion && version != _outliningVersion)
+            (_outlining, _outliningVersion) = (BuildOutline(version).GetEnumerator(), version);
+        if (_outlining is { } building)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.Elapsed.TotalMilliseconds < OutlineBudget)
+                if (!building.MoveNext())
+                {
+                    (_outlining, _outliningVersion) = (null, -1);
+                    break;
+                }
+        }
+
         foreach (var (region, groups) in _outline)
         {
             if (!ImGui.TreeNodeEx($"{region}###region{region}", ImGuiTreeNodeFlags.DefaultOpen | ImGuiTreeNodeFlags.SpanAvailWidth))
@@ -382,22 +401,26 @@ public sealed partial class EditorScreen
     /// The Outliner's lines made again from what's streamed in, under the region each is in: every run (but those a junction laid) by
     /// kind of track and length, every junction by name, every track circuit by length, every signal; every bridge the track's carried
     /// on (with its ground in) by length; every object by kind; every road (node to node, through the nodes it runs straight through) by
-    /// length, named as the OpenStreetMap road it's laid on.
-    private void BuildOutline(int version)
+    /// length, named as the OpenStreetMap road it's laid on. Made from what's there when it starts, a slice at a time (each step a
+    /// slice); shown once it's all made (made again from the start if what it lists changes first).
+    private IEnumerable<bool> BuildOutline(int version)
     {
-        _outlineVersion = version;
-        _outline.Clear();
+        var outline = new SortedDictionary<string, List<OutlineItem>[]>(StringComparer.OrdinalIgnoreCase);
         List<OutlineItem> In((double X, double Z) at, int group)
         {
             var region = Place(at).Region;
-            if (!_outline.TryGetValue(region, out var lists))
-                _outline[region] = lists = [.. OutlineGroups.Select(_ => new List<OutlineItem>())];
+            if (!outline.TryGetValue(region, out var lists))
+                outline[region] = lists = [.. OutlineGroups.Select(_ => new List<OutlineItem>())];
             return lists[group];
         }
 
+        var step = 0;
+        var segments = _world.Track.Segments.Values.ToList();
         var seen = new HashSet<TrackSegment>();
-        foreach (var segment in _world.Track.Segments.Values)
+        foreach (var segment in segments)
         {
+            if (++step % OutlineSlice == 0)
+                yield return true;
             if (seen.Contains(segment))
                 continue;
             var run = RunOf(segment).Segments;
@@ -409,8 +432,10 @@ public sealed partial class EditorScreen
         }
 
         var inCircuit = new HashSet<TrackSegment>();
-        foreach (var segment in _world.Track.Segments.Values)
+        foreach (var segment in segments)
         {
+            if (++step % OutlineSlice == 0)
+                yield return true;
             if (inCircuit.Contains(segment))
                 continue;
             var circuit = _world.Track.CircuitOf(segment);
@@ -420,13 +445,15 @@ public sealed partial class EditorScreen
             In(at, 2).Add(new OutlineItem($"{Distance(circuit.Length)} · {joints}", null, null, segment, at));
         }
 
-        foreach (var junction in _world.Track.Junctions.Values)
+        foreach (var junction in _world.Track.Junctions.Values.ToList())
         {
+            if (++step % OutlineSlice == 0)
+                yield return true;
             var at = junction.Points.Length > 0 && _world.Track.Nodes.TryGetValue(junction.Points[0], out var points) ? (points.X, points.Z) : junction.At;
             In(at, 1).Add(new OutlineItem($"{NameOf(junction)} · {SummaryOf(junction)}", null, junction, null, at));
         }
 
-        foreach (var signal in _world.Track.Signals.Values)
+        foreach (var signal in _world.Track.Signals.Values.ToList())
             if (_world.Track.Nodes.TryGetValue(signal.Joint, out var joint))
                 In((joint.X, joint.Z), 3).Add(new OutlineItem($"Signal {signal.Id} · {signal.Kind}", null, null, null, (joint.X, joint.Z)) { Signal = signal });
 
@@ -435,10 +462,15 @@ public sealed partial class EditorScreen
             var groundAt = terrain.Source.LoadedGroundAtRoute();
             var bridges = new List<TrackBridge>();
             var found = new HashSet<(TrackSegment, double)>();
-            foreach (var segment in _world.Track.Segments.Values)
+            foreach (var segment in segments)
+            {
+                if (++step % OutlineSlice == 0)
+                    yield return true;
                 foreach (var bridge in _world.Track.BridgesOf(segment, groundAt))
                     if (found.Add(bridge.Key))
                         bridges.Add(bridge);
+            }
+
             foreach (var group in TrackNetwork.Groups(bridges, _world.Track))
             {
                 var at = group.Along.Point(_world.Track, (group.From + group.To) * 0.5).At;
@@ -449,16 +481,22 @@ public sealed partial class EditorScreen
             }
         }
 
-        foreach (var routeObject in _world.Track.Objects.Values)
+        foreach (var routeObject in _world.Track.Objects.Values.ToList())
+        {
+            if (++step % OutlineSlice == 0)
+                yield return true;
             if (GroupOf(routeObject) is var group and >= 0)
             {
                 var label = routeObject.Kind == ObjectKind.Crossing ? $"Crossing {routeObject.Id} · {RoadSection.Of(routeObject.Preset).Name}" : ObjectName(routeObject);
                 In((routeObject.X, routeObject.Z), group).Add(new OutlineItem(label, null, null, null, (routeObject.X, routeObject.Z)) { Object = routeObject });
             }
+        }
 
         var onRoad = new HashSet<RoadSegment>();
-        foreach (var segment in _world.Roads.Segments.Values)
+        foreach (var segment in _world.Roads.Segments.Values.ToList())
         {
+            if (++step % OutlineSlice == 0)
+                yield return true;
             if (onRoad.Contains(segment))
                 continue;
             var road = RoadThrough(segment);
@@ -472,7 +510,7 @@ public sealed partial class EditorScreen
             In(at, 7).Add(new OutlineItem(label, null, null, null, at) { Road = road });
         }
 
-        foreach (var area in _world.Roads.Areas.Values)
+        foreach (var area in _world.Roads.Areas.Values.ToList())
         {
             var (cx, cz) = (area.Corners.Average(c => c.X), area.Corners.Average(c => c.Z));
             var size = 0.0;
@@ -481,7 +519,7 @@ public sealed partial class EditorScreen
             In((cx, cz), 11).Add(new OutlineItem($"{area.Surface} · {Units.Area(Math.Abs(size) * 0.5)}", null, null, null, (cx, cz)) { Area = area });
         }
 
-        foreach (var groups in _outline.Values)
+        foreach (var groups in outline.Values)
         {
             groups[0].Sort((p, q) => string.CompareOrdinal(p.Run![0].TrackType, q.Run![0].TrackType) is var byType and not 0
                 ? byType
@@ -497,6 +535,8 @@ public sealed partial class EditorScreen
                     ? byName
                     : p.Object!.Id.CompareTo(q.Object!.Id));
         }
+
+        (_outline, _outlineVersion) = (outline, version);
     }
 
     /// The road a piece is part of: it, and on through the nodes where just one other piece carries on, both ways (to a junction, an

@@ -16,7 +16,7 @@ public sealed partial class RouteWorld
     /// out.
     private readonly HashSet<Tile> _trackbedDue = [];
     private readonly HashSet<Tile> _trackbedLooked = [];
-    private Task<List<(Tile Tile, EditGrid<TrackbedSample> Grid)>>? _trackbedWork;
+    private Task<List<(Tile Tile, EditGrid<TrackbedSample> Grid, (int X0, int Z0, int X1, int Z1)? Changed)>>? _trackbedWork;
 
     /// The route tiles whose guides are to be baked again; the writing of their files, one after another.
     private readonly HashSet<Tile> _guidesDue = [], _roadGuidesLooked = [];
@@ -61,8 +61,8 @@ public sealed partial class RouteWorld
         {
             _trackbedWork = null;
             if (work.IsCompletedSuccessfully)
-                foreach (var (tile, grid) in work.Result)
-                    LayTrackbed(source, tile, grid);
+                foreach (var (tile, grid, changed) in work.Result)
+                    LayTrackbed(source, tile, grid, changed);
         }
 
         RebakeGuides(source);
@@ -102,31 +102,32 @@ public sealed partial class RouteWorld
             _trackbedWork = Task.Run(() =>
             {
                 using var working = Workers.Pool("Trackbed").Begin();
-                return batch.Select(t => (t.Tile, Trackbed.Build(t.Tile, t.Pieces, t.Roads, t.Areas))).ToList();
+                // (Each against the tile's trackbed as it is: only one batch is worked out at a time, and only its taking in replaces
+                // them. The tile's edits read here, not on the main thread.)
+                return batch.Select(t =>
+                {
+                    var grid = Trackbed.Build(t.Tile, t.Pieces, t.Roads, t.Areas);
+                    var was = TerrainSource.Edits.Find(t.Tile)?.Trackbed;
+                    return (t.Tile, grid, was is null ? grid.Bounds() : was.Differs(grid));
+                }).ToList();
             });
     }
 
-    /// A tile's trackbed worked out, laid over the ground: the patches where it was or now is built again, its dirt painted, saved.
-    private void LayTrackbed(TerrainSource source, Tile tile, EditGrid<TrackbedSample> grid)
+    /// A tile's trackbed worked out, laid over the ground (nothing done where it's as it was): the patch where it changed built again,
+    /// its dirt there painted, saved.
+    private void LayTrackbed(TerrainSource source, Tile tile, EditGrid<TrackbedSample> grid, (int X0, int Z0, int X1, int Z1)? changed)
     {
-        var had = TerrainSource.Edits.Find(tile);
-        if (had is null && !grid.Any)
+        if (changed is not { } c)
             return;
-        var edits = had ?? TerrainSource.Edits.Open(tile);
-        var was = edits.Trackbed.Bounds();
+        var edits = TerrainSource.Edits.Open(tile);
         edits.Trackbed = grid;
         var local = new Tile(tile.I - source.Origin.I, tile.J - source.Origin.J);
         source.EditsOf(local);
-        if ((was, grid.Bounds()) is var (before, after) && (before ?? after) is { } first)
-        {
-            var b = before ?? first;
-            var a = after ?? first;
-            var (x0, z0) = (local.I * source.Quads, -(local.J + 1) * source.Quads);
-            source.HeightsEdited(x0 + Math.Min(a.X0, b.X0) - 1, z0 + Math.Min(a.Z0, b.Z0) - 1, x0 + Math.Max(a.X1, b.X1) + 1, z0 + Math.Max(a.Z1, b.Z1) + 1);
-            source.GroundEdited();
-        }
-
-        edits.Painted(0, TileEdits.GroundCells - 1);
+        var (x0, z0) = (local.I * source.Quads, -(local.J + 1) * source.Quads);
+        source.HeightsEdited(x0 + c.X0 - 1, z0 + c.Z0 - 1, x0 + c.X1 + 1, z0 + c.Z1 + 1);
+        source.GroundEdited();
+        // (A ground cell's dirt read from the sample at its middle: cell z from sample 2z + 1.)
+        edits.Painted(Math.Max(c.Z0 / 2 - 1, 0), Math.Min(c.Z1 / 2 + 1, TileEdits.GroundCells - 1));
         TerrainSource.Edits.PaintChanged();
         TerrainSource.Edits.Save(edits);
         _guidesDue.Add(tile);

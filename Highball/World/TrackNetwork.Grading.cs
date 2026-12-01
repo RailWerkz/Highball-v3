@@ -23,6 +23,10 @@ public sealed partial class TrackNetwork
     /// Counts up whenever a window's grading changes any track's heights.
     public int GradeVersion { get; private set; }
 
+    /// When each segment's solved heights last changed (a count of the heights taken in), by its id.
+    private readonly Dictionary<int, int> _gradedAt = [];
+    private int _gradings;
+
     /// How far a segment's heights have to change for it to count (metres): less and the track and the ground under it are left be.
     private const double GradeChanged = 0.003;
 
@@ -93,6 +97,7 @@ public sealed partial class TrackNetwork
             if (_solved.TryGetValue(id, out var had) && had.Length == heights.Length && !heights.Where((h, k) => Math.Abs(h - had[k]) > GradeChanged).Any())
                 continue;
             _solved[id] = heights;
+            _gradedAt[id] = ++_gradings;
             changed.Add(segment.Tile);
         }
 

@@ -10,13 +10,16 @@ public sealed partial class RouteWorld
     /// times they've changed and the last drawn; the ground's version they were last looked at again for; the tiles of those laid
     /// again, their trackbed to be worked out again.
     private readonly Dictionary<int, CrossingLayout?> _crossingsAsLaid = [], _crossingLayouts = [];
+
+    /// What each crossing was last laid out from (Crossings.Inputs), by id.
+    private readonly Dictionary<int, int> _crossingInputs = [];
     private readonly HashSet<int> _crossingsWaiting = [];
     private readonly List<Tile> _crossingTilesDue = [];
     private int _crossingsLaid = -1, _crossingsChanged, _crossingsGround = -1;
     private (int Crossings, int Roads) _crossingsShown = (-1, -1);
 
-    /// Every crossing laid out from the network as it is now (again only when it's changed since), each road stopped where another's
-    /// runs on along it (Crossings.Meet). One laid before the ground under its road was in at its full detail (the route just opened,
+    /// Every crossing laid out from the network as it is now (again, once it's changed, only those whose track near has: Crossings.Inputs),
+    /// each road stopped where another's runs on along it (Crossings.Meet). One laid before the ground under its road was in at its full detail (the route just opened,
     /// its tiles still streaming in) is drawn as it is but kept from shaping the trackbed (CrossingRoadsNear), and laid again (only it)
     /// once its ground's in, its tiles' trackbed then worked out again: else the ground would be dug or heaped to the stand-in heights.
     public IEnumerable<CrossingLayout> CrossingLayouts(TerrainSource source)
@@ -24,18 +27,33 @@ public sealed partial class RouteWorld
         if (_crossingsLaid != HashCode.Combine(Track.Version, Track.GradeVersion))
         {
             _crossingsLaid = HashCode.Combine(Track.Version, Track.GradeVersion);
-            _crossingsAsLaid.Clear();
-            _crossingsWaiting.Clear();
+            var laid = false;
+            var there = new HashSet<int>();
             foreach (var o in Track.Objects.Values)
-                if (o.Kind == ObjectKind.Crossing)
-                {
-                    var (layout, ready) = LayCrossing(o, source);
-                    _crossingsAsLaid[o.Id] = layout;
-                    if (layout is not null && !ready)
-                        _crossingsWaiting.Add(o.Id);
-                }
+            {
+                if (o.Kind != ObjectKind.Crossing)
+                    continue;
+                there.Add(o.Id);
+                var inputs = Crossings.Inputs(o, Track.SegmentsNear, Track.ProfileStamp);
+                if (_crossingInputs.TryGetValue(o.Id, out var was) && was == inputs && _crossingsAsLaid.ContainsKey(o.Id))
+                    continue;
+                var (layout, ready) = LayCrossing(o, source);
+                (_crossingsAsLaid[o.Id], _crossingInputs[o.Id], laid) = (layout, inputs, true);
+                if (layout is not null && !ready)
+                    _crossingsWaiting.Add(o.Id);
+                else
+                    _crossingsWaiting.Remove(o.Id);
+            }
 
-            MeetCrossings();
+            // (Those taken away let go.)
+            foreach (var id in _crossingsAsLaid.Keys.Where(id => !there.Contains(id)).ToList())
+            {
+                (_, _, laid) = (_crossingsAsLaid.Remove(id), _crossingInputs.Remove(id), true);
+                _crossingsWaiting.Remove(id);
+            }
+
+            if (laid)
+                MeetCrossings();
         }
         else if (_crossingsWaiting.Count > 0 && _crossingsGround != HashCode.Combine(source.GroundVersion, source.FullVersion))
         {

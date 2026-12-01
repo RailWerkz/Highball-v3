@@ -308,18 +308,20 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                 LetGo(tile);
     }
 
-    /// A tile's roads read now, if it has a file and they aren't already (what's being read and written finished first).
+    /// A tile's roads read now, if it has a file and they aren't already (its own writes finished first: a tile written is held till
+    /// they're done, so one that isn't held has none).
     public void EnsureLoaded(Tile tile)
     {
         if (_loaded.Contains(tile) || !_files.TryGetValue(tile, out var file) || _unreadable.Contains(tile))
             return;
-        try
-        {
-            _io.Wait();
-        }
-        catch (AggregateException)
-        {
-        }
+        if (_writing.ContainsKey(tile))
+            try
+            {
+                _io.Wait();
+            }
+            catch (AggregateException)
+            {
+            }
 
         _loaded.Add(tile);
         try

@@ -122,6 +122,25 @@ public sealed class EditGrid<T> : IEditGrid where T : unmanaged
         return bounds;
     }
 
+    /// The cells of the blocks that aren't as another grid's (x0, z0, x1, z1, inclusive; a block held in one and not the other is, if
+    /// it's all zeros), or null if none differ.
+    public (int X0, int Z0, int X1, int Z1)? Differs(EditGrid<T> other)
+    {
+        (int X0, int Z0, int X1, int Z1)? bounds = null;
+        for (var k = 0; k < _blocks.Length; k++)
+        {
+            var a = MemoryMarshal.AsBytes(_blocks[k].AsSpan());
+            var b = MemoryMarshal.AsBytes(other._blocks[k].AsSpan());
+            if (a.Length == b.Length ? a.SequenceEqual(b) : (a.Length == 0 ? b : a).IndexOfAnyExcept((byte)0) < 0)
+                continue;
+            var (x, z) = (k % Blocks * Block, k / Blocks * Block);
+            var (x1, z1) = (Math.Min(x + Block, Side) - 1, Math.Min(z + Block, Side) - 1);
+            bounds = bounds is { } c ? (Math.Min(c.X0, x), Math.Min(c.Z0, z), Math.Max(c.X1, x1), Math.Max(c.Z1, z1)) : (x, z, x1, z1);
+        }
+
+        return bounds;
+    }
+
     public void SetBlock(int block, Array? cells)
     {
         var was = _blocks[block] is not null;
