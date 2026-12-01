@@ -20,7 +20,11 @@ Logs/
 Content/*
 !Content/Shaders/
 
-# Python caches (Tools)
+# Local only: the art and route tools, and the working notes for Claude.
+Tools/
+CLAUDE.md
+
+# Python caches
 __pycache__/
 
 # Upscalers' libraries (Vendor/FidelityFX, Vendor/Streamline): AMD's and NVIDIA's binaries, kept on each machine like Content; their

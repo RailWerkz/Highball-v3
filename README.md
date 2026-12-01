@@ -1,69 +1,63 @@
 # Highball v3
 
-The train game, rebuilt around multiplayer. v2 (`../Highball_v2`) is the reference and the fallback; pieces come across
-from it one at a time, deliberately.
-
-## The one rule
-
-**Everything players share goes through the session.** Placing track, shaping it, roads, terrain, switches, trains:
-each change is a command (`Highball.Session/Commands.cs`). The player's game shows it at once, the server checks it,
-applies it and gives it a number, and every game applies it in that one order. Single player is the same server on a
-thread of the game (`LocalSession`). Nothing else changes the shared state.
+A railroad game and route editor, single player and multiplayer. C# on .NET 10, Vulkan through BRUTAL.
 
 ## Projects
 
-| Project | What it is |
+| Project | Holds |
 |---|---|
-| `RailWerkz.Core`, `.Vulkan`, `.UI`, `.Network` | The engine, from v2 as it was: logging, settings, audio, Vulkan, the menu look, RakNet. |
-| `Highball.Session` | The one simulation and its multiplayer: `SessionState`, commands, `SessionServer`, `SessionClient`, the links (RakNet, Loopback). No window, no GPU. |
-| `Highball.Track` | The track built from the route, whole: the ways solved into finished lines (plan and heights), switches, crossovers, diamonds and their layouts, bridges, and the ground shaped to carry them (`TrackBuild`). No window, no GPU. From v2's `World/`, without its cells, local rebuilds and meshes. After an edit only what it touches is built again (`LocalTrack`): the ways round it built as the route was and as it is, the difference taken where the window's build of the route as it was matches the full build's print (`TrackPrint`, hash for hash at every point), the window grown where it doesn't. |
-| `Highball.RouteTool` | Route work from the command line: `import V2_ROUTE V3_ROUTE --canon V2CANON.txt`, `info`, `session`, `track V3_ROUTE OUT.txt --against V2TRACK.txt`. |
-| `Tools/V2Canon` | Not in the solution: v2's own code reading a v2 route, written out to check the importer against. Needs `../Highball_v2` built. |
-| `Tools/V2TrackCanon` | Not in the solution: v2's own whole-route track build, written as the same text `track` writes, to check `Highball.Track` against. Run it on a copy of the v2 route. |
-| `Highball.Server` | The dedicated server: the session with no window. `Highball.Server --port 27960 --title "Route"` |
-| `Highball` | The game: window, screens, tools. Only shows the session and sends it commands. `World/` draws the route: the finished track's meshes (`TrackMeshes`, from v2's `NetworkMeshes`), the ground it shapes (`GroundSource`, `GroundPatches`), their materials and the sky's light. |
-| `Highball.Tests` | The multiplayer checks: servers and players in one process, under lag and packet loss, and over real UDP. `dotnet test` |
+| `Highball` | The game and the route editor |
+| `RailWerkz.Core` | Logging, settings, audio, file paths, time |
+| `RailWerkz.UI` | The interface's look: style, text, animation |
+| `RailWerkz.Vulkan` | The GPU: device, swapchain, pipelines, shadow maps, GPU timers and sensors, DLSS and Reflex (Streamline) |
 
-## Routes
+### Inside `Highball`
 
-`Content/Routes/NAME/`: `Route.json`, `Cells/I_J.cell` (one per 2 km cell, the same bytes a joining player is sent),
-`Terrain/I_J/` (tiles as v2 built them), `Cache/Track.bin` (the finished track as drawn, its print and the route it's built from: made the first time the editor opens the route,
-brought up to date after each edit by adding what changed, and read on later opens while `TrackStore.Version` matches, rebuilt round what
-differs if the route does; git-ignored with the routes). The route is part of the session's shared state; copies share cells, and its
-checksum is put together from each cell's. Signals, objects, circuits, junction markers, trains and bridges are carried
-exactly as v2 wrote them (`CarriedItem`) until their tools come back and give them proper types.
+| Folder | Holds |
+|---|---|
+| `App` | Startup, the frame loop, the window |
+| `Screens` | Menus, the game screen, the driving HUD, the F11 and F12 cards |
+| `Editor` | The route editor and its tools |
+| `World` | Drawing the route: terrain, track, vegetation, vehicles, shadows, anti-aliasing and upscaling, post-processing |
+| `Sim` | Trains and crossings |
+| `Net` | Hosting and joining a game |
 
-## Adding an editor tool
+## Build
 
-One class deriving from `EditorTool` (`Highball/Editor/Tools/`): its name, group, key, hint, `Update` (pointer and keys),
-`Panel` (its inspector) and `Cancel` (Esc). Add its line to `EditorTools.All`. It changes the route only by sending
-commands through `EditorContext.Submit`, so every player sees the change, and refusals come back as notices.
+Needs the .NET 10 SDK and the Vulkan SDK (its `glslc` compiles `Content/Shaders` during the build).
 
-## Adding a command
+```
+dotnet build Highball/Highball.csproj -c Release
+```
 
-1. A record implementing `ICommand<T>`: its `Id` (never reused), `Read`, `Write`, `Check` (why not, or null) and
-   `Apply` (the same on every machine: no clocks, no random numbers, no hash-ordered loops).
-2. Its line in `Commands.All`'s static constructor.
-3. Any new state it changes goes in `SessionState.Write`/`Read`, in a fixed order, and `Protocol.Version` goes up.
+Kept on each machine, not in git:
 
-## Build order
+- `Content/`, all but `Content/Shaders`: art, models, audio, fonts and routes (`Content/Route/NAME/Route.xml`).
+- `Vendor/FidelityFX/*.dll`: `amd_fidelityfx_loader_vk`, `amd_fidelityfx_upscaler_vk`.
+- `Vendor/Streamline/*.dll`: `sl.interposer`, `sl.common`, `sl.dlss`, `sl.dlss_g`, `sl.reflex`, `sl.pcl`, `nvngx_dlss`, `nvngx_dlssg`.
 
-1. ~~Skeleton, the session foundation, splash~~ (done)
-2. ~~Main menu, settings, credits, multiplayer host/join and the session lobby~~ (done)
-3. ~~Route format, and the importer for v2's route~~ (done: `Highball.RouteTool import`, checked against v2's own code)
-4. ~~Route editor (one player, a dev tool): terrain and the route in 3D and 2D, the tool frame, Look~~ (done)
-5. Saving
-6. Editing tools (see `docs/v2-tool-inventory.md` for everything v2 had)
-7. Exporting
-8. Single player driving
-9. Multiplayer hosting and joining
+Without the vendor DLLs the game runs as normal; FSR, DLSS and frame generation are not offered.
 
-## Art
+## Keys in a game
 
-Textures (`Content/Materials`), models (`Content/Meshes`) and the terrain's maps (`Content/Terrain`) are v2's, hard-linked in and
-git-ignored; only their small text files (`material.json`, `Content/Presets/Track.json`) are kept in git.
+| Key | Does |
+|---|---|
+| F1 | Driving HUD |
+| F2 | Make up a train and place it |
+| F11 | Hardware: CPU, GPU sensors, frame time |
+| F12 | Performance: anti-aliasing, frame rate, memory, GPU frame breakdown |
+| Esc | Back |
 
-## Testing without a keyboard
+## Graphics
 
-`Highball.exe --skipsplash --shot SECONDS PATH --quit SECONDS --novsync --validation`; `HB_LOGFILE=path` moves the log.
-`HB_TRACKCHECK=1` builds the route whole after each rebuild round an edit and logs how far apart the two are (`TrackCheck`).
+- **Anti-aliasing:** Off, MSAA 2x / 4x / 8x, TAA, FSR, DLSS. Only what the GPU can run is offered.
+- **Upscaling:** Native, Quality, Balanced, Performance; applies to TAA, FSR and DLSS.
+- **Frame generation:** DLSS Frame Generation on GPUs that support it. VSync is off while it runs.
+
+## Files
+
+Settings and the log are in `%APPDATA%\Highball\` (`Settings.json`, `Highball.log`).
+
+## Licences
+
+Third-party licences are in `Vendor/`: BRUTAL, AMD FidelityFX, NVIDIA Streamline, DLSS and Reflex.
