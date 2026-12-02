@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.433",
+        "build": "v3.1.434",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -77,6 +77,18 @@
                     "Headings over groups of settings rows, larger and grey",
                     "Route and train pages under a page title, the menu pictures behind every page",
                     "Reduce motion also stops the HUD slide-ins, the menu pictures' zoom and drift, and the loading bar's light"
+                ]
+            },
+            {
+                "build": "v3.1.434",
+                "patch": "434",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "Front page: the pictures fill the screen, HIGHBALL large on the right, the choices in a panel low on the left",
+                    "Versions page: every release by month, its build, date, author and changes (Content/Versions, written on every commit)",
+                    "Credits page rolling up over the pictures from Content/Menu/Credits.txt",
+                    "The build shown in the bottom right corner of the front page"
                 ]
             }
         ]

@@ -10,7 +10,7 @@
         <NoWarn>$(NoWarn);CS1591;CS8981</NoWarn>
         <Company>RailWerkz</Company>
         <Product>Highball</Product>
-        <Version>0.0.1</Version>
+        <Version>3.0.0</Version>
         <RwRoot>$(MSBuildThisFileDirectory)</RwRoot>
     </PropertyGroup>
 </Project>

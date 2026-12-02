@@ -19,6 +19,8 @@ Logs/
 # each machine and backed up elsewhere.
 Content/*
 !Content/Shaders/
+# The release history (Tools/Commit.py writes it, the game reads its build from it).
+!Content/Versions/
 
 # Local only: the art and route tools, and the working notes for Claude.
 Tools/
