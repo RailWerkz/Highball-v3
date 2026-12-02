@@ -104,11 +104,11 @@ public sealed class ConsistWindow
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.WithAlpha(0.9f).Float4);
         ImGui.PushStyleColor(ImGuiCol.Border, Stroke.Float4);
         ImGui.PushFont(MonoBold, S(12f));
+        // (Not to be clicked while it slides; drawn as it is, not dimmed, all the while.)
         var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings
-            | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+            | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | (_slide.Home && showing ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs);
         if (ImGui.Begin("##consist creator", flags))
         {
-            ImGui.BeginDisabled(!_slide.Home || !showing);
             if (OverlayCard.Title("Consist Creator") && showing)
                 Shown = false;
             var vehicles = VehicleLibrary.All.Where(v => v.Group == _group).ToList();
@@ -248,7 +248,6 @@ public sealed class ConsistWindow
             ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, ImGui.GetContentRegionAvail().X - place));
             if (Placer(place) && Cars.Count > 0)
                 (Placing, Refused) = (true, null);
-            ImGui.EndDisabled();
         }
 
         ImGui.End();

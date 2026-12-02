@@ -28,8 +28,21 @@ public sealed class DriveHud
     /// How far down the screen its top was last drawn (the screen's bottom while it's out of sight): what's put above it keeps clear of it.
     public float Top { get; private set; } = float.MaxValue;
 
+    /// Whether the speed's large type's been readied (its glyphs made at its sizes).
+    private bool _readied;
+
     public void Update()
     {
+        // (The speed's type made at its two sizes on the first frame, while the game's still loading, rather than when the panel's first
+        // opened, where making it held up a frame.)
+        if (!_readied)
+        {
+            const string Glyphs = "0123456789 MPHKM/";
+            Canvas.TextSize(MonoBold, SpeedSize, Glyphs);
+            Canvas.TextSize(MonoBold, SpeedSize * 0.5f, Glyphs);
+            _readied = true;
+        }
+
         if (ImGui.IsKeyPressed(ImGuiKey.F1, false))
             Shown = !Shown;
     }
@@ -54,8 +67,8 @@ public sealed class DriveHud
             && ImGui.BeginTable("##columns", 6, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.NoHostExtendX))
         {
             var (narrow, wide) = (S(166f), S(196f));
-            // (The speed's column as wide as three figures and the units take, so it holds still as the speed changes.)
-            var speedWidth = MathF.Max(narrow, Canvas.TextSize(MonoBold, SpeedSize, "000 " + SpeedUnit).X + S(16f));
+            // (The speed's column as wide as three figures take, so it holds still as the speed changes.)
+            var speedWidth = MathF.Max(narrow, Canvas.TextSize(MonoBold, SpeedSize, "000").X + S(16f));
             foreach (var width in new[] { speedWidth, narrow, wide, wide, wide, narrow })
                 ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, width);
             ImGui.TableNextRow();
@@ -86,16 +99,21 @@ public sealed class DriveHud
     private static float SpeedSize => S(44f);
     private static string SpeedUnit => Units.Speed(0.0)[2..].ToUpperInvariant();
 
-    /// Its speed, large, with its units after it (in the units set), in the middle of the column's height (the other columns' four rows).
+    /// Its speed, large, and under it its units half as large (in the units set): each centred across the column, the two together in
+    /// the middle of its height (the other columns' four rows).
     private static void SpeedColumn(Train train, float width)
     {
-        var figure = Units.Speed(Math.Abs(train.Speed)).ToUpperInvariant();
+        var words = Units.Speed(Math.Abs(train.Speed));
+        var figure = words[..words.IndexOf(' ')];
         var at = ImGui.GetCursorScreenPos();
         var height = ImGui.GetFrameHeight() * 4f + RowGap * 3f;
         ImGui.Dummy(new float2(width, height));
-        var size = SpeedSize;
-        var text = Canvas.TextSize(MonoBold, size, figure);
-        Canvas.Text(ImGui.GetWindowDrawList(), MonoBold, size, at + new float2((width - text.X) * 0.5f, (height - text.Y) * 0.5f), Text, figure);
+        var (size, small) = (SpeedSize, SpeedSize * 0.5f);
+        var (big, unit) = (Canvas.TextSize(MonoBold, size, figure), Canvas.TextSize(MonoBold, small, SpeedUnit));
+        var top = at.Y + (height - big.Y - unit.Y) * 0.5f;
+        var draw = ImGui.GetWindowDrawList();
+        Canvas.Text(draw, MonoBold, size, new float2(at.X + (width - big.X) * 0.5f, top), Text, figure);
+        Canvas.Text(draw, MonoBold, small, new float2(at.X + (width - unit.X) * 0.5f, top + big.Y), Text, SpeedUnit);
     }
 
     /// The reverser, then the sanders and emergency side by side.
