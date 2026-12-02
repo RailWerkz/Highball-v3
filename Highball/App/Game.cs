@@ -32,6 +32,9 @@ public sealed class Game : IDisposable
     private bool _quit;
     private double _transitionAt = -10.0;
 
+    /// How long a screen takes to come in (the deck darkened over it, lifting).
+    private const float Transition = 0.35f;
+
     public string ApiVersion => Gpu.ApiVersion;
 
     public Screen? Top => _screens.Count > 0 ? _screens[^1] : null;
@@ -39,17 +42,32 @@ public sealed class Game : IDisposable
     public static void Run(string[] args)
     {
         ContentPath.AppName = Title;
+        Launched.Start();
         using var game = new Game();
         Instance = game;
         game.Init();
         game.Loop();
     }
 
+    /// Time since the game was started (seconds), which the splash and the BRUTAL screen are both timed from.
+    private static readonly System.Diagnostics.Stopwatch Launched = new();
+    public static double SinceLaunch => Launched.Elapsed.TotalSeconds;
+
+    /// How long the BRUTAL logo takes to fade in from the start, and how long it shows at least (its licence: 2.5 seconds).
+    public const double LogoFade = 0.4, LogoShown = 2.5;
+
+    /// How long the BRUTAL logo shows from the start: as long as the game starting's music plays, or LogoShown without it.
+    public static double LogoUntil { get; private set; } = LogoShown;
+
     private unsafe void Init()
     {
         Log.Init();
         Settings.Load();
         Log.Info($"{Title} {typeof(Game).Assembly.GetName().Version}");
+        // (Sound first, so there's music while the window, the GPU and its add-ons start.)
+        AudioEngine.Init();
+        AudioEngine.PlayMusic(MusicTrack.Startup);
+        LogoUntil = Math.Max(LogoShown, Music.Length(MusicTrack.Startup) ?? 0.0);
 
         if (!Glfw.Init())
         {
@@ -62,13 +80,13 @@ public sealed class Game : IDisposable
 
         Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
         Glfw.WindowHint(GlfwWindowHint.ScaleToMonitor, 1);
-        // (Hidden until it's where it was left.)
+        // (Hidden until its first frame's drawn: where it was left, and nothing white in it while the GPU and its add-ons start.)
         var restore = Settings.Current.WindowWidth > 0;
-        if (restore)
-            Glfw.WindowHint(GlfwWindowHint.Visible, 0);
+        Glfw.WindowHint(GlfwWindowHint.Visible, 0);
         _window = Glfw.CreateWindow(new GlfwWindow.CreateInfo { Title = Title, Size = _windowedSize });
         if (restore)
             RestoreWindow();
+        ShowSplash();
 
         var names = Glfw.GetRequiredInstanceExtensions(out var count);
         var extensions = new List<string>();
@@ -108,10 +126,8 @@ public sealed class Game : IDisposable
         _vulkanBackend = new VulkanBackend(in backend);
         Style.LoadFonts();
         ApplyTheme();
-        if (Settings.Current.Fullscreen)
-            SetFullscreen(true);
+        ApplyDisplay();
 
-        AudioEngine.Init();
         Sfx.Register();
         Push(new BrutalScreen());
     }
@@ -133,6 +149,26 @@ public sealed class Game : IDisposable
     private bool _borderless;
     private bool _maximizedBeforeFullscreen;
 
+    /// The BRUTAL logo shown (Splash) where the window will be, as it'll be shown: over the monitor it's on borderless, over fullscreen's
+    /// monitor fullscreen, where it was left windowed; the logo as wide as the BRUTAL screen draws it there.
+    private void ShowSplash()
+    {
+        var (x, y, w, h) = (_window.Position.X, _window.Position.Y, _window.Size.X, _window.Size.Y);
+        if (Display.Mode() != 0)
+        {
+            var monitor = Display.Mode() == 2 ? Display.Device() : MonitorUnderWindow() ?? Glfw.PrimaryMonitor;
+            (x, y, w, h) = (monitor.Position.X, monitor.Position.Y, monitor.VideoMode.Width, monitor.VideoMode.Height);
+        }
+
+        var pixels = World.ModelTextures.Decode(ContentPath.Get(Screens.BrutalScreen.LogoFile));
+        if (!pixels.Image)
+            return;
+        Splash.Show((x, y, w, h), pixels.Rgba, pixels.Width, pixels.Height, Screens.BrutalScreen.LogoWidth(w, UiScale(h)));
+    }
+
+    /// The interface's scale on a screen so tall: to its height (1080 lines at 1), times the setting.
+    private static float UiScale(float height) => Math.Clamp(height / 1080f, 0.6f, 2.5f) * Settings.Current.UiScale;
+
     private void RestoreWindow()
     {
         var s = Settings.Current;
@@ -146,7 +182,6 @@ public sealed class Game : IDisposable
 
         if (s.WindowMaximized)
             _window.Maximize();
-        _window.Visible = true;
     }
 
     private static unsafe bool OnAScreen(int x, int y)
@@ -172,28 +207,58 @@ public sealed class Game : IDisposable
     {
         var s = Settings.Current;
         (s.WindowWidth, s.WindowHeight, s.WindowX, s.WindowY) = (_windowedSize.X, _windowedSize.Y, _windowedPosition.X, _windowedPosition.Y);
-        s.WindowMaximized = _borderless ? _maximizedBeforeFullscreen : _window.IsMaximised;
+        s.WindowMaximized = _borderless || _window.IsFullscreen ? _maximizedBeforeFullscreen : _window.IsMaximised;
     }
 
-    public void SetFullscreen(bool fullscreen)
+    /// The window mode, and fullscreen's monitor, resolution and refresh rate, as they were last put into effect.
+    private (int Mode, string Device, int Width, int Height, int Rate)? _display;
+
+    /// The window put as the settings have it (Display): left as it is if nothing's changed since it last was. Back to windowed it's
+    /// where it was left (maximized if it was).
+    private void ApplyDisplay()
     {
-        if (fullscreen && !_borderless && MonitorUnderWindow() is { } monitor)
+        var mode = Display.Mode();
+        var device = Display.Device();
+        var resolution = Display.Resolution(device);
+        var wanted = (mode, device.Name ?? "", resolution.Width, resolution.Height, Display.Rate(device, resolution));
+        if (_display == wanted)
+            return;
+        _display = wanted;
+
+        var windowed = !_borderless && !_window.IsFullscreen;
+        if (windowed && mode != 0)
         {
             _maximizedBeforeFullscreen = _window.IsMaximised;
             if (_maximizedBeforeFullscreen)
                 _window.Restore();
-            _borderless = true;
-            _window.SetAttribute(GlfwWindowAttribute.Decorated, 0);
-            var mode = monitor.VideoMode;
-            _window.SetWindowed(monitor.Position, new int2(mode.Width, mode.Height));
         }
-        else if (!fullscreen && _borderless)
+
+        if (_borderless && mode != 1)
         {
             _borderless = false;
             _window.SetAttribute(GlfwWindowAttribute.Decorated, 1);
-            _window.SetWindowed(_windowedPosition, _windowedSize);
-            if (_maximizedBeforeFullscreen)
-                _window.Maximize();
+        }
+
+        switch (mode)
+        {
+            case 1 when !_borderless && MonitorUnderWindow() is { } monitor:
+            {
+                if (_window.IsFullscreen)
+                    _window.SetWindowed(_windowedPosition, _windowedSize);
+                _borderless = true;
+                _window.SetAttribute(GlfwWindowAttribute.Decorated, 0);
+                var video = monitor.VideoMode;
+                _window.SetWindowed(monitor.Position, new int2(video.Width, video.Height));
+                break;
+            }
+            case 2:
+                _window.SetFullscreen(device, new int2(wanted.Width, wanted.Height), wanted.Item5);
+                break;
+            case 0 when !windowed:
+                _window.SetWindowed(_windowedPosition, _windowedSize);
+                if (_maximizedBeforeFullscreen)
+                    _window.Maximize();
+                break;
         }
     }
 
@@ -295,6 +360,9 @@ public sealed class Game : IDisposable
 
     private bool _cursorCaptured;
 
+    /// Whether the window's been shown (once its first frame's drawn).
+    private bool _shown;
+
     private void SetCursorCaptured(bool captured)
     {
         if (captured == _cursorCaptured)
@@ -314,6 +382,7 @@ public sealed class Game : IDisposable
             Glfw.PollEvents();
             _frameClock.Restart();
             MouseInput.BeginFrame();
+            ApplyDisplay();
             TrackWindow();
             Time.Tick();
 
@@ -331,7 +400,7 @@ public sealed class Game : IDisposable
             Tween.BeginFrame(Time.RealDelta);
 
             var display = ImGui.GetIO().DisplaySize;
-            Style.Scale = Math.Clamp(display.Y / 1080f, 0.6f, 2.5f) * Settings.Current.UiScale;
+            Style.Scale = UiScale(display.Y);
 
             AudioEngine.Update();
 
@@ -361,7 +430,7 @@ public sealed class Game : IDisposable
             ImGui.End();
             ImGui.PopStyleVar(2);
 
-            var fade = 1f - Tween.Progress(_transitionAt, 0.35f, Ease.OutCubic);
+            var fade = 1f - Tween.Progress(_transitionAt, Transition);
             if (fade > 0.001f)
                 ImGui.GetForegroundDrawList().AddRectFilled(new float2(0f, 0f), display, Style.Background.WithAlpha(fade * 0.6f));
 
@@ -404,6 +473,11 @@ public sealed class Game : IDisposable
                 cpu += _frameClock.Elapsed.TotalMilliseconds;
                 GpuTimers.Drain(TakeGpuTime);
                 Gpu.EndFrame();
+                // (Shown once the BRUTAL screen's drawn in it, its way in done; the splash taken away the frame after.)
+                if (_shown)
+                    Splash.Close();
+                else if (top is not null && Tween.Now - _transitionAt >= Transition)
+                    (_window.Visible, _shown) = (true, true);
             }
 
             FrameCpuMs = (float)cpu;

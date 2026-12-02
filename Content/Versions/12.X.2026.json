@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.436",
+        "build": "v3.1.437",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -112,6 +112,17 @@
                     "Settings split into General, Display, Graphics, Audio and Keybinds tabs down the left (Tab and Shift+Tab switch)",
                     "Display tab: window mode (windowed, borderless, fullscreen), fullscreen device, resolution and refresh rate",
                     "Settings changes wait for Apply; Revert takes them back, Back drops what wasn't applied (UI scale no longer changes live)"
+                ]
+            },
+            {
+                "build": "v3.1.437",
+                "patch": "437",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "Startup music plays before the window and GPU start",
+                    "BRUTAL logo shown on a splash right away, so there's no white window at startup; the window shows once it's drawn",
+                    "BRUTAL screen stays up for the whole startup track"
                 ]
             }
         ]
