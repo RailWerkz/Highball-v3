@@ -14,12 +14,20 @@ public sealed partial class EditorScreen
 
     private void DrawSettingsWindow()
     {
-        var width = S(320f);
-        if (!BeginPanel("Settings", width, ref _showSettings))
+        // (Not as tall as all of it to start with, and sized as wanted after; what's in it as wide as it is, scrolled past its foot.)
+        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(56f)), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(S(348f), S(520f)), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSizeConstraints(new float2(S(280f), S(200f)), new float2(float.MaxValue, float.MaxValue));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
+        var open = ImGui.Begin("Settings", ref _showSettings, ImGuiWindowFlags.NoCollapse);
+        ImGui.PopStyleVar();
+        if (!open)
         {
             ImGui.End();
             return;
         }
+
+        var width = ImGui.GetContentRegionAvail().X;
 
         var s = Settings.Current;
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));

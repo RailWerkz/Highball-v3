@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.437",
+        "build": "v3.1.438",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -123,6 +123,17 @@
                     "Startup music plays before the window and GPU start",
                     "BRUTAL logo shown on a splash right away, so there's no white window at startup; the window shows once it's drawn",
                     "BRUTAL screen stays up for the whole startup track"
+                ]
+            },
+            {
+                "build": "v3.1.438",
+                "patch": "438",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor settings window shorter by default and resizable",
+                    "Roads legend card at the middle right, padded like the track legend",
+                    "Compass shown in single and multiplayer"
                 ]
             }
         ]

@@ -5,8 +5,8 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// What's laid over the viewport: the legend (View, top right, on a card like the 2D | 3D switch), the scale bar (bottom right), the
-/// compass (View, along the top), and the ring and dot where the pointer's snapped to a track guide.
+/// What's laid over the viewport: the legend (View: the track's top right, the roads' middle right, on cards like the 2D | 3D switch),
+/// the scale bar (bottom right), the compass (View, along the top), and the ring and dot where the pointer's snapped to a track guide.
 public sealed partial class EditorScreen
 {
     private bool _showLegend = true, _showCompass = true;
@@ -33,7 +33,7 @@ public sealed partial class EditorScreen
         draw.PushClipRect(min, max, true);
         DrawScaleBar(draw, max);
         if (_showCompass)
-            DrawCompass(draw, min, max);
+            Screens.Compass.Draw(draw, min, max, _heading);
         if (_world3D)
             DrawTrack(draw);
         if (_world3D && _snapAt is { } at)
@@ -48,28 +48,39 @@ public sealed partial class EditorScreen
             DrawLegend();
     }
 
-    /// The legend: each kind of track as the guides (and OpenStreetMap's own map) draw it, and its name, on a card over the viewport's
-    /// top-right corner.
+    /// The legend (View): each kind of track as the guides (and OpenStreetMap's own map) draw it, on a card over the viewport's top-right
+    /// corner; each kind of road as the map draws it, on one at the middle of its right side.
     private void DrawLegend()
     {
-        ImGui.SetNextWindowPos(new float2(_viewport.Max.X - S(12f), _viewport.Min.Y + S(12f)), ImGuiCond.Always, new float2(1f, 0f));
+        var right = _viewport.Max.X - S(12f);
+        LegendCard("##legend", new float2(right, _viewport.Min.Y + S(12f)), new float2(1f, 0f), TrackKinds,
+            (list, from, to, i) => TrackSample(list, from, to, TrackLooks[i]));
+        LegendCard("##roadlegend", new float2(right, (_viewport.Min.Y + _viewport.Max.Y) * 0.5f), new float2(1f, 0.5f), RoadKinds,
+            (list, from, to, i) => RoadSample(list, from, to, RoadLooks[i]));
+    }
+
+    /// A legend's card, like the 2D | 3D switch's, at a point of the viewport (pivot: which of its corners or sides is there): a sample of
+    /// each kind and its name, a row each.
+    private static void LegendCard(string id, float2 at, float2 pivot, string[] kinds, Action<ImDrawListPtr, float2, float2, int> sample)
+    {
+        ImGui.SetNextWindowPos(at, ImGuiCond.Always, pivot);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(6f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(0f, 0f));
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Panel.Float4);
         ImGui.PushStyleColor(ImGuiCol.Border, Edge.Float4);
-        ImGui.Begin("##legend", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
-                                ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoInputs);
+        ImGui.Begin(id, ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
+                        ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoInputs);
         var list = ImGui.GetWindowDrawList();
-        var (sample, gap, height, width) = (S(36f), S(10f), S(22f), S(170f));
-        for (var i = 0; i < TrackKinds.Length; i++)
+        var (length, gap, height, width) = (S(36f), S(10f), S(22f), S(170f));
+        for (var i = 0; i < kinds.Length; i++)
         {
-            var at = ImGui.GetCursorScreenPos();
+            var row = ImGui.GetCursorScreenPos();
             ImGui.Dummy(new float2(width, height));
-            var middle = at.Y + height * 0.5f;
-            TrackSample(list, new float2(at.X, middle), new float2(at.X + sample, middle), TrackLooks[i]);
-            list.AddText(new float2(at.X + sample + gap, middle - ImGui.CalcTextSize(TrackKinds[i]).Y * 0.5f), TextDim, TrackKinds[i]);
+            var middle = row.Y + height * 0.5f;
+            sample(list, new float2(row.X, middle), new float2(row.X + length, middle), i);
+            list.AddText(new float2(row.X + length + gap, middle - ImGui.CalcTextSize(kinds[i]).Y * 0.5f), TextDim, kinds[i]);
         }
 
         ImGui.End();
@@ -131,50 +142,5 @@ public sealed partial class EditorScreen
             foreach (var km in rounds)
                 yield return (km * 1000.0, string.Create(c, $"{km:0} km"));
         }
-    }
-
-    /// The compass: a line along the viewport's top showing half the horizon round the way the view faces, its marks every 15
-    /// degrees, the cardinal and in-between points named where they fall (fading towards the ends), and the heading in the middle.
-    private void DrawCompass(ImDrawListPtr draw, float2 min, float2 max)
-    {
-        const float Span = 90f; // degrees either side of the middle
-        var width = MathF.Min(S(420f), (max.X - min.X) * 0.5f);
-        var (cx, y) = ((min.X + max.X) * 0.5f, min.Y + S(24f));
-        var shadow = Rgba.Hex(0x000000, 0.45f);
-        draw.AddLine(new float2(cx - width * 0.5f + 1f, y + 1f), new float2(cx + width * 0.5f + 1f, y + 1f), shadow, S(2f));
-        draw.AddLine(new float2(cx - width * 0.5f, y), new float2(cx + width * 0.5f, y), Rgba.White.WithAlpha(0.55f), S(2f));
-
-        string[] names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-        var first = (int)Math.Floor((_heading - Span) / 15.0);
-        for (var k = first; k * 15.0 <= _heading + Span; k++)
-        {
-            var angle = k * 15.0;
-            var off = (float)(angle - _heading);
-            if (MathF.Abs(off) > Span)
-                continue;
-            var x = cx + off / Span * width * 0.5f;
-            var fade = 1f - MathF.Pow(MathF.Abs(off) / Span, 2f);
-            var bearing = ((k % 24) + 24) % 24;
-            var named = bearing % 3 == 0;
-            var tall = named ? (bearing % 6 == 0 ? S(9f) : S(6f)) : S(4f);
-            draw.AddLine(new float2(x, y - tall), new float2(x, y), Rgba.White.WithAlpha(0.8f * fade), S(1.5f));
-            if (!named)
-                continue;
-            var name = names[bearing / 3];
-            var cardinal = bearing % 6 == 0;
-            var size = Canvas.TextSize(Heavy, S(cardinal ? 13f : 11f), name);
-            var textAt = new float2(x - size.X * 0.5f, y + S(5f));
-            Canvas.Text(draw, Heavy, S(cardinal ? 13f : 11f), textAt + new float2(1f, 1f), shadow.WithAlpha(0.45f * fade), name);
-            Canvas.Text(draw, Heavy, S(cardinal ? 13f : 11f), textAt, (cardinal ? Rgba.White : Rgba.White.WithAlpha(0.7f)).WithAlpha(fade), name);
-        }
-
-        // (Where the view faces: a mark over the middle, and its bearing under the names.)
-        var marker = S(5f);
-        draw.AddTriangleFilled(new float2(cx - marker, y - S(14f)), new float2(cx + marker, y - S(14f)), new float2(cx, y - S(14f) + marker * 1.4f), Accent);
-        var heading = string.Create(CultureInfo.InvariantCulture, $"{((Math.Round(_heading) % 360) + 360) % 360:000}°");
-        var headingSize = Canvas.TextSize(Mono, S(11f), heading);
-        var headingAt = new float2(cx - headingSize.X * 0.5f, y + S(22f));
-        Canvas.Text(draw, Mono, S(11f), headingAt + new float2(1f, 1f), shadow, heading);
-        Canvas.Text(draw, Mono, S(11f), headingAt, Rgba.White.WithAlpha(0.85f), heading);
     }
 }

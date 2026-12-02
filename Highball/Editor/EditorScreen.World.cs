@@ -137,8 +137,7 @@ public sealed partial class EditorScreen
         _metresPerPixel = Pick(origin + size * 0.5f, origin, size, source) is { } middle
             ? Along(middle) * 2.0 * tanY / size.Y
             : null;
-        var (_, cameraLon) = ToLatLon(source, _camera.X, _camera.Z);
-        _heading = _camera.Yaw * 180.0 / Math.PI - Tiles.Convergence(cameraLon);
+        _heading = Screens.Compass.Heading(_camera, source);
 
         (_snapAt, _pointerGround, _snapIsEnd) = (null, null, false);
         if (over && Pick(mouse, origin, size, source) is { } ground)

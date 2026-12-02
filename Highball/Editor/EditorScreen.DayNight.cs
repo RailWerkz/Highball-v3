@@ -42,7 +42,7 @@ public sealed partial class EditorScreen
         // The moment: its time large, its date and clock beside it.
         var list = ImGui.GetWindowDrawList();
         var at = ImGui.GetCursorScreenPos() + new float2(0f, S(4f));
-        var time = Screens.SettingsScreen.Clock(s.SkyHour);
+        var time = LocalTime.Clock(s.SkyHour);
         var timeSize = Canvas.TextSize(Bold, S(30f), time);
         Canvas.Text(list, Bold, S(30f), at, Text, time);
         var date = new DateTime(s.SkyYear, s.SkyMonth, s.SkyDay);
@@ -59,7 +59,7 @@ public sealed partial class EditorScreen
         var (year, month, day) = ((float)s.SkyYear, (float)s.SkyMonth, (float)s.SkyDay);
         Slider("##daynightyear", "Year", ref year, 1900f, 2100f, width, "", true, v => $"{v:0}");
         Slider("##daynightmonth", "Month", ref month, 1f, 12f, width, "", true,
-            v => System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName((int)MathF.Round(v)));
+            v => LocalTime.MonthName((int)MathF.Round(v)));
         var (y, m) = ((int)MathF.Round(year), (int)MathF.Round(month));
         Slider("##daynightday", "Day", ref day, 1f, DateTime.DaysInMonth(y, m), width, "", true, v => $"{v:0}");
         var d = Math.Clamp((int)MathF.Round(day), 1, DateTime.DaysInMonth(y, m));
@@ -68,7 +68,7 @@ public sealed partial class EditorScreen
 
         Section("Time");
         var hour = s.SkyHour;
-        Slider("##daynighthour", "Time", ref hour, 0f, 24f, width, "", true, v => Screens.SettingsScreen.Clock(v));
+        Slider("##daynighthour", "Time", ref hour, 0f, 24f, width, "", true, v => LocalTime.Clock(v));
         hour = MathF.Round(hour * 60f) / 60f % 24f;
         if (hour != s.SkyHour)
             (s.SkyHour, _settingsChanged) = (hour, true);
@@ -206,7 +206,7 @@ public sealed partial class EditorScreen
         var noonZone = LocalTime.Offset(s.SkyYear, s.SkyMonth, s.SkyDay, 12.0);
         var day = SunPosition.At(latitude, longitude, s.SkyYear, s.SkyMonth, s.SkyDay, 12.0, noonZone);
         var now = SunPosition.At(latitude, longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, zone);
-        static string At(double hour) => Screens.SettingsScreen.Clock((float)((hour % 24.0 + 24.0) % 24.0));
+        static string At(double hour) => LocalTime.Clock((float)((hour % 24.0 + 24.0) % 24.0));
         (string, string)[] facts;
         if (double.IsNaN(day.Sunrise))
         {
