@@ -4,11 +4,11 @@ using NLayer;
 
 namespace RailWerkz.Core.Audio;
 
-/// Decodes the music from Content/Audio/Music (MP3, through NLayer) into stereo 16-bit blocks for the engine to queue.
-/// Changing track fades the old one out and the new one in; looping tracks run through their files and start again.
+/// Decodes the music's files from Content/Audio (MP3, through NLayer) into stereo 16-bit blocks for the engine to queue.
+/// Changing track fades the old one out (over its own FadeOut) and the new one in; looping tracks run through their files and start
+/// again; one starting at random starts somewhere in its first file (Music.RandomRoom short of its end).
 public sealed class MusicStream : IDisposable
 {
-    private const float FadeOut = 1.2f;
     private const float FadeIn = 1.5f;
 
     private MusicTrack _track = MusicTrack.None;
@@ -40,6 +40,7 @@ public sealed class MusicStream : IDisposable
     {
         var frames = stereo.Length / 2;
         var dt = 1f / SampleRate;
+        var fadeOut = Music.For(_track).FadeOut;
 
         if (_switching && _fade <= 0f)
             Switch();
@@ -61,7 +62,7 @@ public sealed class MusicStream : IDisposable
         for (var f = 0; f < written; f++)
         {
             if (_switching)
-                _fade = MathF.Max(0f, _fade - dt / FadeOut);
+                _fade = MathF.Max(0f, _fade - dt / fadeOut);
             else if (_fade < 1f)
                 _fade = MathF.Min(1f, _fade + dt / FadeIn);
 
@@ -87,10 +88,10 @@ public sealed class MusicStream : IDisposable
     {
         _track = _next;
         _switching = false;
-        Open(0);
+        Open(0, Music.For(_track).RandomStart);
     }
 
-    private void Open(int index)
+    private void Open(int index, bool randomStart = false)
     {
         _file?.Dispose();
         _file = null;
@@ -100,11 +101,13 @@ public sealed class MusicStream : IDisposable
         if (index < 0 || index >= files.Length)
             return;
 
-        var path = ContentPath.Audio($"Music/{files[index]}");
+        var path = ContentPath.Audio(files[index]);
         try
         {
             _file = new MpegFile(path);
             SampleRate = _file.SampleRate;
+            if (randomStart && _file.Duration.TotalSeconds > Music.RandomRoom)
+                _file.Time = TimeSpan.FromSeconds(Random.Shared.NextDouble() * (_file.Duration.TotalSeconds - Music.RandomRoom));
             Log.Info($"Music: {_track} plays {files[index]}");
         }
         catch (Exception e)

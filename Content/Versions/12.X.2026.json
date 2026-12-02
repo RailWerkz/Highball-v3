@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.434",
+        "build": "v3.1.435",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -89,6 +89,18 @@
                     "Versions page: every release by month, its build, date, author and changes (Content/Versions, written on every commit)",
                     "Credits page rolling up over the pictures from Content/Menu/Credits.txt",
                     "The build shown in the bottom right corner of the front page"
+                ]
+            },
+            {
+                "build": "v3.1.435",
+                "patch": "435",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "Interface sounds from Content/Audio/UI (Ogg, through NVorbis): hover, click, back, slider and toggle",
+                    "Sound choice settings removed",
+                    "Music streamed on its own thread, so it keeps playing through long loads",
+                    "Waitring plays on the loading screen from a random spot, fades in, and fades out over 5 seconds once in the world"
                 ]
             }
         ]

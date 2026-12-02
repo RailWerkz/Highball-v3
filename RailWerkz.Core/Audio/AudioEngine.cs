@@ -7,7 +7,8 @@ namespace RailWerkz.Core.Audio;
 public enum AudioCategory { Effects, Voice, Interface, Music }
 
 /// Sound over OpenAL (Brutal.OpenAl): named sounds played once on a pool of voices, each turned up or down by its category's volume
-/// setting, and the music, streamed from the files in Content/Audio/Music.
+/// setting, and the music, streamed from its files on a thread of its own (so it plays on through anything that holds the frame up: the
+/// GPU starting, a world opening).
 public static class AudioEngine
 {
     private struct Voice
@@ -28,6 +29,11 @@ public static class AudioEngine
     private static int _next;
 
     private static AlSource _music;
+
+    /// The music's thread, and what keeps it and the frame from the music player at once.
+    private static Thread? _feeder;
+    private static volatile bool _feeding;
+    private static readonly object Gate = new();
     private static readonly AlBuffer[] MusicBuffers = new AlBuffer[StreamBuffers];
     private static readonly short[] MusicScratch = new short[StreamFrames * 2];
     private static readonly MusicStream MusicPlayer = new();
@@ -111,7 +117,11 @@ public static class AudioEngine
     }
 
     /// Fades to a track (None for silence). Asking for the one already playing carries on with it.
-    public static void PlayMusic(MusicTrack track) => MusicPlayer.Play(track);
+    public static void PlayMusic(MusicTrack track)
+    {
+        lock (Gate)
+            MusicPlayer.Play(track);
+    }
 
     private static void StartStream()
     {
@@ -121,6 +131,35 @@ public static class AudioEngine
         _music.Looping = false;
         _music.QueueBuffers(MusicBuffers);
         _music.Play();
+        _feeding = true;
+        _feeder = new Thread(Feed) { IsBackground = true, Name = "Music" };
+        _feeder.Start();
+    }
+
+    /// The music kept fed: each block played refilled and queued again, its volume as the settings have it.
+    private static void Feed()
+    {
+        Span<AlBuffer> one = stackalloc AlBuffer[1];
+        while (_feeding)
+        {
+            lock (Gate)
+            {
+                _music.Gain = Settings.Settings.Current.MusicVolume;
+                var processed = _music.BuffersProcessed;
+                while (processed-- > 0)
+                {
+                    _music.UnqueueBuffers(one);
+                    FillMusic(one[0]);
+                    _music.QueueBuffers(one);
+                }
+
+                // (Starved: start again.)
+                if (_music.State != AlSourceState.Playing)
+                    _music.Play();
+            }
+
+            Thread.Sleep(10);
+        }
     }
 
     private static void FillMusic(AlBuffer buffer)
@@ -139,7 +178,7 @@ public static class AudioEngine
         buffer.SetData(AlFormat.Stereo16, MemoryMarshal.AsBytes(MusicScratch.AsSpan(0, frames * 2)), MusicPlayer.SampleRate);
     }
 
-    /// Every frame: feeds the music and applies the volume settings.
+    /// Every frame: the volume settings put on the sounds playing.
     public static void Update()
     {
         if (!Available)
@@ -150,20 +189,6 @@ public static class AudioEngine
         for (var i = 0; i < VoiceCount; i++)
             if (Voices[i].Source.State == AlSourceState.Playing)
                 Voices[i].Source.Gain = Voices[i].Volume * CategoryGain(Voices[i].Category);
-
-        _music.Gain = settings.MusicVolume;
-        var processed = _music.BuffersProcessed;
-        Span<AlBuffer> one = stackalloc AlBuffer[1];
-        while (processed-- > 0)
-        {
-            _music.UnqueueBuffers(one);
-            FillMusic(one[0]);
-            _music.QueueBuffers(one);
-        }
-
-        // Starved (a long load): start again.
-        if (_music.State != AlSourceState.Playing)
-            _music.Play();
     }
 
     public static void Shutdown()
@@ -171,6 +196,8 @@ public static class AudioEngine
         if (!Available)
             return;
 
+        _feeding = false;
+        _feeder?.Join();
         foreach (var voice in Voices)
             voice.Source.Stop();
         _music.Stop();

@@ -11,5 +11,6 @@
         <PackageReference Include="Ahwoo.Brutal.Numerics" />
         <PackageReference Include="Ahwoo.Brutal.OpenAl" />
         <PackageReference Include="NLayer" />
+        <PackageReference Include="NVorbis" />
     </ItemGroup>
 </Project>
