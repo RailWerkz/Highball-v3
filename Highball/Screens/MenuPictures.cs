@@ -55,8 +55,16 @@ public static class MenuPictures
         _next = Task.Run(() => (next, ModelTextures.Decode(next)));
     }
 
+    /// The menus' backdrop: the pictures across a screen so big, darkened a little for what's drawn over them to read; opacity: how much
+    /// of it shows (fading out over what's under it).
+    public static void Backdrop(ImDrawListPtr draw, float2 size, float opacity = 1f)
+    {
+        Draw(draw, new float2(0f, 0f), size, opacity);
+        draw.AddRectFilled(new float2(0f, 0f), size, Rgba.Black.WithAlpha(0.35f * opacity));
+    }
+
     /// The pictures drawn in a pane (black under them, and while none is in): each covering it, cropped to its shape.
-    public static void Draw(ImDrawListPtr draw, float2 min, float2 max)
+    private static void Draw(ImDrawListPtr draw, float2 min, float2 max, float opacity)
     {
         var now = Tween.Now;
         if (_next is null)
@@ -82,23 +90,23 @@ public static class MenuPictures
             _previous = null;
         }
 
-        draw.AddRectFilled(min, max, Rgba.Black, Frame.PanelRound);
+        draw.AddRectFilled(min, max, Rgba.Black.WithAlpha(opacity));
         if (_previous is not null)
-            Picture(draw, _previous, min, max, 1f, now);
+            Picture(draw, _previous, min, max, opacity, now);
         if (_current is not null)
-            Picture(draw, _current, min, max, (float)Math.Clamp((now - _current.Since) / Fade, 0.0, 1.0), now);
-        Frame.Panel(draw, min, max);
+            Picture(draw, _current, min, max, (float)Math.Clamp((now - _current.Since) / Fade, 0.0, 1.0) * opacity, now);
     }
 
     private static void Picture(ImDrawListPtr draw, Shown shown, float2 min, float2 max, float alpha, double now)
     {
         var box = (max.X - min.X) / MathF.Max(1f, max.Y - min.Y);
         var size = shown.Aspect > box ? new float2(box / shown.Aspect, 1f) : new float2(1f, shown.Aspect / box);
-        var t = (float)Math.Clamp((now - shown.Since) / (Hold + Fade * 2.0), 0.0, 1.0);
+        // (With reduced motion, held still where it'd be halfway: a little closer, in the middle.)
+        var t = Tween.ReduceMotion ? 0.5f : (float)Math.Clamp((now - shown.Since) / (Hold + Fade * 2.0), 0.0, 1.0);
         size /= 1f + Zoom * t;
         var room = new float2(1f - size.X, 1f - size.Y);
         var at = new float2(room.X * (0.5f + 0.5f * shown.Drift.X * (2f * t - 1f)), room.Y * (0.5f + 0.5f * shown.Drift.Y * (2f * t - 1f)));
-        draw.AddImageRounded(shown.Ref, min, max, at, at + size, Rgba.White.WithAlpha(alpha), Frame.PanelRound);
+        draw.AddImage(shown.Ref, min, max, at, at + size, Rgba.White.WithAlpha(alpha));
     }
 
     private static void Free(Shown? shown)

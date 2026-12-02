@@ -3,8 +3,8 @@ using static RailWerkz.UI.Style;
 
 namespace RailWerkz.UI;
 
-/// A list in a panel (Frame.Panel): a header row naming its columns, then its rows, every other one a shade lighter, a bright bar
-/// across the one picked. Picked with a click or the arrows (when it has the keys), scrolled with the wheel or by following the pick;
+/// A list in a panel (Frame.Panel): a heading row naming its columns, then its rows, the accent bar across the one picked (Frame.Lit), a
+/// faint wash across the one under the pointer. Picked with a click or the arrows (when it has the keys), scrolled with the wheel or by following the pick;
 /// a double click or Enter opens the row picked (Opened).
 public sealed class Table(params (string Name, float Share)[] columns)
 {
@@ -15,6 +15,7 @@ public sealed class Table(params (string Name, float Share)[] columns)
     public bool Opened { get; private set; }
 
     private float _scroll;
+    private float? _grab;
     private int _shownPick = -1;
 
     private static float RowHeight => S(30f);
@@ -44,8 +45,8 @@ public sealed class Table(params (string Name, float Share)[] columns)
         var shares = columns.Sum(c => c.Share);
         var total = rows.Count * RowHeight;
 
-        // (The header, its columns' names in their middles.)
-        var headerBottom = Frame.Header(draw, new float2(left, top), new float2(right, bottom), "");
+        // (The heading row, its columns' names, dim, at their lefts.)
+        var headerBottom = top + Frame.HeaderHeight;
         var view = bottom - headerBottom;
         var overflow = MathF.Max(0f, total - view);
         var listRight = overflow > 0f ? right - S(14f) : right;
@@ -53,11 +54,8 @@ public sealed class Table(params (string Name, float Share)[] columns)
         for (var c = 0; c < columns.Length; c++)
         {
             var w = (listRight - left) * columns[c].Share / shares;
-            var text = Canvas.TextSize(Regular, Frame.SmallSize + S(1f), columns[c].Name);
-            Canvas.Text(draw, Regular, Frame.SmallSize + S(1f), new float2(x + (w - text.X) * 0.5f, top + (headerBottom - top - text.Y) * 0.5f), Rgba.Hex(0xB4BAC4),
-                columns[c].Name);
-            if (c > 0)
-                draw.AddLine(new float2(x, top), new float2(x, MathF.Min(headerBottom + total, bottom)), Rgba.Hex(0x0A0B0D), S(2f));
+            var text = Frame.CapsSize(Frame.SmallSize, columns[c].Name);
+            Frame.Caps(draw, Frame.SmallSize, new float2(x + S(14f), top + (headerBottom - top - text.Y) * 0.5f), Frame.Dim, columns[c].Name);
             x += w;
         }
 
@@ -76,8 +74,10 @@ public sealed class Table(params (string Name, float Share)[] columns)
             var rowMax = new float2(listRight, rowMin.Y + RowHeight);
             var picked = k == Picked;
             var hovered = Frame.Over(rowMin, rowMax) && rowMin.Y < bottom;
-            draw.AddRectFilled(rowMin, rowMax, picked ? Frame.Pick : hovered ? Rgba.Hex(0x34373D) : k % 2 == 0 ? Rgba.Hex(0x1C1D20) : Rgba.Hex(0x232427));
-            draw.AddLine(new float2(rowMin.X, rowMax.Y - 0.5f), new float2(rowMax.X, rowMax.Y - 0.5f), Rgba.Hex(0x0A0B0D), 1f);
+            if (picked)
+                Frame.Lit(draw, rowMin, rowMax);
+            else if (hovered)
+                Frame.Hovered(draw, rowMin, rowMax);
             if (hovered && Keyboard.Clicked())
             {
                 Pick(k);
@@ -89,9 +89,9 @@ public sealed class Table(params (string Name, float Share)[] columns)
             for (var c = 0; c < columns.Length && c < rows[k].Length; c++)
             {
                 var w = (listRight - left) * columns[c].Share / shares;
-                var text = Canvas.TextSize(Regular, Frame.TextSize, rows[k][c]);
+                var text = Frame.CapsSize(Frame.TextSize, rows[k][c]);
                 draw.PushClipRect(new float2(x, rowMin.Y), new float2(x + w - S(4f), rowMax.Y), true);
-                Canvas.Text(draw, Regular, Frame.TextSize, new float2(x + S(6f), rowMin.Y + (RowHeight - text.Y) * 0.5f), Style.Text, rows[k][c]);
+                Frame.Caps(draw, Frame.TextSize, new float2(x + S(14f), rowMin.Y + (RowHeight - text.Y) * 0.5f), picked ? Rgba.White : Frame.Words, rows[k][c]);
                 draw.PopClipRect();
                 x += w;
             }
@@ -99,14 +99,8 @@ public sealed class Table(params (string Name, float Share)[] columns)
 
         draw.PopClipRect();
 
-        // (How far down it's scrolled: a bar down its right.)
-        if (overflow > 0f)
-        {
-            var thumb = MathF.Max(S(30f), view * view / total);
-            var at = headerBottom + (view - thumb) * (_scroll / overflow);
-            draw.AddRect(new float2(right - S(10f), headerBottom), new float2(right, bottom), Frame.PanelLine, S(5f), ImDrawFlags.None, 1f);
-            draw.AddRectFilled(new float2(right - S(9f), at + 1f), new float2(right - 1f, at + thumb - 1f), Rgba.Hex(0x6A6F77), S(4f));
-        }
+        // (How far down it's scrolled: a bar down its right, dragged to scroll.)
+        Frame.ScrollBar(draw, new float2(right - S(6f), headerBottom), new float2(right, bottom), ref _scroll, total, view, ref _grab);
     }
 
     private void Pick(int row)

@@ -29,6 +29,7 @@ public sealed class TrainScreen(string launch, Func<SavedTrain?, GameScreen> gam
     /// Back from a game: trains saved in it listed, the one picked kept.
     public override void Resume()
     {
+        base.Resume();
         var picked = Picked?.Name;
         _trains = TrainFiles.All();
         _list.Picked = picked is null ? 0 : _trains.FindIndex(t => t.Name == picked) + 1;
@@ -38,9 +39,10 @@ public sealed class TrainScreen(string launch, Func<SavedTrain?, GameScreen> gam
     /// The train picked (none: None).
     private SavedTrain? Picked => _list.Picked > 0 && _list.Picked <= _trains.Count ? _trains[_list.Picked - 1] : null;
 
+    protected override string Title => "Train";
     protected override string BackLabel => "Route";
     protected override string Primary => launch;
-    protected override void OnPrimary() => Leave(game(Picked));
+    protected override void OnPrimary() => App.Game.Instance.Push(game(Picked));
 
     protected override void DrawPage(ImDrawListPtr draw, float2 min, float2 max)
     {
@@ -76,13 +78,13 @@ public sealed class TrainScreen(string launch, Func<SavedTrain?, GameScreen> gam
         var right = max.X - S(18f);
         var y = min.Y + S(16f);
         draw.PushClipRect(min, max, true);
-        Canvas.Text(draw, Regular, S(24f), new float2(x, y), Text, train.Name);
+        Frame.Caps(draw, S(24f), new float2(x, y), Rgba.White, train.Name);
         y += S(44f);
 
         void Line(string name, string value)
         {
-            Canvas.Text(draw, Regular, Frame.TextSize, new float2(x, y), TextDim, name);
-            Canvas.Text(draw, Regular, Frame.TextSize, new float2(right, y), Text, value, Align.Right);
+            Frame.Caps(draw, Frame.TextSize, new float2(x, y), Frame.Dim, name);
+            Frame.Caps(draw, Frame.TextSize, new float2(right, y), Frame.Words, value, Align.Right);
             y += S(30f);
         }
 
@@ -95,14 +97,12 @@ public sealed class TrainScreen(string launch, Func<SavedTrain?, GameScreen> gam
 
         if (engines.Length > 0)
         {
-            y += S(10f);
-            draw.AddLine(new float2(x, y), new float2(right, y), Frame.PanelLine.Fade(0.5f), 1f);
-            y += S(14f);
+            y += S(24f);
             foreach (var engine in engines)
             {
                 var number = engine.RoadNumber.Length > 0 ? engine.RoadNumber : engine.Livery.Number;
-                Canvas.Text(draw, Regular, Frame.TextSize, new float2(x, y), Text, $"{engine.Livery.Name} {number}");
-                Canvas.Text(draw, Regular, Frame.TextSize, new float2(right, y), TextDim, engine.Def.Name, Align.Right);
+                Frame.Caps(draw, Frame.TextSize, new float2(x, y), Frame.Words, $"{engine.Livery.Name} {number}");
+                Frame.Caps(draw, Frame.TextSize, new float2(right, y), Frame.Dim, engine.Def.Name, Align.Right);
                 y += S(30f);
             }
         }

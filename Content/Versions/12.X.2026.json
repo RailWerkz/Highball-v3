@@ -1,0 +1,84 @@
+{
+    "game": {
+        "branch": "main",
+        "build": "v3.1.433",
+        "releases": [
+            {
+                "build": "v3.0.426",
+                "patch": "426",
+                "date": "2026-12-01",
+                "author": "Wizxrd",
+                "changes": [
+                    "Changes report the tiles they touch; crossings, signals, objects and roads made again only round them"
+                ]
+            },
+            {
+                "build": "v3.0.427",
+                "patch": "427",
+                "date": "2026-12-01",
+                "author": "Wizxrd",
+                "changes": [
+                    "Per-car slack physics from v2, client-run trains in multiplayer, turning loco wheels, adjustable loco lights, FSR frame generation, profiler split"
+                ]
+            },
+            {
+                "build": "v3.0.428",
+                "patch": "428",
+                "date": "2026-12-01",
+                "author": "Wizxrd",
+                "changes": [
+                    "Loco systems (battery, breakers, engine start/stop, governor RPM, sand, wheel slip), MU and DP radio, Power window; old settings carry-over removed"
+                ]
+            },
+            {
+                "build": "v3.0.429",
+                "patch": "429",
+                "date": "2026-12-01",
+                "author": "Wizxrd",
+                "changes": [
+                    "Vehicle window, HUD redesign, dynamic road numbers"
+                ]
+            },
+            {
+                "build": "v3.0.430",
+                "patch": "430",
+                "date": "2026-12-01",
+                "author": "Wizxrd",
+                "changes": [
+                    "Retro main menu, saved trains and the Consist Creator"
+                ]
+            },
+            {
+                "build": "v3.0.431",
+                "patch": "431",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "Sliding HUD windows, Consist Creator as a card, F9/F10 swapped"
+                ]
+            },
+            {
+                "build": "v3.0.432",
+                "patch": "432",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "F2 slides without dimming; F1 speed unit below the figure, its type readied at load"
+                ]
+            },
+            {
+                "build": "v3.1.433",
+                "patch": "433",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "Menu pages in the dark see-through panel style of the F key cards, small capitals, the picked row on an accent bar",
+                    "Sliders with a thin track, accent fill and a square handle, dragged or clicked; arrows step the other values",
+                    "Headings over groups of settings rows, larger and grey",
+                    "Route and train pages under a page title, the menu pictures behind every page",
+                    "Reduce motion also stops the HUD slide-ins, the menu pictures' zoom and drift, and the loading bar's light"
+                ]
+            }
+        ]
+    }
+}

@@ -8,7 +8,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// Setting up a game, first step: the route (one of Content/Route's), in a list on the left, the pictures beside it; Select Train goes on
+/// Setting up a game, first step: the route (one of Content/Route's, by its name), in a list on the left; Select Train goes on
 /// to the train (TrainScreen), and from there into the game. Multiplayer: under the routes, hosting (others join this player's game, on
 /// its port) or joining (the host's address and port; the route's the host's, which this player must have too).
 public sealed class PlayScreen(bool multiplayer) : MenuScreen
@@ -32,6 +32,8 @@ public sealed class PlayScreen(bool multiplayer) : MenuScreen
 
     /// The port typed, if it's one.
     private int? Port => int.TryParse(_port, out var port) && port is > 0 and < 65536 ? port : null;
+
+    protected override string Title => multiplayer ? "Multiplayer" : "Singleplayer";
 
     protected override string Primary => "Select Train";
 
@@ -62,7 +64,6 @@ public sealed class PlayScreen(bool multiplayer) : MenuScreen
             OnPrimary();
         if (multiplayer)
             DrawConnection(draw, new float2(min.X, routesMax.Y + Gap), columnMax);
-        MenuPictures.Draw(draw, new float2(columnMax.X + Gap, min.Y), max);
     }
 
     /// Hosting or joining, the port, and (joining) the host's address.

@@ -3,41 +3,72 @@ using static RailWerkz.UI.Style;
 
 namespace RailWerkz.UI;
 
-/// The menus' pieces, after the old train sims' front ends: black, the page framed in a blue line, its parts in grey rounded panels
-/// inside it, solid buttons with a sheen on their top half, lists with a header row and a bright bar across the row picked, and text
-/// big enough to read from the couch. Drawn straight on a draw list; the buttons and fields read the mouse themselves.
+/// The menus' pieces, after the console front ends of the late 2000s in the game's own dark (the F keys' cards): everything on dark
+/// see-through panels with no edges and no lines inside them, small capitals, and a bar of the accent (fading toward the right) across
+/// what's picked or under the pointer. Drawn straight
+/// on a draw list; the buttons and fields read the mouse themselves.
 public static class Frame
 {
-    /// The page's frame, a panel's line, the bar across what's picked, the game's name, and what a page's main button says.
-    public static readonly Rgba Line = Rgba.Hex(0x3A55D6);
-    public static readonly Rgba PanelLine = Rgba.Hex(0x8C9199);
-    public static readonly Rgba Pick = Rgba.Hex(0x2F8FEA);
-    public static readonly Rgba TitleColour = Rgba.Hex(0x2BA6EE);
-    public static readonly Rgba Go = Rgba.Hex(0x62D96B);
+    /// The bar across what's picked (the accent), the words (the pages' names too), and the dimmer words of labels and headings: the
+    /// cards'.
+    public static Rgba Bar => Accent;
+    public static Rgba Words => Text;
+    public static Rgba Dim => TextDim;
 
-    /// A frame's and a panel's rounding, and the room kept inside them.
-    public static float Round => S(3f);
-    public static float PanelRound => S(14f);
-    public static float Pad => S(14f);
+    /// The menus' type, and its sizes: what's listed, and the smaller of headings and labels.
+    public static ImFontPtr Font => MonoBold;
+    public static float TextSize => S(19f);
+    public static float SmallSize => S(16f);
 
-    /// The menus' text: what's listed, and the smaller of headers and labels.
-    public static float TextSize => S(20f);
-    public static float SmallSize => S(17f);
+    /// Words in small capitals (as the menus write everything but what's typed).
+    public static void Caps(ImDrawListPtr draw, float size, float2 at, Rgba colour, string text, Align align = Align.Left) =>
+        Canvas.Text(draw, Font, size, at, colour, text.ToUpperInvariant(), align);
 
-    /// The page's frame (a blue line).
-    public static void Box(ImDrawListPtr draw, float2 min, float2 max) => draw.AddRect(min, max, Line, Round, ImDrawFlags.None, S(2f));
+    public static float2 CapsSize(float size, string text) => Canvas.TextSize(Font, size, text.ToUpperInvariant());
 
-    /// A part's panel (a grey rounded line).
-    public static void Panel(ImDrawListPtr draw, float2 min, float2 max) => draw.AddRect(min, max, PanelLine, PanelRound, ImDrawFlags.None, S(1.5f));
+    /// A part's panel: the cards' dark, see-through, no edge.
+    public static void Panel(ImDrawListPtr draw, float2 min, float2 max) => draw.AddRectFilled(min, max, Surface.WithAlpha(0.9f));
 
-    /// A panel's header row (its name in the middle, on grey), across the top of what's inside it; where what's under it starts.
+    /// The bar across what's picked (a row, a button): a wash of the accent, as the cards light what's on, fading toward the right.
+    public static void Lit(ImDrawListPtr draw, float2 min, float2 max) =>
+        draw.AddRectFilledMultiColor(min, max, Bar.WithAlpha(0.45f), Bar.WithAlpha(0.15f), Bar.WithAlpha(0.15f), Bar.WithAlpha(0.45f));
+
+    /// A faint wash across what's under the pointer, not picked.
+    public static void Hovered(ImDrawListPtr draw, float2 min, float2 max) => draw.AddRectFilled(min, max, Rgba.White.WithAlpha(0.06f));
+
+    /// A panel's heading (its name, dim, on the left), across the top of what's inside it; where what's under it starts.
     public static float Header(ImDrawListPtr draw, float2 min, float2 max, string name)
     {
-        var height = S(32f);
-        draw.AddRectFilled(min, new float2(max.X, min.Y + height), Rgba.Hex(0x3B3E44));
-        var text = Canvas.TextSize(Regular, SmallSize + S(1f), name);
-        Canvas.Text(draw, Regular, SmallSize + S(1f), new float2((min.X + max.X - text.X) * 0.5f, min.Y + (height - text.Y) * 0.5f), Rgba.Hex(0xB4BAC4), name);
-        return min.Y + height;
+        var text = CapsSize(SmallSize, name);
+        Caps(draw, SmallSize, new float2(min.X + S(6f), min.Y + (HeaderHeight - text.Y) * 0.5f), Dim, name);
+        return min.Y + HeaderHeight;
+    }
+
+    /// How tall a panel's heading is.
+    public static float HeaderHeight => S(32f);
+
+    /// A window over the whole screen so big, in front, with nothing of its own drawn (a cover: the exit card, the loading screen); with
+    /// inputs, it takes the focus and the pointer from the windows under it, without, they're let through. Ended with EndCover.
+    public static ImDrawListPtr BeginCover(ReadOnlySpan<byte> name, float2 size, bool inputs = true)
+    {
+        ImGui.SetNextWindowPos(new float2(0f, 0f));
+        ImGui.SetNextWindowSize(size);
+        if (inputs)
+            ImGui.SetNextWindowFocus();
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoNav |
+                    ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollWithMouse;
+        if (!inputs)
+            flags |= ImGuiWindowFlags.NoInputs;
+        ImGui.Begin(name, flags);
+        return ImGui.GetWindowDrawList();
+    }
+
+    public static void EndCover()
+    {
+        ImGui.End();
+        ImGui.PopStyleVar(2);
     }
 
     /// Whether the pointer's over a part (and nothing above the menus has it).
@@ -47,23 +78,55 @@ public static class Frame
         return !Keyboard.PointerBlocked && mouse.X >= min.X && mouse.X < max.X && mouse.Y >= min.Y && mouse.Y < max.Y;
     }
 
-    /// A button, true the frame it's clicked: lit (picked: a bar on its left, its label in the bar's blue), primary (what the page is for:
-    /// its label green), or out of use (dim, unclickable).
+    /// A scroll bar along a track (min to max, down a list's right): faint, its thumb as long as what's in view is of the whole and
+    /// brighter while it's under the pointer or held. The thumb dragged scrolls the list; the track clicked off the thumb puts the thumb's
+    /// middle there and holds it. scroll: how far down the list is (0 to total less view); grab: where on the thumb it's held while it
+    /// is, kept by the caller. Nothing drawn when it all fits.
+    public static void ScrollBar(ImDrawListPtr draw, float2 min, float2 max, ref float scroll, float total, float view, ref float? grab)
+    {
+        if (total <= view)
+        {
+            grab = null;
+            return;
+        }
+
+        var (track, overflow) = (max.Y - min.Y, total - view);
+        var thumb = MathF.Max(S(30f), track * view / total);
+        var travel = MathF.Max(track - thumb, 1f);
+        var at = min.Y + travel * Math.Clamp(scroll / overflow, 0f, 1f);
+        var mouse = ImGui.GetIO().MousePos.Y;
+        var hovered = Over(new float2(min.X - S(6f), min.Y), new float2(max.X + S(6f), max.Y));
+        if (hovered && Keyboard.Clicked())
+            grab = mouse >= at && mouse < at + thumb ? mouse - at : thumb * 0.5f;
+        if (grab is { } held)
+        {
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                scroll = Math.Clamp((mouse - held - min.Y) / travel, 0f, 1f) * overflow;
+                at = min.Y + travel * (scroll / overflow);
+            }
+            else
+                grab = null;
+        }
+
+        var round = (max.X - min.X) * 0.5f;
+        draw.AddRectFilled(min, max, Rgba.White.WithAlpha(0.06f), round);
+        draw.AddRectFilled(new float2(min.X, at), new float2(max.X, at + thumb), Rgba.White.WithAlpha(hovered || grab is not null ? 0.6f : 0.35f), round);
+        if (hovered)
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+    }
+
+    /// A button, true the frame it's clicked: on a panel, the accent bar across it while it's under the pointer or lit (picked);
+    /// primary (what the page is for) on the bar always; its words faint, and not to be clicked, when it's not enabled.
     public static bool Button(ImDrawListPtr draw, float2 min, float2 max, string label, bool lit = false, bool primary = false, bool enabled = true)
     {
         var hovered = enabled && Over(min, max);
-        var round = S(4f);
-        draw.AddRectFilled(min, max, hovered ? Rgba.Hex(0x34383F) : Rgba.Hex(0x24272C), round);
-        // (The sheen: the top half lighter, fading down.)
-        var middle = new float2(max.X - round, (min.Y + max.Y) * 0.5f);
-        draw.AddRectFilledMultiColor(new float2(min.X + round, min.Y + 1f), middle, new Rgba(1f, 1f, 1f, 0.16f), new Rgba(1f, 1f, 1f, 0.16f),
-            new Rgba(1f, 1f, 1f, 0.03f), new Rgba(1f, 1f, 1f, 0.03f));
-        draw.AddRect(min, max, hovered ? PanelLine : Rgba.Hex(0x5A5F67), round, ImDrawFlags.None, 1f);
-        if (lit)
-            draw.AddRectFilled(new float2(min.X + S(8f), min.Y + S(6f)), new float2(min.X + S(11f), max.Y - S(6f)), Pick);
-        var text = Canvas.TextSize(Regular, TextSize, label);
-        var colour = !enabled ? TextFaint : primary ? Go : lit ? Rgba.Hex(0x58B4FF) : Style.Text;
-        Canvas.Text(draw, Regular, TextSize, new float2((min.X + max.X - text.X) * 0.5f, (min.Y + max.Y - text.Y) * 0.5f), colour, label);
+        Panel(draw, min, max);
+        if (enabled && (hovered || lit || primary))
+            Lit(draw, min, max);
+        var text = CapsSize(TextSize, label);
+        var colour = !enabled ? TextFaint : hovered || lit || primary ? Rgba.White : Words;
+        Caps(draw, TextSize, new float2((min.X + max.X - text.X) * 0.5f, (min.Y + max.Y - text.Y) * 0.5f), colour, label);
         if (hovered)
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
         if (!hovered || !Keyboard.Clicked())
@@ -73,7 +136,7 @@ public static class Frame
     }
 
     /// A line of text that's typed into while it's picked (clicked; another click elsewhere lets it go), its text kept by whoever draws
-    /// it; true while it's picked. allow: the characters it takes.
+    /// it; true while it's picked (a line of the accent along its foot). allow: the characters it takes.
     public static bool Field(ImDrawListPtr draw, float2 min, float2 max, ref string text, ref bool picked, int longest, Func<char, bool>? allow = null)
     {
         var hovered = Over(min, max);
@@ -81,15 +144,16 @@ public static class Frame
             picked = hovered;
         if (picked)
             Keyboard.Edit(ref text, longest, allow);
-        draw.AddRectFilled(min, max, Rgba.Hex(0x101114), S(4f));
-        draw.AddRect(min, max, picked ? Pick : hovered ? PanelLine : Rgba.Hex(0x5A5F67), S(4f), ImDrawFlags.None, 1f);
-        var shown = Canvas.TextSize(Regular, TextSize, text);
+        draw.AddRectFilled(min, max, Rgba.Black.WithAlpha(hovered || picked ? 0.55f : 0.4f));
+        if (picked)
+            draw.AddRectFilled(new float2(min.X, max.Y - S(2f)), max, Bar);
+        var shown = Canvas.TextSize(Font, TextSize, text);
         var at = new float2(min.X + S(10f), (min.Y + max.Y - shown.Y) * 0.5f);
         draw.PushClipRect(min, max, true);
-        Canvas.Text(draw, Regular, TextSize, at, Style.Text, text);
+        Canvas.Text(draw, Font, TextSize, at, Rgba.White, text);
         // (A caret, blinking, while it's typed in.)
         if (picked && (int)(ImGui.GetTime() * 2.0) % 2 == 0)
-            draw.AddRectFilled(new float2(at.X + shown.X + S(2f), at.Y), new float2(at.X + shown.X + S(4f), at.Y + shown.Y), Pick);
+            draw.AddRectFilled(new float2(at.X + shown.X + S(2f), at.Y), new float2(at.X + shown.X + S(4f), at.Y + shown.Y), Bar);
         draw.PopClipRect();
         if (hovered)
             ImGui.SetMouseCursor(ImGuiMouseCursor.TextInput);
@@ -100,8 +164,8 @@ public static class Frame
     public static bool LabelledField(ImDrawListPtr draw, float2 min, float2 max, float labelWidth, string label, ref string text, ref bool picked, int longest,
         Func<char, bool>? allow = null)
     {
-        var shown = Canvas.TextSize(Regular, SmallSize, label);
-        Canvas.Text(draw, Regular, SmallSize, new float2(min.X, (min.Y + max.Y - shown.Y) * 0.5f), TextDim, label);
+        var shown = CapsSize(SmallSize, label);
+        Caps(draw, SmallSize, new float2(min.X, (min.Y + max.Y - shown.Y) * 0.5f), Dim, label);
         return Field(draw, new float2(min.X + labelWidth, min.Y), max, ref text, ref picked, longest, allow);
     }
 }
