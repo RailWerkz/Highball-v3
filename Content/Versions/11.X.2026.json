@@ -1,0 +1,3833 @@
+{
+    "game": {
+        "branch": "main",
+        "build": "v3.0.425",
+        "releases": [
+            {
+                "build": "v1.0.1",
+                "patch": "1",
+                "date": "2026-11-02",
+                "author": "RailWerkz",
+                "changes": [
+                    "Initial commit"
+                ]
+            },
+            {
+                "build": "v1.0.2",
+                "patch": "2",
+                "date": "2026-11-04",
+                "author": "RailWerkz",
+                "changes": [
+                    "Track generation: fit ways to real track, audit it, fix yard spacing"
+                ]
+            },
+            {
+                "build": "v1.0.3",
+                "patch": "3",
+                "date": "2026-11-04",
+                "author": "RailWerkz",
+                "changes": [
+                    "Show mapped track as ground marks, add map and satellite backgrounds"
+                ]
+            },
+            {
+                "build": "v1.0.4",
+                "patch": "4",
+                "date": "2026-11-04",
+                "author": "RailWerkz",
+                "changes": [
+                    "Use USGS heights, lay marks on the real ground, remove shader seam"
+                ]
+            },
+            {
+                "build": "v1.0.5",
+                "patch": "5",
+                "date": "2026-11-04",
+                "author": "RailWerkz",
+                "changes": [
+                    "Clean up the repo: ignore generated files, drop old routes and unused textures"
+                ]
+            },
+            {
+                "build": "v1.0.6",
+                "patch": "6",
+                "date": "2026-11-04",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add the SD40, update the GP40-2 and the routes"
+                ]
+            },
+            {
+                "build": "v1.0.7",
+                "patch": "7",
+                "date": "2026-11-04",
+                "author": "RailWerkz",
+                "changes": [
+                    "Rebuild the editor UI, add premade track to Objects, lighten roads"
+                ]
+            },
+            {
+                "build": "v1.0.8",
+                "patch": "8",
+                "date": "2026-11-04",
+                "author": "RailWerkz",
+                "changes": [
+                    "Keep the ground under roads from rising through them"
+                ]
+            },
+            {
+                "build": "v1.0.9",
+                "patch": "9",
+                "date": "2026-11-04",
+                "author": "RailWerkz",
+                "changes": [
+                    "Make the views tabs, open debug windows everywhere, show background work"
+                ]
+            },
+            {
+                "build": "v1.0.10",
+                "patch": "10",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Pick lidar or standard heights per tile, simplify Planner selection, fix texture cut-off"
+                ]
+            },
+            {
+                "build": "v1.0.11",
+                "patch": "11",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Lay parallel tracks on open ground without a track to start from"
+                ]
+            },
+            {
+                "build": "v1.0.12",
+                "patch": "12",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Improve steep terrain and ground under bridges, rename Background Work to Threading"
+                ]
+            },
+            {
+                "build": "v1.0.13",
+                "patch": "13",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Halve the distance terrain keeps full detail"
+                ]
+            },
+            {
+                "build": "v1.0.14",
+                "patch": "14",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add PBR lighting, sun shadows and a lighting test scene"
+                ]
+            },
+            {
+                "build": "v1.0.15",
+                "patch": "15",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add a Lighting menu, time of day and a scattered procedural sky"
+                ]
+            },
+            {
+                "build": "v1.0.16",
+                "patch": "16",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add volumetric clouds to the procedural sky"
+                ]
+            },
+            {
+                "build": "v1.0.17",
+                "patch": "17",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add the real moon, stars and scattering haze, and reshape the clouds"
+                ]
+            },
+            {
+                "build": "v1.0.18",
+                "patch": "18",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add cloud types, and draw clouds after the world so they hold from anywhere"
+                ]
+            },
+            {
+                "build": "v1.0.19",
+                "patch": "19",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add grass, scrub, rocks and trees, and more ground types"
+                ]
+            },
+            {
+                "build": "v1.0.20",
+                "patch": "20",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Calm the plants' wind into slow gusts that cross the ground"
+                ]
+            },
+            {
+                "build": "v1.0.21",
+                "patch": "21",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Put track and roads on PBR with shadows, and give the SD40 its materials"
+                ]
+            },
+            {
+                "build": "v1.0.22",
+                "patch": "22",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add ambient occlusion and mountain shadows at any distance"
+                ]
+            },
+            {
+                "build": "v1.0.23",
+                "patch": "23",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Finish the picture: temporal AA, bloom, measured exposure, god rays, grading"
+                ]
+            },
+            {
+                "build": "v1.0.24",
+                "patch": "24",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add local lights through a clustered grid, and weather"
+                ]
+            },
+            {
+                "build": "v1.0.25",
+                "patch": "25",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Give clouds uneven tops and bases, and soften cirrus into tufts"
+                ]
+            },
+            {
+                "build": "v1.0.26",
+                "patch": "26",
+                "date": "2026-11-05",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stop far ground flashing, and keep mouse-look held until the button's let go"
+                ]
+            },
+            {
+                "build": "v1.0.27",
+                "patch": "27",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Survive an out-of-date swapchain, and keep the real error when the GPU is lost"
+                ]
+            },
+            {
+                "build": "v1.0.28",
+                "patch": "28",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Rename Options to Settings, move lighting and graphics into it, and open it from the builder"
+                ]
+            },
+            {
+                "build": "v1.0.29",
+                "patch": "29",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Make Quality, View distance and Field of view take effect"
+                ]
+            },
+            {
+                "build": "v1.0.30",
+                "patch": "30",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Call the weather's \"How hard\" row Weather strength"
+                ]
+            },
+            {
+                "build": "v1.0.31",
+                "patch": "31",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Keep plants and frame rate while editing terrain"
+                ]
+            },
+            {
+                "build": "v1.0.32",
+                "patch": "32",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stop freeing buffers the GPU's still uploading to"
+                ]
+            },
+            {
+                "build": "v1.0.33",
+                "patch": "33",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Let roads run on where they're only split by a tag"
+                ]
+            },
+            {
+                "build": "v1.0.34",
+                "patch": "34",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add a Roads tool, place and remove bridges from Objects, and give bridges more shape"
+                ]
+            },
+            {
+                "build": "v1.0.35",
+                "patch": "35",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Put PBR materials on the track, with settings for track and terrain texture quality"
+                ]
+            },
+            {
+                "build": "v1.0.36",
+                "patch": "36",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Make rail sides Metal054C, keeping Metal021 on top and Metal024 on painted parts"
+                ]
+            },
+            {
+                "build": "v1.0.37",
+                "patch": "37",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Make rail sides the tie plates' metal, Metal025"
+                ]
+            },
+            {
+                "build": "v1.0.38",
+                "patch": "38",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Give the ballast real depth, and put Ground079S on the dirt"
+                ]
+            },
+            {
+                "build": "v1.0.39",
+                "patch": "39",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Heap the ballast in a curve into the ground, in rock all the way"
+                ]
+            },
+            {
+                "build": "v1.0.40",
+                "patch": "40",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stop loose stone on the ground casting shadows"
+                ]
+            },
+            {
+                "build": "v1.0.41",
+                "patch": "41",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add track beds with their own height, and fade ballast softly into the ground"
+                ]
+            },
+            {
+                "build": "v1.0.42",
+                "patch": "42",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Fix the rock's normal map and the dark band along its faded edge"
+                ]
+            },
+            {
+                "build": "v1.0.43",
+                "patch": "43",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Fade ballast into the ground without a depth of its own, and slope it off gently"
+                ]
+            },
+            {
+                "build": "v1.0.44",
+                "patch": "44",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Let the ground come up between the stones where ballast fades out"
+                ]
+            },
+            {
+                "build": "v1.0.45",
+                "patch": "45",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Time each part of the frame on the GPU, and trim what cost most"
+                ]
+            },
+            {
+                "build": "v1.0.46",
+                "patch": "46",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add utility and light poles to Objects, placed singly or in runs"
+                ]
+            },
+            {
+                "build": "v1.0.47",
+                "patch": "47",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add the track's PBR texture zips"
+                ]
+            },
+            {
+                "build": "v1.0.48",
+                "patch": "48",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Save the Barstow route's latest track edits and painted cover"
+                ]
+            },
+            {
+                "build": "v1.0.49",
+                "patch": "49",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add the Plymouth Yard route"
+                ]
+            },
+            {
+                "build": "v1.0.50",
+                "patch": "50",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Give bridges steel girders, railings and proper abutments"
+                ]
+            },
+            {
+                "build": "v1.0.51",
+                "patch": "51",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Keep wing walls off the ballast, close bridge ends, and make bridges easier to place"
+                ]
+            },
+            {
+                "build": "v1.0.52",
+                "patch": "52",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Let bridges cross gaps past a track's end, ignore guides, and show where track can attach"
+                ]
+            },
+            {
+                "build": "v1.0.53",
+                "patch": "53",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add a key to sample the height Flatten works to"
+                ]
+            },
+            {
+                "build": "v1.0.54",
+                "patch": "54",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Make the wheel zoom in the 3D Editor, and Shift+wheel change speed"
+                ]
+            },
+            {
+                "build": "v1.0.55",
+                "patch": "55",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Revert \"Make the wheel zoom in the 3D Editor, and Shift+wheel change speed\""
+                ]
+            },
+            {
+                "build": "v1.0.56",
+                "patch": "56",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Make the wheel a lens zoom in the 3D Editor, and Shift+wheel change speed"
+                ]
+            },
+            {
+                "build": "v1.0.57",
+                "patch": "57",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Take a mapped track's ground mark away where track's been laid along it"
+                ]
+            },
+            {
+                "build": "v1.0.58",
+                "patch": "58",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Settle ambient occlusion while the camera's still, so it stops crawling"
+                ]
+            },
+            {
+                "build": "v1.0.59",
+                "patch": "59",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Remove the hard shadow line where ballast meets its fade"
+                ]
+            },
+            {
+                "build": "v1.0.60",
+                "patch": "60",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Swap the 3D Editor's wheel back to speed, with Shift+wheel for the lens zoom"
+                ]
+            },
+            {
+                "build": "v1.0.61",
+                "patch": "61",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Carry the bank up to bridge abutments, with the rock wrapped round them"
+                ]
+            },
+            {
+                "build": "v1.0.62",
+                "patch": "62",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Round a bed's end off with its own section, at bridges and where track stops"
+                ]
+            },
+            {
+                "build": "v1.0.63",
+                "patch": "63",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Read the track's textures from their new folders, and remove Textures/Track"
+                ]
+            },
+            {
+                "build": "v1.0.64",
+                "patch": "64",
+                "date": "2026-11-06",
+                "author": "RailWerkz",
+                "changes": [
+                    "Give bridge ends retaining walls, and stop the bed's rock behind them"
+                ]
+            },
+            {
+                "build": "v1.0.65",
+                "patch": "65",
+                "date": "2026-11-07",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stop Lay Yard crashing when the pointer's still on the point it clicked"
+                ]
+            },
+            {
+                "build": "v1.0.66",
+                "patch": "66",
+                "date": "2026-11-07",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge grade crossings into their roads, level them, and spread road forks"
+                ]
+            },
+            {
+                "build": "v1.0.67",
+                "patch": "67",
+                "date": "2026-11-07",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add Split to the Edit tool, to unjoin track at a point"
+                ]
+            },
+            {
+                "build": "v1.0.68",
+                "patch": "68",
+                "date": "2026-11-07",
+                "author": "RailWerkz",
+                "changes": [
+                    "Build route tiles in parallel, within limits on what each service is asked"
+                ]
+            },
+            {
+                "build": "v1.0.69",
+                "patch": "69",
+                "date": "2026-11-07",
+                "author": "RailWerkz",
+                "changes": [
+                    "Zoom the 3D lens with Left Alt+wheel instead of Left Shift+wheel"
+                ]
+            },
+            {
+                "build": "v1.0.70",
+                "patch": "70",
+                "date": "2026-11-07",
+                "author": "RailWerkz",
+                "changes": [
+                    "Draw Parallel track as with Pen, from a point, a track's end or anywhere"
+                ]
+            },
+            {
+                "build": "v1.0.71",
+                "patch": "71",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Leave terrain patches and track chunks outside the view out of the draw"
+                ]
+            },
+            {
+                "build": "v1.0.72",
+                "patch": "72",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Cast far vegetation shadows from solid stand-ins"
+                ]
+            },
+            {
+                "build": "v1.0.73",
+                "patch": "73",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Lay ground and track textures from the camera's place within a period, so they don't step far out"
+                ]
+            },
+            {
+                "build": "v1.0.74",
+                "patch": "74",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Let temporal anti-aliasing follow things that move on their own"
+                ]
+            },
+            {
+                "build": "v1.0.75",
+                "patch": "75",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Keep floating windows on the screen, between the menu bar and the footer"
+                ]
+            },
+            {
+                "build": "v1.0.76",
+                "patch": "76",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Select planner tiles by painting them, by rectangle, or along the track"
+                ]
+            },
+            {
+                "build": "v1.0.77",
+                "patch": "77",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Lift the ground to raised level crossings, and square the crossing decks' ends"
+                ]
+            },
+            {
+                "build": "v1.0.78",
+                "patch": "78",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Set the crossing gate's case and arm behind the crossarm and flashers, clear of them"
+                ]
+            },
+            {
+                "build": "v1.0.79",
+                "patch": "79",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add loose ties to Place, and a Pen for laying poles and ties along a path"
+                ]
+            },
+            {
+                "build": "v1.0.80",
+                "patch": "80",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Show the builder footer's heights as MSL and AGL, in capitals"
+                ]
+            },
+            {
+                "build": "v1.0.81",
+                "patch": "81",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Use the SD40's coupler on every engine and car"
+                ]
+            },
+            {
+                "build": "v1.0.82",
+                "patch": "82",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Remove the GP40-2"
+                ]
+            },
+            {
+                "build": "v1.0.83",
+                "patch": "83",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add trains: vehicles, consists, running them on the route, and the Consist Editor"
+                ]
+            },
+            {
+                "build": "v1.0.84",
+                "patch": "84",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add the GE ES44AC, from OUTPISTON's model"
+                ]
+            },
+            {
+                "build": "v1.0.85",
+                "patch": "85",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add OUTPISTON's P42DC, SD70M-2, Dash 8-40C, Dash 9-44CW, SD40-2 and SW1500"
+                ]
+            },
+            {
+                "build": "v1.0.86",
+                "patch": "86",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add a rolling stock builder for Blender, with a 50 ft boxcar and a 53 ft well car"
+                ]
+            },
+            {
+                "build": "v1.0.87",
+                "patch": "87",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stop tracking routes and audio in git"
+                ]
+            },
+            {
+                "build": "v1.0.88",
+                "patch": "88",
+                "date": "2026-11-08",
+                "author": "RailWerkz",
+                "changes": [
+                    "textures"
+                ]
+            },
+            {
+                "build": "v1.0.89",
+                "patch": "89",
+                "date": "2026-11-10",
+                "author": "RailWerkz",
+                "changes": [
+                    "Rework the Consist panel, add loco supplies and wheel slip, and track and rendering work"
+                ]
+            },
+            {
+                "build": "v1.0.90",
+                "patch": "90",
+                "date": "2026-11-10",
+                "author": "RailWerkz",
+                "changes": [
+                    "Rewrite the README around the tech: framework, renderer, lighting, train simulation, routes, track, audio"
+                ]
+            },
+            {
+                "build": "v1.0.91",
+                "patch": "91",
+                "date": "2026-11-10",
+                "author": "RailWerkz",
+                "changes": [
+                    "Open one world in the Route Builder and lay it out on UTM zones"
+                ]
+            },
+            {
+                "build": "v1.0.92",
+                "patch": "92",
+                "date": "2026-11-10",
+                "author": "RailWerkz",
+                "changes": [
+                    "Keep track IDs from coming back and link signals to their track"
+                ]
+            },
+            {
+                "build": "v1.0.93",
+                "patch": "93",
+                "date": "2026-11-10",
+                "author": "RailWerkz",
+                "changes": [
+                    "Paint built tiles into export regions in the Planner"
+                ]
+            },
+            {
+                "build": "v1.0.94",
+                "patch": "94",
+                "date": "2026-11-10",
+                "author": "RailWerkz",
+                "changes": [
+                    "Export the world as client packs and server track"
+                ]
+            },
+            {
+                "build": "v1.0.95",
+                "patch": "95",
+                "date": "2026-11-10",
+                "author": "RailWerkz",
+                "changes": [
+                    "Move the train simulation into RailWerkz.Sim, out of the UI"
+                ]
+            },
+            {
+                "build": "v1.0.96",
+                "patch": "96",
+                "date": "2026-11-10",
+                "author": "RailWerkz",
+                "changes": [
+                    "Drive installed packs from Single Player"
+                ]
+            },
+            {
+                "build": "v1.0.97",
+                "patch": "97",
+                "date": "2026-11-11",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add a world server and Host/Join for multiplayer"
+                ]
+            },
+            {
+                "build": "v1.0.98",
+                "patch": "98",
+                "date": "2026-11-11",
+                "author": "RailWerkz",
+                "changes": [
+                    "Add the driving screen for Single Player and multiplayer"
+                ]
+            },
+            {
+                "build": "v1.0.99",
+                "patch": "99",
+                "date": "2026-11-11",
+                "author": "RailWerkz",
+                "changes": [
+                    "Route editor: diamonds, smooth curves, cleaner roads and bridges"
+                ]
+            },
+            {
+                "build": "v1.0.100",
+                "patch": "100",
+                "date": "2026-11-12",
+                "author": "RailWerkz",
+                "changes": [
+                    "Roads and bridges: layers kept, no torn carriageways, joined bridge decks"
+                ]
+            },
+            {
+                "build": "v1.0.101",
+                "patch": "101",
+                "date": "2026-11-12",
+                "author": "RailWerkz",
+                "changes": [
+                    "Bridges: real abutments, paved slopes, shared decks, rail bridges"
+                ]
+            },
+            {
+                "build": "v1.0.102",
+                "patch": "102",
+                "date": "2026-11-12",
+                "author": "RailWerkz",
+                "changes": [
+                    "Exhaust smoke, heat haze, CSX ES44AC, audio editor"
+                ]
+            },
+            {
+                "build": "v1.0.103",
+                "patch": "103",
+                "date": "2026-11-12",
+                "author": "RailWerkz",
+                "changes": [
+                    "UI: outline from a welded shape, finer profiler sections"
+                ]
+            },
+            {
+                "build": "v1.0.104",
+                "patch": "104",
+                "date": "2026-11-12",
+                "author": "RailWerkz",
+                "changes": [
+                    "UI text: cut the over-descriptive hints"
+                ]
+            },
+            {
+                "build": "v1.0.105",
+                "patch": "105",
+                "date": "2026-11-12",
+                "author": "RailWerkz",
+                "changes": [
+                    "UI text: trim the newer screens' notes too"
+                ]
+            },
+            {
+                "build": "v1.0.106",
+                "patch": "106",
+                "date": "2026-11-12",
+                "author": "RailWerkz",
+                "changes": [
+                    "Renderer: models as culled instances"
+                ]
+            },
+            {
+                "build": "v1.0.107",
+                "patch": "107",
+                "date": "2026-11-12",
+                "author": "RailWerkz",
+                "changes": [
+                    "Profiler: per-section budgets"
+                ]
+            },
+            {
+                "build": "v1.0.108",
+                "patch": "108",
+                "date": "2026-11-12",
+                "author": "RailWerkz",
+                "changes": [
+                    "Renderer: vegetation as multi-draw indirect"
+                ]
+            },
+            {
+                "build": "v1.0.109",
+                "patch": "109",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Renderer: trim GPU time in terrain, shadows, exposure and sky"
+                ]
+            },
+            {
+                "build": "v1.0.110",
+                "patch": "110",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Renderer: GPU vehicle outline, plants and models before terrain"
+                ]
+            },
+            {
+                "build": "v1.0.111",
+                "patch": "111",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Renderer: vehicle LODs"
+                ]
+            },
+            {
+                "build": "v1.0.112",
+                "patch": "112",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Ignore generated vehicle LODs (Tools/Blender/lods.py makes them)"
+                ]
+            },
+            {
+                "build": "v1.0.113",
+                "patch": "113",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "README: how to make the vehicle LODs"
+                ]
+            },
+            {
+                "build": "v1.0.114",
+                "patch": "114",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Renderer: ground and track fades before plants and models again"
+                ]
+            },
+            {
+                "build": "v1.0.115",
+                "patch": "115",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "docs: core boundaries refactor plan"
+                ]
+            },
+            {
+                "build": "v1.0.116",
+                "patch": "116",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Editor: scripted dev operations in their own file"
+                ]
+            },
+            {
+                "build": "v1.0.117",
+                "patch": "117",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Editor: cameras out into EditorCamera and DriveCamera"
+                ]
+            },
+            {
+                "build": "v1.0.118",
+                "patch": "118",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Renderer: one input, FrameScene"
+                ]
+            },
+            {
+                "build": "v1.0.119",
+                "patch": "119",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "World: WorldDisplay, one renderer setup for every screen"
+                ]
+            },
+            {
+                "build": "v1.0.120",
+                "patch": "120",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Trains: TrainVisuals out of the Consist panel"
+                ]
+            },
+            {
+                "build": "v1.0.121",
+                "patch": "121",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Trains: shared model cache, standing draws and lamp lights"
+                ]
+            },
+            {
+                "build": "v1.0.122",
+                "patch": "122",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Gpu: deferred releases that defer more no longer crash shutdown"
+                ]
+            },
+            {
+                "build": "v1.0.123",
+                "patch": "123",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Trains: TrainAudio out of the Consist panel"
+                ]
+            },
+            {
+                "build": "v1.0.124",
+                "patch": "124",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "World: RouteWorld, the route as it's loaded"
+                ]
+            },
+            {
+                "build": "v1.0.125",
+                "patch": "125",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "World: the railway and its stepping in RouteWorld"
+                ]
+            },
+            {
+                "build": "v1.0.126",
+                "patch": "126",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Trains: TrainSession, the trains on a route for any view"
+                ]
+            },
+            {
+                "build": "v1.0.127",
+                "patch": "127",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Screens: driving off the editor"
+                ]
+            },
+            {
+                "build": "v1.0.128",
+                "patch": "128",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Builder: the grade overlay in its own class, 1.1 ms to 0.14 ms"
+                ]
+            },
+            {
+                "build": "v1.0.129",
+                "patch": "129",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "World: no ImGui"
+                ]
+            },
+            {
+                "build": "v1.0.130",
+                "patch": "130",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Builder: IEditorTool and ToolContext; the terrain brush first"
+                ]
+            },
+            {
+                "build": "v1.0.131",
+                "patch": "131",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Builder: the Track Circuits tool as an IEditorTool"
+                ]
+            },
+            {
+                "build": "v1.0.132",
+                "patch": "132",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Builder: Shape Track and Roads as IEditorTools"
+                ]
+            },
+            {
+                "build": "v1.0.133",
+                "patch": "133",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Builder: the Switches tool as an IEditorTool"
+                ]
+            },
+            {
+                "build": "v1.0.134",
+                "patch": "134",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Builder: Lay Yard and Parallel as IEditorTools"
+                ]
+            },
+            {
+                "build": "v1.0.135",
+                "patch": "135",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Builder: Edit Track and Pen as IEditorTools"
+                ]
+            },
+            {
+                "build": "v1.0.136",
+                "patch": "136",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Builder: the Objects tool as an IEditorTool"
+                ]
+            },
+            {
+                "build": "v1.0.137",
+                "patch": "137",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Trains: trucks swivel with the track; past 10 degrees the cut derails"
+                ]
+            },
+            {
+                "build": "v1.0.138",
+                "patch": "138",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Trains: a truck faces along its wheelbase, not the heading at one point"
+                ]
+            },
+            {
+                "build": "v1.0.139",
+                "patch": "139",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Sim: traction loads up and unloads, not at once"
+                ]
+            },
+            {
+                "build": "v1.0.140",
+                "patch": "140",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "ES44AC: starting tractive effort 183,000 lbf (814 kN), as GE rates it"
+                ]
+            },
+            {
+                "build": "v1.0.141",
+                "patch": "141",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "World: track edits 31 s to 10 s, opening the route 33 s to 12 s"
+                ]
+            },
+            {
+                "build": "v1.0.142",
+                "patch": "142",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "World: laying track no longer lags the editor, or rebuilds the route"
+                ]
+            },
+            {
+                "build": "v1.0.143",
+                "patch": "143",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Builder: Lay (Follow) no longer stalls following the pointer"
+                ]
+            },
+            {
+                "build": "v1.0.144",
+                "patch": "144",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "World: lifting bridges looks only at what's near each"
+                ]
+            },
+            {
+                "build": "v1.0.145",
+                "patch": "145",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Rebuild only what a track edit can reach"
+                ]
+            },
+            {
+                "build": "v1.0.146",
+                "patch": "146",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "World: crossing masts stand clear of skewed tracks, square to the road"
+                ]
+            },
+            {
+                "build": "v1.0.147",
+                "patch": "147",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: approach and island circuits work the flashers"
+                ]
+            },
+            {
+                "build": "v1.0.148",
+                "patch": "148",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: gate arms swing down, bells ring"
+                ]
+            },
+            {
+                "build": "v1.0.149",
+                "patch": "149",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: wider island, flashers and bell on until the arms are up"
+                ]
+            },
+            {
+                "build": "v1.0.150",
+                "patch": "150",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Lay along a mapped track as its class"
+                ]
+            },
+            {
+                "build": "v1.0.151",
+                "patch": "151",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: roads run straight onto the deck's ramps"
+                ]
+            },
+            {
+                "build": "v1.0.152",
+                "patch": "152",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: skewed corners filled, shoulders down to the ground"
+                ]
+            },
+            {
+                "build": "v1.0.153",
+                "patch": "153",
+                "date": "2026-11-13",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: each side of the road one level pad out to the panels"
+                ]
+            },
+            {
+                "build": "v1.0.154",
+                "patch": "154",
+                "date": "2026-11-14",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: one rounded rock mound instead of corner pads"
+                ]
+            },
+            {
+                "build": "v1.0.155",
+                "patch": "155",
+                "date": "2026-11-14",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: roads join the deck's ramps seamlessly"
+                ]
+            },
+            {
+                "build": "v1.0.156",
+                "patch": "156",
+                "date": "2026-11-14",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: one mesh, with a matching hole in the terrain"
+                ]
+            },
+            {
+                "build": "v1.0.157",
+                "patch": "157",
+                "date": "2026-11-14",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: no walls or sky gaps round the crossing"
+                ]
+            },
+            {
+                "build": "v1.0.158",
+                "patch": "158",
+                "date": "2026-11-14",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: baked into the terrain, no hole"
+                ]
+            },
+            {
+                "build": "v1.0.159",
+                "patch": "159",
+                "date": "2026-11-15",
+                "author": "RailWerkz",
+                "changes": [
+                    "Track tools: Join, guide smoothing, kink checks; and work in progress"
+                ]
+            },
+            {
+                "build": "v1.0.160",
+                "patch": "160",
+                "date": "2026-11-17",
+                "author": "RailWerkz",
+                "changes": [
+                    "Track tools, diamonds, crossovers, bridges and new stock"
+                ]
+            },
+            {
+                "build": "v1.0.161",
+                "patch": "161",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Renderer: cap MSAA at 2x under TAA, shadow LOD by cascade texel, cached far cascades"
+                ]
+            },
+            {
+                "build": "v1.0.162",
+                "patch": "162",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Plants: alpha-tested depth prepass, then shaded once a pixel with an equal depth test"
+                ]
+            },
+            {
+                "build": "v1.0.163",
+                "patch": "163",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Terrain: broad patterns read from a baked tiling fbm texture; detail reads fade out where they're sub-mip"
+                ]
+            },
+            {
+                "build": "v1.0.164",
+                "patch": "164",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Temporal upscaling: the world drawn at Render resolution (default 75%), TAA builds the full-size picture"
+                ]
+            },
+            {
+                "build": "v1.0.165",
+                "patch": "165",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Shadows: casters reach as far as their top down to the cascade's measured lowest ground"
+                ]
+            },
+            {
+                "build": "v1.0.166",
+                "patch": "166",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Motion vectors only for stock that actually moved; terrain canopy noise baked too"
+                ]
+            },
+            {
+                "build": "v1.0.167",
+                "patch": "167",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Performance plan: measured results so far, shadows phase, what already exists for packs and multiplayer"
+                ]
+            },
+            {
+                "build": "v1.0.168",
+                "patch": "168",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Packs v2: tile residuals as byte planes, Brotli quality 9, tiles encoded in parallel"
+                ]
+            },
+            {
+                "build": "v1.0.169",
+                "patch": "169",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Textures: mip bias of log2(Render resolution) under temporal upscaling, so their detail matches native"
+                ]
+            },
+            {
+                "build": "v1.0.170",
+                "patch": "170",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Shadows: near cascades and the track's split into what stands still (cached layer) and what moves (drawn over a copy each frame)"
+                ]
+            },
+            {
+                "build": "v1.0.171",
+                "patch": "171",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Plants culled on the GPU: one compute dispatch for the view and every shadow cascade, drawn with indirect counts"
+                ]
+            },
+            {
+                "build": "v1.0.172",
+                "patch": "172",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Multiplayer: the world server can run trains itself, driven by their players' controls"
+                ]
+            },
+            {
+                "build": "v1.0.173",
+                "patch": "173",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Packs: the track a player's game solved is kept in its pack cache between sessions"
+                ]
+            },
+            {
+                "build": "v1.0.174",
+                "patch": "174",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Models: shadow and motion draws merge a model's solid parts into runs, not all-or-nothing"
+                ]
+            },
+            {
+                "build": "v1.0.175",
+                "patch": "175",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Performance plan: phases 2-6 as done, measured and left"
+                ]
+            },
+            {
+                "build": "v1.0.176",
+                "patch": "176",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Multiplayer: server-run trains show their brakes, couple and split, and can be chosen in the menu"
+                ]
+            },
+            {
+                "build": "v1.0.177",
+                "patch": "177",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Plants' depth drawn before the ground, so ground and track hidden under them are never shaded"
+                ]
+            },
+            {
+                "build": "v1.0.178",
+                "patch": "178",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Packs v3: ground away from track kept at 10 m wherever that's within a metre; World 23.5 -> 8.3 MB"
+                ]
+            },
+            {
+                "build": "v1.0.179",
+                "patch": "179",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Models drawn bindless: every part of a model's batch in one indirect call, whatever its materials"
+                ]
+            },
+            {
+                "build": "v1.0.180",
+                "patch": "180",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Performance plan: this round's phases 2-6, what's done and what's left and why"
+                ]
+            },
+            {
+                "build": "v1.0.181",
+                "patch": "181",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Pinned track heights: Level, Grade, Raise/Lower and Unpin in the Edit panel's Height card"
+                ]
+            },
+            {
+                "build": "v1.0.182",
+                "patch": "182",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Rails meet flush at switches and joins: three height passes no longer undo the junctions"
+                ]
+            },
+            {
+                "build": "v1.0.183",
+                "patch": "183",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade from just two selected points: the track between them is found and graded"
+                ]
+            },
+            {
+                "build": "v1.0.184",
+                "patch": "184",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Low beds: the ballast's taper past its toe stops within 0.2 m"
+                ]
+            },
+            {
+                "build": "v1.0.185",
+                "patch": "185",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: Asphalt + planks style, asphalt with a timber flangeway plank either side of each rail"
+                ]
+            },
+            {
+                "build": "v1.0.186",
+                "patch": "186",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Grade crossings: a Warning setting - gates, lights only (no arms), or none (no masts, no bell)"
+                ]
+            },
+            {
+                "build": "v1.0.187",
+                "patch": "187",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Material Editor (was Track Materials): road asphalt and dirt, a crossing's own paints; crossbuck-only crossings; planked crossings' asphalt"
+                ]
+            },
+            {
+                "build": "v1.0.188",
+                "patch": "188",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Shadow distance setting (400-3000 m, Graphics); trees and bushes drawn tighter to the line, same total"
+                ]
+            },
+            {
+                "build": "v1.0.189",
+                "patch": "189",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Dirt and asphalt roads: no repeating pattern or banding"
+                ]
+            },
+            {
+                "build": "v1.0.190",
+                "patch": "190",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Dirt roads: their surface code 1, not 63 - the real cause of the blue streaks and triangles"
+                ]
+            },
+            {
+                "build": "v1.0.191",
+                "patch": "191",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Terrain: no finer-mesh corridors along track (TrackCorridors off); finer ground only round bridge ends"
+                ]
+            },
+            {
+                "build": "v1.0.192",
+                "patch": "192",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Looks: 16 (was 5) - Kodachrome, Vivid, Overcast, Bleach bypass, Teal and orange, Vintage, Sepia, Noir, Archive, Winter, Dusk"
+                ]
+            },
+            {
+                "build": "v1.0.193",
+                "patch": "193",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "meshoptimizer: models reordered for the GPU and given generated LODs on load, cached"
+                ]
+            },
+            {
+                "build": "v1.0.194",
+                "patch": "194",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Environment audio, with an Environment tab in the Audio Editor"
+                ]
+            },
+            {
+                "build": "v1.0.195",
+                "patch": "195",
+                "date": "2026-11-18",
+                "author": "RailWerkz",
+                "changes": [
+                    "Couplers swing on their draft pivots round curves"
+                ]
+            },
+            {
+                "build": "v1.0.196",
+                "patch": "196",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Derailment from coupler angle: wheel L/V from coupler force round curves, flange climb past 1.0 for 50 ms"
+                ]
+            },
+            {
+                "build": "v1.0.197",
+                "patch": "197",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Lamps against the day: their light pools all but vanish in sunshine, warm incandescent headlights"
+                ]
+            },
+            {
+                "build": "v1.0.198",
+                "patch": "198",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Lamp glows fogged as the world is: dimmed by the air and haze between, gone past the view distance"
+                ]
+            },
+            {
+                "build": "v1.0.199",
+                "patch": "199",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Vegetation: the two smallest EarthTrees sizes not used"
+                ]
+            },
+            {
+                "build": "v1.0.200",
+                "patch": "200",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Vegetation: ferns as the undergrowth in place of EarthTrees' bushes"
+                ]
+            },
+            {
+                "build": "v1.0.201",
+                "patch": "201",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Vegetation: low-poly pack trees in place of the ferns"
+                ]
+            },
+            {
+                "build": "v1.0.202",
+                "patch": "202",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "God rays and sun glare: faint over things near the eye, not added over a tree against the sun"
+                ]
+            },
+            {
+                "build": "v1.0.203",
+                "patch": "203",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Vegetation: a belt of trees along the railway whatever the land cover says"
+                ]
+            },
+            {
+                "build": "v1.0.204",
+                "patch": "204",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Drive screen: F shows FPS, triangles, draws, CPU and GPU ms at the footer's right"
+                ]
+            },
+            {
+                "build": "v1.0.205",
+                "patch": "205",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Footer stats: fixed-width slots so nothing moves; VRAM and RAM in use"
+                ]
+            },
+            {
+                "build": "v1.0.206",
+                "patch": "206",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Consist editor: list the Intermodal kind as Well cars"
+                ]
+            },
+            {
+                "build": "v1.0.207",
+                "patch": "207",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Consist editor: the cargo row always there, as a stepper, so the list doesn't jump; weighted Kit.Buttons"
+                ]
+            },
+            {
+                "build": "v1.0.208",
+                "patch": "208",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Mesh LODs: simplify across seams (permissive, normals and uvs weighed), so split meshes actually reduce"
+                ]
+            },
+            {
+                "build": "v1.0.209",
+                "patch": "209",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Engine sound: recordings keyed by rpm with an optional notch-to-rpm schedule; no run loop needed"
+                ]
+            },
+            {
+                "build": "v1.0.210",
+                "patch": "210",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "TAA: sharpening after it (setting, 50%), nearest-depth reprojection, tighter history clip"
+                ]
+            },
+            {
+                "build": "v1.0.211",
+                "patch": "211",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "CMAA2 edge smoothing on the finished picture (Settings: Edge smoothing), from KSA's Vulkan port"
+                ]
+            },
+            {
+                "build": "v1.0.212",
+                "patch": "212",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Track: tie models handed to the painted ballast once they're under 4 px apart on screen"
+                ]
+            },
+            {
+                "build": "v1.0.213",
+                "patch": "213",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Revert \"Track: tie models handed to the painted ballast once they're under 4 px apart on screen\""
+                ]
+            },
+            {
+                "build": "v1.0.214",
+                "patch": "214",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Revert \"CMAA2 edge smoothing on the finished picture (Settings: Edge smoothing), from KSA's Vulkan port\""
+                ]
+            },
+            {
+                "build": "v1.0.215",
+                "patch": "215",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "MSAA: no longer capped at 2x under TAA; the setting's samples are drawn either way"
+                ]
+            },
+            {
+                "build": "v1.0.216",
+                "patch": "216",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "TAA replaced by AMD FidelityFX FSR 2.2.1 (MIT), native AA and upscaling"
+                ]
+            },
+            {
+                "build": "v1.0.217",
+                "patch": "217",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "FSR 2: prepared colour and dilated depth in their real formats; far tie gaps blended to the ties' colour"
+                ]
+            },
+            {
+                "build": "v1.0.218",
+                "patch": "218",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "Track: specular AA on the rails; far ties shaded evenly instead of the gap blend"
+                ]
+            },
+            {
+                "build": "v1.0.219",
+                "patch": "219",
+                "date": "2026-11-19",
+                "author": "RailWerkz",
+                "changes": [
+                    "TAA off: the world's pixels passed straight through, no jitter and no filtering"
+                ]
+            },
+            {
+                "build": "v2.0.220",
+                "patch": "220",
+                "date": "2026-11-21",
+                "author": "RailWerkz",
+                "changes": [
+                    "Signals, signal layout, models moved to Content/Meshes, and fixes"
+                ]
+            },
+            {
+                "build": "v2.0.221",
+                "patch": "221",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Route builder speed work, content reorganisation, and the cell routes design"
+                ]
+            },
+            {
+                "build": "v2.0.222",
+                "patch": "222",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Cell routes: worktree setup and test edit scripts, HB_LOGFILE for a log of its own"
+                ]
+            },
+            {
+                "build": "v2.0.223",
+                "patch": "223",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Shell scripts checked out with LF"
+                ]
+            },
+            {
+                "build": "v2.0.224",
+                "patch": "224",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "RouteNetwork.Files: the one place that knows which files the network is stored in"
+                ]
+            },
+            {
+                "build": "v2.0.225",
+                "patch": "225",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Network stored per cell: Network/ with a file per cell and an index, saves write only changed cells"
+                ]
+            },
+            {
+                "build": "v2.0.226",
+                "patch": "226",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "cell-routes.md: the network files, and how stage 4 loads a subset of cells"
+                ]
+            },
+            {
+                "build": "v2.0.227",
+                "patch": "227",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge stage 3: the network stored per cell"
+                ]
+            },
+            {
+                "build": "v2.0.228",
+                "patch": "228",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "edit_test.sh puts Network/ and Cells/ back too"
+                ]
+            },
+            {
+                "build": "v2.0.229",
+                "patch": "229",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "edit_test.sh: ifs, so a folder that isn't there doesn't end the run"
+                ]
+            },
+            {
+                "build": "v2.0.230",
+                "patch": "230",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Cells: the route's built lines kept per cell (Cells/I_J.cell and index.bin), read on open instead of Lines.bin"
+                ]
+            },
+            {
+                "build": "v2.0.231",
+                "patch": "231",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Cells: _wallSpans and _railsNear spread, LiftBridges' grid dropped, rules hashed into the index, nested lists not registered"
+                ]
+            },
+            {
+                "build": "v2.0.232",
+                "patch": "232",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Ground cache keyed by the passes' build version, not the game's build"
+                ]
+            },
+            {
+                "build": "v2.0.233",
+                "patch": "233",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Cells: dictionary values of the game's own kept as one across cells, a round trip check after writing, --save for scripted edits"
+                ]
+            },
+            {
+                "build": "v2.0.234",
+                "patch": "234",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Cell routes doc: the cell format, its inventory, measurements, and what stages 2 and 4 must know"
+                ]
+            },
+            {
+                "build": "v2.0.235",
+                "patch": "235",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge cells/base (stage 3) into stage 1"
+                ]
+            },
+            {
+                "build": "v2.0.236",
+                "patch": "236",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "edit_test.sh: a folder the run made is taken out again"
+                ]
+            },
+            {
+                "build": "v2.0.237",
+                "patch": "237",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge cells/base"
+                ]
+            },
+            {
+                "build": "v2.0.238",
+                "patch": "238",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "RouteNetwork: the stamp's now CellStore's"
+                ]
+            },
+            {
+                "build": "v2.0.239",
+                "patch": "239",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Packs carry the finished track: cells and shaped ground, read with no solve"
+                ]
+            },
+            {
+                "build": "v2.0.240",
+                "patch": "240",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Lines named by chain and start; solved track retired for the cells; pads keyed per tile; window helpers"
+                ]
+            },
+            {
+                "build": "v2.0.241",
+                "patch": "241",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Packs: ground kept exact under shaped ground, rough roads by HB_PACKROUGHROADS; stage 5 documented"
+                ]
+            },
+            {
+                "build": "v2.0.242",
+                "patch": "242",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge stage 5: packs carry the finished track"
+                ]
+            },
+            {
+                "build": "v2.0.243",
+                "patch": "243",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Edits rebuild only their cells: windowed passes, merge into the route's lines, stable cell places, partial cell writes, incremental take-in"
+                ]
+            },
+            {
+                "build": "v2.0.244",
+                "patch": "244",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge cells/base (stage 5: packs from cells)"
+                ]
+            },
+            {
+                "build": "v2.0.245",
+                "patch": "245",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge: previous's by-line and by-node entries kept in the dirty cells where the window didn't work them out; slope end shapes point at the merged lines; packs stream their shaped tiles; save_test.sh"
+                ]
+            },
+            {
+                "build": "v2.0.246",
+                "patch": "246",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge: a thing's set of lines isn't walked when telling what it refers to (every edit spilled on one bridge); stage 2 documented"
+                ]
+            },
+            {
+                "build": "v2.0.247",
+                "patch": "247",
+                "date": "2026-11-22",
+                "author": "RailWerkz",
+                "changes": [
+                    "Bridges found with the lines at a full build and kept in the cells; end shapes keyed in no order; a cell write writes all when a field's come or gone; save_test makes two edits"
+                ]
+            },
+            {
+                "build": "v2.0.248",
+                "patch": "248",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge: a window's line with no point in a dirty cell is previous's; prepared ground keys dropped only for the cells touched; pads keyed in no order"
+                ]
+            },
+            {
+                "build": "v2.0.249",
+                "patch": "249",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge: a window's line outside the dirty cells is previous's only if it has as many points"
+                ]
+            },
+            {
+                "build": "v2.0.250",
+                "patch": "250",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge: points by tile found again outside the dirty cells for lines gone and made; entries naming a gone line's place dropped; stage 2 measured"
+                ]
+            },
+            {
+                "build": "v2.0.251",
+                "patch": "251",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 2 measurements"
+                ]
+            },
+            {
+                "build": "v2.0.252",
+                "patch": "252",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Lines laid again held at the dirty cells' border (HoldAtBorder), and what's anchored along them outside pointed at them (Repointer); one ring of growth at most, then the whole route handed; moved lines told their place at the take-in"
+                ]
+            },
+            {
+                "build": "v2.0.253",
+                "patch": "253",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge: the window's lines outside the dirty cells with no line of their name left out (chains formed at the window's edge)"
+                ]
+            },
+            {
+                "build": "v2.0.254",
+                "patch": "254",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Cells: prepared ground keys not kept (worked out at every open; a cache that went stale in cells left as they were)"
+                ]
+            },
+            {
+                "build": "v2.0.255",
+                "patch": "255",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 2: border hold, paths and measurements documented"
+                ]
+            },
+            {
+                "build": "v2.0.256",
+                "patch": "256",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge stage 2: edits rebuild only their cells"
+                ]
+            },
+            {
+                "build": "v2.0.257",
+                "patch": "257",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 4: the track read as a window over the cells round the camera, streamed as it moves"
+                ]
+            },
+            {
+                "build": "v2.0.258",
+                "patch": "258",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 4: an edit grows the window to its context before laying, and to the cells it touched after (laid again if they weren't loaded whole)"
+                ]
+            },
+            {
+                "build": "v2.0.259",
+                "patch": "259",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 4: exports read the whole route from a window; a region's pack carries its own cells' window; pack opens read a window of its tiles"
+                ]
+            },
+            {
+                "build": "v2.0.260",
+                "patch": "260",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 4: a window never writes what it read from cells it isn't complete in; chunk jobs build from a copy of the runs; the network in brief for the Planner; stock outside the window kept"
+                ]
+            },
+            {
+                "build": "v2.0.261",
+                "patch": "261",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 4: the overview compressed with BrotliEncoder (BrotliStream takes no quality); stock kept outside the window only if it isn't here already"
+                ]
+            },
+            {
+                "build": "v2.0.262",
+                "patch": "262",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 4: a window's write compares places as written (32 bits for registered things), and writes to the index only what it read from it"
+                ]
+            },
+            {
+                "build": "v2.0.263",
+                "patch": "263",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 4: what's made whole when first asked for is left out of a window's read and written absent by it; a tile's ground key takes only the bridge ends near it"
+                ]
+            },
+            {
+                "build": "v2.0.264",
+                "patch": "264",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 4: a stream step logs the collector's pauses meanwhile"
+                ]
+            },
+            {
+                "build": "v2.0.265",
+                "patch": "265",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 4: the window 4 rings by default; a window keeps a road chain it hasn't seen as what of it is loaded"
+                ]
+            },
+            {
+                "build": "v2.0.266",
+                "patch": "266",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 4: docs, Streaming (stage 4): the window, format 5, streaming, edits in a window, packs, measurements, at 100 times World, what's not done"
+                ]
+            },
+            {
+                "build": "v2.0.267",
+                "patch": "267",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge stage 4: streaming in the builder"
+                ]
+            },
+            {
+                "build": "v2.0.268",
+                "patch": "268",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 6: terrain tiles stream round the camera; far tiles drawn from an overview kept in Cache/Terrain"
+                ]
+            },
+            {
+                "build": "v2.0.269",
+                "patch": "269",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 6: the chains with no line out of window reads; the index read once; the Planner reads its network when it needs it; reads reuse the lines shown"
+                ]
+            },
+            {
+                "build": "v2.0.270",
+                "patch": "270",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 6: a change's tiles' coarse copies worked out side by side when it's taken in"
+                ]
+            },
+            {
+                "build": "v2.0.271",
+                "patch": "271",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 6: the built tiles' list kept (Cache/Tiles.bin); the Planner reads which tiles are lidar in the background"
+                ]
+            },
+            {
+                "build": "v2.0.272",
+                "patch": "272",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Stage 6: docs, Streaming everything (stage 6): tiles streamed and their overview, the index's chains apart and read once, why the network isn't a window yet, the scale test, measurements, at 100 times World now"
+                ]
+            },
+            {
+                "build": "v2.0.273",
+                "patch": "273",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Merge stage 6: terrain tiles stream, index chains apart"
+                ]
+            },
+            {
+                "build": "v2.0.274",
+                "patch": "274",
+                "date": "2026-11-23",
+                "author": "RailWerkz",
+                "changes": [
+                    "Ignore big binary art (textures, models) under Content/Materials and Content/Meshes"
+                ]
+            },
+            {
+                "build": "v3.0.275",
+                "patch": "275",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Highball v3: the engine from v2, the session (server, commands, prediction, checksums), the dedicated server, multiplayer tests, splash"
+                ]
+            },
+            {
+                "build": "v3.0.276",
+                "patch": "276",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Step 2: main menu, settings, credits, multiplayer host and join, the session lobby with a shared route title"
+                ]
+            },
+            {
+                "build": "v3.0.277",
+                "patch": "277",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Fullscreen stays a borderless window: exclusive fullscreen disallowed on the swapchain, so losing focus no longer blanks the monitors"
+                ]
+            },
+            {
+                "build": "v3.0.278",
+                "patch": "278",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Step 3: routes in cells, part of the shared session state; v2 route importer checked against v2's own code; dedicated server serves a route"
+                ]
+            },
+            {
+                "build": "v3.0.279",
+                "patch": "279",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Step 4: the route editor on the session: terrain and the route in 3D and 2D, the tool frame and Look; edit alone, host or join"
+                ]
+            },
+            {
+                "build": "v3.0.280",
+                "patch": "280",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Route editor is one player: Route Editor opens straight into it; host and join editing taken out"
+                ]
+            },
+            {
+                "build": "v3.0.281",
+                "patch": "281",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "README: the editor is one player"
+                ]
+            },
+            {
+                "build": "v3.0.282",
+                "patch": "282",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor laid out like an engine: menu bar, tools, outliner, details, content browser, docked viewport with a 3D/2D switch, status bar; the editor's theme and tool icons"
+                ]
+            },
+            {
+                "build": "v3.0.283",
+                "patch": "283",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: no Details window (the tool's settings sit under its buttons), no placeholder text, no menu items for what doesn't exist yet"
+                ]
+            },
+            {
+                "build": "v3.0.284",
+                "patch": "284",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: outliner and content browser out until they hold something to use"
+                ]
+            },
+            {
+                "build": "v3.0.285",
+                "patch": "285",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Highball.Track: v2's whole-route track build, without the cells, local rebuilds or meshes; RouteTool track and trackdiff; Tools/V2TrackCanon"
+                ]
+            },
+            {
+                "build": "v3.0.286",
+                "patch": "286",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Highball.Track: dead code, stats logging and audit leftovers taken out; referenced from Highball"
+                ]
+            },
+            {
+                "build": "v3.0.287",
+                "patch": "287",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Highball.Track: the bridge ends' finer ground (ShapeDetails), in the canon too; tests; README"
+                ]
+            },
+            {
+                "build": "v3.0.288",
+                "patch": "288",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Merge track/solve: v2's track build in Highball.Track, identical output on World"
+                ]
+            },
+            {
+                "build": "v3.0.289",
+                "patch": "289",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Track drawing: v2's track meshes (NetworkMeshes) ported as TrackMeshes, without streaming, edits, signals or placed objects; its materials and textures; v2's art linked in, git-ignored"
+                ]
+            },
+            {
+                "build": "v3.0.290",
+                "patch": "290",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: the finished track built in the background (or read from the route's cache) and drawn round the camera, on the ground it shapes, lit and fitted to the screen as v2's world"
+                ]
+            },
+            {
+                "build": "v3.0.291",
+                "patch": "291",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "World: exposed as v2's auto exposure leaves daylight land"
+                ]
+            },
+            {
+                "build": "v3.0.292",
+                "patch": "292",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: the picked line over the finished track; the track's chunks timed in; README"
+                ]
+            },
+            {
+                "build": "v3.0.293",
+                "patch": "293",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Merge track/draw: the finished track and shaped ground drawn in the editor, built in the background and cached"
+                ]
+            },
+            {
+                "build": "v3.0.294",
+                "patch": "294",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor camera: looking eased toward the mouse, Alt+wheel lens zoom eased; the cursor hidden with no edge while looking or panning"
+                ]
+            },
+            {
+                "build": "v3.0.295",
+                "patch": "295",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor UI: icon rail, plain padded menu bar, outliner of what's placed, inspector of what's picked, content browser of Content; picked track tinted over its real meshes; status bar only the pointer's place and height and CPU/GPU ms"
+                ]
+            },
+            {
+                "build": "v3.0.296",
+                "patch": "296",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: picked track's ballast tinted green (under its ties and rails); speed in the footer; what's being worked on at the right of the menu bar; chrome, panels and gaps in separate shades"
+                ]
+            },
+            {
+                "build": "v3.0.297",
+                "patch": "297",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Track tools: Track on the rail opens its tools beside it; Straight lays straight track (AddWay, through the session); laid track drawn until it's built; tooltip padding"
+                ]
+            },
+            {
+                "build": "v3.0.298",
+                "patch": "298",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Track ends marked while laying; Straight snaps to one and carries on from it (joined, straight on in its direction); laid track follows the ground"
+                ]
+            },
+            {
+                "build": "v3.0.299",
+                "patch": "299",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Delete removes the picked line, Ctrl+Z undoes the last edit (RemoveWay, RestoreWay); --key and move-before-click for test input"
+                ]
+            },
+            {
+                "build": "v3.0.300",
+                "patch": "300",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Track: a local rebuild (LocalTrack) that comes out as the full build does"
+                ]
+            },
+            {
+                "build": "v3.0.301",
+                "patch": "301",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: placed track rebuilt round the edit into finished track, shown and saved"
+                ]
+            },
+            {
+                "build": "v3.0.302",
+                "patch": "302",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Track: the cache keeps the route it's built from, so a cache of another route is rebuilt round what differs; tests of what an edit touches, local against full, two orders"
+                ]
+            },
+            {
+                "build": "v3.0.303",
+                "patch": "303",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "README: the local rebuild, the cache kept up after edits, HB_TRACKCHECK"
+                ]
+            },
+            {
+                "build": "v3.0.304",
+                "patch": "304",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Merge local track rebuild: an edit rebuilds only what it touches, identical to a full build"
+                ]
+            },
+            {
+                "build": "v3.0.305",
+                "patch": "305",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Backspace cancels a tool's step (a straight started), Escape leaves the editor; the 2D/3D switch shows 2D first"
+                ]
+            },
+            {
+                "build": "v3.0.306",
+                "patch": "306",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Mapped lines go from every cell once the finished track's there; Look picks only what's shown"
+                ]
+            },
+            {
+                "build": "v3.0.307",
+                "patch": "307",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor draws no map data (mapped track, roads, switch marks), only track laid since the finished track's built; clicks on the 2D/3D switch aren't the world's"
+                ]
+            },
+            {
+                "build": "v3.0.308",
+                "patch": "308",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Join tool (two loose ends, v2's join curve); the Track button opens a Track window (Straight, Join, Assembly); a rebuild with no track before it no longer fails, and a failed rebuild builds the whole route instead of stopping"
+                ]
+            },
+            {
+                "build": "v3.0.309",
+                "patch": "309",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Track window rows: icon, name, key, the tool in hand marked; padding; the camera doesn't move while Ctrl's held"
+                ]
+            },
+            {
+                "build": "v3.0.310",
+                "patch": "310",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Prefabs (key 4): a switch placed onto track, sized and sided in the Track window (SetTrack, undoable); track tools show the finished track's centre lines within a mile"
+                ]
+            },
+            {
+                "build": "v3.0.311",
+                "patch": "311",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "Curve tool (key 3, v2's curve with easements, a blue line on from its end); Straight and Curve lay on piece by piece and hand over mid-lay; Join 4, Prefabs 5; green centre lines; no startup session check"
+                ]
+            },
+            {
+                "build": "v3.0.312",
+                "patch": "312",
+                "date": "2026-11-23",
+                "author": "Wizxrd",
+                "changes": [
+                    "A switch laid with its track rebuilds round it, not the whole route; test of a switch rebuilt locally against the full build"
+                ]
+            },
+            {
+                "build": "v3.0.313",
+                "patch": "313",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Siding tool (key 5: passing or stub, sized, sided, spacing up to 25 m) and crossovers in Prefabs (key 0); placed track joins at nodes where their old way had them; crossovers fitted from the map get ids from their own junctions, so edits near them rebuild locally; the local rebuild follows whole joined lines and falls back to building all lines once growing stops helping"
+                ]
+            },
+            {
+                "build": "v3.0.314",
+                "patch": "314",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "The local rebuild's first window reaches 750 m further round the edit, so it's mostly done in one round instead of three"
+                ]
+            },
+            {
+                "build": "v3.0.315",
+                "patch": "315",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Switch and bridge kits read once per run, not on every rebuild"
+                ]
+            },
+            {
+                "build": "v3.0.316",
+                "patch": "316",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Edits reach less far: junction height changes ease out within 150 m instead of to the next junction, tracks are layered apart only near where they overlap, and side-by-side smoothing sums in a fixed order; rebuilds lay out only the crossings near the edit; build output committed by mistake removed"
+                ]
+            },
+            {
+                "build": "v3.0.317",
+                "patch": "317",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Track looks in the Inspector: ballast, rail side and rail top take any material dragged from the Content Browser, and an oil absorbent mat; materials laid along the track (across/along) and parallax for dropped ballast; track textures packed low in the vertex code; the cache rebuilds when the materials change; Materials/Terrain holds the terrain layers and ground materials, Track/BallastClean is the default ballast and Track/BallastDirtyLight a stained one"
+                ]
+            },
+            {
+                "build": "v3.0.318",
+                "patch": "318",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Ballasts renamed CleanBallast (the default) and DirtyBallastLight, with DirtyBallastMedium and DirtyBallastDark: stained along the track, dirtier from light to dark across the whole bed, the darker ones discoloured blue and green between the rails; old ids still resolve"
+                ]
+            },
+            {
+                "build": "v3.0.319",
+                "patch": "319",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Strip v3 to the engine, the BRUTAL logo and a main menu: the track, session, server, route tool, editor, world, tests, tools, shaders, other screens, splash screen and dev switches are gone (the full previous state is tagged before-strip)"
+                ]
+            },
+            {
+                "build": "v3.0.320",
+                "patch": "320",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor opens on OpenStreetMap's map of the contiguous US (drag to pan, wheel to zoom, Escape back): tiles cached on disk, only what's on screen downloaded, nearest the middle first, a stretched parent shown until a tile's in; main menu items; CLAUDE.md with the rules for working on v3"
+                ]
+            },
+            {
+                "build": "v3.0.321",
+                "patch": "321",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor frame: ImGui's menu bar with padding, chrome and panels in two tones with hairline edges and gaps between docked panels, right-drag panning; Layers tool (OpenStreetMap on/off and opacity) and Cells tool (which roads and track to bring in) on the left"
+                ]
+            },
+            {
+                "build": "v3.0.322",
+                "patch": "322",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Cells: one seamless grid of 2048 m squares on a Lambert conformal conic for North America (ESRI:102004), drawn on the map; the Cells tool adds cells by click or a drag that snaps to whole cells, or marks picked ones for removal, which Delete confirms"
+                ]
+            },
+            {
+                "build": "v3.0.323",
+                "patch": "323",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Cells window reworked: Select | Deselect, roads and track in two columns, the count selected, Download selected and Delete selected (disabled until there's something for them to do)"
+                ]
+            },
+            {
+                "build": "v3.0.324",
+                "patch": "324",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Status bar: text centred, Lat | Lon on the left and Zoom | CPU | GPU on the right, each a segment with dividers between; the place stays at the pointer's last over the map"
+                ]
+            },
+            {
+                "build": "v3.0.325",
+                "patch": "325",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor widgets: one sleek toggle (small accent box, row-wide click) for Cells and Layers, a slim slider for the map's opacity, and a legend of OSM's look beside each road and track kind"
+                ]
+            },
+            {
+                "build": "v3.0.326",
+                "patch": "326",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Cells: the grid only with the Cells tool open; Download selected shows a rough size for the cells selected and the roads and track ticked"
+                ]
+            },
+            {
+                "build": "v3.0.327",
+                "patch": "327",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Cells: Auto or Custom (1 m or 10 m) detail, cells drawn green at 1 m, blue at 10 m, grey while Auto, at most 64 selected (a block that won't fit is refused, outlined red); Deselect again deselects what's marked; main line's legend near black"
+                ]
+            },
+            {
+                "build": "v3.0.328",
+                "patch": "328",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Layers: OpenRailwayMap over OpenStreetMap's map (on/off, opacity, Infrastructure, Max speeds or Signalling), with the Infrastructure style's key for the track kept in the route; map tiles from any server, each cached on its own; both maps credited"
+                ]
+            },
+            {
+                "build": "v3.0.329",
+                "patch": "329",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Cells are tiles now: the Tiles tool and window, Tile and Tiles in the code; coarse tiles at 8 m and 32-bit heights in the size estimate"
+                ]
+            },
+            {
+                "build": "v3.0.330",
+                "patch": "330",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Tile downloads: USGS 3DEP heights and OpenStreetMap's track and roads per tile, Auto worked out from the track, region outlines, progress, Cancel, downloaded look, Delete to the Recycle Bin"
+                ]
+            },
+            {
+                "build": "v3.0.331",
+                "patch": "331",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Tiles: Resolution as Auto, 1 m, 8 m in thirds; Layers: Regions, each in its railroad's colour"
+                ]
+            },
+            {
+                "build": "v3.0.332",
+                "patch": "332",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Regions: the Northeast in purple, easier to see than white"
+                ]
+            },
+            {
+                "build": "v3.0.333",
+                "patch": "333",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Regions: outlines from the Census 500k file; drawn cut to the view, small and off-screen rings skipped"
+                ]
+            },
+            {
+                "build": "v3.0.334",
+                "patch": "334",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Downloaded tiles drawn in their resolution's colour, plainer: stronger fill, edge inside the tile, 1 m drawn over 8 m"
+                ]
+            },
+            {
+                "build": "v3.0.335",
+                "patch": "335",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "3D terrain view: v2's quadtree terrain (LOD, multithreaded builds, edge stitching), sky, sun shadows and post, over the downloaded tiles, grass everywhere; 2D | 3D switch in the menu bar"
+                ]
+            },
+            {
+                "build": "v3.0.336",
+                "patch": "336",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: 2D | 3D switch over the viewport's top-left; hairline under the menu bar; status bar with the ground's latitude, longitude and height under the pointer (3D too), zoom, FPS, CPU and GPU; camera through the ground (a bool keeps it above)"
+                ]
+            },
+            {
+                "build": "v3.0.337",
+                "patch": "337",
+                "date": "2026-11-24",
+                "author": "Wizxrd",
+                "changes": [
+                    "3D camera: looking eases after the mouse, movement gathers speed and glides to a stop, Alt+wheel zooms the lens 1-10x eased; status bar adds speed and lens zoom, in the Units setting's units"
+                ]
+            },
+            {
+                "build": "v3.0.338",
+                "patch": "338",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "WorldCover land cover with each tile (Cover.bin), blended into per-tile splats read per pixel from storage buffers; terrain textures as BC-compressed arrays (compressed in the engine, cached), 1K/2K/4K from a Graphics settings page; terrain vertices position and normal only"
+                ]
+            },
+            {
+                "build": "v3.0.339",
+                "patch": "339",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "3D camera kept a foot above the ground again"
+                ]
+            },
+            {
+                "build": "v3.0.340",
+                "patch": "340",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Old materials' material.json files removed (Asphalt, Concrete, Metal, old Terrain, Wood)"
+                ]
+            },
+            {
+                "build": "v3.0.341",
+                "patch": "341",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: rail of Look, Track, Layers and Tiles with separators and new icons; Track window (Straight, Curve, Join); View menu with Track guides: the tiles' OpenStreetMap track draped on the ground in 3D, drawn as the Track legend"
+                ]
+            },
+            {
+                "build": "v3.0.342",
+                "patch": "342",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: track laying in 3D (Straight, Curve at whole degrees 1-12, Join by biarc between free ends), Enter finishes, Backspace takes the last point off, Delete clears; ends of laid track marked and snapped to; lines split at tile edges; legend, scale bar and compass over the viewport; pointer snaps to track guides in Straight and Curve; thinner guides"
+                ]
+            },
+            {
+                "build": "v3.0.343",
+                "patch": "343",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: track held as nodes and segments and saved to each region's TrackDatabase.xml (in the background whenever a line or join is laid), read back when the editor opens; ids unique across the route, a border node in both regions' files; curves stored by their middle point; status bar shows the region and tile under the pointer"
+                ]
+            },
+            {
+                "build": "v3.0.344",
+                "patch": "344",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: Track window in tabs, Lay (Straight, Curve, Join; the track type new track's laid as, saved with it; a curve's degrees and radius while it's drawn), Junctions (turnouts left, wye, right with their number; single and double crossovers, diamond) and Edit (select, move)"
+                ]
+            },
+            {
+                "build": "v3.0.345",
+                "patch": "345",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: track editing and undo. Edit selects a placed node (gizmo forward along the track and across it) or a run of track, Delete takes either away; moving a node keeps every joint in line (far ends keep their way, the node its way, each side a biarc; a free end eases out of its far joint); nodes at tile edges and between a join's arcs marked split (saved, found on load for older track), red squares, not editable. Undo and redo (Ctrl+Z, Ctrl+Y, Edit menu) for every change, a line thrown away included. Join from the end of a line being laid; a straight once going a way carries straight on. Junctions page: preview card, type tiles, number or angle, Mirrored. Track ends green, guide snap orange, nodes blue. The view remembered between sessions (Editor.xml). Graphics: view distance (to 25 miles, the haze and the terrain and overlays end there), tonemapper, color grade, auto exposure, exposure"
+                ]
+            },
+            {
+                "build": "v3.0.346",
+                "patch": "346",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: nodes the editor makes have a kind, TileEdge (where track crosses a tile's edge, red square) or Joint (between parts it worked out: a join's arcs, either side of a moved node; yellow square), saved as Kind; older Split nodes read as joints, nodes on a tile edge as tile edges; a moved node's side that comes out two straights in line is laid as one straight"
+                ]
+            },
+            {
+                "build": "v3.0.347",
+                "patch": "347",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: track saved a tile at a time (each region's Track/Tile_+IIII_+JJJJ.xml, the next ids route-wide in TrackIds.xml) and streamed: tiles near the camera read in the background, tiles well behind let go unless undo or the selection holds them; a change saves only the tiles it touched; drawing and picking look only at tiles on screen, far track in coarser steps"
+                ]
+            },
+            {
+                "build": "v3.0.348",
+                "patch": "348",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "World: tile types (Tile, Tiles, Regions, TileFiles) and the track network moved out of the editor: TrackNetwork (nodes, segments, per-tile files, streaming round any place, changes, undo and redo of a change, laying) and TrackGeometry (TrackPart, whole-degree curves, biarcs, arcs, tile-edge cuts); the editor keeps its tools, its undo history and what's drawn; TerrainSource's tile record renamed TileData"
+                ]
+            },
+            {
+                "build": "v3.0.349",
+                "patch": "349",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "World: terrain streamed. Tiles bake Coarse.bin (heights every 8 m, height range) and Guides.bin (guides draped) at download, and are listed in Tiles/Index.bin; opening reads only the index. A shared TileStreamer (fixed below-normal workers, one queue, nearest and ahead first, reordered as the camera moves, unwanted jobs dropped) reads coarse heights and cover within the view's reach, splats once a tile and all round it are in, full heights near the camera; tiles past the reach let go; patches wait for their tiles. Land cover kept in GPU slots, only new tiles copied up, doubled when full. Guides read per tile from Guides.bin, snapping looks only at nearby tiles"
+                ]
+            },
+            {
+                "build": "v3.0.350",
+                "patch": "350",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "World: track tiles read on the shared tile streamer once 3D is open, a tile still being written never let go; splats from the covers of a tile and its neighbours gathered first and class colours from a table (array reads, many times faster); tile workers at normal priority"
+                ]
+            },
+            {
+                "build": "v3.0.351",
+                "patch": "351",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Cleanup: bugs, dead code, shared helpers, scalability"
+                ]
+            },
+            {
+                "build": "v3.0.352",
+                "patch": "352",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Junctions: turnouts (angled or parallel), wyes, crossovers, double crossovers and diamonds"
+                ]
+            },
+            {
+                "build": "v3.0.353",
+                "patch": "353",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "A join gentler than shown (0°) laid as one straight"
+                ]
+            },
+            {
+                "build": "v3.0.354",
+                "patch": "354",
+                "date": "2026-11-25",
+                "author": "Wizxrd",
+                "changes": [
+                    "Diamonds placed as a group where one track crosses several close together; too close to build shown red"
+                ]
+            },
+            {
+                "build": "v3.0.355",
+                "patch": "355",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Inspector and Outliner: what's selected by name, where it is and what it's made of; the route's track and junctions by region"
+                ]
+            },
+            {
+                "build": "v3.0.356",
+                "patch": "356",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Parallel laying beside track already laid (spacing measured from a free end, or the slider); the camera stops quicker"
+                ]
+            },
+            {
+                "build": "v3.0.357",
+                "patch": "357",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Several tracks laid side by side at the turnout's spacing; the Inspector cleaner: title, details, settings, location"
+                ]
+            },
+            {
+                "build": "v3.0.358",
+                "patch": "358",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "The Inspector empty with nothing selected"
+                ]
+            },
+            {
+                "build": "v3.0.359",
+                "patch": "359",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Spacing slider for several tracks laid side by side (the turnout's spacing, one setting)"
+                ]
+            },
+            {
+                "build": "v3.0.360",
+                "patch": "360",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Track circuits: circuit joints on nodes, circuits worked out between them; junctions place their own joints; joints placed by hand with distances, Shift snap, a slide arrow and Delete; a circuit split into blocks; CurveJoint and CircuitJoint named apart"
+                ]
+            },
+            {
+                "build": "v3.0.361",
+                "patch": "361",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Signals: a Signalling tool (Circuits and Signals, Place and Edit); signals at circuit joints, stored per tile, their routes worked out from the track, heads as the routes call for; joints placed by hand only; a joint taken off joins the track back on curves and a junction's own track"
+                ]
+            },
+            {
+                "build": "v3.0.362",
+                "patch": "362",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Lineside tool (window, toolbar pole, a preview of one or a fence of poles or lights along the track); the Track and Signalling windows laid out alike: Place and Edit, Mode, Object; Layers and Tiles at the foot of the toolbar"
+                ]
+            },
+            {
+                "build": "v3.0.363",
+                "patch": "363",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Lights, Structures, Utility, Vegetation and Terrain tools (windows, toolbar icons and placement previews, brushes); the Scenery and Lineside tools folded into them"
+                ]
+            },
+            {
+                "build": "v3.0.364",
+                "patch": "364",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Objects tool (Structure, Light & Utility, Vegetation in one window; lights and poles free or trackside); objects saved per tile, trackside ones following their track; a cube for its icon; the brush a ring alone"
+                ]
+            },
+            {
+                "build": "v3.0.365",
+                "patch": "365",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Brush ring: stray blank line out"
+                ]
+            },
+            {
+                "build": "v3.0.366",
+                "patch": "366",
+                "date": "2026-11-26",
+                "author": "Wizxrd",
+                "changes": [
+                    "Objects: Move and Rotate gizmos on a card (trackside ones slide along the track), no scale; Edit shows only Place and Edit in every window; Signalling's Edit selects a signal, joint or circuit at a click; Split into blocks only where a circuit can be"
+                ]
+            },
+            {
+                "build": "v3.0.367",
+                "patch": "367",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Cover tool (a flat brush icon, above Terrain): Paint or Erase, Layer Ground or Vegetation, the ground's materials read from the repository's Content/Materials/Terrain; vegetation out of Objects"
+                ]
+            },
+            {
+                "build": "v3.0.368",
+                "patch": "368",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Tile edits: ground paint (2 m, five materials over the land cover), vegetation paint (8 m, a heatmap of it while painting) and terrain shaping (1 m: Flatten, Smooth, Slope, Erase; Alt+click samples the height), in each tile's folder, kept when it's downloaded again"
+                ]
+            },
+            {
+                "build": "v3.0.369",
+                "patch": "369",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Vegetation paint blends: read over its 8 m cells, starts from what grows there, exact per stroke; Erase takes paint back to the land cover's own; None thins whatever grows to nothing"
+                ]
+            },
+            {
+                "build": "v3.0.370",
+                "patch": "370",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Trackbed: the ground shaped under the track (a 24 ft formation at the track's height, fill and cut slopes to the ground, dirt on it), worked out in the background on every change and saved with each tile's edits"
+                ]
+            },
+            {
+                "build": "v3.0.371",
+                "patch": "371",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Guides baked again as the ground changes: gone within 1 m of laid track (and what's left that never gets 1.75 m from it), draped on the ground as it is now"
+                ]
+            },
+            {
+                "build": "v3.0.372",
+                "patch": "372",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "3D track: ballast, ties, plates and 136 lb rails built per tile in the background from the laid track, textured from Materials/Track (a texture array per category, a layer per variant), LightDirt laid along the trackbed; View > Wireframe for the terrain and track"
+                ]
+            },
+            {
+                "build": "v3.0.373",
+                "patch": "373",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Ties drawn as copies of tie.glb and plate.glb (near) or tie_far.glb, a cell at a time within 300 m, painted on the ballast past it; plates seated on the tie top; track lit as the terrain; terrain shader cheaper (one land cover lookup, hex and cliff reads only where they count, edits read only where there are any); View > Frame Statistics and GPU Timings; File > Settings in the editor; Render resolution in Graphics"
+                ]
+            },
+            {
+                "build": "v3.0.374",
+                "patch": "374",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Track grading: one grade between laid nodes, straight through tile-edge and curve-joint nodes, eased through vertical curves of up to 100 m at each laid node; the trackbed and the track's mesh share it; a change rebuilds every tile its grade reaches; trackbeds worked out again once a session"
+                ]
+            },
+            {
+                "build": "v3.0.375",
+                "patch": "375",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Cleanup: an unused helper out; the shaped-heights heatmap checks its own constant"
+                ]
+            },
+            {
+                "build": "v3.0.376",
+                "patch": "376",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Content: only the shaders in git (the rest kept on each machine); TrackIds.xml is NextIds.xml (the route's next free ids)"
+                ]
+            },
+            {
+                "build": "v3.0.377",
+                "patch": "377",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Turnouts: switch points, closure and wing rails, frog V and guard rails laid as v2 laid them, each rail one continuous piece; switch ties, plates turned to their rails, one ballast bed; the reverse route in the straight's plane; ties evenly along each grade run; ties and plates textured by size; split nodes and leg ends at the track's grade; stand side chosen on placing; ImGui texture pool enlarged"
+                ]
+            },
+            {
+                "build": "v3.0.378",
+                "patch": "378",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Switch stands: a hand throw (manual) or a power switch machine (controlled), chosen on placing and in the Inspector, saved with the junction; low-poly models made by Tools/Models/switch_stands.py, painted by part name (a painted track material); the hand throw's targets crossed, its isosceles loop lever along the track turned with the points; the head-block ties run out under the stand; rail foot thinner, head flaring to its underside; ballast beds' shoulders and toes rounded and shaded smooth; failed track mesh builds logged"
+                ]
+            },
+            {
+                "build": "v3.0.379",
+                "patch": "379",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Crossovers, wyes and connections in 3D: a crossover laid as a turnout at each end (long ties and one bed across both tracks to its middle where they're close, widening at one exact section); a wye's turnout measured from its curving normal route; Connection lays a turnout on each of two crossing tracks (their numbers the pair that fits) and one curve between with no straight; turnout routes followed on past their legs; a reverse route follows the straight's height along all its pieces; pieces take any number of clipped stretches, ballast ranges and followed straights; straight track sampled wherever its grade bends so ballast keeps under the ties"
+                ]
+            },
+            {
+                "build": "v3.0.380",
+                "patch": "380",
+                "date": "2026-11-27",
+                "author": "Wizxrd",
+                "changes": [
+                    "Diamonds in 3D, double crossovers removed: a diamond group (one track over another, several side by side over one) laid as real diamonds are, the track crossed most running through on its own ties, the other's ties stopping at its, its rails on cast slabs where the crossing's steep and on the through track's ties (lengthened as far as needed) where it's shallow; rails cut for flangeways with slanted ends, guard rails flared, run through between close crossings; castings; one level through each group; a pad where the beds' tops overlap, textured as the through bed. Turnout and diamond timbers and plates drawn as instanced copies (stretched, near and far) like plain ties"
+                ]
+            },
+            {
+                "build": "v3.0.381",
+                "patch": "381",
+                "date": "2026-11-28",
+                "author": "Wizxrd",
+                "changes": [
+                    "Lights, lamps and wires: lights and poles drawn from their models (Content/Meshes/Objects), lamps found from a light's lenses and lit as its kind is set (View > Lighting: Night and Lamps pages; colour, brightness, reach, beam, aim, when lamps come on), lamps culled into a screen grid; Day n Nite (date, time, the region's clock with daylight saving, presets); sky, moon, night and exposure as v2's (measured, opening up as far as Night visibility sets), lamp brightness in v2's units; spans of wire between utility poles: a fence wires itself (on from a pole it starts or ends at), Wire mode strings a span pole to pole and takes one down, saved with the poles and undone with them, hung sagging from each model's insulators; god rays only over the screen's own pixels; the track's overlays only with the track's tools"
+                ]
+            },
+            {
+                "build": "v3.0.382",
+                "patch": "382",
+                "date": "2026-11-28",
+                "author": "Wizxrd",
+                "changes": [
+                    "Signals from Trainz packs, bridges, Model Viewer: signals and signal bridges drawn from Safetran colour lights, H-style searchlights and the signal kit's gantries (Tools/Trainz/import_signals.py turns the .cdp packs into textured models in Content/Meshes/Signals, their textures in its Textures), each part with its own texture, lit, shadowed (signals cast into the sun's shadows) and hazed (model.frag), a lit lens glowing and a lamp; colour lights of 3 or 2 lights, searchlights, mixed heads stacked a head at a time on the kit's mast, dwarfs of one or two searchlight heads or three colour lights standing in the ballast's shoulder; signal bridges the kit's two L gantries as they are, placed over a track with their leg on the pointer's side, heads on their front, Turn round in the Inspector; Lights & Utility and Buildings as tools of their own, Buildings drawing any model in Content/Meshes/Buildings; a Model Viewer on the main menu (every model under Content/Meshes, its parts and size, textured); paints shared (paints.glsl)"
+                ]
+            },
+            {
+                "build": "v3.0.383",
+                "patch": "383",
+                "date": "2026-11-28",
+                "author": "Wizxrd",
+                "changes": [
+                    "Vegetation: v2's trees, bushes and grass, grown from land cover and paint, lit as foliage, impostors far off"
+                ]
+            },
+            {
+                "build": "v3.0.384",
+                "patch": "384",
+                "date": "2026-11-28",
+                "author": "Wizxrd",
+                "changes": [
+                    "Connect: Delete and Backspace let go of the first track picked, as Escape does"
+                ]
+            },
+            {
+                "build": "v3.0.385",
+                "patch": "385",
+                "date": "2026-11-28",
+                "author": "Wizxrd",
+                "changes": [
+                    "To track turnouts, graded track, Thread Profiler, vegetation textures 1K/2K, KSA-style foliage light"
+                ]
+            },
+            {
+                "build": "v3.0.386",
+                "patch": "386",
+                "date": "2026-11-28",
+                "author": "Wizxrd",
+                "changes": [
+                    "KSA trees, plant shadows, Solar textures, volumetric clouds"
+                ]
+            },
+            {
+                "build": "v3.0.387",
+                "patch": "387",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Grade crossings: a Roads tool laying grade crossings over the track (Crossings, CrossingMeshes, the editor's Crossings panel), each its road Width wide, running on Approach past the tracks, saved as a Crossing object; its road asphalt from end to end, level with the rails over the tracks and eased to the ground (GroundAt: the ground as shaped by hand, the trackbed left out), crowned clear of them, painted (edge lines, the double yellow, stop lines, the RXR marking); its panels concrete or timber with flangeways, or none for asphalt; warned of by the crossing mast (flashers, crossbuck and gate; flashers only) or Safetran's LINC cantilever over the road; the mast textured in Substance Painter (Tools/Crossings: painter_prep.py makes Painter's mesh, painter_apply.py puts its UVs and colour textures back), the LINC's crossbuck and lenses on it (crossing_crossbuck.py, crossing_lenses.py); a model's materials sharing an image share its texture (ModelFile.ReadLooks), one mesh for each"
+                ]
+            },
+            {
+                "build": "v3.0.388",
+                "patch": "388",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Crossings: part-by-part warnings, road surfaces, gentler ramps; Track and Road textures 1K/2K/4K; To track biarc join"
+                ]
+            },
+            {
+                "build": "v3.0.389",
+                "patch": "389",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Grading worker: the track's grade solved a window of tiles at a time; Grade Profile view; held node heights; turnout bed fix"
+                ]
+            },
+            {
+                "build": "v3.0.390",
+                "patch": "390",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Grade Profile: a legend under the graph"
+                ]
+            },
+            {
+                "build": "v3.0.391",
+                "patch": "391",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Tree density and Grass density settings (Low to Insane) in both settings windows"
+                ]
+            },
+            {
+                "build": "v3.0.392",
+                "patch": "392",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Roads, track bridges and signage"
+                ]
+            },
+            {
+                "build": "v3.0.393",
+                "patch": "393",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Textured road paint, per-piece centre lines, crossing joints"
+                ]
+            },
+            {
+                "build": "v3.0.394",
+                "patch": "394",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Road intersections, combined sign packs, roadside lights and utility"
+                ]
+            },
+            {
+                "build": "v3.0.395",
+                "patch": "395",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Auto stop signs, road guides hidden under laid roads, OSM road details"
+                ]
+            },
+            {
+                "build": "v3.0.396",
+                "patch": "396",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Surfaces, Roads window redesign, fuller Outliner"
+                ]
+            },
+            {
+                "build": "v3.0.397",
+                "patch": "397",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Utility wires drawn as black insulated cable"
+                ]
+            },
+            {
+                "build": "v3.0.398",
+                "patch": "398",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Parking bays, building packs converted, Buildings tool redesigned"
+                ]
+            },
+            {
+                "build": "v3.0.399",
+                "patch": "399",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Thread profiler: workers total lined up with the table's right edge"
+                ]
+            },
+            {
+                "build": "v3.0.400",
+                "patch": "400",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Driveway preset; each road piece's own width, set on a driveway in Edit"
+                ]
+            },
+            {
+                "build": "v3.0.401",
+                "patch": "401",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Tools/import_materials.py: ambientCG downloads into the standard material layout"
+                ]
+            },
+            {
+                "build": "v3.0.402",
+                "patch": "402",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Lights and poles textured: wood, concrete, galvanized and black metal (Materials/LightsAndUtility); yard mast bollards yellow concrete"
+                ]
+            },
+            {
+                "build": "v3.0.403",
+                "patch": "403",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor opens straight into its saved view; per-triangle box projection on objects; reflected horizon blurred by roughness; yard mast plate yellow metal, telegraph insulators black metal"
+                ]
+            },
+            {
+                "build": "v3.0.404",
+                "patch": "404",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Wire any utility poles together (rows paired, extras left); pole and light textures at the Road textures size"
+                ]
+            },
+            {
+                "build": "v3.0.405",
+                "patch": "405",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Singleplayer and Multiplayer: a read-only game screen on a shared RouteWorld"
+                ]
+            },
+            {
+                "build": "v3.0.406",
+                "patch": "406",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "F4 performance overlay in games; MSAA and Temporal AA settings; settings menus fit the window"
+                ]
+            },
+            {
+                "build": "v3.0.407",
+                "patch": "407",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Trains in the game: vehicles, simulation, consist window (F1) and driving HUD (F2); softer tree lighting"
+                ]
+            },
+            {
+                "build": "v3.0.408",
+                "patch": "408",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Trains step at 120 Hz and are drawn between their last two steps"
+                ]
+            },
+            {
+                "build": "v3.0.409",
+                "patch": "409",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Couplers meet and swing, coupling slack, spring sag; switches thrown in the game"
+                ]
+            },
+            {
+                "build": "v3.0.410",
+                "patch": "410",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Crossovers across tiles route trains; switches always throw"
+                ]
+            },
+            {
+                "build": "v3.0.411",
+                "patch": "411",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Multiplayer (player hosts), chase camera, vehicle texture sets and glass, train shadows in far cascades"
+                ]
+            },
+            {
+                "build": "v3.0.412",
+                "patch": "412",
+                "date": "2026-11-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Loco lights from the driving HUD; moving vehicles feed temporal anti-aliasing"
+                ]
+            },
+            {
+                "build": "v3.0.413",
+                "patch": "413",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "Volumetric exhaust smoke and heat blur; 4K vehicle textures compressed and streamed in"
+                ]
+            },
+            {
+                "build": "v3.0.414",
+                "patch": "414",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "Smoke and clouds settle over frames; plain-text settings rows"
+                ]
+            },
+            {
+                "build": "v3.0.415",
+                "patch": "415",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "Grade crossing circuits, flashers and gates; trees lose their flat far card"
+                ]
+            },
+            {
+                "build": "v3.0.416",
+                "patch": "416",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: object edits reshape nothing; parking bays snap and flip; stop lines follow signs; no auto road preset"
+                ]
+            },
+            {
+                "build": "v3.0.417",
+                "patch": "417",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "GTAO ambient occlusion; shared motion pass with an untrusted mask for TAA; wires thin and fade far off"
+                ]
+            },
+            {
+                "build": "v3.0.418",
+                "patch": "418",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "DLSS and FSR behind the Anti-aliasing setting, with Upscaling steps; trains draw depth first so only what's seen writes motion"
+                ]
+            },
+            {
+                "build": "v3.0.419",
+                "patch": "419",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "Shadows: plants cast by kind and coarse far off, far cascades kept with trains drawn over; MSAA folded into Anti-aliasing"
+                ]
+            },
+            {
+                "build": "v3.0.420",
+                "patch": "420",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "DLSS Frame Generation with Reflex; shadows keep what moves in layers of their own, no copies"
+                ]
+            },
+            {
+                "build": "v3.0.421",
+                "patch": "421",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "F11 hardware card and a sectioned F12 with a GPU time bar; audit and profiling timers removed"
+                ]
+            },
+            {
+                "build": "v3.0.422",
+                "patch": "422",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "README rewritten; Tools and CLAUDE.md kept local only"
+                ]
+            },
+            {
+                "build": "v3.0.423",
+                "patch": "423",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor edits redo only what's near them"
+                ]
+            },
+            {
+                "build": "v3.0.424",
+                "patch": "424",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "Main thread split in the profiler; guides baked off it; roads redrawn only near changed crossings"
+                ]
+            },
+            {
+                "build": "v3.0.425",
+                "patch": "425",
+                "date": "2026-11-30",
+                "author": "Wizxrd",
+                "changes": [
+                    "Junctions laid out only near the tiles built again; track files' text made in the writer"
+                ]
+            }
+        ]
+    }
+}

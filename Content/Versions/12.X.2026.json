@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.439",
+        "build": "v3.1.440",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -144,6 +144,15 @@
                 "changes": [
                     "Loading screen over a game or the editor until the ground, track and roads round the camera are ready, what's being loaded shown under the bar",
                     "Escape asks before leaving a game or the editor; nothing under the popup can be clicked or keyed"
+                ]
+            },
+            {
+                "build": "v3.1.440",
+                "patch": "440",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "November's release history added to Content/Versions"
                 ]
             }
         ]
