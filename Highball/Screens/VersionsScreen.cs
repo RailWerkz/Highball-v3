@@ -19,18 +19,7 @@ public sealed class VersionsScreen : MenuScreen
     private float _laidFor = -1f, _scroll;
     private float? _grab;
 
-    private const float Step = 90f;
-
     protected override string Title => "Versions";
-
-    public override void Update(float dt)
-    {
-        base.Update(dt);
-        if (Keyboard.Pressed(ImGuiKey.DownArrow, true))
-            _scroll += S(Step);
-        if (Keyboard.Pressed(ImGuiKey.UpArrow, true))
-            _scroll -= S(Step);
-    }
 
     private static float Height(Kind kind) => kind switch
     {
@@ -51,8 +40,7 @@ public sealed class VersionsScreen : MenuScreen
         if (_laidFor != innerMax.X - innerMin.X)
             (_lines, _laidFor) = (Lay(innerMax.X - innerMin.X), innerMax.X - innerMin.X);
 
-        if (Frame.Over(panelMin, panelMax))
-            _scroll -= ImGui.GetIO().MouseWheel * S(Step);
+        _scroll += Scrolled(panelMin, panelMax);
         var view = innerMax.Y - innerMin.Y;
         var total = _lines.Sum(l => Height(l.Kind));
         _scroll = Math.Clamp(_scroll, 0f, MathF.Max(0f, total - view));

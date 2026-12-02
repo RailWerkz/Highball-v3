@@ -90,7 +90,8 @@ public sealed class TileDownload
             var ways = new Dictionary<long, Way>();
             var fetched = new HashSet<Tile>();
 
-            // Auto's tiles worked out from the track in them.
+            // Auto's tiles worked out from the track in them, and in the tiles round them (one query for both): a tile round the
+            // track that has track of its own is 1 m too, not 8 m.
             var jobs = new Dictionary<Tile, Job>();
             foreach (var ask in _asked)
                 if (ask.Detail is { } detail)
@@ -98,20 +99,18 @@ public sealed class TileDownload
             var auto = _asked.Where(a => a.Detail is null).Select(a => a.Tile).ToList();
             if (auto.Count > 0)
             {
-                foreach (var way in await Ways(auto, [], token))
+                var round = auto.SelectMany(t => Round(t)).Where(t => !jobs.ContainsKey(t) && !_have.Contains(t)).Except(auto).ToList();
+                foreach (var way in await Ways([.. auto, .. round], [], token))
                     ways[way.Id] = way;
                 fetched.UnionWith(auto);
-                var fine = auto.Where(t => ways.Values.Any(w => w.Track && _track[w.Kind] && Cut(w, t).Count > 0)).ToHashSet();
+                fetched.UnionWith(round);
+                bool HasTrack(Tile t) => ways.Values.Any(w => w.Track && _track[w.Kind] && Cut(w, t).Count > 0);
+                var fine = auto.Where(HasTrack).ToHashSet();
                 foreach (var tile in fine)
                     jobs[tile] = new Job(tile, TileDetail.Fine, true);
-                foreach (var tile in fine)
-                    for (var di = -1; di <= 1; di++)
-                        for (var dj = -1; dj <= 1; dj++)
-                        {
-                            var near = new Tile(tile.I + di, tile.J + dj);
-                            if (!jobs.ContainsKey(near) && !_have.Contains(near))
-                                jobs[near] = new Job(near, TileDetail.Coarse, false);
-                        }
+                foreach (var near in fine.SelectMany(t => Round(t)).Distinct())
+                    if (!jobs.ContainsKey(near) && !_have.Contains(near))
+                        jobs[near] = HasTrack(near) ? new Job(near, TileDetail.Fine, true) : new Job(near, TileDetail.Coarse, false);
 
                 if (jobs.Count > _most)
                 {
@@ -322,6 +321,15 @@ public sealed class TileDownload
         "service" => 4,
         _ => -1,
     };
+
+    /// The eight tiles round a tile.
+    private static IEnumerable<Tile> Round(Tile tile)
+    {
+        for (var di = -1; di <= 1; di++)
+            for (var dj = -1; dj <= 1; dj++)
+                if (di != 0 || dj != 0)
+                    yield return new Tile(tile.I + di, tile.J + dj);
+    }
 
     /// A way cut to a tile: the pieces of it inside the tile's square, each its points in metres from the tile's south-west corner.
     private static List<float[]> Cut(Way way, Tile tile)

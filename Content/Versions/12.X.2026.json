@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.440",
+        "build": "v3.1.441",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -153,6 +153,16 @@
                 "author": "Wizxrd",
                 "changes": [
                     "November's release history added to Content/Versions"
+                ]
+            },
+            {
+                "build": "v3.1.441",
+                "patch": "441",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "Credits and Versions pages scroll by the same steps with the arrows and the mouse wheel (one shared helper)",
+                    "Auto tile detail: tiles round the track are checked in the same query, and one with track of its own gets 1 m detail, not 8 m"
                 ]
             }
         ]

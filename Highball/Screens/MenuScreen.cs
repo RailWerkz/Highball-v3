@@ -53,6 +53,16 @@ public abstract class MenuScreen : Screen
     protected static float Margin => S(64f);
     protected static float Gap => S(16f);
 
+    /// How far a page of text is moved this frame by the keys (down and up) and, with the pointer over it (min to max), the mouse wheel:
+    /// a step each.
+    protected static float Scrolled(float2 min, float2 max)
+    {
+        var steps = (Keyboard.Pressed(ImGuiKey.DownArrow, true) ? 1f : 0f) - (Keyboard.Pressed(ImGuiKey.UpArrow, true) ? 1f : 0f);
+        if (Frame.Over(min, max))
+            steps -= ImGui.GetIO().MouseWheel;
+        return steps * S(90f);
+    }
+
     public override void Draw(ImDrawListPtr draw, float2 size)
     {
         MenuPictures.Backdrop(draw, size);

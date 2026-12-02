@@ -17,8 +17,8 @@ public sealed class CreditsScreen : MenuScreen
     /// How far they've rolled up past the panel's foot.
     private float _rolled;
 
-    /// How fast they roll (unscaled), and how far a step of the wheel or an arrow moves them.
-    private const float Speed = 45f, Step = 90f;
+    /// How fast they roll (unscaled).
+    private const float Speed = 45f;
 
     protected override string Title => "Credits";
 
@@ -37,10 +37,6 @@ public sealed class CreditsScreen : MenuScreen
     {
         base.Update(dt);
         _rolled += S(Speed) * dt;
-        if (Keyboard.Pressed(ImGuiKey.DownArrow, true))
-            _rolled += S(Step);
-        if (Keyboard.Pressed(ImGuiKey.UpArrow, true))
-            _rolled -= S(Step);
     }
 
     /// How tall a line of a kind is.
@@ -56,8 +52,7 @@ public sealed class CreditsScreen : MenuScreen
         var width = MathF.Min(S(900f), max.X - min.X);
         var (left, right) = ((min.X + max.X - width) * 0.5f, (min.X + max.X + width) * 0.5f);
         var (panelMin, panelMax) = (new float2(left, min.Y), new float2(right, max.Y));
-        if (Frame.Over(min, max))
-            _rolled -= ImGui.GetIO().MouseWheel * S(Step);
+        _rolled += Scrolled(min, max);
 
         // (Round again once the last has gone past the top; back before the first, round to the end.)
         var total = _lines.Sum(l => Height(l.Kind));
