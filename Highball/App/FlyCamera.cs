@@ -86,7 +86,7 @@ public sealed class FlyCamera(Camera camera)
 
         // What the keys ask for: a direction at the speed, or (none held) standing still.
         var wanted = default(double3);
-        if (!io.WantTextInput)
+        if (!RailWerkz.UI.Keyboard.KeysBlocked)
         {
             var (forward, right) = (Camera.Forward, Camera.Right);
             var move = default(float3);

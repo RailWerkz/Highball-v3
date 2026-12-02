@@ -38,6 +38,13 @@ public sealed partial class RouteWorld : IDisposable
     public Lighting? Lighting { get; private set; }
     private Task<TerrainSource>? _opening;
 
+    /// What's still being got ready round the camera: the ground's patches being built, and the track's and the roads' tiles being read
+    /// (none: the ground's not open yet).
+    public int? Preparing => Terrain is { } terrain ? terrain.Building + Track.Reading + Roads.Reading : null;
+
+    /// Everything round the camera ready to be seen: the ground open and its patches built, the track and the roads read round it.
+    public bool Ready => Terrain is { Settled: true } && Track.Streamed && Roads.Streamed && Preparing == 0;
+
     /// How far the world reaches from the camera this frame (the View distance setting, past its height above the ground).
     public double ViewLimit { get; private set; } = double.MaxValue;
 

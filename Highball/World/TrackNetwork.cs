@@ -213,6 +213,10 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         _streamedAt = null;
     }
 
+    /// Whether the tiles round a place have been chosen to be read (Stream's been called), and how many are still being read.
+    public bool Streamed => _streamedAt is not null;
+    public int Reading => _loading.Count;
+
     /// Once a frame: tiles read in the background taken in; and when the place streamed round has moved into another tile (or the
     /// reach has changed, or the trains have moved onto others), the tiles within reach of it and round each train's (trains: the tiles
     /// under them) with files read, and tiles well behind both let go unless held.

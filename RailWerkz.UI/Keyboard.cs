@@ -20,6 +20,17 @@ public static class Keyboard
     /// Set while a text field above the deck has the keyboard: the deck ignores keys and typing.
     public static bool KeysBlocked { get; set; }
 
+    /// The keys and the pointer held from everything drawn after this, this frame (the world and the windows under a cover; the
+    /// cover's window, over the whole screen and in front, keeps ImGui's windows from the pointer too).
+    public static void Hold()
+    {
+        (KeysBlocked, PointerBlocked) = (true, true);
+        var owner = ImGui.GetID("##held"u8);
+        // (The keyboard's and the gamepad's keys only: the mouse's buttons, named keys too, are left to the cover's window.)
+        for (var key = ImGuiKey.NamedKey_BEGIN; key < ImGuiKey.MouseLeft; key++)
+            ImGui.Internal.SetKeyOwner(key, owner, (ImGuiInputFlags)Brutal.ImGuiApi.Internal.ImGuiInputFlagsPrivate.LockThisFrame);
+    }
+
     /// Drops what nobody read this frame.
     public static void EndFrame() => Typed.Clear();
 

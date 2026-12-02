@@ -271,6 +271,10 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         _streamedAt = null;
     }
 
+    /// Whether the tiles round a place have been chosen to be read (Stream's been called), and how many are still being read.
+    public bool Streamed => _streamedAt is not null;
+    public int Reading => _loading.Count;
+
     /// Once a frame: tiles read in the background taken in; and when the place streamed round has moved into another tile (or the reach
     /// has changed), the tiles within reach of it with files read, and tiles well past it let go unless held (or being written).
     public void Stream(Tile centre, int reach, Func<HashSet<Tile>> held)

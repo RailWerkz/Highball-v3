@@ -20,7 +20,8 @@ public enum GameRole { Alone, Host, Join }
 /// it's running (PerformanceOverlay), F11 the hardware (HardwareOverlay); the pointer over a turnout's stand within SwitchReach outlines it, and a click throws it; a click on a
 /// vehicle selects it (outlined, its window open: VehicleWindow), a click on nothing lets it go; 1 follows it, 2 flies free, Page Up and
 /// Page Down step through its train, T steps the tags over the vehicles (Keys). Everything the player does to the trains is a command,
-/// carried out by whoever runs them (GameLink.Send). Escape goes back.
+/// carried out by whoever runs them (GameLink.Send). Till the world's ready it's under a loading screen (LoadingScreen); Escape asks
+/// whether to go back (ExitConfirm).
 public sealed class GameScreen(GameRole role, string route = "", string address = "", int port = Protocol.DefaultPort, SavedTrain? train = null) : Screen
 {
     private GameLink? _link;
@@ -38,6 +39,9 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private readonly VehicleWindow _vehicle = new();
     private readonly LampsWindow _lamps = new();
     private readonly SkyWindow _sky = new();
+    private readonly LoadingScreen _loading = new();
+    private readonly ExitConfirm _confirm = new();
+    private string? _routeName;
     private readonly List<VehiclePose> _poses = [];
 
     /// The vehicle selected (its train's id, its place in it), if one is.
@@ -106,11 +110,15 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
     public override void Update(float dt)
     {
-        // (Delete while a train's being placed stops placing it, the Consist Creator back; Escape, not placing, goes back.)
+        // (Escape asks whether to go back, or takes the question away; Delete while a train's being placed stops placing it, the
+        // Consist Creator back.)
+        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false))
+            _confirm.Toggle();
+        _confirm.Update();
+        if (_confirm.Open || _loading.Holding)
+            return;
         if (_consist.Placing && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
             (_consist.Placing, _consist.Refused) = (false, null);
-        else if (!_consist.Placing && ImGui.IsKeyPressed(ImGuiKey.Escape, false))
-            Game.Instance.Pop();
         _overlay.Update();
         _hardware.Update();
         _consist.Update();
@@ -126,6 +134,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         var dt = ImGui.GetIO().DeltaTime;
         if (_link is not { } link)
             return;
+        if (_confirm.Open || _loading.Holding)
+            Keyboard.Hold();
         link.Update(dt);
         if (link is ClientLink client)
         {
@@ -141,15 +151,14 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
         if (_world is { } world && _simulation is { } simulation && link.Status is null)
             Play(world, simulation, link, size, dt);
-        else
-        {
-            draw.AddRectFilled(new float2(0f, 0f), size, Background);
-            if (link.Status is { } status)
-                Canvas.Text(draw, Medium, S(20f), size * 0.5f, Text, status, Align.Center);
-        }
 
         _overlay.Draw(draw, size);
         _hardware.Draw(draw, size);
+        // (The route's name once it's known: joining, the host's address till then.)
+        if (_routeName is null && (role != GameRole.Join || (link as ClientLink)?.Route is not null))
+            _routeName = TileFiles.RouteName(role != GameRole.Join ? route : ((ClientLink)link).Route!);
+        _loading.Draw(size, _routeName ?? address, link.Status, _world);
+        _confirm.Draw(size, () => Game.Instance.Pop());
     }
 
     /// A frame of the game: the trains run (or the host's followed), the camera flown or following, the world brought up to date round
@@ -206,6 +215,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                 ? (warning.Lit, warning.Before + (warning.Gates - warning.Before) * alpha) : default;
             world.UpdateTerrain(_camera);
             DrawTags(terrain.Source, simulation, size);
+            Compass.Draw(ImGui.GetBackgroundDrawList(), new float2(0f, 0f), size, Compass.Heading(_camera, terrain.Source));
         }
 
         // (This player's controls: fresh for each train they put on; sent whenever they're changed.)
@@ -277,7 +287,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// written on them).
     private void Keys(Simulation simulation)
     {
-        if (ImGui.GetIO().WantTextInput)
+        if (Keyboard.KeysBlocked)
             return;
         if (ImGui.IsKeyPressed(ImGuiKey._1, false))
             _follow = true;

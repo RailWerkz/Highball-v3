@@ -122,11 +122,19 @@ public sealed partial class EditorScreen : Screen
     public override void Update(float dt)
     {
         if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !ImGui.GetIO().WantTextInput)
-            Game.Instance.Pop();
+            _confirm.Toggle();
+        _confirm.Update();
     }
+
+    /// Over the editor till its world's ready (in 3D; in 2D, a moment), and asked before it's left (Escape).
+    private readonly Screens.LoadingScreen _loading = new();
+    private readonly Screens.ExitConfirm _confirm = new();
+    private string? _routeName;
 
     public override void Draw(ImDrawListPtr draw, float2 size)
     {
+        if (_confirm.Open || _loading.Holding)
+            Keyboard.Hold();
         DrawBackground(draw, size);
         var top = DrawMenuBar();
         DrawRail(top, size.Y - top - StatusHeight);
@@ -202,6 +210,8 @@ public sealed partial class EditorScreen : Screen
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar(2);
         DrawStatus(size);
+        _loading.Draw(size, _routeName ??= TileFiles.RouteName(TileFiles.Route), null, _world3D ? _world : null, wanted: _world3D);
+        _confirm.Draw(size, () => Game.Instance.Pop());
     }
 
     // --- The frame. ---

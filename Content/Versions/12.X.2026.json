@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.438",
+        "build": "v3.1.439",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -134,6 +134,16 @@
                     "Editor settings window shorter by default and resizable",
                     "Roads legend card at the middle right, padded like the track legend",
                     "Compass shown in single and multiplayer"
+                ]
+            },
+            {
+                "build": "v3.1.439",
+                "patch": "439",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "Loading screen over a game or the editor until the ground, track and roads round the camera are ready, what's being loaded shown under the bar",
+                    "Escape asks before leaving a game or the editor; nothing under the popup can be clicked or keyed"
                 ]
             }
         ]

@@ -89,6 +89,13 @@ public sealed class Terrain : IDisposable
     private readonly HashSet<Key> _inFlight = [];
     private readonly JobStream _jobs = new("Terrain", 0.6);
     private int _waiting;
+    private bool _chosen;
+
+    /// The patches wanted round the camera and not built yet (waiting or being built), as of the last Update.
+    public int Building => _waiting + _inFlight.Count;
+
+    /// Every patch wanted round the camera built (and patches chosen at least once).
+    public bool Settled => _chosen && Building == 0;
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private (double X, double Y, double Z, double Time)? _last;
@@ -172,6 +179,7 @@ public sealed class Terrain : IDisposable
         }
 
         _waiting = _requests.Keys.Count(k => !_inFlight.Contains(k));
+        _chosen = true;
         if (!_jobs.Busy && _waiting > 0)
         {
             var batch = _requests.Where(r => !_inFlight.Contains(r.Key)).OrderBy(r => r.Value).Take(_jobs.BatchSize).Select(r => r.Key).ToList();
