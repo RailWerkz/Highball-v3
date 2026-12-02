@@ -5,37 +5,38 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// The front door.
+/// The front door: a column of buttons in a panel on the left, the pictures (MenuPictures) beside it.
 public sealed class MainMenuScreen : MenuScreen
 {
-    public MainMenuScreen() : base("MAIN MENU")
+    private readonly Menu _menu = new();
+
+    public MainMenuScreen()
     {
-        Menu.ShowHeader = false;
-        Menu.Add(new MenuItem { Label = "SINGLEPLAYER", OnSelect = () => Game.Instance.Push(new PlayScreen(multiplayer: false)) });
-        Menu.Add(new MenuItem { Label = "MULTIPLAYER", OnSelect = () => Game.Instance.Push(new PlayScreen(multiplayer: true)), SeparatorAfter = true });
-        Menu.Add(new MenuItem { Label = "EDITOR", OnSelect = () => Game.Instance.Push(new Editor.EditorScreen()) });
-        Menu.Add(new MenuItem { Label = "MODEL VIEWER", OnSelect = () => Game.Instance.Push(new ModelViewerScreen()), SeparatorAfter = true });
-        Menu.Add(new MenuItem { Label = "SETTINGS", OnSelect = () => Game.Instance.Push(new SettingsScreen()) });
-        Menu.Add(new MenuItem { Label = "QUIT", OnSelect = () => Game.Instance.Quit() });
+        _menu.Add(new MenuItem { Label = "Singleplayer", OnSelect = () => Game.Instance.Push(new PlayScreen(multiplayer: false)) });
+        _menu.Add(new MenuItem { Label = "Multiplayer", OnSelect = () => Game.Instance.Push(new PlayScreen(multiplayer: true)), SeparatorAfter = true });
+        _menu.Add(new MenuItem { Label = "Editor", OnSelect = () => Leave(new Editor.EditorScreen()) });
+        _menu.Add(new MenuItem { Label = "Model Viewer", OnSelect = () => Leave(new ModelViewerScreen()), SeparatorAfter = true });
+        _menu.Add(new MenuItem { Label = "Settings", OnSelect = () => Game.Instance.Push(new SettingsScreen()) });
+        _menu.Add(new MenuItem { Label = "Quit", OnSelect = () => Game.Instance.Quit() });
     }
 
-    /// Escape on the main menu moves to Quit rather than leaving.
-    protected override void Back() => Menu.Selected = Menu.Items.Count - 1;
+    protected override string? BackLabel => null;
 
-    public override void Draw(ImDrawListPtr draw, float2 size)
+    /// Escape on the front page moves to Quit rather than leaving.
+    protected override void Back() => _menu.Selected = _menu.Items.Count - 1;
+
+    public override void Update(float dt)
     {
-        base.Draw(draw, size);
-        Canvas.Text(draw, Heavy, S(34f), new float2(MenuX(size), MenuTop(size) - S(70f)), Text, "HIGHBALL", Align.Right);
-        Canvas.Text(draw, Mono, S(12f), new float2(size.X - S(40f), size.Y - S(40f)), TextFaint,
-            $"v{typeof(MainMenuScreen).Assembly.GetName().Version?.ToString(3)}", Align.Right);
+        _menu.Update();
+        base.Update(dt);
     }
 
-    /// Centred on the window, but never up into the title or down into the key hints.
-    protected override float MenuTop(float2 size)
+    protected override void DrawPage(ImDrawListPtr draw, float2 min, float2 max)
     {
-        var height = Menu.ListHeight;
-        var min = S(130f);
-        var max = MathF.Max(min, size.Y - S(90f) - height);
-        return Math.Clamp((size.Y - height) * 0.5f, min, max);
+        var columnMax = new float2(min.X + S(330f), max.Y);
+        Frame.Panel(draw, min, columnMax);
+        var pad = S(22f);
+        _menu.Draw(draw, min + new float2(pad, pad), new float2(columnMax.X - pad, max.Y - pad));
+        MenuPictures.Draw(draw, new float2(columnMax.X + Gap, min.Y), max);
     }
 }

@@ -1,4 +1,5 @@
-﻿using Highball.App;
+﻿using Brutal.ImGuiApi;
+using Highball.App;
 using RailWerkz.Core.Settings;
 using RailWerkz.UI;
 
@@ -8,90 +9,91 @@ namespace Highball.Screens;
 /// and is saved on the way out.
 public sealed class SettingsScreen : MenuScreen
 {
-    public SettingsScreen() : base("GRAPHICS")
+    private readonly Menu _menu = new() { Look = MenuLook.Rows };
+
+    public SettingsScreen()
     {
-        Menu.Look = MenuLook.Rows;
         var s = Settings.Current;
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "View distance",
             Value = () => Distance(s.ViewDistance),
             Meter = () => (s.ViewDistance - MetersPerMile) / (MaxViewDistance - MetersPerMile),
             OnChange = d => s.ViewDistance = StepDistance(s.ViewDistance, d),
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Terrain textures",
             Value = () => World.GroundTextures.SizeName(Sizes[Index(s.TerrainTextures)]),
             OnChange = d => s.TerrainTextures = Sizes[Math.Clamp(Index(s.TerrainTextures) + d, 0, Sizes.Length - 1)],
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Track textures",
             Value = () => World.GroundTextures.SizeName(Sizes[Index(s.TrackTextures)]),
             OnChange = d => s.TrackTextures = Sizes[Math.Clamp(Index(s.TrackTextures) + d, 0, Sizes.Length - 1)],
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Road textures",
             Value = () => World.GroundTextures.SizeName(Sizes[Index(s.RoadTextures)]),
             OnChange = d => s.RoadTextures = Sizes[Math.Clamp(Index(s.RoadTextures) + d, 0, Sizes.Length - 1)],
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Plant textures",
             Value = () => World.GroundTextures.SizeName(PlantSizes[PlantIndex(s.PlantTextures)]),
             OnChange = d => s.PlantTextures = PlantSizes[Math.Clamp(PlantIndex(s.PlantTextures) + d, 0, PlantSizes.Length - 1)],
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Signage textures",
             Value = () => World.GroundTextures.SizeName(SignSizes[SignIndex(s.SignageTextures)]),
             OnChange = d => s.SignageTextures = SignSizes[Math.Clamp(SignIndex(s.SignageTextures) + d, 0, SignSizes.Length - 1)],
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Vehicle textures",
             Value = () => World.GroundTextures.SizeName(Sizes[Index(s.VehicleTextures)]),
             OnChange = d => s.VehicleTextures = Sizes[Math.Clamp(Index(s.VehicleTextures) + d, 0, Sizes.Length - 1)],
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Tree density",
             Value = () => DensityLevels[Math.Clamp(s.TreeDensity, 0, DensityLevels.Length - 1)],
             OnChange = d => s.TreeDensity = Math.Clamp(s.TreeDensity + d, 0, DensityLevels.Length - 1),
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Grass density",
             Value = () => DensityLevels[Math.Clamp(s.GrassDensity, 0, DensityLevels.Length - 1)],
             OnChange = d => s.GrassDensity = Math.Clamp(s.GrassDensity + d, 0, DensityLevels.Length - 1),
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Cloud quality",
             Value = () => CloudLevels[Math.Clamp(s.CloudQuality, 0, CloudLevels.Length - 1)],
             OnChange = d => s.CloudQuality = Math.Clamp(s.CloudQuality + d, 0, CloudLevels.Length - 1),
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Ambient occlusion",
             Value = () => OcclusionLevels[Math.Clamp(s.AmbientOcclusion, 0, OcclusionLevels.Length - 1)],
             OnChange = d => s.AmbientOcclusion = Math.Clamp(s.AmbientOcclusion + d, 0, OcclusionLevels.Length - 1),
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Volumetric heat blur",
             Value = () => CloudLevels[Math.Clamp(s.HeatBlurQuality, 0, CloudLevels.Length - 1)],
             OnChange = d => s.HeatBlurQuality = Math.Clamp(s.HeatBlurQuality + d, 0, CloudLevels.Length - 1),
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Volumetric exhaust smoke",
             Value = () => CloudLevels[Math.Clamp(s.SmokeQuality, 0, CloudLevels.Length - 1)],
             OnChange = d => s.SmokeQuality = Math.Clamp(s.SmokeQuality + d, 0, CloudLevels.Length - 1),
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Solar textures",
             Value = () => World.GroundTextures.SizeName(SolarSizes[SolarIndex(s.SolarTextures)]),
@@ -99,7 +101,7 @@ public sealed class SettingsScreen : MenuScreen
         });
         // (Anti-aliasing: multisampled, each pixel's edges sampled 2, 4 or 8 times (the most the GPU can under it: RenderTarget.Samples),
         // or over frames, by ours, FSR or DLSS (those this GPU runs: World.AntiAliasing).)
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Anti-aliasing",
             Value = () => World.AntiAliasing.Names[World.AntiAliasing.Mode],
@@ -107,7 +109,7 @@ public sealed class SettingsScreen : MenuScreen
         });
         // (How much smaller than the picture the world's drawn, what Anti-aliasing picked building the rest, over frames:
         // WorldRenderer.WorldSize.)
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Upscaling",
             Value = () => World.AntiAliasing.Steps[World.AntiAliasing.Step],
@@ -117,7 +119,7 @@ public sealed class SettingsScreen : MenuScreen
         // (A frame made between each two drawn, in a game, by DLSS Frame Generation or FSR frame generation (those this GPU runs);
         // VSync's off while it runs.)
         if (RailWerkz.Vulkan.FrameGeneration.Any)
-            Menu.Add(new MenuItem
+            _menu.Add(new MenuItem
             {
                 Label = "Frame generation",
                 Value = () => RailWerkz.Vulkan.FrameGeneration.Names[RailWerkz.Vulkan.FrameGeneration.Running(s.FrameGenerator)],
@@ -126,20 +128,20 @@ public sealed class SettingsScreen : MenuScreen
             });
 
         // The picture's look: the curve that fits it to the screen, its grade, and how bright it's exposed.
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Tonemapper",
             Value = () => World.Tonemapper.Find(s.Tonemapper).Label.ToUpperInvariant(),
             OnChange = d => s.Tonemapper = Next(World.Tonemapper.All, World.Tonemapper.Find(s.Tonemapper), d).Id,
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Color grade",
             Value = () => World.ColorGrade.Find(s.ColorGrade).Label.ToUpperInvariant(),
             OnChange = d => s.ColorGrade = Next(World.ColorGrade.All, World.ColorGrade.Find(s.ColorGrade), d).Id,
         });
-        Menu.Add(new MenuItem { Label = "Auto exposure", Value = () => s.AutoExposure ? "ON" : "OFF", OnChange = _ => s.AutoExposure = !s.AutoExposure });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem { Label = "Auto exposure", Value = () => s.AutoExposure ? "ON" : "OFF", OnChange = _ => s.AutoExposure = !s.AutoExposure });
+        _menu.Add(new MenuItem
         {
             Label = "Exposure",
             Value = () => $"{s.Exposure:0.00}",
@@ -150,17 +152,17 @@ public sealed class SettingsScreen : MenuScreen
 
         // The time of day the world's lit at: its date, its time (a quarter hour a step), or a preset of that day's (worked out where
         // the main menu's scene is: Lighting's own).
-        Menu.Add(new MenuItem { Label = "Year", Value = () => s.SkyYear.ToString(), OnChange = d => SetDate(s.SkyYear + d, s.SkyMonth, s.SkyDay) });
-        Menu.Add(new MenuItem { Label = "Month", Value = () => MonthName(s.SkyMonth), OnChange = d => SetDate(s.SkyYear, (s.SkyMonth + d + 11) % 12 + 1, s.SkyDay) });
-        Menu.Add(new MenuItem { Label = "Day", Value = () => s.SkyDay.ToString(), OnChange = d => SetDate(s.SkyYear, s.SkyMonth, s.SkyDay + d) });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem { Label = "Year", Value = () => s.SkyYear.ToString(), OnChange = d => SetDate(s.SkyYear + d, s.SkyMonth, s.SkyDay) });
+        _menu.Add(new MenuItem { Label = "Month", Value = () => MonthName(s.SkyMonth), OnChange = d => SetDate(s.SkyYear, (s.SkyMonth + d + 11) % 12 + 1, s.SkyDay) });
+        _menu.Add(new MenuItem { Label = "Day", Value = () => s.SkyDay.ToString(), OnChange = d => SetDate(s.SkyYear, s.SkyMonth, s.SkyDay + d) });
+        _menu.Add(new MenuItem
         {
             Label = "Time",
             Value = () => Clock(s.SkyHour),
             Meter = () => s.SkyHour / 24f,
             OnChange = d => s.SkyHour = ((MathF.Round(s.SkyHour * 4f) + d) / 4f % 24f + 24f) % 24f,
         });
-        Menu.Add(new MenuItem
+        _menu.Add(new MenuItem
         {
             Label = "Preset",
             Value = () => _preset,
@@ -242,5 +244,17 @@ public sealed class SettingsScreen : MenuScreen
         Game.Instance.Pop();
     }
 
-    protected override (string Key, string Action)[] HintKeys() => [("LEFT/RIGHT", "Change"), ("ESC", "Back")];
+    public override void Update(float dt)
+    {
+        _menu.Update();
+        base.Update(dt);
+    }
+
+    /// The rows in a panel down the middle, no wider than they read well.
+    protected override void DrawPage(ImDrawListPtr draw, float2 min, float2 max)
+    {
+        var width = MathF.Min(max.X - min.X, RailWerkz.UI.Style.S(1000f));
+        var left = (min.X + max.X - width) * 0.5f;
+        _menu.Draw(draw, new float2(left, min.Y), new float2(left + width, max.Y));
+    }
 }

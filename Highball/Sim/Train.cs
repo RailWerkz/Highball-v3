@@ -8,7 +8,7 @@ public sealed class TrainCar(VehicleDef def)
 {
     public VehicleDef Def { get; } = def;
     public int LiveryIndex { get; set; }
-    public bool Flipped { get; set; }
+    public bool Reversed { get; set; }
     public bool Handbrake { get; set; }
 
     /// How full it is (0 empty to 1 loaded: a car that carries a load; it can be changed as it runs).
@@ -40,7 +40,7 @@ public sealed class TrainCar(VehicleDef def)
     public bool IsLocomotive => Def.Kind == VehicleKind.Locomotive;
 
     /// +1 facing the train's front, -1 turned round.
-    public int Facing => Flipped ? -1 : 1;
+    public int Facing => Reversed ? -1 : 1;
 
     /// Pounds per square inch, gauge.
     public double BrakePipe { get; internal set; } = Train.PipeCharged;
@@ -59,7 +59,7 @@ public sealed class TrainCar(VehicleDef def)
     public LocoSystems? Systems { get; } = def.Kind == VehicleKind.Locomotive && def.Power > 0.0 ? new LocoSystems(def) : null;
 
     /// A copy of it, as made up (its state fresh).
-    public TrainCar Copy() => new(Def) { LiveryIndex = LiveryIndex, Flipped = Flipped, Lading = Lading, Handbrake = Handbrake };
+    public TrainCar Copy() => new(Def) { LiveryIndex = LiveryIndex, Reversed = Reversed, Lading = Lading, Handbrake = Handbrake, Destination = Destination };
 }
 
 /// What the lead engine's driver has set, sent down the train to every engine in it (multiple unit): the reverser (+1 forward, the

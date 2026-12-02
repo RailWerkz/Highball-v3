@@ -28,6 +28,9 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     double StartingEffort, double ContinuousEffort, double DynamicEffort, double MaxSpeed, string? Trucks, string[] Hide,
     IReadOnlyList<Livery> Liveries, bool Ac, EngineDef Engine, double Sand)
 {
+    /// The group it's listed in (the Consist Creator's): Locomotives, or its folder's under Freight (VehicleLibrary.Groups).
+    public string Group { get; init; } = "";
+
     /// Whether it carries a load (a car whose loaded mass is more than its empty).
     public bool Loads => MassLoaded > MassEmpty;
 
@@ -69,6 +72,18 @@ public static class VehicleLibrary
     public static IReadOnlyList<VehicleDef> All => _all ??= Read();
 
     public static VehicleDef? Find(string id) => All.FirstOrDefault(v => v.Id == id);
+
+    /// The groups vehicles are listed in: Locomotives, then each folder under Freight, by name.
+    public static IReadOnlyList<string> Groups => _groups ??= [Locomotives, .. (Directory.Exists(Path.Combine(Folder, "Freight"))
+        ? Directory.GetDirectories(Path.Combine(Folder, "Freight")) : []).Select(Path.GetFileName).OfType<string>().Order(StringComparer.OrdinalIgnoreCase)];
+
+    private static List<string>? _groups;
+    private const string Locomotives = "Locomotives";
+
+    /// A vehicle's group, by where its Vehicle.xml is: under Freight, the folder it's in there; else the first folder it's in.
+    private static string GroupOf(string folder) =>
+        Path.GetRelativePath(Folder, folder).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) is var parts && parts[0] == "Freight" && parts.Length > 1
+            ? parts[1] : parts[0];
 
     public static CouplerDef Coupler => _coupler ??= ReadCoupler();
 
@@ -138,7 +153,7 @@ public static class VehicleLibrary
             liveries,
             (string?)traction?.Attribute("Kind") != "DC",
             engine,
-            Number(root.Element("Supplies"), "Sand"));
+            Number(root.Element("Supplies"), "Sand")) { Group = GroupOf(folder) };
     }
 
     private static CouplerDef ReadCoupler()

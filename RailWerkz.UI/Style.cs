@@ -37,15 +37,6 @@ public static class Style
     /// Whether the working screens' look is on: their greys and a plain sans face, sentence case, no spaced capitals.
     public static bool Editor { get; private set; }
 
-    /// A deck label (all capitals) as the editor writes it, in sentence case. Names stay as they are: anything with a
-    /// lower-case letter or a digit in it, and short codes (CSX, BNSF, DPU).
-    public static string Case(string text)
-    {
-        if (text.Length < 2 || text.Any(char.IsLower) || text.Any(char.IsDigit) || (text.Length <= 4 && !text.Contains(' ')))
-            return text;
-        return char.ToUpperInvariant(text[0]) + text[1..].ToLowerInvariant();
-    }
-
     /// Switches between the deck's look (the splash and menus) and the editor's; called once a frame for the top screen.
     public static void UseEditor(bool on)
     {

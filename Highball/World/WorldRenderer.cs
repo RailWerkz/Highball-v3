@@ -117,6 +117,13 @@ public sealed class WorldRenderer : IDisposable
     /// The vehicle selected (VehiclePose.Key: drawn outlined, VehicleOutline), if there is one.
     public long? SelectedVehicle { get; set; }
 
+    /// Where a train being placed would go: its first vehicle, drawn as a see-through silhouette in place of the selected vehicle's
+    /// outline (VehicleMeshes.Ghost), green where the whole train fits there and red where it doesn't; none while nothing's placed.
+    public (VehiclePose Pose, bool Fits)? Ghost { get; set; }
+
+    /// The ghost's colours (linear): fits, and doesn't.
+    private static readonly float4 GhostFits = new(0.05f, 0.72f, 0.3f, 1f), GhostDoesnt = new(1f, 0.1f, 0.11f, 1f);
+
     private readonly VehicleOutline _vehicleOutline = new();
 
     /// The turnouts' moving parts, and the junction whose stand the pointer's over (drawn outlined), if there is one.
@@ -681,8 +688,11 @@ public sealed class WorldRenderer : IDisposable
         _motion.Record(cmd);
         _post.Draw(cmd, _target, output, _motion, camera, aspect, Sky);
         GpuTimers.End(cmd, span);
-        _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, SelectedVehicle is not null,
-            push => Vehicles.DrawSilhouette(cmd, SelectedVehicle ?? 0, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
+        Vehicles.Ghost = Ghost?.Pose;
+        _vehicleOutline.Look = Ghost is { } ghost ? (ghost.Fits ? GhostFits : GhostDoesnt, true) : (VehicleOutline.White, false);
+        var outlined = Ghost is not null ? VehicleMeshes.GhostKey : SelectedVehicle;
+        _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, outlined is not null,
+            push => Vehicles.DrawSilhouette(cmd, outlined ?? 0, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
     }
 
     /// The land cover's colour round the camera, for what lights things from beneath. It changes slowly, so only every so often as

@@ -21,7 +21,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 9;
+    public const int Version = 10;
 
     /// Every how many snapshots a train that's standing is sent (a moving one's in every one).
     public const int QuietEvery = 10;
@@ -61,7 +61,7 @@ public static class Protocol
                 w.U8((byte)CommandKind.Dp).I32(d.Train).U8((byte)d.Action).I32(d.Remote).I32(d.Value);
                 break;
             case PlaceCommand p:
-                w.U8((byte)CommandKind.Place).I32(p.Segment).Bool(p.Forward).F64(p.Along);
+                w.U8((byte)CommandKind.Place).I32(p.Segment).Bool(p.Forward).F64(p.Along).Str(p.Symbol);
                 WriteCars(w, p.Cars);
                 break;
             case ThrowCommand t:
@@ -87,15 +87,15 @@ public static class Protocol
 
     private static PlaceCommand ReadPlace(ref MessageReader r)
     {
-        var (segment, forward, along) = (r.I32(), r.Bool(), r.F64());
-        return new PlaceCommand(ReadCars(ref r), segment, forward, along);
+        var (segment, forward, along, symbol) = (r.I32(), r.Bool(), r.F64(), r.Str());
+        return new PlaceCommand(ReadCars(ref r), segment, forward, along, symbol);
     }
 
     private static void WriteCars(MessageWriter w, IReadOnlyList<CarSpec> cars)
     {
         w.I32(cars.Count);
         foreach (var c in cars)
-            w.Str(c.Vehicle).I32(c.Livery).Bool(c.Flipped).Bool(c.Loaded);
+            w.Str(c.Vehicle).I32(c.Livery).Bool(c.Reversed).F64(c.Lading).Str(c.RoadNumber).Str(c.Destination);
     }
 
     private static List<CarSpec> ReadCars(ref MessageReader r)
@@ -103,7 +103,7 @@ public static class Protocol
         var count = Math.Clamp(r.I32(), 0, 1000);
         var cars = new List<CarSpec>(count);
         for (var k = 0; k < count; k++)
-            cars.Add(new CarSpec(r.Str(), r.I32(), r.Bool(), r.Bool()));
+            cars.Add(new CarSpec(r.Str(), r.I32(), r.Bool(), r.F64(), r.Str(), r.Str()));
         return cars;
     }
 

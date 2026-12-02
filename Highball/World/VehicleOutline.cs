@@ -30,8 +30,14 @@ public sealed unsafe class VehicleOutline : IDisposable
 
     private const VkShaderStageFlags Stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit;
 
-    /// Its colour (linear: white).
-    private static readonly float4 Colour = new(1f, 1f, 1f, 1f);
+    /// Its usual colour (linear: white).
+    public static readonly float4 White = new(1f, 1f, 1f, 1f);
+
+    /// Its colour (linear), and whether what's inside the line's filled with it too, see-through (a ghost: WorldRenderer.Ghost).
+    public (float4 Colour, bool Filled) Look { get; set; } = (White, false);
+
+    /// How much of a ghost's fill shows.
+    private const float Fill = 0.35f;
 
     private readonly VkPipelineLayout _maskLayout;
     private readonly VkPipeline _mask;
@@ -146,7 +152,8 @@ public sealed unsafe class VehicleOutline : IDisposable
         var breathe = 0.85f + 0.15f * MathF.Sin((float)(System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency) * 2.2f);
         var push = new GlowPush
         {
-            Colour = Colour, Params = new float4(breathe, scale, at.X, at.Y), Size = new float4(1f / Math.Max(size.X, 1), 1f / Math.Max(size.Y, 1), 0f, 0f),
+            Colour = Look.Colour, Params = new float4(breathe, scale, at.X, at.Y),
+            Size = new float4(1f / Math.Max(size.X, 1), 1f / Math.Max(size.Y, 1), Look.Filled ? Fill : 0f, 0f),
         };
         cmd.PushConstants(_glowLayout, Stages, ByteSize.Zero, push);
         cmd.Draw(3, 1, 0, 0);

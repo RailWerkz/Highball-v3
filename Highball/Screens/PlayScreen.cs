@@ -1,76 +1,92 @@
+using System.Globalization;
+using Brutal.ImGuiApi;
 using Highball.App;
 using Highball.Net;
 using Highball.World;
 using RailWerkz.UI;
+using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// Setting up a game. Singleplayer: the route to play (one of Content/Route's), and Play. Multiplayer: the route, the UDP port, and Host
-/// game (others join this player's game); or the host's address (and its port, the same row), and Join (the host's route, which this
-/// player must have too). The port and the address are typed while their row's picked (digits, and the address's dots).
-public sealed class PlayScreen : MenuScreen
+/// Setting up a game, first step: the route (one of Content/Route's), in a list on the left, the pictures beside it; Select Train goes on
+/// to the train (TrainScreen), and from there into the game. Multiplayer: under the routes, hosting (others join this player's game, on
+/// its port) or joining (the host's address and port; the route's the host's, which this player must have too).
+public sealed class PlayScreen(bool multiplayer) : MenuScreen
 {
     private readonly string[] _routes = TileFiles.Routes();
-    private int _route;
-    private string _port = Protocol.DefaultPort.ToString(System.Globalization.CultureInfo.InvariantCulture), _address = "";
-    private readonly MenuItem? _portRow, _addressRow;
+    private readonly Table _routeList = new(("Route", 1f));
 
-    public PlayScreen(bool multiplayer) : base(multiplayer ? "MULTIPLAYER" : "SINGLEPLAYER")
+    /// Multiplayer: joining (else hosting), the port and the host's address as typed, and which is being typed in.
+    private bool _join;
+    private string _port = Protocol.DefaultPort.ToString(CultureInfo.InvariantCulture), _address = "";
+    private bool _typingPort, _typingAddress;
+
+    public override void Enter()
     {
-        Menu.Look = MenuLook.Rows;
-        _route = Math.Max(0, Array.IndexOf(_routes, TileFiles.Route));
-        Menu.Add(new MenuItem
-        {
-            Label = "Route",
-            Value = () => _routes.Length > 0 ? _routes[_route] : "",
-            OnChange = d => _route = Math.Clamp(_route + d, 0, Math.Max(_routes.Length - 1, 0)),
-            SeparatorAfter = !multiplayer,
-        });
-        if (!multiplayer)
-        {
-            Menu.Add(new MenuItem
-            {
-                Label = "Play",
-                Enabled = () => _routes.Length > 0,
-                OnSelect = () => Game.Instance.Push(new GameScreen(GameRole.Alone, _routes[_route])),
-            });
-            return;
-        }
-
-        Menu.Add(_portRow = new MenuItem { Label = "Port", Value = () => _port, SeparatorAfter = true });
-        Menu.Add(new MenuItem
-        {
-            Label = "Host game",
-            Enabled = () => _routes.Length > 0 && Port is not null,
-            OnSelect = () => Game.Instance.Push(new GameScreen(GameRole.Host, _routes[_route], port: Port!.Value)),
-            SeparatorAfter = true,
-        });
-        Menu.Add(_addressRow = new MenuItem { Label = "Host's address", Value = () => _address });
-        Menu.Add(new MenuItem
-        {
-            Label = "Join",
-            Enabled = () => _address.Length > 0 && Port is not null,
-            OnSelect = () => Game.Instance.Push(new GameScreen(GameRole.Join, address: _address, port: Port!.Value)),
-        });
+        base.Enter();
+        _routeList.Picked = _routes.Length == 0 ? -1 : Math.Max(0, Array.IndexOf(_routes, TileFiles.Route));
     }
+
+    private string? Route => _routeList.Picked >= 0 && _routeList.Picked < _routes.Length ? _routes[_routeList.Picked] : null;
 
     /// The port typed, if it's one.
     private int? Port => int.TryParse(_port, out var port) && port is > 0 and < 65536 ? port : null;
 
-    public override void Update(float dt)
+    protected override string Primary => "Select Train";
+
+    protected override bool PrimaryEnabled => !multiplayer ? Route is not null : Port is not null && (_join ? _address.Length > 0 : Route is not null);
+
+    protected override void OnPrimary()
     {
-        if (Menu.Current is { } row && row == _portRow)
-            Keyboard.Edit(ref _port, 5, char.IsAsciiDigit);
-        else if (Menu.Current is { } picked && picked == _addressRow)
-            Keyboard.Edit(ref _address, 45, c => char.IsAsciiDigit(c) || c == '.');
-        base.Update(dt);
+        if (!PrimaryEnabled)
+            return;
+        var (route, port, address) = (Route, Port ?? Protocol.DefaultPort, _address);
+        if (!multiplayer)
+            Game.Instance.Push(new TrainScreen("Launch", train => new GameScreen(GameRole.Alone, route!, train: train)));
+        else if (_join)
+            Game.Instance.Push(new TrainScreen("Join", train => new GameScreen(GameRole.Join, address: address, port: port, train: train)));
+        else
+            Game.Instance.Push(new TrainScreen("Host", train => new GameScreen(GameRole.Host, route!, port: port, train: train)));
     }
 
-    /// Backspace on a row being typed takes off its last character (Keyboard.Edit), not the screen.
-    protected override void Back()
+    protected override void DrawPage(ImDrawListPtr draw, float2 min, float2 max)
     {
-        if (Menu.Current is { } row && (row == _portRow || row == _addressRow) && Brutal.ImGuiApi.ImGui.IsKeyPressed(Brutal.ImGuiApi.ImGuiKey.Backspace, false))
-            return;
-        base.Back();
+        var columnMax = new float2(min.X + S(420f), max.Y);
+        var typing = _typingPort || _typingAddress;
+        var connection = S(250f);
+        var routesMax = multiplayer ? new float2(columnMax.X, max.Y - connection - Gap) : columnMax;
+        _routeList.Draw(draw, min, routesMax, [.. _routes.Select(r => new[] { r })], keys: !typing);
+        if (_routeList.Opened && !typing)
+            OnPrimary();
+        if (multiplayer)
+            DrawConnection(draw, new float2(min.X, routesMax.Y + Gap), columnMax);
+        MenuPictures.Draw(draw, new float2(columnMax.X + Gap, min.Y), max);
+    }
+
+    /// Hosting or joining, the port, and (joining) the host's address.
+    private void DrawConnection(ImDrawListPtr draw, float2 min, float2 max)
+    {
+        Frame.Panel(draw, min, max);
+        var inset = S(10f);
+        var x = min.X + inset;
+        var right = max.X - inset;
+        var y = Frame.Header(draw, new float2(x, min.Y + inset), new float2(right, max.Y), "Connection") + S(14f);
+        x += S(8f);
+        right -= S(8f);
+        var height = S(42f);
+        var half = (right - x - S(12f)) * 0.5f;
+        if (Frame.Button(draw, new float2(x, y), new float2(x + half, y + height), "Host", lit: !_join))
+            _join = false;
+        if (Frame.Button(draw, new float2(right - half, y), new float2(right, y + height), "Join", lit: _join))
+            _join = true;
+        y += height + S(14f);
+        var label = S(96f);
+        Frame.LabelledField(draw, new float2(x, y), new float2(right, y + height), label, "Port", ref _port, ref _typingPort, 5, char.IsAsciiDigit);
+        y += height + S(10f);
+        if (_join)
+            Frame.LabelledField(draw, new float2(x, y), new float2(right, y + height), label, "Address", ref _address, ref _typingAddress, 45,
+                c => char.IsAsciiDigit(c) || c == '.');
+        else
+            _typingAddress = false;
     }
 }

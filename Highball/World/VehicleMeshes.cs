@@ -140,6 +140,13 @@ public sealed class VehicleMeshes : IDisposable
     /// The vehicles to draw this frame.
     public void Set(List<VehiclePose> poses) => _poses = poses;
 
+    /// Where a train being placed would go, its first vehicle (its key GhostKey): drawn only as its silhouette (DrawSilhouette, for
+    /// VehicleOutline), none of it lit, shaded or casting a shadow; none while nothing's being placed.
+    public VehiclePose? Ghost { get; set; }
+
+    /// The ghost's key (no vehicle on the track has it).
+    public const long GhostKey = long.MinValue;
+
     /// The models read in the background made ready to draw (once a frame, before they're drawn, the vehicles to draw set): those read
     /// at another size than the setting's now let go, and all read again at it; those made last frame put in; then pieces of those read
     /// made, up to UploadBudget; then which trains wait for a model.
@@ -357,15 +364,19 @@ public sealed class VehicleMeshes : IDisposable
     /// Each part of each vehicle that's drawn (near enough, and as sees says), with where its origin is from the camera (and, its w,
     /// how much of its height it keeps) and its turn.
     private IEnumerable<(List<Piece> Pieces, float4 Offset, Quaternion Turn, VehicleLights Lights, float2 Number, (long, int) Key)> Placed(Tile origin, double cx, double cy, double cz,
-        Func<float3, float, bool> sees)
+        Func<float3, float, bool> sees) => Placed(_poses, origin, cx, cy, cz, sees);
+
+    /// The same of some poses (the ghost's, its models asked for as it's drawn).
+    private IEnumerable<(List<Piece> Pieces, float4 Offset, Quaternion Turn, VehicleLights Lights, float2 Number, (long, int) Key)> Placed(IReadOnlyList<VehiclePose> poses,
+        Tile origin, double cx, double cy, double cz, Func<float3, float, bool> sees)
     {
         float3 Offset((double X, double Y, double Z) at) =>
             new((float)(at.X - origin.I * Tiles.Size - cx), (float)(at.Y - cy), (float)(at.Z + origin.J * Tiles.Size - cz));
         static float4 Whole(float3 at) => new(at, 1f);
 
-        foreach (var pose in _poses)
+        foreach (var pose in poses)
         {
-            if (_waiting.Contains(pose.Key / TrainPoses.KeysPerTrain))
+            if (pose.Key != GhostKey && _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain))
                 continue;
             var part = 0;
             var centre = Offset(pose.Body.At);
@@ -540,7 +551,8 @@ public sealed class VehicleMeshes : IDisposable
     public (float3 Min, float3 Max)? DrawSilhouette(CommandBuffer cmd, long vehicle, Tile origin, double cx, double cy, double cz, Action<float4, Quaternion> push)
     {
         (float3 Min, float3 Max)? bounds = null;
-        foreach (var (pieces, offset, turn, _, _, key) in Placed(origin, cx, cy, cz, (_, _) => true))
+        var poses = vehicle == GhostKey ? Ghost is { } ghost ? [ghost] : [] : _poses;
+        foreach (var (pieces, offset, turn, _, _, key) in Placed(poses, origin, cx, cy, cz, (_, _) => true))
         {
             if (key.Item1 != vehicle)
                 continue;

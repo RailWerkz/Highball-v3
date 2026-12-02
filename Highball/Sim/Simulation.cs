@@ -65,7 +65,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 train.Lead(e.Car);
                 return null;
             case TagCommand g when Owned(g.Train, player) is { } train && (g.Tag == Tag.Symbol || (g.Car >= 0 && g.Car < train.Cars.Count)):
-                var text = new string([.. (g.Text ?? "").Where(ch => ch is >= ' ' and <= '~').Take(TagCommand.Longest)]).Trim();
+                var text = Clean(g.Text);
                 switch (g.Tag)
                 {
                     case Tag.Symbol:
@@ -105,7 +105,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 var cars = p.Cars.Select(c => c.Make()).OfType<TrainCar>().ToList();
                 if (cars.Count == 0)
                     return "No such vehicles";
-                if (Place(cars, new Leg(segment, p.Forward), p.Along, player) is null)
+                if (Place(cars, Clean(p.Symbol), new Leg(segment, p.Forward), p.Along, player) is null)
                     return "The track there isn't long enough for the train";
                 return null;
             case ThrowCommand t:
@@ -120,10 +120,13 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
     private static Headlight Lit(Headlight asked) => Enum.IsDefined(asked) ? asked : Headlight.Off;
 
+    /// Text as it may be written on a train: printable ASCII, TagCommand.Longest at most, trimmed.
+    private static string Clean(string? text) => new string([.. (text ?? "").Where(ch => ch is >= ' ' and <= '~').Take(TagCommand.Longest)]).Trim();
+
     /// A train made up of cars put on the track for a player with its front at a place (its leg run the way it's to face), in place of
-    /// the one they had, its engines ready to go (LocoSystems.Ready), each given its livery's road number; none if the track there isn't
-    /// long enough for it.
-    private Train? Place(List<TrainCar> cars, Leg leg, double along, int player)
+    /// the one they had, its engines ready to go (LocoSystems.Ready), its symbol and each car's writing as asked (an engine's road number
+    /// its livery's own unless it's asked for one its railroad gives it); none if the track there isn't long enough for it.
+    private Train? Place(List<TrainCar> cars, string symbol, Leg leg, double along, int player)
     {
         var length = Train.LengthOf(cars) + 2.0 * Train.Margin;
         if (TrackPath.Lay(Railway, leg, along, length) is not { } path)
@@ -133,11 +136,11 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         {
             car.Systems?.Ready();
             car.Settle();
-            if (car.RoadNumber.Length == 0)
-                car.RoadNumber = car.Livery.Number;
+            car.RoadNumber = car.Livery.Carried(car.RoadNumber) ?? car.Livery.Number;
+            car.Destination = Clean(car.Destination) is { Length: > 0 } destination ? destination : TrainCar.NoDestination;
         }
 
-        var train = new Train(_nextId++, player, cars, path);
+        var train = new Train(_nextId++, player, cars, path) { Symbol = symbol };
         train.Dp.LinkAllNow();
         Trains.Add(train);
         Placed?.Invoke(train);

@@ -1,5 +1,4 @@
 using Brutal.ImGuiApi;
-using RailWerkz.UI.Anim;
 using static RailWerkz.UI.Style;
 
 namespace RailWerkz.UI;
@@ -15,8 +14,6 @@ public sealed class MenuItem
     public Func<float>? Meter { get; init; }
     public Func<bool>? Enabled { get; init; }
     public bool SeparatorAfter { get; init; }
-    /// Hero only: a line of small text to the right of the anchor, such as where the item lives on disk.
-    public string? Detail { get; init; }
 
     /// Changing the value plays no tick (the change makes its own sound).
     public bool Silent { get; init; }
@@ -26,39 +23,25 @@ public sealed class MenuItem
 
 public enum MenuLook
 {
-    /// Labels stacked and right-aligned on an anchor: the main menu and other front pages.
-    Hero,
-    /// Settings rows: a label on the left, its value on the right, in one glass card.
+    /// A column of buttons (Frame.Button), the one picked lit: the front page.
+    Buttons,
+    /// Settings: a list in a panel, a label on the left of each row and its value on the right, between its arrows; the row picked lit.
     Rows,
 }
 
-/// A vertical menu, driven by keyboard (arrows, W/S, Enter, Escape, left/right for values) and mouse alike. The
-/// selection is a sprung accent bar that glides between rows; items slide in staggered when the menu opens.
+/// A vertical menu, driven by keyboard (arrows, W/S, Enter, left/right for values) and mouse alike.
 public sealed class Menu
 {
-    private readonly string _id;
     private int _selected;
-    private double _openedAt;
     private int _dragging = -1;
     private float _scroll;
-    private bool _reveal;
+    private bool _reveal = true;
 
     /// The widest a meter row's readout gets, so its arrow stays put as the value changes.
     private const string MeterWidest = "100.0%";
 
-    public string Title { get; set; }
     public List<MenuItem> Items { get; } = [];
-    public Action? OnBack { get; set; }
-    public MenuLook Look { get; set; } = MenuLook.Hero;
-
-    /// Off: no title or rule; the list starts at the top it's drawn at (for menus inside tabs).
-    public bool ShowHeader { get; set; } = true;
-
-    /// Rows layout: the card's width.
-    public float RowWidth { get; set; } = 720f;
-
-    /// Rows layout: how tall the list may be on screen. Past this it scrolls, with the wheel or by following the selection.
-    public float MaxListHeight { get; set; } = float.MaxValue;
+    public MenuLook Look { get; set; } = MenuLook.Buttons;
 
     public int Selected
     {
@@ -68,24 +51,15 @@ public sealed class Menu
 
     public MenuItem? Current => Items.Count > 0 ? Items[_selected] : null;
 
-    public Menu(string title)
-    {
-        Title = title;
-        _id = $"menu.{title}.{GetHashCode()}";
-    }
-
     public Menu Add(MenuItem item)
     {
         Items.Add(item);
         return this;
     }
 
-    /// Restarts the entrance (the items slide in again).
+    /// Off any item out of use it's left on.
     public void Open()
     {
-        _openedAt = Tween.Now;
-        _reveal = true;
-
         if (Items.Count > 0 && !Items[_selected].IsEnabled)
             Move(1);
     }
@@ -106,7 +80,7 @@ public sealed class Menu
         Sfx.Hover();
     }
 
-    /// Reads input; call once a frame when this menu has focus.
+    /// Reads the keys; call once a frame when this menu has them.
     public void Update(bool focused = true)
     {
         if (!focused || Items.Count == 0)
@@ -131,15 +105,9 @@ public sealed class Menu
 
         if (Keyboard.Pressed(ImGuiKey.Enter) || Keyboard.Pressed(ImGuiKey.KeypadEnter) || Keyboard.Pressed(ImGuiKey.Space))
             Activate(item);
-
-        if ((Keyboard.Pressed(ImGuiKey.Escape) || Keyboard.Pressed(ImGuiKey.Backspace)) && OnBack is not null)
-        {
-            Sfx.Back();
-            OnBack();
-        }
     }
 
-    private void Change(MenuItem item, int direction)
+    private static void Change(MenuItem item, int direction)
     {
         item.OnChange!(direction);
         if (!item.Silent)
@@ -170,12 +138,10 @@ public sealed class Menu
         return changed;
     }
 
-    private void Activate(MenuItem item)
+    private static void Activate(MenuItem item)
     {
         if (!item.IsEnabled)
             return;
-
-        Tween.Since(_id, "press", true);
 
         if (item.OnSelect is not null)
         {
@@ -188,142 +154,83 @@ public sealed class Menu
         }
     }
 
-    private float ItemHeight => Look == MenuLook.Hero ? S(44f) : S(52f);
-    private float SeparatorGap => Look == MenuLook.Hero ? S(16f) : S(14f);
+    private float ItemHeight => Look == MenuLook.Buttons ? S(50f) : S(42f);
+    private float Gap => Look == MenuLook.Buttons ? S(12f) : 0f;
+    private float SeparatorGap => Look == MenuLook.Buttons ? S(26f) : S(18f);
 
     private float RowTop(float listTop, int index)
     {
         var y = listTop;
         for (var i = 0; i < index; i++)
-            y += ItemHeight + (Items[i].SeparatorAfter ? SeparatorGap : 0f);
+            y += ItemHeight + Gap + (Items[i].SeparatorAfter ? SeparatorGap : 0f);
         return y;
     }
 
-    /// The height of the rows alone, without the header.
-    public float ListHeight => RowTop(0f, Items.Count);
+    /// How tall it is, all its items shown.
+    public float Height => Items.Count == 0 ? 0f : RowTop(0f, Items.Count) - Gap;
 
-    /// Hero: labels right-aligned on x. Rows: the card's left edge at x. Returns the bottom of the list.
-    public float Draw(ImDrawListPtr draw, float x, float top, bool focused = true) =>
-        Look == MenuLook.Hero ? DrawHero(draw, x, top, focused) : DrawRows(draw, x, top, focused);
-
-    private void DrawHeader(ImDrawListPtr draw, float left, float top, out float listTop)
+    private static bool MouseMoved
     {
-        if (!ShowHeader)
+        get
         {
-            listTop = top;
-            return;
+            var d = ImGui.GetIO().MouseDelta;
+            return d.X * d.X + d.Y * d.Y > 0.5f;
         }
-
-        var enter = Tween.Progress(_openedAt, 0.5f, Ease.OutQuint);
-        Canvas.Text(draw, Heavy, S(34f), new float2(left + (1f - enter) * S(-30f), top), Style.Text.Fade(enter), Title);
-        listTop = top + S(84f);
     }
 
-    /// After the old shooters' stacked menus: the title and labels right-aligned on an anchor, the selection a lit
-    /// bar reaching in from the left to the anchor, with a tick beside it.
-    private float DrawHero(ImDrawListPtr draw, float anchor, float top, bool focused)
+    /// Buttons: stacked down from min, as wide as min to max. Rows: in a box from min to max, scrolled past its height.
+    public void Draw(ImDrawListPtr draw, float2 min, float2 max, bool focused = true)
     {
-        var mouse = ImGui.GetIO().MousePos;
-        var mouseMoved = ImGui.GetIO().MouseDelta.X * ImGui.GetIO().MouseDelta.X + ImGui.GetIO().MouseDelta.Y * ImGui.GetIO().MouseDelta.Y > 0.5f;
-        var clicked = focused && Keyboard.Clicked();
-        var height = ItemHeight;
-        var reach = S(440f);
+        if (Look == MenuLook.Buttons)
+            DrawButtons(draw, min, max, focused);
+        else
+            DrawRows(draw, min, max, focused);
+    }
 
-        var listTop = top;
-        if (ShowHeader)
-        {
-            var enter = Tween.Progress(_openedAt, 0.5f, Ease.OutQuint);
-            Canvas.Text(draw, Heavy, S(34f), new float2(anchor + (1f - enter) * S(30f), top), Style.Text.Fade(enter), Title, Align.Right);
-            var ruleY = top + S(54f);
-            draw.AddRectFilled(new float2(anchor - S(340f) * enter, ruleY), new float2(anchor + S(12f), ruleY + 1f), StrokeStrong.Fade(enter));
-            listTop = ruleY + S(18f);
-        }
-
-        var targetY = RowTop(listTop, _selected);
-        var barY = Tween.Spring(Tween.Key(_id, "bar"), targetY, 380f, 34f);
-        var shown = Tween.Float(_id, "barShown", focused && Items.Count > 0 ? 1f : 0f, 0.3f, Ease.OutCubic, initial: 0f);
-        var press = Tween.Since(_id, "press");
-        var flash = press < 0.3f ? 1f - press / 0.3f : 0f;
-
-        if (shown > 0.01f)
-        {
-            var min = new float2(anchor - reach * shown, barY + S(4f));
-            var max = new float2(anchor + S(14f), barY + height - S(4f));
-            Canvas.HGradient(draw, min, max, Accent.WithAlpha(0f), Accent.WithAlpha((0.9f + 0.1f * flash) * shown));
-            draw.AddRectFilled(new float2(max.X + S(6f), min.Y), new float2(max.X + S(10f), max.Y), Accent.Fade(shown));
-        }
-
-        var y = listTop;
+    private void DrawButtons(ImDrawListPtr draw, float2 min, float2 max, bool focused)
+    {
+        var y = min.Y;
         for (var i = 0; i < Items.Count; i++)
         {
             var item = Items[i];
-            var enabled = item.IsEnabled;
-            var selected = focused && i == _selected;
-            var enter = Tween.Stagger(_openedAt, i, 0.04f, 0.45f, Ease.OutQuint);
-            var rowMin = new float2(anchor - reach, y);
-            var rowMax = new float2(anchor + S(30f), y + height);
-
-            if (focused && enabled && !Keyboard.PointerBlocked && mouse.X >= rowMin.X && mouse.X <= rowMax.X && mouse.Y >= rowMin.Y && mouse.Y <= rowMax.Y)
+            var rowMin = new float2(min.X, y);
+            var rowMax = new float2(max.X, y + ItemHeight);
+            if (focused && item.IsEnabled && Frame.Over(rowMin, rowMax) && _selected != i && MouseMoved)
             {
-                if (_selected != i && mouseMoved)
-                {
-                    _selected = i;
-                    Sfx.Hover();
-                }
-
-                if (clicked)
-                {
-                    _selected = i;
-                    Activate(item);
-                }
-
-                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                _selected = i;
+                Sfx.Hover();
             }
 
-            var color = Tween.Color($"{_id}.{i}", "color", !enabled ? TextFaint : selected ? OnAccent : TextDim, 0.15f);
-            var labelSize = Canvas.TextSize(Bold, S(22f), item.Label);
-            var x = anchor - (1f - enter) * S(40f);
-            Canvas.Text(draw, Bold, S(22f), new float2(x, y + (height - labelSize.Y) * 0.5f), color.Fade(enter), item.Label, Align.Right);
-            if (item.Detail is { Length: > 0 } detail)
+            if (Frame.Button(draw, rowMin, rowMax, item.Label, lit: focused && i == _selected, enabled: item.IsEnabled) && focused)
             {
-                var detailSize = Canvas.TextSize(Mono, S(13f), detail);
-                Canvas.Text(draw, Mono, S(13f), new float2(anchor + S(40f) - (1f - enter) * S(40f), y + (height - detailSize.Y) * 0.5f),
-                    (selected ? Style.Text : TextFaint).Fade(enter), detail);
+                _selected = i;
+                item.OnSelect?.Invoke();
             }
 
-            y += height;
-
+            y += ItemHeight + Gap;
             if (item.SeparatorAfter)
-            {
-                draw.AddRectFilled(new float2(anchor - S(340f), y + SeparatorGap * 0.5f), new float2(anchor + S(12f), y + SeparatorGap * 0.5f + 1f), Stroke.Fade(enter));
                 y += SeparatorGap;
-            }
         }
-
-        return y;
     }
 
-    /// Settings rows on one plate, like the switches of a control panel: a lamp per row (lit on the selection), the label on the left,
-    /// the value on the right, plain and bold, between its arrows.
-    private float DrawRows(ImDrawListPtr draw, float left, float top, bool focused)
+    private void DrawRows(ImDrawListPtr draw, float2 min, float2 max, bool focused)
     {
-        DrawHeader(draw, left, top, out var listTop);
         var mouse = ImGui.GetIO().MousePos;
-        var mouseMoved = ImGui.GetIO().MouseDelta.X * ImGui.GetIO().MouseDelta.X + ImGui.GetIO().MouseDelta.Y * ImGui.GetIO().MouseDelta.Y > 0.5f;
         var clicked = focused && Keyboard.Clicked();
         var height = ItemHeight;
-        var width = S(RowWidth);
-        var pad = S(16f);
-        var enter = Tween.Progress(_openedAt, 0.35f, Ease.OutCubic);
-
+        Frame.Panel(draw, min, max);
+        var left = min.X + S(12f);
+        var width = max.X - S(12f) - left;
+        var viewTop = min.Y + S(12f);
+        var viewBottom = max.Y - S(12f);
+        var view = viewBottom - viewTop;
         var total = RowTop(0f, Items.Count);
-        var view = MathF.Min(total, MaxListHeight);
-        var viewTop = listTop;
-        var viewBottom = viewTop + view;
-        var overflow = total - view;
-        var overList = !Keyboard.PointerBlocked && mouse.X >= left - pad && mouse.X <= left + width + pad && mouse.Y >= viewTop && mouse.Y <= viewBottom;
-        if (overflow > 0f && overList && focused)
-            _scroll -= ImGui.GetIO().MouseWheel * height;
+        var overflow = MathF.Max(0f, total - view);
+        if (overflow > 0f)
+            width -= S(16f);
+        var overList = Frame.Over(new float2(left, viewTop), new float2(max.X, viewBottom));
+        if (overList && focused)
+            _scroll -= ImGui.GetIO().MouseWheel * height * 2f;
         if (_reveal && Items.Count > 0)
         {
             var rowTop = RowTop(0f, _selected);
@@ -331,17 +238,10 @@ public sealed class Menu
             _reveal = false;
         }
 
-        _scroll = Math.Clamp(_scroll, 0f, MathF.Max(overflow, 0f));
-        listTop -= Tween.Spring(Tween.Key(_id, "scroll"), _scroll, 420f, 40f);
+        _scroll = Math.Clamp(_scroll, 0f, overflow);
+        draw.PushClipRect(new float2(left, viewTop), new float2(left + width, viewBottom), true);
 
-        Canvas.Plate(draw, new float2(left - pad, viewTop - pad), new float2(left + width + pad, viewBottom + pad), enter);
-        draw.PushClipRect(new float2(left - pad, viewTop), new float2(left + width + pad, viewBottom), true);
-
-        var barY = Tween.Spring(Tween.Key(_id, "bar"), RowTop(listTop, _selected), 420f, 40f);
-        if (focused && Items.Count > 0)
-            draw.AddRectFilled(new float2(left - S(4f), barY + S(4f)), new float2(left + width + S(4f), barY + height - S(4f)), Accent.WithAlpha(0.09f * enter));
-
-        var y = listTop;
+        var y = viewTop - _scroll;
         for (var i = 0; i < Items.Count; i++)
         {
             var item = Items[i];
@@ -352,20 +252,20 @@ public sealed class Menu
             var mid = y + height * 0.5f;
 
             // The value's layout first, so clicks can be aimed at its parts: [<] readout [bar] [>].
-            var right = left + width - S(10f);
-            var valueSize = S(16f);
+            var right = rowMax.X - S(14f);
+            var valueSize = Frame.TextSize;
             var changeable = item.OnChange is not null && enabled;
             var value = item.Value?.Invoke() ?? "";
             var valueRight = changeable ? right - S(18f) : right;
             var barWidth = S(160f);
-            var barMin = new float2(valueRight - barWidth, mid - S(6f));
+            var barMin = new float2(valueRight - barWidth, mid - S(5f));
             var readoutRight = item.Meter is not null ? barMin.X - S(14f) : valueRight;
-            var readoutWidth = Canvas.TextSize(Bold, valueSize, item.Meter is not null && MeterWidest.Length > value.Length ? MeterWidest : value).X;
+            var readoutWidth = Canvas.TextSize(Regular, valueSize, item.Meter is not null && MeterWidest.Length > value.Length ? MeterWidest : value).X;
             var leftArrowX = readoutRight - readoutWidth - S(14f);
             var rightArrowX = right - S(4f);
             var hit = S(14f);
 
-            var hovered = focused && enabled && overList && mouse.X >= rowMin.X && mouse.X <= rowMax.X && mouse.Y >= rowMin.Y && mouse.Y <= rowMax.Y;
+            var hovered = focused && enabled && overList && mouse.X >= rowMin.X && mouse.X <= rowMax.X && mouse.Y >= rowMin.Y && mouse.Y < rowMax.Y;
             var onLeftArrow = hovered && changeable && MathF.Abs(mouse.X - leftArrowX) <= hit;
             var onRightArrow = hovered && changeable && mouse.X >= rightArrowX - hit;
             var onBar = hovered && changeable && item.Meter is not null && mouse.X >= barMin.X && mouse.X <= barMin.X + barWidth;
@@ -373,7 +273,7 @@ public sealed class Menu
 
             if (hovered)
             {
-                if (_selected != i && mouseMoved)
+                if (_selected != i && MouseMoved)
                 {
                     _selected = i;
                     Sfx.Hover();
@@ -425,25 +325,26 @@ public sealed class Menu
                 }
             }
 
-            Canvas.Lamp(draw, new float2(left + S(10f), mid), S(3.5f), Accent, enter, selected);
-            var labelColor = (!enabled ? TextFaint : selected ? Style.Text : TextDim).Fade(enter);
-            var labelHeight = Canvas.TextSize(Medium, S(16f), item.Label).Y;
-            Canvas.Text(draw, Medium, S(16f), new float2(left + S(32f), mid - labelHeight * 0.5f), labelColor, item.Label);
+            // (The row plain on black; the one picked lit across, the one under the pointer a little.)
+            if (selected || hovered)
+                draw.AddRectFilled(rowMin, rowMax, selected ? Frame.Pick : Rgba.Hex(0x23252A), S(3f));
 
-            var arrowColor = (selected ? Accent : TextFaint).Fade(enter);
-            var hotColor = Style.Text.Fade(enter);
+            var labelColor = !enabled ? TextFaint : Style.Text;
+            var labelHeight = Canvas.TextSize(Regular, Frame.TextSize, item.Label).Y;
+            Canvas.Text(draw, Regular, Frame.TextSize, new float2(left + S(14f), mid - labelHeight * 0.5f), labelColor, item.Label);
 
+            var arrowColor = selected ? Style.Text : TextDim;
             if (item.Value is not null)
             {
                 if (item.Meter is not null)
-                    Canvas.SegmentBar(draw, barMin, barMin + new float2(barWidth, S(12f)), item.Meter(), selected ? Accent : TextDim, 16, enter);
-                var valueHeight = Canvas.TextSize(Bold, valueSize, value).Y;
-                Canvas.Text(draw, Bold, valueSize, new float2(readoutRight, mid - valueHeight * 0.5f), (enabled ? Style.Text : TextFaint).Fade(enter), value, Align.Right);
+                    Canvas.SegmentBar(draw, barMin, barMin + new float2(barWidth, S(10f)), item.Meter(), selected ? Style.Text : Frame.Pick, 16);
+                var valueHeight = Canvas.TextSize(Regular, valueSize, value).Y;
+                Canvas.Text(draw, Regular, valueSize, new float2(readoutRight, mid - valueHeight * 0.5f), enabled ? Style.Text : TextFaint, value, Align.Right);
 
                 if (changeable)
                 {
-                    Canvas.Arrow(draw, new float2(leftArrowX, mid), S(9f), onLeftArrow ? hotColor : arrowColor, true);
-                    Canvas.Arrow(draw, new float2(rightArrowX, mid), S(9f), onRightArrow ? hotColor : arrowColor);
+                    Canvas.Arrow(draw, new float2(leftArrowX, mid), S(9f), onLeftArrow ? Style.Text : arrowColor, true);
+                    Canvas.Arrow(draw, new float2(rightArrowX, mid), S(9f), onRightArrow ? Style.Text : arrowColor);
                 }
             }
             else if (item.OnSelect is not null)
@@ -453,27 +354,23 @@ public sealed class Menu
 
             y += height;
 
-            if (i < Items.Count - 1)
-            {
-                var lineY = y + (item.SeparatorAfter ? SeparatorGap * 0.5f : 0f);
-                draw.AddLine(new float2(left, lineY), new float2(left + width, lineY), (item.SeparatorAfter ? StrokeStrong : Stroke).Fade(enter), 1f);
-            }
-
+            // (A group's end: a gap with the box's line across it.)
             if (item.SeparatorAfter)
+            {
+                draw.AddLine(new float2(left, y + SeparatorGap * 0.5f), new float2(left + width, y + SeparatorGap * 0.5f), Frame.PanelLine.Fade(0.5f), 1f);
                 y += SeparatorGap;
+            }
         }
 
         draw.PopClipRect();
 
         if (overflow > 0f)
         {
-            var thumb = view * view / total;
+            var thumb = MathF.Max(S(24f), view * view / total);
             var at = viewTop + (view - thumb) * (_scroll / overflow);
-            var x = left + width + pad - S(5f);
-            draw.AddRectFilled(new float2(x, viewTop), new float2(x + S(2f), viewBottom), Stroke.Fade(enter));
-            draw.AddRectFilled(new float2(x, at), new float2(x + S(2f), at + thumb), Accent.Fade(enter));
+            var x = max.X - S(14f);
+            draw.AddRect(new float2(x, viewTop), new float2(x + S(8f), viewBottom), Frame.PanelLine, S(4f), ImDrawFlags.None, 1f);
+            draw.AddRectFilled(new float2(x + 1f, at + 1f), new float2(x + S(8f) - 1f, at + thumb - 1f), Rgba.Hex(0x6A6F77), S(3f));
         }
-
-        return viewBottom;
     }
 }

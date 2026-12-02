@@ -1,13 +1,18 @@
 namespace Highball.Sim;
 
-/// A car as it's asked for: its vehicle's id, its livery, whether it's turned round, and whether it's loaded.
-public readonly record struct CarSpec(string Vehicle, int Livery, bool Flipped, bool Loaded)
+/// A car as it's asked for: its vehicle's id, its livery, whether it's turned round, how full it is (0 to 1), and what's written on
+/// it (an engine's road number, empty for its livery's own; its destination).
+public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed, double Lading, string RoadNumber, string Destination)
 {
-    public static CarSpec Of(TrainCar car) => new(car.Def.Id, car.LiveryIndex, car.Flipped, car.Lading >= 0.5);
+    public static CarSpec Of(TrainCar car) => new(car.Def.Id, car.LiveryIndex, car.Reversed, car.Lading, car.RoadNumber, car.Destination);
 
-    /// The car it asks for, if there's such a vehicle (loaded, full).
+    /// The car it asks for, if there's such a vehicle.
     public TrainCar? Make() => VehicleLibrary.Find(Vehicle) is { } def
-        ? new TrainCar(def) { LiveryIndex = Math.Clamp(Livery, 0, def.Liveries.Count - 1), Flipped = Flipped, Lading = Loaded ? 1.0 : 0.0 }
+        ? new TrainCar(def)
+        {
+            LiveryIndex = Math.Clamp(Livery, 0, def.Liveries.Count - 1), Reversed = Reversed,
+            Lading = def.Loads && double.IsFinite(Lading) ? Math.Clamp(Lading, 0.0, 1.0) : 0.0, RoadNumber = RoadNumber, Destination = Destination,
+        }
         : null;
 }
 
@@ -52,6 +57,6 @@ public sealed record LocoCommand(int Train, int Car, LocoAction Action) : Comman
 /// the mode, the remotes' own notch (DistributedPower.Do).
 public sealed record DpCommand(int Train, DpAction Action, int Remote, int Value) : Command;
 
-public sealed record PlaceCommand(IReadOnlyList<CarSpec> Cars, int Segment, bool Forward, double Along) : Command;
+public sealed record PlaceCommand(IReadOnlyList<CarSpec> Cars, int Segment, bool Forward, double Along, string Symbol = "") : Command;
 
 public sealed record ThrowCommand(int Junction) : Command;
