@@ -58,7 +58,7 @@ public sealed class SkyWindow
             Section("DATE");
             var (year, month, day) = (s.SkyYear, s.SkyMonth, s.SkyDay);
             year += Stepper("year", year.ToString(inv), width);
-            month = (month - 1 + Stepper("month", inv.DateTimeFormat.GetMonthName(month).ToUpperInvariant(), width) + 12) % 12 + 1;
+            month = (month - 1 + Stepper("month", LocalTime.MonthName(month).ToUpperInvariant(), width) + 12) % 12 + 1;
             year = Math.Clamp(year, 1900, 2100);
             var days = DateTime.DaysInMonth(year, month);
             day = (Math.Min(day, days) - 1 + Stepper("day", Math.Min(day, days).ToString(inv), width) + days) % days + 1;
@@ -67,7 +67,7 @@ public sealed class SkyWindow
 
             Section("TIME");
             var hour = s.SkyHour;
-            Slider("##hour", "TIME OF DAY", ref hour, 0f, 24f, width, "", true, v => SettingsScreen.Clock(v));
+            Slider("##hour", "TIME OF DAY", ref hour, 0f, 24f, width, "", true, v => LocalTime.Clock(v));
             hour = MathF.Round(hour * 60f) / 60f % 24f;
             if (hour != s.SkyHour)
                 (s.SkyHour, _changed) = (hour, true);

@@ -50,7 +50,14 @@ public sealed class Settings
 {
     // Display
     public string Accent { get; set; } = "SIGNAL";
-    public bool Fullscreen { get; set; }
+    /// How the game's shown: "Windowed", "Borderless" (a window over the whole monitor it's on) or "Fullscreen" (the monitor taken
+    /// over, at its own resolution and refresh rate).
+    public string WindowMode { get; set; } = "Windowed";
+    /// Fullscreen's monitor (by name; none: the main one), resolution and refresh rate (none: the monitor's own, as the desktop has it).
+    public string FullscreenDevice { get; set; } = "";
+    public int FullscreenWidth { get; set; }
+    public int FullscreenHeight { get; set; }
+    public int FullscreenRefresh { get; set; }
     /// The window as it was last left, when not fullscreen or maximized; no width until there's been one.
     public int WindowWidth { get; set; }
     public int WindowHeight { get; set; }
@@ -165,10 +172,6 @@ public sealed class Settings
     public float MusicVolume { get; set; } = 0.55f;
     public float EffectsVolume { get; set; } = 0.9f;
     public float VoiceVolume { get; set; } = 1f;
-    public string HoverSound { get; set; } = "GLASS";
-    public string SelectSound { get; set; } = "BELLS";
-    public string BackSound { get; set; } = "BELLS";
-    public string TypingSound { get; set; } = "NOISE";
 
     // Simulation
     public UnitSystem Units { get; set; } = UnitSystem.Imperial;
@@ -178,6 +181,21 @@ public sealed class Settings
     private static string FilePath => Path.Combine(ContentPath.UserData, "Settings.json");
 
     public static Settings Current { get; private set; } = new();
+
+    /// A copy of these settings, nothing shared with them.
+    public Settings Clone() => JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(this, Options), Options)!;
+
+    /// Every setting taken from others (copied: nothing shared with them).
+    public void CopyFrom(Settings other)
+    {
+        var copy = other.Clone();
+        foreach (var property in typeof(Settings).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            if (property.CanWrite)
+                property.SetValue(this, property.GetValue(copy));
+    }
+
+    /// Whether every setting's the same as others'.
+    public bool SameAs(Settings other) => JsonSerializer.Serialize(this, Options) == JsonSerializer.Serialize(other, Options);
 
     public static void Load()
     {

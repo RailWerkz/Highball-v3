@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.435",
+        "build": "v3.1.436",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -101,6 +101,17 @@
                     "Sound choice settings removed",
                     "Music streamed on its own thread, so it keeps playing through long loads",
                     "Waitring plays on the loading screen from a random spot, fades in, and fades out over 5 seconds once in the world"
+                ]
+            },
+            {
+                "build": "v3.1.436",
+                "patch": "436",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "Settings split into General, Display, Graphics, Audio and Keybinds tabs down the left (Tab and Shift+Tab switch)",
+                    "Display tab: window mode (windowed, borderless, fullscreen), fullscreen device, resolution and refresh rate",
+                    "Settings changes wait for Apply; Revert takes them back, Back drops what wasn't applied (UI scale no longer changes live)"
                 ]
             }
         ]

@@ -6,6 +6,17 @@ namespace Highball.World;
 /// picked), its daylight saving kept by that region's own rules for the year.
 public static class LocalTime
 {
+    /// A month's name (1 to 12).
+    public static string MonthName(int month) =>
+        System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(Math.Clamp(month, 1, 12));
+
+    /// An hour as a 24-hour clock's time.
+    public static string Clock(float hour)
+    {
+        var minutes = (int)MathF.Round(hour * 60f) % 1440;
+        return $"{minutes / 60:00}:{minutes % 60:00}";
+    }
+
     private static (string Id, TimeZoneInfo Zone) _region = ("", TimeZoneInfo.Local);
 
     /// The world's regions, by their offsets from UTC and then their names.
