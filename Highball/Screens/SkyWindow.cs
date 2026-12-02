@@ -7,16 +7,20 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F9 in a game: the day and the sky, a plain cut of the editor's Day n Nite, on a card as F11's and F12's are: the date (its year,
+/// F10 in a game: the day and the sky, a plain cut of the editor's Day n Nite, on a card as F11's and F12's are: the date (its year,
 /// month and day each stepped), the time of day, and the clouds (stepped through their presets). Each applies at once, and is saved once
-/// a change is let go of.
+/// a change is let go of. It sits in the bottom right corner, sliding in from the right as it's shown and back out as it's put away (not
+/// to be used till it's all the way in).
 public sealed class SkyWindow
 {
     private bool _shown, _changed;
 
+    /// How far in it's slid.
+    private readonly RailWerkz.UI.Anim.Slide _slide = new();
+
     public void Update()
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F9, false))
+        if (ImGui.IsKeyPressed(ImGuiKey.F10, false))
             _shown = !_shown;
     }
 
@@ -28,11 +32,15 @@ public sealed class SkyWindow
             _changed = false;
         }
 
-        if (!_shown)
+        var slid = _slide.Update(_shown);
+        if (!_slide.Seen)
             return;
         var s = Settings.Current;
         var width = S(260f);
-        ImGui.SetNextWindowPos(new float2(S(16f), S(16f)), ImGuiCond.FirstUseEver);
+        // (Its bottom right corner a margin in from the screen's, slid off past the right edge by as much of it as isn't in.)
+        var (screen, margin) = (ImGui.GetIO().DisplaySize, S(16f));
+        var off = (width + S(24f) + margin * 2f) * (1f - slid);
+        ImGui.SetNextWindowPos(new float2(screen.X - margin + off, screen.Y - margin), ImGuiCond.Always, new float2(1f, 1f));
         ImGui.SetNextWindowSize(new float2(width + S(24f), 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(12f)));
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), S(4f)));
@@ -42,7 +50,9 @@ public sealed class SkyWindow
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.WithAlpha(0.9f).Float4);
         ImGui.PushStyleColor(ImGuiCol.Border, Stroke.Float4);
         ImGui.PushFont(MonoBold, S(12f));
-        if (ImGui.Begin("##sky", ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysAutoResize))
+        var inputs = _slide.Home && _shown ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs;
+        if (ImGui.Begin("##sky", ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar
+            | ImGuiWindowFlags.AlwaysAutoResize | inputs))
         {
             var inv = CultureInfo.InvariantCulture;
             Section("DATE");

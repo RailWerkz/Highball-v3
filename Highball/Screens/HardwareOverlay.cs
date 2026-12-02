@@ -103,10 +103,15 @@ public sealed class HardwareOverlay
         }
     }
 
-    /// Shown: the card in the top left corner of a view so big.
+    /// The card in the top left corner of a view so big, slid in from the left as it's shown and back out as it's put away.
     public void Draw(ImDrawListPtr draw, float2 size)
     {
-        if (_shown)
-            OverlayCard.Draw(draw, _rows, size, right: false, ref _width);
+        var slid = _slide.Update(_shown);
+        Bottom = _slide.Seen ? OverlayCard.Draw(draw, _rows, size, right: false, ref _width, slid) * slid : 0f;
     }
+
+    /// How far down the screen the card reaches, as far as it's slid in (0 out of sight): what's put below it keeps clear of it.
+    public float Bottom { get; private set; }
+
+    private readonly RailWerkz.UI.Anim.Slide _slide = new();
 }

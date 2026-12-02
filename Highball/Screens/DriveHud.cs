@@ -21,6 +21,13 @@ public sealed class DriveHud
     /// The gap between a column's rows.
     private static float RowGap => S(8f);
 
+    /// How far up it's slid, and how tall it was last drawn (how far down it goes to be out of sight).
+    private readonly RailWerkz.UI.Anim.Slide _slide = new();
+    private float _height;
+
+    /// How far down the screen its top was last drawn (the screen's bottom while it's out of sight): what's put above it keeps clear of it.
+    public float Top { get; private set; } = float.MaxValue;
+
     public void Update()
     {
         if (ImGui.IsKeyPressed(ImGuiKey.F1, false))
@@ -30,25 +37,31 @@ public sealed class DriveHud
     /// Drawn for a train (what it's doing: its speed, brakes and pull), with this player's controls for it (set here, sent as they change).
     public void Draw(float2 size, Train? train, TrainControls c)
     {
-        if (!Shown || train is null)
+        // (Slid up from the bottom edge as it's shown, back down as it's put away; not to be used till it's all the way up.)
+        var slid = _slide.Update(Shown && train is not null);
+        Top = size.Y;
+        if (!_slide.Seen || train is null)
             return;
-        ImGui.SetNextWindowPos(new float2(size.X * 0.5f, size.Y - S(20f)), ImGuiCond.Always, new float2(0.5f, 1f));
+        ImGui.SetNextWindowPos(new float2(size.X * 0.5f, size.Y - S(20f) + (_height + S(40f)) * (1f - slid)), ImGuiCond.Always, new float2(0.5f, 1f));
         ImGui.SetNextWindowBgAlpha(0.86f);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(6f), S(14f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(8f));
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), RowGap));
         ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new float2(S(16f), 0f));
         ImGui.PushStyleColor(ImGuiCol.TableBorderLight, Stroke.Float4);
-        if (ImGui.Begin("##drive", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.AlwaysAutoResize)
+        var inputs = _slide.Home && Shown ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs;
+        if (ImGui.Begin("##drive", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.AlwaysAutoResize | inputs)
             && ImGui.BeginTable("##columns", 6, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.NoHostExtendX))
         {
             var (narrow, wide) = (S(166f), S(196f));
-            foreach (var width in new[] { narrow, narrow, wide, wide, wide, narrow })
+            // (The speed's column as wide as three figures and the units take, so it holds still as the speed changes.)
+            var speedWidth = MathF.Max(narrow, Canvas.TextSize(MonoBold, SpeedSize, "000 " + SpeedUnit).X + S(16f));
+            foreach (var width in new[] { speedWidth, narrow, wide, wide, wide, narrow })
                 ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, width);
             ImGui.TableNextRow();
 
             ImGui.TableNextColumn();
-            SpeedColumn(train, narrow);
+            SpeedColumn(train, speedWidth);
             ImGui.TableNextColumn();
             DirectionColumn(c, narrow);
             ImGui.TableNextColumn();
@@ -62,20 +75,25 @@ public sealed class DriveHud
             ImGui.EndTable();
         }
 
+        _height = ImGui.GetWindowHeight();
+        Top = ImGui.GetWindowPos().Y;
         ImGui.End();
         ImGui.PopStyleColor();
         ImGui.PopStyleVar(4);
     }
 
-    /// Its speed, a large figure alone (in the units set), in the middle of the column's height (the other columns' four rows).
+    /// How large the speed's written, and its units as written after it (MPH, KM/H).
+    private static float SpeedSize => S(44f);
+    private static string SpeedUnit => Units.Speed(0.0)[2..].ToUpperInvariant();
+
+    /// Its speed, large, with its units after it (in the units set), in the middle of the column's height (the other columns' four rows).
     private static void SpeedColumn(Train train, float width)
     {
-        var words = Units.Speed(Math.Abs(train.Speed));
-        var figure = words[..words.IndexOf(' ')];
+        var figure = Units.Speed(Math.Abs(train.Speed)).ToUpperInvariant();
         var at = ImGui.GetCursorScreenPos();
         var height = ImGui.GetFrameHeight() * 4f + RowGap * 3f;
         ImGui.Dummy(new float2(width, height));
-        var size = S(44f);
+        var size = SpeedSize;
         var text = Canvas.TextSize(MonoBold, size, figure);
         Canvas.Text(ImGui.GetWindowDrawList(), MonoBold, size, at + new float2((width - text.X) * 0.5f, (height - text.Y) * 0.5f), Text, figure);
     }
@@ -176,8 +194,8 @@ public sealed class DriveHud
         return null;
     }
 
-    /// A force as the units set show it: thousands of pounds, or kilonewtons.
+    /// A force as the units set show it: thousands of pounds (klbs, as railroaders write it), or kilonewtons.
     private static string Force(double newtons) => Units.Imperial
-        ? string.Create(CultureInfo.InvariantCulture, $"{newtons / 4448.2216:0} klbf")
+        ? string.Create(CultureInfo.InvariantCulture, $"{newtons / 4448.2216:0} klbs")
         : string.Create(CultureInfo.InvariantCulture, $"{newtons / 1000.0:0} kN");
 }

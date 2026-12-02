@@ -14,6 +14,7 @@ namespace Highball.Screens;
 public sealed class PlayScreen(bool multiplayer) : MenuScreen
 {
     private readonly string[] _routes = TileFiles.Routes();
+    private string[][]? _routeRows;
     private readonly Table _routeList = new(("Route", 1f));
 
     /// Multiplayer: joining (else hosting), the port and the host's address as typed, and which is being typed in.
@@ -55,7 +56,8 @@ public sealed class PlayScreen(bool multiplayer) : MenuScreen
         var typing = _typingPort || _typingAddress;
         var connection = S(250f);
         var routesMax = multiplayer ? new float2(columnMax.X, max.Y - connection - Gap) : columnMax;
-        _routeList.Draw(draw, min, routesMax, [.. _routes.Select(r => new[] { r })], keys: !typing);
+        _routeRows ??= [.. _routes.Select(r => new[] { TileFiles.RouteName(r) })];
+        _routeList.Draw(draw, min, routesMax, _routeRows, keys: !typing);
         if (_routeList.Opened && !typing)
             OnPrimary();
         if (multiplayer)

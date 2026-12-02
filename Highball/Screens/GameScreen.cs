@@ -16,7 +16,7 @@ public enum GameRole { Alone, Host, Join }
 /// whole window, flown round (FlyCamera) from over its middle tile or following the train driven (ChaseCamera), and its trains run
 /// (Simulation) and drawn. Alone or hosting, the route's the one picked and the trains are run here; joined, the route's the host's
 /// (once this player's copy is checked against it) and the trains are the host's snapshots (GameLink). F1 drives this player's train
-/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow; a train picked in the menu, already made up there), F9 the day and the clouds (SkyWindow), F10 its lead unit's lamps (LampsWindow), F12 shows how
+/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow; a train picked in the menu, already made up there), F9 its lead unit's lamps (LampsWindow), F10 the day and the clouds (SkyWindow), F12 shows how
 /// it's running (PerformanceOverlay), F11 the hardware (HardwareOverlay); the pointer over a turnout's stand within SwitchReach outlines it, and a click throws it; a click on a
 /// vehicle selects it (outlined, its window open: VehicleWindow), a click on nothing lets it go; 1 follows it, 2 flies free, Page Up and
 /// Page Down step through its train, T steps the tags over the vehicles (Keys). Everything the player does to the trains is a command,
@@ -106,14 +106,11 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
     public override void Update(float dt)
     {
-        // (Escape while a train's being placed stops placing it, the Consist Creator back; else it goes back.)
-        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false))
-        {
-            if (_consist.Placing)
-                (_consist.Placing, _consist.Refused) = (false, null);
-            else
-                Game.Instance.Pop();
-        }
+        // (Delete while a train's being placed stops placing it, the Consist Creator back; Escape, not placing, goes back.)
+        if (_consist.Placing && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
+            (_consist.Placing, _consist.Refused) = (false, null);
+        else if (!_consist.Placing && ImGui.IsKeyPressed(ImGuiKey.Escape, false))
+            Game.Instance.Pop();
         _overlay.Update();
         _hardware.Update();
         _consist.Update();
@@ -214,7 +211,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         // (This player's controls: fresh for each train they put on; sent whenever they're changed.)
         if (driven?.Id != _controlsFor)
             (_controls, _controlsFor) = (new TrainControls(), driven?.Id ?? -1);
-        _consist.Draw(size, driven);
+        _consist.Draw(size, driven, _hardware.Bottom, _drive.Top);
         _drive.Draw(size, driven, _controls);
         var c = _controls;
         var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch);
@@ -437,14 +434,17 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// place of this player's last; placing done once it's asked for, why not shown if it can't be (still placing, to click again).
     private void PlaceTrain(TerrainSource source, Simulation simulation, GameLink link, float2 size)
     {
-        if (TrackUnderPointer(source, simulation, size, out var why) is not var (leg, along))
+        if (_consist.Cars.Count == 0)
+            return;
+        if (FrontUnderPointer(source, simulation, size, out var why) is not var (leg, along))
         {
             _consist.Refused = why;
             return;
         }
 
         _consist.Refused = link.Send(new PlaceCommand([.. _consist.Cars.Select(CarSpec.Of)], leg.Segment.Id, leg.Forward, along, _consist.Symbol));
-        _consist.Placing = _consist.Refused is not null;
+        if (_consist.Refused is null)
+            _consist.Placed();
     }
 
     /// Where on the track a train's front would be put, the pointer where it is: the track nearest where it's over the ground, run so the
@@ -471,12 +471,23 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         return (leg, along);
     }
 
-    /// The train being made up's first vehicle where a click would put it (laid as Simulation.Place lays it: the whole train's length
+    /// Where on the track the train being made up's front goes for its first vehicle's middle to be under the pointer (TrackUnderPointer):
+    /// that far on ahead of it, the way the train faces (as far as the track goes); none (and why) where there's no track there.
+    private (Leg Leg, double Along)? FrontUnderPointer(TerrainSource source, Simulation simulation, float2 size, out string? why)
+    {
+        if (TrackUnderPointer(source, simulation, size, out why) is not var (leg, along))
+            return null;
+        var path = TrackPath.Lay(simulation.Railway, leg, along, 0.0)!;
+        path.Move(Train.Margin + _consist.Cars[0].Def.Length * 0.5);
+        return (path.FrontLeg, path.Front);
+    }
+
+    /// The train being made up's first vehicle where a click would put it, its middle under the pointer (laid as Simulation.Place lays it: the whole train's length
     /// of track from where its front goes, pushed ahead where there's too little behind), and whether all of it fits there (where it
     /// doesn't, where its first vehicle alone would go); none where there's no track under the pointer.
     private (VehiclePose Pose, bool Fits)? Ghost(TerrainSource source, Simulation simulation, float2 size)
     {
-        if (_consist.Cars.Count == 0 || TrackUnderPointer(source, simulation, size, out _) is not var (leg, along)
+        if (_consist.Cars.Count == 0 || FrontUnderPointer(source, simulation, size, out _) is not var (leg, along)
             || CarSpec.Of(_consist.Cars[0]).Make() is not { } first)
             return null;
         first.Settle();

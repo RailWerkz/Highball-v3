@@ -27,11 +27,12 @@ public static class OverlayCard
         [Rgba.Hex(0x5B9BFF), Rgba.Hex(0x3DDC97), Rgba.Hex(0xFFD23F), Rgba.Hex(0xFF8A4C), Rgba.Hex(0xC77DFF), Rgba.Hex(0x4CD3E0)];
 
     /// Draws the card in a corner of a view so big (right: the top right, else the top left); width: the widest it's been, kept by the
-    /// caller (widened to fit these rows).
-    public static void Draw(ImDrawListPtr draw, IReadOnlyList<Row> rows, float2 size, bool right, ref float width)
+    /// caller (widened to fit these rows); slid: how far in from its side of the screen it is (Slide: 1 all the way). How far down the
+    /// screen it reaches (none: 0).
+    public static float Draw(ImDrawListPtr draw, IReadOnlyList<Row> rows, float2 size, bool right, ref float width, float slid = 1f)
     {
         if (rows.Count == 0)
-            return;
+            return 0f;
         var (font, height, line, pad, gap, margin, swatch) = (MonoBold, S(12f), S(15f), S(12f), S(14f), S(16f), S(12f));
         var named = rows.Where(r => r.Graph is null).ToList();
         var names = named.Max(r => Canvas.TextSize(font, height, r.Name).X + (r.Swatch is null ? 0f : swatch));
@@ -40,7 +41,9 @@ public static class OverlayCard
         // (A section's heading has a little room over it, but the first's.)
         float Tall(Row row, int k) => row.Graph is not null ? S(row.GraphHeight) + S(4f) : row.Value is null && k > 0 ? line + S(6f) : line;
         var cardSize = new float2(width + pad * 2f, rows.Select(Tall).Sum() + pad * 2f);
-        var min = new float2(right ? size.X - margin - cardSize.X : margin, margin);
+        // (Slid out past its edge of the screen by as much of it as isn't in: slid.)
+        var off = (cardSize.X + margin * 2f) * (1f - slid);
+        var min = new float2(right ? size.X - margin - cardSize.X + off : margin - off, margin);
         draw.AddRectFilled(min, min + cardSize, Surface.WithAlpha(0.9f), S(6f));
         draw.AddRect(min, min + cardSize, Stroke, S(6f));
 
@@ -70,5 +73,29 @@ public static class OverlayCard
 
             y += tall;
         }
+
+        return min.Y + cardSize.Y;
+    }
+
+    /// A card's title, larger, with a cross at the right to close it. Whether the cross is clicked.
+    public static bool Title(string name)
+    {
+        var top = ImGui.GetCursorPosY();
+        ImGui.PushFont(MonoBold, S(14f));
+        ImGui.Text(name.ToUpperInvariant().Replace("%", "%%"));
+        ImGui.PopFont();
+        var close = S(18f);
+        ImGui.SameLine();
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - close);
+        ImGui.SetCursorPosY(top);
+        var closed = ImGui.InvisibleButton("##close", new float2(close, close));
+        var (min, hovered) = (ImGui.GetItemRectMin(), ImGui.IsItemHovered());
+        var list = ImGui.GetWindowDrawList();
+        if (hovered)
+            list.AddRectFilled(min, min + new float2(close, close), RaisedHover, S(3f));
+        var (a, b) = (min + new float2(S(5f), S(5f)), min + new float2(close - S(5f), close - S(5f)));
+        list.AddLine(a, b, hovered ? Text : TextDim, S(1.5f));
+        list.AddLine(new float2(a.X, b.Y), new float2(b.X, a.Y), hovered ? Text : TextDim, S(1.5f));
+        return closed;
     }
 }

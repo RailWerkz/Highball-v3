@@ -15,7 +15,9 @@ namespace Highball.Screens;
 /// As (the train as it's made up here: each car's livery, load and way round; with the road numbers, destinations and symbol of the
 /// player's train on the track where that's the same vehicles in the same order), and Place
 /// on the track, green when there's a train to place: the window's put away while the track's clicked (the game screen shows where the
-/// train would go), and back once it's placed or Escape's pressed (Placing).
+/// train would go); once it's placed it stays put away (F2 brings it back), and Delete stops placing and brings it back (Placing). A card as F11's and F12's are (their type, headings in the
+/// accent), against the screen's left edge, kept below F11's card and above F1's panel; it slides in from the left as it's shown and back
+/// out as it's put away (not to be clicked till it's all the way in).
 public sealed class ConsistWindow
 {
     public bool Shown { get; private set; }
@@ -26,8 +28,11 @@ public sealed class ConsistWindow
     /// What came of the last click on the track, if the train couldn't be put there (shown by the pointer).
     public string? Refused { get; set; }
 
-    /// Waiting for a click on the track to put the train there (until it's put on, or Escape's pressed).
+    /// Waiting for a click on the track to put the train there (until it's put on, or Delete's pressed).
     public bool Placing { get; set; }
+
+    /// The train's been put on the track: placing done, and the window left put away.
+    public void Placed() => (Placing, Shown) = (false, false);
 
     /// The symbol the train's put on with (the train opened's).
     public string Symbol { get; private set; } = "";
@@ -41,6 +46,12 @@ public sealed class ConsistWindow
     private string? _opened;
     private List<SavedTrain> _saved = [];
     private (string Text, bool Failed)? _savedNote;
+
+    /// How far in from the left it's slid.
+    private readonly RailWerkz.UI.Anim.Slide _slide = new();
+
+    /// The car picked to be scrolled to in the train's list once it's next drawn (it's been added or moved), if it's out of sight.
+    private bool _reveal;
 
     public void Update()
     {
@@ -66,43 +77,53 @@ public sealed class ConsistWindow
         Shown = true;
     }
 
-    /// yours: the player's train on the track, if they have one (its road numbers and symbol saved with this train, where it's this train).
-    public void Draw(float2 size, Train? yours)
+    /// yours: the player's train on the track, if they have one (its road numbers and symbol saved with this train, where it's this train);
+    /// top and bottom: the room down the screen it's kept within (below F11's card, above F1's panel).
+    public void Draw(float2 size, Train? yours, float top, float bottom)
     {
-        if (!Shown)
+        // (Slid toward in while it's shown and not placing, else toward out; drawn while any of it's in sight.)
+        var showing = Shown && !Placing;
+        var slid = _slide.Update(showing);
+        if (Placing && Refused is { } why)
+            ImGui.GetForegroundDrawList().AddText(ImGui.GetIO().MousePos + new float2(S(18f), S(14f)), Stop, why);
+        if (!_slide.Seen)
             return;
-        if (Placing)
-        {
-            // (Why the last click didn't place it, by the pointer.)
-            if (Refused is { } why)
-                ImGui.GetForegroundDrawList().AddText(ImGui.GetIO().MousePos + new float2(S(18f), S(14f)), Stop, why);
-            return;
-        }
 
-        var (width, height) = (MathF.Min(S(1100f), size.X - S(40f)), MathF.Min(S(640f), size.Y - S(40f)));
-        ImGui.SetNextWindowPos((size - new float2(width, height)) * 0.5f, ImGuiCond.Appearing);
-        ImGui.SetNextWindowSize(new float2(width, height), ImGuiCond.Appearing);
-        var shown = Shown;
-        // (Room round its edges and between its parts, its buttons and rows given space inside them.)
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(20f), S(16f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(12f), S(10f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(12f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemInnerSpacing, new float2(S(8f), S(6f)));
-        if (ImGui.Begin("Consist Creator", ref shown, ImGuiWindowFlags.NoCollapse))
+        var margin = S(16f);
+        var (above, below) = (MathF.Max(top, 0f) + margin, MathF.Min(bottom, size.Y) - margin);
+        var (width, height) = (MathF.Min(S(860f), size.X - margin * 2f), MathF.Max(MathF.Min(S(700f), below - above), S(320f)));
+        ImGui.SetNextWindowPos(new float2(margin - (width + margin * 2f) * (1f - slid), above), ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new float2(width, height), ImGuiCond.Always);
+        // (The cards' look: their padding, rounding, edge, surface and type.)
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(12f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(8f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemInnerSpacing, new float2(S(6f), S(4f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(6f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.WithAlpha(0.9f).Float4);
+        ImGui.PushStyleColor(ImGuiCol.Border, Stroke.Float4);
+        ImGui.PushFont(MonoBold, S(12f));
+        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings
+            | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+        if (ImGui.Begin("##consist creator", flags))
         {
+            ImGui.BeginDisabled(!_slide.Home || !showing);
+            if (OverlayCard.Title("Consist Creator") && showing)
+                Shown = false;
             var vehicles = VehicleLibrary.All.Where(v => v.Group == _group).ToList();
             _vehicle = Math.Clamp(_vehicle, 0, Math.Max(vehicles.Count - 1, 0));
             _car = Cars.Count == 0 ? -1 : Math.Clamp(_car, 0, Cars.Count - 1);
-            var middle = S(170f);
+            var middle = S(150f);
             var gap = ImGui.GetStyle().ItemSpacing.X;
             var pane = (ImGui.GetContentRegionAvail().X - middle - gap * 2f) * 0.5f;
             var row = ImGui.GetFrameHeightWithSpacing();
-            var paneHeight = ImGui.GetContentRegionAvail().Y - row * 3f - ImGui.GetTextLineHeightWithSpacing() - S(8f);
+            var paneHeight = MathF.Max(ImGui.GetContentRegionAvail().Y - row * 4f - ImGui.GetTextLineHeightWithSpacing() - S(8f), row * 3f);
 
             // (The vehicles in the group picked, and Add.)
             ImGui.BeginGroup();
             ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(TextDim.Float4, _group);
+            ImGui.TextColored(Accent.Float4, _group.ToUpperInvariant());
             ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(10f)));
             ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(6f)));
             if (ImGui.BeginChild("##vehicles", new float2(pane, paneHeight), ImGuiChildFlags.Borders))
@@ -136,8 +157,8 @@ public sealed class ConsistWindow
             ImGui.SameLine();
             ImGui.BeginGroup();
             ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(TextDim.Float4, "Consist");
-            var open = S(240f);
+            ImGui.TextColored(Accent.Float4, "CONSIST");
+            var open = S(190f);
             ImGui.SameLine(pane - open);
             ImGui.SetNextItemWidth(open);
             ImGui.BeginDisabled(_saved.Count == 0);
@@ -159,27 +180,50 @@ public sealed class ConsistWindow
                     var marks = string.Join(" · ", new[] { car.Livery.Name, car.Reversed ? "reversed" : null, car.Def.Loads ? car.Lading > 0.0 ? "loaded" : "empty" : null }.OfType<string>());
                     if (ImGui.Selectable($"{k + 1}. {car.Def.Name}\n{marks}##car{k}", k == _car))
                         _car = k;
+                    // (The car just added or moved scrolled into sight, to the list's bottom going down and its top going up.)
+                    if (_reveal && k == _car)
+                    {
+                        var (seenTop, seenBottom) = (ImGui.GetWindowPos().Y, ImGui.GetWindowPos().Y + ImGui.GetWindowHeight());
+                        if (ImGui.GetItemRectMin().Y < seenTop)
+                            ImGui.SetScrollHereY(0f);
+                        else if (ImGui.GetItemRectMax().Y > seenBottom)
+                            ImGui.SetScrollHereY(1f);
+                        _reveal = false;
+                    }
                 }
 
             ImGui.EndChild();
             ImGui.PopStyleVar(2);
+            // (Moving it up or down the train, taking it off, putting another like it behind it; then its load, its way round and its
+            // livery.)
             var picked = _car >= 0 ? Cars[_car] : null;
-            var button = new float2((pane - gap * 4f) / 5f, 0f);
+            var arrow = ImGui.GetFrameHeight();
+            var wide = new float2((pane - arrow * 2f - gap * 3f) * 0.5f, 0f);
+            var button = new float2((pane - gap * 2f) / 3f, 0f);
             ImGui.BeginDisabled(picked is null);
-            if (ImGui.Button("Remove", button))
+            ImGui.BeginDisabled(_car <= 0);
+            if (ImGui.ArrowButton("##carup", ImGuiDir.Up) && _car > 0)
+                Move(-1);
+            ImGui.EndDisabled();
+            ImGui.SameLine();
+            ImGui.BeginDisabled(_car < 0 || _car >= Cars.Count - 1);
+            if (ImGui.ArrowButton("##cardown", ImGuiDir.Down) && _car >= 0 && _car < Cars.Count - 1)
+                Move(1);
+            ImGui.EndDisabled();
+            ImGui.SameLine();
+            if (ImGui.Button("Remove", wide))
             {
                 Cars.RemoveAt(_car);
                 _car = Math.Min(_car, Cars.Count - 1);
             }
 
             ImGui.SameLine();
-            if (ImGui.Button("Copy", button) && picked is not null)
+            if (ImGui.Button("Copy", wide) && picked is not null)
             {
                 Cars.Insert(_car + 1, picked.Copy());
-                _car++;
+                (_car, _reveal) = (_car + 1, true);
             }
 
-            ImGui.SameLine();
             ImGui.BeginDisabled(picked is not { Def.Loads: true });
             if (ImGui.Button(picked is { Lading: > 0.0 } ? "Empty" : "Load", button) && picked is not null)
                 picked.Lading = picked.Lading > 0.0 ? 0.0 : 1.0;
@@ -196,21 +240,39 @@ public sealed class ConsistWindow
             ImGui.EndGroup();
 
             // (The whole train; its name and Save As; and putting it on the track, bottom right.)
-            var length = Cars.Sum(c => c.Def.Length);
-            var mass = Cars.Sum(c => c.Mass);
-            ImGui.TextColored(TextDim.Float4, Cars.Count == 0 ? "" : string.Create(CultureInfo.InvariantCulture, $"{Cars.Count} vehicles · {Units.Length(length)} · {Mass(mass)}"));
+            ImGui.TextColored(TextDim.Float4, Cars.Count == 0 ? "" : Summary());
             ImGui.SetCursorPosY(ImGui.GetWindowHeight() - ImGui.GetStyle().WindowPadding.Y - ImGui.GetFrameHeight());
             Files(yours);
-            var place = S(220f);
+            var place = S(200f);
             ImGui.SameLine();
             ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, ImGui.GetContentRegionAvail().X - place));
             if (Placer(place) && Cars.Count > 0)
                 (Placing, Refused) = (true, null);
+            ImGui.EndDisabled();
         }
 
         ImGui.End();
-        ImGui.PopStyleVar(4);
-        Shown = shown;
+        ImGui.PopFont();
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar(6);
+    }
+
+    /// The train as made up: its engines and cars and all of them, its length and mass, and its horsepower for each ton (or tonne).
+    private string Summary()
+    {
+        var locos = Cars.Count(c => c.Def.Kind == VehicleKind.Locomotive);
+        var mass = Cars.Sum(c => c.Mass);
+        var horsepower = Cars.Sum(c => c.Def.Kind == VehicleKind.Locomotive ? c.Def.Power : 0.0) / 745.69987;
+        var tons = Units.Imperial ? mass / 907.18474 : mass / 1000.0;
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{locos} locos · {Cars.Count - locos} cars · {Cars.Count} total · {Units.Length(Cars.Sum(c => c.Def.Length))} · {Mass(mass)} · {horsepower / tons:0.0} HP/T");
+    }
+
+    /// The car picked moved a place along the train (toward its front, -1, or its rear), staying picked.
+    private void Move(int way)
+    {
+        (Cars[_car], Cars[_car + way]) = (Cars[_car + way], Cars[_car]);
+        (_car, _reveal) = (_car + way, true);
     }
 
     /// Place on the track: green when there's a train to place, red (and doing nothing) when there isn't.
@@ -228,7 +290,7 @@ public sealed class ConsistWindow
     /// (Its name, and saving it under that.)
     private void Files(Train? yours)
     {
-        ImGui.SetNextItemWidth(S(280f));
+        ImGui.SetNextItemWidth(S(220f));
         ImGui.InputTextWithHint("##trainname"u8, "Name"u8, _name, ImGuiInputTextFlags.None, null, IntPtr.Zero);
         ImGui.SameLine();
         var name = TrainFiles.Fit(_name.ToString());
@@ -261,7 +323,7 @@ public sealed class ConsistWindow
     private void Add(VehicleDef vehicle)
     {
         Cars.Add(new TrainCar(vehicle));
-        _car = Cars.Count - 1;
+        (_car, _reveal) = (Cars.Count - 1, true);
     }
 
     /// A mass as the units set show it: short tons, or tonnes.

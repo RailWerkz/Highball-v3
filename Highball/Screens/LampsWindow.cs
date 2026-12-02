@@ -6,7 +6,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F10 in a game: the driven train's lead unit's kind's lamps (Settings.LocoLamps: every engine of the kind lit alike), set as they're
+/// F9 in a game: the driven train's lead unit's kind's lamps (Settings.LocoLamps: every engine of the kind lit alike), set as they're
 /// seen: its headlights or its ditch lights, their colour, brightness, reach, beam and tilt. Each applies at once, and is saved once a
 /// change is let go of.
 public sealed class LampsWindow
@@ -15,7 +15,7 @@ public sealed class LampsWindow
 
     public void Update()
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F10, false))
+        if (ImGui.IsKeyPressed(ImGuiKey.F9, false))
             _shown = !_shown;
     }
 

@@ -119,10 +119,13 @@ public sealed class PerformanceOverlay
         }
     }
 
-    /// Shown: the card in the top right corner of a view so big.
+    /// The card in the top right corner of a view so big, slid in from the right as it's shown and back out as it's put away.
     public void Draw(ImDrawListPtr draw, float2 size)
     {
-        if (_shown)
-            OverlayCard.Draw(draw, _rows, size, right: true, ref _width);
+        var slid = _slide.Update(_shown);
+        if (_slide.Seen)
+            OverlayCard.Draw(draw, _rows, size, right: true, ref _width, slid);
     }
+
+    private readonly RailWerkz.UI.Anim.Slide _slide = new();
 }

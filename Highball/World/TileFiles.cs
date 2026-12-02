@@ -52,6 +52,19 @@ public static class TileFiles
             : [];
     }
 
+    /// A route's name as it's shown (its Route.xml's Name; its folder's, where that has none or won't read).
+    public static string RouteName(string route)
+    {
+        try
+        {
+            return (string?)XDocument.Load(Path.Combine(ContentPath.SourceRoot, "Route", route, "Route.xml")).Root?.Attribute("Name") is { Length: > 0 } name ? name : route;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Xml.XmlException)
+        {
+            return route;
+        }
+    }
+
     /// A route chosen to edit or play: what's known of the last one's tiles (their index, their edits) let go of.
     public static void Use(string route)
     {

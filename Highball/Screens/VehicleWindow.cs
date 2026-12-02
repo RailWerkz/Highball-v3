@@ -61,27 +61,8 @@ public sealed class VehicleWindow
     }
 
     /// Its name (its road number before it, where it has one), and a close button at the right. Whether it's closed.
-    private static bool Header(TrainCar vehicle)
-    {
-        var top = ImGui.GetCursorPosY();
-        ImGui.PushFont(MonoBold, S(14f));
-        var name = vehicle.RoadNumber.Length > 0 ? $"{vehicle.RoadNumber}  {vehicle.Def.Name}" : vehicle.Def.Name;
-        ImGui.Text(name.ToUpperInvariant().Replace("%", "%%"));
-        ImGui.PopFont();
-        var close = S(18f);
-        ImGui.SameLine();
-        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - close);
-        ImGui.SetCursorPosY(top);
-        var closed = ImGui.InvisibleButton("##close", new float2(close, close));
-        var (min, hovered) = (ImGui.GetItemRectMin(), ImGui.IsItemHovered());
-        var list = ImGui.GetWindowDrawList();
-        if (hovered)
-            list.AddRectFilled(min, min + new float2(close, close), RaisedHover, S(3f));
-        var (a, b) = (min + new float2(S(5f), S(5f)), min + new float2(close - S(5f), close - S(5f)));
-        list.AddLine(a, b, hovered ? Text : TextDim, S(1.5f));
-        list.AddLine(new float2(a.X, b.Y), new float2(b.X, a.Y), hovered ? Text : TextDim, S(1.5f));
-        return closed;
-    }
+    private static bool Header(TrainCar vehicle) =>
+        OverlayCard.Title(vehicle.RoadNumber.Length > 0 ? $"{vehicle.RoadNumber}  {vehicle.Def.Name}" : vehicle.Def.Name);
 
     /// What it is: its livery, its place in the train (its consist's, an engine's), its length and its mass; and what's written on it:
     /// an engine's road number; the lead unit its train's symbol, any other vehicle its destination.
