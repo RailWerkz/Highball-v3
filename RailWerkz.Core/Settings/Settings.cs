@@ -96,7 +96,7 @@ public sealed class Settings
         ["light_yard_mast"] = new LampSetting { Kelvin = 2900f, Power = 900f, Range = 70f, Inner = 37f, Outer = 62f, PoleSide = 50f },
     };
 
-    /// Each kind of locomotive's lamps (by its vehicle's id), as set in a game (LocoLightsWindow); a kind not here lit as LocoLamps is
+    /// Each kind of locomotive's lamps (by its vehicle's id), as set in a game (VehicleWindow); a kind not here lit as LocoLamps is
     /// at first.
     public Dictionary<string, LocoLamps> LocoLamps { get; set; } = [];
 

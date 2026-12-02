@@ -99,8 +99,8 @@ public sealed class ConsistWindow
             }
 
             ImGui.BeginDisabled(picked is not { Def.Loads: true });
-            if (ImGui.Button(picked is { Loaded: true } ? "Empty" : "Load", button) && picked is not null)
-                picked.Loaded = !picked.Loaded;
+            if (ImGui.Button(picked is { Lading: > 0.0 } ? "Empty" : "Load", button) && picked is not null)
+                picked.Lading = picked.Lading > 0.0 ? 0.0 : 1.0;
             ImGui.EndDisabled();
             if (ImGui.Button("Flip", button) && picked is not null)
                 picked.Flipped = !picked.Flipped;
@@ -121,7 +121,7 @@ public sealed class ConsistWindow
                 for (var k = 0; k < Cars.Count; k++)
                 {
                     var car = Cars[k];
-                    var marks = string.Join(" · ", new[] { car.Livery.Name, car.Flipped ? "turned" : null, car.Def.Loads ? car.Loaded ? "loaded" : "empty" : null }.OfType<string>());
+                    var marks = string.Join(" · ", new[] { car.Livery.Name, car.Flipped ? "turned" : null, car.Def.Loads ? car.Lading > 0.0 ? "loaded" : "empty" : null }.OfType<string>());
                     if (ImGui.Selectable($"{k + 1}. {car.Def.Name}\n{marks}##car{k}", k == _car))
                         _car = k;
                 }

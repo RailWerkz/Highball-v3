@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace RailWerkz.Core.Settings;
 
-/// Lengths, heights and speeds written out in the units the player chose (Settings.Units): feet, miles and miles an hour, or metres,
+/// Lengths, heights, distances, speeds and masses written out in the units the player chose (Settings.Units): feet, miles and miles an hour, or metres,
 /// kilometres and kilometres an hour. Everything's held in metres (and metres a second) and only turned into these to be shown.
 public static class Units
 {
@@ -32,6 +32,14 @@ public static class Units
     public static string Area(double squareMetres) =>
         Imperial ? string.Create(CultureInfo.InvariantCulture, $"{squareMetres / (MetresPerFoot * MetresPerFoot):0} sq ft")
             : string.Create(CultureInfo.InvariantCulture, $"{squareMetres:0} m²");
+
+    /// A distance to a hundredth of a mile, or of a kilometre.
+    public static string Distance(double metres) =>
+        Imperial ? string.Create(CultureInfo.InvariantCulture, $"{metres / MetresPerMile:0.00} mi") : string.Create(CultureInfo.InvariantCulture, $"{metres / 1000.0:0.00} km");
+
+    /// A mass to the nearest short ton, or tonne.
+    public static string Mass(double kilograms) =>
+        Imperial ? string.Create(CultureInfo.InvariantCulture, $"{kilograms / 907.18474:0} tons") : string.Create(CultureInfo.InvariantCulture, $"{kilograms / 1000.0:0} t");
 
     /// A radius to the nearest foot or metre.
     public static string Radius(double metres) =>

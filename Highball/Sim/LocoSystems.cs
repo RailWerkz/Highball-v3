@@ -4,8 +4,9 @@ namespace Highball.Sim;
 public enum EngineState : byte { Stopped, Priming, Cranking, Running, Stopping }
 
 /// What a locomotive's switches are asked to do (LocoCommand): its battery switch, its control, fuel pump and lights breakers and its
-/// isolation switch thrown over; its engine started or shut down.
-public enum LocoAction : byte { Battery, Control, FuelPump, Lights, Isolation, Start, Stop }
+/// isolation switch thrown over; its engine started or shut down; or the whole of it started up (every switch on, its engine started
+/// once its computer's up, put on line once it runs) or shut down (its engine stopped, then every switch off).
+public enum LocoAction : byte { Battery, Control, FuelPump, Lights, Isolation, Start, Stop, StartUp, ShutDown }
 
 /// Why a locomotive's engine stopped or wouldn't start, the last time it did (as its cab would say it).
 public enum LocoNotice : byte
@@ -60,8 +61,10 @@ public sealed class LocoSystems(VehicleDef def)
 
     public LocoNotice Notice { get; private set; }
 
-    /// Whether, once its engine's running, it goes on line by itself (Start all).
-    private bool _onLineOnceRunning;
+    /// Whether, once its engine's running, it goes on line by itself (started up); how long till it's started, once its computer's up,
+    /// when it's being started up (else less than nought); and whether, once its engine's stopped, every switch goes off (shut down).
+    private bool _onLineOnceRunning, _switchOffOnceStopped;
+    private double _startIn = -1.0;
 
     // --- The battery and supply (v2's). ---
 
@@ -82,7 +85,8 @@ public sealed class LocoSystems(VehicleDef def)
     /// The least volts its control circuits work on.
     private const double ControlVolts = 40.0;
 
-    /// How long its computer takes to boot, its fuel to prime, and its engine to run down (seconds); Start all's wait between engines.
+    /// How long its computer takes to boot, its fuel to prime, and its engine to run down (seconds); the wait between engines started up
+    /// together.
     private const double BootSeconds = 6.0, PrimeSeconds = 3.0, StopSeconds = 8.0;
     public const double StartApart = 3.0;
 
@@ -151,16 +155,40 @@ public sealed class LocoSystems(VehicleDef def)
                 OnLine = !OnLine;
                 break;
             case LocoAction.Start:
-                Start(0.0, false);
+                Start(false);
                 break;
             case LocoAction.Stop:
                 Stop(LocoNotice.None);
                 break;
+            case LocoAction.StartUp:
+                StartUp(0.0);
+                break;
+            case LocoAction.ShutDown:
+                ShutDown();
+                break;
         }
     }
 
-    /// Its engine started after a wait (seconds), going on line once it's running if asked to; if it can't start, why not.
-    public void Start(double after, bool onLine)
+    /// The whole of it started up: every switch on, its engine started after a wait (seconds) once its computer's up, and put on line
+    /// once it runs.
+    public void StartUp(double after)
+    {
+        (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, Notice, _switchOffOnceStopped) = (true, true, true, true, LocoNotice.None, false);
+        if (State == EngineState.Stopped)
+            _startIn = after;
+    }
+
+    /// The whole of it shut down: its engine stopped, then, once it's stopped, off line and every switch off.
+    public void ShutDown()
+    {
+        _startIn = -1.0;
+        Stop(LocoNotice.None);
+        _switchOffOnceStopped = true;
+    }
+
+    /// Its engine started, going on line once it's running if asked to (taken off line to start, as it must be); if it can't start,
+    /// why not.
+    private void Start(bool onLine)
     {
         if (State != EngineState.Stopped)
             return;
@@ -171,7 +199,7 @@ public sealed class LocoSystems(VehicleDef def)
             return;
         if (onLine)
             OnLine = false;
-        (State, StateLeft, _onLineOnceRunning) = (EngineState.Priming, PrimeSeconds + after, onLine);
+        (State, StateLeft, _onLineOnceRunning) = (EngineState.Priming, PrimeSeconds, onLine);
     }
 
     /// Its engine shut down (running down over StopSeconds), and why.
@@ -206,6 +234,21 @@ public sealed class LocoSystems(VehicleDef def)
         }
 
         Booted = ControlPowered ? Booted + h : 0.0;
+
+        // (Being started up: its engine started once its wait's out and its computer's up. Being shut down: off line and every switch
+        // off once its engine's stopped.)
+        if (_startIn >= 0.0)
+        {
+            _startIn = Math.Max(_startIn - h, 0.0);
+            if (_startIn <= 0.0 && ComputerReady)
+            {
+                _startIn = -1.0;
+                Start(onLine: true);
+            }
+        }
+
+        if (_switchOffOnceStopped && State == EngineState.Stopped)
+            (OnLine, LightsBreaker, FuelPumpBreaker, ControlBreaker, Battery, _switchOffOnceStopped) = (false, false, false, false, false, false);
 
         // (Its engine through its start, and run down; shut down if it loses control power or its fuel pump.)
         if (State is EngineState.Priming or EngineState.Cranking or EngineState.Running)

@@ -37,6 +37,7 @@ public sealed class WorldRenderer : IDisposable
         public float4 Turn;
         public float4 Moved;
         public float4 Before;
+        public float4 Number;
     }
 
     /// How far texture coordinates run before they wrap. The camera's own position is a float in the shaders, which 100 km
@@ -112,6 +113,11 @@ public sealed class WorldRenderer : IDisposable
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
     public TrackMeshes Track { get; } = new();
+
+    /// The vehicle selected (VehiclePose.Key: drawn outlined, VehicleOutline), if there is one.
+    public long? SelectedVehicle { get; set; }
+
+    private readonly VehicleOutline _vehicleOutline = new();
 
     /// The turnouts' moving parts, and the junction whose stand the pointer's over (drawn outlined), if there is one.
     public SwitchMeshes Switches { get; } = new();
@@ -313,6 +319,7 @@ public sealed class WorldRenderer : IDisposable
             ViewProjection = frame.ViewProjection, Offset = part.Offset, Camera = new float4(frame.Camera.X, frame.Camera.Y, frame.Camera.Z, part.Glow.X),
             Sun = new float4(frame.Sun.X, frame.Sun.Y, frame.Sun.Z, part.Glow.Y), Turn = new float4(part.Turn.X, part.Turn.Y, part.Turn.Z, part.Turn.W),
             Moved = new float4(part.Moved, 0f), Before = new float4(part.Before.X, part.Before.Y, part.Before.Z, part.Before.W),
+            Number = new float4(part.Number, 0f, 0f),
         };
         cmd.PushConstants(_vehicleLayout, Stages, ByteSize.Zero, push);
     };
@@ -674,6 +681,8 @@ public sealed class WorldRenderer : IDisposable
         _motion.Record(cmd);
         _post.Draw(cmd, _target, output, _motion, camera, aspect, Sky);
         GpuTimers.End(cmd, span);
+        _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, SelectedVehicle is not null,
+            push => Vehicles.DrawSilhouette(cmd, SelectedVehicle ?? 0, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
     }
 
     /// The land cover's colour round the camera, for what lights things from beneath. It changes slowly, so only every so often as
@@ -712,8 +721,13 @@ public sealed class WorldRenderer : IDisposable
         Sky.SetGroundColor(sum / samples);
     }
 
-    /// Draws the finished world into a rectangle of the screen (pixels). Inside the present pass, before the interface.
-    public void Composite(CommandBuffer cmd, int2 at, int2 size) => _post.Composite(cmd, at, size);
+    /// Draws the finished world into a rectangle of the screen (pixels), the selected vehicle's outline over it. Inside the present pass,
+    /// before the interface.
+    public void Composite(CommandBuffer cmd, int2 at, int2 size)
+    {
+        _post.Composite(cmd, at, size);
+        _vehicleOutline.Composite(cmd, at, size, RailWerkz.UI.Style.S(1f));
+    }
 
     public void Dispose()
     {
@@ -745,6 +759,7 @@ public sealed class WorldRenderer : IDisposable
         _ground.Dispose();
         _shadows.Dispose();
         _post.Dispose();
+        _vehicleOutline.Dispose();
         _motion.Dispose();
         _horizon.Dispose();
         _cover.Dispose();

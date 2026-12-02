@@ -265,20 +265,20 @@ public static class Style
         return clicked;
     }
 
-    /// A slider: its label on the left and its value on the right, then a thin rounded track filled in the accent up to the value, with
-    /// a round knob (bigger while it's hovered or dragged). Dim, and not to be moved, when it's off.
+    /// A slider: its label on the left and its value on the right, then a rounded track filled in the accent up to the value, with a
+    /// knob ringed in the panel's colour (it swells, ringed in the accent, while it's hovered or dragged). Clicked anywhere on the track,
+    /// it jumps there. Dim, and not to be moved, when it's off.
     public static void Slider(string id, string label, ref float value, float min, float max, float width, string format, bool enabled = true,
         Func<float, string>? show = null)
     {
         var list = ImGui.GetWindowDrawList();
         var at = ImGui.GetCursorScreenPos();
-        var text = enabled ? Text : TextFaint;
         var shown = show?.Invoke(value) ?? value.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
         var labelHeight = ImGui.CalcTextSize(label).Y;
         list.AddText(at, enabled ? TextDim : TextFaint, label);
-        list.AddText(new float2(at.X + width - ImGui.CalcTextSize(shown).X, at.Y), text, shown);
+        list.AddText(new float2(at.X + width - ImGui.CalcTextSize(shown).X, at.Y), enabled ? Text : TextFaint, shown);
 
-        var (track, knob, height) = (S(4f), S(6f), S(22f));
+        var (track, knob, height) = (S(5f), S(7f), S(22f));
         var top = at.Y + labelHeight + S(4f);
         ImGui.SetCursorScreenPos(new float2(at.X, top));
         ImGui.BeginDisabled(!enabled);
@@ -291,10 +291,145 @@ public static class Style
             value = Math.Clamp(min + (ImGui.GetIO().MousePos.X - left) / (right - left) * (max - min), min, max);
 
         var middle = top + height * 0.5f;
-        var t = (value - min) / (max - min);
-        var knobX = left + (right - left) * t;
-        list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(right, middle + track * 0.5f), Rgba.Hex(0x34373E), track * 0.5f);
+        var knobX = left + (right - left) * Math.Clamp((value - min) / (max - min), 0f, 1f);
+        var lit = enabled && (active || hovered);
+        list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(right, middle + track * 0.5f), lit ? RaisedHover : Raised, track * 0.5f);
         list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(knobX, middle + track * 0.5f), enabled ? Accent : TextFaint, track * 0.5f);
-        list.AddCircleFilled(new float2(knobX, middle), enabled && (active || hovered) ? knob * 1.25f : knob, enabled ? Text : TextFaint);
+        var r = lit ? knob * 1.2f : knob;
+        list.AddCircleFilled(new float2(knobX, middle), r + S(2f), lit ? Accent.WithAlpha(0.35f) : Surface);
+        list.AddCircleFilled(new float2(knobX, middle), r, enabled ? Text : TextFaint);
+    }
+
+    /// A row as tall as a button: a name on the left, dim, and a value on the right (in a colour: Text, or another to draw the eye), each
+    /// centred down it, so rows of names and rows of buttons line up across columns side by side.
+    public static void LabelRow(string name, string value, float width, Rgba? colour = null)
+    {
+        var at = ImGui.GetCursorScreenPos();
+        var height = ImGui.GetFrameHeight();
+        ImGui.Dummy(new float2(width, height));
+        var list = ImGui.GetWindowDrawList();
+        var y = at.Y + (height - ImGui.GetTextLineHeight()) * 0.5f;
+        list.AddText(new float2(at.X, y), TextDim, name);
+        list.AddText(new float2(at.X + width - ImGui.CalcTextSize(value).X, y), colour ?? Text, value);
+    }
+
+    /// A control set in steps (a throttle's notches): its label on the left and its setting on the right (as shown), then a cell for
+    /// each step past nought, those up to the setting lit in its colour; clicked or dragged across, it's set to the cell under the
+    /// pointer (left of the first, nought); the mouse wheel over it steps it. Its setting, changed or not.
+    public static int Notches(string id, string label, int value, int most, float width, Func<int, string> show, Rgba colour)
+    {
+        var list = ImGui.GetWindowDrawList();
+        LabelRow(label, show(value), width);
+        var at = ImGui.GetCursorScreenPos();
+        var (height, gap, nought) = (ImGui.GetFrameHeight(), S(3f), S(14f));
+        var top = at.Y;
+        ImGui.InvisibleButton(id, new float2(width, height));
+        var (active, hovered) = (ImGui.IsItemActive(), ImGui.IsItemHovered());
+        var cell = (width - nought - gap * most) / most;
+        if (active)
+        {
+            var x = ImGui.GetIO().MousePos.X - at.X - nought - gap;
+            value = x < 0f ? 0 : Math.Clamp((int)(x / (cell + gap)) + 1, 1, most);
+        }
+        else if (hovered && ImGui.GetIO().MouseWheel is var wheel and not 0f)
+            value = Math.Clamp(value + Math.Sign(wheel), 0, most);
+
+        var round = S(3f);
+        list.AddRectFilled(new float2(at.X, top), new float2(at.X + nought, top + height), value == 0 ? StrokeStrong : Raised, round);
+        for (var k = 1; k <= most; k++)
+        {
+            var x0 = at.X + nought + gap + (k - 1) * (cell + gap);
+            var fill = k <= value ? colour : hovered || active ? RaisedHover : Raised;
+            list.AddRectFilled(new float2(x0, top), new float2(x0 + cell, top + height), fill, round);
+        }
+
+        return value;
+    }
+
+    /// A lever (a brake handle's travel, 0 to 1): its label on the left and its setting on the right (as shown), then a slot cut into
+    /// steps by ticks, filled in its colour up to the setting, and a handle across it there (lit in the colour while it's hovered or
+    /// dragged). Clicked anywhere along it, it goes there; the mouse wheel over it moves it a step. Its setting, changed or not.
+    public static float Lever(string id, string label, float value, float width, Func<float, string> show, Rgba colour)
+    {
+        const int Steps = 10;
+        var list = ImGui.GetWindowDrawList();
+        LabelRow(label, show(value), width);
+        var at = ImGui.GetCursorScreenPos();
+        var height = ImGui.GetFrameHeight();
+        var (slot, handle) = (S(8f), new float2(S(10f), height - S(2f)));
+        var top = at.Y;
+        ImGui.InvisibleButton(id, new float2(width, height));
+        var (active, hovered) = (ImGui.IsItemActive(), ImGui.IsItemHovered());
+        var (left, right) = (at.X + handle.X * 0.5f, at.X + width - handle.X * 0.5f);
+        if (active)
+            value = Math.Clamp((ImGui.GetIO().MousePos.X - left) / (right - left), 0f, 1f);
+        else if (hovered && ImGui.GetIO().MouseWheel is var wheel and not 0f)
+            value = Math.Clamp(MathF.Round(value * Steps + MathF.Sign(wheel)) / Steps, 0f, 1f);
+
+        var middle = top + height * 0.5f;
+        var x = left + (right - left) * value;
+        list.AddRectFilled(new float2(at.X, middle - slot * 0.5f), new float2(at.X + width, middle + slot * 0.5f), Raised, slot * 0.5f);
+        if (value > 0f)
+            list.AddRectFilled(new float2(at.X, middle - slot * 0.5f), new float2(x, middle + slot * 0.5f), colour.WithAlpha(0.85f), slot * 0.5f);
+        for (var k = 1; k < Steps; k++)
+        {
+            var tick = left + (right - left) * k / Steps;
+            list.AddLine(new float2(tick, middle - slot * 0.5f), new float2(tick, middle + slot * 0.5f), Surface.WithAlpha(0.7f), S(1f));
+        }
+
+        var lit = active || hovered;
+        var (min, max) = (new float2(x - handle.X * 0.5f, middle - handle.Y * 0.5f), new float2(x + handle.X * 0.5f, middle + handle.Y * 0.5f));
+        list.AddRectFilled(min - new float2(S(2f), S(2f)), max + new float2(S(2f), S(2f)), lit ? colour.WithAlpha(0.45f) : Surface, S(4f));
+        list.AddRectFilled(min, max, Text, S(3f));
+        list.AddLine(new float2(x, min.Y + S(5f)), new float2(x, max.Y - S(5f)), Raised, S(1.5f));
+        return value;
+    }
+
+    /// A value stepped down or up between two arrows, its words in the middle, as wide as given. -1, 0 or +1 (clicked).
+    public static int Stepper(string id, string words, float width)
+    {
+        var arrow = new float2(ImGui.GetFrameHeight(), 0f);
+        var step = ImGui.ArrowButton($"##{id}down", ImGuiDir.Left) ? -1 : 0;
+        ImGui.SameLine(0f, 0f);
+        var at = ImGui.GetCursorScreenPos();
+        var middle = width - arrow.X * 2f;
+        ImGui.Dummy(new float2(middle, ImGui.GetFrameHeight()));
+        var size = ImGui.CalcTextSize(words);
+        ImGui.GetWindowDrawList().AddText(at + new float2((middle - size.X) * 0.5f, (ImGui.GetFrameHeight() - size.Y) * 0.5f), Text, words);
+        ImGui.SameLine(0f, 0f);
+        if (ImGui.ArrowButton($"##{id}up", ImGuiDir.Right))
+            step = 1;
+        return step;
+    }
+
+    /// A section's heading, as the overlays' cards have them: its name in the accent, a little room over it.
+    public static void Section(string name)
+    {
+        ImGui.Dummy(new float2(0f, S(2f)));
+        ImGui.GetWindowDrawList().AddText(ImGui.GetCursorScreenPos(), Accent, name);
+        ImGui.Dummy(new float2(0f, ImGui.CalcTextSize(name).Y));
+    }
+
+    /// A state shown as a button to change it: its words in their colour on a wash of it ("APPLIED" in red, "RUNNING" in green), as wide
+    /// as given. Whether it's clicked.
+    public static bool Pill(string id, string words, Rgba colour, float width)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Button, colour.WithAlpha(0.14f).Float4);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, colour.WithAlpha(0.22f).Float4);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, colour.WithAlpha(0.30f).Float4);
+        ImGui.PushStyleColor(ImGuiCol.Text, colour.Float4);
+        var clicked = ImGui.Button($"{words}##{id}", new float2(width, 0f));
+        ImGui.PopStyleColor(4);
+        return clicked;
+    }
+
+    /// A row of a reading: its name on the left, dim, and its value on the right (in a colour: Text, or another to draw the eye).
+    public static void Reading(string name, string value, float width, Rgba? colour = null)
+    {
+        var at = ImGui.GetCursorScreenPos();
+        var list = ImGui.GetWindowDrawList();
+        list.AddText(at, TextDim, name);
+        list.AddText(new float2(at.X + width - ImGui.CalcTextSize(value).X, at.Y), colour ?? Text, value);
+        ImGui.Dummy(new float2(width, ImGui.CalcTextSize(name).Y));
     }
 }

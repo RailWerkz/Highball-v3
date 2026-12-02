@@ -1,0 +1,319 @@
+using System.Globalization;
+using Brutal.ImGuiApi;
+using Highball.Sim;
+using RailWerkz.Core.Settings;
+using RailWerkz.UI;
+using static RailWerkz.UI.Style;
+
+namespace Highball.Screens;
+
+/// The vehicle selected in a game (clicked: GameScreen), what it is and what can be done with it, on a card that looks as F11's and
+/// F12's do (OverlayCard: their type, sections under bright headings, rows a dim name and a figure). Its name, then: what it is (livery,
+/// its place in the train, length, mass). A car: its handbrake, its air brake, and how full it is (a car that carries a load: as it runs,
+/// its body bouncing on its springs as it changes). An engine: its train's (every engine started up or shut down, every handbrake set
+/// or let off, its distributed power set up, the engine made the lead unit), its engine (started or stopped; its isolation switch), its
+/// electrics (battery and breakers, its supply, its computer), its handbrake, its air brake and sand, and its train's distributed power.
+/// Each is a command (only the train's owner's are carried out; another player's vehicle's shown but can't be worked).
+public sealed class VehicleWindow
+{
+    /// How wide what's on it is.
+    private static float Inner => S(300f);
+
+    /// Drawn for a car of a train (none: nothing), whether the player owns the train, what's done with a command, and what's done when
+    /// it's closed.
+    public void Draw(float2 size, Train? train, int car, bool owned, Action<Command> send, Action close)
+    {
+        if (train is null || car < 0 || car >= train.Cars.Count)
+            return;
+        var vehicle = train.Cars[car];
+        if (_boxesFor != (train.Id, car))
+        {
+            _boxesFor = (train.Id, car);
+            _boxes.Clear();
+        }
+        ImGui.SetNextWindowPos(new float2(size.X - Inner - S(40f), S(16f)), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(Inner + S(24f), 0f), ImGuiCond.Always);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(12f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), S(4f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(6f), S(4f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(6f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.WithAlpha(0.9f).Float4);
+        ImGui.PushStyleColor(ImGuiCol.Border, Stroke.Float4);
+        ImGui.PushFont(MonoBold, S(12f));
+        if (ImGui.Begin("##vehicle", ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysAutoResize))
+        {
+            if (Header(vehicle))
+                close();
+            ImGui.BeginDisabled(!owned);
+            About(train, car, vehicle, send);
+            if (vehicle.Systems is { } systems)
+                Engine(train, car, vehicle, systems, send);
+            else
+                Car(train, car, vehicle, send);
+            ImGui.EndDisabled();
+        }
+
+        ImGui.End();
+        ImGui.PopFont();
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar(5);
+    }
+
+    /// Its name (its road number before it, where it has one), and a close button at the right. Whether it's closed.
+    private static bool Header(TrainCar vehicle)
+    {
+        var top = ImGui.GetCursorPosY();
+        ImGui.PushFont(MonoBold, S(14f));
+        var name = vehicle.RoadNumber.Length > 0 ? $"{vehicle.RoadNumber}  {vehicle.Def.Name}" : vehicle.Def.Name;
+        ImGui.Text(name.ToUpperInvariant().Replace("%", "%%"));
+        ImGui.PopFont();
+        var close = S(18f);
+        ImGui.SameLine();
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - close);
+        ImGui.SetCursorPosY(top);
+        var closed = ImGui.InvisibleButton("##close", new float2(close, close));
+        var (min, hovered) = (ImGui.GetItemRectMin(), ImGui.IsItemHovered());
+        var list = ImGui.GetWindowDrawList();
+        if (hovered)
+            list.AddRectFilled(min, min + new float2(close, close), RaisedHover, S(3f));
+        var (a, b) = (min + new float2(S(5f), S(5f)), min + new float2(close - S(5f), close - S(5f)));
+        list.AddLine(a, b, hovered ? Text : TextDim, S(1.5f));
+        list.AddLine(new float2(a.X, b.Y), new float2(b.X, a.Y), hovered ? Text : TextDim, S(1.5f));
+        return closed;
+    }
+
+    /// What it is: its livery, its place in the train (its consist's, an engine's), its length and its mass; and what's written on it:
+    /// an engine's road number; the lead unit its train's symbol, any other vehicle its destination.
+    private void About(Train train, int car, TrainCar vehicle, Action<Command> send)
+    {
+        Section("VEHICLE");
+        Reading("LIVERY", vehicle.Livery.Name.ToUpperInvariant(), Inner);
+        Reading("PLACE", RoleOf(train, car) is { Length: > 0 } role ? role : string.Create(CultureInfo.InvariantCulture, $"CAR {car + 1} OF {train.Cars.Count}"), Inner);
+        Reading("LENGTH", Units.Length(vehicle.Def.Length).ToUpperInvariant(), Inner);
+        Reading("MASS", Units.Mass(vehicle.Mass).ToUpperInvariant(), Inner);
+        void Write(Tag tag, string text) => send(new TagCommand(train.Id, car, tag, text));
+        if (vehicle.Systems is not null)
+            Box($"number{train.Id}.{car}", "ROAD NUMBER", vehicle.RoadNumber, text => Write(Tag.RoadNumber, text), vehicle.Livery.Carried);
+        if (car == train.LeadUnit)
+            Box($"symbol{train.Id}", "TRAIN SYMBOL", train.Symbol, text => Write(Tag.Symbol, text));
+        else
+            Box($"destination{train.Id}.{car}", "DESTINATION", vehicle.Destination, text => Write(Tag.Destination, text));
+    }
+
+    /// Each text box's buffer, by the box (and what it was filled from: what it's written on, as it last was), for the vehicle they're
+    /// for (its train's id, its place).
+    private readonly Dictionary<string, (string From, ImInputString Buffer)> _boxes = [];
+    private (int, int) _boxesFor = (-1, -1);
+
+    /// A row with a text box on the right (its name on the left, as a reading's): filled from what's written now (again when that's
+    /// changed, by another player, unless it's being typed in), and what's typed written once it's entered or clicked away from; with
+    /// a check (a road number's: digits only), what it won't take put back as it was.
+    private void Box(string id, string name, string written, Action<string> write, Func<string, string?>? check = null)
+    {
+        if (!_boxes.TryGetValue(id, out var box) || (box.From != written && box.Buffer.ToString() == box.From))
+            _boxes[id] = box = (written, new ImInputString(TagCommand.Longest + 1, System.Text.Encoding.UTF8.GetBytes(written)));
+        var label = S(110f);
+        LabelRow(name, "", label);
+        ImGui.SameLine(0f, 0f);
+        ImGui.SetNextItemWidth(Inner - label);
+        ImGui.InputText($"##{id}", box.Buffer, ImGuiInputTextFlags.AutoSelectAll | (check is null ? 0 : ImGuiInputTextFlags.CharsDecimal), null, IntPtr.Zero);
+        if (!ImGui.IsItemDeactivatedAfterEdit())
+            return;
+        var text = box.Buffer.ToString().Trim();
+        if (check is not null && check(text) is var taken)
+            text = taken ?? written;
+        if (text != written)
+            write(text);
+        _boxes[id] = (text, new ImInputString(TagCommand.Longest + 1, System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+
+    /// A car's: its handbrake, its air brake, how full it is.
+    private static void Car(Train train, int car, TrainCar vehicle, Action<Command> send)
+    {
+        Handbrake(train, car, vehicle, send);
+        AirBrake(vehicle);
+        if (!vehicle.Def.Loads)
+            return;
+        Section("LOAD");
+        var half = new float2((Inner - S(4f)) * 0.5f, 0f);
+        if (Segment("LOAD##load", vehicle.Lading >= 1.0, half, Accent))
+            send(new LadingCommand(train.Id, car, 1.0));
+        ImGui.SameLine();
+        if (Segment("EMPTY##load", vehicle.Lading <= 0.0, half, Accent))
+            send(new LadingCommand(train.Id, car, 0.0));
+        // (Sent in whole percent, so a drag sends each step once.)
+        var lading = Lever("##lading", "", (float)vehicle.Lading, Inner, v => v <= 0.005f ? "EMPTY" : $"{v * 100f:0}%", Accent);
+        if (MathF.Round(lading * 100f) != MathF.Round((float)vehicle.Lading * 100f))
+            send(new LadingCommand(train.Id, car, MathF.Round(lading * 100f) / 100.0));
+    }
+
+    /// An engine's: its train's, its engine, its electrics, its handbrake, its air brake and sand, and the train's distributed power.
+    private static void Engine(Train train, int car, TrainCar vehicle, LocoSystems s, Action<Command> send)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var half = new float2((Inner - S(4f)) * 0.5f, 0f);
+        void Do(LocoAction action) => send(new LocoCommand(train.Id, car, action));
+
+        Section("TRAIN");
+        if (ImGui.Button("START UP ALL", half))
+            send(new LocoCommand(train.Id, LocoCommand.AllEngines, LocoAction.StartUp));
+        ImGui.SameLine();
+        if (ImGui.Button("SHUT DOWN ALL", half))
+            send(new LocoCommand(train.Id, LocoCommand.AllEngines, LocoAction.ShutDown));
+        if (ImGui.Button("SET HANDBRAKES", half))
+            send(new HandbrakesCommand(train.Id, HandbrakesCommand.AllCars, true));
+        ImGui.SameLine();
+        if (ImGui.Button("RELEASE HANDBRAKES", half))
+            send(new HandbrakesCommand(train.Id, HandbrakesCommand.AllCars, false));
+        ImGui.BeginDisabled(train.Dp.Remotes.Count == 0);
+        if (ImGui.Button("AUTO DP", half))
+            send(new DpCommand(train.Id, DpAction.Auto, 0, 0));
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(car == train.LeadUnit);
+        if (ImGui.Button(car == train.LeadUnit ? "LEAD UNIT" : "MAKE LEAD UNIT", half))
+            send(new LeadCommand(train.Id, car));
+        ImGui.EndDisabled();
+
+        Section("ENGINE");
+        var (words, colour) = s.State switch
+        {
+            EngineState.Running => ("RUNNING", Clear),
+            EngineState.Priming => (string.Create(inv, $"PRIMING  {s.StateLeft:0} S"), Accent),
+            EngineState.Cranking => (string.Create(inv, $"CRANKING  {s.StateLeft:0} S"), Accent),
+            EngineState.Stopping => ("SHUTTING DOWN", Accent),
+            _ => ("STOPPED", Stop),
+        };
+        if (Pill("engine", words, colour, Inner))
+            Do(s.State == EngineState.Stopped ? LocoAction.Start : LocoAction.Stop);
+        if (Segment("RUN##isolation", s.OnLine, half, Clear) && !s.OnLine)
+            Do(LocoAction.Isolation);
+        ImGui.SameLine();
+        if (Segment("START / STOP##isolation", !s.OnLine, half, Accent) && s.OnLine)
+            Do(LocoAction.Isolation);
+        Reading("SPEED", s.State == EngineState.Stopped ? "—" : string.Create(inv, $"{s.Rpm:0} RPM"), Inner);
+        if (NoticeOf(s.Notice) is { } notice)
+            Reading("NOTICE", notice, Inner, Stop);
+
+        Section("ELECTRICS");
+        var switches = new[] { ("BATTERY", s.Battery, LocoAction.Battery), ("CONTROL", s.ControlBreaker, LocoAction.Control),
+            ("FUEL PUMP", s.FuelPumpBreaker, LocoAction.FuelPump), ("LIGHTS", s.LightsBreaker, LocoAction.Lights) };
+        for (var k = 0; k < switches.Length; k++)
+        {
+            var (label, on, action) = switches[k];
+            if (k % 2 == 1)
+                ImGui.SameLine();
+            if (Segment($"{label}##{action}", on, half, Clear))
+                Do(action);
+        }
+
+        Reading("SUPPLY", string.Create(inv, $"{s.Volts:0} V  {s.Amps:0} A  {s.Charge * 100.0:0}%"), Inner);
+        Reading("COMPUTER", s.ComputerReady ? "READY" : s.ControlPowered ? "BOOTING" : "OFF", Inner, s.ComputerReady ? null : TextDim);
+
+        Handbrake(train, car, vehicle, send);
+        AirBrake(vehicle);
+        Reading("SAND", string.Create(inv, $"{s.SandShare * 100.0:0}%"), Inner, s.SandShare <= 0.0 ? Stop : null);
+        if (train.Dp.Remotes.Count > 0)
+            Distributed(train, send);
+    }
+
+    /// Its handbrake: applied (red) or released (green), clicked to change.
+    private static void Handbrake(Train train, int car, TrainCar vehicle, Action<Command> send)
+    {
+        Section("HANDBRAKE");
+        if (Pill("handbrake", vehicle.Handbrake ? "APPLIED" : "RELEASED", vehicle.Handbrake ? Stop : Clear, Inner))
+            send(new HandbrakesCommand(train.Id, car, !vehicle.Handbrake));
+    }
+
+    /// Its air brake: the brake pipe at it (BP) and its brake cylinder (BC).
+    private static void AirBrake(TrainCar vehicle)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        Section("AIR BRAKE");
+        Reading("BP", string.Create(inv, $"{vehicle.BrakePipe:0} PSI"), Inner);
+        Reading("BC", string.Create(inv, $"{vehicle.Cylinder:0} PSI"), Inner);
+    }
+
+    /// The train's distributed power: its mode (in Independent, the remotes' own throttle and dynamic brake), every remote unlinked, and
+    /// each remote set up or not with how its link and its radio path stand and what it's doing.
+    private static void Distributed(Train train, Action<Command> send)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var dp = train.Dp;
+        void Do(DpAction action, int remote = 0, int value = 0) => send(new DpCommand(train.Id, action, remote, value));
+        Section("DISTRIBUTED POWER");
+        var third = new float2((Inner - S(8f)) / 3f, 0f);
+        if (Segment("SYNC##dpmode", dp.Mode == DpMode.Synchronous, third, Accent))
+            Do(DpAction.Mode, value: (int)DpMode.Synchronous);
+        ImGui.SameLine();
+        if (Segment("INDEPENDENT##dpmode", dp.Mode == DpMode.Independent, third, Accent))
+            Do(DpAction.Mode, value: (int)DpMode.Independent);
+        ImGui.SameLine();
+        if (ImGui.Button("UNLINK ALL", third))
+            Do(DpAction.UnlinkAll);
+        if (dp.Mode == DpMode.Independent)
+        {
+            var notch = Notches("##dpnotch", "REMOTE THROTTLE", dp.RemoteNotch, TrainControls.Notches, Inner, n => n == 0 ? "IDLE" : $"NOTCH {n}", Accent);
+            if (notch != dp.RemoteNotch)
+                Do(DpAction.RemoteNotch, value: notch);
+            var dynamic = Notches("##dpdynamic", "REMOTE DYNAMIC", dp.RemoteDynamic, TrainControls.Notches, Inner, n => n == 0 ? "OFF" : $"NOTCH {n}", Accent);
+            if (dynamic != dp.RemoteDynamic)
+                Do(DpAction.RemoteDynamic, value: dynamic);
+        }
+
+        for (var k = 0; k < dp.Remotes.Count; k++)
+        {
+            var r = dp.Remotes[k];
+            ImGui.Dummy(new float2(0f, S(2f)));
+            if (Segment(string.Create(inv, $"REMOTE {k + 1}  ·  CAR {r.Group.Head + 1}##dpsetup{k}"), r.Link != DpLink.NotSetUp, new float2(Inner, 0f), Accent))
+                Do(DpAction.SetUp, k);
+            var (link, bad) = r.Link switch
+            {
+                DpLink.Linked when r.CommLost => ("COMM LOST", true),
+                DpLink.Linked when r.Quiet >= DistributedPower.InterruptedAfter => (string.Create(inv, $"INTERRUPTED {r.Quiet:0} S"), true),
+                DpLink.Linked => (string.Create(inv, $"LINKED  {r.RoundTrip:0.0} S"), false),
+                DpLink.Linking => ("LINKING", false),
+                DpLink.SetUp when r.Failed => ("NO ANSWER", true),
+                DpLink.SetUp => ("NOT LINKED", false),
+                _ => ("NOT SET UP", false),
+            };
+            Reading("LINK", link, Inner, bad ? Stop : null);
+            Reading("SIGNAL", string.Create(inv, $"{r.Signal * 100.0:0}%  {Units.Distance(r.Distance).ToUpperInvariant()}  ")
+                + (r.Sight switch { Sight.Clear => "CLEAR", Sight.Grazing => "GRAZING", _ => "BLOCKED" }), Inner);
+            if (r.Link == DpLink.Linked)
+            {
+                var a = r.Applied;
+                Reading("DOING", a.Emergency ? "EMERGENCY" : a.Dynamic > 0.0 ? string.Create(inv, $"DYNAMIC {a.Dynamic * 100.0:0}%")
+                    : a.Notch > 0 ? string.Create(inv, $"NOTCH {a.Notch}") : "IDLE", Inner);
+            }
+        }
+    }
+
+    /// A vehicle's place in the train's consists: the lead unit, a unit trailing it, a remote's (its first, or trailing it); none for a
+    /// car.
+    private static string RoleOf(Train train, int car)
+    {
+        if (car == train.LeadUnit)
+            return "LEAD UNIT";
+        if (train.Dp.Lead is { } lead && lead.Units.Contains(car))
+            return "TRAILING";
+        for (var k = 0; k < train.Dp.Remotes.Count; k++)
+            if (train.Dp.Remotes[k].Group is var g && g.Units.Contains(car))
+                return car == g.Head ? $"REMOTE {k + 1}" : $"REMOTE {k + 1}, TRAILING";
+        return "";
+    }
+
+    /// What a notice says.
+    private static string? NoticeOf(LocoNotice notice) => notice switch
+    {
+        LocoNotice.ControlPowerLost => "CONTROL POWER LOST",
+        LocoNotice.FuelPumpOff => "FUEL PUMP OFF",
+        LocoNotice.NoBattery => "BATTERY OFF",
+        LocoNotice.NoControlPower => "NO CONTROL POWER",
+        LocoNotice.ComputerBooting => "COMPUTER BOOTING",
+        LocoNotice.NoFuelPump => "FUEL PUMP OUT",
+        LocoNotice.OnLine => "ISOLATION AT RUN",
+        _ => null,
+    };
+}

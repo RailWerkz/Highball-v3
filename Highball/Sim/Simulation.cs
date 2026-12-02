@@ -31,8 +31,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// player's copy runs no radio); none, every path's taken as open.
     public Func<double, double, double>? Ground { get; set; }
 
-    /// A train put on the track, or taken off it (the host tells its players).
-    public event Action<Train>? Placed, Removed;
+    /// A train put on the track, taken off it, or written on (its symbol, a car's road number or destination: the host tells its players).
+    public event Action<Train>? Placed, Removed, Tagged;
 
     private double _owed;
     private int _nextId = 1;
@@ -54,16 +54,42 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 (train.Controls.Front, train.Controls.Rear, train.Controls.Ditch) = (Lit(c.Front), Lit(c.Rear), c.Ditch);
                 return null;
             case HandbrakesCommand h when Owned(h.Train, player) is { } train:
-                foreach (var car in train.Cars)
-                    car.Handbrake = h.On;
+                for (var k = 0; k < train.Cars.Count; k++)
+                    if (h.Car == HandbrakesCommand.AllCars || h.Car == k)
+                        train.Cars[k].Handbrake = h.On;
+                return null;
+            case LadingCommand d when Owned(d.Train, player) is { } train && d.Car >= 0 && d.Car < train.Cars.Count && train.Cars[d.Car].Def.Loads:
+                train.Cars[d.Car].Lading = double.IsFinite(d.Lading) ? Math.Clamp(d.Lading, 0.0, 1.0) : 0.0;
+                return null;
+            case LeadCommand e when Owned(e.Train, player) is { } train:
+                train.Lead(e.Car);
+                return null;
+            case TagCommand g when Owned(g.Train, player) is { } train && (g.Tag == Tag.Symbol || (g.Car >= 0 && g.Car < train.Cars.Count)):
+                var text = new string([.. (g.Text ?? "").Where(ch => ch is >= ' ' and <= '~').Take(TagCommand.Longest)]).Trim();
+                switch (g.Tag)
+                {
+                    case Tag.Symbol:
+                        train.Symbol = text;
+                        break;
+                    case Tag.RoadNumber when train.Cars[g.Car].Livery.Carried(text) is { } number:
+                        train.Cars[g.Car].RoadNumber = number;
+                        break;
+                    case Tag.RoadNumber:
+                        return "Not a road number this railroad gives that engine";
+                    case Tag.Destination:
+                        train.Cars[g.Car].Destination = text.Length > 0 ? text : TrainCar.NoDestination;
+                        break;
+                }
+
+                Tagged?.Invoke(train);
                 return null;
             case LocoCommand l when Owned(l.Train, player) is { } train && Enum.IsDefined(l.Action):
                 if (l.Car == LocoCommand.AllEngines)
                 {
                     var engines = train.Cars.Select(c => c.Systems).OfType<LocoSystems>().ToList();
                     for (var k = 0; k < engines.Count; k++)
-                        if (l.Action == LocoAction.Start)
-                            engines[k].Start(k * LocoSystems.StartApart, onLine: true);
+                        if (l.Action == LocoAction.StartUp)
+                            engines[k].StartUp(k * LocoSystems.StartApart);
                         else
                             engines[k].Do(l.Action);
                 }
@@ -95,7 +121,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     private static Headlight Lit(Headlight asked) => Enum.IsDefined(asked) ? asked : Headlight.Off;
 
     /// A train made up of cars put on the track for a player with its front at a place (its leg run the way it's to face), in place of
-    /// the one they had, its engines ready to go (LocoSystems.Ready); none if the track there isn't long enough for it.
+    /// the one they had, its engines ready to go (LocoSystems.Ready), each given its livery's road number; none if the track there isn't
+    /// long enough for it.
     private Train? Place(List<TrainCar> cars, Leg leg, double along, int player)
     {
         var length = Train.LengthOf(cars) + 2.0 * Train.Margin;
@@ -103,7 +130,13 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             return null;
         RemoveOf(player);
         foreach (var car in cars)
+        {
             car.Systems?.Ready();
+            car.Settle();
+            if (car.RoadNumber.Length == 0)
+                car.RoadNumber = car.Livery.Number;
+        }
+
         var train = new Train(_nextId++, player, cars, path);
         train.Dp.LinkAllNow();
         Trains.Add(train);
@@ -126,7 +159,12 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     }
 
     /// A train put on the track as the host has it (a joined player's copy: its id and owner as the host's).
-    public void Add(Train train) => Trains.Add(train);
+    public void Add(Train train)
+    {
+        foreach (var car in train.Cars)
+            car.Settle();
+        Trains.Add(train);
+    }
 
     /// A turnout thrown over to its other route, whatever's on it or near it: the next train to come to its points facing takes the route
     /// it's set to; one already over them keeps to the way its front went (its cars follow it: TrackPath).

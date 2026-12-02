@@ -38,7 +38,8 @@ public sealed class LocalLink(Simulation simulation) : GameLink
 /// Hosting: the host's own commands carried out at once, as a lone player's are; players joining (on Protocol.DefaultPort or another)
 /// welcomed once they say they speak this protocol, told the route (its name and fingerprint, once it's worked out) and the trains on
 /// it; their commands carried out as theirs (Simulation.Apply), and their trains taken off when they leave; trains put on and taken off
-/// told to them all; a snapshot sent to them all every Simulation.SnapshotEvery (its standing trains in every Protocol.QuietEvery'th);
+/// told to them all, and what's written on them (Protocol.WriteTags) when it changes; a snapshot sent to them all every
+/// Simulation.SnapshotEvery (its standing trains in every Protocol.QuietEvery'th);
 /// and their pings sent straight back.
 public sealed class HostLink : GameLink
 {
@@ -61,6 +62,7 @@ public sealed class HostLink : GameLink
         _status = _session.Host(port, Protocol.Players);
         simulation.Placed += train => Broadcast(w => Protocol.WritePlaced(w, train));
         simulation.Removed += train => Broadcast(w => w.Begin(Message.TrainRemoved).I32(train.Id));
+        simulation.Tagged += train => Broadcast(w => Protocol.WriteTags(w, train));
     }
 
     public override int Player => 0;
@@ -149,6 +151,8 @@ public sealed class HostLink : GameLink
         {
             Protocol.WritePlaced(_writer, train);
             _session.Send(peer, _writer.Bytes, Delivery.Reliable);
+            Protocol.WriteTags(_writer, train);
+            _session.Send(peer, _writer.Bytes, Delivery.Reliable);
         }
 
         Log.Info($"Player {_players[peer]} joined");
@@ -173,6 +177,9 @@ public sealed class ClientLink : GameLink
     private readonly List<Session.Event> _events = [];
     private readonly MessageWriter _writer = new();
     private readonly Dictionary<int, (int Owner, List<CarSpec> Cars)> _pending = [];
+
+    /// Tags told of trains, by id, till the next snapshot takes them into the trains (made from a snapshot, a train can be told of first).
+    private readonly Dictionary<int, TrainTags> _tags = [];
     private readonly string _address;
     private Simulation? _simulation;
     private Task<string>? _checking;
@@ -210,7 +217,7 @@ public sealed class ClientLink : GameLink
 
     public override string? Send(Command command)
     {
-        if (command is ControlsCommand or HandbrakesCommand or LocoCommand or DpCommand)
+        if (command is ControlsCommand or HandbrakesCommand or LadingCommand or LeadCommand or TagCommand or LocoCommand or DpCommand)
             _simulation?.Apply(command, _player);
         Protocol.Write(_writer, command);
         _session.SendToHost(_writer.Bytes, Delivery.Reliable);
@@ -293,6 +300,17 @@ public sealed class ClientLink : GameLink
                 break;
             case Message.Snapshot when _simulation is { } simulation:
                 Protocol.ReadSnapshot(ref r, simulation, _pending, _player, Math.Max(_roundTrip, 0.0) * 0.5);
+                foreach (var (taggedId, tags) in _tags.ToList())
+                    if (simulation.Trains.FirstOrDefault(t => t.Id == taggedId) is { } tagged)
+                    {
+                        tagged.Take(tags);
+                        _tags.Remove(taggedId);
+                    }
+
+                break;
+            case Message.Tags:
+                var (trainId, written) = Protocol.ReadTags(ref r);
+                _tags[trainId] = written;
                 break;
             case Message.Ping:
                 var took = _clock.Elapsed.TotalSeconds - r.F64();

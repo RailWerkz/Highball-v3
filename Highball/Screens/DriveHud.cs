@@ -7,23 +7,19 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F1 in a game: driving the train, with the mouse, along the bottom of the screen. Its speed and whether the camera follows it (Follow:
-/// ChaseCamera), then the lead engine's controls (sent to every engine in it): the reverser (R, N, F), the throttle (idle, notches 1 to
-/// 8) and the sanders, the dynamic brake (taken up, the throttle's put to
-/// idle; the throttle opened, it's let off), the train's air brake (released to full service; emergency), the engines' independent
-/// brake, every car's handbrake, and the lead engine's lights (its headlight front and rear: off, dim, bright; its ditch lights; Adjust
-/// opens its kind's lamps' settings, LocoLightsWindow); then
-/// what the brakes and engines are doing (the brake pipe's and the lead's brake cylinder's
-/// pressures, the engines' pull) and the one thing most worth the driver's notice.
+/// F1 in a game: driving the train, with the mouse, from one panel along the bottom of the screen: a row of columns of even width and
+/// padding, a hairline between each. Its speed, a large figure; the reverser (R, N, F), the sanders and
+/// emergency; the throttle's notches (idle, 1 to 8; opened, the dynamic brake's let off) and the dynamic brake's (off, 1 to 8; taken up,
+/// the throttle's put to idle); the train's air brake (released to full service) and the engines' independent; the lead unit's lamps
+/// (its headlight front and rear: off, dim, bright; its ditch lights); and what the train's doing (the brake pipe's and the lead unit's
+/// brake cylinder's pressures, the hardest any coupling's working) with the one thing most worth the driver's notice.
+/// Each control's sent to every engine as its consist takes it. Everything else is a vehicle's own (VehicleWindow).
 public sealed class DriveHud
 {
     public bool Shown { get; private set; }
 
-    /// Whether the camera follows the train.
-    public bool Follow { get; private set; }
-
-    /// The lead engine's lamps' settings (Adjust, under Lights).
-    private readonly LocoLightsWindow _lights = new();
+    /// The gap between a column's rows.
+    private static float RowGap => S(8f);
 
     public void Update()
     {
@@ -31,121 +27,137 @@ public sealed class DriveHud
             Shown = !Shown;
     }
 
-    /// Drawn for a train (what it's doing: its speed, brakes and pull, its handbrakes set), with this player's controls for it (set here,
-    /// sent as they change), and what's done when its handbrakes are set or let off (on: set).
-    public void Draw(float2 size, Train? train, TrainControls c, Action<bool> handbrakes)
+    /// Drawn for a train (what it's doing: its speed, brakes and pull), with this player's controls for it (set here, sent as they change).
+    public void Draw(float2 size, Train? train, TrainControls c)
     {
-        _lights.Draw(size, Shown ? train : null);
         if (!Shown || train is null)
             return;
-        var column = S(150f);
-        var width = column * 7f + S(16f) * 8f;
-        ImGui.SetNextWindowPos(new float2((size.X - width) * 0.5f, size.Y - S(24f)), ImGuiCond.Always, new float2(0f, 1f));
-        ImGui.SetNextWindowSize(new float2(width, 0f), ImGuiCond.Always);
-        ImGui.SetNextWindowBgAlpha(0.72f);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(16f), S(12f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(16f), S(6f)));
-        if (ImGui.Begin("##drive", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.AlwaysAutoResize))
+        ImGui.SetNextWindowPos(new float2(size.X * 0.5f, size.Y - S(20f)), ImGuiCond.Always, new float2(0.5f, 1f));
+        ImGui.SetNextWindowBgAlpha(0.86f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(6f), S(14f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(8f));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), RowGap));
+        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new float2(S(16f), 0f));
+        ImGui.PushStyleColor(ImGuiCol.TableBorderLight, Stroke.Float4);
+        if (ImGui.Begin("##drive", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.AlwaysAutoResize)
+            && ImGui.BeginTable("##columns", 6, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.NoHostExtendX))
         {
-            var lead = train.Cars[0];
-            var inv = CultureInfo.InvariantCulture;
+            var (narrow, wide) = (S(166f), S(196f));
+            foreach (var width in new[] { narrow, narrow, wide, wide, wide, narrow })
+                ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, width);
+            ImGui.TableNextRow();
 
-            // (Speed, and the reverser.)
-            Column(column, "Speed", () =>
-            {
-                ImGui.PushFont(MonoBold, S(26f));
-                ImGui.Text(Units.Speed(Math.Abs(train.Speed)));
-                ImGui.PopFont();
-                var third = new float2((column - S(8f)) / 3f, 0f);
-                foreach (var (label, way) in new[] { ("R", -1), ("N", 0), ("F", 1) })
-                {
-                    if (way != -1)
-                        ImGui.SameLine(0f, S(4f));
-                    if (Segment(label + "##reverser", c.Reverser == way, third, Accent))
-                        c.Reverser = way;
-                }
-
-                if (Segment("Follow##follow", Follow, new float2(column, 0f), Accent))
-                    Follow = !Follow;
-            });
-
-            Column(column, "Throttle", () =>
-            {
-                var notch = c.Notch;
-                ImGui.SetNextItemWidth(column);
-                if (ImGui.SliderInt("##throttle", ref notch, 0, TrainControls.Notches, notch == 0 ? "Idle" : "Notch %d"))
-                {
-                    c.Notch = notch;
-                    if (notch > 0)
-                        c.Dynamic = 0.0;
-                }
-
-                if (Segment("Sand##sand", c.Sand, new float2(column, 0f), Accent))
-                    c.Sand = !c.Sand;
-            });
-
-            Column(column, "Dynamic brake", () =>
-            {
-                if (Percent("##dynamic", c.Dynamic, column, "Off") is { } dynamic)
-                {
-                    c.Dynamic = dynamic;
-                    if (dynamic > 0.0)
-                        c.Notch = 0;
-                }
-            });
-
-            Column(column, "Train brake", () =>
-            {
-                if (Percent("##automatic", c.Automatic, column, "Release") is { } automatic)
-                    c.Automatic = automatic;
-                if (Segment("Emergency##emergency", c.Emergency, new float2(column, 0f), Stop))
-                    c.Emergency = !c.Emergency;
-            });
-
-            Column(column, "Independent", () =>
-            {
-                if (Percent("##independent", c.Independent, column, "Release") is { } independent)
-                    c.Independent = independent;
-            });
-
-            Column(column, "Handbrakes", () =>
-            {
-                var set = train.Cars.Count(car => car.Handbrake);
-                var half = new float2((column - S(4f)) * 0.5f, 0f);
-                if (ImGui.Button("Set all", half))
-                    handbrakes(true);
-                ImGui.SameLine(0f, S(4f));
-                if (ImGui.Button("Release", half))
-                    handbrakes(false);
-                ImGui.TextColored(TextDim.Float4, string.Create(inv, $"{set} of {train.Cars.Count} set"));
-            });
-
-            Column(column, "Lights", () =>
-            {
-                c.Front = Switch("Front", c.Front, column);
-                c.Rear = Switch("Rear", c.Rear, column);
-                var half = new float2((column - S(4f)) * 0.5f, 0f);
-                if (Segment("Ditch##ditch", c.Ditch, half, Accent))
-                    c.Ditch = !c.Ditch;
-                ImGui.SameLine(0f, S(4f));
-                if (Segment("Adjust##locolights", _lights.Shown, half, Accent))
-                    _lights.Shown = !_lights.Shown;
-            });
-
-            // (What the brakes and the engines are doing, under them.)
-            ImGui.NewLine();
-            var pull = train.Traction - Math.Sign(train.Speed) * train.Dynamic;
-            ImGui.TextColored(TextDim.Float4, string.Create(inv,
-                $"Brake pipe {lead.BrakePipe:0} psi    Brake cylinder {lead.Cylinder:0} psi    {(train.Dynamic > 1.0 ? "Dynamic" : "Pull")} {Force(train.Dynamic > 1.0 ? train.Dynamic : Math.Abs(pull))}"));
-            if (Warning(train, c) is { } warning)
-            {
-                ImGui.SameLine(0f, S(24f));
-                ImGui.TextColored(Stop.Float4, warning);
-            }
+            ImGui.TableNextColumn();
+            SpeedColumn(train, narrow);
+            ImGui.TableNextColumn();
+            DirectionColumn(c, narrow);
+            ImGui.TableNextColumn();
+            PowerColumn(c, wide);
+            ImGui.TableNextColumn();
+            BrakeColumn(c, wide);
+            ImGui.TableNextColumn();
+            LampColumn(c, wide);
+            ImGui.TableNextColumn();
+            ReadingColumn(train, c, narrow);
+            ImGui.EndTable();
         }
 
         ImGui.End();
-        ImGui.PopStyleVar(2);
+        ImGui.PopStyleColor();
+        ImGui.PopStyleVar(4);
+    }
+
+    /// Its speed, a large figure alone (in the units set), in the middle of the column's height (the other columns' four rows).
+    private static void SpeedColumn(Train train, float width)
+    {
+        var words = Units.Speed(Math.Abs(train.Speed));
+        var figure = words[..words.IndexOf(' ')];
+        var at = ImGui.GetCursorScreenPos();
+        var height = ImGui.GetFrameHeight() * 4f + RowGap * 3f;
+        ImGui.Dummy(new float2(width, height));
+        var size = S(44f);
+        var text = Canvas.TextSize(MonoBold, size, figure);
+        Canvas.Text(ImGui.GetWindowDrawList(), MonoBold, size, at + new float2((width - text.X) * 0.5f, (height - text.Y) * 0.5f), Text, figure);
+    }
+
+    /// The reverser, then the sanders and emergency side by side.
+    private static void DirectionColumn(TrainControls c, float width)
+    {
+        LabelRow("Reverser", "", width);
+        var third = new float2((width - S(8f)) / 3f, 0f);
+        foreach (var (label, way) in new[] { ("R", -1), ("N", 0), ("F", 1) })
+        {
+            if (way != -1)
+                ImGui.SameLine();
+            if (Segment(label + "##reverser", c.Reverser == way, third, Accent))
+                c.Reverser = way;
+        }
+
+        var half = new float2((width - S(4f)) * 0.5f, 0f);
+        if (Segment("Sand##sand", c.Sand, half, Accent))
+            c.Sand = !c.Sand;
+        ImGui.SameLine();
+        if (Segment("Emergency##emergency", c.Emergency, half, Stop))
+            c.Emergency = !c.Emergency;
+    }
+
+    /// The throttle's notches, then the dynamic brake's: each let off as the other's taken up.
+    private static void PowerColumn(TrainControls c, float width)
+    {
+        var notch = Notches("##throttle", "Throttle", c.Notch, TrainControls.Notches, width, n => n == 0 ? "Idle" : $"Notch {n}", Accent);
+        if (notch != c.Notch)
+            (c.Notch, c.Dynamic) = (notch, notch > 0 ? 0.0 : c.Dynamic);
+        var dynamic = (int)Math.Round(c.Dynamic * TrainControls.Notches);
+        var set = Notches("##dynamic", "Dynamic brake", dynamic, TrainControls.Notches, width, n => n == 0 ? "Off" : $"Notch {n}", Accent);
+        if (set != dynamic)
+            (c.Dynamic, c.Notch) = (set / (double)TrainControls.Notches, set > 0 ? 0 : c.Notch);
+    }
+
+    /// The train's air brake (its reduction shown), then the engines' independent: each a lever.
+    private static void BrakeColumn(TrainControls c, float width)
+    {
+        c.Automatic = Lever("##automatic", "Train brake", (float)c.Automatic, width,
+            v => v <= 0.005f ? "Release" : string.Create(CultureInfo.InvariantCulture, $"{v * Train.FullService:0} psi"), Stop);
+        c.Independent = Lever("##independent", "Independent", (float)c.Independent, width, v => v <= 0.005f ? "Release" : $"{v * 100f:0}%", Accent);
+    }
+
+    /// The lead unit's headlight at its front and at its rear, and its ditch lights: each a row, its name on the left.
+    private static void LampColumn(TrainControls c, float width)
+    {
+        var name = S(44f);
+        var cell = new float2((width - name - S(8f)) / 3f, 0f);
+        Headlight Row(string end, Headlight at)
+        {
+            LabelRow(end, "", name);
+            foreach (var (word, setting) in new[] { ("Off", Headlight.Off), ("Dim", Headlight.Dim), ("Bright", Headlight.Bright) })
+            {
+                ImGui.SameLine(0f, setting == Headlight.Off ? 0f : S(4f));
+                if (Segment($"{word}##{end}", at == setting, cell, Accent))
+                    at = setting;
+            }
+
+            return at;
+        }
+
+        c.Front = Row("Front", c.Front);
+        c.Rear = Row("Rear", c.Rear);
+        LabelRow("Ditch", "", name);
+        ImGui.SameLine(0f, 0f);
+        if (Segment((c.Ditch ? "On" : "Off") + "##ditch", c.Ditch, new float2(width - name, 0f), Accent))
+            c.Ditch = !c.Ditch;
+    }
+
+    /// The brake pipe (BP) and the lead unit's brake cylinder (BC), the hardest any coupling's working (draft or buff), and the one thing
+    /// most worth noticing; each a row like the others' labels, its figure on the right.
+    private static void ReadingColumn(Train train, TrainControls c, float width)
+    {
+        var lead = train.LeadUnit >= 0 ? train.Cars[train.LeadUnit] : train.Cars[0];
+        var inv = CultureInfo.InvariantCulture;
+        var hardest = train.CouplerForce.Length == 0 ? 0.0 : train.CouplerForce.MaxBy(Math.Abs);
+        LabelRow("BP", string.Create(inv, $"{lead.BrakePipe:0} psi"), width);
+        LabelRow("BC", string.Create(inv, $"{lead.Cylinder:0} psi"), width);
+        LabelRow("Coupler", Math.Abs(hardest) < 500.0 ? Force(0.0) : $"{Force(Math.Abs(hardest))} {(hardest > 0.0 ? "draft" : "buff")}", width);
+        LabelRow("", Warning(train, c) ?? "", width, Stop);
     }
 
     /// The one thing most worth the driver's notice, if there's anything: the train in emergency, its wheels spinning, no engine making
@@ -162,42 +174,6 @@ public sealed class DriveHud
         if (c.Sand && engines.Any(e => e.ControlPowered && e.Sand <= 0.0))
             return "Out of sand";
         return null;
-    }
-
-    /// A control's column: its name over it.
-    private static void Column(float width, string name, Action draw)
-    {
-        ImGui.BeginGroup();
-        ImGui.TextColored(TextDim.Float4, name);
-        ImGui.PushItemWidth(width);
-        draw();
-        ImGui.PopItemWidth();
-        ImGui.EndGroup();
-        ImGui.SameLine();
-    }
-
-    /// A headlight's switch: its end's name, then Off, Dim and Bright, the one it's at lit.
-    private static Headlight Switch(string end, Headlight at, float width)
-    {
-        var third = new float2((width - S(8f)) / 3f, 0f);
-        ImGui.TextColored(TextDim.Float4, end);
-        foreach (var (label, setting) in new[] { ("Off", Headlight.Off), ("Dim", Headlight.Dim), ("Bright", Headlight.Bright) })
-        {
-            if (setting != Headlight.Off)
-                ImGui.SameLine(0f, S(4f));
-            if (Segment($"{label}##{end}", at == setting, third, Accent))
-                at = setting;
-        }
-
-        return at;
-    }
-
-    /// A handle from 0 to 1, shown as a percentage (none: its name for that); its new place if it's moved.
-    private static double? Percent(string id, double value, float width, string none)
-    {
-        var percent = (float)(value * 100.0);
-        ImGui.SetNextItemWidth(width);
-        return ImGui.SliderFloat(id, ref percent, 0f, 100f, percent <= 0f ? none : "%.0f%%") ? percent / 100.0 : null;
     }
 
     /// A force as the units set show it: thousands of pounds, or kilonewtons.

@@ -1,18 +1,42 @@
 namespace Highball.Sim;
 
-/// One car or engine in a train: what it is, its livery, whether it's turned round (its front towards the train's rear), loaded, and
-/// its handbrake; and its own state as the train runs: its air brake (the brake pipe's pressure at it, its brake cylinder's), how far
-/// its handbrake's taken up, how much load its traction or dynamic brake has built up (a locomotive's), and how far it's rolled.
+/// One car or engine in a train: what it is, its livery, whether it's turned round (its front towards the train's rear), how full it
+/// is, and its handbrake; and its own state as the train runs: its air brake (the brake pipe's pressure at it, its brake cylinder's), how
+/// far its handbrake's taken up, how much load its traction or dynamic brake has built up (a locomotive's), how far it's rolled, and how
+/// far its body's down on its springs.
 public sealed class TrainCar(VehicleDef def)
 {
     public VehicleDef Def { get; } = def;
     public int LiveryIndex { get; set; }
     public bool Flipped { get; set; }
-    public bool Loaded { get; set; }
     public bool Handbrake { get; set; }
 
+    /// How full it is (0 empty to 1 loaded: a car that carries a load; it can be changed as it runs).
+    public double Lading { get; set; }
+
+    /// Its road number (an engine's, painted on it; none, empty), and where it's bound (its destination tag: "None" till it's given one).
+    public string RoadNumber { get; set; } = "";
+    public string Destination { get; set; } = NoDestination;
+
+    public const string NoDestination = "None";
+
     public Livery Livery => Def.Liveries[Math.Clamp(LiveryIndex, 0, Def.Liveries.Count - 1)];
-    public double Mass => Loaded && Def.Loads ? Def.MassLoaded : Def.MassEmpty;
+    public double Mass => Def.Loads ? Def.MassEmpty + (Def.MassLoaded - Def.MassEmpty) * Math.Clamp(Lading, 0.0, 1.0) : Def.MassEmpty;
+
+    /// How much further its load presses a shared truck's springs than as modelled (metres: its bolster and body ride down by it), and
+    /// how fast that's changing (it bounces as its load changes: Train.Step).
+    public double Sag { get; internal set; }
+    public double SagRate { get; internal set; }
+
+    /// A shared truck's springs: how stiff each truck's two nests are together (newtons a metre: a 70-ton car's full load presses them
+    /// about 1.75 in).
+    public const double SpringRate = 9.0e6;
+
+    /// How far its load presses its springs at rest (none on its own trucks, which are modelled as they ride).
+    public double RestingSag => Def.Trucks is null ? 0.0 : (Mass - Def.MassEmpty) * 0.5 * 9.80665 / SpringRate;
+
+    /// Its body settled on its springs, as it's put on the track.
+    public void Settle() => (Sag, SagRate) = (RestingSag, 0.0);
     public bool IsLocomotive => Def.Kind == VehicleKind.Locomotive;
 
     /// +1 facing the train's front, -1 turned round.
@@ -35,7 +59,7 @@ public sealed class TrainCar(VehicleDef def)
     public LocoSystems? Systems { get; } = def.Kind == VehicleKind.Locomotive && def.Power > 0.0 ? new LocoSystems(def) : null;
 
     /// A copy of it, as made up (its state fresh).
-    public TrainCar Copy() => new(Def) { LiveryIndex = LiveryIndex, Flipped = Flipped, Loaded = Loaded, Handbrake = Handbrake };
+    public TrainCar Copy() => new(Def) { LiveryIndex = LiveryIndex, Flipped = Flipped, Lading = Lading, Handbrake = Handbrake };
 }
 
 /// What the lead engine's driver has set, sent down the train to every engine in it (multiple unit): the reverser (+1 forward, the
@@ -64,10 +88,14 @@ public sealed class TrainControls
         (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch);
 }
 
+/// A train's symbol, and its cars' road numbers and destinations (Train.Tags).
+public sealed record TrainTags(string Symbol, string[] Numbers, string[] Destinations);
+
 /// A train as a host's snapshot has it (Net.Protocol), for a joined player's copy to take in (Train.Take): the track it covers, how far
-/// its front's gone, its controls, each car's handbrake, speed, engine's loads (traction, signed, and dynamic), brake pipe and cylinder
+/// its front's gone, its controls, the engine it's driven from, each car's handbrake, how full it is, its speed, engine's loads (traction, signed, and dynamic), brake pipe and cylinder
 /// and how far its handbrake's taken up, and its engine's systems (none for a car), each coupling's stretch, and its distributed power.
-public sealed record TrainState(TrackPath Path, double Odometer, TrainControls Controls, bool[] Handbrakes, double[] Velocity, double[] Extension,
+public sealed record TrainState(TrackPath Path, double Odometer, TrainControls Controls, int Lead, bool[] Handbrakes, double[] Lading, double[] Velocity,
+    double[] Extension,
     (double Load, double DynamicLoad, double BrakePipe, double Cylinder, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp);
 
 /// How a headlight's switched.
@@ -96,6 +124,19 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     public TrackPath Path { get; internal set; } = path;
     public TrainControls Controls { get; } = new();
 
+    /// Its symbol (what the railroad calls it: "Q123", "H-BARATL2"); none, empty.
+    public string Symbol { get; set; } = "";
+
+    /// Its symbol, and each car's road number and destination, as a host tells its players (Net.Protocol), and taken back in.
+    public TrainTags Tags => new(Symbol, [.. Cars.Select(c => c.RoadNumber)], [.. Cars.Select(c => c.Destination)]);
+
+    public void Take(TrainTags tags)
+    {
+        Symbol = tags.Symbol;
+        for (var i = 0; i < Math.Min(Cars.Count, tags.Numbers.Length); i++)
+            (Cars[i].RoadNumber, Cars[i].Destination) = (tags.Numbers[i], tags.Destinations[i]);
+    }
+
     /// Its front car's speed (metres a second along the rails, + towards its front); how far its front went in its last step (a joined
     /// player's: since the last snapshot).
     public double Speed => Velocity.Length > 0 ? Velocity[0] : 0.0;
@@ -115,15 +156,22 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// Each car's speed (metres a second, + towards the train's front).
     public double[] Velocity { get; } = new double[cars.Count];
 
-    /// Which way its lead engine faces (+1 the train's front's way, -1 turned round): the way its reverser's Forward drives it.
-    public int LeadFacing => Cars.FirstOrDefault(car => car.IsLocomotive)?.Facing ?? 1;
+    /// The engine it's driven from (its place in the train: an engine with power, at first its first; none, -1), and which way it faces
+    /// (+1 the train's front's way, -1 turned round): the way its reverser's Forward drives it.
+    public int LeadUnit { get; private set; } = cars.FindIndex(car => car.Systems is not null);
+    public int LeadFacing => LeadUnit >= 0 ? Cars[LeadUnit].Facing : 1;
+
+    /// It driven from another engine (one with power): its consist the lead, every other consist a remote not yet set up.
+    public void Lead(int car)
+    {
+        if (car < 0 || car >= Cars.Count || Cars[car].Systems is null || car == LeadUnit)
+            return;
+        LeadUnit = car;
+        Dp.LeadFrom(car);
+    }
 
     /// How much track its path covers past each of its ends (metres): more than a step's travel at any speed.
     public const double Margin = 1.0;
-
-    /// What its engines are pulling with (newtons, + towards its front) and its dynamic brakes holding back with, this step.
-    public double Traction { get; internal set; }
-    public double Dynamic { get; internal set; }
 
     /// How far apart two coupled cars' lengths overlap: their knuckles' noses past their pulling faces, each over the other's.
     public static double Overlap => 2.0 * VehicleLibrary.Coupler.KnuckleNose;
@@ -145,6 +193,9 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     public double[] Extension { get; } = new double[Math.Max(cars.Count - 1, 0)];
     public double[] ExtensionBefore { get; } = new double[Math.Max(cars.Count - 1, 0)];
 
+    /// What each coupling carried at the end of the last step (newtons, + draft, - buff).
+    public double[] CouplerForce { get; } = new double[Math.Max(cars.Count - 1, 0)];
+
     /// Each car's own forces this step (newtons, + towards the front): what pushes it, what holds it (a magnitude), and its inertia (its
     /// mass, and its wheels' and motors' turning); and each coupling's pull this substep.
     private readonly double[] _pushing = new double[cars.Count], _holding = new double[cars.Count], _inertia = new double[cars.Count];
@@ -156,7 +207,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     private readonly List<(double At, double Pipe)> _valves = [];
 
     /// Its locomotives' consists, the lead's and the remotes' (each message's luck seeded by its id).
-    public DistributedPower Dp { get; } = new(cars, id * 7919 + 4401);
+    public DistributedPower Dp { get; } = new(cars, cars.FindIndex(car => car.Systems is not null), id * 7919 + 4401);
 
     // --- The couplings: AAR knuckles' play each way from centred, then two friction draft gears in series, then solid (v2's). ---
 
@@ -175,13 +226,18 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// Below this a car's standing (metres a second).
     private const double Still = 1e-4;
 
+    /// How much a car's snubbers damp its bounce on its springs (a share of what would stop it dead).
+    private const double SpringDamping = 0.12;
+
     // --- The air brake (pounds per square inch, gauge). ---
 
     /// The brake pipe charged; a full service reduction from it, the brake cylinder's pressure for a pound of reduction (the
     /// cylinder's to the reservoir's volume), its most in service and in emergency; the engines' independent brake's most; how fast a
     /// reduction travels down the pipe (metres a second), and how fast a cylinder fills and empties (psi a second).
     public const double PipeCharged = 90.0;
-    private const double FullService = 26.0, CylinderRatio = 2.5, ServiceCylinder = 64.0, EmergencyCylinder = 77.0, IndependentCylinder = 72.0;
+    public const double FullService = 26.0;
+    public const double EmergencyCylinder = 77.0;
+    private const double CylinderRatio = 2.5, ServiceCylinder = 64.0, IndependentCylinder = 72.0;
     private const double PipeSpeed = 250.0, Fill = 15.0, EmergencyFill = 40.0, Release = 8.0;
 
     /// What a car's brakes hold back with at full service, as a share of its empty weight (its brake shoes' force on the wheels times
@@ -231,8 +287,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     {
         var c = Controls;
         var leadFacing = LeadFacing;
-        var (traction, dynamic) = (0.0, 0.0);
-        var lead = Cars.FindIndex(car => car.IsLocomotive);
+        var lead = LeadUnit;
         Array.Copy(Extension, ExtensionBefore, Extension.Length);
 
         // (What each engine's asked to do: the lead consist the lead's controls, a working remote what it last heard, one that isn't
@@ -266,6 +321,15 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             var (pushing, holding) = (0.0, 0.0);
             var v = Velocity[i];
             var mph = Math.Abs(v) * MphPerMs;
+
+            // (Its body on its springs, settling where its load presses them, bouncing as it's loaded or emptied: its mass on its two
+            // trucks' springs, lightly damped by their snubbers.)
+            if (def.Trucks is not null)
+            {
+                var omega = Math.Sqrt(2.0 * TrainCar.SpringRate / mass);
+                car.SagRate += (omega * omega * (car.RestingSag - car.Sag) - 2.0 * SpringDamping * omega * car.SagRate) * h;
+                car.Sag += car.SagRate * h;
+            }
 
             // (The brake pipe at it follows the nearest brake valve's as fast as a change travels down the pipe from it (with none, it
             // holds as it is); its cylinder fills from the reduction.)
@@ -303,7 +367,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 // (Its systems run on as it's asked: its battery, its engine, its governor, its sanders; the lead's lamps drawing on its
                 // supply.)
                 var asks = _commands[i];
-                systems.Step(h, asks.Notch, asks.Reverser, asks.Dynamic, asks.Sand, i == lead ? LampAmps(c) : 0.0);
+                systems.Step(h, asks.Notch, asks.Reverser, asks.Dynamic, asks.Sand, LampAmps(i));
 
                 // (Traction: the notch's share of its power (no more than its engine's turning out yet), the way the reverser sets it,
                 // built up as its load control lets it (the reverser thrown over, taken off through nought first); what it asks for the
@@ -318,7 +382,6 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 var load = Math.Abs(car.Load);
                 var asked = Math.Min(def.StartingEffort * load, def.Power * load / Math.Max(Math.Abs(v), 0.1));
                 var pull = Math.Sign(car.Load) * systems.Adhere(asked, grip, h);
-                traction += pull;
                 pushing += pull;
 
                 // (Dynamic brake, its engine running on line: its blowers' grids take what its motors make, rising from standing to full
@@ -328,14 +391,12 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 var speed = Math.Abs(v);
                 var curve = speed < 3.0 ? speed / 3.0 : speed < 12.0 ? 1.0 : 12.0 / speed;
                 var braking = def.DynamicEffort * car.DynamicLoad * curve;
-                dynamic += braking;
                 holding += braking;
             }
 
             (_pushing[i], _holding[i]) = (pushing, holding);
         }
 
-        (Traction, Dynamic) = (traction, dynamic);
 
         // (Each substep: every coupling's pull from how it's stretched now; every car's new speed from all that's on it; then every
         // coupling stretched by how its two cars moved (semi-implicit Euler).)
@@ -369,6 +430,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             front += Velocity[0] * hs;
         }
 
+        Array.Copy(_pull, CouplerForce, _pull.Length);
+
         // (Its front moved as its front car went, and its rear let out or drawn in to its cars' length as its couplings now have it. At
         // the end of the track, what's going on into it stopped there.)
         var moved = Path.Move(front);
@@ -397,10 +460,12 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         for (var i = 0; i < Cars.Count; i++)
         {
             (Cars[i].Load, Cars[i].DynamicLoad, Cars[i].BrakePipe, Cars[i].Cylinder, Cars[i].HandbrakeTaken) = state.Cars[i];
+            Cars[i].Lading = state.Lading[i];
             if (state.Locos[i] is { } loco)
                 Cars[i].Systems?.Take(loco);
         }
 
+        Lead(state.Lead);
         Dp.Take(state.Dp);
 
         if (!driving)
@@ -460,12 +525,19 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         return NotchPower[k] + (NotchPower[k + 1] - NotchPower[k]) * (at - k);
     }
 
-    /// What the lead engine's lamps draw as they're switched (amps).
-    private static double LampAmps(TrainControls c)
+    /// What a car's lamps draw as they're switched (amps): the lead unit's its front headlight and ditch lights (and its rear headlight,
+    /// with no remote behind to light the train's rear), the rear unit's its rear headlight.
+    private double LampAmps(int car)
     {
         static double Head(Headlight h) => h switch { Headlight.Bright => LocoSystems.BrightAmps, Headlight.Dim => LocoSystems.DimAmps, _ => 0.0 };
-        return Head(c.Front) + Head(c.Rear) + (c.Ditch ? LocoSystems.DitchAmps : 0.0);
+        var (c, rear) = (Controls, RearUnit);
+        return car == LeadUnit ? Head(c.Front) + (c.Ditch ? LocoSystems.DitchAmps : 0.0) + (rear < 0 ? Head(c.Rear) : 0.0)
+            : car == rear ? Head(c.Rear) : 0.0;
     }
+
+    /// The engine that lights the train's rear, its rear headlight on the lead's Rear switch: the rearmost unit of its DP remotes (none,
+    /// -1, without remotes: the lead unit's own rear headlight's lit).
+    public int RearUnit => Dp.Remotes.Count == 0 ? -1 : Dp.Remotes.Max(r => r.Group.Units[^1]);
 
     /// A traction load built up towards what's wanted (signed) over a step of h seconds: up at LoadUp's pace, down at LoadDown's; wanted
     /// the other way, taken off through nought first.

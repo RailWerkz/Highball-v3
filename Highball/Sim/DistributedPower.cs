@@ -16,9 +16,9 @@ public enum Sight : byte { Clear, Grazing, Blocked }
 /// has them, its dynamic brake, its sanders; and the brake pipe its consist's brake valve is to hold, and whether it dumps it.
 public readonly record struct PowerCommand(int Reverser, int Notch, double Dynamic, bool Sand, double BrakePipe, bool Emergency);
 
-/// What a player asks of a train's distributed power (DpCommand): a remote set up or not, every remote linked or unlinked, the mode,
-/// the remotes' own throttle or dynamic brake (Independent).
-public enum DpAction : byte { SetUp, LinkAll, UnlinkAll, Mode, RemoteNotch, RemoteDynamic }
+/// What a player asks of a train's distributed power (DpCommand): a remote set up or not, every remote linked or unlinked, every remote
+/// set up and linked (Auto), the mode, the remotes' own throttle or dynamic brake (Independent).
+public enum DpAction : byte { SetUp, LinkAll, UnlinkAll, Auto, Mode, RemoteNotch, RemoteDynamic }
 
 /// A train's locomotives, worked from the lead (Locotrol-style): those coupled together are one consist, joined by MU cables, every unit
 /// in it doing as its first is told; the consist with the train's first locomotive is the lead (its units take the lead's controls);
@@ -90,8 +90,10 @@ public sealed class DistributedPower
     private double _sentAgo = double.PositiveInfinity, _pathAgo = double.PositiveInfinity;
     private int _remoteNotch, _remoteDynamic;
 
-    public Group? Lead { get; }
-    public IReadOnlyList<Remote> Remotes { get; }
+    private readonly List<Group> _groups = [];
+
+    public Group? Lead { get; private set; }
+    public IReadOnlyList<Remote> Remotes { get; private set; } = [];
     public DpMode Mode { get; internal set; }
 
     /// The remotes' own throttle notch and dynamic brake notch (0 to TrainControls.Notches each), in Independent.
@@ -107,11 +109,11 @@ public sealed class DistributedPower
         internal set => _remoteDynamic = Math.Clamp(value, 0, TrainControls.Notches);
     }
 
-    /// A train's: its consists found (runs of locomotives coupled together), the first the lead; each message's luck its own (seeded).
-    public DistributedPower(IReadOnlyList<TrainCar> cars, int seed)
+    /// A train's: its consists found (runs of locomotives coupled together), the one with its lead engine (a car's place) the lead;
+    /// each message's luck its own (seeded).
+    public DistributedPower(IReadOnlyList<TrainCar> cars, int lead, int seed)
     {
         _random = new Random(seed);
-        var groups = new List<Group>();
         for (var i = 0; i < cars.Count; i++)
         {
             if (!cars[i].IsLocomotive)
@@ -119,11 +121,17 @@ public sealed class DistributedPower
             var units = new List<int> { i };
             while (i + 1 < cars.Count && cars[i + 1].IsLocomotive)
                 units.Add(++i);
-            groups.Add(new Group([.. units]));
+            _groups.Add(new Group([.. units]));
         }
 
-        Lead = groups.Count > 0 ? groups[0] : null;
-        Remotes = [.. groups.Skip(1).Select(g => new Remote(g))];
+        LeadFrom(lead);
+    }
+
+    /// The consist with an engine (a car's place) made the lead, every other a remote, none set up yet (its lead's in another cab now).
+    public void LeadFrom(int car)
+    {
+        Lead = _groups.FirstOrDefault(g => g.Units.Contains(car));
+        Remotes = [.. _groups.Where(g => g != Lead).Select(g => new Remote(g))];
     }
 
     /// Every remote set up and linked at once, as a train's made up and tested before it's handed over.
@@ -143,9 +151,9 @@ public sealed class DistributedPower
                 var r = Remotes[remote];
                 (r.Link, r.Failed, r.CommLost) = (r.Link == DpLink.NotSetUp ? DpLink.SetUp : DpLink.NotSetUp, false, false);
                 break;
-            case DpAction.LinkAll when leadUp:
-                foreach (var asked in Remotes.Where(x => x.Link == DpLink.SetUp))
-                    (asked.Link, asked.LinkFor, asked.AskedAgo, asked.Failed) = (DpLink.Linking, 0.0, double.PositiveInfinity, false);
+            case DpAction.Auto or DpAction.LinkAll when leadUp:
+                foreach (var asked in Remotes.Where(x => x.Link == DpLink.SetUp || (action == DpAction.Auto && x.Link == DpLink.NotSetUp)))
+                    (asked.Link, asked.LinkFor, asked.AskedAgo, asked.Failed, asked.CommLost) = (DpLink.Linking, 0.0, double.PositiveInfinity, false, false);
                 break;
             case DpAction.UnlinkAll:
                 foreach (var linked in Remotes.Where(x => x.Link is DpLink.Linked or DpLink.Linking))

@@ -15,12 +15,6 @@ public static class TrainPoses
     /// A vehicle's key (VehiclePose.Key): its train's id times this, plus its place in the train; so a key over this is its train.
     public const long KeysPerTrain = 4096;
 
-    /// A shared truck's springs: how stiff each truck's two nests are together (newtons a metre: a 70-ton car's full load presses them
-    /// about 1.75 in).
-    private const double SpringRate = 9.0e6;
-
-    private const double Gravity = 9.80665;
-
     public static void Add(Train train, Railway railway, double alpha, List<VehiclePose> into)
     {
         var coupler = VehicleLibrary.Coupler;
@@ -30,7 +24,6 @@ public static class TrainPoses
         var first = into.Count;
         var ends = new List<((double X, double Y, double Z) Front, (double X, double Y, double Z) Rear)>();
         var slack = 0.0;
-        var lead = train.Cars.FindIndex(c => c.IsLocomotive);
         for (var i = 0; i < train.Cars.Count; i++)
         {
             var car = train.Cars[i];
@@ -43,8 +36,9 @@ public static class TrainPoses
             var (rearAt, rearWay) = At(train, railway, centre - def.RearTruck * facing);
             var rear = new Vector3((float)(rearAt.X - anchor.X), (float)(rearAt.Y - anchor.Y), (float)(rearAt.Z - anchor.Z));
 
-            // (Its load presses its trucks' springs further than as modelled (empty): its body let down by that, on them.)
-            var sag = def.Trucks is null ? 0.0 : (car.Mass - def.MassEmpty) * 0.5 * Gravity / SpringRate;
+            // (Its load presses its trucks' springs further than as modelled (empty): its body let down by that, on them, bouncing as
+            // it's loaded or emptied: TrainCar.Sag.)
+            var sag = car.Sag;
             var forward = Vector3.Normalize(-rear);
             var body = Basis(forward);
             var origin = rear * 0.5f - forward * (float)((def.FrontTruck + def.RearTruck) * 0.5) - Vector3.UnitY * (float)sag;
@@ -63,8 +57,9 @@ public static class TrainPoses
                 new PartPose(frontPivot, body),
                 new PartPose(rearPivot, body * turnRound),
                 sag,
-                i == lead ? LightsOf(train.Controls, facing, car.Systems?.LampBrightness ?? 1.0) : default,
-                EngineOf(car)));
+                LightsOf(train, i, facing, car.Systems?.LampBrightness ?? 1.0),
+                EngineOf(car),
+                VehiclePose.NumberOf(car.RoadNumber)));
             // (Its pivots as the train has them: towards its front, and towards its rear.)
             ends.Add(facing > 0 ? (frontPivot, rearPivot) : (rearPivot, frontPivot));
         }
@@ -95,15 +90,18 @@ public static class TrainPoses
         ? new VehicleEngine((float)systems.Revs, (float)Math.Abs(car.Load))
         : null;
 
-    /// The lead engine's lamps as its controls light them, as bright as its supply lets them, on its model's own ends: its headlight at
-    /// the train's front and at its rear (the other way round on an engine turned round), and its ditch lights, lit only facing the
-    /// train's front (none with its lamps dark).
-    private static VehicleLights LightsOf(TrainControls c, int facing, double brightness)
+    /// A car's lamps as the lead's controls light them, as bright as its supply lets them, on its model's own ends (the other way round on
+    /// an engine turned round): the lead unit's headlight at the train's front and its ditch lights (lit only facing the train's front);
+    /// the train's rear headlight on the rear unit (Train.RearUnit: its rearmost DP remote), or with none on the lead unit; nothing on
+    /// any other car.
+    private static VehicleLights LightsOf(Train train, int car, int facing, double brightness)
     {
-        var b = (float)brightness;
+        var (c, b, rear) = (train.Controls, (float)brightness, train.RearUnit);
         float Level(Headlight h) => b * h switch { Headlight.Bright => 1f, Headlight.Dim => VehicleMeshes.Dim, _ => 0f };
-        var ditch = c.Ditch ? b : 0f;
-        return facing > 0 ? new VehicleLights(Level(c.Front), Level(c.Rear), ditch) : new VehicleLights(Level(c.Rear), Level(c.Front), 0f);
+        var lead = car == train.LeadUnit;
+        var (toFront, toRear) = (lead ? Level(c.Front) : 0f, car == rear || (lead && rear < 0) ? Level(c.Rear) : 0f);
+        var ditch = lead && c.Ditch ? b : 0f;
+        return facing > 0 ? new VehicleLights(toFront, toRear, ditch) : new VehicleLights(toRear, toFront, 0f);
     }
 
     private static PartPose PoseAt((double X, double Y, double Z) at, Vector3 by, Quaternion turn) => new((at.X + by.X, at.Y + by.Y, at.Z + by.Z), turn);

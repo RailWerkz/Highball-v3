@@ -16,10 +16,11 @@ public enum GameRole { Alone, Host, Join }
 /// whole window, flown round (FlyCamera) from over its middle tile or following the train driven (ChaseCamera), and its trains run
 /// (Simulation) and drawn. Alone or hosting, the route's the one picked and the trains are run here; joined, the route's the host's
 /// (once this player's copy is checked against it) and the trains are the host's snapshots (GameLink). F1 drives this player's train
-/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow), F3 works its engines (PowerWindow), F12 shows how it's
-/// running (PerformanceOverlay), F11 the hardware (HardwareOverlay); the
-/// pointer over a turnout's stand within SwitchReach outlines it, and a click throws it. Everything the player does to the trains is a
-/// command, carried out by whoever runs them (GameLink.Send). Escape goes back.
+/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow), F9 the day and the clouds (SkyWindow), F10 its lead unit's lamps (LampsWindow), F12 shows how
+/// it's running (PerformanceOverlay), F11 the hardware (HardwareOverlay); the pointer over a turnout's stand within SwitchReach outlines it, and a click throws it; a click on a
+/// vehicle selects it (outlined, its window open: VehicleWindow), a click on nothing lets it go; 1 follows it, 2 flies free, Page Up and
+/// Page Down step through its train, T steps the tags over the vehicles (Keys). Everything the player does to the trains is a command,
+/// carried out by whoever runs them (GameLink.Send). Escape goes back.
 public sealed class GameScreen(GameRole role, string route = "", string address = "", int port = Protocol.DefaultPort) : Screen
 {
     private GameLink? _link;
@@ -34,8 +35,16 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private readonly HardwareOverlay _hardware = new();
     private readonly ConsistWindow _consist = new();
     private readonly DriveHud _drive = new();
-    private readonly PowerWindow _power = new();
+    private readonly VehicleWindow _vehicle = new();
+    private readonly LampsWindow _lamps = new();
+    private readonly SkyWindow _sky = new();
     private readonly List<VehiclePose> _poses = [];
+
+    /// The vehicle selected (its train's id, its place in it), if one is.
+    private (int Train, int Car)? _selected;
+
+    /// A vehicle's size as it's picked by, round its body's origin (metres: half its width, its height over the railhead).
+    private const double PickHalfWidth = 1.7, PickHeight = 4.9;
 
     /// This player's controls as they've set them in the driving HUD, for the train they're driving (by its id); and what was last sent.
     private TrainControls _controls = new();
@@ -100,7 +109,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         _hardware.Update();
         _consist.Update();
         _drive.Update();
-        _power.Update();
+        _lamps.Update();
+        _sky.Update();
     }
 
     public override void Draw(ImDrawListPtr draw, float2 size)
@@ -153,15 +163,11 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         {
             simulation.Advance(dt);
             _poses.Clear();
-            var lead = -1;
             foreach (var train in simulation.Trains)
-            {
-                if (train == driven)
-                    lead = _poses.Count;
                 TrainPoses.Add(train, simulation.Railway, simulation.Alpha, _poses);
-            }
 
-            Fly(terrain.Source, driven, lead);
+            Keys(simulation);
+            Fly(terrain.Source, simulation);
             world.Update(_camera, dt, trains: simulation.Tiles());
             var looking = _following ? _chase.Looking : _fly.Looking;
             var pointing = !Keyboard.PointerBlocked && !looking;
@@ -173,24 +179,33 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                     PlaceTrain(terrain.Source, simulation, link, size);
                 else if (hovered is { } junction)
                     link.Send(new ThrowCommand(junction));
+                else
+                    _selected = VehicleUnderPointer(terrain.Source, size);
             }
+
+            // (The selected vehicle, and the one followed, let go once its train's gone; the one followed the last selected, kept once
+            // the selection's let go.)
+            if (_selected is var (trainId, _) && simulation.Trains.All(t => t.Id != trainId))
+                _selected = null;
+            if (_selected is { } picked)
+                _followed = picked;
+            else if (_followed is var (followedId, _) && simulation.Trains.All(t => t.Id != followedId))
+                _followed = null;
+            world.Renderer.SelectedVehicle = _selected is var (t, car) ? t * TrainPoses.KeysPerTrain + car : null;
             world.Renderer.Vehicles.Set(_poses);
             // (Each crossing's gates drawn between its last two steps, as the trains are; following a host, where they've been moved to.)
             var alpha = simulation.Remote ? 1.0 : simulation.Alpha;
             world.Renderer.Crossings.WarningOf = id => simulation.Crossings.Warnings.TryGetValue(id, out var warning)
                 ? (warning.Lit, warning.Before + (warning.Gates - warning.Before) * alpha) : default;
             world.UpdateTerrain(_camera);
+            DrawTags(terrain.Source, simulation, size);
         }
 
         // (This player's controls: fresh for each train they put on; sent whenever they're changed.)
         if (driven?.Id != _controlsFor)
             (_controls, _controlsFor) = (new TrainControls(), driven?.Id ?? -1);
         _consist.Draw(size);
-        _drive.Draw(size, driven, _controls, on =>
-        {
-            if (driven is not null)
-                link.Send(new HandbrakesCommand(driven.Id, on));
-        });
+        _drive.Draw(size, driven, _controls);
         var c = _controls;
         var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch);
         if (driven is not null && now != _sent)
@@ -199,14 +214,147 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             link.Send(new ControlsCommand(driven.Id, c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch));
         }
 
-        _power.Draw(size, driven, command => link.Send(command));
+        var selected = _selected is var (id, _) ? simulation.Trains.FirstOrDefault(t => t.Id == id) : null;
+        _vehicle.Draw(size, selected, _selected?.Car ?? -1, selected?.Owner == link.Player, command => link.Send(command), () => _selected = null);
+        _lamps.Draw(size, driven);
+        _sky.Draw();
     }
 
-    /// The camera flown, or (Follow set in the driving HUD, with a train being driven) following the train's lead car (its pose, lead): a
-    /// little over its body, its heading the way the train's front faces. Going back to flying takes up from where it's looking.
-    private void Fly(TerrainSource source, Train? driven, int lead)
+    /// The vehicle the ray from the camera through the pointer meets first (its train's id, its place in it): each vehicle taken as a box
+    /// round its body (as long as it is, PickHalfWidth either side, PickHeight over its origin), turned as its body is.
+    private (int Train, int Car)? VehicleUnderPointer(TerrainSource source, float2 size)
     {
-        var follow = _drive.Follow && driven is not null && lead >= 0;
+        var (dx, dy, dz) = PointerRay(size);
+        (long Key, double Along)? best = null;
+        foreach (var pose in _poses)
+        {
+            if (VehicleLibrary.Find(pose.Vehicle) is not { } def)
+                continue;
+            var (wx, wz) = source.FromRoute((pose.Body.At.X, pose.Body.At.Z));
+            var back = System.Numerics.Quaternion.Conjugate(pose.Body.Turn);
+            var from = System.Numerics.Vector3.Transform(new System.Numerics.Vector3((float)(_camera.X - wx), (float)(_camera.Y - pose.Body.At.Y), (float)(_camera.Z - wz)), back);
+            var way = System.Numerics.Vector3.Transform(new System.Numerics.Vector3((float)dx, (float)dy, (float)dz), back);
+            if (Slab(from, way, new System.Numerics.Vector3((float)-PickHalfWidth, 0f, (float)(-def.Length * 0.5)),
+                    new System.Numerics.Vector3((float)PickHalfWidth, (float)PickHeight, (float)(def.Length * 0.5))) is { } along && (best is null || along < best.Value.Along))
+                best = (pose.Key, along);
+        }
+
+        return best is { } hit ? ((int)(hit.Key / TrainPoses.KeysPerTrain), (int)(hit.Key % TrainPoses.KeysPerTrain)) : null;
+    }
+
+    /// How far along a ray (from a point, a way) it first enters a box (its least and most corners), if it does, ahead of its start.
+    private static double? Slab(System.Numerics.Vector3 from, System.Numerics.Vector3 way, System.Numerics.Vector3 min, System.Numerics.Vector3 max)
+    {
+        var (near, far) = (0.0, double.PositiveInfinity);
+        for (var k = 0; k < 3; k++)
+        {
+            var (o, d, lo, hi) = (from[k], way[k], min[k], max[k]);
+            if (Math.Abs(d) < 1e-9)
+            {
+                if (o < lo || o > hi)
+                    return null;
+                continue;
+            }
+
+            var (t0, t1) = ((lo - o) / d, (hi - o) / d);
+            (near, far) = (Math.Max(near, Math.Min(t0, t1)), Math.Min(far, Math.Max(t0, t1)));
+            if (near > far)
+                return null;
+        }
+
+        return near;
+    }
+
+    /// The keys (not while text's being typed): 1 follows the last vehicle selected, 2 flies free; Page Up and Page Down step to the vehicle
+    /// ahead of the one selected (or, none selected, followed) or behind it in its train; T steps through the tags shown over the vehicles (none, their kinds, what's
+    /// written on them).
+    private void Keys(Simulation simulation)
+    {
+        if (ImGui.GetIO().WantTextInput)
+            return;
+        if (ImGui.IsKeyPressed(ImGuiKey._1, false))
+            _follow = true;
+        if (ImGui.IsKeyPressed(ImGuiKey._2, false))
+            _follow = false;
+        if (ImGui.IsKeyPressed(ImGuiKey.T, false))
+            _tags = (Tags)(((int)_tags + 1) % 3);
+        var step = ImGui.IsKeyPressed(ImGuiKey.PageUp, true) ? -1 : ImGui.IsKeyPressed(ImGuiKey.PageDown, true) ? 1 : 0;
+        if (step != 0 && (_selected ?? _followed) is var (trainId, car) && simulation.Trains.FirstOrDefault(t => t.Id == trainId) is { } train)
+        {
+            var next = (trainId, Math.Clamp(car + step, 0, train.Cars.Count - 1));
+            if (_selected is null)
+                _followed = next;
+            else
+                _selected = next;
+        }
+    }
+
+    /// What's shown over each vehicle (T): nothing, its kind's name, or what's written on it (a lead unit its train's symbol, any other
+    /// its destination).
+    private enum Tags { None, Kind, Written }
+
+    private Tags _tags;
+
+    /// Whether the camera's to follow (1; 2 flies free), and the vehicle it follows: the last selected (its train's id, its place), kept
+    /// once the selection's let go.
+    private bool _follow;
+    private (int Train, int Car)? _followed;
+
+    /// How far off a vehicle's tag is shown (metres: 256 ft), the share of that over which it fades out, and how far over its body's
+    /// origin it hangs.
+    private const double TagReach = 78.0, TagFade = 0.3, TagHeight = 5.4;
+
+    /// A car's tag's colour half loaded (orange: green empty, red full either side of it).
+    private static readonly Rgba HalfLoaded = Rgba.Hex(0xFF8000);
+
+    /// Each vehicle's tag (T), over its roof where it's ahead of the camera and within TagReach (fading out towards it): on the screen's
+    /// back layer, under the windows, in the overlays' type on a dark plate; an engine's white, a car's green empty, orange half loaded, red full.
+    private void DrawTags(TerrainSource source, Simulation simulation, float2 size)
+    {
+        if (_tags == Tags.None)
+            return;
+        var list = ImGui.GetBackgroundDrawList();
+        var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
+        var aspect = size.X / Math.Max(size.Y, 1f);
+        var (font, height, pad) = (MonoBold, S(12f), new float2(S(6f), S(3f)));
+        foreach (var pose in _poses)
+        {
+            var (id, car) = ((int)(pose.Key / TrainPoses.KeysPerTrain), (int)(pose.Key % TrainPoses.KeysPerTrain));
+            if (simulation.Trains.FirstOrDefault(t => t.Id == id) is not { } train || car >= train.Cars.Count)
+                continue;
+            var vehicle = train.Cars[car];
+            var words = (_tags == Tags.Kind ? vehicle.Def.Name : car == train.LeadUnit ? train.Symbol : vehicle.Destination).ToUpperInvariant();
+            if (words.Length == 0)
+                continue;
+            var (wx, wz) = source.FromRoute((pose.Body.At.X, pose.Body.At.Z));
+            var rel = new System.Numerics.Vector3((float)(wx - _camera.X), (float)(pose.Body.At.Y + TagHeight - _camera.Y), (float)(wz - _camera.Z));
+            var depth = System.Numerics.Vector3.Dot(rel, Of(_camera.Forward));
+            var far = rel.Length() / TagReach;
+            if (depth < 1f || far >= 1.0)
+                continue;
+            var shown = (float)Math.Clamp((1.0 - far) / TagFade, 0.0, 1.0);
+            var load = (float)(vehicle.Def.Loads ? Math.Clamp(vehicle.Lading, 0.0, 1.0) : 0.0);
+            var colour = vehicle.IsLocomotive ? Text : load < 0.5f ? Rgba.Mix(Clear, HalfLoaded, load * 2f) : Rgba.Mix(HalfLoaded, Stop, load * 2f - 1f);
+            var x = System.Numerics.Vector3.Dot(rel, Of(_camera.Right)) / (depth * tanY * aspect);
+            var y = System.Numerics.Vector3.Dot(rel, Of(_camera.Up)) / (depth * tanY);
+            var at = new float2((x * 0.5f + 0.5f) * size.X, (0.5f - y * 0.5f) * size.Y);
+            var text = Canvas.TextSize(font, height, words);
+            var min = at - new float2(text.X * 0.5f, text.Y) - pad;
+            list.AddRectFilled(min, min + text + pad * 2f, Surface.WithAlpha(0.85f * shown), S(4f));
+            list.AddRect(min, min + text + pad * 2f, Stroke.WithAlpha(Stroke.A * shown), S(4f));
+            Canvas.Text(list, font, height, min + pad, colour.WithAlpha(shown), words);
+        }
+    }
+
+    private static System.Numerics.Vector3 Of(float3 v) => new(v.X, v.Y, v.Z);
+
+    /// The camera flown, or (following, 1) following the last vehicle selected: a little over its body, its heading the way its train's
+    /// front faces. Going back to flying takes up from where it's looking.
+    private void Fly(TerrainSource source, Simulation simulation)
+    {
+        var key = (_selected ?? _followed) is var (trainId, car) ? trainId * TrainPoses.KeysPerTrain + car : -1;
+        var lead = _poses.FindIndex(p => p.Key == key);
+        var follow = _follow && lead >= 0;
         if (follow != _following)
         {
             _following = follow;
@@ -224,7 +372,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
         var body = _poses[lead].Body;
         var (x, z) = source.FromRoute((body.At.X, body.At.Z));
-        var front = System.Numerics.Vector3.Transform(System.Numerics.Vector3.UnitZ, body.Turn) * driven!.Cars[0].Facing;
+        var facing = simulation.Trains.First(t => t.Id == key / TrainPoses.KeysPerTrain).Cars[(int)(key % TrainPoses.KeysPerTrain)].Facing;
+        var front = System.Numerics.Vector3.Transform(System.Numerics.Vector3.UnitZ, body.Turn) * facing;
         _chase.Update(!Keyboard.PointerBlocked, (x, body.At.Y + LeadMiddle, z), MathF.Atan2(front.X, -front.Z), source);
     }
 

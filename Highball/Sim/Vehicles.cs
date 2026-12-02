@@ -2,14 +2,22 @@ using System.Globalization;
 using System.Xml.Linq;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
+using Highball.World;
 
 namespace Highball.Sim;
 
 /// What a vehicle is: a locomotive (it pulls) or any of the cars it pulls (their kind as their file names it).
 public enum VehicleKind { Locomotive, Car }
 
-/// One of a vehicle's paint schemes: its id and name, and its model (a .glb's full path).
-public sealed record Livery(string Id, string Name, string Model);
+/// One of a vehicle's paint schemes: its id and name, its model (a .glb's full path), the road number it's given at first (an engine's;
+/// none, empty), and the road numbers it may carry, First to Last (its railroad's for the class; none given, any).
+public sealed record Livery(string Id, string Name, string Model, string Number, int First = 0, int Last = int.MaxValue)
+{
+    /// A road number as it's carried (its digits as typed, leading noughts dropped), if it's one this livery may carry; else none.
+    public string? Carried(string text) =>
+        text.Length is > 0 and <= VehiclePose.MostDigits && text.All(char.IsAsciiDigit) && int.Parse(text, CultureInfo.InvariantCulture) is var n && n >= First && n <= Last
+            ? n.ToString(CultureInfo.InvariantCulture) : null;
+}
 
 /// A vehicle as its Vehicle.xml has it (Content/Meshes/RailVehicles/.../Vehicle.xml), in SI units: its sizes (metres), masses (kg),
 /// traction (watts, newtons; a locomotive's), top speed (metres a second), how its model's put together (its own trucks, or the
@@ -87,6 +95,11 @@ public static class VehicleLibrary
         return [.. found.OrderBy(v => v.Kind).ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
+    /// A livery's Numbers, "first-last": the road numbers it may carry (none given, any).
+    private static (int First, int Last) Numbers(XElement livery) =>
+        ((string?)livery.Attribute("Numbers"))?.Split('-') is [var first, var last] && int.TryParse(first, CultureInfo.InvariantCulture, out var a) &&
+        int.TryParse(last, CultureInfo.InvariantCulture, out var b) ? (a, b) : (0, int.MaxValue);
+
     private static double Number(XElement? e, string name, double fallback = 0.0) =>
         (string?)e?.Attribute(name) is { } text ? double.Parse(text, CultureInfo.InvariantCulture) : fallback;
 
@@ -98,7 +111,7 @@ public static class VehicleLibrary
         var kindName = (string?)root.Attribute("Kind") ?? "Car";
         var liveries = root.Element("Liveries")?.Elements("Livery")
             .Select(l => new Livery((string)l.Attribute("Id")!, (string?)l.Attribute("Name") ?? (string)l.Attribute("Id")!,
-                Path.GetFullPath(Path.Combine(folder, (string)l.Attribute("Model")!))))
+                Path.GetFullPath(Path.Combine(folder, (string)l.Attribute("Model")!)), (string?)l.Attribute("Number") ?? "", Numbers(l).First, Numbers(l).Last))
             .ToList() ?? [];
         if (liveries.Count == 0)
             throw new InvalidDataException("no liveries");
