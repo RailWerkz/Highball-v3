@@ -5,12 +5,16 @@ namespace Highball.App;
 /// The BRUTAL logo on black from the moment the game starts, while the window, the GPU and its add-ons start (the game's own BRUTAL
 /// screen can't be drawn till they have): a plain Windows window of its own, on a thread of its own, over where the game's window will
 /// be, the logo as big and faded in as the BRUTAL screen has it at the same moment (both timed from Game.SinceLaunch), so the game's
-/// window takes over from it seamlessly. Closed once the game's window is up.
+/// window takes over from it seamlessly. Closed once the game's window is up, handing it the foreground as it goes (the splash, the
+/// window in front, is what has the right to give it; without that Windows puts whatever was behind it in front, over the game's).
 public static unsafe class Splash
 {
     private static Thread? _thread;
     private static nint _window;
     private static volatile bool _closing;
+
+    /// The game's window, given the foreground as the splash closes.
+    private static nint _successor;
 
     /// The logo composited on black (BGRA, as Windows takes it), its size, and where it's drawn in the window.
     private static byte[] _logo = [];
@@ -42,11 +46,21 @@ public static unsafe class Splash
         _thread.Start();
     }
 
-    /// The splash taken away (the game's window is up).
-    public static void Close()
+    /// The game's window shown at once when it's shown (Windows fades a window in; the splash would be gone before it was there).
+    public static void ShowAtOnce(nint window)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var on = 1;
+        DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof(int));
+    }
+
+    /// The splash taken away (the game's window is up), the game's window put in front.
+    public static void Close(nint successor)
     {
         if (_thread is null || _closing)
             return;
+        _successor = successor;
         _closing = true;
         if (_window != 0)
             PostMessageW(_window, WM_CLOSE, 0, 0);
@@ -98,6 +112,7 @@ public static unsafe class Splash
                 return 0;
             case WM_CLOSE:
                 KillTimer(hwnd, Timer);
+                SetForegroundWindow(_successor);
                 DestroyWindow(hwnd);
                 return 0;
             case WM_DESTROY:
@@ -143,6 +158,7 @@ public static unsafe class Splash
     private const uint WM_DESTROY = 0x2, WM_PAINT = 0xF, WM_CLOSE = 0x10, WM_TIMER = 0x113;
     private const int BLACK_BRUSH = 4, IDC_ARROW = 32512, HALFTONE = 4;
     private const uint SRCCOPY = 0xCC0020;
+    private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WNDCLASSEXW
@@ -200,6 +216,8 @@ public static unsafe class Splash
     [DllImport("user32.dll")] private static extern int InvalidateRect(nint hwnd, void* rect, bool erase);
     [DllImport("user32.dll")] private static extern nint BeginPaint(nint hwnd, PAINTSTRUCT* paint);
     [DllImport("user32.dll")] private static extern int EndPaint(nint hwnd, PAINTSTRUCT* paint);
+    [DllImport("user32.dll")] private static extern int SetForegroundWindow(nint hwnd);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, void* value, int size);
     [DllImport("gdi32.dll")] private static extern nint GetStockObject(int index);
     [DllImport("gdi32.dll")] private static extern int SetStretchBltMode(nint dc, int mode);
     [DllImport("gdi32.dll")] private static extern int StretchDIBits(nint dc, int x, int y, int w, int h, int sx, int sy, int sw, int sh, void* bits, BITMAPINFOHEADER* info, uint usage, uint rop);

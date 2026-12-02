@@ -16,7 +16,10 @@ public sealed class LampsWindow
     public void Update()
     {
         if (ImGui.IsKeyPressed(ImGuiKey.F9, false))
+        {
             _shown = !_shown;
+            Sfx.Toggle();
+        }
     }
 
     public void Draw(float2 size, Train? train)

@@ -116,11 +116,39 @@ public static class Frame
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
     }
 
+    /// Whether the pointer moved this frame.
+    public static bool MouseMoved => ImGui.GetIO().MouseDelta is var d && d.X * d.X + d.Y * d.Y > 0.5f;
+
+    /// A slider along a line from its left end so wide (value 0 to 1): a thin track, the part up to its value in the accent, a square
+    /// handle at it (white while it's picked or held); faint out of use.
+    public static void Slider(ImDrawListPtr draw, float2 at, float width, float value, bool enabled, bool picked)
+    {
+        var x = at.X + width * Math.Clamp(value, 0f, 1f);
+        var (line, knob) = (S(2f), S(7f));
+        draw.AddRectFilled(new float2(at.X, at.Y - line * 0.5f), new float2(at.X + width, at.Y + line * 0.5f), Rgba.White.WithAlpha(enabled ? 0.18f : 0.08f));
+        draw.AddRectFilled(new float2(at.X, at.Y - line * 0.5f), new float2(x, at.Y + line * 0.5f), enabled ? Bar : TextFaint);
+        draw.AddRectFilled(new float2(x - knob, at.Y - knob), new float2(x + knob, at.Y + knob), !enabled ? TextFaint : picked ? Rgba.White : Words);
+    }
+
+    /// The button under the pointer (its words and where it is), so it sounds once as the pointer lands on it.
+    private static (string Label, float2 Min)? _underPointer;
+
     /// A button, true the frame it's clicked: on a panel, the accent bar across it while it's under the pointer or lit (picked);
-    /// primary (what the page is for) on the bar always; its words faint, and not to be clicked, when it's not enabled.
-    public static bool Button(ImDrawListPtr draw, float2 min, float2 max, string label, bool lit = false, bool primary = false, bool enabled = true)
+    /// primary (what the page is for) on the bar always; its words faint, and not to be clicked, when it's not enabled. It sounds as the
+    /// pointer moves onto it and as it's clicked (back: going back's sound).
+    public static bool Button(ImDrawListPtr draw, float2 min, float2 max, string label, bool lit = false, bool primary = false, bool enabled = true,
+        bool back = false)
     {
         var hovered = enabled && Over(min, max);
+        if (hovered && _underPointer != (label, min))
+        {
+            _underPointer = (label, min);
+            if (MouseMoved)
+                Sfx.Hover();
+        }
+        else if (!hovered && _underPointer == (label, min))
+            _underPointer = null;
+
         Panel(draw, min, max);
         if (enabled && (hovered || lit || primary))
             Lit(draw, min, max);
@@ -131,7 +159,10 @@ public static class Frame
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
         if (!hovered || !Keyboard.Clicked())
             return false;
-        Sfx.Select();
+        if (back)
+            Sfx.Back();
+        else
+            Sfx.Select();
         return true;
     }
 

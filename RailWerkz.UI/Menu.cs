@@ -24,6 +24,9 @@ public sealed class MenuItem
 /// A vertical menu, driven by keyboard (arrows, W/S, Enter, left/right for values) and mouse alike.
 public sealed class Menu
 {
+    /// A plain list (the front page's choices): shorter rows reaching the panel's sides, no arrows, no wash under the pointer.
+    public bool Plain { get; init; }
+
     private int _selected;
     private int _dragging = -1;
     private float _scroll;
@@ -149,14 +152,20 @@ public sealed class Menu
         }
     }
 
-    private static float ItemHeight => S(42f);
+    private float ItemHeight => Plain ? S(32f) : S(42f);
     private static float HeadingHeight => S(58f);
     private static float HeadingSize => S(25f);
 
     /// A heading's colour: a light grey.
     private static readonly Rgba HeadingColour = Rgba.Hex(0xB4B4B4);
 
-    private static float Height(MenuItem item) => item.Heading ? HeadingHeight : ItemHeight;
+    private float Height(MenuItem item) => item.Heading ? HeadingHeight : ItemHeight;
+
+    /// The room between the panel's edges and the rows (across, down).
+    private float2 Inset => Plain ? new float2(0f, S(10f)) : new float2(S(12f), S(12f));
+
+    /// How tall a panel holding every row is.
+    public float FullHeight => RowTop(0f, Items.Count) + Inset.Y * 2f;
 
     private float RowTop(float listTop, int index)
     {
@@ -164,15 +173,6 @@ public sealed class Menu
         for (var i = 0; i < index; i++)
             y += Height(Items[i]);
         return y;
-    }
-
-    private static bool MouseMoved
-    {
-        get
-        {
-            var d = ImGui.GetIO().MouseDelta;
-            return d.X * d.X + d.Y * d.Y > 0.5f;
-        }
     }
 
     /// In a panel from min to max, a label on the left of each row and its value on the right, between its arrows (a slider's
@@ -183,10 +183,10 @@ public sealed class Menu
         var mouse = ImGui.GetIO().MousePos;
         var clicked = Keyboard.Clicked();
         Frame.Panel(draw, min, max);
-        var left = min.X + S(12f);
-        var width = max.X - S(12f) - left;
-        var viewTop = min.Y + S(12f);
-        var viewBottom = max.Y - S(12f);
+        var left = min.X + Inset.X;
+        var width = max.X - Inset.X - left;
+        var viewTop = min.Y + Inset.Y;
+        var viewBottom = max.Y - Inset.Y;
         var view = viewBottom - viewTop;
         var total = RowTop(0f, Items.Count);
         var overflow = MathF.Max(0f, total - view);
@@ -249,7 +249,7 @@ public sealed class Menu
 
             if (hovered)
             {
-                if (_selected != i && MouseMoved)
+                if (_selected != i && Frame.MouseMoved)
                 {
                     _selected = i;
                     Sfx.Hover();
@@ -304,7 +304,7 @@ public sealed class Menu
             // (The one picked on the accent bar, the one under the pointer washed a little.)
             if (selected)
                 Frame.Lit(draw, rowMin, rowMax);
-            else if (hovered)
+            else if (hovered && !Plain)
                 Frame.Hovered(draw, rowMin, rowMax);
 
             var labelColor = !enabled ? TextFaint : selected ? Rgba.White : Frame.Words;
@@ -315,7 +315,7 @@ public sealed class Menu
             if (item.Value is not null)
             {
                 if (slider)
-                    Slider(draw, new float2(barMin.X, mid), barWidth, item.Meter!(), enabled, selected || _dragging == i);
+                    Frame.Slider(draw, new float2(barMin.X, mid), barWidth, item.Meter!(), enabled, selected || _dragging == i);
                 var valueHeight = Frame.CapsSize(valueSize, value).Y;
                 Frame.Caps(draw, valueSize, new float2(readoutRight, mid - valueHeight * 0.5f), !enabled ? TextFaint : selected ? Rgba.White : Frame.Words, value, Align.Right);
 
@@ -325,7 +325,7 @@ public sealed class Menu
                     Canvas.Arrow(draw, new float2(rightArrowX, mid), S(9f), onRightArrow ? Style.Text : arrowColor);
                 }
             }
-            else if (item.OnSelect is not null)
+            else if (item.OnSelect is not null && !Plain)
             {
                 Canvas.Arrow(draw, new float2(rightArrowX, mid), S(9f), arrowColor);
             }
@@ -336,16 +336,5 @@ public sealed class Menu
         draw.PopClipRect();
 
         Frame.ScrollBar(draw, new float2(max.X - S(14f), viewTop), new float2(max.X - S(8f), viewBottom), ref _scroll, total, view, ref _grab);
-    }
-
-    /// A slider along a line from its left end so wide: a thin track, the part up to its value in the accent, a square handle at it
-    /// (white while it's picked or held); faint out of use.
-    private static void Slider(ImDrawListPtr draw, float2 at, float width, float value, bool enabled, bool picked)
-    {
-        var x = at.X + width * Math.Clamp(value, 0f, 1f);
-        var (line, knob) = (S(2f), S(7f));
-        draw.AddRectFilled(new float2(at.X, at.Y - line * 0.5f), new float2(at.X + width, at.Y + line * 0.5f), Rgba.White.WithAlpha(enabled ? 0.18f : 0.08f));
-        draw.AddRectFilled(new float2(at.X, at.Y - line * 0.5f), new float2(x, at.Y + line * 0.5f), enabled ? Frame.Bar : TextFaint);
-        draw.AddRectFilled(new float2(x - knob, at.Y - knob), new float2(x + knob, at.Y + knob), !enabled ? TextFaint : picked ? Rgba.White : Frame.Words);
     }
 }

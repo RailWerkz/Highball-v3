@@ -232,9 +232,14 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         }
 
         var selected = _selected is var (id, _) ? simulation.Trains.FirstOrDefault(t => t.Id == id) : null;
-        _vehicle.Draw(size, selected, _selected?.Car ?? -1, selected?.Owner == link.Player, command => link.Send(command), () => _selected = null);
+        // (A vehicle's card too tall for the room between F12's card and F10's window: F10 slides aside till it's let go. The card's put
+        // where it'll be once F10's gone.)
+        _sky.Aside = selected is not null && _vehicle.Height > MathF.Min(_drive.Top, _sky.Top) - _overlay.Bottom - S(32f);
+        _vehicle.Draw(size, selected, _selected?.Car ?? -1, selected?.Owner == link.Player, command => link.Send(command), () => _selected = null,
+            _overlay.Bottom, MathF.Min(_drive.Top, _sky.Aside ? float.MaxValue : _sky.Top));
         _lamps.Draw(size, driven);
         _sky.Draw();
+        WidgetSounds.Update();
     }
 
     /// The vehicle the ray from the camera through the pointer meets first (its train's id, its place in it): each vehicle taken as a box

@@ -257,10 +257,11 @@ public static class Style
     }
 
     /// A slider: its label on the left and its value on the right, then a rounded track filled in the accent up to the value, with a
-    /// knob ringed in the panel's colour (it swells, ringed in the accent, while it's hovered or dragged). Clicked anywhere on the track,
-    /// it jumps there. Dim, and not to be moved, when it's off.
+    /// knob ringed in the panel's colour (it swells, ringed in the accent, while it's hovered or dragged); menu: the menus' slider instead
+    /// (Frame.Slider), ticking as it's moved across each of 24 steps. Clicked anywhere on the track, it jumps there. Dim, and not to be
+    /// moved, when it's off.
     public static void Slider(string id, string label, ref float value, float min, float max, float width, string format, bool enabled = true,
-        Func<float, string>? show = null)
+        Func<float, string>? show = null, bool menu = false)
     {
         var list = ImGui.GetWindowDrawList();
         var at = ImGui.GetCursorScreenPos();
@@ -278,12 +279,22 @@ public static class Style
         var hovered = ImGui.IsItemHovered();
         ImGui.EndDisabled();
         var (left, right) = (at.X + knob, at.X + width - knob);
+        var was = value;
         if (enabled && active)
             value = Math.Clamp(min + (ImGui.GetIO().MousePos.X - left) / (right - left) * (max - min), min, max);
 
         var middle = top + height * 0.5f;
-        var knobX = left + (right - left) * Math.Clamp((value - min) / (max - min), 0f, 1f);
         var lit = enabled && (active || hovered);
+        if (menu)
+        {
+            WidgetSounds.Quiet();
+            if (Step(was, min, max, 24) != Step(value, min, max, 24))
+                Sfx.Slider();
+            Frame.Slider(list, new float2(left, middle), right - left, (value - min) / (max - min), enabled, lit);
+            return;
+        }
+
+        var knobX = left + (right - left) * Math.Clamp((value - min) / (max - min), 0f, 1f);
         list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(right, middle + track * 0.5f), lit ? RaisedHover : Raised, track * 0.5f);
         list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(knobX, middle + track * 0.5f), enabled ? Accent : TextFaint, track * 0.5f);
         var r = lit ? knob * 1.2f : knob;
@@ -316,6 +327,8 @@ public static class Style
         var top = at.Y;
         ImGui.InvisibleButton(id, new float2(width, height));
         var (active, hovered) = (ImGui.IsItemActive(), ImGui.IsItemHovered());
+        WidgetSounds.Quiet();
+        var was = value;
         var cell = (width - nought - gap * most) / most;
         if (active)
         {
@@ -324,6 +337,8 @@ public static class Style
         }
         else if (hovered && ImGui.GetIO().MouseWheel is var wheel and not 0f)
             value = Math.Clamp(value + Math.Sign(wheel), 0, most);
+        if (value != was)
+            Sfx.Slider();
 
         var round = S(3f);
         list.AddRectFilled(new float2(at.X, top), new float2(at.X + nought, top + height), value == 0 ? StrokeStrong : Raised, round);
@@ -351,11 +366,15 @@ public static class Style
         var top = at.Y;
         ImGui.InvisibleButton(id, new float2(width, height));
         var (active, hovered) = (ImGui.IsItemActive(), ImGui.IsItemHovered());
+        WidgetSounds.Quiet();
+        var was = value;
         var (left, right) = (at.X + handle.X * 0.5f, at.X + width - handle.X * 0.5f);
         if (active)
             value = Math.Clamp((ImGui.GetIO().MousePos.X - left) / (right - left), 0f, 1f);
         else if (hovered && ImGui.GetIO().MouseWheel is var wheel and not 0f)
             value = Math.Clamp(MathF.Round(value * Steps + MathF.Sign(wheel)) / Steps, 0f, 1f);
+        if (Step(was, 0f, 1f, Steps) != Step(value, 0f, 1f, Steps))
+            Sfx.Slider();
 
         var middle = top + height * 0.5f;
         var x = left + (right - left) * value;
@@ -375,6 +394,9 @@ public static class Style
         list.AddLine(new float2(x, min.Y + S(5f)), new float2(x, max.Y - S(5f)), Raised, S(1.5f));
         return value;
     }
+
+    /// Which of so many equal steps of a range a value's in (the last step's end counted in it).
+    private static int Step(float value, float min, float max, int steps) => Math.Min((int)((value - min) / (max - min) * steps), steps - 1);
 
     /// A value stepped down or up between two arrows, its words in the middle, as wide as given. -1, 0 or +1 (clicked).
     public static int Stepper(string id, string words, float width)

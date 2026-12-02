@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.441",
+        "build": "v3.1.442",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -163,6 +163,21 @@
                 "changes": [
                     "Credits and Versions pages scroll by the same steps with the arrows and the mouse wheel (one shared helper)",
                     "Auto tile detail: tiles round the track are checked in the same query, and one with track of its own gets 1 m detail, not 8 m"
+                ]
+            },
+            {
+                "build": "v3.1.442",
+                "patch": "442",
+                "date": "2026-12-02",
+                "author": "Wizxrd",
+                "changes": [
+                    "F1, F2, F9, F10, F11 and F12 play the toggle sound as their windows show or hide",
+                    "The game's windows sound like the menus: hover and click on buttons and lists, levers and notches tick as they move (throttle, dynamic brake, train brake, independent)",
+                    "F10's time of day uses the settings slider",
+                    "Exit popup sounds: opening, closing, Enter to confirm, Cancel goes back; menu buttons sound as the pointer lands on them",
+                    "Vehicle window slides in from the right: top right with F12 closed, under F12 when it's open; F10 steps aside for a loco window too tall to fit",
+                    "Main menu list uses the shared menu",
+                    "Startup: the splash hands the foreground to the game window as it closes, and the window shows without fading in"
                 ]
             }
         ]

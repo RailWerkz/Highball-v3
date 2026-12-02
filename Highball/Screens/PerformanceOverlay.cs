@@ -39,7 +39,10 @@ public sealed class PerformanceOverlay
     public void Update()
     {
         if (ImGui.IsKeyPressed(ImGuiKey.F12, false))
+        {
             (_shown, _readAt) = (!_shown, 0.0);
+            Sfx.Toggle();
+        }
         _frames[_at] = ImGui.GetIO().DeltaTime * 1000f;
         _at = (_at + 1) % _frames.Length;
         _count = Math.Min(_count + 1, _frames.Length);
@@ -124,8 +127,12 @@ public sealed class PerformanceOverlay
     {
         var slid = _slide.Update(_shown);
         if (_slide.Seen)
-            OverlayCard.Draw(draw, _rows, size, right: true, ref _width, slid);
+            _bottom = OverlayCard.Draw(draw, _rows, size, right: true, ref _width, slid);
     }
+
+    /// How far down the screen the card reaches all the way in, while it's on (0 off): what's put below it keeps clear of it.
+    public float Bottom => _shown ? _bottom : 0f;
+    private float _bottom;
 
     private readonly RailWerkz.UI.Anim.Slide _slide = new();
 }

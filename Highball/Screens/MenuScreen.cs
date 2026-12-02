@@ -76,7 +76,7 @@ public abstract class MenuScreen : Screen
         // (Along the foot, the way back and what the page is for.)
         var button = new float2(S(260f), S(44f));
         var footY = size.Y - Margin - button.Y;
-        if (Frame.Button(draw, new float2(Margin, footY), new float2(Margin + button.X, footY + button.Y), BackLabel))
+        if (Frame.Button(draw, new float2(Margin, footY), new float2(Margin + button.X, footY + button.Y), BackLabel, back: true))
             Back();
         if (Primary is { } primary)
         {

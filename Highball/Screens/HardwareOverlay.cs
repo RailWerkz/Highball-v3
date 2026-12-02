@@ -31,7 +31,10 @@ public sealed class HardwareOverlay
     public void Update()
     {
         if (ImGui.IsKeyPressed(ImGuiKey.F11, false))
+        {
             (_shown, _readAt) = (!_shown, 0.0);
+            Sfx.Toggle();
+        }
         _frames[_at] = ImGui.GetIO().DeltaTime * 1000f;
         _at = (_at + 1) % _frames.Length;
         if (!_shown || ImGui.GetTime() < _readAt)

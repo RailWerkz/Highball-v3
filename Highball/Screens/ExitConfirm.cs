@@ -17,13 +17,19 @@ public sealed class ExitConfirm
     {
         Open = !Open;
         _confirmed = false;
+        if (Open)
+            Sfx.Select();
+        else
+            Sfx.Back();
     }
 
     /// Read in the screen's update, before the keys are held from everything else: Enter confirms.
     public void Update()
     {
-        if (Open && (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
-            _confirmed = true;
+        if (!Open || !(ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
+            return;
+        _confirmed = true;
+        Sfx.Select();
     }
 
     /// The card drawn over a screen so big, if it's up; exit: what Confirm does.
@@ -55,7 +61,7 @@ public sealed class ExitConfirm
         var buttonsTop = max.Y - pad - button.Y;
         var buttonsLeft = (min.X + max.X - button.X * 2f - gap) * 0.5f;
         var confirm = Frame.Button(draw, new float2(buttonsLeft, buttonsTop), new float2(buttonsLeft + button.X, buttonsTop + button.Y), "Confirm", primary: true);
-        var cancel = Frame.Button(draw, new float2(buttonsLeft + button.X + gap, buttonsTop), new float2(buttonsLeft + button.X * 2f + gap, buttonsTop + button.Y), "Cancel");
+        var cancel = Frame.Button(draw, new float2(buttonsLeft + button.X + gap, buttonsTop), new float2(buttonsLeft + button.X * 2f + gap, buttonsTop + button.Y), "Cancel", back: true);
         Keyboard.PointerBlocked = true;
         Frame.EndCover();
 

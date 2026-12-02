@@ -44,7 +44,10 @@ public sealed class DriveHud
         }
 
         if (ImGui.IsKeyPressed(ImGuiKey.F1, false))
+        {
             Shown = !Shown;
+            Sfx.Toggle();
+        }
     }
 
     /// Drawn for a train (what it's doing: its speed, brakes and pull), with this player's controls for it (set here, sent as they change).

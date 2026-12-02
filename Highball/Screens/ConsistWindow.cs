@@ -58,6 +58,7 @@ public sealed class ConsistWindow
         if (!ImGui.IsKeyPressed(ImGuiKey.F2, false) || Placing)
             return;
         Shown = !Shown;
+        Sfx.Toggle();
         if (Shown)
             _saved = TrainFiles.All();
     }

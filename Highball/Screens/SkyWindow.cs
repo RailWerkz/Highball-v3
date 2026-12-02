@@ -18,10 +18,21 @@ public sealed class SkyWindow
     /// How far in it's slid.
     private readonly RailWerkz.UI.Anim.Slide _slide = new();
 
+    /// Slid out of the way while it's still on (a vehicle's card too tall to fit over it), back in once it isn't.
+    public bool Aside { get; set; }
+
+    /// How far down the screen its top is while it's on (aside or not; off: past the screen's foot), so what's put above it keeps clear
+    /// of it.
+    public float Top => _shown ? _top : float.MaxValue;
+    private float _top = float.MaxValue;
+
     public void Update()
     {
         if (ImGui.IsKeyPressed(ImGuiKey.F10, false))
+        {
             _shown = !_shown;
+            Sfx.Toggle();
+        }
     }
 
     public void Draw()
@@ -32,7 +43,7 @@ public sealed class SkyWindow
             _changed = false;
         }
 
-        var slid = _slide.Update(_shown);
+        var slid = _slide.Update(_shown && !Aside);
         if (!_slide.Seen)
             return;
         var s = Settings.Current;
@@ -54,6 +65,7 @@ public sealed class SkyWindow
         if (ImGui.Begin("##sky", ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar
             | ImGuiWindowFlags.AlwaysAutoResize | inputs))
         {
+            _top = ImGui.GetWindowPos().Y;
             var inv = CultureInfo.InvariantCulture;
             Section("DATE");
             var (year, month, day) = (s.SkyYear, s.SkyMonth, s.SkyDay);
@@ -67,7 +79,7 @@ public sealed class SkyWindow
 
             Section("TIME");
             var hour = s.SkyHour;
-            Slider("##hour", "TIME OF DAY", ref hour, 0f, 24f, width, "", true, v => LocalTime.Clock(v));
+            Slider("##hour", "TIME OF DAY", ref hour, 0f, 24f, width, "", true, v => LocalTime.Clock(v), menu: true);
             hour = MathF.Round(hour * 60f) / 60f % 24f;
             if (hour != s.SkyHour)
                 (s.SkyHour, _changed) = (hour, true);

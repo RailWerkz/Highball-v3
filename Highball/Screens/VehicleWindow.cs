@@ -13,26 +13,47 @@ namespace Highball.Screens;
 /// its body bouncing on its springs as it changes). An engine: its train's (every engine started up or shut down, every handbrake set
 /// or let off, its distributed power set up, the engine made the lead unit), its engine (started or stopped; its isolation switch), its
 /// electrics (battery and breakers, its supply, its computer), its handbrake, its air brake and sand, and its train's distributed power.
-/// Each is a command (only the train's owner's are carried out; another player's vehicle's shown but can't be worked).
+/// Each is a command (only the train's owner's are carried out; another player's vehicle's shown but can't be worked). It slides in from
+/// the right edge as a vehicle's selected: in the top right corner, or with F12's card there, in the middle of the room under it (above
+/// F1's panel and F10's window in the bottom right corner), moving smoothly as that changes; and out again
+/// (still showing the vehicle it showed) as it's let go, as the F keys' windows do.
 public sealed class VehicleWindow
 {
     /// How wide what's on it is.
     private static float Inner => S(300f);
 
-    /// Drawn for a car of a train (none: nothing), whether the player owns the train, what's done with a command, and what's done when
-    /// it's closed.
-    public void Draw(float2 size, Train? train, int car, bool owned, Action<Command> send, Action close)
+    private readonly RailWerkz.UI.Anim.Slide _slide = new();
+
+    /// The vehicle shown (its train, its place), kept while it slides out; how tall the card came out last frame, and how far down it is.
+    private (Train Train, int Car)? _shown;
+    public float Height { get; private set; }
+    private float _y;
+
+    /// Drawn for a car of a train (none: slid out), whether the player owns the train, what's done with a command, what's done when
+    /// it's closed, and the room down the screen it's kept within (top and bottom).
+    public void Draw(float2 size, Train? train, int car, bool owned, Action<Command> send, Action close, float top, float bottom)
     {
-        if (train is null || car < 0 || car >= train.Cars.Count)
+        var showing = train is not null && car >= 0 && car < train.Cars.Count;
+        if (showing)
+            _shown = (train!, car);
+        var slid = _slide.Update(showing);
+        if (!_slide.Seen || _shown is not var (shownTrain, shownCar) || shownCar >= shownTrain.Cars.Count)
             return;
+        (train, car) = (shownTrain, shownCar);
         var vehicle = train.Cars[car];
         if (_boxesFor != (train.Id, car))
         {
             _boxesFor = (train.Id, car);
             _boxes.Clear();
         }
-        ImGui.SetNextWindowPos(new float2(size.X - Inner - S(40f), S(16f)), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(Inner + S(24f), 0f), ImGuiCond.Always);
+        var (margin, width) = (S(16f), Inner + S(24f));
+        var (above, below) = (MathF.Max(top, 0f) + margin, MathF.Min(bottom, size.Y) - margin);
+        // (Put straight there while it slides; once it's in, moved smoothly as the room changes.)
+        // (Nothing over it (F12 off): in the top right corner; else in the middle of the room between.)
+        var y = top <= 0f ? above : MathF.Max(above, (above + below - Height) * 0.5f);
+        _y = _slide.Home && !RailWerkz.UI.Anim.Tween.ReduceMotion ? _y + (y - _y) * (1f - MathF.Exp(-ImGui.GetIO().DeltaTime * 10f)) : y;
+        ImGui.SetNextWindowPos(new float2(size.X - margin - width + (width + margin * 2f) * (1f - slid), _y), ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new float2(width, 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(12f)));
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), S(4f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(6f), S(4f)));
@@ -41,9 +62,13 @@ public sealed class VehicleWindow
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.WithAlpha(0.9f).Float4);
         ImGui.PushStyleColor(ImGuiCol.Border, Stroke.Float4);
         ImGui.PushFont(MonoBold, S(12f));
-        if (ImGui.Begin("##vehicle", ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysAutoResize))
+        // (Not to be clicked while it slides.)
+        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar
+            | ImGuiWindowFlags.AlwaysAutoResize | (_slide.Home && showing ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs);
+        if (ImGui.Begin("##vehicle", flags))
         {
-            if (Header(vehicle))
+            Height = ImGui.GetWindowHeight();
+            if (Header(vehicle) && showing)
                 close();
             ImGui.BeginDisabled(!owned);
             About(train, car, vehicle, send);

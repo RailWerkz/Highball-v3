@@ -84,6 +84,7 @@ public sealed class Game : IDisposable
         var restore = Settings.Current.WindowWidth > 0;
         Glfw.WindowHint(GlfwWindowHint.Visible, 0);
         _window = Glfw.CreateWindow(new GlfwWindow.CreateInfo { Title = Title, Size = _windowedSize });
+        Splash.ShowAtOnce(Brutal.GlfwApi.Win32.Win32Extensions.GetWin32Window(_window));
         if (restore)
             RestoreWindow();
         ShowSplash();
@@ -360,8 +361,11 @@ public sealed class Game : IDisposable
 
     private bool _cursorCaptured;
 
-    /// Whether the window's been shown (once its first frame's drawn).
+    /// Whether the window's been shown (once its first frame's drawn), and when; how long after the splash is taken away (its frames
+    /// on the screen first).
     private bool _shown;
+    private double _shownAt;
+    private const double HandOver = 0.25;
 
     private void SetCursorCaptured(bool captured)
     {
@@ -473,11 +477,11 @@ public sealed class Game : IDisposable
                 cpu += _frameClock.Elapsed.TotalMilliseconds;
                 GpuTimers.Drain(TakeGpuTime);
                 Gpu.EndFrame();
-                // (Shown once the BRUTAL screen's drawn in it, its way in done; the splash taken away the frame after.)
-                if (_shown)
-                    Splash.Close();
-                else if (top is not null && Tween.Now - _transitionAt >= Transition)
-                    (_window.Visible, _shown) = (true, true);
+                // (Shown once the BRUTAL screen's drawn in it, its way in done; the splash taken away a moment after, putting it in front.)
+                if (_shown && Tween.Now - _shownAt >= HandOver)
+                    Splash.Close(Brutal.GlfwApi.Win32.Win32Extensions.GetWin32Window(_window));
+                else if (!_shown && top is not null && Tween.Now - _transitionAt >= Transition)
+                    (_window.Visible, _shown, _shownAt) = (true, true, Tween.Now);
             }
 
             FrameCpuMs = (float)cpu;
