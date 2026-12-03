@@ -16,8 +16,8 @@ public enum GameRole { Alone, Host, Join }
 /// whole window, flown round (FlyCamera) from over its middle tile or following the train driven (ChaseCamera), and its trains run
 /// (Simulation) and drawn. Alone or hosting, the route's the one picked and the trains are run here; joined, the route's the host's
 /// (once this player's copy is checked against it) and the trains are the host's snapshots (GameLink). F1 drives this player's train
-/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow; a train picked in the menu, already made up there), F9 its lead unit's lamps (LampsWindow), F10 the day and the clouds (SkyWindow), F12 shows how
-/// it's running (PerformanceOverlay), F11 the hardware (HardwareOverlay); the pointer over a turnout's stand within SwitchReach outlines it, and a click throws it; a click on a
+/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow; a train picked in the menu, already made up there), F8 its lead unit's lamps (LampsWindow), F9 how the game's connected (NetworkOverlay), F10 the day and the clouds
+/// (SkyWindow), F12 shows how it's running (PerformanceOverlay), F11 the hardware (HardwareOverlay); the pointer over a turnout's stand within SwitchReach outlines it, and a click throws it; a click on a
 /// vehicle selects it (outlined, its window open: VehicleWindow), a click on nothing lets it go; 1 follows it, 2 flies free, Page Up and
 /// Page Down step through its train, T steps the tags over the vehicles (Keys). Everything the player does to the trains is a command,
 /// carried out by whoever runs them (GameLink.Send). Till the world's ready it's under a loading screen (LoadingScreen); Escape asks
@@ -34,6 +34,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private int2 _size;
     private readonly PerformanceOverlay _overlay = new();
     private readonly HardwareOverlay _hardware = new();
+    private readonly NetworkOverlay _network = new();
     private readonly ConsistWindow _consist = new();
     private readonly DriveHud _drive = new();
     private readonly VehicleWindow _vehicle = new();
@@ -79,30 +80,13 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             return;
         }
 
-        Open(route, remote: false);
+        (_world, _simulation) = Simulation.Open(route, remote: false);
         _link = role == GameRole.Host ? new HostLink(_simulation!, route, port) : new LocalLink(_simulation!);
-    }
-
-    /// The game opened on a route: its world, and its trains (a joined player's following the host's).
-    private void Open(string name, bool remote)
-    {
-        TileFiles.Use(name);
-        _world = new RouteWorld(TileFiles.RouteFolder, editing: false);
-        _simulation = new Simulation(_world.Track, remote);
-        var world = _world;
-        _simulation.Ground = (x, z) =>
-        {
-            if (world.Terrain is not { } terrain)
-                return double.NegativeInfinity;
-            var (wx, wz) = terrain.Source.FromRoute((x, z));
-            return terrain.Source.HeightAt(wx, wz);
-        };
-        _world.SetOf = _simulation.Railway.SetOf;
-        _world.Open();
     }
 
     public override void Exit()
     {
+        _network.Exit();
         _link?.Dispose();
         _world?.Dispose();
         (_link, _world, _simulation) = (null, null, null);
@@ -121,6 +105,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             (_consist.Placing, _consist.Refused) = (false, null);
         _overlay.Update();
         _hardware.Update();
+        _network.Update(_link);
         _consist.Update();
         _drive.Update();
         _lamps.Update();
@@ -136,13 +121,17 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             return;
         if (_confirm.Open || _loading.Holding)
             Keyboard.Hold();
-        link.Update(dt);
+        // (The trains run on to now before the link's updated: a host's snapshots stamped with now, and those that came to a joined player
+        // run on to the same now: HostClock.)
+        if (_simulation is { } running && _world?.Terrain is not null && link.Status is null)
+            running.Advance(dt);
+        link.Update(dt, Highball.App.Game.FrameStamp);
         if (link is ClientLink client)
         {
             if (client.Ready && _world is null)
             {
-                Open(client.Route!, remote: true);
-                client.Attach(_simulation!);
+                (_world, _simulation) = Simulation.Open(client.Route!, remote: true);
+                client.Attach(_simulation);
             }
 
             if (client.TakeRefused() is { } why)
@@ -154,6 +143,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
         _overlay.Draw(draw, size);
         _hardware.Draw(draw, size);
+        _network.Draw(draw, size);
         // (The route's name once it's known: joining, the host's address till then.)
         if (_routeName is null && (role != GameRole.Join || (link as ClientLink)?.Route is not null))
             _routeName = TileFiles.RouteName(role != GameRole.Join ? route : ((ClientLink)link).Route!);
@@ -176,14 +166,19 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         var driven = simulation.TrainOf(link.Player);
         if (world.Terrain is { } terrain)
         {
-            simulation.Advance(dt);
             _poses.Clear();
             foreach (var train in simulation.Trains)
                 TrainPoses.Add(train, simulation.Railway, simulation.Alpha, _poses);
 
             Keys(simulation);
             Fly(terrain.Source, simulation);
-            world.Update(_camera, dt, trains: simulation.Tiles());
+            // (The track read in round the trains, and, hosting, round every player; joined, where this player's looking told.)
+            var tiles = simulation.Tiles();
+            if (link is HostLink host)
+                tiles.UnionWith(host.LookedAt);
+            else if (link is ClientLink client)
+                client.Look(Tiles.Under(terrain.Source.ToRoute(_camera.X, _camera.Z)));
+            world.Update(_camera, dt, trains: tiles);
             var looking = _following ? _chase.Looking : _fly.Looking;
             var pointing = !Keyboard.PointerBlocked && !looking;
             var hovered = pointing && !_consist.Placing ? StandUnderPointer(world, terrain.Source, size) : null;
@@ -221,7 +216,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         // (This player's controls: fresh for each train they put on; sent whenever they're changed.)
         if (driven?.Id != _controlsFor)
             (_controls, _controlsFor) = (new TrainControls(), driven?.Id ?? -1);
-        _consist.Draw(size, driven, _hardware.Bottom, _drive.Top);
+        _consist.Draw(size, driven, _hardware.Bottom, MathF.Min(_drive.Top, _network.Top));
         _drive.Draw(size, driven, _controls);
         var c = _controls;
         var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch);
@@ -239,6 +234,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             _overlay.Bottom, MathF.Min(_drive.Top, _sky.Aside ? float.MaxValue : _sky.Top));
         _lamps.Draw(size, driven);
         _sky.Draw();
+        _network.Record(dt, driven ?? (_followed is var (followedTrain, _) ? simulation.Trains.FirstOrDefault(t => t.Id == followedTrain) : null), driven is not null,
+            world.Terrain is { } ground ? Tiles.Under(ground.Source.ToRoute(_camera.X, _camera.Z)) : null);
         WidgetSounds.Update();
     }
 

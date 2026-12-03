@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.442",
+        "build": "v3.1.443",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -178,6 +178,28 @@
                     "Vehicle window slides in from the right: top right with F12 closed, under F12 when it's open; F10 steps aside for a loco window too tall to fit",
                     "Main menu list uses the shared menu",
                     "Startup: the splash hands the foreground to the game window as it closes, and the window shows without fading in"
+                ]
+            },
+            {
+                "build": "v3.1.443",
+                "patch": "443",
+                "date": "2026-12-03",
+                "author": "Wizxrd",
+                "changes": [
+                    "Dedicated server (Highball.Server): hosts a route with no window, its track read round the trains and the players",
+                    "Snapshots read newest first when several come in a frame: each train taken from the newest that carries it, not replayed by every older one",
+                    "The host's step read to under a whole one, so a snapshot's no longer taken a step newer than it is",
+                    "Network timing no longer depends on frame rate: packets are taken from RakNet on a thread of their own and stamped as they arrive; snapshots and pings timed from that; the host sends pings straight back",
+                    "Snapshots run on by a steady whole-step offset, moved only once the clocks have been out by over three quarters of a step for 3 s (or at once by 6 or more), so one quick snapshot no longer flips every train a step on and back",
+                    "A snapshot stamped with a step this copy hasn't reached yet is held till it has, not taken a step early",
+                    "Car speeds and coupling stretch sent as 16-bit; trains of up to 256 cars",
+                    "F9: network card in the bottom left (connection, snapshots, corrections), with a network audit saved to NetworkSync (hitches with their costliest steps, gaps, clock and offset moves, jumps, corrections, tiles entered, fps, CPU, GPU, GC)",
+                    "Lamps window moved to F8",
+                    "Lights, poles, wires, signals, signs and buildings built off the main thread: models read once, textures decoded once, one batch at a time per kind; old meshes drawn till the new are in",
+                    "Junction fitting (turnouts and diamonds) worked out off the main thread from what's read on it; diamonds found from the near tiles, not the whole network",
+                    "Roads laid out and built off the main thread",
+                    "Texture cache: each write to its own part file, a clash between games on one machine no longer stops a model loading",
+                    "Chase camera carried along with the train each frame, so it no longer falls behind at speed"
                 ]
             }
         ]

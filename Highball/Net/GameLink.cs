@@ -1,4 +1,5 @@
 using Highball.Sim;
+using Highball.World;
 using RailWerkz.Core.Logging;
 
 namespace Highball.Net;
@@ -17,8 +18,9 @@ public abstract class GameLink : IDisposable
     /// A command of this player's, carried out (or sent to be); why not, if it couldn't be at once.
     public abstract string? Send(Command command);
 
-    /// Once a frame (so many seconds on from the last): what's come in taken in, what's due sent.
-    public virtual void Update(double seconds)
+    /// Once a frame (so many seconds on from the last), the simulation run on to now (its clock as it was at now: Stopwatch.GetTimestamp):
+    /// what's come in taken in, what's due sent.
+    public virtual void Update(double seconds, long now)
     {
     }
 
@@ -38,9 +40,9 @@ public sealed class LocalLink(Simulation simulation) : GameLink
 /// Hosting: the host's own commands carried out at once, as a lone player's are; players joining (on Protocol.DefaultPort or another)
 /// welcomed once they say they speak this protocol, told the route (its name and fingerprint, once it's worked out) and the trains on
 /// it; their commands carried out as theirs (Simulation.Apply), and their trains taken off when they leave; trains put on and taken off
-/// told to them all, and what's written on them (Protocol.WriteTags) when it changes; a snapshot sent to them all every
-/// Simulation.SnapshotEvery (its standing trains in every Protocol.QuietEvery'th);
-/// and their pings sent straight back.
+/// told to them all, and what's written on them (Protocol.WriteTags) when it changes; a snapshot sent to each every
+/// Simulation.SnapshotEvery, of the trains due to them (Due); their pings sent straight back as they arrive (Session); and where each is looking kept
+/// (LookedAt), for the track to be read in round them and for which trains are near them.
 public sealed class HostLink : GameLink
 {
     private readonly Simulation _simulation;
@@ -51,6 +53,7 @@ public sealed class HostLink : GameLink
     private readonly HashSet<PeerId> _waiting = [];
     private readonly List<Session.Event> _events = [];
     private readonly MessageWriter _writer = new();
+    private readonly Dictionary<PeerId, Tile> _looking = [];
     private int _nextPlayer = 1, _snapshots;
     private double _sinceSnapshot;
     private string? _status;
@@ -59,7 +62,7 @@ public sealed class HostLink : GameLink
     {
         (_simulation, _route) = (simulation, route);
         _fingerprint = RouteFingerprint.Of(route);
-        _status = _session.Host(port, Protocol.Players);
+        _status = _session.Host(port, Protocol.Players, echo: (byte)(Session.UserBase + (byte)Message.Ping));
         simulation.Placed += train => Broadcast(w => Protocol.WritePlaced(w, train));
         simulation.Removed += train => Broadcast(w => w.Begin(Message.TrainRemoved).I32(train.Id));
         simulation.Tagged += train => Broadcast(w => Protocol.WriteTags(w, train));
@@ -71,15 +74,27 @@ public sealed class HostLink : GameLink
 
     public override string? Send(Command command) => _simulation.Apply(command, Player);
 
+    /// The tiles under the players' cameras.
+    public IEnumerable<Tile> LookedAt => _looking.Values;
+
+    /// The players let in, by their numbers, and how their connections are doing.
+    public IEnumerable<(int Player, Session.Link? Link)> Players =>
+        _players.Where(p => !_waiting.Contains(p.Key)).Select(p => (p.Value, _session.LinkTo(p.Key)));
+
+    /// The messages sent and taken in since it started, and how big the biggest of the last snapshots was (bytes: each player's own).
+    public long Sent => _session.Sent;
+    public long Received => _session.Received;
+    public int SnapshotBytes { get; private set; }
+
     /// A message to every player let in (not those still waiting for the route's fingerprint: they're told the trains when they are).
-    private void Broadcast(Action<MessageWriter> write, Delivery delivery = Delivery.Reliable)
+    private void Broadcast(Action<MessageWriter> write)
     {
         write(_writer);
         foreach (var peer in _players.Keys.Where(p => !_waiting.Contains(p)))
-            _session.Send(peer, _writer.Bytes, delivery);
+            _session.Send(peer, _writer.Bytes, Delivery.Reliable);
     }
 
-    public override void Update(double seconds)
+    public override void Update(double seconds, long now)
     {
         _events.Clear();
         _session.Poll(_events);
@@ -91,6 +106,7 @@ public sealed class HostLink : GameLink
                     break;
                 case Session.EventKind.Disconnected:
                     _waiting.Remove(e.Peer);
+                    _looking.Remove(e.Peer);
                     if (_players.Remove(e.Peer, out var gone))
                     {
                         _simulation.RemoveOf(gone);
@@ -109,14 +125,38 @@ public sealed class HostLink : GameLink
                 Welcome(peer);
 
         _sinceSnapshot += seconds;
-        if (_sinceSnapshot >= Simulation.SnapshotEvery)
+        if (_sinceSnapshot < Simulation.SnapshotEvery)
+            return;
+        _sinceSnapshot %= Simulation.SnapshotEvery;
+        var (n, largest) = (_snapshots++, 0);
+        foreach (var (peer, player) in _players)
         {
-            _sinceSnapshot %= Simulation.SnapshotEvery;
-            var every = _snapshots++ % Protocol.QuietEvery == 0;
-            if (_players.Count > 0)
-                Broadcast(w => Protocol.WriteSnapshot(w, _simulation, every), Delivery.Latest);
+            if (_waiting.Contains(peer))
+                continue;
+            Tile? looking = _looking.TryGetValue(peer, out var tile) ? tile : null;
+            Protocol.WriteSnapshot(_writer, _simulation, train => Due(train, n, player, looking), train => Turn(train, n, Protocol.DetailEvery));
+            _session.Send(peer, _writer.Bytes, Delivery.Latest);
+            largest = Math.Max(largest, _writer.Length);
         }
+
+        SnapshotBytes = largest;
     }
+
+    /// Whether a train's in a player's nth snapshot: moving, every one where it's theirs or near them (within Protocol.NearTiles of the
+    /// tile under their camera, or wherever they are till it's told), every Protocol.FarEvery'th where it's not; standing, every
+    /// Protocol.QuietEvery'th. Each train has its own turn (Turn), so they don't all come in the same one.
+    private static bool Due(Train train, int n, int player, Tile? looking)
+    {
+        if (!train.Velocity.Any(v => v != 0.0))
+            return Turn(train, n, Protocol.QuietEvery);
+        if (train.Owner == player || looking is not { } at)
+            return true;
+        return train.Path.Legs.Any(l => Math.Abs(l.Segment.Tile.I - at.I) <= Protocol.NearTiles && Math.Abs(l.Segment.Tile.J - at.J) <= Protocol.NearTiles)
+            || Turn(train, n, Protocol.FarEvery);
+    }
+
+    /// Whether the nth snapshot's a train's turn of every so many.
+    private static bool Turn(Train train, int n, int every) => (n + train.Id) % every == 0;
 
     private void Take(PeerId peer, byte[] data)
     {
@@ -137,8 +177,8 @@ public sealed class HostLink : GameLink
                 if (Protocol.ReadCommand(ref r) is { } command && _simulation.Apply(command, player) is { } why)
                     _session.Send(peer, _writer.Begin(Message.Refused).Str(why).Bytes, Delivery.Reliable);
                 break;
-            case Message.Ping when _players.ContainsKey(peer):
-                _session.Send(peer, data, Delivery.Latest);
+            case Message.Looking when _players.ContainsKey(peer):
+                _looking[peer] = new Tile(r.I32(), r.I32());
                 break;
         }
     }
@@ -164,15 +204,25 @@ public sealed class HostLink : GameLink
 /// Joined to a host: it's asked in (Hello), and once it's welcomed, the route it names is checked (this player has it, and its
 /// fingerprint's the host's) before the game's opened on it (Ready: Route); then commands are sent to the host (a train's controls,
 /// handbrakes and engines' switches put into this player's own copy at once too, so driving answers without waiting for the host), and the trains it puts on
-/// and takes off and its snapshots are taken into the simulation it's given (Attach: a remote one), each snapshot as old as half the time
-/// a ping takes there and back (pinged every PingEvery).
+/// and takes off and its snapshots are taken into the simulation it's given (Attach: a remote one), each run on by as far as it's behind
+/// (Clock: from the host's step it's stamped with and when it arrived, and its pings, every PingEvery: each timed by when it was sent
+/// and when it arrived, not by this player's frames). Where it's looking is told to the host as it changes
+/// (Look). How it's going, over the last second: the snapshots that came and how big, and how far they put its trains right.
 public sealed class ClientLink : GameLink
 {
-    /// How often the host's pinged, seconds; how much of each new ping's time is taken into what's known of it.
-    private const double PingEvery = 1.0, PingTaken = 0.2;
+    /// How often the host's pinged, seconds.
+    private const double PingEvery = 1.0;
 
-    private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
-    private double _sincePing = PingEvery, _roundTrip = -1.0;
+    private double _sincePing = PingEvery, _sinceSecond, _most;
+    private int _snapshots, _jumps;
+
+    /// A snapshot as it was taken in: how big it was (bytes), how many steps it was run on and how far the host's step had lately been
+    /// ahead of this copy's at most (HostClock), and how far out it found each train (its id, metres, whether it jumped, its speed,
+    /// metres a second).
+    public sealed record Taken(int Bytes, int Steps, double Lead, int Offset, List<(int Train, double Error, bool Jumped, double Speed)> Trains);
+
+    /// The snapshots taken in this frame (by Update).
+    public List<Taken> TakenNow { get; } = [];
     private readonly Session _session = new();
     private readonly List<Session.Event> _events = [];
     private readonly MessageWriter _writer = new();
@@ -180,12 +230,16 @@ public sealed class ClientLink : GameLink
 
     /// Tags told of trains, by id, till the next snapshot takes them into the trains (made from a snapshot, a train can be told of first).
     private readonly Dictionary<int, TrainTags> _tags = [];
+
+    /// The snapshots that have come and aren't taken in yet, in the order they came, each with when (TakeSnapshots).
+    private readonly List<(byte[] Data, long Arrived)> _snapshotsIn = [];
     private readonly string _address;
     private Simulation? _simulation;
     private Task<string>? _checking;
     private string? _fingerprint;
     private string? _status;
     private int _player = -1;
+    private Tile? _looked;
 
     public ClientLink(string address, int port)
     {
@@ -196,6 +250,20 @@ public sealed class ClientLink : GameLink
     public override int Player => _player;
 
     public override string? Status => _status;
+
+    /// The host's address, and where its simulation is (and how long a message takes there and back).
+    public string Address => _address;
+    public HostClock Clock { get; } = new();
+
+    /// How the connection's doing, while it's up.
+    public Session.Link? Link => _session.LinkToHost();
+
+    /// Over the last second: how many snapshots came, how big the last was (bytes), the most one found a train out by (metres), and how
+    /// many trains jumped (put right by more than's eased in: Train.EasedMost).
+    public int SnapshotRate { get; private set; }
+    public int SnapshotBytes { get; private set; }
+    public double Corrected { get; private set; }
+    public int Jumps { get; private set; }
 
     /// The route the host's playing, once it's checked and the game can open on it.
     public string? Route { get; private set; }
@@ -212,6 +280,16 @@ public sealed class ClientLink : GameLink
         return why;
     }
 
+    /// The tile under this player's camera, told to the host when it's another, so the host has the track read in there (to put trains
+    /// on it).
+    public void Look(Tile tile)
+    {
+        if (_player < 0 || _looked == tile)
+            return;
+        _looked = tile;
+        _session.SendToHost(_writer.Begin(Message.Looking).I32(tile.I).I32(tile.J).Bytes, Delivery.Reliable);
+    }
+
     /// The simulation the host's snapshots are kept in (a remote one, made once the route's opened).
     public void Attach(Simulation simulation) => _simulation = simulation;
 
@@ -224,8 +302,9 @@ public sealed class ClientLink : GameLink
         return null;
     }
 
-    public override void Update(double seconds)
+    public override void Update(double seconds, long now)
     {
+        TakenNow.Clear();
         _events.Clear();
         _session.Poll(_events);
         foreach (var e in _events)
@@ -240,15 +319,23 @@ public sealed class ClientLink : GameLink
                     Fail(e.Reason ?? "The connection was lost");
                     break;
                 case Session.EventKind.Message when e.Data is { } data:
-                    Take(data);
+                    Take(data, e.Arrived);
                     break;
             }
+
+        TakeSnapshots(now);
+        _sinceSecond += seconds;
+        if (_sinceSecond >= 1.0)
+        {
+            (SnapshotRate, Corrected, Jumps) = (_snapshots, _most, _jumps);
+            (_sinceSecond, _snapshots, _most, _jumps) = (_sinceSecond % 1.0, 0, 0.0, 0);
+        }
 
         _sincePing += seconds;
         if (_player >= 0 && _sincePing >= PingEvery)
         {
             _sincePing = 0.0;
-            _session.SendToHost(_writer.Begin(Message.Ping).F64(_clock.Elapsed.TotalSeconds).Bytes, Delivery.Latest);
+            _session.SendToHost(_writer.Begin(Message.Ping).F64(Seconds(System.Diagnostics.Stopwatch.GetTimestamp())).Bytes, Delivery.Latest);
         }
 
         // (The route the host named checked against this player's own, once its fingerprint's worked out.)
@@ -262,7 +349,9 @@ public sealed class ClientLink : GameLink
         }
     }
 
-    private void Take(byte[] data)
+    private static double Seconds(long stamp) => stamp / (double)System.Diagnostics.Stopwatch.Frequency;
+
+    private void Take(byte[] data, long arrived)
     {
         var r = new MessageReader(data);
         switch (r.Id)
@@ -298,25 +387,56 @@ public sealed class ClientLink : GameLink
                 if (_simulation?.Trains.FirstOrDefault(t => t.Id == removed) is { } train)
                     _simulation.Remove(train);
                 break;
-            case Message.Snapshot when _simulation is { } simulation:
-                Protocol.ReadSnapshot(ref r, simulation, _pending, _player, Math.Max(_roundTrip, 0.0) * 0.5);
-                foreach (var (taggedId, tags) in _tags.ToList())
-                    if (simulation.Trains.FirstOrDefault(t => t.Id == taggedId) is { } tagged)
-                    {
-                        tagged.Take(tags);
-                        _tags.Remove(taggedId);
-                    }
-
+            case Message.Snapshot when _simulation is not null:
+                _snapshotsIn.Add((data, arrived));
                 break;
             case Message.Tags:
                 var (trainId, written) = Protocol.ReadTags(ref r);
                 _tags[trainId] = written;
                 break;
             case Message.Ping:
-                var took = _clock.Elapsed.TotalSeconds - r.F64();
-                _roundTrip = _roundTrip < 0.0 ? took : _roundTrip + (took - _roundTrip) * PingTaken;
+                Clock.Pinged(Seconds(arrived) - r.F64());
                 break;
         }
+    }
+
+    /// The snapshots that have come taken in (Protocol.ReadSnapshot), newest first, each with where this copy's clock was when it arrived
+    /// (its clock's as it was at now, the frame's, less how long before that it came: steps), and the tags waiting for trains they made.
+    /// One stamped with a step of the host's this copy hasn't reached yet (it came in the frame, or the host's step was done before this
+    /// copy's: they can't be run back to it) is kept till it has, so it isn't taken a step on and put back by the next.
+    private void TakeSnapshots(long now)
+    {
+        if (_simulation is not { } simulation)
+        {
+            _snapshotsIn.Clear();
+            return;
+        }
+
+        var ready = _snapshotsIn.Where(s => !Clock.Known || simulation.Tick + Clock.Offset - new MessageReader(s.Data).I32() >= 0).ToList();
+        if (ready.Count > 0)
+        {
+            var taken = new HashSet<int>();
+            for (var k = ready.Count - 1; k >= 0; k--)
+            {
+                var (data, arrived) = ready[k];
+                var r = new MessageReader(data);
+                var then = simulation.Tick + simulation.Alpha - (Seconds(now) - Seconds(arrived)) / Simulation.Step;
+                var corrections = Protocol.ReadSnapshot(ref r, simulation, _pending, _player, Clock, then, taken, newest: k == ready.Count - 1);
+                TakenNow.Insert(0, new Taken(data.Length, Clock.Steps, Clock.Lead, Clock.Offset, corrections));
+                foreach (var (_, error, jumped, _) in corrections)
+                    (_most, _jumps) = (Math.Max(_most, Math.Abs(error)), _jumps + (jumped ? 1 : 0));
+            }
+
+            (_snapshots, SnapshotBytes) = (_snapshots + ready.Count, ready[^1].Data.Length);
+            _snapshotsIn.RemoveAll(ready.Contains);
+        }
+
+        foreach (var (taggedId, tags) in _tags.ToList())
+            if (simulation.Trains.FirstOrDefault(t => t.Id == taggedId) is { } tagged)
+            {
+                tagged.Take(tags);
+                _tags.Remove(taggedId);
+            }
     }
 
     private void Fail(string why)

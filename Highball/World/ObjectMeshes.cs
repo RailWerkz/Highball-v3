@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
@@ -13,6 +14,8 @@ namespace Highball.World;
 /// (tie.vert, as the ties are), a tile's copies at a time. A light's lamps found from its model: its White part's pieces, each a lens
 /// (where it is, the way it faces), lit as its kind of lamp is (LampSpec) and aimed as the light's set to (its lamps' tilt and turn).
 /// The spans of wire between poles (RouteObject.Wires), hanging from insulator to insulator (WirePoints), a tile's at a time (cable.vert).
+/// A tile's copies and wires are worked out in the background (BackgroundBuilds: its models read there the first time, the tile drawn
+/// as it was until it's done), and taken in on the main thread (TakeIn), where their buffers and meshes are made.
 public sealed class ObjectMeshes : IDisposable
 {
     /// How far from the camera placed objects are drawn, and their wires (metres).
@@ -36,9 +39,9 @@ public sealed class ObjectMeshes : IDisposable
             : new LampSetting { Kelvin = 2900f, Power = 220f, Range = 32f, Inner = 35f, Outer = 58f };
     }
 
-    /// A model: its mesh, its lamps (where each lens is, the way it faces, in the model's own axes: x across, y up, z along, and
-    /// whether it's a globe, shining every way), and where its wires are tied on (a pole's: WirePoints).
-    private sealed record Model(Mesh Mesh, List<(float3 Place, float3 Facing, bool Round)> Lamps, List<float3> Wires);
+    /// A model: its mesh's vertices and indices, its lamps (where each lens is, the way it faces, in the model's own axes: x across, y up,
+    /// z along, and whether it's a globe, shining every way), and where its wires are tied on (a pole's: WirePoints).
+    private sealed record Model(TrackVertex[] Vertices, uint[] Indices, List<(float3 Place, float3 Facing, bool Round)> Lamps, List<float3> Wires);
 
     private static readonly Dictionary<string, bool> RoundModels = new(StringComparer.OrdinalIgnoreCase);
 
@@ -71,10 +74,13 @@ public sealed class ObjectMeshes : IDisposable
         return words.Length > 1 && words[1].Equals("White", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// A model's copies in a tile, and the objects they were placed from, as they were (to tell when they've changed).
-    private sealed record Placed(BufferEx Buffer, List<RouteObject> Objects);
+    /// A model's copies in a tile: their buffer, and how many.
+    private sealed record Placed(BufferEx Buffer, int Count);
 
-    private readonly Dictionary<string, Model?> _models = new(StringComparer.OrdinalIgnoreCase);
+    /// Each model, by its name (read in the background too), and its mesh, made on the main thread once a tile's copies of it are taken
+    /// in.
+    private readonly ConcurrentDictionary<string, Lazy<Model?>> _models = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Mesh> _meshes = new(StringComparer.OrdinalIgnoreCase);
 
     /// Each model's copies, by tile.
     private readonly Dictionary<string, Dictionary<Tile, Placed>> _placed = new(StringComparer.OrdinalIgnoreCase);
@@ -82,15 +88,26 @@ public sealed class ObjectMeshes : IDisposable
     /// The lights and poles, by tile.
     private readonly Dictionary<Tile, List<RouteObject>> _objectsIn = [];
 
-    /// Each tile's wires (the spans its poles keep): their mesh (none if nothing to draw), and the poles they were hung from, as they
-    /// were (to tell when they've changed).
-    private readonly Dictionary<Tile, (Mesh? Mesh, List<(RouteObject From, RouteObject To)> Spans)> _wires = [];
+    /// Each tile's wires' mesh (the spans its poles keep).
+    private readonly Dictionary<Tile, Mesh> _wires = [];
 
-    /// The model of a name: read the first time it's wanted (none if there's no such file, or it won't read).
-    private Model? ModelOf(string name)
+    /// What's wanted in each tile: its lights and poles (by id), and the spans its poles keep (to tell when they've changed; what its
+    /// copies and wires are being built from, once they differ from what's drawn).
+    private readonly Dictionary<Tile, (List<RouteObject> Objects, List<(RouteObject From, RouteObject To)> Spans)> _wanted = [];
+
+    /// A tile built in the background: from what (taken in only if it's still what's wanted there), each model's copies there, and its
+    /// wires' vertices and indices (none, if it has none).
+    private sealed record Built(Tile Tile, List<RouteObject> Objects, List<(RouteObject From, RouteObject To)> Spans, List<(string Model, TieInstance[] Copies)> Copies,
+        (TrackVertex[] Vertices, uint[] Indices)? Wires);
+
+    private readonly BackgroundBuilds<Built> _builds = new("Lights and poles");
+
+    /// The model of a name: read the first time it's wanted, once (none if there's no such file, or it won't read). On the main thread
+    /// or in the background.
+    private Model? ModelOf(string name) => _models.GetOrAdd(name, n => new Lazy<Model?>(() => ReadModel(n))).Value;
+
+    private static Model? ReadModel(string name)
     {
-        if (_models.TryGetValue(name, out var known))
-            return known;
         Model? model = null;
         var light = name.StartsWith("light_", StringComparison.OrdinalIgnoreCase);
         var pole = name.StartsWith("pole_", StringComparison.OrdinalIgnoreCase);
@@ -105,7 +122,6 @@ public sealed class ObjectMeshes : IDisposable
             Log.Warn($"Objects: {name}: {e.Message}");
         }
 
-        _models[name] = model;
         return model;
     }
 
@@ -179,7 +195,7 @@ public sealed class ObjectMeshes : IDisposable
                 lamps.AddRange(Lenses(part));
         }
 
-        return new Model(Mesh.Create<TrackVertex>([.. vertices], TrackVertex.Layout, [.. indices], later: true), lamps, wires);
+        return new Model([.. vertices], [.. indices], lamps, wires);
     }
 
     /// Where a pole's wires are tied on, in its own axes: the top of its insulators (its glass or porcelain parts', Green or White: their
@@ -356,44 +372,84 @@ public sealed class ObjectMeshes : IDisposable
     public float WireHeight(string model) => ModelOf(model) is { Wires.Count: > 0 } m ? m.Wires.Average(w => w.Y) : 0f;
 
     /// The route's lights and poles to draw in the tiles given (only), and the spans of wire their poles keep, in place of those there
-    /// before (those with no model of their own aren't). A model's copies in a tile are placed again only where its objects there have
-    /// changed; a tile's wires hung again only where its spans or the poles at either end of them have.
+    /// before (those with no model of their own aren't). A tile's copies and wires are built again (in the background) only where its
+    /// objects have changed, or its spans or the poles at either end of them have; one left with none let go now.
     public void Set(IEnumerable<RouteObject> objects, IEnumerable<(RouteObject From, RouteObject To)> spans, IReadOnlySet<Tile> only)
     {
-        SetWires(spans, only);
         var given = objects.Where(o => o.Kind is ObjectKind.Light or ObjectKind.Pole && only.Contains(o.Tile)).ToList();
         foreach (var tile in only)
             _objectsIn.Remove(tile);
         foreach (var inTile in given.GroupBy(o => o.Tile))
             _objectsIn[inTile.Key] = [.. inTile];
-        var wanted = given.Where(o => ModelOf(o.Model) is not null).GroupBy(o => o.Model, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(m => m.Key, m => m.GroupBy(o => o.Tile).ToDictionary(t => t.Key, t => t.OrderBy(o => o.Id).ToList()),
-                StringComparer.OrdinalIgnoreCase);
-        foreach (var (model, tiles) in _placed)
-            foreach (var tile in tiles.Keys.Where(t => only.Contains(t) && !(wanted.TryGetValue(model, out var now) && now.ContainsKey(t))).ToList())
-            {
-                Free(tiles[tile]);
-                tiles.Remove(tile);
-            }
+        var objectsBy = given.GroupBy(o => o.Tile).ToDictionary(g => g.Key, g => g.OrderBy(o => o.Id).ToList());
+        var spansBy = spans.Where(s => s.From.Kind == ObjectKind.Pole && s.To.Kind == ObjectKind.Pole && only.Contains(s.From.Tile)).GroupBy(s => s.From.Tile)
+            .ToDictionary(g => g.Key, g => g.OrderBy(s => s.From.Id).ThenBy(s => s.To.Id).ToList());
 
-        foreach (var model in _placed.Keys.Where(m => _placed[m].Count == 0).ToList())
-            _placed.Remove(model);
-
-        foreach (var (model, tiles) in wanted)
+        var due = new List<(Tile Tile, List<RouteObject> Objects, List<(RouteObject From, RouteObject To)> Spans)>();
+        foreach (var tile in only)
         {
-            if (!_placed.TryGetValue(model, out var placed))
-                _placed[model] = placed = [];
-            foreach (var (tile, here) in tiles)
+            var here = objectsBy.TryGetValue(tile, out var o) ? o : [];
+            var hung = spansBy.TryGetValue(tile, out var s) ? s : [];
+            if (_wanted.TryGetValue(tile, out var was) && was.Objects.SequenceEqual(here) && was.Spans.Count == hung.Count
+                && was.Spans.Zip(hung).All(p => ReferenceEquals(p.First.From, p.Second.From) && ReferenceEquals(p.First.To, p.Second.To)))
+                continue;
+            if (here.Count == 0 && hung.Count == 0)
             {
-                if (placed.TryGetValue(tile, out var was) && was.Objects.SequenceEqual(here))
-                    continue;
-                if (was is not null)
-                    Free(was);
-                var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
-                var copies = here.Select(o => TieInstance.At(new float3((float)(o.X - x0), (float)o.Y, (float)(o.Z - z0)), TrackNetwork.WayOf(o.Heading))).ToArray();
-                placed[tile] = new Placed(Buffers.UploadLater(MemoryMarshal.AsBytes(copies.AsSpan()), VkBufferUsageFlags.VertexBufferBit, "objects." + model), here);
+                _wanted.Remove(tile);
+                Drop(tile);
+                continue;
             }
+
+            _wanted[tile] = (here, hung);
+            due.Add((tile, here, hung));
         }
+
+        if (due.Count > 0)
+            _builds.Start(() => [.. due.Select(d => Build(d.Tile, d.Objects, d.Spans))]);
+    }
+
+    /// A tile's copies of each model (its lights and poles each placed and turned as it stands, metres from its corner) and its wires
+    /// (HangWires), its models read if they haven't been. In the background.
+    private Built Build(Tile tile, List<RouteObject> objects, List<(RouteObject From, RouteObject To)> spans)
+    {
+        var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
+        var copies = objects.Where(o => ModelOf(o.Model) is not null).GroupBy(o => o.Model, StringComparer.OrdinalIgnoreCase)
+            .Select(m => (m.Key, m.Select(o => TieInstance.At(new float3((float)(o.X - x0), (float)o.Y, (float)(o.Z - z0)), TrackNetwork.WayOf(o.Heading))).ToArray()))
+            .ToList();
+        return new Built(tile, objects, spans, copies, HangWires(tile, spans));
+    }
+
+    /// Once a frame: the tiles built in the background taken in, each in place of what was drawn there (if it's still what's wanted):
+    /// its copies' buffers, its wires' mesh, and the mesh of each model not drawn before.
+    public void TakeIn()
+    {
+        foreach (var (tile, objects, spans, copies, wires) in _builds.Finished())
+        {
+            if (!_wanted.TryGetValue(tile, out var now) || !ReferenceEquals(now.Objects, objects) || !ReferenceEquals(now.Spans, spans))
+                continue;
+            Drop(tile);
+            foreach (var (model, here) in copies)
+            {
+                if (!_meshes.ContainsKey(model) && ModelOf(model) is { } read)
+                    _meshes[model] = Mesh.Create<TrackVertex>(read.Vertices, TrackVertex.Layout, read.Indices, later: true);
+                if (!_placed.TryGetValue(model, out var placed))
+                    _placed[model] = placed = [];
+                placed[tile] = new Placed(Buffers.UploadLater(MemoryMarshal.AsBytes(here.AsSpan()), VkBufferUsageFlags.VertexBufferBit, "objects." + model), here.Length);
+            }
+
+            if (wires is ({ } vertices, { } indices))
+                _wires[tile] = Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, indices, later: true);
+        }
+    }
+
+    /// A tile's copies and wires let go.
+    private void Drop(Tile tile)
+    {
+        foreach (var tiles in _placed.Values)
+            if (tiles.Remove(tile, out var placed))
+                Free(placed);
+        if (_wires.Remove(tile, out var mesh))
+            mesh.Dispose();
     }
 
     /// A tile's copies' buffer let go once the GPU's done with it.
@@ -408,7 +464,7 @@ public sealed class ObjectMeshes : IDisposable
     {
         foreach (var (name, tiles) in _placed)
         {
-            if (ModelOf(name) is not { } model)
+            if (!_meshes.TryGetValue(name, out var mesh))
                 continue;
             foreach (var (tile, placed) in tiles)
             {
@@ -418,36 +474,17 @@ public sealed class ObjectMeshes : IDisposable
                 if (far > DrawReach || !view.Sees(centre, (float)Tiles.Size * 0.75f + 30f))
                     continue;
                 push(offset);
-                model.Mesh.DrawInstances(cmd, placed.Buffer, 0, placed.Objects.Count);
+                mesh.DrawInstances(cmd, placed.Buffer, 0, placed.Count);
             }
         }
     }
 
-    private void SetWires(IEnumerable<(RouteObject From, RouteObject To)> spans, IReadOnlySet<Tile> only)
-    {
-        var byTile = spans.Where(s => s.From.Kind == ObjectKind.Pole && s.To.Kind == ObjectKind.Pole && only.Contains(s.From.Tile)).GroupBy(s => s.From.Tile)
-            .ToDictionary(g => g.Key, g => g.OrderBy(s => s.From.Id).ThenBy(s => s.To.Id).ToList());
-        foreach (var tile in _wires.Keys.Where(t => only.Contains(t) && !byTile.ContainsKey(t)).ToList())
-        {
-            _wires[tile].Mesh?.Dispose();
-            _wires.Remove(tile);
-        }
-
-        foreach (var (tile, list) in byTile)
-        {
-            if (_wires.TryGetValue(tile, out var was) && was.Spans.Count == list.Count
-                && was.Spans.Zip(list).All(p => ReferenceEquals(p.First.From, p.Second.From) && ReferenceEquals(p.First.To, p.Second.To)))
-                continue;
-            was.Mesh?.Dispose();
-            _wires[tile] = (HangWires(tile, list), list);
-        }
-    }
-
-    /// A tile's spans' wires as one mesh (metres from the tile's south-west corner): the insulators on one pole to those on the other
+    /// A tile's spans' wires as one mesh's vertices and indices (metres from the tile's south-west corner; none, if there's nothing to
+    /// draw): the insulators on one pole to those on the other
     /// (Paired: row by row down the poles, and across each row as the span sees it, so a pole turned the other way round still wires
     /// straight across; poles of different kinds as far as the one with fewer goes), hanging in a curve. Each wire a ribbon along it, its middle and the way it runs at each point
     /// (cable.vert turns it to the eye and keeps it at least a pixel wide), in track.frag's black insulated Cable.
-    private Mesh? HangWires(Tile tile, List<(RouteObject From, RouteObject To)> spans)
+    private (TrackVertex[] Vertices, uint[] Indices)? HangWires(Tile tile, List<(RouteObject From, RouteObject To)> spans)
     {
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         var vertices = new List<TrackVertex>();
@@ -465,7 +502,7 @@ public sealed class ObjectMeshes : IDisposable
                 Hang(from, end, vertices, indices);
         }
 
-        return vertices.Count == 0 ? null : Mesh.Create<TrackVertex>([.. vertices], TrackVertex.Layout, [.. indices], later: true);
+        return vertices.Count == 0 ? null : ([.. vertices], [.. indices]);
     }
 
     /// Which of two poles' insulators (TiedOn's: row by row from the top, each across) are wired to which: each row to the other's row
@@ -524,10 +561,8 @@ public sealed class ObjectMeshes : IDisposable
     /// Draws the wires in view within WireReach, with the cables' pipeline bound (the track's layout; push as the track's).
     public void DrawWires(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
     {
-        foreach (var (tile, (mesh, _)) in _wires)
+        foreach (var (tile, mesh) in _wires)
         {
-            if (mesh is null)
-                continue;
             var offset = new float3((float)((tile.I - origin.I) * Tiles.Size - cx), (float)-cy, (float)(-(tile.J - origin.J) * Tiles.Size - cz));
             var centre = offset + new float3((float)Tiles.Size * 0.5f, 0f, (float)-Tiles.Size * 0.5f);
             var far = MathF.Sqrt(centre.X * centre.X + centre.Z * centre.Z) - (float)Tiles.Size * 0.75f;
@@ -545,7 +580,8 @@ public sealed class ObjectMeshes : IDisposable
         var (ox, oz) = (origin.I * Tiles.Size, -origin.J * Tiles.Size);
         foreach (var o in _objectsIn.Values.SelectMany(l => l))
         {
-            if (o.Kind != ObjectKind.Light || ModelOf(o.Model) is not { Lamps.Count: > 0 } model)
+            // (Only models read already: a light's lamps lit once its tile's built, not read here, every frame.)
+            if (o.Kind != ObjectKind.Light || !_models.TryGetValue(o.Model, out var read) || !read.IsValueCreated || read.Value is not { Lamps.Count: > 0 } model)
                 continue;
             var way = TrackNetwork.WayOf(o.Heading);
             var along = new float3((float)way.X, 0f, (float)way.Z);
@@ -593,12 +629,13 @@ public sealed class ObjectMeshes : IDisposable
     {
         foreach (var placed in _placed.Values.SelectMany(t => t.Values))
             Free(placed);
-        foreach (var model in _models.Values)
-            model?.Mesh.Dispose();
-        foreach (var (mesh, _) in _wires.Values)
-            mesh?.Dispose();
+        foreach (var mesh in _meshes.Values)
+            mesh.Dispose();
+        foreach (var mesh in _wires.Values)
+            mesh.Dispose();
         _wires.Clear();
         _placed.Clear();
-        _models.Clear();
+        _meshes.Clear();
+        _wanted.Clear();
     }
 }

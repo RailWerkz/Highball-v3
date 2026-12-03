@@ -5,4 +5,5 @@
     <Project Path="RailWerkz.UI/RailWerkz.UI.csproj" />
   </Folder>
   <Project Path="Highball/Highball.csproj" />
+  <Project Path="Highball.Server/Highball.Server.csproj" />
 </Solution>

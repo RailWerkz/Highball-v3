@@ -92,10 +92,14 @@ public sealed class TrainControls
 public sealed record TrainTags(string Symbol, string[] Numbers, string[] Destinations);
 
 /// A train as a host's snapshot has it (Net.Protocol), for a joined player's copy to take in (Train.Take): the track it covers, how far
-/// its front's gone, its controls, the engine it's driven from, each car's handbrake, how full it is, its speed, engine's loads (traction, signed, and dynamic), brake pipe and cylinder
-/// and how far its handbrake's taken up, and its engine's systems (none for a car), each coupling's stretch, and its distributed power.
-public sealed record TrainState(TrackPath Path, double Odometer, TrainControls Controls, int Lead, bool[] Handbrakes, double[] Lading, double[] Velocity,
-    double[] Extension,
+/// its front's gone, its controls, the engine it's driven from, each car's speed, each coupling's stretch, and, in some snapshots, its
+/// details (TrainDetail).
+public sealed record TrainState(TrackPath Path, double Odometer, TrainControls Controls, int Lead, double[] Velocity, double[] Extension, TrainDetail? Detail);
+
+/// What a host's snapshot tells of a train's cars now and then (Protocol.DetailEvery): each car's handbrake, how full it is, its engine's
+/// loads (traction, signed, and dynamic), brake pipe and cylinder and how far its handbrake's taken up, and its engine's systems (none
+/// for a car), and its distributed power.
+public sealed record TrainDetail(bool[] Handbrakes, double[] Lading,
     (double Load, double DynamicLoad, double BrakePipe, double Cylinder, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp);
 
 /// How a headlight's switched.
@@ -169,6 +173,9 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         LeadUnit = car;
         Dp.LeadFrom(car);
     }
+
+    /// The most cars a train can have.
+    public const int MostCars = 256;
 
     /// How much track its path covers past each of its ends (metres): more than a step's travel at any speed.
     public const double Margin = 1.0;
@@ -445,45 +452,49 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         Correction *= Math.Exp(-h / CorrectionEase);
     }
 
-    /// A host's state taken into a joined player's copy, as it was age seconds ago (half the time a message takes there and back), and
-    /// run on to now: its path, each car's speed and each coupling's stretch, its engines' loads and systems, its brakes (and its controls, but
-    /// those of the player driving it, whose own go into it as they're set). Where that moves it, it's drawn where it was and let go of
-    /// over CorrectionEase; a correction too big for its path's margins is a jump.
-    public void Take(TrainState state, bool driving, double age, Railway railway)
+    /// A host's state taken into a joined player's copy, as it was so many steps ago (Net.HostClock), and run on to now: its path, each
+    /// car's speed and each coupling's stretch, its controls (but those of the player driving it, whose own go into it as they're set),
+    /// and, where they come, its engines' loads and systems and its brakes. Where that moves it, it's drawn where it was and let go of
+    /// over CorrectionEase; a correction of EasedMost or more (too big for its path's margins) is a jump. How far it was out (metres: where
+    /// it's put against where this copy had it, the correction still being eased in apart), and whether it jumped.
+    public (double Error, bool Jumped) Take(TrainState state, bool driving, int steps, Railway railway)
     {
-        // (Where it's drawn: Correction behind where it is.)
-        var before = Odometer - Correction;
+        // (Where it is, and where it's drawn: Correction behind.)
+        var (was, before) = (Odometer, Odometer - Correction);
         Path = state.Path;
         Odometer = state.Odometer;
         state.Velocity.CopyTo(Velocity, 0);
         state.Extension.CopyTo(Extension, 0);
-        for (var i = 0; i < Cars.Count; i++)
-        {
-            (Cars[i].Load, Cars[i].DynamicLoad, Cars[i].BrakePipe, Cars[i].Cylinder, Cars[i].HandbrakeTaken) = state.Cars[i];
-            Cars[i].Lading = state.Lading[i];
-            if (state.Locos[i] is { } loco)
-                Cars[i].Systems?.Take(loco);
-        }
-
         Lead(state.Lead);
-        Dp.Take(state.Dp);
-
         if (!driving)
-        {
             Controls.Set(state.Controls);
+        if (state.Detail is { } detail)
+        {
             for (var i = 0; i < Cars.Count; i++)
-                Cars[i].Handbrake = state.Handbrakes[i];
+            {
+                (Cars[i].Load, Cars[i].DynamicLoad, Cars[i].BrakePipe, Cars[i].Cylinder, Cars[i].HandbrakeTaken) = detail.Cars[i];
+                Cars[i].Lading = detail.Lading[i];
+                if (detail.Locos[i] is { } loco)
+                    Cars[i].Systems?.Take(loco);
+                if (!driving)
+                    Cars[i].Handbrake = detail.Handbrakes[i];
+            }
+
+            Dp.Take(detail.Dp);
         }
 
-        var steps = (int)Math.Round(Math.Clamp(age, 0.0, MostAhead) / Simulation.Step);
-        for (var s = 0; s < steps; s++)
+        for (var s = 0; s < Math.Clamp(steps, 0, MostAhead); s++)
             Step(Simulation.Step, railway);
         var correction = Odometer - before;
-        Correction = Math.Abs(correction) < Margin * 0.5 ? correction : 0.0;
+        var jumped = Math.Abs(correction) >= EasedMost;
+        Correction = jumped ? 0.0 : correction;
+        return (Odometer - was, jumped);
     }
 
-    /// The furthest a host's state is run on when it's taken in (seconds).
-    private const double MostAhead = 0.25;
+    /// The most steps a host's state is run on when it's taken in (half a second: past a frame as long as a hitch); the most a
+    /// correction's eased in by (metres: half its path's margin, so where it's drawn stays on its path).
+    public const int MostAhead = 60;
+    public const double EasedMost = Margin * 0.5;
 
     /// Every car going one way (+1 towards the front, -1 the rear) stopped: the train's come up against the end of the track.
     private void Stop(int way)

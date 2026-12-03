@@ -4,8 +4,9 @@ using Highball.World;
 namespace Highball.App;
 
 /// Following a train with a camera: it looks at a place on the train (its lead car, a little up) from so far off, at a turn round it
-/// from behind and a tilt down, the train's heading carrying it round as the train turns. Everything eases: the place it follows (so
-/// the train's never jerked to the middle of the view), the heading it swings round with (slower, so a curve's taken gently), and the
+/// from behind and a tilt down, the train's heading carrying it round as the train turns. It's carried along as the place it follows
+/// moves, frame by frame, so it doesn't fall behind a train going fast; and everything else eases: a sudden change in where that is
+/// (another car followed: never jerked to the middle of the view), the heading it swings round with (slower, so a curve's taken gently), and the
 /// turn, tilt and distance the mouse sets (the right button held, started over the view, turns and tilts it; the wheel, over the view,
 /// brings it nearer or further). It's kept above the ground, still looking at the train.
 public sealed class ChaseCamera(Camera camera)
@@ -13,7 +14,7 @@ public sealed class ChaseCamera(Camera camera)
     /// Whether the right button's held to turn it round the train.
     public bool Looking { get; private set; }
 
-    private (double X, double Y, double Z) _focus;
+    private (double X, double Y, double Z) _focus, _was;
     private float _heading;
     private bool _placed;
 
@@ -53,13 +54,16 @@ public sealed class ChaseCamera(Camera camera)
 
         if (!_placed)
         {
-            (_focus, _heading, _placed) = (focus, heading, true);
+            (_focus, _was, _heading, _placed) = (focus, focus, heading, true);
             (_turn, _tilt, _distance) = (_turnTarget, _tiltTarget, _distanceTarget);
         }
         else
         {
+            // (Carried by as far as the place it follows moved since the last frame, then what's left of the gap eased.)
             var follow = 1.0 - Math.Exp(-FollowSharpness * dt);
-            _focus = (_focus.X + (focus.X - _focus.X) * follow, _focus.Y + (focus.Y - _focus.Y) * follow, _focus.Z + (focus.Z - _focus.Z) * follow);
+            var carried = (X: _focus.X + focus.X - _was.X, Y: _focus.Y + focus.Y - _was.Y, Z: _focus.Z + focus.Z - _was.Z);
+            _focus = (carried.X + (focus.X - carried.X) * follow, carried.Y + (focus.Y - carried.Y) * follow, carried.Z + (focus.Z - carried.Z) * follow);
+            _was = focus;
             // (The heading's eased the short way round.)
             var swing = MathF.IEEERemainder(heading - _heading, MathF.Tau);
             _heading += swing * (1f - MathF.Exp(-HeadingSharpness * dt));

@@ -219,7 +219,7 @@ public sealed class ConsistWindow
             }
 
             ImGui.SameLine();
-            if (ImGui.Button("Copy", wide) && picked is not null)
+            if (ImGui.Button("Copy", wide) && picked is not null && Cars.Count < Train.MostCars)
             {
                 Cars.Insert(_car + 1, picked.Copy());
                 (_car, _reveal) = (_car + 1, true);
@@ -322,6 +322,8 @@ public sealed class ConsistWindow
 
     private void Add(VehicleDef vehicle)
     {
+        if (Cars.Count >= Train.MostCars)
+            return;
         Cars.Add(new TrainCar(vehicle));
         (_car, _reveal) = (Cars.Count - 1, true);
     }

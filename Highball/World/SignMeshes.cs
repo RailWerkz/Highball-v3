@@ -107,6 +107,9 @@ public sealed class SignMeshes : IDisposable
             Load();
     }
 
+    /// The signs built in the background taken in (PlacedModels.TakeIn).
+    public void TakeIn() => _placed.TakeIn();
+
     /// The signs to draw in the tiles given, in place of those there before: each tile whose signs changed built again.
     public void Set(IEnumerable<RouteObject> objects, IReadOnlySet<Tile> only)
     {

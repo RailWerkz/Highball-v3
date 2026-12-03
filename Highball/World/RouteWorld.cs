@@ -10,7 +10,8 @@ namespace Highball.World;
 ///
 /// Editing, it also keeps what's saved in step with the route as it's changed: the track graded (RouteWorld.Grading), the ground under
 /// it shaped and the guides baked again (RouteWorld.Trackbed). Not editing (the game), it draws the route as it was saved and writes
-/// nothing.
+/// nothing. Not drawn at all (a server: Open, drawn false), only its ground's opened and its track read round the trains and the players
+/// (UpdateServer).
 public sealed partial class RouteWorld : IDisposable
 {
     public RouteWorld(string folder, bool editing)
@@ -32,18 +33,19 @@ public sealed partial class RouteWorld : IDisposable
     public TrackNetwork Track { get; }
     public RoadNetwork Roads { get; }
 
-    /// What draws it, made by Open; its ground and lighting, once the ground's open.
+    /// What draws it, made by Open (none, not drawn); its ground and lighting (drawn), once the ground's open.
     public WorldRenderer? Renderer { get; private set; }
     public Terrain? Terrain { get; private set; }
     public Lighting? Lighting { get; private set; }
     private Task<TerrainSource>? _opening;
 
     /// What's still being got ready round the camera: the ground's patches being built, and the track's and the roads' tiles being read
-    /// (none: the ground's not open yet).
-    public int? Preparing => Terrain is { } terrain ? terrain.Building + Track.Reading + Roads.Reading : null;
+    /// (not drawn, the track's only; none: the ground's not open yet).
+    public int? Preparing => Terrain is not { } terrain ? null : Renderer is null ? Track.Reading : terrain.Building + Track.Reading + Roads.Reading;
 
-    /// Everything round the camera ready to be seen: the ground open and its patches built, the track and the roads read round it.
-    public bool Ready => Terrain is { Settled: true } && Track.Streamed && Roads.Streamed && Preparing == 0;
+    /// Everything round the camera ready to be seen: the ground open and its patches built, the track and the roads read round it (not
+    /// drawn: the ground open and the track read).
+    public bool Ready => Terrain is { } terrain && (Renderer is not null ? terrain.Settled && Roads.Streamed : true) && Track.Streamed && Preparing == 0;
 
     /// How far the world reaches from the camera this frame (the View distance setting, past its height above the ground).
     public double ViewLimit { get; private set; } = double.MaxValue;
@@ -54,11 +56,12 @@ public sealed partial class RouteWorld : IDisposable
 
     private int LaidSet(int junction) => Track.Junctions.TryGetValue(junction, out var j) ? j.Set : 0;
 
-    /// The world made ready to draw: its renderer made and its ground opened (the tiles known from the index; nothing's read until the
-    /// camera's near it), or, open already, told of the tiles downloaded since.
-    public void Open()
+    /// The world made ready to draw (or, not drawn, only to run trains on): its renderer made and its ground opened (the tiles known from
+    /// the index; nothing's read until the camera's near it), or, open already, told of the tiles downloaded since.
+    public void Open(bool drawn = true)
     {
-        Renderer ??= new WorldRenderer();
+        if (drawn)
+            Renderer ??= new WorldRenderer();
         if (Terrain is null)
             _opening ??= TerrainSource.Open(TileFiles.Known());
         else
@@ -82,7 +85,7 @@ public sealed partial class RouteWorld : IDisposable
         Track.UseStreamer(source.Streamer);
         Roads.UseStreamer(source.Streamer);
         var (lat, lon) = Tiles.Inverse((source.Origin.I + 0.5) * Tiles.Size, (source.Origin.J + 0.5) * Tiles.Size);
-        Lighting = new Lighting(Renderer!, lat, lon, Tiles.Convergence(lon));
+        Lighting = Renderer is null ? null : new Lighting(Renderer, lat, lon, Tiles.Convergence(lon));
         return source;
     }
 
@@ -128,6 +131,15 @@ public sealed partial class RouteWorld : IDisposable
     }
 
     private static HashSet<Tile> NoneHeld() => [];
+
+    /// Once a frame, not drawn (a server's): the track read round the tiles given (the trains', the players') and nowhere else.
+    public void UpdateServer(IReadOnlyCollection<Tile> around)
+    {
+        if (Terrain is null)
+            return;
+        using (MainSteps.Streaming.Begin())
+            Track.Stream(default, -1, NoneHeld, around);
+    }
 
     /// Once a frame, last (after anything that changed the ground): the lighting put on, and the ground's patches chosen round the
     /// camera.

@@ -86,11 +86,15 @@ public sealed class TrackTextures : IDisposable
             texture.Dispose();
     }
 
+    /// Each category's variants as last read (by the last bake, else when first asked for): what SeedOf picks from, so the meshes (which
+    /// ask once a piece, a line, a pole) don't walk the category's folders each time, and what they pick is what was baked.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Name, string Folder)[]> Known = new();
+
     /// The number from 0 to 1 that picks a category's variant (TrackVertex.Material): the middle of its layer's share, or 0 (the first)
     /// if there's no such variant.
     public static float SeedOf(string category, string variant)
     {
-        var variants = VariantsOf(category);
+        var variants = Known.GetOrAdd(category, VariantsOf);
         var k = Array.FindIndex(variants, v => string.Equals(v.Name, variant, StringComparison.OrdinalIgnoreCase));
         return k < 0 ? 0f : (k + 0.5f) / variants.Length;
     }
@@ -156,7 +160,7 @@ public sealed class TrackTextures : IDisposable
             var category = Categories[c];
             var pixels = SizeOf(category, sizes);
             var size = GroundTextures.SizeName(pixels);
-            var variants = VariantsOf(category);
+            var variants = Known[category] = VariantsOf(category);
             if (variants.Length == 0)
                 throw new FileNotFoundException($"no {category} in {FolderOf(category)}");
             var maps = MapsOf(category);

@@ -11,20 +11,26 @@ namespace Highball.Net;
 ///   Command      player -> host    a Command (Simulation.Apply): controls, handbrakes, putting a train on the track, throwing a turnout
 ///   TrainPlaced  host -> players   a train put on the track: its id, its owner and its cars
 ///   TrainRemoved host -> players   a train taken off it
-///   Snapshot     host -> players   the trains moving (every QuietEvery snapshots, every train) where they are and what they're doing,
-///                                  every turnout thrown and every grade crossing working (Snapshots), SnapshotEvery
+///   Snapshot     host -> player    the host's step, the trains due to that player (HostLink) where they are and what they're doing,
+///                                  every turnout thrown and every grade crossing working (WriteSnapshot), SnapshotEvery
 ///   Ping         player -> host -> player   the player's clock, sent back as it came: how long a message takes there and back
 ///   Tags         host -> players   a train's symbol and its cars' road numbers and destinations, when they change (and to a player let in)
-public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags }
+///   Looking      player -> host    the tile under the player's camera, when it changes: the host reads the track in round it
+public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking }
 
 /// The game's messages: commands, trains put on and taken off the track, and the host's snapshots written and read.
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 10;
+    public const int Version = 13;
 
-    /// Every how many snapshots a train that's standing is sent (a moving one's in every one).
-    public const int QuietEvery = 10;
+    /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
+    /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
+    /// a train's details come with it (each car's brakes, load and systems: between them a player's copy runs its own).
+    public const int QuietEvery = 10, FarEvery = 10, DetailEvery = 5;
+
+    /// How many tiles from the one under a player's camera a train's near them.
+    public const int NearTiles = 1;
 
     public const int DefaultPort = 27960;
 
@@ -100,7 +106,7 @@ public static class Protocol
 
     private static List<CarSpec> ReadCars(ref MessageReader r)
     {
-        var count = Math.Clamp(r.I32(), 0, 1000);
+        var count = Math.Clamp(r.I32(), 0, Train.MostCars);
         var cars = new List<CarSpec>(count);
         for (var k = 0; k < count; k++)
             cars.Add(new CarSpec(r.Str(), r.I32(), r.Bool(), r.F64(), r.Str(), r.Str()));
@@ -134,43 +140,49 @@ public static class Protocol
         return (id, new TrainTags(symbol, numbers, destinations));
     }
 
-    /// The host's snapshot: every turnout a train or a player has thrown (its junction, its route), then the trains moving (every, given
-    /// every): each its id, the legs under it (each its segment, the tile it's filed in and the way it's run), how far along the first
-    /// its rear is and the last its front, how far its front's gone (Train.Odometer), its controls, the engine it's driven from, how many
-    /// cars it has, each coupling's stretch, and each car's speed, its engine's loads, its brake pipe and cylinder, how far its
-    /// handbrake's taken up and whether it's set, how full it is, and an engine's systems (ReadLoco), and its distributed power (ReadDp) (all a joined player's copy needs to run it on:
-    /// Train.Take); then every grade crossing
-    /// working or with its gates not yet up
-    /// (its id, whether it's on, how far down its gates are).
-    public static void WriteSnapshot(MessageWriter w, Simulation simulation, bool every)
+    /// The host's snapshot for one player, as it was at its step (Simulation.Tick, and how far its clock's gone into the next: Alpha, in a
+    /// byte): every turnout a train or a player has thrown (its
+    /// junction, its route), then the trains given (sent: HostLink's choice for that player), each its id, whether its details come too
+    /// (detailed), the legs under it (each its segment, the tile it's filed in and the way it's run), how far along the first its rear is
+    /// and the last its front, how far its front's gone (Train.Odometer), its controls, the engine it's driven from, how many cars it has,
+    /// its front car's speed and each other's against it (Relative), and each coupling's stretch (Stretch); with its details, each car's
+    /// handbrake (set, and how far it's taken up), brake pipe and cylinder, how full it is, and an engine's loads and systems (ReadLoco),
+    /// and its distributed power (ReadDp) (all a joined player's copy needs to run it on: Train.Take; between its details, it runs its
+    /// own); then every grade crossing working or with its gates not yet up (its id, whether it's on, how far down its gates are).
+    public static void WriteSnapshot(MessageWriter w, Simulation simulation, Func<Train, bool> sent, Func<Train, bool> detailed)
     {
-        w.Begin(Message.Snapshot);
+        w.Begin(Message.Snapshot).I32(simulation.Tick).U8(Share(simulation.Alpha));
         var thrown = simulation.Railway.Thrown.ToList();
         w.I32(thrown.Count);
         foreach (var (junction, set) in thrown)
             w.I32(junction).U8((byte)set);
-        var sent = simulation.Trains.Where(t => every || t.Velocity.Any(v => v != 0.0)).ToList();
-        w.I32(sent.Count);
-        foreach (var train in sent)
+        var trains = simulation.Trains.Where(sent).ToList();
+        w.U16((ushort)trains.Count);
+        foreach (var train in trains)
         {
-            w.I32(train.Id).I32(train.Path.Legs.Count);
+            var detail = detailed(train);
+            w.I32(train.Id).Bool(detail).U16((ushort)train.Path.Legs.Count);
             foreach (var leg in train.Path.Legs)
-                w.I32(leg.Segment.Id).I32(leg.Segment.Tile.I).I32(leg.Segment.Tile.J).Bool(leg.Forward);
+                w.I32(leg.Segment.Id).I16((short)leg.Segment.Tile.I).I16((short)leg.Segment.Tile.J).Bool(leg.Forward);
             w.F64(train.Path.Rear).F64(train.Path.Front).F64(train.Odometer);
             var c = train.Controls;
-            w.U8((byte)(c.Reverser + 1)).U8((byte)c.Notch).U8(Share(c.Dynamic)).U8(Share(c.Automatic)).Bool(c.Emergency).U8(Share(c.Independent))
-                .Bool(c.Sand).U8((byte)c.Front).U8((byte)c.Rear).Bool(c.Ditch);
-            w.I32(train.LeadUnit).I32(train.Cars.Count);
+            w.U8((byte)(c.Reverser + 1)).U8((byte)c.Notch).U8(Share(c.Dynamic)).U8(Share(c.Automatic)).U8(Share(c.Independent)).U8((byte)c.Front)
+                .U8((byte)c.Rear).U8((byte)((c.Emergency ? 1 : 0) | (c.Sand ? 2 : 0) | (c.Ditch ? 4 : 0)));
+            w.I16((short)train.LeadUnit).U16((ushort)train.Cars.Count).F32((float)train.Speed);
+            for (var i = 1; i < train.Cars.Count; i++)
+                w.I16(Relative(train.Velocity[i] - train.Speed));
             foreach (var x in train.Extension)
-                w.F32((float)x);
-            for (var i = 0; i < train.Cars.Count; i++)
+                w.I16(Stretch(x));
+            if (!detail)
+                continue;
+
+            foreach (var car in train.Cars)
             {
-                var car = train.Cars[i];
-                w.F32((float)train.Velocity[i]).U8((byte)Math.Round(Math.Clamp(car.Load, -1.0, 1.0) * 127.0 + 128.0)).U8(Share(car.DynamicLoad))
-                    .U8(Psi(car.BrakePipe)).U8(Psi(car.Cylinder)).U8(Share(car.HandbrakeTaken)).Bool(car.Handbrake).U8(Share(car.Lading))
-                    .Bool(car.Systems is not null);
+                w.U8((byte)((car.Handbrake ? 1 : 0) | (car.Systems is not null ? 2 : 0))).U8(Share(car.HandbrakeTaken)).U8(Psi(car.BrakePipe))
+                    .U8(Psi(car.Cylinder)).U8(Share(car.Lading));
                 if (car.Systems?.Save() is { } s)
-                    w.U8((byte)((s.Battery ? 1 : 0) | (s.Control ? 2 : 0) | (s.FuelPump ? 4 : 0) | (s.Lights ? 8 : 0) | (s.OnLine ? 16 : 0) | (s.Sanding ? 32 : 0)
+                    w.U8((byte)Math.Round(Math.Clamp(car.Load, -1.0, 1.0) * 127.0 + 128.0)).U8(Share(car.DynamicLoad))
+                        .U8((byte)((s.Battery ? 1 : 0) | (s.Control ? 2 : 0) | (s.FuelPump ? 4 : 0) | (s.Lights ? 8 : 0) | (s.OnLine ? 16 : 0) | (s.Sanding ? 32 : 0)
                             | (s.Slipping ? 64 : 0)))
                         .U8((byte)s.State).U8(Quarters(s.StateLeft)).U8(Quarters(s.Booted)).U8(Share(s.Revs)).U8(Share(s.Charge)).F32((float)s.Sand)
                         .U8(Share(s.SlipControl)).U8(Share(s.WheelSlip)).U8((byte)s.Notice);
@@ -191,6 +203,16 @@ public static class Protocol
         foreach (var (crossing, warning) in warnings)
             w.I32(crossing).Bool(warning.On).F32((float)warning.Gates);
     }
+
+    /// A car's speed against its train's front car's in two bytes, to a millimetre a second (to 32 m/s apart), and back.
+    private static short Relative(double v) => (short)Math.Round(Math.Clamp(v * 1000.0, short.MinValue, short.MaxValue));
+
+    private static double Relative(short s) => s / 1000.0;
+
+    /// A coupling's stretch in two bytes, to a twentieth of a millimetre (to 1.6 m either way: far past its gear's travel), and back.
+    private static short Stretch(double x) => (short)Math.Round(Math.Clamp(x * 20000.0, short.MinValue, short.MaxValue));
+
+    private static double Stretch(short s) => s / 20000.0;
 
     /// A share (0 to 1) in a byte, and back.
     private static byte Share(double share) => (byte)Math.Round(Math.Clamp(share, 0.0, 1.0) * 255.0);
@@ -243,33 +265,41 @@ public static class Protocol
             Math.Max(cut, 0.2), slip, Enum.IsDefined(notice) ? notice : LocoNotice.None);
     }
 
-    /// A host's snapshot taken into a joined player's copy (this player's, theirs to drive), as it was age seconds ago: its turnouts
-    /// thrown, and each train it knows (TrainPlaced) put right as the host has it (Train.Take), if the track under it's read in (else
-    /// its tiles wanted, and it's left running as it was, or not drawn yet). Trains it doesn't know yet are made from those placed but
-    /// not yet seen (pending).
-    public static void ReadSnapshot(ref MessageReader r, Simulation simulation, Dictionary<int, (int Owner, List<CarSpec> Cars)> pending, int player,
-        double age)
+    /// A host's snapshot taken into a joined player's copy (this player's, theirs to drive), each train run on by as many steps as the
+    /// snapshot's behind it (clock: HostClock, from the host's step it's stamped with): its turnouts thrown, and each train it knows
+    /// (TrainPlaced) put right as the host has it (Train.Take), if the track under it's read in (else its tiles wanted, and it's left
+    /// running as it was, or not drawn yet). Trains it doesn't know yet are made from those placed but not yet seen (pending). How far
+    /// out each train taken in was (its id, metres, whether it jumped: Train.Take, and its speed, metres a second). Several come in at
+    /// once (a long frame, the network held up), they're read newest first: the newest's turnouts, crossings and clock are taken, and each
+    /// train from the newest that carries it (taken: those already), not put back and run on again by every older one.
+    public static List<(int Train, double Error, bool Jumped, double Speed)> ReadSnapshot(ref MessageReader r, Simulation simulation,
+        Dictionary<int, (int Owner, List<CarSpec> Cars)> pending, int player, HostClock clock, double arrived, HashSet<int> taken, bool newest)
     {
+        // (How far into its next step the host was, read as less than a whole one: Alpha's always under one, and one sent as 255 read as a
+        // whole step would put the snapshot a step on, its trains a step behind.)
+        var steps = clock.Behind(r.I32() + r.U8() / 256.0, arrived, simulation.Tick, kept: newest);
         var railway = simulation.Railway;
         var thrown = Math.Clamp(r.I32(), 0, 100000);
         for (var k = 0; k < thrown; k++)
         {
             var (junction, set) = (r.I32(), r.U8());
-            if (railway.Network.Junctions.TryGetValue(junction, out var j))
+            if (newest && railway.Network.Junctions.TryGetValue(junction, out var j))
                 railway.Throw(j, set);
         }
 
-        simulation.Wanted.Clear();
-        var count = Math.Clamp(r.I32(), 0, 10000);
+        var corrections = new List<(int, double, bool, double)>();
+        if (newest)
+            simulation.Wanted.Clear();
+        var count = (int)r.U16();
         for (var k = 0; k < count; k++)
         {
-            var id = r.I32();
-            var legCount = Math.Clamp(r.I32(), 0, 10000);
+            var (id, detailed) = (r.I32(), r.Bool());
+            var legCount = (int)r.U16();
             var legs = new List<Leg>(legCount);
             var whole = true;
             for (var l = 0; l < legCount; l++)
             {
-                var (segment, tile, forward) = (r.I32(), new Tile(r.I32(), r.I32()), r.Bool());
+                var (segment, tile, forward) = (r.I32(), new Tile(r.I16(), r.I16()), r.Bool());
                 if (railway.Network.Segments.TryGetValue(segment, out var s))
                     legs.Add(new Leg(s, forward));
                 else
@@ -283,30 +313,24 @@ public static class Protocol
             var controls = new TrainControls
             {
                 Reverser = Math.Clamp(r.U8() - 1, -1, 1), Notch = Math.Clamp((int)r.U8(), 0, TrainControls.Notches), Dynamic = Share(r.U8()),
-                Automatic = Share(r.U8()), Emergency = r.Bool(), Independent = Share(r.U8()), Sand = r.Bool(), Front = Lit(r.U8()), Rear = Lit(r.U8()),
-                Ditch = r.Bool(),
+                Automatic = Share(r.U8()), Independent = Share(r.U8()), Front = Lit(r.U8()), Rear = Lit(r.U8()),
             };
+            var switches = r.U8();
+            (controls.Emergency, controls.Sand, controls.Ditch) = ((switches & 1) != 0, (switches & 2) != 0, (switches & 4) != 0);
 
             // (Read whether or not there's a train to take it in, so the next train's read from its own place.)
-            var (lead, carCount) = (r.I32(), Math.Clamp(r.I32(), 0, 1000));
+            var (lead, carCount) = ((int)r.I16(), Math.Min((int)r.U16(), Train.MostCars));
+            var velocity = new double[carCount];
+            var speed = (double)r.F32();
+            speed = double.IsFinite(speed) ? speed : 0.0;
+            for (var c = 0; c < carCount; c++)
+                velocity[c] = c == 0 ? speed : speed + Relative(r.I16());
             var extension = new double[Math.Max(carCount - 1, 0)];
             for (var c = 0; c < extension.Length; c++)
-                extension[c] = r.F32();
-            var (velocity, handbrakes, lading) = (new double[carCount], new bool[carCount], new double[carCount]);
-            var cars = new (double, double, double, double, double)[carCount];
-            var locos = new LocoState?[carCount];
-            for (var c = 0; c < carCount; c++)
-            {
-                velocity[c] = r.F32();
-                cars[c] = ((r.U8() - 128.0) / 127.0, Share(r.U8()), Psi(r.U8()), Psi(r.U8()), Share(r.U8()));
-                (handbrakes[c], lading[c]) = (r.Bool(), Share(r.U8()));
-                if (r.Bool())
-                    locos[c] = ReadLoco(ref r);
-            }
+                extension[c] = Stretch(r.I16());
+            var detail = detailed ? ReadDetail(ref r, carCount) : null;
 
-            var dp = ReadDp(ref r);
-
-            if (!whole || legs.Count == 0)
+            if (!taken.Add(id) || !whole || legs.Count == 0)
                 continue;
             var train = simulation.Trains.FirstOrDefault(t => t.Id == id);
             if (train is null && pending.Remove(id, out var made))
@@ -316,16 +340,44 @@ public static class Protocol
                     simulation.Add(train = new Train(id, made.Owner, madeCars, TrackPath.Of(railway, legs, rear, front)));
             }
 
-            if (train is not null && train.Cars.Count == carCount)
-                train.Take(new TrainState(TrackPath.Of(railway, legs, rear, front), odometer, controls, lead, handbrakes, lading, velocity, extension, cars,
-                    locos, dp), train.Owner == player, age, railway);
+            if (train is null || train.Cars.Count != carCount)
+                continue;
+            var (error, jumped) = train.Take(new TrainState(TrackPath.Of(railway, legs, rear, front), odometer, controls, lead, velocity, extension, detail),
+                train.Owner == player, steps, railway);
+            corrections.Add((id, error, jumped, train.Speed));
         }
 
         var told = new List<(int, bool, double)>();
         var crossings = Math.Clamp(r.I32(), 0, 100000);
         for (var k = 0; k < crossings; k++)
             told.Add((r.I32(), r.Bool(), r.F32()));
-        simulation.Crossings.Take(told);
+        if (newest)
+            simulation.Crossings.Take(told);
+        return corrections;
+    }
+
+    /// A train's details as a snapshot carries them (WriteSnapshot).
+    private static TrainDetail ReadDetail(ref MessageReader r, int carCount)
+    {
+        var (handbrakes, lading) = (new bool[carCount], new double[carCount]);
+        var cars = new (double, double, double, double, double)[carCount];
+        var locos = new LocoState?[carCount];
+        for (var c = 0; c < carCount; c++)
+        {
+            var flags = r.U8();
+            var (taken, pipe, cylinder) = (Share(r.U8()), Psi(r.U8()), Psi(r.U8()));
+            (handbrakes[c], lading[c]) = ((flags & 1) != 0, Share(r.U8()));
+            var (load, dynamic) = (0.0, 0.0);
+            if ((flags & 2) != 0)
+            {
+                (load, dynamic) = ((r.U8() - 128.0) / 127.0, Share(r.U8()));
+                locos[c] = ReadLoco(ref r);
+            }
+
+            cars[c] = (load, dynamic, pipe, cylinder, taken);
+        }
+
+        return new TrainDetail(handbrakes, lading, cars, locos, ReadDp(ref r));
     }
 
     private static Headlight Lit(byte b) => Enum.IsDefined((Headlight)b) ? (Headlight)b : Headlight.Off;

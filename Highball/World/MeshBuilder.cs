@@ -126,4 +126,7 @@ public sealed class MeshBuilder((double X, double Z) corner)
     private float3 Local(double3 p) => new((float)(p.X - corner.X), (float)p.Y, (float)(p.Z - corner.Z));
 
     public Mesh? Build() => _indices.Count == 0 ? null : Mesh.Create<TrackVertex>([.. _vertices], TrackVertex.Layout, [.. _indices], later: true);
+
+    /// What's built, as arrays (for a mesh made on the main thread from geometry built off it).
+    public (TrackVertex[] Vertices, uint[] Indices) Arrays() => ([.. _vertices], [.. _indices]);
 }

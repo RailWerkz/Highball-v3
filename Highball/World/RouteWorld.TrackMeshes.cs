@@ -12,7 +12,7 @@ public sealed partial class RouteWorld
 
     /// The tiles the network's changes have touched since the track meshes last looked for tiles read and let go (Track.Changed).
     private readonly HashSet<Tile> _meshTileWatch;
-    private Task<List<(Tile Tile, BuiltTrack Built)>>? _meshWork;
+    private Task<BuiltBatch>? _meshWork;
 
     /// The ballast all track's laid on, for now.
     private const string DefaultBallast = "GravelStones";
@@ -64,162 +64,86 @@ public sealed partial class RouteWorld
     }
 
     /// What the turnouts and diamonds over a segment lay in place of its own track, gathered from each before its piece is made
-    /// (Trackbed.Piece: its stretches clipped, its ballast let down, the straights and levels it keeps to).
-    private sealed class Covered(TrackSegment segment)
+    /// (Trackbed.Piece: its stretches clipped, its ballast let down, the straights and levels it keeps to), over its own piece.
+    private sealed class Covered(Trackbed.Piece piece)
     {
-        public readonly TrackSegment Segment = segment;
         public readonly List<Trackbed.Clip> Clips = [];
         public readonly List<(double From, double To)> Ballast = [];
         public readonly List<Trackbed.TurnoutFollow> Follows = [];
         public readonly List<Trackbed.Level> Levels = [];
 
-        public Trackbed.Piece Over(Trackbed.Piece piece) => piece with
+        public Trackbed.Piece Over() => piece with
         {
             Clips = Clips.Count > 0 ? [.. Clips] : null, Ballast = Ballast.Count > 0 ? [.. Ballast] : null, Follows = Follows.Count > 0 ? [.. Follows] : null,
             Levels = Levels.Count > 0 ? [.. Levels] : null,
         };
     }
 
-    /// The junctions' own track, of those in the tiles given: the turnouts (a turnout, a wye, each end of a crossover) and the diamond
-    /// groups, each as the tile it's built in and what to build; and, for the segments their own track lies over, the pieces with it
-    /// clipped (from each that covers it: its stretch, its inner rail, its ballast let down, a turnout's reverse route at its straight's
-    /// height, a diamond's level). A junction's track reaches far less than a tile, so what's worked out for a tile is whole when the
-    /// junctions a tile out round it are given; for a junction itself, when those a tile out round it are.
-    private (List<(Tile Tile, TurnoutPlan Plan, SwitchPlan Switch)> Turnouts, List<(Tile Tile, DiamondPlan Plan)> Diamonds, Dictionary<int, Trackbed.Piece> Clipped)
-        JunctionTrack(HashSet<Tile> near)
-    {
-        var turnouts = new List<(Tile, TurnoutPlan, SwitchPlan)>();
-        var covered = new Dictionary<int, Covered>();
-        Covered Cover(TrackSegment segment) => covered.TryGetValue(segment.Id, out var c) ? c : covered[segment.Id] = new Covered(segment);
+    /// A segment of a route as it runs on from a turnout's points or along a diamond group's track: its id, whether it's turned to run
+    /// on (its part reversed), and its piece so turned.
+    private readonly record struct Lying(int Segment, bool Turned, Trackbed.Piece Piece);
 
-        foreach (var junction in Track.Junctions.Values)
+    /// A turnout end as gathered: where its points are, each route as it runs from them, its hand.
+    private sealed record GatheredEnd((double X, double Z) Points, List<Lying> Normal, List<Lying> Reverse, Hand Hand);
+
+    /// A diamond group as gathered: its diamonds, and its tracks, each its segments laid end to end (each lying as it runs on, where
+    /// along the track it starts, and its part as the network has it, to find a place on it).
+    private sealed record GatheredDiamonds(List<TrackJunction> Diamonds, List<List<(Lying Lying, double Start, TrackPart Part)>> Tracks);
+
+    /// What the junctions' own track is worked out from (JunctionTrack), read from the network on the main thread (GatherJunctions):
+    /// each turnout's junction and ends, the diamond groups, and every segment's own piece they reach, by its id.
+    private sealed record JunctionsGathered(List<(TrackJunction Junction, List<GatheredEnd> Ends)> Turnouts, List<GatheredDiamonds> Diamonds,
+        Dictionary<int, Trackbed.Piece> Pieces);
+
+    /// The junctions in the tiles given, as their own track's worked out from (JunctionTrack): each turnout's ends, each route turned to
+    /// run away from its points, its grade with it; the diamond groups (diamonds whose tracks share track close by, built as one: one
+    /// track over another, several side by side over one), each track as the segments along it within reach either way of where it's
+    /// crossed, through plain joints, laid end to end; and the pieces of every segment they reach. Read from the network as it is now,
+    /// on the main thread (working out a segment's grade can read in the tile past it, and its junctions with it).
+    private JunctionsGathered GatherJunctions(HashSet<Tile> near)
+    {
+        var pieces = new Dictionary<int, Trackbed.Piece>();
+        Trackbed.Piece Piece(TrackSegment segment) => pieces.TryGetValue(segment.Id, out var piece) ? piece : pieces[segment.Id] = PieceOf(segment);
+        Lying Turned(TrackSegment segment, bool turned)
         {
-            if (!near.Contains(junction.Tile))
-                continue;
+            var piece = Piece(segment);
+            return new Lying(segment.Id, turned, turned ? piece with
+            {
+                Part = segment.Part.Reversed(), Profile = piece.Profile with { S0 = piece.Profile.S1, S1 = piece.Profile.S0 },
+            } : piece);
+        }
+
+        var junctions = near.SelectMany(tile => Track.TileJunctions.TryGetValue(tile, out var inTile) ? inTile.Values : Enumerable.Empty<TrackJunction>()).ToList();
+        var turnouts = new List<(TrackJunction, List<GatheredEnd>)>();
+        foreach (var junction in junctions)
+        {
             var ends = Track.TurnoutEnds(junction);
             if (ends.Count == 0)
                 continue;
 
-            // (Each segment turned to run away from the points, its grade with it.)
-            List<(TrackSegment Segment, bool Turned, Trackbed.Piece Piece)> Route(TrackNode points, List<TrackSegment> segments)
+            List<Lying> Route(TrackNode points, List<TrackSegment> segments)
             {
-                var route = new List<(TrackSegment, bool, Trackbed.Piece)>();
+                var route = new List<Lying>();
                 var at = points;
                 foreach (var segment in segments)
                 {
-                    var piece = PieceOf(segment);
-                    var nearFrom = TrackNetwork.Squared(segment.Part.From, at) <= TrackNetwork.Squared(segment.Part.To, at);
-                    route.Add((segment, !nearFrom, nearFrom ? piece : piece with
-                    {
-                        Part = segment.Part.Reversed(), Profile = piece.Profile with { S0 = piece.Profile.S1, S1 = piece.Profile.S0 },
-                    }));
+                    route.Add(Turned(segment, TrackNetwork.Squared(segment.Part.From, at) > TrackNetwork.Squared(segment.Part.To, at)));
                     at = TrackNetwork.Other(segment, at);
                 }
 
                 return route;
             }
 
-            // (A crossover's ends laid together where its tracks are close enough that each's ties and bed would reach the other's: each
-            // to its middle, how far apart its tracks are given.)
-            var routes = ends.Select(end => (end.Points, Normal: Route(end.Points, end.Normal), Reverse: Route(end.Points, end.Reverse), end.Hand)).ToList();
-            var (beside, half) = (0.0, 0.0);
-            if (junction.Kind == JunctionKind.Crossover && routes.Count == 2)
-            {
-                var (a, b) = (routes[0].Points, routes[1].Points);
-                var d = routes[0].Normal[0].Piece.Part.DirectionAt(0.0);
-                var (along, across) = ((b.X - a.X) * d.X + (b.Z - a.Z) * d.Z, Math.Abs((b.X - a.X) * -d.Z + (b.Z - a.Z) * d.X));
-                if (across <= 4.0 * TrackMesh.Shoulder)
-                    (beside, half) = (across, along * 0.5);
-            }
-
-            // (First each end's reverse route's following of its straight's height, on the segments as they lie (a crossover's track
-            // gets one from each end); then each end built, its reverse route following every one there.)
-            var built = new List<(TurnoutPlan Plain, TurnoutZone Zone)>();
-            foreach (var (points, normalRoute, reverseRoute, endHand) in routes)
-            {
-                var way = normalRoute[0].Piece.Part.DirectionAt(0.0);
-                (SegmentProfile, double)[] straight = [.. normalRoute.Select(r => (r.Piece.Profile, r.Piece.Part.Length))];
-                var plain = new TurnoutPlan(junction.Number, endHand == Hand.Right ? 1 : -1, junction.Stand, junction.Controlled,
-                    [.. normalRoute.Select(r => r.Piece)], [.. reverseRoute.Select(r => r.Piece)], beside, half);
-                var zone = TurnoutMesh.Zone(plain);
-                var legLength = reverseRoute.Sum(r => r.Piece.Part.Length);
-                var own = Math.Max(zone.BallastReverse + 1.0, Math.Min(zone.BallastReverse + 20.0, legLength));
-                built.Add((plain, zone));
-                var reach = 0.0;
-                foreach (var (segment, turned, piece) in reverseRoute)
-                {
-                    Cover(segment).Follows.Add(new Trackbed.TurnoutFollow((points.X, points.Z), way, straight, reach, piece.Part.Length,
-                        turned, zone.BallastReverse, own));
-                    reach += piece.Part.Length;
-                }
-            }
-
-            for (var k = 0; k < routes.Count; k++)
-            {
-                var (_, normalRoute, reverseRoute, _) = routes[k];
-                var (plain, zone) = built[k];
-                var hand = plain.Hand;
-
-                // (Its reverse route's pieces as they run from its points, following every straight their segments do.)
-                var reversePieces = reverseRoute.Select(r => r.Piece with
-                {
-                    Follows = [.. Cover(r.Segment).Follows.Select(f => r.Turned ? f with { Turned = !f.Turned } : f)],
-                }).ToList();
-                var plan = plain with { Reverse = reversePieces };
-                turnouts.Add((junction.Tile, plan, new SwitchPlan(junction.Id, k, plan)));
-
-                // (Over the turnout's stretch of each route: its plain ties and inner rail left out, and its ballast as far as the
-                // turnout's bed reaches; a crossover end's ties and bed on to its middle.)
-                void Clip(List<(TrackSegment Segment, bool Turned, Trackbed.Piece Piece)> route, double reach, double ties, double bed, float inner)
-                {
-                    var start = 0.0;
-                    foreach (var (segment, turned, piece) in route)
-                    {
-                        var length = piece.Part.Length;
-                        double Share(double d) => Math.Clamp((d - start) / length, 0.0, 1.0);
-                        (double, double) Lying(double from, double to) => turned ? (1.0 - to, 1.0 - from) : (from, to);
-                        var cover = Cover(segment);
-                        var (a, b, t, c) = (Share(0.0), Share(reach), Share(ties), Share(bed));
-                        if (b > a)
-                        {
-                            var (from, to) = Lying(a, b);
-                            cover.Clips.Add(new Trackbed.Clip(from, to, turned ? -inner : inner));
-                        }
-
-                        if (t > b)
-                        {
-                            var (from, to) = Lying(a, t);
-                            cover.Clips.Add(new Trackbed.Clip(from, to));
-                        }
-
-                        if (c > a)
-                            cover.Ballast.Add(Lying(a, c));
-                        start += length;
-                    }
-                }
-
-                var reverseHalf = half > 0.0 ? TurnoutMesh.ReverseAlong(plain, half) : 0.0;
-                Clip(normalRoute, zone.Normal, half, Math.Max(zone.BallastNormal, half), hand);
-                Clip(reverseRoute, zone.Reverse, reverseHalf, Math.Max(zone.BallastReverse, reverseHalf), -hand);
-            }
+            turnouts.Add((junction, [.. ends.Select(end => new GatheredEnd((end.Points.X, end.Points.Z), Route(end.Points, end.Normal), Route(end.Points, end.Reverse), end.Hand))]));
         }
 
-        var diamonds = Diamonds(Cover, near);
-        var clipped = covered.ToDictionary(c => c.Key, c => c.Value.Over(PieceOf(c.Value.Segment)));
-        return (turnouts, diamonds, clipped);
+        var diamonds = junctions.Where(j => j.Kind == JunctionKind.Diamond && j.Crossing.Length == 2 && j.Crossing.All(Track.Segments.ContainsKey)).ToList();
+        return new JunctionsGathered(turnouts, GatherDiamonds(diamonds, Turned), pieces);
     }
 
-    /// How far along each of its tracks either side of where it crosses a diamond's own track can reach (its rails and timbers, and its
-    /// level easing back to the tracks' own grades).
-    private const double DiamondReach = DiamondMesh.LevelEase + 30.0;
-
-    /// The diamond groups: diamonds whose tracks share track close by, built as one (one track over another, several side by side over
-    /// one); each group's tracks as routes through it, each kept to the group's level (its tracks' mean height where they cross), and
-    /// what it lays over each segment marked on it. Those in the tiles given.
-    private List<(Tile Tile, DiamondPlan Plan)> Diamonds(Func<TrackSegment, Covered> cover, HashSet<Tile> near)
+    /// The diamond groups of some diamonds (GatherJunctions).
+    private List<GatheredDiamonds> GatherDiamonds(List<TrackJunction> diamonds, Func<TrackSegment, bool, Lying> turned)
     {
-        var diamonds = Track.Junctions.Values.Where(j => near.Contains(j.Tile) && j.Kind == JunctionKind.Diamond && j.Crossing.Length == 2 &&
-            j.Crossing.All(Track.Segments.ContainsKey)).ToList();
         if (diamonds.Count == 0)
             return [];
 
@@ -261,7 +185,7 @@ public sealed partial class RouteWorld
                     root[Root(i)] = Root(k);
             }
 
-        var plans = new List<(Tile, DiamondPlan)>();
+        var groups = new List<GatheredDiamonds>();
         foreach (var group in Enumerable.Range(0, diamonds.Count).GroupBy(Root).Select(g => g.ToList()))
         {
             // (Its tracks: the crossing tracks sharing segments merged, each laid out end to end, each segment turned to run on.)
@@ -279,55 +203,177 @@ public sealed partial class RouteWorld
                 sets.Add(set);
             }
 
-            var tracks = new List<List<(TrackSegment Segment, bool Turned, double Start)>>();
+            var tracks = new List<List<(Lying, double, TrackPart)>>();
             foreach (var set in sets)
             {
                 // (From the segment at one end (a node it shares with no other in the set), on from node to node.)
                 bool Shared(TrackNode node, TrackSegment segment) => node.Segments.Exists(s => s != segment && set.Contains(s));
                 var first = set.FirstOrDefault(s => !Shared(s.From, s) || !Shared(s.To, s)) ?? set.First();
                 var at = Shared(first.From, first) ? first.To : first.From;
-                var route = new List<(TrackSegment, bool, double)>();
+                var route = new List<TrackSegment>();
+                var track = new List<(Lying, double, TrackPart)>();
                 var (segment, start) = (first, 0.0);
                 while (segment is not null && route.Count < set.Count)
                 {
-                    route.Add((segment, segment.From != at, start));
+                    route.Add(segment);
+                    track.Add((turned(segment, segment.From != at), start, segment.Part));
                     start += segment.Part.Length;
                     at = TrackNetwork.Other(segment, at);
                     var current = segment;
-                    segment = at.Segments.FirstOrDefault(s => s != current && set.Contains(s) && !route.Exists(r => r.Item1 == s));
+                    segment = at.Segments.FirstOrDefault(s => s != current && set.Contains(s) && !route.Contains(s));
                 }
 
-                tracks.Add(route);
+                tracks.Add(track);
             }
 
-            Trackbed.Piece Lying(TrackSegment segment, bool turned)
+            groups.Add(new GatheredDiamonds([.. group.Select(i => diamonds[i])], tracks));
+        }
+
+        return groups;
+    }
+
+    /// The junctions' own track, worked out from what was gathered (GatherJunctions; anywhere, touching nothing else): the turnouts (a
+    /// turnout, a wye, each end of a crossover) and the diamond groups, each as the tile it's built in and what to build; and, for the
+    /// segments their own track lies over, the pieces with it clipped (from each that covers it: its stretch, its inner rail, its ballast
+    /// let down, a turnout's reverse route at its straight's height, a diamond's level). A junction's track reaches far less than a tile,
+    /// so what's worked out for a tile is whole when the junctions a tile out round it are gathered; for a junction itself, when those a
+    /// tile out round it are.
+    private static (List<(Tile Tile, TurnoutPlan Plan, SwitchPlan Switch)> Turnouts, List<(Tile Tile, DiamondPlan Plan)> Diamonds, Dictionary<int, Trackbed.Piece> Clipped)
+        JunctionTrack(JunctionsGathered gathered)
+    {
+        var turnouts = new List<(Tile, TurnoutPlan, SwitchPlan)>();
+        var covered = new Dictionary<int, Covered>();
+        Covered Cover(int segment) => covered.TryGetValue(segment, out var c) ? c : covered[segment] = new Covered(gathered.Pieces[segment]);
+
+        foreach (var (junction, routes) in gathered.Turnouts)
+        {
+            // (A crossover's ends laid together where its tracks are close enough that each's ties and bed would reach the other's: each
+            // to its middle, how far apart its tracks are given.)
+            var (beside, half) = (0.0, 0.0);
+            if (junction.Kind == JunctionKind.Crossover && routes.Count == 2)
             {
-                var piece = PieceOf(segment);
-                return turned ? piece with { Part = segment.Part.Reversed(), Profile = piece.Profile with { S0 = piece.Profile.S1, S1 = piece.Profile.S0 } } : piece;
+                var (a, b) = (routes[0].Points, routes[1].Points);
+                var d = routes[0].Normal[0].Piece.Part.DirectionAt(0.0);
+                var (along, across) = ((b.X - a.X) * d.X + (b.Z - a.Z) * d.Z, Math.Abs((b.X - a.X) * -d.Z + (b.Z - a.Z) * d.X));
+                if (across <= 4.0 * TrackMesh.Shoulder)
+                    (beside, half) = (across, along * 0.5);
             }
 
+            // (First each end's reverse route's following of its straight's height, on the segments as they lie (a crossover's track
+            // gets one from each end); then each end built, its reverse route following every one there.)
+            var built = new List<(TurnoutPlan Plain, TurnoutZone Zone)>();
+            foreach (var (points, normalRoute, reverseRoute, endHand) in routes)
+            {
+                var way = normalRoute[0].Piece.Part.DirectionAt(0.0);
+                (SegmentProfile, double)[] straight = [.. normalRoute.Select(r => (r.Piece.Profile, r.Piece.Part.Length))];
+                var plain = new TurnoutPlan(junction.Number, endHand == Hand.Right ? 1 : -1, junction.Stand, junction.Controlled,
+                    [.. normalRoute.Select(r => r.Piece)], [.. reverseRoute.Select(r => r.Piece)], beside, half);
+                var zone = TurnoutMesh.Zone(plain);
+                var legLength = reverseRoute.Sum(r => r.Piece.Part.Length);
+                var own = Math.Max(zone.BallastReverse + 1.0, Math.Min(zone.BallastReverse + 20.0, legLength));
+                built.Add((plain, zone));
+                var reach = 0.0;
+                foreach (var (segment, turned, piece) in reverseRoute)
+                {
+                    Cover(segment).Follows.Add(new Trackbed.TurnoutFollow(points, way, straight, reach, piece.Part.Length,
+                        turned, zone.BallastReverse, own));
+                    reach += piece.Part.Length;
+                }
+            }
+
+            for (var k = 0; k < routes.Count; k++)
+            {
+                var (_, normalRoute, reverseRoute, _) = routes[k];
+                var (plain, zone) = built[k];
+                var hand = plain.Hand;
+
+                // (Its reverse route's pieces as they run from its points, following every straight their segments do.)
+                var reversePieces = reverseRoute.Select(r => r.Piece with
+                {
+                    Follows = [.. Cover(r.Segment).Follows.Select(f => r.Turned ? f with { Turned = !f.Turned } : f)],
+                }).ToList();
+                var plan = plain with { Reverse = reversePieces };
+                turnouts.Add((junction.Tile, plan, new SwitchPlan(junction.Id, k, plan)));
+
+                // (Over the turnout's stretch of each route: its plain ties and inner rail left out, and its ballast as far as the
+                // turnout's bed reaches; a crossover end's ties and bed on to its middle.)
+                void Clip(List<Lying> route, double reach, double ties, double bed, float inner)
+                {
+                    var start = 0.0;
+                    foreach (var (segment, turned, piece) in route)
+                    {
+                        var length = piece.Part.Length;
+                        double Share(double d) => Math.Clamp((d - start) / length, 0.0, 1.0);
+                        (double, double) Lying(double from, double to) => turned ? (1.0 - to, 1.0 - from) : (from, to);
+                        var cover = Cover(segment);
+                        var (a, b, t, c) = (Share(0.0), Share(reach), Share(ties), Share(bed));
+                        if (b > a)
+                        {
+                            var (from, to) = Lying(a, b);
+                            cover.Clips.Add(new Trackbed.Clip(from, to, turned ? -inner : inner));
+                        }
+
+                        if (t > b)
+                        {
+                            var (from, to) = Lying(a, t);
+                            cover.Clips.Add(new Trackbed.Clip(from, to));
+                        }
+
+                        if (c > a)
+                            cover.Ballast.Add(Lying(a, c));
+                        start += length;
+                    }
+                }
+
+                var reverseHalf = half > 0.0 ? TurnoutMesh.ReverseAlong(plain, half) : 0.0;
+                Clip(normalRoute, zone.Normal, half, Math.Max(zone.BallastNormal, half), hand);
+                Clip(reverseRoute, zone.Reverse, reverseHalf, Math.Max(zone.BallastReverse, reverseHalf), -hand);
+            }
+        }
+
+        var diamonds = Diamonds(gathered.Diamonds, Cover);
+        var clipped = covered.ToDictionary(c => c.Key, c => c.Value.Over());
+        return (turnouts, diamonds, clipped);
+    }
+
+    /// How far along each of its tracks either side of where it crosses a diamond's own track can reach (its rails and timbers, and its
+    /// level easing back to the tracks' own grades).
+    private const double DiamondReach = DiamondMesh.LevelEase + 30.0;
+
+    /// Each diamond group built as one (JunctionTrack): its tracks each kept to the group's level (its tracks' mean height where they
+    /// cross), and what it lays over each segment marked on it.
+    private static List<(Tile Tile, DiamondPlan Plan)> Diamonds(List<GatheredDiamonds> groups, Func<int, Covered> cover)
+    {
+        var plans = new List<(Tile, DiamondPlan)>();
+        foreach (var (diamonds, tracks) in groups)
+        {
             // (Where each crosses: which tracks, and how far along each.)
-            int TrackOf(int id) => tracks.FindIndex(t => t.Exists(r => r.Segment.Id == id));
+            int TrackOf(int id) => tracks.FindIndex(t => t.Exists(r => r.Lying.Segment == id));
             double AlongTrack(int track, int id, (double X, double Z) at)
             {
-                var (segment, turned, start) = tracks[track].First(r => r.Segment.Id == id);
-                var share = segment.Part.ShareOf(at);
-                return start + (turned ? 1.0 - share : share) * segment.Part.Length;
+                var (lying, start, part) = tracks[track].First(r => r.Lying.Segment == id);
+                var share = part.ShareOf(at);
+                return start + (lying.Turned ? 1.0 - share : share) * part.Length;
             }
 
-            var located = group.Select(i => diamonds[i]).Select(d => (A: TrackOf(d.Crossing[0]), B: TrackOf(d.Crossing[1]), d))
+            var located = diamonds.Select(d => (A: TrackOf(d.Crossing[0]), B: TrackOf(d.Crossing[1]), d))
                 .Where(c => c.A >= 0 && c.B >= 0 && c.A != c.B)
                 .Select(c => (c.A, c.B, SA: AlongTrack(c.A, c.d.Crossing[0], c.d.At), SB: AlongTrack(c.B, c.d.Crossing[1], c.d.At))).ToList();
             if (located.Count == 0)
                 continue;
 
             // (The level: the tracks' mean height where they cross, as each is graded.)
-            var own = tracks.Select(t => t.Select(r => Lying(r.Segment, r.Turned)).ToList()).ToList();
+            var own = tracks.Select(t => t.Select(r => r.Lying.Piece).ToList()).ToList();
             double HeightOn(int track, double s)
             {
-                foreach (var (r, piece) in tracks[track].Zip(own[track]))
-                    if (s <= r.Start + piece.Part.Length || r == tracks[track][^1])
-                        return piece.HeightAt(Math.Clamp((s - r.Start) / Math.Max(piece.Part.Length, 1e-9), 0.0, 1.0));
+                var along = tracks[track];
+                for (var k = 0; k < along.Count; k++)
+                {
+                    var piece = own[track][k];
+                    if (s <= along[k].Start + piece.Part.Length || k == along.Count - 1)
+                        return piece.HeightAt(Math.Clamp((s - along[k].Start) / Math.Max(piece.Part.Length, 1e-9), 0.0, 1.0));
+                }
+
                 return 0.0;
             }
 
@@ -339,8 +385,9 @@ public sealed partial class RouteWorld
             for (var t = 0; t < tracks.Count; t++)
             {
                 var pieces = new List<Trackbed.Piece>();
-                foreach (var ((segment, turned, start), piece) in tracks[t].Zip(own[t]))
+                foreach (var ((segment, turned, _), start, _) in tracks[t])
                 {
+                    var piece = own[t][pieces.Count];
                     var length = piece.Part.Length;
                     var covering = cover(segment);
                     (double, double) Share(double from, double to)
@@ -365,14 +412,20 @@ public sealed partial class RouteWorld
                 lying.Add(pieces);
             }
 
-            plans.Add((diamonds[group[0]].Tile, new DiamondPlan(lying, located)));
+            plans.Add((diamonds[0].Tile, new DiamondPlan(lying, located)));
         }
 
         return plans;
     }
 
-    /// Once a frame: a batch built taken in; tiles of track read and not built yet marked, those let go dropped; and, with none being
-    /// built, the tiles due started (their segments copied now, built in the background).
+    /// A batch of tiles' track built: each tile's, and its junctions' turnout ends (by the tile each's in), with the tiles round those
+    /// built whose turnouts' points and stands are replaced by them.
+    private sealed record BuiltBatch(List<(Tile Tile, BuiltTrack Built)> Tiles, List<(Tile Tile, SwitchPlan Switch)> Switches, HashSet<Tile> Redone);
+
+    /// Once a frame: a batch built taken in (its tiles' track, and the turnouts' moving parts round them); tiles of track read and not
+    /// built yet marked, those let go dropped; and, with none being built, the tiles due started: what their track and its junctions are
+    /// built from read from the network now (GatherJunctions, each segment's piece), the junctions' own track worked out and the tiles
+    /// built in the background.
     private void UpdateTrackMeshes(TerrainSource source)
     {
         if (Renderer is not { } renderer)
@@ -382,14 +435,33 @@ public sealed partial class RouteWorld
             using var timed = MainSteps.TrackMeshesTakingIn.Begin();
             _meshWork = null;
             if (work.IsCompletedSuccessfully)
-                foreach (var (tile, built) in work.Result)
+            {
+                var (tiles, switches, redone) = work.Result;
+                foreach (var (tile, built) in tiles)
                     renderer.Track.Set(tile, built);
+                // (The turnouts' points and stands round the tiles built replaced; those of junctions taken away let go.)
+                foreach (var key in _switchPlans.Keys.Where(k => !Track.Junctions.TryGetValue(k.Junction, out var j) || redone.Contains(j.Tile)).ToList())
+                    _switchPlans.Remove(key);
+                foreach (var (tile, plan) in switches)
+                    if (redone.Contains(tile))
+                        _switchPlans[(plan.Junction, plan.End)] = plan;
+                renderer.Switches.Set(_switchPlans.Values, SetOf);
+            }
             else
                 RailWerkz.Core.Logging.Log.Warn($"Track meshes: {work.Exception?.GetBaseException()}");
         }
 
+        using (MainSteps.ObjectsTakingIn.Begin())
+        {
+            renderer.Objects.TakeIn();
+            renderer.Signage.TakeIn();
+            renderer.Buildings.TakeIn();
+            renderer.Signals.TakeIn();
+        }
+
         // (The lights, poles, signs and buildings drawn as the network has them, whenever its objects have changed; the signals and
-        // bridges' kit whenever its track, its grading or its objects have: each tile only where what's in it has.)
+        // bridges' kit whenever its track, its grading or its objects have: each tile only where what's in it has. Each tile's read now,
+        // and built in the background.)
         using (MainSteps.Objects.Begin())
         {
             if (_objectsShown != Track.ObjectsVersion)
@@ -433,18 +505,12 @@ public sealed partial class RouteWorld
 
         if (_meshWork is not null || _meshDue.Count == 0)
             return;
-        // (The junctions two tiles round those due worked out: whole for the segments a tile round them, and for the junctions a tile
-        // round them, whose points and stands are replaced; those of junctions taken away let go.)
-        var junctions = MainSteps.Junctions.Begin();
-        var (turnouts, diamonds, clipped) = JunctionTrack(Round(_meshDue, 2));
-        var redone = Round(_meshDue, 1);
-        foreach (var key in _switchPlans.Keys.Where(k => !Track.Junctions.TryGetValue(k.Junction, out var j) || redone.Contains(j.Tile)).ToList())
-            _switchPlans.Remove(key);
-        foreach (var (tile, _, plan) in turnouts)
-            if (redone.Contains(tile))
-                _switchPlans[(plan.Junction, plan.End)] = plan;
-        renderer.Switches.Set(_switchPlans.Values, SetOf);
-        junctions.Dispose();
+        // (The junctions two tiles round those due gathered: whole for the segments a tile round them, and for the junctions a tile round
+        // them, whose points and stands are replaced.)
+        JunctionsGathered gathered;
+        HashSet<Tile> redoing;
+        using (MainSteps.Junctions.Begin())
+            (gathered, redoing) = (GatherJunctions(Round(_meshDue, 2)), Round(_meshDue, 1));
         // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it; those found
         // before their ground was in, again once more of it is.)
         if (_bridgesGround != source.GroundVersion)
@@ -459,15 +525,16 @@ public sealed partial class RouteWorld
                 renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute());
         using var copying = MainSteps.TrackMeshesGettingReady.Begin();
         var batch = _meshDue.Select(tile => (Tile: tile,
-            Pieces: segments.TryGetValue(tile, out var set) ? set.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : PieceOf(s)).ToList() : [],
-            Turnouts: turnouts.Where(t => t.Tile == tile).Select(t => t.Plan).ToList(),
-            Diamonds: diamonds.Where(d => d.Tile == tile).Select(d => d.Plan).ToList())).ToList();
+            Pieces: segments.TryGetValue(tile, out var set) ? set.Select(s => (s.Id, Piece: gathered.Pieces.TryGetValue(s.Id, out var p) ? p : PieceOf(s))).ToList() : [])).ToList();
         _meshDue.Clear();
         _meshWork = Task.Run(() =>
         {
             using var working = Workers.Pool("Track meshes").Begin();
+            var (turnouts, diamonds, clipped) = JunctionTrack(gathered);
             var ballast = TrackTextures.SeedOf("Ballast", DefaultBallast);
-            return batch.Select(t => (t.Tile, TrackMesh.Build(t.Tile, t.Pieces, t.Turnouts, t.Diamonds, ballast))).ToList();
+            var tiles = batch.Select(t => (t.Tile, TrackMesh.Build(t.Tile, [.. t.Pieces.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : s.Piece)],
+                [.. turnouts.Where(x => x.Tile == t.Tile).Select(x => x.Plan)], [.. diamonds.Where(d => d.Tile == t.Tile).Select(d => d.Plan)], ballast))).ToList();
+            return new BuiltBatch(tiles, [.. turnouts.Select(x => (x.Tile, x.Switch))], redoing);
         });
     }
 }

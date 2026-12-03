@@ -12,7 +12,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 {
     /// A step's length, seconds; how many a frame may catch up at most (so a long hitch doesn't make the next frame longer still).
     public const double Step = 1.0 / 120.0;
-    private const int MostSteps = 16;
+    public const int MostSteps = 16;
 
     /// How often the host sends its snapshot, seconds.
     public const double SnapshotEvery = 1.0 / 20.0;
@@ -36,6 +36,28 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
     private double _owed;
     private int _nextId = 1;
+
+    /// How many steps it's run (the host's stamped on its snapshots: a joined player's copy runs each on to its own, HostClock).
+    public int Tick { get; private set; }
+
+    /// A route opened for a game: its world (drawn, or the dedicated server's: not), and its trains on it (a joined player's following
+    /// the host's).
+    public static (RouteWorld World, Simulation Simulation) Open(string route, bool remote, bool drawn = true)
+    {
+        TileFiles.Use(route);
+        var world = new RouteWorld(TileFiles.RouteFolder, editing: false);
+        var simulation = new Simulation(world.Track, remote);
+        simulation.Ground = (x, z) =>
+        {
+            if (world.Terrain is not { } terrain)
+                return double.NegativeInfinity;
+            var (wx, wz) = terrain.Source.FromRoute((x, z));
+            return terrain.Source.HeightAt(wx, wz);
+        };
+        world.SetOf = simulation.Railway.SetOf;
+        world.Open(drawn);
+        return (world, simulation);
+    }
 
     /// The train a player's driving: the one they put on last.
     public Train? TrainOf(int player) => Trains.LastOrDefault(t => t.Owner == player);
@@ -102,6 +124,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             case PlaceCommand p:
                 if (!Railway.Network.Segments.TryGetValue(p.Segment, out var segment))
                     return "That track isn't read in";
+                if (p.Cars.Count > Train.MostCars)
+                    return $"A train can have {Train.MostCars} cars at most";
                 var cars = p.Cars.Select(c => c.Make()).OfType<TrainCar>().ToList();
                 if (cars.Count == 0)
                     return "No such vehicles";
@@ -181,13 +205,20 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     public double Alpha => Math.Clamp(_owed / Step, 0.0, 1.0);
 
     /// Runs on for as many whole steps as the time passed owes it, each train's DP radio before it (following a host, no radio, and its
-    /// grade crossings as it has them).
+    /// grade crossings as it has them). Past MostSteps in one go, a long frame's time is let go of, so a hitch doesn't make the next
+    /// frame longer still; a joined player's copy still counts those steps (its step kept to the time that's passed, as HostClock reads
+    /// it), its trains left where they were till the next snapshot puts them right.
     public void Advance(double seconds)
     {
-        _owed = Math.Min(_owed + seconds, Step * MostSteps);
-        while (_owed >= Step)
+        _owed += seconds;
+        var steps = (int)(_owed / Step);
+        _owed -= steps * Step;
+        var run = Math.Min(steps, MostSteps);
+        if (Remote)
+            Tick += steps - run;
+        for (var s = 0; s < run; s++)
         {
-            _owed -= Step;
+            Tick++;
             foreach (var train in Trains)
             {
                 if (!Remote)

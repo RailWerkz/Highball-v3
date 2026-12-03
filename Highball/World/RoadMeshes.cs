@@ -18,7 +18,9 @@ namespace Highball.World;
 /// line; its edges skirted; the arms' edge lines carried round the corners, and a stop line across the lanes coming in on each arm but
 /// those of the road running through (the straightest pair, the bigger road's), an arm signed with a stop sign of itself (SignedStops)
 /// only while its sign stands (StopSigned: taken away, its line goes with it). The ground under its corners shaped too (JunctionBeds).
-/// A tile's pieces, and the junctions whose nodes are in it, one mesh, built again when they change.
+/// A tile's pieces, and the junctions whose nodes are in it, one mesh, built again when they change: what's to be built worked out on
+/// the main thread (everything that reads the network: each piece's shape, the junctions, which arms are stop-lined), its geometry built
+/// off it (Set), and the meshes made once it's done (TakeIn); the old mesh drawn till then.
 public sealed class RoadMeshes : IDisposable
 {
     /// How far from the camera they're drawn (metres).
@@ -36,6 +38,32 @@ public sealed class RoadMeshes : IDisposable
     private const double LeastSetback = 0.5, MostSetback = 0.45, KerbStep = 1.0, Straight = 0.05, StopIn = 1.0;
 
     private readonly Dictionary<Tile, (Mesh? Mesh, int Signature)> _tiles = [];
+
+    /// The tiles being built off the main thread (their signatures, and their geometry), one batch at a time.
+    private Task<List<(Tile Tile, int Signature, TrackVertex[] Vertices, uint[] Indices)>>? _work;
+
+    /// Whether a batch is being built (Set waits till it's taken in).
+    public bool Building => _work is not null;
+
+    /// The batch built taken in once it's done: each tile's mesh made (copied to the GPU at the next frame's start), its old one let go.
+    public void TakeIn()
+    {
+        if (_work is not { IsCompleted: true } work)
+            return;
+        _work = null;
+        if (!work.IsCompletedSuccessfully)
+        {
+            RailWerkz.Core.Logging.Log.Warn($"Road meshes: {work.Exception?.GetBaseException()}");
+            return;
+        }
+
+        foreach (var (tile, signature, vertices, indices) in work.Result)
+        {
+            if (_tiles.TryGetValue(tile, out var was))
+                was.Mesh?.Dispose();
+            _tiles[tile] = (indices.Length == 0 ? null : Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, indices, later: true), signature);
+        }
+    }
 
     /// A crossing's road's end a road's node is on: the way across it (the crossing's left), and the crossing's road's height there at its
     /// middle.
@@ -151,7 +179,7 @@ public sealed class RoadMeshes : IDisposable
 
     /// The roads to draw: each tile of the pieces given, and of the junctions among them (by their nodes' tiles), whose pieces (their
     /// ids, looks, nodes' heights, and how their ends are cut or set back) or junctions (their arms, and which have their stop lines)
-    /// have changed built again, and those with none let go. crossingEnd: the crossing's road's end a node's on, or null where there's
+    /// have changed built again (off the main thread, one batch at a time: not while Building), and those with none let go. crossingEnd: the crossing's road's end a node's on, or null where there's
     /// none; signed: whether a stop sign stands by an arm. only: just those tiles looked at (the rest as they are), their junctions and
     /// mouths from the pieces in them and the tiles round them (a piece's ends lie in its tile or the next).
     public void Set(IReadOnlyDictionary<Tile, HashSet<RoadSegment>> byTile, IReadOnlyDictionary<Tile, HashSet<RoadArea>> areasByTile,
@@ -181,6 +209,8 @@ public sealed class RoadMeshes : IDisposable
             _tiles.Remove(tile);
         }
 
+        var batch = new List<(Tile Tile, int Signature, List<(Shape Shape, double From, double To)> Pieces, List<(Junction, bool[])> Pads, List<RoadArea> Areas,
+            List<Mouth> Joins)>();
         foreach (var tile in wanted)
         {
             var segments = byTile.TryGetValue(tile, out var filed) ? filed : new HashSet<RoadSegment>();
@@ -200,9 +230,19 @@ public sealed class RoadMeshes : IDisposable
                 m.Shape.Segment.Look, m.Area.Look));
             if (_tiles.TryGetValue(tile, out var was) && was.Signature == signature)
                 continue;
-            was.Mesh?.Dispose();
-            _tiles[tile] = (Build(tile, segments, here, junctions, mouths, lots, joins, crossingEnd, signed), signature);
+            var pieces = segments.Select(s => new Shape(s, crossingEnd)).Select(shape => (Shape: shape,
+                From: SetbackOf(junctions, mouths, shape.Segment, RoadNetwork.EndsOf(shape.Segment).First),
+                To: shape.Length - SetbackOf(junctions, mouths, shape.Segment, RoadNetwork.EndsOf(shape.Segment).Last))).ToList();
+            var lined = here.Select(j => (j, Enumerable.Range(0, j.Arms.Length).Select(k => StopLined(j, k, signed)).ToArray())).ToList();
+            batch.Add((tile, signature, pieces, lined, lots, joins));
         }
+
+        if (batch.Count > 0)
+            _work = Task.Run(() =>
+            {
+                using var working = Workers.Pool("Road meshes").Begin();
+                return batch.Select(t => Build(t.Tile, t.Signature, t.Pieces, t.Pads, t.Areas, t.Joins)).ToList();
+            });
     }
 
     /// The way across a piece's end at one of its nodes, as it's cut (its left, as the piece's part runs, to go so far out from its
@@ -531,8 +571,8 @@ public sealed class RoadMeshes : IDisposable
 
     /// A junction's pad: its surface (the biggest arm's), a fan from its middle round its ring; its kerbs' skirts sloping out and down;
     /// and (but where the biggest arm's dirt) its paint: each corner's edge line where both its arms have them, round the kerb's curve
-    /// (or straight across), and each stopping arm's stop line (StopLined).
-    private static void Pad(MeshBuilder b, Junction junction, StopSigned signed)
+    /// (or straight across), and each stopping arm's stop line (lined: which arms have theirs, StopLined).
+    private static void Pad(MeshBuilder b, Junction junction, bool[] lined)
     {
         var node = junction.Node;
         var major = junction.Arms.MinBy(a => (int)a.Shape.Segment.Type)!.Shape.Segment;
@@ -590,7 +630,7 @@ public sealed class RoadMeshes : IDisposable
         // (The traffic coming in on an arm keeps to its right: the arm's left, as its way out of the node runs.)
         for (var k = 0; k < junction.Arms.Length; k++)
         {
-            if (!StopLined(junction, k, signed))
+            if (!lined[k])
                 continue;
             var arm = junction.Arms[k];
             var s = arm.Setback + StopIn + CrossingMeshes.StopWidth * 0.5;
@@ -826,17 +866,16 @@ public sealed class RoadMeshes : IDisposable
 
     // --- Building. ---
 
-    /// A tile's pieces and junctions built (metres from its corner): each piece from where a junction at either end has it start.
-    private static Mesh? Build(Tile tile, IEnumerable<RoadSegment> segments, List<Junction> pads, Dictionary<RoadNode, Junction> junctions,
-        Dictionary<RoadNode, Mouth> mouths, List<RoadArea> areas, List<Mouth> joins, Func<RoadNode, CrossingEnd?> crossingEnd, StopSigned signed)
+    /// A tile's pieces and junctions built (metres from its corner), off the main thread from what Set worked out: each piece from where
+    /// a junction or a surface at either end has it start to where one at the other has it end.
+    private static (Tile Tile, int Signature, TrackVertex[] Vertices, uint[] Indices) Build(Tile tile, int signature,
+        List<(Shape Shape, double From, double To)> pieces, List<(Junction Junction, bool[] Lined)> pads, List<RoadArea> areas, List<Mouth> joins)
     {
         var b = new MeshBuilder((tile.I * Tiles.Size, -tile.J * Tiles.Size));
-        foreach (var segment in segments)
+        foreach (var (shape, from, to) in pieces)
         {
-            var shape = new Shape(segment, crossingEnd);
+            var segment = shape.Segment;
             var section = shape.Section;
-            var (first, last) = RoadNetwork.EndsOf(segment);
-            var (from, to) = (SetbackOf(junctions, mouths, segment, first), shape.Length - SetbackOf(junctions, mouths, segment, last));
             if (to - from < 0.25)
                 continue;
             var rows = Math.Max(1, (int)Math.Ceiling((to - from) / RowStep));
@@ -914,13 +953,14 @@ public sealed class RoadMeshes : IDisposable
                     Line(left, true, dashed);
         }
 
-        foreach (var junction in pads)
-            Pad(b, junction, signed);
+        foreach (var (junction, lined) in pads)
+            Pad(b, junction, lined);
         foreach (var area in areas)
             Surface(b, area);
         foreach (var mouth in joins)
             Flare(b, mouth);
-        return b.Build();
+        var (vertices, indices) = b.Arrays();
+        return (tile, signature, vertices, indices);
     }
 
     /// The offset of a tile's corner from the camera, and whether it's near enough (and, as sees says, where it's wanted) to draw.

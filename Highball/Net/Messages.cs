@@ -36,6 +36,18 @@ public sealed class MessageWriter
 
     public MessageWriter Bool(bool value) => U8(value ? (byte)1 : (byte)0);
 
+    public MessageWriter I16(short value)
+    {
+        BinaryPrimitives.WriteInt16LittleEndian(Take(2), value);
+        return this;
+    }
+
+    public MessageWriter U16(ushort value)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(Take(2), value);
+        return this;
+    }
+
     public MessageWriter I32(int value)
     {
         BinaryPrimitives.WriteInt32LittleEndian(Take(4), value);
@@ -84,6 +96,10 @@ public ref struct MessageReader(ReadOnlySpan<byte> data)
     public byte U8() => Take(1) is [var b] ? b : (byte)0;
 
     public bool Bool() => U8() != 0;
+
+    public short I16() => Take(2) is { Length: 2 } s ? BinaryPrimitives.ReadInt16LittleEndian(s) : (short)0;
+
+    public ushort U16() => Take(2) is { Length: 2 } s ? BinaryPrimitives.ReadUInt16LittleEndian(s) : (ushort)0;
 
     public int I32() => Take(4) is { Length: 4 } s ? BinaryPrimitives.ReadInt32LittleEndian(s) : 0;
 

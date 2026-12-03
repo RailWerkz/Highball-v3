@@ -296,6 +296,12 @@ public sealed partial class RouteWorld
     {
         if (Renderer is not { } renderer)
             return;
+        // (The roads built off the main thread taken in; while a batch is building, what's changed waits for it.)
+        using (MainSteps.RoadsTakingIn.Begin())
+            renderer.Roads.TakeIn();
+        if (renderer.Roads.Building)
+            return;
+        using var laying = MainSteps.RoadsLayingOut.Begin();
         var shown = HashCode.Combine(Roads.Version, Track.SignsVersion);
         if (_roadsShown == shown && _roadCrossingsShown == _crossingsChanged)
             return;

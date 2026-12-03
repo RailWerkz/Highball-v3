@@ -169,28 +169,39 @@ public sealed class GroundTextures : IDisposable
         }
 
         var made = BlockCompress.Chain(pixels, imageWidth, imageHeight, kind);
-        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
-        var part = cache + ".part";
-        using (var w = new BinaryWriter(File.Create(part)))
+        // (Kept for next time as best it can be: another game on this machine may be writing it too, so each writes its own part and
+        // the last moved in stays; one that can't be kept is made again next time.)
+        var part = $"{cache}.{Guid.NewGuid():N}.part";
+        try
         {
-            w.Write(CacheVersion);
-            w.Write(length);
-            w.Write(ticks);
-            w.Write(size);
-            w.Write((int)kind);
-            w.Write(made.Levels.Length);
-            foreach (var (offset, width, height) in made.Levels)
+            Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
+            using (var w = new BinaryWriter(File.Create(part)))
             {
-                w.Write(offset);
-                w.Write(width);
-                w.Write(height);
+                w.Write(CacheVersion);
+                w.Write(length);
+                w.Write(ticks);
+                w.Write(size);
+                w.Write((int)kind);
+                w.Write(made.Levels.Length);
+                foreach (var (offset, width, height) in made.Levels)
+                {
+                    w.Write(offset);
+                    w.Write(width);
+                    w.Write(height);
+                }
+
+                w.Write(made.Data.Length);
+                w.Write(made.Data);
             }
 
-            w.Write(made.Data.Length);
-            w.Write(made.Data);
+            File.Move(part, cache, true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"Textures: {cache} not kept ({e.Message})");
+            try { File.Delete(part); } catch (Exception gone) when (gone is IOException or UnauthorizedAccessException) { }
         }
 
-        File.Move(part, cache, true);
         return made;
     }
 

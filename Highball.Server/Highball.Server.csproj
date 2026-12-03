@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <!-- HighballServer: the dedicated server. A console program on the game's own world, simulation and networking, with no window and
+         no Vulkan, so it runs on any PC. It reads the routes and the vehicles' files where ContentPath finds them (the repository's
+         Content, run from a checkout; the Content beside it, installed), so the game's Content isn't copied into its build (MSBuild's
+         own switch for a referenced project's copied files: 12 GB of art the server never reads). -->
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <RootNamespace>Highball.Server</RootNamespace>
+        <AssemblyName>HighballServer</AssemblyName>
+        <_GetChildProjectCopyToOutputDirectoryItems>false</_GetChildProjectCopyToOutputDirectoryItems>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="../Highball/Highball.csproj" />
+    </ItemGroup>
+</Project>

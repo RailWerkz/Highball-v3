@@ -142,9 +142,10 @@ public static class Workers
 
 /// The steps of the main thread's frame timed, each shown under Main in the order they run (a step's parts under it): the track and
 /// roads streamed; the grading's work started and taken in; the trackbed's worked out taken in, the tiles due found, and those due
-/// copied and started; the OpenStreetMap guides baked again; the track meshes' built taken in, the lights, poles, signs, buildings and
-/// signals set, the junctions round those due worked out, their bridges built, and those due copied and started; the crossings laid
-/// out and built; the roads laid out; the editor's tools (an edit made, saved); undoing and redoing (itself, or within the tools'
+/// copied and started; the OpenStreetMap guides baked again; the track meshes' built taken in, the lights', poles', signs', buildings'
+/// and signals' built taken in, those changed read and started, the junctions round those due read, their bridges built, and those due
+/// copied and started; the crossings laid
+/// out and built; the roads' built taken in, and those changed laid out and started; the editor's tools (an edit made, saved); undoing and redoing (itself, or within the tools'
 /// share); the terrain's patches chosen; the world's drawing recorded.
 public static class MainSteps
 {
@@ -152,11 +153,13 @@ public static class MainSteps
         TrackbedTakingIn = Workers.Step("Taking in", Trackbed), TrackbedFindingDue = Workers.Step("Finding due", Trackbed),
         TrackbedGettingReady = Workers.Step("Getting ready", Trackbed),
         Guides = Workers.Step("Guides"), TrackMeshes = Workers.Step("Track meshes"),
-        TrackMeshesTakingIn = Workers.Step("Taking in", TrackMeshes), Objects = Workers.Step("Objects", TrackMeshes),
-        Junctions = Workers.Step("Junctions", TrackMeshes), Bridges = Workers.Step("Bridges", TrackMeshes),
+        TrackMeshesTakingIn = Workers.Step("Taking in", TrackMeshes), ObjectsTakingIn = Workers.Step("Taking in objects", TrackMeshes),
+        Objects = Workers.Step("Reading objects", TrackMeshes), Junctions = Workers.Step("Reading junctions", TrackMeshes),
+        Bridges = Workers.Step("Bridges", TrackMeshes),
         TrackMeshesGettingReady = Workers.Step("Getting ready", TrackMeshes),
         Crossings = Workers.Step("Crossings"), CrossingsLayingOut = Workers.Step("Laying out", Crossings),
         CrossingsBuilding = Workers.Step("Building", Crossings),
-        Roads = Workers.Step("Roads"), Editing = Workers.Step("Editing"),
+        Roads = Workers.Step("Roads"), RoadsTakingIn = Workers.Step("Taking in", Roads), RoadsLayingOut = Workers.Step("Laying out", Roads),
+        Editing = Workers.Step("Editing"),
         UndoRedo = Workers.Step("Undo and redo"), Terrain = Workers.Step("Terrain"), Drawing = Workers.Step("Drawing");
 }

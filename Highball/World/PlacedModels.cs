@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Brutal.VulkanApi;
 using RailWerkz.Core.Logging;
 using RailWerkz.Vulkan;
@@ -6,20 +7,36 @@ namespace Highball.World;
 
 /// Textured models placed on the route (route objects, each by its model's name: looksOf gives its shapes, each with its material, at
 /// the foot of it, facing +z; null where there's none), drawn as they come: a tile's at a time, a mesh for each texture there, each
-/// placed where its object stands, turned to face the way it's set to; built again only where they've changed. Drawn with the models'
+/// placed where its object stands, turned to face the way it's set to; built again only where they've changed, in the background
+/// (BackgroundBuilds: a tile's models drawn as they were until it's done, TakeIn; its textures decoded there too). Drawn with the models'
 /// pipeline (model.frag: both sides, alpha cut at a half) and into the sun's shadows. The road signs' (SignMeshes) and the buildings'
 /// (BuildingMeshes).
 public sealed class PlacedModels(string name, float reach, Func<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?> looksOf) : IDisposable
 {
-    private readonly Dictionary<int, TextureBinding> _textures = [];
+    /// Each look's texture, by its key (read in the background too: a look's decoded there if it has none yet).
+    private readonly ConcurrentDictionary<int, TextureBinding> _textures = [];
     private readonly List<Texture2D> _images = [];
+
+    /// Each tile's meshes drawn, and the models wanted there (those its meshes are being built from, once they differ).
     private readonly Dictionary<Tile, (List<(TextureBinding Texture, Mesh Mesh)> Meshes, List<RouteObject> Placed)> _tiles = [];
+
+    /// A tile's models built in the background: from what (taken in only if they're still what's wanted there, and the looks are those
+    /// they were built from: Generation), each look's key, the look, and its mesh's vertices and indices (metres from the tile's corner).
+    private sealed record Built(Tile Tile, List<RouteObject> Placed, int Generation, List<(int Key, ModelFile.Look Look, TrackVertex[] Vertices, uint[] Indices)> Groups);
+
+    /// The looks with no texture yet, decoded in the background, once each (by its key), until their textures are made.
+    private readonly ConcurrentDictionary<int, Lazy<ModelTextures.Pixels>> _decoded = [];
+
+    private readonly BackgroundBuilds<Built> _builds = new(name);
+
+    /// Counts the times the models' looks were let go (Unload): what was built from those before isn't taken in.
+    private int _generation;
 
     /// Counts the times what's drawn changed (for the shadows' kept layers).
     public int Version { get; private set; }
 
     /// The models to draw in the tiles given (only; every tile, none given), in place of those there before: each tile whose models
-    /// changed built again.
+    /// changed built again (in the background; one left with none let go now).
     public void Set(IEnumerable<RouteObject> placed, IReadOnlySet<Tile>? only = null)
     {
         var byTile = placed.Where(o => only is null || only.Contains(o.Tile)).GroupBy(o => o.Tile).ToDictionary(g => g.Key, g => g.OrderBy(o => o.Id).ToList());
@@ -30,13 +47,31 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
             Version++;
         }
 
+        var due = new List<(Tile Tile, List<RouteObject> Placed)>();
         foreach (var (tile, here) in byTile)
         {
             if (_tiles.TryGetValue(tile, out var was) && was.Placed.SequenceEqual(here))
                 continue;
-            if (was.Placed is not null)
-                Free(was);
-            _tiles[tile] = Build(tile, here);
+            _tiles[tile] = (was.Meshes ?? [], here);
+            due.Add((tile, here));
+        }
+
+        if (due.Count == 0)
+            return;
+        var generation = _generation;
+        _builds.Start(() => [.. due.Select(d => Build(d.Tile, d.Placed, generation))]);
+    }
+
+    /// Once a frame: the tiles built in the background taken in, each in place of what was drawn there (if it's still what's wanted).
+    public void TakeIn()
+    {
+        foreach (var (tile, placed, generation, groups) in _builds.Finished())
+        {
+            if (generation != _generation || !_tiles.TryGetValue(tile, out var now) || !ReferenceEquals(now.Placed, placed))
+                continue;
+            Free(now);
+            _tiles[tile] = ([.. groups.Select(g => (TextureOf(g.Key, g.Look), Mesh.Create<TrackVertex>(g.Vertices, TrackVertex.Layout, g.Indices, later: true)))],
+                placed);
             Version++;
         }
     }
@@ -49,8 +84,9 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
         Set(all);
     }
 
-    /// A tile's models built (metres from its corner): each one's shapes placed at its foot, its +z turned the way it faces.
-    private (List<(TextureBinding, Mesh)>, List<RouteObject>) Build(Tile tile, List<RouteObject> placed)
+    /// A tile's models built (metres from its corner): each one's shapes placed at its foot, its +z turned the way it faces; each look
+    /// with no texture yet decoded. In the background.
+    private Built Build(Tile tile, List<RouteObject> placed, int generation)
     {
         var corner = (X: tile.I * Tiles.Size, Z: -tile.J * Tiles.Size);
         var builders = new Dictionary<int, (List<TrackVertex> Vertices, List<uint> Indices, ModelFile.Look Look)>();
@@ -80,19 +116,19 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
             }
         }
 
-        var meshes = new List<(TextureBinding, Mesh)>();
-        foreach (var (key, (vertices, indices, look)) in builders)
-            if (indices.Count > 0)
-                meshes.Add((TextureOf(key, look), Mesh.Create<TrackVertex>([.. vertices], TrackVertex.Layout, [.. indices], later: true)));
-        return (meshes, placed);
+        var groups = builders.Where(b => b.Value.Indices.Count > 0).ToList();
+        foreach (var (key, (_, _, look)) in groups)
+            if (!_textures.ContainsKey(key))
+                _ = _decoded.GetOrAdd(key, _ => new Lazy<ModelTextures.Pixels>(() => ModelTextures.Decode(look, name))).Value;
+        return new Built(tile, placed, generation, [.. groups.Select(b => (b.Key, b.Value.Look, b.Value.Vertices.ToArray(), b.Value.Indices.ToArray()))]);
     }
 
-    /// A look's texture (ModelTextures), made the first time it's wanted.
+    /// A look's texture (ModelTextures), made the first time it's wanted (from its pixels, if they were decoded in the background).
     private TextureBinding TextureOf(int key, ModelFile.Look look)
     {
         if (_textures.TryGetValue(key, out var known))
             return known;
-        var image = ModelTextures.Make(ModelTextures.Decode(look, name), name);
+        var image = ModelTextures.Make(_decoded.TryRemove(key, out var decoded) ? decoded.Value : ModelTextures.Decode(look, name), name);
         _images.Add(image);
         return _textures[key] = new TextureBinding(image);
     }
@@ -152,6 +188,8 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
             image.Dispose();
         _textures.Clear();
         _images.Clear();
+        _decoded.Clear();
+        _generation++;
         Version++;
     }
 
@@ -166,18 +204,22 @@ public sealed class BuildingMeshes : IDisposable
     /// How far from the camera they're drawn (metres).
     private const float DrawReach = 2500f;
 
-    private readonly Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?> _models = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Lazy<List<(ModelFile.Shape Shape, ModelFile.Look Look)>?>> _models = new(StringComparer.OrdinalIgnoreCase);
     private readonly PlacedModels _placed;
 
     public BuildingMeshes() => _placed = new PlacedModels("buildings", DrawReach, LooksOf);
 
     public int Version => _placed.Version;
 
-    /// A building's shapes and materials, read the first time they're wanted.
-    public List<(ModelFile.Shape Shape, ModelFile.Look Look)>? LooksOf(string name)
+    /// The buildings built in the background taken in (PlacedModels.TakeIn).
+    public void TakeIn() => _placed.TakeIn();
+
+    /// A building's shapes and materials, read the first time they're wanted, once (on the main thread or in the background).
+    public List<(ModelFile.Shape Shape, ModelFile.Look Look)>? LooksOf(string name) =>
+        _models.GetOrAdd(name, n => new Lazy<List<(ModelFile.Shape Shape, ModelFile.Look Look)>?>(() => ReadLooks(n))).Value;
+
+    private static List<(ModelFile.Shape Shape, ModelFile.Look Look)>? ReadLooks(string name)
     {
-        if (_models.TryGetValue(name, out var known))
-            return known;
         List<(ModelFile.Shape, ModelFile.Look)>? looks = null;
         var path = RailWerkz.Core.IO.ContentPath.Get($"Meshes/Buildings/{name}.glb");
         try
@@ -190,7 +232,7 @@ public sealed class BuildingMeshes : IDisposable
             Log.Warn($"Buildings: {name}: {e.Message}");
         }
 
-        return _models[name] = looks;
+        return looks;
     }
 
     /// A building's footprint in its own axes (x across, z its front's way): its least and most x and z; null where it has no model.

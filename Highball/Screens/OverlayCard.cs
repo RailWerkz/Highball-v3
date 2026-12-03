@@ -4,7 +4,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// The card F11 and F12 show their figures on: rows down it, in sections each under a bright heading; a row a dim name on the left
+/// The card F9, F11 and F12 show their figures on: rows down it, in sections each under a bright heading; a row a dim name on the left
 /// and its figure on the right (coloured from green to red by how bad it is, where that's given; a swatch of colour before its name,
 /// where one's given), or a graph across it. As wide as its widest row has been (it never narrows as rows change, so it holds still).
 public static class OverlayCard
@@ -26,13 +26,13 @@ public static class OverlayCard
     public static readonly Rgba[] Swatches =
         [Rgba.Hex(0x5B9BFF), Rgba.Hex(0x3DDC97), Rgba.Hex(0xFFD23F), Rgba.Hex(0xFF8A4C), Rgba.Hex(0xC77DFF), Rgba.Hex(0x4CD3E0)];
 
-    /// Draws the card in a corner of a view so big (right: the top right, else the top left); width: the widest it's been, kept by the
-    /// caller (widened to fit these rows); slid: how far in from its side of the screen it is (Slide: 1 all the way). How far down the
-    /// screen it reaches (none: 0).
-    public static float Draw(ImDrawListPtr draw, IReadOnlyList<Row> rows, float2 size, bool right, ref float width, float slid = 1f)
+    /// Draws the card in a corner of a view so big (right: on the right, else the left; bottom: at the bottom, else the top); width: the
+    /// widest it's been, kept by the caller (widened to fit these rows); slid: how far in from its side of the screen it is (Slide: 1 all
+    /// the way). How far down the screen it reaches (none: 0); at the bottom, how far down its top is (none: the screen's height).
+    public static float Draw(ImDrawListPtr draw, IReadOnlyList<Row> rows, float2 size, bool right, ref float width, float slid = 1f, bool bottom = false)
     {
         if (rows.Count == 0)
-            return 0f;
+            return bottom ? size.Y : 0f;
         var (font, height, line, pad, gap, margin, swatch) = (MonoBold, S(12f), S(15f), S(12f), S(14f), S(16f), S(12f));
         var named = rows.Where(r => r.Graph is null).ToList();
         var names = named.Max(r => Canvas.TextSize(font, height, r.Name).X + (r.Swatch is null ? 0f : swatch));
@@ -43,7 +43,7 @@ public static class OverlayCard
         var cardSize = new float2(width + pad * 2f, rows.Select(Tall).Sum() + pad * 2f);
         // (Slid out past its edge of the screen by as much of it as isn't in: slid.)
         var off = (cardSize.X + margin * 2f) * (1f - slid);
-        var min = new float2(right ? size.X - margin - cardSize.X + off : margin - off, margin);
+        var min = new float2(right ? size.X - margin - cardSize.X + off : margin - off, bottom ? size.Y - margin - cardSize.Y : margin);
         draw.AddRectFilled(min, min + cardSize, Surface.WithAlpha(0.9f), S(6f));
         draw.AddRect(min, min + cardSize, Stroke, S(6f));
 
@@ -74,7 +74,7 @@ public static class OverlayCard
             y += tall;
         }
 
-        return min.Y + cardSize.Y;
+        return bottom ? min.Y : min.Y + cardSize.Y;
     }
 
     /// A card's title, larger, with a cross at the right to close it. Whether the cross is clicked.

@@ -359,6 +359,10 @@ public sealed class Game : IDisposable
     private static readonly object FrameSpan = new();
     private readonly System.Diagnostics.Stopwatch _frameClock = new();
 
+    /// When this frame began, as the frame's time (ImGui's DeltaTime) was read (Stopwatch.GetTimestamp): the moment the game's clocks,
+    /// run on by it, are at.
+    public static long FrameStamp { get; private set; }
+
     private bool _cursorCaptured;
 
     /// Whether the window's been shown (once its first frame's drawn), and when; how long after the splash is taken away (its frames
@@ -397,6 +401,7 @@ public sealed class Game : IDisposable
                 continue;
             }
 
+            FrameStamp = System.Diagnostics.Stopwatch.GetTimestamp();
             _glfwBackend.NewFrame();
             _vulkanBackend.NewFrame();
             ImGui.NewFrame();

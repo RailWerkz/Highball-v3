@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Brutal.VulkanApi;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
@@ -24,8 +25,8 @@ public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, do
 /// bridge is one of the signal kit's two gantries as it is (an L over two tracks, its leg at one end: gantry_2h, or gantry_3h for three
 /// heads), mirrored if its leg's at its other end. Each part drawn with its own texture (model.frag: lit by the sun, the sky and the lamps, shadowed, in the
 /// haze); a head's lenses lit as its aspect has it (a model's Light parts: glowing in their colour), and each lens lit a lamp too
-/// (Lamps). A tile's at a time, grouped by texture, built again only where what stands in it has changed; they cast shadows
-/// (DrawCasters).
+/// (Lamps). A tile's at a time, grouped by texture, built again only where what stands in it has changed, in the background
+/// (BackgroundBuilds: a tile drawn as it was until it's done, TakeIn); they cast shadows (DrawCasters).
 public sealed class SignalMeshes : IDisposable
 {
     /// How far from the camera they're drawn (metres).
@@ -53,21 +54,30 @@ public sealed class SignalMeshes : IDisposable
     /// when the aspect lights it), its shape.
     private sealed record Part(string Texture, string? Light, ModelFile.Shape Shape);
 
-    private readonly Dictionary<string, List<Part>?> _models = new(StringComparer.OrdinalIgnoreCase);
+    /// Each model's parts, by its name (read in the background too).
+    private readonly ConcurrentDictionary<string, Lazy<List<Part>?>> _models = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TextureBinding> _textures = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Texture2D> _images = [];
 
-    /// Each tile's: its meshes by texture, what stood in it, and its lit lenses' lamps (the route's metres).
+    /// Each tile's: its meshes by texture, what's wanted standing in it (what its meshes are being built from, once they differ), and its
+    /// lit lenses' lamps (the route's metres).
     private readonly Dictionary<Tile, (List<(TextureBinding Texture, Mesh Mesh)> Meshes, List<SignalPlacement> Signals, List<BridgePlacement> Bridges, List<Lamp> Lamps)> _tiles = [];
+
+    /// A tile built in the background: from what (taken in only if it's still what's wanted there), its meshes' vertices and indices
+    /// by texture (metres from its corner), and its lamps.
+    private sealed record Built(Tile Tile, List<SignalPlacement> Signals, List<BridgePlacement> Bridges, List<(string Texture, TrackVertex[] Vertices, uint[] Indices)> Groups,
+        List<Lamp> Lamps);
+
+    private readonly BackgroundBuilds<Built> _builds = new("Signals");
 
     /// Counts the times what's drawn changed (for the shadows' kept layers).
     public int Version { get; private set; }
 
-    /// A model's parts, read the first time it's wanted (none if there's no such file, or it won't read).
-    private List<Part>? Model(string name)
+    /// A model's parts, read the first time it's wanted, once (none if there's no such file, or it won't read).
+    private List<Part>? Model(string name) => _models.GetOrAdd(name, n => new Lazy<List<Part>?>(() => ReadModel(n))).Value;
+
+    private static List<Part>? ReadModel(string name)
     {
-        if (_models.TryGetValue(name, out var known))
-            return known;
         List<Part>? parts = null;
         var path = ContentPath.Get($"Meshes/Signals/{name}.glb");
         try
@@ -86,7 +96,6 @@ public sealed class SignalMeshes : IDisposable
             Log.Warn($"Signals: {name}: {e.Message}");
         }
 
-        _models[name] = parts;
         return parts;
     }
 
@@ -136,7 +145,7 @@ public sealed class SignalMeshes : IDisposable
     }
 
     /// The signals and bridges to draw in the tiles given (only: those given standing elsewhere left out), in place of those there
-    /// before.
+    /// before: each tile where they've changed built again (in the background; one left with none let go now).
     public void Set(IEnumerable<SignalPlacement> signals, IEnumerable<BridgePlacement> bridges, IReadOnlySet<Tile> only)
     {
         var signalsBy = signals.Where(s => only.Contains(s.Tile)).GroupBy(s => s.Tile).ToDictionary(g => g.Key, g => g.ToList());
@@ -149,23 +158,41 @@ public sealed class SignalMeshes : IDisposable
             Version++;
         }
 
+        var due = new List<(Tile Tile, List<SignalPlacement> Signals, List<BridgePlacement> Bridges)>();
         foreach (var tile in signalsBy.Keys.Union(bridgesBy.Keys))
         {
             var here = signalsBy.TryGetValue(tile, out var s) ? s : [];
             var spans = bridgesBy.TryGetValue(tile, out var b) ? b : [];
             if (_tiles.TryGetValue(tile, out var was) && was.Signals.SequenceEqual(here) && was.Bridges.SequenceEqual(spans))
                 continue;
-            foreach (var (_, mesh) in was.Meshes ?? [])
+            _tiles[tile] = (was.Meshes ?? [], here, spans, was.Lamps ?? []);
+            due.Add((tile, here, spans));
+        }
+
+        if (due.Count > 0)
+            _builds.Start(() => [.. due.Select(d => Build(d.Tile, d.Signals, d.Bridges))]);
+    }
+
+    /// Once a frame: the tiles built in the background taken in, each in place of what was drawn there (if it's still what's wanted).
+    public void TakeIn()
+    {
+        foreach (var (tile, signals, bridges, groups, lamps) in _builds.Finished())
+        {
+            if (!_tiles.TryGetValue(tile, out var now) || !ReferenceEquals(now.Signals, signals) || !ReferenceEquals(now.Bridges, bridges))
+                continue;
+            foreach (var (_, mesh) in now.Meshes)
                 mesh.Dispose();
-            var lamps = new List<Lamp>();
-            _tiles[tile] = (Build(tile, here, spans, lamps), here, spans, lamps);
+            _tiles[tile] = ([.. groups.Select(g => (TextureOf(g.Texture), Mesh.Create<TrackVertex>(g.Vertices, TrackVertex.Layout, g.Indices, later: true)))],
+                signals, bridges, lamps);
             Version++;
         }
     }
 
-    /// A tile's signals and bridges as a mesh for each texture (metres from its south-west corner), and their lit lenses' lamps.
-    private List<(TextureBinding, Mesh)> Build(Tile tile, List<SignalPlacement> signals, List<BridgePlacement> bridges, List<Lamp> lamps)
+    /// A tile's signals and bridges as a mesh's vertices and indices for each texture (metres from its south-west corner), and their lit
+    /// lenses' lamps. In the background.
+    private Built Build(Tile tile, List<SignalPlacement> signals, List<BridgePlacement> bridges)
     {
+        var lamps = new List<Lamp>();
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         var groups = new Dictionary<string, (List<TrackVertex> Vertices, List<uint> Indices)>(StringComparer.OrdinalIgnoreCase);
         foreach (var signal in signals)
@@ -184,8 +211,8 @@ public sealed class SignalMeshes : IDisposable
         foreach (var bridge in bridges)
             Bridge(bridge, new float3((float)(bridge.X - x0), (float)bridge.Y, (float)(bridge.Z - z0)), groups);
 
-        return [.. groups.Where(g => g.Value.Vertices.Count > 0)
-            .Select(g => (TextureOf(g.Key), Mesh.Create<TrackVertex>([.. g.Value.Vertices], TrackVertex.Layout, [.. g.Value.Indices], later: true)))];
+        return new Built(tile, signals, bridges, [.. groups.Where(g => g.Value.Vertices.Count > 0).Select(g => (g.Key, g.Value.Vertices.ToArray(), g.Value.Indices.ToArray()))],
+            lamps);
     }
 
     /// A mast's: where its pole starts (its footing's top), how high its bottom head's foot is (a gantry's catwalk's, OverCatwalk over
