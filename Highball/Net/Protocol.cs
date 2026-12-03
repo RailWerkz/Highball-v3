@@ -272,12 +272,13 @@ public static class Protocol
     /// out each train taken in was (its id, metres, whether it jumped: Train.Take, and its speed, metres a second). Several come in at
     /// once (a long frame, the network held up), they're read newest first: the newest's turnouts, crossings and clock are taken, and each
     /// train from the newest that carries it (taken: those already), not put back and run on again by every older one.
-    public static List<(int Train, double Error, bool Jumped, double Speed)> ReadSnapshot(ref MessageReader r, Simulation simulation,
+    public static List<(int Train, double Error, bool Jumped, double Speed, bool Watched)> ReadSnapshot(ref MessageReader r, Simulation simulation,
         Dictionary<int, (int Owner, List<CarSpec> Cars)> pending, int player, HostClock clock, double arrived, HashSet<int> taken, bool newest)
     {
         // (How far into its next step the host was, read as less than a whole one: Alpha's always under one, and one sent as 255 read as a
         // whole step would put the snapshot a step on, its trains a step behind.)
-        var steps = clock.Behind(r.I32() + r.U8() / 256.0, arrived, simulation.Tick, kept: newest);
+        var tick = r.I32();
+        var steps = clock.Behind(tick + r.U8() / 256.0, arrived, simulation.Tick, kept: newest);
         var railway = simulation.Railway;
         var thrown = Math.Clamp(r.I32(), 0, 100000);
         for (var k = 0; k < thrown; k++)
@@ -287,7 +288,7 @@ public static class Protocol
                 railway.Throw(j, set);
         }
 
-        var corrections = new List<(int, double, bool, double)>();
+        var corrections = new List<(int, double, bool, double, bool)>();
         if (newest)
             simulation.Wanted.Clear();
         var count = (int)r.U16();
@@ -330,6 +331,10 @@ public static class Protocol
                 extension[c] = Stretch(r.I16());
             var detail = detailed ? ReadDetail(ref r, carCount) : null;
 
+            // (Where it was at the host's step heard, older snapshots' too: what another player's train's drawn between.)
+            if (whole && legs.Count > 0 && simulation.Trains.FirstOrDefault(t => t.Id == id) is { } heard && heard.Cars.Count == carCount)
+                heard.Hear(new Heard(tick, TrackPath.Of(railway, legs, rear, front), odometer, extension));
+
             if (!taken.Add(id) || !whole || legs.Count == 0)
                 continue;
             var train = simulation.Trains.FirstOrDefault(t => t.Id == id);
@@ -344,7 +349,7 @@ public static class Protocol
                 continue;
             var (error, jumped) = train.Take(new TrainState(TrackPath.Of(railway, legs, rear, front), odometer, controls, lead, velocity, extension, detail),
                 train.Owner == player, steps, railway);
-            corrections.Add((id, error, jumped, train.Speed));
+            corrections.Add((id, error, jumped, train.Speed, train.Owner != player));
         }
 
         var told = new List<(int, bool, double)>();

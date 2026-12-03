@@ -146,7 +146,9 @@ public static class Workers
 /// and signals' built taken in, those changed read and started, the junctions round those due read, their bridges built, and those due
 /// copied and started; the crossings laid
 /// out and built; the roads' built taken in, and those changed laid out and started; the editor's tools (an edit made, saved); undoing and redoing (itself, or within the tools'
-/// share); the terrain's patches chosen; the world's drawing recorded.
+/// share); the terrain's patches chosen; the world's drawing recorded. In a game, too: the sound brought up to date, the trains run, the
+/// link to the host or players brought up to date, where the trains' vehicles are drawn worked out, the game's windows, the interface
+/// put together, and the frame's drawing recorded.
 public static class MainSteps
 {
     public static readonly Worker Streaming = Workers.Step("Streaming"), Grading = Workers.Step("Grading"), Trackbed = Workers.Step("Trackbed"),
@@ -161,5 +163,8 @@ public static class MainSteps
         CrossingsBuilding = Workers.Step("Building", Crossings),
         Roads = Workers.Step("Roads"), RoadsTakingIn = Workers.Step("Taking in", Roads), RoadsLayingOut = Workers.Step("Laying out", Roads),
         Editing = Workers.Step("Editing"),
-        UndoRedo = Workers.Step("Undo and redo"), Terrain = Workers.Step("Terrain"), Drawing = Workers.Step("Drawing");
+        UndoRedo = Workers.Step("Undo and redo"), Terrain = Workers.Step("Terrain"), Drawing = Workers.Step("Drawing"),
+        Audio = Workers.Step("Sound"), Simulation = Workers.Step("Trains run"), Network = Workers.Step("Network"),
+        TrainsDrawn = Workers.Step("Trains drawn"), Windows = Workers.Step("Windows"), Interface = Workers.Step("Interface"),
+        Recording = Workers.Step("Recording");
 }

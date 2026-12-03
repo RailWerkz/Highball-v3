@@ -39,6 +39,11 @@ public sealed class NetworkAudit
     /// The main thread's steps' times (MainSteps: each step, and each part of one, by the step it's in) in the last frame and the one
     /// before (milliseconds), sampled while it runs.
     private List<(string Name, string? Within, double Ms)> _steps = [], _stepsBefore = [];
+
+    /// How long .NET's garbage collector had paused the game in all, at the last frame; and how long it paused it in that frame and the
+    /// one before (milliseconds).
+    private TimeSpan _paused;
+    private double _pausedNow, _pausedBefore;
     private int _player;
     private DateTime _started;
     private double _sinceSnapshot;
@@ -59,7 +64,7 @@ public sealed class NetworkAudit
     private bool _driving;
 
     /// The totals.
-    private int _seconds, _drivenSeconds, _hitches, _gaps, _clockMoves, _offsetMoves, _behind, _jumps, _corrections, _heldAll;
+    private int _seconds, _drivenSeconds, _hitches, _gaps, _clockMoves, _offsetMoves, _behind, _jumps, _corrections, _watchedJumps, _watchedCorrections, _heldAll;
     private double _worstHitch, _worstGap, _worstCorrection, _topSpeed;
 
     public bool Running { get; private set; }
@@ -70,11 +75,11 @@ public sealed class NetworkAudit
     {
         _lines.Clear();
         (_address, _player, _started, _drove, _lead, _cameraTile, _trainTile) = (client.Address, client.Player, DateTime.Now, "", null, null, null);
-        _offset = null;
+        (_offset, _paused, _pausedNow, _pausedBefore) = (null, GC.GetTotalPauseDuration(), 0.0, 0.0);
         (_cpu, _collections, _fullCollections, _mainMost) = (Process.GetCurrentProcess().TotalProcessorTime, GC.CollectionCount(0), GC.CollectionCount(2), 0.0);
         (Elapsed, _sinceSnapshot, _second, _slowest, _most, _frames, _snapshots, _jumpsNow, _events, _held, _driving) =
             (0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, false);
-        (_seconds, _drivenSeconds, _hitches, _gaps, _clockMoves, _offsetMoves, _behind, _jumps, _corrections, _heldAll) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        (_seconds, _drivenSeconds, _hitches, _gaps, _clockMoves, _offsetMoves, _behind, _jumps, _corrections, _watchedJumps, _watchedCorrections, _heldAll) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         (_worstHitch, _worstGap, _worstCorrection, _topSpeed) = (0.0, 0.0, 0.0, 0.0);
         Running = true;
     }
@@ -105,10 +110,13 @@ public sealed class NetworkAudit
         }
 
         (_stepsBefore, _steps) = (_steps, [.. Workers.List.Where(w => w.IsStep).Select(w => (w.Name, w.Within?.Name, w.Current))]);
+        var paused = GC.GetTotalPauseDuration();
+        (_pausedBefore, _pausedNow, _paused) = (_pausedNow, (paused - _paused).TotalMilliseconds, paused);
         if (seconds > Hitch)
         {
             (_hitches, _worstHitch) = (_hitches + 1, Math.Max(_worstHitch, seconds));
-            Event($"HITCH      a frame took {Ms(seconds)}, {Ms(Game.Instance.FrameCpuMs / 1000.0)} of it the main thread's work{Costliest()}");
+            var collector = _pausedNow + _pausedBefore is var gc and >= 5.0 ? string.Create(C, $"; .NET's garbage collector paused it {gc:0} ms") : "";
+            Event($"HITCH      a frame took {Ms(seconds)}, {Ms(Game.Instance.FrameCpuMs / 1000.0)} of it the main thread's work{Costliest()}{collector}");
         }
 
         foreach (var taken in client.TakenNow)
@@ -141,9 +149,20 @@ public sealed class NetworkAudit
                 Event($"BEHIND     a snapshot {Ms(taken.Steps * Simulation.Step)} old was run on only {Ms(Train.MostAhead * Simulation.Step)}");
             }
 
-            foreach (var (train, error, jumped, speed) in taken.Trains)
+            // (Another player's train is drawn between its snapshots, not as it's run here: its copy put right isn't seen, so it's counted
+            // apart.)
+            foreach (var (train, error, jumped, speed, others) in taken.Trains)
             {
                 var size = Math.Abs(error);
+                if (others)
+                {
+                    if (jumped)
+                        _watchedJumps++;
+                    else if (size >= Corrected)
+                        _watchedCorrections++;
+                    continue;
+                }
+
                 (_most, _worstCorrection) = (Math.Max(_most, size), Math.Max(_worstCorrection, size));
                 if (jumped)
                     (_jumps, _jumpsNow) = (_jumps + 1, _jumpsNow + 1);
@@ -190,6 +209,7 @@ public sealed class NetworkAudit
             .AppendLine(string.Create(C, $"Behind          {_behind} (snapshots older than {Ms(Train.MostAhead * Simulation.Step)}, run on only that far)"))
             .AppendLine(string.Create(C, $"Jumps           {_jumps} (trains put right {Train.EasedMost * 100.0:0} cm or more with what was still being eased in: too far to ease)"))
             .AppendLine(string.Create(C, $"Corrections     {_corrections} (trains found {Corrected * 100.0:0} cm or more out, eased in); the most out, {_worstCorrection * 100.0:0.0} cm"))
+            .AppendLine(string.Create(C, $"Others' trains  {_watchedCorrections} corrections, {_watchedJumps} jumps (other players' trains, drawn between snapshots: not seen)"))
             .AppendLine(string.Create(C, $"Not written     {_heldAll} (past {MostEventsASecond} a second)"))
             .AppendLine()
             .AppendLine("TIME       ROLE     MPH   FPS  SLOWEST   CPU     MAIN    GPU   GC ALL/FULL   PING   LOSS  SNAPS    AGE  SPREAD  MOST CM  JUMPS")

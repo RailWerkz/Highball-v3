@@ -126,6 +126,22 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 
     public List<TrainCar> Cars { get; } = cars;
     public TrackPath Path { get; internal set; } = path;
+
+    /// What a joined player's copy has heard of it from the host: where it was at each of the host's steps the last few snapshots that
+    /// carried it gave (oldest first, HeardKept of them), drawn between when it's another player's (TrainPoses.Between).
+    public List<Heard> Heard { get; } = [];
+    public const int HeardKept = 8;
+
+    /// A snapshot's word of where it was taken in with the rest, in its place by the host's step (one already heard of left as it was).
+    internal void Hear(Heard heard)
+    {
+        var at = Heard.FindLastIndex(h => h.At <= heard.At);
+        if (at >= 0 && Heard[at].At == heard.At)
+            return;
+        Heard.Insert(at + 1, heard);
+        if (Heard.Count > HeardKept)
+            Heard.RemoveAt(0);
+    }
     public TrainControls Controls { get; } = new();
 
     /// Its symbol (what the railroad calls it: "Q123", "H-BARATL2"); none, empty.
@@ -199,6 +215,10 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// the last step (it's drawn between the two, as the train is).
     public double[] Extension { get; } = new double[Math.Max(cars.Count - 1, 0)];
     public double[] ExtensionBefore { get; } = new double[Math.Max(cars.Count - 1, 0)];
+
+    /// How much further each coupling's drawn stretched than it is (metres): what a host's snapshot changed it by in a joined player's
+    /// copy, let go of over CorrectionEase as Correction is, so the cars behind don't snap to it.
+    public double[] SlackCorrection { get; } = new double[Math.Max(cars.Count - 1, 0)];
 
     /// What each coupling carried at the end of the last step (newtons, + draft, - buff).
     public double[] CouplerForce { get; } = new double[Math.Max(cars.Count - 1, 0)];
@@ -449,7 +469,10 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             Stop(-1);
         LastMoved = moved + pushed;
         Odometer += LastMoved;
-        Correction *= Math.Exp(-h / CorrectionEase);
+        var easing = Math.Exp(-h / CorrectionEase);
+        Correction *= easing;
+        for (var k = 0; k < SlackCorrection.Length; k++)
+            SlackCorrection[k] *= easing;
     }
 
     /// A host's state taken into a joined player's copy, as it was so many steps ago (Net.HostClock), and run on to now: its path, each
@@ -459,8 +482,11 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// it's put against where this copy had it, the correction still being eased in apart), and whether it jumped.
     public (double Error, bool Jumped) Take(TrainState state, bool driving, int steps, Railway railway)
     {
-        // (Where it is, and where it's drawn: Correction behind.)
+        // (Where it is, and where it's drawn: Correction behind; and each coupling's stretch as it's drawn.)
         var (was, before) = (Odometer, Odometer - Correction);
+        var drawn = new double[Extension.Length];
+        for (var k = 0; k < drawn.Length; k++)
+            drawn[k] = Extension[k] + SlackCorrection[k];
         Path = state.Path;
         Odometer = state.Odometer;
         state.Velocity.CopyTo(Velocity, 0);
@@ -488,6 +514,13 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         var correction = Odometer - before;
         var jumped = Math.Abs(correction) >= EasedMost;
         Correction = jumped ? 0.0 : correction;
+        // (Each coupling drawn as it was, let go of; all put right at once if, with the train's own, they'd draw its rear past its path's
+        // margin.)
+        var slack = 0.0;
+        for (var k = 0; k < drawn.Length; k++)
+            slack += SlackCorrection[k] = drawn[k] - Extension[k];
+        if (jumped || Math.Abs(Correction) + Math.Abs(slack) > Margin * 0.9)
+            Array.Clear(SlackCorrection);
         return (Odometer - was, jumped);
     }
 

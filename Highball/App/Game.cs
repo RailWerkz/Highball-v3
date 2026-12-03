@@ -4,6 +4,7 @@ using Brutal.ImGuiApi;
 using Brutal.ImGuiApi.Backends;
 using Brutal.VulkanApi;
 using Highball.Screens;
+using Highball.World;
 using RailWerkz.Core.Audio;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
@@ -411,7 +412,8 @@ public sealed class Game : IDisposable
             var display = ImGui.GetIO().DisplaySize;
             Style.Scale = UiScale(display.Y);
 
-            AudioEngine.Update();
+            using (MainSteps.Audio.Begin())
+                AudioEngine.Update();
 
             var top = Top;
             SetCursorCaptured(top?.CapturesMouse == true && _window.IsFocused);
@@ -443,7 +445,8 @@ public sealed class Game : IDisposable
             if (fade > 0.001f)
                 ImGui.GetForegroundDrawList().AddRectFilled(new float2(0f, 0f), display, Style.Background.WithAlpha(fade * 0.6f));
 
-            ImGui.Render();
+            using (MainSteps.Interface.Begin())
+                ImGui.Render();
             Keyboard.EndFrame();
 
             // (Frames generated between those drawn only where the world fills the screen, by whichever the setting picks (the GPU
@@ -456,6 +459,7 @@ public sealed class Game : IDisposable
             if (Gpu.BeginFrame(size))
             {
                 _frameClock.Restart();
+                var recording = MainSteps.Recording.Begin();
                 var span = GpuTimers.Begin(Gpu.Cmd, FrameSpan);
                 top?.RenderWorld(Gpu.Cmd);
                 var clear = new float4(Style.Background.R, Style.Background.G, Style.Background.B, 1f);
@@ -479,6 +483,7 @@ public sealed class Game : IDisposable
                 GpuTimers.End(Gpu.Cmd, ui);
                 Gpu.EndPresentPass();
                 GpuTimers.End(Gpu.Cmd, span);
+                recording.Dispose();
                 cpu += _frameClock.Elapsed.TotalMilliseconds;
                 GpuTimers.Drain(TakeGpuTime);
                 Gpu.EndFrame();

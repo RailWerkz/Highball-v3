@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.443",
+        "build": "v3.1.444",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -200,6 +200,19 @@
                     "Roads laid out and built off the main thread",
                     "Texture cache: each write to its own part file, a clash between games on one machine no longer stops a model loading",
                     "Chase camera carried along with the train each frame, so it no longer falls behind at speed"
+                ]
+            },
+            {
+                "build": "v3.1.444",
+                "patch": "444",
+                "date": "2026-12-03",
+                "author": "Wizxrd",
+                "changes": [
+                    "Other players' trains are drawn between the host's snapshots, a little behind its clock, so their corrections are never seen",
+                    "Coupler slack put right by a snapshot is eased in like position corrections",
+                    "Network audit: sound, trains running, network, trains drawn, windows, interface and recording are timed in hitch lines",
+                    "Network audit: hitch lines say when .NET's garbage collector paused the game",
+                    "Network audit: corrections to other players' trains are counted apart"
                 ]
             }
         ]

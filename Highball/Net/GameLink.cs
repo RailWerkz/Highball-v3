@@ -219,7 +219,7 @@ public sealed class ClientLink : GameLink
     /// A snapshot as it was taken in: how big it was (bytes), how many steps it was run on and how far the host's step had lately been
     /// ahead of this copy's at most (HostClock), and how far out it found each train (its id, metres, whether it jumped, its speed,
     /// metres a second).
-    public sealed record Taken(int Bytes, int Steps, double Lead, int Offset, List<(int Train, double Error, bool Jumped, double Speed)> Trains);
+    public sealed record Taken(int Bytes, int Steps, double Lead, int Offset, List<(int Train, double Error, bool Jumped, double Speed, bool Watched)> Trains);
 
     /// The snapshots taken in this frame (by Update).
     public List<Taken> TakenNow { get; } = [];
@@ -324,6 +324,8 @@ public sealed class ClientLink : GameLink
             }
 
         TakeSnapshots(now);
+        if (_simulation is { } shown)
+            Clock.Show(shown.Tick + shown.Alpha, seconds);
         _sinceSecond += seconds;
         if (_sinceSecond >= 1.0)
         {
@@ -423,8 +425,9 @@ public sealed class ClientLink : GameLink
                 var then = simulation.Tick + simulation.Alpha - (Seconds(now) - Seconds(arrived)) / Simulation.Step;
                 var corrections = Protocol.ReadSnapshot(ref r, simulation, _pending, _player, Clock, then, taken, newest: k == ready.Count - 1);
                 TakenNow.Insert(0, new Taken(data.Length, Clock.Steps, Clock.Lead, Clock.Offset, corrections));
-                foreach (var (_, error, jumped, _) in corrections)
-                    (_most, _jumps) = (Math.Max(_most, Math.Abs(error)), _jumps + (jumped ? 1 : 0));
+                foreach (var (_, error, jumped, _, watched) in corrections)
+                    if (!watched)
+                        (_most, _jumps) = (Math.Max(_most, Math.Abs(error)), _jumps + (jumped ? 1 : 0));
             }
 
             (_snapshots, SnapshotBytes) = (_snapshots + ready.Count, ready[^1].Data.Length);

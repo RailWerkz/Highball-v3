@@ -52,6 +52,32 @@ public sealed class HostClock
     /// Whether a snapshot's been kept yet (Offset worked out).
     public bool Known => _offset is not null;
 
+    /// How far behind the host's clock other players' trains are drawn (steps: TrainPoses.Between): long enough for the snapshot after
+    /// the step drawn to be in, two of them apart and as unevenly as they come. The most its clock's run faster or slower to keep there.
+    public const double ShownBehind = 0.125 / Simulation.Step;
+    private const double Slew = 0.01;
+
+    /// The host's step other players' trains are drawn at (steps, to a fraction), once a snapshot's been kept: ShownBehind its clock,
+    /// run on with this copy's and kept there by running a little faster or slower (Slew), never jumping, so the clocks drifting apart
+    /// or a snapshot coming quicker than the rest doesn't move them; put there at once only when it's out by more than ShownBehind.
+    public double? Shown { get; private set; }
+
+    /// Once a frame: Shown run on by so many seconds, this copy's clock where it is (steps).
+    public void Show(double local, double seconds)
+    {
+        if (!Known)
+            return;
+        var target = local + _most + _latency - ShownBehind;
+        var run = seconds / Simulation.Step;
+        if (Shown is not { } shown || Math.Abs(target - (shown + run)) > ShownBehind)
+        {
+            Shown = target;
+            return;
+        }
+
+        Shown = shown + run * (1.0 + Math.Clamp((target - (shown + run)) * 0.05, -Slew, Slew));
+    }
+
     /// A ping back from the host, so many seconds after it went.
     public void Pinged(double took)
     {

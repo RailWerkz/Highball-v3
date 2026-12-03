@@ -38,6 +38,31 @@ public sealed class TrackPath
         return path;
     }
 
+    /// A path from an older one's rear to a newer one's front (the same train's, later: the newer's legs carry on from somewhere along the
+    /// older's), so a place between where the two had it is on it; the newer itself where they don't join so (it backed, or went
+    /// further than its length between them).
+    public static TrackPath Spanning(Railway railway, TrackPath older, TrackPath newer)
+    {
+        if (ReferenceEquals(older, newer))
+            return newer;
+        for (var j = 0; j < older._legs.Count; j++)
+        {
+            var joins = true;
+            for (var k = 0; j + k < older._legs.Count && k < newer._legs.Count && joins; k++)
+                joins = older._legs[j + k] == newer._legs[k];
+            if (!joins)
+                continue;
+            if (j == 0 && older._rear > newer._rear)
+                return newer;
+            var legs = new List<Leg>(j + newer._legs.Count);
+            legs.AddRange(older._legs.Take(j));
+            legs.AddRange(newer._legs);
+            return Of(railway, legs, older._rear, newer._front);
+        }
+
+        return newer;
+    }
+
     /// How far along the first leg its rear is, and along the last its front.
     public double Rear => _rear;
     public double Front => _front;

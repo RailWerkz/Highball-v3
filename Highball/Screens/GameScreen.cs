@@ -124,8 +124,10 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         // (The trains run on to now before the link's updated: a host's snapshots stamped with now, and those that came to a joined player
         // run on to the same now: HostClock.)
         if (_simulation is { } running && _world?.Terrain is not null && link.Status is null)
-            running.Advance(dt);
-        link.Update(dt, Highball.App.Game.FrameStamp);
+            using (MainSteps.Simulation.Begin())
+                running.Advance(dt);
+        using (MainSteps.Network.Begin())
+            link.Update(dt, Highball.App.Game.FrameStamp);
         if (link is ClientLink client)
         {
             if (client.Ready && _world is null)
@@ -141,9 +143,13 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         if (_world is { } world && _simulation is { } simulation && link.Status is null)
             Play(world, simulation, link, size, dt);
 
-        _overlay.Draw(draw, size);
-        _hardware.Draw(draw, size);
-        _network.Draw(draw, size);
+        using (MainSteps.Windows.Begin())
+        {
+            _overlay.Draw(draw, size);
+            _hardware.Draw(draw, size);
+            _network.Draw(draw, size);
+        }
+
         // (The route's name once it's known: joining, the host's address till then.)
         if (_routeName is null && (role != GameRole.Join || (link as ClientLink)?.Route is not null))
             _routeName = TileFiles.RouteName(role != GameRole.Join ? route : ((ClientLink)link).Route!);
@@ -167,8 +173,9 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         if (world.Terrain is { } terrain)
         {
             _poses.Clear();
-            foreach (var train in simulation.Trains)
-                TrainPoses.Add(train, simulation.Railway, simulation.Alpha, _poses);
+            using (MainSteps.TrainsDrawn.Begin())
+                foreach (var train in simulation.Trains)
+                    TrainPoses.Add(train, simulation.Railway, Drawn(train, simulation, link), _poses);
 
             Keys(simulation);
             Fly(terrain.Source, simulation);
@@ -203,7 +210,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             else if (_followed is var (followedId, _) && simulation.Trains.All(t => t.Id != followedId))
                 _followed = null;
             world.Renderer.SelectedVehicle = _selected is var (t, car) ? t * TrainPoses.KeysPerTrain + car : null;
-            world.Renderer.Vehicles.Set(_poses);
+            using (MainSteps.TrainsDrawn.Begin())
+                world.Renderer.Vehicles.Set(_poses);
             // (Each crossing's gates drawn between its last two steps, as the trains are; following a host, where they've been moved to.)
             var alpha = simulation.Remote ? 1.0 : simulation.Alpha;
             world.Renderer.Crossings.WarningOf = id => simulation.Crossings.Warnings.TryGetValue(id, out var warning)
@@ -216,6 +224,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         // (This player's controls: fresh for each train they put on; sent whenever they're changed.)
         if (driven?.Id != _controlsFor)
             (_controls, _controlsFor) = (new TrainControls(), driven?.Id ?? -1);
+        using var windows = MainSteps.Windows.Begin();
         _consist.Draw(size, driven, _hardware.Bottom, MathF.Min(_drive.Top, _network.Top));
         _drive.Draw(size, driven, _controls);
         var c = _controls;
@@ -238,6 +247,13 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             world.Terrain is { } ground ? Tiles.Under(ground.Source.ToRoute(_camera.X, _camera.Z)) : null);
         WidgetSounds.Update();
     }
+
+    /// Where a train's drawn: joined, another player's as the host had it a little while ago, between its snapshots (TrainPoses.Between);
+    /// this player's own, and every train hosting or alone, as it's run here.
+    private static TrainPoses.Drawn Drawn(Train train, Simulation simulation, GameLink link) =>
+        link is ClientLink { Clock: { Shown: { } shown } clock } && train.Owner != link.Player
+            ? TrainPoses.Between(train, simulation.Railway, shown, simulation.Tick + clock.Offset, simulation.Alpha)
+            : TrainPoses.Live(train, simulation.Alpha);
 
     /// The vehicle the ray from the camera through the pointer meets first (its train's id, its place in it): each vehicle taken as a box
     /// round its body (as long as it is, PickHalfWidth either side, PickHeight over its origin), turned as its body is.
