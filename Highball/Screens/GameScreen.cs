@@ -32,8 +32,6 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private FlyCamera _fly = null!;
     private ChaseCamera _chase = null!;
     private CabCamera _cab = null!;
-    private ArrivalCamera _arrival = null!;
-    private bool _arrived;
 
     /// Whether the game's paused (alone only: Pause or P).
     private bool _paused;
@@ -49,7 +47,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private readonly SoundsWindow _soundsWindow = new();
     private readonly HornsWindow _hornsWindow = new();
     private readonly SkyWindow _sky = new();
-    private readonly LoadingScreen _loading = new() { KeepMusic = true };
+    private readonly LoadingScreen _loading = new();
     private readonly ExitConfirm _confirm = new();
     private string? _routeName;
     private readonly List<VehiclePose> _poses = [];
@@ -86,7 +84,6 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     public override void Enter()
     {
         (_fly, _chase, _cab) = (new FlyCamera(_camera), new ChaseCamera(_camera), new CabCamera(_camera));
-        _arrival = new ArrivalCamera(_camera);
         // (The train picked on the way in, made up in F2 to be put on.)
         if (train is not null)
             _consist.Open(train);
@@ -141,7 +138,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         _consist.Update();
         _drive.Update();
         _lamps.Update();
-        _soundsWindow.Update(role == GameRole.Alone);
+        _soundsWindow.Update();
         _hornsWindow.Update();
         _sky.Update();
     }
@@ -212,23 +209,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                     TrainPoses.Add(train, simulation.Railway, Drawn(train, simulation, link), _poses);
 
             Keys(simulation);
-            // (Once it's loaded, the camera comes in from high over where it starts (not with reduced motion), then it's flown.)
-            if (!_arrived && !_loading.Holding)
-            {
-                _arrived = true;
-                if (!RailWerkz.UI.Anim.Tween.ReduceMotion)
-                    _arrival.Start();
-                else
-                    AudioEngine.PlayMusic(MusicTrack.None);
-            }
-
-            if (_arrival.Arriving)
-            {
-                if (_arrival.Update(dt, terrain.Source))
-                    _fly.Look(_camera.Yaw, _camera.Pitch, _camera.Zoom, _fly.Speed);
-            }
-            else
-                Fly(terrain.Source, simulation, driven);
+            Fly(terrain.Source, simulation, driven);
             // (The track read in round the trains, and, hosting, round every player; joined, where this player's looking told.)
             var tiles = simulation.Tiles();
             if (link is HostLink host)
@@ -301,7 +282,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         _vehicle.Draw(size, selected, _selected?.Car ?? -1, selected?.Owner == link.Player, command => link.Send(command), () => _selected = null,
             _overlay.Bottom, MathF.Min(_drive.Top, _sky.Aside ? float.MaxValue : _sky.Top));
         _lamps.Draw(size, driven);
-        _soundsWindow.Draw(size, role == GameRole.Alone);
+        _soundsWindow.Draw(size);
         _hornsWindow.Draw(size, driven, command => link.Send(command));
         if (_shown == View.Cab && _riding is { } riding)
             _eye.Draw(size, riding.Def, riding.Side);

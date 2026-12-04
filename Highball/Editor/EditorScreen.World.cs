@@ -76,9 +76,6 @@ public sealed partial class EditorScreen
     }
 
     /// The camera coming in once the editor's loaded into 3D, and whether it has.
-    private ArrivalCamera? _arrivalCamera;
-    private ArrivalCamera _arrival => _arrivalCamera ??= new ArrivalCamera(_camera);
-    private bool _arrived;
 
     /// How high over the ground the camera was when 3D was left, to come back at.
     private double? _heightAbove;
@@ -112,23 +109,7 @@ public sealed partial class EditorScreen
 
         var mouse = ImGui.GetIO().MousePos;
         var over = !Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y;
-        // (Once it's loaded into 3D, the camera comes in from high over where it starts (not with reduced motion), then it's flown.)
-        if (!_arrived && !_loading.Holding)
-        {
-            _arrived = true;
-            if (_loading.KeepMusic && !RailWerkz.UI.Anim.Tween.ReduceMotion)
-                _arrival.Start();
-            else if (_loading.KeepMusic)
-                RailWerkz.Core.Audio.AudioEngine.PlayMusic(RailWerkz.Core.Audio.MusicTrack.None);
-        }
-
-        if (_arrival.Arriving)
-        {
-            if (_arrival.Update(ImGui.GetIO().DeltaTime, terrain.Source))
-                _fly.Look(_camera.Yaw, _camera.Pitch, _camera.Zoom, _fly.Speed);
-        }
-        else
-            _fly.Update(over, terrain.Source);
+        _fly.Update(over, terrain.Source);
         Point(origin, size, over, terrain.Source);
 
         // (The track near the camera read in, and what's on screen of it found, before it's drawn or picked.)

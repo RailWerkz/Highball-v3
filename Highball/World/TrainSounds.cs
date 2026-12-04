@@ -93,7 +93,7 @@ public sealed class TrainSounds : IDisposable
     {
         private Emitter? _start, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell;
 
-        /// Its horns and bells let go, sounding out their tails (still placed on it), each let go once it's done.
+        /// Its horns, bells and compressors let go, sounding out their tails (still placed on it), each let go once it's done.
         private readonly List<(Emitter Emitter, string At)> _tails = [];
 
         /// The horn and bell it sounds now (one changed: the old let go, the new made as it's next wanted).
@@ -202,14 +202,25 @@ public sealed class TrainSounds : IDisposable
                 engine.Start();
             }
 
-            // (Its compressor while it pumps, unloading with a blast as it stops.)
+            // (Its compressor while it pumps (and the camera's in reach), with its engine's speed (an EMD's is driven off it). As it stops
+            // pumping, or the camera goes out of reach, it's let go to die away (its event's release), still placed on it with the other
+            // tails: never cut. As it stops pumping in reach, it unloads with a blast.)
             if (_compressing && !car.Compressing && distance <= CompressorReach)
                 sounds.Once(Path("CompressorStop"), At("Compressor"), velocity, SoundTuning.Gain(levels.Compressor), dull);
             _compressing = car.Compressing;
-            if (Keep(ref _compressor, car.Compressing, distance, CompressorReach, Path("Compressor")) is { } compressor)
+            var pumping = car.Compressing && distance <= CompressorReach * (_compressor is null ? 1.0 : LetGo);
+            if (_compressor is not null && !pumping)
+            {
+                _compressor.Stop();
+                _tails.Add((_compressor, "Compressor"));
+                _compressor = null;
+            }
+
+            if (pumping && (_compressor ??= Emitter.Make(Path("Compressor"))) is { } compressor)
             {
                 compressor.Place(At("Compressor"), velocity, f, u);
                 compressor.Volume = SoundTuning.Gain(levels.Compressor);
+                compressor.Set("RPM", (float)systems.Rpm);
                 compressor.Set("Dull", dull);
                 compressor.Start();
             }

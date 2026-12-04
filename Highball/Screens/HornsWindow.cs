@@ -1,6 +1,10 @@
+using System.Security;
+using System.Text.RegularExpressions;
 using Brutal.ImGuiApi;
 using Highball.Sim;
 using RailWerkz.Core.Audio;
+using RailWerkz.Core.IO;
+using RailWerkz.Core.Logging;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 
@@ -8,8 +12,10 @@ namespace Highball.Screens;
 
 /// F6 in a game: the driven train's lead unit's horn and bell, picked from every one there is (the Horns and Bells banks), searched by
 /// name; the first of each list its kind's own (Vehicle.xml Sounds). Each pick is the train's owner's command, so every player hears it
-/// (as Run8 has each unit's own); Space blows it and B rings it to hear it.
-public sealed class HornsWindow
+/// (as Run8 has each unit's own); Space blows it and B rings it to hear it. Up and down step through the list shown; Save writes the horn
+/// and bell it has now into its kind's Vehicle.xml (Sounds Horn and Bell: the repository's and the running game's), its own from then on
+/// (every one of its kind, the next time the game's started).
+public sealed partial class HornsWindow
 {
     private bool _shown, _bells;
     private readonly ImInputString _search = new(64, ""u8);
@@ -51,26 +57,87 @@ public sealed class HornsWindow
             var names = _bells ? _bellNames ??= AudioEngine.EventNames("Bells", "event:/Bells/") : _horns ??= AudioEngine.EventNames("Horns", "event:/Horns/");
             var (chosen, own, tag) = _bells ? (car.Bell, car.Def.Sounds.Bell, Tag.Bell) : (car.Horn, car.Def.Sounds.Horn, Tag.Horn);
 
+            // (What's listed, its own ("") first while nothing's searched for; up and down step to the one before or after what it has.)
+            var shown = new List<string>();
+            if (search.Length == 0)
+                shown.Add("");
+            shown.AddRange(names.Where(n => search.Length == 0 || n.Contains(search, StringComparison.OrdinalIgnoreCase)));
+            var step = (Keyboard.Pressed(ImGuiKey.DownArrow, true) ? 1 : 0) - (Keyboard.Pressed(ImGuiKey.UpArrow, true) ? 1 : 0);
+            string? stepped = null;
+            if (step != 0 && shown.Count > 0)
+            {
+                var at = shown.IndexOf(chosen);
+                stepped = shown[at < 0 ? (step > 0 ? 0 : shown.Count - 1) : (at + step + shown.Count) % shown.Count];
+                send(new TagCommand(train.Id, lead, tag, stepped));
+            }
+
             ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(10f)));
             if (ImGui.BeginChild("##hornlist", new float2(width, S(360f)), ImGuiChildFlags.Borders))
             {
-                if (search.Length == 0 && ImGui.Selectable($"{own} (its own)##own", chosen.Length == 0))
-                    send(new TagCommand(train.Id, lead, tag, ""));
-                foreach (var name in names)
+                foreach (var name in shown)
                 {
-                    if (search.Length > 0 && !name.Contains(search, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    if (ImGui.Selectable($"{name}##{name}", chosen == name))
+                    var picked = (stepped ?? chosen) == name;
+                    if (ImGui.Selectable(name.Length == 0 ? $"{own} (its own)##own" : $"{name}##{name}", picked))
                         send(new TagCommand(train.Id, lead, tag, name));
+                    if (picked && stepped is not null)
+                        ImGui.SetScrollHereY(0.5f);
                 }
             }
 
             ImGui.EndChild();
             ImGui.PopStyleVar();
+
+            if (ImGui.Button("Save as its own##hornsave", new float2(width, 0f)))
+                Save(car.Def, car.HornSound, car.BellSound);
         }
 
         ImGui.End();
         ImGui.PopStyleVar(2);
         _shown = open;
     }
+
+    /// Its kind's Vehicle.xml given this horn and bell (Sounds Horn and Bell, the rest of the file as it is): the repository's copy and
+    /// the one the game read, if that's another.
+    private static void Save(VehicleDef def, string horn, string bell)
+    {
+        var running = Path.GetFullPath(def.File);
+        var source = Path.GetFullPath(Path.Combine(ContentPath.SourceRoot, Path.GetRelativePath(ContentPath.Root, running)));
+        foreach (var file in new[] { source, running }.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (!File.Exists(file))
+                    continue;
+                var text = File.ReadAllText(file);
+                var sounds = SoundsTag().Match(text);
+                if (!sounds.Success)
+                {
+                    Log.Warn($"Horn and bell not saved: {file} has no Sounds");
+                    continue;
+                }
+
+                var tag = Attribute(Attribute(sounds.Value, "Horn", horn), "Bell", bell);
+                File.WriteAllText(file, text[..sounds.Index] + tag + text[(sounds.Index + sounds.Length)..]);
+                Log.Info($"Horn and bell saved for {def.Id}: Horn=\"{horn}\" Bell=\"{bell}\" ({file})");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn($"Horn and bell not saved to {file}: {e.Message}");
+            }
+        }
+    }
+
+    /// A tag with an attribute set to a value: replaced if it's there, else added before its end.
+    private static string Attribute(string tag, string name, string value)
+    {
+        var escaped = SecurityElement.Escape(value);
+        var found = Regex.Match(tag, $@"\s{name}=""[^""]*""");
+        if (found.Success)
+            return tag[..found.Index] + $" {name}=\"{escaped}\"" + tag[(found.Index + found.Length)..];
+        var end = tag.EndsWith("/>", StringComparison.Ordinal) ? tag.Length - 2 : tag.Length - 1;
+        return tag[..end].TrimEnd() + $" {name}=\"{escaped}\" " + tag[end..];
+    }
+
+    [GeneratedRegex(@"<Sounds\b[^>]*>")]
+    private static partial Regex SoundsTag();
 }

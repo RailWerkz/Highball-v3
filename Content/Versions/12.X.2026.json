@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.453",
+        "build": "v3.1.454",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -354,6 +354,20 @@
                     "Load-in: the camera drops straight down over two stops to where it starts, then looks up, ending with the loading music",
                     "Main menu card no longer shows a scroll bar",
                     "Protocol 23"
+                ]
+            },
+            {
+                "build": "v3.1.454",
+                "patch": "454",
+                "date": "2026-12-04",
+                "author": "Wizxrd",
+                "changes": [
+                    "Compressor sound kept on its loco when it stops or goes out of reach, fading out as its event lets go instead of being cut",
+                    "EMD compressor follows engine RPM (its event's RPM set each frame)",
+                    "F6: up and down arrows step through the horn or bell list; Save as its own writes the horn and bell into the vehicle's Vehicle.xml",
+                    "Vehicles remember the Vehicle.xml they were read from",
+                    "F7 sound tuning opens in every mode, hosting and joined too",
+                    "Load-in camera animation removed from games and the editor; loading music stops as the loading screen fades"
                 ]
             }
         ]

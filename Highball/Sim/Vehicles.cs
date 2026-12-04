@@ -63,6 +63,9 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     /// Its sounds (its file's Sounds; else none, each place on its body as its size puts it).
     public VehicleSounds Sounds { get; init; } = VehicleSounds.None;
 
+    /// The Vehicle.xml it was read from.
+    public string File { get; init; } = "";
+
     /// Where its engineer's eye is in its cab (body metres from its middle: X across it, Y up from the railhead, Z towards its front: its
     /// file's Cab At; else where a road engine's about, its length puts it).
     public (double X, double Y, double Z)? Cab { get; init; }
@@ -306,7 +309,7 @@ public static class VehicleLibrary
             engine,
             Number(root.Element("Supplies"), "Sand"))
         {
-            Group = GroupOf(folder), EmptyLoad = Math.Clamp(Number(brake, "EmptyLoad", 1.0), 0.2, 1.0),
+            Group = GroupOf(folder), File = file, EmptyLoad = Math.Clamp(Number(brake, "EmptyLoad", 1.0), 0.2, 1.0),
             BrakeRatio = Math.Clamp(Number(brake, "Ratio", usualRatio), 0.01, 1.0), Shoes = shoes,
             MotorProtection = (string?)traction?.Attribute("Protection") != "None", ContinuousAmps = Number(traction, "ContinuousAmps", 1100.0),
             DynamicFull = Math.Max(Number(traction, "DynamicFull", 10.8), 1.0) / 3.6,

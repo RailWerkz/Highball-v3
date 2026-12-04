@@ -23,9 +23,6 @@ public sealed class LoadingScreen
     /// Whether the world under it still can't be used (up, and not yet fading out).
     public bool Holding => !_done && _fadingSince < 0.0;
 
-    /// Whether its music's left playing as it fades out (for the camera's coming in to end: ArrivalCamera), not stopped.
-    public bool KeepMusic { get; set; }
-
     /// The cover drawn over a screen so big: the route's name, what's being waited on (none: the world's being made ready), and the
     /// world (none: not opened yet, or, editing in 2D, none to wait for).
     public void Draw(float2 size, string name, string? waiting, RouteWorld? world, bool wanted = true)
@@ -51,8 +48,7 @@ public sealed class LoadingScreen
         if (_fadingSince < 0.0 && ready && now - _readySince >= Steady && now - _since >= MinimumShow)
         {
             _fadingSince = now;
-            if (!KeepMusic)
-                AudioEngine.PlayMusic(MusicTrack.None);
+            AudioEngine.PlayMusic(MusicTrack.None);
         }
         if (_fadingSince >= 0.0)
             target = 1f;

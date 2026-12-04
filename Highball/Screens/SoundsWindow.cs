@@ -6,7 +6,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F7 in a game played alone: the locomotives' sounds tuned by ear (SoundTuning), heard at once and saved as each change is let go of.
+/// F7 in a game (hosting or joined too: what's set is this machine's own): the locomotives' sounds tuned by ear (SoundTuning), heard at once and saved as each change is let go of.
 /// Engines: each engine sound set's levels (its engine, how much louder at full load, its start, its blowers, its fans, its compressor,
 /// its traction motors, its horn, its bell). World: the world's sounds as a whole, how much distance dulls them, the Doppler shift, the blowers' spin up and
 /// down, a GE's blower floor and how far it differs unit to unit, and how far each unit's pitch is off others of its kind.
@@ -19,16 +19,16 @@ public sealed class SoundsWindow
     private static string[]? _sets;
     private static string[] Sets => _sets ??= [.. VehicleLibrary.All.Select(v => v.Sounds.Engine).Where(s => s.Length > 0).Distinct().Order(StringComparer.OrdinalIgnoreCase)];
 
-    public void Update(bool alone)
+    public void Update()
     {
-        if (alone && ImGui.IsKeyPressed(ImGuiKey.F7, false))
+        if (ImGui.IsKeyPressed(ImGuiKey.F7, false))
         {
             _shown = !_shown;
             Sfx.Toggle();
         }
     }
 
-    public void Draw(float2 size, bool alone)
+    public void Draw(float2 size)
     {
         var tune = SoundTuning.Current;
         if (_changed && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
@@ -37,7 +37,7 @@ public sealed class SoundsWindow
             _changed = false;
         }
 
-        if (!_shown || !alone)
+        if (!_shown)
             return;
         var width = S(340f);
         ImGui.SetNextWindowPos(new float2(S(40f), size.Y * 0.2f), ImGuiCond.FirstUseEver);
