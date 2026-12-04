@@ -54,7 +54,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// This player's controls as they've set them in the driving HUD, for the train they're driving (by its id); and what was last sent.
     private TrainControls _controls = new();
     private int _controlsFor = -1;
-    private (int, int, double, double, bool, double, bool, Headlight, Headlight, bool) _sent;
+    private (int, int, double, double, bool, double, bool, Headlight, Headlight, bool, bool) _sent;
 
     /// How high over the ground the camera starts, and how far from where the track's clicked a train's put on it (metres).
     private const double StartHeight = 300.0, PlaceReach = 15.0;
@@ -228,11 +228,11 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         _consist.Draw(size, driven, _hardware.Bottom, MathF.Min(_drive.Top, _network.Top));
         _drive.Draw(size, driven, _controls);
         var c = _controls;
-        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch);
+        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail);
         if (driven is not null && now != _sent)
         {
             _sent = now;
-            link.Send(new ControlsCommand(driven.Id, c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch));
+            link.Send(new ControlsCommand(driven.Id, c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail));
         }
 
         var selected = _selected is var (id, _) ? simulation.Trains.FirstOrDefault(t => t.Id == id) : null;

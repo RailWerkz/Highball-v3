@@ -134,11 +134,12 @@ public sealed class VehicleWindow
         _boxes[id] = (text, new ImInputString(TagCommand.Longest + 1, System.Text.Encoding.UTF8.GetBytes(text)));
     }
 
-    /// A car's: its handbrake, its air brake, how full it is.
+    /// A car's: its handbrake, its air brake and retainer, how full it is.
     private static void Car(Train train, int car, TrainCar vehicle, Action<Command> send)
     {
         Handbrake(train, car, vehicle, send);
         AirBrake(vehicle);
+        Retainer(train, car, vehicle, send);
         if (!vehicle.Def.Loads)
             return;
         Section("LOAD");
@@ -172,6 +173,11 @@ public sealed class VehicleWindow
         ImGui.SameLine();
         if (ImGui.Button("RELEASE HANDBRAKES", half))
             send(new HandbrakesCommand(train.Id, HandbrakesCommand.AllCars, false));
+        if (ImGui.Button("RETAINERS UP", half))
+            send(new RetainersCommand(train.Id, RetainersCommand.AllCars, Sim.Retainer.HighPressure));
+        ImGui.SameLine();
+        if (ImGui.Button("RETAINERS DOWN", half))
+            send(new RetainersCommand(train.Id, RetainersCommand.AllCars, Sim.Retainer.Exhaust));
         ImGui.BeginDisabled(train.Dp.Remotes.Count == 0);
         if (ImGui.Button("AUTO DP", half))
             send(new DpCommand(train.Id, DpAction.Auto, 0, 0));
@@ -232,13 +238,39 @@ public sealed class VehicleWindow
             send(new HandbrakesCommand(train.Id, car, !vehicle.Handbrake));
     }
 
-    /// Its air brake: the brake pipe at it (BP) and its brake cylinder (BC).
+    /// Its air brake: the brake pipe at it (BP), its brake cylinder (BC) and what its control valve's doing; a car's auxiliary and
+    /// emergency reservoirs, an engine's main and equalizing reservoirs.
     private static void AirBrake(TrainCar vehicle)
     {
         var inv = CultureInfo.InvariantCulture;
         Section("AIR BRAKE");
         Reading("BP", string.Create(inv, $"{vehicle.BrakePipe:0} PSI"), Inner);
         Reading("BC", string.Create(inv, $"{vehicle.Cylinder:0} PSI"), Inner);
+        if (vehicle.Systems is null)
+            Reading("RESERVOIRS", string.Create(inv, $"AUX {vehicle.Auxiliary:0}  EMERG {vehicle.EmergencyReservoir:0} PSI"), Inner);
+        else
+            Reading("RESERVOIRS", string.Create(inv, $"MAIN {vehicle.MainReservoir:0}  EQ {vehicle.Equalizing:0} PSI"), Inner);
+        Reading("VALVE", vehicle.Valve switch
+        {
+            BrakeValve.Service => "APPLYING",
+            BrakeValve.Lap => "APPLIED",
+            BrakeValve.Emergency => "EMERGENCY",
+            _ => vehicle.Cylinder > 0.5 ? "RELEASING" : "RELEASED",
+        }, Inner, vehicle.Valve == BrakeValve.Emergency ? Stop : null);
+    }
+
+    /// A car's retainer: exhaust, low pressure (holds 10 psi on release) or high pressure (20).
+    private static void Retainer(Train train, int car, TrainCar vehicle, Action<Command> send)
+    {
+        Section("RETAINER");
+        var third = new float2((Inner - S(8f)) / 3f, 0f);
+        foreach (var (label, setting) in new[] { ("EXHAUST", Sim.Retainer.Exhaust), ("LOW 10", Sim.Retainer.LowPressure), ("HIGH 20", Sim.Retainer.HighPressure) })
+        {
+            if (setting != Sim.Retainer.Exhaust)
+                ImGui.SameLine();
+            if (Segment($"{label}##retainer", vehicle.Retainer == setting, third, Accent))
+                send(new RetainersCommand(train.Id, car, setting));
+        }
     }
 
     /// The train's distributed power: its mode (in Independent, the remotes' own throttle and dynamic brake), every remote unlinked, and

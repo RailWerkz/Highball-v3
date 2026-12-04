@@ -25,10 +25,16 @@ public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed,
 public abstract record Command;
 
 public sealed record ControlsCommand(int Train, int Reverser, int Notch, double Dynamic, double Automatic, bool Emergency, double Independent,
-    bool Sand, Headlight Front, Headlight Rear, bool Ditch) : Command;
+    bool Sand, Headlight Front, Headlight Rear, bool Ditch, bool Bail) : Command;
 
 /// A car's handbrake set or let off (Car AllCars: every car's).
 public sealed record HandbrakesCommand(int Train, int Car, bool On) : Command
+{
+    public const int AllCars = -1;
+}
+
+/// A car's retainer set (Car AllCars: every car's; an engine has none).
+public sealed record RetainersCommand(int Train, int Car, Retainer Retainer) : Command
 {
     public const int AllCars = -1;
 }

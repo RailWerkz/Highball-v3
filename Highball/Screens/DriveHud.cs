@@ -9,10 +9,11 @@ namespace Highball.Screens;
 
 /// F1 in a game: driving the train, with the mouse, from one panel along the bottom of the screen: a row of columns of even width and
 /// padding, a hairline between each. Its speed, a large figure; the reverser (R, N, F), the sanders and
-/// emergency; the throttle's notches (idle, 1 to 8; opened, the dynamic brake's let off) and the dynamic brake's (off, 1 to 8; taken up,
-/// the throttle's put to idle); the train's air brake (released to full service) and the engines' independent; the lead unit's lamps
-/// (its headlight front and rear: off, dim, bright; its ditch lights); and what the train's doing (the brake pipe's and the lead unit's
-/// brake cylinder's pressures, the hardest any coupling's working) with the one thing most worth the driver's notice.
+/// emergency, and bail-off (held); the throttle's notches (idle, 1 to 8; opened, the dynamic brake's let off) and the dynamic brake's
+/// (off, 1 to 8; taken up, the throttle's put to idle); the train's air brake (released, then its reduction to full service) and the
+/// engines' independent; the lead unit's lamps (its headlight front and rear: off, dim, bright; its ditch lights); the lead unit's air
+/// gauges (main reservoir, equalizing reservoir, brake pipe, brake cylinder); and what the train's doing (the air flowing into its brake
+/// pipe, the hardest any coupling's working) with the one thing most worth the driver's notice.
 /// Each control's sent to every engine as its consist takes it. Everything else is a vehicle's own (VehicleWindow).
 public sealed class DriveHud
 {
@@ -67,12 +68,12 @@ public sealed class DriveHud
         ImGui.PushStyleColor(ImGuiCol.TableBorderLight, Stroke.Float4);
         var inputs = _slide.Home && Shown ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs;
         if (ImGui.Begin("##drive", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.AlwaysAutoResize | inputs)
-            && ImGui.BeginTable("##columns", 6, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.NoHostExtendX))
+            && ImGui.BeginTable("##columns", 7, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.NoHostExtendX))
         {
             var (narrow, wide) = (S(166f), S(196f));
             // (The speed's column as wide as three figures take, so it holds still as the speed changes.)
             var speedWidth = MathF.Max(narrow, Canvas.TextSize(MonoBold, SpeedSize, "000").X + S(16f));
-            foreach (var width in new[] { speedWidth, narrow, wide, wide, wide, narrow })
+            foreach (var width in new[] { speedWidth, narrow, wide, wide, wide, narrow, narrow })
                 ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, width);
             ImGui.TableNextRow();
 
@@ -86,6 +87,8 @@ public sealed class DriveHud
             BrakeColumn(c, wide);
             ImGui.TableNextColumn();
             LampColumn(c, wide);
+            ImGui.TableNextColumn();
+            AirColumn(train, narrow);
             ImGui.TableNextColumn();
             ReadingColumn(train, c, narrow);
             ImGui.EndTable();
@@ -119,7 +122,7 @@ public sealed class DriveHud
         Canvas.Text(draw, MonoBold, small, new float2(at.X + (width - unit.X) * 0.5f, top + big.Y), Text, SpeedUnit);
     }
 
-    /// The reverser, then the sanders and emergency side by side.
+    /// The reverser, then the sanders and emergency side by side, then bail-off (on while it's held down).
     private static void DirectionColumn(TrainControls c, float width)
     {
         LabelRow("Reverser", "", width);
@@ -138,6 +141,8 @@ public sealed class DriveHud
         ImGui.SameLine();
         if (Segment("Emergency##emergency", c.Emergency, half, Stop))
             c.Emergency = !c.Emergency;
+        Segment("Bail##bail", c.Bail, new float2(width, 0f), Accent);
+        c.Bail = ImGui.IsItemActive();
     }
 
     /// The throttle's notches, then the dynamic brake's: each let off as the other's taken up.
@@ -156,7 +161,7 @@ public sealed class DriveHud
     private static void BrakeColumn(TrainControls c, float width)
     {
         c.Automatic = Lever("##automatic", "Train brake", (float)c.Automatic, width,
-            v => v <= 0.005f ? "Release" : string.Create(CultureInfo.InvariantCulture, $"{v * Train.FullService:0} psi"), Stop);
+            v => v <= 0.005f ? "Release" : string.Create(CultureInfo.InvariantCulture, $"{AirBrake.Reduction(v):0} psi"), Stop);
         c.Independent = Lever("##independent", "Independent", (float)c.Independent, width, v => v <= 0.005f ? "Release" : $"{v * 100f:0}%", Accent);
     }
 
@@ -186,26 +191,39 @@ public sealed class DriveHud
             c.Ditch = !c.Ditch;
     }
 
-    /// The brake pipe (BP) and the lead unit's brake cylinder (BC), the hardest any coupling's working (draft or buff), and the one thing
-    /// most worth noticing; each a row like the others' labels, its figure on the right.
-    private static void ReadingColumn(Train train, TrainControls c, float width)
+    /// The lead unit's air gauges: its main reservoir (MR), equalizing reservoir (ER), the brake pipe at it (BP) and its brake cylinder (BC).
+    private static void AirColumn(Train train, float width)
     {
         var lead = train.LeadUnit >= 0 ? train.Cars[train.LeadUnit] : train.Cars[0];
         var inv = CultureInfo.InvariantCulture;
-        var hardest = train.CouplerForce.Length == 0 ? 0.0 : train.CouplerForce.MaxBy(Math.Abs);
+        LabelRow("MR", string.Create(inv, $"{lead.MainReservoir:0} psi"), width);
+        LabelRow("ER", string.Create(inv, $"{lead.Equalizing:0} psi"), width);
         LabelRow("BP", string.Create(inv, $"{lead.BrakePipe:0} psi"), width);
         LabelRow("BC", string.Create(inv, $"{lead.Cylinder:0} psi"), width);
+    }
+
+    /// The air flowing into the brake pipe at the lead's brake valve (its flow meter: cubic feet a minute), the hardest any coupling's
+    /// working (draft or buff), and the one thing most worth noticing; each a row like the others' labels, its figure on the right.
+    private static void ReadingColumn(Train train, TrainControls c, float width)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var hardest = train.CouplerForce.Length == 0 ? 0.0 : train.CouplerForce.MaxBy(Math.Abs);
+        LabelRow("Air flow", string.Create(inv, $"{train.Air.Flow:0} cfm"), width);
         LabelRow("Coupler", Math.Abs(hardest) < 500.0 ? Force(0.0) : $"{Force(Math.Abs(hardest))} {(hardest > 0.0 ? "draft" : "buff")}", width);
         LabelRow("", Warning(train, c) ?? "", width, Stop);
     }
 
-    /// The one thing most worth the driver's notice, if there's anything: the train in emergency, its wheels spinning, no engine making
-    /// power, or sanding with no sand left.
+    /// The one thing most worth the driver's notice, if there's anything: the train in emergency (or its power still cut off after one),
+    /// the lead's main reservoir low, its wheels spinning, no engine making power, or sanding with no sand left.
     private static string? Warning(Train train, TrainControls c)
     {
         var engines = train.Cars.Select(car => car.Systems).OfType<LocoSystems>().ToList();
         if (c.Emergency)
             return "In emergency";
+        if (train.Air.PowerCutOff)
+            return "Power cut off";
+        if (train.LeadUnit >= 0 && train.Cars[train.LeadUnit].MainReservoir < LowMain)
+            return "Main reservoir low";
         if (engines.Any(e => e.WheelSlip > 0.05))
             return "Wheel slip";
         if (engines.Count > 0 && !engines.Any(e => e.MakesPower))
@@ -214,6 +232,9 @@ public sealed class DriveHud
             return "Out of sand";
         return null;
     }
+
+    /// Below this the lead's main reservoir's low (psi: well under its compressor's cut-in).
+    private const double LowMain = 100.0;
 
     /// A force as the units set show it: thousands of pounds (klbs, as railroaders write it), or kilonewtons.
     private static string Force(double newtons) => Units.Imperial

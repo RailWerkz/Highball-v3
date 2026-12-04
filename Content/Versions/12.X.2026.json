@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.444",
+        "build": "v3.1.445",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -213,6 +213,21 @@
                     "Network audit: sound, trains running, network, trains drawn, windows, interface and recording are timed in hitch lines",
                     "Network audit: hitch lines say when .NET's garbage collector paused the game",
                     "Network audit: corrections to other players' trains are counted apart"
+                ]
+            },
+            {
+                "build": "v3.1.445",
+                "patch": "445",
+                "date": "2026-12-03",
+                "author": "Wizxrd",
+                "changes": [
+                    "Air brake: every car has its brake pipe, auxiliary and emergency reservoirs, cylinder and control valve, the air stored, moved and used up",
+                    "Air brake: the brake pipe passes air car to car and leaks a little; a long train brakes, releases and recharges from front to rear",
+                    "Air brake: the lead's brake valve holds the pipe at its equalizing reservoir from the main reservoir; compressors keep the main reservoirs charged",
+                    "Air brake: DP remotes work the pipe from where they are; the EOT vents the rear in emergency; an emergency cuts the power off till it's reset",
+                    "Air brake: bail-off, retainers (per car and the whole train) and empty/load valves on the heavy hoppers and tank cars",
+                    "Drive panel: MR, ER, BP and BC gauges, an air flow meter, and warnings for power cut off and a low main reservoir",
+                    "Network: snapshots carry the air brake; protocol 14"
                 ]
             }
         ]

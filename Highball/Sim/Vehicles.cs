@@ -34,6 +34,10 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     /// Whether it carries a load (a car whose loaded mass is more than its empty).
     public bool Loads => MassLoaded > MassEmpty;
 
+    /// Its empty/load valve's proportion (a car built with one: empty, it brakes at about this share of its cylinder pressure loaded;
+    /// 1, none).
+    public double EmptyLoad { get; init; } = 1.0;
+
     /// How far its truck pins are from its middle, along it (its front's +, its rear's -): its centres either side of the middle of its
     /// pulling faces, as its overhangs put them.
     public double FrontTruck => Length * 0.5 - FrontOverhang;
@@ -153,7 +157,7 @@ public static class VehicleLibrary
             liveries,
             (string?)traction?.Attribute("Kind") != "DC",
             engine,
-            Number(root.Element("Supplies"), "Sand")) { Group = GroupOf(folder) };
+            Number(root.Element("Supplies"), "Sand")) { Group = GroupOf(folder), EmptyLoad = Math.Clamp(Number(root.Element("Brake"), "EmptyLoad", 1.0), 0.2, 1.0) };
     }
 
     private static CouplerDef ReadCoupler()

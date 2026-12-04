@@ -1,8 +1,8 @@
 namespace Highball.Sim;
 
 /// One car or engine in a train: what it is, its livery, whether it's turned round (its front towards the train's rear), how full it
-/// is, and its handbrake; and its own state as the train runs: its air brake (the brake pipe's pressure at it, its brake cylinder's), how
-/// far its handbrake's taken up, how much load its traction or dynamic brake has built up (a locomotive's), how far it's rolled, and how
+/// is, its handbrake and retainer; and its own state as the train runs: its air brake (AirBrake: its length of brake pipe, reservoirs,
+/// cylinder and control valve; an engine's main and equalizing reservoirs and compressor besides), how far its handbrake's taken up, how much load its traction or dynamic brake has built up (a locomotive's), how far it's rolled, and how
 /// far its body's down on its springs.
 public sealed class TrainCar(VehicleDef def)
 {
@@ -42,9 +42,38 @@ public sealed class TrainCar(VehicleDef def)
     /// +1 facing the train's front, -1 turned round.
     public int Facing => Reversed ? -1 : 1;
 
-    /// Pounds per square inch, gauge.
-    public double BrakePipe { get; internal set; } = Train.PipeCharged;
+    /// Its air brake (pounds per square inch, gauge): the brake pipe at it, its auxiliary and emergency reservoirs, its brake cylinder,
+    /// its control valve, its retainer (set by hand, as its handbrake is).
+    public double BrakePipe { get; internal set; } = AirBrake.Charged;
+    public double Auxiliary { get; internal set; } = AirBrake.Charged;
+    public double EmergencyReservoir { get; internal set; } = AirBrake.Charged;
     public double Cylinder { get; internal set; }
+    public BrakeValve Valve { get; internal set; }
+    public Retainer Retainer { get; set; }
+
+    /// An engine's: its control valve's own cylinder (what its brake cylinder follows, less what's been bailed off), its main reservoir,
+    /// its equalizing reservoir (what its brake valve holds the pipe at, leading or a DP remote), whether its compressor's pumping.
+    public double Pilot { get; internal set; }
+    public double MainReservoir { get; internal set; } = AirBrake.MainCharged;
+    public double Equalizing { get; internal set; } = AirBrake.Charged;
+    public bool Compressing { get; internal set; }
+
+    /// Its control valve's workings: how long its emergency vent stays open; its pipe a step ago and how fast it's falling, sensed; how
+    /// long till it goes into emergency (less than nought, not going); where its pipe was when its quick service began (none, done); an
+    /// engine's control valve's pressure bailed off.
+    internal double VentLeft, LastPipe = AirBrake.Charged, Sensed, Tripping = -1.0, QuickFrom = double.NaN, Bailed;
+
+    /// Its air brake as a host's snapshot carries it, and back (its valve's sensing started afresh, so the change isn't taken for a
+    /// falling pipe).
+    public AirState SaveAir() => new(BrakePipe, Auxiliary, EmergencyReservoir, Cylinder, Valve, Retainer, VentLeft, Pilot, Bailed, MainReservoir, Equalizing, Compressing);
+
+    internal void TakeAir(AirState a)
+    {
+        (BrakePipe, Auxiliary, EmergencyReservoir, Cylinder, Valve, Retainer, VentLeft, Pilot, Bailed, MainReservoir, Equalizing, Compressing) =
+            (a.BrakePipe, a.Auxiliary, a.Emergency, a.Cylinder, a.Valve, a.Retainer, a.VentLeft, a.Pilot, a.Bailed, a.MainReservoir, a.Equalizing, a.Compressing);
+        (LastPipe, Sensed, Tripping, QuickFrom) = (BrakePipe, 0.0, -1.0, double.NaN);
+    }
+
     public double HandbrakeTaken { get; internal set; }
 
     /// How much of its power its traction's built up to (-1 to 1, + pulling towards the train's front: its load control takes it off
@@ -64,8 +93,8 @@ public sealed class TrainCar(VehicleDef def)
 
 /// What the lead engine's driver has set, sent down the train to every engine in it (multiple unit): the reverser (+1 forward, the
 /// lead's front's way; -1 reverse; 0 neutral), the throttle notch (0 idle to 8), the dynamic brake (0 to 1: on, the throttle's
-/// ignored), the automatic (train) brake (0 released to 1 full service; Emergency dumps the brake pipe), the independent (the engines'
-/// own) brake (0 to 1), the sanders (every engine's); and the lead engine's lights: its headlight at its front and at its rear (each Off,
+/// ignored), the automatic (train) brake (0 released, then the minimum reduction to full service; Emergency dumps the brake pipe), the
+/// independent (the engines' own) brake (0 to 1), bail-off (held: the engines' share of the automatic let off), the sanders (every engine's); and the lead engine's lights: its headlight at its front and at its rear (each Off,
 /// Dim or Bright) and its ditch lights.
 public sealed class TrainControls
 {
@@ -75,6 +104,7 @@ public sealed class TrainControls
     public double Automatic { get; set; }
     public bool Emergency { get; set; }
     public double Independent { get; set; }
+    public bool Bail { get; set; }
     public bool Sand { get; set; }
     public Headlight Front { get; set; }
     public Headlight Rear { get; set; }
@@ -84,8 +114,8 @@ public sealed class TrainControls
 
     /// Every control set as another's are.
     public void Set(TrainControls c) =>
-        (Reverser, Notch, Dynamic, Automatic, Emergency, Independent, Sand, Front, Rear, Ditch) =
-        (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch);
+        (Reverser, Notch, Dynamic, Automatic, Emergency, Independent, Bail, Sand, Front, Rear, Ditch) =
+        (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Bail, c.Sand, c.Front, c.Rear, c.Ditch);
 }
 
 /// A train's symbol, and its cars' road numbers and destinations (Train.Tags).
@@ -97,10 +127,10 @@ public sealed record TrainTags(string Symbol, string[] Numbers, string[] Destina
 public sealed record TrainState(TrackPath Path, double Odometer, TrainControls Controls, int Lead, double[] Velocity, double[] Extension, TrainDetail? Detail);
 
 /// What a host's snapshot tells of a train's cars now and then (Protocol.DetailEvery): each car's handbrake, how full it is, its engine's
-/// loads (traction, signed, and dynamic), brake pipe and cylinder and how far its handbrake's taken up, and its engine's systems (none
-/// for a car), and its distributed power.
+/// loads (traction, signed, and dynamic), its air brake and how far its handbrake's taken up, and its engine's systems (none for a car);
+/// its distributed power; whether its power's cut off and how long the EOT's heard an emergency.
 public sealed record TrainDetail(bool[] Handbrakes, double[] Lading,
-    (double Load, double DynamicLoad, double BrakePipe, double Cylinder, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp);
+    (double Load, double DynamicLoad, AirState Air, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp, bool PowerCutOff, double Eot);
 
 /// How a headlight's switched.
 public enum Headlight { Off, Dim, Bright }
@@ -111,9 +141,8 @@ public enum Headlight { Off, Dim, Bright }
 /// rear let out or drawn in as its couplings stretch or bunch). Each step the forces on each car are added up where that car is: its
 /// engines' traction (each engine as its consist's asked: the lead's controls, or a DP remote's radio, DistributedPower; as much as
 /// their power and their wheels' grip give, built up as their load control lets it) or dynamic brake; gravity on its grade; its
-/// rolling, air and curve resistance (Davis's, AREMA's curve allowance); and its brakes (its air brake's cylinder, worked by the brake
-/// pipe's pressure as a reduction travels down it from the nearest brake valve working, the lead's or a remote's; an engine's
-/// independent; its handbrake).
+/// rolling, air and curve resistance (Davis's, AREMA's curve allowance); and its brakes (its air brake's cylinder, AirBrake: worked by
+/// the brake pipe from the brake valves working, the lead's and the remotes'; an engine's independent; its handbrake).
 /// Then, in steps short enough for the stiffest coupling (Substeps), each coupling's force from how far it's stretched and how fast
 /// (Coupler), and each car moved by all of it: what holds it back can stop it but never drive it back (standing, it moves only once
 /// what's pushing it beats all that holds it). So slack runs in and out car by car, as v2's did.
@@ -228,10 +257,12 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     private readonly double[] _pushing = new double[cars.Count], _holding = new double[cars.Count], _inertia = new double[cars.Count];
     private readonly double[] _pull = new double[Math.Max(cars.Count - 1, 0)];
 
-    /// What each engine's asked to do this step (a car, nothing), and the brake valves working: each where it is (back from the path's
-    /// front) and the brake pipe it holds.
+    /// What each engine's asked to do this step (a car, nothing), and the brake valves working (the lead's and each working remote's).
     private readonly PowerCommand[] _commands = new PowerCommand[cars.Count];
-    private readonly List<(double At, double Pipe)> _valves = [];
+    private readonly List<BrakeValveAt> _valves = [];
+
+    /// Its air brake: the stored air in every car, its brake valves', compressors' and EOT's workings.
+    public AirBrake Air { get; } = new(cars);
 
     /// Its locomotives' consists, the lead's and the remotes' (each message's luck seeded by its id).
     public DistributedPower Dp { get; } = new(cars, cars.FindIndex(car => car.Systems is not null), id * 7919 + 4401);
@@ -256,20 +287,12 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// How much a car's snubbers damp its bounce on its springs (a share of what would stop it dead).
     private const double SpringDamping = 0.12;
 
-    // --- The air brake (pounds per square inch, gauge). ---
+    // --- The brakes. ---
 
-    /// The brake pipe charged; a full service reduction from it, the brake cylinder's pressure for a pound of reduction (the
-    /// cylinder's to the reservoir's volume), its most in service and in emergency; the engines' independent brake's most; how fast a
-    /// reduction travels down the pipe (metres a second), and how fast a cylinder fills and empties (psi a second).
-    public const double PipeCharged = 90.0;
-    public const double FullService = 26.0;
-    public const double EmergencyCylinder = 77.0;
-    private const double CylinderRatio = 2.5, ServiceCylinder = 64.0, IndependentCylinder = 72.0;
-    private const double PipeSpeed = 250.0, Fill = 15.0, EmergencyFill = 40.0, Release = 8.0;
-
-    /// What a car's brakes hold back with at full service, as a share of its empty weight (its brake shoes' force on the wheels times
-    /// their grip on them), and its handbrake's as a share of that.
-    private const double BrakeShare = 0.075, HandbrakeShare = 0.6, HandbrakeSeconds = 4.0;
+    /// What a car's brakes hold back with at a full service's cylinder pressure (ServiceCylinder, psi), as a share of its empty weight
+    /// (its brake shoes' force on the wheels times their grip on them; one with an empty/load valve, braked for loaded, that much more),
+    /// and its handbrake's as a share of that.
+    private const double ServiceCylinder = 64.0, BrakeShare = 0.075, HandbrakeShare = 0.6, HandbrakeSeconds = 4.0;
 
     // --- Traction. ---
 
@@ -283,12 +306,12 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     private const double Gravity = 9.80665, KgPerTon = 907.18474, NewtonsPerPound = 4.4482216, MphPerMs = 2.2369363;
 
     /// What the lead's controls ask of its own consist (and the remotes, through DP): the throttle at idle while the dynamic brake's
-    /// on, and the brake pipe its brake valve holds (none in emergency).
+    /// on, and its brake valve's equalizing reservoir (what the remotes' hold the pipe at), and whether it's in emergency.
     private PowerCommand LeadCommand()
     {
         var c = Controls;
         return new PowerCommand(c.Reverser, c.Dynamic > 0.0 ? 0 : Math.Clamp(c.Notch, 0, TrainControls.Notches), Math.Clamp(c.Dynamic, 0.0, 1.0), c.Sand,
-            c.Emergency ? 0.0 : PipeCharged - Math.Clamp(c.Automatic, 0.0, 1.0) * FullService, c.Emergency);
+            LeadUnit >= 0 ? Cars[LeadUnit].Equalizing : AirBrake.Charged, c.Emergency);
     }
 
     /// Its DP radio run on for a step of h seconds (the host's: Simulation.Advance), each antenna over its car's middle, the ground's
@@ -299,6 +322,15 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             var (leg, along) = Path.At(CentreAt(car));
             return railway.Place(leg, along).At;
         }, ground);
+
+    /// Its consists, each one's units (sharing their main reservoirs).
+    private IEnumerable<IReadOnlyList<int>> Consists()
+    {
+        if (Dp.Lead is { } lead)
+            yield return lead.Units;
+        foreach (var remote in Dp.Remotes)
+            yield return remote.Group.Units;
+    }
 
     /// How far back from its path's front a car's middle is, its couplings stretched as they are.
     private double CentreAt(int index)
@@ -318,7 +350,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         Array.Copy(Extension, ExtensionBefore, Extension.Length);
 
         // (What each engine's asked to do: the lead consist the lead's controls, a working remote what it last heard, one that isn't
-        // nothing; and the brake valves holding the brake pipe, the lead's and each working remote's, from where each is.)
+        // nothing; and the brake valves working the brake pipe, the lead's (towards what its handle asks) and each working remote's (the
+        // lead's equalizing reservoir, as it last heard); then the air brake run on.)
         var leadCommand = LeadCommand();
         Array.Fill(_commands, default);
         if (Dp.Lead is { } leadGroup)
@@ -326,14 +359,16 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 _commands[unit] = leadCommand;
         _valves.Clear();
         if (lead >= 0)
-            _valves.Add((CentreAt(lead), leadCommand.BrakePipe));
+            _valves.Add(new BrakeValveAt(lead, AirBrake.Asked(c.Automatic), c.Emergency, true));
         foreach (var remote in Dp.Remotes)
             if (DistributedPower.Working(remote, Cars))
             {
                 foreach (var unit in remote.Group.Units)
                     _commands[unit] = remote.Applied;
-                _valves.Add((CentreAt(remote.Group.Head), remote.Applied.Emergency ? 0.0 : remote.Applied.BrakePipe));
+                _valves.Add(new BrakeValveAt(remote.Group.Head, remote.Applied.BrakePipe, remote.Applied.Emergency, false));
             }
+
+        Air.Step(h, _valves, Consists(), c, lead);
 
         var slack = 0.0;
         for (var i = 0; i < Cars.Count; i++)
@@ -358,22 +393,10 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 car.Sag += car.SagRate * h;
             }
 
-            // (The brake pipe at it follows the nearest brake valve's as fast as a change travels down the pipe from it (with none, it
-            // holds as it is); its cylinder fills from the reduction.)
-            if (_valves.Count > 0)
-            {
-                var (valveAt, pipeTarget) = _valves.MinBy(valve => Math.Abs(valve.At - centre));
-                var lag = 0.3 + Math.Abs(centre - valveAt) / PipeSpeed;
-                car.BrakePipe += (pipeTarget - car.BrakePipe) * (1.0 - Math.Exp(-h / lag));
-            }
-            var cylinderTarget = car.BrakePipe < 40.0 ? EmergencyCylinder : Math.Clamp((PipeCharged - car.BrakePipe) * CylinderRatio, 0.0, ServiceCylinder);
-            if (car.IsLocomotive)
-                cylinderTarget = Math.Max(cylinderTarget, Math.Clamp(c.Independent, 0.0, 1.0) * IndependentCylinder);
-            var rate = cylinderTarget > car.Cylinder ? (car.BrakePipe < 40.0 ? EmergencyFill : Fill) : Release;
-            car.Cylinder += Math.Clamp(cylinderTarget - car.Cylinder, -rate * h, rate * h);
+            // (Its brakes: its cylinder's pressure (AirBrake), and its handbrake as it's wound on.)
             var wound = car.Handbrake ? 1.0 : 0.0;
             car.HandbrakeTaken += Math.Clamp(wound - car.HandbrakeTaken, -h / HandbrakeSeconds, h / HandbrakeSeconds);
-            var fullBrake = BrakeShare * def.MassEmpty * Gravity;
+            var fullBrake = BrakeShare * def.MassEmpty * Gravity / def.EmptyLoad;
             holding += fullBrake * (car.Cylinder / ServiceCylinder + car.HandbrakeTaken * HandbrakeShare);
 
             // (Gravity on its grade, and how sharply the track curves under it.)
@@ -401,7 +424,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 // lesser of what that power gives at its speed and its rated starting effort; what it pulls with as its wheels' grip
                 // lets it (which falls with speed, Curtius and Kniffler's; more with sand), its wheel slip control cutting it back while
                 // they spin.)
-                var powering = asks.Reverser != 0 && asks.Dynamic <= 0.0 && !asks.Emergency && systems.MakesPower;
+                var powering = asks.Reverser != 0 && asks.Dynamic <= 0.0 && !asks.Emergency && !Air.PowerCutOff && systems.MakesPower;
                 var want = powering ? Math.Min(NotchPower[asks.Notch], EnginePower(systems.Revs)) * asks.Reverser * leadFacing : 0.0;
                 car.Load = Loaded(car.Load, want, h);
                 var grip = def.Adhesion * (systems.Sanding ? LocoSystems.SandGrip : 1.0) * mass * Gravity
@@ -498,7 +521,9 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         {
             for (var i = 0; i < Cars.Count; i++)
             {
-                (Cars[i].Load, Cars[i].DynamicLoad, Cars[i].BrakePipe, Cars[i].Cylinder, Cars[i].HandbrakeTaken) = detail.Cars[i];
+                var (load, dynamicLoad, air, taken) = detail.Cars[i];
+                (Cars[i].Load, Cars[i].DynamicLoad, Cars[i].HandbrakeTaken) = (load, dynamicLoad, taken);
+                Cars[i].TakeAir(air);
                 Cars[i].Lading = detail.Lading[i];
                 if (detail.Locos[i] is { } loco)
                     Cars[i].Systems?.Take(loco);
@@ -507,6 +532,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             }
 
             Dp.Take(detail.Dp);
+            (Air.PowerCutOff, Air.Eot) = (detail.PowerCutOff, detail.Eot);
         }
 
         for (var s = 0; s < Math.Clamp(steps, 0, MostAhead); s++)

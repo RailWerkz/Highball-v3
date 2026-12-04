@@ -73,7 +73,13 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     Math.Clamp(c.Dynamic, 0.0, 1.0));
                 (train.Controls.Automatic, train.Controls.Emergency, train.Controls.Independent, train.Controls.Sand) = (Math.Clamp(c.Automatic, 0.0, 1.0),
                     c.Emergency, Math.Clamp(c.Independent, 0.0, 1.0), c.Sand);
+                train.Controls.Bail = c.Bail;
                 (train.Controls.Front, train.Controls.Rear, train.Controls.Ditch) = (Lit(c.Front), Lit(c.Rear), c.Ditch);
+                return null;
+            case RetainersCommand t when Owned(t.Train, player) is { } train:
+                for (var k = 0; k < train.Cars.Count; k++)
+                    if ((t.Car == RetainersCommand.AllCars || t.Car == k) && train.Cars[k].Systems is null)
+                        train.Cars[k].Retainer = t.Retainer;
                 return null;
             case HandbrakesCommand h when Owned(h.Train, player) is { } train:
                 for (var k = 0; k < train.Cars.Count; k++)
