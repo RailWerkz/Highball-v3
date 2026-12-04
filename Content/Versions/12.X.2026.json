@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.451",
+        "build": "v3.1.452",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -315,6 +315,21 @@
                     "FMOD's logo takes over from BRUTAL's halfway through the startup music",
                     "The menus' sounds come from the UI bank; OpenAL, the music streamer and the generated typewriter key are gone",
                     "The FMOD project folder isn't copied into the build, only its banks"
+                ]
+            },
+            {
+                "build": "v3.1.452",
+                "patch": "452",
+                "date": "2026-12-03",
+                "author": "Wizxrd",
+                "changes": [
+                    "TrainSounds drives each loco's engine, start, compressor, radiator fans, dynamic brake blowers and traction motors",
+                    "Start recording plays through the crank, idle fading in under it over the loco's StartFade, as Run8 does",
+                    "Engine rpm follows the notch at each loco's RpmUp/RpmDown, eased like Run8's; held at DynamicNotch in dynamic braking",
+                    "Head end power: P42 holds HepRpm and supplies passenger cars, shared between engines; shown in the vehicle window",
+                    "Second dynamic brake blower on locos with Blowers=\"2\"; radiator fans follow engine rpm, none on GE sets",
+                    "Doppler toned down and listener velocity eased; missing events aren't cached while banks load",
+                    "Protocol 20: rpm and HEP sent with each loco's state"
                 ]
             }
         ]

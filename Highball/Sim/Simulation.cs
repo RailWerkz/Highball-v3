@@ -165,9 +165,10 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         if (TrackPath.Lay(Railway, leg, along, length) is not { } path)
             return null;
         RemoveOf(player);
+        var passenger = cars.Any(c => c.Def.Group == VehicleLibrary.Passenger);
         foreach (var car in cars)
         {
-            car.Systems?.Ready();
+            car.Systems?.Ready(hep: passenger);
             car.Settle();
             car.RoadNumber = car.Livery.Carried(car.RoadNumber) ?? car.Livery.Number;
             car.Destination = Clean(car.Destination) is { Length: > 0 } destination ? destination : TrainCar.NoDestination;

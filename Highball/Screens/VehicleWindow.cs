@@ -237,6 +237,9 @@ public sealed class VehicleWindow
                 Do(action);
         }
 
+        if (def.Engine.HepPower > 0.0 && Segment("HEAD END POWER##hep", s.Hep, new float2(Inner, 0f), Clear))
+            Do(LocoAction.Hep);
+
         Reading("SUPPLY", string.Create(inv, $"{s.Volts:0} V  {s.Amps:0} A  {s.Charge * 100.0:0}%"), Inner);
         Reading("COMPUTER", s.ComputerReady ? "READY" : s.ControlPowered ? "BOOTING" : "OFF", Inner, s.ComputerReady ? null : TextDim);
 

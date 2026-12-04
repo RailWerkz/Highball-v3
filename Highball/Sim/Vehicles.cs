@@ -87,6 +87,28 @@ public sealed record EngineDef(double[] NotchRpm, double Crank, double SpoolUp, 
     public double FuelRate { get; init; } = 0.23;
     public double IdleFuel { get; init; } = 15.0;
 
+    /// Its head end power, if it has it (a passenger engine's: its file's HepPower, kW; else none): the most its alternator gives the
+    /// train's cars (watts), and the speed its engine's held at for it (rpm: HepRpm; else 900).
+    public double HepPower { get; init; }
+    public double HepRpm { get; init; } = 900.0;
+
+    /// How fast its engine's speed comes up and goes down (rpm a second: its file's RpmUp, RpmDown; else from idle to notch 8 over its
+    /// SpoolUp, and back over its SpoolDown).
+    public double RpmUp { get; init; } = 40.0;
+
+    /// The notch whose speed its engine's held at while its dynamic brake's on (its file's DynamicNotch; else 3).
+    public int DynamicNotch { get; init; } = 3;
+    public double RpmDown { get; init; } = 60.0;
+
+    /// The governor setting (0 idle to 1 notch 8) its speed first reaches so many rpm at (notch 8's, if it never does).
+    public double RevsAt(double rpm)
+    {
+        for (var k = 0; k < NotchRpm.Length - 1; k++)
+            if (rpm <= NotchRpm[k + 1])
+                return (k + Math.Clamp((rpm - NotchRpm[k]) / Math.Max(NotchRpm[k + 1] - NotchRpm[k], 1.0), 0.0, 1.0)) / (NotchRpm.Length - 1);
+        return 1.0;
+    }
+
     /// The share of its power it's turning out at a governor setting (0 idle to 1 notch 8): its notches' shares, between them.
     public double PowerAt(double revs)
     {
@@ -110,6 +132,13 @@ public sealed record EngineDef(double[] NotchRpm, double Crank, double SpoolUp, 
 /// Fan8, Compressor, Dynamic (its grids), Horn, Bell.
 public sealed record VehicleSounds(string Engine, string Horn, string Bell, IReadOnlyDictionary<string, (double X, double Y, double Z)> Sources)
 {
+    /// How many dynamic brake grid blowers it has (its file's Blowers; else 1): Dynamic, then Dynamic2 behind it.
+    public int Blowers { get; init; } = 1;
+
+    /// How long before its engine's caught (the end of its Crank) its running sound starts crossfading in under its start recording
+    /// (seconds; its file's StartFade, else 2.5): as Run8 brings its idle in, done as it runs.
+    public double StartFade { get; init; } = 2.5;
+
     public static readonly VehicleSounds None = new("", "", "", new Dictionary<string, (double, double, double)>());
 
     /// Where one of its sounds comes from: its file's, else as a vehicle so long has it about (a road engine's layout: its cab at the
@@ -126,6 +155,7 @@ public sealed record VehicleSounds(string Engine, string Horn, string Bell, IRea
             "Bell" => (0.0, 1.3, half * 0.8),
             "Compressor" => (0.0, 1.6, -half * 0.55),
             "Dynamic" => (0.0, 4.4, half * 0.35),
+            "Dynamic2" => (0.0, 4.4, half * 0.35 - 2.4),
             _ when name.StartsWith("Fan", StringComparison.Ordinal) && int.TryParse(name.AsSpan(3), out var k) => (0.0, 4.4, -half * 0.45 - (k - 1) * 1.6),
             _ => (0.0, 2.5, 0.0),
         };
@@ -141,7 +171,11 @@ public sealed record VehicleSounds(string Engine, string Horn, string Bell, IRea
                 && double.TryParse(x, CultureInfo.InvariantCulture, out var sx) && double.TryParse(y, CultureInfo.InvariantCulture, out var sy)
                 && double.TryParse(z, CultureInfo.InvariantCulture, out var sz))
                 sources[name] = (sx, sy, sz);
-        return new VehicleSounds((string?)sounds.Attribute("Engine") ?? "", (string?)sounds.Attribute("Horn") ?? "", (string?)sounds.Attribute("Bell") ?? "", sources);
+        return new VehicleSounds((string?)sounds.Attribute("Engine") ?? "", (string?)sounds.Attribute("Horn") ?? "", (string?)sounds.Attribute("Bell") ?? "", sources)
+        {
+            Blowers = Math.Clamp((int?)sounds.Attribute("Blowers") ?? 1, 1, 4),
+            StartFade = Math.Clamp((double?)sounds.Attribute("StartFade") ?? 2.5, 0.1, 10.0),
+        };
     }
 }
 
@@ -168,6 +202,9 @@ public static class VehicleLibrary
 
     private static List<string>? _groups;
     private const string Locomotives = "Locomotives";
+
+    /// The passenger cars' group (what head end power feeds).
+    public const string Passenger = "Passenger";
 
     /// A vehicle's group, by where its Vehicle.xml is: under Freight, the folder it's in there; else the first folder it's in.
     private static string GroupOf(string folder) =>
@@ -235,6 +272,11 @@ public static class VehicleLibrary
                 Fans = Math.Clamp((int)Number(e, "Fans", 2), 1, 8),
                 FuelRate = Math.Clamp(Number(e, "FuelRate", 0.23), 0.1, 1.0),
                 IdleFuel = Math.Clamp(Number(e, "IdleFuel", 15.0), 0.0, 100.0),
+                HepPower = Math.Clamp(Number(e, "HepPower", 0.0), 0.0, 2000.0) * 1000.0,
+                HepRpm = Math.Clamp(Number(e, "HepRpm", 900.0), 200.0, 1200.0),
+                DynamicNotch = Math.Clamp((int)Number(e, "DynamicNotch", 3.0), 0, TrainControls.Notches),
+                RpmUp = Math.Clamp(Number(e, "RpmUp", (rpm[^1] - rpm[0]) / Math.Max(Number(e, "SpoolUp", EngineDef.Usual.SpoolUp), 1.0)), 1.0, 500.0),
+                RpmDown = Math.Clamp(Number(e, "RpmDown", (rpm[^1] - rpm[0]) / Math.Max(Number(e, "SpoolDown", EngineDef.Usual.SpoolDown), 1.0)), 1.0, 500.0),
             }
             : EngineDef.Usual;
         var brake = root.Element("Brake");

@@ -22,7 +22,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 18;
+    public const int Version = 20;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -192,7 +192,7 @@ public static class Protocol
                             | (s.Slipping ? 64 : 0) | (a.Compressing ? 128 : 0)))
                         .U8((byte)s.State).U8(Quarters(s.StateLeft)).U8(Quarters(s.Booted)).U8(Share(s.Revs)).U8(Share(s.Charge)).F32((float)s.Sand)
                         .U8(Share(s.SlipControl)).U8(Share(s.WheelSlip)).U8((byte)s.Notice)
-                        .F32((float)s.Fuel).U8(Warm(s.Water)).U8(Warm(s.Oil)).U8((byte)(Math.Clamp(s.FansOn, 0, 127) | (s.Shutters ? 128 : 0))).U8((byte)s.Faults)
+                        .F32((float)s.Fuel).U8(Warm(s.Water)).U8(Warm(s.Oil)).U8((byte)(Math.Clamp(s.FansOn, 0, 127) | (s.Shutters ? 128 : 0))).U8((byte)((byte)s.Faults | (s.Hep ? 128 : 0))).F32((float)s.Rpm)
                         .U8(Psi(a.Pilot)).U8(Psi(a.Bailed)).U8(Pounds(a.MainReservoir)).U8(Psi(a.Equalizing))
                         .U8(Heat(car.MotorTemperature)).Bool(car.MotorCutOut).U8(Quarters(car.DynamicSetup));
             }
@@ -288,10 +288,11 @@ public static class Protocol
             Share(r.U8()));
         var notice = (LocoNotice)r.U8();
         var (fuel, water, oil, fans, faults) = ((double)r.F32(), Warm(r.U8()), Warm(r.U8()), r.U8(), (LocoFault)r.U8());
+        var rpm = (double)r.F32();
         return (new LocoState((flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0, (flags & 16) != 0, charge, booted,
             Enum.IsDefined(state) ? state : EngineState.Stopped, left, revs, double.IsFinite(sand) ? Math.Max(sand, 0.0) : 0.0, (flags & 32) != 0, (flags & 64) != 0,
             Math.Max(cut, 0.2), slip, Enum.IsDefined(notice) ? notice : LocoNotice.None, double.IsFinite(fuel) ? Math.Max(fuel, 0.0) : 0.0, water, oil, fans & 127,
-            (fans & 128) != 0, faults & (LocoFault.Turbo | LocoFault.Alternator | LocoFault.DynamicBrake | LocoFault.Fan)), (flags & 128) != 0);
+            (fans & 128) != 0, faults & (LocoFault.Turbo | LocoFault.Alternator | LocoFault.DynamicBrake | LocoFault.Fan), ((byte)faults & 128) != 0, double.IsFinite(rpm) ? Math.Clamp(rpm, 0.0, 3000.0) : 0.0), (flags & 128) != 0);
     }
 
     /// A host's snapshot taken into a joined player's copy (this player's, theirs to drive), each train run on by as many steps as the

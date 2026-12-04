@@ -64,7 +64,7 @@ public static class AudioEngine
             return false;
         }
 
-        _core.set3DSettings(1f, 1f, 1f);
+        _core.set3DSettings(DopplerScale, 1f, 1f);
         Available = true;
         foreach (var bank in StartBanks)
             LoadBank(bank, wait: true);
@@ -134,8 +134,9 @@ public static class AudioEngine
             return null;
         lock (Gate)
         {
-            if (!Events.TryGetValue(path, out var description))
-                Events[path] = description = _studio.getEvent(path, out var found) == FMOD.RESULT.OK ? found : default;
+            // (One not found isn't kept: its bank may still be loading.)
+            if (!Events.TryGetValue(path, out var description) && _studio.getEvent(path, out description) == FMOD.RESULT.OK && description.isValid())
+                Events[path] = description;
             return description.isValid() ? description : null;
         }
     }
@@ -190,6 +191,10 @@ public static class AudioEngine
 
     /// The camera, where 3D sound is heard from: its velocity (metres a second), and which way it faces and which way's up (unit
     /// vectors, world axes). Every frame the world's drawn.
+    /// How much of a real Doppler shift's heard (1 as it would be: a train passing at speed bends its pitch further than the ear wants;
+    /// Run8 has none).
+    public const float DopplerScale = 0.2f;
+
     public static void Listen(float3 velocity, float3 forward, float3 up)
     {
         if (!Available)

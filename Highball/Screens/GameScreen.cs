@@ -46,6 +46,9 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private string? _routeName;
     private readonly List<VehiclePose> _poses = [];
 
+    /// The locomotives' sounds, heard from the camera.
+    private readonly TrainSounds _sounds = new();
+
     /// The vehicle selected (its train's id, its place in it), if one is.
     private (int Train, int Car)? _selected;
 
@@ -88,6 +91,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     public override void Exit()
     {
         _network.Exit();
+        _sounds.Dispose();
         _link?.Dispose();
         _world?.Dispose();
         (_link, _world, _simulation) = (null, null, null);
@@ -188,6 +192,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                 client.Look(Tiles.Under(terrain.Source.ToRoute(_camera.X, _camera.Z)));
             world.Update(_camera, dt, trains: tiles);
             Listen(dt);
+            _sounds.Update(_poses, simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z), dt);
             var looking = _following ? _chase.Looking : _fly.Looking;
             var pointing = !Keyboard.PointerBlocked && !looking;
             var hovered = pointing && !_consist.Placing ? StandUnderPointer(world, terrain.Source, size) : null;
@@ -390,15 +395,22 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// Where the camera was last frame (for how fast it's going: Doppler).
     private (double X, double Y, double Z)? _heard;
 
+    /// The camera's velocity as sound hears it (eased over HeardEase seconds).
+    private float3 _hearing;
+    private const float HeardEase = 0.3f;
+
     /// The camera made where sound's heard from (AudioEngine.Listen): its velocity over the frame, and which way it faces.
     private void Listen(float dt)
     {
         var now = (_camera.X, _camera.Y, _camera.Z);
-        var velocity = _heard is { } was && dt > 0f
+        var moved = _heard is { } was && dt > 0f
             ? new float3((float)((now.X - was.X) / dt), (float)((now.Y - was.Y) / dt), (float)((now.Z - was.Z) / dt))
             : new float3(0f, 0f, 0f);
         _heard = now;
-        AudioEngine.Listen(velocity, _camera.Forward, _camera.Up);
+        // (Eased: a frame that takes longer or shorter, or the camera jumping, doesn't jerk every sound's pitch.)
+        var ease = dt > 0f ? 1f - MathF.Exp(-dt / HeardEase) : 0f;
+        _hearing = new float3(_hearing.X + (moved.X - _hearing.X) * ease, _hearing.Y + (moved.Y - _hearing.Y) * ease, _hearing.Z + (moved.Z - _hearing.Z) * ease);
+        AudioEngine.Listen(_hearing, _camera.Forward, _camera.Up);
     }
 
     private void Fly(TerrainSource source, Simulation simulation)

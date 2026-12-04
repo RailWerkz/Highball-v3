@@ -337,6 +337,9 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// and its compressor while it pumps (watts).
     private const double BaseAuxiliary = 0.03, CompressorDraw = 45000.0;
 
+    /// What a passenger car draws from head end power (watts: its lights, heat and air conditioning, about).
+    public const double HepPerCar = 50000.0;
+
     // --- Traction motors: heated by their current, cooled by their blowers. ---
 
     /// The hottest a motor's insulation's rated for (°C: class H), and how long its temperature takes to settle (seconds). Worked at its
@@ -428,6 +431,15 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 
         Air.Step(h, _valves, Consists(), c, lead);
 
+        // (Head end power: its passenger cars' draw shared between the engines giving it, each no more than its alternator gives.)
+        var (hepCars, hepEngines) = (0, 0);
+        foreach (var car in Cars)
+            if (car.Def.Group == VehicleLibrary.Passenger)
+                hepCars++;
+            else if (car.Systems is { Hep: true, State: EngineState.Running })
+                hepEngines++;
+        var hepEach = hepEngines > 0 ? hepCars * HepPerCar / hepEngines : 0.0;
+
         var slack = 0.0;
         for (var i = 0; i < Cars.Count; i++)
         {
@@ -496,7 +508,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                     && !systems.Faults.HasFlag(LocoFault.Alternator);
                 var engine = def.Engine;
                 var full = def.Power * (1.0 - BaseAuxiliary);
-                var auxiliary = def.Power * BaseAuxiliary + (car.Compressing ? CompressorDraw : 0.0) + systems.FansOn * LocoSystems.FanDraw;
+                var auxiliary = def.Power * BaseAuxiliary + (car.Compressing ? CompressorDraw : 0.0) + systems.FansOn * LocoSystems.FanDraw
+                    + (systems is { Hep: true, State: EngineState.Running } ? Math.Min(hepEach, engine.HepPower) : 0.0);
                 var notch = Math.Max(def.Power * engine.NotchPower[asks.Notch] - def.Power * BaseAuxiliary, 0.0);
                 var turning = Math.Max(def.Power * engine.PowerAt(systems.Revs) * systems.PowerShare - auxiliary, 0.0);
                 var want = powering && full > 0.0 ? Math.Min(notch, turning) / full * asks.Reverser * leadFacing : 0.0;

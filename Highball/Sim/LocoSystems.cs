@@ -6,7 +6,7 @@ public enum EngineState : byte { Stopped, Priming, Cranking, Running, Stopping }
 /// What a locomotive's switches are asked to do (LocoCommand): its battery switch, its control, fuel pump and lights breakers and its
 /// isolation switch thrown over; its engine started or shut down; or the whole of it started up (every switch on, its engine started
 /// once its computer's up, put on line once it runs) or shut down (its engine stopped, then every switch off).
-public enum LocoAction : byte { Battery, Control, FuelPump, Lights, Isolation, Start, Stop, StartUp, ShutDown }
+public enum LocoAction : byte { Battery, Control, FuelPump, Lights, Isolation, Start, Stop, StartUp, ShutDown, Hep }
 
 /// Why a locomotive's engine stopped or wouldn't start, the last time it did (as its cab would say it).
 public enum LocoNotice : byte
@@ -55,6 +55,10 @@ public sealed class LocoSystems(VehicleDef def)
     /// Its governor's setting: 0 idle to 1 notch 8.
     public double Revs { get; private set; }
 
+    /// Its engine's speed while it runs (rpm): following the speed its governor's set for (EngineDef.RpmAt), no faster than its engine
+    /// comes up or down (EngineDef.RpmUp, RpmDown), easing in at the end.
+    private double _rpm;
+
     /// The sand left (cubic metres), and whether it's going down now.
     public double Sand { get; private set; } = def.Sand;
     public bool Sanding { get; private set; }
@@ -75,6 +79,10 @@ public sealed class LocoSystems(VehicleDef def)
     public int FansOn { get; private set; }
     public bool Shutters { get; private set; }
     public LocoFault Faults { get; private set; }
+
+    /// Whether its head end power's switched on (an engine that has it: EngineDef.HepPower): its engine held at HepRpm or over while
+    /// it runs, on line or not, its alternator powering the train's cars (Train.Step).
+    public bool Hep { get; private set; }
 
     /// Whether, once its engine's running, it goes on line by itself (started up); how long till it's started, once its computer's up,
     /// when it's being started up (else less than nought); and whether, once its engine's stopped, every switch goes off (shut down).
@@ -107,9 +115,12 @@ public sealed class LocoSystems(VehicleDef def)
 
     // --- The governor. ---
 
-    /// Its governor's least setting in gear (the reverser out of neutral), and its setting with the dynamic brake at none and full (its
-    /// grids' blowers driven).
-    private const double GearIdle = 0.08, DynamicLeast = 0.25, DynamicMost = 0.75;
+    /// Its governor's least setting in gear (the reverser out of neutral). With the dynamic brake on it's held at one notch's speed
+    /// (EngineDef.DynamicNotch).
+    private const double GearIdle = 0.08;
+
+    /// How quickly its engine's speed closes on its governor's at the end (a share of what's left, a second).
+    private const double RpmEase = 0.9;
 
     // --- Sand and wheel slip. ---
 
@@ -159,9 +170,9 @@ public sealed class LocoSystems(VehicleDef def)
     /// Its engine's speed (rpm): its governor's while it runs, low while it cranks, falling as it runs down.
     public double Rpm => State switch
     {
-        EngineState.Running => def.Engine.RpmAt(Revs),
+        EngineState.Running => _rpm,
         EngineState.Cranking => def.Engine.NotchRpm[0] * 0.25,
-        EngineState.Stopping => def.Engine.NotchRpm[0] * StateLeft / StopSeconds,
+        EngineState.Stopping => _rpm * StateLeft / StopSeconds,
         _ => 0.0,
     };
 
@@ -189,11 +200,13 @@ public sealed class LocoSystems(VehicleDef def)
     public double PowerShare => (Faults.HasFlag(LocoFault.Turbo) ? TurboPower : 1.0)
         * (def.MotorProtection ? Math.Clamp(1.0 - (Water - EngineDerateFrom) / (EngineDerateTo - EngineDerateFrom) * (1.0 - LeastPower), LeastPower, 1.0) : 1.0);
 
-    /// Put on the track ready to go: battery on, every breaker in, its computer up, its engine running and on line.
-    public void Ready()
+    /// Put on the track ready to go: battery on, every breaker in, its computer up, its engine running and on line, its head end power
+    /// on if asked (if it has it).
+    public void Ready(bool hep)
     {
+        Hep = hep && def.Engine.HepPower > 0.0;
         (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine) = (true, true, true, true, true);
-        (Volts, Booted, State, Revs, Notice) = (AlternatorVolts, BootSeconds, EngineState.Running, 0.0, LocoNotice.None);
+        (Volts, Booted, State, Revs, _rpm, Notice) = (AlternatorVolts, BootSeconds, EngineState.Running, 0.0, def.Engine.NotchRpm[0], LocoNotice.None);
         (Fuel, Water, Oil, FansOn, Shutters, Faults) = (def.Fuel, Warm, Warm + OilOver, 0, true, LocoFault.None);
     }
 
@@ -230,6 +243,9 @@ public sealed class LocoSystems(VehicleDef def)
                 break;
             case LocoAction.ShutDown:
                 ShutDown();
+                break;
+            case LocoAction.Hep:
+                Hep = !Hep && def.Engine.HepPower > 0.0;
                 break;
         }
     }
@@ -333,7 +349,7 @@ public sealed class LocoSystems(VehicleDef def)
                     (State, StateLeft) = (EngineState.Cranking, def.Engine.Crank);
                     break;
                 case EngineState.Cranking:
-                    (State, Revs, Notice) = (EngineState.Running, 0.0, LocoNotice.None);
+                    (State, Revs, _rpm, Notice) = (EngineState.Running, 0.0, def.Engine.NotchRpm[0], LocoNotice.None);
                     OnLine |= _onLineOnceRunning;
                     _onLineOnceRunning = false;
                     break;
@@ -342,14 +358,20 @@ public sealed class LocoSystems(VehicleDef def)
                     break;
             }
 
-        // (Its governor: up to the notch (in gear, at least GearIdle; the dynamic brake's blowers' setting while that's on), eased in
-        // at the end.)
+        // (Its governor: up to the notch (in gear, at least GearIdle; its dynamic brake notch's while that's on), eased in at the end.)
         var target = !MakesPower ? 0.0
-            : dynamic > 0.0 ? DynamicLeast + (DynamicMost - DynamicLeast) * Math.Clamp(dynamic, 0.0, 1.0)
+            : dynamic > 0.0 ? def.Engine.DynamicNotch / (double)TrainControls.Notches
             : Math.Max(notch / (double)TrainControls.Notches, reverser != 0 ? GearIdle : 0.0);
+        if (Hep && State == EngineState.Running)
+            target = Math.Max(target, def.Engine.RevsAt(def.Engine.HepRpm));
         var change = target - Revs;
         var rate = (change > 0.0 ? 1.0 / def.Engine.SpoolUp : 1.0 / def.Engine.SpoolDown) * Math.Min(1.0, 0.25 + 4.0 * Math.Abs(change));
         Revs += Math.Clamp(change, -rate * h, rate * h);
+        if (State == EngineState.Running)
+        {
+            var towards = (def.Engine.RpmAt(target) - _rpm) * RpmEase;
+            _rpm += (towards > 0.0 ? Math.Min(def.Engine.RpmUp, towards) : Math.Max(-def.Engine.RpmDown, towards)) * h;
+        }
 
         Sanding = sand && ControlPowered && Sand > 0.0;
         if (Sanding)
@@ -424,16 +446,16 @@ public sealed class LocoSystems(VehicleDef def)
 
     /// Its state as a host's snapshot carries it, and back (a joined player's copy: Net.Protocol).
     public LocoState Save() => new(Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine, Charge, Booted, State, StateLeft, Revs, Sand,
-        Sanding, Slipping, SlipControl, WheelSlip, Notice, Fuel, Water, Oil, FansOn, Shutters, Faults);
+        Sanding, Slipping, SlipControl, WheelSlip, Notice, Fuel, Water, Oil, FansOn, Shutters, Faults, Hep, _rpm);
 
     public void Take(LocoState s) =>
         (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine, Charge, Booted, State, StateLeft, Revs, Sand, Sanding, Slipping, SlipControl, WheelSlip, Notice,
-            Fuel, Water, Oil, FansOn, Shutters, Faults) =
+            Fuel, Water, Oil, FansOn, Shutters, Faults, Hep, _rpm) =
         (s.Battery, s.Control, s.FuelPump, s.Lights, s.OnLine, s.Charge, s.Booted, s.State, s.StateLeft, s.Revs, s.Sand, s.Sanding, s.Slipping, s.SlipControl,
-            s.WheelSlip, s.Notice, s.Fuel, s.Water, s.Oil, s.FansOn, s.Shutters, s.Faults);
+            s.WheelSlip, s.Notice, s.Fuel, s.Water, s.Oil, s.FansOn, s.Shutters, s.Faults, s.Hep && def.Engine.HepPower > 0.0, s.Rpm);
 }
 
 /// A locomotive's systems' state, as a host's snapshot carries it (LocoSystems.Save, Take).
 public readonly record struct LocoState(bool Battery, bool Control, bool FuelPump, bool Lights, bool OnLine, double Charge, double Booted, EngineState State,
     double StateLeft, double Revs, double Sand, bool Sanding, bool Slipping, double SlipControl, double WheelSlip, LocoNotice Notice, double Fuel, double Water,
-    double Oil, int FansOn, bool Shutters, LocoFault Faults);
+    double Oil, int FansOn, bool Shutters, LocoFault Faults, bool Hep, double Rpm);

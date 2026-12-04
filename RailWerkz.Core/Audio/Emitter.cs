@@ -37,10 +37,29 @@ public sealed class Emitter : IDisposable
             _instance.setParameterByID(id, value);
     }
 
-    public void Start() => _instance.start();
+    /// How loud it's played (1 as its event has it, down to 0: a crossfade's share).
+    public float Volume
+    {
+        set => _instance.setVolume(value);
+    }
+
+    /// Started (once: again does nothing till it's stopped).
+    public void Start()
+    {
+        if (_started)
+            return;
+        _instance.start();
+        _started = true;
+    }
+
+    private bool _started;
 
     /// Stopped: letting its event's own tail play out (a horn's end, a compressor unloading), or at once.
-    public void Stop(bool tail = true) => _instance.stop(tail ? Studio.STOP_MODE.ALLOWFADEOUT : Studio.STOP_MODE.IMMEDIATE);
+    public void Stop(bool tail = true)
+    {
+        _instance.stop(tail ? Studio.STOP_MODE.ALLOWFADEOUT : Studio.STOP_MODE.IMMEDIATE);
+        _started = false;
+    }
 
     /// Whether it's sounding (started, and not yet finished its tail).
     public bool Playing => _instance.getPlaybackState(out var state) == FMOD.RESULT.OK && state != Studio.PLAYBACK_STATE.STOPPED;
