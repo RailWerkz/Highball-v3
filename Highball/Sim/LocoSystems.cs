@@ -11,8 +11,14 @@ public enum LocoAction : byte { Battery, Control, FuelPump, Lights, Isolation, S
 /// Why a locomotive's engine stopped or wouldn't start, the last time it did (as its cab would say it).
 public enum LocoNotice : byte
 {
-    None, ControlPowerLost, FuelPumpOff, NoBattery, NoControlPower, ComputerBooting, NoFuelPump, OnLine,
+    None, ControlPowerLost, FuelPumpOff, NoBattery, NoControlPower, ComputerBooting, NoFuelPump, OnLine, OutOfFuel, HotEngine, LowOil, FuelPumpFailed,
 }
+
+/// What's gone wrong with a locomotive and stays wrong till it's reset (LocoSystems.Wear): its turbocharger (less power), its main
+/// alternator (a ground relay: no traction; reset by its isolation switch), its dynamic brake (none; reset by its isolation switch), a
+/// radiator fan (one fewer cooling). Restarting its engine clears them all.
+[Flags]
+public enum LocoFault : byte { None = 0, Turbo = 1, Alternator = 2, DynamicBrake = 4, Fan = 8 }
 
 /// One locomotive's own systems, as v2's ran them. Its battery (32 cells, 450 Ah) works its control circuits, fuel pump and lights,
 /// and cranks its engine; once the engine runs, the auxiliary alternator holds the supply at AlternatorVolts and charges it again
@@ -61,6 +67,15 @@ public sealed class LocoSystems(VehicleDef def)
 
     public LocoNotice Notice { get; private set; }
 
+    /// Its fuel left (cubic metres); its cooling water's and lube oil's temperatures (°C); how many of its radiator fans are turning and
+    /// whether its shutters are open; and what's gone wrong with it.
+    public double Fuel { get; private set; } = def.Fuel;
+    public double Water { get; private set; } = Train.Ambient;
+    public double Oil { get; private set; } = Train.Ambient;
+    public int FansOn { get; private set; }
+    public bool Shutters { get; private set; }
+    public LocoFault Faults { get; private set; }
+
     /// Whether, once its engine's running, it goes on line by itself (started up); how long till it's started, once its computer's up,
     /// when it's being started up (else less than nought); and whether, once its engine's stopped, every switch goes off (shut down).
     private bool _onLineOnceRunning, _switchOffOnceStopped;
@@ -105,6 +120,35 @@ public sealed class LocoSystems(VehicleDef def)
     /// Its wheel slip control's least cut, and how quickly its spinning shown follows (seconds).
     private const double LeastCut = 0.2, SlipEase = 0.3;
 
+    // --- Fuel, cooling water and oil. ---
+
+    /// Diesel's energy (joules a litre), the share of what's burned that goes into the cooling water, and the engine's heat (its water
+    /// and iron together: joules a degree).
+    private const double FuelEnergy = 36e6, ToWater = 0.28, EngineHeat = 10e6;
+
+    /// Its water placed ready (°C); its shutters' opening and shutting temperatures; its first fan's, each next fan's step above that, and
+    /// how far under its own each goes off again.
+    public const double Warm = 77.0;
+    private const double ShuttersOpen = 72.0, ShuttersShut = 68.0, FirstFan = 79.0, FanStep = 3.0, FanOff = 4.0;
+
+    /// Its water at full power with every fan turning (°C: what its radiators are sized for), and what the air takes through them with
+    /// its shutters open and its fans stopped, and shut (shares of all its fans').
+    private const double FullWater = 86.0, OpenAir = 0.1, ShutAir = 0.01;
+
+    /// A hot engine: its alarm; a protected engine (its computer watching) cutting its power back from EngineDerateFrom to LeastPower
+    /// at EngineDerateTo; any shut down at HotShutdown, and not started again till it's under RestartBelow (°C).
+    public const double HotAlarm = 96.0;
+    private const double EngineDerateFrom = 98.0, EngineDerateTo = 108.0, LeastPower = 0.5, HotShutdown = 113.0, RestartBelow = 105.0;
+
+    /// Its oil: how far over its water it runs at idle and at full power (°C), how long it takes to follow (seconds); its pressure at
+    /// idle and notch 8 (psi), falling as it gets hot past OilThins, and the least it runs on.
+    private const double OilOver = 6.0, OilOverFull = 12.0, OilEase = 180.0, OilIdle = 30.0, OilFull = 95.0, OilThins = 100.0, LowOilPressure = 12.0;
+
+    /// A radiator fan's draw on the engine (watts), the power a turbocharger fault leaves (a share), and how long an engine runs, on
+    /// average, between faults (seconds).
+    public const double FanDraw = 30000.0;
+    private const double TurboPower = 0.6, FaultEvery = 25.0 * 3600.0;
+
     public bool ControlPowered => Battery && ControlBreaker && Volts >= ControlVolts;
 
     public bool ComputerReady => ControlPowered && Booted >= BootSeconds;
@@ -127,11 +171,30 @@ public sealed class LocoSystems(VehicleDef def)
     /// Its sand left as a share of full.
     public double SandShare => def.Sand > 0.0 ? Sand / def.Sand : 0.0;
 
+    /// Its fuel left as a share of full.
+    public double FuelShare => def.Fuel > 0.0 ? Fuel / def.Fuel : 0.0;
+
+    /// Its oil pressure (psi): with its speed, falling as its oil gets hot, and as it runs down.
+    public double OilPressure => State switch
+    {
+        EngineState.Running => OilAt(Revs),
+        EngineState.Stopping => OilAt(0.0) * StateLeft / StopSeconds,
+        _ => 0.0,
+    };
+
+    private double OilAt(double revs) => (OilIdle + (OilFull - OilIdle) * revs) * Math.Clamp(1.0 - (Oil - OilThins) / 40.0, 0.2, 1.0);
+
+    /// The share of its power its engine can turn out: less with its turbocharger faulted, and a protected engine's cut back as it gets
+    /// hot.
+    public double PowerShare => (Faults.HasFlag(LocoFault.Turbo) ? TurboPower : 1.0)
+        * (def.MotorProtection ? Math.Clamp(1.0 - (Water - EngineDerateFrom) / (EngineDerateTo - EngineDerateFrom) * (1.0 - LeastPower), LeastPower, 1.0) : 1.0);
+
     /// Put on the track ready to go: battery on, every breaker in, its computer up, its engine running and on line.
     public void Ready()
     {
         (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine) = (true, true, true, true, true);
         (Volts, Booted, State, Revs, Notice) = (AlternatorVolts, BootSeconds, EngineState.Running, 0.0, LocoNotice.None);
+        (Fuel, Water, Oil, FansOn, Shutters, Faults) = (def.Fuel, Warm, Warm + OilOver, 0, true, LocoFault.None);
     }
 
     /// One of its switches thrown, or its engine started (if it can be: else why not, its notice) or shut down.
@@ -153,6 +216,8 @@ public sealed class LocoSystems(VehicleDef def)
                 break;
             case LocoAction.Isolation:
                 OnLine = !OnLine;
+                if (!OnLine)
+                    Faults &= ~(LocoFault.Alternator | LocoFault.DynamicBrake);
                 break;
             case LocoAction.Start:
                 Start(false);
@@ -193,13 +258,14 @@ public sealed class LocoSystems(VehicleDef def)
         if (State != EngineState.Stopped)
             return;
         var why = !Battery ? LocoNotice.NoBattery : !ControlPowered ? LocoNotice.NoControlPower : !ComputerReady ? LocoNotice.ComputerBooting
-            : !FuelPumpBreaker ? LocoNotice.NoFuelPump : OnLine && !onLine ? LocoNotice.OnLine : LocoNotice.None;
+            : !FuelPumpBreaker ? LocoNotice.NoFuelPump : Fuel <= 0.0 ? LocoNotice.OutOfFuel : Water >= RestartBelow ? LocoNotice.HotEngine
+            : OnLine && !onLine ? LocoNotice.OnLine : LocoNotice.None;
         Notice = why;
         if (why != LocoNotice.None)
             return;
         if (onLine)
             OnLine = false;
-        (State, StateLeft, _onLineOnceRunning) = (EngineState.Priming, PrimeSeconds, onLine);
+        (State, StateLeft, _onLineOnceRunning, Faults) = (EngineState.Priming, PrimeSeconds, onLine, LocoFault.None);
     }
 
     /// Its engine shut down (running down over StopSeconds), and why.
@@ -290,6 +356,56 @@ public sealed class LocoSystems(VehicleDef def)
             Sand = Math.Max(Sand - SandFlow * h, 0.0);
     }
 
+    /// Its engine's fuel, water and oil run on for a step of h seconds, turning out so much (watts: its auxiliaries and its traction).
+    /// Fuel burned while it runs (its idle's, more with its speed, and its rate for what it turns out), stopping it once it's gone. Its
+    /// water heated by what's burned and cooled through its radiators, its shutters and fans switching in and out with its temperature
+    /// (its shutters work on control power, so a stopped engine still cools), shut down too hot. Its oil following its water, hotter
+    /// the harder it works, shut down if its pressure falls too low.
+    public void Run(double h, double output)
+    {
+        var engine = def.Engine;
+        var running = State == EngineState.Running;
+        var burning = running ? (engine.IdleFuel * Rpm / Math.Max(engine.NotchRpm[0], 1.0) + engine.FuelRate * Math.Max(output, 0.0) / 1000.0) / 3.6e6 : 0.0;
+        Fuel = Math.Max(Fuel - burning * h, 0.0);
+        if (running && Fuel <= 0.0)
+            Stop(LocoNotice.OutOfFuel);
+
+        var fans = Math.Max(engine.Fans, 1);
+        Shutters = (running || ControlPowered) && (Shutters ? Water > ShuttersShut : Water >= ShuttersOpen);
+        var on = 0;
+        while (running && on < fans && (Water >= FirstFan + FanStep * on || (on < FansOn && Water > FirstFan + FanStep * on - FanOff)))
+            on++;
+        FansOn = Faults.HasFlag(LocoFault.Fan) ? Math.Min(on, fans - 1) : on;
+        var full = engine.FuelRate * def.Power / 3.6e6 * FuelEnergy * ToWater;
+        var all = full / (FullWater - Train.Ambient);
+        var air = Shutters ? OpenAir + (1.0 - OpenAir) * FansOn / fans : ShutAir;
+        Water += (burning * 1000.0 * FuelEnergy * ToWater - air * all * (Water - Train.Ambient)) * h / EngineHeat;
+        if (running && Water >= HotShutdown)
+            Stop(LocoNotice.HotEngine);
+
+        var share = def.Power > 0.0 ? Math.Clamp(output / def.Power, 0.0, 1.0) : 0.0;
+        var oil = running ? Water + OilOver + (OilOverFull - OilOver) * share : Water;
+        Oil += (oil - Oil) * (1.0 - Math.Exp(-h / OilEase));
+        if (State == EngineState.Running && OilPressure < LowOilPressure)
+            Stop(LocoNotice.LowOil);
+    }
+
+    /// The odd fault while its engine runs, on average one every FaultEvery (the host's, its own dice: Simulation.Advance): its
+    /// turbocharger, its main alternator, its dynamic brake, a radiator fan, or its fuel pump (its engine stopping).
+    public void Wear(double h, Random random)
+    {
+        if (State != EngineState.Running || random.NextDouble() >= h / FaultEvery)
+            return;
+        switch (random.Next(5))
+        {
+            case 0: Faults |= LocoFault.Turbo; break;
+            case 1: Faults |= LocoFault.Alternator; break;
+            case 2: Faults |= LocoFault.DynamicBrake; break;
+            case 3: Faults |= LocoFault.Fan; break;
+            default: Stop(LocoNotice.FuelPumpFailed); break;
+        }
+    }
+
     /// What its traction pulls with (newtons, a magnitude) for what it's asking for and its wheels' grip, over a step of h seconds: its
     /// wheels start to spin once what it asks for (as its wheel slip control lets it) is more than they grip, and grip again once it's
     /// well under (AC motors sooner); while they spin, it pulls with only part of their grip, and its control cuts back what it asks
@@ -308,14 +424,16 @@ public sealed class LocoSystems(VehicleDef def)
 
     /// Its state as a host's snapshot carries it, and back (a joined player's copy: Net.Protocol).
     public LocoState Save() => new(Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine, Charge, Booted, State, StateLeft, Revs, Sand,
-        Sanding, Slipping, SlipControl, WheelSlip, Notice);
+        Sanding, Slipping, SlipControl, WheelSlip, Notice, Fuel, Water, Oil, FansOn, Shutters, Faults);
 
     public void Take(LocoState s) =>
-        (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine, Charge, Booted, State, StateLeft, Revs, Sand, Sanding, Slipping, SlipControl, WheelSlip, Notice) =
+        (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine, Charge, Booted, State, StateLeft, Revs, Sand, Sanding, Slipping, SlipControl, WheelSlip, Notice,
+            Fuel, Water, Oil, FansOn, Shutters, Faults) =
         (s.Battery, s.Control, s.FuelPump, s.Lights, s.OnLine, s.Charge, s.Booted, s.State, s.StateLeft, s.Revs, s.Sand, s.Sanding, s.Slipping, s.SlipControl,
-            s.WheelSlip, s.Notice);
+            s.WheelSlip, s.Notice, s.Fuel, s.Water, s.Oil, s.FansOn, s.Shutters, s.Faults);
 }
 
 /// A locomotive's systems' state, as a host's snapshot carries it (LocoSystems.Save, Take).
 public readonly record struct LocoState(bool Battery, bool Control, bool FuelPump, bool Lights, bool OnLine, double Charge, double Booted, EngineState State,
-    double StateLeft, double Revs, double Sand, bool Sanding, bool Slipping, double SlipControl, double WheelSlip, LocoNotice Notice);
+    double StateLeft, double Revs, double Sand, bool Sanding, bool Slipping, double SlipControl, double WheelSlip, LocoNotice Notice, double Fuel, double Water,
+    double Oil, int FansOn, bool Shutters, LocoFault Faults);

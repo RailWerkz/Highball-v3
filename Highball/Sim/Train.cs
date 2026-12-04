@@ -391,6 +391,14 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         return at;
     }
 
+    /// Its engines' odd faults over a step of h seconds (the host's: Simulation.Advance; a joined player's copy takes them from its
+    /// snapshots).
+    public void Wear(double h, Random random)
+    {
+        foreach (var car in Cars)
+            car.Systems?.Wear(h, random);
+    }
+
     /// Runs on for a step of h seconds.
     public void Step(double h, Railway railway)
     {
@@ -484,12 +492,13 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 // through nought first. What it asks of its motors: the lesser of that power at its speed and the notch's share of its
                 // starting effort, built up with the output. What it pulls with as its wheels' grip lets it (which falls with speed,
                 // Curtius and Kniffler's; more with sand), its wheel slip control cutting it back while they spin.)
-                var powering = asks.Reverser != 0 && asks.Dynamic <= 0.0 && car.DynamicLoad < 0.01 && !asks.Emergency && !Air.PowerCutOff && systems.MakesPower;
+                var powering = asks.Reverser != 0 && asks.Dynamic <= 0.0 && car.DynamicLoad < 0.01 && !asks.Emergency && !Air.PowerCutOff && systems.MakesPower
+                    && !systems.Faults.HasFlag(LocoFault.Alternator);
                 var engine = def.Engine;
                 var full = def.Power * (1.0 - BaseAuxiliary);
-                var auxiliary = def.Power * BaseAuxiliary + (car.Compressing ? CompressorDraw : 0.0);
+                var auxiliary = def.Power * BaseAuxiliary + (car.Compressing ? CompressorDraw : 0.0) + systems.FansOn * LocoSystems.FanDraw;
                 var notch = Math.Max(def.Power * engine.NotchPower[asks.Notch] - def.Power * BaseAuxiliary, 0.0);
-                var turning = Math.Max(def.Power * engine.PowerAt(systems.Revs) - auxiliary, 0.0);
+                var turning = Math.Max(def.Power * engine.PowerAt(systems.Revs) * systems.PowerShare - auxiliary, 0.0);
                 var want = powering && full > 0.0 ? Math.Min(notch, turning) / full * asks.Reverser * leadFacing : 0.0;
                 car.Load = Excited(car.Load, want, h);
                 var grip = def.Adhesion * (systems.Sanding ? LocoSystems.SandGrip : 1.0) * mass * Gravity
@@ -510,7 +519,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 var applied = Math.Max(car.Pilot - car.Bailed, 0.0);
                 var blend = def.Blended && asks.Notch == 0 ? Math.Min(applied / BlendFull, 1.0) : 0.0;
                 var dynamicCut = asks.Emergency || Air.PowerCutOff;
-                var dynamicWant = asks.Reverser != 0 && systems.MakesPower && !dynamicCut && def.DynamicEffort > 0.0 ? Math.Max(asks.Dynamic, blend) : 0.0;
+                var dynamicWant = asks.Reverser != 0 && systems.MakesPower && !dynamicCut && def.DynamicEffort > 0.0
+                    && !systems.Faults.HasFlag(LocoFault.DynamicBrake) ? Math.Max(asks.Dynamic, blend) : 0.0;
                 if (dynamicCut)
                     car.DynamicLoad = 0.0;
                 if (dynamicWant > 0.0 && Math.Abs(car.Load) < 0.01)
@@ -543,6 +553,9 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 car.MotorTemperature += (share * share * (MotorLimit - Ambient) - blowing * (car.MotorTemperature - Ambient)) * h / MotorSettles;
                 if (!def.MotorProtection)
                     car.MotorCutOut = car.MotorCutOut ? car.MotorTemperature >= MotorLimit - CutInBelow : car.MotorTemperature >= MotorLimit + CutOutPast;
+
+                // (Its engine's fuel, water and oil, for what it's turning out: its auxiliaries and its traction.)
+                systems.Run(h, auxiliary + Math.Abs(car.Load) * full);
             }
 
             (_pushing[i], _holding[i]) = (pushing, holding);

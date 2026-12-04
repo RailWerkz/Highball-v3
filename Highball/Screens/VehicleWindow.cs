@@ -215,6 +215,13 @@ public sealed class VehicleWindow
         var hot = vehicle.MotorCutOut || vehicle.MotorTemperature >= Train.MotorLimit - 10.0;
         Reading("MOTORS", Units.Temperature(vehicle.MotorTemperature).ToUpperInvariant() + (vehicle.MotorCutOut ? "  ONE CUT OUT" : hot && def.MotorProtection ? "  POWER CUT BACK" : ""),
             Inner, hot ? Stop : null);
+        Reading("FUEL", Units.Imperial ? string.Create(inv, $"{s.Fuel * 264.172:#,0} GAL  {s.FuelShare * 100.0:0}%")
+            : string.Create(inv, $"{s.Fuel * 1000.0:#,0} L  {s.FuelShare * 100.0:0}%"), Inner, s.FuelShare < 0.1 ? Stop : null);
+        Reading("WATER", Units.Temperature(s.Water).ToUpperInvariant() + string.Create(inv, $"  FANS {s.FansOn} OF {def.Engine.Fans}")
+            + (s.Shutters ? "" : "  SHUTTERS SHUT"), Inner, s.Water >= LocoSystems.HotAlarm ? Stop : null);
+        Reading("OIL", Units.Temperature(s.Oil).ToUpperInvariant() + string.Create(inv, $"  {s.OilPressure:0} PSI"), Inner);
+        if (FaultsOf(s.Faults) is { } faults)
+            Reading("FAULT", faults, Inner, Stop);
         if (NoticeOf(s.Notice) is { } notice)
             Reading("NOTICE", notice, Inner, Stop);
 
@@ -363,6 +370,25 @@ public sealed class VehicleWindow
         LocoNotice.ComputerBooting => "COMPUTER BOOTING",
         LocoNotice.NoFuelPump => "FUEL PUMP OUT",
         LocoNotice.OnLine => "ISOLATION AT RUN",
+        LocoNotice.OutOfFuel => "OUT OF FUEL",
+        LocoNotice.HotEngine => "HOT ENGINE",
+        LocoNotice.LowOil => "LOW OIL PRESSURE",
+        LocoNotice.FuelPumpFailed => "FUEL PUMP FAILED",
         _ => null,
     };
+
+    /// What's gone wrong with an engine, as its cab's fault display would put it; none if nothing.
+    private static string? FaultsOf(LocoFault faults)
+    {
+        var words = new List<string>(4);
+        if (faults.HasFlag(LocoFault.Turbo))
+            words.Add("TURBO");
+        if (faults.HasFlag(LocoFault.Alternator))
+            words.Add("GROUND RELAY");
+        if (faults.HasFlag(LocoFault.DynamicBrake))
+            words.Add("DYNAMIC BRAKE");
+        if (faults.HasFlag(LocoFault.Fan))
+            words.Add("RADIATOR FAN");
+        return words.Count == 0 ? null : string.Join("  ", words);
+    }
 }

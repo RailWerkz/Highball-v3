@@ -191,7 +191,8 @@ public sealed class DriveHud
             c.Ditch = !c.Ditch;
     }
 
-    /// The lead unit's air gauges: its main reservoir (MR), equalizing reservoir (ER), the brake pipe at it (BP) and its brake cylinder (BC).
+    /// The lead unit's air gauges: its main reservoir (MR), equalizing reservoir (ER), the brake pipe at it (BP) and its brake cylinder (BC);
+    /// and its fuel left.
     private static void AirColumn(Train train, float width)
     {
         var lead = train.LeadUnit >= 0 ? train.Cars[train.LeadUnit] : train.Cars[0];
@@ -200,6 +201,8 @@ public sealed class DriveHud
         LabelRow("ER", string.Create(inv, $"{lead.Equalizing:0} psi"), width);
         LabelRow("BP", string.Create(inv, $"{lead.BrakePipe:0} psi"), width);
         LabelRow("BC", string.Create(inv, $"{lead.Cylinder:0} psi"), width);
+        if (lead.Systems is { } s)
+            LabelRow("Fuel", string.Create(inv, $"{s.FuelShare * 100.0:0}%"), width, s.FuelShare < LowFuel ? Stop : null);
     }
 
     /// The air flowing into the brake pipe at the lead's brake valve (its flow meter: cubic feet a minute), the lead's load meter (amps,
@@ -237,6 +240,20 @@ public sealed class DriveHud
             return "In emergency";
         if (train.Air.PowerCutOff)
             return "Power cut off";
+        if (engines.Any(e => e.Notice == LocoNotice.HotEngine))
+            return "Engine shut down: hot";
+        if (engines.Any(e => e.Notice == LocoNotice.LowOil))
+            return "Engine shut down: low oil";
+        if (engines.Any(e => e.Notice == LocoNotice.OutOfFuel))
+            return "Out of fuel";
+        if (engines.Any(e => e.Notice == LocoNotice.FuelPumpFailed))
+            return "Fuel pump failed";
+        if (engines.Any(e => e.Faults.HasFlag(LocoFault.Alternator)))
+            return "Ground relay";
+        if (engines.Any(e => e.Faults.HasFlag(LocoFault.DynamicBrake)))
+            return "Dynamic brake fault";
+        if (engines.Any(e => e.State == EngineState.Running && e.Water >= LocoSystems.HotAlarm))
+            return "Hot engine";
         var motors = train.Cars.Where(car => car.Systems is not null).ToList();
         if (motors.Any(car => car.MotorCutOut))
             return "Motor cut out";
@@ -251,6 +268,12 @@ public sealed class DriveHud
             return "Wheels hot";
         if (train.LeadUnit >= 0 && train.Cars[train.LeadUnit].MainReservoir < LowMain)
             return "Main reservoir low";
+        if (engines.Any(e => e.Faults.HasFlag(LocoFault.Turbo)))
+            return "Turbo fault";
+        if (engines.Any(e => e.Faults.HasFlag(LocoFault.Fan)))
+            return "Radiator fan fault";
+        if (engines.Any(e => e.FuelShare < LowFuel))
+            return "Fuel low";
         if (engines.Any(e => e.WheelSlip > 0.05))
             return "Wheel slip";
         if (engines.Count > 0 && !engines.Any(e => e.MakesPower))
@@ -262,6 +285,9 @@ public sealed class DriveHud
 
     /// Below this the lead's main reservoir's low (psi: well under its compressor's cut-in).
     private const double LowMain = 100.0;
+
+    /// Below this an engine's fuel's low (a share of its tank).
+    private const double LowFuel = 0.1;
 
     /// How far short of fading its wheels are hot enough to warn of, and short of their limit its motors (°C).
     private const double HotWarning = 40.0, MotorWarning = 25.0;

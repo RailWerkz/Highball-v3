@@ -56,6 +56,9 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     /// else 3), its grids' power limit above that (watts: DynamicPower, kW; else its most effort at 12 m/s), and whether it blends (its
     /// file's Blended="true": its own share of a train brake application taken by its dynamic brake first).
     public double DynamicFull { get; init; } = 3.0;
+
+    /// A locomotive's fuel tank full (cubic metres: its file's Supplies Fuel; else 15).
+    public double Fuel { get; init; } = 15.0;
     public double DynamicPower { get; init; }
     public bool Blended { get; init; }
 
@@ -74,6 +77,12 @@ public sealed record EngineDef(double[] NotchRpm, double Crank, double SpoolUp, 
     public static readonly EngineDef Usual = new([440, 440, 515, 590, 665, 740, 815, 890, 1050], 15.0, 8.0, 5.0);
 
     public double[] NotchPower { get; init; } = [0.0, 0.06, 0.15, 0.27, 0.40, 0.53, 0.67, 0.83, 1.0];
+
+    /// Its radiator fans (how many steps its cooling switches in: its file's Fans; else 2), what it burns for what it turns out (litres
+    /// a kWh: FuelRate; else 0.23) and idling (litres an hour: IdleFuel; else 15).
+    public int Fans { get; init; } = 2;
+    public double FuelRate { get; init; } = 0.23;
+    public double IdleFuel { get; init; } = 15.0;
 
     /// The share of its power it's turning out at a governor setting (0 idle to 1 notch 8): its notches' shares, between them.
     public double PowerAt(double revs)
@@ -179,6 +188,9 @@ public static class VehicleLibrary
                         ? [.. kw.Select(p => Math.Clamp(p / kw[^1], 0.0, 1.0))]
                         : throw new InvalidDataException("Engine NotchPower wants idle and eight notches, notch 8 the most")
                     : EngineDef.Usual.NotchPower,
+                Fans = Math.Clamp((int)Number(e, "Fans", 2), 1, 8),
+                FuelRate = Math.Clamp(Number(e, "FuelRate", 0.23), 0.1, 1.0),
+                IdleFuel = Math.Clamp(Number(e, "IdleFuel", 15.0), 0.0, 100.0),
             }
             : EngineDef.Usual;
         var brake = root.Element("Brake");
@@ -208,6 +220,7 @@ public static class VehicleLibrary
             DynamicFull = Math.Max(Number(traction, "DynamicFull", 10.8), 1.0) / 3.6,
             DynamicPower = Number(traction, "DynamicPower", Number(traction, "DynamicEffort") * 12.0) * 1000.0,
             Blended = (string?)traction?.Attribute("Blended") == "true",
+            Fuel = Math.Max(Number(root.Element("Supplies"), "Fuel", 15.0), 0.1),
         };
     }
 

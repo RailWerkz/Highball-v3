@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.449",
+        "build": "v3.1.450",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -283,6 +283,22 @@
                     "Blended braking on engines with Traction Blended=\"true\" (the P42DC): its share of a train brake application taken by dynamic first, air making up the rest",
                     "Each engine's window shows its dynamic brake setting up and how much it's loaded",
                     "Network: snapshots carry the dynamic brake's setup; protocol 17"
+                ]
+            },
+            {
+                "build": "v3.1.450",
+                "patch": "450",
+                "date": "2026-12-03",
+                "author": "Wizxrd",
+                "changes": [
+                    "Engines burn fuel at idle and for the power they put out (Engine FuelRate, IdleFuel); a tank's Supplies Fuel; an engine that runs dry stops and won't restart",
+                    "Cooling water heated by what's burned, its shutters and radiator fans (Engine Fans) switching in and out with its temperature; each fan draws on the engine",
+                    "Oil temperature follows the water, its pressure with engine speed",
+                    "Hot engine: alarm at 96 C, protected engines cut power back from 98 C, any shuts down at 113 C and restarts under 105 C; low oil pressure shuts it down",
+                    "Random faults on the host, about one per engine every 25 running hours: turbo, ground relay, dynamic brake, radiator fan, fuel pump; isolation or a restart clears them",
+                    "Drive panel: the lead's fuel, and warnings for shutdowns, faults, hot engine and low fuel",
+                    "Each engine's window shows fuel, water with fans and shutters, oil and pressure, and its faults",
+                    "Network: snapshots carry fuel, temperatures, fans, shutters and faults; protocol 18"
                 ]
             }
         ]

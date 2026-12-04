@@ -22,7 +22,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 17;
+    public const int Version = 18;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -192,6 +192,7 @@ public static class Protocol
                             | (s.Slipping ? 64 : 0) | (a.Compressing ? 128 : 0)))
                         .U8((byte)s.State).U8(Quarters(s.StateLeft)).U8(Quarters(s.Booted)).U8(Share(s.Revs)).U8(Share(s.Charge)).F32((float)s.Sand)
                         .U8(Share(s.SlipControl)).U8(Share(s.WheelSlip)).U8((byte)s.Notice)
+                        .F32((float)s.Fuel).U8(Warm(s.Water)).U8(Warm(s.Oil)).U8((byte)(Math.Clamp(s.FansOn, 0, 127) | (s.Shutters ? 128 : 0))).U8((byte)s.Faults)
                         .U8(Psi(a.Pilot)).U8(Psi(a.Bailed)).U8(Pounds(a.MainReservoir)).U8(Psi(a.Equalizing))
                         .U8(Heat(car.MotorTemperature)).Bool(car.MotorCutOut).U8(Quarters(car.DynamicSetup));
             }
@@ -239,6 +240,11 @@ public static class Protocol
 
     private static double Heat(byte b) => b * 4.0;
 
+    /// An engine's water or oil temperature, to half a degree (°C, 0 to 127.5).
+    private static byte Warm(double celsius) => (byte)Math.Round(Math.Clamp(celsius, 0.0, 127.5) * 2.0);
+
+    private static double Warm(byte b) => b / 2.0;
+
     /// A main reservoir's pressure (psi) in a byte, to a pound, and back.
     private static byte Pounds(double psi) => (byte)Math.Round(Math.Clamp(psi, 0.0, 255.0));
 
@@ -281,9 +287,11 @@ public static class Protocol
         var (left, booted, revs, charge, sand, cut, slip) = (Quarters(r.U8()), Quarters(r.U8()), Share(r.U8()), Share(r.U8()), (double)r.F32(), Share(r.U8()),
             Share(r.U8()));
         var notice = (LocoNotice)r.U8();
+        var (fuel, water, oil, fans, faults) = ((double)r.F32(), Warm(r.U8()), Warm(r.U8()), r.U8(), (LocoFault)r.U8());
         return (new LocoState((flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0, (flags & 16) != 0, charge, booted,
             Enum.IsDefined(state) ? state : EngineState.Stopped, left, revs, double.IsFinite(sand) ? Math.Max(sand, 0.0) : 0.0, (flags & 32) != 0, (flags & 64) != 0,
-            Math.Max(cut, 0.2), slip, Enum.IsDefined(notice) ? notice : LocoNotice.None), (flags & 128) != 0);
+            Math.Max(cut, 0.2), slip, Enum.IsDefined(notice) ? notice : LocoNotice.None, double.IsFinite(fuel) ? Math.Max(fuel, 0.0) : 0.0, water, oil, fans & 127,
+            (fans & 128) != 0, faults & (LocoFault.Turbo | LocoFault.Alternator | LocoFault.DynamicBrake | LocoFault.Fan)), (flags & 128) != 0);
     }
 
     /// A host's snapshot taken into a joined player's copy (this player's, theirs to drive), each train run on by as many steps as the

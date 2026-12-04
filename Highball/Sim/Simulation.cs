@@ -27,6 +27,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// Whether it follows a host's snapshots rather than running.
     public bool Remote { get; } = remote;
 
+    /// The host's dice for its engines' odd faults (Train.Wear).
+    private readonly Random _wear = new();
+
     /// The ground's height at a place on the route (its metres, x east, z south), for DP radios' line of sight (the host's: a joined
     /// player's copy runs no radio); none, every path's taken as open.
     public Func<double, double, double>? Ground { get; set; }
@@ -228,7 +231,11 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             foreach (var train in Trains)
             {
                 if (!Remote)
+                {
                     train.Radio(Step, Railway, Ground);
+                    train.Wear(Step, _wear);
+                }
+
                 train.Step(Step, Railway);
             }
 
