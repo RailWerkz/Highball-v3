@@ -58,6 +58,21 @@ public sealed class TrainCar(VehicleDef def)
     public BrakeValve Valve { get; internal set; }
     public Retainer Retainer { get; set; }
 
+    /// Its angle cocks, at its own front and rear (open as it's made: a train's end ones closed as it's put on the track); the one at its
+    /// end towards its train's front or rear, as it faces.
+    public AngleCock FrontCock { get; set; } = AngleCock.Open;
+    public AngleCock RearCock { get; set; } = AngleCock.Open;
+
+    public AngleCock CockAt(bool rear) => rear == (Facing > 0) ? RearCock : FrontCock;
+
+    public void SetCock(bool rear, AngleCock cock)
+    {
+        if (rear == (Facing > 0))
+            RearCock = cock;
+        else
+            FrontCock = cock;
+    }
+
     /// An engine's: its control valve's own cylinder (what its brake cylinder follows, less what's been bailed off), its main reservoir,
     /// its equalizing reservoir (what its brake valve holds the pipe at, leading or a DP remote), whether its compressor's pumping.
     public double Pilot { get; internal set; }
@@ -159,10 +174,12 @@ public sealed record TrainState(TrackPath Path, double Odometer, TrainControls C
 /// What a host's snapshot tells of a train's cars now and then (Protocol.DetailEvery): each car's handbrake, how full it is, its engine's
 /// loads (traction, signed, and dynamic), its air brake and how far its handbrake's taken up, and its engine's systems (none for a car);
 /// its distributed power; whether its power's cut off and how long the EOT's heard an emergency; each car's wheels' temperature, and
-/// each engine's motors' (and whether its hottest's cut out).
+/// each engine's motors' (and whether its hottest's cut out); each car's angle cocks, and each coupling's knuckles locked, hose joined and
+/// drawn apart (bits 1, 2 and 4).
 public sealed record TrainDetail(bool[] Handbrakes, double[] Lading,
     (double Load, double DynamicLoad, AirState Air, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp, bool PowerCutOff, double Eot,
-    double[] Wheels, (double Temperature, bool CutOut, double Setup, double PowerSetup)[] Motors);
+    double[] Wheels, (double Temperature, bool CutOut, double Setup, double PowerSetup)[] Motors, (AngleCock Front, AngleCock Rear)[] Cocks,
+    byte[] Couplings);
 
 /// How a headlight's switched.
 public enum Headlight { Off, Dim, Bright }
@@ -182,8 +199,11 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 {
     public int Id { get; } = id;
 
-    /// The player who put it on the track, and drives it (Simulation.Apply).
+    /// The player who put it on the track (whose it stays: Simulation.May), and the player driving it (none, NoDriver).
     public int Owner { get; } = owner;
+    public int Driver { get; set; } = NoDriver;
+
+    public const int NoDriver = -1;
 
     public List<TrainCar> Cars { get; } = cars;
     public TrackPath Path { get; internal set; } = path;
@@ -294,6 +314,99 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// What each coupling carried at the end of the last step (newtons, + draft, - buff).
     public double[] CouplerForce { get; } = new double[Math.Max(cars.Count - 1, 0)];
 
+    /// Each coupling's knuckles locked (its pin down: uncoupled, it pushes but never pulls, and its cars draw apart), and its air hose
+    /// joined (AirBrake). Uncoupled, once its knuckles have drawn ArmedPast apart (Apart), they couple again as they meet.
+    public bool[] Coupled { get; } = Filled(cars.Count - 1);
+    public bool[] Hose { get; } = Filled(cars.Count - 1);
+    public bool[] Apart { get; } = new bool[Math.Max(cars.Count - 1, 0)];
+
+    /// How far apart uncoupled knuckles must draw before they'll couple again as they meet; how far a hose reaches past the knuckles'
+    /// play before it's pulled apart (metres); the most a coupling may be pulling with for its pin to be lifted (newtons).
+    public const double ArmedPast = 0.1, HoseReach = 0.5, PinHeld = 20000.0;
+
+    private static bool[] Filled(int count)
+    {
+        var all = new bool[Math.Max(count, 0)];
+        Array.Fill(all, true);
+        return all;
+    }
+
+    /// A run of a train's cars (from its car First, Count of them), turned round (Turned: its last first, each car facing the other way).
+    public readonly record struct Piece(Train Train, int First, int Count, bool Turned);
+
+    /// A train made of runs of others' cars, front to rear (a train split, or two coupled: Simulation), each car and coupling as it was
+    /// (its speed, stretch, knuckles and hose; turned, the other way), the couplings between the runs stretched as joints says (coupled,
+    /// their hoses parted), on a path; as one of those trains was (keeps: how far it's gone, and, kept, its symbol, controls, lead unit
+    /// and driver: else nobody's, its own first engine leading, its brakes on full), its distributed power as it's made (linked again,
+    /// where it keeps a lead whose train had a remote linked).
+    public static Train Made(int id, int owner, IReadOnlyList<Piece> pieces, double[] joints, TrackPath path, Train keeps, bool kept)
+    {
+        var cars = new List<TrainCar>();
+        var (velocity, extension, coupled, hose, apart) = (new List<double>(), new List<double>(), new List<bool>(), new List<bool>(), new List<bool>());
+        var lead = -1;
+        for (var p = 0; p < pieces.Count; p++)
+        {
+            var piece = pieces[p];
+            if (p > 0)
+            {
+                extension.Add(joints[p - 1]);
+                coupled.Add(true);
+                hose.Add(false);
+                apart.Add(false);
+            }
+
+            var from = piece.Train;
+            for (var j = 0; j < piece.Count; j++)
+            {
+                var c = piece.Turned ? piece.First + piece.Count - 1 - j : piece.First + j;
+                var car = from.Cars[c];
+                if (piece.Turned)
+                    car.Reversed = !car.Reversed;
+                if (kept && from == keeps && c == keeps.LeadUnit)
+                    lead = cars.Count;
+                cars.Add(car);
+                velocity.Add(piece.Turned ? -from.Velocity[c] : from.Velocity[c]);
+                if (j == piece.Count - 1)
+                    continue;
+                var k = piece.Turned ? c - 1 : c;
+                extension.Add(from.Extension[k]);
+                coupled.Add(from.Coupled[k]);
+                hose.Add(from.Hose[k]);
+                apart.Add(from.Apart[k]);
+            }
+        }
+
+        var train = new Train(id, owner, cars, path) { Symbol = kept ? keeps.Symbol : "", Driver = kept ? keeps.Driver : NoDriver, Odometer = keeps.Odometer };
+        velocity.CopyTo(train.Velocity);
+        extension.CopyTo(train.Extension);
+        extension.CopyTo(train.ExtensionBefore);
+        coupled.CopyTo(train.Coupled);
+        hose.CopyTo(train.Hose);
+        apart.CopyTo(train.Apart);
+        if (kept)
+            train.Controls.Set(keeps.Controls);
+        else
+            (train.Controls.Automatic, train.Controls.Independent) = (1.0, 1.0);
+        if (lead >= 0)
+        {
+            train.Lead(lead);
+            if (keeps.Dp.Remotes.Any(r => r.Link == DpLink.Linked))
+                train.Dp.LinkAllNow();
+            (train.Air.PowerCutOff, train.Air.Eot) = (keeps.Air.PowerCutOff, keeps.Air.Eot);
+        }
+
+        return train;
+    }
+
+    /// Its front car's front angle cock and its rear car's rear one closed (nothing coupled to them).
+    public void CloseEnds()
+    {
+        if (Cars.Count == 0)
+            return;
+        Cars[0].SetCock(rear: false, AngleCock.Closed);
+        Cars[^1].SetCock(rear: true, AngleCock.Closed);
+    }
+
     /// Each car's own forces this step (newtons, + towards the front): what pushes it, what holds it (a magnitude), and its inertia (its
     /// mass, and its wheels' and motors' turning); and each coupling's pull this substep.
     private readonly double[] _pushing = new double[cars.Count], _holding = new double[cars.Count], _inertia = new double[cars.Count];
@@ -315,7 +428,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// travel); the rate once they're solid; how much of their force friction lets them give back as they ease off (where a run-in's
     /// energy goes); their damping, and solid's; and how fast a coupling has to be easing off for its friction to let go wholly
     /// (metres a second: eased over, so it doesn't chatter).
-    private const double FreeSlack = 0.0127, GearTravel = 0.165, GearStiffness = 1.6e7, SolidStiffness = 1.5e8, Unloading = 0.45;
+    public const double FreeSlack = 0.0127;
+    private const double GearTravel = 0.165, GearStiffness = 1.6e7, SolidStiffness = 1.5e8, Unloading = 0.45;
     private const double Damping = 6e5, SolidDamping = 2.5e6, LetGo = 0.02;
 
     /// How far through a substep the stiffest coupling's swing may go at most (radians; well inside what the stepping keeps steady), and
@@ -454,7 +568,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 _valves.Add(new BrakeValveAt(remote.Group.Head, remote.Applied.BrakePipe, remote.Applied.Emergency, false));
             }
 
-        Air.Step(h, _valves, Consists(), c, lead);
+        Air.Step(h, _valves, Consists(), c, lead, Hose);
 
         // (Head end power: its passenger cars' draw shared between the engines giving it, each no more than its alternator gives.)
         var (hepCars, hepEngines) = (0, 0);
@@ -614,7 +728,10 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         for (var s = 0; s < substeps; s++)
         {
             for (var k = 0; k < _pull.Length; k++)
-                _pull[k] = Coupler(Extension[k], Velocity[k] - Velocity[k + 1]);
+            {
+                var pull = Coupler(Extension[k], Velocity[k] - Velocity[k + 1]);
+                _pull[k] = Coupled[k] ? pull : Math.Min(pull, 0.0);
+            }
             for (var i = 0; i < Velocity.Length; i++)
             {
                 var active = _pushing[i] + (i > 0 ? _pull[i - 1] : 0.0) - (i < _pull.Length ? _pull[i] : 0.0);
@@ -639,6 +756,20 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         }
 
         Array.Copy(_pull, CouplerForce, _pull.Length);
+
+        // (Each uncoupled coupling: drawn apart far enough, its knuckles couple again as they meet; its hose, still joined, pulled apart
+        // once its cars have drawn past its reach.)
+        for (var k = 0; k < Coupled.Length; k++)
+        {
+            if (Coupled[k])
+                continue;
+            if (Extension[k] > FreeSlack + ArmedPast)
+                Apart[k] = true;
+            else if (Apart[k] && Extension[k] <= 0.0)
+                (Coupled[k], Apart[k]) = (true, false);
+            if (Hose[k] && Extension[k] > FreeSlack + HoseReach)
+                Hose[k] = false;
+        }
 
         // (Its front moved as its front car went, and its rear let out or drawn in to its cars' length as its couplings now have it. At
         // the end of the track, what's going on into it stopped there.)
@@ -695,6 +826,10 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 Cars[i].WheelTemperature = detail.Wheels[i];
             for (var i = 0; i < Cars.Count && i < detail.Motors.Length; i++)
                 (Cars[i].MotorTemperature, Cars[i].MotorCutOut, Cars[i].DynamicSetup, Cars[i].PowerSetup) = detail.Motors[i];
+            for (var i = 0; i < Cars.Count && i < detail.Cocks.Length; i++)
+                (Cars[i].FrontCock, Cars[i].RearCock) = detail.Cocks[i];
+            for (var k = 0; k < Coupled.Length && k < detail.Couplings.Length; k++)
+                (Coupled[k], Hose[k], Apart[k]) = ((detail.Couplings[k] & 1) != 0, (detail.Couplings[k] & 2) != 0, (detail.Couplings[k] & 4) != 0);
         }
 
         for (var s = 0; s < Math.Clamp(steps, 0, MostAhead); s++)

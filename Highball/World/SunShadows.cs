@@ -20,7 +20,7 @@ public sealed unsafe class SunShadows : IDisposable
 
     /// How far each cascade reaches along the view, in metres. Past the last there are no shadows. The last is the Shadow
     /// distance setting (1500 by default) and the third scales with it; the first two stay put, so shadows close by stay as sharp.
-    private static readonly float[] Reach = [15f, 60f, 250f, 1500f];
+    private static readonly float[] Reach = [45f, 90f, 300f, 1500f];
 
     public const float MinDistance = 400f;
     public const float MaxDistance = 3000f;

@@ -63,6 +63,55 @@ public sealed class TrackPath
         return newer;
     }
 
+    /// A part of it: from so far back from its front, so long (a train split: Simulation.Split).
+    public TrackPath Cut(double fromFront, double length)
+    {
+        var path = new TrackPath(_railway, _legs[0], _rear);
+        path._legs.AddRange(_legs.Skip(1));
+        path._front = _front;
+        path.TrimFront(fromFront);
+        path.Fit(length);
+        return path;
+    }
+
+    /// It the other way round: its legs run back, its rear its front.
+    public TrackPath Turned()
+    {
+        var path = new TrackPath(_railway, _legs[^1].Reversed, _legs[^1].Length - _front);
+        for (var k = _legs.Count - 2; k >= 0; k--)
+            path._legs.Add(_legs[k].Reversed);
+        path._front = _legs[0].Length - _rear;
+        return path;
+    }
+
+    /// Two paths run the same way joined, one behind and the other ahead (two trains coupled: Simulation.Join), from the one's rear to
+    /// the other's front: where the one ahead's legs carry on from somewhere along the one behind's, or from the leg on from its last
+    /// (only looking: no turnout thrown); none if they don't join so.
+    public static TrackPath? Joined(TrackPath behind, TrackPath ahead)
+    {
+        var legs = new List<Leg>(behind._legs.Count + ahead._legs.Count);
+        for (var j = 0; j < behind._legs.Count && legs.Count == 0; j++)
+        {
+            var joins = true;
+            for (var k = 0; j + k < behind._legs.Count && k < ahead._legs.Count && joins; k++)
+                joins = behind._legs[j + k] == ahead._legs[k];
+            if (!joins || (j == 0 && behind._rear > ahead._rear && behind._legs.Count == 1))
+                continue;
+            legs.AddRange(behind._legs.Take(j));
+            legs.AddRange(ahead._legs);
+        }
+
+        if (legs.Count == 0)
+        {
+            if (behind._railway.Onward(behind._legs[^1], look: true) != ahead._legs[0])
+                return null;
+            legs.AddRange(behind._legs);
+            legs.AddRange(ahead._legs);
+        }
+
+        return Of(behind._railway, legs, behind._rear, ahead._front);
+    }
+
     /// How far along the first leg its rear is, and along the last its front.
     public double Rear => _rear;
     public double Front => _front;

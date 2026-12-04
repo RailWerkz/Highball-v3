@@ -17,11 +17,11 @@ public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed,
 }
 
 /// What a player asks of the trains (Simulation.Apply), the same whether it's the host's own or a joined player's, sent to the host:
-/// a train's controls set (its owner's), its handbrakes set or let off, a car's load changed, the engine it's driven from chosen, its
+/// a train's controls set (its driver's), its handbrakes set or let off, a car's load changed, the engine it's driven from chosen, its
 /// symbol or a car's road number or destination written, one of
 /// its engines' switches thrown or its engine started or shut down (Car AllEngines: every engine's, a start-up starting them a little
-/// apart), its distributed power worked (each its owner's), a train put on the track (the player's own, in place of the one they had: its front on a segment, run the way
-/// given, so far along it), a turnout thrown (anyone's).
+/// apart), its distributed power worked (each its driver's), a train put on the track (the player's own: its front on a segment, run the way given, so far along it), a
+/// turnout thrown (anyone's); control taken or let go of, others let work the player's trains, a train taken off.
 public abstract record Command;
 
 public sealed record ControlsCommand(int Train, int Reverser, int Notch, double Dynamic, double Automatic, bool Emergency, double Independent,
@@ -59,10 +59,29 @@ public sealed record LocoCommand(int Train, int Car, LocoAction Action) : Comman
     public const int AllEngines = -1;
 }
 
-/// A train's distributed power worked (its owner's): a remote (by its place among them) set up or not, every remote linked or unlinked,
+/// A train's distributed power worked (its driver's): a remote (by its place among them) set up or not, every remote linked or unlinked,
 /// the mode, the remotes' own notch (DistributedPower.Do).
 public sealed record DpCommand(int Train, DpAction Action, int Remote, int Value) : Command;
 
 public sealed record PlaceCommand(IReadOnlyList<CarSpec> Cars, int Segment, bool Forward, double Along, string Symbol = "") : Command;
 
 public sealed record ThrowCommand(int Junction) : Command;
+
+/// Control of a train taken (Take: one nobody's driving, that the player may work, letting go of any they drive) or let go of.
+public sealed record ControlCommand(int Train, bool Take) : Command;
+
+/// Whether the player lets others work their trains (their setting).
+public sealed record PermitCommand(bool Allow) : Command;
+
+/// A train taken off the track (its owner's).
+public sealed record RemoveCommand(int Train) : Command;
+
+/// A car's angle cock set: the one at its end towards its train's rear (Rear) or front.
+public sealed record CockCommand(int Train, int Car, bool Rear, AngleCock Cock) : Command;
+
+/// A coupling's air hose (between car Coupling and the next) joined (its cars close enough) or parted.
+public sealed record HoseCommand(int Train, int Coupling, bool Joined) : Command;
+
+/// A coupling's pin lifted (not while it's pulling): its knuckles let go, for its cars to be drawn apart (the train split once they
+/// are: Simulation.Split).
+public sealed record UncoupleCommand(int Train, int Coupling) : Command;

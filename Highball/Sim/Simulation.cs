@@ -34,8 +34,32 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// player's copy runs no radio); none, every path's taken as open.
     public Func<double, double, double>? Ground { get; set; }
 
-    /// A train put on the track, taken off it, or written on (its symbol, a car's road number or destination: the host tells its players).
-    public event Action<Train>? Placed, Removed, Tagged;
+    /// A train put on the track, taken off it, written on (its symbol, a car's road number or destination), or taken or let go of by a
+    /// player (Train.Driver): the host tells its players.
+    public event Action<Train>? Placed, Removed, Tagged, Driven;
+
+    /// The players who let others work their trains (Simulation.May: a client's setting, told to the host), and those who've left (their
+    /// trains open to everyone, and anyone may take them off). Changed: the host tells its players.
+    public HashSet<int> Permits { get; } = [];
+    public HashSet<int> Gone { get; } = [];
+    public event Action? PermitsChanged;
+
+    /// A train split in two at a coupling (it, the coupling, its front part and its rear: the part with its lead unit keeping its id), and
+    /// two coupled into one (the one ahead and the one behind, each whether it was turned round to run the joined train's way, and the
+    /// train made: the id of one of them): the host tells its players, who do the same to their copies.
+    public event Action<Train, int, Train, Train>? Split;
+    public event Action<Train, bool, Train, bool, Train>? Joined;
+
+    /// Two trains coupled here (the host's, and a joined player's copy doing as the host did): the train made, and the coupling they met at.
+    public event Action<Train, int>? Coupling;
+
+    /// How far an uncoupled coupling's cars draw apart before they're two trains (metres); how far past a train's end another's is looked
+    /// for as it comes (metres).
+    public const double SplitGap = 3.0, ContactReach = 2.0;
+
+    /// Whether a player may work a train's cars (its handbrakes, retainers, loads and tags) and take control of it: its owner, its driver,
+    /// or anyone where its owner lets others (or has left).
+    public bool May(Train train, int player) => train.Owner == player || train.Driver == player || Permits.Contains(train.Owner) || Gone.Contains(train.Owner);
 
     private double _owed;
     private int _nextId = 1;
@@ -62,16 +86,58 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         return (world, simulation);
     }
 
-    /// The train a player's driving: the one they put on last.
-    public Train? TrainOf(int player) => Trains.LastOrDefault(t => t.Owner == player);
+    /// The train a player's driving (none: they're driving nothing).
+    public Train? TrainOf(int player) => player < 0 ? null : Trains.FirstOrDefault(t => t.Driver == player);
 
-    /// A player's command carried out (as the host): a train's controls or handbrakes set (only its owner's), a train put on the track
-    /// (theirs, in place of the one they had), a turnout thrown. Why not, if it can't be.
+    /// A player's command carried out (as the host): a train's controls, engines, DP and lead unit set (only its driver's); its cars'
+    /// handbrakes, retainers, loads and tags (whoever May); control of it taken or let go of; their letting others work their trains; a
+    /// train put on the track (driven by them if they drive nothing else) or taken off it (its owner's, or anyone's once they've left), a
+    /// turnout thrown. Why not, if it can't be.
     public string? Apply(Command command, int player)
     {
         switch (command)
         {
-            case ControlsCommand c when Owned(c.Train, player) is { } train:
+            case ControlCommand k when Trains.FirstOrDefault(t => t.Id == k.Train) is { } train:
+                if (!k.Take)
+                {
+                    if (train.Driver == player)
+                        Drive(train, Train.NoDriver);
+                    return null;
+                }
+
+                if (train.Driver == player)
+                    return null;
+                if (train.Driver != Train.NoDriver)
+                    return "Someone else is driving that train";
+                if (!May(train, player))
+                    return "Its owner doesn't let others work their trains";
+                if (TrainOf(player) is { } driving)
+                    Drive(driving, Train.NoDriver);
+                Drive(train, player);
+                return null;
+            case PermitCommand m:
+                if (m.Allow ? Permits.Add(player) : Permits.Remove(player))
+                    PermitsChanged?.Invoke();
+                return null;
+            case RemoveCommand r when Trains.FirstOrDefault(t => t.Id == r.Train) is { } train:
+                if (train.Owner != player && !Gone.Contains(train.Owner))
+                    return "Only its owner can take that train off";
+                Remove(train);
+                return null;
+            case CockCommand k when Worked(k.Train, player) is { } train && k.Car >= 0 && k.Car < train.Cars.Count && Enum.IsDefined(k.Cock):
+                train.Cars[k.Car].SetCock(k.Rear, k.Cock);
+                return null;
+            case HoseCommand o when Worked(o.Train, player) is { } train && o.Coupling >= 0 && o.Coupling < train.Hose.Length:
+                if (o.Joined && Math.Abs(train.Extension[o.Coupling]) > HoseJoins)
+                    return "Too far apart to join the hose";
+                train.Hose[o.Coupling] = o.Joined;
+                return null;
+            case UncoupleCommand u when Worked(u.Train, player) is { } train && u.Coupling >= 0 && u.Coupling < train.Coupled.Length:
+                if (train.CouplerForce[u.Coupling] > Train.PinHeld)
+                    return "The coupling's pulling: bunch the slack first";
+                (train.Coupled[u.Coupling], train.Apart[u.Coupling]) = (false, false);
+                return null;
+            case ControlsCommand c when Driving(c.Train, player) is { } train:
                 (train.Controls.Reverser, train.Controls.Notch, train.Controls.Dynamic) = (Math.Clamp(c.Reverser, -1, 1), Math.Clamp(c.Notch, 0, TrainControls.Notches),
                     Math.Clamp(c.Dynamic, 0.0, 1.0));
                 (train.Controls.Automatic, train.Controls.Emergency, train.Controls.Independent, train.Controls.Sand) = (Math.Clamp(c.Automatic, 0.0, 1.0),
@@ -79,23 +145,23 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 (train.Controls.Bail, train.Controls.Horn, train.Controls.Bell) = (c.Bail, c.Horn, c.Bell);
                 (train.Controls.Front, train.Controls.Rear, train.Controls.Ditch) = (Lit(c.Front), Lit(c.Rear), c.Ditch);
                 return null;
-            case RetainersCommand t when Owned(t.Train, player) is { } train:
+            case RetainersCommand t when Worked(t.Train, player) is { } train:
                 for (var k = 0; k < train.Cars.Count; k++)
                     if ((t.Car == RetainersCommand.AllCars || t.Car == k) && train.Cars[k].Systems is null)
                         train.Cars[k].Retainer = t.Retainer;
                 return null;
-            case HandbrakesCommand h when Owned(h.Train, player) is { } train:
+            case HandbrakesCommand h when Worked(h.Train, player) is { } train:
                 for (var k = 0; k < train.Cars.Count; k++)
                     if (h.Car == HandbrakesCommand.AllCars || h.Car == k)
                         train.Cars[k].Handbrake = h.On;
                 return null;
-            case LadingCommand d when Owned(d.Train, player) is { } train && d.Car >= 0 && d.Car < train.Cars.Count && train.Cars[d.Car].Def.Loads:
+            case LadingCommand d when Worked(d.Train, player) is { } train && d.Car >= 0 && d.Car < train.Cars.Count && train.Cars[d.Car].Def.Loads:
                 train.Cars[d.Car].Lading = double.IsFinite(d.Lading) ? Math.Clamp(d.Lading, 0.0, 1.0) : 0.0;
                 return null;
-            case LeadCommand e when Owned(e.Train, player) is { } train:
+            case LeadCommand e when Driving(e.Train, player) is { } train:
                 train.Lead(e.Car);
                 return null;
-            case TagCommand g when Owned(g.Train, player) is { } train && (g.Tag == Tag.Symbol || (g.Car >= 0 && g.Car < train.Cars.Count)):
+            case TagCommand g when Worked(g.Train, player) is { } train && (g.Tag == Tag.Symbol || (g.Car >= 0 && g.Car < train.Cars.Count)):
                 var text = Clean(g.Text);
                 switch (g.Tag)
                 {
@@ -120,7 +186,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
                 Tagged?.Invoke(train);
                 return null;
-            case LocoCommand l when Owned(l.Train, player) is { } train && Enum.IsDefined(l.Action):
+            case LocoCommand l when Driving(l.Train, player) is { } train && Enum.IsDefined(l.Action):
                 if (l.Car == LocoCommand.AllEngines)
                 {
                     var engines = train.Cars.Select(c => c.Systems).OfType<LocoSystems>().ToList();
@@ -133,7 +199,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 else if (l.Car >= 0 && l.Car < train.Cars.Count && train.Cars[l.Car].Systems is { } systems)
                     systems.Do(l.Action);
                 return null;
-            case DpCommand d when Owned(d.Train, player) is { } train && Enum.IsDefined(d.Action):
+            case DpCommand d when Driving(d.Train, player) is { } train && Enum.IsDefined(d.Action):
                 train.Dp.Do(d.Action, d.Remote, d.Value, train.Dp.Lead is { } leadGroup && train.Cars[leadGroup.Head].Systems?.ComputerReady == true);
                 return null;
             case PlaceCommand p:
@@ -155,7 +221,30 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         return null;
     }
 
-    private Train? Owned(int id, int player) => Trains.FirstOrDefault(t => t.Id == id && t.Owner == player);
+    /// The train of an id if a player's driving it; if they may work its cars.
+    private Train? Driving(int id, int player) => Trains.FirstOrDefault(t => t.Id == id && t.Driver == player);
+
+    private Train? Worked(int id, int player) => Trains.FirstOrDefault(t => t.Id == id && May(t, player));
+
+    /// A train driven by a player (or none), told.
+    private void Drive(Train train, int player)
+    {
+        train.Driver = player;
+        Driven?.Invoke(train);
+    }
+
+    /// A player gone: the trains they drove let go of, and theirs open to everyone.
+    public void Left(int player)
+    {
+        foreach (var train in Trains.Where(t => t.Driver == player).ToList())
+            Drive(train, Train.NoDriver);
+        Permits.Remove(player);
+        Gone.Add(player);
+        PermitsChanged?.Invoke();
+    }
+
+    /// How far apart a coupling's knuckles may be for its hose to be joined (metres).
+    public const double HoseJoins = 0.3;
 
     private static Headlight Lit(Headlight asked) => Enum.IsDefined(asked) ? asked : Headlight.Off;
 
@@ -167,15 +256,14 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
     private static string Clean(string? text) => new string([.. (text ?? "").Where(ch => ch is >= ' ' and <= '~').Take(TagCommand.Longest)]).Trim();
 
-    /// A train made up of cars put on the track for a player with its front at a place (its leg run the way it's to face), in place of
-    /// the one they had, its engines ready to go (LocoSystems.Ready), its symbol and each car's writing as asked (an engine's road number
+    /// A train made up of cars put on the track for a player with its front at a place (its leg run the way it's to face), driven by
+    /// them if they drive nothing else, its engines ready to go (LocoSystems.Ready), its symbol and each car's writing as asked (an engine's road number
     /// its livery's own unless it's asked for one its railroad gives it); none if the track there isn't long enough for it.
     private Train? Place(List<TrainCar> cars, string symbol, Leg leg, double along, int player)
     {
         var length = Train.LengthOf(cars) + 2.0 * Train.Margin;
         if (TrackPath.Lay(Railway, leg, along, length) is not { } path)
             return null;
-        RemoveOf(player);
         var passenger = cars.Any(c => c.Def.Group == VehicleLibrary.Passenger);
         foreach (var car in cars)
         {
@@ -185,18 +273,12 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             car.Destination = Clean(car.Destination) is { Length: > 0 } destination ? destination : TrainCar.NoDestination;
         }
 
-        var train = new Train(_nextId++, player, cars, path) { Symbol = symbol };
+        var train = new Train(_nextId++, player, cars, path) { Symbol = symbol, Driver = TrainOf(player) is null ? player : Train.NoDriver };
         train.Dp.LinkAllNow();
+        train.CloseEnds();
         Trains.Add(train);
         Placed?.Invoke(train);
         return train;
-    }
-
-    /// A player's trains taken off the track (they've left, or put on another).
-    public void RemoveOf(int player)
-    {
-        foreach (var train in Trains.Where(t => t.Owner == player).ToList())
-            Remove(train);
     }
 
     /// A train taken off the track.
@@ -220,6 +302,134 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     {
         if (Railway.Network.Junctions.TryGetValue(junction, out var j))
             Railway.Throw(j, 1 - Railway.SetOf(j));
+    }
+
+    /// A train split at a coupling into two (its front part given one id, its rear the other), each car as it was, on its part of its
+    /// path, in its place among the trains: the part with its lead unit (else its front) driven, written and controlled as it was, the
+    /// other nobody's with its brakes on.
+    public (Train Front, Train Rear) SplitAt(Train train, int coupling, int frontId, int rearId)
+    {
+        var (cars, extension) = (train.Cars, train.Extension);
+        var (frontCount, rearCount) = (coupling + 1, cars.Count - coupling - 1);
+        var (frontLength, rearFrom, rearLength) = (Train.LengthOf(cars.Take(frontCount).ToList()), 0.0, Train.LengthOf(cars.Skip(frontCount).ToList()));
+        for (var k = 0; k < frontCount; k++)
+            rearFrom += cars[k].Def.Length - Train.Overlap;
+        for (var k = 0; k < extension.Length; k++)
+            if (k < coupling)
+                (frontLength, rearFrom) = (frontLength + extension[k], rearFrom + extension[k]);
+            else if (k == coupling)
+                rearFrom += extension[k];
+            else
+                rearLength += extension[k];
+        var leadBehind = train.LeadUnit > coupling;
+        var front = Train.Made(frontId, train.Owner, [new Train.Piece(train, 0, frontCount, false)], [], train.Path.Cut(0.0, frontLength + 2.0 * Train.Margin),
+            train, kept: !leadBehind);
+        var rear = Train.Made(rearId, train.Owner, [new Train.Piece(train, frontCount, rearCount, false)], [], train.Path.Cut(rearFrom, rearLength + 2.0 * Train.Margin),
+            train, kept: leadBehind);
+        var at = Trains.IndexOf(train);
+        Trains[at] = front;
+        Trains.Insert(at + 1, rear);
+        return (front, rear);
+    }
+
+    /// Two trains coupled into one: the one ahead and the one behind (each turned round first, where it's to run the other way), joined
+    /// where they've met (the coupling between them stretched as their paths have it: bunched, they've run into each other), in place of
+    /// them; given the id of one of them, and driven, written and controlled as that one was. None if their paths don't join.
+    public Train? JoinAt(Train ahead, bool aheadTurned, Train behind, bool behindTurned, int id)
+    {
+        var (aheadPath, behindPath) = (aheadTurned ? ahead.Path.Turned() : ahead.Path, behindTurned ? behind.Path.Turned() : behind.Path);
+        if (TrackPath.Joined(behindPath, aheadPath) is not { } path)
+            return null;
+        var keeps = ahead.Id == id ? ahead : behind;
+        var joint = path.Length - (Train.LengthOf([.. ahead.Cars, .. behind.Cars]) + 2.0 * Train.Margin + ahead.Extension.Sum() + behind.Extension.Sum());
+        var made = Train.Made(id, keeps.Owner, [new Train.Piece(ahead, 0, ahead.Cars.Count, aheadTurned), new Train.Piece(behind, 0, behind.Cars.Count, behindTurned)],
+            [joint], path, keeps, kept: true);
+        var at = Math.Min(Trains.IndexOf(ahead), Trains.IndexOf(behind));
+        Trains.Remove(ahead);
+        Trains.Remove(behind);
+        Trains.Insert(Math.Clamp(at, 0, Trains.Count), made);
+        Coupling?.Invoke(made, ahead.Cars.Count - 1);
+        return made;
+    }
+
+    /// The host's trains split where an uncoupled coupling's drawn SplitGap apart, and coupled where one's run into another (its knuckles
+    /// met: the first found, one a step).
+    private void Couplings()
+    {
+        for (var t = 0; t < Trains.Count; t++)
+        {
+            var train = Trains[t];
+            for (var k = 0; k < train.Coupled.Length; k++)
+                if (!train.Coupled[k] && train.Extension[k] > SplitGap)
+                {
+                    var leadBehind = train.LeadUnit > k;
+                    var (front, rear) = SplitAt(train, k, leadBehind ? _nextId++ : train.Id, leadBehind ? train.Id : _nextId++);
+                    Split?.Invoke(train, k, front, rear);
+                    break;
+                }
+        }
+
+        for (var i = 0; i < Trains.Count; i++)
+            for (var j = i + 1; j < Trains.Count; j++)
+            {
+                var (a, b) = (Trains[i], Trains[j]);
+                if (!Moving(a) && !Moving(b))
+                    continue;
+                foreach (var aRear in (ReadOnlySpan<bool>)[false, true])
+                    foreach (var bRear in (ReadOnlySpan<bool>)[false, true])
+                    {
+                        if (Gap(a, aRear, b, bRear) is not { } gap || gap + Train.Overlap > 0.0)
+                            continue;
+                        // (Run the first's way: its front into the other, that one's ahead (turned if its front met it); its rear, it's
+                        // ahead and the other behind (turned if its rear met it). Kept: the one driven, else the older.)
+                        var (ahead, aheadTurned, behind, behindTurned) = aRear ? (a, false, b, bRear) : (b, !bRear, a, false);
+                        var keeps = a.Driver != Train.NoDriver && b.Driver == Train.NoDriver ? a
+                            : b.Driver != Train.NoDriver && a.Driver == Train.NoDriver ? b : a.Id < b.Id ? a : b;
+                        if (JoinAt(ahead, aheadTurned, behind, behindTurned, keeps.Id) is { } made)
+                        {
+                            Joined?.Invoke(ahead, aheadTurned, behind, behindTurned, made);
+                            return;
+                        }
+                    }
+            }
+    }
+
+    private static bool Moving(Train train) => train.Velocity.Any(v => v != 0.0);
+
+    /// A train's end (its front's, or its rear's) knuckle: the leg running out from it, and how far along it it is.
+    private static (Leg Out, double Along) End(Train train, bool rear)
+    {
+        if (!rear)
+            return train.Path.At(Train.Margin);
+        var (leg, along) = train.Path.At(train.Path.Length - Train.Margin);
+        return (leg.Reversed, leg.Length - along);
+    }
+
+    /// How far one train's end knuckle is from another's coming the other way (metres; less than nought, run past each other), looking
+    /// out from the first's as far as ContactReach (only looking: no turnout thrown); none if the other's isn't there.
+    private double? Gap(Train a, bool aRear, Train b, bool bRear)
+    {
+        var (leg, along) = End(a, aRear);
+        var (other, otherAlong) = End(b, bRear);
+        var gone = -along;
+        for (var legs = 0; legs < 4 && gone + along <= ContactReach + along; legs++)
+        {
+            if (other.Segment == leg.Segment && other.Forward != leg.Forward)
+            {
+                var gap = gone + leg.Length - otherAlong;
+                if (gap >= -(Train.Overlap + 0.5) && gap <= ContactReach)
+                    return gap;
+                if (gap > ContactReach)
+                    return null;
+            }
+
+            gone += leg.Length;
+            if (gone > ContactReach || Railway.Onward(leg, look: true) is not { } next)
+                return null;
+            leg = next;
+        }
+
+        return null;
     }
 
     /// How far the clock's gone into the next step, 0 to 1.
@@ -252,7 +462,10 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             }
 
             if (!Remote)
+            {
                 Crossings.Step(Step, Trains);
+                Couplings();
+            }
         }
 
         if (Remote)

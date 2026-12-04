@@ -44,8 +44,9 @@ public sealed class Railway(TrackNetwork network)
     /// Every turnout thrown since the route was opened (its junction's id, its route), for the host to tell its players.
     public IEnumerable<(int Junction, int Route)> Thrown => _set.Select(kv => (kv.Key, kv.Value));
 
-    /// The leg on from the end of one: none where the track ends (or isn't read in yet).
-    public Leg? Onward(Leg leg)
+    /// The leg on from the end of one: none where the track ends (or isn't read in yet). Only looking (look), a turnout run through
+    /// from a route it's set against isn't thrown.
+    public Leg? Onward(Leg leg, bool look = false)
     {
         var node = leg.End;
         var from = leg.Segment;
@@ -61,7 +62,7 @@ public sealed class Railway(TrackNetwork network)
             if (from == normal || from == reverse)
             {
                 var route = from == reverse ? 1 : 0;
-                if (SetOf(junction) != route)
+                if (SetOf(junction) != route && !look)
                     Throw(junction, route);
                 return LegFrom(toe, node);
             }

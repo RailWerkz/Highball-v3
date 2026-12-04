@@ -117,6 +117,9 @@ public sealed class WorldRenderer : IDisposable
     /// The vehicle selected (VehiclePose.Key: drawn outlined, VehicleOutline), if there is one.
     public long? SelectedVehicle { get; set; }
 
+    /// The coupling selected: its two coupler heads (each a vehicle's key and which of its own ends), drawn outlined as a vehicle is.
+    public (long Vehicle, bool Rear)[]? SelectedCoupling { get; set; }
+
     /// Where a train being placed would go: its first vehicle, drawn as a see-through silhouette in place of the selected vehicle's
     /// outline (VehicleMeshes.Ghost), green where the whole train fits there and red where it doesn't; none while nothing's placed.
     public (VehiclePose Pose, bool Fits)? Ghost { get; set; }
@@ -722,8 +725,12 @@ public sealed class WorldRenderer : IDisposable
         Vehicles.Ghost = Ghost?.Pose;
         _vehicleOutline.Look = Ghost is { } ghost ? (ghost.Fits ? GhostFits : GhostDoesnt, true) : (VehicleOutline.White, false);
         var outlined = Ghost is not null ? VehicleMeshes.GhostKey : SelectedVehicle;
-        _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, outlined is not null,
-            push => Vehicles.DrawSilhouette(cmd, outlined ?? 0, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
+        if (Ghost is null && outlined is null && SelectedCoupling is { } heads)
+            _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, true,
+                push => Vehicles.DrawCouplers(cmd, heads, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
+        else
+            _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, outlined is not null,
+                push => Vehicles.DrawSilhouette(cmd, outlined ?? 0, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
     }
 
     /// The land cover's colour round the camera, for what lights things from beneath. It changes slowly, so only every so often as

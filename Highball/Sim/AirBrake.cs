@@ -9,6 +9,9 @@ public enum BrakeValve : byte { Release, Service, Lap, Emergency }
 /// grades, so the train's held while its reservoirs recharge).
 public enum Retainer : byte { Exhaust, LowPressure, HighPressure }
 
+/// An angle cock, at each end of a car's brake pipe: closed (shut off), partly open (air throttled through it), or open.
+public enum AngleCock : byte { Closed, Partial, Open }
+
 /// A car's air brake as a host's snapshot carries it: its brake pipe, reservoirs and cylinder (psi), its control valve, its retainer,
 /// how long its emergency vent stays open; an engine's control valve's own cylinder (Pilot), what's been bailed off of it, its main
 /// reservoir, its equalizing reservoir and whether its compressor's pumping.
@@ -25,7 +28,9 @@ public readonly record struct BrakeValveAt(int Car, double Equalizing, bool Emer
 /// (BrakeValve); its retainer holds some cylinder pressure on release; an empty car with an empty/load valve brakes on a larger
 /// cylinder volume (less pressure). The brake pipe is a chain of the cars' lengths joined through their hoses, air flowing between
 /// neighbours by their difference, each leaking a little: solved implicitly, the whole chain at once (a single pass each way), so it's
-/// stable at any length. The brake valves (BrakeValveAt) feed it from their consist's main reservoir through a relay valve to hold it at
+/// stable at any length. Air goes from one car to the next only through their hose, joined, and the two angle cocks either side of
+/// it (as far as the more closed lets it); an open cock with no hose on it (the train's ends, or a coupling's hose parted) vents the pipe
+/// to the air (as far as it's open), which puts the brakes in emergency. The brake valves (BrakeValveAt) feed it from their consist's main reservoir through a relay valve to hold it at
 /// their equalizing reservoir's pressure, or vent it; in emergency they vent it wide open, and the two-way EOT at the rear vents it there
 /// too. Each locomotive's compressor fills its main reservoir (its governor cutting in and out; faster with its engine), the units of a
 /// consist sharing theirs through the MU pipe. An engine's brake cylinder is fed from its main reservoir: the independent brake's
@@ -45,6 +50,13 @@ public sealed class AirBrake(List<TrainCar> cars)
     // --- Volumes, cubic feet: AAR freight car equipment (a 10 in cylinder at an 8 in stroke), a locomotive's main reservoirs. ---
 
     private const double AuxiliaryVolume = 1.447, EmergencyVolume = 2.025, CylinderVolume = 0.588, MainVolume = 30.0, EngineCylinderVolume = 1.5;
+
+    /// How far a partly open angle cock lets air through (a share of open); an open cock venting to the air (its conductance).
+    public const double PartlyOpen = 0.2;
+    private const double CockVent = 4.0;
+
+    /// How far an angle cock lets air through.
+    public static double Open(AngleCock cock) => cock switch { AngleCock.Open => 1.0, AngleCock.Partial => PartlyOpen, _ => 0.0 };
 
     /// A brake pipe's (1¼ in) area, square feet, and a car's hoses' volume.
     private const double PipeArea = 0.0104, HoseVolume = 0.02, FeetPerMetre = 3.28084;
@@ -102,8 +114,8 @@ public sealed class AirBrake(List<TrainCar> cars)
         handle <= 0.005 ? 0.0 : MinimumReduction + (FullService - MinimumReduction) * Math.Clamp((handle - 0.005) / 0.995, 0.0, 1.0);
 
     /// Runs on for a step of h seconds: the brake valves working (BrakeValveAt), the consists (each one's units sharing their main
-    /// reservoirs), the lead's controls (its independent brake, bail-off, emergency; none, -1).
-    public void Step(double h, IReadOnlyList<BrakeValveAt> valves, IEnumerable<IReadOnlyList<int>> consists, TrainControls c, int lead)
+    /// reservoirs), the lead's controls (its independent brake, bail-off, emergency; none, -1), and each coupling's hose (joined).
+    public void Step(double h, IReadOnlyList<BrakeValveAt> valves, IEnumerable<IReadOnlyList<int>> consists, TrainControls c, int lead, IReadOnlyList<bool> hoses)
     {
         var n = cars.Count;
         if (_diagonal.Length != n)
@@ -180,11 +192,22 @@ public sealed class AirBrake(List<TrainCar> cars)
         if (Eot >= EotDelay)
             _diagonal[n - 1] += ValveVent;
 
-        // (The brake pipe, the whole chain at once: each car's length gaining what flows in from its neighbours, its valves' vents and
-        // its relay's feed, solved for where it ends the step (Thomas's tridiagonal solve).)
+        // (Each angle cock with no hose on it, open, venting its car's pipe: the train's ends, and either side of a hose parted.)
         for (var i = 0; i < n; i++)
         {
-            var g = i < n - 1 ? PipeConductance / ((cars[i].Def.Length + cars[i + 1].Def.Length) * 0.5 * FeetPerMetre) : 0.0;
+            var (front, rear) = (Open(cars[i].CockAt(rear: false)), Open(cars[i].CockAt(rear: true)));
+            if (i == 0 || !hoses[i - 1])
+                _diagonal[i] += CockVent * front;
+            if (i == n - 1 || !hoses[i])
+                _diagonal[i] += CockVent * rear;
+        }
+
+        // (The brake pipe, the whole chain at once: each car's length gaining what flows in from its neighbours (through their hose and
+        // cocks), its valves' vents and its relay's feed, solved for where it ends the step (Thomas's tridiagonal solve).)
+        for (var i = 0; i < n; i++)
+        {
+            var through = i < n - 1 && hoses[i] ? Math.Min(Open(cars[i].CockAt(rear: true)), Open(cars[i + 1].CockAt(rear: false))) : 0.0;
+            var g = i < n - 1 ? through * PipeConductance / ((cars[i].Def.Length + cars[i + 1].Def.Length) * 0.5 * FeetPerMetre) : 0.0;
             _above[i] = -g;
             if (i < n - 1)
                 _below[i + 1] = -g;

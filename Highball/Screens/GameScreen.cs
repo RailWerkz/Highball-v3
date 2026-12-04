@@ -43,6 +43,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private readonly ConsistWindow _consist = new();
     private readonly DriveHud _drive = new();
     private readonly VehicleWindow _vehicle = new();
+    private readonly CouplingWindow _couplingWindow = new();
     private readonly LampsWindow _lamps = new();
     private readonly SoundsWindow _soundsWindow = new();
     private readonly HornsWindow _hornsWindow = new();
@@ -54,9 +55,18 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
     /// The locomotives' sounds, heard from the camera.
     private readonly TrainSounds _sounds = new();
+    private readonly CouplerSounds _couplerSounds = new();
 
-    /// The vehicle selected (its train's id, its place in it), if one is.
+    /// The vehicle selected (its train's id, its place in it), if one is; and the car itself, so it's found again once its train's split
+    /// or coupled to another (Remap).
     private (int Train, int Car)? _selected;
+    private TrainCar? _selectedCar, _followedCar;
+
+    /// The coupling selected: a car, and which of its own ends (its rear, or its front), if one is.
+    private (TrainCar Car, bool Rear)? _coupling;
+
+    /// How far from the camera a coupler can be clicked (metres: about 50 ft), and how near the pointer's ray must pass its head.
+    private const double CouplerReach = 15.24, CouplerPick = 0.6;
 
     /// A vehicle's size as it's picked by, round its body's origin (metres: half its width, its height over the railhead).
     private const double PickHalfWidth = 1.7, PickHeight = 4.9;
@@ -64,6 +74,9 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// This player's controls as they've set them in the driving HUD, for the train they're driving (by its id); and what was last sent.
     private TrainControls _controls = new();
     private int _controlsFor = -1;
+
+    /// Whether this player lets others work their trains, as last told (Settings.LetOthersWork; none, not yet).
+    private bool? _permitSent;
     private (int, int, double, double, bool, double, bool, Headlight, Headlight, bool, bool, bool, bool) _sent;
 
     /// How high over the ground the camera starts, and how far from where the track's clicked a train's put on it (metres).
@@ -107,6 +120,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
         _network.Exit();
         _sounds.Dispose();
+        _couplerSounds.Dispose();
         _link?.Dispose();
         _world?.Dispose();
         (_link, _world, _simulation) = (null, null, null);
@@ -168,7 +182,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             }
 
             if (client.TakeRefused() is { } why)
-                _consist.Refused = why;
+                _consist.Refused = _vehicle.Notice = _couplingWindow.Notice = why;
         }
 
         if (_world is { } world && _simulation is { } simulation && link.Status is null)
@@ -201,6 +215,13 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         }
 
         var driven = simulation.TrainOf(link.Player);
+        Remap(simulation);
+        if (RailWerkz.Core.Settings.Settings.Current.LetOthersWork != _permitSent && link.Player >= 0)
+        {
+            _permitSent = RailWerkz.Core.Settings.Settings.Current.LetOthersWork;
+            link.Send(new PermitCommand(RailWerkz.Core.Settings.Settings.Current.LetOthersWork));
+        }
+
         if (world.Terrain is { } terrain)
         {
             _poses.Clear();
@@ -219,6 +240,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             world.Update(_camera, dt, trains: tiles);
             Listen(dt);
             _sounds.Update(_poses, simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z), dt);
+            _couplerSounds.Update(_poses, simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z), dt);
             var pointing = !Keyboard.PointerBlocked && !Looking;
             var hovered = pointing && !_consist.Placing ? StandUnderPointer(world, terrain.Source, size) : null;
             world.Renderer!.HoveredSwitch = hovered;
@@ -230,7 +252,14 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                 else if (hovered is { } junction)
                     link.Send(new ThrowCommand(junction));
                 else
-                    _selected = VehicleUnderPointer(terrain.Source, size);
+                {
+                    var vehicle = VehicleUnderPointer(terrain.Source, size);
+                    var coupler = CouplerUnderPointer(terrain.Source, simulation, size);
+                    if (coupler is { } head)
+                        (_coupling, _selected) = ((head.Car, head.Rear), null);
+                    else
+                        (_coupling, _selected) = (null, vehicle?.Vehicle);
+                }
             }
 
             // (The selected vehicle, and the one followed, let go once its train's gone; the one followed the last selected, kept once
@@ -242,6 +271,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             else if (_followed is var (followedId, _) && simulation.Trains.All(t => t.Id != followedId))
                 _followed = null;
             world.Renderer.SelectedVehicle = _selected is var (t, car) ? t * TrainPoses.KeysPerTrain + car : null;
+            world.Renderer.SelectedCoupling = CouplingHeads(simulation);
             using (MainSteps.TrainsDrawn.Begin())
                 world.Renderer.Vehicles.Set(_poses);
             // (Each crossing's gates drawn between its last two steps, as the trains are; following a host, where they've been moved to.)
@@ -253,9 +283,14 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             Compass.Draw(ImGui.GetBackgroundDrawList(), new float2(0f, 0f), size, Compass.Heading(_camera, terrain.Source));
         }
 
-        // (This player's controls: fresh for each train they put on; sent whenever they're changed.)
+        // (This player's controls: each train they take as it's set (a new one's fresh); sent whenever they're changed.)
         if (driven?.Id != _controlsFor)
+        {
             (_controls, _controlsFor) = (new TrainControls(), driven?.Id ?? -1);
+            if (driven is not null)
+                _controls.Set(driven.Controls);
+            _sent = default;
+        }
         using var windows = MainSteps.Windows.Begin();
         _consist.Draw(size, driven, _hardware.Bottom, MathF.Min(_drive.Top, _network.Top));
         _drive.Draw(size, driven, _controls, driven is null ? 0.0 : driven.GradeOf(Math.Max(driven.LeadUnit, 0), simulation.Railway));
@@ -279,8 +314,18 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         // (A vehicle's card too tall for the room between F12's card and F10's window: F10 slides aside till it's let go. The card's put
         // where it'll be once F10's gone.)
         _sky.Aside = selected is not null && _vehicle.Height > MathF.Min(_drive.Top, _sky.Top) - _overlay.Bottom - S(32f);
-        _vehicle.Draw(size, selected, _selected?.Car ?? -1, selected?.Owner == link.Player, command => link.Send(command), () => _selected = null,
+        _vehicle.Draw(size, selected, _selected?.Car ?? -1, selected is not null && simulation.May(selected, link.Player), selected?.Driver == link.Player,
+            selected is not null && selected.Owner == link.Player || selected is not null && simulation.Gone.Contains(selected.Owner),
+            command => _vehicle.Notice = link.Send(command) ?? _vehicle.Notice, () => _selected = null,
             _overlay.Bottom, MathF.Min(_drive.Top, _sky.Aside ? float.MaxValue : _sky.Top));
+        var (couplingTrain, couplingAt) = CouplingOf(simulation) is var (ct, cat) ? (ct, cat) : ((Train?)null, -2);
+        _couplingWindow.Draw(size, couplingTrain, couplingAt, couplingTrain is not null && simulation.May(couplingTrain, link.Player),
+            command => _couplingWindow.Notice = link.Send(command) ?? _couplingWindow.Notice, () => _coupling = null,
+            _overlay.Bottom, MathF.Min(_drive.Top, _sky.Top));
+        _selectedCar = _selected is var (keptId, keptCar) && simulation.Trains.FirstOrDefault(t => t.Id == keptId) is { } kept && keptCar < kept.Cars.Count
+            ? kept.Cars[keptCar] : null;
+        _followedCar = _followed is var (followId, followCar) && simulation.Trains.FirstOrDefault(t => t.Id == followId) is { } follow && followCar < follow.Cars.Count
+            ? follow.Cars[followCar] : null;
         _lamps.Draw(size, driven);
         _soundsWindow.Draw(size);
         _hornsWindow.Draw(size, driven, command => link.Send(command));
@@ -295,13 +340,13 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// Where a train's drawn: joined, another player's as the host had it a little while ago, between its snapshots (TrainPoses.Between);
     /// this player's own, and every train hosting or alone, as it's run here.
     private static TrainPoses.Drawn Drawn(Train train, Simulation simulation, GameLink link) =>
-        link is ClientLink { Clock: { Shown: { } shown } clock } && train.Owner != link.Player
+        link is ClientLink { Clock: { Shown: { } shown } clock } && train.Driver != link.Player
             ? TrainPoses.Between(train, simulation.Railway, shown, simulation.Tick + clock.Offset, simulation.Alpha)
             : TrainPoses.Live(train, simulation.Alpha);
 
     /// The vehicle the ray from the camera through the pointer meets first (its train's id, its place in it): each vehicle taken as a box
     /// round its body (as long as it is, PickHalfWidth either side, PickHeight over its origin), turned as its body is.
-    private (int Train, int Car)? VehicleUnderPointer(TerrainSource source, float2 size)
+    private ((int Train, int Car) Vehicle, double Along)? VehicleUnderPointer(TerrainSource source, float2 size)
     {
         var (dx, dy, dz) = PointerRay(size);
         (long Key, double Along)? best = null;
@@ -318,7 +363,81 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                 best = (pose.Key, along);
         }
 
-        return best is { } hit ? ((int)(hit.Key / TrainPoses.KeysPerTrain), (int)(hit.Key % TrainPoses.KeysPerTrain)) : null;
+        return best is { } hit ? (((int)(hit.Key / TrainPoses.KeysPerTrain), (int)(hit.Key % TrainPoses.KeysPerTrain)), hit.Along) : null;
+    }
+
+    /// The coupler head the ray from the camera through the pointer passes first (within CouplerPick of it anywhere from its pivot out
+    /// to its knuckle, CouplerReach of the camera): its car, which of the car's own ends, and how far along the ray. Clicked, it's taken
+    /// before the car it's on (whose box it's inside).
+    private (TrainCar Car, bool Rear, double Along)? CouplerUnderPointer(TerrainSource source, Simulation simulation, float2 size)
+    {
+        var (dx, dy, dz) = PointerRay(size);
+        (long Key, bool Rear, double Along)? best = null;
+        foreach (var pose in _poses)
+            foreach (var (head, rear) in new[] { (pose.FrontCoupler, false), (pose.RearCoupler, true) })
+            {
+                var (wx, wz) = source.FromRoute((head.At.X, head.At.Z));
+                var outward = System.Numerics.Vector3.Transform(System.Numerics.Vector3.UnitZ, head.Turn);
+                for (var share = 0.0; share <= 1.001; share += 0.25)
+                {
+                    var reach = share * VehicleLibrary.Coupler.Reach;
+                    var (cx, cy, cz) = (wx + outward.X * reach - _camera.X, head.At.Y + outward.Y * reach - _camera.Y, wz + outward.Z * reach - _camera.Z);
+                    var along = cx * dx + cy * dy + cz * dz;
+                    var away = cx * cx + cy * cy + cz * cz;
+                    if (along <= 0.0 || away > CouplerReach * CouplerReach || away - along * along > CouplerPick * CouplerPick)
+                        continue;
+                    if (best is null || along < best.Value.Along)
+                        best = (pose.Key, rear, along);
+                }
+            }
+
+        if (best is not { } hit || simulation.Trains.FirstOrDefault(t => t.Id == hit.Key / TrainPoses.KeysPerTrain) is not { } train
+            || hit.Key % TrainPoses.KeysPerTrain is var index && index >= train.Cars.Count)
+            return null;
+        return (train.Cars[(int)index], hit.Rear, hit.Along);
+    }
+
+    /// Where the car of a selection is now (its train's id, its place): none if it's gone.
+    private static (int Train, int Car)? Find(Simulation simulation, TrainCar car)
+    {
+        foreach (var train in simulation.Trains)
+            if (train.Cars.IndexOf(car) is var index and >= 0)
+                return (train.Id, index);
+        return null;
+    }
+
+    /// The vehicle selected and the one followed found again, where their trains have been split or coupled to others (let go if
+    /// they're gone).
+    private void Remap(Simulation simulation)
+    {
+        if (_selectedCar is { } selected)
+            _selected = Find(simulation, selected);
+        if (_followedCar is { } followed)
+            _followed = Find(simulation, followed);
+    }
+
+    /// The coupling selected as its train has it: the train, and the coupling (car Coupling and the next; -1 its front, its last car its
+    /// rear); none if its car's gone.
+    private (Train Train, int Coupling)? CouplingOf(Simulation simulation)
+    {
+        if (_coupling is not var (car, ownRear) || Find(simulation, car) is not var (id, index) || simulation.Trains.FirstOrDefault(t => t.Id == id) is not { } train)
+            return null;
+        var trainRear = ownRear == (car.Facing > 0);
+        var coupling = trainRear ? index : index - 1;
+        return (train, Math.Clamp(coupling, -1, train.Cars.Count - 1));
+    }
+
+    /// The coupler heads of the coupling selected, to be outlined: its car's, and the car's it's coupled to (if there is one).
+    private (long Vehicle, bool Rear)[]? CouplingHeads(Simulation simulation)
+    {
+        if (CouplingOf(simulation) is not var (train, k))
+            return null;
+        (long, bool) Head(int car, bool trainRear) => (train.Id * TrainPoses.KeysPerTrain + car, trainRear == (train.Cars[car].Facing > 0));
+        if (k < 0)
+            return [Head(0, false)];
+        if (k >= train.Cars.Count - 1)
+            return [Head(train.Cars.Count - 1, true)];
+        return [Head(k, true), Head(k + 1, false)];
     }
 
     /// How far along a ray (from a point, a way) it first enters a box (its least and most corners), if it does, ahead of its start.

@@ -567,6 +567,28 @@ public sealed class VehicleMeshes : IDisposable
         return bounds;
     }
 
+    /// Draws coupler heads alone (each a vehicle's, by its key, and which of its own ends: rear or front) for their outline's mask, as
+    /// DrawSilhouette draws a vehicle.
+    public (float3 Min, float3 Max)? DrawCouplers(CommandBuffer cmd, IReadOnlyList<(long Vehicle, bool Rear)> heads, Tile origin, double cx, double cy, double cz,
+        Action<float4, Quaternion> push)
+    {
+        (float3 Min, float3 Max)? bounds = null;
+        foreach (var (vehicle, rear) in heads)
+        {
+            if (_poses.FirstOrDefault(p => p.Key == vehicle) is not { } pose || _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain)
+                || KitOf(pose.Coupler, _ => false, [], whole: true) is not { } kit || !kit.Parts.TryGetValue("Whole", out var pieces))
+                continue;
+            var place = rear ? pose.RearCoupler : pose.FrontCoupler;
+            var at = new float3((float)(place.At.X - origin.I * Tiles.Size - cx), (float)(place.At.Y - cy), (float)(place.At.Z + origin.J * Tiles.Size - cz));
+            push(new float4(at, 1f), place.Turn);
+            foreach (var piece in pieces)
+                piece.Mesh.Draw(cmd);
+            bounds = bounds is var (min, max) ? (float3.Min(min, at), float3.Max(max, at)) : (at, at);
+        }
+
+        return bounds;
+    }
+
     /// Every kit let go (and what's being read with them).
     private void Unload()
     {

@@ -78,7 +78,7 @@ public sealed class Vegetation : IDisposable
 
     /// How far each group's seen (metres): grass and bushes thin out to nothing by then, each its own way (plant_common.glsl); trees are
     /// all kept to the last fifth of it and thin out across that.
-    private static float ReachOf(Group group) => group switch { Group.Grass => 110f, Group.Bush => 450f, _ => TreeReach };
+    private static float ReachOf(Group group) => group switch { Group.Grass => 300f, Group.Bush => 450f, _ => TreeReach };
 
     /// The Tree distance setting's reach (metres): Low, Medium and High so far, Ultra as far as the view distance.
     public static float TreeDistanceOf(int level) => level switch
@@ -137,7 +137,7 @@ public sealed class Vegetation : IDisposable
 
     /// The farthest sun shadow cascade each group casts into (SunShadows: 0 the nearest, out to 15 m; 1 out to 60 m): grass only the
     /// nearest, bushes the near two, trees all of them. Past those a blade's or a sapling's a fraction of a cascade's texel.
-    private static int LastCascadeOf(Group group) => group switch { Group.Grass => 0, Group.Bush => 1, _ => int.MaxValue };
+    private static int LastCascadeOf(Group group) => group switch { Group.Grass => 1, Group.Bush => 1, _ => int.MaxValue };
 
     /// The first cascade trees cast into as their plainest model (texels a fifth of a metre and more: finer than it).
     private const int CoarseFrom = 2;

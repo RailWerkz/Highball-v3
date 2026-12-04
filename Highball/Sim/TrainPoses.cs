@@ -111,7 +111,7 @@ public static class TrainPoses
             ends.Add(facing > 0 ? (frontPivot, rearPivot) : (rearPivot, frontPivot));
         }
 
-        // (Each coupled pair: the one at the rear of the car ahead and the one at the front of the car behind, each turned from its pivot
+        // (Each coupled pair (and an uncoupled one only while it's bunched: drawn apart, each points straight out from its car): the one at the rear of the car ahead and the one at the front of the car behind, each turned from its pivot
         // to the other's and slid out (or in) along that line to meet halfway, their knuckles overlapping as coupled ones do.)
         var closed = 2.0 * (reach - coupler.KnuckleNose);
         for (var k = 0; k + 1 < train.Cars.Count; k++)
@@ -119,7 +119,7 @@ public static class TrainPoses
             var (a, b) = (ends[k].Rear, ends[k + 1].Front);
             var d = new Vector3((float)(b.X - a.X), (float)(b.Y - a.Y), (float)(b.Z - a.Z));
             var apart = d.Length();
-            if (apart < 1e-4f)
+            if (apart < 1e-4f || (!train.Coupled[k] && apart > closed))
                 continue;
             var way = d / apart;
             var slide = (float)((apart - closed) * 0.5);

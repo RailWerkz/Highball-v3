@@ -3,26 +3,34 @@ using Highball.World;
 
 namespace Highball.Net;
 
+/// A train a joined player's been told of but not yet seen in a snapshot: its owner, its driver and its cars.
+public sealed record Placed(int Owner, int Driver, List<CarSpec> Cars);
+
 /// What a message is (its first byte, past RakNet's own).
 ///
 ///   Hello        player -> host    the protocol it speaks
 ///   Welcome      host -> player    its player number, the route's name and its fingerprint (RouteFingerprint)
 ///   Refused      host -> player    why a command of theirs couldn't be carried out (a train that wouldn't fit), or they can't join
 ///   Command      player -> host    a Command (Simulation.Apply): controls, handbrakes, putting a train on the track, throwing a turnout
-///   TrainPlaced  host -> players   a train put on the track: its id, its owner and its cars
+///   TrainPlaced  host -> players   a train put on the track: its id, its owner, its driver and its cars
 ///   TrainRemoved host -> players   a train taken off it
 ///   Snapshot     host -> player    the host's step, the trains due to that player (HostLink) where they are and what they're doing,
 ///                                  every turnout thrown and every grade crossing working (WriteSnapshot), SnapshotEvery
 ///   Ping         player -> host -> player   the player's clock, sent back as it came: how long a message takes there and back
 ///   Tags         host -> players   a train's symbol and its cars' road numbers and destinations, when they change (and to a player let in)
 ///   Looking      player -> host    the tile under the player's camera, when it changes: the host reads the track in round it
-public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking }
+///   Driver       host -> players   who's driving a train now (taken or let go of)
+///   Permits      host -> players   the players who let others work their trains, and those who've left (and to a player let in)
+///   Split        host -> players   a train split in two at a coupling: its id, the coupling, its parts' ids, and each part (as placed)
+///   Joined       host -> players   two trains coupled: the one ahead's id and whether it was turned, the one behind's, the id kept,
+///                                  and the train made (as placed)
+public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined }
 
 /// The game's messages: commands, trains put on and taken off the track, and the host's snapshots written and read.
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 23;
+    public const int Version = 24;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -40,7 +48,7 @@ public static class Protocol
     /// How many players a host takes, itself apart.
     public const int Players = 16;
 
-    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers }
+    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple }
 
     public static void Write(MessageWriter w, Command command)
     {
@@ -79,6 +87,24 @@ public static class Protocol
             case ThrowCommand t:
                 w.U8((byte)CommandKind.Throw).I32(t.Junction);
                 break;
+            case ControlCommand k:
+                w.U8((byte)CommandKind.Control).I32(k.Train).Bool(k.Take);
+                break;
+            case PermitCommand m:
+                w.U8((byte)CommandKind.Permit).Bool(m.Allow);
+                break;
+            case RemoveCommand v:
+                w.U8((byte)CommandKind.Remove).I32(v.Train);
+                break;
+            case CockCommand k:
+                w.U8((byte)CommandKind.Cock).I32(k.Train).I32(k.Car).Bool(k.Rear).U8((byte)k.Cock);
+                break;
+            case HoseCommand o:
+                w.U8((byte)CommandKind.Hose).I32(o.Train).I32(o.Coupling).Bool(o.Joined);
+                break;
+            case UncoupleCommand u:
+                w.U8((byte)CommandKind.Uncouple).I32(u.Train).I32(u.Coupling);
+                break;
         }
     }
 
@@ -95,6 +121,12 @@ public static class Protocol
         CommandKind.Dp => new DpCommand(r.I32(), (DpAction)r.U8(), r.I32(), r.I32()),
         CommandKind.Place => ReadPlace(ref r),
         CommandKind.Throw => new ThrowCommand(r.I32()),
+        CommandKind.Control => new ControlCommand(r.I32(), r.Bool()),
+        CommandKind.Permit => new PermitCommand(r.Bool()),
+        CommandKind.Remove => new RemoveCommand(r.I32()),
+        CommandKind.Cock => new CockCommand(r.I32(), r.I32(), r.Bool(), (AngleCock)r.U8()),
+        CommandKind.Hose => new HoseCommand(r.I32(), r.I32(), r.Bool()),
+        CommandKind.Uncouple => new UncoupleCommand(r.I32(), r.I32()),
         _ => null,
     };
 
@@ -120,14 +152,73 @@ public static class Protocol
         return cars;
     }
 
-    /// A train put on the track, as its players are told: its id, owner and cars.
+    /// A train put on the track, as its players are told: its id, owner, driver and cars.
     public static void WritePlaced(MessageWriter w, Train train)
     {
-        w.Begin(Message.TrainPlaced).I32(train.Id).I32(train.Owner);
+        w.Begin(Message.TrainPlaced).I32(train.Id).I32(train.Owner).I32(train.Driver);
         WriteCars(w, [.. train.Cars.Select(CarSpec.Of)]);
     }
 
-    public static (int Id, int Owner, List<CarSpec> Cars) ReadPlaced(ref MessageReader r) => (r.I32(), r.I32(), ReadCars(ref r));
+    public static (int Id, Placed Made) ReadPlaced(ref MessageReader r) => (r.I32(), new Placed(r.I32(), r.I32(), ReadCars(ref r)));
+
+    private static void WriteMade(MessageWriter w, Train train)
+    {
+        w.I32(train.Owner).I32(train.Driver);
+        WriteCars(w, [.. train.Cars.Select(CarSpec.Of)]);
+    }
+
+    private static Placed ReadMade(ref MessageReader r) => new(r.I32(), r.I32(), ReadCars(ref r));
+
+    /// A train split in two, as its players are told.
+    public static void WriteSplit(MessageWriter w, Train train, int coupling, Train front, Train rear)
+    {
+        w.Begin(Message.Split).I32(train.Id).I32(coupling).I32(front.Id).I32(rear.Id);
+        WriteMade(w, front);
+        WriteMade(w, rear);
+    }
+
+    public static (int Train, int Coupling, int FrontId, int RearId, Placed Front, Placed Rear) ReadSplit(ref MessageReader r)
+    {
+        var (train, coupling, frontId, rearId) = (r.I32(), r.I32(), r.I32(), r.I32());
+        return (train, coupling, frontId, rearId, ReadMade(ref r), ReadMade(ref r));
+    }
+
+    /// Two trains coupled, as their players are told.
+    public static void WriteJoined(MessageWriter w, Train ahead, bool aheadTurned, Train behind, bool behindTurned, Train made)
+    {
+        w.Begin(Message.Joined).I32(ahead.Id).Bool(aheadTurned).I32(behind.Id).Bool(behindTurned).I32(made.Id);
+        WriteMade(w, made);
+    }
+
+    public static (int Ahead, bool AheadTurned, int Behind, bool BehindTurned, int Id, Placed Made) ReadJoined(ref MessageReader r)
+    {
+        var (ahead, aheadTurned, behind, behindTurned, id) = (r.I32(), r.Bool(), r.I32(), r.Bool(), r.I32());
+        return (ahead, aheadTurned, behind, behindTurned, id, ReadMade(ref r));
+    }
+
+    /// Who's driving a train, as its players are told.
+    public static void WriteDriver(MessageWriter w, Train train) => w.Begin(Message.Driver).I32(train.Id).I32(train.Driver);
+
+    /// The players who let others work their trains, and those who've left.
+    public static void WritePermits(MessageWriter w, Simulation simulation)
+    {
+        w.Begin(Message.Permits).I32(simulation.Permits.Count);
+        foreach (var player in simulation.Permits)
+            w.I32(player);
+        w.I32(simulation.Gone.Count);
+        foreach (var player in simulation.Gone)
+            w.I32(player);
+    }
+
+    public static void ReadPermits(ref MessageReader r, Simulation simulation)
+    {
+        simulation.Permits.Clear();
+        for (var k = Math.Clamp(r.I32(), 0, 100000); k > 0; k--)
+            simulation.Permits.Add(r.I32());
+        simulation.Gone.Clear();
+        for (var k = Math.Clamp(r.I32(), 0, 100000); k > 0; k--)
+            simulation.Gone.Add(r.I32());
+    }
 
     /// A train's tags, as its players are told: its id, its symbol, and each car's road number, destination, horn and bell.
     public static void WriteTags(MessageWriter w, Train train)
@@ -154,6 +245,7 @@ public static class Protocol
     /// and the last its front, how far its front's gone (Train.Odometer), its controls, the engine it's driven from, how many cars it has,
     /// its front car's speed and each other's against it (Relative), and each coupling's stretch (Stretch); with its details, each car's
     /// handbrake (set, and how far it's taken up), brake pipe and cylinder, how full it is, and an engine's loads and systems (ReadLoco),
+    /// each car's angle cocks and each coupling's knuckles and hose,
     /// and its distributed power (ReadDp) (all a joined player's copy needs to run it on: Train.Take; between its details, it runs its
     /// own); then every grade crossing working or with its gates not yet up (its id, whether it's on, how far down its gates are).
     public static void WriteSnapshot(MessageWriter w, Simulation simulation, Func<Train, bool> sent, Func<Train, bool> detailed)
@@ -200,6 +292,11 @@ public static class Protocol
                         .U8(Heat(car.MotorTemperature)).Bool(car.MotorCutOut).U8(Quarters(car.DynamicSetup))
                         .U8(Quarters(car.PowerSetup));
             }
+
+            foreach (var car in train.Cars)
+                w.U8((byte)((byte)car.FrontCock | (byte)car.RearCock << 2));
+            for (var k = 0; k < train.Coupled.Length; k++)
+                w.U8((byte)((train.Coupled[k] ? 1 : 0) | (train.Hose[k] ? 2 : 0) | (train.Apart[k] ? 4 : 0)));
 
             var dp = train.Dp.Save();
             w.U8((byte)dp.Mode).U8((byte)dp.RemoteNotch).U8((byte)dp.RemoteDynamic).U8((byte)dp.Remotes.Length);
@@ -307,7 +404,7 @@ public static class Protocol
     /// once (a long frame, the network held up), they're read newest first: the newest's turnouts, crossings and clock are taken, and each
     /// train from the newest that carries it (taken: those already), not put back and run on again by every older one.
     public static List<(int Train, double Error, bool Jumped, double Speed, bool Watched)> ReadSnapshot(ref MessageReader r, Simulation simulation,
-        Dictionary<int, (int Owner, List<CarSpec> Cars)> pending, int player, HostClock clock, double arrived, HashSet<int> taken, bool newest)
+        Dictionary<int, Placed> pending, int player, HostClock clock, double arrived, HashSet<int> taken, bool newest)
     {
         // (How far into its next step the host was, read as less than a whole one: Alpha's always under one, and one sent as 255 read as a
         // whole step would put the snapshot a step on, its trains a step behind.)
@@ -377,14 +474,14 @@ public static class Protocol
             {
                 var madeCars = made.Cars.Select(c => c.Make()).OfType<TrainCar>().ToList();
                 if (madeCars.Count == made.Cars.Count)
-                    simulation.Add(train = new Train(id, made.Owner, madeCars, TrackPath.Of(railway, legs, rear, front)));
+                    simulation.Add(train = new Train(id, made.Owner, madeCars, TrackPath.Of(railway, legs, rear, front)) { Driver = made.Driver });
             }
 
             if (train is null || train.Cars.Count != carCount)
                 continue;
             var (error, jumped) = train.Take(new TrainState(TrackPath.Of(railway, legs, rear, front), odometer, controls, lead, velocity, extension, detail),
-                train.Owner == player, steps, railway);
-            corrections.Add((id, error, jumped, train.Speed, train.Owner != player));
+                train.Driver == player, steps, railway);
+            corrections.Add((id, error, jumped, train.Speed, train.Driver != player));
         }
 
         var told = new List<(int, bool, double)>();
@@ -426,10 +523,22 @@ public static class Protocol
             cars[c] = (load, dynamic, air, taken);
         }
 
+        var cocks = new (AngleCock, AngleCock)[carCount];
+        for (var c = 0; c < carCount; c++)
+        {
+            var b = r.U8();
+            cocks[c] = (Cock(b & 3), Cock((b >> 2) & 3));
+        }
+
+        var couplings = new byte[Math.Max(carCount - 1, 0)];
+        for (var k = 0; k < couplings.Length; k++)
+            couplings[k] = r.U8();
         var dp = ReadDp(ref r);
         var (cutOff, eot) = (r.Bool(), Quarters(r.U8()));
-        return new TrainDetail(handbrakes, lading, cars, locos, dp, cutOff, eot, wheels, motors);
+        return new TrainDetail(handbrakes, lading, cars, locos, dp, cutOff, eot, wheels, motors, cocks, couplings);
     }
+
+    private static AngleCock Cock(int b) => Enum.IsDefined((AngleCock)b) ? (AngleCock)b : AngleCock.Closed;
 
     private static Headlight Lit(byte b) => Enum.IsDefined((Headlight)b) ? (Headlight)b : Headlight.Off;
 }

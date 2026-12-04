@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.455",
+        "build": "v3.1.456",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -382,6 +382,26 @@
                     "Cells that leave reach are dropped, even before a worker grows them",
                     "Far trees under about 1.5 px give way to the far woods",
                     "Far woods canopy drawn over the terrain under the far trees, from 3 km on High and Ultra"
+                ]
+            },
+            {
+                "build": "v3.1.456",
+                "patch": "456",
+                "date": "2026-12-04",
+                "author": "Wizxrd",
+                "changes": [
+                    "Trains have an owner and a driver: placing one only takes control if you're driving nothing, and trains stay on the track",
+                    "Take Control / Release Control and Remove Train in the vehicle window; driver-only engine, DP and lead controls",
+                    "\"Others may work my trains\" setting: others can work your cars' handbrakes, loads and tags, take control and uncouple",
+                    "A player who leaves keeps their trains on the track, undriven and open to everyone",
+                    "Angle cocks (closed, partial, open) and air hoses in the air brake: an open cock with no hose vents the pipe into emergency",
+                    "Uncoupling: part the hose, lift the pin (not under tension), and the train splits in two once the cars are 3 m apart",
+                    "Trains that run into each other couple into one; knuckles drawn apart couple again as they meet",
+                    "Splits and joins sent to every player, who do the same to their copies",
+                    "Click a coupler within 50 ft to outline it and open the coupling window: knuckles, hose, cocks, pipe pressures and the steps to uncouple",
+                    "Coupler sounds: couple, buff, slack run-in, stretch and uncouple, picked by how hard the slack closes or opens",
+                    "Grass reaches 300 m and casts shadows into the second cascade; shadow cascades at 45, 90, 300 and 1500 m",
+                    "Ties keep their plates out to 180 m"
                 ]
             }
         ]

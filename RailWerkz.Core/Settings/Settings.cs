@@ -67,6 +67,9 @@ public sealed class Settings
     public bool VSync { get; set; } = true;
     public float UiScale { get; set; } = 1f;
     public bool ReduceMotion { get; set; }
+    /// Whether other players may work this player's trains in a game: their cars' handbrakes, loads and tags, taking control of them, and
+    /// uncoupling them (told to the host).
+    public bool LetOthersWork { get; set; }
 
     // Graphics
     public int Quality { get; set; } = 2; // 0 LOW, 1 MEDIUM, 2 HIGH, 3 ULTRA

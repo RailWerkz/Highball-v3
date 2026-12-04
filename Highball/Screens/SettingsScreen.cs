@@ -56,6 +56,12 @@ public sealed class SettingsScreen : MenuScreen
             Value = () => s.ReduceMotion ? "ON" : "OFF",
             OnChange = _ => s.ReduceMotion = !s.ReduceMotion,
         });
+        general.Add(new MenuItem
+        {
+            Label = "Others may work my trains",
+            Value = () => s.LetOthersWork ? "ON" : "OFF",
+            OnChange = _ => s.LetOthersWork = !s.LetOthersWork,
+        });
 
         // (The window: windowed, over the whole monitor it's on, or taking a monitor over at a resolution and refresh rate of its own
         // (Display); the monitor, resolution and refresh rate only for fullscreen.)

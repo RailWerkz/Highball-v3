@@ -13,7 +13,8 @@ namespace Highball.Screens;
 /// its body bouncing on its springs as it changes). An engine: its train's (every engine started up or shut down, every handbrake set
 /// or let off, its distributed power set up, the engine made the lead unit), its engine (started or stopped; its isolation switch), its
 /// electrics (battery and breakers, its supply, its computer), its handbrake, its air brake and sand, and its train's distributed power.
-/// Each is a command (only the train's owner's are carried out; another player's vehicle's shown but can't be worked). It slides in from
+/// Each is a command (its engines, DP and lead unit its driver's; its cars' handbrakes, loads and tags whoever may work them: Simulation.May;
+/// what the player can't do shown but can't be worked), under who's driving it (control taken or let go of, the train taken off). It slides in from
 /// the right edge as a vehicle's selected: in the top right corner, or with F12's card there, in the middle of the room under it (above
 /// F1's panel and F10's window in the bottom right corner), moving smoothly as that changes; and out again
 /// (still showing the vehicle it showed) as it's let go, as the F keys' windows do.
@@ -29,9 +30,13 @@ public sealed class VehicleWindow
     public float Height { get; private set; }
     private float _y;
 
-    /// Drawn for a car of a train (none: slid out), whether the player owns the train, what's done with a command, what's done when
-    /// it's closed, and the room down the screen it's kept within (top and bottom).
-    public void Draw(float2 size, Train? train, int car, bool owned, Action<Command> send, Action close, float top, float bottom)
+    /// Why the last thing asked of it couldn't be done (the host's word), shown under its control till another vehicle's shown.
+    public string? Notice { get; set; }
+
+    /// Drawn for a car of a train (none: slid out), whether the player may work its cars (Simulation.May), drives it, and may take it
+    /// off the track; what's done with a command, what's done when it's closed, and the room down the screen it's kept within (top and
+    /// bottom).
+    public void Draw(float2 size, Train? train, int car, bool worked, bool driving, bool removable, Action<Command> send, Action close, float top, float bottom)
     {
         var showing = train is not null && car >= 0 && car < train.Cars.Count;
         if (showing)
@@ -45,6 +50,7 @@ public sealed class VehicleWindow
         {
             _boxesFor = (train.Id, car);
             _boxes.Clear();
+            Notice = null;
         }
         var (margin, width) = (S(16f), Inner + S(24f));
         var (above, below) = (MathF.Max(top, 0f) + margin, MathF.Min(bottom, size.Y) - margin);
@@ -70,10 +76,11 @@ public sealed class VehicleWindow
             Height = ImGui.GetWindowHeight();
             if (Header(vehicle) && showing)
                 close();
-            ImGui.BeginDisabled(!owned);
+            Control(train, worked, driving, removable, send);
+            ImGui.BeginDisabled(!worked);
             About(train, car, vehicle, send);
             if (vehicle.Systems is { } systems)
-                Engine(train, car, vehicle, systems, send);
+                Engine(train, car, vehicle, systems, driving, send);
             else
                 Car(train, car, vehicle, send);
             ImGui.EndDisabled();
@@ -83,6 +90,32 @@ public sealed class VehicleWindow
         ImGui.PopFont();
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar(5);
+    }
+
+    /// Who's driving its train, control of it taken or let go of (taken only where nobody is and the player may work it), and the train
+    /// taken off the track (its owner's); why the last of those couldn't be done.
+    private void Control(Train train, bool worked, bool driving, bool removable, Action<Command> send)
+    {
+        Section("CONTROL");
+        Reading("DRIVER", driving ? "YOU" : train.Driver == Sim.Train.NoDriver ? "NOBODY" : string.Create(CultureInfo.InvariantCulture, $"PLAYER {train.Driver}"), Inner);
+        var half = new float2((Inner - S(4f)) * 0.5f, 0f);
+        ImGui.BeginDisabled(!driving && (train.Driver != Sim.Train.NoDriver || !worked));
+        if (ImGui.Button(driving ? "RELEASE CONTROL" : "TAKE CONTROL", half))
+            send(new ControlCommand(train.Id, !driving));
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!removable);
+        if (ImGui.Button("REMOVE TRAIN", half))
+            send(new RemoveCommand(train.Id));
+        ImGui.EndDisabled();
+        if (Notice is { } why)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, Stop.Float4);
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Inner);
+            ImGui.TextWrapped(why.ToUpperInvariant());
+            ImGui.PopTextWrapPos();
+            ImGui.PopStyleColor();
+        }
     }
 
     /// Its name (its road number before it, where it has one), and a close button at the right. Whether it's closed.
@@ -156,18 +189,21 @@ public sealed class VehicleWindow
     }
 
     /// An engine's: its train's, its engine, its electrics, its handbrake, its air brake and sand, and the train's distributed power.
-    private static void Engine(Train train, int car, TrainCar vehicle, LocoSystems s, Action<Command> send)
+    private static void Engine(Train train, int car, TrainCar vehicle, LocoSystems s, bool driving, Action<Command> send)
     {
         var inv = CultureInfo.InvariantCulture;
         var half = new float2((Inner - S(4f)) * 0.5f, 0f);
         void Do(LocoAction action) => send(new LocoCommand(train.Id, car, action));
 
+        // (Its engines, its DP and its lead unit worked only by its driver; its handbrakes and retainers by whoever may work its cars.)
         Section("TRAIN");
+        ImGui.BeginDisabled(!driving);
         if (ImGui.Button("START UP ALL", half))
             send(new LocoCommand(train.Id, LocoCommand.AllEngines, LocoAction.StartUp));
         ImGui.SameLine();
         if (ImGui.Button("SHUT DOWN ALL", half))
             send(new LocoCommand(train.Id, LocoCommand.AllEngines, LocoAction.ShutDown));
+        ImGui.EndDisabled();
         if (ImGui.Button("SET HANDBRAKES", half))
             send(new HandbrakesCommand(train.Id, HandbrakesCommand.AllCars, true));
         ImGui.SameLine();
@@ -178,6 +214,7 @@ public sealed class VehicleWindow
         ImGui.SameLine();
         if (ImGui.Button("RETAINERS DOWN", half))
             send(new RetainersCommand(train.Id, RetainersCommand.AllCars, Sim.Retainer.Exhaust));
+        ImGui.BeginDisabled(!driving);
         ImGui.BeginDisabled(train.Dp.Remotes.Count == 0);
         if (ImGui.Button("AUTO DP", half))
             send(new DpCommand(train.Id, DpAction.Auto, 0, 0));
@@ -243,12 +280,15 @@ public sealed class VehicleWindow
 
         Reading("SUPPLY", string.Create(inv, $"{s.Volts:0} V  {s.Amps:0} A  {s.Charge * 100.0:0}%"), Inner);
         Reading("COMPUTER", s.ComputerReady ? "READY" : s.ControlPowered ? "BOOTING" : "OFF", Inner, s.ComputerReady ? null : TextDim);
+        ImGui.EndDisabled();
 
         Handbrake(train, car, vehicle, send);
         AirBrake(vehicle);
         Reading("SAND", string.Create(inv, $"{s.SandShare * 100.0:0}%"), Inner, s.SandShare <= 0.0 ? Stop : null);
+        ImGui.BeginDisabled(!driving);
         if (train.Dp.Remotes.Count > 0)
             Distributed(train, send);
+        ImGui.EndDisabled();
     }
 
     /// Its handbrake: applied (red) or released (green), clicked to change.

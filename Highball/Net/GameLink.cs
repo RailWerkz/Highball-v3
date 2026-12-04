@@ -55,6 +55,9 @@ public sealed class HostLink : GameLink
     private readonly MessageWriter _writer = new();
     private readonly Dictionary<PeerId, Tile> _looking = [];
     private int _nextPlayer = 1, _snapshots;
+
+    /// Trains put on, split or coupled since the last snapshots: in the next, with their details, for every player.
+    private readonly HashSet<int> _fresh = [];
     private double _sinceSnapshot;
     private string? _status;
 
@@ -71,6 +74,23 @@ public sealed class HostLink : GameLink
         simulation.Placed += train => Broadcast(w => Protocol.WritePlaced(w, train));
         simulation.Removed += train => Broadcast(w => w.Begin(Message.TrainRemoved).I32(train.Id));
         simulation.Tagged += train => Broadcast(w => Protocol.WriteTags(w, train));
+        simulation.Driven += train => Broadcast(w => Protocol.WriteDriver(w, train));
+        simulation.PermitsChanged += () => Broadcast(w => Protocol.WritePermits(w, simulation));
+        simulation.Placed += train => _fresh.Add(train.Id);
+        simulation.Split += (train, coupling, front, rear) =>
+        {
+            Broadcast(w => Protocol.WriteSplit(w, train, coupling, front, rear));
+            Broadcast(w => Protocol.WriteTags(w, front));
+            Broadcast(w => Protocol.WriteTags(w, rear));
+            _fresh.Add(front.Id);
+            _fresh.Add(rear.Id);
+        };
+        simulation.Joined += (ahead, aheadTurned, behind, behindTurned, made) =>
+        {
+            Broadcast(w => Protocol.WriteJoined(w, ahead, aheadTurned, behind, behindTurned, made));
+            Broadcast(w => Protocol.WriteTags(w, made));
+            _fresh.Add(made.Id);
+        };
     }
 
     public override int Player => 0;
@@ -115,7 +135,7 @@ public sealed class HostLink : GameLink
                     _looking.Remove(e.Peer);
                     if (_players.Remove(e.Peer, out var gone))
                     {
-                        _simulation.RemoveOf(gone);
+                        _simulation.Left(gone);
                         Log.Info($"Player {gone} left: {e.Reason}");
                     }
 
@@ -140,10 +160,13 @@ public sealed class HostLink : GameLink
             if (_waiting.Contains(peer))
                 continue;
             Tile? looking = _looking.TryGetValue(peer, out var tile) ? tile : null;
-            Protocol.WriteSnapshot(_writer, _simulation, train => Due(train, n, player, looking), train => Turn(train, n, Protocol.DetailEvery));
+            Protocol.WriteSnapshot(_writer, _simulation, train => _fresh.Contains(train.Id) || Due(train, n, player, looking),
+                train => _fresh.Contains(train.Id) || Turn(train, n, Protocol.DetailEvery));
             _session.Send(peer, _writer.Bytes, Delivery.Latest);
             largest = Math.Max(largest, _writer.Length);
         }
+
+        _fresh.Clear();
 
         SnapshotBytes = largest;
     }
@@ -155,7 +178,7 @@ public sealed class HostLink : GameLink
     {
         if (!train.Velocity.Any(v => v != 0.0))
             return Turn(train, n, Protocol.QuietEvery);
-        if (train.Owner == player || looking is not { } at)
+        if (train.Driver == player || train.Owner == player || looking is not { } at)
             return true;
         return train.Path.Legs.Any(l => Math.Abs(l.Segment.Tile.I - at.I) <= Protocol.NearTiles && Math.Abs(l.Segment.Tile.J - at.J) <= Protocol.NearTiles)
             || Turn(train, n, Protocol.FarEvery);
@@ -193,6 +216,8 @@ public sealed class HostLink : GameLink
     {
         _waiting.Remove(peer);
         _session.Send(peer, _writer.Begin(Message.Welcome).I32(_players[peer]).Str(_route).Str(_fingerprint.Result).Bytes, Delivery.Reliable);
+        Protocol.WritePermits(_writer, _simulation);
+        _session.Send(peer, _writer.Bytes, Delivery.Reliable);
         foreach (var train in _simulation.Trains)
         {
             Protocol.WritePlaced(_writer, train);
@@ -236,7 +261,7 @@ public sealed class ClientLink : GameLink
     private readonly Session _session = new();
     private readonly List<Session.Event> _events = [];
     private readonly MessageWriter _writer = new();
-    private readonly Dictionary<int, (int Owner, List<CarSpec> Cars)> _pending = [];
+    private readonly Dictionary<int, Placed> _pending = [];
 
     /// Tags told of trains, by id, till the next snapshot takes them into the trains (made from a snapshot, a train can be told of first).
     private readonly Dictionary<int, TrainTags> _tags = [];
@@ -301,11 +326,28 @@ public sealed class ClientLink : GameLink
     }
 
     /// The simulation the host's snapshots are kept in (a remote one, made once the route's opened).
-    public void Attach(Simulation simulation) => _simulation = simulation;
+    public void Attach(Simulation simulation)
+    {
+        _simulation = simulation;
+        TakePermits();
+    }
+
+    /// The last word of who lets others work their trains (Message.Permits), kept till there's a simulation to take it into.
+    private byte[]? _permits;
+
+    private void TakePermits()
+    {
+        if (_permits is null || _simulation is null)
+            return;
+        var r = new MessageReader(_permits);
+        Protocol.ReadPermits(ref r, _simulation);
+        _permits = null;
+    }
 
     public override string? Send(Command command)
     {
-        if (command is ControlsCommand or HandbrakesCommand or RetainersCommand or LadingCommand or LeadCommand or TagCommand or LocoCommand or DpCommand)
+        if (command is ControlsCommand or HandbrakesCommand or RetainersCommand or LadingCommand or LeadCommand or TagCommand or LocoCommand or DpCommand or CockCommand
+            or HoseCommand or UncoupleCommand)
             _simulation?.Apply(command, _player);
         Protocol.Write(_writer, command);
         _session.SendToHost(_writer.Bytes, Delivery.Reliable);
@@ -390,8 +432,43 @@ public sealed class ClientLink : GameLink
                     _refused = why;
                 break;
             case Message.TrainPlaced:
-                var (id, owner, cars) = Protocol.ReadPlaced(ref r);
-                _pending[id] = (owner, cars);
+                var (id, made) = Protocol.ReadPlaced(ref r);
+                _pending[id] = made;
+                break;
+            case Message.Driver:
+                var (drivenId, driver) = (r.I32(), r.I32());
+                if (_pending.TryGetValue(drivenId, out var waiting))
+                    _pending[drivenId] = waiting with { Driver = driver };
+                if (_simulation?.Trains.FirstOrDefault(t => t.Id == drivenId) is { } driven)
+                    driven.Driver = driver;
+                break;
+            case Message.Split:
+                var split = Protocol.ReadSplit(ref r);
+                if (_simulation?.Trains.FirstOrDefault(t => t.Id == split.Train) is { } whole && split.Coupling >= 0 && split.Coupling < whole.Cars.Count - 1
+                    && whole.Cars.Count == split.Front.Cars.Count + split.Rear.Cars.Count)
+                    _simulation.SplitAt(whole, split.Coupling, split.FrontId, split.RearId);
+                else
+                {
+                    Forget(split.Train);
+                    (_pending[split.FrontId], _pending[split.RearId]) = (split.Front, split.Rear);
+                }
+
+                break;
+            case Message.Joined:
+                var joined = Protocol.ReadJoined(ref r);
+                if (_simulation is not { } sim || sim.Trains.FirstOrDefault(t => t.Id == joined.Ahead) is not { } ahead
+                    || sim.Trains.FirstOrDefault(t => t.Id == joined.Behind) is not { } behind || ahead.Cars.Count + behind.Cars.Count != joined.Made.Cars.Count
+                    || sim.JoinAt(ahead, joined.AheadTurned, behind, joined.BehindTurned, joined.Id) is null)
+                {
+                    Forget(joined.Ahead);
+                    Forget(joined.Behind);
+                    _pending[joined.Id] = joined.Made;
+                }
+
+                break;
+            case Message.Permits:
+                _permits = data;
+                TakePermits();
                 break;
             case Message.TrainRemoved:
                 var removed = r.I32();
@@ -450,6 +527,15 @@ public sealed class ClientLink : GameLink
                 tagged.Take(tags);
                 _tags.Remove(taggedId);
             }
+    }
+
+    /// A train this copy had (or was told of) let go of: the host's made others of its cars (Split, Joined), and its next snapshot puts
+    /// them on.
+    private void Forget(int id)
+    {
+        _pending.Remove(id);
+        if (_simulation?.Trains.FirstOrDefault(t => t.Id == id) is { } train)
+            _simulation.Remove(train);
     }
 
     private void Fail(string why)
