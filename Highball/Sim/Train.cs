@@ -90,6 +90,12 @@ public sealed class TrainCar(VehicleDef def)
     public double Load { get; internal set; }
     public double DynamicLoad { get; internal set; }
 
+    /// An engine's dynamic brake: how long it's been setting up (seconds: its grids load once it's been Train.DynamicSetupSeconds), and
+    /// how much of its control valve's application is held off its cylinders (0 to 1: its interlock's, all of it while its dynamic
+    /// brake's on; a blended engine's, as far as its dynamic brake makes up for it).
+    public double DynamicSetup { get; internal set; }
+    internal double AutoHeld;
+
     /// How far it's rolled along the rails, metres (+ the train's front's way): what turns its wheels.
     public double Rolled { get; internal set; }
 
@@ -141,7 +147,7 @@ public sealed record TrainState(TrackPath Path, double Odometer, TrainControls C
 /// each engine's motors' (and whether its hottest's cut out).
 public sealed record TrainDetail(bool[] Handbrakes, double[] Lading,
     (double Load, double DynamicLoad, AirState Air, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp, bool PowerCutOff, double Eot,
-    double[] Wheels, (double Temperature, bool CutOut)[] Motors);
+    double[] Wheels, (double Temperature, bool CutOut, double Setup)[] Motors);
 
 /// How a headlight's switched.
 public enum Headlight { Off, Dim, Bright }
@@ -319,8 +325,13 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 
     // --- Traction: the main alternator, and what comes off the engine before it. ---
 
-    /// How long the alternator's field takes to build from nought to full output, and to fall away (seconds); the dynamic brake's.
+    /// How long the alternator's field takes to build from nought to full output, and to fall away (seconds); the dynamic brake's grids'.
     private const double ExciteUp = 6.0, ExciteDown = 3.0, DynamicUp = 5.0;
+
+    /// How long an engine's dynamic brake takes to set up, its traction off, before its grids load (seconds: its motors' switchgear
+    /// thrown over to braking, about); a blended engine's cylinder pressure at a full service, its dynamic brake's full share of it.
+    public const double DynamicSetupSeconds = 4.0;
+    private const double BlendFull = 64.0;
 
     /// What comes off an engine's power before traction: its base auxiliaries (its blowers, cooling, control; a share of its power),
     /// and its compressor while it pumps (watts).
@@ -473,7 +484,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 // through nought first. What it asks of its motors: the lesser of that power at its speed and the notch's share of its
                 // starting effort, built up with the output. What it pulls with as its wheels' grip lets it (which falls with speed,
                 // Curtius and Kniffler's; more with sand), its wheel slip control cutting it back while they spin.)
-                var powering = asks.Reverser != 0 && asks.Dynamic <= 0.0 && !asks.Emergency && !Air.PowerCutOff && systems.MakesPower;
+                var powering = asks.Reverser != 0 && asks.Dynamic <= 0.0 && car.DynamicLoad < 0.01 && !asks.Emergency && !Air.PowerCutOff && systems.MakesPower;
                 var engine = def.Engine;
                 var full = def.Power * (1.0 - BaseAuxiliary);
                 var auxiliary = def.Power * BaseAuxiliary + (car.Compressing ? CompressorDraw : 0.0);
@@ -490,14 +501,38 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 var pull = Math.Sign(car.Load) * systems.Adhere(asked * motors, grip, h);
                 pushing += pull;
 
-                // (Dynamic brake, its engine running on line: its blowers' grids take what its motors make, rising from standing to full
-                // by about 7 mph, held to about 27 mph, then falling as its power limit takes over.)
-                var dynamicWant = asks.Reverser != 0 && systems.MakesPower ? asks.Dynamic : 0.0;
-                car.DynamicLoad += Math.Clamp(dynamicWant - car.DynamicLoad, -h / DynamicUp, h / DynamicUp);
+                // (Dynamic brake, its engine running on line, neither in emergency nor its power cut off (its PCS: either drops it at
+                // once): set up first, its traction off, for DynamicSetupSeconds, then its grids loading towards what's asked. A blended
+                // engine's asked for the more of its handle and its own share of a train brake application, its throttle at idle. What
+                // it holds back with: its most effort from its DynamicFull speed up (less below it, towards nought standing), and no
+                // more than its grids' power over its speed.)
                 var speed = Math.Abs(v);
-                var curve = speed < 3.0 ? speed / 3.0 : speed < 12.0 ? 1.0 : 12.0 / speed;
-                var braking = def.DynamicEffort * car.DynamicLoad * curve * motors;
+                var applied = Math.Max(car.Pilot - car.Bailed, 0.0);
+                var blend = def.Blended && asks.Notch == 0 ? Math.Min(applied / BlendFull, 1.0) : 0.0;
+                var dynamicCut = asks.Emergency || Air.PowerCutOff;
+                var dynamicWant = asks.Reverser != 0 && systems.MakesPower && !dynamicCut && def.DynamicEffort > 0.0 ? Math.Max(asks.Dynamic, blend) : 0.0;
+                if (dynamicCut)
+                    car.DynamicLoad = 0.0;
+                if (dynamicWant > 0.0 && Math.Abs(car.Load) < 0.01)
+                    car.DynamicSetup = Math.Min(car.DynamicSetup + h, DynamicSetupSeconds);
+                else if (dynamicWant <= 0.0 && car.DynamicLoad < 0.01)
+                    car.DynamicSetup = 0.0;
+                var grids = car.DynamicSetup >= DynamicSetupSeconds ? dynamicWant : 0.0;
+                car.DynamicLoad += Math.Clamp(grids - car.DynamicLoad, -h / DynamicUp, h / DynamicUp);
+                var most = def.DynamicEffort * Math.Min(speed / Math.Max(def.DynamicFull, 0.1), 1.0);
+                var braking = Math.Min(most, def.DynamicPower / Math.Max(speed, 0.1)) * car.DynamicLoad * motors;
                 holding += braking;
+
+                // (Its dynamic brake interlock: while its dynamic brake's on, its control valve's application is held off its own
+                // cylinders (dynamic and air together would slide its wheels; its independent still applies them, and the cars' brakes
+                // are untouched). A blended engine's is held off as far as its dynamic brake makes up for it, air making up the rest.)
+                if (def.Blended)
+                {
+                    var air = def.BrakeRatio * applied / RatioPressure * rated * _strength[i] * ShoeGrip(def.Shoes, speed, car.WheelTemperature);
+                    car.AutoHeld = air > 0.0 ? Math.Clamp(braking / air, 0.0, 1.0) : 0.0;
+                }
+                else
+                    car.AutoHeld = car.DynamicLoad > 0.05 ? 1.0 : 0.0;
 
                 // (Its motors heated by their current (as the square of what they're working with against their continuous effort; the
                 // one cut out, none), cooled by their blowers: a protected engine's at full while its engine runs, an unprotected one's
@@ -602,7 +637,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             for (var i = 0; i < Cars.Count && i < detail.Wheels.Length; i++)
                 Cars[i].WheelTemperature = detail.Wheels[i];
             for (var i = 0; i < Cars.Count && i < detail.Motors.Length; i++)
-                (Cars[i].MotorTemperature, Cars[i].MotorCutOut) = detail.Motors[i];
+                (Cars[i].MotorTemperature, Cars[i].MotorCutOut, Cars[i].DynamicSetup) = detail.Motors[i];
         }
 
         for (var s = 0; s < Math.Clamp(steps, 0, MostAhead); s++)

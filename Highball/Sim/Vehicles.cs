@@ -52,6 +52,13 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     public bool MotorProtection { get; init; } = true;
     public double ContinuousAmps { get; init; } = 1100.0;
 
+    /// A locomotive's dynamic brake: the speed it reaches its most effort by (metres a second: its file's Traction DynamicFull, km/h;
+    /// else 3), its grids' power limit above that (watts: DynamicPower, kW; else its most effort at 12 m/s), and whether it blends (its
+    /// file's Blended="true": its own share of a train brake application taken by its dynamic brake first).
+    public double DynamicFull { get; init; } = 3.0;
+    public double DynamicPower { get; init; }
+    public bool Blended { get; init; }
+
     /// How far its truck pins are from its middle, along it (its front's +, its rear's -): its centres either side of the middle of its
     /// pulling faces, as its overhangs put them.
     public double FrontTruck => Length * 0.5 - FrontOverhang;
@@ -198,6 +205,9 @@ public static class VehicleLibrary
             Group = GroupOf(folder), EmptyLoad = Math.Clamp(Number(brake, "EmptyLoad", 1.0), 0.2, 1.0),
             BrakeRatio = Math.Clamp(Number(brake, "Ratio", usualRatio), 0.01, 1.0), Shoes = shoes,
             MotorProtection = (string?)traction?.Attribute("Protection") != "None", ContinuousAmps = Number(traction, "ContinuousAmps", 1100.0),
+            DynamicFull = Math.Max(Number(traction, "DynamicFull", 10.8), 1.0) / 3.6,
+            DynamicPower = Number(traction, "DynamicPower", Number(traction, "DynamicEffort") * 12.0) * 1000.0,
+            Blended = (string?)traction?.Attribute("Blended") == "true",
         };
     }
 

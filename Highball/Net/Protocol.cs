@@ -22,7 +22,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 16;
+    public const int Version = 17;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -193,7 +193,7 @@ public static class Protocol
                         .U8((byte)s.State).U8(Quarters(s.StateLeft)).U8(Quarters(s.Booted)).U8(Share(s.Revs)).U8(Share(s.Charge)).F32((float)s.Sand)
                         .U8(Share(s.SlipControl)).U8(Share(s.WheelSlip)).U8((byte)s.Notice)
                         .U8(Psi(a.Pilot)).U8(Psi(a.Bailed)).U8(Pounds(a.MainReservoir)).U8(Psi(a.Equalizing))
-                        .U8(Heat(car.MotorTemperature)).Bool(car.MotorCutOut);
+                        .U8(Heat(car.MotorTemperature)).Bool(car.MotorCutOut).U8(Quarters(car.DynamicSetup));
             }
 
             var dp = train.Dp.Save();
@@ -388,7 +388,7 @@ public static class Protocol
         var (handbrakes, lading) = (new bool[carCount], new double[carCount]);
         var cars = new (double, double, AirState, double)[carCount];
         var wheels = new double[carCount];
-        var motors = Enumerable.Repeat((Train.Ambient, false), carCount).ToArray();
+        var motors = Enumerable.Repeat((Train.Ambient, false, 0.0), carCount).ToArray();
         var locos = new LocoState?[carCount];
         for (var c = 0; c < carCount; c++)
         {
@@ -406,7 +406,7 @@ public static class Protocol
                 var (loco, compressing) = ReadLoco(ref r);
                 locos[c] = loco;
                 air = air with { Pilot = Psi(r.U8()), Bailed = Psi(r.U8()), MainReservoir = Pounds(r.U8()), Equalizing = Psi(r.U8()), Compressing = compressing };
-                motors[c] = (Heat(r.U8()), r.Bool());
+                motors[c] = (Heat(r.U8()), r.Bool(), Quarters(r.U8()));
             }
 
             cars[c] = (load, dynamic, air, taken);

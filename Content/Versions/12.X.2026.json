@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.448",
+        "build": "v3.1.449",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -268,6 +268,21 @@
                     "Drive panel: the lead's amps (DC) or effort (AC), red past its continuous rating; motors hot, power cut back and motor cut out warnings",
                     "Each engine's window shows its amps or effort and its motors' temperature",
                     "Network: snapshots carry motor temperatures; protocol 16"
+                ]
+            },
+            {
+                "build": "v3.1.449",
+                "patch": "449",
+                "date": "2026-12-03",
+                "author": "Wizxrd",
+                "changes": [
+                    "Each locomotive's dynamic brake has its own curve: its most effort from its Traction DynamicFull speed up, held to what its grids' DynamicPower takes above",
+                    "Going from power to dynamic sets up first: traction off, then about 4 s before the grids load; power waits for dynamic to unload",
+                    "Dynamic brake interlock: while dynamic's on, a train brake application is held off the engines' own cylinders (the independent still applies them)",
+                    "An emergency or the power cut off drops dynamic at once",
+                    "Blended braking on engines with Traction Blended=\"true\" (the P42DC): its share of a train brake application taken by dynamic first, air making up the rest",
+                    "Each engine's window shows its dynamic brake setting up and how much it's loaded",
+                    "Network: snapshots carry the dynamic brake's setup; protocol 17"
                 ]
             }
         ]

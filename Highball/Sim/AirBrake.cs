@@ -333,11 +333,12 @@ public sealed class AirBrake(List<TrainCar> cars)
     }
 
     /// An engine's brake cylinder fed from its main reservoir towards the more of its independent brake's pressure and its control
-    /// valve's (less what's been bailed off: bailing holds off what's applied now; a further reduction applies again).
+    /// valve's (less what's been bailed off: bailing holds off what's applied now; a further reduction applies again; and less what its
+    /// dynamic brake interlock holds off: Train.Step).
     private static void Engine(TrainCar car, TrainControls c, double h)
     {
         car.Bailed = c.Bail ? car.Pilot : Math.Min(car.Bailed, car.Pilot);
-        var wanted = Math.Min(Math.Max(Math.Clamp(c.Independent, 0.0, 1.0) * IndependentMost, car.Pilot - car.Bailed), car.MainReservoir);
+        var wanted = Math.Min(Math.Max(Math.Clamp(c.Independent, 0.0, 1.0) * IndependentMost, (car.Pilot - car.Bailed) * (1.0 - car.AutoHeld)), car.MainReservoir);
         if (wanted > car.Cylinder)
         {
             var filled = Math.Min(wanted, car.Cylinder + EngineFill * h);

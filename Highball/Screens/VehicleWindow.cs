@@ -207,6 +207,9 @@ public sealed class VehicleWindow
         Reading("SPEED", s.State == EngineState.Stopped ? "—" : string.Create(inv, $"{s.Rpm:0} RPM"), Inner);
         Reading("LOAD", string.Create(inv, $"{Math.Abs(vehicle.Load) * 100.0:0}%"), Inner);
         var def = vehicle.Def;
+        if (def.DynamicEffort > 0.0)
+            Reading("DYNAMIC", vehicle.DynamicSetup > 0.0 && vehicle.DynamicSetup < Train.DynamicSetupSeconds ? "SETTING UP"
+                : string.Create(inv, $"{vehicle.DynamicLoad * 100.0:0}%"), Inner);
         Reading(def.Ac ? "EFFORT" : "AMPS", def.Ac ? Units.Imperial ? string.Create(inv, $"{vehicle.Effort / 4448.2216:0} KLBS") : string.Create(inv, $"{vehicle.Effort / 1000.0:0} KN")
             : string.Create(inv, $"{vehicle.Effort / Math.Max(def.ContinuousEffort, 1.0) * def.ContinuousAmps:0} A"), Inner, vehicle.Effort > def.ContinuousEffort ? Stop : null);
         var hot = vehicle.MotorCutOut || vehicle.MotorTemperature >= Train.MotorLimit - 10.0;
