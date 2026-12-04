@@ -18,11 +18,26 @@ vec3 standingAt(vec3 place)
     return (place - pc.camera.xyz) - pc.cameraLow.xyz;
 }
 
-// How big an instance is drawn this far off: thinned toward the plant's reach, its own random number saying how soon, so a far
-// hillside thins out without any popping.
+// Vegetation's ThinFrom: past it, ThinFrom over the distance of the trees are kept, those with the lowest random numbers.
+const float ThinFrom = 1500.0;
+
+// The share of trees kept this far off.
+float treeShare(float away)
+{
+    return min(1.0, ThinFrom / max(away, 1.0));
+}
+
+// How big an instance is drawn this far off (band.z: the plant's reach; less than nothing, a tree's). Grass and bushes: thinned toward
+// their reach, each its own random number saying how soon, so a far hillside thins out without any popping. Trees: all of them kept
+// to the last fifth of their reach and gone by it (the far woods, canopy.frag, under them from Vegetation.WoodsFrom); past ThinFrom only
+// treeShare of them, each a little bigger to keep the woods' cover; any going shrunk away over a short stretch of random numbers.
 float thinned(float size, float away, float random)
 {
-    return size * (1.0 - smoothstep(0.75, 1.0, away / (pc.band.z * mix(0.25, 1.0, random))));
+    if (pc.band.z >= 0.0)
+        return size * (1.0 - smoothstep(0.75, 1.0, away / (pc.band.z * mix(0.25, 1.0, random))));
+    float share = treeShare(away);
+    float kept = share * (1.0 - smoothstep(0.8, 1.0, away / -pc.band.z));
+    return size * pow(share, -0.25) * (1.0 - smoothstep(kept, kept + 0.04, random));
 }
 
 // Its turn about the vertical (cos, sin), from its random number.

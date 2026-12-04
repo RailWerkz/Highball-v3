@@ -28,20 +28,23 @@ public struct PlantInstance
     public static readonly VertexAttribute[] Layout = [new(3, 4, 0), new(4, 4, 16)];
 }
 
-/// What grows on the route: grass and flowers close to, bushes further, trees out to the horizon (Content/Meshes/Vegetation, their
+/// What grows on the route: grass and flowers close to, bushes further, trees out to the Tree distance setting's reach (past it the far
+/// woods, canopy.frag, carry on to the horizon) (Content/Meshes/Vegetation, their
 /// textures in its Textures/1K or Textures/2K, as the Plant textures setting asks: a texture missing at 2K is read at 1K; made by
 /// Tools/Vegetation/import_vegetation.py). When the setting changes, the plants' models and textures are loaded again and the trees'
 /// impostors baked again; the cells stand as they are. Grown in cells round the camera (grass in 32 m cells,
-/// bushes and trees in 128 m ones), each on a worker from its tile's land cover (WorldCover's 8 m classes), what's painted over it in
+/// bushes and trees in 128 m ones near, bigger further), each on a worker from its tile's land cover (WorldCover's 8 m classes), what's painted over it in
 /// the editor (TileEdits.Vegetation), its heights and its trackbed (nothing grows on the formation, and nothing woody near it); the
 /// same wherever it's seen from, each cell seeded by its place on the route. A cell's grown again only when what it stands on
 /// changes: its tile's heights come in, or are shaped, or its vegetation's painted.
 ///
+/// Trees further off are grown in bigger cells, ring by ring (Rings), each only the share of its trees that can be kept that far.
+///
 /// Each plant's levels of detail (a grass's every blade, half and a quarter of them; a bush's or tree's full bark, its reduced bark;
 /// a tree's octahedral impostor far off, baked when it loads: ImpostorBaker) draw the same instances, each collapsing outside its
-/// distances and dithering into the next across the change (plant_common.glsl). Every frame the cells in view are gathered on the
-/// GPU into one buffer, each level's together, so a level's one draw however many cells there are (Update, before the frame's
-/// drawing; Draw, in it). Lit as the world is (plant.frag, impostor.frag), shadowed by the sun, and casting shadows into it (DrawShadows).
+/// distances and dithering into the next across the change (plant_common.glsl). Every cell's instances stand in one pool on the GPU;
+/// every frame the GPU culls them (vegetation_cull.comp) into each level's place, counting its indirect draw, so a level's one draw
+/// however many cells there are and the CPU never walks the plants (Update, before the frame's drawing; Draw, in it). Lit as the world is (plant.frag, impostor.frag), shadowed by the sun, and casting shadows into it (DrawShadows).
 public sealed class Vegetation : IDisposable
 {
     private enum Group { Grass, Bush, Tree }
@@ -73,8 +76,54 @@ public sealed class Vegetation : IDisposable
         new("ksa_tree_7", Group.Tree, false, 4f), new("ksa_tree_8", Group.Tree, false, 4f), new("ksa_tree_9", Group.Tree, false, 4f),
     ];
 
-    /// How far each group's seen (metres): it thins out to nothing by then.
-    private static float ReachOf(Group group) => group switch { Group.Grass => 110f, Group.Bush => 450f, _ => 2000f };
+    /// How far each group's seen (metres): grass and bushes thin out to nothing by then, each its own way (plant_common.glsl); trees are
+    /// all kept to the last fifth of it and thin out across that.
+    private static float ReachOf(Group group) => group switch { Group.Grass => 110f, Group.Bush => 450f, _ => TreeReach };
+
+    /// The Tree distance setting's reach (metres): Low, Medium and High so far, Ultra as far as the view distance.
+    public static float TreeDistanceOf(int level) => level switch
+    {
+        <= 0 => 2000f,
+        1 => 4000f,
+        2 => 8000f,
+        _ => RailWerkz.Core.Settings.Settings.Current.ViewDistance,
+    };
+
+    /// How far trees are drawn now: the Tree distance setting's reach, never past the view distance.
+    public static float TreeReach => MathF.Min(TreeDistanceOf(RailWerkz.Core.Settings.Settings.Current.TreeDistance),
+        MathF.Max(RailWerkz.Core.Settings.Settings.Current.ViewDistance, 500f));
+
+    /// Where the far woods (canopy.frag) come in under the trees (metres): across the trees' last fifth where they reach no further than
+    /// Medium's; from WoodsUnder where they reach further, the trees standing out of them on to their reach.
+    public static float WoodsFrom => MathF.Min(TreeReach * 0.8f, WoodsUnder);
+    private const float WoodsUnder = 3000f;
+
+    /// Past this far (metres), fewer trees are kept the farther they are: ThinFrom over the distance of them, those with the lowest
+    /// random numbers, each drawn a little bigger to keep the woods' cover (plant_common.glsl's treeShare). A tree there's a few pixels
+    /// across; under a pixel and a half it's left out (vegetation_cull.comp), the far woods under it carrying on.
+    private const float ThinFrom = 1500f;
+
+    /// The rings trees are grown in round the camera: each its cells' size (metres a side, within a tile), from and to how far (metres).
+    /// The first's cells grow every tree; a further ring's only the share of them its nearest trees can keep (Share), so the far ones
+    /// cost as few as are drawn. Neighbouring rings hand over across a stretch either side of where they meet (Handover), each tree by a
+    /// steady number of its own (vegetation_cull.comp), their cells grown out to its far side.
+    private readonly record struct Ring(int Size, float From, float To)
+    {
+        public float Share => From <= 0f ? 1f : MathF.Min(1f, ThinFrom / (From - Handover(From)) + 0.04f);
+    }
+
+    private static readonly Ring[] Rings =
+    [
+        new(TreeCell, 0f, 2000f), new(512, 2000f, 5000f), new(1024, 5000f, 9000f), new(2048, 9000f, 15000f), new(2048, 15000f, 25000f),
+        new(2048, 25000f, float.PositiveInfinity),
+    ];
+
+    /// How far either side of where two rings meet they hand over (metres).
+    private static float Handover(float at) => at * 0.05f;
+
+    /// The size a far ring's cell's grown in steps of (metres): each step's trees from the thickest its 8 m cover calls for, each kept
+    /// as its own place's calls for.
+    private const int FarStep = 64;
 
     /// Where a plant's detail changes (metres from the camera, each instance's own up to a tenth either way): a grass's every blade to
     /// half of them, then a quarter; a bush's or tree's full bark to its reduced bark; a tree to its impostor.
@@ -118,7 +167,7 @@ public sealed class Vegetation : IDisposable
     private const VkShaderStageFlags Stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit;
 
     /// One draw of a plant: one of its levels (a mesh with its texture, or its impostor), drawn from From to To metres off; its
-    /// instances this frame in the gathered buffer (First, Count).
+    /// place this frame in the culled buffer (First, Capacity: as many as could be in it), its instances counted there on the GPU.
     private sealed class Level
     {
         public required int Species { get; init; }
@@ -133,26 +182,94 @@ public sealed class Vegetation : IDisposable
         /// An impostor's sphere's centre's height and radius, at a size of 1.
         public float Centre { get; init; }
         public float Radius { get; init; }
-        public int First, Count;
+        public int First, Capacity;
     }
 
-    /// A cell grown: its instances, a plant's together (First, Count, by species), on the GPU; the lowest and highest they reach.
-    private sealed record Grown(BufferEx Buffer, int[] First, int[] Count, float Low, float High, int Ready);
+    /// A cell grown: its instances' place in the pool (Start, Length), and how many of each species.
+    private sealed record Grown(int Start, int Length, int[] Count);
 
-    /// A cell round the camera: what's drawn of it, what's been grown for it and isn't uploaded yet, whether it's being grown, and
-    /// whether what it stands on has changed since it was.
+    /// A cell round the camera: what's drawn of it, whether it's being grown, whether what it stands on has changed since it was, and
+    /// whether it's been let go (what's being grown for it then is thrown away, or not grown at all).
     private sealed class Cell
     {
-        public Grown? Drawn, Next;
-        public bool Building, Stale, Dropped;
+        public Grown? Drawn;
+        public volatile bool Dropped;
+        public bool Building, Stale;
     }
 
-    private readonly record struct CellKey(bool Grass, int X, int Z)
+    /// A cell: grass's, or a tree ring's (Ring; the first's holds the bushes too).
+    private readonly record struct CellKey(bool Grass, int Ring, int X, int Z)
     {
-        public int Size => Grass ? GrassCell : TreeCell;
+        public int Size => Grass ? GrassCell : Rings[Ring].Size;
         public double X0 => (double)X * Size;
         public double Z0 => (double)Z * Size;
         public Tile Tile => Tiles.Under(X0 + 1.0, Z0 + 1.0);
+    }
+
+    /// The pool's places (instances): taken and given back, first fit, those next to each other given back made one, the top let down
+    /// when what's under it's given back.
+    private sealed class Places
+    {
+        private readonly SortedList<int, int> _free = [];
+
+        /// Past the last place taken.
+        public int Top { get; private set; }
+
+        public int Take(int count)
+        {
+            for (var k = 0; k < _free.Count; k++)
+            {
+                var (start, length) = (_free.Keys[k], _free.Values[k]);
+                if (length < count)
+                    continue;
+                _free.RemoveAt(k);
+                if (length > count)
+                    _free.Add(start + count, length - count);
+                return start;
+            }
+
+            var at = Top;
+            Top += count;
+            return at;
+        }
+
+        public void Give(int start, int count)
+        {
+            var keys = _free.Keys;
+            var (lo, hi) = (0, keys.Count);
+            while (lo < hi)
+            {
+                var mid = (lo + hi) / 2;
+                if (keys[mid] < start)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+
+            if (lo < keys.Count && keys[lo] == start + count)
+            {
+                count += _free.Values[lo];
+                _free.RemoveAt(lo);
+            }
+
+            if (lo > 0 && keys[lo - 1] + _free.Values[lo - 1] == start)
+            {
+                start = keys[lo - 1];
+                count += _free.Values[lo - 1];
+                _free.RemoveAt(lo - 1);
+            }
+
+            if (start + count >= Top)
+                Top = start;
+            else
+                _free.Add(start, count);
+        }
+
+        public void Clear()
+        {
+            _free.Clear();
+            Top = 0;
+        }
     }
 
     private readonly List<Level> _levels = [];
@@ -182,16 +299,37 @@ public sealed class Vegetation : IDisposable
     private float _grassShare = WantedGrassShare;
 
     private readonly Dictionary<CellKey, Cell> _cells = [];
-    private readonly ConcurrentQueue<(CellKey Key, Cell Cell, PlantInstance[] Instances, int[] First, int[] Count, float Low, float High)> _grown = new();
+    private readonly ConcurrentQueue<(CellKey Key, Cell Cell, PlantInstance[] Instances, int[] Count)> _grown = new();
     private int _building;
     private int _frame;
 
     /// What each tile near the camera stood on when last looked at: its data, its full heights' version, its trackbed.
     private readonly Dictionary<Tile, (TerrainSource.TileData Data, int Heights, object? Trackbed)> _seen = [];
 
-    /// This frame's gathered instances, every level's together.
-    private BufferEx _gathered;
-    private long _gatheredCapacity;
+    /// Every cell's instances, in one pool on the GPU (its places Places; a place given back zeroed, its size 0, so the cull passes it
+    /// over); how many it holds; how many of each species stand in it.
+    private BufferEx _pool;
+    private int _poolCapacity;
+    private readonly Places _places = new();
+    private readonly long[] _speciesTotal = new long[All.Length];
+
+    /// What's to be done to the pool before this frame's cull: places zeroed, and cells' instances copied in from staging buffers.
+    private readonly List<(int Start, int Length)> _zeroed = [];
+    private readonly List<(BufferEx Staging, int Start, int Length)> _uploads = [];
+
+    /// This frame's culled instances, each level's in its place; the levels' indirect draws; what the cull's told (FrameWords and each
+    /// level's); and the cull itself (vegetation_cull.comp).
+    private BufferEx _culled, _draws, _frameInfo;
+    private int _culledCapacity, _drawsLevels;
+    private VkDescriptorSetLayout _cullSetLayout;
+    private VkDescriptorPool _cullPool;
+    private VkDescriptorSet _cullSet;
+    private VkPipelineLayout _cullLayout;
+    private VkPipeline _cull;
+    private bool _culledAny;
+
+    /// What the cull's told before its levels (vegetation_cull.comp's Frame), in 32-bit words.
+    private const int FrameWords = 6 * 4 + 8 * 4 + 32 * 4 + 32 * 4 + 4;
 
     // --- Loading. ---
 
@@ -401,8 +539,9 @@ public sealed class Vegetation : IDisposable
 
     /// Brings the cells round the camera up to date and gathers those in view for this frame's draws. Before the frame's drawing
     /// starts (it records copies).
-    public void Update(CommandBuffer cmd, TerrainSource source, Camera camera, float aspect)
+    public void Update(CommandBuffer cmd, TerrainSource source, Camera camera, float aspect, int height)
     {
+        _culledAny = false;
         _frame++;
         if (_loaded && WantedSize != _textureSize)
             Unload();
@@ -424,10 +563,10 @@ public sealed class Vegetation : IDisposable
 
         MarkChanged(source, camera);
         Want(source, camera);
-        Gather(cmd, camera, aspect);
+        Cull(cmd, camera, aspect, height);
     }
 
-    /// The cells grown on the workers since last frame, uploaded (drawn from the frame after, when the upload's done).
+    /// The cells grown on the workers since last frame put in the pool (copied in before this frame's cull), in place of what they had.
     private void TakeGrown()
     {
         while (_grown.TryDequeue(out var done))
@@ -436,27 +575,48 @@ public sealed class Vegetation : IDisposable
             done.Cell.Building = false;
             if (done.Cell.Dropped || !_cells.TryGetValue(done.Key, out var cell) || cell != done.Cell)
                 continue;
-            if (cell.Next is { } superseded)
-                Release(superseded);
-            var buffer = done.Instances.Length > 0
-                ? Buffers.UploadLater(MemoryMarshal.AsBytes(done.Instances.AsSpan()), VkBufferUsageFlags.VertexBufferBit | VkBufferUsageFlags.TransferSrcBit, "vegetation.cell")
-                : default;
-            cell.Next = new Grown(buffer, done.First, done.Count, done.Low, done.High, _frame + 1);
+            if (cell.Drawn is { } old)
+                Release(old);
+            cell.Drawn = Place(done.Instances, done.Count);
         }
     }
 
-    private static void Release(Grown grown)
+    /// A cell's instances given places in the pool, to be copied in before this frame's cull.
+    private Grown Place(PlantInstance[] instances, int[] count)
     {
-        var buffer = grown.Buffer;
-        if (!buffer.IsNull())
-            Gpu.Defer(() => buffer.Dispose());
+        if (instances.Length == 0)
+            return new Grown(0, 0, count);
+        var start = _places.Take(instances.Length);
+        _uploads.Add((Buffers.Staging(MemoryMarshal.AsBytes(instances.AsSpan()), "vegetation.cell"), start, instances.Length));
+        for (var s = 0; s < count.Length; s++)
+            _speciesTotal[s] += count[s];
+        return new Grown(start, instances.Length, count);
+    }
+
+    /// A cell's places in the pool given back, zeroed before this frame's cull.
+    private void Release(Grown grown)
+    {
+        if (grown.Length == 0)
+            return;
+        // (Not copied in yet: never to be.)
+        var pending = _uploads.FindIndex(u => u.Start == grown.Start);
+        if (pending >= 0)
+        {
+            _uploads[pending].Staging.Dispose();
+            _uploads.RemoveAt(pending);
+        }
+
+        _places.Give(grown.Start, grown.Length);
+        _zeroed.Add((grown.Start, grown.Length));
+        for (var s = 0; s < grown.Count.Length; s++)
+            _speciesTotal[s] -= grown.Count[s];
     }
 
     /// The cells whose ground has changed marked to be grown again: a tile near the camera whose data, full heights or trackbed have
     /// changed (all its cells), the rows of a tile painted, and the heights shaped.
     private void MarkChanged(TerrainSource source, Camera camera)
     {
-        var reach = ReachOf(Group.Tree) + TreeCell;
+        var reach = TreeReach + Tiles.Size;
         var (t0, t1) = (Tiles.Under(camera.X - reach, camera.Z + reach), Tiles.Under(camera.X + reach, camera.Z - reach));
         for (var j = t0.J; j <= t1.J; j++)
             for (var i = t0.I; i <= t1.I; i++)
@@ -500,20 +660,25 @@ public sealed class Vegetation : IDisposable
     private void Want(TerrainSource source, Camera camera)
     {
         var wanted = new List<(double Distance, CellKey Key)>();
-        foreach (var grass in (ReadOnlySpan<bool>)[true, false])
+        for (var r = -1; r < Rings.Length; r++)
         {
-            var size = grass ? GrassCell : TreeCell;
-            var reach = grass ? ReachOf(Group.Grass) : ReachOf(Group.Tree);
+            var grass = r < 0;
+            var ring = grass ? 0 : r;
+            if (!grass && Rings[ring].From >= TreeReach)
+                break;
+            var size = grass ? GrassCell : Rings[ring].Size;
+            var (inner, outer) = grass ? (0.0, (double)ReachOf(Group.Grass)) : Span(ring);
+            var reach = outer;
             var (x0, x1) = ((int)Math.Floor((camera.X - reach) / size), (int)Math.Floor((camera.X + reach) / size));
             var (z0, z1) = ((int)Math.Floor((camera.Z - reach) / size), (int)Math.Floor((camera.Z + reach) / size));
             for (var z = z0; z <= z1; z++)
                 for (var x = x0; x <= x1; x++)
                 {
-                    var key = new CellKey(grass, x, z);
+                    var key = new CellKey(grass, ring, x, z);
                     var distance = FlatDistance(key, camera);
-                    if (distance > reach)
+                    if (distance > reach || FarDistance(key, camera) < inner)
                         continue;
-                    if (_cells.TryGetValue(key, out var cell) && (cell.Building || !cell.Stale && (cell.Drawn ?? cell.Next) is not null))
+                    if (_cells.TryGetValue(key, out var cell) && (cell.Building || !cell.Stale && cell.Drawn is not null))
                         continue;
                     if (source.TilesHeld.ContainsKey(key.Tile))
                         wanted.Add((distance, key));
@@ -538,33 +703,52 @@ public sealed class Vegetation : IDisposable
             Task.Run(() =>
             {
                 using var working = Workers.Pool("Vegetation cells").Begin();
+                // (Let go while it waited for a worker: not grown.)
+                if (cell.Dropped)
+                {
+                    _grown.Enqueue((key, cell, [], new int[All.Length]));
+                    return;
+                }
+
                 try
                 {
                     var edits = data.Edits ?? TerrainSource.Edits.Find(route);
-                    var (instances, first, count, low, high) = Grow(key, data, edits, route, quads, _heights, _present, treeShare, grassShare);
-                    _grown.Enqueue((key, cell, instances, first, count, low, high));
+                    var (instances, count) = key.Grass || key.Ring == 0
+                        ? Grow(key, data, edits, route, quads, _present, treeShare, grassShare)
+                        : GrowFar(key, data, edits, route, quads, _present, treeShare);
+                    _grown.Enqueue((key, cell, instances, count));
                 }
                 catch (Exception e)
                 {
                     Log.Warn($"Vegetation: growing a cell: {e.Message}");
-                    _grown.Enqueue((key, cell, [], new int[All.Length], new int[All.Length], 0f, 0f));
+                    _grown.Enqueue((key, cell, [], new int[All.Length]));
                 }
             });
         }
 
-        // (Those well past their reach let go, once they're not being grown.)
+        // (Those well out of their ring (or past their reach) let go: what's being grown for them thrown away when it's done.)
         foreach (var (key, cell) in _cells.ToList())
         {
-            var reach = key.Grass ? ReachOf(Group.Grass) : ReachOf(Group.Tree);
-            if (FlatDistance(key, camera) <= reach + key.Size * 2)
+            var ringShown = key.Grass || Rings[key.Ring].From < TreeReach;
+            var (inner, outer) = key.Grass ? (0.0, (double)ReachOf(Group.Grass)) : ringShown ? Span(key.Ring) : (0.0, 0.0);
+            if (ringShown && FlatDistance(key, camera) <= outer + key.Size * 2 && FarDistance(key, camera) >= inner - key.Size * 2)
                 continue;
             cell.Dropped = true;
             if (cell.Drawn is { } drawn)
                 Release(drawn);
-            if (cell.Next is { } next)
-                Release(next);
             _cells.Remove(key);
         }
+    }
+
+    /// From and to how far a tree ring's cells are wanted (metres, across the ground): from the near side of the stretch it takes over
+    /// across, to the far side of the one it hands over across (the last ring shown, to the trees' reach), and a cell further, to be
+    /// grown before they're needed.
+    private static (double Inner, double Outer) Span(int ring)
+    {
+        var (size, from, to) = (Rings[ring].Size, Rings[ring].From, Rings[ring].To);
+        var last = ring + 1 >= Rings.Length || Rings[ring + 1].From >= TreeReach;
+        var outer = last ? TreeReach : to + Handover(to);
+        return (from <= 0f ? 0.0 : from - Handover(from) - size, outer + size);
     }
 
     /// How far a cell's nearest point is from the camera, across the ground.
@@ -575,106 +759,282 @@ public sealed class Vegetation : IDisposable
         return Math.Sqrt(dx * dx + dz * dz);
     }
 
-    // --- Gathering and drawing. ---
-
-    /// The cells in view gathered into _gathered, each level's instances together (Level.First, Count), copied on the GPU from the
-    /// cells' own buffers. Outside any render pass.
-    private void Gather(CommandBuffer cmd, Camera camera, float aspect)
+    /// How far a cell's furthest corner is from the camera, across the ground.
+    private static double FarDistance(CellKey key, Camera camera)
     {
-        var view = camera.View(aspect);
-        var regions = new List<(Level Level, Grown From, int First, int Count)>();
-        foreach (var cell in _cells.Values)
+        var dx = Math.Max(Math.Abs(key.X0 - camera.X), Math.Abs(key.X0 + key.Size - camera.X));
+        var dz = Math.Max(Math.Abs(key.Z0 - camera.Z), Math.Abs(key.Z0 + key.Size - camera.Z));
+        return Math.Sqrt(dx * dx + dz * dz);
+    }
+
+    // --- Culling and drawing. ---
+
+    /// How far off a level's instances can be drawn at all (metres): each instance's levels move by up to a tenth, and hand over across
+    /// a stretch either side (plant_common.glsl). A tree's reduced level from its foot (DrawShadows' far cascades draw every tree as it).
+    private static float LowerOf(Level level) =>
+        All[level.Species].Group == Group.Tree && level.From == BarkReduced ? 0f : level.From * 0.9f * 0.94f;
+
+    private static float UpperOf(Level level) => float.IsPositiveInfinity(level.To) ? 1e30f : level.To * 1.1f * 1.06f;
+
+    /// The pool brought up to date (places zeroed, cells' instances copied in) and culled on the GPU (vegetation_cull.comp): each
+    /// level's instances this frame into its place in _culled, its indirect draw counting them. Outside any render pass. Nothing here
+    /// walks the instances: the CPU sees only the cells near enough for a near level, and the levels.
+    private void Cull(CommandBuffer cmd, Camera camera, float aspect, int height)
+    {
+        if (_pool.IsNull() && _uploads.Count == 0)
+            return;
+        var stride = Marshal.SizeOf<PlantInstance>();
+
+        // (Each level's place: as many as could be in it. One drawn out to the horizon, all of its species; a nearer one, those of the
+        // cells near enough for it, only ever the first ring's or grass's.)
+        var finiteReach = 0f;
+        foreach (var level in _levels)
         {
-            if (cell.Next is { } next && _frame >= next.Ready)
-            {
-                if (cell.Drawn is { } old)
-                    Release(old);
-                (cell.Drawn, cell.Next) = (next, null);
-            }
+            var finite = !float.IsPositiveInfinity(level.To);
+            level.Capacity = finite ? 0 : (int)Math.Min(_speciesTotal[level.Species], int.MaxValue / 2);
+            if (finite)
+                finiteReach = MathF.Max(finiteReach, UpperOf(level));
         }
 
-        foreach (var level in _levels)
-            level.Count = 0;
         foreach (var (key, cell) in _cells)
         {
-            if (cell.Drawn is not { Buffer: var buffer } grown || buffer.IsNull())
+            if (cell.Drawn is not { Length: > 0 } grown || !key.Grass && key.Ring > 0)
                 continue;
-            var lo = new float3((float)(key.X0 - camera.X), (float)(grown.Low - camera.Y), (float)(key.Z0 - camera.Z));
-            var hi = lo + new float3(key.Size, grown.High - grown.Low, key.Size);
-            var centre = (lo + hi) * 0.5f;
-            var half = (hi - lo) * 0.5f;
-            var d = new float3(MathF.Max(0f, MathF.Max(lo.X, -hi.X)), MathF.Max(0f, MathF.Max(lo.Y, -hi.Y)), MathF.Max(0f, MathF.Max(lo.Z, -hi.Z)));
-            var near = MathF.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
-            // (Near the camera, out of view too: what's behind or beside it casts shadows into it.)
-            if (near > ShadowNear && !view.Sees(centre, MathF.Sqrt(half.X * half.X + half.Y * half.Y + half.Z * half.Z)))
+            var near = FlatDistance(key, camera);
+            if (near > finiteReach)
                 continue;
-            var f = new float3(MathF.Max(MathF.Abs(lo.X), MathF.Abs(hi.X)), MathF.Max(MathF.Abs(lo.Y), MathF.Abs(hi.Y)), MathF.Max(MathF.Abs(lo.Z), MathF.Abs(hi.Z)));
-            var far = MathF.Sqrt(f.X * f.X + f.Y * f.Y + f.Z * f.Z);
             foreach (var level in _levels)
-            {
-                var count = grown.Count[level.Species];
-                if (count == 0 || near > ReachOf(All[level.Species].Group))
-                    continue;
-                // (Each instance's levels move by up to a tenth, and hand over across a stretch either side: plant_common.glsl.)
-                if (near > level.To * 1.1f * 1.06f || far < level.From * 0.9f * 0.94f)
-                    continue;
-                regions.Add((level, grown, grown.First[level.Species], count));
-                level.Count += count;
-            }
+                if (!float.IsPositiveInfinity(level.To) && near <= UpperOf(level))
+                    level.Capacity += grown.Count[level.Species];
         }
 
         var total = 0;
         foreach (var level in _levels)
         {
             level.First = total;
-            total += level.Count;
+            total += level.Capacity;
         }
 
-        if (total == 0)
-            return;
-        var stride = Marshal.SizeOf<PlantInstance>();
-        var bytes = (long)total * stride;
-        if (bytes > _gatheredCapacity)
+        // (The buffers as big as they're asked to be: the pool kept as it is, copied into a bigger one.)
+        EnsureCullPipeline();
+        var rebuild = false;
+        var reaching = _places.Top;
+        foreach (var (start, length) in _zeroed)
+            reaching = Math.Max(reaching, start + length);
+        foreach (var (_, start, length) in _uploads)
+            reaching = Math.Max(reaching, start + length);
+        BufferEx? oldPool = null;
+        var oldCapacity = _poolCapacity;
+        if (reaching > _poolCapacity)
         {
-            if (!_gathered.IsNull())
+            if (!_pool.IsNull())
+                oldPool = _pool;
+            _poolCapacity = Math.Max(reaching * 3 / 2, 1 << 18);
+            _pool = Buffers.Create((long)_poolCapacity * stride, VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.TransferDstBit | VkBufferUsageFlags.TransferSrcBit,
+                MemoryPreference.PreferGpu, "vegetation.pool");
+            rebuild = true;
+        }
+
+        if (total > _culledCapacity || _culled.IsNull())
+        {
+            if (!_culled.IsNull())
             {
-                var old = _gathered;
+                var old = _culled;
                 Gpu.Defer(() => old.Dispose());
             }
 
-            _gatheredCapacity = Math.Max(bytes * 3 / 2, 1L << 20);
-            _gathered = Buffers.Create(_gatheredCapacity, VkBufferUsageFlags.VertexBufferBit | VkBufferUsageFlags.TransferDstBit, MemoryPreference.PreferGpu, "vegetation.gathered");
+            _culledCapacity = Math.Max(total * 3 / 2, 1 << 16);
+            _culled = Buffers.Create((long)_culledCapacity * stride, VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.VertexBufferBit, MemoryPreference.PreferGpu,
+                "vegetation.culled");
+            rebuild = true;
         }
 
-        // (Each cell's copies in one call, each region to its level's next place.)
-        var at = new Dictionary<Level, int>();
-        var copies = new Dictionary<Grown, List<VkBufferCopy>>();
-        foreach (var (level, from, first, count) in regions)
+        if (_draws.IsNull() || _drawsLevels != _levels.Count)
         {
-            var into = level.First + at.GetValueOrDefault(level);
-            at[level] = at.GetValueOrDefault(level) + count;
-            if (!copies.TryGetValue(from, out var list))
-                copies[from] = list = [];
-            list.Add(new VkBufferCopy
+            if (!_draws.IsNull())
             {
-                SrcOffset = new ByteSize64((ulong)((long)first * stride)), DstOffset = new ByteSize64((ulong)((long)into * stride)), Size = new ByteSize64((ulong)((long)count * stride)),
-            });
+                var (oldDraws, info) = (_draws, _frameInfo);
+                Gpu.Defer(() =>
+                {
+                    oldDraws.Dispose();
+                    info.Dispose();
+                });
+            }
+
+            _drawsLevels = _levels.Count;
+            _draws = Buffers.Create(Math.Max(_levels.Count, 1) * 20L, VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.IndirectBufferBit | VkBufferUsageFlags.TransferDstBit,
+                MemoryPreference.PreferGpu, "vegetation.draws");
+            _frameInfo = Buffers.Create((FrameWords + Math.Max(_levels.Count, 1) * 8L) * 4, VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.TransferDstBit,
+                MemoryPreference.PreferGpu, "vegetation.frame");
+            rebuild = true;
         }
 
-        var reading = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.VertexAttributeReadBit, DstAccessMask = VkAccessFlags.TransferWriteBit };
-        cmd.PipelineBarrier(VkPipelineStageFlags.VertexInputBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [reading], [], []);
-        foreach (var (from, list) in copies)
-            cmd.CopyBuffer(from.Buffer.VkBuffer, _gathered.VkBuffer, [.. list]);
-        var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.VertexAttributeReadBit };
-        cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.VertexInputBit, VkDependencyFlags.None, [written], [], []);
+        if (rebuild)
+            RebuildCullSet();
+
+        // (Nothing in flight still reading last frame's while these are written.)
+        var before = new VkMemoryBarrier
+        {
+            SrcAccessMask = VkAccessFlags.VertexAttributeReadBit | VkAccessFlags.IndirectCommandReadBit | VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit,
+            DstAccessMask = VkAccessFlags.TransferWriteBit | VkAccessFlags.TransferReadBit | VkAccessFlags.ShaderWriteBit,
+        };
+        cmd.PipelineBarrier(VkPipelineStageFlags.VertexInputBit | VkPipelineStageFlags.DrawIndirectBit | VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.TransferBit | VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [before], [], []);
+        var transfers = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.TransferWriteBit };
+        if (oldPool is { } previous)
+        {
+            cmd.CopyBuffer(previous.VkBuffer, _pool.VkBuffer, [new VkBufferCopy { SrcOffset = new ByteSize64(0UL), DstOffset = new ByteSize64(0UL), Size = new ByteSize64((ulong)((long)oldCapacity * stride)) }]);
+            Gpu.Defer(() => previous.Dispose());
+            cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [transfers], [], []);
+        }
+
+        foreach (var (start, length) in _zeroed)
+            cmd.FillBuffer(_pool.VkBuffer, new ByteSize64((ulong)((long)start * stride)), new ByteSize64((ulong)((long)length * stride)), 0);
+        if (_zeroed.Count > 0 && _uploads.Count > 0)
+            cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [transfers], [], []);
+        foreach (var (staging, start, length) in _uploads)
+        {
+            cmd.CopyBuffer(staging.VkBuffer, _pool.VkBuffer,
+                [new VkBufferCopy { SrcOffset = new ByteSize64(0UL), DstOffset = new ByteSize64((ulong)((long)start * stride)), Size = new ByteSize64((ulong)((long)length * stride)) }]);
+            var used = staging;
+            Gpu.Defer(() => used.Dispose());
+        }
+
+        _zeroed.Clear();
+        _uploads.Clear();
+
+        // (The levels' draws, none counted yet, and what the cull's told.)
+        var draws = new uint[_levels.Count * 5];
+        for (var k = 0; k < _levels.Count; k++)
+            draws[k * 5] = (uint)_levels[k].Mesh.IndexCount;
+        var words = new uint[FrameWords + _levels.Count * 8];
+        void Vec(int at, float x, float y, float z, float w)
+        {
+            words[at] = BitConverter.SingleToUInt32Bits(x);
+            words[at + 1] = BitConverter.SingleToUInt32Bits(y);
+            words[at + 2] = BitConverter.SingleToUInt32Bits(z);
+            words[at + 3] = BitConverter.SingleToUInt32Bits(w);
+        }
+
+        var (hx, hy, hz) = ((float)camera.X, (float)camera.Y, (float)camera.Z);
+        var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
+        var tanX = tanY * aspect;
+        var (forward, right, up) = (camera.Forward, camera.Right, camera.Up);
+        Vec(0, hx, hy, hz, 0f);
+        Vec(4, (float)(camera.X - hx), (float)(camera.Y - hy), (float)(camera.Z - hz), TreeReach);
+        Vec(8, forward.X, forward.Y, forward.Z, tanX);
+        Vec(12, right.X, right.Y, right.Z, tanY);
+        Vec(16, up.X, up.Y, up.Z, MathF.Sqrt(1f + tanX * tanX));
+        Vec(20, MathF.Sqrt(1f + tanY * tanY), ShadowNear, height / (2f * tanY), ThinFrom);
+        for (var k = 0; k < Rings.Length; k++)
+        {
+            var ring = Rings[k];
+            var to = float.IsPositiveInfinity(ring.To) ? 1e9f : ring.To;
+            Vec(24 + k * 4, ring.From, to, MathF.Max(Handover(ring.From), 1f), MathF.Max(Handover(to), 1f));
+        }
+
+        for (var s = 0; s < All.Length; s++)
+            Vec(56 + s * 4, _heights[s], (float)(int)All[s].Group, All[s].Group == Group.Tree ? TreeReach : ReachOf(All[s].Group), 0f);
+        for (var k = 0; k < _levels.Count; k++)
+        {
+            var s = _levels[k].Species;
+            if (words[184 + s * 4 + 1] == 0)
+                words[184 + s * 4] = (uint)k;
+            words[184 + s * 4 + 1]++;
+        }
+
+        words[312] = (uint)_places.Top;
+        words[313] = (uint)_levels.Count;
+        for (var k = 0; k < _levels.Count; k++)
+        {
+            var level = _levels[k];
+            Vec(FrameWords + k * 8, LowerOf(level), UpperOf(level), 0f, 0f);
+            words[FrameWords + k * 8 + 4] = (uint)level.First;
+            words[FrameWords + k * 8 + 5] = (uint)level.Capacity;
+        }
+
+        if (draws.Length > 0)
+            cmd.UpdateBuffer(_draws.VkBuffer, new ByteSize64(0UL), MemoryMarshal.AsBytes(draws.AsSpan()));
+        var bytes = MemoryMarshal.AsBytes(words.AsSpan());
+        for (var offset = 0; offset < bytes.Length; offset += 65536)
+            cmd.UpdateBuffer(_frameInfo.VkBuffer, new ByteSize64((ulong)offset), bytes.Slice(offset, Math.Min(65536, bytes.Length - offset)));
+
+        var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [written], [], []);
+        if (_places.Top == 0 || total == 0 || _levels.Count == 0)
+            return;
+
+        cmd.BindPipeline(VkPipelineBindPoint.Compute, _cull);
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _cullLayout, 0, [_cullSet], []);
+        cmd.PushConstants(_cullLayout, VkShaderStageFlags.ComputeBit, ByteSize.Zero, 0u);
+        cmd.Dispatch((_places.Top + 255) / 256, 1, 1);
+        var counted = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [counted], [], []);
+        cmd.PushConstants(_cullLayout, VkShaderStageFlags.ComputeBit, ByteSize.Zero, 1u);
+        cmd.Dispatch((_levels.Count + 255) / 256, 1, 1);
+        var culled = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.VertexAttributeReadBit | VkAccessFlags.IndirectCommandReadBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.VertexInputBit | VkPipelineStageFlags.DrawIndirectBit, VkDependencyFlags.None, [culled], [],
+            []);
+        _culledAny = true;
     }
 
-    /// Draws what Update gathered: every model's level with plants (its layout's set 0 each texture), then every impostor with
-    /// impostors' (set 0 its atlases), bindShared binding the sky, shadows and lamps (sets 1 to 3) for each layout.
+    /// The cull's pipeline and its set's layout: four storage buffers (the pool, the culled, the draws, what it's told), and which pass
+    /// in its push constants.
+    private unsafe void EnsureCullPipeline()
+    {
+        if (!_cull.IsNull())
+            return;
+        var bindings = stackalloc VkDescriptorSetLayoutBinding[4];
+        for (var i = 0; i < 4; i++)
+            bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.StorageBuffer, DescriptorCount = 1, StageFlags = VkShaderStageFlags.ComputeBit };
+        var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 4, Bindings = bindings };
+        _cullSetLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
+        var range = new VkPushConstantRange { StageFlags = VkShaderStageFlags.ComputeBit, Offset = (ByteSize32)0, Size = (ByteSize32)4 };
+        _cullLayout = Gpu.Device.CreatePipelineLayout([_cullSetLayout], [range], Gpu.Device.VkAllocator);
+        using var shader = Shader.Load("vegetation_cull.comp");
+        _cull = Pipelines.CreateCompute(shader, _cullLayout);
+    }
+
+    /// The cull's set made again for the buffers as they are now (the one before let go once the frames using it are done).
+    private unsafe void RebuildCullSet()
+    {
+        if (!_cullPool.IsNull())
+        {
+            var old = _cullPool;
+            Gpu.Defer(() => Gpu.Device.DestroyDescriptorPool(old, Gpu.Device.VkAllocator));
+        }
+
+        var size = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 4 };
+        var pool = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 1, PoolSizes = &size };
+        _cullPool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
+        var layout = _cullSetLayout;
+        var allocate = new VkDescriptorSetAllocateInfo { DescriptorPool = _cullPool, DescriptorSetCount = 1, SetLayouts = &layout };
+        var sets = new VkDescriptorSet[1];
+        Gpu.Device.AllocateDescriptorSets(in allocate, sets);
+        _cullSet = sets[0];
+        var stride = Marshal.SizeOf<PlantInstance>();
+        var poolInfo = new VkDescriptorBufferInfo { Buffer = _pool.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of((long)_poolCapacity * stride) };
+        var culledInfo = new VkDescriptorBufferInfo { Buffer = _culled.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of((long)_culledCapacity * stride) };
+        var drawsInfo = new VkDescriptorBufferInfo { Buffer = _draws.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(Math.Max(_drawsLevels, 1) * 20L) };
+        var frameInfo = new VkDescriptorBufferInfo { Buffer = _frameInfo.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of((FrameWords + Math.Max(_drawsLevels, 1) * 8L) * 4) };
+        Gpu.Device.UpdateDescriptorSets([
+            new VkWriteDescriptorSet { DstSet = _cullSet, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &poolInfo },
+            new VkWriteDescriptorSet { DstSet = _cullSet, DstBinding = 1, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &culledInfo },
+            new VkWriteDescriptorSet { DstSet = _cullSet, DstBinding = 2, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &drawsInfo },
+            new VkWriteDescriptorSet { DstSet = _cullSet, DstBinding = 3, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &frameInfo },
+        ], []);
+    }
+
+    /// A group's reach as plant_common.glsl's thinned takes it: a tree's given less than nothing, so it's thinned as trees are.
+    private static float BandReach(Group group) => group == Group.Tree ? -ReachOf(group) : ReachOf(group);
+
+    /// Draws what Update culled: every model's level with plants (its layout's set 0 each texture), then every impostor with
+    /// impostors' (set 0 its atlases), bindShared binding the sky, shadows and lamps (sets 1 to 3) for each layout; each level one
+    /// indirect draw, its count the cull's.
     public void Draw(CommandBuffer cmd, Camera camera, float4x4 viewProjection, float3 sun, VkPipeline plants, VkPipelineLayout plantLayout, VkPipeline impostors,
         VkPipelineLayout impostorLayout, Action<VkPipelineLayout> bindShared)
     {
-        if (_gathered.IsNull() || _levels.All(l => l.Count == 0))
+        if (!_culledAny)
             return;
         var (hx, hy, hz) = ((float)camera.X, (float)camera.Y, (float)camera.Z);
         var push = new Push
@@ -689,9 +1049,10 @@ public sealed class Vegetation : IDisposable
         {
             var (pipeline, layout) = impostor ? (impostors, impostorLayout) : (plants, plantLayout);
             var bound = false;
-            foreach (var level in _levels)
+            for (var k = 0; k < _levels.Count; k++)
             {
-                if (level.Impostor != impostor || level.Count == 0)
+                var level = _levels[k];
+                if (level.Impostor != impostor || level.Capacity == 0)
                     continue;
                 if (!bound)
                 {
@@ -701,25 +1062,24 @@ public sealed class Vegetation : IDisposable
                 }
 
                 level.Texture.Bind(cmd, layout);
-                push.Band = new float4(level.From, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, ReachOf(All[level.Species].Group), level.Lean);
+                push.Band = new float4(level.From, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, BandReach(All[level.Species].Group), level.Lean);
                 // (An impostor's sphere in CameraLow.w and Sun.w; a model's whether its cut-out's a map of its own in Sun.w.)
                 push.CameraLow.W = level.Centre;
                 push.Sun.W = level.Impostor ? level.Radius : level.OwnCutout ? 1f : 0f;
                 cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
-                level.Mesh.DrawInstances(cmd, _gathered, (long)level.First * stride, level.Count);
+                level.Mesh.DrawIndirect(cmd, _culled, (long)level.First * stride, _draws, k * 20L);
             }
         }
     }
 
-    /// Draws what Update gathered into a sun shadow cascade (light: its matrix, for places relative to the camera; reach: how far along
+    /// Draws what Update culled into a sun shadow cascade (light: its matrix, for places relative to the camera; reach: how far along
     /// the view it reaches; cascade: which, 0 the nearest), with plant.vert and shadow_plant.frag: each group into the cascades it shows
     /// in (LastCascadeOf), every model's level that begins within the cascade's reach (not impostors: their trees' cards or models cast
     /// instead, as far as they're drawn). From CoarseFrom on, each tree as its plainest model wherever it stands: its full bark and
-    /// leaves left out, the reduced ones that follow them drawn from its foot (every tree cell's gathered into those, its far corner
-    /// always past where they begin).
+    /// leaves left out, the reduced ones that follow them drawn from its foot (the cull keeps every tree from its foot in those).
     public void DrawShadows(CommandBuffer cmd, Camera camera, float4x4 light, float reach, int cascade, VkPipeline pipeline, VkPipelineLayout layout)
     {
-        if (_gathered.IsNull() || _levels.All(l => l.Count == 0))
+        if (!_culledAny)
             return;
         var (hx, hy, hz) = ((float)camera.X, (float)camera.Y, (float)camera.Z);
         var push = new Push
@@ -730,30 +1090,31 @@ public sealed class Vegetation : IDisposable
         };
         var stride = Marshal.SizeOf<PlantInstance>();
         cmd.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
-        foreach (var level in _levels)
+        for (var k = 0; k < _levels.Count; k++)
         {
+            var level = _levels[k];
             var group = All[level.Species].Group;
             var coarse = cascade >= CoarseFrom && group == Group.Tree;
-            if (level.Impostor || level.Count == 0 || level.From > reach || cascade > LastCascadeOf(group) || coarse && level.To <= BarkReduced)
+            if (level.Impostor || level.Capacity == 0 || level.From > reach || cascade > LastCascadeOf(group) || coarse && level.To <= BarkReduced)
                 continue;
             level.Texture.Bind(cmd, layout);
             var from = coarse && level.From == BarkReduced ? 0f : level.From;
-            push.Band = new float4(from, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, ReachOf(group), level.Lean);
+            push.Band = new float4(from, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, BandReach(group), level.Lean);
             push.Sun = new float4(0f, 1f, 0f, level.OwnCutout ? 1f : 0f);
             cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
-            level.Mesh.DrawInstances(cmd, _gathered, (long)level.First * stride, level.Count);
+            level.Mesh.DrawIndirect(cmd, _culled, (long)level.First * stride, _draws, k * 20L);
         }
     }
 
     // --- Growing a cell. ---
 
-    /// A cell's plants, a species' together (First, Count), and the lowest and highest they reach: an 8 m cover cell at a time, so
+    /// A first ring's or grass's cell's plants, and how many of each species: an 8 m cover cell at a time, so
     /// many of each group as its density there calls for (most, a fraction more at random), each at a random place in it, a species
     /// picked by its share of its group, kept off the track. Trees and grass as the Tree and Grass density settings' shares of them
     /// (treeShare, grassShare): fewer, a steady few of those there'd be at all of them left out (the same ones each time, so the rest
     /// stand where they did); more, those and a further share grown from a second seed.
-    private static (PlantInstance[] Instances, int[] First, int[] Count, float Low, float High) Grow(CellKey key, TerrainSource.TileData data, TileEdits? edits, Tile route,
-        int quads, float[] heights, bool[] present, float treeShare, float grassShare)
+    private static (PlantInstance[] Instances, int[] Count) Grow(CellKey key, TerrainSource.TileData data, TileEdits? edits, Tile route,
+        int quads, bool[] present, float treeShare, float grassShare)
     {
         var ground = new Ground(data, edits, quads);
         var (tileX, tileZ) = (key.Tile.I * Tiles.Size, -(key.Tile.J + 1) * Tiles.Size);
@@ -763,7 +1124,6 @@ public sealed class Vegetation : IDisposable
         var bySpecies = new List<PlantInstance>[All.Length];
         for (var s = 0; s < All.Length; s++)
             bySpecies[s] = [];
-        var (low, high) = (float.MaxValue, float.MinValue);
         const int Cover = 8;
         var cells = key.Size / Cover;
         for (var cz = 0; cz < cells; cz++)
@@ -819,24 +1179,95 @@ public sealed class Vegetation : IDisposable
                         bySpecies[s].Add(new PlantInstance
                         {
                             Place = new float4((float)(tileX + px), y, (float)(tileZ + pz), size),
-                            Look = new float4(tint, random),
+                            Look = new float4(tint, Coded(s, 0, random)),
                         });
-                        low = MathF.Min(low, y);
-                        high = MathF.Max(high, y + heights[s] * size);
                     }
                 }
             }
 
-        var first = new int[All.Length];
+        return Gathered(bySpecies);
+    }
+
+    /// A cell's instances, a species' together, and how many of each.
+    private static (PlantInstance[] Instances, int[] Count) Gathered(List<PlantInstance>[] bySpecies)
+    {
         var counts = new int[All.Length];
         var instances = new List<PlantInstance>();
         for (var s = 0; s < All.Length; s++)
         {
-            (first[s], counts[s]) = (instances.Count, bySpecies[s].Count);
+            counts[s] = bySpecies[s].Count;
             instances.AddRange(bySpecies[s]);
         }
 
-        return ([.. instances], first, counts, low <= high ? low : 0f, low <= high ? high : 0f);
+        return ([.. instances], counts);
+    }
+
+    /// An instance's species, ring and random number in one (its Look.w): the whole part species + 32 * ring, the fraction its random
+    /// number (vegetation_cull.comp, plant.vert and impostor.vert take them apart; kept short of 1, so it never rounds up into the next).
+    private static float Coded(int species, int ring, float random) => species + 32 * ring + MathF.Min(random, 0.9999f);
+
+    /// A further ring's cell's trees (no bushes: they're not seen so far), and how many of each species: FarStep at a time, as many as
+    /// the thickest of its 8 m cover cells calls for (its trees' clustering at its thickest, the ring's Share of them, the Tree density
+    /// setting's share), each at a random place in it kept as the trees there call for against that; a species picked, kept off the
+    /// track, as a first ring's. Their random numbers within the ring's share, so plant_common.glsl's thinning keeps them as it keeps a
+    /// first ring's.
+    private static (PlantInstance[] Instances, int[] Count) GrowFar(CellKey key, TerrainSource.TileData data, TileEdits? edits, Tile route, int quads, bool[] present,
+        float treeShare)
+    {
+        var ground = new Ground(data, edits, quads);
+        var (tileX, tileZ) = (key.Tile.I * Tiles.Size, -(key.Tile.J + 1) * Tiles.Size);
+        var (sx0, sz0) = ((int)(key.X0 - tileX), (int)(key.Z0 - tileZ));
+        var (rx0, rz0) = ((long)route.I * quads + sx0, -(long)(route.J + 1) * quads + sz0);
+        var bySpecies = new List<PlantInstance>[All.Length];
+        for (var s = 0; s < All.Length; s++)
+            bySpecies[s] = [];
+        var ringShare = Rings[key.Ring].Share;
+        const int Cover = 8;
+        const float Thickest = 1.65f; // (Clustered's most)
+        var steps = key.Size / FarStep;
+        for (var cz = 0; cz < steps; cz++)
+            for (var cx = 0; cx < steps; cx++)
+            {
+                var (sx, sz) = (sx0 + cx * FarStep, sz0 + cz * FarStep);
+                var (rx, rz) = (rx0 + cx * FarStep, rz0 + cz * FarStep);
+                var most = 0f;
+                for (var z = 0; z < FarStep; z += Cover)
+                    for (var x = 0; x < FarStep; x += Cover)
+                        most = MathF.Max(most, ground.Growth(sx + x, sz + z).Tree);
+                if (most <= 0f)
+                    continue;
+                var rng = new Random32(Hash(rx, rz, 30 + key.Ring));
+                var expected = most * Thickest * FarStep * FarStep * ringShare * treeShare;
+                var count = (int)expected + (rng.Next() < expected - (int)expected ? 1 : 0);
+                for (var n = 0; n < count; n++)
+                {
+                    var (px, pz) = (sx + rng.Next() * FarStep, sz + rng.Next() * FarStep);
+                    var keep = rng.Next();
+                    // (Its own 8 m cover cell, and where that is on the route.)
+                    var (ox, oz) = ((int)px / Cover * Cover, (int)pz / Cover * Cover);
+                    var (orx, orz) = (rx0 + (ox - sx0), rz0 + (oz - sz0));
+                    if (keep * most * Thickest >= ground.Growth(ox, oz).Tree * Clustered(orx, orz, 21))
+                        continue;
+                    var conifers = ground.PaintedConifers(ox, oz, out var painted) ? painted ? 1f : 0f : ConiferShare(orx, orz);
+                    var s = Pick(Group.Tree, rng.Next() < conifers, rng.Next(), present, px + tileX, pz + tileZ);
+                    var size = 0.8f + 0.35f * rng.Next();
+                    if (s < 0 || !ground.Clear(px, pz, Group.Tree))
+                        continue;
+                    var y = ground.Height(px, pz) - 0.15f;
+                    var random = rng.Next() * ringShare;
+                    var brightness = 0.85f + 0.25f * rng.Next();
+                    var warmth = rng.Next() * 2f - 1f;
+                    var tint = All[s].Ksa ? ground.Albedo(px, pz) * brightness : new float3(brightness);
+                    tint = new float3(tint.X * (1f + warmth * 0.05f), tint.Y, tint.Z * (1f - warmth * 0.08f));
+                    bySpecies[s].Add(new PlantInstance
+                    {
+                        Place = new float4((float)(tileX + px), y, (float)(tileZ + pz), size),
+                        Look = new float4(tint, Coded(s, key.Ring, random)),
+                    });
+                }
+            }
+
+        return Gathered(bySpecies);
     }
 
     /// A species of a group (a conifer, or not, where the group has both), picked by their shares; -1 if none's loaded. Bushes and
@@ -1084,21 +1515,29 @@ public sealed class Vegetation : IDisposable
     public void Dispose()
     {
         foreach (var cell in _cells.Values)
-        {
             cell.Dropped = true;
-            if (cell.Drawn is { } drawn)
-                Release(drawn);
-            if (cell.Next is { } next)
-                Release(next);
-        }
-
         _cells.Clear();
-        if (!_gathered.IsNull())
+        foreach (var (staging, _, _) in _uploads)
+            staging.Dispose();
+        _uploads.Clear();
+        _zeroed.Clear();
+        _places.Clear();
+        var (pool, culled, draws, info, descriptors, cull, layout, setLayout) = (_pool, _culled, _draws, _frameInfo, _cullPool, _cull, _cullLayout, _cullSetLayout);
+        Gpu.Defer(() =>
         {
-            var gathered = _gathered;
-            Gpu.Defer(() => gathered.Dispose());
-        }
-
+            foreach (var buffer in new[] { pool, culled, draws, info })
+                if (!buffer.IsNull())
+                    buffer.Dispose();
+            if (!descriptors.IsNull())
+                Gpu.Device.DestroyDescriptorPool(descriptors, Gpu.Device.VkAllocator);
+            if (!cull.IsNull())
+                Gpu.Device.DestroyPipeline(cull, Gpu.Device.VkAllocator);
+            if (!layout.IsNull())
+                Gpu.Device.DestroyPipelineLayout(layout, Gpu.Device.VkAllocator);
+            if (!setLayout.IsNull())
+                Gpu.Device.DestroyDescriptorSetLayout(setLayout, Gpu.Device.VkAllocator);
+        });
+        (_pool, _culled, _draws, _frameInfo) = (default, default, default, default);
         Unload();
     }
 }

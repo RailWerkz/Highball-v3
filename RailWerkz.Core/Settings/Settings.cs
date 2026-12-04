@@ -139,6 +139,9 @@ public sealed class Settings
     /// How many trees grow: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Tree density setting: a quarter, half, three quarters, all
     /// and a quarter more again of what the land calls for).
     public int TreeDensity { get; set; } = 3;
+    /// How far off trees are drawn: 0 Low, 1 Medium, 2 High, 3 Ultra (the Tree distance setting: 2, 4, 6 and 8 km, never past the view
+    /// distance; past them the far woods carry on as a canopy over the ground, out to the horizon).
+    public int TreeDistance { get; set; } = 0;
     /// How thick the grass grows: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Grass density setting: as it always grew, then a
     /// quarter more each step, to twice as thick).
     public int GrassDensity { get; set; } = 0;

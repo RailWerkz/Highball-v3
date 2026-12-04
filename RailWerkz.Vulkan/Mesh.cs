@@ -109,6 +109,16 @@ public sealed class Mesh : IDisposable
             cmd.Draw(VertexCount, count, 0, 0);
     }
 
+    /// Drawn as an indexed indirect command in a buffer says (at commandOffset bytes; its instance count written on the GPU), its
+    /// instances' attributes (binding 1) read from a buffer starting at offset bytes.
+    public void DrawIndirect(CommandBuffer cmd, BufferEx instances, long offset, BufferEx commands, long commandOffset)
+    {
+        Bind(cmd);
+        cmd.BindVertexBuffer(1, instances.VkBuffer, ByteSize.Of(offset));
+        DrawCounts.Add(IndexCount, 0);
+        cmd.DrawIndexedIndirect(commands.VkBuffer, new ByteSize64((ulong)commandOffset), 1, new ByteSize32(20u));
+    }
+
     public void DrawWith(CommandBuffer cmd, BufferEx indices, int count)
     {
         cmd.BindVertexBuffer(0, _vertices.VkBuffer, ByteSize.Zero);

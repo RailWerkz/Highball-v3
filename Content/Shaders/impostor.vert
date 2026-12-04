@@ -16,7 +16,7 @@ layout(location = 5) flat out vec2 vFade;
 
 void main()
 {
-    float random = inLook.w;
+    float random = fract(inLook.w); // (its whole part its species and ring: Vegetation)
     vec3 standing = standingAt(inPlace.xyz);
     float away = length(standing);
     float size = thinned(inPlace.w, away, random);

@@ -1,0 +1,143 @@
+#version 450
+
+// Which plants are drawn this frame, and by which of their levels (Vegetation.cs): every plant grown round the camera stands in one
+// pool, and each is looked at here once a frame. Out of reach, thinned away, a far tree under a pixel and a half, or out of view (and
+// not near enough to cast a shadow into it): left out. Otherwise copied into the place of each of its levels whose distances it's
+// within (as plant_common.glsl takes them, a little wider), and that level's indirect draw counted one more. A second pass (mode 1)
+// keeps each count within its level's place.
+
+layout(local_size_x = 256) in;
+
+struct Instance
+{
+    vec4 place; // xyz: where (metres from the origin tile); w: its size (0: a free place in the pool)
+    vec4 look;  // rgb: its tint; w: its species and ring (the whole part: species + 32 * ring) and its random number (the fraction)
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer Pool { Instance pool[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Culled { Instance culled[]; };
+
+struct Draw
+{
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int vertexOffset;
+    uint firstInstance;
+};
+
+layout(std430, set = 0, binding = 2) buffer Draws { Draw draws[]; };
+
+struct Level
+{
+    vec4 band;   // x, y: the distances it can be drawn between (metres, its stretches and stagger included)
+    uvec4 place; // x: its first place in Culled; y: how many places it has
+};
+
+layout(std430, set = 0, binding = 3) readonly buffer Frame
+{
+    vec4 camera;    // xyz: the camera as a float; w: unused
+    vec4 cameraLow; // xyz: what that's short of the real one; w: how far trees reach
+    vec4 forward;   // w: the view's tangent across
+    vec4 right;     // w: its tangent up
+    vec4 up;        // w: how far a sphere's radius reaches across a side
+    vec4 measures;  // x: the same up; y: how near plants are kept out of view too; z: pixels a metre is at a metre off; w: ThinFrom
+    vec4 rings[8];  // a tree ring's: x, y: from and to (metres); z, w: the stretches it hands over across at each
+    vec4 species[32];        // x: its height (at a size of 1); y: its group (0 grass, 1 bush, 2 tree); z: its reach (grass, bush)
+    uvec4 speciesLevels[32]; // x: its first level; y: how many
+    uvec4 counts;            // x: how many places of the pool to look at; y: how many levels
+    Level levels[];
+} f;
+
+layout(push_constant) uniform Push
+{
+    uint mode;
+} pc;
+
+// Two steady random numbers of a place.
+vec2 hashOf(vec2 p)
+{
+    uvec2 u = floatBitsToUint(p);
+    uint h = u.x * 0x8da6b343u ^ u.y * 0xd8163841u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return vec2(float(h & 0xFFFFu), float(h >> 16)) / 65536.0;
+}
+
+bool sees(vec3 centre, float radius)
+{
+    float along = dot(centre, f.forward.xyz);
+    return along >= -radius
+        && abs(dot(centre, f.right.xyz)) <= along * f.forward.w + radius * f.up.w
+        && abs(dot(centre, f.up.xyz)) <= along * f.right.w + radius * f.measures.x;
+}
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (pc.mode == 1u)
+    {
+        if (i < f.counts.y)
+            draws[i].instanceCount = min(draws[i].instanceCount, f.levels[i].place.y);
+        return;
+    }
+
+    if (i >= f.counts.x)
+        return;
+    Instance p = pool[i];
+    if (p.place.w <= 0.0)
+        return;
+    float code = floor(p.look.w);
+    float random = p.look.w - code;
+    uint s = uint(code) & 31u;
+    uint ring = uint(code) >> 5;
+    vec4 sp = f.species[s];
+    vec3 at = (p.place.xyz - f.camera.xyz) - f.cameraLow.xyz;
+    float away = length(at);
+    float size = p.place.w;
+
+    if (sp.y < 1.5)
+    {
+        // (Grass and bushes: gone by their reach, plant_common.glsl's thinned.)
+        if (away >= sp.z)
+            return;
+    }
+    else
+    {
+        // (A tree: within its ring, handing over to the next across the stretch between them, each tree by a steady number of its
+        // own; kept as plant_common.glsl's thinned keeps it; and not under a pixel and a half, the far woods carrying on for it.)
+        vec2 h = hashOf(p.place.xz);
+        vec4 r = f.rings[ring];
+        if (r.x > 0.0 && h.x >= (away - (r.x - r.z)) / (2.0 * r.z))
+            return;
+        if (r.y < 1e8 && h.x < (away - (r.y - r.w)) / (2.0 * r.w))
+            return;
+        float share = min(1.0, f.measures.w / max(away, 1.0));
+        float kept = share * (1.0 - smoothstep(0.8, 1.0, away / f.cameraLow.w));
+        if (random >= kept + 0.04)
+            return;
+        size *= pow(share, -0.25);
+        if (sp.x * size * f.measures.z / max(away, 1.0) < mix(1.0, 1.5, h.y))
+            return;
+    }
+
+    // (Out of view, unless it's near enough to cast a shadow into it.)
+    float tall = sp.x * size;
+    if (away > f.measures.y && !sees(at + vec3(0.0, 0.5 * tall, 0.0), tall))
+        return;
+
+    uint first = f.speciesLevels[s].x;
+    uint last = first + f.speciesLevels[s].y;
+    for (uint k = first; k < last; k++)
+    {
+        vec4 band = f.levels[k].band;
+        if (away < band.x || away > band.y)
+            continue;
+        uint slot = atomicAdd(draws[k].instanceCount, 1u);
+        if (slot < f.levels[k].place.y)
+            culled[f.levels[k].place.x + slot] = p;
+    }
+}

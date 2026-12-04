@@ -157,6 +157,9 @@ public sealed class WorldRenderer : IDisposable
     public bool WireTrack { get; set; }
     private VkPipeline _sky;
     private VkPipeline _terrain;
+    /// The far woods (canopy.vert, canopy.frag): the ground's patches again, raised where it's woods, past where the trees are drawn.
+    private VkPipeline _canopy;
+    private int _canopyFrame;
     private VkSampleCountFlags _pipelineSamples;
 
     /// Unit vector towards the sun.
@@ -204,6 +207,8 @@ public sealed class WorldRenderer : IDisposable
         using var sky = Shader.Load("sky.frag");
         using var terrainVert = Shader.Load("terrain.vert");
         using var terrainFrag = Shader.Load("terrain.frag");
+        using var canopyVert = Shader.Load("canopy.vert");
+        using var canopyFrag = Shader.Load("canopy.frag");
         using var guideVert = Shader.Load("guide.vert");
         using var guideFrag = Shader.Load("guide.frag");
         using var trackVert = Shader.Load("track.vert");
@@ -218,6 +223,10 @@ public sealed class WorldRenderer : IDisposable
         _terrain = Pipelines.Create(new PipelineDesc
         {
             Vertex = terrainVert, Fragment = terrainFrag, Layout = _terrainLayout, Attributes = TerrainVertex.Layout, Stride = Marshal.SizeOf<TerrainVertex>(),
+        });
+        _canopy = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = canopyVert, Fragment = canopyFrag, Layout = _terrainLayout, Attributes = TerrainVertex.Layout, Stride = Marshal.SizeOf<TerrainVertex>(),
         });
         // Painted over the ground, seen from either side, hiding nothing drawn after.
         _guide = Pipelines.Create(new PipelineDesc
@@ -335,6 +344,7 @@ public sealed class WorldRenderer : IDisposable
     {
         Pipelines.Destroy(_sky, default);
         Pipelines.Destroy(_terrain, default);
+        Pipelines.Destroy(_canopy, default);
         Pipelines.Destroy(_guide, default);
         Pipelines.Destroy(_track, default);
         Pipelines.Destroy(_terrainWire, default);
@@ -412,8 +422,8 @@ public sealed class WorldRenderer : IDisposable
         _shadows.UseHorizon(_horizon);
         // (The plants round the camera kept, and those in view (and near) gathered for drawing and for the shadows: copies, so before
         // anything's drawn.)
-        var span = GpuTimers.Begin(cmd, "Vegetation gathering");
-        _vegetation.Update(cmd, terrain.Source, camera, aspect);
+        var span = GpuTimers.Begin(cmd, "Vegetation culling");
+        _vegetation.Update(cmd, terrain.Source, camera, aspect, size.Y);
         GpuTimers.End(cmd, span);
 
         var (draws, triangles) = (DrawCounts.Draws, DrawCounts.Triangles);
@@ -599,6 +609,27 @@ public sealed class WorldRenderer : IDisposable
                 Sky.Bind(cmd, layout);
                 _shadows.Bind(cmd, layout);
                 _lights.Bind(cmd, layout, 3);
+            });
+            GpuTimers.End(cmd, span);
+
+            // (The far woods, from where they begin to the horizon: the ground's patches again, its sets still bound but for the
+            // pipeline's, where they begin in the camera's spare w and a number for each frame in the sun's.)
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _canopy);
+            Sky.Bind(cmd, _terrainLayout);
+            _shadows.Bind(cmd, _terrainLayout);
+            ground.Bind(cmd, _terrainLayout);
+            _cover.Bind(cmd, _terrainLayout);
+            _lights.Bind(cmd, _terrainLayout, 4);
+            span = GpuTimers.Begin(cmd, "Far woods");
+            var woods = push with
+            {
+                Camera = new float4(camPos.X, camPos.Y, camPos.Z, Vegetation.WoodsFrom),
+                Sun = new float4(sun.X, sun.Y, sun.Z, ++_canopyFrame % 4096 * 0.618034f % 1f),
+            };
+            terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, Vegetation.WoodsFrom, offset =>
+            {
+                woods.Offset = new float4(offset, 0f);
+                cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, woods);
             });
             GpuTimers.End(cmd, span);
 

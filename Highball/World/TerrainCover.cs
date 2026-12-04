@@ -64,7 +64,7 @@ public sealed unsafe class TerrainCover : IDisposable
                 return _setLayout;
             var bindings = stackalloc VkDescriptorSetLayoutBinding[3];
             for (var i = 0; i < 3; i++)
-                bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.StorageBuffer, DescriptorCount = 1, StageFlags = VkShaderStageFlags.FragmentBit };
+                bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.StorageBuffer, DescriptorCount = 1, StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit };
             var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 3, Bindings = bindings };
             _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
             return _setLayout;

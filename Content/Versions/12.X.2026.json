@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.454",
+        "build": "v3.1.455",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -368,6 +368,20 @@
                     "Vehicles remember the Vehicle.xml they were read from",
                     "F7 sound tuning opens in every mode, hosting and joined too",
                     "Load-in camera animation removed from games and the editor; loading music stops as the loading screen fades"
+                ]
+            },
+            {
+                "build": "v3.1.455",
+                "patch": "455",
+                "date": "2026-12-04",
+                "author": "Wizxrd",
+                "changes": [
+                    "Tree distance setting: Low 2 km, Medium 4 km, High 8 km, Ultra matches the view distance",
+                    "Trees grown in rings of bigger cells further out (128 m to 2 km), each grown pre-thinned to what can show",
+                    "One GPU pool for every plant, culled on the GPU each frame (reach, thinning, sub-pixel, view) with indirect draws per level",
+                    "Cells that leave reach are dropped, even before a worker grows them",
+                    "Far trees under about 1.5 px give way to the far woods",
+                    "Far woods canopy drawn over the terrain under the far trees, from 3 km on High and Ultra"
                 ]
             }
         ]

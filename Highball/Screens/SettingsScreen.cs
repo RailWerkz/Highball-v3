@@ -160,6 +160,12 @@ public sealed class SettingsScreen : MenuScreen
         });
         graphics.Add(new MenuItem
         {
+            Label = "Tree distance",
+            Value = () => $"{DistanceLevels[Math.Clamp(s.TreeDistance, 0, DistanceLevels.Length - 1)]} · {Distance(s, MathF.Min(World.Vegetation.TreeDistanceOf(s.TreeDistance), s.ViewDistance))}",
+            OnChange = d => s.TreeDistance = Math.Clamp(s.TreeDistance + d, 0, DistanceLevels.Length - 1),
+        });
+        graphics.Add(new MenuItem
+        {
             Label = "Grass density",
             Value = () => DensityLevels[Math.Clamp(s.GrassDensity, 0, DensityLevels.Length - 1)],
             OnChange = d => s.GrassDensity = Math.Clamp(s.GrassDensity + d, 0, DensityLevels.Length - 1),
@@ -344,6 +350,7 @@ public sealed class SettingsScreen : MenuScreen
     private static readonly string[] CloudLevels = ["LOW", "MEDIUM", "HIGH", "ULTRA"];
     private static readonly string[] OcclusionLevels = ["OFF", "LOW", "MEDIUM", "HIGH", "ULTRA"];
     private static readonly string[] DensityLevels = ["LOW", "MEDIUM", "HIGH", "ULTRA", "INSANE"];
+    private static readonly string[] DistanceLevels = ["LOW", "MEDIUM", "HIGH", "ULTRA"];
     private static int SolarIndex(int size) => Array.IndexOf(SolarSizes, size) is var i and >= 0 ? i : 0;
 
     protected override string? Primary => "Apply";
