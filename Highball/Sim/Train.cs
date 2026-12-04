@@ -76,6 +76,9 @@ public sealed class TrainCar(VehicleDef def)
 
     public double HandbrakeTaken { get; internal set; }
 
+    /// Its wheels' temperature (°C): heated by its brake shoes, cooled by the air, more the faster it goes (Train.Step).
+    public double WheelTemperature { get; internal set; } = Train.Ambient;
+
     /// How much of its power its traction's built up to (-1 to 1, + pulling towards the train's front: its load control takes it off
     /// through nought before it builds the other way), and its dynamic brake's (0 to 1).
     public double Load { get; internal set; }
@@ -128,9 +131,10 @@ public sealed record TrainState(TrackPath Path, double Odometer, TrainControls C
 
 /// What a host's snapshot tells of a train's cars now and then (Protocol.DetailEvery): each car's handbrake, how full it is, its engine's
 /// loads (traction, signed, and dynamic), its air brake and how far its handbrake's taken up, and its engine's systems (none for a car);
-/// its distributed power; whether its power's cut off and how long the EOT's heard an emergency.
+/// its distributed power; whether its power's cut off and how long the EOT's heard an emergency; each car's wheels' temperature.
 public sealed record TrainDetail(bool[] Handbrakes, double[] Lading,
-    (double Load, double DynamicLoad, AirState Air, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp, bool PowerCutOff, double Eot);
+    (double Load, double DynamicLoad, AirState Air, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp, bool PowerCutOff, double Eot,
+    double[] Wheels);
 
 /// How a headlight's switched.
 public enum Headlight { Off, Dim, Bright }
@@ -287,12 +291,24 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// How much a car's snubbers damp its bounce on its springs (a share of what would stop it dead).
     private const double SpringDamping = 0.12;
 
-    // --- The brakes. ---
+    // --- The brakes: shoes on the wheels' treads. ---
 
-    /// What a car's brakes hold back with at a full service's cylinder pressure (ServiceCylinder, psi), as a share of its empty weight
-    /// (its brake shoes' force on the wheels times their grip on them; one with an empty/load valve, braked for loaded, that much more),
-    /// and its handbrake's as a share of that.
-    private const double ServiceCylinder = 64.0, BrakeShare = 0.075, HandbrakeShare = 0.6, HandbrakeSeconds = 4.0;
+    /// The cylinder pressure a car's braking ratio is given at (psi: AAR's, for composition shoes), its handbrake's ratio (AAR's least,
+    /// of its loaded weight), and how long its handbrake takes to wind on (seconds).
+    private const double RatioPressure = 50.0, HandbrakeRatio = 0.11, HandbrakeSeconds = 4.0;
+
+    /// The air round the train (°C); how much of a wheel takes the heat (kg: its rim and plate), steel's heat (J/kg·K), a wheel's
+    /// surface in the air (m²), and how well the air cools it standing and for each metre a second it goes (W/m²·K).
+    public const double Ambient = 15.0;
+    private const double WheelMass = 250.0, SteelHeat = 460.0, WheelSurface = 0.6, StillCooling = 15.0, MovingCooling = 6.0;
+
+    /// The wheel temperature its shoes start to fade at, and where they've faded to their least, and that least (a share of their grip).
+    public const double FadeFrom = 315.0;
+    private const double FadedAt = 540.0, LeastFade = 0.35;
+
+    /// Each car's brakes against its kind's (a few percent either way, the odd one weak), drawn from the train's id and its place in
+    /// it, so every player's copy has the same.
+    private readonly double[] _strength = Strengths(id, cars.Count);
 
     // --- Traction. ---
 
@@ -393,11 +409,19 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 car.Sag += car.SagRate * h;
             }
 
-            // (Its brakes: its cylinder's pressure (AirBrake), and its handbrake as it's wound on.)
+            // (Its brakes: its shoes pressed on its wheels by its cylinder (AirBrake; its braking ratio of its loaded weight at
+            // RatioPressure) and its handbrake as it's wound on; what that holds it back with, their grip on the wheels, falls with speed
+            // (cast iron much more than composition) and as its wheels get hot (fade). What it holds back with as it rolls heats its
+            // wheels; the air cools them.)
             var wound = car.Handbrake ? 1.0 : 0.0;
             car.HandbrakeTaken += Math.Clamp(wound - car.HandbrakeTaken, -h / HandbrakeSeconds, h / HandbrakeSeconds);
-            var fullBrake = BrakeShare * def.MassEmpty * Gravity / def.EmptyLoad;
-            holding += fullBrake * (car.Cylinder / ServiceCylinder + car.HandbrakeTaken * HandbrakeShare);
+            var rated = (def.Loads ? def.MassLoaded : def.MassEmpty) * Gravity;
+            var shoes = (def.BrakeRatio * car.Cylinder / RatioPressure + HandbrakeRatio * car.HandbrakeTaken) * rated * _strength[i];
+            var shoeBraking = shoes * ShoeGrip(def.Shoes, Math.Abs(v), car.WheelTemperature);
+            holding += shoeBraking;
+            var wheels = Math.Max(def.Axles, 1) * 2;
+            var cooling = (StillCooling + MovingCooling * Math.Abs(v)) * WheelSurface * wheels * (car.WheelTemperature - Ambient);
+            car.WheelTemperature += (shoeBraking * Math.Abs(v) - cooling) * h / (wheels * WheelMass * SteelHeat);
 
             // (Gravity on its grade, and how sharply the track curves under it.)
             var (leg, along) = Path.At(centre);
@@ -533,6 +557,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 
             Dp.Take(detail.Dp);
             (Air.PowerCutOff, Air.Eot) = (detail.PowerCutOff, detail.Eot);
+            for (var i = 0; i < Cars.Count && i < detail.Wheels.Length; i++)
+                Cars[i].WheelTemperature = detail.Wheels[i];
         }
 
         for (var s = 0; s < Math.Clamp(steps, 0, MostAhead); s++)
@@ -585,6 +611,33 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         var holding = Math.Clamp(1.0 + rate * way / LetGo, 0.0, 1.0);
         var force = way * spring * (Unloading + (1.0 - Unloading) * holding) + (solid ? SolidDamping : Damping) * rate;
         return way > 0 ? Math.Max(force, 0.0) : Math.Min(force, 0.0);
+    }
+
+    /// A brake shoe's grip on a wheel's tread at a speed (metres a second) and the wheel's temperature (°C): composition shoes' fairly
+    /// even with speed, cast iron's high standing and falling away fast (Karwatzki's form); either faded as the wheel gets hot.
+    private static double ShoeGrip(BrakeShoes shoes, double speed, double temperature)
+    {
+        var kmh = speed * 3.6;
+        var grip = shoes == BrakeShoes.CastIron ? 0.45 * (kmh + 100.0) / (5.0 * kmh + 100.0) : 0.30 * (1.0 + 0.25 / (1.0 + kmh / 16.0));
+        var fade = temperature <= FadeFrom ? 1.0 : Math.Max(LeastFade, 1.0 - (temperature - FadeFrom) / (FadedAt - FadeFrom) * (1.0 - LeastFade));
+        return grip * fade;
+    }
+
+    /// Each car's brakes against its kind's: most within a few percent (0.95 to 1.01), about one in thirty weak (0.75 to 0.85).
+    private static double[] Strengths(int id, int count)
+    {
+        var strengths = new double[count];
+        for (var k = 0; k < count; k++)
+        {
+            var x = (ulong)(uint)id * 0x9E3779B97F4A7C15UL + (ulong)k * 0xBF58476D1CE4E5B9UL + 0x94D049BB133111EBUL;
+            x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9UL;
+            x = (x ^ (x >> 27)) * 0x94D049BB133111EBUL;
+            x ^= x >> 31;
+            var r = (x >> 11) * (1.0 / (1UL << 53));
+            strengths[k] = r < 1.0 / 30.0 ? 0.75 + r * 30.0 * 0.1 : 0.95 + (r - 1.0 / 30.0) / (1.0 - 1.0 / 30.0) * 0.06;
+        }
+
+        return strengths;
     }
 
     /// The share of an engine's power it's turning out at a governor setting (0 idle to 1 notch 8): its notches' shares, between them.

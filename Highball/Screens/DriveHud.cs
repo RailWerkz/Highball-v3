@@ -203,18 +203,21 @@ public sealed class DriveHud
     }
 
     /// The air flowing into the brake pipe at the lead's brake valve (its flow meter: cubic feet a minute), the hardest any coupling's
-    /// working (draft or buff), and the one thing most worth noticing; each a row like the others' labels, its figure on the right.
+    /// working (draft or buff), the hottest wheels in the train, and the one thing most worth noticing; each a row like the others'
+    /// labels, its figure on the right.
     private static void ReadingColumn(Train train, TrainControls c, float width)
     {
         var inv = CultureInfo.InvariantCulture;
         var hardest = train.CouplerForce.Length == 0 ? 0.0 : train.CouplerForce.MaxBy(Math.Abs);
         LabelRow("Air flow", string.Create(inv, $"{train.Air.Flow:0} cfm"), width);
         LabelRow("Coupler", Math.Abs(hardest) < 500.0 ? Force(0.0) : $"{Force(Math.Abs(hardest))} {(hardest > 0.0 ? "draft" : "buff")}", width);
+        LabelRow("Wheels", Units.Temperature(train.Cars.Max(car => car.WheelTemperature)), width);
         LabelRow("", Warning(train, c) ?? "", width, Stop);
     }
 
     /// The one thing most worth the driver's notice, if there's anything: the train in emergency (or its power still cut off after one),
-    /// the lead's main reservoir low, its wheels spinning, no engine making power, or sanding with no sand left.
+    /// its wheels near fading their brakes (or faded), the lead's main reservoir low, its wheels spinning, no engine making power, or
+    /// sanding with no sand left.
     private static string? Warning(Train train, TrainControls c)
     {
         var engines = train.Cars.Select(car => car.Systems).OfType<LocoSystems>().ToList();
@@ -222,6 +225,11 @@ public sealed class DriveHud
             return "In emergency";
         if (train.Air.PowerCutOff)
             return "Power cut off";
+        var hottest = train.Cars.Max(car => car.WheelTemperature);
+        if (hottest >= Train.FadeFrom)
+            return "Brakes fading";
+        if (hottest >= Train.FadeFrom - HotWarning)
+            return "Wheels hot";
         if (train.LeadUnit >= 0 && train.Cars[train.LeadUnit].MainReservoir < LowMain)
             return "Main reservoir low";
         if (engines.Any(e => e.WheelSlip > 0.05))
@@ -235,6 +243,9 @@ public sealed class DriveHud
 
     /// Below this the lead's main reservoir's low (psi: well under its compressor's cut-in).
     private const double LowMain = 100.0;
+
+    /// How far short of fading its wheels are hot enough to warn of (°C).
+    private const double HotWarning = 40.0;
 
     /// A force as the units set show it: thousands of pounds (klbs, as railroaders write it), or kilonewtons.
     private static string Force(double newtons) => Units.Imperial

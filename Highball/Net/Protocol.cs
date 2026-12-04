@@ -22,7 +22,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 14;
+    public const int Version = 15;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -185,7 +185,7 @@ public static class Protocol
                 var a = car.SaveAir();
                 w.U8((byte)((car.Handbrake ? 1 : 0) | (car.Systems is not null ? 2 : 0))).U8(Share(car.HandbrakeTaken)).U8(Share(car.Lading))
                     .U8(Psi(a.BrakePipe)).U8(Psi(a.Auxiliary)).U8(Psi(a.Emergency)).U8(Psi(a.Cylinder)).U8((byte)((byte)a.Valve | (byte)a.Retainer << 2))
-                    .U8(Quarters(a.VentLeft));
+                    .U8(Quarters(a.VentLeft)).U8(Heat(car.WheelTemperature));
                 if (car.Systems?.Save() is { } s)
                     w.U8((byte)Math.Round(Math.Clamp(car.Load, -1.0, 1.0) * 127.0 + 128.0)).U8(Share(car.DynamicLoad))
                         .U8((byte)((s.Battery ? 1 : 0) | (s.Control ? 2 : 0) | (s.FuelPump ? 4 : 0) | (s.Lights ? 8 : 0) | (s.OnLine ? 16 : 0) | (s.Sanding ? 32 : 0)
@@ -232,6 +232,11 @@ public static class Protocol
     private static byte Psi(double psi) => (byte)Math.Round(Math.Clamp(psi, 0.0, 127.5) * 2.0);
 
     private static double Psi(byte b) => b / 2.0;
+
+    /// A temperature (°C) in a byte, to four degrees (up to about 1000), and back.
+    private static byte Heat(double celsius) => (byte)Math.Round(Math.Clamp(celsius, 0.0, 1020.0) / 4.0);
+
+    private static double Heat(byte b) => b * 4.0;
 
     /// A main reservoir's pressure (psi) in a byte, to a pound, and back.
     private static byte Pounds(double psi) => (byte)Math.Round(Math.Clamp(psi, 0.0, 255.0));
@@ -381,6 +386,7 @@ public static class Protocol
     {
         var (handbrakes, lading) = (new bool[carCount], new double[carCount]);
         var cars = new (double, double, AirState, double)[carCount];
+        var wheels = new double[carCount];
         var locos = new LocoState?[carCount];
         for (var c = 0; c < carCount; c++)
         {
@@ -388,6 +394,7 @@ public static class Protocol
             var taken = Share(r.U8());
             (handbrakes[c], lading[c]) = ((flags & 1) != 0, Share(r.U8()));
             var (pipe, auxiliary, emergency, cylinder, valves, vent) = (Psi(r.U8()), Psi(r.U8()), Psi(r.U8()), Psi(r.U8()), r.U8(), Quarters(r.U8()));
+            wheels[c] = Heat(r.U8());
             var (valve, retainer) = ((BrakeValve)(valves & 3), (Retainer)Math.Min((valves >> 2) & 3, (int)Retainer.HighPressure));
             var air = new AirState(pipe, auxiliary, emergency, cylinder, valve, retainer, vent, 0.0, 0.0, AirBrake.MainCharged, AirBrake.Charged, false);
             var (load, dynamic) = (0.0, 0.0);
@@ -404,7 +411,7 @@ public static class Protocol
 
         var dp = ReadDp(ref r);
         var (cutOff, eot) = (r.Bool(), Quarters(r.U8()));
-        return new TrainDetail(handbrakes, lading, cars, locos, dp, cutOff, eot);
+        return new TrainDetail(handbrakes, lading, cars, locos, dp, cutOff, eot, wheels);
     }
 
     private static Headlight Lit(byte b) => Enum.IsDefined((Headlight)b) ? (Headlight)b : Headlight.Off;

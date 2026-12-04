@@ -9,6 +9,9 @@ namespace Highball.Sim;
 /// What a vehicle is: a locomotive (it pulls) or any of the cars it pulls (their kind as their file names it).
 public enum VehicleKind { Locomotive, Car }
 
+/// What its brake shoes are: composition (today's) or cast iron (older equipment's).
+public enum BrakeShoes { Composition, CastIron }
+
 /// One of a vehicle's paint schemes: its id and name, its model (a .glb's full path), the road number it's given at first (an engine's;
 /// none, empty), and the road numbers it may carry, First to Last (its railroad's for the class; none given, any).
 public sealed record Livery(string Id, string Name, string Model, string Number, int First = 0, int Last = int.MaxValue)
@@ -37,6 +40,11 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     /// Its empty/load valve's proportion (a car built with one: empty, it brakes at about this share of its cylinder pressure loaded;
     /// 1, none).
     public double EmptyLoad { get; init; } = 1.0;
+
+    /// Its braking ratio (its shoes' force at 50 psi in its cylinders as a share of its loaded weight), and what its shoes are. Its file's
+    /// Brake Ratio and Shoes; else a locomotive's 0.30, a passenger car's 0.20, a freight car's 0.10 (cast iron's twice that).
+    public double BrakeRatio { get; init; } = 0.10;
+    public BrakeShoes Shoes { get; init; }
 
     /// How far its truck pins are from its middle, along it (its front's +, its rear's -): its centres either side of the middle of its
     /// pulling faces, as its overhangs put them.
@@ -141,6 +149,9 @@ public static class VehicleLibrary
                     ? rpm : throw new InvalidDataException("Engine NotchRpm wants idle and eight notches"),
                 Number(e, "Crank", EngineDef.Usual.Crank), Number(e, "SpoolUp", EngineDef.Usual.SpoolUp), Number(e, "SpoolDown", EngineDef.Usual.SpoolDown))
             : EngineDef.Usual;
+        var brake = root.Element("Brake");
+        var shoes = (string?)brake?.Attribute("Shoes") == "CastIron" ? BrakeShoes.CastIron : BrakeShoes.Composition;
+        var usualRatio = (kindName == "Locomotive" ? 0.30 : GroupOf(folder) == "Passenger" ? 0.20 : 0.10) * (shoes == BrakeShoes.CastIron ? 2.0 : 1.0);
         return new VehicleDef(
             (string?)root.Attribute("Id") ?? throw new InvalidDataException("no Id"),
             (string?)root.Attribute("Name") ?? "",
@@ -157,7 +168,11 @@ public static class VehicleLibrary
             liveries,
             (string?)traction?.Attribute("Kind") != "DC",
             engine,
-            Number(root.Element("Supplies"), "Sand")) { Group = GroupOf(folder), EmptyLoad = Math.Clamp(Number(root.Element("Brake"), "EmptyLoad", 1.0), 0.2, 1.0) };
+            Number(root.Element("Supplies"), "Sand"))
+        {
+            Group = GroupOf(folder), EmptyLoad = Math.Clamp(Number(brake, "EmptyLoad", 1.0), 0.2, 1.0),
+            BrakeRatio = Math.Clamp(Number(brake, "Ratio", usualRatio), 0.01, 1.0), Shoes = shoes,
+        };
     }
 
     private static CouplerDef ReadCoupler()

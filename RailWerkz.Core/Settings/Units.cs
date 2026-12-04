@@ -41,6 +41,10 @@ public static class Units
     public static string Mass(double kilograms) =>
         Imperial ? string.Create(CultureInfo.InvariantCulture, $"{kilograms / 907.18474:0} tons") : string.Create(CultureInfo.InvariantCulture, $"{kilograms / 1000.0:0} t");
 
+    /// A temperature to the nearest degree Fahrenheit or Celsius.
+    public static string Temperature(double celsius) =>
+        Imperial ? string.Create(CultureInfo.InvariantCulture, $"{celsius * 1.8 + 32.0:0} °F") : string.Create(CultureInfo.InvariantCulture, $"{celsius:0} °C");
+
     /// A radius to the nearest foot or metre.
     public static string Radius(double metres) =>
         Imperial ? string.Create(CultureInfo.InvariantCulture, $"{metres / MetresPerFoot:0} ft") : string.Create(CultureInfo.InvariantCulture, $"{metres:0} m");

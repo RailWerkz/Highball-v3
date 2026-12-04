@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.445",
+        "build": "v3.1.446",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -228,6 +228,20 @@
                     "Air brake: bail-off, retainers (per car and the whole train) and empty/load valves on the heavy hoppers and tank cars",
                     "Drive panel: MR, ER, BP and BC gauges, an air flow meter, and warnings for power cut off and a low main reservoir",
                     "Network: snapshots carry the air brake; protocol 14"
+                ]
+            },
+            {
+                "build": "v3.1.446",
+                "patch": "446",
+                "date": "2026-12-03",
+                "author": "Wizxrd",
+                "changes": [
+                    "Brakes: shoe force from cylinder pressure and each vehicle's braking ratio (Vehicle.xml Brake Ratio, defaults by kind), handbrake at AAR's 11%",
+                    "Brakes: shoe grip falls with speed, cast iron much more than composition (Vehicle.xml Brake Shoes)",
+                    "Brakes: wheels heat as they brake and cool in the air; past 315 °C the shoes fade",
+                    "Brakes: each car's brakes a little different, the odd one weak, the same on every player's copy",
+                    "Drive panel: hottest wheels, with wheels hot and brakes fading warnings; each car's window shows its wheels' temperature",
+                    "Network: snapshots carry wheel temperatures; protocol 15"
                 ]
             }
         ]

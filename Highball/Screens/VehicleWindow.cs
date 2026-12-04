@@ -250,6 +250,7 @@ public sealed class VehicleWindow
             Reading("RESERVOIRS", string.Create(inv, $"AUX {vehicle.Auxiliary:0}  EMERG {vehicle.EmergencyReservoir:0} PSI"), Inner);
         else
             Reading("RESERVOIRS", string.Create(inv, $"MAIN {vehicle.MainReservoir:0}  EQ {vehicle.Equalizing:0} PSI"), Inner);
+        Reading("WHEELS", Units.Temperature(vehicle.WheelTemperature).ToUpperInvariant(), Inner, vehicle.WheelTemperature >= Train.FadeFrom ? Stop : null);
         Reading("VALVE", vehicle.Valve switch
         {
             BrakeValve.Service => "APPLYING",
