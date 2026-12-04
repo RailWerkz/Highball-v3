@@ -33,3 +33,8 @@ __pycache__/
 # licences are in git beside where they go.
 Vendor/FidelityFX/*.dll
 Vendor/Streamline/*.dll
+
+# FMOD's runtime and its C# wrapper (Vendor/Fmod): Firelight's, from the FMOD Engine install, kept on each machine; its licence and
+# logos are in git.
+Vendor/Fmod/*.dll
+Vendor/Fmod/Wrapper/

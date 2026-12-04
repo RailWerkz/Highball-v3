@@ -1,16 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
-    <!-- Time, content paths, logging, settings, maths, OpenAL audio and music streaming. -->
+    <!-- Time, content paths, logging, settings, maths, and sound (FMOD Studio, its C# wrapper from Vendor/Fmod/Wrapper). -->
     <PropertyGroup>
         <RootNamespace>RailWerkz.Core</RootNamespace>
     </PropertyGroup>
     <ItemGroup>
         <Compile Include="$(RwRoot)Vendor/FastNoiseLite/*.cs" LinkBase="Vendor/FastNoiseLite" />
+        <Compile Include="$(RwRoot)Vendor/Fmod/Wrapper/*.cs" LinkBase="Vendor/Fmod" />
     </ItemGroup>
     <ItemGroup>
         <PackageReference Include="Ahwoo.Brutal.Core" />
         <PackageReference Include="Ahwoo.Brutal.Numerics" />
-        <PackageReference Include="Ahwoo.Brutal.OpenAl" />
-        <PackageReference Include="NLayer" />
-        <PackageReference Include="NVorbis" />
     </ItemGroup>
 </Project>

@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.450",
+        "build": "v3.1.451",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -299,6 +299,22 @@
                     "Drive panel: the lead's fuel, and warnings for shutdowns, faults, hot engine and low fuel",
                     "Each engine's window shows fuel, water with fans and shutters, oil and pressure, and its faults",
                     "Network: snapshots carry fuel, temperatures, fans, shutters and faults; protocol 18"
+                ]
+            },
+            {
+                "build": "v3.1.451",
+                "patch": "451",
+                "date": "2026-12-03",
+                "author": "Wizxrd",
+                "changes": [
+                    "All sound now runs on FMOD Studio (Vendor/Fmod) instead of OpenAL: banks built from our FMOD project in Content/Audio/Project into Content/Audio/Banks",
+                    "The volume settings work FMOD's buses (Music, Effects, Voice, Interface); music streams and fades on a thread of its own, so it plays through loading",
+                    "Music fades in (the game starting's excepted) as well as out",
+                    "3D sound heard from the camera, with Doppler; emitters place events on vehicles",
+                    "Vehicle.xml Sounds: a vehicle's engine sound set, horn, bell and where each sound comes from on its body",
+                    "FMOD's logo takes over from BRUTAL's halfway through the startup music",
+                    "The menus' sounds come from the UI bank; OpenAL, the music streamer and the generated typewriter key are gone",
+                    "The FMOD project folder isn't copied into the build, only its banks"
                 ]
             }
         ]

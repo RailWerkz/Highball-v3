@@ -57,8 +57,10 @@ public sealed class Game : IDisposable
     /// How long the BRUTAL logo takes to fade in from the start, and how long it shows at least (its licence: 2.5 seconds).
     public const double LogoFade = 0.4, LogoShown = 2.5;
 
-    /// How long the BRUTAL logo shows from the start: as long as the game starting's music plays, or LogoShown without it.
-    public static double LogoUntil { get; private set; } = LogoShown;
+    /// When FMOD's logo takes over from BRUTAL's (halfway through the game starting's music, BRUTAL's LogoShown at least), and how long
+    /// the logos show from the start: as long as that music plays, FMOD's LogoShown at least.
+    public static double FmodFrom { get; private set; } = LogoShown;
+    public static double LogoUntil { get; private set; } = 2.0 * LogoShown;
 
     private unsafe void Init()
     {
@@ -68,7 +70,9 @@ public sealed class Game : IDisposable
         // (Sound first, so there's music while the window, the GPU and its add-ons start.)
         AudioEngine.Init();
         AudioEngine.PlayMusic(MusicTrack.Startup);
-        LogoUntil = Math.Max(LogoShown, Music.Length(MusicTrack.Startup) ?? 0.0);
+        var music = Music.Length(MusicTrack.Startup) ?? 0.0;
+        FmodFrom = Math.Max(LogoShown, music * 0.5);
+        LogoUntil = Math.Max(FmodFrom + LogoShown, music);
 
         if (!Glfw.Init())
         {
@@ -130,7 +134,6 @@ public sealed class Game : IDisposable
         ApplyTheme();
         ApplyDisplay();
 
-        Sfx.Register();
         Push(new BrutalScreen());
     }
 

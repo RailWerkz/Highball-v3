@@ -8,59 +8,26 @@ public enum MusicTrack
     Startup,
 }
 
-/// Which files in Content/Audio each track plays: every MP3 in the Music folder named after it (Music/Menu/*.mp3), in name order;
-/// the loading screen's, UI/Waitring.mp3, from somewhere in it each time (not within RandomRoom of its end), faded out over 5 seconds;
-/// the game starting's, UI/Startup.mp3, once from its start (the BRUTAL screen shows as long as it plays: Length).
-/// A looping track runs through its files and starts again. An empty or missing folder is silence.
+/// Which event each track plays (in the Music bank, built from our FMOD project): the game starting's once from its start (the logos
+/// show as long as it plays: Length); the loading screen's looping, from somewhere in it each time (not within RandomRoom of its end),
+/// faded in over 2 seconds and out over 5; the menus'. Every track but the game starting's fades in. A track whose event isn't there is silence.
 public static class Music
 {
-    /// A track's files (from Content/Audio), whether it loops, whether it starts somewhere in its first file at random, and how long
-    /// it fades out over when another's played.
-    public readonly record struct Track(string[] Files, bool Loop, bool RandomStart = false, float FadeOut = 1.2f);
+    /// A track's event, whether it starts somewhere in it at random, how long it fades in over as it starts (none: at once), and how
+    /// long it fades out over when another's played.
+    public readonly record struct Track(string? Event, bool RandomStart = false, float FadeIn = 2f, float FadeOut = 1.2f);
 
     /// How far from its end a track starting at random can't start (seconds).
     public const double RandomRoom = 20.0;
 
-    /// How long a track's first file plays (seconds), if it has one that reads.
-    public static double? Length(MusicTrack track)
+    public static Track For(MusicTrack track) => track switch
     {
-        if (For(track).Files is not [var first, ..])
-            return null;
-        try
-        {
-            using var file = new NLayer.MpegFile(IO.ContentPath.Audio(first));
-            return file.Duration.TotalSeconds;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            return null;
-        }
-    }
-
-    private static readonly Dictionary<MusicTrack, Track> Cache = [];
-
-    /// The tracks that are one file of their own (from Content/Audio), as they play.
-    private static readonly Dictionary<MusicTrack, Track> Fixed = new()
-    {
-        [MusicTrack.Startup] = new(["UI/Startup.mp3"], false),
-        [MusicTrack.Loading] = new(["UI/Waitring.mp3"], true, RandomStart: true, FadeOut: 5f),
+        MusicTrack.Startup => new("event:/Music/Startup", FadeIn: 0f),
+        MusicTrack.Loading => new("event:/Music/Loading", RandomStart: true, FadeOut: 5f),
+        MusicTrack.Menu => new("event:/Music/Menu"),
+        _ => new(null),
     };
 
-    public static Track For(MusicTrack track)
-    {
-        if (track == MusicTrack.None)
-            return new([], false);
-
-        if (Cache.TryGetValue(track, out var cached))
-            return cached;
-        if (Fixed.TryGetValue(track, out var one))
-            return Cache[track] = File.Exists(IO.ContentPath.Audio(one.Files[0])) ? one : one with { Files = [] };
-
-        var folder = IO.ContentPath.Audio(Path.Combine("Music", track.ToString()));
-        var files = Directory.Exists(folder)
-            ? Directory.GetFiles(folder, "*.mp3").Order(StringComparer.OrdinalIgnoreCase).Select(f => $"Music/{track}/{Path.GetFileName(f)}").ToArray()
-            : [];
-
-        return Cache[track] = new Track(files, true);
-    }
+    /// How long a track plays (seconds), if it's there.
+    public static double? Length(MusicTrack track) => For(track).Event is { } path ? AudioEngine.Length(path) : null;
 }

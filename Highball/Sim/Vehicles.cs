@@ -59,6 +59,9 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
 
     /// A locomotive's fuel tank full (cubic metres: its file's Supplies Fuel; else 15).
     public double Fuel { get; init; } = 15.0;
+
+    /// Its sounds (its file's Sounds; else none, each place on its body as its size puts it).
+    public VehicleSounds Sounds { get; init; } = VehicleSounds.None;
     public double DynamicPower { get; init; }
     public bool Blended { get; init; }
 
@@ -98,6 +101,47 @@ public sealed record EngineDef(double[] NotchRpm, double Crank, double SpoolUp, 
         var at = Math.Clamp(revs, 0.0, 1.0) * (NotchRpm.Length - 1);
         var k = Math.Min((int)at, NotchRpm.Length - 2);
         return NotchRpm[k] + (NotchRpm[k + 1] - NotchRpm[k]) * (at - k);
+    }
+}
+
+/// A vehicle's sounds, as its Vehicle.xml's Sounds element has them: its engine's sound set (the prime mover's, as the FMOD project
+/// names its folder: GEVO, EMD645 and so on), its horn and bell (their recordings' names), and where each of its sounds comes from on
+/// its body (metres from its middle: X to its right, Y up from the railhead, Z towards its front), by name: Engine, Exhaust, Fan1 to
+/// Fan8, Compressor, Dynamic (its grids), Horn, Bell.
+public sealed record VehicleSounds(string Engine, string Horn, string Bell, IReadOnlyDictionary<string, (double X, double Y, double Z)> Sources)
+{
+    public static readonly VehicleSounds None = new("", "", "", new Dictionary<string, (double, double, double)>());
+
+    /// Where one of its sounds comes from: its file's, else as a vehicle so long has it about (a road engine's layout: its cab at the
+    /// front, its engine and stack behind, its fans and compressor at the rear).
+    public (double X, double Y, double Z) At(string name, double length)
+    {
+        if (Sources.TryGetValue(name, out var at))
+            return at;
+        var half = length * 0.5;
+        return name switch
+        {
+            "Exhaust" => (0.0, 4.4, half * 0.15),
+            "Horn" => (0.0, 4.5, half * 0.55),
+            "Bell" => (0.0, 1.3, half * 0.8),
+            "Compressor" => (0.0, 1.6, -half * 0.55),
+            "Dynamic" => (0.0, 4.4, half * 0.35),
+            _ when name.StartsWith("Fan", StringComparison.Ordinal) && int.TryParse(name.AsSpan(3), out var k) => (0.0, 4.4, -half * 0.45 - (k - 1) * 1.6),
+            _ => (0.0, 2.5, 0.0),
+        };
+    }
+
+    public static VehicleSounds Read(XElement? sounds)
+    {
+        if (sounds is null)
+            return None;
+        var sources = new Dictionary<string, (double, double, double)>();
+        foreach (var source in sounds.Elements("Source"))
+            if ((string?)source.Attribute("Name") is { Length: > 0 } name && ((string?)source.Attribute("At") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries) is [var x, var y, var z]
+                && double.TryParse(x, CultureInfo.InvariantCulture, out var sx) && double.TryParse(y, CultureInfo.InvariantCulture, out var sy)
+                && double.TryParse(z, CultureInfo.InvariantCulture, out var sz))
+                sources[name] = (sx, sy, sz);
+        return new VehicleSounds((string?)sounds.Attribute("Engine") ?? "", (string?)sounds.Attribute("Horn") ?? "", (string?)sounds.Attribute("Bell") ?? "", sources);
     }
 }
 
@@ -221,6 +265,7 @@ public static class VehicleLibrary
             DynamicPower = Number(traction, "DynamicPower", Number(traction, "DynamicEffort") * 12.0) * 1000.0,
             Blended = (string?)traction?.Attribute("Blended") == "true",
             Fuel = Math.Max(Number(root.Element("Supplies"), "Fuel", 15.0), 0.1),
+            Sounds = VehicleSounds.Read(root.Element("Sounds")),
         };
     }
 

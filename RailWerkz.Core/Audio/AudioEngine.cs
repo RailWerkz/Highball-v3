@@ -1,215 +1,291 @@
-using System.Runtime.InteropServices;
-using Brutal.OpenAlApi;
 using RailWerkz.Core.Logging;
+using Studio = FMOD.Studio;
 
 namespace RailWerkz.Core.Audio;
 
-public enum AudioCategory { Effects, Voice, Interface, Music }
-
-/// Sound over OpenAL (Brutal.OpenAl): named sounds played once on a pool of voices, each turned up or down by its category's volume
-/// setting, and the music, streamed from its files on a thread of its own (so it plays on through anything that holds the frame up: the
-/// GPU starting, a world opening).
+/// Sound over FMOD Studio (Vendor/Fmod): the banks built from our FMOD project (Content/Audio/Project, built into Content/Audio/Banks),
+/// their events played once (the interface's) or held at places in the world (Emitter), and the music. Its buses (Music, Effects, Voice,
+/// Interface, under the master) follow the volume settings. FMOD mixes on its own thread, and a thread of ours keeps it fed (so the
+/// music plays on through anything that holds the frame up: the GPU starting, a world opening). 3D sound is heard from the camera,
+/// which is always at the middle: emitters are placed from it (camera-relative, so a big map's coordinates never lose precision), in
+/// metres, right-handed as the world is.
 public static class AudioEngine
 {
-    private struct Voice
-    {
-        public AlSource Source;
-        public AudioCategory Category;
-        public float Volume;
-    }
-
-    private const int VoiceCount = 16;
-    private const int StreamBuffers = 4;
-    private const int StreamFrames = 8192;
-
-    private static Device? _device;
-    private static Context? _context;
-    private static readonly Dictionary<string, AlBuffer> Sounds = [];
-    private static readonly Voice[] Voices = new Voice[VoiceCount];
-    private static int _next;
-
-    private static AlSource _music;
-
-    /// The music's thread, and what keeps it and the frame from the music player at once.
-    private static Thread? _feeder;
-    private static volatile bool _feeding;
-    private static readonly object Gate = new();
-    private static readonly AlBuffer[] MusicBuffers = new AlBuffer[StreamBuffers];
-    private static readonly short[] MusicScratch = new short[StreamFrames * 2];
-    private static readonly MusicStream MusicPlayer = new();
+    private static Studio.System _studio;
+    private static FMOD.System _core;
 
     public static bool Available { get; private set; }
+
+    /// The banks loaded (by name), each event's description once looked up (by path; a missing one as invalid).
+    private static readonly Dictionary<string, Studio.Bank> Banks = [];
+    private static readonly Dictionary<string, Studio.EventDescription> Events = [];
+    private static readonly object Gate = new();
+
+    private static Studio.Bus _master, _music, _effects, _voice, _interface;
+
+    /// The music playing (its instance and which track), and those fading out (each with its volume and how fast it's falling a second).
+    private static Studio.EventInstance _track;
+    private static MusicTrack _playing;
+
+    /// The music playing's volume as it fades in (1 once it's in), and how fast it's rising a second.
+    private static float _trackVolume = 1f, _trackRise;
+    private static readonly List<(Studio.EventInstance Instance, float Volume, float Rate)> Fading = [];
+    private static readonly System.Diagnostics.Stopwatch Clock = new();
+    private static double _last;
+
+    /// Our thread feeding FMOD (Studio's update) while the game runs.
+    private static Thread? _pump;
+    private static volatile bool _pumping;
+
+    /// The banks every screen wants, loaded at the start (the rest are loaded as what needs them comes: LoadBank).
+    private static readonly string[] StartBanks = ["Master", "Master.strings", "Music", "UI"];
+
+    /// The interface's share of the effects volume.
+    private const float InterfaceShare = 0.8f;
 
     public static bool Init()
     {
         try
         {
-            _device = Alc.OpenDevice();
-            _context = _device.CreateContext();
-            _context.MakeCurrent();
+            Check(Studio.System.create(out _studio), "create");
         }
-        catch (Exception e)
+        catch (Exception e) when (e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException or InvalidOperationException)
         {
-            Log.Warn($"No audio device: {e.Message}");
+            Log.Warn($"No sound: FMOD's libraries can't be loaded ({e.Message})");
             return false;
         }
 
-        for (var i = 0; i < VoiceCount; i++)
+        _studio.getCoreSystem(out _core);
+        var result = _studio.initialize(1024, Studio.INITFLAGS.NORMAL, FMOD.INITFLAGS._3D_RIGHTHANDED, IntPtr.Zero);
+        if (result != FMOD.RESULT.OK)
         {
-            Voices[i].Source = Al.GenSource();
-            Voices[i].Source.SourceRelative = true;
+            Log.Warn($"No sound: {FMOD.Error.String(result)}");
+            _studio.release();
+            return false;
         }
 
-        _music = Al.GenSource();
-        _music.SourceRelative = true;
-        for (var i = 0; i < StreamBuffers; i++)
-            MusicBuffers[i] = Al.GenBuffer();
-
-        StartStream();
+        _core.set3DSettings(1f, 1f, 1f);
         Available = true;
-        Log.Info($"Audio: {_device.Specifier}");
+        foreach (var bank in StartBanks)
+            LoadBank(bank, wait: true);
+        _studio.getBus("bus:/", out _master);
+        _studio.getBus("bus:/Music", out _music);
+        _studio.getBus("bus:/Effects", out _effects);
+        _studio.getBus("bus:/Voice", out _voice);
+        _studio.getBus("bus:/Interface", out _interface);
+        Volumes();
+        _studio.update();
+
+        Clock.Start();
+        _pumping = true;
+        _pump = new Thread(Pump) { IsBackground = true, Name = "Audio" };
+        _pump.Start();
+        _core.getDriverInfo(0, out string driver, 256, out _, out _, out _, out _);
+        Log.Info($"Audio: FMOD, {driver}");
         return true;
     }
 
-    /// Registers a generated sound under a name.
-    public static void Add(string name, Sound sound)
+    /// A bank from Content/Audio/Banks loaded (once), waiting for it or not (then loading off the frame); whether it's there.
+    public static bool LoadBank(string name, bool wait = false)
     {
         if (!Available)
-            return;
-        var buffer = Al.GenBuffer();
-        buffer.SetData(sound.Channels == 2 ? AlFormat.Stereo16 : AlFormat.Mono16, MemoryMarshal.AsBytes(sound.Samples.AsSpan()), sound.SampleRate);
-        Sounds[name] = buffer;
-    }
-
-    private static float CategoryGain(AudioCategory category)
-    {
-        var s = Settings.Settings.Current;
-        return category switch
+            return false;
+        lock (Gate)
         {
-            AudioCategory.Effects => s.EffectsVolume,
-            AudioCategory.Voice => s.VoiceVolume,
-            AudioCategory.Interface => s.EffectsVolume * 0.8f,
-            _ => s.MusicVolume,
-        };
+            if (Banks.ContainsKey(name))
+                return true;
+            var path = BankFile(name);
+            if (path is null)
+            {
+                Log.Warn($"Audio: no bank {name}");
+                return false;
+            }
+
+            var result = _studio.loadBankFile(path, wait ? Studio.LOAD_BANK_FLAGS.NORMAL : Studio.LOAD_BANK_FLAGS.NONBLOCKING, out var bank);
+            if (result != FMOD.RESULT.OK)
+            {
+                Log.Warn($"Audio: bank {name}: {FMOD.Error.String(result)}");
+                return false;
+            }
+
+            Banks[name] = bank;
+            Events.Clear();
+            return true;
+        }
     }
 
-    /// Plays a sound once: on a free voice, or the one used longest ago.
-    public static void Play(string name, AudioCategory category = AudioCategory.Effects, float volume = 1f, float pitch = 1f)
+    /// A bank's file: in Banks, or in the folder FMOD builds its desktop banks into under it.
+    private static string? BankFile(string name)
     {
-        if (!Available || !Sounds.TryGetValue(name, out var buffer))
-            return;
+        foreach (var folder in (ReadOnlySpan<string>)["Banks", "Banks/Desktop"])
+        {
+            var path = IO.ContentPath.Audio(Path.Combine(folder, name + ".bank"));
+            if (File.Exists(path))
+                return path;
+        }
 
-        var index = -1;
-        for (var k = 0; k < VoiceCount && index < 0; k++)
-            if (Voices[(_next + k) % VoiceCount].Source.State != AlSourceState.Playing)
-                index = (_next + k) % VoiceCount;
-        if (index < 0)
-            index = _next;
-        _next = (index + 1) % VoiceCount;
-
-        ref var voice = ref Voices[index];
-        voice.Source.Stop();
-        voice.Source.Buffer = buffer;
-        voice.Source.Pitch = pitch;
-        (voice.Category, voice.Volume) = (category, volume);
-        voice.Source.Gain = volume * CategoryGain(category);
-        voice.Source.Play();
+        return null;
     }
+
+    /// An event's description by its path (event:/UI/Click), if a bank loaded has it.
+    internal static Studio.EventDescription? Event(string path)
+    {
+        if (!Available)
+            return null;
+        lock (Gate)
+        {
+            if (!Events.TryGetValue(path, out var description))
+                Events[path] = description = _studio.getEvent(path, out var found) == FMOD.RESULT.OK ? found : default;
+            return description.isValid() ? description : null;
+        }
+    }
+
+    /// An event played once, as it is (not placed in the world), at a volume and pitch.
+    public static void Play(string path, float volume = 1f, float pitch = 1f)
+    {
+        if (Event(path) is not { } description || description.createInstance(out var instance) != FMOD.RESULT.OK)
+            return;
+        instance.setVolume(volume);
+        instance.setPitch(pitch);
+        instance.start();
+        instance.release();
+    }
+
+    /// How long an event plays (seconds), if a bank loaded has it and it has a length.
+    public static double? Length(string path) =>
+        Event(path) is { } description && description.getLength(out var ms) == FMOD.RESULT.OK && ms > 0 ? ms / 1000.0 : null;
 
     /// Fades to a track (None for silence). Asking for the one already playing carries on with it.
     public static void PlayMusic(MusicTrack track)
     {
+        if (!Available)
+            return;
         lock (Gate)
-            MusicPlayer.Play(track);
-    }
-
-    private static void StartStream()
-    {
-        foreach (var buffer in MusicBuffers)
-            FillMusic(buffer);
-
-        _music.Looping = false;
-        _music.QueueBuffers(MusicBuffers);
-        _music.Play();
-        _feeding = true;
-        _feeder = new Thread(Feed) { IsBackground = true, Name = "Music" };
-        _feeder.Start();
-    }
-
-    /// The music kept fed: each block played refilled and queued again, its volume as the settings have it.
-    private static void Feed()
-    {
-        Span<AlBuffer> one = stackalloc AlBuffer[1];
-        while (_feeding)
         {
-            lock (Gate)
+            if (track == _playing)
+                return;
+            var old = Music.For(_playing);
+            if (_track.isValid())
             {
-                _music.Gain = Settings.Settings.Current.MusicVolume;
-                var processed = _music.BuffersProcessed;
-                while (processed-- > 0)
-                {
-                    _music.UnqueueBuffers(one);
-                    FillMusic(one[0]);
-                    _music.QueueBuffers(one);
-                }
-
-                // (Starved: start again.)
-                if (_music.State != AlSourceState.Playing)
-                    _music.Play();
+                _track.getVolume(out var volume);
+                Fading.Add((_track, volume, 1f / MathF.Max(old.FadeOut, 0.01f)));
+                _track = default;
             }
 
-            Thread.Sleep(10);
+            _playing = track;
+            var next = Music.For(track);
+            if (next.Event is not { } path || Event(path) is not { } description || description.createInstance(out _track) != FMOD.RESULT.OK)
+                return;
+            if (next.RandomStart && description.getLength(out var ms) == FMOD.RESULT.OK)
+            {
+                var room = Math.Max(ms - (int)(Music.RandomRoom * 1000.0), 0);
+                _track.setTimelinePosition(room > 0 ? Random.Shared.Next(room) : 0);
+            }
+
+            (_trackVolume, _trackRise) = next.FadeIn > 0f ? (0f, 1f / next.FadeIn) : (1f, 0f);
+            _track.setVolume(_trackVolume);
+            _track.start();
         }
     }
 
-    private static void FillMusic(AlBuffer buffer)
+    /// The camera, where 3D sound is heard from: its velocity (metres a second), and which way it faces and which way's up (unit
+    /// vectors, world axes). Every frame the world's drawn.
+    public static void Listen(float3 velocity, float3 forward, float3 up)
     {
-        // A block can come back empty where one file ends and the next opens; try again, then fall back to silence.
-        var frames = 0;
-        for (var tries = 0; frames == 0 && tries < 4; tries++)
-            frames = MusicPlayer.Render(MusicScratch);
-
-        if (frames == 0)
-        {
-            frames = StreamFrames;
-            Array.Clear(MusicScratch);
-        }
-
-        buffer.SetData(AlFormat.Stereo16, MemoryMarshal.AsBytes(MusicScratch.AsSpan(0, frames * 2)), MusicPlayer.SampleRate);
+        if (!Available)
+            return;
+        var attributes = new FMOD.ATTRIBUTES_3D { position = default, velocity = Vector(velocity), forward = Vector(forward), up = Vector(up) };
+        _studio.setListenerAttributes(0, attributes);
     }
 
-    /// Every frame: the volume settings put on the sounds playing.
+    internal static FMOD.VECTOR Vector(float3 v) => new() { x = v.X, y = v.Y, z = v.Z };
+
+    /// Every frame: the volume settings put on the buses.
     public static void Update()
     {
         if (!Available)
             return;
+        lock (Gate)
+            Volumes();
+    }
 
-        var settings = Settings.Settings.Current;
-        Al.Listener.Gain = settings.MasterVolume;
-        for (var i = 0; i < VoiceCount; i++)
-            if (Voices[i].Source.State == AlSourceState.Playing)
-                Voices[i].Source.Gain = Voices[i].Volume * CategoryGain(Voices[i].Category);
+    /// The music fading in and out run on (on our thread, so it fades through anything holding the frame up).
+    private static void Fade()
+    {
+        var now = Clock.Elapsed.TotalSeconds;
+        var dt = (float)(now - _last);
+        _last = now;
+        lock (Gate)
+        {
+            if (_track.isValid() && _trackVolume < 1f)
+            {
+                _trackVolume = MathF.Min(_trackVolume + _trackRise * dt, 1f);
+                _track.setVolume(_trackVolume);
+            }
+
+            for (var k = Fading.Count - 1; k >= 0; k--)
+            {
+                var (instance, volume, rate) = Fading[k];
+                volume -= rate * dt;
+                if (volume <= 0f)
+                {
+                    instance.stop(Studio.STOP_MODE.IMMEDIATE);
+                    instance.release();
+                    Fading.RemoveAt(k);
+                }
+                else
+                {
+                    instance.setVolume(volume);
+                    Fading[k] = (instance, volume, rate);
+                }
+            }
+        }
+    }
+
+    private static void Volumes()
+    {
+        var s = Settings.Settings.Current;
+        Volume(_master, s.MasterVolume);
+        Volume(_music, s.MusicVolume);
+        Volume(_effects, s.EffectsVolume);
+        Volume(_voice, s.VoiceVolume);
+        Volume(_interface, s.EffectsVolume * InterfaceShare);
+    }
+
+    private static void Volume(Studio.Bus bus, float volume)
+    {
+        if (bus.isValid())
+            bus.setVolume(volume);
+    }
+
+    /// FMOD fed while the game runs, the music's fades with it.
+    private static void Pump()
+    {
+        while (_pumping)
+        {
+            Fade();
+            _studio.update();
+            Thread.Sleep(10);
+        }
     }
 
     public static void Shutdown()
     {
         if (!Available)
             return;
-
-        _feeding = false;
-        _feeder?.Join();
-        foreach (var voice in Voices)
-            voice.Source.Stop();
-        _music.Stop();
-        Al.DeleteSources([_music]);
-        Al.DeleteSources(Voices.Select(v => v.Source).ToArray());
-        Al.DeleteBuffers(MusicBuffers);
-        Al.DeleteBuffers(Sounds.Values.ToArray());
-        Sounds.Clear();
-        MusicPlayer.Dispose();
-        Context.MakeCurrent(null);
-        _context?.Dispose();
-        _device?.Dispose();
+        _pumping = false;
+        _pump?.Join();
         Available = false;
+        _studio.unloadAll();
+        _studio.release();
+        Banks.Clear();
+        Events.Clear();
+        Fading.Clear();
+    }
+
+    private static void Check(FMOD.RESULT result, string what)
+    {
+        if (result != FMOD.RESULT.OK)
+            throw new InvalidOperationException($"FMOD {what}: {FMOD.Error.String(result)}");
     }
 }

@@ -4,6 +4,7 @@ using Highball.App;
 using Highball.Net;
 using Highball.Sim;
 using Highball.World;
+using RailWerkz.Core.Audio;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 
@@ -186,6 +187,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             else if (link is ClientLink client)
                 client.Look(Tiles.Under(terrain.Source.ToRoute(_camera.X, _camera.Z)));
             world.Update(_camera, dt, trains: tiles);
+            Listen(dt);
             var looking = _following ? _chase.Looking : _fly.Looking;
             var pointing = !Keyboard.PointerBlocked && !looking;
             var hovered = pointing && !_consist.Placing ? StandUnderPointer(world, terrain.Source, size) : null;
@@ -385,6 +387,20 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
     /// The camera flown, or (following, 1) following the last vehicle selected: a little over its body, its heading the way its train's
     /// front faces. Going back to flying takes up from where it's looking.
+    /// Where the camera was last frame (for how fast it's going: Doppler).
+    private (double X, double Y, double Z)? _heard;
+
+    /// The camera made where sound's heard from (AudioEngine.Listen): its velocity over the frame, and which way it faces.
+    private void Listen(float dt)
+    {
+        var now = (_camera.X, _camera.Y, _camera.Z);
+        var velocity = _heard is { } was && dt > 0f
+            ? new float3((float)((now.X - was.X) / dt), (float)((now.Y - was.Y) / dt), (float)((now.Z - was.Z) / dt))
+            : new float3(0f, 0f, 0f);
+        _heard = now;
+        AudioEngine.Listen(velocity, _camera.Forward, _camera.Up);
+    }
+
     private void Fly(TerrainSource source, Simulation simulation)
     {
         var key = (_selected ?? _followed) is var (trainId, car) ? trainId * TrainPoses.KeysPerTrain + car : -1;
