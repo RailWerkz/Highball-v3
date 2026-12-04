@@ -106,13 +106,13 @@ public sealed class DriveHud
     private static string SpeedUnit => Units.Speed(0.0)[2..].ToUpperInvariant();
 
     /// Its speed, large, and under it its units half as large (in the units set): each centred across the column, the two together in
-    /// the middle of its height (the other columns' four rows).
+    /// the middle of its height (the readings' five rows).
     private static void SpeedColumn(Train train, float width)
     {
         var words = Units.Speed(Math.Abs(train.Speed));
         var figure = words[..words.IndexOf(' ')];
         var at = ImGui.GetCursorScreenPos();
-        var height = ImGui.GetFrameHeight() * 4f + RowGap * 3f;
+        var height = ImGui.GetFrameHeight() * 5f + RowGap * 4f;
         ImGui.Dummy(new float2(width, height));
         var (size, small) = (SpeedSize, SpeedSize * 0.5f);
         var (big, unit) = (Canvas.TextSize(MonoBold, size, figure), Canvas.TextSize(MonoBold, small, SpeedUnit));
@@ -202,14 +202,26 @@ public sealed class DriveHud
         LabelRow("BC", string.Create(inv, $"{lead.Cylinder:0} psi"), width);
     }
 
-    /// The air flowing into the brake pipe at the lead's brake valve (its flow meter: cubic feet a minute), the hardest any coupling's
-    /// working (draft or buff), the hottest wheels in the train, and the one thing most worth noticing; each a row like the others'
-    /// labels, its figure on the right.
+    /// The air flowing into the brake pipe at the lead's brake valve (its flow meter: cubic feet a minute), the lead's load meter (amps,
+    /// or an AC engine's effort), the hardest any coupling's working (draft or buff), the hottest wheels in the train, and the one thing
+    /// most worth noticing; each a row like the others' labels, its figure on the right.
     private static void ReadingColumn(Train train, TrainControls c, float width)
     {
         var inv = CultureInfo.InvariantCulture;
         var hardest = train.CouplerForce.Length == 0 ? 0.0 : train.CouplerForce.MaxBy(Math.Abs);
         LabelRow("Air flow", string.Create(inv, $"{train.Air.Flow:0} cfm"), width);
+        if (train.LeadUnit >= 0)
+        {
+            // (A DC engine's load meter in amps; an AC engine's, as its cab shows it, its effort. Red past its continuous rating.)
+            var (lead, def) = (train.Cars[train.LeadUnit], train.Cars[train.LeadUnit].Def);
+            var over = lead.Effort > def.ContinuousEffort ? Stop : (Rgba?)null;
+            if (def.Ac)
+                LabelRow("Effort", Force(lead.Effort), width, over);
+            else
+                LabelRow("Amps", string.Create(inv, $"{lead.Effort / Math.Max(def.ContinuousEffort, 1.0) * def.ContinuousAmps:0} A"), width, over);
+        }
+        else
+            LabelRow("", "", width);
         LabelRow("Coupler", Math.Abs(hardest) < 500.0 ? Force(0.0) : $"{Force(Math.Abs(hardest))} {(hardest > 0.0 ? "draft" : "buff")}", width);
         LabelRow("Wheels", Units.Temperature(train.Cars.Max(car => car.WheelTemperature)), width);
         LabelRow("", Warning(train, c) ?? "", width, Stop);
@@ -225,6 +237,13 @@ public sealed class DriveHud
             return "In emergency";
         if (train.Air.PowerCutOff)
             return "Power cut off";
+        var motors = train.Cars.Where(car => car.Systems is not null).ToList();
+        if (motors.Any(car => car.MotorCutOut))
+            return "Motor cut out";
+        if (motors.Any(car => car.Def.MotorProtection && car.MotorTemperature >= Train.MotorLimit - 10.0))
+            return "Power cut back: motors hot";
+        if (motors.Any(car => car.MotorTemperature >= Train.MotorLimit - MotorWarning))
+            return "Motors hot";
         var hottest = train.Cars.Max(car => car.WheelTemperature);
         if (hottest >= Train.FadeFrom)
             return "Brakes fading";
@@ -244,8 +263,8 @@ public sealed class DriveHud
     /// Below this the lead's main reservoir's low (psi: well under its compressor's cut-in).
     private const double LowMain = 100.0;
 
-    /// How far short of fading its wheels are hot enough to warn of (°C).
-    private const double HotWarning = 40.0;
+    /// How far short of fading its wheels are hot enough to warn of, and short of their limit its motors (°C).
+    private const double HotWarning = 40.0, MotorWarning = 25.0;
 
     /// A force as the units set show it: thousands of pounds (klbs, as railroaders write it), or kilonewtons.
     private static string Force(double newtons) => Units.Imperial

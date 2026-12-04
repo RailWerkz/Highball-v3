@@ -79,6 +79,12 @@ public sealed class TrainCar(VehicleDef def)
     /// Its wheels' temperature (°C): heated by its brake shoes, cooled by the air, more the faster it goes (Train.Step).
     public double WheelTemperature { get; internal set; } = Train.Ambient;
 
+    /// An engine's traction motors: the hottest one's temperature (°C), whether it's cut out (an engine without motor protection, too
+    /// hot), and what they're working with now (newtons: pulling, or holding back in dynamic brake).
+    public double MotorTemperature { get; internal set; } = Train.Ambient;
+    public bool MotorCutOut { get; internal set; }
+    public double Effort { get; internal set; }
+
     /// How much of its power its traction's built up to (-1 to 1, + pulling towards the train's front: its load control takes it off
     /// through nought before it builds the other way), and its dynamic brake's (0 to 1).
     public double Load { get; internal set; }
@@ -131,10 +137,11 @@ public sealed record TrainState(TrackPath Path, double Odometer, TrainControls C
 
 /// What a host's snapshot tells of a train's cars now and then (Protocol.DetailEvery): each car's handbrake, how full it is, its engine's
 /// loads (traction, signed, and dynamic), its air brake and how far its handbrake's taken up, and its engine's systems (none for a car);
-/// its distributed power; whether its power's cut off and how long the EOT's heard an emergency; each car's wheels' temperature.
+/// its distributed power; whether its power's cut off and how long the EOT's heard an emergency; each car's wheels' temperature, and
+/// each engine's motors' (and whether its hottest's cut out).
 public sealed record TrainDetail(bool[] Handbrakes, double[] Lading,
     (double Load, double DynamicLoad, AirState Air, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp, bool PowerCutOff, double Eot,
-    double[] Wheels);
+    double[] Wheels, (double Temperature, bool CutOut)[] Motors);
 
 /// How a headlight's switched.
 public enum Headlight { Off, Dim, Bright }
@@ -319,6 +326,22 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// and its compressor while it pumps (watts).
     private const double BaseAuxiliary = 0.03, CompressorDraw = 45000.0;
 
+    // --- Traction motors: heated by their current, cooled by their blowers. ---
+
+    /// The hottest a motor's insulation's rated for (°C: class H), and how long its temperature takes to settle (seconds). Worked at its
+    /// continuous effort with its blowers at full, it settles at its limit; harder, it climbs past it at a rate that gives its short-time
+    /// ratings (half as hard again, about ten minutes from cold).
+    public const double MotorLimit = 180.0;
+    private const double MotorSettles = 1200.0;
+
+    /// A protected engine (its computer watching its motors) cutting its power back from DerateFrom short of the limit, to LeastDerate
+    /// over DerateOver; an unprotected one's hottest motor cut out CutOutPast the limit, and back in once it's CutInBelow it (°C).
+    private const double DerateFrom = 10.0, DerateOver = 25.0, LeastDerate = 0.4, CutOutPast = 15.0, CutInBelow = 20.0;
+
+    /// An unprotected engine's blowers, driven from its engine: their least cooling, at idle (a share of what they give at notch 8);
+    /// any engine's, stopped (only the air round them).
+    private const double IdleBlowing = 0.35, StillBlowing = 0.15;
+
     private const double Gravity = 9.80665, KgPerTon = 907.18474, NewtonsPerPound = 4.4482216, MphPerMs = 2.2369363;
 
     /// What the lead's controls ask of its own consist (and the remotes, through DP): the throttle at idle while the dynamic brake's
@@ -463,7 +486,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 var load = Math.Abs(car.Load);
                 var built = notch > 0.0 ? Math.Min(load * full / notch, 1.0) : 0.0;
                 var asked = Math.Min(def.StartingEffort * engine.NotchPower[asks.Notch] * built, full * load / Math.Max(Math.Abs(v), 0.1));
-                var pull = Math.Sign(car.Load) * systems.Adhere(asked, grip, h);
+                var motors = Motors(car, def);
+                var pull = Math.Sign(car.Load) * systems.Adhere(asked * motors, grip, h);
                 pushing += pull;
 
                 // (Dynamic brake, its engine running on line: its blowers' grids take what its motors make, rising from standing to full
@@ -472,8 +496,18 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 car.DynamicLoad += Math.Clamp(dynamicWant - car.DynamicLoad, -h / DynamicUp, h / DynamicUp);
                 var speed = Math.Abs(v);
                 var curve = speed < 3.0 ? speed / 3.0 : speed < 12.0 ? 1.0 : 12.0 / speed;
-                var braking = def.DynamicEffort * car.DynamicLoad * curve;
+                var braking = def.DynamicEffort * car.DynamicLoad * curve * motors;
                 holding += braking;
+
+                // (Its motors heated by their current (as the square of what they're working with against their continuous effort; the
+                // one cut out, none), cooled by their blowers: a protected engine's at full while its engine runs, an unprotected one's
+                // with its engine's speed (so lugging a heavy train in a low notch overheats them).)
+                car.Effort = Math.Abs(pull) + braking;
+                var share = car.MotorCutOut ? 0.0 : car.Effort / Math.Max(def.ContinuousEffort, 1.0);
+                var blowing = systems.State != EngineState.Running ? StillBlowing : def.MotorProtection ? 1.0 : IdleBlowing + (1.0 - IdleBlowing) * systems.Revs;
+                car.MotorTemperature += (share * share * (MotorLimit - Ambient) - blowing * (car.MotorTemperature - Ambient)) * h / MotorSettles;
+                if (!def.MotorProtection)
+                    car.MotorCutOut = car.MotorCutOut ? car.MotorTemperature >= MotorLimit - CutInBelow : car.MotorTemperature >= MotorLimit + CutOutPast;
             }
 
             (_pushing[i], _holding[i]) = (pushing, holding);
@@ -567,6 +601,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             (Air.PowerCutOff, Air.Eot) = (detail.PowerCutOff, detail.Eot);
             for (var i = 0; i < Cars.Count && i < detail.Wheels.Length; i++)
                 Cars[i].WheelTemperature = detail.Wheels[i];
+            for (var i = 0; i < Cars.Count && i < detail.Motors.Length; i++)
+                (Cars[i].MotorTemperature, Cars[i].MotorCutOut) = detail.Motors[i];
         }
 
         for (var s = 0; s < Math.Clamp(steps, 0, MostAhead); s++)
@@ -619,6 +655,16 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         var holding = Math.Clamp(1.0 + rate * way / LetGo, 0.0, 1.0);
         var force = way * spring * (Unloading + (1.0 - Unloading) * holding) + (solid ? SolidDamping : Damping) * rate;
         return way > 0 ? Math.Max(force, 0.0) : Math.Min(force, 0.0);
+    }
+
+    /// What an engine's motors let it work with (a share of what it asks): a protected engine's cut back as they near their limit; an
+    /// unprotected one's less its hottest motor while that's cut out.
+    private static double Motors(TrainCar car, VehicleDef def)
+    {
+        if (!def.MotorProtection)
+            return car.MotorCutOut ? (def.Axles - 1.0) / Math.Max(def.Axles, 1) : 1.0;
+        var over = car.MotorTemperature - (MotorLimit - DerateFrom);
+        return over <= 0.0 ? 1.0 : Math.Max(LeastDerate, 1.0 - over / DerateOver * (1.0 - LeastDerate));
     }
 
     /// A brake shoe's grip on a wheel's tread at a speed (metres a second) and the wheel's temperature (°C): composition shoes' fairly

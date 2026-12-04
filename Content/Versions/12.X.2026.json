@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.447",
+        "build": "v3.1.448",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -254,6 +254,20 @@
                     "Traction: base auxiliaries and the compressor taken off the engine's power first",
                     "Traction: engines can give their own power in each notch (Vehicle.xml Engine NotchPower)",
                     "Each engine's window shows its load"
+                ]
+            },
+            {
+                "build": "v3.1.448",
+                "patch": "448",
+                "date": "2026-12-03",
+                "author": "Wizxrd",
+                "changes": [
+                    "Traction motors heat with their current and cool with their blowers; at continuous effort they settle at their limit, harder they climb past it",
+                    "Protected engines cut their power back as their motors near their limit; the SD40-2 and SD45-2 (Traction Protection None) cut their hottest motor out till it cools",
+                    "Dynamic brake current heats the motors too",
+                    "Drive panel: the lead's amps (DC) or effort (AC), red past its continuous rating; motors hot, power cut back and motor cut out warnings",
+                    "Each engine's window shows its amps or effort and its motors' temperature",
+                    "Network: snapshots carry motor temperatures; protocol 16"
                 ]
             }
         ]

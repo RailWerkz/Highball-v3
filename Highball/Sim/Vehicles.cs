@@ -46,6 +46,12 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     public double BrakeRatio { get; init; } = 0.10;
     public BrakeShoes Shoes { get; init; }
 
+    /// A locomotive's traction motors: whether its computer protects them (cutting its power back as they get hot; its file's Traction
+    /// Protection="None", an older engine's, not: its hottest motor cuts out), and what a DC engine's draw at its continuous effort (amps:
+    /// its file's ContinuousAmps; else about 1,100).
+    public bool MotorProtection { get; init; } = true;
+    public double ContinuousAmps { get; init; } = 1100.0;
+
     /// How far its truck pins are from its middle, along it (its front's +, its rear's -): its centres either side of the middle of its
     /// pulling faces, as its overhangs put them.
     public double FrontTruck => Length * 0.5 - FrontOverhang;
@@ -191,6 +197,7 @@ public static class VehicleLibrary
         {
             Group = GroupOf(folder), EmptyLoad = Math.Clamp(Number(brake, "EmptyLoad", 1.0), 0.2, 1.0),
             BrakeRatio = Math.Clamp(Number(brake, "Ratio", usualRatio), 0.01, 1.0), Shoes = shoes,
+            MotorProtection = (string?)traction?.Attribute("Protection") != "None", ContinuousAmps = Number(traction, "ContinuousAmps", 1100.0),
         };
     }
 
