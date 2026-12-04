@@ -53,11 +53,22 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
 }
 
 /// A locomotive's diesel: its governor's speed (rpm) at idle and in each notch, 1 to 8; how long it cranks before it runs, and how long
-/// it takes to come up from idle to notch 8 and back down (seconds).
+/// it takes to come up from idle to notch 8 and back down (seconds); and the share of its power it turns out in each notch, idle to 8
+/// (its file's NotchPower; else not a straight line, as GE's and EMD's notch tables run: its speed and fuel both rise with the notch).
 public sealed record EngineDef(double[] NotchRpm, double Crank, double SpoolUp, double SpoolDown)
 {
     /// A GE 7FDL-16's, about: what a locomotive whose file says nothing of its engine has.
     public static readonly EngineDef Usual = new([440, 440, 515, 590, 665, 740, 815, 890, 1050], 15.0, 8.0, 5.0);
+
+    public double[] NotchPower { get; init; } = [0.0, 0.06, 0.15, 0.27, 0.40, 0.53, 0.67, 0.83, 1.0];
+
+    /// The share of its power it's turning out at a governor setting (0 idle to 1 notch 8): its notches' shares, between them.
+    public double PowerAt(double revs)
+    {
+        var at = Math.Clamp(revs, 0.0, 1.0) * (NotchPower.Length - 1);
+        var k = Math.Min((int)at, NotchPower.Length - 2);
+        return NotchPower[k] + (NotchPower[k + 1] - NotchPower[k]) * (at - k);
+    }
 
     /// Its speed (rpm) at a governor setting (0 idle to 1 notch 8), between its notches'.
     public double RpmAt(double revs)
@@ -148,6 +159,14 @@ public static class VehicleLibrary
                     .Select(n => double.Parse(n, CultureInfo.InvariantCulture)).ToArray() is { Length: TrainControls.Notches + 1 } rpm
                     ? rpm : throw new InvalidDataException("Engine NotchRpm wants idle and eight notches"),
                 Number(e, "Crank", EngineDef.Usual.Crank), Number(e, "SpoolUp", EngineDef.Usual.SpoolUp), Number(e, "SpoolDown", EngineDef.Usual.SpoolDown))
+            {
+                NotchPower = (string?)e.Attribute("NotchPower") is { } powers
+                    ? powers.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(n => double.Parse(n, CultureInfo.InvariantCulture)).ToArray() is
+                        { Length: TrainControls.Notches + 1 } kw && kw[^1] > 0.0
+                        ? [.. kw.Select(p => Math.Clamp(p / kw[^1], 0.0, 1.0))]
+                        : throw new InvalidDataException("Engine NotchPower wants idle and eight notches, notch 8 the most")
+                    : EngineDef.Usual.NotchPower,
+            }
             : EngineDef.Usual;
         var brake = root.Element("Brake");
         var shoes = (string?)brake?.Attribute("Shoes") == "CastIron" ? BrakeShoes.CastIron : BrakeShoes.Composition;

@@ -205,6 +205,7 @@ public sealed class VehicleWindow
         if (Segment("START / STOP##isolation", !s.OnLine, half, Accent) && s.OnLine)
             Do(LocoAction.Isolation);
         Reading("SPEED", s.State == EngineState.Stopped ? "—" : string.Create(inv, $"{s.Rpm:0} RPM"), Inner);
+        Reading("LOAD", string.Create(inv, $"{Math.Abs(vehicle.Load) * 100.0:0}%"), Inner);
         if (NoticeOf(s.Notice) is { } notice)
             Reading("NOTICE", notice, Inner, Stop);
 

@@ -310,14 +310,14 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// it, so every player's copy has the same.
     private readonly double[] _strength = Strengths(id, cars.Count);
 
-    // --- Traction. ---
+    // --- Traction: the main alternator, and what comes off the engine before it. ---
 
-    /// The share of an engine's power each notch asks for, idle to 8: not a straight line (its engine's speed and fuel both rise with
-    /// the notch), as GE's and EMD's notch tables run.
-    private static readonly double[] NotchPower = [0.0, 0.06, 0.15, 0.27, 0.40, 0.53, 0.67, 0.83, 1.0];
+    /// How long the alternator's field takes to build from nought to full output, and to fall away (seconds); the dynamic brake's.
+    private const double ExciteUp = 6.0, ExciteDown = 3.0, DynamicUp = 5.0;
 
-    /// How long its load control takes to load it from idle to full, and to take it off, seconds; its dynamic brake's.
-    private const double LoadUp = 20.0, LoadDown = 4.0, DynamicUp = 5.0;
+    /// What comes off an engine's power before traction: its base auxiliaries (its blowers, cooling, control; a share of its power),
+    /// and its compressor while it pumps (watts).
+    private const double BaseAuxiliary = 0.03, CompressorDraw = 45000.0;
 
     private const double Gravity = 9.80665, KgPerTon = 907.18474, NewtonsPerPound = 4.4482216, MphPerMs = 2.2369363;
 
@@ -443,18 +443,26 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 var asks = _commands[i];
                 systems.Step(h, asks.Notch, asks.Reverser, asks.Dynamic, asks.Sand, LampAmps(i));
 
-                // (Traction: the notch's share of its power (no more than its engine's turning out yet), the way the reverser sets it,
-                // built up as its load control lets it (the reverser thrown over, taken off through nought first); what it asks for the
-                // lesser of what that power gives at its speed and its rated starting effort; what it pulls with as its wheels' grip
-                // lets it (which falls with speed, Curtius and Kniffler's; more with sand), its wheel slip control cutting it back while
-                // they spin.)
+                // (Traction: its main alternator's output (Load: a share of its full traction power, + towards the train's front). Its
+                // load regulator builds it towards what the notch asks of the engine, less what its auxiliaries take first (its base
+                // load, its compressor while it pumps), no faster than the alternator's field can come up, and never past what the engine's
+                // turning out at its present speed (so traction follows its engine's spool up); the reverser thrown over, taken off
+                // through nought first. What it asks of its motors: the lesser of that power at its speed and the notch's share of its
+                // starting effort, built up with the output. What it pulls with as its wheels' grip lets it (which falls with speed,
+                // Curtius and Kniffler's; more with sand), its wheel slip control cutting it back while they spin.)
                 var powering = asks.Reverser != 0 && asks.Dynamic <= 0.0 && !asks.Emergency && !Air.PowerCutOff && systems.MakesPower;
-                var want = powering ? Math.Min(NotchPower[asks.Notch], EnginePower(systems.Revs)) * asks.Reverser * leadFacing : 0.0;
-                car.Load = Loaded(car.Load, want, h);
+                var engine = def.Engine;
+                var full = def.Power * (1.0 - BaseAuxiliary);
+                var auxiliary = def.Power * BaseAuxiliary + (car.Compressing ? CompressorDraw : 0.0);
+                var notch = Math.Max(def.Power * engine.NotchPower[asks.Notch] - def.Power * BaseAuxiliary, 0.0);
+                var turning = Math.Max(def.Power * engine.PowerAt(systems.Revs) - auxiliary, 0.0);
+                var want = powering && full > 0.0 ? Math.Min(notch, turning) / full * asks.Reverser * leadFacing : 0.0;
+                car.Load = Excited(car.Load, want, h);
                 var grip = def.Adhesion * (systems.Sanding ? LocoSystems.SandGrip : 1.0) * mass * Gravity
                     * (0.161 + 7.5 / (Math.Abs(v) * 3.6 + 44.0)) / (0.161 + 7.5 / 44.0);
                 var load = Math.Abs(car.Load);
-                var asked = Math.Min(def.StartingEffort * load, def.Power * load / Math.Max(Math.Abs(v), 0.1));
+                var built = notch > 0.0 ? Math.Min(load * full / notch, 1.0) : 0.0;
+                var asked = Math.Min(def.StartingEffort * engine.NotchPower[asks.Notch] * built, full * load / Math.Max(Math.Abs(v), 0.1));
                 var pull = Math.Sign(car.Load) * systems.Adhere(asked, grip, h);
                 pushing += pull;
 
@@ -640,14 +648,6 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         return strengths;
     }
 
-    /// The share of an engine's power it's turning out at a governor setting (0 idle to 1 notch 8): its notches' shares, between them.
-    private static double EnginePower(double revs)
-    {
-        var at = Math.Clamp(revs, 0.0, 1.0) * TrainControls.Notches;
-        var k = Math.Min((int)at, TrainControls.Notches - 1);
-        return NotchPower[k] + (NotchPower[k + 1] - NotchPower[k]) * (at - k);
-    }
-
     /// What a car's lamps draw as they're switched (amps): the lead unit's its front headlight and ditch lights (and its rear headlight,
     /// with no remote behind to light the train's rear), the rear unit's its rear headlight.
     private double LampAmps(int car)
@@ -662,13 +662,13 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// -1, without remotes: the lead unit's own rear headlight's lit).
     public int RearUnit => Dp.Remotes.Count == 0 ? -1 : Dp.Remotes.Max(r => r.Group.Units[^1]);
 
-    /// A traction load built up towards what's wanted (signed) over a step of h seconds: up at LoadUp's pace, down at LoadDown's; wanted
-    /// the other way, taken off through nought first.
-    private static double Loaded(double load, double want, double h)
+    /// An alternator's output built towards what's wanted (signed) over a step of h seconds, as fast as its field comes up (ExciteUp) or
+    /// falls away (ExciteDown); wanted the other way, taken off through nought first.
+    private static double Excited(double load, double want, double h)
     {
         if (load != 0.0 && Math.Sign(want) != Math.Sign(load))
-            return Math.Sign(load) * Math.Max(Math.Abs(load) - h / LoadDown, 0.0);
-        var rate = Math.Abs(want) > Math.Abs(load) ? h / LoadUp : h / LoadDown;
+            return Math.Sign(load) * Math.Max(Math.Abs(load) - h / ExciteDown, 0.0);
+        var rate = Math.Abs(want) > Math.Abs(load) ? h / ExciteUp : h / ExciteDown;
         return load + Math.Clamp(want - load, -rate, rate);
     }
 }

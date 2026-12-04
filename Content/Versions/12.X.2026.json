@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.446",
+        "build": "v3.1.447",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -242,6 +242,18 @@
                     "Brakes: each car's brakes a little different, the odd one weak, the same on every player's copy",
                     "Drive panel: hottest wheels, with wheels hot and brakes fading warnings; each car's window shows its wheels' temperature",
                     "Network: snapshots carry wheel temperatures; protocol 15"
+                ]
+            },
+            {
+                "build": "v3.1.447",
+                "patch": "447",
+                "date": "2026-12-03",
+                "author": "Wizxrd",
+                "changes": [
+                    "Traction: a main alternator's output built by its field, never past what the engine's turning out at its speed, so traction follows the engine's spool up",
+                    "Traction: base auxiliaries and the compressor taken off the engine's power first",
+                    "Traction: engines can give their own power in each notch (Vehicle.xml Engine NotchPower)",
+                    "Each engine's window shows its load"
                 ]
             }
         ]
