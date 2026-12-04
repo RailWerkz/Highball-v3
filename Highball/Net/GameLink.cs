@@ -58,11 +58,16 @@ public sealed class HostLink : GameLink
     private double _sinceSnapshot;
     private string? _status;
 
+    /// The game told to the local network, while it's hosted.
+    private readonly LanAnnouncer? _lan;
+
     public HostLink(Simulation simulation, string route, int port)
     {
         (_simulation, _route) = (simulation, route);
         _fingerprint = RouteFingerprint.Of(route);
         _status = _session.Host(port, Protocol.Players, echo: (byte)(Session.UserBase + (byte)Message.Ping));
+        if (_status is null)
+            _lan = new LanAnnouncer(port, TileFiles.RouteName(route));
         simulation.Placed += train => Broadcast(w => Protocol.WritePlaced(w, train));
         simulation.Removed += train => Broadcast(w => w.Begin(Message.TrainRemoved).I32(train.Id));
         simulation.Tagged += train => Broadcast(w => Protocol.WriteTags(w, train));
@@ -96,6 +101,7 @@ public sealed class HostLink : GameLink
 
     public override void Update(double seconds, long now)
     {
+        _lan?.Update(seconds, _players.Count - _waiting.Count);
         _events.Clear();
         _session.Poll(_events);
         foreach (var e in _events)
@@ -198,7 +204,11 @@ public sealed class HostLink : GameLink
         Log.Info($"Player {_players[peer]} joined");
     }
 
-    public override void Dispose() => _session.Close();
+    public override void Dispose()
+    {
+        _lan?.Dispose();
+        _session.Close();
+    }
 }
 
 /// Joined to a host: it's asked in (Hello), and once it's welcomed, the route it names is checked (this player has it, and its

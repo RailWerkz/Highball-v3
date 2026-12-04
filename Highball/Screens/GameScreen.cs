@@ -31,7 +31,13 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private readonly Camera _camera = new() { Pitch = -0.45f };
     private FlyCamera _fly = null!;
     private ChaseCamera _chase = null!;
-    private bool _following;
+    private CabCamera _cab = null!;
+    private ArrivalCamera _arrival = null!;
+    private bool _arrived;
+
+    /// Whether the game's paused (alone only: Pause or P).
+    private bool _paused;
+    private readonly CabEyeWindow _eye = new();
     private int2 _size;
     private readonly PerformanceOverlay _overlay = new();
     private readonly HardwareOverlay _hardware = new();
@@ -40,8 +46,10 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private readonly DriveHud _drive = new();
     private readonly VehicleWindow _vehicle = new();
     private readonly LampsWindow _lamps = new();
+    private readonly SoundsWindow _soundsWindow = new();
+    private readonly HornsWindow _hornsWindow = new();
     private readonly SkyWindow _sky = new();
-    private readonly LoadingScreen _loading = new();
+    private readonly LoadingScreen _loading = new() { KeepMusic = true };
     private readonly ExitConfirm _confirm = new();
     private string? _routeName;
     private readonly List<VehiclePose> _poses = [];
@@ -58,7 +66,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// This player's controls as they've set them in the driving HUD, for the train they're driving (by its id); and what was last sent.
     private TrainControls _controls = new();
     private int _controlsFor = -1;
-    private (int, int, double, double, bool, double, bool, Headlight, Headlight, bool, bool) _sent;
+    private (int, int, double, double, bool, double, bool, Headlight, Headlight, bool, bool, bool, bool) _sent;
 
     /// How high over the ground the camera starts, and how far from where the track's clicked a train's put on it (metres).
     private const double StartHeight = 300.0, PlaceReach = 15.0;
@@ -70,11 +78,15 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// How far over the lead car's railhead the camera looks at it (metres: about its middle).
     private const double LeadMiddle = 2.5;
 
-    public override bool CapturesMouse => _following ? _chase.Looking : _fly.Looking;
+    public override bool CapturesMouse => Looking;
+
+    /// Whether the camera's being turned with the mouse, as its view has it.
+    private bool Looking => _shown switch { View.Cab => _cab.Looking, View.Orbit => _chase.Looking, _ => _fly.Looking };
 
     public override void Enter()
     {
-        (_fly, _chase) = (new FlyCamera(_camera), new ChaseCamera(_camera));
+        (_fly, _chase, _cab) = (new FlyCamera(_camera), new ChaseCamera(_camera), new CabCamera(_camera));
+        _arrival = new ArrivalCamera(_camera);
         // (The train picked on the way in, made up in F2 to be put on.)
         if (train is not null)
             _consist.Open(train);
@@ -90,6 +102,12 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
     public override void Exit()
     {
+        if (_paused)
+        {
+            _paused = false;
+            AudioEngine.PauseWorld(false);
+        }
+
         _network.Exit();
         _sounds.Dispose();
         _link?.Dispose();
@@ -108,12 +126,23 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             return;
         if (_consist.Placing && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
             (_consist.Placing, _consist.Refused) = (false, null);
+        // (Alone, Pause or P pauses the game: the trains held, the world's sounds held, the menus' music played till it's pressed again.)
+        if (role == GameRole.Alone && !_loading.Holding && !Keyboard.KeysBlocked
+            && (ImGui.IsKeyPressed(ImGuiKey.Pause, false) || ImGui.IsKeyPressed(ImGuiKey.P, false)))
+        {
+            _paused = !_paused;
+            AudioEngine.PauseWorld(_paused);
+            AudioEngine.PlayMusic(_paused ? MusicTrack.Paused : MusicTrack.None);
+        }
+
         _overlay.Update();
         _hardware.Update();
         _network.Update(_link);
         _consist.Update();
         _drive.Update();
         _lamps.Update();
+        _soundsWindow.Update(role == GameRole.Alone);
+        _hornsWindow.Update();
         _sky.Update();
     }
 
@@ -128,7 +157,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             Keyboard.Hold();
         // (The trains run on to now before the link's updated: a host's snapshots stamped with now, and those that came to a joined player
         // run on to the same now: HostClock.)
-        if (_simulation is { } running && _world?.Terrain is not null && link.Status is null)
+        if (_simulation is { } running && _world?.Terrain is not null && link.Status is null && !_paused)
             using (MainSteps.Simulation.Begin())
                 running.Advance(dt);
         using (MainSteps.Network.Begin())
@@ -183,7 +212,23 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                     TrainPoses.Add(train, simulation.Railway, Drawn(train, simulation, link), _poses);
 
             Keys(simulation);
-            Fly(terrain.Source, simulation);
+            // (Once it's loaded, the camera comes in from high over where it starts (not with reduced motion), then it's flown.)
+            if (!_arrived && !_loading.Holding)
+            {
+                _arrived = true;
+                if (!RailWerkz.UI.Anim.Tween.ReduceMotion)
+                    _arrival.Start();
+                else
+                    AudioEngine.PlayMusic(MusicTrack.None);
+            }
+
+            if (_arrival.Arriving)
+            {
+                if (_arrival.Update(dt, terrain.Source))
+                    _fly.Look(_camera.Yaw, _camera.Pitch, _camera.Zoom, _fly.Speed);
+            }
+            else
+                Fly(terrain.Source, simulation, driven);
             // (The track read in round the trains, and, hosting, round every player; joined, where this player's looking told.)
             var tiles = simulation.Tiles();
             if (link is HostLink host)
@@ -193,8 +238,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             world.Update(_camera, dt, trains: tiles);
             Listen(dt);
             _sounds.Update(_poses, simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z), dt);
-            var looking = _following ? _chase.Looking : _fly.Looking;
-            var pointing = !Keyboard.PointerBlocked && !looking;
+            var pointing = !Keyboard.PointerBlocked && !Looking;
             var hovered = pointing && !_consist.Placing ? StandUnderPointer(world, terrain.Source, size) : null;
             world.Renderer!.HoveredSwitch = hovered;
             world.Renderer.Ghost = _consist.Placing && pointing ? Ghost(terrain.Source, simulation, size) : null;
@@ -233,13 +277,21 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             (_controls, _controlsFor) = (new TrainControls(), driven?.Id ?? -1);
         using var windows = MainSteps.Windows.Begin();
         _consist.Draw(size, driven, _hardware.Bottom, MathF.Min(_drive.Top, _network.Top));
-        _drive.Draw(size, driven, _controls);
+        _drive.Draw(size, driven, _controls, driven is null ? 0.0 : driven.GradeOf(Math.Max(driven.LeadUnit, 0), simulation.Railway));
         var c = _controls;
-        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail);
+        // (Space blows the horn while it's held; B rings the bell or stops it. Typing, the horn's let go.)
+        if (driven is not null)
+        {
+            c.Horn = !Keyboard.KeysBlocked && ImGui.IsKeyDown(ImGuiKey.Space);
+            if (!Keyboard.KeysBlocked && ImGui.IsKeyPressed(ImGuiKey.B, false))
+                c.Bell = !c.Bell;
+        }
+
+        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell);
         if (driven is not null && now != _sent)
         {
             _sent = now;
-            link.Send(new ControlsCommand(driven.Id, c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail));
+            link.Send(new ControlsCommand(driven.Id, c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell));
         }
 
         var selected = _selected is var (id, _) ? simulation.Trains.FirstOrDefault(t => t.Id == id) : null;
@@ -249,6 +301,10 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         _vehicle.Draw(size, selected, _selected?.Car ?? -1, selected?.Owner == link.Player, command => link.Send(command), () => _selected = null,
             _overlay.Bottom, MathF.Min(_drive.Top, _sky.Aside ? float.MaxValue : _sky.Top));
         _lamps.Draw(size, driven);
+        _soundsWindow.Draw(size, role == GameRole.Alone);
+        _hornsWindow.Draw(size, driven, command => link.Send(command));
+        if (_shown == View.Cab && _riding is { } riding)
+            _eye.Draw(size, riding.Def, riding.Side);
         _sky.Draw();
         _network.Record(dt, driven ?? (_followed is var (followedTrain, _) ? simulation.Trains.FirstOrDefault(t => t.Id == followedTrain) : null), driven is not null,
             world.Terrain is { } ground ? Tiles.Under(ground.Source.ToRoute(_camera.X, _camera.Z)) : null);
@@ -307,7 +363,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         return near;
     }
 
-    /// The keys (not while text's being typed): 1 follows the last vehicle selected, 2 flies free; Page Up and Page Down step to the vehicle
+    /// The keys (not while text's being typed): 1 rides in the cab of the last engine selected (else the driven train's lead unit), 2 follows the
+    /// last vehicle selected round it, 3 flies free; Page Up and Page Down step to the vehicle
     /// ahead of the one selected (or, none selected, followed) or behind it in its train; T steps through the tags shown over the vehicles (none, their kinds, what's
     /// written on them).
     private void Keys(Simulation simulation)
@@ -315,9 +372,11 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         if (Keyboard.KeysBlocked)
             return;
         if (ImGui.IsKeyPressed(ImGuiKey._1, false))
-            _follow = true;
+            _view = View.Cab;
         if (ImGui.IsKeyPressed(ImGuiKey._2, false))
-            _follow = false;
+            _view = View.Orbit;
+        if (ImGui.IsKeyPressed(ImGuiKey._3, false))
+            _view = View.Free;
         if (ImGui.IsKeyPressed(ImGuiKey.T, false))
             _tags = (Tags)(((int)_tags + 1) % 3);
         var step = ImGui.IsKeyPressed(ImGuiKey.PageUp, true) ? -1 : ImGui.IsKeyPressed(ImGuiKey.PageDown, true) ? 1 : 0;
@@ -337,9 +396,12 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
     private Tags _tags;
 
-    /// Whether the camera's to follow (1; 2 flies free), and the vehicle it follows: the last selected (its train's id, its place), kept
-    /// once the selection's let go.
-    private bool _follow;
+    /// The camera's views: in an engine's cab (1), following a vehicle round it (2), flown free (3).
+    private enum View { Free, Cab, Orbit }
+
+    /// The view asked for, and the one shown (free while there's nothing to ride in or follow); and the vehicle that's followed: the
+    /// last selected (its train's id, its place), kept once the selection's let go.
+    private View _view, _shown;
     private (int Train, int Car)? _followed;
 
     /// How far off a vehicle's tag is shown (metres: 256 ft), the share of that over which it fades out, and how far over its body's
@@ -413,21 +475,53 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         AudioEngine.Listen(_hearing, _camera.Forward, _camera.Up);
     }
 
-    private void Fly(TerrainSource source, Simulation simulation)
+    /// The engine ridden in, in the cab view: its kind, and which way its X goes on the screen looking ahead along it (+1 to the right).
+    private (VehicleDef Def, float Side)? _riding;
+
+    private void Fly(TerrainSource source, Simulation simulation, Train? driven)
     {
-        var key = (_selected ?? _followed) is var (trainId, car) ? trainId * TrainPoses.KeysPerTrain + car : -1;
+        var picked = _selected ?? _followed;
+        var key = picked is var (trainId, car) ? trainId * TrainPoses.KeysPerTrain + car : -1;
         var lead = _poses.FindIndex(p => p.Key == key);
-        var follow = _follow && lead >= 0;
-        if (follow != _following)
+        // (The cab ridden in: the engine followed, else the driven train's lead unit.)
+        var cabKey = picked is var (cabTrain, cabCar) && simulation.Trains.FirstOrDefault(t => t.Id == cabTrain) is { } pickedTrain
+            && cabCar < pickedTrain.Cars.Count && pickedTrain.Cars[cabCar].IsLocomotive
+            ? key
+            : driven is { LeadUnit: >= 0 } ? driven.Id * TrainPoses.KeysPerTrain + driven.LeadUnit : -1;
+        var cab = _poses.FindIndex(p => p.Key == cabKey);
+        var shown = _view switch { View.Cab when cab >= 0 => View.Cab, View.Orbit when lead >= 0 => View.Orbit, _ => View.Free };
+        if (shown != _shown)
         {
-            _following = follow;
-            if (follow)
+            var was = _shown;
+            _shown = shown;
+            if (shown == View.Cab)
+                _cab.Restart();
+            else if (shown == View.Orbit)
+            {
+                _camera.Zoom = 1f;
                 _chase.Restart();
+            }
             else
-                _fly.Look(_camera.Yaw, _camera.Pitch, _camera.Zoom, _fly.Speed);
+                _fly.Look(_camera.Yaw, _camera.Pitch, was == View.Cab ? 1f : _camera.Zoom, _fly.Speed);
         }
 
-        if (!follow)
+        _riding = null;
+        if (shown == View.Cab)
+        {
+            var ridden = _poses[cab].Body;
+            var def = simulation.Trains.First(t => t.Id == cabKey / TrainPoses.KeysPerTrain).Cars[(int)(cabKey % TrainPoses.KeysPerTrain)].Def;
+            var (rx, rz) = source.FromRoute((ridden.At.X, ridden.At.Z));
+            // (Its X's way on the screen: the camera's right looking ahead along it.)
+            var across = System.Numerics.Vector3.Transform(System.Numerics.Vector3.UnitX, ridden.Turn);
+            var ahead = System.Numerics.Vector3.Transform(System.Numerics.Vector3.UnitZ, ridden.Turn);
+            var heading = MathF.Atan2(ahead.X, -ahead.Z);
+            var side = across.X * MathF.Cos(heading) + across.Z * MathF.Sin(heading) >= 0f ? 1f : -1f;
+            _riding = (def, side);
+            _cab.Update(!Keyboard.PointerBlocked, (rx, ridden.At.Y, rz), ridden.Turn, _eye.Eye(def));
+            return;
+        }
+
+        if (shown == View.Free)
         {
             _fly.Update(!Keyboard.PointerBlocked, source);
             return;
@@ -437,7 +531,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         var (x, z) = source.FromRoute((body.At.X, body.At.Z));
         var facing = simulation.Trains.First(t => t.Id == key / TrainPoses.KeysPerTrain).Cars[(int)(key % TrainPoses.KeysPerTrain)].Facing;
         var front = System.Numerics.Vector3.Transform(System.Numerics.Vector3.UnitZ, body.Turn) * facing;
-        _chase.Update(!Keyboard.PointerBlocked, (x, body.At.Y + LeadMiddle, z), MathF.Atan2(front.X, -front.Z), source);
+        _chase.Update(!Keyboard.PointerBlocked, (x, body.At.Y + LeadMiddle, z), MathF.Atan2(front.X, -front.Z), body.Turn, source);
     }
 
     /// The junction whose stand the pointer's over, within SwitchReach of the camera: the stand whose middle passes nearest the ray from

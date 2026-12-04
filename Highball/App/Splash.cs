@@ -1,14 +1,18 @@
 using System.Runtime.InteropServices;
+using RailWerkz.Core.IO;
 
 namespace Highball.App;
 
-/// The BRUTAL logo on black from the moment the game starts, while the window, the GPU and its add-ons start (the game's own BRUTAL
-/// screen can't be drawn till they have): a plain Windows window of its own, on a thread of its own, over where the game's window will
-/// be, the logo as big and faded in as the BRUTAL screen has it at the same moment (both timed from Game.SinceLaunch), so the game's
-/// window takes over from it seamlessly. Closed once the game's window is up, handing it the foreground as it goes (the splash, the
-/// window in front, is what has the right to give it; without that Windows puts whatever was behind it in front, over the game's).
+/// Our splash card from the moment the game starts, while the window, the GPU and its add-ons start (the game's own screens can't be
+/// drawn till they have): a plain Windows window of its own, on a thread of its own, its pictures on black, each faded in and out over
+/// Game.LogoFade at its times (from Game.SinceLaunch), and what's starting written small at its bottom (Status). Closed once the game's window is up, handing it the foreground as it goes (the splash, the window in front, is what has the right to give it; without that Windows puts
+/// whatever was behind it in front, over the game's).
 public static unsafe class Splash
 {
+    /// A picture (RGBA, so big), drawn so wide in the window's middle, from when to when (seconds from the start; faded in over
+    /// Game.LogoFade from its start and out over it to its end).
+    public readonly record struct Picture(byte[] Rgba, int Width, int Height, float DrawnWidth, double From, double Until);
+
     private static Thread? _thread;
     private static nint _window;
     private static volatile bool _closing;
@@ -16,31 +20,45 @@ public static unsafe class Splash
     /// The game's window, given the foreground as the splash closes.
     private static nint _successor;
 
-    /// The logo composited on black (BGRA, as Windows takes it), its size, and where it's drawn in the window.
-    private static byte[] _logo = [];
-    private static int _logoWidth, _logoHeight;
-    private static (int X, int Y, int W, int H) _area;
+    /// Each picture as it's drawn: composited on black and brought to its drawn size once (its own bitmap), where it goes, when.
+    private sealed class Layer
+    {
+        public required Picture Picture;
+        public (int X, int Y, int W, int H) Area;
+        public nint Dc, Bitmap;
+        public byte Shown;
+    }
+
+    private static Layer[] _layers = [];
+
+    /// What's starting now, and the font it's written in (made with the window).
+    private static volatile string _status = "";
+    private static nint _font;
+
+    /// How far up from the card's bottom the status is written, and how tall (pixels); its font (Content/Fonts, loaded for the splash
+    /// alone) and that font's name.
+    private const int StatusFromBottom = 110, StatusHeight = 20;
+    private const string StatusFontFile = "' Mono Regular.ttf", StatusFace = "' Mono Regular";
+    private static (int W, int H) _size;
     private static WndProc? _proc;
 
     private const int Timer = 1;
 
-    /// The splash shown over a screen rectangle, the logo (RGBA, so big) drawn so wide in its middle.
-    public static void Show((int X, int Y, int W, int H) rect, byte[] rgba, int width, int height, float drawnWidth)
+    /// The splash shown over a screen rectangle, its pictures in turn.
+    public static void Show((int X, int Y, int W, int H) rect, IReadOnlyList<Picture> pictures)
     {
-        if (!OperatingSystem.IsWindows() || width <= 0 || height <= 0)
+        if (!OperatingSystem.IsWindows() || pictures.Count == 0)
             return;
-        (_logoWidth, _logoHeight) = (width, height);
-        _logo = new byte[width * height * 4];
-        for (var i = 0; i < width * height; i++)
+        _size = (rect.W, rect.H);
+        _layers = pictures.Where(p => p.Width > 0 && p.Height > 0).Select(p =>
         {
-            var a = rgba[i * 4 + 3];
-            _logo[i * 4] = (byte)(rgba[i * 4 + 2] * a / 255);
-            _logo[i * 4 + 1] = (byte)(rgba[i * 4 + 1] * a / 255);
-            _logo[i * 4 + 2] = (byte)(rgba[i * 4] * a / 255);
-        }
-
-        var drawnHeight = drawnWidth * height / width;
-        _area = ((int)((rect.W - drawnWidth) * 0.5f), (int)((rect.H - drawnHeight) * 0.5f), (int)drawnWidth, (int)drawnHeight);
+            var drawnHeight = p.DrawnWidth * p.Height / p.Width;
+            return new Layer
+            {
+                Picture = p,
+                Area = ((int)((rect.W - p.DrawnWidth) * 0.5f), (int)((rect.H - drawnHeight) * 0.5f), Math.Max((int)p.DrawnWidth, 1), Math.Max((int)drawnHeight, 1)),
+            };
+        }).ToArray();
         _thread = new Thread(() => Run(rect)) { IsBackground = true, Name = "Splash" };
         _thread.SetApartmentState(ApartmentState.STA);
         _thread.Start();
@@ -66,6 +84,18 @@ public static unsafe class Splash
             PostMessageW(_window, WM_CLOSE, 0, 0);
     }
 
+    /// What's starting now, written at the card's bottom (from any thread).
+    public static void Status(string text)
+    {
+        _status = text;
+        if (_window != 0)
+            InvalidateRect(_window, null, false);
+    }
+
+    /// How faded in a picture is at a moment (0 to 255).
+    private static byte Alpha(Picture picture, double t) =>
+        (byte)(Math.Clamp(Math.Min((t - picture.From) / Game.LogoFade, (picture.Until - t) / Game.LogoFade), 0.0, 1.0) * 255.0);
+
     private static void Run((int X, int Y, int W, int H) rect)
     {
         var instance = GetModuleHandleW(null);
@@ -87,6 +117,7 @@ public static unsafe class Splash
 
         if (_window == 0)
             return;
+        Prepare();
         if (_closing)
             PostMessageW(_window, WM_CLOSE, 0, 0);
         SetTimer(_window, Timer, 16, 0);
@@ -96,6 +127,49 @@ public static unsafe class Splash
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+
+        if (_font != 0)
+            DeleteObject(_font);
+        foreach (var layer in _layers)
+        {
+            if (layer.Dc != 0)
+                DeleteDC(layer.Dc);
+            if (layer.Bitmap != 0)
+                DeleteObject(layer.Bitmap);
+        }
+    }
+
+    /// Each picture composited on black (BGRA, as Windows takes it) and brought to its drawn size in a bitmap of its own, so a frame only
+    /// blends them.
+    private static void Prepare()
+    {
+        fixed (char* file = ContentPath.Font(StatusFontFile))
+            AddFontResourceExW(file, FR_PRIVATE, 0);
+        fixed (char* face = StatusFace)
+            _font = CreateFontW(-StatusHeight, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face);
+        var screen = GetDC(_window);
+        foreach (var layer in _layers)
+        {
+            var (rgba, width, height) = (layer.Picture.Rgba, layer.Picture.Width, layer.Picture.Height);
+            var bgra = new byte[width * height * 4];
+            for (var i = 0; i < width * height; i++)
+            {
+                var a = rgba[i * 4 + 3];
+                bgra[i * 4] = (byte)(rgba[i * 4 + 2] * a / 255);
+                bgra[i * 4 + 1] = (byte)(rgba[i * 4 + 1] * a / 255);
+                bgra[i * 4 + 2] = (byte)(rgba[i * 4] * a / 255);
+            }
+
+            var info = Header(width, height);
+            layer.Dc = CreateCompatibleDC(screen);
+            layer.Bitmap = CreateCompatibleBitmap(screen, layer.Area.W, layer.Area.H);
+            SelectObject(layer.Dc, layer.Bitmap);
+            SetStretchBltMode(layer.Dc, HALFTONE);
+            fixed (byte* bits = bgra)
+                StretchDIBits(layer.Dc, 0, 0, layer.Area.W, layer.Area.H, 0, 0, width, height, bits, &info, 0, SRCCOPY);
+        }
+
+        ReleaseDC(_window, screen);
     }
 
     private static nint Proc(nint hwnd, uint message, nint wParam, nint lParam)
@@ -103,8 +177,9 @@ public static unsafe class Splash
         switch (message)
         {
             case WM_TIMER:
-                // (Repainted while the logo fades in; still after.)
-                if (Game.SinceLaunch <= Game.LogoFade + 0.1)
+                // (Repainted as a picture fades; still between.)
+                var t = Game.SinceLaunch;
+                if (_layers.Any(l => Alpha(l.Picture, t) != l.Shown))
                     InvalidateRect(hwnd, null, false);
                 return 0;
             case WM_PAINT:
@@ -123,33 +198,54 @@ public static unsafe class Splash
         return DefWindowProcW(hwnd, message, wParam, lParam);
     }
 
+    /// The window drawn off screen first (black, each picture blended in as faded as it is now), then shown whole: no flicker.
     private static void Paint(nint hwnd)
     {
         PAINTSTRUCT paint;
         var dc = BeginPaint(hwnd, &paint);
-        var alpha = (float)Math.Clamp(Game.SinceLaunch / Game.LogoFade, 0.0, 1.0);
-        var pixels = _logo;
-        if (alpha < 1f)
+        var back = CreateCompatibleDC(dc);
+        var bitmap = CreateCompatibleBitmap(dc, _size.W, _size.H);
+        var old = SelectObject(back, bitmap);
+        PatBlt(back, 0, 0, _size.W, _size.H, BLACKNESS);
+        var t = Game.SinceLaunch;
+        foreach (var layer in _layers)
         {
-            pixels = new byte[_logo.Length];
-            var scale = (int)(alpha * 256f);
-            for (var i = 0; i < pixels.Length; i++)
-                pixels[i] = (byte)(_logo[i] * scale >> 8);
+            layer.Shown = Alpha(layer.Picture, t);
+            if (layer.Shown == 0 || layer.Dc == 0)
+                continue;
+            var blend = new BLENDFUNCTION { BlendOp = AC_SRC_OVER, SourceConstantAlpha = layer.Shown };
+            AlphaBlend(back, layer.Area.X, layer.Area.Y, layer.Area.W, layer.Area.H, layer.Dc, 0, 0, layer.Area.W, layer.Area.H, blend);
         }
 
-        var info = new BITMAPINFOHEADER
+        // (What's starting, grey, faded in with the card's picture.)
+        if (_status is { Length: > 0 } status && _font != 0)
         {
-            biSize = (uint)sizeof(BITMAPINFOHEADER),
-            biWidth = _logoWidth,
-            biHeight = -_logoHeight,
-            biPlanes = 1,
-            biBitCount = 32,
-        };
-        SetStretchBltMode(dc, HALFTONE);
-        fixed (byte* bits = pixels)
-            StretchDIBits(dc, _area.X, _area.Y, _area.W, _area.H, 0, 0, _logoWidth, _logoHeight, bits, &info, 0, SRCCOPY);
+            var shown = _layers.Length > 0 ? _layers.Max(l => l.Shown) / 255f : 1f;
+            var grey = (uint)(150 * shown);
+            var oldFont = SelectObject(back, _font);
+            SetBkMode(back, TRANSPARENT);
+            SetTextColor(back, grey | grey << 8 | grey << 16);
+            var area = new RECT { Left = 0, Top = _size.H - StatusFromBottom - StatusHeight, Right = _size.W, Bottom = _size.H - StatusFromBottom };
+            fixed (char* text = status)
+                DrawTextW(back, text, status.Length, &area, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            SelectObject(back, oldFont);
+        }
+
+        BitBlt(dc, 0, 0, _size.W, _size.H, back, 0, 0, SRCCOPY);
+        SelectObject(back, old);
+        DeleteObject(bitmap);
+        DeleteDC(back);
         EndPaint(hwnd, &paint);
     }
+
+    private static BITMAPINFOHEADER Header(int width, int height) => new()
+    {
+        biSize = (uint)sizeof(BITMAPINFOHEADER),
+        biWidth = width,
+        biHeight = -height,
+        biPlanes = 1,
+        biBitCount = 32,
+    };
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate nint WndProc(nint hwnd, uint message, nint wParam, nint lParam);
@@ -157,7 +253,11 @@ public static unsafe class Splash
     private const uint WS_POPUP = 0x80000000, WS_VISIBLE = 0x10000000, WS_EX_TOOLWINDOW = 0x80;
     private const uint WM_DESTROY = 0x2, WM_PAINT = 0xF, WM_CLOSE = 0x10, WM_TIMER = 0x113;
     private const int BLACK_BRUSH = 4, IDC_ARROW = 32512, HALFTONE = 4;
-    private const uint SRCCOPY = 0xCC0020;
+    private const uint SRCCOPY = 0xCC0020, BLACKNESS = 0x42;
+    private const byte AC_SRC_OVER = 0;
+    private const uint FR_PRIVATE = 0x10;
+    private const int FW_NORMAL = 400, DEFAULT_CHARSET = 1, CLEARTYPE_QUALITY = 5, TRANSPARENT = 1;
+    private const uint DT_CENTER = 0x1, DT_VCENTER = 0x4, DT_SINGLELINE = 0x20, DT_NOPREFIX = 0x800;
     private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -169,6 +269,18 @@ public static unsafe class Splash
         public nint hInstance, hIcon, hCursor, hbrBackground;
         public char* lpszMenuName, lpszClassName;
         public nint hIconSm;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BLENDFUNCTION
+    {
+        public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -220,5 +332,20 @@ public static unsafe class Splash
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, void* value, int size);
     [DllImport("gdi32.dll")] private static extern nint GetStockObject(int index);
     [DllImport("gdi32.dll")] private static extern int SetStretchBltMode(nint dc, int mode);
+    [DllImport("user32.dll")] private static extern nint GetDC(nint hwnd);
+    [DllImport("user32.dll")] private static extern int DrawTextW(nint dc, char* text, int length, RECT* rect, uint format);
+    [DllImport("gdi32.dll")] private static extern nint CreateFontW(int height, int width, int escapement, int orientation, int weight, uint italic, uint underline, uint strikeOut, uint charSet, uint outPrecision, uint clipPrecision, uint quality, uint pitchAndFamily, char* face);
+    [DllImport("gdi32.dll")] private static extern int AddFontResourceExW(char* file, uint flags, nint reserved);
+    [DllImport("gdi32.dll")] private static extern int SetBkMode(nint dc, int mode);
+    [DllImport("gdi32.dll")] private static extern uint SetTextColor(nint dc, uint color);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(nint hwnd, nint dc);
+    [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint dc);
+    [DllImport("gdi32.dll")] private static extern nint CreateCompatibleBitmap(nint dc, int w, int h);
+    [DllImport("gdi32.dll")] private static extern nint SelectObject(nint dc, nint obj);
+    [DllImport("gdi32.dll")] private static extern int DeleteObject(nint obj);
+    [DllImport("gdi32.dll")] private static extern int DeleteDC(nint dc);
+    [DllImport("gdi32.dll")] private static extern int PatBlt(nint dc, int x, int y, int w, int h, uint rop);
+    [DllImport("gdi32.dll")] private static extern int BitBlt(nint dc, int x, int y, int w, int h, nint src, int sx, int sy, uint rop);
+    [DllImport("msimg32.dll")] private static extern int AlphaBlend(nint dc, int x, int y, int w, int h, nint src, int sx, int sy, int sw, int sh, BLENDFUNCTION blend);
     [DllImport("gdi32.dll")] private static extern int StretchDIBits(nint dc, int x, int y, int w, int h, int sx, int sy, int sw, int sh, void* bits, BITMAPINFOHEADER* info, uint usage, uint rop);
 }

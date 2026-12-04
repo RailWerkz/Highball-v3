@@ -117,14 +117,20 @@ public static unsafe class Gpu
     /// instanceExtensions: what the window system needs (GLFW's list). createSurface: makes the window's surface from
     /// the VkInstance handle; window: its HWND, for frame generation's surface (Streamline has to know the window). The Frame
     /// generation setting's given first (FrameGeneration.Setting): it says whose swapchain's made.
+    /// Each step of starting it as it begins, told (its name, as a player would read it), if anything's listening.
+    public static Action<string>? Starting;
+
     public static void Init(IEnumerable<string> instanceExtensions, Func<nint, ulong> createSurface, nint window, int2 size, bool vsync, bool validation)
     {
         (_vsync, _createSurface, _window) = (vsync, createSurface, window);
+        Starting?.Invoke("Loading NVIDIA Streamline");
         Streamline.Start();
+        Starting?.Invoke("Starting Vulkan");
         CreateInstance(instanceExtensions, validation);
         _surface = new VkSurfaceKHR((nint)createSurface(Instance.VkHandle));
         PickPhysicalDevice();
         Streamline.Supports(PhysicalDevice.Handle);
+        Starting?.Invoke("Opening the graphics card");
         CreateDevice();
         Streamline.Attach(Instance.Handle, PhysicalDevice.Handle, Device.Handle, QueueFamily);
         // (DLSS Frame Generation's swapchain needs the window's surface made through Streamline, which it can make only once told the
@@ -151,6 +157,7 @@ public static unsafe class Gpu
             _frames[i] = frame;
         }
 
+        Starting?.Invoke("Setting up the display");
         CreateSwapchain(size);
         GpuTimers.Init();
     }

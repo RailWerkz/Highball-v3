@@ -8,7 +8,7 @@ using RailWerkz.Vulkan;
 
 namespace Highball.Screens;
 
-/// The menus' pictures: whatever images are in Content/Menu/Images, in a shuffled order (dealt again each time round, so pictures
+/// The menus' pictures: whatever images are in Content/Menu/Images (but the splash), in a shuffled order (dealt again each time round, so pictures
 /// added or taken away show from the next round), each held a while drifting slowly closer, then crossfaded into the next. The next
 /// is read off the main thread while one shows; only the one showing (and the one fading out) are on the GPU, and none once the
 /// menus are left (Release).
@@ -38,7 +38,8 @@ public static class MenuPictures
         {
             var folder = ContentPath.Get(Path.Combine("Menu", "Images"));
             var files = Directory.Exists(folder)
-                ? Directory.EnumerateFiles(folder).Where(f => Kinds.Contains(Path.GetExtension(f).ToLowerInvariant())).ToArray()
+                ? Directory.EnumerateFiles(folder).Where(f => Kinds.Contains(Path.GetExtension(f).ToLowerInvariant())
+                    && !Path.GetFileName(f).Equals("Splash.png", StringComparison.OrdinalIgnoreCase)).ToArray()
                 : [];
             // (One picture shows on its own; it isn't faded into itself.)
             if (files.Length == 0 || (files.Length == 1 && _currentFile == files[0]))

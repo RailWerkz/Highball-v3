@@ -210,6 +210,7 @@ public sealed partial class EditorScreen : Screen
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar(2);
         DrawStatus(size);
+        _loading.KeepMusic = _world3D;
         _loading.Draw(size, _routeName ??= TileFiles.RouteName(TileFiles.Route), null, _world3D ? _world : null, wanted: _world3D);
         _confirm.Draw(size, () => Game.Instance.Pop());
     }

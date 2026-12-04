@@ -37,6 +37,12 @@ public sealed class Emitter : IDisposable
             _instance.setParameterByID(id, value);
     }
 
+    /// How high it's played (1 as its event has it: a unit's own small difference from others of its kind).
+    public float Pitch
+    {
+        set => _instance.setPitch(value);
+    }
+
     /// How loud it's played (1 as its event has it, down to 0: a crossfade's share).
     public float Volume
     {

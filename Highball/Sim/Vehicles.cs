@@ -62,6 +62,12 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
 
     /// Its sounds (its file's Sounds; else none, each place on its body as its size puts it).
     public VehicleSounds Sounds { get; init; } = VehicleSounds.None;
+
+    /// Where its engineer's eye is in its cab (body metres from its middle: X across it, Y up from the railhead, Z towards its front: its
+    /// file's Cab At; else where a road engine's about, its length puts it).
+    public (double X, double Y, double Z)? Cab { get; init; }
+
+    public (double X, double Y, double Z) CabEye => Cab ?? (0.75, 3.7, Length * 0.5 - 4.5);
     public double DynamicPower { get; init; }
     public bool Blended { get; init; }
 
@@ -308,6 +314,9 @@ public static class VehicleLibrary
             Blended = (string?)traction?.Attribute("Blended") == "true",
             Fuel = Math.Max(Number(root.Element("Supplies"), "Fuel", 15.0), 0.1),
             Sounds = VehicleSounds.Read(root.Element("Sounds")),
+            Cab = ((string?)root.Element("Cab")?.Attribute("At") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries) is [var cx, var cy, var cz]
+                ? (double.Parse(cx, CultureInfo.InvariantCulture), double.Parse(cy, CultureInfo.InvariantCulture), double.Parse(cz, CultureInfo.InvariantCulture))
+                : null,
         };
     }
 

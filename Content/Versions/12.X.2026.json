@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.452",
+        "build": "v3.1.453",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -330,6 +330,30 @@
                     "Second dynamic brake blower on locos with Blowers=\"2\"; radiator fans follow engine rpm, none on GE sets",
                     "Doppler toned down and listener velocity eased; missing events aren't cached while banks load",
                     "Protocol 20: rpm and HEP sent with each loco's state"
+                ]
+            },
+            {
+                "build": "v3.1.453",
+                "patch": "453",
+                "date": "2026-12-04",
+                "author": "Wizxrd",
+                "changes": [
+                    "Cameras on 1 (cab), 2 (orbit) and 3 (free); the cab camera rides the lead unit's engineer's eye (Vehicle.xml Cab At), eased look and zoom",
+                    "Cab eye gizmo in the cab view: drag the eye across, along and up; each place logged as a Cab At line",
+                    "Orbit camera: WASDQE move the point it circles, kept on the vehicle, eased",
+                    "Horns (Space, held) and bells (B) on the lead unit, played as Run8's Horn and Bell events; synced to every player",
+                    "F6 horn and bell picker for the lead unit, every horn and bell searchable, each pick heard by every player",
+                    "F7 sound tuning (alone): each engine set's levels, world level, distance dulling, Doppler, blower spin and floor, unit pitch spread; saved to Content/Audio/Tuning.json",
+                    "Loco sounds: loops start at random points and each unit's pitch differs a little, so consists don't phase; distance dulls highs as Run8's; blowers spin up and down smoothly with a GE floor in dynamic",
+                    "World sounds 3 dB down with a limiter on the master; the cab view's sound follows the camera",
+                    "Pause (P or Pause) alone: the trains and world sounds held, the menu music played",
+                    "Menu music: the OST, looped with an 8 s crossfade into its start",
+                    "LAN discovery: hosted games announce themselves; the Join screen lists them",
+                    "Grade under the speed on the drive HUD; going from dynamic to power sets up first, as going into dynamic does",
+                    "Splash card centred while the game starts, with what's loading under it; BRUTAL and FMOD after it",
+                    "Load-in: the camera drops straight down over two stops to where it starts, then looks up, ending with the loading music",
+                    "Main menu card no longer shows a scroll bar",
+                    "Protocol 23"
                 ]
             }
         ]

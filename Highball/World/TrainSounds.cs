@@ -14,8 +14,14 @@ public sealed class TrainSounds : IDisposable
     /// How far each is heard (metres; let go a little further out than it's made, so it doesn't flicker at the edge).
     private const double EngineReach = 1500.0, CompressorReach = 300.0, FanReach = 400.0, DynamicReach = 800.0, MotorReach = 200.0, LetGo = 1.1;
 
+    /// How far a horn and a bell are heard (metres: Run8's horn's still heard at 2 km; its bell's gone by 300 m).
+    private const double HornReach = 3000.0, BellReach = 300.0;
+
     /// The Locos bank: what every engine shares (its dynamic brake's blowers, its traction motors).
     private const string LocosBank = "Locos";
+
+    /// Every horn's and every bell's (an event each, named by its recording).
+    private const string HornsBank = "Horns", BellsBank = "Bells";
 
     private readonly Dictionary<long, Loco> _locos = [];
     private readonly List<Emitter> _once = [];
@@ -36,12 +42,14 @@ public sealed class TrainSounds : IDisposable
             var (wx, wz) = source.FromRoute((pose.Body.At.X, pose.Body.At.Z));
             var (dx, dy, dz) = (wx - camera.X, pose.Body.At.Y - camera.Y, wz - camera.Z);
             var distance = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-            if (distance > EngineReach * LetGo && !_locos.ContainsKey(pose.Key))
+            var lead = index == train.LeadUnit;
+            var reach = lead && train.Controls.Horn ? HornReach : EngineReach;
+            if (distance > reach * LetGo && !_locos.ContainsKey(pose.Key))
                 continue;
             _seen.Add(pose.Key);
             if (!_locos.TryGetValue(pose.Key, out var loco))
-                _locos[pose.Key] = loco = new Loco(set);
-            loco.Update(this, car, systems, train.Velocity[index], pose, source, camera, distance, dt);
+                _locos[pose.Key] = loco = new Loco(set, pose.Key);
+            loco.Update(this, car, systems, train.Velocity[index], pose, source, camera, distance, dt, lead && train.Controls.Horn, lead && train.Controls.Bell);
         }
 
         foreach (var key in _locos.Keys.Where(k => !_seen.Contains(k)).ToList())
@@ -59,11 +67,13 @@ public sealed class TrainSounds : IDisposable
     }
 
     /// An event played once where it's placed, let go once it's done.
-    private void Once(string path, float3 at, float3 velocity)
+    private void Once(string path, float3 at, float3 velocity, float volume, float dull)
     {
         if (Emitter.Make(path) is not { } emitter)
             return;
         emitter.Place(at, velocity, new float3(0f, 0f, 1f), new float3(0f, 1f, 0f));
+        emitter.Volume = volume;
+        emitter.Set("Dull", dull);
         emitter.Start();
         _once.Add(emitter);
     }
@@ -79,24 +89,56 @@ public sealed class TrainSounds : IDisposable
     }
 
     /// One engine's emitters: each there while the camera's within its reach (and what it follows is sounding).
-    private sealed class Loco(string set) : IDisposable
+    private sealed class Loco(string set, long key) : IDisposable
     {
-        private Emitter? _start, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor;
+        private Emitter? _start, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell;
+
+        /// Its horns and bells let go, sounding out their tails (still placed on it), each let go once it's done.
+        private readonly List<(Emitter Emitter, string At)> _tails = [];
+
+        /// The horn and bell it sounds now (one changed: the old let go, the new made as it's next wanted).
+        private string _hornName = "", _bellName = "";
         private EngineState _was = EngineState.Stopped;
         private bool _compressing;
         private bool _banks;
 
+        /// Its own, from its place in its train (0 to 1): how much higher or lower its sounds play than others of its kind (SoundTuning
+        /// PitchSpread either way, so a consist's engines aren't in step), and, as Run8 gives each unit one, how hard its blowers turn
+        /// whatever its grids take while it's in dynamic (a GE's: SoundTuning Floor and FloorSpread).
+        private readonly float _pitchShare = Hashed(key, 1), _floorShare = Hashed(key, 2);
+
+        /// Its blowers' speed (as a share of their most), spun up and down at their own pace (SoundTuning BlowerUp, BlowerDown), as
+        /// Run8's follow its braking force, eased up and down.
+        private double _blower;
+
+        private static float Hashed(long key, int salt)
+        {
+            var h = (ulong)key * 0x9E3779B97F4A7C15UL + (ulong)salt * 0xBF58476D1CE4E5B9UL;
+            h ^= h >> 31;
+            h *= 0x94D049BB133111EBUL;
+            h ^= h >> 29;
+            return (h & 0xFFFFFF) / (float)0x1000000;
+        }
+
         private string Path(string name) => $"event:/Engines/{set}/{name}";
 
         public void Update(TrainSounds sounds, TrainCar car, LocoSystems systems, double speed, VehiclePose pose, TerrainSource source,
-            (double X, double Y, double Z) camera, double distance, float dt)
+            (double X, double Y, double Z) camera, double distance, float dt, bool horning, bool ringing)
         {
             if (!_banks)
             {
                 AudioEngine.LoadBank(set);
                 AudioEngine.LoadBank(LocosBank);
+                AudioEngine.LoadBank(HornsBank);
+                AudioEngine.LoadBank(BellsBank);
                 _banks = true;
             }
+
+            // (As it's tuned: its set's levels, its own pitch, and how dull its distance makes it.)
+            var tune = SoundTuning.Current;
+            var levels = tune.For(set);
+            var pitch = 1f + (_pitchShare - 0.5f) * 2f * tune.PitchSpread;
+            var dull = tune.Dull(distance);
 
             // (Where its body is, how fast it's going (for Doppler: the simulation's speed along it, steady, not its drawn place from frame
             // to frame), and where each of its sounds is from the camera.)
@@ -140,7 +182,9 @@ public sealed class TrainSounds : IDisposable
                 else
                 {
                     _start.Place(At("Exhaust"), velocity, f, u);
-                    _start.Volume = MathF.Cos(handed * MathF.PI * 0.5f);
+                    _start.Pitch = pitch;
+                    _start.Set("Dull", dull);
+                    _start.Volume = MathF.Cos(handed * MathF.PI * 0.5f) * SoundTuning.Gain(levels.Start);
                     _start.Start();
                 }
             }
@@ -151,17 +195,22 @@ public sealed class TrainSounds : IDisposable
                 engine.Place(At("Exhaust"), velocity, f, u);
                 engine.Set("RPM", (float)(handing ? car.Def.Engine.NotchRpm[0] : systems.Rpm));
                 engine.Set("Load", (float)Math.Clamp(Math.Abs(car.Load), 0.0, 1.0));
-                engine.Volume = MathF.Sin(handed * MathF.PI * 0.5f);
+                var load = (float)Math.Clamp(Math.Abs(car.Load), 0.0, 1.0);
+                engine.Volume = MathF.Sin(handed * MathF.PI * 0.5f) * SoundTuning.Gain(levels.Engine + levels.Load * load);
+                engine.Pitch = pitch;
+                engine.Set("Dull", dull);
                 engine.Start();
             }
 
             // (Its compressor while it pumps, unloading with a blast as it stops.)
             if (_compressing && !car.Compressing && distance <= CompressorReach)
-                sounds.Once(Path("CompressorStop"), At("Compressor"), velocity);
+                sounds.Once(Path("CompressorStop"), At("Compressor"), velocity, SoundTuning.Gain(levels.Compressor), dull);
             _compressing = car.Compressing;
             if (Keep(ref _compressor, car.Compressing, distance, CompressorReach, Path("Compressor")) is { } compressor)
             {
                 compressor.Place(At("Compressor"), velocity, f, u);
+                compressor.Volume = SoundTuning.Gain(levels.Compressor);
+                compressor.Set("Dull", dull);
                 compressor.Start();
             }
 
@@ -172,22 +221,79 @@ public sealed class TrainSounds : IDisposable
             {
                 fan.Place(At("Fan1"), velocity, f, u);
                 fan.Set("RPM", (float)systems.Rpm);
+                fan.Pitch = pitch;
+                fan.Volume = SoundTuning.Gain(levels.Fan);
+                fan.Set("Dull", dull);
                 fan.Start();
             }
 
-            var braking = car.DynamicLoad > 0.01;
+            // (Its blowers driven by the current its grids take, as Run8's are: the brake's effort as a share of its most, which its
+            // handle sets but falls away at low speed (as Train has it: its most from DynamicFull up, its grids' power over its speed);
+            // on a GE, its own floor on top while it's in dynamic, as Run8's. Spun up and down to it at their own pace, so they don't
+            // jump with the brake and run down as it's let off or the train stops, rather than cutting out.)
+            var inDynamic = car.DynamicLoad > 0.01 || car.DynamicSetup > 0.0;
+            var mps = Math.Abs(speed);
+            var effort = car.Def.DynamicEffort > 0.0
+                ? Math.Min(car.Def.DynamicEffort * Math.Min(mps / Math.Max(car.Def.DynamicFull, 0.1), 1.0), car.Def.DynamicPower / Math.Max(mps, 0.1))
+                    / car.Def.DynamicEffort * car.DynamicLoad
+                : 0.0;
+            var ge = car.Def.Sounds.Engine is "7FDL16" or "P42" or "GEVO";
+            var floor = tune.Floor + _floorShare * tune.FloorSpread;
+            var wanted = inDynamic ? Math.Clamp(effort + (ge ? floor : 0.0), 0.0, 1.0) : 0.0;
+            _blower += Math.Clamp(wanted - _blower, -tune.BlowerDown * dt, tune.BlowerUp * dt);
+            var braking = _blower > 0.002;
+            var grids = (float)_blower;
             if (Keep(ref _dynamic, braking, distance, DynamicReach, Path("Dynamic")) is { } dynamic)
             {
                 dynamic.Place(At("Dynamic"), velocity, f, u);
-                dynamic.Set("Load", (float)car.DynamicLoad);
+                dynamic.Set("Load", grids);
+                dynamic.Pitch = pitch;
+                dynamic.Volume = SoundTuning.Gain(levels.Blower);
+                dynamic.Set("Dull", dull);
                 dynamic.Start();
             }
 
             if (Keep(ref _dynamic2, braking && car.Def.Sounds.Blowers > 1, distance, DynamicReach, Path("Dynamic")) is { } dynamic2)
             {
                 dynamic2.Place(At("Dynamic2"), velocity, f, u);
-                dynamic2.Set("Load", (float)car.DynamicLoad);
+                dynamic2.Set("Load", grids);
+                dynamic2.Pitch = pitch;
+                dynamic2.Volume = SoundTuning.Gain(levels.Blower);
+                dynamic2.Set("Dull", dull);
                 dynamic2.Start();
+            }
+
+            // (Its horn while it's blown and its bell while it rings, each its own recording (Vehicle.xml Sounds Horn, Bell), as Run8's: let go,
+            // a horn plays its own tail and a bell rings out the pass it's on, then each is done.)
+            var (hornName, bellName) = (car.HornSound, car.BellSound);
+            if (hornName != _hornName && _horn is not null)
+                Blow(ref _horn, false, true, "", "Horn", true);
+            if (bellName != _bellName && _bell is not null)
+                Blow(ref _bell, false, true, "", "Bell", true);
+            (_hornName, _bellName) = (hornName, bellName);
+            Blow(ref _horn, horning, distance <= HornReach, $"event:/Horns/{hornName}", "Horn", hornName.Length > 0);
+            Blow(ref _bell, ringing, distance <= BellReach, $"event:/Bells/{bellName}", "Bell", bellName.Length > 0);
+            if (_horn is not null)
+                Sound(_horn, At("Horn"), SoundTuning.Gain(levels.Horn));
+            if (_bell is not null)
+                Sound(_bell, At("Bell"), SoundTuning.Gain(levels.Bell));
+            for (var k = _tails.Count - 1; k >= 0; k--)
+            {
+                if (!_tails[k].Emitter.Playing)
+                {
+                    _tails[k].Emitter.Dispose();
+                    _tails.RemoveAt(k);
+                }
+                else
+                    _tails[k].Emitter.Place(At(_tails[k].At), velocity, f, u);
+            }
+
+            void Sound(Emitter emitter, float3 at, float volume)
+            {
+                emitter.Place(at, velocity, f, u);
+                emitter.Volume = volume;
+                emitter.Set("Dull", dull);
+                emitter.Start();
             }
 
             // (Its traction motors at each truck, with its speed and how hard they're working, powering or braking.)
@@ -201,8 +307,30 @@ public sealed class TrainSounds : IDisposable
                     motor.Place(Truck(truck), velocity, f, u);
                     motor.Set("Speed", kmh);
                     motor.Set("Load", work);
+                    motor.Volume = SoundTuning.Gain(levels.Motors);
+                    motor.Set("Dull", dull);
                     motor.Start();
                 }
+        }
+
+        /// A horn or a bell: made as it's wanted within reach (its parameter up before it starts), and let go as it stops being wanted
+        /// (its parameter down: it sounds out its tail among the tails) or the camera's left its reach.
+        private void Blow(ref Emitter? emitter, bool wanted, bool near, string path, string parameter, bool has)
+        {
+            if (wanted && near && has && emitter is null && Emitter.Make(path) is { } made)
+            {
+                made.Set(parameter, 1f);
+                emitter = made;
+            }
+
+            if (emitter is null || (wanted && near))
+                return;
+            emitter.Set(parameter, 0f);
+            if (near)
+                _tails.Add((emitter, parameter));
+            else
+                emitter.Dispose();
+            emitter = null;
         }
 
         /// An emitter kept while it's wanted and the camera's within its reach (made as both come true, started once it's placed, let go
@@ -224,9 +352,12 @@ public sealed class TrainSounds : IDisposable
 
         public void Dispose()
         {
-            foreach (var emitter in new[] { _start, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor })
+            foreach (var emitter in new[] { _start, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell })
                 emitter?.Dispose();
-            (_start, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor) = (null, null, null, null, null, null, null, null);
+            (_start, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell) = (null, null, null, null, null, null, null, null, null, null);
+            foreach (var (tail, _) in _tails)
+                tail.Dispose();
+            _tails.Clear();
         }
     }
 }

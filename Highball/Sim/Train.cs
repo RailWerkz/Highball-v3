@@ -20,6 +20,13 @@ public sealed class TrainCar(VehicleDef def)
 
     public const string NoDestination = "None";
 
+    /// Its horn and bell (their recordings' names, as the Horns and Bells banks have them) chosen in place of its kind's (Vehicle.xml
+    /// Sounds Horn, Bell); none, empty: its kind's. Its horn and bell, either way.
+    public string Horn { get; set; } = "";
+    public string Bell { get; set; } = "";
+    public string HornSound => Horn.Length > 0 ? Horn : Def.Sounds.Horn;
+    public string BellSound => Bell.Length > 0 ? Bell : Def.Sounds.Bell;
+
     public Livery Livery => Def.Liveries[Math.Clamp(LiveryIndex, 0, Def.Liveries.Count - 1)];
     public double Mass => Def.Loads ? Def.MassEmpty + (Def.MassLoaded - Def.MassEmpty) * Math.Clamp(Lading, 0.0, 1.0) : Def.MassEmpty;
 
@@ -96,6 +103,10 @@ public sealed class TrainCar(VehicleDef def)
     public double DynamicSetup { get; internal set; }
     internal double AutoHeld;
 
+    /// An engine's power coming back after its dynamic brake: how long it's been switching over (seconds: its traction builds once it's
+    /// been Train.DynamicSetupSeconds, as going into dynamic takes; done from the start, so it's only after its dynamic brake's been on).
+    public double PowerSetup { get; internal set; } = Train.DynamicSetupSeconds;
+
     /// How far it's rolled along the rails, metres (+ the train's front's way): what turns its wheels.
     public double Rolled { get; internal set; }
 
@@ -125,16 +136,20 @@ public sealed class TrainControls
     public Headlight Rear { get; set; }
     public bool Ditch { get; set; }
 
+    /// Its lead unit's horn blown (held), and its bell ringing.
+    public bool Horn { get; set; }
+    public bool Bell { get; set; }
+
     public const int Notches = 8;
 
     /// Every control set as another's are.
     public void Set(TrainControls c) =>
-        (Reverser, Notch, Dynamic, Automatic, Emergency, Independent, Bail, Sand, Front, Rear, Ditch) =
-        (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Bail, c.Sand, c.Front, c.Rear, c.Ditch);
+        (Reverser, Notch, Dynamic, Automatic, Emergency, Independent, Bail, Sand, Front, Rear, Ditch, Horn, Bell) =
+        (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Bail, c.Sand, c.Front, c.Rear, c.Ditch, c.Horn, c.Bell);
 }
 
 /// A train's symbol, and its cars' road numbers and destinations (Train.Tags).
-public sealed record TrainTags(string Symbol, string[] Numbers, string[] Destinations);
+public sealed record TrainTags(string Symbol, string[] Numbers, string[] Destinations, string[] Horns, string[] Bells);
 
 /// A train as a host's snapshot has it (Net.Protocol), for a joined player's copy to take in (Train.Take): the track it covers, how far
 /// its front's gone, its controls, the engine it's driven from, each car's speed, each coupling's stretch, and, in some snapshots, its
@@ -147,7 +162,7 @@ public sealed record TrainState(TrackPath Path, double Odometer, TrainControls C
 /// each engine's motors' (and whether its hottest's cut out).
 public sealed record TrainDetail(bool[] Handbrakes, double[] Lading,
     (double Load, double DynamicLoad, AirState Air, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp, bool PowerCutOff, double Eot,
-    double[] Wheels, (double Temperature, bool CutOut, double Setup)[] Motors);
+    double[] Wheels, (double Temperature, bool CutOut, double Setup, double PowerSetup)[] Motors);
 
 /// How a headlight's switched.
 public enum Headlight { Off, Dim, Bright }
@@ -194,13 +209,14 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     public string Symbol { get; set; } = "";
 
     /// Its symbol, and each car's road number and destination, as a host tells its players (Net.Protocol), and taken back in.
-    public TrainTags Tags => new(Symbol, [.. Cars.Select(c => c.RoadNumber)], [.. Cars.Select(c => c.Destination)]);
+    public TrainTags Tags => new(Symbol, [.. Cars.Select(c => c.RoadNumber)], [.. Cars.Select(c => c.Destination)], [.. Cars.Select(c => c.Horn)],
+        [.. Cars.Select(c => c.Bell)]);
 
     public void Take(TrainTags tags)
     {
         Symbol = tags.Symbol;
         for (var i = 0; i < Math.Min(Cars.Count, tags.Numbers.Length); i++)
-            (Cars[i].RoadNumber, Cars[i].Destination) = (tags.Numbers[i], tags.Destinations[i]);
+            (Cars[i].RoadNumber, Cars[i].Destination, Cars[i].Horn, Cars[i].Bell) = (tags.Numbers[i], tags.Destinations[i], tags.Horns[i], tags.Bells[i]);
     }
 
     /// Its front car's speed (metres a second along the rails, + towards its front); how far its front went in its last step (a joined
@@ -247,6 +263,15 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 
     /// Its length, knuckle to knuckle, its couplings closed up.
     public static double LengthOf(IReadOnlyList<TrainCar> cars) => cars.Sum(c => c.Def.Length) - Overlap * Math.Max(cars.Count - 1, 0);
+
+    /// The grade under a car's middle (rise over run, + climbing towards the train's front), from the track it's on.
+    public double GradeOf(int index, Railway railway)
+    {
+        var (leg, along) = Path.At(CentreOf(index));
+        var way = railway.Place(leg, along).Way;
+        var run = Math.Sqrt(way.X * way.X + way.Z * way.Z);
+        return run > 1e-9 ? way.Y / run : 0.0;
+    }
 
     /// How far back from its path's front a car's middle is, its couplings closed up.
     public double CentreOf(int index)
@@ -504,8 +529,12 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 // through nought first. What it asks of its motors: the lesser of that power at its speed and the notch's share of its
                 // starting effort, built up with the output. What it pulls with as its wheels' grip lets it (which falls with speed,
                 // Curtius and Kniffler's; more with sand), its wheel slip control cutting it back while they spin.)
+                // (Back from dynamic braking, its grids unloaded, it switches over for DynamicSetupSeconds, its traction off, before its
+                // power builds: going into dynamic reversed.)
+                if (asks.Notch > 0 && asks.Dynamic <= 0.0 && car.DynamicLoad < 0.01 && car.DynamicSetup <= 0.0)
+                    car.PowerSetup = Math.Min(car.PowerSetup + h, DynamicSetupSeconds);
                 var powering = asks.Reverser != 0 && asks.Dynamic <= 0.0 && car.DynamicLoad < 0.01 && !asks.Emergency && !Air.PowerCutOff && systems.MakesPower
-                    && !systems.Faults.HasFlag(LocoFault.Alternator);
+                    && !systems.Faults.HasFlag(LocoFault.Alternator) && car.PowerSetup >= DynamicSetupSeconds;
                 var engine = def.Engine;
                 var full = def.Power * (1.0 - BaseAuxiliary);
                 var auxiliary = def.Power * BaseAuxiliary + (car.Compressing ? CompressorDraw : 0.0) + systems.FansOn * LocoSystems.FanDraw
@@ -540,6 +569,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                     car.DynamicSetup = Math.Min(car.DynamicSetup + h, DynamicSetupSeconds);
                 else if (dynamicWant <= 0.0 && car.DynamicLoad < 0.01)
                     car.DynamicSetup = 0.0;
+                if (car.DynamicSetup > 0.0 || car.DynamicLoad >= 0.01)
+                    car.PowerSetup = 0.0;
                 var grids = car.DynamicSetup >= DynamicSetupSeconds ? dynamicWant : 0.0;
                 car.DynamicLoad += Math.Clamp(grids - car.DynamicLoad, -h / DynamicUp, h / DynamicUp);
                 var most = def.DynamicEffort * Math.Min(speed / Math.Max(def.DynamicFull, 0.1), 1.0);
@@ -663,7 +694,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             for (var i = 0; i < Cars.Count && i < detail.Wheels.Length; i++)
                 Cars[i].WheelTemperature = detail.Wheels[i];
             for (var i = 0; i < Cars.Count && i < detail.Motors.Length; i++)
-                (Cars[i].MotorTemperature, Cars[i].MotorCutOut, Cars[i].DynamicSetup) = detail.Motors[i];
+                (Cars[i].MotorTemperature, Cars[i].MotorCutOut, Cars[i].DynamicSetup, Cars[i].PowerSetup) = detail.Motors[i];
         }
 
         for (var s = 0; s < Math.Clamp(steps, 0, MostAhead); s++)

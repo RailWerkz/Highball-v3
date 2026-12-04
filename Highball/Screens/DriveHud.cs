@@ -41,6 +41,7 @@ public sealed class DriveHud
             const string Glyphs = "0123456789 MPHKM/";
             Canvas.TextSize(MonoBold, SpeedSize, Glyphs);
             Canvas.TextSize(MonoBold, SpeedSize * 0.5f, Glyphs);
+            Canvas.TextSize(MonoBold, SpeedSize * 0.35f, "0123456789 GRADE+-.%");
             _readied = true;
         }
 
@@ -52,7 +53,7 @@ public sealed class DriveHud
     }
 
     /// Drawn for a train (what it's doing: its speed, brakes and pull), with this player's controls for it (set here, sent as they change).
-    public void Draw(float2 size, Train? train, TrainControls c)
+    public void Draw(float2 size, Train? train, TrainControls c, double grade)
     {
         // (Slid up from the bottom edge as it's shown, back down as it's put away; not to be used till it's all the way up.)
         var slid = _slide.Update(Shown && train is not null);
@@ -78,7 +79,7 @@ public sealed class DriveHud
             ImGui.TableNextRow();
 
             ImGui.TableNextColumn();
-            SpeedColumn(train, speedWidth);
+            SpeedColumn(train, speedWidth, grade);
             ImGui.TableNextColumn();
             DirectionColumn(c, narrow);
             ImGui.TableNextColumn();
@@ -105,9 +106,9 @@ public sealed class DriveHud
     private static float SpeedSize => S(44f);
     private static string SpeedUnit => Units.Speed(0.0)[2..].ToUpperInvariant();
 
-    /// Its speed, large, and under it its units half as large (in the units set): each centred across the column, the two together in
-    /// the middle of its height (the readings' five rows).
-    private static void SpeedColumn(Train train, float width)
+    /// Its speed, large, and under it its units half as large (in the units set), and under them the grade the lead unit's on (+ climbing
+    /// towards the train's front): each centred across the column, together in the middle of its height (the readings' five rows).
+    private static void SpeedColumn(Train train, float width, double grade)
     {
         var words = Units.Speed(Math.Abs(train.Speed));
         var figure = words[..words.IndexOf(' ')];
@@ -116,10 +117,14 @@ public sealed class DriveHud
         ImGui.Dummy(new float2(width, height));
         var (size, small) = (SpeedSize, SpeedSize * 0.5f);
         var (big, unit) = (Canvas.TextSize(MonoBold, size, figure), Canvas.TextSize(MonoBold, small, SpeedUnit));
-        var top = at.Y + (height - big.Y - unit.Y) * 0.5f;
+        var slope = string.Create(CultureInfo.InvariantCulture, $"GRADE {(grade >= 0.0005 ? "+" : grade <= -0.0005 ? "-" : "")}{Math.Abs(grade) * 100.0:0.00}%");
+        var slopeSize = Canvas.TextSize(MonoBold, small * 0.7f, slope);
+        var gap = RowGap;
+        var top = at.Y + (height - big.Y - unit.Y - gap - slopeSize.Y) * 0.5f;
         var draw = ImGui.GetWindowDrawList();
         Canvas.Text(draw, MonoBold, size, new float2(at.X + (width - big.X) * 0.5f, top), Text, figure);
         Canvas.Text(draw, MonoBold, small, new float2(at.X + (width - unit.X) * 0.5f, top + big.Y), Text, SpeedUnit);
+        Canvas.Text(draw, MonoBold, small * 0.7f, new float2(at.X + (width - slopeSize.X) * 0.5f, top + big.Y + unit.Y + gap), TextDim, slope);
     }
 
     /// The reverser, then the sanders and emergency side by side, then bail-off (on while it's held down).
@@ -278,6 +283,8 @@ public sealed class DriveHud
             return "Wheel slip";
         if (engines.Count > 0 && !engines.Any(e => e.MakesPower))
             return "No engine on line";
+        if (c.Notch > 0 && motors.Any(car => car.PowerSetup > 0.0 && car.PowerSetup < Train.DynamicSetupSeconds))
+            return "Switching to power";
         if (c.Sand && engines.Any(e => e.ControlPowered && e.Sand <= 0.0))
             return "Out of sand";
         return null;

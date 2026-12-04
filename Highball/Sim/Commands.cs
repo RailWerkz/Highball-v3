@@ -25,7 +25,7 @@ public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed,
 public abstract record Command;
 
 public sealed record ControlsCommand(int Train, int Reverser, int Notch, double Dynamic, double Automatic, bool Emergency, double Independent,
-    bool Sand, Headlight Front, Headlight Rear, bool Ditch, bool Bail) : Command;
+    bool Sand, Headlight Front, Headlight Rear, bool Ditch, bool Bail, bool Horn, bool Bell) : Command;
 
 /// A car's handbrake set or let off (Car AllCars: every car's).
 public sealed record HandbrakesCommand(int Train, int Car, bool On) : Command
@@ -52,7 +52,7 @@ public sealed record TagCommand(int Train, int Car, Tag Tag, string Text) : Comm
     public const int Longest = 16;
 }
 
-public enum Tag : byte { Symbol, RoadNumber, Destination }
+public enum Tag : byte { Symbol, RoadNumber, Destination, Horn, Bell }
 
 public sealed record LocoCommand(int Train, int Car, LocoAction Action) : Command
 {

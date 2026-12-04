@@ -29,6 +29,9 @@ public static class AudioEngine
 
     /// The music playing's volume as it fades in (1 once it's in), and how fast it's rising a second.
     private static float _trackVolume = 1f, _trackRise;
+
+    /// How long the music playing is (milliseconds; 0: not known), for a track that crossfades into itself at its end (Music.Track Crossfade).
+    private static int _trackLength;
     private static readonly List<(Studio.EventInstance Instance, float Volume, float Rate)> Fading = [];
     private static readonly System.Diagnostics.Stopwatch Clock = new();
     private static double _last;
@@ -114,6 +117,30 @@ public static class AudioEngine
         }
     }
 
+    /// Every event's name in a bank (loaded first, if it isn't) under a folder (event:/Horns/: AC5, P3...), in order.
+    public static IReadOnlyList<string> EventNames(string bank, string folder)
+    {
+        if (!Available || !LoadBank(bank, wait: true))
+            return [];
+        lock (Gate)
+        {
+            if (!Banks.TryGetValue(bank, out var loaded))
+                return [];
+            // (A bank asked for earlier without waiting may still be loading.)
+            loaded.getLoadingState(out var state);
+            if (state == Studio.LOADING_STATE.LOADING)
+                _studio.flushCommands();
+            if (loaded.getEventList(out var events) != FMOD.RESULT.OK)
+                return [];
+            var names = new List<string>();
+            foreach (var e in events)
+                if (e.getPath(out var path) == FMOD.RESULT.OK && path.StartsWith(folder, StringComparison.Ordinal))
+                    names.Add(path[folder.Length..]);
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return names;
+        }
+    }
+
     /// A bank's file: in Banks, or in the folder FMOD builds its desktop banks into under it.
     private static string? BankFile(string name)
     {
@@ -156,6 +183,15 @@ public static class AudioEngine
     public static double? Length(string path) =>
         Event(path) is { } description && description.getLength(out var ms) == FMOD.RESULT.OK && ms > 0 ? ms / 1000.0 : null;
 
+    /// The world's sounds (the Effects bus: engines, crossings and the rest) held where they are while a game's paused, or let go on.
+    public static void PauseWorld(bool paused)
+    {
+        if (!Available)
+            return;
+        lock (Gate)
+            _effects.setPaused(paused);
+    }
+
     /// Fades to a track (None for silence). Asking for the one already playing carries on with it.
     public static void PlayMusic(MusicTrack track)
     {
@@ -183,10 +219,28 @@ public static class AudioEngine
                 _track.setTimelinePosition(room > 0 ? Random.Shared.Next(room) : 0);
             }
 
+            _trackLength = description.getLength(out var length) == FMOD.RESULT.OK ? length : 0;
             (_trackVolume, _trackRise) = next.FadeIn > 0f ? (0f, 1f / next.FadeIn) : (1f, 0f);
             _track.setVolume(_trackVolume);
             _track.start();
         }
+    }
+
+    /// The music playing, if it crossfades into itself, started again from its start as it nears its end: the one playing faded out over
+    /// its Crossfade and the fresh one in over the same.
+    private static void Loop()
+    {
+        var crossfade = Music.For(_playing).Crossfade;
+        if (crossfade <= 0f || !_track.isValid() || _trackLength <= 0 || _track.getTimelinePosition(out var at) != FMOD.RESULT.OK
+            || at < _trackLength - (int)(crossfade * 1000f) || _track.getDescription(out var description) != FMOD.RESULT.OK)
+            return;
+        _track.getVolume(out var volume);
+        Fading.Add((_track, volume, 1f / crossfade));
+        if (description.createInstance(out _track) != FMOD.RESULT.OK)
+            return;
+        (_trackVolume, _trackRise) = (0f, 1f / crossfade);
+        _track.setVolume(0f);
+        _track.start();
     }
 
     /// The camera, where 3D sound is heard from: its velocity (metres a second), and which way it faces and which way's up (unit
@@ -194,6 +248,20 @@ public static class AudioEngine
     /// How much of a real Doppler shift's heard (1 as it would be: a train passing at speed bends its pitch further than the ear wants;
     /// Run8 has none).
     public const float DopplerScale = 0.2f;
+
+    /// The world's sounds' level on top of their volume setting (a volume, 1 as made: the game's sound tuning).
+    public static float WorldGain { get; set; } = 1f;
+
+    /// How much of a real Doppler shift's heard (DopplerScale, unless it's tuned).
+    public static float Doppler
+    {
+        set
+        {
+            if (Available)
+                lock (Gate)
+                    _core.set3DSettings(value, 1f, 1f);
+        }
+    }
 
     public static void Listen(float3 velocity, float3 forward, float3 up)
     {
@@ -222,6 +290,7 @@ public static class AudioEngine
         _last = now;
         lock (Gate)
         {
+            Loop();
             if (_track.isValid() && _trackVolume < 1f)
             {
                 _trackVolume = MathF.Min(_trackVolume + _trackRise * dt, 1f);
@@ -252,7 +321,7 @@ public static class AudioEngine
         var s = Settings.Settings.Current;
         Volume(_master, s.MasterVolume);
         Volume(_music, s.MusicVolume);
-        Volume(_effects, s.EffectsVolume);
+        Volume(_effects, s.EffectsVolume * WorldGain);
         Volume(_voice, s.VoiceVolume);
         Volume(_interface, s.EffectsVolume * InterfaceShare);
     }

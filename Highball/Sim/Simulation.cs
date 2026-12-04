@@ -76,7 +76,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     Math.Clamp(c.Dynamic, 0.0, 1.0));
                 (train.Controls.Automatic, train.Controls.Emergency, train.Controls.Independent, train.Controls.Sand) = (Math.Clamp(c.Automatic, 0.0, 1.0),
                     c.Emergency, Math.Clamp(c.Independent, 0.0, 1.0), c.Sand);
-                train.Controls.Bail = c.Bail;
+                (train.Controls.Bail, train.Controls.Horn, train.Controls.Bell) = (c.Bail, c.Horn, c.Bell);
                 (train.Controls.Front, train.Controls.Rear, train.Controls.Ditch) = (Lit(c.Front), Lit(c.Rear), c.Ditch);
                 return null;
             case RetainersCommand t when Owned(t.Train, player) is { } train:
@@ -109,6 +109,12 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                         return "Not a road number this railroad gives that engine";
                     case Tag.Destination:
                         train.Cars[g.Car].Destination = text.Length > 0 ? text : TrainCar.NoDestination;
+                        break;
+                    case Tag.Horn:
+                        train.Cars[g.Car].Horn = Sound(g.Text);
+                        break;
+                    case Tag.Bell:
+                        train.Cars[g.Car].Bell = Sound(g.Text);
                         break;
                 }
 
@@ -154,6 +160,11 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     private static Headlight Lit(Headlight asked) => Enum.IsDefined(asked) ? asked : Headlight.Off;
 
     /// Text as it may be written on a train: printable ASCII, TagCommand.Longest at most, trimmed.
+    /// A horn's or a bell's name as asked for (its recording's: kept to what an event's name can be, no longer than SoundLongest).
+    private static string Sound(string? text) => new string([.. (text ?? "").Where(ch => ch is >= ' ' and <= '~' and not '/').Take(SoundLongest)]).Trim();
+
+    private const int SoundLongest = 64;
+
     private static string Clean(string? text) => new string([.. (text ?? "").Where(ch => ch is >= ' ' and <= '~').Take(TagCommand.Longest)]).Trim();
 
     /// A train made up of cars put on the track for a player with its front at a place (its leg run the way it's to face), in place of

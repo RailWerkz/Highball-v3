@@ -189,7 +189,8 @@ public sealed class Menu
         var viewBottom = max.Y - Inset.Y;
         var view = viewBottom - viewTop;
         var total = RowTop(0f, Items.Count);
-        var overflow = MathF.Max(0f, total - view);
+        // (Under a pixel over counts as fitting: a panel sized to its rows (FullHeight) comes out a hair short of them in floats.)
+        var overflow = total - view < 1f ? 0f : total - view;
         if (overflow > 0f)
             width -= S(16f);
         var overList = Frame.Over(new float2(left, viewTop), new float2(max.X, viewBottom));
@@ -335,6 +336,6 @@ public sealed class Menu
 
         draw.PopClipRect();
 
-        Frame.ScrollBar(draw, new float2(max.X - S(14f), viewTop), new float2(max.X - S(8f), viewBottom), ref _scroll, total, view, ref _grab);
+        Frame.ScrollBar(draw, new float2(max.X - S(14f), viewTop), new float2(max.X - S(8f), viewBottom), ref _scroll, view + overflow, view, ref _grab);
     }
 }

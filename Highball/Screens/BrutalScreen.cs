@@ -7,9 +7,9 @@ using RailWerkz.Vulkan;
 
 namespace Highball.Screens;
 
-/// The BRUTAL logo on black before anything else (at least 2.5 seconds, as BRUTAL's licence requires), carrying on from the splash shown
-/// while the GPU started, then FMOD's (its attribution) crossing over from halfway through the game starting's music, till it ends
-/// (Game.FmodFrom, Game.LogoUntil; all timed from the game's start). Not skippable.
+/// The BRUTAL logo on black once the game's window is up and the splash card gone (at least 2.5 seconds, as BRUTAL's licence requires),
+/// then FMOD's (its attribution) crossing over from halfway through what's left of the game starting's music, till it ends (each
+/// Game.LogoShown at least). Not skippable.
 public sealed class BrutalScreen : Screen
 {
     /// The logo's file, and how wide it's drawn on a screen so wide at an interface scale.
@@ -22,10 +22,16 @@ public sealed class BrutalScreen : Screen
 
     private Texture2D? _logo, _fmod;
     private ImTextureRef _logoRef, _fmodRef;
+
+    /// When BRUTAL's logo comes in, FMOD's takes over, and the logos are done (seconds from the game's start).
+    private double _from, _fmodFrom, _until;
     private bool _leaving;
 
     public override void Enter()
     {
+        _from = Game.SinceLaunch + Game.RevealAfter;
+        _until = Math.Max(_from + 2.0 * Game.LogoShown, Game.StartupMusic);
+        _fmodFrom = Math.Max(_from + Game.LogoShown, (_from + _until) * 0.5);
         try
         {
             _logo = Texture2D.LoadFile(ContentPath.Get(LogoFile), false, true);
@@ -64,7 +70,7 @@ public sealed class BrutalScreen : Screen
 
     public override void Update(float dt)
     {
-        if (!_leaving && Game.SinceLaunch >= Game.LogoUntil)
+        if (!_leaving && Game.SinceLaunch >= _until)
         {
             _leaving = true;
             Game.Instance.Replace(new MainMenuScreen());
@@ -77,9 +83,9 @@ public sealed class BrutalScreen : Screen
         var t = Game.SinceLaunch;
         var width = LogoWidth(size.X, Style.Scale);
         if (_logo is not null)
-            Logo(draw, size, _logoRef, _logo, width, Math.Min(t / Game.LogoFade, (Game.FmodFrom - t) / Game.LogoFade));
+            Logo(draw, size, _logoRef, _logo, width, Math.Min((t - _from) / Game.LogoFade, (_fmodFrom - t) / Game.LogoFade));
         if (_fmod is not null)
-            Logo(draw, size, _fmodRef, _fmod, width * FmodShare, Math.Min((t - Game.FmodFrom) / Game.LogoFade, (Game.LogoUntil - t) / Game.LogoFade));
+            Logo(draw, size, _fmodRef, _fmod, width * FmodShare, Math.Min((t - _fmodFrom) / Game.LogoFade, (_until - t) / Game.LogoFade));
     }
 
     /// A logo so wide in the middle of the screen, faded in as far as fade says (0 to 1, clamped).

@@ -1,3 +1,4 @@
+using System.Numerics;
 using Brutal.ImGuiApi;
 using Highball.World;
 
@@ -29,15 +30,20 @@ public sealed class ChaseCamera(Camera camera)
 
     private const float NearestDistance = 8f, FurthestDistance = 400f, WheelStep = 1.15f;
 
+    /// Where the keys have moved the place it turns round from where it follows (metres, in the vehicle's frame), and where that's
+    /// eased to; how fast the keys move it (metres a second), how far it can go, and how quickly it catches up.
+    private Vector3 _offsetTarget, _offset;
+    private const float OffsetSpeed = 8f, OffsetReach = 150f, OffsetSharpness = 8f;
+
     /// How far above the ground it's kept (metres).
     private const double Clearance = 1.5;
 
     /// The next Update starts at the train, not easing in from wherever it was.
-    public void Restart() => _placed = false;
+    public void Restart() => (_placed, _offset, _offsetTarget) = (false, Vector3.Zero, Vector3.Zero);
 
     /// Once a frame: following a place on a train (world metres) heading a way (radians, as the camera's yaw), turned and tilted as the
     /// mouse has it (over: the pointer's over the view, and not over the interface).
-    public void Update(bool over, (double X, double Y, double Z) focus, float heading, TerrainSource source)
+    public void Update(bool over, (double X, double Y, double Z) focus, float heading, Quaternion turn, TerrainSource source)
     {
         var io = ImGui.GetIO();
         var dt = io.DeltaTime;
@@ -51,6 +57,28 @@ public sealed class ChaseCamera(Camera camera)
 
         if (over && io.MouseWheel != 0f)
             _distanceTarget = Math.Clamp(_distanceTarget * MathF.Pow(WheelStep, -io.MouseWheel), NearestDistance, FurthestDistance);
+
+        // (The keys move the place it turns round, as the view has them: W and S ahead and back across the ground, A and D left and right,
+        // E and Q up and down; Shift held, faster. Kept on the vehicle (in its own frame, so it stays at that spot on it as it goes round
+        // curves), within OffsetReach of where it was, and eased.)
+        if (!RailWerkz.UI.Keyboard.KeysBlocked)
+        {
+            float Held(ImGuiKey plus, ImGuiKey minus) => (ImGui.IsKeyDown(plus) ? 1f : 0f) - (ImGui.IsKeyDown(minus) ? 1f : 0f);
+            var (ahead, across, up) = (Held(ImGuiKey.W, ImGuiKey.S), Held(ImGuiKey.D, ImGuiKey.A), Held(ImGuiKey.E, ImGuiKey.Q));
+            if (ahead != 0f || across != 0f || up != 0f)
+            {
+                var (sy, cy) = MathF.SinCos(camera.Yaw);
+                var world = new Vector3(sy * ahead + cy * across, up, -cy * ahead + sy * across);
+                var speed = OffsetSpeed * (ImGui.IsKeyDown(ImGuiKey.LeftShift) ? 4f : 1f) * dt;
+                _offsetTarget += Vector3.Transform(world, Quaternion.Conjugate(turn)) * speed;
+                if (_offsetTarget.Length() > OffsetReach)
+                    _offsetTarget = Vector3.Normalize(_offsetTarget) * OffsetReach;
+            }
+        }
+
+        _offset += (_offsetTarget - _offset) * (1f - MathF.Exp(-OffsetSharpness * dt));
+        var moved = Vector3.Transform(_offset, turn);
+        focus = (focus.X + moved.X, focus.Y + moved.Y, focus.Z + moved.Z);
 
         if (!_placed)
         {

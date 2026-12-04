@@ -57,10 +57,11 @@ public sealed class Game : IDisposable
     /// How long the BRUTAL logo takes to fade in from the start, and how long it shows at least (its licence: 2.5 seconds).
     public const double LogoFade = 0.4, LogoShown = 2.5;
 
-    /// When FMOD's logo takes over from BRUTAL's (halfway through the game starting's music, BRUTAL's LogoShown at least), and how long
-    /// the logos show from the start: as long as that music plays, FMOD's LogoShown at least.
-    public static double FmodFrom { get; private set; } = LogoShown;
-    public static double LogoUntil { get; private set; } = 2.0 * LogoShown;
+    /// How long the game starting's music plays (seconds from the start; the BRUTAL screen shows its logos till it ends).
+    public static double StartupMusic { get; private set; }
+
+    /// How long after the first screen comes in the game's window is up and the splash card gone (seconds).
+    public static double RevealAfter => Transition + HandOver;
 
     private unsafe void Init()
     {
@@ -71,8 +72,7 @@ public sealed class Game : IDisposable
         AudioEngine.Init();
         AudioEngine.PlayMusic(MusicTrack.Startup);
         var music = Music.Length(MusicTrack.Startup) ?? 0.0;
-        FmodFrom = Math.Max(LogoShown, music * 0.5);
-        LogoUntil = Math.Max(FmodFrom + LogoShown, music);
+        StartupMusic = music;
 
         if (!Glfw.Init())
         {
@@ -100,17 +100,21 @@ public sealed class Game : IDisposable
             extensions.Add(System.Runtime.InteropServices.Marshal.PtrToStringUTF8((nint)names[i])!);
 
         FrameGeneration.Setting = Settings.Current.FrameGenerator; // (it says whose swapchain the GPU makes)
+        Gpu.Starting = Splash.Status;
         Gpu.Init(extensions, instance =>
         {
             var result = Glfw.CreateWindowSurface(instance, _window, out var surface);
             return result == 0 ? surface : throw new InvalidOperationException($"Vulkan: no window surface ({result})");
         }, Brutal.GlfwApi.Win32.Win32Extensions.GetWin32Window(_window), _window.FramebufferSize, VSyncWanted, false);
+        Splash.Status("Setting up anti-aliasing");
         World.AntiAliasing.Apply(); // (before any texture's made: they're read as sharp as the share the world's drawn at needs)
+        Gpu.Starting = null;
 
         _window.OnClose += _ => _quit = true;
         _window.OnChar += (_, codepoint) => Keyboard.Feed(codepoint);
         MouseInput.Attach(_window);
 
+        Splash.Status("Loading the interface");
         _imgui = ImGui.CreateContext();
         ImGui.GetIO().IniFilename = default;
         ImGui.GetIO().ConfigFlags |= ImGuiConfigFlags.DockingEnable;
@@ -134,6 +138,7 @@ public sealed class Game : IDisposable
         ApplyTheme();
         ApplyDisplay();
 
+        Splash.Status("Opening the game window");
         Push(new BrutalScreen());
     }
 
@@ -154,21 +159,21 @@ public sealed class Game : IDisposable
     private bool _borderless;
     private bool _maximizedBeforeFullscreen;
 
-    /// The BRUTAL logo shown (Splash) where the window will be, as it'll be shown: over the monitor it's on borderless, over fullscreen's
-    /// monitor fullscreen, where it was left windowed; the logo as wide as the BRUTAL screen draws it there.
+    /// Our splash card (Splash: SplashCard big, its picture fitted in it) in the middle of the screen the window will be on (the monitor
+    /// it's on borderless, fullscreen's monitor fullscreen, the one under where it was left windowed), till the game's window is up.
+    private const string SplashFile = "Menu/Images/Splash.png";
+    public static readonly int2 SplashCard = new(1300, 900);
+
     private void ShowSplash()
     {
-        var (x, y, w, h) = (_window.Position.X, _window.Position.Y, _window.Size.X, _window.Size.Y);
-        if (Display.Mode() != 0)
-        {
-            var monitor = Display.Mode() == 2 ? Display.Device() : MonitorUnderWindow() ?? Glfw.PrimaryMonitor;
-            (x, y, w, h) = (monitor.Position.X, monitor.Position.Y, monitor.VideoMode.Width, monitor.VideoMode.Height);
-        }
-
-        var pixels = World.ModelTextures.Decode(ContentPath.Get(Screens.BrutalScreen.LogoFile));
+        var monitor = Display.Mode() == 2 ? Display.Device() : MonitorUnderWindow() ?? Glfw.PrimaryMonitor;
+        var (mx, my, mw, mh) = (monitor.Position.X, monitor.Position.Y, monitor.VideoMode.Width, monitor.VideoMode.Height);
+        var (w, h) = (Math.Min(SplashCard.X, mw), Math.Min(SplashCard.Y, mh));
+        var pixels = World.ModelTextures.Decode(ContentPath.Get(SplashFile));
         if (!pixels.Image)
             return;
-        Splash.Show((x, y, w, h), pixels.Rgba, pixels.Width, pixels.Height, Screens.BrutalScreen.LogoWidth(w, UiScale(h)));
+        var width = MathF.Min(w, (float)h * pixels.Width / Math.Max(pixels.Height, 1));
+        Splash.Show((mx + (mw - w) / 2, my + (mh - h) / 2, w, h), [new(pixels.Rgba, pixels.Width, pixels.Height, width, 0.0, double.MaxValue)]);
     }
 
     /// The interface's scale on a screen so tall: to its height (1080 lines at 1), times the setting.

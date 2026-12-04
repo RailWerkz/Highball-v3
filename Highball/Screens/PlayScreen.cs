@@ -22,10 +22,23 @@ public sealed class PlayScreen(bool multiplayer) : MenuScreen
     private string _port = Protocol.DefaultPort.ToString(CultureInfo.InvariantCulture), _address = "";
     private bool _typingPort, _typingAddress;
 
+    /// Joining: the games heard on the local network, listed (picking one fills in its address and port; opening it joins), and the one
+    /// picked (its address and port).
+    private LanServers? _lan;
+    private readonly Table _serverList = new(("Server", 1.1f), ("Route", 1f), ("Players", 0.45f));
+    private (string Address, int Port)? _server;
+
     public override void Enter()
     {
         base.Enter();
         _routeList.Picked = _routes.Length == 0 ? -1 : Math.Max(0, Array.IndexOf(_routes, TileFiles.Route));
+    }
+
+    public override void Exit()
+    {
+        _lan?.Dispose();
+        _lan = null;
+        base.Exit();
     }
 
     private string? Route => _routeList.Picked >= 0 && _routeList.Picked < _routes.Length ? _routes[_routeList.Picked] : null;
@@ -64,6 +77,27 @@ public sealed class PlayScreen(bool multiplayer) : MenuScreen
             OnPrimary();
         if (multiplayer)
             DrawConnection(draw, new float2(min.X, routesMax.Y + Gap), columnMax);
+        if (multiplayer && _join)
+            DrawServers(draw, new float2(columnMax.X + Gap, min.Y), new float2(MathF.Min(max.X, columnMax.X + Gap + S(620f)), max.Y), typing);
+    }
+
+    /// The games heard on the local network: each its machine's name, its route's (another version's said so: it can't be joined), and
+    /// its players; picking one fills in its address and port, opening it joins.
+    private void DrawServers(ImDrawListPtr draw, float2 min, float2 max, bool typing)
+    {
+        _lan ??= new LanServers();
+        var servers = _lan.Heard();
+        _serverList.Picked = _server is { } was ? servers.ToList().FindIndex(s => (s.Address, s.Port) == was) : -1;
+        var rows = servers.Select(s => new[] { s.Name, s.Compatible ? s.Route : $"{s.Route} (other version)", $"{s.Players}/{s.Most}" }).ToArray();
+        _serverList.Draw(draw, min, max, rows, keys: !typing);
+        if (_serverList.Picked >= 0 && _serverList.Picked < servers.Count)
+        {
+            var picked = servers[_serverList.Picked];
+            if (_server != (picked.Address, picked.Port))
+                (_server, _address, _port) = ((picked.Address, picked.Port), picked.Address, picked.Port.ToString(CultureInfo.InvariantCulture));
+            if (_serverList.Opened && picked.Compatible)
+                OnPrimary();
+        }
     }
 
     /// Hosting or joining, the port, and (joining) the host's address.

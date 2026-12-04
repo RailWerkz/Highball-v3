@@ -80,7 +80,7 @@ public sealed partial class EditorScreen
     private void KeepView()
     {
         var now = ImGui.GetTime();
-        if (now - _viewCheckedAt < 3.0)
+        if (now - _viewCheckedAt < 3.0 || _arrival.Arriving)
             return;
         _viewCheckedAt = now;
         SaveView();
