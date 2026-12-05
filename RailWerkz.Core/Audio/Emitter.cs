@@ -3,14 +3,39 @@ using Studio = FMOD.Studio;
 namespace RailWerkz.Core.Audio;
 
 /// One event held at a place in the world (an engine, a truck, a horn): placed each frame from the camera (AudioEngine.Listen),
-/// its parameters set as what it follows changes, let go when it's out of reach (Dispose). None if no bank loaded has its event.
+/// its parameters set as what it follows changes, let go when it's out of reach (Dispose). None if no bank loaded has its event. As
+/// Run8's, how loud it is and how it falls off with distance are its event's own; whether it's heard from inside a cab is every
+/// emitter's alike (Cab).
 public sealed class Emitter : IDisposable
 {
     private Studio.EventInstance _instance;
     private readonly Studio.EventDescription _description;
     private readonly Dictionary<string, Studio.PARAMETER_ID> _parameters = [];
 
-    private Emitter(Studio.EventDescription description, Studio.EventInstance instance) => (_description, _instance) = (description, instance);
+    /// Every emitter there is (made and not yet let go), and how far the camera's inside a cab (0 out, 1 in: every event's Cab).
+    private static readonly List<Emitter> All = [];
+    private static float _cab;
+
+    private Emitter(Studio.EventDescription description, Studio.EventInstance instance)
+    {
+        (_description, _instance) = (description, instance);
+        All.Add(this);
+        Set("Cab", _cab);
+    }
+
+    /// Whether the camera's inside a cab (every emitter heard from in there, as Run8's InsideCab has them).
+    public static bool Cab
+    {
+        set
+        {
+            var cab = value ? 1f : 0f;
+            if (cab == _cab)
+                return;
+            _cab = cab;
+            foreach (var emitter in All)
+                emitter.Set("Cab", cab);
+        }
+    }
 
     /// An emitter of an event (by its path), not yet started.
     public static Emitter? Make(string path) =>
@@ -72,6 +97,7 @@ public sealed class Emitter : IDisposable
 
     public void Dispose()
     {
+        All.Remove(this);
         if (!_instance.isValid())
             return;
         _instance.stop(Studio.STOP_MODE.ALLOWFADEOUT);

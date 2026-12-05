@@ -6,7 +6,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// In the cab view: where the engineer's eye is in the cab, moved by hand. A plan of the cab's end of the vehicle seen from above (its
+/// In the cab view of a vehicle whose file has no Cab At yet: where the engineer's eye is in the cab, moved by hand. A plan of the cab's end of the vehicle seen from above (its
 /// front up) with the eye on it, dragged across and along; a bar beside it for its height, dragged up and down (Shift held: a fifth as
 /// far). The camera moves with it as it's dragged; each time it's let go the place is logged (as Vehicle.xml's Cab At would have it).
 public sealed class CabEyeWindow

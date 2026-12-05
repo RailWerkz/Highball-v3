@@ -56,6 +56,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// The locomotives' sounds, heard from the camera.
     private readonly TrainSounds _sounds = new();
     private readonly CouplerSounds _couplerSounds = new();
+    private readonly AirSounds _airSounds = new();
+    private readonly CrossingBells _crossingBells = new();
 
     /// The vehicle selected (its train's id, its place in it), if one is; and the car itself, so it's found again once its train's split
     /// or coupled to another (Remap).
@@ -121,6 +123,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         _network.Exit();
         _sounds.Dispose();
         _couplerSounds.Dispose();
+        _airSounds.Dispose();
+        _crossingBells.Dispose();
         _link?.Dispose();
         _world?.Dispose();
         (_link, _world, _simulation) = (null, null, null);
@@ -241,6 +245,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             Listen(dt);
             _sounds.Update(_poses, simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z), dt);
             _couplerSounds.Update(_poses, simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z), dt);
+            _airSounds.Update(_poses, simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z), dt);
+            _crossingBells.Update(simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z));
             var pointing = !Keyboard.PointerBlocked && !Looking;
             var hovered = pointing && !_consist.Placing ? StandUnderPointer(world, terrain.Source, size) : null;
             world.Renderer!.HoveredSwitch = hovered;
@@ -329,7 +335,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         _lamps.Draw(size, driven);
         _soundsWindow.Draw(size);
         _hornsWindow.Draw(size, driven, command => link.Send(command));
-        if (_shown == View.Cab && _riding is { } riding)
+        if (_shown == View.Cab && _riding is { } riding && riding.Def.Cab is null)
             _eye.Draw(size, riding.Def, riding.Side);
         _sky.Draw();
         _network.Record(dt, driven ?? (_followed is var (followedTrain, _) ? simulation.Trains.FirstOrDefault(t => t.Id == followedTrain) : null), driven is not null,
@@ -573,6 +579,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         var ease = dt > 0f ? 1f - MathF.Exp(-dt / HeardEase) : 0f;
         _hearing = new float3(_hearing.X + (moved.X - _hearing.X) * ease, _hearing.Y + (moved.Y - _hearing.Y) * ease, _hearing.Z + (moved.Z - _hearing.Z) * ease);
         AudioEngine.Listen(_hearing, _camera.Forward, _camera.Up);
+        // (Heard from inside the cab while it's ridden in, as Run8's InsideCab has it.)
+        Emitter.Cab = _shown == View.Cab;
     }
 
     /// The engine ridden in, in the cab view: its kind, and which way its X goes on the screen looking ahead along it (+1 to the right).

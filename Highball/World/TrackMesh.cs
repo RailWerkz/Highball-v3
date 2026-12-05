@@ -521,7 +521,7 @@ public static class TrackMesh
 public sealed class TrackMeshes : IDisposable
 {
     /// How far from the camera ties are drawn with their plates, and at all (track.frag paints them past TieReach: kept the same).
-    public const float TieNear = 180f, TieReach = 300f;
+    public const float TieNear = 512, TieReach = 1024;
 
     /// A list of copies on the GPU, and its cells.
     private sealed record Copies(BufferEx Buffer, (int First, int Count, float3 Min, float3 Max)[] Cells);

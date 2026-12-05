@@ -5,9 +5,10 @@ using RailWerkz.Core.Logging;
 
 namespace Highball.World;
 
-/// The locomotives' sounds as they're tuned by ear (the Sounds window, F7), on top of what the FMOD project makes of them: each engine
-/// sound set's levels, the world's sounds as a whole, how much distance dulls them, and how the code drives them. Read from
-/// Content/Audio/Tuning.json (none: as they're made), applied live, saved there as they're let go of, so what's set is what everyone hears.
+/// The locomotives' sounds as they're tuned by ear (the Sounds window, F7), on top of what the FMOD project makes of them (Run8's own levels,
+/// distances and cab: Tools/Audio/run8_match.py): each engine sound set's levels, the world's sounds as a whole, how much distance dulls
+/// them, and how the code drives them. Read from Content/Audio/Tuning.json (none: as they're made), applied live, saved there as they're
+/// let go of, so what's set is what everyone hears.
 public sealed class SoundTuning
 {
     /// One engine sound set's levels (dB, 0 as the project makes it): its engine, its start, its dynamic brake's blowers, its radiator

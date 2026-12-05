@@ -98,6 +98,15 @@ public sealed class AirBrake(List<TrainCar> cars)
     /// The air flowing into the brake pipe at the lead's brake valve (cubic feet of free air a minute, eased: the flow meter).
     public double Flow { get; private set; }
 
+    /// What's heard of it (psi·ft³ a second of air let out to the atmosphere, its last step): the lead's brake valve exhausting the pipe
+    /// (a reduction), and venting it wide open (an emergency); each car's angle cocks venting it (open, with no hose on them).
+    public double LeadExhaust { get; private set; }
+    public double LeadDump { get; private set; }
+    public double[] Bleeding { get; private set; } = [];
+
+    /// The most of each that's heard as loudest (psi·ft³ a second).
+    public const double ExhaustLoudest = 40.0, DumpLoudest = 300.0, BleedLoudest = 200.0;
+
     /// Whether the lead's pneumatic control switch has cut the power off (an emergency).
     public bool PowerCutOff { get; internal set; }
 
@@ -193,13 +202,18 @@ public sealed class AirBrake(List<TrainCar> cars)
             _diagonal[n - 1] += ValveVent;
 
         // (Each angle cock with no hose on it, open, venting its car's pipe: the train's ends, and either side of a hose parted.)
+        if (Bleeding.Length != n)
+            Bleeding = new double[n];
         for (var i = 0; i < n; i++)
         {
             var (front, rear) = (Open(cars[i].CockAt(rear: false)), Open(cars[i].CockAt(rear: true)));
+            var venting = 0.0;
             if (i == 0 || !hoses[i - 1])
-                _diagonal[i] += CockVent * front;
+                venting += CockVent * front;
             if (i == n - 1 || !hoses[i])
-                _diagonal[i] += CockVent * rear;
+                venting += CockVent * rear;
+            _diagonal[i] += venting;
+            Bleeding[i] = venting * cars[i].BrakePipe;
         }
 
         // (The brake pipe, the whole chain at once: each car's length gaining what flows in from its neighbours (through their hose and
@@ -233,11 +247,17 @@ public sealed class AirBrake(List<TrainCar> cars)
             cars[i].BrakePipe = Math.Max(next, 0.0);
         }
 
-        // (What each relay fed taken out of its main reservoir; the lead's the flow meter's.)
+        // (What each relay fed taken out of its main reservoir; the lead's the flow meter's. What the lead's let out, heard.)
         var flow = 0.0;
+        (LeadExhaust, LeadDump) = (0.0, 0.0);
+        foreach (var valve in valves)
+            if (valve.Lead && valve.Emergency)
+                LeadDump = ValveVent * cars[valve.Car].BrakePipe;
         for (var k = 0; k < relayCount; k++)
         {
             var (at, held, feeding) = relays[k];
+            if (!feeding && at == lead)
+                LeadExhaust = Exhaust * Math.Max(cars[at].BrakePipe - held, 0.0);
             if (!feeding)
                 continue;
             var fed = Feed * Math.Max(held - cars[at].BrakePipe, 0.0);

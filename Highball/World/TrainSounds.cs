@@ -111,6 +111,13 @@ public sealed class TrainSounds : IDisposable
         /// Run8's follow its braking force, eased up and down.
         private double _blower;
 
+        /// Its engine's load as its sound has it: following the load at Run8's pace (its diesel events' Load seeks 0.12 a second), so it
+        /// loads up and eases off over several seconds as Run8's does.
+        private float _load;
+
+        /// How fast its engine's sound follows the load (a share of the most a second), as Run8's.
+        private const float LoadSeek = 0.12f;
+
         private static float Hashed(long key, int salt)
         {
             var h = (ulong)key * 0x9E3779B97F4A7C15UL + (ulong)salt * 0xBF58476D1CE4E5B9UL;
@@ -193,10 +200,12 @@ public sealed class TrainSounds : IDisposable
             if (Keep(ref _engine, running || handing, distance, EngineReach, Path("Engine")) is { } engine)
             {
                 engine.Place(At("Exhaust"), velocity, f, u);
-                engine.Set("RPM", (float)(handing ? car.Def.Engine.NotchRpm[0] : systems.Rpm));
-                engine.Set("Load", (float)Math.Clamp(Math.Abs(car.Load), 0.0, 1.0));
+                var rpm = handing ? car.Def.Engine.NotchRpm[0] : systems.Rpm;
                 var load = (float)Math.Clamp(Math.Abs(car.Load), 0.0, 1.0);
-                engine.Volume = MathF.Sin(handed * MathF.PI * 0.5f) * SoundTuning.Gain(levels.Engine + levels.Load * load);
+                _load += Math.Clamp(load - _load, -LoadSeek * dt, LoadSeek * dt);
+                engine.Set("RPM", (float)rpm);
+                engine.Set("Load", _load);
+                engine.Volume = MathF.Sin(handed * MathF.PI * 0.5f) * SoundTuning.Gain(levels.Engine + levels.Load * _load);
                 engine.Pitch = pitch;
                 engine.Set("Dull", dull);
                 engine.Start();

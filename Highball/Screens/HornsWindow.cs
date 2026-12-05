@@ -11,7 +11,8 @@ using static RailWerkz.UI.Style;
 namespace Highball.Screens;
 
 /// F6 in a game: the driven train's lead unit's horn and bell, picked from every one there is (the Horns and Bells banks), searched by
-/// name; the first of each list its kind's own (Vehicle.xml Sounds). Each pick is the train's owner's command, so every player hears it
+/// name (every word searched for somewhere in it, spaces, underscores and dashes in either not counted: "ns k5lla" finds
+/// "K5LLA NS 1041" and "K5LLA_NS_1073"); the first of each list its kind's own (Vehicle.xml Sounds). Each pick is the train's owner's command, so every player hears it
 /// (as Run8 has each unit's own); Space blows it and B rings it to hear it. Up and down step through the list shown; Save writes the horn
 /// and bell it has now into its kind's Vehicle.xml (Sounds Horn and Bell: the repository's and the running game's), its own from then on
 /// (every one of its kind, the next time the game's started).
@@ -53,15 +54,15 @@ public sealed partial class HornsWindow
 
             ImGui.SetNextItemWidth(width);
             ImGui.InputTextWithHint("##hornsearch"u8, "Search"u8, _search, ImGuiInputTextFlags.None, null, IntPtr.Zero);
-            var search = _search.ToString().Trim();
+            var words = _search.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Bare).Where(w => w.Length > 0).ToArray();
             var names = _bells ? _bellNames ??= AudioEngine.EventNames("Bells", "event:/Bells/") : _horns ??= AudioEngine.EventNames("Horns", "event:/Horns/");
             var (chosen, own, tag) = _bells ? (car.Bell, car.Def.Sounds.Bell, Tag.Bell) : (car.Horn, car.Def.Sounds.Horn, Tag.Horn);
 
             // (What's listed, its own ("") first while nothing's searched for; up and down step to the one before or after what it has.)
             var shown = new List<string>();
-            if (search.Length == 0)
+            if (words.Length == 0)
                 shown.Add("");
-            shown.AddRange(names.Where(n => search.Length == 0 || n.Contains(search, StringComparison.OrdinalIgnoreCase)));
+            shown.AddRange(names.Where(n => words.Length == 0 || Bare(n) is var bare && words.All(w => bare.Contains(w, StringComparison.Ordinal))));
             var step = (Keyboard.Pressed(ImGuiKey.DownArrow, true) ? 1 : 0) - (Keyboard.Pressed(ImGuiKey.UpArrow, true) ? 1 : 0);
             string? stepped = null;
             if (step != 0 && shown.Count > 0)
@@ -95,6 +96,10 @@ public sealed partial class HornsWindow
         ImGui.PopStyleVar(2);
         _shown = open;
     }
+
+    /// A name or a word searched for as it's matched: lower case, with no spaces, underscores, dashes or dots.
+    private static string Bare(string text) =>
+        string.Concat(text.Where(c => c is not (' ' or '_' or '-' or '.'))).ToLowerInvariant();
 
     /// Its kind's Vehicle.xml given this horn and bell (Sounds Horn and Bell, the rest of the file as it is): the repository's copy and
     /// the one the game read, if that's another.

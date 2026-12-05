@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.456",
+        "build": "v3.1.457",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -402,6 +402,20 @@
                     "Coupler sounds: couple, buff, slack run-in, stretch and uncouple, picked by how hard the slack closes or opens",
                     "Grass reaches 300 m and casts shadows into the second cascade; shadow cascades at 45, 90, 300 and 1500 m",
                     "Ties keep their plates out to 180 m"
+                ]
+            },
+            {
+                "build": "v3.1.457",
+                "patch": "457",
+                "date": "2026-12-05",
+                "author": "Wizxrd",
+                "changes": [
+                    "Air brake sounds: the lead's exhaust and emergency dump, and open angle cocks bleeding, driven by the brake pipe's flow",
+                    "Crossing bells placed at crossings",
+                    "Prime movers ease load in at Run8's rate so the chug builds like Run8's",
+                    "Emitters and the audio engine follow Run8's distances and stereo spread",
+                    "Sound tuning (F7) and horns window updated for the new levels",
+                    "Cab eye window only shows on vehicles with no Cab At in their file"
                 ]
             }
         ]
