@@ -134,11 +134,12 @@ public sealed class DistributedPower
         Remotes = [.. _groups.Where(g => g != Lead).Select(g => new Remote(g))];
     }
 
-    /// Every remote set up and linked at once, as a train's made up and tested before it's handed over.
-    public void LinkAllNow()
+    /// Every remote set up and linked at once, as a train's made up and tested before it's handed over: each already doing what the lead
+    /// asks (so its brake valve holds the lead's pipe from the start, not none till the first message gets there).
+    public void LinkAllNow(PowerCommand lead)
     {
         foreach (var remote in Remotes)
-            (remote.Link, remote.Quiet, remote.Unheard, remote.CommLost, remote.Failed) = (DpLink.Linked, 0.0, 0.0, false, false);
+            (remote.Link, remote.Quiet, remote.Unheard, remote.CommLost, remote.Failed, remote.Applied) = (DpLink.Linked, 0.0, 0.0, false, false, ForRemotes(lead));
         _sentAgo = double.PositiveInfinity;
     }
 

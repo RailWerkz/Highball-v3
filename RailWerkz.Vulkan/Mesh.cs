@@ -96,6 +96,14 @@ public sealed class Mesh : IDisposable
             cmd.Draw(VertexCount, instances, 0, 0);
     }
 
+    /// Draws a range of its index buffer (count indices from first).
+    public void DrawRange(CommandBuffer cmd, int first, int count)
+    {
+        Bind(cmd);
+        DrawCounts.Add(count, 1);
+        cmd.DrawIndexed(count, 1, first, 0, 0);
+    }
+
     /// Draws this mesh's vertices with someone else's 32-bit index buffer (shared index lists, like the terrain's).
     /// Drawn once for each of count instances, their attributes (binding 1) read from a buffer starting at offset bytes.
     public void DrawInstances(CommandBuffer cmd, BufferEx instances, long offset, int count)

@@ -165,9 +165,9 @@ public sealed class DriveHud
     /// The train's air brake (its reduction shown), then the engines' independent: each a lever.
     private static void BrakeColumn(TrainControls c, float width)
     {
-        c.Automatic = Lever("##automatic", "Train brake", (float)c.Automatic, width,
+        c.Automatic = Lever("##automatic", "Auto Brake", (float)c.Automatic, width,
             v => v <= 0.005f ? "Release" : string.Create(CultureInfo.InvariantCulture, $"{AirBrake.Reduction(v):0} psi"), Stop);
-        c.Independent = Lever("##independent", "Independent", (float)c.Independent, width, v => v <= 0.005f ? "Release" : $"{v * 100f:0}%", Accent);
+        c.Independent = Lever("##independent", "Ind Brake", (float)c.Independent, width, v => v <= 0.005f ? "Release" : $"{v * 100f:0}%", Accent);
     }
 
     /// The lead unit's headlight at its front and at its rear, and its ditch lights: each a row, its name on the left.

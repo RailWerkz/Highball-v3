@@ -18,13 +18,13 @@ layout(push_constant) uniform Push
     vec4 turn;
     vec4 moved;
     vec4 before;
-    vec4 number; // xy: its road number's digits' count and the digits (a number face's; none, nought)
+    vec4 number; // xy: its road number's digits' count and the digits (a number face's; none, nought); w: a gauge's digit's glyph plus one
 } pc;
 
 void main()
 {
     vec2 strip, dx, dy;
-    bool digit = numberUv(vUv, pc.number.xy, strip, dx, dy);
-    if (textureGrad(albedoMap, strip, dx, dy).a < 0.5 || !digit)
+    bool digit = numberUv(vUv, pc.number, strip, dx, dy);
+    if (glyphAlpha(textureGrad(albedoMap, strip, dx, dy).a, pc.number, vec2(textureSize(albedoMap, 0)), dx, dy) < 0.5 || !digit)
         discard;
 }

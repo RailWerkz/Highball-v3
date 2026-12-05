@@ -274,11 +274,29 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         }
 
         var train = new Train(_nextId++, player, cars, path) { Symbol = symbol, Driver = TrainOf(player) is null ? player : Train.NoDriver };
-        train.Dp.LinkAllNow();
+        Secure(train);
+        train.LinkDp();
         train.CloseEnds();
         Trains.Add(train);
         Placed?.Invoke(train);
         return train;
+    }
+
+    /// A train just put on the track left so it can't roll away: its air charged and a full service set (the automatic brake handle at
+    /// full service, the pipe and the equalizing reservoir that far down, each car's auxiliary reservoir shared with its cylinder and its
+    /// valve lapped), its independent brake full on, and every handbrake wound on.
+    private static void Secure(Train train)
+    {
+        (train.Controls.Automatic, train.Controls.Independent) = (1.0, 1.0);
+        var pipe = AirBrake.Charged - AirBrake.FullService;
+        foreach (var car in train.Cars)
+        {
+            (car.BrakePipe, car.Auxiliary, car.Cylinder, car.Valve) = (pipe, pipe, pipe, BrakeValve.Lap);
+            (car.Equalizing, car.LastPipe, car.Sensed) = (pipe, pipe, 0.0);
+            if (car.Systems is not null)
+                car.Pilot = pipe;
+            (car.Handbrake, car.HandbrakeTaken) = (true, 1.0);
+        }
     }
 
     /// A train taken off the track.

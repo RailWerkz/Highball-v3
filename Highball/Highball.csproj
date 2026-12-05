@@ -17,6 +17,8 @@
         <PackageReference Include="Ahwoo.Brutal.Concurrency" />
         <PackageReference Include="Ahwoo.Brutal.Glfw" />
         <PackageReference Include="Ahwoo.Brutal.ImGui.Backends" />
+        <PackageReference Include="Ahwoo.Brutal.MeshOptimizer" />
+        <PackageReference Include="Ahwoo.Brutal.MeshOptimizer.Native" />
         <PackageReference Include="Ahwoo.Brutal.RakNet" />
     </ItemGroup>
     <!-- Content travels with the build, so the game runs from bin/ as well as from the repository (but Trainz packs, .cdp: sources the

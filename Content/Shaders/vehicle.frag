@@ -13,7 +13,8 @@
 // laid on with its green turned over. A lamp's lens glows as its lamp's lit, as a signal's lens does (atmosphere.glsl's SignalGlow):
 // pushed in the camera's and the sun's spare w (VehicleMeshes.Glow) for a lens, nothing for anything else: its front headlight's,
 // and its rear's plus 2 where its ditch lights are lit; which a lens is, by where it is on its model (its front's +z; low at the front,
-// a ditch light). A number face shows only its locomotive's road number's digits (vehicle_number.glsl). Drawn over their depth
+// a ditch light). A number face shows only its locomotive's road number's digits (vehicle_number.glsl). A cab display's screen
+// (pushed its number's z, 1) lit from within, as bright as ScreenGlow over its colour. Drawn over their depth
 // (vehicle_depth.frag), its tests made before it runs, so it runs only for what's seen there and only that writes the motion.
 
 layout(early_fragment_tests) in;
@@ -43,19 +44,21 @@ layout(push_constant) uniform Push
     vec4 turn;
     vec4 moved;
     vec4 before;
-    vec4 number; // xy: its road number's digits' count and the digits (a number face's; none, nought)
+    vec4 number; // xy: its road number's digits' count and the digits (a number face's; none, nought); z: 1, a cab display's screen; w: a gauge's digit's glyph plus one
 } pc;
 
 // How high (metres, on its model) a lens at the front can be and still be a ditch light (the headlights are well above it), and how
 // bright a lit lens glows over its colour.
 const float DitchHeight = 2.6;
 const float LensBright = 2.5;
+// How bright a cab display's screen glows over its colour.
+const float ScreenGlow = 2.0;
 
 void main()
 {
     // (The maps read before anything's discarded, so their mips are taken in uniform control flow.)
     vec2 strip, dx, dy;
-    bool digit = numberUv(vUv, pc.number.xy, strip, dx, dy);
+    bool digit = numberUv(vUv, pc.number, strip, dx, dy);
     vec4 texel = textureGrad(albedoMap, strip, dx, dy);
     // (Its normal map's x and y; z made up from them, as a compressed one keeps only those.)
     vec2 tilt = textureGrad(normalMap, strip, dx, dy).xy * 2.0 - 1.0;
@@ -68,7 +71,7 @@ void main()
     if (dot(mesh, view) > 0.0)
         mesh = -mesh;
     vec3 n = normalize(cotangentFrame(mesh, vRelative, vUv) * vec3(bump.x, -bump.y, bump.z));
-    if (texel.a < 0.5 || !digit)
+    if (glyphAlpha(texel.a, pc.number, vec2(textureSize(albedoMap, 0)), dx, dy) < 0.5 || !digit)
         discard;
     imageStore(motionOut, ivec2(gl_FragCoord.xy), vec4(vBack, -gl_FragCoord.z));
 
@@ -86,5 +89,6 @@ void main()
     float ditch = step(1.5, pc.sun.w);
     float lit = vModel.z > 0.0 ? (vModel.y < DitchHeight ? ditch : pc.camera.w) : pc.sun.w - 2.0 * ditch;
     color += texel.rgb * SignalGlow * LensBright * lit;
+    color += texel.rgb * ScreenGlow * pc.number.z;
     outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun), 1.0);
 }

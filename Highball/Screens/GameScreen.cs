@@ -42,6 +42,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private readonly NetworkOverlay _network = new();
     private readonly ConsistWindow _consist = new();
     private readonly DriveHud _drive = new();
+    private readonly Alerter _alerter = new();
+    private readonly CabReadings _readings = new();
     private readonly VehicleWindow _vehicle = new();
     private readonly CouplingWindow _couplingWindow = new();
     private readonly LampsWindow _lamps = new();
@@ -58,6 +60,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private readonly CouplerSounds _couplerSounds = new();
     private readonly AirSounds _airSounds = new();
     private readonly CrossingBells _crossingBells = new();
+    private readonly TruckSounds _truckSounds = new();
+    private readonly AmbienceSounds _ambience = new();
 
     /// The vehicle selected (its train's id, its place in it), if one is; and the car itself, so it's found again once its train's split
     /// or coupled to another (Remap).
@@ -125,6 +129,9 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         _couplerSounds.Dispose();
         _airSounds.Dispose();
         _crossingBells.Dispose();
+        _truckSounds.Dispose();
+        _ambience.Dispose();
+        _alerter.Dispose();
         _link?.Dispose();
         _world?.Dispose();
         (_link, _world, _simulation) = (null, null, null);
@@ -232,6 +239,11 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             using (MainSteps.TrainsDrawn.Begin())
                 foreach (var train in simulation.Trains)
                     TrainPoses.Add(train, simulation.Railway, Drawn(train, simulation, link), _poses);
+            // (Each engine's readings, for its gauges: its cab's displays, its tank's fuel readout.)
+            var readings = _readings.Fill(simulation.Trains, _paused ? 0.0 : dt, driven?.Id ?? -1, _alerter.Lit);
+            for (var k = 0; k < _poses.Count; k++)
+                if (readings.TryGetValue(_poses[k].Key, out var values))
+                    _poses[k] = _poses[k] with { Readings = values };
 
             Keys(simulation);
             Fly(terrain.Source, simulation, driven);
@@ -247,6 +259,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             _couplerSounds.Update(_poses, simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z), dt);
             _airSounds.Update(_poses, simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z), dt);
             _crossingBells.Update(simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z));
+            _truckSounds.Update(_poses, simulation, terrain.Source, (_camera.X, _camera.Y, _camera.Z), dt);
+            _ambience.Update(_shown != View.Cab, world.Renderer!.Sky.RealSunDirection, RailWerkz.Core.Settings.Settings.Current.SkyMonth, RailWerkz.Core.Settings.Settings.Current.SkyDay);
             var pointing = !Keyboard.PointerBlocked && !Looking;
             var hovered = pointing && !_consist.Placing ? StandUnderPointer(world, terrain.Source, size) : null;
             world.Renderer!.HoveredSwitch = hovered;
@@ -279,7 +293,10 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             world.Renderer.SelectedVehicle = _selected is var (t, car) ? t * TrainPoses.KeysPerTrain + car : null;
             world.Renderer.SelectedCoupling = CouplingHeads(simulation);
             using (MainSteps.TrainsDrawn.Begin())
+                {
                 world.Renderer.Vehicles.Set(_poses);
+                world.Renderer.Vehicles.Cab = _cabModel;
+            }
             // (Each crossing's gates drawn between its last two steps, as the trains are; following a host, where they've been moved to.)
             var alpha = simulation.Remote ? 1.0 : simulation.Alpha;
             world.Renderer.Crossings.WarningOf = id => simulation.Crossings.Warnings.TryGetValue(id, out var warning)
@@ -309,11 +326,14 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
                 c.Bell = !c.Bell;
         }
 
-        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell);
+        // (The alerter (Settings.Alerter): X resets it; through its penalty the brakes and throttle sent are its, not the driver's.)
+        _alerter.Update(_paused ? 0.0 : dt, driven, c, driven is not null && !Keyboard.KeysBlocked && ImGui.IsKeyPressed(ImGuiKey.X, false));
+        var (notch, automatic) = _alerter.Sent(c);
+        var now = (c.Reverser, notch, c.Dynamic, automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell);
         if (driven is not null && now != _sent)
         {
             _sent = now;
-            link.Send(new ControlsCommand(driven.Id, c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell));
+            link.Send(new ControlsCommand(driven.Id, c.Reverser, notch, c.Dynamic, automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell));
         }
 
         var selected = _selected is var (id, _) ? simulation.Trains.FirstOrDefault(t => t.Id == id) : null;
@@ -586,6 +606,9 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// The engine ridden in, in the cab view: its kind, and which way its X goes on the screen looking ahead along it (+1 to the right).
     private (VehicleDef Def, float Side)? _riding;
 
+    /// The engine ridden in, in the cab view, whose livery has a cab model: its key (VehiclePose.Key) and that model (VehicleMeshes.Cab).
+    private (long Key, string Model)? _cabModel;
+
     private void Fly(TerrainSource source, Simulation simulation, Train? driven)
     {
         var picked = _selected ?? _followed;
@@ -614,10 +637,14 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         }
 
         _riding = null;
+        _cabModel = null;
         if (shown == View.Cab)
         {
             var ridden = _poses[cab].Body;
-            var def = simulation.Trains.First(t => t.Id == cabKey / TrainPoses.KeysPerTrain).Cars[(int)(cabKey % TrainPoses.KeysPerTrain)].Def;
+            var riddenCar = simulation.Trains.First(t => t.Id == cabKey / TrainPoses.KeysPerTrain).Cars[(int)(cabKey % TrainPoses.KeysPerTrain)];
+            var def = riddenCar.Def;
+            if (riddenCar.Livery.Cab is { } cabModel)
+                _cabModel = (cabKey, cabModel);
             var (rx, rz) = source.FromRoute((ridden.At.X, ridden.At.Z));
             // (Its X's way on the screen: the camera's right looking ahead along it.)
             var across = System.Numerics.Vector3.Transform(System.Numerics.Vector3.UnitX, ridden.Turn);

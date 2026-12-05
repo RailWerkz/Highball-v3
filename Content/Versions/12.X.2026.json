@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.457",
+        "build": "v3.1.458",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -416,6 +416,15 @@
                     "Emitters and the audio engine follow Run8's distances and stereo spread",
                     "Sound tuning (F7) and horns window updated for the new levels",
                     "Cab eye window only shows on vehicles with no Cab At in their file"
+                ]
+            },
+            {
+                "build": "v3.1.458",
+                "patch": "458",
+                "date": "2026-12-05",
+                "author": "Wizxrd",
+                "changes": [
+                    "ES44AH live cab displays, alerter"
                 ]
             }
         ]

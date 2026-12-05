@@ -7,6 +7,10 @@ namespace RailWerkz.Core.Settings;
 
 public enum UnitSystem { Imperial, Metric }
 
+/// The alerter on the engine the player drives (Settings.Alerter): none; realistic, its time before it warns shorter the faster the train
+/// goes; or simple, the same time at any speed.
+public enum AlerterMode { Off, Realistic, Simple }
+
 /// Everything the player chooses and everything the game remembers, saved as JSON in the user's data folder.
 /// A kind of lamp's light (Settings.LampLights).
 public sealed class LampSetting
@@ -70,6 +74,8 @@ public sealed class Settings
     /// Whether other players may work this player's trains in a game: their cars' handbrakes, loads and tags, taking control of them, and
     /// uncoupling them (told to the host).
     public bool LetOthersWork { get; set; }
+    /// The alerter on the engines this player drives (Highball's Alerter): off, realistic or simple.
+    public AlerterMode Alerter { get; set; }
 
     // Graphics
     public int Quality { get; set; } = 2; // 0 LOW, 1 MEDIUM, 2 HIGH, 3 ULTRA

@@ -62,6 +62,12 @@ public sealed class SettingsScreen : MenuScreen
             Value = () => s.LetOthersWork ? "ON" : "OFF",
             OnChange = _ => s.LetOthersWork = !s.LetOthersWork,
         });
+        general.Add(new MenuItem
+        {
+            Label = "Alerter",
+            Value = () => s.Alerter.ToString().ToUpperInvariant(),
+            OnChange = d => s.Alerter = (AlerterMode)(((int)s.Alerter + d + 3) % 3),
+        });
 
         // (The window: windowed, over the whole monitor it's on, or taking a monitor over at a resolution and refresh rate of its own
         // (Display); the monitor, resolution and refresh rate only for fullscreen.)

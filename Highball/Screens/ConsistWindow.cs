@@ -8,9 +8,11 @@ using static RailWerkz.UI.Style;
 namespace Highball.Screens;
 
 /// F2 in a game: the Consist Creator, making up a train. Down its middle the groups of vehicles (Locomotives, then each kind of freight
-/// car: VehicleLibrary.Groups); on the left the vehicles in the group picked, Add under them (or a double click) putting the one picked
-/// on the train's end; on the right the train, front first, and under it what's done to the car picked: Remove takes it off, Copy puts
-/// another like it behind it, Load loads or empties it, Reversed turns it round (lit while it is), Livery paints it the next of its liveries. Over the train,
+/// car: VehicleLibrary.Groups); on the left the vehicles in the group picked, Add Above and Add Below under them (or a double click,
+/// below) putting the one picked ahead of or behind the car picked in the train (at its front or end with none picked); on the right the
+/// train, front first, and under it what's done to the car picked: Remove takes it off, Copy puts another like it behind it, Load loads
+/// (75 to 100% full, at random) or empties it, Reversed turns it round (lit while it is), Livery paints it the next of its liveries; and to
+/// the whole train: Load All loads every car that takes a load 75 to 100% full (each at random), Clear takes every car off. Over the train,
 /// the saved train it was opened from (TrainFiles; None), and the others saved to open in its place. Along the bottom its name and Save
 /// As (the train as it's made up here: each car's livery, load and way round; with the road numbers, destinations and symbol of the
 /// player's train on the track where that's the same vehicles in the same order), and Place
@@ -119,7 +121,7 @@ public sealed class ConsistWindow
             var gap = ImGui.GetStyle().ItemSpacing.X;
             var pane = (ImGui.GetContentRegionAvail().X - middle - gap * 2f) * 0.5f;
             var row = ImGui.GetFrameHeightWithSpacing();
-            var paneHeight = MathF.Max(ImGui.GetContentRegionAvail().Y - row * 4f - ImGui.GetTextLineHeightWithSpacing() - S(8f), row * 3f);
+            var paneHeight = MathF.Max(ImGui.GetContentRegionAvail().Y - row * 5f - ImGui.GetTextLineHeightWithSpacing() - S(8f), row * 3f);
 
             // (The vehicles in the group picked, and Add.)
             ImGui.BeginGroup();
@@ -134,14 +136,18 @@ public sealed class ConsistWindow
                     if (ImGui.Selectable($"{v.Name}\n{v.KindName} · {Units.Length(v.Length)} · {Mass(v.MassEmpty)}##vehicle{k}", k == _vehicle))
                         _vehicle = k;
                     if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
-                        Add(v);
+                        Add(v, below: true);
                 }
 
             ImGui.EndChild();
             ImGui.PopStyleVar(2);
             ImGui.BeginDisabled(vehicles.Count == 0);
-            if (ImGui.Button("Add", new float2(pane, 0f)))
-                Add(vehicles[_vehicle]);
+            var half = new float2((pane - gap) * 0.5f, 0f);
+            if (ImGui.Button("Add Above", half))
+                Add(vehicles[_vehicle], below: false);
+            ImGui.SameLine();
+            if (ImGui.Button("Add Below", half))
+                Add(vehicles[_vehicle], below: true);
             ImGui.EndDisabled();
             ImGui.EndGroup();
 
@@ -178,7 +184,7 @@ public sealed class ConsistWindow
                 for (var k = 0; k < Cars.Count; k++)
                 {
                     var car = Cars[k];
-                    var marks = string.Join(" · ", new[] { car.Livery.Name, car.Reversed ? "reversed" : null, car.Def.Loads ? car.Lading > 0.0 ? "loaded" : "empty" : null }.OfType<string>());
+                    var marks = string.Join(" · ", new[] { car.Livery.Name, car.Reversed ? "reversed" : null, car.Def.Loads ? car.Lading > 0.0 ? string.Create(CultureInfo.InvariantCulture, $"loaded {car.Lading * 100.0:0}%") : "empty" : null }.OfType<string>());
                     if (ImGui.Selectable($"{k + 1}. {car.Def.Name}\n{marks}##car{k}", k == _car))
                         _car = k;
                     // (The car just added or moved scrolled into sight, to the list's bottom going down and its top going up.)
@@ -227,7 +233,7 @@ public sealed class ConsistWindow
 
             ImGui.BeginDisabled(picked is not { Def.Loads: true });
             if (ImGui.Button(picked is { Lading: > 0.0 } ? "Empty" : "Load", button) && picked is not null)
-                picked.Lading = picked.Lading > 0.0 ? 0.0 : 1.0;
+                picked.Lading = picked.Lading > 0.0 ? 0.0 : Fill();
             ImGui.EndDisabled();
             ImGui.SameLine();
             if (Segment("Reversed", picked is { Reversed: true }, button, Accent) && picked is not null)
@@ -237,6 +243,22 @@ public sealed class ConsistWindow
             if (ImGui.Button("Livery", button) && picked is not null)
                 picked.LiveryIndex = (picked.LiveryIndex + 1) % picked.Def.Liveries.Count;
             ImGui.EndDisabled();
+            ImGui.EndDisabled();
+
+            // (Every car loaded, each 75 to 100% full; every car taken off.)
+            var halfPane = new float2((pane - gap) * 0.5f, 0f);
+            ImGui.BeginDisabled(!Cars.Any(c => c.Def.Loads));
+            if (ImGui.Button("Load All", halfPane))
+                foreach (var car in Cars.Where(c => c.Def.Loads))
+                    car.Lading = Fill();
+            ImGui.EndDisabled();
+            ImGui.SameLine();
+            ImGui.BeginDisabled(Cars.Count == 0);
+            if (ImGui.Button("Clear", halfPane))
+            {
+                Cars.Clear();
+                _car = -1;
+            }
             ImGui.EndDisabled();
             ImGui.EndGroup();
 
@@ -320,13 +342,18 @@ public sealed class ConsistWindow
         }
     }
 
-    private void Add(VehicleDef vehicle)
+    /// The vehicle picked put on the train: ahead of the car picked, or behind it (with none picked, at the train's front, or its end).
+    private void Add(VehicleDef vehicle, bool below)
     {
         if (Cars.Count >= Train.MostCars)
             return;
-        Cars.Add(new TrainCar(vehicle));
-        (_car, _reveal) = (Cars.Count - 1, true);
+        var at = _car < 0 ? (below ? Cars.Count : 0) : below ? _car + 1 : _car;
+        Cars.Insert(at, new TrainCar(vehicle));
+        (_car, _reveal) = (at, true);
     }
+
+    /// How full a car's loaded: 75 to 100%, at random.
+    private static double Fill() => 0.75 + Random.Shared.NextDouble() * 0.25;
 
     /// A mass as the units set show it: short tons, or tonnes.
     public static string Mass(double kilograms) => Units.Imperial

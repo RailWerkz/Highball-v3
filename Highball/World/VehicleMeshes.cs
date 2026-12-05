@@ -18,9 +18,10 @@ public readonly record struct PartPose((double X, double Y, double Z) At, Quater
 /// Key: which vehicle it is, the same from frame to frame (where its parts were last frame are kept by it, for temporal anti-aliasing).
 /// Vehicle: its kind's id (VehicleDef.Id: its lamps lit as Settings.LocoLamps has that kind's).
 /// Engine: a locomotive's diesel, as its exhaust takes it (none for a car). Number: its road number as its number faces show it (NumberOf).
+/// Readings: a locomotive's, as its gauges show them (CabReadings, by Reading; none, each nought).
 public sealed record VehiclePose(long Key, string Vehicle, string Model, string[] Hide, string? Trucks, string Coupler, PartPose Body, PartPose FrontTruck, PartPose RearTruck,
     double FrontSpin, double RearSpin, PartPose FrontCoupler, PartPose RearCoupler, double Sag, VehicleLights Lights = default, VehicleEngine? Engine = null,
-    float2 Number = default)
+    float2 Number = default, float[]? Readings = null)
 {
     /// The most digits a number face shows (vehicle_number.glsl's NumberCells).
     public const int MostDigits = 5;
@@ -40,8 +41,10 @@ public readonly record struct VehicleEngine(float Revs, float Load);
 
 /// What's pushed for a vehicle part as it's drawn: where its origin is from the camera (w how much of its height it keeps), its turn,
 /// its lenses' glow (VehicleMeshes.Glow), where its origin was last frame from where it is now and how it was turned then (for
-/// temporal anti-aliasing: MotionVectors), and, its number faces', its road number (VehiclePose.Number: vehicle_number.glsl).
-public readonly record struct PartPush(float4 Offset, Quaternion Turn, float2 Glow, float3 Moved, Quaternion Before, float2 Number);
+/// temporal anti-aliasing: MotionVectors), and, its number faces', its road number (VehiclePose.Number: vehicle_number.glsl); and, a cab
+/// display's screen's, how much it's lit from within (1; else 0); and, a gauge's digit's, its glyph on its strip plus one (Gauges.Glyph:
+/// vehicle_number.glsl; else 0).
+public readonly record struct PartPush(float4 Offset, Quaternion Turn, float2 Glow, float3 Moved, Quaternion Before, float2 Number, float Screen = 0f, float Glyph = 0f);
 
 /// How a vehicle's lamps are lit (its model's own ends: 0 off to 1 bright): its headlight at its front and at its rear, and its ditch
 /// lights (at its front).
@@ -66,8 +69,27 @@ public sealed class VehicleMeshes : IDisposable
     private const float DrawReach = 3000f;
 
     /// A part's mesh for one of its materials, the material's maps, and whether it's glass, a lamp's lens (it glows as its lamp's lit),
-    /// or a number face (its material's named Number...: it shows its vehicle's road number, and casts no shadow).
-    private readonly record struct Piece(TextureBinding Maps, Mesh Mesh, bool Glass, bool Lens, bool Number);
+    /// a number face (its material's named Number...: it shows its vehicle's road number, and casts no shadow), or a cab display's
+    /// screen (its material's named ..._Screen: lit from within).
+    private readonly record struct Piece(TextureBinding Maps, Mesh Mesh, bool Glass, bool Lens, bool Number, bool Screen, Detail Detail)
+    {
+        /// Drawn at its coarsest level whose error looks under a pixel (PixelAngle, times slack) as far off as it is (metres).
+        public void Draw(CommandBuffer cmd, float distance, float slack = 1f)
+        {
+            var (levels, errors) = (Detail.Levels, Detail.Errors);
+            var level = levels.Length - 1;
+            while (level > 0 && errors[level] > PixelAngle * slack * distance)
+                level--;
+            Mesh.DrawRange(cmd, levels[level].First, levels[level].Count);
+        }
+
+        /// Drawn whole.
+        public void Draw(CommandBuffer cmd) => Mesh.DrawRange(cmd, Detail.Levels[0].First, Detail.Levels[0].Count);
+    }
+
+    /// The angle a pixel takes up (radians: about a 3440x1440 screen's at its field of view), and how much coarser the sun's shadows may
+    /// be drawn.
+    private const float PixelAngle = 0.001f, ShadowSlack = 4f;
 
     /// What one of a model's lamps is: a headlight, or a ditch light.
     private enum LampKind { Headlight, Ditch }
@@ -84,11 +106,12 @@ public sealed class VehicleMeshes : IDisposable
         public List<(LampKind Kind, float3 At)> Lamps = [];
         public List<float3> Stacks = [];
         public List<(string Part, bool Front, float3 At)> Wheelsets = [];
+        public Gauges? Gauges;
     }
 
     /// A material's maps read: its colour (its alpha its holes, or a glass's opacity), its normal map, and its occlusion, roughness and
     /// metalness; whether it's glass, and whether it's a lamp's lens (a material named for its light).
-    private sealed record Maps(ModelTextures.Map Albedo, ModelTextures.Map Normal, ModelTextures.Map AoRoughMetal, bool Glass, bool Lens, bool Number);
+    private sealed record Maps(ModelTextures.Map Albedo, ModelTextures.Map Normal, ModelTextures.Map AoRoughMetal, bool Glass, bool Lens, bool Number, bool Screen);
 
     /// The most bytes of meshes and maps a frame uploads of the models being made (at least a piece a frame).
     private const int UploadBudget = 96 << 20;
@@ -99,7 +122,7 @@ public sealed class VehicleMeshes : IDisposable
     private const float DitchOut = 0.12f, LampAhead = 0.15f;
 
     /// A model's files read and its maps decoded, as they come back from the background.
-    private sealed record Read(Dictionary<string, List<(ModelFile.Shape Shape, Maps Maps)>> Parts, Dictionary<string, float3> Origins);
+    private sealed record Read(Dictionary<string, List<(ModelFile.Shape Shape, Maps Maps, Detail Detail)>> Parts, Dictionary<string, float3> Origins, Gauges? Gauges);
 
     private readonly Dictionary<string, Kit?> _kits = [];
     private readonly Dictionary<string, Task<Read?>> _reading = [];
@@ -127,7 +150,7 @@ public sealed class VehicleMeshes : IDisposable
 
     /// What of a vehicle's model is read: its body and trucks, its lamps' nodes (any whose name says Headlight or DitchLight), its
     /// exhaust stacks' (Exhaust), and its own trucks' wheelsets (a node whose name starts Wheelset: drawn apart from its truck, turning).
-    private static bool BodyOrLamp(string name) => BodyParts.Contains(name) || LampOf(name) is not null || IsStack(name) || IsWheelset(name);
+    private static bool BodyOrLamp(string name) => BodyParts.Contains(name) || LampOf(name) is not null || IsStack(name) || IsWheelset(name) || Gauges.IsGauge(name);
 
     private static bool IsWheelset(string node) => node.StartsWith("Wheelset", StringComparison.OrdinalIgnoreCase);
 
@@ -139,6 +162,14 @@ public sealed class VehicleMeshes : IDisposable
 
     /// The vehicles to draw this frame.
     public void Set(List<VehiclePose> poses) => _poses = poses;
+
+    /// The engine ridden in, in the cab view, and its cab's model (Livery.Cab), if it has one: its Body drawn in place of its model's
+    /// (from the cab, the interior, its shell and the shell's copy of the body; never the body, whose own plain cab lies where the
+    /// shell's is), once it's made (read the first time it's wanted; its model's Body till then). None, every engine as it is.
+    public (long Key, string Model)? Cab { get; set; }
+
+    /// What of a cab's model is read: its Body, and its gauges' pieces.
+    private static bool CabBody(string name) => name == "Body" || Gauges.IsGauge(name);
 
     /// Where a train being placed would go, its first vehicle (its key GhostKey): drawn only as its silhouette (DrawSilhouette, for
     /// VehicleOutline), none of it lit, shaded or casting a shadow; none while nothing's being placed.
@@ -238,9 +269,17 @@ public sealed class VehicleMeshes : IDisposable
         {
             var origins = new Dictionary<string, float3>();
             var groups = whole ? new Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>> { ["Whole"] = ModelFile.ReadLooks(path) } : ModelFile.ReadNodes(path, names, origins, IsWheelset);
-            var parts = groups.ToDictionary(g => g.Key, g => g.Value.Where(l => !hide.Contains(l.Look.Name) && l.Shape.Indices.Length > 0)
-                .Select(l => (l.Shape, MapsOf(path, l.Look, size))).ToList());
-            return new Read(parts, origins);
+            // (A material's maps read once however many parts it's in: a display's many pieces share theirs.)
+            var maps = new Dictionary<string, Maps>();
+            var looks = groups.ToDictionary(g => g.Key, g => g.Value.Where(l => !hide.Contains(l.Look.Name) && l.Shape.Indices.Length > 0)
+                .Select(l => (l.Shape, Maps: maps.TryGetValue(l.Look.Name, out var m) ? m : maps[l.Look.Name] = MapsOf(path, l.Look, size))).ToList());
+            // (Its pieces made cheaper to draw, a dense model's given lower levels of detail: its glass, lenses, number faces and screens
+            // always whole.)
+            var optimized = MeshOptimize.Process(path, $"{whole}|{string.Join(',', hide)}|{string.Join(',', looks.Keys)}",
+                [.. looks.Values.SelectMany(l => l).Select(l => (l.Shape, !(l.Maps.Glass || l.Maps.Lens || l.Maps.Number || l.Maps.Screen)))]);
+            var next = 0;
+            var parts = looks.ToDictionary(p => p.Key, p => p.Value.Select(l => (optimized[next].Shape, l.Maps, optimized[next++].Detail)).ToList());
+            return new Read(parts, origins, whole ? null : Gauges.Of(path));
         }
         catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or System.Text.Json.JsonException or KeyNotFoundException
             or IndexOutOfRangeException or UnauthorizedAccessException)
@@ -276,7 +315,9 @@ public sealed class VehicleMeshes : IDisposable
             var folder = Path.Combine(set!, GroundTextures.SizeName(sizes.Where(s => s <= size).DefaultIfEmpty(sizes.Min()).Max()));
             var (colour, opacity) = (Path.Combine(folder, $"{name}_Albedo.png"), Path.Combine(folder, $"{name}_Opacity.png"));
             ModelTextures.Map albedo;
-            if (File.Exists(opacity) || look.Blend)
+            // (Kept whole where it has holes or it's glass, and on a display's screen: block compression blots the flat dark round its
+            // coloured words.)
+            if (File.Exists(opacity) || look.Blend || IsScreen(look))
             {
                 var whole = ModelTextures.Decode(colour);
                 if (File.Exists(opacity) && ModelTextures.Decode(opacity) is { } holes && holes.Width == whole.Width && holes.Height == whole.Height)
@@ -289,11 +330,11 @@ public sealed class VehicleMeshes : IDisposable
 
             var (normal, arm) = (Path.Combine(folder, $"{name}_Normal.png"), Path.Combine(folder, $"{name}_AoRoughMetal.png"));
             maps = new Maps(albedo, File.Exists(normal) ? ModelTextures.Compressed(normal, BlockCompress.Kind.Normal) : ModelTextures.Solid(0.5f, 0.5f, 1f),
-                File.Exists(arm) ? ModelTextures.Compressed(arm, BlockCompress.Kind.Data) : ModelTextures.Solid(1f, look.Roughness, look.Metallic), look.Blend, IsLens(look), IsNumber(look));
+                File.Exists(arm) ? ModelTextures.Compressed(arm, BlockCompress.Kind.Data) : ModelTextures.Solid(1f, look.Roughness, look.Metallic), look.Blend, IsLens(look), IsNumber(look), IsScreen(look));
         }
         else
             maps = new Maps(Faded(ModelTextures.Decode(look, Path.GetFileNameWithoutExtension(model)), look), ModelTextures.Solid(0.5f, 0.5f, 1f),
-                ModelTextures.Solid(1f, look.Roughness, look.Metallic), look.Blend, IsLens(look), IsNumber(look));
+                ModelTextures.Solid(1f, look.Roughness, look.Metallic), look.Blend, IsLens(look), IsNumber(look), IsScreen(look));
 
         return maps;
     }
@@ -314,10 +355,14 @@ public sealed class VehicleMeshes : IDisposable
     /// Whether a material's a number face (vehicle_number.glsl): its name starts with Number.
     private static bool IsNumber(ModelFile.Look look) => look.Name.StartsWith("Number", StringComparison.OrdinalIgnoreCase);
 
+    /// Whether a material's a cab display's screen (lit from within: vehicle.frag): its name ends with _Screen, its glass apart.
+    private static bool IsScreen(ModelFile.Look look) => !look.Blend && look.Name.EndsWith("_Screen", StringComparison.OrdinalIgnoreCase);
+
     /// A model read's kit, its parts still to make (Build): where its parts' origins are, how tall its springs stand, and its lamps.
     private static Kit Begin(Read read) => new()
     {
         Origins = read.Origins,
+        Gauges = read.Gauges,
         SpringHeight = read.Parts.TryGetValue("Springs", out var springs) ? springs.SelectMany(l => l.Shape.Positions).Select(p => p.Y).DefaultIfEmpty().Max() : 0f,
         // (Its lamps' and stacks' places from its body's origin, as its body's drawn about it.)
         Lamps = [.. read.Origins.Where(o => LampOf(o.Key) is not null).Select(o => (LampOf(o.Key)!.Value, o.Value - read.Origins.GetValueOrDefault("Body")))],
@@ -341,33 +386,40 @@ public sealed class VehicleMeshes : IDisposable
     private IEnumerable<int> Build(Read read, string key, Kit kit)
     {
         var name = Path.GetFileNameWithoutExtension(key.Split('|')[0]);
+        var bound = new Dictionary<Maps, TextureBinding>(ReferenceEqualityComparer.Instance);
         foreach (var (part, looks) in read.Parts)
         {
             var pieces = kit.Parts[part] = [];
-            foreach (var (shape, maps) in looks)
+            foreach (var (shape, maps, detail) in looks)
             {
                 var vertices = new TrackVertex[shape.Positions.Length];
                 for (var k = 0; k < vertices.Length; k++)
                     vertices[k] = new TrackVertex(shape.Positions[k], shape.Normals[k], shape.Uvs[k], default);
-                Texture2D[] images = [ModelTextures.Make(maps.Albedo, name, later: true), ModelTextures.Make(maps.Normal, name, colour: false, later: true),
-                    ModelTextures.Make(maps.AoRoughMetal, name, colour: false, later: true)];
-                var binding = new TextureBinding(images);
-                _images.AddRange(images);
-                _bindings.Add(binding);
-                pieces.Add(new Piece(binding, Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, shape.Indices, later: true), maps.Glass, maps.Lens, maps.Number));
-                yield return maps.Albedo.Bytes + maps.Normal.Bytes + maps.AoRoughMetal.Bytes + vertices.Length * Marshal.SizeOf<TrackVertex>()
-                    + shape.Indices.Length * sizeof(uint);
+                // (A material's maps made once, every piece of it bound to them.)
+                var bytes = 0;
+                if (!bound.TryGetValue(maps, out var binding))
+                {
+                    Texture2D[] images = [ModelTextures.Make(maps.Albedo, name, later: true), ModelTextures.Make(maps.Normal, name, colour: false, later: true),
+                        ModelTextures.Make(maps.AoRoughMetal, name, colour: false, later: true)];
+                    bound[maps] = binding = new TextureBinding(images);
+                    _images.AddRange(images);
+                    _bindings.Add(binding);
+                    bytes = maps.Albedo.Bytes + maps.Normal.Bytes + maps.AoRoughMetal.Bytes;
+                }
+
+                pieces.Add(new Piece(binding, Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, shape.Indices, later: true), maps.Glass, maps.Lens, maps.Number, maps.Screen, detail));
+                yield return bytes + vertices.Length * Marshal.SizeOf<TrackVertex>() + shape.Indices.Length * sizeof(uint);
             }
         }
     }
 
     /// Each part of each vehicle that's drawn (near enough, and as sees says), with where its origin is from the camera (and, its w,
     /// how much of its height it keeps) and its turn.
-    private IEnumerable<(List<Piece> Pieces, float4 Offset, Quaternion Turn, VehicleLights Lights, float2 Number, (long, int) Key)> Placed(Tile origin, double cx, double cy, double cz,
+    private IEnumerable<(List<Piece> Pieces, float4 Offset, Quaternion Turn, VehicleLights Lights, float2 Number, (long, int) Key, float Glyph)> Placed(Tile origin, double cx, double cy, double cz,
         Func<float3, float, bool> sees) => Placed(_poses, origin, cx, cy, cz, sees);
 
     /// The same of some poses (the ghost's, its models asked for as it's drawn).
-    private IEnumerable<(List<Piece> Pieces, float4 Offset, Quaternion Turn, VehicleLights Lights, float2 Number, (long, int) Key)> Placed(IReadOnlyList<VehiclePose> poses,
+    private IEnumerable<(List<Piece> Pieces, float4 Offset, Quaternion Turn, VehicleLights Lights, float2 Number, (long, int) Key, float Glyph)> Placed(IReadOnlyList<VehiclePose> poses,
         Tile origin, double cx, double cy, double cz, Func<float3, float, bool> sees)
     {
         float3 Offset((double X, double Y, double Z) at) =>
@@ -384,14 +436,21 @@ public sealed class VehicleMeshes : IDisposable
                 continue;
             if (KitOf(pose.Model, BodyOrLamp, pose.Hide) is { } body)
             {
-                if (body.Parts.TryGetValue("Body", out var meshes))
-                    yield return (meshes, Whole(centre), pose.Body.Turn, pose.Lights, pose.Number, (pose.Key, part++));
+                // (The engine ridden in, from its cab: its cab's Body, once that's made.)
+                var shown = Cab is var (cabKey, cabModel) && cabKey == pose.Key && pose.Key != GhostKey && KitOf(cabModel, CabBody, []) is { } cab
+                    && cab.Parts.ContainsKey("Body") ? cab : body;
+                if (shown.Parts.GetValueOrDefault("Body") is { } meshes)
+                    yield return (meshes, Whole(centre), pose.Body.Turn, pose.Lights, pose.Number, (pose.Key, part++), 0f);
+                // (Its live displays, as its readings have them: each piece about the body's origin.)
+                if (shown.Gauges is { } gauges)
+                    foreach (var piece in GaugeParts(shown, gauges, pose, centre))
+                        yield return piece;
                 if (pose.Trucks is null)
                 {
                     if (body.Parts.TryGetValue("Truck_Front", out var front))
-                        yield return (front, Whole(Offset(pose.FrontTruck.At)), pose.FrontTruck.Turn, default, default, (pose.Key, part++));
+                        yield return (front, Whole(Offset(pose.FrontTruck.At)), pose.FrontTruck.Turn, default, default, (pose.Key, part++), 0f);
                     if (body.Parts.TryGetValue("Truck_Rear", out var rear))
-                        yield return (rear, Whole(Offset(pose.RearTruck.At)), pose.RearTruck.Turn, default, default, (pose.Key, part++));
+                        yield return (rear, Whole(Offset(pose.RearTruck.At)), pose.RearTruck.Turn, default, default, (pose.Key, part++), 0f);
                     // (Each wheelset where its axle is on its truck, turned with it, and about its axle as far as it's rolled.)
                     foreach (var (name, onFront, axle) in body.Wheelsets)
                     {
@@ -400,7 +459,7 @@ public sealed class VehicleMeshes : IDisposable
                             continue;
                         var p = Vector3.Transform(Of(axle), at.Turn);
                         yield return (wheels, Whole(Offset(at.At) + new float3(p.X, p.Y, p.Z)), at.Turn * Quaternion.CreateFromAxisAngle(Vector3.UnitX, (float)spin),
-                            default, default, (pose.Key, part++));
+                            default, default, (pose.Key, part++), 0f);
                     }
                 }
             }
@@ -421,24 +480,72 @@ public sealed class VehicleMeshes : IDisposable
 
                     var sag = (float)pose.Sag;
                     if (truck.Parts.TryGetValue("Frame", out var frame))
-                        yield return (frame, Whole(On("Frame")), at.Turn, default, default, (pose.Key, part++));
+                        yield return (frame, Whole(On("Frame")), at.Turn, default, default, (pose.Key, part++), 0f);
                     if (truck.Parts.TryGetValue("Bolster", out var bolster))
-                        yield return (bolster, Whole(On("Bolster", sag)), at.Turn, default, default, (pose.Key, part++));
+                        yield return (bolster, Whole(On("Bolster", sag)), at.Turn, default, default, (pose.Key, part++), 0f);
                     if (truck.Parts.TryGetValue("Springs", out var springs) && truck.SpringHeight > 0f)
-                        yield return (springs, new float4(On("Springs"), Math.Max(1f - sag / truck.SpringHeight, 0.2f)), at.Turn, default, default, (pose.Key, part++));
+                        yield return (springs, new float4(On("Springs"), Math.Max(1f - sag / truck.SpringHeight, 0.2f)), at.Turn, default, default, (pose.Key, part++), 0f);
                     var turning = at.Turn * Quaternion.CreateFromAxisAngle(Vector3.UnitX, (float)spin);
                     foreach (var axle in Axles)
                         if (truck.Parts.TryGetValue(axle, out var wheels))
-                            yield return (wheels, Whole(On(axle)), turning, default, default, (pose.Key, part++));
+                            yield return (wheels, Whole(On(axle)), turning, default, default, (pose.Key, part++), 0f);
                 }
 
             if (KitOf(pose.Coupler, _ => false, [], whole: true) is { } coupler && coupler.Parts.TryGetValue("Whole", out var heads))
             {
-                yield return (heads, Whole(Offset(pose.FrontCoupler.At)), pose.FrontCoupler.Turn, default, default, (pose.Key, part++));
-                yield return (heads, Whole(Offset(pose.RearCoupler.At)), pose.RearCoupler.Turn, default, default, (pose.Key, part++));
+                yield return (heads, Whole(Offset(pose.FrontCoupler.At)), pose.FrontCoupler.Turn, default, default, (pose.Key, part++), 0f);
+                yield return (heads, Whole(Offset(pose.RearCoupler.At)), pose.RearCoupler.Turn, default, default, (pose.Key, part++), 0f);
             }
         }
     }
+
+    /// A kit's gauges' pieces as a vehicle's readings have them (each a part keyed apart from the vehicle's others, GaugeKeys on, so a
+    /// lamp coming on or going off doesn't move the rest's keys): each readout's digits with their glyphs, each piece shown that's to be,
+    /// each moving piece where its reading puts it; about the body's origin (centre: where it is from the camera), turned with it.
+    private static IEnumerable<(List<Piece> Pieces, float4 Offset, Quaternion Turn, VehicleLights Lights, float2 Number, (long, int) Key, float Glyph)> GaugeParts(Kit kit,
+        Gauges gauges, VehiclePose pose, float3 centre)
+    {
+        var body = kit.Origins.GetValueOrDefault("Body");
+        var turn = pose.Body.Turn;
+        var key = GaugeKeys;
+        float4 At(string node, Vector3 moved)
+        {
+            var o = kit.Origins.GetValueOrDefault(node) - body;
+            var p = Vector3.Transform(new Vector3(o.X, o.Y, o.Z) + moved, turn);
+            return new float4(centre + new float3(p.X, p.Y, p.Z), 1f);
+        }
+
+        foreach (var readout in gauges.Readouts)
+        {
+            var value = Gauges.ValueOf(pose.Readings, readout.Reading);
+            foreach (var (node, place) in readout.Slots.Append((readout.Dot ?? "", 0)))
+            {
+                key++;
+                if (node.Length > 0 && kit.Parts.TryGetValue(node, out var digit))
+                    yield return (digit, At(node, Gauges.Shift(readout, place, value)), turn, default, default, (pose.Key, key), Gauges.Glyph(readout, place, value) + 1f);
+            }
+        }
+
+        foreach (var show in gauges.Shows)
+        {
+            key++;
+            if (MathF.Round(Gauges.ValueOf(pose.Readings, show.Reading)) == show.Is && kit.Parts.TryGetValue(show.Node, out var shown))
+                yield return (shown, At(show.Node, Vector3.Zero), turn, default, default, (pose.Key, key), 0f);
+        }
+
+        foreach (var move in gauges.Moves)
+        {
+            key++;
+            var reading = Gauges.ValueOf(pose.Readings, move.Reading);
+            if (!kit.Parts.TryGetValue(move.Node, out var moving) || !(reading >= move.HiddenBelow))
+                continue;
+            var (moved, turned) = Gauges.Pose(move, reading);
+            yield return (moving, At(move.Node, moved), turn * turned, default, default, (pose.Key, key), 0f);
+        }
+    }
+
+    /// Where a vehicle's gauges' parts' keys start (past any of its own parts').
+    private const int GaugeKeys = 1000;
 
     /// Draws them but their glass, with vehicle.frag's pipeline bound (its layout's set 0 each material's maps; push each part's PartPush:
     /// where it is, its lenses' glow, and how it's moved since last frame, kept as it's drawn); or (glass) only their glass, with
@@ -446,29 +553,30 @@ public sealed class VehicleMeshes : IDisposable
     public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<PartPush> push,
         bool glass = false)
     {
-        foreach (var (pieces, offset, turn, lights, number, key) in Placed(origin, cx, cy, cz, view.Sees))
+        foreach (var (pieces, offset, turn, lights, number, key, glyph) in Placed(origin, cx, cy, cz, view.Sees))
         {
             if (!pieces.Exists(p => p.Glass == glass))
                 continue;
             var at = (cx + offset.X, cy + offset.Y, cz + offset.Z);
+            var distance = MathF.Sqrt(offset.X * offset.X + offset.Y * offset.Y + offset.Z * offset.Z);
             var (was, before) = _before.TryGetValue(key, out var then) ? then : (at, turn);
             if (!glass)
                 _now[key] = (at, turn);
             var moved = new float3((float)(was.Item1 - at.Item1), (float)(was.Item2 - at.Item2), (float)(was.Item3 - at.Item3));
             var lit = Glow(lights);
-            var pushed = ((float2, float2)?)null;
+            var pushed = ((float2, float2, bool)?)null;
             foreach (var piece in pieces)
                 if (piece.Glass == glass)
                 {
                     var (glow, shown) = (piece.Lens ? lit : default, piece.Number ? number : default);
-                    if (pushed != (glow, shown))
+                    if (pushed != (glow, shown, piece.Screen))
                     {
-                        push(new PartPush(offset, turn, glow, moved, before, shown));
-                        pushed = (glow, shown);
+                        push(new PartPush(offset, turn, glow, moved, before, shown, piece.Screen ? 1f : 0f, glyph));
+                        pushed = (glow, shown, piece.Screen);
                     }
 
                     piece.Maps.Bind(cmd, layout);
-                    piece.Mesh.Draw(cmd);
+                    piece.Draw(cmd, distance);
                 }
         }
     }
@@ -536,12 +644,16 @@ public sealed class VehicleMeshes : IDisposable
     /// (they'd shade as whole faces, digits or not).
     public void DrawCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float4, Quaternion> push)
     {
-        foreach (var (pieces, offset, turn, _, _, _) in Placed(origin, cx, cy, cz, inCascade))
+        foreach (var (pieces, offset, turn, _, _, _, glyph) in Placed(origin, cx, cy, cz, inCascade))
         {
+            // (A readout's digits cast none: a blank one's quad would shade whole.)
+            if (glyph > 0f)
+                continue;
             push(offset, turn);
+            var distance = MathF.Sqrt(offset.X * offset.X + offset.Y * offset.Y + offset.Z * offset.Z);
             foreach (var piece in pieces)
                 if (!piece.Number)
-                    piece.Mesh.Draw(cmd);
+                    piece.Draw(cmd, distance, ShadowSlack);
         }
     }
 
@@ -552,14 +664,14 @@ public sealed class VehicleMeshes : IDisposable
     {
         (float3 Min, float3 Max)? bounds = null;
         var poses = vehicle == GhostKey ? Ghost is { } ghost ? [ghost] : [] : _poses;
-        foreach (var (pieces, offset, turn, _, _, key) in Placed(poses, origin, cx, cy, cz, (_, _) => true))
+        foreach (var (pieces, offset, turn, _, _, key, glyph) in Placed(poses, origin, cx, cy, cz, (_, _) => true))
         {
-            if (key.Item1 != vehicle)
+            if (key.Item1 != vehicle || glyph > 0f)
                 continue;
             push(offset, turn);
             foreach (var piece in pieces)
                 if (!piece.Number)
-                    piece.Mesh.Draw(cmd);
+                    piece.Draw(cmd);
             var at = new float3(offset.X, offset.Y, offset.Z);
             bounds = bounds is var (min, max) ? (float3.Min(min, at), float3.Max(max, at)) : (at, at);
         }
@@ -582,7 +694,7 @@ public sealed class VehicleMeshes : IDisposable
             var at = new float3((float)(place.At.X - origin.I * Tiles.Size - cx), (float)(place.At.Y - cy), (float)(place.At.Z + origin.J * Tiles.Size - cz));
             push(new float4(at, 1f), place.Turn);
             foreach (var piece in pieces)
-                piece.Mesh.Draw(cmd);
+                piece.Draw(cmd);
             bounds = bounds is var (min, max) ? (float3.Min(min, at), float3.Max(max, at)) : (at, at);
         }
 

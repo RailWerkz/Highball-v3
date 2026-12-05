@@ -470,17 +470,21 @@ public static class Protocol
             if (!taken.Add(id) || !whole || legs.Count == 0)
                 continue;
             var train = simulation.Trains.FirstOrDefault(t => t.Id == id);
-            if (train is null && pending.Remove(id, out var made))
+            var made = train is null;
+            if (train is null && pending.Remove(id, out var placed))
             {
-                var madeCars = made.Cars.Select(c => c.Make()).OfType<TrainCar>().ToList();
-                if (madeCars.Count == made.Cars.Count)
-                    simulation.Add(train = new Train(id, made.Owner, madeCars, TrackPath.Of(railway, legs, rear, front)) { Driver = made.Driver });
+                var madeCars = placed.Cars.Select(c => c.Make()).OfType<TrainCar>().ToList();
+                if (madeCars.Count == placed.Cars.Count)
+                    simulation.Add(train = new Train(id, placed.Owner, madeCars, TrackPath.Of(railway, legs, rear, front)) { Driver = placed.Driver });
             }
 
             if (train is null || train.Cars.Count != carCount)
                 continue;
+
+            // (A train just made here takes all the host has of it, its controls and handbrakes too, even if this player's to drive it:
+            // nothing of theirs is set on it yet, and what they'd send back would be a blank copy's.)
             var (error, jumped) = train.Take(new TrainState(TrackPath.Of(railway, legs, rear, front), odometer, controls, lead, velocity, extension, detail),
-                train.Driver == player, steps, railway);
+                train.Driver == player && !made, steps, railway);
             corrections.Add((id, error, jumped, train.Speed, train.Driver != player));
         }
 

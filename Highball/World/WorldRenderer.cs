@@ -338,7 +338,7 @@ public sealed class WorldRenderer : IDisposable
             ViewProjection = frame.ViewProjection, Offset = part.Offset, Camera = new float4(frame.Camera.X, frame.Camera.Y, frame.Camera.Z, part.Glow.X),
             Sun = new float4(frame.Sun.X, frame.Sun.Y, frame.Sun.Z, part.Glow.Y), Turn = new float4(part.Turn.X, part.Turn.Y, part.Turn.Z, part.Turn.W),
             Moved = new float4(part.Moved, 0f), Before = new float4(part.Before.X, part.Before.Y, part.Before.Z, part.Before.W),
-            Number = new float4(part.Number, 0f, 0f),
+            Number = new float4(part.Number, part.Screen, part.Glyph),
         };
         cmd.PushConstants(_vehicleLayout, Stages, ByteSize.Zero, push);
     };

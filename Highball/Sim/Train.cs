@@ -391,7 +391,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         {
             train.Lead(lead);
             if (keeps.Dp.Remotes.Any(r => r.Link == DpLink.Linked))
-                train.Dp.LinkAllNow();
+                train.LinkDp();
             (train.Air.PowerCutOff, train.Air.Eot) = (keeps.Air.PowerCutOff, keeps.Air.Eot);
         }
 
@@ -505,6 +505,9 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         return new PowerCommand(c.Reverser, c.Dynamic > 0.0 ? 0 : Math.Clamp(c.Notch, 0, TrainControls.Notches), Math.Clamp(c.Dynamic, 0.0, 1.0), c.Sand,
             LeadUnit >= 0 ? Cars[LeadUnit].Equalizing : AirBrake.Charged, c.Emergency);
     }
+
+    /// Every DP remote set up and linked at once, each holding what the lead's controls ask now.
+    public void LinkDp() => Dp.LinkAllNow(LeadCommand());
 
     /// Its DP radio run on for a step of h seconds (the host's: Simulation.Advance), each antenna over its car's middle, the ground's
     /// height (the route's metres) for its line of sight.
