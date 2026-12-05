@@ -86,9 +86,10 @@ public sealed class WorldRenderer : IDisposable
     private readonly VkPipelineLayout _modelLayout;
 
     /// The rail vehicles' (vehicle.frag, vehicle_glass.frag): each material's three maps at set 0, the sky, shadows and lamps as the
-    /// models', and the motion image they write how they've moved into at set 4 (its push 160 bytes, past Vulkan's least of 128: every
-    /// desktop GPU takes 256).
+    /// models', the motion image they write how they've moved into at set 4, and the picture's measured exposure at set 5 (a cab's
+    /// screens keep their own brightness whatever it is) (its push 160 bytes, past Vulkan's least of 128: every desktop GPU takes 256).
     private readonly VkPipelineLayout _vehicleLayout;
+    private readonly TextureBinding _exposure;
 
     /// The vegetation's: its plants with their five maps at set 0 (plant_maps.glsl), its trees' impostors with their two atlases, the
     /// sky, shadows and lamps as the models'; and the plants into the sun's shadows (their maps only, for their cut-outs).
@@ -186,7 +187,8 @@ public sealed class WorldRenderer : IDisposable
         _trackLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(TrackTextures.Count), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _modelLayout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _vehicleLayout = Pipelines.Layout(Marshal.SizeOf<VehiclePush>(), TextureBinding.SetLayoutFor(3), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout,
-            MotionVectors.SetLayout);
+            MotionVectors.SetLayout, TextureBinding.SetLayout);
+        _exposure = new TextureBinding((_post.Measured.Sampler, _post.Measured.View, VkImageLayout.General));
         _plantLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(5), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _impostorLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(2), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _plantShadowLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(5));
@@ -584,6 +586,7 @@ public sealed class WorldRenderer : IDisposable
                 _shadows.Bind(cmd, _vehicleLayout);
                 _lights.Bind(cmd, _vehicleLayout, 3);
                 _motion.Bind(cmd, _vehicleLayout, 4);
+                _exposure.Bind(cmd, _vehicleLayout, 5);
                 Vehicles.Draw(cmd, _vehicleLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, VehiclePart(cmd, push));
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
                 Vehicles.Draw(cmd, _vehicleLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, VehiclePart(cmd, push));
@@ -685,6 +688,7 @@ public sealed class WorldRenderer : IDisposable
         _shadows.Bind(cmd, _vehicleLayout);
         _lights.Bind(cmd, _vehicleLayout, 3);
         _motion.Bind(cmd, _vehicleLayout, 4);
+        _exposure.Bind(cmd, _vehicleLayout, 5);
         var glass = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun };
         Vehicles.Draw(cmd, _vehicleLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, camera.View(aspect), VehiclePart(cmd, glass), glass: true);
 
@@ -806,6 +810,7 @@ public sealed class WorldRenderer : IDisposable
         _trackTextures.Dispose();
         _ground.Dispose();
         _shadows.Dispose();
+        _exposure.Dispose();
         _post.Dispose();
         _vehicleOutline.Dispose();
         _motion.Dispose();

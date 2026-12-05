@@ -4,8 +4,8 @@ using Brutal;
 
 namespace RailWerkz.Vulkan;
 
-/// One vertex attribute: shader location, float count and byte offset.
-public readonly record struct VertexAttribute(int Location, int Components, int Offset);
+/// One vertex attribute: shader location, float count and byte offset; or, given a format, that (four bytes of colour, say).
+public readonly record struct VertexAttribute(int Location, int Components, int Offset, VkFormat Format = VkFormat.Undefined);
 
 /// Draws recorded and the triangles in them, counted as meshes are drawn (Mesh), for the frame statistics: whoever wants a stretch of a
 /// frame's takes the counts before and after it.
@@ -70,7 +70,7 @@ public sealed class Mesh : IDisposable
         return input;
     }
 
-    private static VkFormat Format(VertexAttribute a) => a.Components switch
+    private static VkFormat Format(VertexAttribute a) => a.Format != VkFormat.Undefined ? a.Format : a.Components switch
     {
         1 => VkFormat.R32SFloat,
         2 => VkFormat.R32G32SFloat,

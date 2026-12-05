@@ -12,9 +12,6 @@ layout(set = 0, binding = 3) uniform sampler2D measured;
 #include "Post/PostData.glsl"
 #include "Post/Tonemapping.glsl"
 
-// The picture's measured brightness at which the set exposure is left as it is.
-const float MeasuredBrightness = 0.42;
-
 // The tonemapper that already gives the display's gamma (Hejl and Burgess-Dawson's filmic): no sRGB encoding after it.
 const uint GammaBuiltIn = 4u;
 
@@ -78,10 +75,7 @@ void main()
     color += glare(vUv, reading.g, post.sunColor.w > 0.0 && post.sun.w > 0.0 ? rayed.g : 1.0);
 
     // Partly, not all the way: night should still look darker than noon (how far it opens up, the Night visibility setting).
-    float exposure = post.look.z;
-    if (post.look.w > 0.5)
-        exposure *= clamp(pow(MeasuredBrightness / exp2(reading.r), 0.55), 0.35, post.mapping.z);
-    color *= exposure;
+    color *= exposureOf(reading.r);
 
     // Contrast about mid grey, saturation, then white balance (after, so a toned black and white keeps its tone).
     color = pow(max(color, vec3(0.0)) / 0.18, vec3(post.look.x)) * 0.18;

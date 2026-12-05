@@ -1,6 +1,7 @@
 #version 450
 // Measures the picture, into one pixel kept from frame to frame. Red: its brightness, as an eye settling on it would see it, ignoring the
-// darkest and brightest parts and counting the middle of the screen for more. Green: how much of the sun can be seen.
+// darkest and brightest parts and counting the middle of the screen for more. Green: how much of the sun can be seen. Alpha: the
+// exposure that brightness gives (exposureOf), for what's drawn to keep its own brightness whatever it is (a cab's screens: vehicle.frag).
 
 // One workgroup: its threads share out the samples into a histogram in shared memory; the first reads it.
 layout(local_size_x = 256) in;
@@ -107,5 +108,5 @@ void main()
         visible = mix(last.g, visible, 1.0 - exp(-dt * 12.0));
     }
 
-    imageStore(result, ivec2(0), vec4(target, visible, 1.0, 1.0));
+    imageStore(result, ivec2(0), vec4(target, visible, 1.0, exposureOf(target)));
 }

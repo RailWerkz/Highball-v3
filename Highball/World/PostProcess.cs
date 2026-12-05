@@ -55,6 +55,10 @@ public sealed unsafe class PostProcess : IDisposable
     private readonly BufferEx _uniforms;
     private readonly StorageImage _measured;
 
+    /// What the picture's measured (Post/Measure.comp: its alpha the exposure it gives), in the general layout; last frame's while the
+    /// world's drawn.
+    public StorageImage Measured => _measured;
+
     private readonly StorageImage?[] _history = new StorageImage?[2];
 
     private readonly StorageImage?[] _downs = new StorageImage?[BloomLevels];

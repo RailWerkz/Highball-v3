@@ -70,8 +70,10 @@ public sealed class VehicleMeshes : IDisposable
 
     /// A part's mesh for one of its materials, the material's maps, and whether it's glass, a lamp's lens (it glows as its lamp's lit),
     /// a number face (its material's named Number...: it shows its vehicle's road number, and casts no shadow), or a cab display's
-    /// screen (its material's named ..._Screen: lit from within).
-    private readonly record struct Piece(TextureBinding Maps, Mesh Mesh, bool Glass, bool Lens, bool Number, bool Screen, Detail Detail)
+    /// screen (its material's named ..._Screen: lit from within); a live screen's (..._Live_Screen) maps with its live image for its
+    /// colour too, shown in the cab ridden in once it's drawn.
+    private readonly record struct Piece(TextureBinding Maps, Mesh Mesh, bool Glass, bool Lens, bool Number, bool Screen, Detail Detail, TextureBinding? LiveMaps = null,
+        LiveScreen? Live = null)
     {
         /// Drawn at its coarsest level whose error looks under a pixel (PixelAngle, times slack) as far off as it is (metres).
         public void Draw(CommandBuffer cmd, float distance, float slack = 1f)
@@ -111,7 +113,8 @@ public sealed class VehicleMeshes : IDisposable
 
     /// A material's maps read: its colour (its alpha its holes, or a glass's opacity), its normal map, and its occlusion, roughness and
     /// metalness; whether it's glass, and whether it's a lamp's lens (a material named for its light).
-    private sealed record Maps(ModelTextures.Map Albedo, ModelTextures.Map Normal, ModelTextures.Map AoRoughMetal, bool Glass, bool Lens, bool Number, bool Screen);
+    private sealed record Maps(ModelTextures.Map Albedo, ModelTextures.Map Normal, ModelTextures.Map AoRoughMetal, bool Glass, bool Lens, bool Number, bool Screen,
+        string? Live = null);
 
     /// The most bytes of meshes and maps a frame uploads of the models being made (at least a piece a frame).
     private const int UploadBudget = 96 << 20;
@@ -162,6 +165,17 @@ public sealed class VehicleMeshes : IDisposable
 
     /// The vehicles to draw this frame.
     public void Set(List<VehiclePose> poses) => _poses = poses;
+
+    /// The PTC's screen drawn live (made the first time it's wanted), shown on the cab ridden in's PTC screens (their material
+    /// ..._ptc_Live_Screen).
+    public LiveScreen Ptc => _ptc ??= new LiveScreen(Highball.Screens.PtcScreen.Pixels, "ptc.screen");
+    private LiveScreen? _ptc;
+
+    /// What's been drawn on the live screens this frame put in their images (LiveScreen.Record).
+    public void RecordLive(CommandBuffer cmd) => _ptc?.Record(cmd);
+
+    /// A live screen by its name (a material's ..._<name>_Live_Screen); none for one the game doesn't draw.
+    private LiveScreen? LiveNamed(string name) => name == "ptc" ? Ptc : null;
 
     /// The engine ridden in, in the cab view, and its cab's model (Livery.Cab), if it has one: its Body drawn in place of its model's
     /// (from the cab, the interior, its shell and the shell's copy of the body; never the body, whose own plain cab lies where the
@@ -330,11 +344,12 @@ public sealed class VehicleMeshes : IDisposable
 
             var (normal, arm) = (Path.Combine(folder, $"{name}_Normal.png"), Path.Combine(folder, $"{name}_AoRoughMetal.png"));
             maps = new Maps(albedo, File.Exists(normal) ? ModelTextures.Compressed(normal, BlockCompress.Kind.Normal) : ModelTextures.Solid(0.5f, 0.5f, 1f),
-                File.Exists(arm) ? ModelTextures.Compressed(arm, BlockCompress.Kind.Data) : ModelTextures.Solid(1f, look.Roughness, look.Metallic), look.Blend, IsLens(look), IsNumber(look), IsScreen(look));
+                File.Exists(arm) ? ModelTextures.Compressed(arm, BlockCompress.Kind.Data) : ModelTextures.Solid(1f, look.Roughness, look.Metallic), look.Blend, IsLens(look), IsNumber(look), IsScreen(look),
+                LiveOf(look));
         }
         else
             maps = new Maps(Faded(ModelTextures.Decode(look, Path.GetFileNameWithoutExtension(model)), look), ModelTextures.Solid(0.5f, 0.5f, 1f),
-                ModelTextures.Solid(1f, look.Roughness, look.Metallic), look.Blend, IsLens(look), IsNumber(look), IsScreen(look));
+                ModelTextures.Solid(1f, look.Roughness, look.Metallic), look.Blend, IsLens(look), IsNumber(look), IsScreen(look), LiveOf(look));
 
         return maps;
     }
@@ -357,6 +372,16 @@ public sealed class VehicleMeshes : IDisposable
 
     /// Whether a material's a cab display's screen (lit from within: vehicle.frag): its name ends with _Screen, its glass apart.
     private static bool IsScreen(ModelFile.Look look) => !look.Blend && look.Name.EndsWith("_Screen", StringComparison.OrdinalIgnoreCase);
+
+    /// A live screen's name, where a material's one (named ..._<name>_Live_Screen: ES44AH_ptc_Live_Screen, ptc).
+    private static string? LiveOf(ModelFile.Look look)
+    {
+        const string live = "_Live_Screen";
+        if (!IsScreen(look) || !look.Name.EndsWith(live, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var stem = look.Name[..^live.Length];
+        return stem[(stem.LastIndexOf('_') + 1)..].ToLowerInvariant();
+    }
 
     /// A model read's kit, its parts still to make (Build): where its parts' origins are, how tall its springs stand, and its lamps.
     private static Kit Begin(Read read) => new()
@@ -386,7 +411,7 @@ public sealed class VehicleMeshes : IDisposable
     private IEnumerable<int> Build(Read read, string key, Kit kit)
     {
         var name = Path.GetFileNameWithoutExtension(key.Split('|')[0]);
-        var bound = new Dictionary<Maps, TextureBinding>(ReferenceEqualityComparer.Instance);
+        var bound = new Dictionary<Maps, (TextureBinding Maps, TextureBinding? Live, LiveScreen? Screen)>(ReferenceEqualityComparer.Instance);
         foreach (var (part, looks) in read.Parts)
         {
             var pieces = kit.Parts[part] = [];
@@ -401,13 +426,24 @@ public sealed class VehicleMeshes : IDisposable
                 {
                     Texture2D[] images = [ModelTextures.Make(maps.Albedo, name, later: true), ModelTextures.Make(maps.Normal, name, colour: false, later: true),
                         ModelTextures.Make(maps.AoRoughMetal, name, colour: false, later: true)];
-                    bound[maps] = binding = new TextureBinding(images);
+                    binding = (new TextureBinding(images), null, null);
+                    // (A live screen's: its live image for its colour, its own normal and occlusion maps.)
+                    if (maps.Live is { } live && LiveNamed(live) is { } screen)
+                    {
+                        const VkImageLayout sampled = VkImageLayout.ShaderReadOnlyOptimal;
+                        binding = (binding.Maps, new TextureBinding((screen.Sampler, screen.View, LiveScreen.Layout), (images[1].Sampler, images[1].View, sampled),
+                            (images[2].Sampler, images[2].View, sampled)), screen);
+                        _bindings.Add(binding.Live!);
+                    }
+
+                    bound[maps] = binding;
                     _images.AddRange(images);
-                    _bindings.Add(binding);
+                    _bindings.Add(binding.Maps);
                     bytes = maps.Albedo.Bytes + maps.Normal.Bytes + maps.AoRoughMetal.Bytes;
                 }
 
-                pieces.Add(new Piece(binding, Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, shape.Indices, later: true), maps.Glass, maps.Lens, maps.Number, maps.Screen, detail));
+                pieces.Add(new Piece(binding.Maps, Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, shape.Indices, later: true), maps.Glass, maps.Lens, maps.Number,
+                    maps.Screen, detail, binding.Live, binding.Screen));
                 yield return bytes + vertices.Length * Marshal.SizeOf<TrackVertex>() + shape.Indices.Length * sizeof(uint);
             }
         }
@@ -553,6 +589,7 @@ public sealed class VehicleMeshes : IDisposable
     public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<PartPush> push,
         bool glass = false)
     {
+        var cab = Cab?.Key;
         foreach (var (pieces, offset, turn, lights, number, key, glyph) in Placed(origin, cx, cy, cz, view.Sees))
         {
             if (!pieces.Exists(p => p.Glass == glass))
@@ -575,7 +612,8 @@ public sealed class VehicleMeshes : IDisposable
                         pushed = (glow, shown, piece.Screen);
                     }
 
-                    piece.Maps.Bind(cmd, layout);
+                    // (A live screen in the cab ridden in shows what's drawn on it, once it's been drawn.)
+                    (piece.LiveMaps is { } live && key.Item1 == cab && piece.Live!.Drawn ? live : piece.Maps).Bind(cmd, layout);
                     piece.Draw(cmd, distance);
                 }
         }
@@ -718,5 +756,9 @@ public sealed class VehicleMeshes : IDisposable
         _images.Clear();
     }
 
-    public void Dispose() => Unload();
+    public void Dispose()
+    {
+        Unload();
+        _ptc?.Dispose();
+    }
 }

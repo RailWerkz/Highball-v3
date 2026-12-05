@@ -14,8 +14,9 @@ public enum BrakeShoes { Composition, CastIron }
 
 /// One of a vehicle's paint schemes: its id and name, its model (a .glb's full path), the road number it's given at first (an engine's;
 /// none, empty), and the road numbers it may carry, First to Last (its railroad's for the class; none given, any); and the model of
-/// its cab (a .glb's full path: its Body drawn in place of the model's, from the cab of the one ridden in), if it has one.
-public sealed record Livery(string Id, string Name, string Model, string Number, int First = 0, int Last = int.MaxValue, string? Cab = null)
+/// its cab (a .glb's full path: its Body drawn in place of the model's, from the cab of the one ridden in), if it has one; and its
+/// railroad's reporting mark, the letters an engine's known by with its number (CSXT 3000: its PTC's), if it has one (none, empty).
+public sealed record Livery(string Id, string Name, string Model, string Number, int First = 0, int Last = int.MaxValue, string? Cab = null, string Mark = "")
 {
     /// A road number as it's carried (its digits as typed, leading noughts dropped), if it's one this livery may carry; else none.
     public string? Carried(string text) =>
@@ -263,7 +264,7 @@ public static class VehicleLibrary
         var liveries = root.Element("Liveries")?.Elements("Livery")
             .Select(l => new Livery((string)l.Attribute("Id")!, (string?)l.Attribute("Name") ?? (string)l.Attribute("Id")!,
                 Path.GetFullPath(Path.Combine(folder, (string)l.Attribute("Model")!)), (string?)l.Attribute("Number") ?? "", Numbers(l).First, Numbers(l).Last,
-                (string?)l.Attribute("Cab") is { } cab ? Path.GetFullPath(Path.Combine(folder, cab)) : null))
+                (string?)l.Attribute("Cab") is { } cab ? Path.GetFullPath(Path.Combine(folder, cab)) : null, (string?)l.Attribute("Mark") ?? ""))
             .ToList() ?? [];
         if (liveries.Count == 0)
             throw new InvalidDataException("no liveries");

@@ -25,6 +25,19 @@ float luma(vec3 color)
     return dot(color, LumaWeights);
 }
 
+// The picture's measured brightness at which the set exposure is left as it is.
+const float MeasuredBrightness = 0.42;
+
+// The exposure at a measured brightness (log2): the set one, opened up or closed down partly, not all the way, by what's measured
+// (night should still look darker than noon; how far it opens up, the Night visibility setting).
+float exposureOf(float measured)
+{
+    float exposure = post.look.z;
+    if (post.look.w > 0.5)
+        exposure *= clamp(pow(MeasuredBrightness / exp2(measured), 0.55), 0.35, post.mapping.z);
+    return exposure;
+}
+
 float noiseAt(vec2 pixel)
 {
     return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));

@@ -36,6 +36,9 @@ public sealed class PipelineDesc
     /// Colour added over what's there, which is kept by the alpha (premultiplied, the way volumes composite).
     public bool Blend { get; init; }
 
+    /// Colour laid over what's there by its alpha (straight, as ImGui draws).
+    public bool Over { get; init; }
+
     /// Writes none of the colour (depth alone, into the world's target as it's drawn: a depth pass before the colour's).
     public bool NoColor { get; init; }
 
@@ -104,12 +107,12 @@ public static unsafe class Pipelines
             {
                 ColorWriteMask = desc.NoColor ? 0
                     : VkColorComponentFlags.RBit | VkColorComponentFlags.GBit | VkColorComponentFlags.BBit | VkColorComponentFlags.ABit,
-                BlendEnable = new Bool32(desc.Blend),
-                SrcColorBlendFactor = VkBlendFactor.One,
-                DstColorBlendFactor = VkBlendFactor.SrcAlpha,
+                BlendEnable = new Bool32(desc.Blend || desc.Over),
+                SrcColorBlendFactor = desc.Over ? VkBlendFactor.SrcAlpha : VkBlendFactor.One,
+                DstColorBlendFactor = desc.Over ? VkBlendFactor.OneMinusSrcAlpha : VkBlendFactor.SrcAlpha,
                 ColorBlendOp = VkBlendOp.Add,
-                SrcAlphaBlendFactor = VkBlendFactor.Zero,
-                DstAlphaBlendFactor = VkBlendFactor.One,
+                SrcAlphaBlendFactor = desc.Over ? VkBlendFactor.One : VkBlendFactor.Zero,
+                DstAlphaBlendFactor = desc.Over ? VkBlendFactor.OneMinusSrcAlpha : VkBlendFactor.One,
                 AlphaBlendOp = VkBlendOp.Add,
             };
             var blend = new VkPipelineColorBlendStateCreateInfo { AttachmentCount = desc.DepthOnly ? 0 : 1, Attachments = desc.DepthOnly ? null : &attachment };

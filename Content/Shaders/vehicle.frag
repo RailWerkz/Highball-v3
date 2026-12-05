@@ -14,7 +14,7 @@
 // pushed in the camera's and the sun's spare w (VehicleMeshes.Glow) for a lens, nothing for anything else: its front headlight's,
 // and its rear's plus 2 where its ditch lights are lit; which a lens is, by where it is on its model (its front's +z; low at the front,
 // a ditch light). A number face shows only its locomotive's road number's digits (vehicle_number.glsl). A cab display's screen
-// (pushed its number's z, 1) lit from within, as bright as ScreenGlow over its colour. Drawn over their depth
+// (pushed its number's z, 1) lit from within, as bright as ScreenGlow over its colour, its glass dark and matt over it. Drawn over their depth
 // (vehicle_depth.frag), its tests made before it runs, so it runs only for what's seen there and only that writes the motion.
 
 layout(early_fragment_tests) in;
@@ -34,6 +34,8 @@ layout(set = 0, binding = 2) uniform sampler2D aoRoughMetalMap;
 // MotionVectors' image: where each point of the vehicle was last frame (from where it is now), for the temporal pass; w minus this
 // depth, so it's used only where the vehicle's still what's seen there (as v2's plants wrote theirs).
 layout(set = 4, binding = 0, rgba16f) uniform writeonly image2D motionOut;
+// What the picture measured last frame (Post/Measure.comp): its alpha the exposure it gave (none yet, nought).
+layout(set = 5, binding = 0) uniform sampler2D measured;
 
 layout(push_constant) uniform Push
 {
@@ -51,8 +53,13 @@ layout(push_constant) uniform Push
 // bright a lit lens glows over its colour.
 const float DitchHeight = 2.6;
 const float LensBright = 2.5;
-// How bright a cab display's screen glows over its colour.
-const float ScreenGlow = 2.0;
+// How bright a cab display's screen glows over its colour, once exposed (it keeps its brightness whatever the exposure, as eyes settle
+// on a screen looked at: in a dark cab the picture's opened right up, and a screen glowing as bright as it is would wash out white);
+// what its glass gives back of the light on it (dark, matt: the cab's light
+// and the sky's don't wash its picture out), how much it reflects, and how rough it is.
+const float ScreenGlow = 1.0;
+const vec3 ScreenGlass = vec3(0.02);
+const float ScreenReflect = 0.25, ScreenRough = 0.6;
 
 void main()
 {
@@ -76,19 +83,22 @@ void main()
     imageStore(motionOut, ivec2(gl_FragCoord.xy), vec4(vBack, -gl_FragCoord.z));
 
     Surface s;
-    s.albedo = texel.rgb;
-    s.metallic = arm.b;
-    s.roughness = arm.g;
+    // (A screen's picture lit from behind its glass, not by the light on it: the glass alone shaded.)
+    bool screen = pc.number.z > 0.5;
+    s.albedo = screen ? ScreenGlass : texel.rgb;
+    s.metallic = screen ? 0.0 : arm.b;
+    s.roughness = screen ? ScreenRough : arm.g;
     s.normal = n;
     s.view = -view;
     s.occlusion = arm.r * screenOcclusion(vRelative, vBack);
-    s.specular = 1.0;
+    s.specular = screen ? ScreenReflect : 1.0;
 
     vec3 sun = pc.sun.xyz;
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, mesh, sun)) * mix(1.0, arm.r, 0.5) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
     float ditch = step(1.5, pc.sun.w);
     float lit = vModel.z > 0.0 ? (vModel.y < DitchHeight ? ditch : pc.camera.w) : pc.sun.w - 2.0 * ditch;
     color += texel.rgb * SignalGlow * LensBright * lit;
-    color += texel.rgb * ScreenGlow * pc.number.z;
+    float exposure = texelFetch(measured, ivec2(0), 0).a;
+    color += texel.rgb * ScreenGlow / (exposure > 1e-3 ? exposure : 1.0) * pc.number.z;
     outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun), 1.0);
 }

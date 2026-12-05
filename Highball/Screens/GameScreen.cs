@@ -247,6 +247,14 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
             Keys(simulation);
             Fly(terrain.Source, simulation, driven);
+            // (The PTC of the cab ridden in drawn afresh every PtcScreen.Redraw, and as soon as it's ridden in.)
+            _ptcIn -= dt;
+            if (_cabModel is var (ridden, _) && (ridden != _ptcFor || _ptcIn <= 0f)
+                && simulation.Trains.FirstOrDefault(t => t.Id == ridden / TrainPoses.KeysPerTrain) is { } riddenTrain)
+            {
+                PtcScreen.Draw(world.Renderer!.Vehicles.Ptc.Draw(), simulation.Railway, riddenTrain, (int)(ridden % TrainPoses.KeysPerTrain));
+                (_ptcFor, _ptcIn) = (ridden, PtcScreen.Redraw);
+            }
             // (The track read in round the trains, and, hosting, round every player; joined, where this player's looking told.)
             var tiles = simulation.Tiles();
             if (link is HostLink host)
@@ -609,6 +617,10 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     /// The engine ridden in, in the cab view, whose livery has a cab model: its key (VehiclePose.Key) and that model (VehicleMeshes.Cab).
     private (long Key, string Model)? _cabModel;
 
+    /// The engine whose PTC was drawn last (its key), and how long till it's drawn again (seconds).
+    private long _ptcFor = -1;
+    private float _ptcIn;
+
     private void Fly(TerrainSource source, Simulation simulation, Train? driven)
     {
         var picked = _selected ?? _followed;
@@ -712,6 +724,8 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
         if (_world is { Terrain: not null, Renderer: { } renderer } && _size.X > 0 && _size.Y > 0)
             renderer.Composite(cmd, new int2(0, 0), _size);
     }
+
+    public override void AfterInterface(CommandBuffer cmd) => _world?.Renderer?.Vehicles.RecordLive(cmd);
 
     public override bool GeneratesFrames => _world is { Terrain: not null, Renderer: not null } && _size.X > 0 && _size.Y > 0;
 

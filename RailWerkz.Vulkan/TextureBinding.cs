@@ -38,13 +38,17 @@ public sealed unsafe class TextureBinding : IDisposable
         return layout;
     }
 
-    /// What it binds, in binding order.
+    /// What it binds, in binding order (none where it was given views).
     public Texture2D[] Textures { get; }
 
     public TextureBinding(params Texture2D[] textures)
+        : this([.. textures.Select(t => (t.Sampler, t.View, VkImageLayout.ShaderReadOnlyOptimal))]) => Textures = textures;
+
+    /// Images that aren't Texture2Ds bound too (one drawn into, in the layout it's kept in), in binding order.
+    public TextureBinding(params (VkSampler Sampler, VkImageView View, VkImageLayout Layout)[] views)
     {
-        Textures = textures;
-        var count = textures.Length;
+        Textures = [];
+        var count = views.Length;
         var size = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = count };
         var pool = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 1, PoolSizes = &size };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
@@ -61,7 +65,7 @@ public sealed unsafe class TextureBinding : IDisposable
         {
             for (var i = 0; i < count; i++)
             {
-                images[i] = new VkDescriptorImageInfo { Sampler = textures[i].Sampler, ImageView = textures[i].View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+                images[i] = new VkDescriptorImageInfo { Sampler = views[i].Sampler, ImageView = views[i].View, ImageLayout = views[i].Layout };
                 writes[i] = new VkWriteDescriptorSet
                 {
                     DstSet = Set,
@@ -77,7 +81,7 @@ public sealed unsafe class TextureBinding : IDisposable
     }
 
     /// Binds it as a set other than the first.
-    private void BindAt(CommandBuffer cmd, VkPipelineLayout layout, int set) =>
+    public void Bind(CommandBuffer cmd, VkPipelineLayout layout, int set) =>
         cmd.BindDescriptorSets(VkPipelineBindPoint.Graphics, layout, set, [Set], []);
 
     public void Bind(CommandBuffer cmd, VkPipelineLayout layout) =>

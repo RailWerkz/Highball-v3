@@ -34,6 +34,10 @@ public abstract class Screen
     /// picture without the interface: Gpu.BeginHudlessPass).
     public virtual void CompositeWorld(CommandBuffer cmd) { }
 
+    /// Records what's drawn with the interface's drawing into images of its own (a cab's live screens: LiveScreen), once the interface
+    /// is drawn (its fonts' texture up to date): outside any render pass, for the next frame's world to show.
+    public virtual void AfterInterface(CommandBuffer cmd) { }
+
     /// Whether frames can be generated between those it draws (the Frame generation setting): the world fills the screen.
     public virtual bool GeneratesFrames => false;
 }

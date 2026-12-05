@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.458",
+        "build": "v3.1.459",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -425,6 +425,15 @@
                 "author": "Wizxrd",
                 "changes": [
                     "ES44AH live cab displays, alerter"
+                ]
+            },
+            {
+                "build": "v3.1.459",
+                "patch": "459",
+                "date": "2026-12-05",
+                "author": "Wizxrd",
+                "changes": [
+                    "Live PTC screen, cab screens hold their own brightness"
                 ]
             }
         ]

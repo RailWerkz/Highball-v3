@@ -490,6 +490,7 @@ public sealed class Game : IDisposable
                 _vulkanBackend.RenderDrawData(ImGui.GetDrawData(), Gpu.Cmd);
                 GpuTimers.End(Gpu.Cmd, ui);
                 Gpu.EndPresentPass();
+                top?.AfterInterface(Gpu.Cmd);
                 GpuTimers.End(Gpu.Cmd, span);
                 recording.Dispose();
                 cpu += _frameClock.Elapsed.TotalMilliseconds;
