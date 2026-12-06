@@ -272,7 +272,7 @@ public sealed partial class EditorScreen
         _removing.Clear();
         _download = new TileDownload(
             _picked.Select(p => new TileDownload.Ask(p.Key, p.Value switch { Detail.Fine => TileDetail.Fine, Detail.Coarse => TileDetail.Coarse, _ => null })),
-            _roads, _track, RoadKinds, TrackKinds, _world.Regions, MostSelected, _downloaded.Keys);
+            _roads, _track, RoadKinds, TrackKinds, _world.Regions, MostSelected, _downloaded, _imagery);
     }
 
     /// Once a frame: what Auto worked the selection out as made the selection, and the tiles written shown as downloaded (and no
@@ -297,6 +297,14 @@ public sealed partial class EditorScreen
             _drawOrder = null;
             _written.Add(done.Tile);
             _picked.Remove(done.Tile);
+        }
+
+        // (A photo written: shown, if it's near; a tile downloaded already that only wanted its photo done with.)
+        while (download.Photographed.TryDequeue(out var photographed))
+        {
+            _world.Renderer?.Imagery.Forget(photographed.Tile);
+            if (photographed.Had)
+                _picked.Remove(photographed.Tile);
         }
 
         if (!finished)
@@ -335,6 +343,7 @@ public sealed partial class EditorScreen
             {
                 TileFiles.Delete(tile);
                 TerrainSource.Edits.Forget(tile);
+                _world.Renderer?.Imagery.Forget(tile);
                 _downloaded.Remove(tile);
                 _drawOrder = null;
             }

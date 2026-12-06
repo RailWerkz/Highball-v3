@@ -1,4 +1,4 @@
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using Highball.Sim;
 using Highball.World;
 using RailWerkz.UI;
@@ -11,8 +11,11 @@ namespace Highball.Screens;
 ///   the top: the time of day (the sky's clock), its speed, PTC's state, and its reporting mark and number;
 ///   the track strip: Behind to Ahead along the track (the way on as its turnouts are set), its height as a filled profile, the
 ///   train as a bar its own length on the line, and each facing turnout's two ways (the one it's set to lit, an arrow on it);
+///   the speed limit along its top (Ptc.Read: lower for a lower limit), each lower one ahead than the train's under marked off in red;
+///   the next target (that lower limit: how far ahead), and the message band telling of it; PTC's warning (braking in so many
+///   seconds) or its penalty, where it's the PTC on the engine this player drives;
 ///   the softkeys along the bottom.
-/// Speed limits, braking warnings, the next target, mileposts, signals and authority aren't drawn: there's nothing for them yet.
+/// Mileposts, signals and authority aren't drawn: there's nothing for them yet.
 public static class PtcScreen
 {
     /// How often it's drawn afresh (seconds).
@@ -30,10 +33,11 @@ public static class PtcScreen
     private static float2 P(float x, float y) => new(x * K, y * K);
 
     /// How far the strip shows behind the cab and ahead of it (metres: half a mile, three miles).
-    private const double Behind = 804.672, Ahead = 4828.032;
+    private const double Behind = Ptc.Behind, Ahead = Ptc.Ahead;
 
     private static readonly Rgba Green = Rgba.Hex(0x169323), Cyan = Rgba.Hex(0x00F0F0), Ours = Rgba.Hex(0xF2E600), Rule = Rgba.Hex(0x232323),
-        Band = Rgba.Hex(0x121212), KeyFill = Rgba.Hex(0x363636), KeyEdge = Rgba.Hex(0x585858), Dim = Rgba.Hex(0x6E6E6E);
+        Band = Rgba.Hex(0x121212), KeyFill = Rgba.Hex(0x363636), KeyEdge = Rgba.Hex(0x585858), Dim = Rgba.Hex(0x6E6E6E),
+        Alert = Rgba.Hex(0xF5EC00), Red = Rgba.Hex(0xE00000);
 
     /// Where the strip's parts are (pixels down): the profile's foot, its lowest and highest point's places, and the line.
     private const float ProfileFoot = 304.5f, ProfileLow = 272f, ProfileHigh = 172f, Line = 383f;
@@ -41,12 +45,18 @@ public static class PtcScreen
     /// The least height the profile spans top to bottom (metres): flat track drawn flat.
     private const double LeastRise = 20.0;
 
-    /// Draws it for an engine (a train's car), looking ahead from its cab.
-    public static void Draw(ImDrawListPtr d, Railway railway, Sim.Train train, int car)
+    /// The speed limit line's place (pixels down) for the highest limit shown and the lowest place it's drawn at (a limit half that, or
+    /// less); a lower limit's stretch marked off from its top to the strip's foot, a line across it at the limit line's lowest.
+    private const float LimitTop = 130.4f, LimitLow = 168.75f, ZoneTop = 123.75f, ZoneFoot = 421.4f;
+
+    /// Draws it for an engine (a train's car), looking ahead from its cab; its warning or penalty a PTC's (the one on the engine this
+    /// player drives) where that's on this train.
+    public static void Draw(ImDrawListPtr d, Railway railway, Sim.Train train, int car, Ptc? ptc)
     {
         var unit = train.Cars[car];
         var font = Style.Heavy;
-        Frame(d);
+        var look = Ptc.Read(railway, train, car);
+        Frame(d, look.Next is not null);
 
         // (The top: the time, the speed, the state, the engine.)
         var hour = RailWerkz.Core.Settings.Settings.Current.SkyHour;
@@ -60,35 +70,84 @@ public static class PtcScreen
         Text(d, font, 32f, 847.5f, 92.25f, Rgba.White, "ACTIVE");
 
         // (The strip, from the cab: its own front, the way it faces.)
-        var cabFromFront = train.CentreOf(car) - unit.Facing * unit.Def.Length * 0.5;
-        var (leg, along) = train.Path.At(cabFromFront);
-        if (unit.Facing < 0)
-            (leg, along) = (leg.Reversed, leg.Length - along);
-        var ahead = Walk(railway, leg, along, Ahead);
-        var behind = Walk(railway, leg.Reversed, leg.Length - along, Behind);
+        var (ahead, behind) = (look.Ahead, look.Behind);
         Profile(d, railway, ahead, behind);
         var (from, to) = (behind.Count > 0 ? -behind[^1].End : 0.0, ahead.Count > 0 ? ahead[^1].End : 0.0);
         d.AddLine(P(X(from), Line), P(X(to), Line), Rgba.White, 3f * K);
+        Limits(d, look);
 
         // (The train: its front and rear from the cab, along the way the cab faces.)
-        var front = Sim.Train.Margin;
-        var rear = Sim.Train.Margin + Sim.Train.LengthOf(train.Cars);
-        var (x0, x1) = unit.Facing > 0 ? (cabFromFront - rear, cabFromFront - front) : (front - cabFromFront, rear - cabFromFront);
-        var (bar0, bar1) = (Math.Max(X(x0), 0f), Math.Min(X(x1), Size.X));
+        var (bar0, bar1) = (Math.Max(X(look.Rear), 0f), Math.Min(X(look.Front), Size.X));
         if (bar1 > bar0)
             d.AddRectFilled(P(bar0, Line - 5f), P(bar1, Line + 5f), Ours, 0f, ImDrawFlags.None);
 
         foreach (var step in ahead)
             Turnout(d, railway, step);
+
+        // (The next target, and the message band telling of it.)
+        var c = System.Globalization.CultureInfo.InvariantCulture;
+        if (look.Next is { } next)
+        {
+            Text(d, font, 22f, 495.75f, 571f, Rgba.White, "NEXT TARGET:");
+            Text(d, font, 22f, 679.25f, 571f, Rgba.White, "SPEED");
+            Text(d, font, 22f, 818f, 571f, Rgba.White, string.Create(c, $"{next.Mph:0.#} mph"));
+            Text(d, font, 22f, 1010.75f, 571f, Rgba.White, string.Create(c, $"{Math.Round(next.Distance * 3.280839895):0} ft"), Align.Right);
+            Text(d, font, 22f, 511.6f, 658f, Rgba.Black, string.Create(c, $"SPEED REDUCTION TO {next.Mph:0.#} MPH"), Align.Center);
+        }
+
+        // (PTC's warning, or its penalty.)
+        if (ptc is { } on && on.TrainId == train.Id && (on.Penalty || on.Warning is not null))
+        {
+            d.AddRectFilled(P(233f, 64f), P(783.25f, 107f), Alert, 0f, ImDrawFlags.None);
+            Text(d, font, 28.5f, 508.1f, 96.25f, Rgba.Black, on.Penalty ? "PENALTY BRAKE APPLIED" : string.Create(c, $"WARNING: BRAKING IN {on.Warning} SEC"),
+                Align.Center);
+        }
     }
 
-    /// The layout's fixed parts: the rules either side of the track strip, the message band, the softkeys.
-    private static void Frame(ImDrawListPtr d)
+    /// The speed limits along the strip's top: each at a height for how fast it is (the highest shown at the top, half that or less at
+    /// the lowest), joined where one runs into the next; each lower one ahead of the train than the one it's under (or any, where it's
+    /// under none) marked off in red, hatched, to the strip's foot, the line under it red.
+    private static void Limits(ImDrawListPtr d, Ptc.Look look)
+    {
+        if (look.Limits.Count == 0)
+            return;
+        var top = look.Limits.Max(l => l.Mph);
+        float Y(double mph) => LimitTop + (float)Math.Clamp(1.0 - mph / top, 0.0, 0.5) * 2f * (LimitLow - LimitTop);
+        Ptc.Limit? last = null;
+        foreach (var limit in look.Limits)
+        {
+            var (x0, x1) = (Math.Clamp(X(limit.Start), 0f, Size.X), Math.Clamp(X(limit.End), 0f, Size.X));
+            if (limit.Start > look.Front && limit.Mph < (look.Current ?? double.MaxValue) && x1 > x0)
+                Zone(d, x0, x1);
+            if (x1 > x0)
+                d.AddLine(P(x0, Y(limit.Mph)), P(x1, Y(limit.Mph)), Rgba.White, 2.5f * K);
+            if (last is { } before && Math.Abs(before.End - limit.Start) < 1e-6 && x0 > 0f && x0 < Size.X)
+                d.AddLine(P(x0, Y(before.Mph)), P(x0, Y(limit.Mph)), Rgba.White, 2.5f * K);
+            last = limit;
+        }
+    }
+
+    /// A lower limit's stretch (pixels across) marked off: outlined and hatched in red from the zone's top to the strip's foot, a line
+    /// across it at the limit line's lowest, the line under it red.
+    private static void Zone(ImDrawListPtr d, float x0, float x1)
+    {
+        const float every = 14f;
+        d.PushClipRect(P(x0, ZoneTop), P(x1, ZoneFoot), true);
+        for (var x = x0 - (ZoneFoot - ZoneTop); x < x1; x += every)
+            d.AddLine(P(x, ZoneFoot), P(x + (ZoneFoot - ZoneTop), ZoneTop), Red, 1.25f * K);
+        d.PopClipRect();
+        d.AddLine(P(x0, Line), P(x1, Line), Red, 3f * K);
+        d.AddRect(P(x0 + 0.75f, ZoneTop), P(x1 - 0.75f, ZoneFoot), Red, 0f, ImDrawFlags.None, 1.5f * K);
+        d.AddLine(P(x0, LimitLow), P(x1, LimitLow), Red, 1.5f * K);
+    }
+
+    /// The layout's fixed parts: the rules either side of the track strip, the message band (lit, telling of something), the softkeys.
+    private static void Frame(ImDrawListPtr d, bool telling)
     {
         d.AddRectFilled(P(0f, 0f), P(Size.X, Size.Y), Rgba.Black, 0f, ImDrawFlags.None);
         foreach (var y in (ReadOnlySpan<float>)[335.5f, 430f])
             d.AddRectFilled(P(0f, y - 0.625f), P(Size.X, y + 0.625f), Rule, 0f, ImDrawFlags.None);
-        d.AddRectFilled(P(0f, 611.75f), P(Size.X, 688.75f), Band, 0f, ImDrawFlags.None);
+        d.AddRectFilled(P(0f, 611.75f), P(Size.X, 688.75f), telling ? Alert : Band, 0f, ImDrawFlags.None);
         for (var k = 0; k < 8; k++)
         {
             var x = 3.75f + k * 127.5f;
@@ -104,35 +163,10 @@ public static class PtcScreen
     /// Where a place so far ahead of the cab is across the screen (metres; behind it, less than nought).
     private static float X(double metres) => (float)((metres + Behind) / (Behind + Ahead) * Size.X);
 
-    /// A stretch of a leg the strip runs over: the leg, how far along it the stretch starts and ends, and how far from the cab its
-    /// start and end are.
-    private readonly record struct Step(Leg Leg, double From, double To, double Start, double End);
-
-    /// The most legs a walk takes (track that loops back on itself short enough).
-    private const int MostLegs = 2000;
-
-    /// The track on from a place along a leg, so far (as its turnouts are set, throwing none), as far as it goes.
-    private static List<Step> Walk(Railway railway, Leg leg, double along, double reach)
-    {
-        var steps = new List<Step>();
-        var at = 0.0;
-        Leg? next = leg;
-        while (next is { } l && at < reach && steps.Count < MostLegs)
-        {
-            var span = Math.Min(l.Length - along, reach - at);
-            if (span > 0.0)
-                steps.Add(new Step(l, along, along + span, at, at + span));
-            at += Math.Max(span, 0.0);
-            along = 0.0;
-            next = railway.Onward(l, look: true);
-        }
-
-        return steps;
-    }
 
     /// The track's height along the strip, filled down to the profile's foot, its lowest and highest points as far apart as they are
     /// (at least LeastRise).
-    private static void Profile(ImDrawListPtr d, Railway railway, List<Step> ahead, List<Step> behind)
+    private static void Profile(ImDrawListPtr d, Railway railway, List<Ptc.Step> ahead, List<Ptc.Step> behind)
     {
         const float every = 4f;
         var points = new List<(float X, double Height)>();
@@ -164,7 +198,7 @@ public static class PtcScreen
 
     /// Where a stretch ends at a turnout's points, coming to them from its toe: its two ways from the points, the straighter along the
     /// line and the other off to its side (up its left, the way the cab faces), the one it's set to lit and arrowed.
-    private static void Turnout(ImDrawListPtr d, Railway railway, Step step)
+    private static void Turnout(ImDrawListPtr d, Railway railway, Ptc.Step step)
     {
         var leg = step.Leg;
         if (step.To < leg.Length - 1e-6 || railway.Branches(leg) is not { Count: 2 } ways || railway.Onward(leg, look: true) is not { } set)

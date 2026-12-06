@@ -38,6 +38,9 @@ public sealed class TrackSegment
     public TrackPart Part = null!;
     public string TrackType = "Main";
     public Tile Tile;
+
+    /// The fastest trains may go over it (mph), as set in the editor; none where it's not been set.
+    public double? SpeedLimit;
 }
 
 /// A change made to the track, as one step to undo or redo: the segments, nodes, junctions and signals it added and took away, the nodes it
@@ -51,10 +54,11 @@ public sealed class TrackChange
     public readonly List<RouteObject> AddedObjects = [], RemovedObjects = [];
     public readonly Dictionary<TrackNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
     public readonly Dictionary<TrackNode, (bool Before, bool After)> Joints = [], Holds = [];
+    public readonly Dictionary<TrackSegment, (double? Before, double? After)> Speeds = [];
 
     public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Moved.Count == 0 &&
                          AddedJunctions.Count == 0 && RemovedJunctions.Count == 0 && Joints.Count == 0 && Holds.Count == 0 &&
-                         AddedSignals.Count == 0 && RemovedSignals.Count == 0 && AddedObjects.Count == 0 && RemovedObjects.Count == 0;
+                         AddedSignals.Count == 0 && RemovedSignals.Count == 0 && AddedObjects.Count == 0 && RemovedObjects.Count == 0 && Speeds.Count == 0;
 
     /// The tiles whose files it touches: where its segments and junctions are, and where the segments of the nodes it moved are.
     public HashSet<Tile> Tiles()
@@ -63,6 +67,7 @@ public sealed class TrackChange
         tiles.UnionWith(AddedJunctions.Concat(RemovedJunctions).Select(j => j.Tile));
         tiles.UnionWith(AddedSignals.Concat(RemovedSignals).Select(s => s.Tile));
         tiles.UnionWith(AddedObjects.Concat(RemovedObjects).Select(o => o.Tile));
+        tiles.UnionWith(Speeds.Keys.Select(s => s.Tile));
         foreach (var node in Moved.Keys.Concat(Joints.Keys).Concat(Holds.Keys))
             tiles.UnionWith(node.Segments.Select(s => s.Tile));
         return tiles;
@@ -104,6 +109,7 @@ public sealed class TrackChange
 ///     <TrackDatabase.Segments>
 ///       <Segment Id="1" From="1" To="2" TrackType="Main" />           (a straight)
 ///       <Segment Id="2" From="2" To="3" TrackType="Main" MidPoint="1834931.604 512244.770" />   (a curve: through its middle)
+///       <Segment Id="3" From="3" To="4" TrackType="Main" SpeedLimit="40" />   (its speed limit, mph, where one's set)
 ///     </TrackDatabase.Segments>
 ///   </TrackDatabase>
 ///
@@ -122,7 +128,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 
     /// What a tile's file holds, read.
     private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind, bool CircuitJoint, bool Held)> Nodes,
-        List<(int Id, int From, int To, (double X, double Z)? Mid, string Type)> Segments, List<TrackJunction> Junctions, List<TrackSignal> Signals,
+        List<(int Id, int From, int To, (double X, double Z)? Mid, string Type, double? Speed)> Segments, List<TrackJunction> Junctions, List<TrackSignal> Signals,
         List<RouteObject> Objects, Dictionary<int, double[]> Grades);
 
     private readonly Dictionary<int, TrackNode> _nodes = [];
@@ -324,7 +330,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             nodes.Add(((int)e.Attribute("Id")!, p[0], p[1], -p[2], kind, (bool?)e.Attribute("CircuitJoint") ?? false, (bool?)e.Attribute("Held") ?? false));
         }
 
-        var segments = new List<(int, int, int, (double, double)?, string)>();
+        var segments = new List<(int, int, int, (double, double)?, string, double?)>();
         foreach (var e in root.Element("TrackDatabase.Segments")?.Elements("Segment") ?? [])
         {
             (double, double)? mid = null;
@@ -334,7 +340,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 mid = (m[0], -m[1]);
             }
 
-            segments.Add(((int)e.Attribute("Id")!, (int)e.Attribute("From")!, (int)e.Attribute("To")!, mid, (string?)e.Attribute("TrackType") ?? "Main"));
+            segments.Add(((int)e.Attribute("Id")!, (int)e.Attribute("From")!, (int)e.Attribute("To")!, mid, (string?)e.Attribute("TrackType") ?? "Main",
+                (string?)e.Attribute("SpeedLimit") is { } limit ? double.Parse(limit, c) : null));
         }
 
         return new TileTrack(nodes, segments, junctionFile is null ? [] : ReadJunctions(tile, junctionFile), signalFile is null ? [] : ReadSignals(tile, signalFile),
@@ -352,7 +359,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             if (!_segments.ContainsKey(s.Id) && _nodes.TryGetValue(s.From, out var from) && _nodes.TryGetValue(s.To, out var to))
             {
                 var part = s.Mid is { } m ? TrackPart.Through((from.X, from.Z), m, (to.X, to.Z)) : TrackPart.Straight((from.X, from.Z), (to.X, to.Z));
-                Attach(new TrackSegment { Id = s.Id, From = from, To = to, Part = part, TrackType = s.Type, Tile = tile });
+                Attach(new TrackSegment { Id = s.Id, From = from, To = to, Part = part, TrackType = s.Type, Tile = tile, SpeedLimit = s.Speed });
             }
         foreach (var junction in read.Junctions)
             if (!_junctions.ContainsKey(junction.Id))
@@ -465,7 +472,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             return;
         var nodes = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Distinct().OrderBy(n => n.Id)
             .Select(n => (n.Id, n.X, n.Y, n.Z, n.Made, n.Kind, n.CircuitJoint, n.Held)).ToList();
-        var pieces = segments.Select(s => (s.Id, From: s.From.Id, To: s.To.Id, s.TrackType, Middle: s.Part.Curve ? s.Part.At(0.5) : ((double X, double Z)?)null))
+        var pieces = segments.Select(s => (s.Id, From: s.From.Id, To: s.To.Id, s.TrackType, s.SpeedLimit, Middle: s.Part.Curve ? s.Part.At(0.5) : ((double X, double Z)?)null))
             .ToList();
         var region = RegionOf(tile);
         string Text()
@@ -483,6 +490,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 text.Append(c, $"    <Segment Id=\"{s.Id}\" From=\"{s.From}\" To=\"{s.To}\" TrackType=\"{s.TrackType}\"");
                 if (s.Middle is { } m)
                     text.Append(c, $" MidPoint=\"{m.X:0.000} {-m.Z:0.000}\"");
+                if (s.SpeedLimit is { } limit)
+                    text.Append(c, $" SpeedLimit=\"{limit:0.##}\"");
                 text.Append(" />\r\n");
             }
 
@@ -600,9 +609,10 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 
     /// Parts one after another laid as segments of a kind of track: each split where it crosses a tile's edge (a tile-edge node
     /// there), from a node (or a new one where the first starts), through a new node between each, to a node (or a new one where the
-    /// last ends), new nodes at the height given. Where a part's marked inner, the node after it is a joint. The segments laid, in order.
+    /// last ends), new nodes at the height given, with a speed limit (or none). Where a part's marked inner, the node after it is a joint.
+    /// The segments laid, in order.
     public List<TrackSegment> LayChain(Func<double, double, double> heightAt, List<TrackPart> parts, TrackNode? from, TrackNode? to, string trackType,
-        bool[]? inner = null)
+        bool[]? inner = null, double? speedLimit = null)
     {
         var laid = new List<TrackSegment>();
         var pieces = new List<(TrackPart Part, NodeKind After)>();
@@ -629,6 +639,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             var segment = new TrackSegment
             {
                 Id = _nextSegmentId++, From = at, To = next, Part = part, TrackType = trackType, Tile = Tiles.Under(part.At(0.5)),
+                SpeedLimit = speedLimit,
             };
             AddSegment(segment);
             laid.Add(segment);
@@ -636,6 +647,16 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
 
         return laid;
+    }
+
+    /// A segment's speed limit set (or taken off), as part of the change being made. Nothing's shaped by it: only its file's saved.
+    public void SetSpeedLimit(TrackSegment segment, double? limit)
+    {
+        if (segment.SpeedLimit == limit)
+            return;
+        if (_change is { } change)
+            change.Speeds[segment] = (change.Speeds.TryGetValue(segment, out var known) ? known.Before : segment.SpeedLimit, limit);
+        segment.SpeedLimit = limit;
     }
 
     /// A change undone, and the tiles it touched saved.
@@ -655,6 +676,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             node.CircuitJoint = before;
         foreach (var (node, (before, _)) in change.Holds)
             node.Held = before;
+        foreach (var (segment, (before, _)) in change.Speeds)
+            segment.SpeedLimit = before;
         foreach (var routeObject in change.AddedObjects)
             DetachObject(routeObject);
         foreach (var signal in change.AddedSignals)
@@ -709,6 +732,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             node.CircuitJoint = after;
         foreach (var (node, (_, after)) in change.Holds)
             node.Held = after;
+        foreach (var (segment, (_, after)) in change.Speeds)
+            segment.SpeedLimit = after;
         Version++;
         Changed.Touch(change.Tiles());
         foreach (var node in change.Moved.Keys)

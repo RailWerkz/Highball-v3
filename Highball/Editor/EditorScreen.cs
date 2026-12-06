@@ -42,6 +42,10 @@ public sealed partial class EditorScreen : Screen
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
     private bool _trackGuides = true, _roadGuides = true;
+
+    /// Whether the 3D view shows the tiles' aerial photos as their ground (the View menu's Satellite imagery), and whether a download
+    /// brings them (the Tiles window's Imagery).
+    private bool _satellite, _imagery;
     private bool _regionsLayer;
     private float _regionsOpacity = 1f;
 
@@ -252,6 +256,7 @@ public sealed partial class EditorScreen : Screen
         {
             ImGui.MenuItem("Track guides", "", ref _trackGuides);
             ImGui.MenuItem("Road guides", "", ref _roadGuides);
+            ImGui.MenuItem("Satellite imagery", "", ref _satellite);
             ImGui.MenuItem("Track circuits", "", ref _showCircuits);
             ImGui.MenuItem("Legend", "", ref _showLegend);
             ImGui.MenuItem("Compass", "", ref _showCompass);
@@ -543,6 +548,9 @@ public sealed partial class EditorScreen : Screen
         Checkboxes("##roads", RoadKinds, _roads, (list, min, max, i) => RoadSample(list, min, max, RoadLooks[i]));
         Section("Track");
         Checkboxes("##track", TrackKinds, _track, (list, min, max, i) => TrackSample(list, min, max, TrackLooks[i]));
+        // (Each tile's aerial photo, USDA NAIP: tiles downloaded already get only that.)
+        Section("Imagery");
+        Toggle("##imagery", "Aerial photos", ref _imagery, width);
         ImGui.EndDisabled();
 
         ImGui.Dummy(new float2(0f, S(6f)));
@@ -589,11 +597,15 @@ public sealed partial class EditorScreen : Screen
     /// corridors: a city's local streets weigh far more, open country less).
     private const double TerrainBytes = 257.0 * 257.0 * 4.0 * 0.6;
     private const double FineBytes = 2049.0 * 2049.0 * 4.0 * 0.6;
+
+    /// A tile's aerial photo, about (four 1024-pixel JPEGs).
+    private const double PhotoBytes = 1.6e6;
     private static readonly (double Osm, double Fine)[] RoadWeights = [(6e3, 0.04), (8e3, 0.05), (15e3, 0.08), (60e3, 0.25), (30e3, 0.10)];
     private static readonly (double Osm, double Fine)[] TrackWeights = [(4e3, 0.12), (3e3, 0.08), (3e3, 0.05), (8e3, 0.06), (5e3, 0.04), (2e3, 0.03)];
 
     /// What's selected would take: a 1 m tile its whole 1 m terrain and its roads and track; a 8 m tile its 8 m terrain and its track
-    /// (roads come only with 1 m tiles); a tile Auto hasn't worked out yet, as a 1 m one (the most it can take).
+    /// (roads come only with 1 m tiles); a tile Auto hasn't worked out yet, as a 1 m one (the most it can take); with imagery, each
+    /// 1 m tile's photo too (a 1 m tile downloaded already, only that).
     private double EstimatedBytes()
     {
         var (roads, track) = (0.0, 0.0);
@@ -604,8 +616,17 @@ public sealed partial class EditorScreen : Screen
             if (_track[i])
                 track += TrackWeights[i].Osm;
         var total = 0.0;
-        foreach (var detail in _picked.Values)
-            total += detail == Detail.Coarse ? TerrainBytes + track : FineBytes + roads + track;
+        foreach (var (tile, detail) in _picked)
+        {
+            if (_imagery && _downloaded.TryGetValue(tile, out var had) && had == TileDetail.Fine)
+            {
+                total += PhotoBytes;
+                continue;
+            }
+
+            total += (detail == Detail.Coarse ? TerrainBytes + track : FineBytes + roads + track) + (_imagery && detail != Detail.Coarse ? PhotoBytes : 0.0);
+        }
+
         return total;
     }
 

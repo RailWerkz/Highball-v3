@@ -1,4 +1,4 @@
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using Highball.Sim;
 using Highball.World;
 using RailWerkz.Core.Settings;
@@ -45,6 +45,9 @@ public sealed partial class EditorScreen
 
     /// Each tile's OpenStreetMap roads (read once), and the places they cross its track (worked out again when the track changes).
     private readonly Dictionary<Tile, List<TileWay>> _roadWays = [];
+
+    /// Each tile's OpenStreetMap railways (read once, for the Inspector).
+    private readonly Dictionary<Tile, List<TileWay>> _railWays = [];
     private readonly Dictionary<Tile, (int Version, List<RoadSpot> Spots)> _roadSpots = [];
 
     /// The terrain's held tiles' version when the road caches were last let go of what's gone.
@@ -60,6 +63,8 @@ public sealed partial class EditorScreen
         bool Gone(Tile tile) => !source.TilesHeld.ContainsKey(new Tile(tile.I - source.Origin.I, tile.J - source.Origin.J));
         foreach (var tile in _roadWays.Keys.Where(Gone).ToList())
             _roadWays.Remove(tile);
+        foreach (var tile in _railWays.Keys.Where(Gone).ToList())
+            _railWays.Remove(tile);
         foreach (var tile in _roadSpots.Keys.Where(Gone).ToList())
             _roadSpots.Remove(tile);
     }
@@ -326,11 +331,16 @@ public sealed partial class EditorScreen
     // --- Placing and picking. ---
 
     /// The OpenStreetMap roads of a tile, read the first time they're wanted (none if it has no Roads.bin).
-    private List<TileWay> RoadWaysOf(Tile tile)
+    private List<TileWay> RoadWaysOf(Tile tile) => WaysOf(_roadWays, tile, "Roads.bin");
+
+    /// The OpenStreetMap railways of a tile, read the first time they're wanted (none if it has no Track.bin).
+    private List<TileWay> RailWaysOf(Tile tile) => WaysOf(_railWays, tile, "Track.bin");
+
+    private static List<TileWay> WaysOf(Dictionary<Tile, List<TileWay>> read, Tile tile, string name)
     {
-        if (_roadWays.TryGetValue(tile, out var known))
+        if (read.TryGetValue(tile, out var known))
             return known;
-        var path = Path.Combine(TileFiles.FolderOf(tile), "Roads.bin");
+        var path = Path.Combine(TileFiles.FolderOf(tile), name);
         List<TileWay> ways = [];
         try
         {
@@ -339,10 +349,10 @@ public sealed partial class EditorScreen
         }
         catch (Exception e) when (e is IOException or InvalidDataException)
         {
-            RailWerkz.Core.Logging.Log.Warn($"Roads: {TileFiles.NameOf(tile)}: {e.Message}");
+            RailWerkz.Core.Logging.Log.Warn($"{name}: {TileFiles.NameOf(tile)}: {e.Message}");
         }
 
-        return _roadWays[tile] = ways;
+        return read[tile] = ways;
     }
 
     /// Where a tile's roads cross its track (again once the track's changed): each piece of a road between two of its points walked

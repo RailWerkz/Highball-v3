@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.459",
+        "build": "v3.1.460",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -434,6 +434,15 @@
                 "author": "Wizxrd",
                 "changes": [
                     "Live PTC screen, cab screens hold their own brightness"
+                ]
+            },
+            {
+                "build": "v3.1.460",
+                "patch": "460",
+                "date": "2026-12-05",
+                "author": "Wizxrd",
+                "changes": [
+                    "Speed limits and PTC enforcement; aerial photos for 1 m tiles"
                 ]
             }
         ]

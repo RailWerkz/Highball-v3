@@ -251,7 +251,7 @@ public sealed partial class EditorScreen
 
     private void InspectRun(List<TrackSegment> run, float width)
     {
-        var (_, a, b) = RunOf(run[0]);
+        var (ordered, a, b) = RunOf(run[0]);
         var length = run.Sum(s => s.Part.Length);
         var middle = run[run.Count / 2];
         // (As it's graded; marked where it's steeper than the track's kept to, where the ground's too steep to grade gently.)
@@ -266,8 +266,108 @@ public sealed partial class EditorScreen
             ("Grade", string.Create(CultureInfo.InvariantCulture, $"{grade * 100.0:0.00} %{(steep ? " (too steep)" : "")}")),
             ("Rise", (rise >= 0 ? "+" : "-") + Units.Height(Math.Abs(rise))), ("From", EndName(a)), ("To", EndName(b)),
         ], width);
-        Location(middle.Part.At(0.5), _world.Track.ProfileOf(middle).HeightAt(0.5), width);
+
+        // (The railway OpenStreetMap has under its middle, if there's one near; its speeds each way named by the end it's towards.)
+        var at = middle.Part.At(0.5);
+        var osm = OsmRailNear(at, OsmRailReach);
+        var tags = osm?.Way.Rail;
+        var osmLimit = tags is null ? null : MphOf(tags.MaxSpeed) ?? Lowest(MphOf(tags.Forward), MphOf(tags.Backward));
+        SpeedLimitRows(run, osmLimit, width);
+        if (osm is { } found)
+        {
+            Heading("OpenStreetMap");
+            var rows = new List<(string, string)>();
+            if (tags?.Name is { } name)
+                rows.Add(("Name", name));
+            if (tags?.TrackRef is { } number)
+                rows.Add(("Track", number));
+            if (tags?.Operator is { } runBy)
+                rows.Add(("Operator", runBy));
+            if (tags?.MaxSpeed is { } speed)
+                rows.Add(("Speed limit", SpeedText(speed)));
+            // (Forward is the way the way's points run: towards this run's far end where that's the way it goes too.)
+            var (wx, wz) = found.Along;
+            var k = ordered.IndexOf(middle);
+            var towardsB = k + 1 < ordered.Count ? middle.To == ordered[k + 1].From || middle.To == ordered[k + 1].To : middle.To == b;
+            var (rx, rz) = middle.Part.DirectionAt(0.5);
+            (rx, rz) = towardsB ? (rx, rz) : (-rx, -rz);
+            var (towardB, towardA) = wx * rx + wz * rz >= 0.0 ? (tags?.Forward, tags?.Backward) : (tags?.Backward, tags?.Forward);
+            if (towardB is { } toB)
+                rows.Add(($"To {EndName(b)}", SpeedText(toB)));
+            if (towardA is { } toA)
+                rows.Add(($"To {EndName(a)}", SpeedText(toA)));
+            if (rows.Count > 0)
+                Rows("##osmrail", [.. rows], width);
+        }
+
+        Location(at, _world.Track.ProfileOf(middle).HeightAt(0.5), width);
     }
+
+    /// How far from a run's middle the OpenStreetMap railway it's on is looked for (metres).
+    private const double OsmRailReach = 20.0;
+
+    /// The speed limit box a run's being typed in (its first segment's id), what it was filled from, and its text.
+    private (int Id, string From, ImInputString Buffer)? _speedBox;
+
+    /// A run's speed limit (mph, blank for none) as a box: what's typed set on all of it as one change, once it's entered or clicked away
+    /// from; and, where OpenStreetMap has one for it, a button setting that.
+    private void SpeedLimitRows(List<TrackSegment> run, double? osm, float width)
+    {
+        var c = CultureInfo.InvariantCulture;
+        var limit = run[0].SpeedLimit;
+        var written = run.All(s => s.SpeedLimit == limit) && limit is { } l ? l.ToString("0.##", c) : "";
+        if (_speedBox is not { } box || box.Id != run[0].Id || (box.From != written && box.Buffer.ToString() == box.From))
+            _speedBox = box = (run[0].Id, written, new ImInputString(16, System.Text.Encoding.UTF8.GetBytes(written)));
+        Heading("Speed limit");
+        ImGui.SetNextItemWidth(width - S(40f));
+        ImGui.InputText("##speedlimit", box.Buffer, ImGuiInputTextFlags.AutoSelectAll | ImGuiInputTextFlags.CharsDecimal, null, IntPtr.Zero);
+        var entered = ImGui.IsItemDeactivatedAfterEdit();
+        ImGui.SameLine();
+        ImGui.TextColored(TextDim.Float4, "mph");
+        if (entered)
+        {
+            var text = box.Buffer.ToString().Trim();
+            double? wanted = text.Length == 0 ? null
+                : double.TryParse(text, NumberStyles.Float, c, out var v) && v > 0.0 && v < 1000.0 ? Math.Round(v, 2) : limit;
+            SetSpeedLimit(run, wanted);
+            var now = wanted is { } w ? w.ToString("0.##", c) : "";
+            _speedBox = (run[0].Id, now, new ImInputString(16, System.Text.Encoding.UTF8.GetBytes(now)));
+        }
+
+        if (osm is { } speed && ImGui.Button(string.Create(c, $"Use OpenStreetMap's ({speed:0.##} mph)##osmspeed"), new float2(width, 0f)))
+            SetSpeedLimit(run, speed);
+    }
+
+    /// A run's speed limit set (or taken off) on all of it, as one change.
+    private void SetSpeedLimit(List<TrackSegment> run, double? limit)
+    {
+        if (run.All(s => s.SpeedLimit == limit))
+            return;
+        BeginChange();
+        foreach (var segment in run)
+            _world.Track.SetSpeedLimit(segment, limit);
+        EndChange();
+    }
+
+    /// A speed as OpenStreetMap tags it, in mph: "40 mph" as it is, a bare number (km/h) turned to mph; null for anything else.
+    private static double? MphOf(string? tagged)
+    {
+        if (tagged is null)
+            return null;
+        var text = tagged.Trim();
+        var mph = text.EndsWith("mph", StringComparison.OrdinalIgnoreCase);
+        if (mph)
+            text = text[..^3].Trim();
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) || v <= 0.0)
+            return null;
+        return mph ? v : Math.Round(v / 1.609344);
+    }
+
+    private static double? Lowest(double? a, double? b) => a is { } x && b is { } y ? Math.Min(x, y) : a ?? b;
+
+    /// A speed as OpenStreetMap tags it, to show: a bare number's km/h said so.
+    private static string SpeedText(string tagged) =>
+        double.TryParse(tagged, NumberStyles.Float, CultureInfo.InvariantCulture, out _) ? $"{tagged} km/h" : tagged;
 
     /// A junction: its routes (or a diamond's angle and what it crosses), then its settings, then where it is.
     private void InspectJunction(TrackJunction junction, float width)

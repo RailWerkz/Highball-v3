@@ -1,4 +1,4 @@
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using Highball.World;
 using RailWerkz.Core.Settings;
 using RailWerkz.UI;
@@ -589,25 +589,37 @@ public sealed partial class EditorScreen
     }
 
     /// The OpenStreetMap road nearest a place, within reach of it (in its tile and those round it), if there's one.
-    private TileWay? OsmRoadNear((double X, double Z) p, double reach)
+    private TileWay? OsmRoadNear((double X, double Z) p, double reach) => WayNear(RoadWaysOf, p, reach)?.Way;
+
+    /// The OpenStreetMap railway nearest a place, within reach of it, if there's one, and the way its points run there.
+    private ((double X, double Z) Along, TileWay Way)? OsmRailNear((double X, double Z) p, double reach) =>
+        WayNear(RailWaysOf, p, reach) is { } found ? (found.Run, found.Way) : null;
+
+    /// The way of a tile's (as read) nearest a place, within reach of it (in its tile and those round it), if there's one, and the
+    /// way its points run there (a unit step, the route's metres).
+    private static (TileWay Way, (double X, double Z) Run)? WayNear(Func<Tile, List<TileWay>> waysOf, (double X, double Z) p, double reach)
     {
         var tile = Tiles.Under(p);
-        (double Distance, TileWay Way)? best = null;
+        (double Distance, TileWay Way, (double X, double Z) Run)? best = null;
         for (var dj = -1; dj <= 1; dj++)
             for (var di = -1; di <= 1; di++)
             {
                 var round = new Tile(tile.I + di, tile.J + dj);
                 var (x0, z0) = (round.I * Tiles.Size, -round.J * Tiles.Size);
-                foreach (var way in RoadWaysOf(round))
+                foreach (var way in waysOf(round))
                     for (var k = 0; k + 3 < way.Points.Length; k += 2)
                     {
-                        var distance = TrackPart.Straight((x0 + way.Points[k], z0 - way.Points[k + 1]), (x0 + way.Points[k + 2], z0 - way.Points[k + 3])).DistanceTo(p);
+                        var (from, to) = ((x0 + way.Points[k], z0 - way.Points[k + 1]), (x0 + way.Points[k + 2], z0 - way.Points[k + 3]));
+                        var distance = TrackPart.Straight(from, to).DistanceTo(p);
                         if (distance < reach && (best is null || distance < best.Value.Distance))
-                            best = (distance, way);
+                        {
+                            var length = Math.Max(Math.Sqrt((to.Item1 - from.Item1) * (to.Item1 - from.Item1) + (to.Item2 - from.Item2) * (to.Item2 - from.Item2)), 1e-9);
+                            best = (distance, way, ((to.Item1 - from.Item1) / length, (to.Item2 - from.Item2) / length));
+                        }
                     }
             }
 
-        return best?.Way;
+        return best is { } b ? (b.Way, b.Run) : null;
     }
 
     /// The road node or crossing road's end nearest the pointer on screen, within RoadSnapPixels: a node (a free end's way out of it),

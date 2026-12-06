@@ -19,6 +19,32 @@ layout(set = 0, binding = 3) uniform sampler2DArray heightMaps;
 layout(set = 0, binding = 4) uniform sampler2D broadNoise;
 #include "cover.glsl"
 
+// The tiles' aerial photos (TerrainImagery, set 5), the editor's reference: an array of them (BC1, rows north to south, a tile's
+// square each), and a window of PhotoWindow tiles a side round the camera's: the tile it's centred on and whether they're shown, then
+// each tile's layer (counting from 1; 0: none).
+layout(set = 5, binding = 0) uniform sampler2DArray photos;
+layout(std430, set = 5, binding = 1) readonly buffer PhotoTiles { int photoTile[]; };
+const int PhotoWindow = 16;
+
+// The photo's colour at a place (world metres: x east, z south), if it's shown and its tile has one. dx, dy: the place's footprint
+// (read as its own, so a tile's edge, where its square starts again, doesn't blur).
+bool photoAt(vec2 p, vec2 dx, vec2 dy, out vec3 colour)
+{
+    colour = vec3(0.0);
+    if (photoTile[2] == 0)
+        return false;
+    ivec2 t = ivec2(floor(p / TileSize));
+    ivec2 w = ivec2(t.x - photoTile[0] + PhotoWindow / 2, -t.y - 1 - photoTile[1] + PhotoWindow / 2);
+    if (w.x < 0 || w.y < 0 || w.x >= PhotoWindow || w.y >= PhotoWindow)
+        return false;
+    int layer = photoTile[3 + w.y * PhotoWindow + w.x];
+    if (layer == 0)
+        return false;
+    vec2 uv = (p - vec2(t) * TileSize) / TileSize;
+    colour = textureGrad(photos, vec3(uv, float(layer - 1)), dx / TileSize, dy / TileSize).rgb;
+    return true;
+}
+
 const int Grass = 0;
 const int Earth = 1;
 const int Cliff = 2;
@@ -543,6 +569,15 @@ void main()
         surface = normalize(mix(surface, pSurface, painted));
         finish = mix(finish, pFinish, painted);
         m.zw *= 1.0 - painted;
+    }
+
+    // (Where the editor shows its tile's aerial photo: the ground's colour the photo's, its texture's bumps and water's shine left out.)
+    vec3 photo;
+    if (photoAt(world.xz, dFdx(vRelative.xz), dFdy(vRelative.xz), photo))
+    {
+        albedo = photo;
+        surface = n;
+        m.zw = vec2(0.0);
     }
 
     Surface s;

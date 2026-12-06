@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Xml.Linq;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
@@ -73,6 +73,9 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     public (double X, double Y, double Z)? Cab { get; init; }
 
     public (double X, double Y, double Z) CabEye => Cab ?? (0.75, 3.7, Length * 0.5 - 4.5);
+
+    /// Whether its cab has PTC (its file's Cab Ptc="true"): driving it, PTC enforces the track's speed limits (Screens.Ptc).
+    public bool Ptc { get; init; }
     public double DynamicPower { get; init; }
     public bool Blended { get; init; }
 
@@ -323,6 +326,7 @@ public static class VehicleLibrary
             Cab = ((string?)root.Element("Cab")?.Attribute("At") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries) is [var cx, var cy, var cz]
                 ? (double.Parse(cx, CultureInfo.InvariantCulture), double.Parse(cy, CultureInfo.InvariantCulture), double.Parse(cz, CultureInfo.InvariantCulture))
                 : null,
+            Ptc = (string?)root.Element("Cab")?.Attribute("Ptc") == "true",
         };
     }
 

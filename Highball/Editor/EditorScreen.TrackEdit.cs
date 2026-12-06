@@ -173,7 +173,7 @@ public sealed partial class EditorScreen
         var (x, z) = source.FromRoute(at);
         _world.Track.MoveNode(node, at.X, node.Held ? node.Y : _world.Track.TrackHeightNear(at, node) ?? source.GroundAt(x, z), at.Z);
         foreach (var (run, parts, inner) in reshaped)
-            LayChain(source, parts, node, run.End, run.Segments[0].TrackType, inner);
+            LayChain(source, parts, node, run.End, run.Segments[0].TrackType, inner, run.Segments[0].SpeedLimit);
         EndChange();
     }
 

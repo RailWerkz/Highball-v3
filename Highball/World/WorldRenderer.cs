@@ -75,6 +75,9 @@ public sealed class WorldRenderer : IDisposable
     private readonly TerrainHorizon _horizon = new();
     private readonly TerrainCover _cover = new();
 
+    /// The tiles' aerial photos (the editor's reference: shown while Imagery.Shown).
+    public TerrainImagery Imagery { get; } = new();
+
     /// The heatmap drawn over the ground (TerrainCover.Overlay).
     public GroundOverlay Overlay { get => _cover.Overlay; set => _cover.Overlay = value; }
     private readonly TrackGuides _guides = new(), _roadGuides = new("RoadGuides.bin");
@@ -183,7 +186,7 @@ public sealed class WorldRenderer : IDisposable
     {
         _layout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout);
         _terrainLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(GroundTextures.Count), Sky.SetLayout, SunShadows.SetLayout, TerrainCover.SetLayout,
-            LocalLights.SetLayout);
+            LocalLights.SetLayout, TerrainImagery.SetLayout);
         _trackLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(TrackTextures.Count), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _modelLayout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _vehicleLayout = Pipelines.Layout(Marshal.SizeOf<VehiclePush>(), TextureBinding.SetLayoutFor(3), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout,
@@ -467,6 +470,7 @@ public sealed class WorldRenderer : IDisposable
         // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
         span = GpuTimers.Begin(cmd, "Land cover copies");
         _cover.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z));
+        Imagery.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z));
         GpuTimers.End(cmd, span);
 
         _motion.BeginFrame(cmd, _target);
@@ -483,6 +487,7 @@ public sealed class WorldRenderer : IDisposable
             _shadows.Bind(cmd, _terrainLayout);
             ground.Bind(cmd, _terrainLayout);
             _cover.Bind(cmd, _terrainLayout);
+            Imagery.Bind(cmd, _terrainLayout);
             _lights.Bind(cmd, _terrainLayout, 4);
             span = GpuTimers.Begin(cmd, "Terrain");
             terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, offset =>
@@ -605,6 +610,7 @@ public sealed class WorldRenderer : IDisposable
                 _shadows.Bind(cmd, _terrainLayout);
                 ground.Bind(cmd, _terrainLayout);
                 _cover.Bind(cmd, _terrainLayout);
+                Imagery.Bind(cmd, _terrainLayout);
                 _lights.Bind(cmd, _terrainLayout, 4);
             }
 
@@ -625,6 +631,7 @@ public sealed class WorldRenderer : IDisposable
             _shadows.Bind(cmd, _terrainLayout);
             ground.Bind(cmd, _terrainLayout);
             _cover.Bind(cmd, _terrainLayout);
+            Imagery.Bind(cmd, _terrainLayout);
             _lights.Bind(cmd, _terrainLayout, 4);
             span = GpuTimers.Begin(cmd, "Far woods");
             var woods = push with
@@ -647,6 +654,7 @@ public sealed class WorldRenderer : IDisposable
                 _shadows.Bind(cmd, _terrainLayout);
                 ground.Bind(cmd, _terrainLayout);
                 _cover.Bind(cmd, _terrainLayout);
+                Imagery.Bind(cmd, _terrainLayout);
                 _lights.Bind(cmd, _terrainLayout, 4);
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _guide);
                 span = GpuTimers.Begin(cmd, "Guides");
@@ -816,6 +824,7 @@ public sealed class WorldRenderer : IDisposable
         _motion.Dispose();
         _horizon.Dispose();
         _cover.Dispose();
+        Imagery.Dispose();
         _guides.Dispose();
         _roadGuides.Dispose();
         Pipelines.Destroy(default, _layout);

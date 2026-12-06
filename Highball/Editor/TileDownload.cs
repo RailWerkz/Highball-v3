@@ -9,7 +9,8 @@ namespace Highball.Editor;
 
 /// Downloading a selection of tiles, in the background: each tile's heights from USGS's 3DEP (the route's projection asked for, so its
 /// samples fall on the tile's own grid), its land cover from ESA WorldCover (WorldCover), and OpenStreetMap's track and roads in it (from
-/// Overpass, cut to the tile), each tile written as it's done. Tiles left to Auto are worked out first, from the track in them: 1 m where there's track of a kind ticked, 8 m round those
+/// Overpass, cut to the tile), each tile written as it's done; with imagery, each 1 m tile's aerial photo too (USDA NAIP, from Microsoft's Planetary Computer: Naip;
+/// a 1 m tile downloaded already gets only its photo, its heights left as they are). Tiles left to Auto are worked out first, from the track in them: 1 m where there's track of a kind ticked, 8 m round those
 /// (their eight neighbours, without roads), and the rest dropped.
 public sealed class TileDownload
 {
@@ -18,7 +19,7 @@ public sealed class TileDownload
 
     private readonly record struct Job(Tile Tile, TileDetail Detail, bool Roads);
 
-    private sealed record Way(long Id, bool Track, byte Kind, double[] Points, OsmRoad? Road);
+    private sealed record Way(long Id, bool Track, byte Kind, double[] Points, OsmRoad? Road, OsmRail? Rail);
 
     private static readonly string[] Overpass =
     [
@@ -30,18 +31,23 @@ public sealed class TileDownload
     private const string Terrain = "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage";
     private const int TerrainAtOnce = 2;
 
+    /// How many tiles' photos come at once.
+    private const int PhotosAtOnce = 3;
+
     private static readonly HttpClient Http = CreateClient();
 
     private readonly List<Ask> _asked;
     private readonly bool[] _roads, _track;
+    private readonly bool _imagery;
     private readonly string[] _roadNames, _trackNames;
     private readonly Regions _regions;
     private readonly int _most;
-    private readonly HashSet<Tile> _have;
+    private readonly HashSet<Tile> _have, _haveFine;
     private readonly CancellationTokenSource _cancel = new();
     private readonly WorldCover _cover;
+    private readonly Naip _naip;
 
-    private int _total, _done, _failed;
+    private int _total, _done, _failed, _photosFailed;
     private long _bytes;
     private volatile bool _finished;
     private volatile string? _error;
@@ -49,6 +55,9 @@ public sealed class TileDownload
 
     /// Tiles written, for the map to show as downloaded (taken off on the main thread).
     public readonly ConcurrentQueue<(Tile Tile, TileDetail Detail)> Written = new();
+
+    /// Tiles whose photo's been written (taken off on the main thread): the ones downloaded already, and so done, among them.
+    public readonly ConcurrentQueue<(Tile Tile, bool Had)> Photographed = new();
 
     public int Total => Volatile.Read(ref _total);
     public int Done => Volatile.Read(ref _done);
@@ -63,13 +72,16 @@ public sealed class TileDownload
     /// What Auto worked the selection out as, once it has (every tile to be downloaded, and its detail).
     public Dictionary<Tile, TileDetail>? Worked => _worked;
 
-    /// (have: the tiles downloaded already, which Auto's 8 m tiles round the track leave as they are.)
+    /// (have: the tiles downloaded already and their detail, which Auto's 8 m tiles round the track leave as they are, and whose 1 m
+    /// ones, with imagery, get only their photos.)
     public TileDownload(IEnumerable<Ask> asked, bool[] roads, bool[] track, string[] roadNames, string[] trackNames, Regions regions, int most,
-        IEnumerable<Tile> have)
+        IReadOnlyDictionary<Tile, TileDetail> have, bool imagery)
     {
-        (_asked, _roads, _track, _roadNames, _trackNames, _regions, _most, _have) =
-            ([.. asked], [.. roads], [.. track], roadNames, trackNames, regions, most, [.. have]);
+        (_asked, _roads, _track, _roadNames, _trackNames, _regions, _most, _have, _imagery) =
+            ([.. asked], [.. roads], [.. track], roadNames, trackNames, regions, most, [.. have.Keys], imagery);
+        _haveFine = [.. have.Where(h => h.Value == TileDetail.Fine).Select(h => h.Key)];
         _cover = new WorldCover(Http, Body);
+        _naip = new Naip(Http, Body);
         _ = Task.Run(Run);
     }
 
@@ -89,6 +101,10 @@ public sealed class TileDownload
         {
             var ways = new Dictionary<long, Way>();
             var fetched = new HashSet<Tile>();
+
+            // (With imagery, the 1 m tiles downloaded already get only their photos: only 1 m tiles have photos.)
+            var photosOnly = _imagery ? _asked.Select(a => a.Tile).Where(_haveFine.Contains).ToHashSet() : [];
+            _asked.RemoveAll(a => photosOnly.Contains(a.Tile));
 
             // Auto's tiles worked out from the track in them, and in the tiles round them (one query for both): a tile round the
             // track that has track of its own is 1 m too, not 8 m.
@@ -121,13 +137,20 @@ public sealed class TileDownload
                 _worked = jobs.ToDictionary(j => j.Key, j => j.Value.Detail);
             }
 
-            if (jobs.Count == 0)
+            if (jobs.Count == 0 && photosOnly.Count == 0)
             {
                 _error = "No track of the kinds ticked in what's selected";
                 return;
             }
 
-            Volatile.Write(ref _total, jobs.Count);
+            Volatile.Write(ref _total, jobs.Count + photosOnly.Count);
+            using var photoGate = new SemaphoreSlim(PhotosAtOnce);
+            var photos = photosOnly.Select(async tile =>
+            {
+                if (await PhotoOf(tile, photoGate, token))
+                    Photographed.Enqueue((tile, true));
+                Interlocked.Increment(ref _done);
+            }).ToList();
 
             // OpenStreetMap's ways for the tiles not looked at yet (track), and roads for those that take them.
             var trackTiles = _track.Any(t => t) ? jobs.Keys.Where(t => !fetched.Contains(t)).ToList() : [];
@@ -151,7 +174,7 @@ public sealed class TileDownload
                         if (way.Track ? !_track[way.Kind] : !job.Roads || !_roads[way.Kind])
                             continue;
                         foreach (var piece in Cut(way, job.Tile))
-                            (way.Track ? trackWays : roadWays).Add(new TileWay(way.Id, way.Kind, piece, way.Road));
+                            (way.Track ? trackWays : roadWays).Add(new TileWay(way.Id, way.Kind, piece, way.Road, way.Rail));
                     }
 
                     var roads = job.Roads ? _roadNames.Where((_, i) => _roads[i]).ToArray() : [];
@@ -159,21 +182,31 @@ public sealed class TileDownload
                     token.ThrowIfCancellationRequested();
                     TileFiles.Write(job.Tile, job.Detail, _regions.OfTile(job.Tile), roads, track, heights, cover, trackWays, roadWays);
                     Written.Enqueue((job.Tile, job.Detail));
-                    Interlocked.Increment(ref _done);
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
                     Log.Warn($"Tile {TileFiles.NameOf(job.Tile)}: {e.Message}");
                     Interlocked.Increment(ref _failed);
+                    return;
                 }
                 finally
                 {
                     gate.Release();
                 }
-            }));
 
+                // (Its photo, once its heights are in: the next tile's heights come meanwhile.)
+                if (_imagery && job.Detail == TileDetail.Fine && await PhotoOf(job.Tile, photoGate, token))
+                    Photographed.Enqueue((job.Tile, false));
+                Interlocked.Increment(ref _done);
+            }).Concat(photos));
+
+            var errors = new List<string>();
             if (Failed > 0)
-                _error = Failed == 1 ? "1 tile couldn't be downloaded" : $"{Failed} tiles couldn't be downloaded";
+                errors.Add(Failed == 1 ? "1 tile couldn't be downloaded" : $"{Failed} tiles couldn't be downloaded");
+            if (_photosFailed > 0)
+                errors.Add(_photosFailed == 1 ? "1 photo couldn't be downloaded" : $"{_photosFailed} photos couldn't be downloaded");
+            if (errors.Count > 0)
+                _error = string.Join("; ", errors);
         }
         catch (OperationCanceledException)
         {
@@ -292,7 +325,10 @@ public sealed class TileDownload
                 var road = track ? null : new OsmRoad(Tag("name"), Tag("ref"), Tag("maxspeed"),
                     int.TryParse(Tag("lanes"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var lanes) ? lanes : null,
                     Tag("oneway") is "yes" or "true" or "1" or "-1");
-                ways.Add(new Way(element.GetProperty("id").GetInt64(), track, (byte)kind, [.. points], road));
+                // (A railway's speed limits, name, track number and operator, as tagged.)
+                var rail = track ? new OsmRail(Tag("maxspeed"), Tag("maxspeed:forward"), Tag("maxspeed:backward"), Tag("name"),
+                    Tag("railway:track_ref"), Tag("operator")) : null;
+                ways.Add(new Way(element.GetProperty("id").GetInt64(), track, (byte)kind, [.. points], road, rail));
             }
         }
 
@@ -444,6 +480,34 @@ public sealed class TileDownload
                 await Task.Delay(wait, token);
                 wait *= 2;
             }
+        }
+    }
+
+    // --- Aerial photos, from USDA NAIP (Naip). ---
+
+    /// A tile's aerial photo fetched and written (TileFiles.WriteImagery), a few tiles at once; whether it was (a failure's logged
+    /// and counted, not thrown).
+    private async Task<bool> PhotoOf(Tile tile, SemaphoreSlim gate, CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try
+        {
+            var photo = await _naip.Photo(tile, token);
+            var (blocks, levels) = RailWerkz.Vulkan.BlockCompress.Chain(photo, TileFiles.ImageryPixels, TileFiles.ImageryPixels,
+                RailWerkz.Vulkan.BlockCompress.Kind.Color);
+            token.ThrowIfCancellationRequested();
+            TileFiles.WriteImagery(tile, blocks, levels);
+            return true;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Log.Warn($"Photo {TileFiles.NameOf(tile)}: {e.Message}");
+            Interlocked.Increment(ref _photosFailed);
+            return false;
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 

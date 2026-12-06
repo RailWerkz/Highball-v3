@@ -211,7 +211,10 @@ public sealed partial class EditorScreen
     {
         if (_world3D && _world.Terrain is { } terrain && _world.Renderer is { } renderer && _worldRect.Size.X > 0 && _worldRect.Size.Y > 0)
             using (MainSteps.Drawing.Begin())
+            {
+                renderer.Imagery.Shown = _satellite;
                 renderer.Render(cmd, _worldRect.Size, _camera, terrain, _trackGuides, _roadGuides);
+            }
     }
 
     public override void CompositeWorld(CommandBuffer cmd)

@@ -170,6 +170,7 @@ public sealed partial class RouteWorld : IDisposable
         Sky.Shutdown();
         SunShadows.Shutdown();
         TerrainCover.Shutdown();
+        TerrainImagery.Shutdown();
         LocalLights.Shutdown();
     }
 }

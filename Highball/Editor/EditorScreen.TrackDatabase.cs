@@ -64,8 +64,9 @@ public sealed partial class EditorScreen
     }
 
     /// Parts laid as segments (TrackNetwork.LayChain), new nodes at the height of track beside them, or the ground (HeightAt).
-    private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null) =>
-        _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner);
+    private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null,
+        double? speedLimit = null) =>
+        _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner, speedLimit);
 
     /// The last step undone (with a line being laid, its last point taken off instead).
     private void Undo()

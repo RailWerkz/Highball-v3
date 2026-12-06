@@ -10,11 +10,16 @@ public enum TileDetail { Fine, Coarse }
 
 /// One way of OpenStreetMap's cut to a tile: its OSM id, its kind (an index into the Tiles window's road or track kinds), and its points
 /// in metres from the tile's south-west corner.
-public sealed record TileWay(long Id, byte Kind, float[] Points, OsmRoad? Road = null);
+public sealed record TileWay(long Id, byte Kind, float[] Points, OsmRoad? Road = null, OsmRail? Rail = null);
 
 /// What OpenStreetMap says of a road beyond its kind, each as it's tagged (null where it isn't): its name, its route number, its speed
 /// limit ("55 mph"; a bare number is km/h), how many lanes it has (both ways), and whether it's one way.
 public sealed record OsmRoad(string? Name, string? Ref, string? MaxSpeed, int? Lanes, bool OneWay);
+
+/// What OpenStreetMap says of a railway beyond its kind, each as it's tagged (null where it isn't): its speed limit ("40 mph"; a bare
+/// number is km/h), and each way's along it (forward: the way its points run), its name, its track's number (railway:track_ref), and
+/// who runs it.
+public sealed record OsmRail(string? MaxSpeed, string? Forward, string? Backward, string? Name, string? TrackRef, string? Operator);
 
 /// The route's tiles on disk: Content/Route/{route}/Tiles/Tile_{column}_{row}, each with its Tile.xml (its detail, region, the
 /// filters it came with, when), Heights.bin (its heights, 32-bit floats, rows south to north, deflated), Cover.bin (its land cover, a
@@ -201,8 +206,8 @@ public static class TileFiles
             w.Write(cover);
         }
 
-        // (The edits made over it in the editor kept: carried into the new folder before the old one goes.)
-        foreach (var file in EditFiles)
+        // (The edits made over it in the editor kept, and its aerial photo: carried into the new folder before the old one goes.)
+        foreach (var file in (string[])[.. EditFiles, ImageryFile])
             if (File.Exists(Path.Combine(final, file)))
                 File.Copy(Path.Combine(final, file), Path.Combine(part, file), true);
 
@@ -254,7 +259,7 @@ public static class TileFiles
     private static void WriteWays(string path, List<TileWay> ways)
     {
         using var w = new BinaryWriter(File.Create(path));
-        w.Write("HBW2"u8);
+        w.Write("HBW3"u8);
         w.Write(ways.Count);
         foreach (var way in ways)
         {
@@ -263,28 +268,38 @@ public static class TileFiles
             w.Write(way.Points.Length / 2);
             foreach (var v in way.Points)
                 w.Write(v);
-            w.Write(way.Road is not null);
-            if (way.Road is not { } road)
-                continue;
-            foreach (var text in (ReadOnlySpan<string?>)[road.Name, road.Ref, road.MaxSpeed])
+            void Texts(ReadOnlySpan<string?> texts)
             {
-                w.Write(text is not null);
-                if (text is not null)
-                    w.Write(text);
+                foreach (var text in texts)
+                {
+                    w.Write(text is not null);
+                    if (text is not null)
+                        w.Write(text);
+                }
             }
 
-            w.Write(road.Lanes ?? -1);
-            w.Write(road.OneWay);
+            w.Write(way.Road is not null);
+            if (way.Road is { } road)
+            {
+                Texts([road.Name, road.Ref, road.MaxSpeed]);
+                w.Write(road.Lanes ?? -1);
+                w.Write(road.OneWay);
+            }
+
+            w.Write(way.Rail is not null);
+            if (way.Rail is { } rail)
+                Texts([rail.MaxSpeed, rail.Forward, rail.Backward, rail.Name, rail.TrackRef, rail.Operator]);
         }
     }
 
-    /// A tile's ways read back from Track.bin or Roads.bin, as WriteWays wrote them (or as it did before roads' tags were kept, "HBW1":
-    /// none).
+    /// A tile's ways read back from Track.bin or Roads.bin, as WriteWays wrote them (or as it did before railways' tags were kept, "HBW2":
+    /// roads' alone; or before roads' were, "HBW1": none).
     public static List<TileWay> ReadWays(string path)
     {
         using var r = new BinaryReader(File.OpenRead(path));
         var magic = r.ReadBytes(4);
-        var tagged = magic.AsSpan().SequenceEqual("HBW2"u8);
+        var railed = magic.AsSpan().SequenceEqual("HBW3"u8);
+        var tagged = railed || magic.AsSpan().SequenceEqual("HBW2"u8);
         if (!tagged && !magic.AsSpan().SequenceEqual("HBW1"u8))
             throw new InvalidDataException($"{Path.GetFileName(path)}: not a ways file");
         var ways = new List<TileWay>(r.ReadInt32());
@@ -293,22 +308,78 @@ public static class TileFiles
             var (id, kind) = (r.ReadInt64(), r.ReadByte());
             var points = new float[r.ReadInt32() * 2];
             r.ReadExactly(points.AsSpan());
+            string? Text() => r.ReadBoolean() ? r.ReadString() : null;
             OsmRoad? road = null;
             if (tagged && r.ReadBoolean())
             {
-                string? Text() => r.ReadBoolean() ? r.ReadString() : null;
                 var (name, number, speed) = (Text(), Text(), Text());
                 var lanes = r.ReadInt32();
                 road = new OsmRoad(name, number, speed, lanes >= 0 ? lanes : null, r.ReadBoolean());
             }
 
-            ways.Add(new TileWay(id, kind, points, road));
+            OsmRail? rail = null;
+            if (railed && r.ReadBoolean())
+            {
+                var (speed, forward, backward) = (Text(), Text(), Text());
+                var (name, track, runBy) = (Text(), Text(), Text());
+                rail = new OsmRail(speed, forward, backward, name, track, runBy);
+            }
+
+            ways.Add(new TileWay(id, kind, points, road, rail));
         }
 
         return ways;
     }
 
     /// A downloaded tile's folder sent to the Recycle Bin, and the tile taken out of the index.
+    /// A tile's aerial photo (the editor's reference: USDA NAIP, from USGS), in its folder.
+    public const string ImageryFile = "Imagery.bin";
+
+    /// How many pixels a tile's photo is a side (a metre each).
+    public const int ImageryPixels = 2048;
+
+    public static string ImageryOf(Tile tile) => Path.Combine(FolderOf(tile), ImageryFile);
+
+    /// A tile's aerial photo written (beside it, then put in place): its mip chain as BC1 blocks, rows north to south, ImageryPixels
+    /// a side at the top, each level's place in them first.
+    public static void WriteImagery(Tile tile, byte[] blocks, (int Offset, int Width, int Height)[] levels)
+    {
+        var (final, part) = (ImageryOf(tile), ImageryOf(tile) + ".part");
+        using (var w = new BinaryWriter(File.Create(part)))
+        {
+            w.Write("HBI1"u8);
+            w.Write(levels.Length);
+            foreach (var (offset, width, height) in levels)
+            {
+                w.Write(offset);
+                w.Write(width);
+                w.Write(height);
+            }
+
+            w.Write(blocks.Length);
+            w.Write(blocks);
+        }
+
+        File.Move(part, final, true);
+    }
+
+    /// A tile's aerial photo read back, as WriteImagery wrote it; null where it hasn't one.
+    public static (byte[] Blocks, (int Offset, int Width, int Height)[] Levels)? ReadImagery(Tile tile)
+    {
+        var path = ImageryOf(tile);
+        if (!File.Exists(path))
+            return null;
+        using var r = new BinaryReader(File.OpenRead(path));
+        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBI1"u8))
+            throw new InvalidDataException($"{NameOf(tile)}: not an imagery file");
+        var levels = new (int, int, int)[r.ReadInt32()];
+        for (var k = 0; k < levels.Length; k++)
+            levels[k] = (r.ReadInt32(), r.ReadInt32(), r.ReadInt32());
+        var blocks = new byte[r.ReadInt32()];
+        r.ReadExactly(blocks);
+        return (blocks, levels);
+    }
+
     public static void Delete(Tile tile)
     {
         SetIndex(tile, null);

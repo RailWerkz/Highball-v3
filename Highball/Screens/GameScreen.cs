@@ -1,4 +1,4 @@
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using Brutal.VulkanApi;
 using Highball.App;
 using Highball.Net;
@@ -43,6 +43,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
     private readonly ConsistWindow _consist = new();
     private readonly DriveHud _drive = new();
     private readonly Alerter _alerter = new();
+    private readonly Ptc _ptc = new();
     private readonly CabReadings _readings = new();
     private readonly VehicleWindow _vehicle = new();
     private readonly CouplingWindow _couplingWindow = new();
@@ -252,7 +253,7 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
             if (_cabModel is var (ridden, _) && (ridden != _ptcFor || _ptcIn <= 0f)
                 && simulation.Trains.FirstOrDefault(t => t.Id == ridden / TrainPoses.KeysPerTrain) is { } riddenTrain)
             {
-                PtcScreen.Draw(world.Renderer!.Vehicles.Ptc.Draw(), simulation.Railway, riddenTrain, (int)(ridden % TrainPoses.KeysPerTrain));
+                PtcScreen.Draw(world.Renderer!.Vehicles.Ptc.Draw(), simulation.Railway, riddenTrain, (int)(ridden % TrainPoses.KeysPerTrain), _ptc);
                 (_ptcFor, _ptcIn) = (ridden, PtcScreen.Redraw);
             }
             // (The track read in round the trains, and, hosting, round every player; joined, where this player's looking told.)
@@ -336,7 +337,10 @@ public sealed class GameScreen(GameRole role, string route = "", string address 
 
         // (The alerter (Settings.Alerter): X resets it; through its penalty the brakes and throttle sent are its, not the driver's.)
         _alerter.Update(_paused ? 0.0 : dt, driven, c, driven is not null && !Keyboard.KeysBlocked && ImGui.IsKeyPressed(ImGuiKey.X, false));
+        // (PTC, where the engine driven has it: through its penalty the brakes and throttle sent are its.)
+        _ptc.Update(_paused ? 0.0 : dt, simulation.Railway, driven, c);
         var (notch, automatic) = _alerter.Sent(c);
+        (notch, automatic) = _ptc.Sent(notch, automatic);
         var now = (c.Reverser, notch, c.Dynamic, automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell);
         if (driven is not null && now != _sent)
         {

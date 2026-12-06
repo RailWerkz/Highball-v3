@@ -756,6 +756,7 @@ public sealed partial class TrackNetwork
             var half = new TrackSegment
             {
                 Id = _nextSegmentId++, From = from, To = to, Part = part, TrackType = segment.TrackType, Tile = Tiles.Under(part.At(0.5)),
+                SpeedLimit = segment.SpeedLimit,
             };
             AddSegment(half);
             return half;
@@ -779,7 +780,7 @@ public sealed partial class TrackNetwork
 
     /// Where a junction's points (or a joint) were: the two pieces of track either side of a placed node made one again, where they
     /// carry straight on into each other (two straights in line, or two pieces of one curve: TrackGeometry.Merged), they're the same
-    /// kind of track, the node's no joint, and they're legs of the same junctions or of none. A junction made of them (its legs, or a
+    /// kind of track with the same speed limit, the node's no joint, and they're legs of the same junctions or of none. A junction made of them (its legs, or a
     /// diamond's crossing) is told of the piece it's made of now.
     private void Merge(TrackNode node, Func<double, double, double> heightAt)
     {
@@ -787,7 +788,7 @@ public sealed partial class TrackNetwork
             return;
         var (a, b) = (node.Segments[0], node.Segments[1]);
         var (from, to) = (Other(a, node), Other(b, node));
-        if (a.TrackType != b.TrackType || from == to)
+        if (a.TrackType != b.TrackType || a.SpeedLimit != b.SpeedLimit || from == to)
             return;
         var dependents = (_dependents.GetValueOrDefault(a.Id) ?? []).Concat(_dependents.GetValueOrDefault(b.Id) ?? []).Distinct().ToList();
         if (dependents.Any(j => j.Legs.Contains(a.Id) != j.Legs.Contains(b.Id)))
@@ -798,7 +799,7 @@ public sealed partial class TrackNetwork
 
         TakeUp([a, b]);
         RemoveNode(node);
-        var laid = LayChain(heightAt, merged, from, to, a.TrackType);
+        var laid = LayChain(heightAt, merged, from, to, a.TrackType, speedLimit: a.SpeedLimit);
         foreach (var junction in dependents)
         {
             // (Legs in the order laid from its points: the pieces in the order they were.)
