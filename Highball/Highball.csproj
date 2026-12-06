@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
     <!-- Highball: the game's window, screens, world and editor. -->
     <PropertyGroup>
         <OutputType>WinExe</OutputType>
@@ -28,6 +28,8 @@
         <!-- BRUTAL's logo, shown at startup as its licence requires. -->
         <None Include="$(RwRoot)Vendor/Brutal/*.png" LinkBase="Content/Vendor/Brutal" CopyToOutputDirectory="PreserveNewest" />
         <None Include="$(RwRoot)Vendor/Fmod/*.png" LinkBase="Content/Vendor/Fmod" CopyToOutputDirectory="PreserveNewest" />
+        <!-- The FRA's railroad mileposts, shown in the editor's Signage tool (FraMileposts). -->
+        <None Include="$(RwRoot)Vendor/FRA/*.csv" LinkBase="Content/Vendor/FRA" CopyToOutputDirectory="PreserveNewest" />
         <!-- The upscalers' libraries, beside the exe where Fsr and Streamline look for them (and Streamline for its plugins). -->
         <None Include="$(RwRoot)Vendor/FidelityFX/*.dll;$(RwRoot)Vendor/Streamline/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
         <!-- FMOD's runtime, beside the exe. -->

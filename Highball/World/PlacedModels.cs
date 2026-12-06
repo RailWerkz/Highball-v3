@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using Brutal.VulkanApi;
 using RailWerkz.Core.Logging;
 using RailWerkz.Vulkan;
@@ -10,8 +10,9 @@ namespace Highball.World;
 /// placed where its object stands, turned to face the way it's set to; built again only where they've changed, in the background
 /// (BackgroundBuilds: a tile's models drawn as they were until it's done, TakeIn; its textures decoded there too). Drawn with the models'
 /// pipeline (model.frag: both sides, alpha cut at a half) and into the sun's shadows. The road signs' (SignMeshes) and the buildings'
-/// (BuildingMeshes).
-public sealed class PlacedModels(string name, float reach, Func<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?> looksOf) : IDisposable
+/// (BuildingMeshes). Each object can bring shapes of its own besides its model's (extrasOf: a railway sign's text, in its model's axes).
+public sealed class PlacedModels(string name, float reach, Func<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?> looksOf,
+    Func<RouteObject, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?>? extrasOf = null) : IDisposable
 {
     /// Each look's texture, by its key (read in the background too: a look's decoded there if it has none yet).
     private readonly ConcurrentDictionary<int, TextureBinding> _textures = [];
@@ -92,8 +93,9 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
         var builders = new Dictionary<int, (List<TrackVertex> Vertices, List<uint> Indices, ModelFile.Look Look)>();
         foreach (var o in placed)
         {
-            if (looksOf(o.Model) is not { } looks)
+            if (looksOf(o.Model) is not { } model)
                 continue;
+            var looks = extrasOf?.Invoke(o) is { Count: > 0 } extras ? [.. model, .. extras] : model;
             var (sin, cos) = Math.SinCos(o.Heading * Math.PI / 180.0);
             var zAxis = new float3((float)sin, 0f, (float)-cos);
             var xAxis = new float3(zAxis.Z, 0f, -zAxis.X);

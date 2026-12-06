@@ -273,6 +273,7 @@ public sealed partial class EditorScreen
         var tags = osm?.Way.Rail;
         var osmLimit = tags is null ? null : MphOf(tags.MaxSpeed) ?? Lowest(MphOf(tags.Forward), MphOf(tags.Backward));
         SpeedLimitRows(run, osmLimit, width);
+        TrackNameRows(run, tags?.Name ?? tags?.TrackRef, width);
         if (osm is { } found)
         {
             Heading("OpenStreetMap");
@@ -336,6 +337,47 @@ public sealed partial class EditorScreen
 
         if (osm is { } speed && ImGui.Button(string.Create(c, $"Use OpenStreetMap's ({speed:0.##} mph)##osmspeed"), new float2(width, 0f)))
             SetSpeedLimit(run, speed);
+    }
+
+    /// A run's name as a box: what's typed set on all of it as one change (blank, none), once it's entered or clicked away from; and,
+    /// where OpenStreetMap names it (its name, or its track's number), a button setting that.
+    private void TrackNameRows(List<TrackSegment> run, string? osm, float width)
+    {
+        var name = run[0].Name;
+        Heading("Track name");
+        if (TextBox($"trackname{run[0].Id}", run.All(s => s.Name == name) ? name ?? "" : "", width) is { } typed)
+            SetTrackName(run, typed.Length == 0 ? null : typed);
+        if (osm is { } named && ImGui.Button($"Use OpenStreetMap's ({named})##osmname", new float2(width, 0f)))
+            SetTrackName(run, named);
+    }
+
+    /// A run's name set (or taken off) on all of it, as one change.
+    private void SetTrackName(List<TrackSegment> run, string? name)
+    {
+        if (run.All(s => s.Name == name))
+            return;
+        BeginChange();
+        foreach (var segment in run)
+            _world.Track.SetName(segment, name);
+        EndChange();
+    }
+
+    /// The text boxes being typed in (by their ids): what each was filled from, and its text.
+    private readonly Dictionary<string, (string From, ImInputString Buffer)> _textBoxes = [];
+
+    /// A box of text filled from what's given (refilled when that changes, unless it's being typed in): what's typed (trimmed), once
+    /// it's entered or clicked away from after an edit; else null.
+    private string? TextBox(string id, string current, float width, int most = 64)
+    {
+        if (!_textBoxes.TryGetValue(id, out var box) || (box.From != current && box.Buffer.ToString() == box.From))
+            _textBoxes[id] = box = (current, new ImInputString(most, System.Text.Encoding.UTF8.GetBytes(current)));
+        ImGui.SetNextItemWidth(width);
+        ImGui.InputText($"##{id}", box.Buffer, ImGuiInputTextFlags.AutoSelectAll, null, IntPtr.Zero);
+        if (!ImGui.IsItemDeactivatedAfterEdit())
+            return null;
+        var typed = box.Buffer.ToString().Trim();
+        _textBoxes[id] = (typed, new ImInputString(most, System.Text.Encoding.UTF8.GetBytes(typed)));
+        return typed;
     }
 
     /// A run's speed limit set (or taken off) on all of it, as one change.

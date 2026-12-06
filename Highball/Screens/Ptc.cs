@@ -44,9 +44,62 @@ public sealed class Ptc
     /// The next limit lower than the one it's under: what (mph), and how far ahead of the train's front it starts (metres).
     public readonly record struct Target(double Mph, double Distance);
 
+    /// A milepost sign by the way read: how far from the cab (behind it, less than nought), and its number.
+    public readonly record struct Post(double Distance, double Number);
+
     /// The track read from a cab: the way on ahead and behind (as the turnouts are set), where the train is from the cab (its rear and
-    /// front, along the way the cab faces), the limits along it, the one it's under now (none where none's set), and its next target.
-    public sealed record Look(List<Step> Ahead, List<Step> Behind, double Rear, double Front, List<Limit> Limits, double? Current, Target? Next);
+    /// front, along the way the cab faces), the limits along it, the one it's under now (none where none's set), and its next target;
+    /// the milepost signs along it (nearest behind first), and the name of the track under the train's front (none where none's set).
+    public sealed record Look(List<Step> Ahead, List<Step> Behind, double Rear, double Front, List<Limit> Limits, double? Current, Target? Next,
+        List<Post> Posts, string? Track)
+    {
+        /// The milepost at a place (metres from the cab): between two signs, so far between their numbers as it is between them; past
+        /// the last on either side, a mile a mile on from it, counting the way they do. None with fewer than two signs to go by.
+        public double? MilepostAt(double distance)
+        {
+            if (Posts.Count < 2)
+                return null;
+            var k = Posts.FindIndex(p => p.Distance > distance);
+            var (a, b) = k switch
+            {
+                < 0 => (Posts[^2], Posts[^1]),
+                0 => (Posts[0], Posts[1]),
+                _ => (Posts[k - 1], Posts[k]),
+            };
+            var span = b.Distance - a.Distance;
+            if (span <= 1e-6)
+                return null;
+            if (k > 0)
+                return a.Number + (b.Number - a.Number) * (distance - a.Distance) / span;
+            // (Past the end: a mile a mile, the way the numbers run.)
+            var (from, sign) = k < 0 ? (b, Math.Sign(b.Number - a.Number)) : (a, Math.Sign(b.Number - a.Number));
+            return from.Number + sign * (distance - from.Distance) / MileLength;
+        }
+
+        /// The whole miles from one place to another (metres from the cab): where each is, and its number.
+        public IEnumerable<(double Distance, int Number)> WholeMiles(double from, double to)
+        {
+            if (MilepostAt(from) is not { } m0 || MilepostAt(to) is not { } m1)
+                yield break;
+            // (Between each pair of places the numbers are straight, the signs and the ends.)
+            var knots = Posts.Select(p => p.Distance).Where(d => d > from && d < to).Prepend(from).Append(to).ToList();
+            for (var k = 0; k + 1 < knots.Count; k++)
+            {
+                if (MilepostAt(knots[k]) is not { } a || MilepostAt(knots[k + 1]) is not { } b || Math.Abs(b - a) < 1e-9)
+                    continue;
+                var (low, high) = (Math.Min(a, b), Math.Max(a, b));
+                for (var n = (int)Math.Ceiling(low); n <= high; n++)
+                    if (n != high || k + 2 == knots.Count)
+                        yield return (knots[k] + (n - a) / (b - a) * (knots[k + 1] - knots[k]), n);
+            }
+        }
+    }
+
+    /// A mile (metres).
+    private const double MileLength = 1609.344;
+
+    /// How far behind the cab it looks for milepost signs (metres): far enough to find the last one or two.
+    private const double PostsBehind = 2.5 * MileLength;
 
     /// The most legs a walk takes (track that loops back on itself short enough).
     private const int MostLegs = 2000;
@@ -105,7 +158,32 @@ public sealed class Ptc
                 break;
             }
 
-        return new Look(ahead, behind, x0, x1, limits, current, next);
+        // (The milepost signs on the way read, and further behind for the last ones passed.)
+        var posts = new List<Post>();
+        void Gather(List<Step> steps, int way)
+        {
+            foreach (var s in steps)
+                foreach (var post in railway.Mileposts.On(s.Leg.Segment))
+                {
+                    var along = (s.Leg.Forward ? post.T : 1.0 - post.T) * s.Leg.Length;
+                    if (along >= s.From && along <= s.To)
+                        posts.Add(new Post(way * (s.Start + along - s.From), post.Number));
+                }
+        }
+
+        Gather(Walk(railway, leg.Reversed, leg.Length - along, Math.Max(PostsBehind, -x0)), -1);
+        Gather(ahead, 1);
+        posts = [.. posts.DistinctBy(p => Math.Round(p.Distance, 2)).OrderBy(p => p.Distance)];
+
+        string? track = null;
+        foreach (var s in ahead)
+            if (s.Start <= x1 && x1 <= s.End)
+            {
+                track = s.Leg.Segment.Name;
+                break;
+            }
+
+        return new Look(ahead, behind, x0, x1, limits, current, next, posts, track);
     }
 
     /// The track on from a place along a leg, so far (as its turnouts are set, throwing none), as far as it goes.

@@ -63,10 +63,20 @@ public sealed partial class EditorScreen
         _redo.Clear();
     }
 
-    /// Parts laid as segments (TrackNetwork.LayChain), new nodes at the height of track beside them, or the ground (HeightAt).
+    /// Parts laid as segments (TrackNetwork.LayChain), new nodes at the height of track beside them, or the ground (HeightAt). Track
+    /// laid new (osmSpeed) with no speed limit given takes OpenStreetMap's for the railway each segment's over, where it has one; track
+    /// laid again keeps what it had.
     private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null,
-        double? speedLimit = null) =>
-        _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner, speedLimit);
+        double? speedLimit = null, string? name = null, bool osmSpeed = true)
+    {
+        var laid = _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner, speedLimit, name);
+        if (!osmSpeed || speedLimit is not null)
+            return;
+        foreach (var segment in laid)
+            if (OsmRailNear(segment.Part.At(0.5), OsmRailReach)?.Way.Rail is { } tags
+                && (MphOf(tags.MaxSpeed) ?? Lowest(MphOf(tags.Forward), MphOf(tags.Backward))) is { } mph)
+                _world.Track.SetSpeedLimit(segment, mph);
+    }
 
     /// The last step undone (with a line being laid, its last point taken off instead).
     private void Undo()

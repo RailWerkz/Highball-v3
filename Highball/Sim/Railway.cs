@@ -1,4 +1,4 @@
-using Highball.World;
+﻿using Highball.World;
 
 namespace Highball.Sim;
 
@@ -24,6 +24,9 @@ public readonly record struct Leg(TrackSegment Segment, bool Forward)
 public sealed class Railway(TrackNetwork network)
 {
     public TrackNetwork Network { get; } = network;
+
+    /// Where the mileposts are along its track.
+    public Mileposts Mileposts { get; } = new(network);
 
     /// How each turnout's set for trains (by its junction's id): as it's laid (its Set) until a train or a driver throws it.
     private readonly Dictionary<int, int> _set = [];

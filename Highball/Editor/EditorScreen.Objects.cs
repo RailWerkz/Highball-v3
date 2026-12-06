@@ -104,12 +104,26 @@ public sealed partial class EditorScreen
         : OnSignage ? routeObject.Kind == ObjectKind.Sign : routeObject.Kind == ObjectKind.Structure;
 
     /// Signage: the sign packs' signs (SignMeshes.Names), and the one picked; where they go (Roadside: beside the road nearest, in line
-    /// with it, facing the traffic coming on that side; Free: anywhere, facing the camera) and how far past the road's edge (metres:
-    /// 6 ft, as the MUTCD has it); the textures the signs' pictures are drawn with.
-    private enum SignAt { Roadside, Free }
+    /// with it, facing the traffic coming on that side; Trackside: beside the track nearest, kept beside it, facing it or along it as
+    /// the sign does, along it towards the camera; Free: anywhere, facing the camera) and how far past the road's edge (metres: 6 ft, as
+    /// the MUTCD has it) or off the track; the textures the signs' pictures are drawn with.
+    private enum SignAt { Roadside, Trackside, Free }
     private string? _signModel;
     private SignAt _signAt = SignAt.Roadside;
-    private float _signOffset = 1.8f;
+    private float _signOffset = 1.8f, _signTrackOffset = 3.5f;
+
+    /// Mileposts placed by the track: their prefix, the number the next one placed has, and whether it places one every mile on from
+    /// there along the track (away from the camera, counting up: Walk, straight on through junctions), and how many.
+    private string _milepostPrefix = "";
+    private double _milepostNumber;
+    private bool _milepostEvery;
+    private float _milepostCount = 10f;
+
+    /// A mile (metres).
+    private const double Mile = 1609.344;
+
+    /// The signs that'd go down by the track at a click, where they'd be.
+    private readonly List<RouteObject> _signGhosts = [];
     private readonly PreviewTextures _signPictures = new(() => SignMeshes.PreviewImages, "signage.preview");
 
     /// How many models' pictures a row of a window's list holds, and how tall the list is.
@@ -203,20 +217,108 @@ public sealed partial class EditorScreen
         if (_objectsPlace)
         {
             Section("Placement");
-            var half = new float2((width - S(8f)) * 0.5f, 0f);
-            if (Segment("Roadside##signat", _signAt == SignAt.Roadside, half, Accent))
+            var third = new float2((width - S(16f)) / 3f, 0f);
+            if (Segment("Roadside##signat", _signAt == SignAt.Roadside, third, Accent))
                 _signAt = SignAt.Roadside;
             ImGui.SameLine();
-            if (Segment("Free##signat", _signAt == SignAt.Free, half, Accent))
+            if (Segment("Trackside##signat", _signAt == SignAt.Trackside, third, Accent))
+                _signAt = SignAt.Trackside;
+            ImGui.SameLine();
+            if (Segment("Free##signat", _signAt == SignAt.Free, third, Accent))
                 _signAt = SignAt.Free;
             if (_signAt == SignAt.Roadside)
                 Slider("##signoffset", "Past the road's edge", ref _signOffset, 0.3f, 6f, width, "", true, v => Units.Length(v));
+            else if (_signAt == SignAt.Trackside)
+                Slider("##signtrackoffset", "Off the track", ref _signTrackOffset, 1.5f, 15f, width, "", true, v => Units.Length(v));
+            if (_signAt == SignAt.Trackside && _signModel == SignMeshes.Milepost)
+                MilepostRows(width);
             ModelGrid("Sign", "sign", names, ref _signModel, width,
                 (draw, name, min, max) => SignMeshes.PreviewOf(name) is { } preview && DrawPicture(draw, preview, _signPictures, min, max));
         }
 
         ImGui.PopStyleVar(2);
         ImGui.End();
+    }
+
+    /// The Signage window's mileposts: their prefix and the next one's number, and whether one goes every mile on, and how many.
+    private void MilepostRows(float width)
+    {
+        var c = System.Globalization.CultureInfo.InvariantCulture;
+        Section("Mileposts");
+        ImGui.TextColored(TextDim.Float4, "Prefix");
+        if (TextBox("milepostprefix", _milepostPrefix, width, 16) is { } prefix)
+            _milepostPrefix = prefix;
+        ImGui.TextColored(TextDim.Float4, "Number");
+        if (TextBox("milepostnumber", NumberText(_milepostNumber), width, 16) is { } typed
+            && double.TryParse(typed, System.Globalization.NumberStyles.Float, c, out var number))
+            _milepostNumber = Math.Round(number, 1);
+        Toggle("##milepostevery", "Every mile from here", ref _milepostEvery, width);
+        if (_milepostEvery)
+            Slider("##milepostcount", "How many", ref _milepostCount, 2f, 50f, width, "0");
+    }
+
+    /// A milepost's number as it's written on it: whole, or to a tenth.
+    private static string NumberText(double number) => number.ToString(number == Math.Round(number) ? "0" : "0.0", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// Placing a sign by the track: beside the track nearest the pointer (on screen), on the pointer's side, so far off it; a milepost
+    /// with its prefix and number (and, every mile, as many more on along the track, counting up away from the camera), a speed sign
+    /// with the track's speed limit, a track sign with its name. Put down at a click, as one change. A milepost with the pointer on one
+    /// of the FRA's (FraMileposts, as the Signage tool shows them) goes beside the track nearest that instead, with its number.
+    private void SignTracksideInput((double X, double Z) p, (double X, double Y, double Z) ground, TerrainSource source, bool clicked)
+    {
+        if (_signModel is not { } model)
+            return;
+        var (at, number) = (p, _milepostNumber);
+        var reach = S(LinesidePickPixels) * Along(ground) * 2.0 * Math.Tan(_camera.FieldOfView * 0.5f) / (_viewport.Max - _viewport.Min).Y;
+        if (model == SignMeshes.Milepost && FraMilepostUnder(ImGui.GetIO().MousePos, source) is { } fra)
+            (at, number, reach) = ((fra.X, fra.Z), fra.Number, FraSnap);
+        if (_visibleSegments.Where(s => s.Part.DistanceTo(at) < reach).MinBy(s => s.Part.DistanceTo(at)) is not { } segment)
+            return;
+        var t = segment.Part.NearestShare(at);
+        var (foot, segmentWay) = (segment.Part.At(t), segment.Part.DirectionAt(t));
+        var camera = source.ToRoute(_camera.X, _camera.Z);
+        var forward = segmentWay.X * (p.X - camera.X) + segmentWay.Z * (p.Z - camera.Z) >= 0.0;
+        var left = JunctionGeometry.LeftOf(segmentWay);
+        var onLeft = ((p.X - foot.X) * left.X + (p.Z - foot.Z) * left.Z >= 0.0) == forward;
+        var count = model == SignMeshes.Milepost && _milepostEvery ? (int)Math.Round(_milepostCount) : 1;
+        var heading = TrackNetwork.BearingOf(Unit((camera.X - p.X, camera.Z - p.Z)));
+        var walked = 0.0;
+        foreach (var (s, part) in TrackNetwork.Walk(segment, t, forward))
+        {
+            while (_signGhosts.Count < count && _signGhosts.Count * Mile <= walked + part.Length)
+            {
+                var share = (_signGhosts.Count * Mile - walked) / Math.Max(part.Length, 1e-9);
+                var way = part.DirectionAt(share);
+                var (x, z) = Beside(part.At(share), way, onLeft, _signTrackOffset);
+                heading = TrackNetwork.FacingBy(ObjectKind.Sign, model, heading, way, onLeft);
+                var text = model switch
+                {
+                    SignMeshes.Milepost => $"{_milepostPrefix}\n{NumberText(number + _signGhosts.Count)}",
+                    SignMeshes.SpeedSign => s.SpeedLimit?.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) ?? "",
+                    SignMeshes.TrackSign => s.Name ?? "",
+                    _ => "",
+                };
+                _signGhosts.Add(new RouteObject
+                {
+                    Kind = ObjectKind.Sign, Model = model, X = x, Y = HeightAt(source)(x, z), Z = z, Heading = heading, Offset = _signTrackOffset, Text = text,
+                });
+            }
+
+            if (_signGhosts.Count >= count)
+                break;
+            walked += part.Length;
+        }
+
+        if (!clicked || _signGhosts.Count == 0)
+            return;
+        BeginChange();
+        foreach (var ghost in _signGhosts)
+            _selectedObject = _world.Track.PlaceObject(ghost);
+        EndChange();
+        if (_signGhosts.Count > 1)
+            _selectedObject = null;
+        if (model == SignMeshes.Milepost)
+            _milepostNumber = number + _signGhosts.Count;
     }
 
     /// Models to pick from, each a small picture of it (drawn into its box by picture: whether it had one to draw; its name where it
@@ -650,6 +752,7 @@ public sealed partial class EditorScreen
     private void ObjectsInput(bool over)
     {
         _linesideGhost.Clear();
+        _signGhosts.Clear();
         (_structureGhost, _freeLinesideGhost, _buildingGhost) = (null, null, null);
         var objectTool = ObjectTool;
         var placing = objectTool && _world3D && _world.Terrain is not null && _objectsPlace;
@@ -694,6 +797,12 @@ public sealed partial class EditorScreen
         var source = _world.Terrain!.Source;
         var p = source.ToRoute(ground.X, ground.Z);
         var clicked = ImGui.IsMouseClicked(ImGuiMouseButton.Left);
+        if (OnSignage && _signAt == SignAt.Trackside)
+        {
+            SignTracksideInput(p, ground, source, clicked);
+            return;
+        }
+
         // (A sign beside the road nearest, in line with it.)
         if (OnSignage && _signAt == SignAt.Roadside)
         {
@@ -823,7 +932,7 @@ public sealed partial class EditorScreen
             pole ??= _world.Track.PlaceObject(new RouteObject
             {
                 Kind = kind, Model = model, X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z,
-                Heading = TrackNetwork.FacingBy(kind, way, onLeft), Offset = _linesideAt == LinesideAt.Trackside ? _linesideOffset : 0.0,
+                Heading = TrackNetwork.FacingBy(kind, model, 0.0, way, onLeft), Offset = _linesideAt == LinesideAt.Trackside ? _linesideOffset : 0.0,
             });
             if (wired && last is not null && _world.Track.CanWire(last, pole))
                 _world.Track.Wire(last, pole);
@@ -1045,6 +1154,8 @@ public sealed partial class EditorScreen
     /// Every object on screen as it'd be placed (the one selected in the accent), and where new ones would go, faint.
     private void DrawObjects(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
+        if (OnSignage)
+            DrawFraMileposts(draw, source, origin, size);
         var selected = ObjectKept() ? _selectedObject : null;
         foreach (var listed in _visibleObjects.Where(OfTool))
         {
@@ -1064,6 +1175,8 @@ public sealed partial class EditorScreen
 
         if (_structureGhost is { } here)
             Lineside(draw, source, here, false, origin, size, 0.6f);
+        foreach (var sign in _signGhosts)
+            Lineside(draw, source, (sign.X, sign.Z), false, origin, size, 0.6f);
         if (_buildingGhost is { } ghost)
         {
             Footprint(draw, source, ghost.At, ghost.Heading, ghost.Footprint, faint, origin, size);
@@ -1071,6 +1184,68 @@ public sealed partial class EditorScreen
         }
         DrawWiring(draw, source, origin, size);
         DrawObjectGizmo(draw, source, origin, size);
+    }
+
+    /// How far from the camera the FRA's mileposts are shown in the Signage tool (metres), and their colour.
+    private const double FraReach = 3000.0;
+    private static readonly Rgba FraColour = Rgba.Hex(0xF07A1A);
+
+    /// How near the pointer has to be to one of the FRA's mileposts on screen to place a milepost sign at it (pixels), and how far from
+    /// it the track it goes beside may be (metres: its place is where it was surveyed, near the track, not on it).
+    private const float FraPickPixels = 14f;
+    private const double FraSnap = 40.0;
+
+    /// The FRA's mileposts (FraMileposts) in the downloaded tiles near the camera, each with where it is on screen.
+    private IEnumerable<(FraMileposts.Post Post, float2 At)> FraMilepostsShown(TerrainSource source, float2 origin, float2 size)
+    {
+        var camera = source.ToRoute(_camera.X, _camera.Z);
+        var middle = Tiles.Under(camera);
+        var tiles = (int)Math.Ceiling(FraReach / Tiles.Size);
+        for (var dj = -tiles; dj <= tiles; dj++)
+            for (var di = -tiles; di <= tiles; di++)
+            {
+                var tile = new Tile(middle.I + di, middle.J + dj);
+                if (!_downloaded.ContainsKey(tile))
+                    continue;
+                foreach (var post in FraMileposts.In(tile))
+                {
+                    var (dx, dz) = (post.X - camera.X, post.Z - camera.Z);
+                    if (dx * dx + dz * dz <= FraReach * FraReach && Project(Ground(source, (post.X, post.Z)), origin, size) is { } at)
+                        yield return (post, at);
+                }
+            }
+    }
+
+    /// The FRA milepost the pointer's on (the nearest on screen within FraPickPixels), if it's on one.
+    private FraMileposts.Post? FraMilepostUnder(float2 pointer, TerrainSource source)
+    {
+        var pick = S(FraPickPixels);
+        FraMileposts.Post? found = null;
+        var best = pick * pick;
+        foreach (var (post, at) in FraMilepostsShown(source, _viewport.Min, _viewport.Max - _viewport.Min))
+        {
+            var d = at - pointer;
+            if (d.X * d.X + d.Y * d.Y < best)
+                (found, best) = (post, d.X * d.X + d.Y * d.Y);
+        }
+
+        return found;
+    }
+
+    /// The FRA's mileposts in the downloaded tiles near the camera, where each is on the ground: an orange dot, its railroad and number
+    /// by it.
+    private void DrawFraMileposts(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
+    {
+        var shadow = Rgba.Hex(0x101114, 0.75f);
+        foreach (var (post, at) in FraMilepostsShown(source, origin, size))
+        {
+            draw.AddCircleFilled(at, S(6f), shadow);
+            draw.AddCircleFilled(at, S(4.5f), FraColour);
+            var label = post.Railroad.Length > 0 ? $"{post.Railroad} MP {post.Number}" : $"MP {post.Number}";
+            var place = at + new float2(S(9f), -ImGui.GetTextLineHeight() * 0.5f);
+            draw.AddText(place + new float2(S(1f), S(1f)), shadow, label);
+            draw.AddText(place, FraColour, label);
+        }
     }
 
     /// An object's foot: a dot in a ring on the ground (RingDot: blue, white picked; its model's drawn in the world), to pick it by.
@@ -1099,6 +1274,47 @@ public sealed partial class EditorScreen
             draw.AddLine(face, tick, color, S(2f));
     }
 
+    /// A railway sign's text in the Inspector: a box for each of its lines (a milepost's prefix and number), each set as typed as one
+    /// change; and by the track, a button setting it from the track's speed limit (a speed sign) or name (a track sign).
+    private void SignTextRows(RouteObject sign, int count, float width)
+    {
+        Heading("Text");
+        var lines = sign.Text.Split('\n');
+        for (var k = 0; k < count; k++)
+        {
+            if (count > 1)
+                ImGui.TextColored(TextDim.Float4, sign.Model == SignMeshes.Milepost ? k == 0 ? "Prefix" : "Number" : $"Line {k + 1}");
+            if (TextBox($"sign{sign.Id}.{k}", k < lines.Length ? lines[k] : "", width) is { } typed)
+            {
+                var all = Enumerable.Range(0, count).Select(i => i == k ? typed : i < lines.Length ? lines[i] : "").ToArray();
+                SetSignText(sign, string.Join('\n', all).TrimEnd('\n'));
+                return;
+            }
+        }
+
+        var segment = _world.Track.TrackBeside(sign)?.Segment;
+        var fromTrack = sign.Model switch
+        {
+            SignMeshes.SpeedSign => segment?.SpeedLimit?.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture),
+            SignMeshes.TrackSign => segment?.Name,
+            _ => null,
+        };
+        if (fromTrack is { } text && text != sign.Text && ImGui.Button($"Use the track's ({text})##signfromtrack", new float2(width, 0f)))
+            SetSignText(sign, text);
+    }
+
+    /// A sign's text set, as one change (the sign selected still).
+    private void SetSignText(RouteObject sign, string text)
+    {
+        if (text == sign.Text)
+            return;
+        var changed = sign with { Text = text };
+        BeginChange();
+        _world.Track.Replace(sign, changed);
+        EndChange();
+        _selectedObject = changed;
+    }
+
     /// The object selected, in the Inspector: its model and kind; its placement (and, trackside, how far off the track) and rotation;
     /// where it is.
     private void InspectObject(RouteObject routeObject, float width)
@@ -1116,6 +1332,8 @@ public sealed partial class EditorScreen
             rows.Add(("Off the track", Units.Length(routeObject.Offset)));
         rows.Add(("Rotation", string.Create(c, $"{routeObject.Heading:0.0}°")));
         Rows("##object", [.. rows], width);
+        if (routeObject.Kind == ObjectKind.Sign && SignMeshes.LinesOf(routeObject.Model) is var count and > 0)
+            SignTextRows(routeObject, count, width);
         if (routeObject.Kind == ObjectKind.SignalBridge)
         {
             // (Its catwalk to its other side.)

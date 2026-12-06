@@ -151,7 +151,7 @@ public sealed partial class EditorScreen
                 var (x, z) = _gizmoHandle == GizmoHandle.North ? (start.X, start.Z - along) : (start.X + along, start.Z);
                 // (A sign on the ground as it's drawn; the rest at the height they're laid at.)
                 var (wx, wz) = source.FromRoute((x, z));
-                return start with { X = x, Z = z, Y = start.Kind == ObjectKind.Sign ? source.HeightAt(wx, wz) : HeightAt(source)(x, z), Tile = Tiles.Under((x, z)) };
+                return start with { X = x, Z = z, Y = start.Kind == ObjectKind.Sign && !start.ByTrack ? source.HeightAt(wx, wz) : HeightAt(source)(x, z), Tile = Tiles.Under((x, z)) };
             }
             case GizmoHandle.Track:
             {

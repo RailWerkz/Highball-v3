@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.460",
+        "build": "v3.1.461",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -443,6 +443,15 @@
                 "author": "Wizxrd",
                 "changes": [
                     "Speed limits and PTC enforcement; aerial photos for 1 m tiles"
+                ]
+            },
+            {
+                "build": "v3.1.461",
+                "patch": "461",
+                "date": "2026-12-05",
+                "author": "Wizxrd",
+                "changes": [
+                    "Railway signs with text, mileposts, track names; FRA milepost markers"
                 ]
             }
         ]

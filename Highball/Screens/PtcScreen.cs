@@ -15,7 +15,9 @@ namespace Highball.Screens;
 ///   the next target (that lower limit: how far ahead), and the message band telling of it; PTC's warning (braking in so many
 ///   seconds) or its penalty, where it's the PTC on the engine this player drives;
 ///   the softkeys along the bottom.
-/// Mileposts, signals and authority aren't drawn: there's nothing for them yet.
+///   the mileposts along the profile's foot (each whole mile, from the milepost signs by the track: Ptc.Look.WholeMiles), and the
+///   milepost the train's front is at and the track it's on (MILEPOST 349.6 on MAIN: the words the screen's own).
+/// Signals, authority and the stopping and warning distances aren't drawn: there's nothing for them yet.
 public static class PtcScreen
 {
     /// How often it's drawn afresh (seconds).
@@ -41,6 +43,9 @@ public static class PtcScreen
 
     /// Where the strip's parts are (pixels down): the profile's foot, its lowest and highest point's places, and the line.
     private const float ProfileFoot = 304.5f, ProfileLow = 272f, ProfileHigh = 172f, Line = 383f;
+
+    /// Where each whole mile's tick under the profile ends, and its number's baseline (pixels down).
+    private const float MileTick = 314.75f, MileBase = 330.25f;
 
     /// The least height the profile spans top to bottom (metres): flat track drawn flat.
     private const double LeastRise = 20.0;
@@ -83,6 +88,20 @@ public static class PtcScreen
 
         foreach (var step in ahead)
             Turnout(d, railway, step);
+
+        // (The whole miles under the profile, and where the train's front is.)
+        var c0 = System.Globalization.CultureInfo.InvariantCulture;
+        foreach (var (at, number) in look.WholeMiles(-Behind, Ahead))
+        {
+            var x = X(at);
+            d.AddLine(P(x, ProfileFoot), P(x, MileTick), Rgba.White, 1f * K);
+            Text(d, font, 23f, x, MileBase, Rgba.White, number.ToString(c0), Align.Center);
+        }
+
+        if (look.MilepostAt(look.Front) is { } milepost)
+            Text(d, font, 22f, 274.75f, 586.25f, Rgba.White, milepost.ToString("0.0", c0));
+        if (look.Track is { } track)
+            Text(d, font, 22f, 392.5f, 586.25f, Rgba.White, track.ToUpperInvariant());
 
         // (The next target, and the message band telling of it.)
         var c = System.Globalization.CultureInfo.InvariantCulture;

@@ -75,6 +75,10 @@ public sealed record RouteObject
     /// route's metres, x then z), found on the track again however it's re-laid; none, each where it'd stand of itself.
     public double[] Circuits { get; init; } = [];
 
+    /// A railway sign's text (SignMeshes: its lines, one under the next, as its model lays them): a milepost's prefix over its number, a
+    /// station's or a track's name, a speed. None, none shown.
+    public string Text { get; init; } = "";
+
     public bool ByTrack => Offset > 0.0;
 }
 
@@ -84,6 +88,8 @@ public sealed record RouteObject
 ///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Offset="5.00" Wires="2" />
 ///     <Object Id="2" Kind="Structure" Model="jr_town_house_17" Position="…" Heading="180.0" />   (a building: BuildingMeshes', by name)
 ///     <Object Id="5" Kind="Sign" Model="Stop Sign" Position="…" Heading="90.0" />   (a road sign: SignMeshes' pack, by name)
+///     <Object Id="7" Kind="Sign" Model="Milepost" Position="…" Heading="74.0" Offset="3.50" Text="QA&#xA;349" />   (a railway sign by the
+///                                                                             track: its text, a line to each line of it)
 ///     <Object Id="6" Kind="Bridge" Model="bridge" Position="…" Heading="0.0" End="1834600.000 512400.000" Piers="0.3300 0.6700" />
 ///                                                                             (a bridge's ends and piers, set by hand)
 ///     <Object Id="3" Kind="SignalBridge" Model="bridge" Position="…" Heading="74.0" Span="18.40" />
@@ -228,12 +234,20 @@ public sealed partial class TrackNetwork
                             yield return (o, to);
     }
 
-    /// The way a light or pole by a track faces, standing to one side of it, the track going a way there: a pole along the track (its
-    /// wires running with it), a light towards it (its arm reaching over).
-    public static double FacingBy(ObjectKind kind, (double X, double Z) way, bool left)
+    /// The way a light, pole or sign by a track faces, standing to one side of it, the track going a way there: a pole along the track
+    /// (its wires running with it), a light towards it (its arm reaching over); a sign towards it or along it, as its model says
+    /// (SignMeshes.FacesTrack), along it the way of the two nearer the way it faces now (heading).
+    public static double FacingBy(ObjectKind kind, string model, double heading, (double X, double Z) way, bool left)
     {
         if (kind == ObjectKind.Pole)
             return BearingOf(way);
+        if (kind == ObjectKind.Sign && !SignMeshes.FacesTrack(model))
+        {
+            var bearing = BearingOf(way);
+            var off = Math.Abs(((heading - bearing) % 360.0 + 540.0) % 360.0 - 180.0);
+            return off <= 90.0 ? bearing : (bearing + 180.0) % 360.0;
+        }
+
         var (x, z) = JunctionGeometry.LeftOf(way);
         return left ? BearingOf((-x, -z)) : BearingOf((x, z));
     }
@@ -268,7 +282,7 @@ public sealed partial class TrackNetwork
         var side = JunctionGeometry.LeftOf(way);
         var k = onLeft ? routeObject.Offset : -routeObject.Offset;
         var (x, z) = (place.At.X + side.X * k, place.At.Z + side.Z * k);
-        return routeObject with { X = x, Z = z, Heading = FacingBy(routeObject.Kind, way, onLeft), Tile = Tiles.Under((x, z)) };
+        return routeObject with { X = x, Z = z, Heading = FacingBy(routeObject.Kind, routeObject.Model, routeObject.Heading, way, onLeft), Tile = Tiles.Under((x, z)) };
     }
 
     /// Before a change is saved: every light or pole by track it took away put back beside the track there now (the nearest within
@@ -305,7 +319,7 @@ public sealed partial class TrackNetwork
             var onLeft = (at.X - foot.X) * left.X + (at.Z - foot.Z) * left.Z >= 0.0;
             var k = onLeft ? routeObject.Offset : -routeObject.Offset;
             var (x, z) = (foot.X + left.X * k, foot.Z + left.Z * k);
-            var heading = FacingBy(routeObject.Kind, way, onLeft);
+            var heading = FacingBy(routeObject.Kind, routeObject.Model, routeObject.Heading, way, onLeft);
             if (Math.Abs(x - routeObject.X) + Math.Abs(z - routeObject.Z) > 0.01 || Math.Abs(heading - routeObject.Heading) > 0.05)
                 Replace(routeObject, routeObject with { X = x, Z = z, Heading = heading, Tile = Tiles.Under((x, z)) });
         }
@@ -353,6 +367,7 @@ public sealed partial class TrackNetwork
                 ArmFlashers = cantilever.Arm,
                 Swap = (bool?)e.Attribute("Swap") ?? false,
                 Moves = ((string?)e.Attribute("Moves") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray(),
+                Text = (string?)e.Attribute("Text") ?? "",
                 Circuits = [.. ((string?)e.Attribute("Circuits") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select((v, k) => k % 2 == 1 ? -double.Parse(v, c) : double.Parse(v, c))],
             });
         }
@@ -409,6 +424,8 @@ public sealed partial class TrackNetwork
                     text.Append(c, $" Leg=\"{o.Leg}\"");
                 if (o.Wires.Length > 0)
                     text.Append(c, $" Wires=\"{string.Join(' ', o.Wires)}\"");
+                if (o.Text.Length > 0)
+                    text.Append($" Text=\"{System.Security.SecurityElement.Escape(o.Text).Replace("\n", "&#xA;")}\"");
                 if (o.Kind == ObjectKind.Bridge)
                 {
                     text.Append(c, $" End=\"{o.EndX:0.000} {-o.EndZ:0.000}\"");
