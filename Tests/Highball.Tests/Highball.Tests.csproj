@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <!-- The game's isolated tests: never part of the solution or the game's build. Built against the game as it's already built
+         (Highball/bin/Agent), into that folder beside it, and run with the game's own runtime files (run.ps1), so it finds the game's
+         Content and libraries as Highball.exe does. Deleting Tests/ (and Highball.Tests.* in bin/Agent) leaves the game as it was. -->
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <AssemblyName>Highball.Tests</AssemblyName>
+        <RootNamespace>Highball.Tests</RootNamespace>
+        <Game>$(MSBuildThisFileDirectory)../../Highball/bin/Agent/</Game>
+        <OutputPath>$(Game)</OutputPath>
+        <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+        <UseAppHost>false</UseAppHost>
+        <GenerateDependencyFile>false</GenerateDependencyFile>
+        <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
+    </PropertyGroup>
+    <ItemGroup>
+        <Reference Include="$(Game)Highball.dll" Private="false" />
+        <Reference Include="$(Game)RailWerkz.*.dll" Private="false" />
+        <Reference Include="$(Game)Brutal.*.dll" Private="false" />
+    </ItemGroup>
+</Project>

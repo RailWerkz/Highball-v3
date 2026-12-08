@@ -1,5 +1,6 @@
 #version 450
 #include "atmosphere.glsl"
+#include "shadows.glsl"
 
 // The clouds laid over the world (Clouds.cs), after it's drawn: their settled picture, scaled up to the screen, where they start nearer
 // than the world's surface (a mountain or a tree in front of them hides them).
@@ -34,6 +35,16 @@ void main()
     if (c.a > 0.999 || surface < start)
         discard;
 
-    // (Hazed already as they were marched, with distance.)
+    // (Hazed already as they were marched, with distance. The light in the air nearer than them (Atmospherics: a headlight's beam in
+    // the mist, sun shafts) was laid on the world under them, which they'd cover as much as they cover it: it's in front of them, so
+    // they're dimmed by the air and its light's put back over them, as applyAir would have had it.)
+    if (shadow.air.w > 0.5)
+    {
+        float along = min(start, 1e6) * dot(dir, shadow.forward.xyz);
+        float t = log(max(along, shadow.air.x) / shadow.air.x) / log(shadow.air.y / shadow.air.x);
+        vec4 air = textureLod(airVolume, vec3(uv, clamp(t - 0.5 / shadow.air.z, 0.0, 1.0)), 0.0);
+        c.rgb = c.rgb * air.a + air.rgb * (1.0 - c.a);
+    }
+
     outColor = c;
 }

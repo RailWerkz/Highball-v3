@@ -246,7 +246,7 @@ public sealed partial class TrackNetwork
     public JunctionPlan? PlanTurnout(TrackSegment segment, (double X, double Z) near, (double X, double Z) way, int number, Hand hand, Hand stand,
         double spacing)
     {
-        if (segment.Part.Curve || IsLeg(segment))
+        if (!segment.Part.IsStraight || IsLeg(segment))
             return null;
         var at = segment.Part.At(segment.Part.ShareOf(near));
         if (!Fits(segment, at))
@@ -312,7 +312,7 @@ public sealed partial class TrackNetwork
     /// and close enough), are too close for its number, or it doesn't fit on them. Its stands outside its tracks, unless given.
     public JunctionPlan? PlanCrossover(TrackSegment first, TrackSegment second, (double X, double Z) near, (double X, double Z) way, int number, Hand? given)
     {
-        if (first == second || first.Part.Curve || second.Part.Curve || IsLeg(first) || IsLeg(second))
+        if (first == second || !first.Part.IsStraight || !second.Part.IsStraight || IsLeg(first) || IsLeg(second))
             return null;
         var d = WayAlong(first.Part, way);
         var e = WayAlong(second.Part, d);
@@ -349,7 +349,7 @@ public sealed partial class TrackNetwork
     public ConnectionPlan? PlanConnection(TrackSegment first, (double X, double Z) nearFirst, TrackSegment second, (double X, double Z) nearSecond,
         bool standOpposite, bool controlled)
     {
-        if (first == second || first.Part.Curve || second.Part.Curve || IsLeg(first) || IsLeg(second))
+        if (first == second || !first.Part.IsStraight || !second.Part.IsStraight || IsLeg(first) || IsLeg(second))
             return null;
         static (double X, double Z) Unit((double X, double Z) from, (double X, double Z) to)
         {
@@ -386,7 +386,7 @@ public sealed partial class TrackNetwork
         // (Its points on the straights through where they fall, in line with the ones given.)
         TrackSegment? On((double X, double Z) at, (double X, double Z) way)
         {
-            if (SegmentThrough(at) is not { Part.Curve: false } s || IsLeg(s) || !Fits(s, at))
+            if (SegmentThrough(at) is not { Part.IsStraight: true } s || IsLeg(s) || !Fits(s, at))
                 return null;
             var u = Unit(s.Part.From, s.Part.To);
             return Math.Abs(u.X * way.Z - u.Z * way.X) < 0.002 ? s : null;
@@ -425,7 +425,7 @@ public sealed partial class TrackNetwork
     /// where the yard track doesn't head away from the lead, or where no number fits anywhere within reach.
     public ToTrackPlan? PlanToTrack(TrackSegment lead, (double X, double Z) near, TrackNode end, bool standOpposite, bool controlled)
     {
-        if (lead.Part.Curve || IsLeg(lead) || !_nodes.ContainsKey(end.Id) || !IsFreeEnd(end) || _atPoints.ContainsKey(end.Id) || end.Segments[0] == lead)
+        if (!lead.Part.IsStraight || IsLeg(lead) || !_nodes.ContainsKey(end.Id) || !IsFreeEnd(end) || _atPoints.ContainsKey(end.Id) || end.Segments[0] == lead)
             return null;
         var clicked = lead.Part.At(lead.Part.ShareOf(near));
         var (dx, dz) = (lead.Part.To.X - lead.Part.From.X, lead.Part.To.Z - lead.Part.From.Z);
@@ -729,7 +729,7 @@ public sealed partial class TrackNetwork
                     continue;
                 foreach (var segment in segments)
                 {
-                    if (segment.Part.Curve || IsLeg(segment) || segment.Part.ShareOf(at) is <= 0.0 or >= 1.0)
+                    if (!segment.Part.IsStraight || IsLeg(segment) || segment.Part.ShareOf(at) is <= 0.0 or >= 1.0)
                         continue;
                     var off = OffLine(segment.Part, at);
                     if (off < nearest)
@@ -756,7 +756,7 @@ public sealed partial class TrackNetwork
             var half = new TrackSegment
             {
                 Id = _nextSegmentId++, From = from, To = to, Part = part, TrackType = segment.TrackType, Tile = Tiles.Under(part.At(0.5)),
-                SpeedLimit = segment.SpeedLimit, Name = segment.Name,
+                SpeedLimit = segment.SpeedLimit, Name = segment.Name, RuleSet = segment.RuleSet,
             };
             AddSegment(half);
             return half;
@@ -788,7 +788,7 @@ public sealed partial class TrackNetwork
             return;
         var (a, b) = (node.Segments[0], node.Segments[1]);
         var (from, to) = (Other(a, node), Other(b, node));
-        if (a.TrackType != b.TrackType || a.SpeedLimit != b.SpeedLimit || a.Name != b.Name || from == to)
+        if (a.TrackType != b.TrackType || a.SpeedLimit != b.SpeedLimit || a.Name != b.Name || a.RuleSet != b.RuleSet || from == to)
             return;
         var dependents = (_dependents.GetValueOrDefault(a.Id) ?? []).Concat(_dependents.GetValueOrDefault(b.Id) ?? []).Distinct().ToList();
         if (dependents.Any(j => j.Legs.Contains(a.Id) != j.Legs.Contains(b.Id)))
@@ -799,7 +799,7 @@ public sealed partial class TrackNetwork
 
         TakeUp([a, b]);
         RemoveNode(node);
-        var laid = LayChain(heightAt, merged, from, to, a.TrackType, speedLimit: a.SpeedLimit, name: a.Name);
+        var laid = LayChain(heightAt, merged, from, to, a.TrackType, speedLimit: a.SpeedLimit, name: a.Name, ruleSet: a.RuleSet);
         foreach (var junction in dependents)
         {
             // (Legs in the order laid from its points: the pieces in the order they were.)

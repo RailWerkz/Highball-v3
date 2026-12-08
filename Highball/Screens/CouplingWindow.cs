@@ -28,6 +28,9 @@ public sealed class CouplingWindow
     /// Why the last thing asked of it couldn't be done (the host's word), till another coupling's shown.
     public string? Notice { get; set; }
 
+    /// Whether the shown coupling's knuckle was broken last frame.
+    private bool _knuckleWasBroken;
+
     /// Drawn for a coupling of a train (none: slid out), whether the player may work it, what's done with a command, what's done when
     /// it's closed, and the room down the screen it's kept within (top and bottom).
     public void Draw(float2 size, Train? train, int coupling, bool worked, Action<Command> send, Action close, float top, float bottom)
@@ -41,6 +44,13 @@ public sealed class CouplingWindow
         if (!_slide.Seen || _shown is not var (shownTrain, shownCoupling) || shownCoupling >= shownTrain.Cars.Count)
             return;
         (train, coupling) = (shownTrain, shownCoupling);
+
+        // (A refusal's stale once the knuckle it was about is mended: fitted while the card's up.)
+        var knuckleBroken = coupling < 0 ? train.Cars[0].KnuckleBroken(false)
+            : coupling >= train.Cars.Count - 1 ? train.Cars[^1].KnuckleBroken(true) : train.KnuckleBrokenAt(coupling);
+        if (_knuckleWasBroken && !knuckleBroken)
+            Notice = null;
+        _knuckleWasBroken = knuckleBroken;
 
         var (margin, width) = (S(16f), Inner + S(24f));
         var (above, below) = (MathF.Max(top, 0f) + margin, MathF.Min(bottom, size.Y) - margin);
@@ -105,6 +115,13 @@ public sealed class CouplingWindow
         Reading("BP", string.Create(CultureInfo.InvariantCulture, $"{vehicle.BrakePipe:0} PSI"), Inner);
         var open = vehicle.CockAt(rear) != AngleCock.Closed;
         Reading("AIR", open ? "OPEN: VENTING" : "CLOSED", Inner, open ? Stop : Clear);
+
+        // (Its knuckle: one broken where the train parted stays broken at the end it's left on.)
+        var broken = vehicle.KnuckleBroken(rear);
+        Section("KNUCKLE");
+        Reading("KNUCKLE", broken ? "BROKEN" : "GOOD", Inner, broken ? Stop : Clear);
+        if (broken && ImGui.Button("FIT A NEW KNUCKLE", new float2(Inner, 0f)))
+            send(new KnuckleCommand(train.Id, rear ? train.Cars.Count - 1 : -1));
     }
 
     /// A coupling between two cars: its knuckles, its hose and cocks, and the steps to uncouple it.
@@ -137,6 +154,12 @@ public sealed class CouplingWindow
         }
         else
             Reading("APART", Units.Length(apart).ToUpperInvariant(), Inner);
+        if (train.KnuckleBrokenAt(k))
+        {
+            Reading("KNUCKLE", "BROKEN", Inner, Stop);
+            if (ImGui.Button("FIT A NEW KNUCKLE", new float2(Inner, 0f)))
+                send(new KnuckleCommand(train.Id, k));
+        }
 
         Section(hose ? "AIR HOSE  JOINED" : "AIR HOSE  PARTED");
         var far = !hose && Math.Abs(train.Extension[k]) > Simulation.HoseJoins;

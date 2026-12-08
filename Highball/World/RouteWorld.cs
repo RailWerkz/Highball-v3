@@ -56,6 +56,11 @@ public sealed partial class RouteWorld : IDisposable
 
     private int LaidSet(int junction) => Track.Junctions.TryGetValue(junction, out var j) ? j.Set : 0;
 
+    /// What each signal shows (the interlocking's: Sim.Interlocking.Show), and a count that changes whenever any of them might show
+    /// something else; none, every signal at stop.
+    public Func<TrackSignal, SignalShow>? ShowOf { get; set; }
+    public Func<int>? ShowsVersion { get; set; }
+
     /// The world made ready to draw (or, not drawn, only to run trains on): its renderer made and its ground opened (the tiles known from
     /// the index; nothing's read until the camera's near it), or, open already, told of the tiles downloaded since.
     public void Open(bool drawn = true)

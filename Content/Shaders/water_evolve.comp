@@ -1,0 +1,52 @@
+#version 450
+#include "water_waves.glsl"
+
+// The spectra evolved to now (KSA's EvolveSpectrum.comp): each wave turned on by the dispersion relation; from it the heights'
+// spectrum, the sideways displacements' (choppy waves, Tessendorf's eq. 44) and their derivatives', packed two real signals to a
+// complex number for the inverse FFTs; stored corner-centred (the zero frequency at 0, 0), as the FFT wants.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+const float Choppiness = 1.0;
+
+// How far round its cycle a wave's turned by now (radians): the time's parts each multiplied, only their fractions kept, so it holds
+// true however long the game's run.
+float dispersion(vec2 k)
+{
+    float cycles = omegaOf(length(k), wp.gravity, wp.depth) / (2.0 * WavePi);
+    return fract(dot(fract(wp.time * cycles), vec4(1.0))) * 2.0 * WavePi;
+}
+
+void main()
+{
+    ivec2 coords = ivec2(gl_GlobalInvocationID.xy);
+    int cascade = int(gl_GlobalInvocationID.z);
+    int n = wp.size;
+    if (coords.x >= n || coords.y >= n)
+        return;
+    vec2 k = waveVector(coords, n, wp.cascades[cascade]);
+
+    vec2 spectrum = imageLoad(spectra[cascade], coords).rg;
+    vec2 conjugate = imageLoad(spectra[cascade], (ivec2(n) - coords) % n).rg;
+    conjugate.y = -conjugate.y;
+
+    float turned = dispersion(k);
+    vec2 e = vec2(cos(turned), sin(turned));
+    vec2 height = complexMul(spectrum, e) + complexMul(conjugate, vec2(e.x, -e.y));
+
+    vec2 dx = vec2(0.0), dy = vec2(0.0);
+    float kl = length(k);
+    if (kl > 0.0)
+    {
+        dx = Choppiness * timesI(k.x / kl * height);
+        dy = Choppiness * timesI(k.y / kl * height);
+    }
+
+    // (Derivatives are multiplication by i k.)
+    vec2 heightDx = timesI(k.x * height), heightDy = timesI(k.y * height);
+    vec2 dxDx = timesI(k.x * dx), dyDy = timesI(k.y * dy), dyDx = timesI(k.x * dy);
+
+    ivec2 stored = (coords + ivec2(n / 2)) % n;
+    imageStore(displacements[cascade], stored, vec4(pack(dx, dy), pack(height, dyDx)));
+    imageStore(derivatives[cascade], stored, vec4(pack(heightDx, heightDy), pack(dxDx, dyDy)));
+}

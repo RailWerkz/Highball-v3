@@ -14,6 +14,10 @@ public sealed class Camera
     public float Yaw;
     public float Pitch;
 
+    /// Radians the view's tipped round its line of sight (plus: the right side down, as a head leaning right): the cab's sway; 0 for
+    /// every other camera.
+    public float Roll;
+
     /// How far the lens is zoomed in: 1 is the setting's field of view, 2 shows things twice the size.
     public float Zoom = 1f;
 
@@ -39,7 +43,13 @@ public sealed class Camera
         get
         {
             var (sy, cy) = MathF.SinCos(Yaw);
-            return new float3(cy, 0f, sy);
+            var level = new float3(cy, 0f, sy);
+            if (Roll == 0f)
+                return level;
+            // (Turned round the line of sight: the level right and the level up mixed.)
+            var up = MathEx.Cross(level, Forward);
+            var (sr, cr) = MathF.SinCos(Roll);
+            return level * cr - up * sr;
         }
     }
 
@@ -47,7 +57,7 @@ public sealed class Camera
 
     /// View and projection with the camera at the origin.
     public float4x4 ViewProjection(float aspect) =>
-        MathEx.LookTo(default, Forward, new float3(0f, 1f, 0f)) * MathEx.Perspective(FieldOfView, aspect, Near);
+        MathEx.LookTo(default, Forward, Roll == 0f ? new float3(0f, 1f, 0f) : Up) * MathEx.Perspective(FieldOfView, aspect, Near);
 
     /// The same, as the world's drawn this frame. Whatever has to line up from frame to frame uses ViewProjection instead.
     public float4x4 JitteredViewProjection(float aspect)

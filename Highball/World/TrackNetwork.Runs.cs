@@ -141,7 +141,7 @@ public sealed partial class TrackNetwork
                 atEnd = (-x, -z);
             }
 
-            runs.Add(new TrackRun(segments, at, parts[0].StartDirection() ?? (1.0, 0.0), atEnd, parts.All(p => !p.Curve)));
+            runs.Add(new TrackRun(segments, at, parts[0].StartDirection() ?? (1.0, 0.0), atEnd, parts.All(p => p.IsStraight)));
         }
 
         return runs;

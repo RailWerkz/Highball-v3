@@ -64,7 +64,7 @@ public sealed unsafe class TerrainCover : IDisposable
                 return _setLayout;
             var bindings = stackalloc VkDescriptorSetLayoutBinding[3];
             for (var i = 0; i < 3; i++)
-                bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.StorageBuffer, DescriptorCount = 1, StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit };
+                bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.StorageBuffer, DescriptorCount = 1, StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit | VkShaderStageFlags.ComputeBit };
             var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 3, Bindings = bindings };
             _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
             return _setLayout;
@@ -290,6 +290,10 @@ public sealed unsafe class TerrainCover : IDisposable
 
     public void Bind(CommandBuffer cmd, VkPipelineLayout layout) =>
         cmd.BindDescriptorSets(VkPipelineBindPoint.Graphics, layout, 3, [Set], []);
+
+    /// Bound for a compute pass (at set 3, as cover.glsl has it): the snow field's (SnowField), which keeps snow off water.
+    public void BindCompute(CommandBuffer cmd, VkPipelineLayout layout) =>
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, layout, 3, [Set], []);
 
     public void Dispose()
     {

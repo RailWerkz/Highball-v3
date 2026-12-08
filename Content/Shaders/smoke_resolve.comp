@@ -37,15 +37,19 @@ layout(set = 0, binding = 7, r32f) uniform writeonly image2D outDistance;
 layout(set = 0, binding = 8, r32f) uniform writeonly image2D outAlong;
 layout(set = 0, binding = 9, rgba16f) uniform writeonly image2D outBend;
 
-// How much of a marched pixel is this frame's: one marched every frame, or one in a block of four.
+// How much of a marched pixel is this frame's: one marched every frame, one in a block of four, or one in sixteen (inside a cloud):
+// more, as it's marched less often, so it keeps up.
 const float FreshEvery = 0.15;
 const float FreshBlock = 0.25;
+const float FreshSixteen = 0.4;
 
 // Which pixel of its n x n block a frame marches (as smoke_march.comp's).
 ivec2 MarchedIn(ivec2 block, int n)
 {
     int k = int(u.frame.x) % (n * n);
-    int at = n == 2 ? (k == 0 ? 0 : k == 1 ? 3 : k == 2 ? 1 : 2) : 0;
+    // (4 x 4: in the order of a Bayer matrix, so each frame's pixels lie spread over the block's, not along a row.)
+    const int order4[16] = int[16](0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12);
+    int at = n == 2 ? (k == 0 ? 0 : k == 1 ? 3 : k == 2 ? 1 : 2) : n == 4 ? order4[k] : 0;
     return block * n + ivec2(at % n, at / n);
 }
 
@@ -91,7 +95,7 @@ void main()
     if (onScreen)
     {
         vec4 past = clamp(textureLod(historyColor, then, 0.0), low, high);
-        colour = pixel == marched ? mix(past, fresh, n == 1 ? FreshEvery : FreshBlock) : past;
+        colour = pixel == marched ? mix(past, fresh, n == 1 ? FreshEvery : n == 2 ? FreshBlock : FreshSixteen) : past;
         if (start >= 1e4)
             start = textureLod(historyDistance, then, 0.0).r;
     }

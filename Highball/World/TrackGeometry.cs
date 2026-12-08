@@ -1,27 +1,95 @@
 ﻿namespace Highball.World;
 
-/// A segment's shape: a straight from From to To, or a curve round Centre at Radius from angle Start turning Sweep (radians, the
-/// angle of x east, z south from the centre; signed the way it turns), Degrees of curvature. The route's metres: x east, z south
-/// (minus north), from the projection's origin.
+/// A segment's shape: a straight from From to To, a curve round Centre at Radius from angle Start turning Sweep (radians, the
+/// angle of x east, z south from the centre; signed the way it turns), Degrees of curvature, or a spiral (Spiral: a clothoid, an
+/// easement between a straight and a curve, its curvature changing evenly along it from K0 to K1 over SpiralLength, leaving From
+/// at Heading). The route's metres: x east, z south (minus north), from the projection's origin.
 public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X, double Z) To, (double X, double Z) Centre, double Radius,
     double Start, double Sweep, int Degrees)
 {
     public static TrackPart Straight((double X, double Z) from, (double X, double Z) to) => new(false, from, to, default, 0.0, 0.0, 0.0, 0);
 
+    /// A spiral's way at its start (radians: the angle of x east, z south, so plus turns from east towards south), its curvature at
+    /// each end (1 / metres; plus turning right, towards plus angles), and its length (none on anything but a spiral).
+    public double Heading { get; private init; }
+    public double K0 { get; private init; }
+    public double K1 { get; private init; }
+    public double SpiralLength { get; private init; }
+
+    /// Where its own shape (from its heading and curvatures alone) ends, from From: what At adds to it is put right along it, so it
+    /// ends exactly at To wherever its nodes were rounded to.
+    private (double X, double Z) RawEnd { get; init; }
+
+    public bool Spiral => SpiralLength > 0.0;
+
+    /// Whether it bends at all (a curve or a spiral), and whether it's a straight.
+    public bool Bends => Curve || Spiral;
+    public bool IsStraight => !Curve && !Spiral;
+
+    /// The spiral leaving a place at a heading, its curvature going from k0 to k1 over a length.
+    public static TrackPart Clothoid((double X, double Z) from, double heading, double k0, double k1, double length)
+    {
+        var raw = Integrate(heading, k0, k1, length, length);
+        return new TrackPart(false, from, (from.X + raw.X, from.Z + raw.Z), default, 0.0, 0.0, 0.0, 0)
+        {
+            Heading = heading, K0 = k0, K1 = k1, SpiralLength = length, RawEnd = raw,
+        };
+    }
+
+    /// A spiral's way a distance s along it (radians).
+    private double Theta(double s) => Theta(Heading, K0, K1, SpiralLength, s);
+
+    /// The way a distance s along a spiral of a heading and curvatures (its length l) takes (radians): its curvature's even, so its way's
+    /// a quadratic.
+    private static double Theta(double heading, double k0, double k1, double l, double s) => heading + k0 * s + (k1 - k0) * s * s / (2.0 * l);
+
+    /// How far along a spiral of a heading and curvatures its way takes it in a distance s (its length l): its curvature's even, so its
+    /// way's a quadratic, integrated by Gauss-Legendre over pieces of 10 m or less (to well under a millimetre).
+    internal static (double X, double Z) Integrate(double heading, double k0, double k1, double l, double s)
+    {
+        ReadOnlySpan<double> nodes = [-0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831, 0.9061798459386640];
+        ReadOnlySpan<double> weights = [0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891];
+        var n = Math.Max(1, (int)Math.Ceiling(Math.Abs(s) / 10.0));
+        var h = s / n;
+        var (x, z) = (0.0, 0.0);
+        for (var i = 0; i < n; i++)
+            for (var j = 0; j < 5; j++)
+            {
+                var u = h * (i + 0.5 + 0.5 * nodes[j]);
+                var theta = Theta(heading, k0, k1, l, u);
+                x += weights[j] * Math.Cos(theta);
+                z += weights[j] * Math.Sin(theta);
+            }
+
+        return (x * h * 0.5, z * h * 0.5);
+    }
+
+    /// How sharply it curves a share t of the way along (1 / metres; plus turning right, x towards z), none on a straight.
+    public double CurvatureAt(double t) => Curve ? Math.Sign(Sweep) / Radius : Spiral ? K0 + (K1 - K0) * Math.Clamp(t, 0.0, 1.0) : 0.0;
+
     /// Where it is a share t (0 to 1) of the way along.
     public (double X, double Z) At(double t)
     {
+        if (Spiral)
+        {
+            var raw = Integrate(Heading, K0, K1, SpiralLength, SpiralLength * t);
+            var (ex, ez) = (To.X - From.X - RawEnd.X, To.Z - From.Z - RawEnd.Z);
+            return (From.X + raw.X + ex * t, From.Z + raw.Z + ez * t);
+        }
+
         if (!Curve)
             return (From.X + (To.X - From.X) * t, From.Z + (To.Z - From.Z) * t);
         var a = Start + Sweep * t;
         return (Centre.X + Radius * Math.Cos(a), Centre.Z + Radius * Math.Sin(a));
     }
 
-    public double Length => Curve ? Math.Abs(Sweep) * Radius : Math.Sqrt((To.X - From.X) * (To.X - From.X) + (To.Z - From.Z) * (To.Z - From.Z));
+    public double Length => Spiral ? SpiralLength : Curve ? Math.Abs(Sweep) * Radius : Math.Sqrt((To.X - From.X) * (To.X - From.X) + (To.Z - From.Z) * (To.Z - From.Z));
 
     /// The way it's going at its end (a unit vector), if it's long enough to have one.
     public (double X, double Z)? EndDirection()
     {
+        if (Spiral)
+            return (Math.Cos(Theta(SpiralLength)), Math.Sin(Theta(SpiralLength)));
         if (Curve)
         {
             var a = Start + Sweep;
@@ -36,6 +104,8 @@ public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X,
     /// The way it's going at its start (a unit vector), if it's long enough to have one.
     public (double X, double Z)? StartDirection()
     {
+        if (Spiral)
+            return (Math.Cos(Heading), Math.Sin(Heading));
         if (Curve)
         {
             var s = Math.Sign(Sweep);
@@ -50,6 +120,8 @@ public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X,
     /// centre (outside 0 to 1, off it).
     public double ShareOf((double X, double Z) p)
     {
+        if (Spiral)
+            return SpiralShareOf(p);
         if (Curve)
         {
             var turned = Math.Atan2(p.Z - Centre.Z, p.X - Centre.X) - Start;
@@ -83,6 +155,12 @@ public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X,
     /// The way it's going a share t of the way along (a unit vector).
     public (double X, double Z) DirectionAt(double t)
     {
+        if (Spiral)
+        {
+            var theta = Theta(SpiralLength * t);
+            return (Math.Cos(theta), Math.Sin(theta));
+        }
+
         if (Curve)
         {
             var angle = Start + Sweep * t;
@@ -104,6 +182,17 @@ public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X,
             return (p.X + z * offset, p.Z - x * offset);
         }
 
+        if (Spiral)
+        {
+            // (An offset clothoid isn't one, but near enough is: the same way at its start, each end's curvature as the offset's
+            // (1 / (radius + offset)), as long as turns it the same; ends put exactly where the offset puts them.)
+            var (s0, s1) = (1.0 + K0 * offset, 1.0 + K1 * offset);
+            if (s0 < 0.05 || s1 < 0.05)
+                return null;
+            var length = SpiralLength + offset * (K0 + K1) * 0.5 * SpiralLength;
+            return Clothoid(Off(From, 0.0), Heading, K0 / s0, K1 / s1, length) with { To = Off(To, 1.0) };
+        }
+
         if (!Curve)
             return Straight(Off(From, 0.0), Off(To, 1.0));
         var from = Off(From, 0.0);
@@ -116,12 +205,62 @@ public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X,
     }
 
     /// The same part, the other way round.
-    public TrackPart Reversed() => Curve ? this with { From = To, To = From, Start = Start + Sweep, Sweep = -Sweep } : Straight(To, From);
+    public TrackPart Reversed() => Spiral ? Clothoid(To, Theta(SpiralLength) + Math.PI, -K1, -K0, SpiralLength) with { To = From }
+        : Curve ? this with { From = To, To = From, Start = Start + Sweep, Sweep = -Sweep } : Straight(To, From);
 
     /// The part between two shares of the way along it.
-    public TrackPart Between(double t0, double t1) => Curve
+    public TrackPart Between(double t0, double t1) => Spiral
+        ? Clothoid(At(t0), Theta(SpiralLength * t0), CurvatureAt(t0), CurvatureAt(t1), SpiralLength * (t1 - t0)) with { To = At(t1) }
+        : Curve
         ? this with { From = At(t0), To = At(t1), Start = Start + Sweep * t0, Sweep = Sweep * (t1 - t0) }
         : Straight(At(t0), At(t1));
+
+    /// How far along a spiral a place is, as a share of the way: its foot on it (the nearest of points along it, then Newton's on
+    /// where the way's square to the place); before its start or past its end, along the way it leaves there (outside 0 to 1).
+    private double SpiralShareOf((double X, double Z) p)
+    {
+        const int samples = 24;
+        var (best, bestSquared) = (0.0, double.MaxValue);
+        var (x, z) = From;
+        var h = SpiralLength / samples;
+        for (var k = 0; k <= samples; k++)
+        {
+            if (k > 0)
+            {
+                var step = Integrate(Theta(h * (k - 1)), CurvatureAt((k - 1) / (double)samples), CurvatureAt(k / (double)samples), h, h);
+                (x, z) = (x + step.X, z + step.Z);
+            }
+
+            var squared = (p.X - x) * (p.X - x) + (p.Z - z) * (p.Z - z);
+            if (squared < bestSquared)
+                (best, bestSquared) = (h * k, squared);
+        }
+
+        var s = best;
+        for (var n = 0; n < 6; n++)
+        {
+            var (px, pz) = At(s / SpiralLength);
+            var theta = Theta(s);
+            var (cos, sin) = (Math.Cos(theta), Math.Sin(theta));
+            var f = (px - p.X) * cos + (pz - p.Z) * sin;
+            var df = 1.0 + (K0 + (K1 - K0) * s / SpiralLength) * ((px - p.X) * -sin + (pz - p.Z) * cos);
+            var next = s - f / (Math.Abs(df) < 0.1 ? 1.0 : df);
+            // (Off either end, along the way it leaves there.)
+            if (next < 0.0 || next > SpiralLength)
+            {
+                var end = next < 0.0 ? 0.0 : SpiralLength;
+                var (ex, ez) = At(end / SpiralLength);
+                var (wx, wz) = (Math.Cos(Theta(end)), Math.Sin(Theta(end)));
+                return (end + (p.X - ex) * wx + (p.Z - ez) * wz) / SpiralLength;
+            }
+
+            s = next;
+            if (Math.Abs(f) < 1e-6)
+                break;
+        }
+
+        return s / SpiralLength;
+    }
 
     /// The part from one place through another to a third: a curve on the circle through all three, or a straight if they're in a
     /// line.
@@ -251,9 +390,17 @@ public static class TrackGeometry
         {
             if (merged.Count > 0 && merged[^1] is var last && Close(last.To, part.From))
             {
-                if (!last.Curve && !part.Curve && last.DirectionAt(0.0) is var a && part.DirectionAt(0.0) is var b && a.X * b.X + a.Z * b.Z > 0.999999)
+                if (last.IsStraight && part.IsStraight && last.DirectionAt(0.0) is var a && part.DirectionAt(0.0) is var b && a.X * b.X + a.Z * b.Z > 0.999999)
                 {
                     merged[^1] = TrackPart.Straight(last.From, part.To);
+                    continue;
+                }
+
+                // (Two pieces of one spiral: its curvature carrying on at the same rate.)
+                if (last.Spiral && part.Spiral && Math.Abs(last.K1 - part.K0) < 1e-7 &&
+                    Math.Abs((last.K1 - last.K0) / last.SpiralLength - (part.K1 - part.K0) / part.SpiralLength) < 1e-9)
+                {
+                    merged[^1] = TrackPart.Clothoid(last.From, last.Heading, last.K0, part.K1, last.SpiralLength + part.SpiralLength) with { To = part.To };
                     continue;
                 }
 
@@ -269,6 +416,80 @@ public static class TrackGeometry
         }
 
         return merged;
+    }
+
+    /// Parts one after another (as laid: straights and curves, each leaving the last along its way) with spirals put in where a curve
+    /// between two straights calls for them (spiralLength: how long its spirals should be, none for none), and which joints between
+    /// them are inner (made, not placed: from a spiral into its curve and out of its curve into the next spiral; the rest as given).
+    ///
+    /// Done as a surveyor lays a spiralled curve: the two straights stay on their lines and meet at the same point (the PI) as before;
+    /// the curve keeps its radius and moves in by the spirals' shift, so each straight's cut back to where its spiral starts (the TS,
+    /// and the ST at the far end). Spirals too long for the curve (more than nine-tenths of its turn) or for the straights either side
+    /// are shortened till they fit, and left out if that's under SpiralShortest.
+    public static (List<TrackPart> Parts, bool[] Inner) WithSpirals(List<TrackPart> parts, Func<TrackPart, double> spiralLength, bool[]? inner = null)
+    {
+        var list = new List<TrackPart>(parts);
+        var joints = parts.Select((_, k) => inner is not null && k < inner.Length && inner[k]).ToList();
+        static bool InLine((double X, double Z)? a, (double X, double Z)? b) => a is { } u && b is { } v && u.X * v.X + u.Z * v.Z > 0.99999;
+        for (var i = 1; i + 1 < list.Count; i++)
+        {
+            var (before, curve, after) = (list[i - 1], list[i], list[i + 1]);
+            if (!curve.Curve || !before.IsStraight || !after.IsStraight || !InLine(before.EndDirection(), curve.StartDirection()) ||
+                !InLine(curve.EndDirection(), after.StartDirection()) || Spiralled(before, curve, after, spiralLength(curve)) is not { } done)
+                continue;
+            list.RemoveRange(i - 1, 3);
+            list.InsertRange(i - 1, done);
+            var last = joints[i + 1];
+            joints.RemoveRange(i - 1, 3);
+            joints.InsertRange(i - 1, [false, true, true, false, last]);
+            i += 3;
+        }
+
+        return (list, [.. joints]);
+    }
+
+    /// The shortest spiral worth laying, metres.
+    public const double SpiralShortest = 9.0;
+
+    /// A curve between two straights laid again with a spiral of a length at each end (shortened to fit): the straight before cut back
+    /// to the TS, the spiral in, the curve moved in, the spiral out, and the straight after from the ST. Null where none fits.
+    private static TrackPart[]? Spiralled(TrackPart before, TrackPart curve, TrackPart after, double length)
+    {
+        var delta = Math.Abs(curve.Sweep);
+        if (length < SpiralShortest || delta >= Math.PI * 0.95)
+            return null;
+        var (r, sign) = (curve.Radius, (double)Math.Sign(curve.Sweep));
+        var t1 = curve.StartDirection()!.Value;
+        var t2 = curve.EndDirection()!.Value;
+        var tangent = r * Math.Tan(delta * 0.5);
+        var pi = (X: curve.From.X + t1.X * tangent, Z: curve.From.Z + t1.Z * tangent);
+        var (roomBefore, roomAfter) = (before.Length + tangent, after.Length + tangent);
+        length = Math.Min(length, 0.9 * delta * r);
+        for (; length >= SpiralShortest; length *= 0.8)
+        {
+            // (The spiral's end from its start, along the straight's line (x) and across it (y); the curve's shift in (p) and how far
+            // back of the old tangent point the spiral starts (k), for the tangent length from the PI to the TS.)
+            var (x, y) = TrackPart.Integrate(0.0, 0.0, 1.0 / r, length, length);
+            var thetaS = length / (2.0 * r);
+            var (shift, back) = (y - r * (1.0 - Math.Cos(thetaS)), x - r * Math.Sin(thetaS));
+            var ts = (r + shift) * Math.Tan(delta * 0.5) + back;
+            if (ts > roomBefore - 1.0 || ts > roomAfter - 1.0)
+                continue;
+            var start = (X: pi.X - t1.X * ts, Z: pi.Z - t1.Z * ts);
+            var end = (X: pi.X + t2.X * ts, Z: pi.Z + t2.Z * ts);
+            var heading = Math.Atan2(t1.Z, t1.X);
+            var spiralIn = TrackPart.Clothoid(start, heading, 0.0, sign / r, length);
+            var (cx, cz) = spiralIn.EndDirection()!.Value;
+            var centre = (X: spiralIn.To.X + sign * r * -cz, Z: spiralIn.To.Z + sign * r * cx);
+            var arc = new TrackPart(true, spiralIn.To, default, centre, r, Math.Atan2(spiralIn.To.Z - centre.Z, spiralIn.To.X - centre.X),
+                sign * (delta - 2.0 * thetaS), curve.Degrees);
+            arc = arc with { To = arc.At(1.0) };
+            var (ox, oz) = arc.EndDirection()!.Value;
+            var spiralOut = TrackPart.Clothoid(arc.To, Math.Atan2(oz, ox), sign / r, 0.0, length) with { To = end };
+            return [TrackPart.Straight(before.From, start), spiralIn, arc, spiralOut, TrackPart.Straight(end, after.To)];
+        }
+
+        return null;
     }
 
     private static bool Close((double X, double Z) a, (double X, double Z) b) => Math.Abs(a.X - b.X) + Math.Abs(a.Z - b.Z) < 1e-3;

@@ -74,10 +74,56 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
 
     public (double X, double Y, double Z) CabEye => Cab ?? (0.75, 3.7, Length * 0.5 - 4.5);
 
+    /// How it rides on its springs (its file's Ride; else its group's: CarMotion).
+    public VehicleRide Ride { get; init; } = VehicleRide.Default("", VehicleKind.Car);
+
+    /// How it meets the air (its file's Air; else its group's: VehicleAir).
+    public VehicleAir Air { get; init; } = VehicleAir.Default("", VehicleKind.Car);
+
+    /// What it clears snow with at its ends (its file's Plow="Wedge" or "Flanger"; else a locomotive's pilot, a car's nothing).
+    public SnowPlow Plow { get; init; }
+
     /// Whether its cab has PTC (its file's Cab Ptc="true"): driving it, PTC enforces the track's speed limits (Screens.Ptc).
     public bool Ptc { get; init; }
+
+    /// Whether its cab eye window (Screens.CabEyeWindow) shows in its cab view though its file has its Cab At (its file's Cab
+    /// Eye="true"), so its eye can be moved again.
+    public bool CabEyeWindow { get; init; }
+
+    /// Its ditch lights flashing, lit, while its horn's blown and for DitchFlash seconds after (its file's Lights DitchFlash; 0, none:
+    /// they stay steady), one side then the other, each FlashRate times a minute (Lights FlashRate; else 60).
+    public double DitchFlash { get; init; }
+    public double FlashRate { get; init; } = 60.0;
     public double DynamicPower { get; init; }
     public bool Blended { get; init; }
+
+    /// Its body's width (metres: its file's Size Width; else 3.2): the front a leading car pushes snow with.
+    public double Width { get; init; } = 3.2;
+
+    /// Its handbrake's ratio (of its loaded weight: its file's Brake Handbrake; else AAR's least, 0.11), and its brake gear's volumes
+    /// (cu ft: Brake Cylinder, Auxiliary, Emergency; else an ABD car's, 10 in cylinder): an engine's control valve's (what its
+    /// cylinders follow) as a car's.
+    public double HandbrakeRatio { get; init; } = 0.11;
+    public double CylinderVolume { get; init; } = 0.588;
+    public double AuxiliaryVolume { get; init; } = 1.447;
+    public double EmergencyVolume { get; init; } = 2.025;
+
+    /// Each end's draft gear and knuckle (its file's Coupler: DraftGear), and its trucks (its shared truck's file, its own Truck over it:
+    /// TruckDef).
+    public DraftGear Gear { get; init; } = DraftGear.Usual;
+    public TruckDef Truck { get; init; } = TruckDef.Usual;
+
+    /// A locomotive's air, traction gear, cooling (its file's Compressor, Traction, Cooling: CompressorDef, MotorsDef, CoolingDef), and
+    /// its sanders' flow (cubic metres a second: its file's Supplies SandFlow, cu ft a minute; else 0.6); any vehicle's electrics
+    /// (ElectricalDef: a passenger car's head end power draw).
+    public CompressorDef Compressor { get; init; } = CompressorDef.Usual;
+    public MotorsDef Motors { get; init; } = MotorsDef.Usual;
+    public CoolingDef Cooling { get; init; } = CoolingDef.Usual;
+    public double SandFlow { get; init; } = 0.6 * CubicFootMinute;
+    public ElectricalDef Electrical { get; init; } = ElectricalDef.Usual;
+
+    /// A cubic foot a minute (cubic metres a second).
+    public const double CubicFootMinute = 0.0283168 / 60.0;
 
     /// How far its truck pins are from its middle, along it (its front's +, its rear's -): its centres either side of the middle of its
     /// pulling faces, as its overhangs put them.
@@ -113,6 +159,12 @@ public sealed record EngineDef(double[] NotchRpm, double Crank, double SpoolUp, 
     /// The notch whose speed its engine's held at while its dynamic brake's on (its file's DynamicNotch; else 3).
     public int DynamicNotch { get; init; } = 3;
     public double RpmDown { get; init; } = 60.0;
+
+    /// How long its fuel takes to prime before it cranks and it takes to run down stopped (seconds: its file's Prime, Stop; else 3 and
+    /// 8), and the share of its power a turbocharger fault leaves it (Turbo; else 0.6).
+    public double PrimeSeconds { get; init; } = 3.0;
+    public double StopSeconds { get; init; } = 8.0;
+    public double TurboPower { get; init; } = 0.6;
 
     /// The governor setting (0 idle to 1 notch 8) its speed first reaches so many rpm at (notch 8's, if it never does).
     public double RevsAt(double rpm)
@@ -153,6 +205,10 @@ public sealed record VehicleSounds(string Engine, string Horn, string Bell, IRea
     /// (seconds; its file's StartFade, else 2.5): as Run8 brings its idle in, done as it runs.
     public double StartFade { get; init; } = 2.5;
 
+    /// Its bell rung as its horn's blown, left ringing till it's stopped (its file's AutoBell: true; else not), as an engine with an
+    /// automatic bell has it.
+    public bool AutoBell { get; init; }
+
     public static readonly VehicleSounds None = new("", "", "", new Dictionary<string, (double, double, double)>());
 
     /// Where one of its sounds comes from: its file's, else as a vehicle so long has it about (a road engine's layout: its cab at the
@@ -189,6 +245,7 @@ public sealed record VehicleSounds(string Engine, string Horn, string Bell, IRea
         {
             Blowers = Math.Clamp((int?)sounds.Attribute("Blowers") ?? 1, 1, 4),
             StartFade = Math.Clamp((double?)sounds.Attribute("StartFade") ?? 2.5, 0.1, 10.0),
+            AutoBell = (bool?)sounds.Attribute("AutoBell") ?? false,
         };
     }
 }
@@ -292,6 +349,9 @@ public static class VehicleLibrary
                 DynamicNotch = Math.Clamp((int)Number(e, "DynamicNotch", 3.0), 0, TrainControls.Notches),
                 RpmUp = Math.Clamp(Number(e, "RpmUp", (rpm[^1] - rpm[0]) / Math.Max(Number(e, "SpoolUp", EngineDef.Usual.SpoolUp), 1.0)), 1.0, 500.0),
                 RpmDown = Math.Clamp(Number(e, "RpmDown", (rpm[^1] - rpm[0]) / Math.Max(Number(e, "SpoolDown", EngineDef.Usual.SpoolDown), 1.0)), 1.0, 500.0),
+                PrimeSeconds = Math.Clamp(Number(e, "Prime", 3.0), 0.0, 30.0),
+                StopSeconds = Math.Clamp(Number(e, "Stop", 8.0), 1.0, 60.0),
+                TurboPower = Math.Clamp(Number(e, "Turbo", 0.6), 0.1, 1.0),
             }
             : EngineDef.Usual;
         var brake = root.Element("Brake");
@@ -327,7 +387,53 @@ public static class VehicleLibrary
                 ? (double.Parse(cx, CultureInfo.InvariantCulture), double.Parse(cy, CultureInfo.InvariantCulture), double.Parse(cz, CultureInfo.InvariantCulture))
                 : null,
             Ptc = (string?)root.Element("Cab")?.Attribute("Ptc") == "true",
+            CabEyeWindow = (string?)root.Element("Cab")?.Attribute("Eye") == "true",
+            DitchFlash = Math.Clamp(Number(root.Element("Lights"), "DitchFlash"), 0.0, 120.0),
+            FlashRate = Math.Clamp(Number(root.Element("Lights"), "FlashRate", 60.0), 20.0, 200.0),
+            Ride = VehicleRide.Read(root.Element("Ride"), GroupOf(folder), kindName == "Locomotive" ? VehicleKind.Locomotive : VehicleKind.Car),
+            Plow = (string?)root.Attribute("Plow") switch
+            {
+                "Wedge" => SnowPlow.Wedge,
+                "Flanger" => SnowPlow.Flanger,
+                "None" => SnowPlow.None,
+                _ => kindName == "Locomotive" ? SnowPlow.Pilot : SnowPlow.None,
+            },
+            Air = VehicleAir.Read(root.Element("Air"), GroupOf(folder), kindName == "Locomotive" ? VehicleKind.Locomotive : VehicleKind.Car),
+            Width = Math.Clamp(Number(size, "Width", 3.2), 1.0, 5.0),
+            HandbrakeRatio = Math.Clamp(Number(brake, "Handbrake", 0.11), 0.0, 0.5),
+            CylinderVolume = Math.Clamp(Number(brake, "Cylinder", 0.588), 0.1, 5.0),
+            AuxiliaryVolume = Math.Clamp(Number(brake, "Auxiliary", 1.447), 0.2, 10.0),
+            EmergencyVolume = Math.Clamp(Number(brake, "Emergency", 2.025), 0.2, 10.0),
+            Gear = DraftGear.Read(root.Element("Coupler")),
+            Truck = TruckDef.Read(root.Element("Truck"), trucks is null or "Own" ? TruckDef.Usual : TruckOf(trucks)),
+            Compressor = CompressorDef.Read(root.Element("Compressor")),
+            Motors = MotorsDef.Read(traction),
+            Cooling = CoolingDef.Read(root.Element("Cooling")),
+            SandFlow = Math.Clamp(Number(root.Element("Supplies"), "SandFlow", 0.6), 0.0, 10.0) * VehicleDef.CubicFootMinute,
+            Electrical = ElectricalDef.Read(root.Element("Electrical"), GroupOf(folder) == Passenger ? ElectricalDef.PassengerHep : 0.0),
         };
+    }
+
+    /// A shared truck's own figures (its file beside its model, Trucks/<name>.xml: TruckDef; none, the usual), read once each.
+    private static readonly Dictionary<string, TruckDef> _trucks = [];
+
+    private static TruckDef TruckOf(string name)
+    {
+        if (_trucks.TryGetValue(name, out var known))
+            return known;
+        var file = Path.Combine(Folder, "Trucks", name + ".xml");
+        var truck = TruckDef.Usual;
+        try
+        {
+            if (File.Exists(file))
+                truck = TruckDef.Read(XDocument.Load(file).Root, TruckDef.Usual);
+        }
+        catch (Exception e) when (e is IOException or System.Xml.XmlException or FormatException)
+        {
+            Log.Warn($"Vehicles: Trucks/{name}.xml: {e.Message}");
+        }
+
+        return _trucks[name] = truck;
     }
 
     private static CouplerDef ReadCoupler()
@@ -336,4 +442,14 @@ public static class VehicleLibrary
         var root = XDocument.Load(file).Root ?? throw new InvalidDataException("Coupler.xml is empty");
         return new CouplerDef(Path.Combine(Folder, "Couplers", (string?)root.Attribute("Model") ?? "coupler.glb"), Number(root, "Height"), Number(root, "Reach"), Number(root, "KnuckleNose"));
     }
+}
+
+/// What a vehicle clears snow off the track with: nothing (its trucks and underframe plough it, badly), a locomotive's pilot (fine in
+/// shallow snow, not deep), a flanger's blade (scrapes the rails' flangeways clear), or a wedge plow (built for deep snow and drifts).
+public enum SnowPlow
+{
+    None,
+    Pilot,
+    Flanger,
+    Wedge,
 }

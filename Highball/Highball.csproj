@@ -14,6 +14,7 @@
         <ProjectReference Include="../RailWerkz.UI/RailWerkz.UI.csproj" />
     </ItemGroup>
     <ItemGroup>
+        <PackageReference Include="BepuPhysics" />
         <PackageReference Include="Ahwoo.Brutal.Concurrency" />
         <PackageReference Include="Ahwoo.Brutal.Glfw" />
         <PackageReference Include="Ahwoo.Brutal.ImGui.Backends" />
@@ -21,22 +22,32 @@
         <PackageReference Include="Ahwoo.Brutal.MeshOptimizer.Native" />
         <PackageReference Include="Ahwoo.Brutal.RakNet" />
     </ItemGroup>
-    <!-- Content travels with the build, so the game runs from bin/ as well as from the repository (but Trainz packs, .cdp: sources the
-         tools convert, never read by the game). -->
-    <ItemGroup>
+    <!-- A packaged build (PackageDebug, PackageRelease: Directory.Build.props) carries its Content, so the game runs from bin/ as it's
+         installed (but Trainz packs, .cdp: sources the tools convert, never read by the game). A working build (Debug, Release) copies
+         none of it: it reads the repository's Content in place. -->
+    <ItemGroup Condition="'$(Packaged)' == 'true'">
         <None Include="$(RwRoot)Content/**/*" Exclude="$(RwRoot)Content/Route/**;$(RwRoot)Content/Shaders/**;$(RwRoot)Content/**/*.cdp;$(RwRoot)Content/Audio/Project/**" LinkBase="Content" CopyToOutputDirectory="PreserveNewest" />
-        <!-- BRUTAL's logo, shown at startup as its licence requires. -->
-        <None Include="$(RwRoot)Vendor/Brutal/*.png" LinkBase="Content/Vendor/Brutal" CopyToOutputDirectory="PreserveNewest" />
-        <None Include="$(RwRoot)Vendor/Fmod/*.png" LinkBase="Content/Vendor/Fmod" CopyToOutputDirectory="PreserveNewest" />
-        <!-- The FRA's railroad mileposts, shown in the editor's Signage tool (FraMileposts). -->
-        <None Include="$(RwRoot)Vendor/FRA/*.csv" LinkBase="Content/Vendor/FRA" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+    <!-- What the game reads from Vendor: BRUTAL's and FMOD's logos (shown at startup as their licences require) and the FRA's railroad
+         mileposts (the editor's Signage tool: FraMileposts), into Content/Vendor: the build's, packaged; the repository's, working. -->
+    <ItemGroup>
+        <VendorContent Include="$(RwRoot)Vendor/Brutal/*.png" Into="Brutal" />
+        <VendorContent Include="$(RwRoot)Vendor/Fmod/*.png" Into="Fmod" />
+        <VendorContent Include="$(RwRoot)Vendor/FRA/*.csv" Into="FRA" />
+        <None Include="@(VendorContent)" Condition="'$(Packaged)' == 'true'" Link="Content/Vendor/%(Into)/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+    <Target Name="VendorIntoContent" AfterTargets="Build" Condition="'$(Packaged)' != 'true'">
+        <Copy SourceFiles="@(VendorContent)" DestinationFiles="@(VendorContent->'$(RwRoot)Content/Vendor/%(Into)/%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    </Target>
+    <ItemGroup>
         <!-- The upscalers' libraries, beside the exe where Fsr and Streamline look for them (and Streamline for its plugins). -->
         <None Include="$(RwRoot)Vendor/FidelityFX/*.dll;$(RwRoot)Vendor/Streamline/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
         <!-- FMOD's runtime, beside the exe. -->
         <None Include="$(RwRoot)Vendor/Fmod/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
-    <!-- GLSL in Content/Shaders compiles to SPIR-V in the output (name.vert -> name.vert.spv), with glslc from the Vulkan SDK
-         (VULKAN_SDK, else the newest install under C:\VulkanSDK) or the PATH. -->
+    <!-- GLSL in Content/Shaders compiles to SPIR-V (name.vert -> name.vert.spv): into the output's Content/Shaders, packaged; beside its
+         source, working (git leaves the .spv out). With glslc from the Vulkan SDK (VULKAN_SDK, else the newest install under
+         C:\VulkanSDK) or the PATH. -->
     <PropertyGroup>
         <Glslc Condition="'$(VULKAN_SDK)' != '' And Exists('$(VULKAN_SDK)/Bin/glslc.exe')">$(VULKAN_SDK)/Bin/glslc.exe</Glslc>
     </PropertyGroup>
@@ -47,7 +58,13 @@
         <GlslInclude Include="$(RwRoot)Content/Shaders/**/*.glsl" />
         <GlslShader Include="$(RwRoot)Content/Shaders/**/*.vert;$(RwRoot)Content/Shaders/**/*.frag;$(RwRoot)Content/Shaders/**/*.comp" />
     </ItemGroup>
-    <Target Name="CompileShaders" AfterTargets="Build" Condition="'@(GlslShader)' != ''" Inputs="@(GlslShader);@(GlslInclude)" Outputs="@(GlslShader->'$(OutDir)Content/Shaders/%(RecursiveDir)%(Filename)%(Extension).spv')">
+    <Target Name="ShaderOut" BeforeTargets="CompileShaders">
+        <PropertyGroup>
+            <ShaderOut Condition="'$(Packaged)' == 'true'">$(OutDir)Content/Shaders/</ShaderOut>
+            <ShaderOut Condition="'$(Packaged)' != 'true'">$(RwRoot)Content/Shaders/</ShaderOut>
+        </PropertyGroup>
+    </Target>
+    <Target Name="CompileShaders" AfterTargets="Build" Condition="'@(GlslShader)' != ''" Inputs="@(GlslShader);@(GlslInclude)" Outputs="@(GlslShader->'$(ShaderOut)%(RecursiveDir)%(Filename)%(Extension).spv')">
         <PropertyGroup Condition="'$(Glslc)' == '' And '@(GlslcInstall)' != ''">
             <GlslcFound>%(GlslcInstall.FullPath)</GlslcFound>
         </PropertyGroup>
@@ -55,7 +72,7 @@
             <Glslc Condition="'$(Glslc)' == ''">$(GlslcFound)</Glslc>
             <Glslc Condition="'$(Glslc)' == ''">glslc</Glslc>
         </PropertyGroup>
-        <MakeDir Directories="@(GlslShader->'$(OutDir)Content/Shaders/%(RecursiveDir)')" />
-        <Exec Command="&quot;$(Glslc)&quot; --target-env=vulkan1.3 -O -I &quot;$(RwRoot)Content/Shaders&quot; &quot;%(GlslShader.FullPath)&quot; -o &quot;$(OutDir)Content/Shaders/%(GlslShader.RecursiveDir)%(GlslShader.Filename)%(GlslShader.Extension).spv&quot;" />
+        <MakeDir Directories="@(GlslShader->'$(ShaderOut)%(RecursiveDir)')" />
+        <Exec Command="&quot;$(Glslc)&quot; --target-env=vulkan1.3 -O -I &quot;$(RwRoot)Content/Shaders&quot; &quot;%(GlslShader.FullPath)&quot; -o &quot;$(ShaderOut)%(GlslShader.RecursiveDir)%(GlslShader.Filename)%(GlslShader.Extension).spv&quot;" />
     </Target>
 </Project>

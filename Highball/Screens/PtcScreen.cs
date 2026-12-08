@@ -67,7 +67,7 @@ public static class PtcScreen
         var hour = RailWerkz.Core.Settings.Settings.Current.SkyHour;
         var seconds = (int)(((double)hour * 3600.0 % 86400.0 + 86400.0) % 86400.0);
         Text(d, font, 29f, 17.75f, 89.75f, Rgba.White, $"{seconds / 3600:00}:{seconds / 60 % 60:00}:{seconds % 60:00}");
-        var mph = (int)Math.Round(Math.Abs(train.Velocity[car]) * 2.2369362920544);
+        var mph = (int)Math.Round(Math.Abs(train.Velocity[car]) * RailWerkz.Core.Settings.Units.MphPerMetrePerSecond);
         Text(d, font, 51f, 511.75f, 54f, Green, mph.ToString(System.Globalization.CultureInfo.InvariantCulture), Align.Right);
         Text(d, font, 21f, 526.25f, 53.5f, Green, "MPH");
         var mark = unit.Livery.Mark;

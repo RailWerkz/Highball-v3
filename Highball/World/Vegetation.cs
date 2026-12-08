@@ -132,8 +132,27 @@ public sealed class Vegetation : IDisposable
     /// Where a bush with far cards of its own (KSA's) changes to them (metres; a tree's at TreeImpostor).
     private const float BushCards = 150f;
 
-    /// How near the camera plants are gathered whether or not they're in view, for the shadows they cast into it (metres).
-    private const float ShadowNear = 120f;
+    /// How near the camera plants are gathered whether or not they're in view, for the shadows they cast into it (metres); and, further
+    /// out, the longest a plant's shadow's taken to be (metres, the sun low) for whether it reaches into view, so one out of view whose
+    /// shadow falls in it is kept (else it pops in and out of the shadows as the view turns).
+    private const float ShadowNear = 120f, LongestShadow = 200f;
+
+    /// How long the longest tree's shadow is this frame (metres, on level ground; no longer than LongestShadow, none with the sun down),
+    /// so DrawShadows draws into a near cascade the trees further off whose shadows fall in it.
+    private float _treeShadow;
+
+    /// The longest tree's shadow with the sun that way (its tallest species at its largest size, grown a little for thinning).
+    private float TreeShadow(float3 sun)
+    {
+        if (sun.Y <= 0.02f)
+            return 0f;
+        var tallest = 0f;
+        for (var s = 0; s < All.Length; s++)
+            if (All[s].Group == Group.Tree)
+                tallest = MathF.Max(tallest, _heights[s]);
+        var across = MathF.Sqrt(sun.X * sun.X + sun.Z * sun.Z);
+        return MathF.Min(LongestShadow, tallest * 1.3f * across / sun.Y);
+    }
 
     /// The farthest sun shadow cascade each group casts into (SunShadows: 0 the nearest, out to 15 m; 1 out to 60 m): grass only the
     /// nearest, bushes the near two, trees all of them. Past those a blade's or a sapling's a fraction of a cascade's texel.
@@ -329,7 +348,7 @@ public sealed class Vegetation : IDisposable
     private bool _culledAny;
 
     /// What the cull's told before its levels (vegetation_cull.comp's Frame), in 32-bit words.
-    private const int FrameWords = 6 * 4 + 8 * 4 + 32 * 4 + 32 * 4 + 4;
+    private const int FrameWords = 6 * 4 + 8 * 4 + 32 * 4 + 32 * 4 + 4 + 4;
 
     // --- Loading. ---
 
@@ -539,7 +558,7 @@ public sealed class Vegetation : IDisposable
 
     /// Brings the cells round the camera up to date and gathers those in view for this frame's draws. Before the frame's drawing
     /// starts (it records copies).
-    public void Update(CommandBuffer cmd, TerrainSource source, Camera camera, float aspect, int height)
+    public void Update(CommandBuffer cmd, TerrainSource source, Camera camera, float aspect, int height, float3 sun)
     {
         _culledAny = false;
         _frame++;
@@ -563,7 +582,7 @@ public sealed class Vegetation : IDisposable
 
         MarkChanged(source, camera);
         Want(source, camera);
-        Cull(cmd, camera, aspect, height);
+        Cull(cmd, camera, aspect, height, sun);
     }
 
     /// The cells grown on the workers since last frame put in the pool (copied in before this frame's cull), in place of what they had.
@@ -779,7 +798,7 @@ public sealed class Vegetation : IDisposable
     /// The pool brought up to date (places zeroed, cells' instances copied in) and culled on the GPU (vegetation_cull.comp): each
     /// level's instances this frame into its place in _culled, its indirect draw counting them. Outside any render pass. Nothing here
     /// walks the instances: the CPU sees only the cells near enough for a near level, and the levels.
-    private void Cull(CommandBuffer cmd, Camera camera, float aspect, int height)
+    private void Cull(CommandBuffer cmd, Camera camera, float aspect, int height, float3 sun)
     {
         if (_pool.IsNull() && _uploads.Count == 0)
             return;
@@ -945,6 +964,9 @@ public sealed class Vegetation : IDisposable
 
         words[312] = (uint)_places.Top;
         words[313] = (uint)_levels.Count;
+        // (The way to the sun, and the longest shadow; none once it's down.)
+        Vec(316, sun.X, sun.Y, sun.Z, sun.Y > 0.02f ? LongestShadow : 0f);
+        _treeShadow = TreeShadow(sun);
         for (var k = 0; k < _levels.Count; k++)
         {
             var level = _levels[k];
@@ -1095,7 +1117,10 @@ public sealed class Vegetation : IDisposable
             var level = _levels[k];
             var group = All[level.Species].Group;
             var coarse = cascade >= CoarseFrom && group == Group.Tree;
-            if (level.Impostor || level.Capacity == 0 || level.From > reach || cascade > LastCascadeOf(group) || coarse && level.To <= BarkReduced)
+            // (A level that begins past the cascade's reach can still cast into it: a tree that far off, its shadow as long as
+            // _treeShadow, reaches back into it, as a low sun's long shadows do.)
+            var casts = reach + (group == Group.Tree ? _treeShadow : 0f);
+            if (level.Impostor || level.Capacity == 0 || level.From > casts || cascade > LastCascadeOf(group) || coarse && level.To <= BarkReduced)
                 continue;
             level.Texture.Bind(cmd, layout);
             var from = coarse && level.From == BarkReduced ? 0f : level.From;

@@ -2,6 +2,7 @@
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "weather.glsl"
 #define LIGHT_SET 4
 #include "lights.glsl"
 #include "foliage.glsl"
@@ -86,8 +87,10 @@ void main()
     s.occlusion = mix(0.55, 1.0, top);
     s.specular = 0.3;
 
+    weatherSurface(s, vRelative, vRelative + pc.camera.xyz, PlantKind, s.normal);
+
     vec3 sun = pc.sun.xyz;
     float shade = sunShadow(vRelative, foliageShadowNormal(n, sun), sun);
     vec3 color = shadeFoliageSun(s, sun, SunColor * shade, 1.0) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
-    outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun), 1.0);
+    outColor = vec4(applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative), 1.0);
 }

@@ -8,8 +8,22 @@ namespace Highball.World;
 
 /// Where a signal stands, as it's drawn: its foot (a mast's, at the track's height beside it; a bridge's signal's, on the bridge's
 /// catwalk over its track, Floor over the track), the way its heads face (toward the trains it speaks to), its heads top first
-/// (SignalType names, by spaces), whether it's on a bridge, and whether it shows clear (its top head green) or stop.
-public sealed record SignalPlacement(Tile Tile, double X, double Y, double Z, double FaceX, double FaceZ, string Heads, bool OnBridge, bool Clear);
+/// (SignalType names, by spaces), whether it's on a bridge, and what it shows (SignalShow: its heads' lamps and its orbit lamps).
+public sealed record SignalPlacement(Tile Tile, double X, double Y, double Z, double FaceX, double FaceZ, string Heads, bool OnBridge, string Lamps, string Orbit);
+
+/// What a signal shows: its heads' lamps top first, by spaces, as a rule set's display has them (a colour light's or searchlight's G Y R L,
+/// f before it flashing, - dark; a position light's colour then its lamps lit, as a keypad has them, + between colours), and a colour
+/// position light's orbit lamps (colour @ where: T TL TR B BL BR; none, empty).
+public readonly record struct SignalShow(string Lamps, string Orbit)
+{
+    /// Every head at stop: a colour light's or searchlight's red, a position light's row across, a colour position light's red pair across.
+    public static SignalShow Stop(SignalType[] heads) => new(string.Join(' ', heads.Select(h => h switch
+    {
+        SignalType.PositionLight => "Y456",
+        SignalType.ColorPositionLight => "R46",
+        _ => "R",
+    })), "");
+}
 
 /// Where a signal bridge stands, as it's drawn: the middle of it (y the track's height there), the way the tracks under it run (degrees
 /// clockwise from north: its front, the catwalk behind), the end its leg's at (-1, +1), and the most heads a signal on it has.
@@ -24,8 +38,10 @@ public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, do
 /// them, or on its pole on a gantry's catwalk. A
 /// bridge is one of the signal kit's two gantries as it is (an L over two tracks, its leg at one end: gantry_2h, or gantry_3h for three
 /// heads), mirrored if its leg's at its other end. Each part drawn with its own texture (model.frag: lit by the sun, the sky and the lamps, shadowed, in the
-/// haze); a head's lenses lit as its aspect has it (a model's Light parts: glowing in their colour), and each lens lit a lamp too
-/// (Lamps). A tile's at a time, grouped by texture, built again only where what stands in it has changed, in the background
+/// haze); a head's lenses lit as its aspect has it (a model's Light parts: glowing in their colour; one flashing, on and off together
+/// with every other flashing lens, FlashesAMinute), and each lens lit a lamp too (Lamps). A position light's or colour position light's
+/// head is made here, not read: a black round target, a lamp at each place on it (a keypad's: a colour position light's has no middle
+/// one) and, a colour position light's, its orbit lamps over and under it; its lamps lit as the aspect has them, the rest dark. A tile's at a time, grouped by texture, built again only where what stands in it has changed, in the background
 /// (BackgroundBuilds: a tile drawn as it was until it's done, TakeIn); they cast shadows (DrawCasters).
 public sealed class SignalMeshes : IDisposable
 {
@@ -48,7 +64,50 @@ public sealed class SignalMeshes : IDisposable
     private static readonly Dictionary<string, float3> LensLight = new()
     {
         ["red"] = new(1f, 0.07f, 0.03f), ["yellow"] = new(1f, 0.62f, 0.05f), ["green"] = new(0.1f, 1f, 0.45f), ["lunar"] = new(0.75f, 0.85f, 1f),
+        ["white"] = new(1f, 0.9f, 0.75f),
     };
+
+    /// A lamp letter's lens (a model's Light part's name ends with it): green, yellow, red, lunar, white.
+    private static string? LensOf(char letter) => letter switch
+    {
+        'G' => "green",
+        'Y' => "yellow",
+        'R' => "red",
+        'L' => "lunar",
+        'W' => "white",
+        _ => null,
+    };
+
+    /// How often a flashing lens flashes (a minute: within the 30 to 60 the rule books allow), and whether it's lit now.
+    private const double FlashesAMinute = 55.0;
+
+    public static bool FlashLit => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency * FlashesAMinute / 60.0 % 1.0 < 0.5;
+
+    /// The lamps each head of a signal can light (top first): a colour light's or searchlight's lens letters (G Y R, and L where its model
+    /// has a lunar lens: a head of a mast of two or three alike), or PL (a position light's target, any of its lamps) or CPL (a colour
+    /// position light's). As it's drawn (ModelOf, Stack): what a rule set's display may ask of it.
+    public static string[] LensesOf(SignalType[] heads)
+    {
+        if (heads.Length == 0)
+            return [];
+        if (TrackSignal.IsDwarf(heads[0]))
+            return heads[0] == SignalType.DwarfTwo ? ["GYR", "GYR"] : ["GYR"];
+        if (Stacked(heads))
+            return [.. heads.Select(h => h switch
+            {
+                SignalType.PositionLight => "PL",
+                SignalType.ColorPositionLight => "CPL",
+                SignalType.ColorLightTwo => "GR",
+                _ => "GYR",
+            })];
+        var count = Math.Min(heads.Length, 3);
+        return [.. Enumerable.Repeat(count == 1 ? "GYR" : "GYRL", count)];
+    }
+
+    /// Whether a mast's heads are stacked a head at a time (not one of the kits' models): of more than one kind, or a two-light colour
+    /// light, or a position light's.
+    private static bool Stacked(SignalType[] heads) =>
+        !TrackSignal.IsDwarf(heads[0]) && (heads.Any(h => h != heads[0]) || heads.Any(h => h is SignalType.ColorLightTwo or SignalType.PositionLight or SignalType.ColorPositionLight));
 
     /// A model's part: the texture it's drawn with (a file in Textures; empty for none), which lens it is if it's one (shown lit only
     /// when the aspect lights it), its shape.
@@ -108,7 +167,8 @@ public sealed class SignalMeshes : IDisposable
         var path = ContentPath.Get($"Meshes/Signals/Textures/{name}");
         try
         {
-            image = name.Length > 0 && File.Exists(path) ? Texture2D.LoadFile(path, true, true, srgb: true) : Texture2D.Solid(new byte4(255, 255, 255, 255));
+            image = name.StartsWith('#') ? Texture2D.Solid(new byte4(Convert.ToByte(name[1..3], 16), Convert.ToByte(name[3..5], 16), Convert.ToByte(name[5..7], 16), 255))
+                : name.Length > 0 && File.Exists(path) ? Texture2D.LoadFile(path, true, true, srgb: true) : Texture2D.Solid(new byte4(255, 255, 255, 255));
         }
         catch (Exception e) when (e is IOException or InvalidDataException)
         {
@@ -131,17 +191,23 @@ public sealed class SignalMeshes : IDisposable
         return onBridge ? $"{kind}_{count}h_gantry" : $"{kind}_{count}h";
     }
 
-    /// The lenses an aspect lights: stop, every head's red (a second head's lred, a third's bred); clear, the top head's green (a dwarf's
-    /// yellow), the rest red.
-    private static HashSet<string> LitLenses(SignalType[] heads, bool clear)
+    /// The lenses a model's heads' lamps light (a second head's l..., a third's b...), each 1 lit or 2 flashing.
+    private static Dictionary<string, int> LitLenses(string[] lamps)
     {
-        if (heads.Length > 0 && TrackSignal.IsDwarf(heads[0]))
-            return heads[0] == SignalType.DwarfTwo ? [clear ? "yellow" : "red", "lred"] : [clear ? "yellow" : "red"];
         string[] prefix = ["", "l", "b"];
-        var lit = new HashSet<string>();
-        for (var k = 0; k < Math.Clamp(heads.Length, 1, 3); k++)
-            lit.Add(prefix[k] + (k == 0 && clear ? "green" : "red"));
+        var lit = new Dictionary<string, int>();
+        for (var k = 0; k < Math.Min(lamps.Length, 3); k++)
+            if (Lit(lamps[k]) is var (lens, flashing))
+                lit[prefix[k] + lens] = flashing ? 2 : 1;
         return lit;
+    }
+
+    /// A colour light's or searchlight's lamp letter's lens, and whether it flashes (none: dark, or not a lens it has).
+    private static (string Lens, bool Flashing)? Lit(string lamp)
+    {
+        var flashing = lamp.StartsWith('f');
+        var letter = flashing ? lamp[1..] : lamp;
+        return letter.Length == 1 && LensOf(letter[0]) is { } lens ? (lens, flashing) : null;
     }
 
     /// The signals and bridges to draw in the tiles given (only: those given standing elsewhere left out), in place of those there
@@ -192,44 +258,52 @@ public sealed class SignalMeshes : IDisposable
     /// lenses' lamps. In the background.
     private Built Build(Tile tile, List<SignalPlacement> signals, List<BridgePlacement> bridges)
     {
-        var lamps = new List<Lamp>();
+        var lights = new List<Lamp>();
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         var groups = new Dictionary<string, (List<TrackVertex> Vertices, List<uint> Indices)>(StringComparer.OrdinalIgnoreCase);
         foreach (var signal in signals)
         {
             var heads = signal.Heads.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Enum.Parse<SignalType>).ToArray();
+            var lamps = signal.Lamps.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             var along = new float3((float)signal.FaceX, 0f, (float)signal.FaceZ);
             var foot = new float3((float)(signal.X - x0), (float)(signal.Y - (signal.OnBridge ? Floor : 0.0)), (float)(signal.Z - z0));
             if (signal.OnBridge)
                 foot += along * GantryHeadsAhead;
-            if (!TrackSignal.IsDwarf(heads[0]) && (heads.Any(h => h != heads[0]) || heads.Contains(SignalType.ColorLightTwo)))
-                Stack(heads, signal.Clear, signal.OnBridge, foot, along, groups, lamps, new double2(x0, z0));
+            if (Stacked(heads))
+                Stack(heads, lamps, signal.Orbit, signal.OnBridge, foot, along, groups, lights, new double2(x0, z0));
             else if (Model(ModelOf(heads, signal.OnBridge)) is { } parts)
-                Place(parts, foot, along, LitLenses(heads, signal.Clear), groups, lamps, new double2(x0, z0));
+                Place(parts, foot, along, LitLenses(lamps), groups, lights, new double2(x0, z0));
         }
 
         foreach (var bridge in bridges)
             Bridge(bridge, new float3((float)(bridge.X - x0), (float)bridge.Y, (float)(bridge.Z - z0)), groups);
 
         return new Built(tile, signals, bridges, [.. groups.Where(g => g.Value.Vertices.Count > 0).Select(g => (g.Key, g.Value.Vertices.ToArray(), g.Value.Indices.ToArray()))],
-            lamps);
+            lights);
     }
 
     /// A mast's: where its pole starts (its footing's top), how high its bottom head's foot is (a gantry's catwalk's, OverCatwalk over
     /// it), and the gap between heads.
     private const float PoleFrom = 0.19f, LowestHead = 3.8f, OverCatwalk = 0.25f, StackGap = 0.15f;
 
-    /// A signal of heads of both kinds (or with a two-light colour light), a head at a time (a colour light's head_cl, two-light head_cl2,
-    /// a searchlight's head_sl), its top one's lenses lit as
-    /// its aspect has it (clear, green; else red), the rest red: up a mast (the kit's, its pole stretched to the top head's top) from
-    /// LowestHead; on a bridge, up a pole (the mast's, without its footing) from the catwalk.
-    private void Stack(SignalType[] heads, bool clear, bool onBridge, float3 foot, float3 along, Dictionary<string, (List<TrackVertex>, List<uint>)> groups,
+    /// A signal of heads of both kinds (or with a two-light colour light, or a position light's), a head at a time (a colour light's
+    /// head_cl, two-light head_cl2, a searchlight's head_sl; a position light's or colour position light's target made here: Target),
+    /// each head's lamps lit as given: up a mast (the kit's, its pole stretched to the top head's top) from LowestHead; on a bridge, up a
+    /// pole (the mast's, without its footing) from the catwalk. A colour position light's orbit lamps go with its top target.
+    private void Stack(SignalType[] heads, string[] lit, string orbit, bool onBridge, float3 foot, float3 along, Dictionary<string, (List<TrackVertex>, List<uint>)> groups,
         List<Lamp> lamps, double2 corner)
     {
-        var units = heads.Select(h => Model(h switch { SignalType.Searchlight => "head_sl", SignalType.ColorLightTwo => "head_cl2", _ => "head_cl" })).ToArray();
-        if (units.Any(u => u is null) || Model("mast") is not { } mast)
+        var units = heads.Select(h => h is SignalType.PositionLight or SignalType.ColorPositionLight ? null
+            : Model(h switch { SignalType.Searchlight => "head_sl", SignalType.ColorLightTwo => "head_cl2", _ => "head_cl" })).ToArray();
+        if (units.Where((u, k) => u is null && heads[k] is not (SignalType.PositionLight or SignalType.ColorPositionLight)).Any() || Model("mast") is not { } mast)
             return;
-        var heights = units.Select(u => u!.Where(p => p.Light is null).SelectMany(p => p.Shape.Positions).Max(p => p.Y)).ToArray();
+        var top = heads.Length > 0 && heads[0] == SignalType.ColorPositionLight;
+        var heights = heads.Select((h, k) => h switch
+        {
+            SignalType.PositionLight => PositionRadius * 2f,
+            SignalType.ColorPositionLight => ColorPositionRadius * 2f + (k == 0 ? OrbitOut * 2f : 0f),
+            _ => units[k]!.Where(p => p.Light is null).SelectMany(p => p.Shape.Positions).Max(p => p.Y),
+        }).ToArray();
         var at = onBridge ? (float)Floor + OverCatwalk : LowestHead;
         var feet = new float[heads.Length];
         for (var k = heads.Length - 1; k >= 0; k--)
@@ -238,24 +312,178 @@ public sealed class SignalMeshes : IDisposable
             at += heights[k] + StackGap;
         }
 
-        var top = at - StackGap;
+        var reach = at - StackGap;
         for (var k = 0; k < heads.Length; k++)
-            Place(units[k]!, foot + new float3(0f, feet[k], 0f), along, [k == 0 && clear ? "green" : "red"], groups, lamps, corner);
+        {
+            var lamp = k < lit.Length ? lit[k] : "-";
+            var at0 = foot + new float3(0f, feet[k], 0f);
+            if (heads[k] is SignalType.PositionLight or SignalType.ColorPositionLight)
+            {
+                var cpl = heads[k] == SignalType.ColorPositionLight;
+                var radius = cpl ? ColorPositionRadius : PositionRadius;
+                var middle = at0 + new float3(0f, radius + (cpl && k == 0 ? OrbitOut : 0f), 0f) + along * MastFront;
+                Target(cpl, lamp, k == 0 && top ? orbit : "", middle, along, groups, lamps, corner);
+            }
+            else
+                Place(units[k]!, at0, along, Lit(lamp) is var (lens, flashing) ? new Dictionary<string, int> { [lens] = flashing ? 2 : 1 } : [], groups, lamps, corner);
+        }
 
         // (The mast's pole stretched from its footing (or, on a bridge, from the catwalk) to the top head's top.)
         var across = new float3(along.Z, 0f, -along.X);
         var poleTop = mast.Where(p => p.Light is null).SelectMany(p => p.Shape.Positions).Max(p => p.Y);
         var from = onBridge ? (float)Floor : PoleFrom;
-        var stretch = (top - from) / (poleTop - PoleFrom);
+        var stretch = (reach - from) / (poleTop - PoleFrom);
         foreach (var part in mast)
         {
             var footing = part.Shape.Positions.All(p => p.Y <= PoleFrom + 1e-3f);
             if (footing && onBridge)
                 continue;
             if (footing)
-                Append(part.Shape, foot, across, along, new float3(1f), 0f, groups, part.Texture);
+                Append(part.Shape, foot, across, along, new float3(1f), default, groups, part.Texture);
             else
-                Append(part.Shape, foot + new float3(0f, from - PoleFrom * stretch, 0f), across, along, new float3(1f, stretch, 1f), 0f, groups, part.Texture);
+                Append(part.Shape, foot + new float3(0f, from - PoleFrom * stretch, 0f), across, along, new float3(1f, stretch, 1f), default, groups, part.Texture);
+        }
+    }
+
+    /// A position light's target: its radius, how far its lamps are out from its middle, and each lamp's radius; a colour position
+    /// light's; how far a colour position light's orbit lamps stand out past its target (over and under it), and their radius; how far
+    /// before the mast a target stands.
+    private const float PositionRadius = 0.62f, PositionOut = 0.42f, PositionLamp = 0.085f;
+    private const float ColorPositionRadius = 0.46f, ColorPositionOut = 0.3f, ColorPositionLamp = 0.075f, OrbitOut = 0.2f, OrbitLamp = 0.06f, MastFront = 0.12f;
+
+    /// The colour a target's lamp is drawn in lit, and dark; its backplate's.
+    private static string LampTexture(char letter) => letter switch
+    {
+        'G' => "#20FF70",
+        'Y' => "#FFB020",
+        'R' => "#FF2010",
+        'L' => "#C8DCFF",
+        'W' => "#FFF0D8",
+        _ => "#FFFFFF",
+    };
+
+    private const string DarkLamp = "#262626", Backplate = "#121212";
+
+    /// Where a keypad's lamp is on a target (1 to 9, as a keypad has them: 5 the middle), out from its middle so far: across and up.
+    private static (float Across, float Up) KeypadAt(int key, float out_)
+    {
+        var (col, row) = ((key - 1) % 3 - 1, (key - 1) / 3 - 1);
+        var scale = col != 0 && row != 0 ? 0.7071f : 1f;
+        return (col * out_ * scale, row * out_ * scale);
+    }
+
+    /// Where an orbit lamp is (T TL TR B BL BR), over or under a colour position light's target.
+    private static (float Across, float Up)? OrbitAt(string where)
+    {
+        var up = ColorPositionRadius + OrbitOut * 0.6f;
+        return where switch
+        {
+            "T" => (0f, up),
+            "TL" => (-ColorPositionRadius * 0.6f, up * 0.9f),
+            "TR" => (ColorPositionRadius * 0.6f, up * 0.9f),
+            "B" => (0f, -up),
+            "BL" => (-ColorPositionRadius * 0.6f, -up * 0.9f),
+            "BR" => (ColorPositionRadius * 0.6f, -up * 0.9f),
+            _ => null,
+        };
+    }
+
+    /// A position light's (or colour position light's) target, its middle where given, facing along: its black backplate, a lamp at each
+    /// place (a position light's nine; a colour position light's eight, no middle one, and its six orbit lamps' places), each lit as its
+    /// lamps say (colour then keypad places, + between colours; f before a colour, flashing) or dark, its orbit lamps as the orbit says.
+    private static void Target(bool colourPosition, string lit, string orbit, float3 middle, float3 along, Dictionary<string, (List<TrackVertex>, List<uint>)> groups,
+        List<Lamp> lamps, double2 corner)
+    {
+        var across = new float3(along.Z, 0f, -along.X);
+        var (radius, out_, lampRadius) = colourPosition ? (ColorPositionRadius, ColorPositionOut, ColorPositionLamp) : (PositionRadius, PositionOut, PositionLamp);
+        Disc(middle, across, along, radius, 0.04f, Backplate, default, groups);
+
+        // (Which places are lit, in what colour, flashing or not.)
+        var on = new Dictionary<int, (char Colour, bool Flashing)>();
+        if (lit != "-")
+            foreach (var piece in lit.Split('+', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var flashing = piece.StartsWith('f');
+                var text = flashing ? piece[1..] : piece;
+                if (text.Length < 2)
+                    continue;
+                foreach (var key in text[1..])
+                    if (key is >= '1' and <= '9')
+                        on[key - '0'] = (text[0], flashing);
+            }
+
+        void Lamp((float Across, float Up) at, float size, (char Colour, bool Flashing)? lamp)
+        {
+            var centre = middle + across * at.Across + new float3(0f, at.Up, 0f) + along * 0.05f;
+            if (lamp is not var (colour, flashing))
+            {
+                Disc(centre, across, along, size, 0.03f, DarkLamp, default, groups);
+                return;
+            }
+
+            Disc(centre, across, along, size, 0.03f, LampTexture(colour), flashing ? new float2(0f, 1f) : new float2(1f, 0f), groups);
+            var light = LensLight.GetValueOrDefault(LensOf(colour) ?? "white", LensLight["white"]);
+            var (inner, edge) = (MathF.Cos(LensInner * MathF.PI / 180f), MathF.Cos(LensEdge * MathF.PI / 180f));
+            var spot = centre + along * 0.05f;
+            lamps.Add(new Lamp(corner.X + spot.X, spot.Y, corner.Y + spot.Z, along, LensReach, light * LensPower * 0.5f, inner, edge, edge, default));
+        }
+
+        for (var key = 1; key <= 9; key++)
+            if (!(colourPosition && key == 5))
+                Lamp(KeypadAt(key, out_), lampRadius, on.TryGetValue(key, out var l) ? l : null);
+        if (!colourPosition)
+            return;
+        var orbits = new Dictionary<string, (char, bool)>();
+        foreach (var piece in orbit.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            if (piece.Split('@') is [var look, var where] && look.Length > 0)
+                orbits[where] = (look[^1], look.StartsWith('f'));
+        foreach (var where in (ReadOnlySpan<string>)["T", "TL", "TR", "B", "BL", "BR"])
+            if (OrbitAt(where) is { } place)
+                Lamp(place, OrbitLamp, orbits.TryGetValue(where, out var o) ? o : null);
+    }
+
+    /// A flat disc (a target's backplate, a lamp), its middle where given, facing along (towards the trains), so thick (back to its back
+    /// face), of a solid colour (a texture's name, #RRGGBB), its material as Append's.
+    private static void Disc(float3 middle, float3 across, float3 along, float radius, float thick, string texture, float2 material,
+        Dictionary<string, (List<TrackVertex> Vertices, List<uint> Indices)> groups)
+    {
+        if (!groups.TryGetValue(texture, out var group))
+            groups[texture] = group = ([], []);
+        var (vertices, indices) = group;
+        const int Sides = 20;
+        var up = new float3(0f, 1f, 0f);
+        foreach (var (face, normal) in (ReadOnlySpan<(float, float3)>)[(0f, along), (-thick, along * -1f)])
+        {
+            var first = (uint)vertices.Count;
+            var centre = middle + along * face;
+            vertices.Add(new TrackVertex(centre, normal, new float2(0.5f, 0.5f), material));
+            for (var k = 0; k < Sides; k++)
+            {
+                var angle = k * MathF.Tau / Sides;
+                vertices.Add(new TrackVertex(centre + across * (MathF.Cos(angle) * radius) + up * (MathF.Sin(angle) * radius), normal, new float2(0.5f, 0.5f), material));
+            }
+
+            for (var k = 0; k < Sides; k++)
+            {
+                var (p, q) = (first + 1 + (uint)k, first + 1 + (uint)((k + 1) % Sides));
+                indices.AddRange(face == 0f ? [first, q, p] : [first, p, q]);
+            }
+        }
+
+        // (Its rim, round between its faces.)
+        var rim = (uint)vertices.Count;
+        for (var k = 0; k <= Sides; k++)
+        {
+            var angle = k * MathF.Tau / Sides;
+            var out_ = across * MathF.Cos(angle) + up * MathF.Sin(angle);
+            vertices.Add(new TrackVertex(middle + out_ * radius, out_, new float2(0.5f, 0.5f), default));
+            vertices.Add(new TrackVertex(middle + out_ * radius - along * thick, out_, new float2(0.5f, 0.5f), default));
+        }
+
+        for (var k = 0; k < Sides; k++)
+        {
+            var i = rim + (uint)k * 2;
+            indices.AddRange([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
         }
     }
 
@@ -271,20 +499,22 @@ public sealed class SignalMeshes : IDisposable
         var side = bridge.Leg < 0 ? -1f : 1f;
         var origin = middle - across * ((float)(GantryStart + GantryEnd) * 0.5f * side);
         foreach (var part in parts)
-            Append(part.Shape, origin, across, along, new float3(side, 1f, 1f), 0f, groups, part.Texture);
+            Append(part.Shape, origin, across, along, new float3(side, 1f, 1f), default, groups, part.Texture);
     }
 
     /// A model's parts, its foot where given, turned to face along (its x across, z along), its lenses but those lit left out, each lit one
-    /// glowing and a lamp.
-    private static void Place(List<Part> parts, float3 foot, float3 along, HashSet<string> lit, Dictionary<string, (List<TrackVertex>, List<uint>)> groups,
+    /// glowing (1; 2, flashing) and a lamp.
+    private static void Place(List<Part> parts, float3 foot, float3 along, Dictionary<string, int> lit, Dictionary<string, (List<TrackVertex>, List<uint>)> groups,
         List<Lamp> lamps, double2 corner)
     {
         var across = new float3(along.Z, 0f, -along.X);
         foreach (var part in parts)
         {
-            if (part.Light is { } light && !lit.Contains(light))
+            var how = part.Light is { } light ? lit.GetValueOrDefault(light) : 0;
+            if (part.Light is not null && how == 0)
                 continue;
-            Append(part.Shape, part.Light is null ? foot : foot + along * LitAhead, across, along, new float3(1f), part.Light is null ? 0f : 1f, groups, part.Texture);
+            var material = how switch { 1 => new float2(1f, 0f), 2 => new float2(0f, 1f), _ => default };
+            Append(part.Shape, part.Light is null ? foot : foot + along * LitAhead, across, along, new float3(1f), material, groups, part.Texture);
             if (part.Light is null || part.Shape.Positions.Length == 0)
                 continue;
             var (low, high) = (part.Shape.Positions.Aggregate(float3.Min), part.Shape.Positions.Aggregate(float3.Max));
@@ -297,14 +527,13 @@ public sealed class SignalMeshes : IDisposable
     }
 
     /// A part's corners added to its texture's group, turned (its x across, z along), stretched and moved so its origin's where given;
-    /// glow 1 for a lit lens.
-    private static void Append(ModelFile.Shape part, float3 origin, float3 across, float3 along, float3 scale, float glow,
+    /// its material (model.frag's: x 1 a lit lens; y 1 a flashing one, lit while FlashLit).
+    private static void Append(ModelFile.Shape part, float3 origin, float3 across, float3 along, float3 scale, float2 material,
         Dictionary<string, (List<TrackVertex> Vertices, List<uint> Indices)> groups, string texture)
     {
         if (!groups.TryGetValue(texture, out var group))
             groups[texture] = group = ([], []);
         var (vertices, indices) = group;
-        var material = new float2(glow, 0f);
         var first = (uint)vertices.Count;
         var mirrored = scale.X * scale.Y * scale.Z < 0f;
         for (var k = 0; k < part.Positions.Length; k++)
@@ -341,15 +570,17 @@ public sealed class SignalMeshes : IDisposable
         return (offset, far <= DrawReach && sees(centre, (float)Tiles.Size * 0.75f + 30f));
     }
 
-    /// Draws them in view within DrawReach, with the models' pipeline bound (its layout's set 0 each texture; push as the track's).
-    public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    /// Draws them in view within DrawReach, with the models' pipeline bound (its layout's set 0 each texture; push as the track's, with
+    /// the flashing lenses' lamp mask: 1 while they're lit, FlashLit).
+    public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3, float> push)
     {
+        var flash = FlashLit ? 1f : 0f;
         foreach (var (tile, (meshes, _, _, _)) in _tiles)
         {
             var (offset, drawn) = Where(tile, origin, cx, cy, cz, view.Sees);
             if (!drawn)
                 continue;
-            push(offset);
+            push(offset, flash);
             foreach (var (texture, mesh) in meshes)
             {
                 texture.Bind(cmd, layout);

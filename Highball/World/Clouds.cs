@@ -234,7 +234,7 @@ public sealed unsafe class Clouds : IDisposable
 
         _layout = Pipelines.Layout(0, _setLayout);
         _noiseLayout = Pipelines.Layout(0, _noiseSetLayout);
-        _compositeLayout = Pipelines.Layout(Marshal.SizeOf<CompositePush>(), _compositeSetLayout, Sky.SetLayout);
+        _compositeLayout = Pipelines.Layout(Marshal.SizeOf<CompositePush>(), _compositeSetLayout, Sky.SetLayout, SunShadows.SetLayout);
 
         using var march = Shader.Load("clouds_march.comp");
         using var resolve = Shader.Load("clouds_resolve.comp");
@@ -380,7 +380,7 @@ public sealed unsafe class Clouds : IDisposable
     public void Prepare(CommandBuffer cmd, Camera camera, float aspect, TerrainSource source, Sky sky)
     {
         var s = RailWerkz.Core.Settings.Settings.Current;
-        _preset = sky.Name == Sky.Procedural ? CloudPreset.Find(s.Clouds) : CloudPreset.All[0];
+        _preset = sky.Name == Sky.Procedural ? CloudPreset.Find(Highball.Sim.Weather.Now.Clouds) : CloudPreset.All[0];
         var level = Levels[Math.Clamp(s.CloudQuality, 0, Levels.Length - 1)];
 
         // (The ground they're over: the ground under the camera, followed slowly, so they don't bob as it crosses a hill.)
@@ -388,8 +388,12 @@ public sealed unsafe class Clouds : IDisposable
         _ground = _ground is { } was ? was + (under - was) * Math.Min(Time.RealDelta * 0.2, 1.0) : under;
         var ground = (float)_ground.Value;
 
-        // (Wind pushes the noise east and a little south, so the clouds move the same whichever way the camera goes.)
-        _step = (Wind * Time.RealDelta, Wind * Time.RealDelta * 0.35);
+        // (The weather's wind pushes the noise, stronger aloft (twice the ground's, never less than a light drift east), so the clouds
+        // move the same whichever way the camera goes.)
+        var (windX, windZ) = Highball.Sim.Weather.Now.Wind;
+        var aloft = Math.Sqrt(windX * windX + windZ * windZ);
+        var (driftX, driftZ) = aloft < 0.1 ? (Wind, Wind * 0.35) : (windX / aloft * Math.Max(aloft * 2.0, Wind), windZ / aloft * Math.Max(aloft * 2.0, Wind));
+        _step = (driftX * Time.RealDelta, driftZ * Time.RealDelta);
         _drift = (_drift.X + _step.X, _drift.Z + _step.Z);
         static float Wrap(double value) => (float)(value - Math.Floor(value / NoisePeriod) * NoisePeriod);
 
@@ -478,8 +482,9 @@ public sealed unsafe class Clouds : IDisposable
         _frame++;
     }
 
-    /// The clouds laid over the world, inside a pass drawing over its resolved picture (RenderTarget.BeginBlend).
-    public void Composite(CommandBuffer cmd, Camera camera, float aspect, Sky sky)
+    /// The clouds laid over the world, inside a pass drawing over its resolved picture (RenderTarget.BeginBlend); shadows' set for the
+    /// light in the air in front of them.
+    public void Composite(CommandBuffer cmd, Camera camera, float aspect, Sky sky, SunShadows shadows)
     {
         if (!Active || _compositeSets[0].IsNull())
             return;
@@ -495,6 +500,7 @@ public sealed unsafe class Clouds : IDisposable
         cmd.BindPipeline(VkPipelineBindPoint.Graphics, _composite);
         cmd.BindDescriptorSets(VkPipelineBindPoint.Graphics, _compositeLayout, 0, [_compositeSets[_current]], []);
         sky.Bind(cmd, _compositeLayout);
+        shadows.Bind(cmd, _compositeLayout);
         cmd.PushConstants(_compositeLayout, Stages, ByteSize.Zero, push);
         cmd.Draw(3, 1, 0, 0);
         // (Next frame reads what this one wrote.)

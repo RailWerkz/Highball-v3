@@ -25,7 +25,7 @@ public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed,
 public abstract record Command;
 
 public sealed record ControlsCommand(int Train, int Reverser, int Notch, double Dynamic, double Automatic, bool Emergency, double Independent,
-    bool Sand, Headlight Front, Headlight Rear, bool Ditch, bool Bail, bool Horn, bool Bell) : Command;
+    bool Sand, Headlight Front, Headlight Rear, bool Ditch, bool Bail, bool Horn, bool Bell, bool LeadSand) : Command;
 
 /// A car's handbrake set or let off (Car AllCars: every car's).
 public sealed record HandbrakesCommand(int Train, int Car, bool On) : Command
@@ -59,6 +59,9 @@ public sealed record LocoCommand(int Train, int Car, LocoAction Action) : Comman
     public const int AllEngines = -1;
 }
 
+/// One of an engine's own switches set to a position by hand in its cab (LocoSwitch).
+public sealed record SwitchCommand(int Train, int Car, LocoSwitch Switch, int Position) : Command;
+
 /// A train's distributed power worked (its driver's): a remote (by its place among them) set up or not, every remote linked or unlinked,
 /// the mode, the remotes' own notch (DistributedPower.Do).
 public sealed record DpCommand(int Train, DpAction Action, int Remote, int Value) : Command;
@@ -85,3 +88,21 @@ public sealed record HoseCommand(int Train, int Coupling, bool Joined) : Command
 /// A coupling's pin lifted (not while it's pulling): its knuckles let go, for its cars to be drawn apart (the train split once they
 /// are: Simulation.Split).
 public sealed record UncoupleCommand(int Train, int Coupling) : Command;
+
+/// A coupling's broken knuckle replaced (a new one fitted, as a crew carries): the train stood still.
+public sealed record KnuckleCommand(int Train, int Coupling) : Command;
+
+/// A control point's signal set by the dispatcher (anyone): to fleet, to clear once, held at stop, or called on (Interlocking.Set).
+public sealed record SignalCommand(int Signal, SignalControl Control) : Command;
+
+/// What's done with a wreck: one of its cars put back on the track, the whole of it cleared away, or the track it tore up mended.
+public enum WreckAction : byte
+{
+    Rerail,
+    Clear,
+    Repair,
+}
+
+/// A wreck seen to (its car, its site: WreckAction); a car put back, where on the track its front goes (as PlaceCommand's: its segment,
+/// which way, and metres along it that way).
+public sealed record WreckCommand(int Wreck, int Site, WreckAction Action, int Segment = -1, bool Forward = true, double Along = 0.0) : Command;

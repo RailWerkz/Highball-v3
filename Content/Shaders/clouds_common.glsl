@@ -7,6 +7,8 @@
 #define PI 3.14159265
 #define saturate(x) clamp(x, 0.0, 1.0)
 
+#include "phase.glsl"
+
 struct CloudLayer
 {
     vec4 heights; // bottom and top as heights in metres (the world's), coverage, density per metre
@@ -89,16 +91,11 @@ float BeerAbsorptionMultipleScattering(float density)
     return 1.0 / (1.0 + 0.35 * density + 0.065 * density * density);
 }
 
-float HenyeyGreensteinPhaseFunction(float eccentricity, float viewDirDotLight)
-{
-    return (1.0 - eccentricity * eccentricity) / (4.0 * PI * pow(1.0 + eccentricity * eccentricity - 2.0 * eccentricity * viewDirDotLight, 1.5));
-}
-
 // Strong forward scattering for the direct light; diffuse, and some back, for the scattered.
 void GetPhaseFunctions(float dotLight, out float directLightingPhaseFunction, out float indirectLightingPhaseFunction)
 {
-    directLightingPhaseFunction = 0.2 * HenyeyGreensteinPhaseFunction(0.8, dotLight);
-    indirectLightingPhaseFunction = 2.5 * HenyeyGreensteinPhaseFunction(0.2, dotLight) + 0.7 * HenyeyGreensteinPhaseFunction(-0.4, dotLight);
+    directLightingPhaseFunction = 0.2 * phaseHG(dotLight, 0.8);
+    indirectLightingPhaseFunction = 2.5 * phaseHG(dotLight, 0.2) + 0.7 * phaseHG(dotLight, -0.4);
 }
 
 float Remap(float value, float inputMin, float inputMax, float outputMin, float outputMax)

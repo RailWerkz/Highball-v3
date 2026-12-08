@@ -1,4 +1,4 @@
-using System.Runtime.CompilerServices;
+﻿using System.Runtime.CompilerServices;
 using Highball.Sim;
 using RailWerkz.Core.Audio;
 
@@ -124,7 +124,7 @@ public sealed class TruckSounds : IDisposable
                 if (distance <= SquealReach && speed >= SquealFrom && (truck.SquealIn -= dt) <= 0.0)
                 {
                     var roll100 = _random.NextDouble() * 100.0;
-                    if (roll100 <= SquealChance(Railway.Curvature(leg), speed / Mph))
+                    if (roll100 <= SquealChance(Railway.Curvature(leg, along), speed / Mph, TrackCant.At(leg.Segment, leg.ShareAt(along))))
                         Once("event:/Trucks/Squeal", at, kmh, dull);
                     truck.SquealIn = 0.2 + 1.8 * roll100 / 100.0;
                 }
@@ -145,10 +145,10 @@ public sealed class TruckSounds : IDisposable
             }
     }
 
-    /// Run8's chance in 100 of a squeal (curvature 1 / metres, speed mph): on a curve, 15 times the cant it'd want (inches: 0.00067 times
-    /// its degrees of curve times the speed squared) less what it has (none); 2 on the straight.
-    private static double SquealChance(double curvature, double mph) =>
-        curvature > 0.0 ? Math.Abs(0.00067 * DegreesOfCurve(curvature) * mph * mph * 15.0) : 2.0;
+    /// Run8's chance in 100 of a squeal (curvature 1 / metres, speed mph, the cant laid there in inches, either rail): on a curve, 15 times
+    /// the cant it'd want (inches: 0.00067 times its degrees of curve times the speed squared) less what it has; 2 on the straight.
+    private static double SquealChance(double curvature, double mph, double cant) =>
+        curvature > 0.0 ? Math.Abs(0.00067 * DegreesOfCurve(curvature) * mph * mph - Math.Abs(cant)) * 15.0 : 2.0;
 
     /// A curve's degrees (the angle a 100 ft arc of it turns through) from its curvature (1 / metres).
     private static double DegreesOfCurve(double curvature) => 5729.578 / 3.28084 * curvature;

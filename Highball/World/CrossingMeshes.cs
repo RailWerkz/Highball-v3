@@ -147,6 +147,9 @@ public sealed class CrossingMeshes : IDisposable
     /// Counts the times what's drawn changed (for the shadows' kept layers).
     public int Version { get; private set; }
 
+    /// The crossings laid out in the tiles built (each road's piece over the tracks, as drawn).
+    public IEnumerable<CrossingLayout> Layouts => _tiles.Values.SelectMany(b => b.Layouts.Select(l => l.Layout));
+
     /// A model, read the first time it's wanted (none if there's no such file, or it won't read): its parts by node name, or (looks)
     /// its meshes by material.
     private Model? ModelOf(string file, bool looks = false)

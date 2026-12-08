@@ -13,4 +13,23 @@
         <Version>3.0.0</Version>
         <RwRoot>$(MSBuildThisFileDirectory)</RwRoot>
     </PropertyGroup>
+    <!-- Debug and Release: working builds, run from the repository's Content in place (nothing of it copied into bin/; the shaders built
+         beside their sources). PackageDebug and PackageRelease: the game as it ships, its Content copied beside the exe (the installer's).
+         Packaged says which; RW_REPO_CONTENT has a working build's code read the repository's Content (ContentPath). -->
+    <PropertyGroup>
+        <Configurations>Debug;Release;PackageDebug;PackageRelease</Configurations>
+        <Packaged Condition="'$(Configuration)' == 'PackageDebug' Or '$(Configuration)' == 'PackageRelease'">true</Packaged>
+        <Packaged Condition="'$(Packaged)' == ''">false</Packaged>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Packaged)' != 'true'">
+        <DefineConstants>$(DefineConstants);RW_REPO_CONTENT</DefineConstants>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Configuration)' == 'PackageDebug'">
+        <DefineConstants>$(DefineConstants);DEBUG</DefineConstants>
+        <Optimize>false</Optimize>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Configuration)' == 'PackageRelease'">
+        <DefineConstants>$(DefineConstants);RELEASE</DefineConstants>
+        <Optimize>true</Optimize>
+    </PropertyGroup>
 </Project>

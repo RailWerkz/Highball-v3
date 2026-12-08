@@ -22,6 +22,7 @@ struct LocalLight
     vec4 colorOuter;
     vec4 facingInner;
     vec4 sides;
+    vec4 shadowed;
 };
 
 layout(std430, set = 0, binding = 1) readonly buffer LocalLightList

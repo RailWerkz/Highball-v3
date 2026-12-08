@@ -1,4 +1,5 @@
 using Highball.World;
+using Vector3 = System.Numerics.Vector3;
 
 namespace Highball.Sim;
 
@@ -23,6 +24,33 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// Every grade crossing's warning, worked from where the trains are (or, following a host, as its snapshots have it).
     public CrossingCircuits Crossings => _crossings ??= new CrossingCircuits(Railway);
     private CrossingCircuits? _crossings;
+
+    /// The signals, worked from the track circuits the trains occupy, how the switches lie and how the dispatcher has the control points
+    /// (following a host, its control points and traffic as its snapshots have them).
+    public Interlocking Signals => _signals ??= new Interlocking(Railway) { Fouling = () => Wrecks.Shown.Select(p => (p.At.X, p.At.Z)) };
+    private Interlocking? _signals;
+
+    /// The weather: run here (alone or hosting), or as the host's snapshots have it.
+    public Weather Weather { get; } = new();
+
+    /// Road vehicles over the crossings near trains (the host's; a joined player's only as its snapshot shows them).
+    public RoadTraffic Traffic { get; } = new();
+
+    /// The cars off the rails, wrecked (the host's; a joined player's only as its snapshot shows them).
+    public Wrecks Wrecks { get; } = new();
+
+    /// How fast two trains may close on each other and couple (metres a second, Realistic: 15 mph; Gentle half as fast again): faster,
+    /// a knuckle breaks as they meet (they're together, pushing, but not coupled); past CrashSpeed (20 mph) they don't couple but
+    /// crash, the cars that meet coming off, and twice that the ones behind them too. However hard they meet below it, the shock leaves
+    /// every car on the rails for ShockFor.
+    private const double BreakSpeed = 6.71, CrashSpeed = 8.94, GentleSpeeds = 1.5, ShockFor = 2.0;
+
+    /// How much tree canopy there is at a place on the route (its metres; 0 to 1), for leaves on the rail; none: the line's clear of trees.
+    public Func<double, double, double>? Canopy
+    {
+        get => Railway.Condition.Canopy;
+        set => Railway.Condition.Canopy = value;
+    }
 
     /// Whether it follows a host's snapshots rather than running.
     public bool Remote { get; } = remote;
@@ -81,6 +109,24 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             var (wx, wz) = terrain.Source.FromRoute((x, z));
             return terrain.Source.HeightAt(wx, wz);
         };
+        simulation.Railway.Condition.Ground = simulation.Ground;
+        simulation.Wrecks.Terrain = (x, z) =>
+        {
+            // (The drawn ground, trackbed and all: there in full, there only coarsely (a guess, made again once it's in), or not at all.)
+            if (world.Terrain is not { } terrain)
+                return (double.NaN, false);
+            var (wx, wz) = terrain.Source.FromRoute((x, z));
+            return terrain.Source.HasGround(wx, wz) ? (terrain.Source.HeightAt(wx, wz), terrain.Source.GroundLoaded(wx, wz)) : (double.NaN, false);
+        };
+        simulation.Wrecks.TerrainVersion = () => world.Terrain?.Source.FullVersion ?? 0;
+        simulation.Traffic.Ground = simulation.Ground;
+        simulation.Canopy = (x, z) =>
+        {
+            if (world.Terrain is not { } terrain)
+                return 0.0;
+            var (wx, wz) = terrain.Source.FromRoute((x, z));
+            return terrain.Source.CanopyAt(wx, wz);
+        };
         world.SetOf = simulation.Railway.SetOf;
         world.Open(drawn);
         return (world, simulation);
@@ -137,12 +183,26 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     return "The coupling's pulling: bunch the slack first";
                 (train.Coupled[u.Coupling], train.Apart[u.Coupling]) = (false, false);
                 return null;
+            case WreckCommand w when !Remote:
+                return Wreck(w, player);
+            case KnuckleCommand n when Worked(n.Train, player) is { } train && n.Coupling >= -1 && n.Coupling < train.Cars.Count:
+                if (Moving(train))
+                    return "Stop the train to fit a new knuckle";
+                // (-1: its front car's front; its last car: its rear (a knuckle broken where it parted); else the coupling's two.)
+                if (n.Coupling < 0 || n.Coupling == train.Cars.Count - 1)
+                    train.Cars[n.Coupling < 0 ? 0 : n.Coupling].SetKnuckleBroken(rear: n.Coupling >= 0, false);
+                else
+                {
+                    train.Cars[n.Coupling].SetKnuckleBroken(rear: true, false);
+                    train.Cars[n.Coupling + 1].SetKnuckleBroken(rear: false, false);
+                }
+                return null;
             case ControlsCommand c when Driving(c.Train, player) is { } train:
                 (train.Controls.Reverser, train.Controls.Notch, train.Controls.Dynamic) = (Math.Clamp(c.Reverser, -1, 1), Math.Clamp(c.Notch, 0, TrainControls.Notches),
                     Math.Clamp(c.Dynamic, 0.0, 1.0));
                 (train.Controls.Automatic, train.Controls.Emergency, train.Controls.Independent, train.Controls.Sand) = (Math.Clamp(c.Automatic, 0.0, 1.0),
                     c.Emergency, Math.Clamp(c.Independent, 0.0, 1.0), c.Sand);
-                (train.Controls.Bail, train.Controls.Horn, train.Controls.Bell) = (c.Bail, c.Horn, c.Bell);
+                (train.Controls.Bail, train.Controls.Horn, train.Controls.Bell, train.Controls.LeadSand) = (c.Bail, c.Horn, c.Bell, c.LeadSand);
                 (train.Controls.Front, train.Controls.Rear, train.Controls.Ditch) = (Lit(c.Front), Lit(c.Rear), c.Ditch);
                 return null;
             case RetainersCommand t when Worked(t.Train, player) is { } train:
@@ -199,6 +259,10 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 else if (l.Car >= 0 && l.Car < train.Cars.Count && train.Cars[l.Car].Systems is { } systems)
                     systems.Do(l.Action);
                 return null;
+            case SwitchCommand s when Driving(s.Train, player) is { } train && Enum.IsDefined(s.Switch):
+                if (s.Car >= 0 && s.Car < train.Cars.Count && train.Cars[s.Car].Systems is { } own)
+                    own.Set(s.Switch, s.Position);
+                return null;
             case DpCommand d when Driving(d.Train, player) is { } train && Enum.IsDefined(d.Action):
                 train.Dp.Do(d.Action, d.Remote, d.Value, train.Dp.Lead is { } leadGroup && train.Cars[leadGroup.Head].Systems?.ComputerReady == true);
                 return null;
@@ -214,8 +278,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     return "The track there isn't long enough for the train";
                 return null;
             case ThrowCommand t:
-                Throw(t.Junction);
-                return null;
+                return Throw(t.Junction);
+            case SignalCommand s when Enum.IsDefined(s.Control):
+                return Signals.Set(s.Signal, s.Control);
         }
 
         return null;
@@ -275,6 +340,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
         var train = new Train(_nextId++, player, cars, path) { Symbol = symbol, Driver = TrainOf(player) is null ? player : Train.NoDriver };
         Secure(train);
+        train.SetUpMuLights();
         train.LinkDp();
         train.CloseEnds();
         Trains.Add(train);
@@ -314,12 +380,16 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         Trains.Add(train);
     }
 
-    /// A turnout thrown over to its other route, whatever's on it or near it: the next train to come to its points facing takes the route
-    /// it's set to; one already over them keeps to the way its front went (its cars follow it: TrackPath).
-    private void Throw(int junction)
+    /// A turnout thrown over to its other route, unless the interlocking holds it (a train on it, a signal cleared over it with one
+    /// coming: Interlocking.Locked): the next train to come to its points facing takes the route it's set to. Why not, if it can't be.
+    private string? Throw(int junction)
     {
-        if (Railway.Network.Junctions.TryGetValue(junction, out var j))
-            Railway.Throw(j, 1 - Railway.SetOf(j));
+        if (!Railway.Network.Junctions.TryGetValue(junction, out var j))
+            return null;
+        if (Signals.Locked(j) is { } why)
+            return why;
+        Railway.Throw(j, 1 - Railway.SetOf(j));
+        return null;
     }
 
     /// A train split at a coupling into two (its front part given one id, its rear the other), each car as it was, on its part of its
@@ -400,11 +470,39 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                             continue;
                         // (Run the first's way: its front into the other, that one's ahead (turned if its front met it); its rear, it's
                         // ahead and the other behind (turned if its rear met it). Kept: the one driven, else the older.)
+                        // (Run into each other too fast to couple: the cars that meet come off (and the next ones too, hit very hard).)
+                        var closing = (aRear ? -a.Velocity[^1] : a.Velocity[0]) + (bRear ? -b.Velocity[^1] : b.Velocity[0]);
+                        var gentle = RailWerkz.Core.Settings.Settings.Current.Wrecks == 0 ? GentleSpeeds : 1.0;
+                        var crash = CrashSpeed * gentle;
+                        if (closing > crash)
+                        {
+                            foreach (var (train, rear) in new[] { (a, aRear), (b, bRear) })
+                                for (var n = 0; n < (closing > 2.0 * crash ? 2 : 1) && n < train.Cars.Count; n++)
+                                    train.Cars[rear ? train.Cars.Count - 1 - n : n].Derailed = Derailment.Collision;
+                            return;
+                        }
+
                         var (ahead, aheadTurned, behind, behindTurned) = aRear ? (a, false, b, bRear) : (b, !bRear, a, false);
                         var keeps = a.Driver != Train.NoDriver && b.Driver == Train.NoDriver ? a
                             : b.Driver != Train.NoDriver && a.Driver == Train.NoDriver ? b : a.Id < b.Id ? a : b;
                         if (JoinAt(ahead, aheadTurned, behind, behindTurned, keeps.Id) is { } made)
                         {
+                            // (Met too hard to couple: the weaker knuckle breaks. A broken knuckle where they've met: they're together,
+                            // pushing, but not coupled. Either way the shock leaves them on the rails.)
+                            var joint = ahead.Cars.Count - 1;
+                            if (closing > BreakSpeed * gentle)
+                            {
+                                var (front, back) = (made.Cars[joint], made.Cars[joint + 1]);
+                                if (front.KnuckleStrength(rear: true) <= back.KnuckleStrength(rear: false))
+                                    front.SetKnuckleBroken(rear: true, true);
+                                else
+                                    back.SetKnuckleBroken(rear: false, true);
+                            }
+
+                            foreach (var car in made.Cars)
+                                car.Shocked = ShockFor;
+                            if (made.KnuckleBrokenAt(joint))
+                                (made.Coupled[joint], made.Apart[joint]) = (false, false);
                             Joined?.Invoke(ahead, aheadTurned, behind, behindTurned, made);
                             return;
                         }
@@ -413,6 +511,129 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     }
 
     private static bool Moving(Train train) => train.Velocity.Any(v => v != 0.0);
+
+    /// The host's cars off the rails this step (Train.Step: the first found, one a step) taken out of their trains into a wreck (Wrecks),
+    /// the track torn up where they came off for as far as they'll slide. One running onto torn track where the wreck's taken all it
+    /// will, stopped short instead.
+    private void Derailments()
+    {
+        foreach (var train in Trains)
+        {
+            var d = train.Cars.FindIndex(c => c.Derailed != Derailment.None);
+            if (d < 0)
+                continue;
+            var car = train.Cars[d];
+            var why = car.Derailed;
+            (car.Derailed, car.Climbing) = (Derailment.None, 0.0);
+            var path = train.Path;
+            var centre = train.CentreOf(d);
+            var (leg, along) = path.At(centre);
+            var (at, way) = Railway.Place(leg, along);
+            if (why == Derailment.DamagedTrack && Wrecks.Full(at.X, at.Z))
+            {
+                train.Halt();
+                continue;
+            }
+
+            // (Which way its train's front is, from a metre ahead of it.)
+            var (aheadLeg, aheadAlong) = path.At(Math.Max(centre - 1.0, 0.0));
+            var ahead = Railway.Place(aheadLeg, aheadAlong).At;
+            var toFront = new Vector3((float)(ahead.X - at.X), (float)(ahead.Y - at.Y), (float)(ahead.Z - at.Z));
+            toFront = toFront.LengthSquared() > 1e-6f ? Vector3.Normalize(toFront) : new Vector3((float)way.X, (float)way.Y, (float)way.Z);
+            var facing = car.Facing;
+            var speed = train.Velocity[d];
+            var coupled = new List<(TrainCar, bool, bool)>();
+            if (d > 0 && train.Coupled[d - 1])
+                coupled.Add((train.Cars[d - 1], facing < 0, train.Cars[d - 1].Facing > 0));
+            if (d + 1 < train.Cars.Count && train.Coupled[d])
+                coupled.Add((train.Cars[d + 1], facing > 0, train.Cars[d + 1].Facing < 0));
+
+            var single = Isolate(train, d);
+            Remove(single);
+            var bend = leg.Segment.Part.CurvatureAt(leg.ShareAt(along)) * (leg.Forward ? 1.0 : -1.0) * facing;
+            var site = Wrecks.Take(car, at, toFront * facing, (float)(Railway.Roll(leg, along) * facing), toFront * (float)speed, why, bend, coupled);
+            var slide = Math.Min(speed * speed / (2.0 * 0.5 * Gravity) + 5.0, 40.0);
+            for (var s = 0.0; s <= slide; s += 2.0)
+            {
+                var (torn, tornAlong) = path.At(Math.Clamp(centre - Math.Sign(speed) * s, 0.0, path.Length));
+                var segmentAlong = torn.Forward ? tornAlong : torn.Length - tornAlong;
+                Railway.Damage.Tear(torn.Segment, segmentAlong - 2.0, segmentAlong + 2.0, site);
+            }
+
+            return;
+        }
+    }
+
+    private const double Gravity = 9.81;
+
+    /// A train's car on its own: the train split either side of it (as Couplings splits a train), the one-car train it's left in.
+    private Train Isolate(Train train, int car)
+    {
+        var rest = train;
+        if (car > 0)
+            rest = Cut(train, car - 1).Rear;
+        return rest.Cars.Count > 1 ? Cut(rest, 0).Front : rest;
+    }
+
+    private (Train Front, Train Rear) Cut(Train train, int coupling)
+    {
+        var leadBehind = train.LeadUnit > coupling;
+        var (front, rear) = SplitAt(train, coupling, leadBehind ? _nextId++ : train.Id, leadBehind ? train.Id : _nextId++);
+        Split?.Invoke(train, coupling, front, rear);
+        return (front, rear);
+    }
+
+    /// A wrecked car put back on the track where it's asked (its middle within RerailReach of it, on track not torn up), on its own; a wreck cleared
+    /// away; or the track a wreck tore up mended. Why not, if it can't be.
+    private string? Wreck(WreckCommand w, int player)
+    {
+        switch (w.Action)
+        {
+            case WreckAction.Rerail:
+                if (Wrecks.Shown.FirstOrDefault(p => p.Id == w.Wreck) is not { Car: not null } pose)
+                    return null;
+                if (!Railway.Network.Segments.TryGetValue(w.Segment, out var segment))
+                    return "No track there";
+                var leg = new Leg(segment, w.Forward);
+                if (TrackPath.Lay(Railway, leg, w.Along, Train.LengthOf([pose.Car]) + 2.0 * Train.Margin) is not { } laid)
+                    return "The track there isn't long enough for it";
+                if (RerailFault(Railway, laid, pose) is { } fault)
+                    return fault;
+                // (Laid just as it was found to fit: placing it can't fail now.)
+                Wrecks.Take(w.Wreck);
+                (pose.Car.Reversed, pose.Car.Derailed) = (false, Derailment.None);
+                Place([pose.Car], "", leg, w.Along, player);
+                return null;
+            case WreckAction.Clear:
+                // (The road vehicles thrown about it cleared with it: those lying near any of its cars.)
+                Traffic.ClearNear(Wrecks.Shown.Where(p => p.Site == w.Site).Select(p => (p.At.X, p.At.Z)).ToList(), ClearsAround);
+                Wrecks.Clear(w.Site, Railway, mend: false);
+                return null;
+            case WreckAction.Repair:
+                Railway.Damage.Repair(w.Site);
+                return null;
+        }
+
+        return null;
+    }
+
+    /// How near a wreck's cars thrown road vehicles are cleared away with it (metres).
+    private const double ClearsAround = 40.0;
+
+    /// How far from a wrecked car its middle may be put back on the track (metres: about a crane's reach).
+    public const double RerailReach = 25.0;
+
+    /// Why a wrecked car can't be put back on track laid for it from where its front would go (TrackPath.Lay): its middle too far from
+    /// it, or the track there torn up; none if it can.
+    public static string? RerailFault(Railway railway, TrackPath laid, WreckPose pose)
+    {
+        var (leg, along) = laid.At(Train.Margin + pose.Car.Def.Length * 0.5);
+        var (at, _) = railway.Place(leg, along);
+        var (dx, dz) = (at.X - pose.At.X, at.Z - pose.At.Z);
+        if (dx * dx + dz * dz > RerailReach * RerailReach)
+            return "That's too far from the wreck";
+        return railway.Damage.At(leg.Segment, leg.Forward ? along : leg.Length - along) ? "The track there's torn up: repair it first" : null;
+    }
 
     /// A train's end (its front's, or its rear's) knuckle: the leg running out from it, and how far along it it is.
     private static (Leg Out, double Along) End(Train train, bool rear)
@@ -459,12 +680,20 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// it), its trains left where they were till the next snapshot puts them right.
     public void Advance(double seconds)
     {
+        Railway.Condition.Weather ??= Weather;
         _owed += seconds;
         var steps = (int)(_owed / Step);
         _owed -= steps * Step;
         var run = Math.Min(steps, MostSteps);
         if (Remote)
             Tick += steps - run;
+        else if (run > 0)
+            Weather.Step(run * Step);
+        // (The host's cars' boxes read for if they come off (WreckBoxes: away from the simulation, once a model), every couple of seconds.)
+        if (!Remote && run > 0 && Tick % 240 < run)
+            foreach (var train in Trains)
+                foreach (var car in train.Cars)
+                    WreckBoxes.Prepare(car.Livery.Model);
         for (var s = 0; s < run; s++)
         {
             Tick++;
@@ -482,12 +711,19 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             if (!Remote)
             {
                 Crossings.Step(Step, Trains);
+                Traffic.Step(Step, Railway, Trains, Crossings);
+                Signals.Step(Step, Trains);
+                Derailments();
+                Wrecks.Step(Step, Railway);
                 Couplings();
             }
         }
 
         if (Remote)
+        {
             Crossings.Follow(seconds);
+            Signals.Follow(seconds, Trains);
+        }
     }
 
     /// The tiles under the trains (and, following a host, under those not drawn yet: Wanted), for the track round them to be kept read in.

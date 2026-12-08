@@ -16,6 +16,11 @@ public sealed record TileWay(long Id, byte Kind, float[] Points, OsmRoad? Road =
 /// limit ("55 mph"; a bare number is km/h), how many lanes it has (both ways), and whether it's one way.
 public sealed record OsmRoad(string? Name, string? Ref, string? MaxSpeed, int? Lanes, bool OneWay);
 
+/// An OpenStreetMap railway signal in a tile: its node's id; where it is (metres from the tile's south-west corner, north up); the way a
+/// train it's for runs (along the railway it stands on, north up); whether it's for both ways; what it is (main, combined, distant,
+/// minor), its number and where it stands (left, right, bridge...), as tagged.
+public sealed record OsmSignal(long Id, float X, float Y, float DX, float DY, bool Both, string? Function, string? Ref, string? Position);
+
 /// What OpenStreetMap says of a railway beyond its kind, each as it's tagged (null where it isn't): its speed limit ("40 mph"; a bare
 /// number is km/h), and each way's along it (forward: the way its points run), its name, its track's number (railway:track_ref), and
 /// who runs it.
@@ -165,7 +170,7 @@ public static class TileFiles
     /// A tile written whole: its files into a folder beside its own, then moved into place (the one it replaces, if it was downloaded
     /// before, sent to the Recycle Bin first, its edits carried over).
     public static void Write(Tile tile, TileDetail detail, string region, string[] roads, string[] track, float[] heights, byte[] cover,
-        List<TileWay> trackWays, List<TileWay> roadWays)
+        List<TileWay> trackWays, List<TileWay> roadWays, List<OsmSignal>? signals = null)
     {
         Directory.CreateDirectory(TilesFolder);
         var (final, part) = (FolderOf(tile), FolderOf(tile) + ".part");
@@ -199,6 +204,8 @@ public static class TileFiles
 
         WriteWays(Path.Combine(part, "Track.bin"), trackWays);
         WriteWays(Path.Combine(part, "Roads.bin"), roadWays);
+        if (signals is not null)
+            WriteSignals(Path.Combine(part, SignalsFile), signals);
 
         using (var w = Files.CreateDeflated(Path.Combine(part, "Cover.bin"), "HBC1"u8))
         {
@@ -290,6 +297,55 @@ public static class TileFiles
             if (way.Rail is { } rail)
                 Texts([rail.MaxSpeed, rail.Forward, rail.Backward, rail.Name, rail.TrackRef, rail.Operator]);
         }
+    }
+
+    /// A tile's OpenStreetMap signals' file (Signals.bin: "HBS1", how many, then each its id, place, way, whether both ways, and its
+    /// tags, each whether it's tagged, then what it is).
+    public const string SignalsFile = "Signals.bin";
+
+    private static void WriteSignals(string path, List<OsmSignal> signals)
+    {
+        using var w = new BinaryWriter(File.Create(path));
+        w.Write("HBS1"u8);
+        w.Write(signals.Count);
+        foreach (var s in signals)
+        {
+            w.Write(s.Id);
+            w.Write(s.X);
+            w.Write(s.Y);
+            w.Write(s.DX);
+            w.Write(s.DY);
+            w.Write(s.Both);
+            foreach (var text in (ReadOnlySpan<string?>)[s.Function, s.Ref, s.Position])
+            {
+                w.Write(text is not null);
+                if (text is not null)
+                    w.Write(text);
+            }
+        }
+    }
+
+    /// A tile's OpenStreetMap signals, as WriteSignals wrote them; none if it has no Signals.bin (downloaded before they were kept).
+    public static List<OsmSignal> ReadSignals(Tile tile)
+    {
+        var path = Path.Combine(FolderOf(tile), SignalsFile);
+        if (!File.Exists(path))
+            return [];
+        using var r = new BinaryReader(File.OpenRead(path));
+        if (!r.ReadBytes(4).AsSpan().SequenceEqual("HBS1"u8))
+            throw new InvalidDataException($"{SignalsFile}: not a signals file");
+        var signals = new List<OsmSignal>(r.ReadInt32());
+        for (var k = signals.Capacity; k > 0; k--)
+        {
+            var id = r.ReadInt64();
+            var (x, y, dx, dy) = (r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            var both = r.ReadBoolean();
+            string? Text() => r.ReadBoolean() ? r.ReadString() : null;
+            var (function, number, position) = (Text(), Text(), Text());
+            signals.Add(new OsmSignal(id, x, y, dx, dy, both, function, number, position));
+        }
+
+        return signals;
     }
 
     /// A tile's ways read back from Track.bin or Roads.bin, as WriteWays wrote them (or as it did before railways' tags were kept, "HBW2":

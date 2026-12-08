@@ -1,4 +1,4 @@
-namespace Highball.Sim;
+﻿namespace Highball.Sim;
 
 /// What a locomotive's gauges show (its model's <model>.gauges.json names them: Tools/Vehicles/es44ah.py), each a number; one that's
 /// blank, NaN. In the units its cab's displays show them, a US engine's: miles an hour, pounds per square inch, cubic feet a minute,
@@ -9,6 +9,8 @@ public enum Reading
     SpeedMph, AccelMphMin, AccelNegative,
     /// How far its train's gone since it was put on the track (feet, the last six figures).
     DistanceFeet,
+    /// The distance counter of the train this player drives (feet: Screens.DistanceCounter; blank for any other).
+    CounterFeet,
     /// Nothing (a readout left blank: JR's count-down, which the game hasn't).
     Blank,
     /// Its fuel (gallons, and a share of its tank).
@@ -45,14 +47,14 @@ public sealed class CabReadings
     /// How long the acceleration's eased over (seconds).
     private const double AccelEase = 1.0;
 
-    private const double Mph = 2.2369363, Feet = 3.2808399, Gallons = 264.17205, Klb = 1.0 / 4448.2216;
+    private const double Mph = RailWerkz.Core.Settings.Units.MphPerMetrePerSecond, Feet = 3.2808399, Gallons = 264.17205, Klb = 1.0 / 4448.2216;
 
     private readonly Dictionary<long, float[]> _values = [];
     private readonly Dictionary<int, (double Speed, double Accel)> _trains = [];
 
     /// Each locomotive's readings, by its key (VehiclePose.Key), for the trains given; seconds since the last frame; the alerter on the
-    /// train this player drives (its id; none, -1) and whether its light's lit.
-    public IReadOnlyDictionary<long, float[]> Fill(IEnumerable<Train> trains, double dt, int driven, bool alerterLit)
+    /// train this player drives (its id; none, -1) and whether its light's lit; what each train's distance counter shows (feet).
+    public IReadOnlyDictionary<long, float[]> Fill(IEnumerable<Train> trains, double dt, int driven, bool alerterLit, Func<Train, double> counter)
     {
         var seen = new HashSet<int>();
         foreach (var train in trains)
@@ -69,7 +71,7 @@ public sealed class CabReadings
                     var key = train.Id * TrainPoses.KeysPerTrain + i;
                     if (!_values.TryGetValue(key, out var values))
                         _values[key] = values = new float[Count];
-                    Read(train, i, accel, train.Id == driven && alerterLit, values);
+                    Read(train, i, accel, train.Id == driven && alerterLit, counter(train), values);
                 }
         }
 
@@ -83,7 +85,7 @@ public sealed class CabReadings
         return _values;
     }
 
-    private static void Read(Train train, int index, double accel, bool alerter, float[] v)
+    private static void Read(Train train, int index, double accel, bool alerter, double counter, float[] v)
     {
         var car = train.Cars[index];
         var c = train.Controls;
@@ -98,6 +100,7 @@ public sealed class CabReadings
         Set(Reading.AccelMphMin, accel * Mph * 60.0);
         Set(Reading.AccelNegative, accel * Mph * 60.0 <= -0.05 ? 1 : 0);
         Set(Reading.DistanceFeet, Math.Abs(train.Odometer) * Feet % 1_000_000.0);
+        Set(Reading.CounterFeet, counter);
         Set(Reading.Blank, double.NaN);
         Set(Reading.FuelGallons, (s?.Fuel ?? 0.0) * Gallons);
         Set(Reading.FuelShare, s?.FuelShare ?? 0.0);
@@ -126,11 +129,11 @@ public sealed class CabReadings
         Set(Reading.EotStopped, train.Cars.Count > 1 && rear <= 0.1 ? 1 : 0);
         Set(Reading.PcsOpen, train.Air.PowerCutOff ? 1 : 0);
         Set(Reading.Reverser, c.Reverser * car.Facing * train.LeadFacing);
-        Set(Reading.SettingUp, dynamic && car.DynamicSetup < Train.DynamicSetupSeconds ? 1 : 0);
+        Set(Reading.SettingUp, dynamic && car.DynamicSetup < car.Def.Motors.DynamicSetup ? 1 : 0);
         Set(Reading.Idle, c.Notch == 0 && !dynamic ? 1 : 0);
         Set(Reading.EbvHandle, !lead ? 5
             : c.Emergency ? 4
-            : c.Automatic <= 0.005 ? 0
+            : c.Automatic <= AirBrake.Released ? 0
             : c.Automatic >= 0.995 ? 3
             : AirBrake.Reduction(c.Automatic) <= AirBrake.MinimumReduction + 0.5 ? 1 : 2);
     }

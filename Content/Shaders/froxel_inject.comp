@@ -1,0 +1,82 @@
+#version 450
+// The light in the air, a froxel at a time (Atmospherics): a grid over the view, its slices spaced further apart the further out they
+// are. For each, how much the air there scatters and dims (fog lying low and thinning above its top, a haze, dust kicked up low near
+// the ground, rain or snow falling), and the light it scatters towards the eye: the sun (through its shadows, the hills' and the
+// clouds'), the sky all round, and every lamp that reaches it (lights.glsl's, through their beams and their shadows). Blended with what
+// last frame found at the same place in the world (its slices jittered, so over a few frames each froxel's sampled all through).
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image3D injected;
+layout(set = 0, binding = 1) uniform sampler3D history;
+
+#include "atmosphere.glsl"
+#include "lighting.glsl"
+#include "shadows.glsl"
+#define LIGHT_SET 3
+#define AIR_ONLY
+#include "lights.glsl"
+
+layout(push_constant) uniform Push
+{
+    vec4 right;    // the camera's right, as far as the screen's edge at a metre ahead
+    vec4 up;       // its up, the same
+    vec4 forward;  // its forward; w: this frame's jitter along the slices (0 to 1)
+    vec4 depths;   // x: the nearest slice (metres), y: the furthest, z: slices, w: how much of last frame's is kept (0: none)
+    vec4 fog;      // x: fog's extinction (per metre), y: its top (metres over the camera), z: the haze's, w: falling rain's or snow's
+    vec4 dust;     // x: dust's extinction low down; y: the phase's anisotropy; z: lamps' share; w: the sun's
+    mat4 previous; // last frame's view and projection (relative to its camera)
+    vec4 moved;    // how far the camera's moved since
+} pc;
+
+float sliceDepth(float t)
+{
+    return pc.depths.x * pow(pc.depths.y / pc.depths.x, t);
+}
+
+void main()
+{
+    ivec3 size = imageSize(injected);
+    ivec3 cell = ivec3(gl_GlobalInvocationID.xyz);
+    if (any(greaterThanEqual(cell, size)))
+        return;
+
+    vec2 uv = (vec2(cell.xy) + 0.5) / vec2(size.xy);
+    vec3 through = pc.forward.xyz + (uv.x * 2.0 - 1.0) * pc.right.xyz + (1.0 - uv.y * 2.0) * pc.up.xyz;
+    vec3 view = normalize(through);
+    float depth = sliceDepth((float(cell.z) + pc.forward.w) / float(size.z));
+    vec3 relative = through * depth;
+
+    // (What's in the air here: fog below its top, thinning over twenty metres above it; haze; dust low down; what's falling.)
+    float fog = pc.fog.x * exp(-max(relative.y - pc.fog.y, 0.0) / 20.0);
+    float dust = pc.dust.x * exp(-max(relative.y + 2.0, 0.0) / 12.0);
+    float extinction = fog + pc.fog.z + dust + pc.fog.w;
+    float scattering = extinction * 0.92;
+
+    vec3 sun = sky.sunDirection.xyz;
+    float g = pc.dust.y;
+    vec3 light = SunColor * sunShadow(relative, sun, sun) * Pi * phaseHG(dot(sun, view), g) * pc.dust.w;
+    light += (Zenith * 0.6 + sky.groundLit.rgb * 0.4) * 0.5;
+    vec2 pixel = uv * shadow.screen.xy;
+    light += airLamps(relative, view, g, pixel, false) * pc.dust.z;
+    vec4 now = vec4(light * scattering, extinction);
+
+    // (Last frame's, where this place was on its view, if it was in it.)
+    if (pc.depths.w > 0.0)
+    {
+        vec4 clip = pc.previous * vec4(relative + pc.moved.xyz, 1.0);
+        if (clip.w > 0.0)
+        {
+            vec2 was = vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+            float t = log(max(clip.w, pc.depths.x) / pc.depths.x) / log(pc.depths.y / pc.depths.x);
+            // (t as it is: each froxel stands for its whole slice, sampled through it as the jitter goes, so a slice's middle is its
+            // texel's centre. Taking it half a slice nearer, as what reads Volume rightly does (each of its slices gathered to its far
+            // side), pulled the slice nearer into it every frame: a beam broke into blobs drifting out along the view.)
+            vec3 at = vec3(was, t);
+            if (all(greaterThanEqual(at, vec3(0.0))) && all(lessThanEqual(at, vec3(1.0))))
+                now = mix(now, textureLod(history, at, 0.0), pc.depths.w);
+        }
+    }
+
+    imageStore(injected, cell, now);
+}

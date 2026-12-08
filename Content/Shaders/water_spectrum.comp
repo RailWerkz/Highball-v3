@@ -1,0 +1,37 @@
+#version 450
+#include "water_waves.glsl"
+#include "hash.glsl"
+
+// Each cascade's starting spectrum (KSA's GenerateSpectrum.comp): every wave vector's JONSWAP amplitude times a steady Gaussian random
+// complex number; each cascade keeping only the waves too short for the next one up. Made again when the wind changes.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Two independent standard normal numbers for a texel of a cascade (Box-Muller), the same every time.
+vec2 gaussian(ivec2 coords, int cascade)
+{
+    uint h = lowbias32(uint(coords.x) * 73856093u ^ uint(coords.y) * 19349663u ^ uint(cascade) * 83492791u);
+    uint h2 = lowbias32(h + 0x9e3779b9u);
+    float u1 = max(float(h & 0xffffffu) / 16777216.0, 1e-7);
+    float u2 = float(h2 & 0xffffffu) / 16777216.0;
+    float r = sqrt(-2.0 * log(u1));
+    return r * vec2(cos(2.0 * WavePi * u2), sin(2.0 * WavePi * u2));
+}
+
+void main()
+{
+    ivec2 coords = ivec2(gl_GlobalInvocationID.xy);
+    int cascade = int(gl_GlobalInvocationID.z);
+    if (coords.x >= wp.size || coords.y >= wp.size)
+        return;
+    float size = wp.cascades[cascade];
+    vec2 k = waveVector(coords, wp.size, size);
+    vec2 spectrum = gaussian(coords, cascade) * jonswap(k, 2.0 * WavePi / size);
+    if (cascade < WaveCascades - 1)
+    {
+        float least = WavePi * float(wp.size) / wp.cascades[cascade + 1];
+        spectrum *= abs(k.x) >= least || abs(k.y) >= least ? 1.0 : 0.0;
+    }
+
+    imageStore(spectra[cascade], coords, vec4(spectrum, 0.0, 0.0));
+}

@@ -3,6 +3,8 @@ using Brutal;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Highball.App;
+using RailWerkz.Core.IO;
+using RailWerkz.Core.Logging;
 using RailWerkz.Core.Utils;
 using RailWerkz.Vulkan;
 
@@ -20,7 +22,7 @@ public sealed unsafe class SunShadows : IDisposable
 
     /// How far each cascade reaches along the view, in metres. Past the last there are no shadows. The last is the Shadow
     /// distance setting (1500 by default) and the third scales with it; the first two stay put, so shadows close by stay as sharp.
-    private static readonly float[] Reach = [45f, 90f, 300f, 1500f];
+    private static readonly float[] Reach = [90f, 180f, 300f, 1500f];
 
     public const float MinDistance = 400f;
     public const float MaxDistance = 3000f;
@@ -53,7 +55,151 @@ public sealed unsafe class SunShadows : IDisposable
         public float4 Occlusion;   // x: 1 when there's ambient occlusion to read; y: how much of it's taken
         public float4 OcclusionMoved; // how far the camera's moved since then
         public float4 Moving;      // each cascade's: 1 where anything moving was drawn into its moving layer
+        public float4x4 TopDown;   // the map looking straight down on what's round the camera (what's open to the sky)
+        public float4 TopDownArea; // x: 1 when there is one; y: its texel (metres)
+        public float4 Weather;     // x: snow lying (metres); y: the ground's wetness; z: how hard rain's falling (0 to 1); w: seconds, wrapped
+        public float4 Wind;        // x, z: the wind (m/s, east and south); y: the air's temperature (°C); w: how hard snow's falling (0 to 1)
+        public float4 Air;         // the light in the air (Atmospherics): x its near, y its far (metres), z its slices; w 1 when there is any
+        public float4 Screen;      // the world's picture: its width and height in pixels, and one over each
+        public float4 Swept;       // the swept map (Swept): x, z its north-west corner relative to the camera; y: metres a cell; w: cells a side (0: none)
+        public float4 Lamps;       // x: how many lamps have shadows (LampShadow)
+        public float4x4 Lamp0, Lamp1, Lamp2, Lamp3, Lamp4, Lamp5, Lamp6, Lamp7;
+        public float4 SnowArea;    // the snow field (SnowField): x, z its north-west corner relative to the camera; y metres a texel; w texels a side (0: none)
+        public float4 SnowLevel;   // x: the height its tops are measured from, relative to the camera; y: how far out its surface is drawn
     }
+
+    /// What the weather looks like this frame, for every surface (weather.glsl): set before Render.
+    public float4 Weather, Wind;
+
+    /// Where the snow field lies this frame (SnowField: Uniforms.SnowArea and SnowLevel's form; none: no field): set before Render.
+    public float4 SnowArea, SnowLevel;
+
+    /// Deep snow's surface (SnowField.Field), read by everything through binding 12; empty till there's a field.
+    private StorageImage? _snowField;
+    private readonly StorageImage _noSnowField = new(1, 1, 1, VkFormat.R32G32B32A32SFloat, false, false, "shadows.nosnow");
+
+    /// The snow field to read from now on.
+    public void UseSnowField(StorageImage field)
+    {
+        if (ReferenceEquals(field, _snowField))
+            return;
+        _snowField = field;
+        MakeSet(_horizon0!, _horizon1!);
+    }
+
+    /// Deep snow's surface into the near cascades' moving layers (SnowField.DrawCasters: with the cascade's matrix; its own pipeline):
+    /// drawn every frame, as it changes when trains plow.
+    public Action<CommandBuffer, float4x4>? Snow;
+
+    /// The light in the air to read (Atmospherics: none, there's none), and its depths; set before Render.
+    private StorageImage? _air;
+    private float4 _airArea;
+    private readonly StorageImage _noAir = new(2, 2, 2, VkFormat.R16G16B16A16SFloat, false, false, "shadows.noair");
+
+    /// The world's picture's size (pixels), for the light in the air's place on it.
+    public int2 Screen;
+
+    /// The light in the air to read from now on (none: there's none), and its near, far and slices.
+    public void UseAir(StorageImage? volume, float4 area)
+    {
+        _airArea = volume is null ? default : area;
+        if (ReferenceEquals(volume, _air))
+            return;
+        _air = volume;
+        MakeSet(_horizon0!, _horizon1!);
+    }
+
+    /// The swept map: for each cell of a square round the camera, how cleared of snow the track there is (0 to 255), copied up when it
+    /// changes (Swept).
+    public const int SweptCells = 512;
+    private readonly BufferEx _swept = Buffers.Create(SweptCells * SweptCells, VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.TransferDstBit,
+        MemoryPreference.PreferGpu, "shadows.swept");
+    private float4 _sweptArea;
+
+    /// The swept map's cells copied up (outside any render pass, before Render), and where they lie (Uniforms.Swept); null: unchanged,
+    /// only where it lies.
+    public void UseSwept(CommandBuffer cmd, byte[]? cells, float4 area)
+    {
+        _sweptArea = area;
+        if (cells is null)
+            return;
+        var reading = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderReadBit, DstAccessMask = VkAccessFlags.TransferWriteBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.VertexShaderBit,
+            VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [reading], [], []);
+        for (var offset = 0; offset < cells.Length; offset += 65536)
+            cmd.UpdateBuffer(_swept.VkBuffer, ByteSize.Of(offset), cells.AsSpan(offset, Math.Min(65536, cells.Length - offset)));
+        var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.VertexShaderBit,
+            VkDependencyFlags.None, [written], [], []);
+    }
+
+    /// The map looking straight down on the casters round the camera (TopDownRadius each way), drawn again every TopDownEvery frames or
+    /// once the camera's strayed a tenth of it from where it was drawn: what's under a bridge, a tree, a platform's canopy or a train
+    /// keeps dry and clear of snow.
+    private readonly ShadowMap _topDown = new(1024, 1);
+    private const float TopDownRadius = 160f;
+    private const int TopDownEvery = 6;
+    private (double X, double Y, double Z)? _topDownCentre;
+    private long _topDownFrame;
+
+    /// The lamps whose beams are cut by what's in them (LampShadow), one layer each: those LocalLights picks (Shadowed), their matrices.
+    public const int MostLampShadows = 8;
+    private readonly ShadowMap _lampMap = new(1024, MostLampShadows);
+    private readonly float4x4[] _lampMatrices = new float4x4[MostLampShadows];
+    private bool _lampsReady;
+
+    /// What each lamp's layer was last drawn with: the lamp's place in the world, the way it points, its beam's edge and reach, the
+    /// models' version, and whether anything that moves (crossing arms, trains) was in its beam. It's kept, and not drawn again, while
+    /// the same lamp's in it, the models are the same and nothing that moves is in its beam or was.
+    private struct LampLayer
+    {
+        public bool Held;
+        public (double X, double Y, double Z) Place;
+        public float3 Facing;
+        public float Edge, Range;
+        public int Models;
+        public bool Moving;
+    }
+
+    private readonly LampLayer[] _lampLayers = new LampLayer[MostLampShadows];
+
+    /// How far (metres, each way) a lamp may be from where its layer was drawn and the layer still be kept.
+    private const double LampStill = 1e-3;
+
+    /// Whether something this size at this place (relative to the camera) could stand in a lamp's beam: within its reach and its cone
+    /// (as wide as the thing is). One, pointed at each lamp in turn, its tests made once. Probe passes nothing, noting in Seen whether Test
+    /// would have.
+    private sealed class Beam
+    {
+        public float3 Place, Facing;
+        public float Reach, Cone;
+        public bool Seen;
+        public readonly Func<float3, float, bool> Test, Probe;
+
+        public Beam()
+        {
+            Test = Holds;
+            Probe = (relative, size) =>
+            {
+                Seen |= Holds(relative, size);
+                return false;
+            };
+        }
+
+        private bool Holds(float3 relative, float size)
+        {
+            var d = relative - Place;
+            var length = MathEx.Length(d);
+            if (length - size > Reach)
+                return false;
+            if (length <= size)
+                return true;
+            var angle = MathF.Acos(Math.Clamp(MathEx.Dot(d, Facing) / length, -1f, 1f));
+            return angle - MathF.Asin(Math.Min(size / length, 1f)) <= Cone;
+        }
+    }
+
+    private readonly Beam _beam = new();
 
     /// The ambient occlusion to read (Gtao.Image, worked out last frame), the camera it was worked out with, how far the camera's moved
     /// since, and whether it's to be read: set each frame before Render (UseOcclusion).
@@ -62,6 +208,56 @@ public sealed unsafe class SunShadows : IDisposable
     private float3 _occlusionMoved;
     private bool _occlusionOn;
     private readonly Texture2D _noOcclusion = Texture2D.Solid(new byte4(255, 255, 255, 255));
+
+    /// The snow's own normal and height maps (Content/Materials/Weather/Snow: KSA's snow), compressed (and cached) in the background when
+    /// the game starts, read by every surface snow lies on (snow.glsl); flat until they're ready, bound the frame after they're made (their
+    /// upload's at the top of the next frame).
+    private (Texture2D Normal, Texture2D Height)? _snowMaps;
+    private readonly Texture2D _flatNormal = Texture2D.Solid(new byte4(128, 128, 255, 255));
+    private readonly Texture2D _flatHeight = Texture2D.Solid(new byte4(128, 128, 128, 255));
+    private readonly Task<((byte[] Data, (int Offset, int Width, int Height)[] Levels) Normal, (byte[] Data, (int Offset, int Width, int Height)[] Levels) Height)>
+        _snowLoading = Task.Run(LoadSnowMaps);
+    private long _snowBindFrame = -1;
+
+    private static string SnowCache(string map) =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Highball", "TextureCache", "Weather", $"Snow_{map}.bc");
+
+    private static ((byte[], (int, int, int)[]) Normal, (byte[], (int, int, int)[]) Height) LoadSnowMaps()
+    {
+        using var working = Workers.Pool("Snow textures").Begin();
+        string Source(string map) => ContentPath.Get(Path.Combine("Materials", "Weather", "Snow", $"Snow_{map}.png"));
+        return (GroundTextures.Cached(Source("Normal"), SnowCache("Normal"), 0, BlockCompress.Kind.Normal),
+            GroundTextures.Cached(Source("Displacement"), SnowCache("Displacement"), 0, BlockCompress.Kind.OneChannel));
+    }
+
+    /// Once a frame: the snow's maps made once they're loaded, and bound the frame after.
+    private void TakeSnowMaps()
+    {
+        if (_snowMaps is not null)
+        {
+            if (_snowBindFrame >= 0 && _frame >= _snowBindFrame)
+            {
+                _snowBindFrame = -1;
+                MakeSet(_horizon0!, _horizon1!);
+            }
+
+            return;
+        }
+
+        if (!_snowLoading.IsCompleted)
+            return;
+        if (!_snowLoading.IsCompletedSuccessfully)
+        {
+            Log.Warn($"Snow textures: {_snowLoading.Exception?.GetBaseException().Message}");
+            _snowMaps = (_flatNormal, _flatHeight);
+            return;
+        }
+
+        var ((normal, normalLevels), (height, heightLevels)) = _snowLoading.Result;
+        _snowMaps = (Texture2D.FromBlockLevels("snow.normal", VkFormat.Bc5UNormBlock, normalLevels[0].Width, normalLevels[0].Height, normal, normalLevels),
+            Texture2D.FromBlockLevels("snow.height", VkFormat.Bc4UNormBlock, heightLevels[0].Width, heightLevels[0].Height, height, heightLevels));
+        _snowBindFrame = _frame + 1;
+    }
 
     /// The ambient occlusion for this frame's world to read (none: nothing to read), the camera it was worked out with, how far the
     /// camera's moved since, and whether to read it. Before Render.
@@ -144,6 +340,8 @@ public sealed unsafe class SunShadows : IDisposable
     private int _horizonVersion;
     private readonly VkPipelineLayout _layout;
     private readonly VkPipeline _terrain;
+    /// The ground drawn into the snow field's maps (RenderSnowMaps): with no bias, as its depth is read back as the ground's height.
+    private readonly VkPipeline _ground;
     private readonly float4x4[] _matrices = new float4x4[Cascades];
 
     /// The cascades from this one on are far: their kept layers (their plants in them) drawn again every other frame (taking turns),
@@ -154,6 +352,10 @@ public sealed unsafe class SunShadows : IDisposable
     /// How far a cached cascade's centre may lag where it would be drawn now, as a share of its radius, before it's drawn
     /// again whatever the turn. Cached cascades are drawn this much wider, so the view they're read for stays inside them.
     private const float CacheDrift = 0.05f;
+
+    /// How many frames a far cascade's kept layer is read for between its turns to be drawn again (the plants streaming in and out,
+    /// their sway), the far cascades' turns spread apart so no frame draws both.
+    private const int KeptTurn = 8;
 
     /// What each far cascade's kept layer was last drawn with: its centre in the world, its radius, the sun, the shadow map it went
     /// into (none: drawn again next), its texel: it's drawn again when any of these no longer holds.
@@ -166,8 +368,9 @@ public sealed unsafe class SunShadows : IDisposable
 
     public bool Enabled { get; set; } = true;
 
-    /// The layout of the shadows' set: their uniforms, the depth array, the horizon map's two images, the clouds' shadow and the ambient
-    /// occlusion.
+    /// The layout of the shadows' set: their uniforms, the depth array, the horizon map's two images, the clouds' shadow, the ambient
+    /// occlusion, the map looking down, the lamps' shadows, the light in the air, the swept map, the snow's normal and height maps, and the
+    /// snow field.
     public static VkDescriptorSetLayout SetLayout
     {
         get
@@ -175,11 +378,16 @@ public sealed unsafe class SunShadows : IDisposable
             if (!_setLayout.IsNull())
                 return _setLayout;
 
-            var bindings = stackalloc VkDescriptorSetLayoutBinding[6];
-            bindings[0] = new VkDescriptorSetLayoutBinding { Binding = 0, DescriptorType = VkDescriptorType.UniformBuffer, DescriptorCount = 1, StageFlags = VkShaderStageFlags.FragmentBit };
-            for (var i = 1; i < 6; i++)
-                bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = VkShaderStageFlags.FragmentBit };
-            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 6, Bindings = bindings };
+            // (Read by what's drawn, the particles' vertices, and the light in the air's compute passes.)
+            const VkShaderStageFlags stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit | VkShaderStageFlags.ComputeBit;
+            var bindings = stackalloc VkDescriptorSetLayoutBinding[13];
+            bindings[0] = new VkDescriptorSetLayoutBinding { Binding = 0, DescriptorType = VkDescriptorType.UniformBuffer, DescriptorCount = 1, StageFlags = stages };
+            for (var i = 1; i < 9; i++)
+                bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = stages };
+            bindings[9] = new VkDescriptorSetLayoutBinding { Binding = 9, DescriptorType = VkDescriptorType.StorageBuffer, DescriptorCount = 1, StageFlags = stages };
+            for (var i = 10; i < 13; i++)
+                bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = stages };
+            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 13, Bindings = bindings };
             _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
             return _setLayout;
         }
@@ -197,6 +405,17 @@ public sealed unsafe class SunShadows : IDisposable
     {
         _uniforms = Buffers.Create(sizeof(Uniforms), VkBufferUsageFlags.UniformBufferBit | VkBufferUsageFlags.TransferDstBit, MemoryPreference.PreferGpu, "shadows.uniforms");
 
+        // (No light in the air: nothing scattered in, everything seen through.)
+        var (noAir, noSnow) = (_noAir.VkImage, _noSnowField.VkImage);
+        Gpu.Submit(cmd =>
+        {
+            var clear = new VkClearColorValue();
+            clear.Float32 = new float4(0f, 0f, 0f, 1f);
+            var range = Subresources.Full(VkImageAspectFlags.ColorBit);
+            cmd.ClearColorImage(noAir, VkImageLayout.General, &clear, [range]);
+            clear.Float32 = new float4(0f, 0f, 0f, 0f);
+            cmd.ClearColorImage(noSnow, VkImageLayout.General, &clear, [range]);
+        });
         MakeSet(_noHorizon, _noHorizon);
 
         _layout = Pipelines.Layout(128);
@@ -206,6 +425,10 @@ public sealed unsafe class SunShadows : IDisposable
         {
             Vertex = terrainVert, Layout = _layout, Attributes = position, Stride = Marshal.SizeOf<TerrainVertex>(), Cull = VkCullModeFlags.None, DepthOnly = true,
             DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
+        });
+        _ground = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = terrainVert, Layout = _layout, Attributes = position, Stride = Marshal.SizeOf<TerrainVertex>(), Cull = VkCullModeFlags.None, DepthOnly = true,
         });
         _models = Pipelines.Create(new PipelineDesc
         {
@@ -228,10 +451,11 @@ public sealed unsafe class SunShadows : IDisposable
         if (!old.IsNull())
             Gpu.Defer(() => Gpu.Device.DestroyDescriptorPool(old, Gpu.Device.VkAllocator));
 
-        var sizes = stackalloc VkDescriptorPoolSize[2];
+        var sizes = stackalloc VkDescriptorPoolSize[3];
         sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 1 };
-        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 5 };
-        var pool = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 2, PoolSizes = sizes };
+        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 11 };
+        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 1 };
+        var pool = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 3, PoolSizes = sizes };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
 
         var layout = SetLayout;
@@ -250,6 +474,16 @@ public sealed unsafe class SunShadows : IDisposable
         var occlusion = _occlusion is { } ao
             ? new VkDescriptorImageInfo { Sampler = ao.Sampler, ImageView = ao.View, ImageLayout = VkImageLayout.General }
             : new VkDescriptorImageInfo { Sampler = _noOcclusion.Sampler, ImageView = _noOcclusion.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+        var topDown = new VkDescriptorImageInfo { Sampler = _topDown.Sampler, ImageView = _topDown.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+        var lamps = new VkDescriptorImageInfo { Sampler = _lampMap.Sampler, ImageView = _lampMap.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+        var airImage = _air ?? _noAir;
+        var air = new VkDescriptorImageInfo { Sampler = airImage.Sampler, ImageView = airImage.View, ImageLayout = VkImageLayout.General };
+        var swept = new VkDescriptorBufferInfo { Buffer = _swept.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(SweptCells * SweptCells) };
+        var (normalMap, heightMap) = _snowMaps ?? (_flatNormal, _flatHeight);
+        var snowNormal = new VkDescriptorImageInfo { Sampler = normalMap.Sampler, ImageView = normalMap.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+        var snowHeight = new VkDescriptorImageInfo { Sampler = heightMap.Sampler, ImageView = heightMap.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+        var fieldImage = _snowField ?? _noSnowField;
+        var snowField = new VkDescriptorImageInfo { Sampler = fieldImage.Sampler, ImageView = fieldImage.View, ImageLayout = VkImageLayout.General };
         VkWriteDescriptorSet[] writes =
         [
             new() { DstSet = _set, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.UniformBuffer, BufferInfo = &buffer },
@@ -258,6 +492,13 @@ public sealed unsafe class SunShadows : IDisposable
             new() { DstSet = _set, DstBinding = 3, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &image1 },
             new() { DstSet = _set, DstBinding = 4, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &clouds },
             new() { DstSet = _set, DstBinding = 5, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &occlusion },
+            new() { DstSet = _set, DstBinding = 6, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &topDown },
+            new() { DstSet = _set, DstBinding = 7, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &lamps },
+            new() { DstSet = _set, DstBinding = 8, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &air },
+            new() { DstSet = _set, DstBinding = 9, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &swept },
+            new() { DstSet = _set, DstBinding = 10, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &snowNormal },
+            new() { DstSet = _set, DstBinding = 11, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &snowHeight },
+            new() { DstSet = _set, DstBinding = 12, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &snowField },
         ];
         Gpu.Device.UpdateDescriptorSets(writes, []);
     }
@@ -275,6 +516,10 @@ public sealed unsafe class SunShadows : IDisposable
 
     public void Bind(CommandBuffer cmd, VkPipelineLayout layout) =>
         cmd.BindDescriptorSets(VkPipelineBindPoint.Graphics, layout, 2, [_set], []);
+
+    /// Bound for a compute pass with a layout (at set 2, as shadows.glsl has it).
+    public void BindCompute(CommandBuffer cmd, VkPipelineLayout layout) =>
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, layout, 2, [_set], []);
 
     /// Draws the cascades and updates what shadows.glsl reads. Outside any render pass, before the world.
     public void Render(CommandBuffer cmd, Camera camera, float aspect, float3 sun, Terrain? terrain)
@@ -307,6 +552,7 @@ public sealed unsafe class SunShadows : IDisposable
 
         // Planned first, every layer's place and what it draws; then the layers drawn.
         _frame++;
+        TakeSnowMaps();
         _draws.Clear();
         for (var c = 0; c < Cascades; c++)
         {
@@ -337,6 +583,12 @@ public sealed unsafe class SunShadows : IDisposable
             draw(cmd);
         _map.EndFrame(cmd);
 
+        (uniforms.TopDown, uniforms.TopDownArea) = RenderTopDown(cmd, camera, terrain);
+        (uniforms.Weather, uniforms.Wind, uniforms.Air) = (Weather, Wind, _airArea);
+        uniforms.Screen = new float4(Screen.X, Screen.Y, 1f / Math.Max(Screen.X, 1), 1f / Math.Max(Screen.Y, 1));
+        uniforms.Swept = _sweptArea;
+        (uniforms.SnowArea, uniforms.SnowLevel) = (SnowArea, SnowLevel);
+
         (uniforms.Cascade0, uniforms.Cascade1, uniforms.Cascade2, uniforms.Cascade3) = (_matrices[0], _matrices[1], _matrices[2], _matrices[3]);
         uniforms.Texels = new float4(texels[0], texels[1], texels[2], texels[3]);
         uniforms.Moving = new float4(_moving[0] ? 1f : 0f, _moving[1] ? 1f : 0f, _moving[2] ? 1f : 0f, _moving[3] ? 1f : 0f);
@@ -348,6 +600,136 @@ public sealed unsafe class SunShadows : IDisposable
         cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)));
         var barrier = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.UniformReadBit };
         cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [barrier], [], []);
+    }
+
+    /// The map looking down drawn again if it's due (TopDownEvery frames on, or the camera's strayed from it, across or up and down), and
+    /// the matrix it's read with from where the camera is now, and its area (on, texel).
+    private (float4x4 Matrix, float4 Area) RenderTopDown(CommandBuffer cmd, Camera camera, Terrain? terrain)
+    {
+        var (right, up, down) = (new float3(1f, 0f, 0f), new float3(0f, 0f, -1f), new float3(0f, 1f, 0f));
+        var texel = TopDownRadius * 2f / _topDown.Size;
+        _topDownFrame++;
+        // (Its floor reaches TopDownRadius under its level, so its level's kept a little over the ground under the camera, not at the
+        // camera: flown high, the ground would be under its floor and all of it read as covered.)
+        var level = terrain is null ? camera.Y : Math.Min(camera.Y, terrain.Source.HeightAt(camera.X, camera.Z) + TopDownRadius * 0.4);
+        var stray = _topDownCentre is var (x0, y0, z0)
+            ? Math.Max(Math.Max(Math.Abs(camera.X - x0), Math.Abs(camera.Z - z0)), Math.Abs(level - y0)) : double.MaxValue;
+        if (stray > TopDownRadius * 0.1 || _topDownFrame % TopDownEvery == 0)
+        {
+            // (In whole texels of the world, so its grid stays put as the camera moves.)
+            var centre = new float3(0f, (float)(level - camera.Y), 0f);
+            centre += right * Snap(centre, right, camera, texel) + up * Snap(centre, up, camera, texel);
+            var light = TopDownMatrix(centre, TopDownRadius);
+            _topDownCentre = (camera.X + centre.X, level, camera.Z + centre.Z);
+            _topDown.BeginFrame(cmd);
+            _topDown.BeginLayer(cmd, 0);
+            DrawCasters(cmd, camera, 1, centre, right, up, down, TopDownRadius, TopDownRadius, null, light,
+                Casters.Models | Casters.MovingModels | Casters.Plants | Casters.Trains);
+            _topDown.EndLayer(cmd);
+            _topDown.EndFrame(cmd);
+        }
+
+        var (x, y, z) = _topDownCentre!.Value;
+        var at = new float3((float)(x - camera.X), (float)(y - camera.Y), (float)(z - camera.Z));
+        return (TopDownMatrix(at, TopDownRadius), new float4(1f, texel, 0f, 0f));
+    }
+
+    /// The lamps LocalLights picked to cut their beams (Shadowed: where each is relative to the camera, the way it points, its beam's
+    /// edge (cosine) and its reach) drawn into their layers, what's round each that could stand in its beam (models, crossing arms,
+    /// trains) seen from it; their matrices put in the uniforms. Outside any render pass, after Render.
+    public void RenderLamps(CommandBuffer cmd, Camera camera, IReadOnlyList<(float3 Place, float3 Facing, float Edge, float Range)> lamps)
+    {
+        var count = Math.Min(lamps.Count, MostLampShadows);
+        var begun = !_lampsReady;
+        if (begun)
+        {
+            _lampsReady = true;
+            _lampMap.BeginFrame(cmd);
+        }
+
+        var models = count > 0 ? ModelsVersion?.Invoke() ?? 0 : 0;
+        for (var k = 0; k < count; k++)
+        {
+            var (place, facing, edge, range) = lamps[k];
+            (_beam.Place, _beam.Facing, _beam.Reach, _beam.Cone) = (place, facing, range, MathF.Acos(Math.Clamp(edge, -1f, 1f)));
+            var world = (camera.X + place.X, camera.Y + place.Y, camera.Z + place.Z);
+            var moving = MovingIn(cmd, _beam);
+            ref var held = ref _lampLayers[k];
+            if (held.Held && !moving && !held.Moving && held.Models == models && held.Edge == edge && held.Range == range
+                && held.Facing.X == facing.X && held.Facing.Y == facing.Y && held.Facing.Z == facing.Z
+                && Math.Max(Math.Max(Math.Abs(held.Place.X - world.Item1), Math.Abs(held.Place.Y - world.Item2)), Math.Abs(held.Place.Z - world.Item3)) <= LampStill)
+            {
+                // (As it was drawn: the same place in the world, relative to where the camera is now.)
+                var at = new float3((float)(held.Place.X - camera.X), (float)(held.Place.Y - camera.Y), (float)(held.Place.Z - camera.Z));
+                _lampMatrices[k] = LampMatrix(at, held.Facing, held.Edge);
+                continue;
+            }
+
+            if (!begun)
+            {
+                begun = true;
+                _lampMap.BeginFrame(cmd);
+            }
+
+            var light = LampMatrix(place, facing, edge);
+            _lampMatrices[k] = light;
+            _lampMap.BeginLayer(cmd, k);
+            DrawCasters(cmd, camera, _beam.Test, light, Casters.Models | Casters.MovingModels | Casters.Trains);
+            _lampMap.EndLayer(cmd);
+            held = new LampLayer { Held = true, Place = world, Facing = facing, Edge = edge, Range = range, Models = models, Moving = moving };
+        }
+
+        if (begun)
+            _lampMap.EndFrame(cmd);
+
+        // (Inline in the command stream after the rest of the uniforms, as they are.)
+        var lampsAt = (int)Marshal.OffsetOf<Uniforms>(nameof(Uniforms.Lamps));
+        var block = new LampBlock
+        {
+            Count = new float4(count, 0f, 0f, 0f),
+            L0 = _lampMatrices[0], L1 = _lampMatrices[1], L2 = _lampMatrices[2], L3 = _lampMatrices[3],
+            L4 = _lampMatrices[4], L5 = _lampMatrices[5], L6 = _lampMatrices[6], L7 = _lampMatrices[7],
+        };
+        var reading = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.UniformReadBit, DstAccessMask = VkAccessFlags.TransferWriteBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None,
+            [reading], [], []);
+        cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Of(lampsAt), MemoryMarshal.AsBytes(new ReadOnlySpan<LampBlock>(in block)));
+        var barrier = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.UniformReadBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.VertexShaderBit,
+            VkDependencyFlags.None, [barrier], [], []);
+    }
+
+    /// Whether anything that moves (crossing arms, trains) is where a beam could take it: their draws asked through its probe, drawing nothing.
+    private bool MovingIn(CommandBuffer cmd, Beam beam)
+    {
+        beam.Seen = false;
+        MovingModels?.Invoke(cmd, beam.Probe, static _ => { });
+        if (!beam.Seen)
+            Vehicles?.Invoke(cmd, beam.Probe, static (_, _) => { });
+        return beam.Seen;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LampBlock
+    {
+        public float4 Count;
+        public float4x4 L0, L1, L2, L3, L4, L5, L6, L7;
+    }
+
+    /// A lamp's view (relative to the camera) to its layer's clip space: a perspective as wide as its beam, depth reversed and reaching
+    /// to infinity from half a metre ahead of it (so its own engine's nose, behind it, casts nothing), the row-vector convention of the
+    /// game's matrices.
+    private static float4x4 LampMatrix(float3 place, float3 facing, float edge)
+    {
+        const float Near = 0.5f;
+        var side = MathEx.Normalize(MathEx.Cross(MathF.Abs(facing.Y) > 0.99f ? new float3(1f, 0f, 0f) : new float3(0f, 1f, 0f), facing));
+        var up = MathEx.Cross(facing, side);
+        var t = MathF.Tan(Math.Clamp(MathF.Acos(Math.Clamp(edge, -1f, 1f)), 0.05f, 1.45f)) * 1.05f;
+        return new float4x4(
+            side.X / t, up.X / t, 0f, facing.X,
+            side.Y / t, up.Y / t, 0f, facing.Y,
+            side.Z / t, up.Z / t, 0f, facing.Z,
+            -MathEx.Dot(place, side) / t, -MathEx.Dot(place, up) / t, Near, -MathEx.Dot(place, facing));
     }
 
     /// Whether a far cascade's kept layer has to be drawn this frame: on its turn, or whenever what it holds no longer fits (the sun's
@@ -362,7 +744,7 @@ public sealed unsafe class SunShadows : IDisposable
         if (drift > _drawnRadius[c] * CacheDrift)
             return true;
         // Taking turns, so no frame pays for both.
-        return (_frame + c) % 2 == 0;
+        return (_frame + (c - CachedFrom) * KeptTurn / (Cascades - CachedFrom)) % KeptTurn == 0;
     }
 
     /// Whether something this size at this place (relative to the camera) could shade anything in a cascade (its centre and radius):
@@ -397,14 +779,11 @@ public sealed unsafe class SunShadows : IDisposable
     private static float4x4 Matrix(float3 centre, float3 right, float3 up, float3 sun, float radius)
     {
         var depth = TowardsSun + radius;
-        float[] m =
-        [
+        return new float4x4(
             right.X / radius, up.X / radius, sun.X / depth, 0f,
             right.Y / radius, up.Y / radius, sun.Y / depth, 0f,
             right.Z / radius, up.Z / radius, sun.Z / depth, 0f,
-            -MathEx.Dot(centre, right) / radius, -MathEx.Dot(centre, up) / radius, (radius - MathEx.Dot(centre, sun)) / depth, 1f,
-        ];
-        return new float4x4(m);
+            -MathEx.Dot(centre, right) / radius, -MathEx.Dot(centre, up) / radius, (radius - MathEx.Dot(centre, sun)) / depth, 1f);
     }
 
     /// Whether anything was drawn into each cascade's moving layer this frame (else shadows.glsl leaves it unread).
@@ -416,6 +795,20 @@ public sealed unsafe class SunShadows : IDisposable
     {
         // Could something this size at this place shade anything in the cascade? Anywhere towards the sun can.
         var InCascade = Within(centre, radius, right, up, sun);
+        var drew = false;
+        if (Plants is { } plants && casters.HasFlag(Casters.Plants))
+        {
+            plants(cmd, light, seenTo, cascade);
+            drew = true;
+        }
+
+        return DrawCasters(cmd, camera, InCascade, light, casters & ~Casters.Plants, terrain) || drew;
+    }
+
+    /// Draws casters, those of them asked for that a test passes (their place relative to the camera, and size), into what's being drawn
+    /// with a matrix (plants not among them). Whether anything was.
+    private bool DrawCasters(CommandBuffer cmd, Camera camera, Func<float3, float, bool> InCascade, float4x4 light, Casters casters, Terrain? terrain = null)
+    {
         var drew = false;
 
         if (terrain is not null && casters.HasFlag(Casters.Ground))
@@ -429,16 +822,10 @@ public sealed unsafe class SunShadows : IDisposable
             });
         }
 
-        if (Plants is { } plants && casters.HasFlag(Casters.Plants))
-        {
-            plants(cmd, light, seenTo, cascade);
-            drew = true;
-        }
-
-        foreach (var (draw, kind) in new[] { (Models, Casters.Models), (MovingModels, Casters.MovingModels) })
+        void DrawModels(Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? draw, Casters kind)
         {
             if (draw is null || !casters.HasFlag(kind))
-                continue;
+                return;
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
             draw(cmd, InCascade, offset =>
             {
@@ -447,6 +834,9 @@ public sealed unsafe class SunShadows : IDisposable
                 drew = true;
             });
         }
+
+        DrawModels(Models, Casters.Models);
+        DrawModels(MovingModels, Casters.MovingModels);
 
         if (Vehicles is { } vehicles && casters.HasFlag(Casters.Trains))
         {
@@ -459,13 +849,50 @@ public sealed unsafe class SunShadows : IDisposable
             });
         }
 
+        if (Snow is { } snow && casters.HasFlag(Casters.Snow))
+        {
+            snow(cmd, light);
+            drew = true;
+        }
+
         return drew;
     }
 
     /// The kinds of casters a draw takes: the ground, the models that stand still (signals and their bridges, signs, buildings, the
-    /// crossings' still parts), plants, the models that move (crossing arms), trains.
+    /// crossings' still parts), plants, the models that move (crossing arms), trains, deep snow's surface.
     [Flags]
-    private enum Casters { Ground = 1, Models = 2, Plants = 4, MovingModels = 8, Trains = 16 }
+    private enum Casters { Ground = 1, Models = 2, Plants = 4, MovingModels = 8, Trains = 16, Snow = 32 }
+
+    /// The snow field's maps (SnowField), into a map of two layers: the ground (layer 0) and the models that stand still over it (layer 1),
+    /// seen from straight above over a square radius each way of a centre (relative to the camera), through TopDownMatrix. Outside any
+    /// render pass.
+    public void RenderSnowMaps(CommandBuffer cmd, Camera camera, Terrain terrain, ShadowMap map, float3 centre, float radius)
+    {
+        var (right, up, down) = (new float3(1f, 0f, 0f), new float3(0f, 0f, -1f), new float3(0f, 1f, 0f));
+        var light = TopDownMatrix(centre, radius);
+        var within = Within(centre, radius, right, up, down);
+        map.BeginFrame(cmd);
+        map.BeginLayer(cmd, 0);
+        cmd.BindPipeline(VkPipelineBindPoint.Graphics, _ground);
+        terrain.DrawCasters(cmd, camera.X, camera.Y, camera.Z, within, offset =>
+        {
+            var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
+            cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+        });
+        map.EndLayer(cmd);
+        map.BeginLayer(cmd, 1);
+        DrawCasters(cmd, camera, within, light, Casters.Models);
+        map.EndLayer(cmd);
+        map.EndFrame(cmd);
+    }
+
+    /// How far above a top-down map's centre its depth reaches (metres): TowardsSun.
+    public const float TopDownAbove = TowardsSun;
+
+    /// A map looking straight down over a square radius each way of a centre (relative to the camera), as the map looking down's: its
+    /// depth 1 TopDownAbove over the centre to 0 radius under it, x east and y north across it.
+    public static float4x4 TopDownMatrix(float3 centre, float radius) =>
+        Matrix(centre, new float3(1f, 0f, 0f), new float3(0f, 0f, -1f), new float3(0f, 1f, 0f), radius);
 
     /// A near cascade's kept layer holds the ground and the models that stand still, drawn StillMargin wider than the view needs, and
     /// is kept while the view stays inside it, the sun doesn't move and what stands still there doesn't change; plants, crossing arms
@@ -542,7 +969,7 @@ public sealed unsafe class SunShadows : IDisposable
             still?.Invoke(cmd);
             _map.BeginLayer(cmd, Cascades + c);
             _moving[c] = DrawCasters(cmd, camera, c, at, right, up, sun, size, seenTo, null, matrix,
-                Casters.Plants | Casters.MovingModels | Casters.Trains);
+                Casters.Plants | Casters.MovingModels | Casters.Trains | Casters.Snow);
             _map.EndLayer(cmd);
         });
     }
@@ -592,10 +1019,25 @@ public sealed unsafe class SunShadows : IDisposable
     public void Dispose()
     {
         _map.Dispose();
+        _topDown.Dispose();
+        _lampMap.Dispose();
+        _noAir.Dispose();
+        _noSnowField.Dispose();
+        var swept = _swept;
+        Gpu.Defer(swept.Dispose);
         _noHorizon.Dispose();
         _noOcclusion.Dispose();
+        if (_snowMaps is var (snowNormal, snowHeight) && !ReferenceEquals(snowNormal, _flatNormal))
+        {
+            snowNormal.Dispose();
+            snowHeight.Dispose();
+        }
+
+        _flatNormal.Dispose();
+        _flatHeight.Dispose();
         var (uniforms, pool, layout) = (_uniforms, _pool, _layout);
         Pipelines.Destroy(_terrain, default);
+        Pipelines.Destroy(_ground, default);
         Pipelines.Destroy(_models, default);
         Pipelines.Destroy(_vehicles, default);
         Gpu.Defer(() =>

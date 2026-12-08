@@ -9,7 +9,7 @@ layout(set = 1, binding = 0) uniform SkyUniforms
     vec4 zenith;
     vec4 horizon;
     vec4 ground;
-    vec4 mode; // x: 1 for a skybox
+    vec4 mode; // x: 1 for a skybox; y: how far the world reaches; z: the stars' brightness; w: where the weather's thickening starts
     vec4 horizonTowardsSun;
     vec4 moon;    // w: how much of its face is lit, 0 to 1
     vec4 realSun; // sunDirection is the moon's at night; w: 1 while it's the sun's
@@ -220,7 +220,8 @@ vec3 applyFog(vec3 color, vec3 dir, float dist, float eyeHeight, vec3 sun)
     const float Mie = 12e-6;
     const float Dust = 1.2;
     vec3 optical = Rayleigh * airAlong(dir, dist, eyeHeight, 1.0 / 8000.0) + vec3(Mie * airAlong(dir, dist, eyeHeight, 1.0 / 1200.0));
-    vec3 through = exp(-optical * Dust - vec3(sky.groundLit.w * dist));
+    // (The weather's thickening from where the light in the air leaves off: mode.w.)
+    vec3 through = exp(-optical * Dust - vec3(sky.groundLit.w * max(dist - sky.mode.w, 0.0)));
     // The view distance setting: everything's gone into the haze by there, so nothing's seen to stop.
     if (sky.mode.y > 0.0)
         through *= 1.0 - smoothstep(sky.mode.y * 0.7, sky.mode.y, dist);

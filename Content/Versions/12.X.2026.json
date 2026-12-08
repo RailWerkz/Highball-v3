@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.1.461",
+        "build": "v3.2.498",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -452,6 +452,51 @@
                 "author": "Wizxrd",
                 "changes": [
                     "Railway signs with text, mileposts, track names; FRA milepost markers"
+                ]
+            },
+            {
+                "build": "v3.2.498",
+                "patch": "498",
+                "date": "2026-12-08",
+                "author": "Wizxrd",
+                "changes": [
+                    "Weather: fixed or evolving, with temperature, humidity, wind and gusts, rain, snow, sleet, freezing rain and fog, the same for every player; a Weather tab in Settings",
+                    "Rail grip follows the weather: wet rail, light-rain grease, dew, frost, snow and autumn leaves",
+                    "Trains sweep snow off the track they run on; crossing roads are kept plowed",
+                    "Deep snow as its own surface, with drifts and dunes round what stands in it",
+                    "Snow packs onto locomotive fronts as they plow and lies on roofs",
+                    "Plowing throws a bow wave and spray; cars kick up powder running through snow",
+                    "Falling rain, snow and sleet round the camera, and dust motes that show in lamp beams",
+                    "Lakes and rivers: FFT waves, the sky's reflection, depth, rain rings, and ice after a long freeze",
+                    "Volumetric lighting: fog, haze and dust lit by the sun and every lamp",
+                    "Headlight beams drawn in the air pixel by pixel; headlights cast shadows",
+                    "Lamp glare with halos that bloom in fog, and optional lens flare",
+                    "New graphics settings: volumetric lights, particles, lamp shadows, weather quality, lens flare, water quality",
+                    "Cars ride on their springs: bounce, pitch, roll, sway and truck hunting, empty and loaded",
+                    "Track irregularities under every wheel: profile, alignment, cross-level and gauge",
+                    "Cab ride: an air-ride seat and the engineer's body swaying in curves and on pull-away, with head stabilisation; Car motion and Cab motion settings",
+                    "Air drag per vehicle: more for a face meeting clean air than one in the slipstream, and crosswinds on the side",
+                    "Draft gear and knuckle strength per vehicle; knuckles can break, and trains meeting faster than 20 mph wreck",
+                    "Traction fixed so a notch's whole power reaches the motors: notch 1 pulls again (about 40 kN on the ES44AH)",
+                    "Wheel squeal on curves follows each curve's cant",
+                    "Wrecks: derailed cars pile up with fire, vapour, leaks, dust and blasts, and tear up the track",
+                    "Wreck window: rerail a car, mend the torn track or clear the whole wreck; a Wrecks setting",
+                    "Road traffic over grade crossings near trains: sedans, SUVs, pickups, box trucks and semis (stand-in models)",
+                    "Interlocking: control points the dispatcher sets to fleet, proceed, stop or call-on",
+                    "Signal rule sets by railroad: aspects and indications for colour light, searchlight, position light and colour position light signals, flashing aspects included",
+                    "Editor lays out control points round junctions, and automatic block signals spaced for braking distance",
+                    "Editor shows OpenStreetMap's signals on the Signals page; a click puts a joint and signals there",
+                    "Editor's signals show what they'd display on the track as laid",
+                    "Editor: curve cant from AREMA (worked from speed or typed in), the balancing speed, welded or jointed rail, wood or concrete ties, and Add spirals",
+                    "Cab controls worked with the mouse, with hints and silhouettes (settings)",
+                    "Cab switches: MU headlight setup, engine control (jog, start, isolate, run), engine run, gen field, dynamic brake and headlight breakers",
+                    "IFD distance counter (F1 and 1): counts up, or down from the train's length, and beeps",
+                    "Amps meter under Effort in the F1 HUD",
+                    "Automatic bell (Vehicle.xml AutoBell): blowing the horn rings the bell; on for the ES44AH",
+                    "W, A, S, D, Q and E move the eye slowly about the cab; going back into the cab view puts it back",
+                    "The flashlight dims down to 0.5%",
+                    "ES44AH: cab eye moved, and only the lenses glow when its lamps are lit",
+                    "Shadows, smoke, exhaust and track drawing reworked for the above"
                 ]
             }
         ]

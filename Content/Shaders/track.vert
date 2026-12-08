@@ -1,6 +1,7 @@
 #version 450
 
-// The track (TrackMesh): ballast, ties, plates and rails, a tile at a time.
+// The track (TrackMesh): ballast, ties, plates and rails, a tile at a time; and the models built whole (model.frag). (Deep snow buries
+// it under a surface of its own: snow_surface.)
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;

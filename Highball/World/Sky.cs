@@ -96,13 +96,14 @@ public sealed unsafe class Sky : IDisposable
             bindings[0] = new VkDescriptorSetLayoutBinding
             {
                 Binding = 0, DescriptorType = VkDescriptorType.UniformBuffer, DescriptorCount = 1,
-                StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit | VkShaderStageFlags.ComputeBit,
             };
             for (var i = 1; i < 4; i++)
             {
                 bindings[i] = new VkDescriptorSetLayoutBinding
                 {
-                    Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = VkShaderStageFlags.FragmentBit,
+                    Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1,
+                    StageFlags = VkShaderStageFlags.FragmentBit | VkShaderStageFlags.ComputeBit,
                 };
             }
 
@@ -244,19 +245,39 @@ public sealed unsafe class Sky : IDisposable
         Apply(in applied);
     }
 
-    /// A uniform buffer and a set for these values over the current map.
-    private void Apply(in Uniforms given)
+    /// How much thicker the weather makes the air (per metre: fog, rain, snow; Atmospherics.Extinction) from so far out (metres: where the
+    /// light in the air stops being worked out, nought with it off), and how much greyer the sky under it. Written into the sky's buffer
+    /// in the frame's commands (outside any pass): what's recorded before takes the old values, what's after the new. Small changes are
+    /// let go.
+    public void SetWeatherAir(CommandBuffer cmd, float perMetre, float from)
+    {
+        if (from == _weatherFrom && (perMetre == _weatherAir || MathF.Abs(perMetre - _weatherAir) < MathF.Max(_weatherAir, 1e-6f) * 0.03f))
+            return;
+        (_weatherAir, _weatherFrom) = (perMetre, from);
+        var uniforms = Worked(in _applied);
+        const VkPipelineStageFlags readers = VkPipelineStageFlags.VertexShaderBit | VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ComputeShaderBit;
+        var reading = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.UniformReadBit, DstAccessMask = VkAccessFlags.TransferWriteBit };
+        cmd.PipelineBarrier(readers, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [reading], [], []);
+        cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)));
+        var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.UniformReadBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, readers, VkDependencyFlags.None, [written], [], []);
+    }
+
+    private float _weatherAir, _weatherFrom;
+
+    /// These values with what the settings, the ground, the view's reach and the weather add, kept as the ones applied.
+    private Uniforms Worked(in Uniforms given)
     {
         var uniforms = given;
         var s = RailWerkz.Core.Settings.Settings.Current;
-        uniforms.Mode = new float4(uniforms.Mode.X, _viewLimit, MathF.Max(s.StarBrightness, 0f), uniforms.Mode.W);
+        uniforms.Mode = new float4(uniforms.Mode.X, _viewLimit, MathF.Max(s.StarBrightness, 0f), _weatherFrom);
         // (Where the lamps switch, for the shaders: the sun's height, its sine, atmosphere.glsl's LampSwitchSine.)
         uniforms.StarsX = new float4(uniforms.StarsX.XYZ, MathF.Sin(s.LampSwitchDegrees * MathF.PI / 180f));
         // (A skybox gives only its own sun: the sun itself, then, for what goes by it (lamps switching on).)
         if (uniforms.RealSun.XYZ is { X: 0f, Y: 0f, Z: 0f })
             uniforms.RealSun = new float4(uniforms.SunDirection.XYZ, 1f);
         var upward = uniforms.SunColor.XYZ * MathF.Max(uniforms.SunDirection.Y, 0f) + uniforms.Zenith.XYZ * 0.9f + uniforms.Horizon.XYZ * 0.45f;
-        uniforms.GroundLit = new float4(_groundColor.X * upward.X, _groundColor.Y * upward.Y, _groundColor.Z * upward.Z, 0f);
+        uniforms.GroundLit = new float4(_groundColor.X * upward.X, _groundColor.Y * upward.Y, _groundColor.Z * upward.Z, _weatherAir);
         _applied = uniforms;
 
         SunDirection = uniforms.SunDirection.XYZ;
@@ -264,7 +285,13 @@ public sealed unsafe class Sky : IDisposable
         SunColor = uniforms.SunColor.XYZ;
         Zenith = uniforms.Zenith.XYZ;
         Horizon = uniforms.Horizon.XYZ;
+        return uniforms;
+    }
 
+    /// A uniform buffer and a set for these values over the current map.
+    private void Apply(in Uniforms given)
+    {
+        var uniforms = Worked(in given);
         _uniforms = Buffers.Upload(MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)), VkBufferUsageFlags.UniformBufferBit, "sky.uniforms");
 
         var sizes = stackalloc VkDescriptorPoolSize[2];
@@ -294,6 +321,10 @@ public sealed unsafe class Sky : IDisposable
         ];
         Gpu.Device.UpdateDescriptorSets(writes, []);
     }
+
+    /// Bound for a compute pass with a layout (at set 1, as atmosphere.glsl has it).
+    public void BindCompute(CommandBuffer cmd, VkPipelineLayout layout) =>
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, layout, 1, [Set], []);
 
     public void Bind(CommandBuffer cmd, VkPipelineLayout layout) =>
         cmd.BindDescriptorSets(VkPipelineBindPoint.Graphics, layout, 1, [Set], []);

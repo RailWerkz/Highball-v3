@@ -25,8 +25,8 @@ public sealed class WorldRenderer : IDisposable
         public float4 TexOrigin;
     }
 
-    /// A vehicle part's push (vehicle.vert): the frame's, its place and turn, its lenses' glow in the camera's and the sun's spare w, and
-    /// where it was last frame from where it is now and how it was turned then.
+    /// A vehicle part's push (vehicle.vert): the frame's, its place and turn, its lenses' glow in the camera's and the sun's spare w,
+    /// where it was last frame from where it is now and how it was turned then, its number, and the snow on its vehicle.
     [StructLayout(LayoutKind.Sequential)]
     private struct VehiclePush
     {
@@ -38,6 +38,7 @@ public sealed class WorldRenderer : IDisposable
         public float4 Moved;
         public float4 Before;
         public float4 Number;
+        public float4 Snow;
     }
 
     /// How far texture coordinates run before they wrap. The camera's own position is a float in the shaders, which 100 km
@@ -74,6 +75,9 @@ public sealed class WorldRenderer : IDisposable
     private readonly MotionVectors _motion = new();
     private readonly TerrainHorizon _horizon = new();
     private readonly TerrainCover _cover = new();
+    /// Deep snow's own surface over the ground round the camera (its field worked out before the shadows, its surface drawn before the
+    /// ground).
+    private readonly SnowField _snow = new();
 
     /// The tiles' aerial photos (the editor's reference: shown while Imagery.Shown).
     public TerrainImagery Imagery { get; } = new();
@@ -109,6 +113,15 @@ public sealed class WorldRenderer : IDisposable
     /// The ambient occlusion: worked out from the world's depth once it's drawn, read by the next frame's world (through the shadows'
     /// set), with the camera it was worked out with (and whether there is any: none the first frame, or with it off).
     private readonly Gtao _gtao = new();
+
+    /// The light in the air: fog, haze, dust and what's falling, lit by the sun and the lamps (Volumetric lighting).
+    private readonly Atmospherics _air = new();
+
+    /// What drifts in the air round the camera: motes, snowflakes, raindrops.
+    private readonly Particles _particles = new();
+    private readonly Flare _flare = new();
+    private readonly LampBeams _beams = new();
+    private readonly Water _water = new();
     private (float4x4 ViewProjection, (double X, double Y, double Z) Camera, bool Made) _occlusionFrom;
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
@@ -131,6 +144,23 @@ public sealed class WorldRenderer : IDisposable
     /// The ghost's colours (linear): fits, and doesn't.
     private static readonly float4 GhostFits = new(0.05f, 0.72f, 0.3f, 1f), GhostDoesnt = new(1f, 0.1f, 0.11f, 1f);
 
+    /// The wreck selected: its cars (VehiclePose.Key), and down the middle of the track it's tore up, places every metre or so (the
+    /// route's metres, the way the track runs there, and whether a new stretch starts there), drawn outlined in red; none if none is.
+    public (IReadOnlyList<long> Vehicles, IReadOnlyList<((double X, double Y, double Z) At, (double X, double Y, double Z) Way, bool Starts)> Torn)? SelectedWreck { get; set; }
+
+    /// The wreck's outline's colour (linear), and how wide the torn track's drawn (metres: about a tie's length).
+    private static readonly float4 WreckRed = new(1f, 0.06f, 0.04f, 1f);
+    private const float TornWidth = 2.6f;
+
+    /// Inside the cab ridden in this frame (VehicleMeshes.Inside), kept clear of what's in the air; none outside the cab view.
+    private CabInside? _cabInside;
+
+    /// The torn track's strip, written each frame it's outlined (one buffer for each frame in flight).
+    private readonly BufferEx[] _torn = new BufferEx[Gpu.FramesInFlight];
+    private readonly long[] _tornRoom = new long[Gpu.FramesInFlight];
+    private int _tornSlot;
+    private TrackVertex[] _tornVertices = [];
+
     private readonly VehicleOutline _vehicleOutline = new();
 
     /// The turnouts' moving parts, and the junction whose stand the pointer's over (drawn outlined), if there is one.
@@ -145,10 +175,60 @@ public sealed class WorldRenderer : IDisposable
     public ObjectMeshes Objects { get; } = new();
     public SignalMeshes Signals { get; } = new();
     public CrossingMeshes Crossings { get; } = new();
+
+    /// Where trains have cleared the snow off the track round the camera (SweptMap): what it reads set by the game.
+    public SweptMap Swept { get; } = new();
     public SignMeshes Signage { get; } = new();
     public BuildingMeshes Buildings { get; } = new();
     public VehicleMeshes Vehicles { get; } = new();
+
+    /// What's coming off the wrecked cars this frame (their fires, leaks, dust and blasts: Wrecks), set by whoever's showing them.
+    public List<WreckPlume> Plumes { get; } = [];
+
+    /// A fire's light: how far it reaches (metres), how bright a metre away at full blaze, a blast's flash, and its colour (kelvin).
+    private const float FireReach = 60f, FirePower = 3000f, BlastPower = 40000f, FireKelvin = 1800f;
+
+    /// The player's flashlight (F): how bright, as a share of FlashPower (0, off).
+    public float Flashlight { get; set; }
+
+    /// The flashlight's beam: its colour (kelvin), its light a metre away at full, how far it reaches (metres), where its beam starts to
+    /// fade and where it ends (degrees off its middle).
+    private const float FlashKelvin = 5600f, FlashPower = 300f, FlashReach = 60f, FlashInner = 10f, FlashOuter = 24f;
+
+    /// The flashlight's lamp: a spotlight as a headlight is, at the eye, shining where the camera looks (its beam's middle the screen's,
+    /// however near what it lights: held off the eye, it lit beside the middle up close); lit day and night, cutting its beam as headlights
+    /// do, never glaring (it's at the eye).
+    private IEnumerable<Lamp> FlashLamps(Camera camera)
+    {
+        if (Flashlight <= 0f)
+            yield break;
+        static float Cosine(float degrees) => MathF.Cos(degrees * MathF.PI / 180f);
+        yield return new Lamp(camera.X, camera.Y, camera.Z, camera.Forward, FlashReach, LocalLights.ColourOf(FlashKelvin) * (FlashPower * Flashlight),
+            Cosine(FlashInner), Cosine(FlashOuter), Cosine(FlashOuter), default, Own: true, Glares: false);
+    }
+
+    /// Each burning wreck's light, flickering, low over it; a blast's flash. Lit day and night. Never glaring (Flare): its place is
+    /// inside the car, where a glare would show through the body; the fire's flames and smoke are the plume's to draw.
+    private IEnumerable<Lamp> FireLamps(Tile origin)
+    {
+        var (ox, oz) = (origin.I * Tiles.Size, -origin.J * Tiles.Size);
+        var t = (float)(Time.Now % 10000.0);
+        foreach (var p in Plumes)
+        {
+            if (p.Fire <= 0.01f && p.Blast <= 0.01f)
+                continue;
+            var phase = p.Key * 1.7f;
+            var flicker = 0.75f + 0.15f * MathF.Sin(t * 9.3f + phase) + 0.1f * MathF.Sin(t * 23.7f + phase * 2.3f);
+            var power = FirePower * p.Fire * flicker + BlastPower * p.Blast * p.Blast;
+            var y = p.At.Y + p.Up.Y * 3.0;
+            yield return new Lamp(p.At.X - ox + p.Up.X * 3.0, y, p.At.Z - oz + p.Up.Z * 3.0, new float3(0f, 1f, 0f), FireReach * (1f + p.Blast),
+                LocalLights.ColourOf(FireKelvin) * power, -1f, -1f, -1f, default, Own: true, Glares: false);
+        }
+    }
     public RoadMeshes Roads { get; } = new();
+
+    /// The route's roads, for the snow field to plow (SnowField: roads are kept clear, the snow banked beside them).
+    public RoadNetwork? SnowRoads { get; set; }
     public BridgeMeshes Bridges { get; } = new();
     private readonly LocalLights _lights = new();
 
@@ -184,7 +264,7 @@ public sealed class WorldRenderer : IDisposable
 
     public WorldRenderer()
     {
-        _layout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout);
+        _layout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout);
         _terrainLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(GroundTextures.Count), Sky.SetLayout, SunShadows.SetLayout, TerrainCover.SetLayout,
             LocalLights.SetLayout, TerrainImagery.SetLayout);
         _trackLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(TrackTextures.Count), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
@@ -204,6 +284,23 @@ public sealed class WorldRenderer : IDisposable
                 DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
             });
         _shadows.ModelsVersion = () => HashCode.Combine(Signals.Version, Crossings.Version, Signage.Version, Bridges.Version, Buildings.Version);
+        // (What casts into the sun's and the lamps' shadows, drawn round the frame's camera: Render sets it.)
+        _shadows.Plants = (shadowCmd, light, reach, cascade) => _vegetation.DrawShadows(shadowCmd, _frameCamera!, light, reach, cascade, _plantShadows, _plantShadowLayout);
+        _shadows.Models = (shadowCmd, inCascade, push) =>
+        {
+            var (camera, origin) = (_frameCamera!, _frameTerrain!.Source.Origin);
+            Signals.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
+            Crossings.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
+            Signage.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
+            Buildings.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
+            Bridges.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
+        };
+        _shadows.MovingModels = (shadowCmd, inCascade, push) =>
+            Crossings.DrawSwinging(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, inCascade, push);
+        _shadows.Vehicles = (shadowCmd, inCascade, push) =>
+            Vehicles.DrawCasters(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, inCascade, push);
+        _shadows.Snow = (shadowCmd, light) => _snow.DrawCasters(shadowCmd, _frameCamera!, light, _shadows);
+        _shadows.UseSnowField(_snow.Field);
         CreateWorldPipelines();
     }
 
@@ -333,6 +430,7 @@ public sealed class WorldRenderer : IDisposable
             InstanceAttributes = TieInstance.Layout, InstanceStride = Marshal.SizeOf<TieInstance>(),
             Cull = VkCullModeFlags.None, DepthWrite = false, Wireframe = true, DepthBiasConstant = 4f, DepthBiasSlope = 2f,
         });
+        _snow.CreatePipeline(_modelLayout);
     }
 
     /// What pushes a vehicle part (VehiclePush), over the frame's push.
@@ -343,7 +441,7 @@ public sealed class WorldRenderer : IDisposable
             ViewProjection = frame.ViewProjection, Offset = part.Offset, Camera = new float4(frame.Camera.X, frame.Camera.Y, frame.Camera.Z, part.Glow.X),
             Sun = new float4(frame.Sun.X, frame.Sun.Y, frame.Sun.Z, part.Glow.Y), Turn = new float4(part.Turn.X, part.Turn.Y, part.Turn.Z, part.Turn.W),
             Moved = new float4(part.Moved, 0f), Before = new float4(part.Before.X, part.Before.Y, part.Before.Z, part.Before.W),
-            Number = new float4(part.Number, part.Screen, part.Glyph),
+            Number = new float4(part.Number, part.Screen, part.Glyph), Snow = part.Snow,
         };
         cmd.PushConstants(_vehicleLayout, Stages, ByteSize.Zero, push);
     };
@@ -368,11 +466,13 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_impostors, default);
         Pipelines.Destroy(_tiesWire, default);
         Pipelines.Destroy(_outline, default);
+        _snow.DestroyPipeline();
     }
 
     private TerrainSource? _groundLightSource;
     private double _groundLightX;
     private double _groundLightZ;
+    private float _groundLightSnow;
 
     /// The size the world's drawn at for a picture this size: the Upscaling setting's share of it, for what the Anti-aliasing setting
     /// picks to build the full-size picture from it (all of it with that Off).
@@ -386,6 +486,10 @@ public sealed class WorldRenderer : IDisposable
     /// dragged, the window resized) is taken once it's held for SettleSeconds: everything sized to the picture is made again then (each
     /// time waiting for the GPU, DLSS and FSR starting afresh), and till then the picture as it's sized is stretched to fit (Composite).
     private int2 _settled, _asked;
+
+    /// The camera and terrain of the frame being recorded, for what draws into the shadows (set at the top of Render).
+    private Camera? _frameCamera;
+    private Terrain? _frameTerrain;
     private long _askedSince;
     private bool _anySettled;
     private const double SettleSeconds = 0.25;
@@ -405,6 +509,7 @@ public sealed class WorldRenderer : IDisposable
     public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain, bool guides, bool roadGuides = false)
     {
         output = Settled(output);
+        (_frameCamera, _frameTerrain) = (camera, terrain);
         AntiAliasing.Apply();
         var size = WorldSize(output);
         if (_pipelineSamples != RenderTarget.Samples)
@@ -431,28 +536,35 @@ public sealed class WorldRenderer : IDisposable
         // (The plants round the camera kept, and those in view (and near) gathered for drawing and for the shadows: copies, so before
         // anything's drawn.)
         var span = GpuTimers.Begin(cmd, "Vegetation culling");
-        _vegetation.Update(cmd, terrain.Source, camera, aspect, size.Y);
+        _vegetation.Update(cmd, terrain.Source, camera, aspect, size.Y, Sun);
+        _water.Update(terrain.Source, camera, Time.RealDelta);
         GpuTimers.End(cmd, span);
 
         var (draws, triangles) = (DrawCounts.Draws, DrawCounts.Triangles);
-        _shadows.Plants = (shadowCmd, light, reach, cascade) => _vegetation.DrawShadows(shadowCmd, camera, light, reach, cascade, _plantShadows, _plantShadowLayout);
         span = GpuTimers.Begin(cmd, "Shadows");
-        _shadows.Models = (shadowCmd, inCascade, push) =>
-        {
-            Signals.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
-            Crossings.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
-            Signage.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
-            Buildings.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
-            Bridges.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
-        };
         Vehicles.Update();
         Crossings.Update(terrain.Source.Origin, camera.X, camera.Z);
-        _shadows.MovingModels = (shadowCmd, inCascade, push) => Crossings.DrawSwinging(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
-        _exhaust.Update(Vehicles.Stacks(), Time.RealDelta);
-        _shadows.Vehicles = (shadowCmd, inCascade, push) => Vehicles.DrawCasters(shadowCmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, inCascade, push);
+        _exhaust.Update(Vehicles.Stacks(), Vehicles.Sprays(), Vehicles.Dusts(terrain.Source.Origin, camera.X, camera.Z), Plumes, Time.RealDelta);
+        Vehicles.Snowfall(Time.RealDelta);
         var (seen, from, made) = _occlusionFrom;
         _shadows.UseOcclusion(_gtao.Image, seen, new float3((float)(camera.X - from.X), (float)(camera.Y - from.Y), (float)(camera.Z - from.Z)),
             made && Gtao.Enabled);
+        // (What the weather's doing, for every surface: the snow lying, the wet, what's falling, the wind.)
+        var weather = Highball.Sim.Weather.Now;
+        var (windX, windZ) = weather.Wind;
+        _shadows.Weather = new float4(weather.SnowDepth, weather.Wetness, weather.Raining ? weather.Rate : 0f, (float)(Time.Now % 3600.0));
+        _shadows.Wind = new float4((float)windX, weather.Temperature, (float)windZ, weather.Snowing ? weather.Rate : 0f);
+        _shadows.Screen = size;
+        _air.Prepare();
+        _shadows.UseAir(_air.Volume, _air.Area);
+        var (fogPerMetre, fallingPerMetre) = Atmospherics.Extinction(weather);
+        var groundUnder = terrain.Source.HeightAt(camera.X, camera.Z);
+        // (Past the light in the air, or all the way with it off: the fog as thick as it is where the camera is, thinner over it.)
+        var aboveFog = Math.Max(camera.Y - groundUnder - weather.FogHeight, 0.0);
+        Sky.SetWeatherAir(cmd, fogPerMetre * (float)Math.Exp(-aboveFog / 60.0) + fallingPerMetre, _air.Volume is null ? 0f : Atmospherics.Far);
+        var (sweptCells, sweptArea) = Swept.Update(terrain.Source, camera, Time.Now, Crossings);
+        _shadows.UseSwept(cmd, sweptCells, sweptArea);
+        _snow.Update(cmd, camera, terrain, _shadows, _cover, Swept, sweptCells is not null, Time.Now, SnowRoads, Crossings);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
         ShadowDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
@@ -460,12 +572,24 @@ public sealed class WorldRenderer : IDisposable
 
         // (The lamps in view sorted and banded, and which reach each cell of the screen worked out: before the frame's drawing starts.)
         span = GpuTimers.Begin(cmd, "Lights");
-        _lights.Upload(cmd, camera, size, aspect, Sky.RealSunDirection,
-            Objects.Lamps(terrain.Source.Origin).Concat(Signals.Lamps(terrain.Source.Origin)).Concat(Vehicles.Lamps(terrain.Source.Origin)));
+        _lights.Upload(cmd, camera, size, aspect, Sky,
+            Objects.Lamps(terrain.Source.Origin).Concat(Signals.Lamps(terrain.Source.Origin)).Concat(Vehicles.Lamps(terrain.Source.Origin))
+                .Concat(FireLamps(terrain.Source.Origin)).Concat(FlashLamps(camera)));
+        _shadows.RenderLamps(cmd, camera, _lights.Shadowed);
+        GpuTimers.End(cmd, span);
+
+        // (The light in the air, from this frame's sun shadows and lamps: before the world, which takes it at every pixel.)
+        span = GpuTimers.Begin(cmd, "Light in the air");
+        _air.GroundUnder(groundUnder);
+        var (day, _) = Highball.Sim.Weather.Calendar();
+        var summer = Math.Clamp(1f - MathF.Abs(day - 200) / 90f, 0f, 1f);
+        _air.Run(cmd, camera, aspect, Sky, _shadows, _lights, weather, 0.25f + 0.35f * summer);
         GpuTimers.End(cmd, span);
 
         // (The exhaust's capsules sorted to the screen's tiles and copied up: before the frame's drawing starts.)
-        _smoke.Upload(cmd, camera, aspect, _target, _clouds, terrain.Source.Origin, _exhaust.Segments, Sky);
+        _cabInside = Vehicles.Inside(terrain.Source.Origin, camera.X, camera.Y, camera.Z);
+        _smoke.Upload(cmd, camera, aspect, _target, _clouds, terrain.Source.Origin, _exhaust.Segments, Sky, _cabInside);
+        _particles.UploadChunks(cmd, camera, terrain.Source.Origin, _exhaust.Chunks);
 
         // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
         span = GpuTimers.Begin(cmd, "Land cover copies");
@@ -482,6 +606,17 @@ public sealed class WorldRenderer : IDisposable
         {
             var view = camera.View(aspect);
             var push = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun, TexOrigin = TexOriginOf(camera) };
+
+            // (Deep snow's surface first: the ground it buries is then mostly passed over by the depth test.)
+            span = GpuTimers.Begin(cmd, "Snow");
+            _snow.Draw(cmd, camera, aspect, Sun, _modelLayout, () =>
+            {
+                Sky.Bind(cmd, _modelLayout);
+                _shadows.Bind(cmd, _modelLayout);
+                _lights.Bind(cmd, _modelLayout, 3);
+            });
+            GpuTimers.End(cmd, span);
+
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
             Sky.Bind(cmd, _terrainLayout);
             _shadows.Bind(cmd, _terrainLayout);
@@ -560,9 +695,10 @@ public sealed class WorldRenderer : IDisposable
                 Sky.Bind(cmd, _modelLayout);
                 _shadows.Bind(cmd, _modelLayout);
                 _lights.Bind(cmd, _modelLayout, 3);
-                Signals.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
+                Signals.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, (offset, flash) =>
                 {
                     push.Offset = new float4(offset, 0f);
+                    push.TexOrigin.W = flash;
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
                 Crossings.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, (offset, lamps) =>
@@ -685,6 +821,7 @@ public sealed class WorldRenderer : IDisposable
         };
         cmd.BindPipeline(VkPipelineBindPoint.Graphics, _sky);
         Sky.Bind(cmd, _layout);
+        _shadows.Bind(cmd, _layout);
         cmd.PushConstants(_layout, Stages, ByteSize.Zero, sky);
         span = GpuTimers.Begin(cmd, "Sky");
         cmd.Draw(3, 1, 0, 0);
@@ -709,7 +846,7 @@ public sealed class WorldRenderer : IDisposable
         if (_clouds.Active)
         {
             _target.BeginBlend(cmd);
-            _clouds.Composite(cmd, camera, aspect, Sky);
+            _clouds.Composite(cmd, camera, aspect, Sky, _shadows);
             _target.EndOverlay(cmd);
         }
 
@@ -726,6 +863,22 @@ public sealed class WorldRenderer : IDisposable
             GpuTimers.End(cmd, span);
         }
 
+        // (The water's waves worked out and the picture copied for it, before it's drawn over it.)
+        _water.Prepare(cmd, _target, camera, aspect);
+
+        // (Motes, snow and rain over it all, against the world's depth.)
+        span = GpuTimers.Begin(cmd, "Particles");
+        _target.BeginBlend(cmd);
+        // (Lakes and rivers first, under what's in the air.)
+        _water.Draw(cmd, _target, camera, aspect, Sun, Sky, _shadows, _lights);
+        // (The headlights' beams in the air, each pixel's own, over all that's under them.)
+        _beams.Draw(cmd, _target, camera, aspect, Sky, _shadows, _lights, _air);
+        _particles.Draw(cmd, _target, camera, aspect, Sky, _shadows, _lights, weather, _smoke, _cabInside, Time.RealDelta);
+        // (Bright lamps shining at the camera, glaring through the air.)
+        _flare.Draw(cmd, _target, camera, aspect, size, Sky, _shadows, _lights);
+        _target.EndOverlay(cmd);
+        GpuTimers.End(cmd, span);
+
         span = GpuTimers.Begin(cmd, "Ambient occlusion");
         _occlusionFrom = (camera.JitteredViewProjection(aspect), (camera.X, camera.Y, camera.Z), _gtao.Run(cmd, _target, camera, aspect));
         GpuTimers.End(cmd, span);
@@ -737,7 +890,19 @@ public sealed class WorldRenderer : IDisposable
         Vehicles.Ghost = Ghost?.Pose;
         _vehicleOutline.Look = Ghost is { } ghost ? (ghost.Fits ? GhostFits : GhostDoesnt, true) : (VehicleOutline.White, false);
         var outlined = Ghost is not null ? VehicleMeshes.GhostKey : SelectedVehicle;
-        if (Ghost is null && outlined is null && SelectedCoupling is { } heads)
+        if (Ghost is null && outlined is null && SelectedCoupling is null && SelectedWreck is { } wreck)
+        {
+            _vehicleOutline.Look = (WreckRed, false);
+            _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, true, push => DrawWreck(cmd, wreck, terrain.Source.Origin, camera, push));
+        }
+        else if (Ghost is null && Vehicles.HoveredControl is not null)
+        {
+            // (A control in the cab under the pointer: filled in the accent colour.)
+            _vehicleOutline.Look = (AccentLinear(), true);
+            _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, true,
+                push => Vehicles.DrawControl(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
+        }
+        else if (Ghost is null && outlined is null && SelectedCoupling is { } heads)
             _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, true,
                 push => Vehicles.DrawCouplers(cmd, heads, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
         else
@@ -745,15 +910,94 @@ public sealed class WorldRenderer : IDisposable
                 push => Vehicles.DrawSilhouette(cmd, outlined ?? 0, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
     }
 
-    /// The land cover's colour round the camera, for what lights things from beneath. It changes slowly, so only every so often as
-    /// the camera moves.
+    /// The interface's accent colour (RailWerkz.UI.Style.Accent, sRGB) made linear.
+    private static float4 AccentLinear()
+    {
+        var accent = RailWerkz.UI.Style.Accent;
+        return new float4(RailWerkz.UI.Rgba.ToLinear(accent.R), RailWerkz.UI.Rgba.ToLinear(accent.G), RailWerkz.UI.Rgba.ToLinear(accent.B), 1f);
+    }
+
+    /// The selected wreck's cars and its torn track's strip into the outline's mask (as VehicleMeshes.DrawSilhouette draws a vehicle):
+    /// where they lie from the camera, least and most.
+    private (float3 Min, float3 Max)? DrawWreck(CommandBuffer cmd,
+        (IReadOnlyList<long> Vehicles, IReadOnlyList<((double X, double Y, double Z) At, (double X, double Y, double Z) Way, bool Starts)> Torn) wreck,
+        Tile origin, Camera camera, Action<float4, System.Numerics.Quaternion> push)
+    {
+        (float3 Min, float3 Max)? bounds = null;
+        void Take((float3 Min, float3 Max)? more)
+        {
+            if (more is var (lo, hi))
+                bounds = bounds is var (min, max) ? (float3.Min(min, lo), float3.Max(max, hi)) : (lo, hi);
+        }
+
+        foreach (var key in wreck.Vehicles)
+            Take(Vehicles.DrawSilhouette(cmd, key, origin, camera.X, camera.Y, camera.Z, push));
+
+        // (The torn track: a flat strip a tie's length across, just over the rail tops, two triangles between each place and the next.)
+        var torn = wreck.Torn;
+        if (torn.Count < 2)
+            return bounds;
+        var room = (torn.Count - 1) * 6;
+        if (_tornVertices.Length < room)
+            _tornVertices = new TrackVertex[room * 2];
+        var count = 0;
+        float3 Corner((double X, double Y, double Z) at, (double X, double Y, double Z) way, float side)
+        {
+            var across = new float3((float)-way.Z, 0f, (float)way.X);
+            var length = MathF.Max(MathF.Sqrt(across.X * across.X + across.Z * across.Z), 1e-6f);
+            return new float3((float)(at.X - origin.I * Tiles.Size - camera.X), (float)(at.Y + 0.05 - camera.Y), (float)(at.Z + origin.J * Tiles.Size - camera.Z))
+                + across * (side * TornWidth * 0.5f / length);
+        }
+
+        for (var k = 1; k < torn.Count; k++)
+        {
+            if (torn[k].Starts)
+                continue;
+            var (a, b) = (torn[k - 1], torn[k]);
+            var (al, ar, bl, br) = (Corner(a.At, a.Way, -1f), Corner(a.At, a.Way, 1f), Corner(b.At, b.Way, -1f), Corner(b.At, b.Way, 1f));
+            foreach (var p in (ReadOnlySpan<float3>)[al, ar, br, al, br, bl])
+                _tornVertices[count++] = new TrackVertex(p, new float3(0f, 1f, 0f), default, default);
+            Take((float3.Min(float3.Min(al, ar), float3.Min(bl, br)), float3.Max(float3.Max(al, ar), float3.Max(bl, br))));
+        }
+
+        if (count == 0)
+            return bounds;
+        var slot = _tornSlot;
+        _tornSlot = (_tornSlot + 1) % _torn.Length;
+        var bytes = count * Marshal.SizeOf<TrackVertex>();
+        if (_tornRoom[slot] < bytes)
+        {
+            if (_tornRoom[slot] > 0)
+            {
+                var old = _torn[slot];
+                Gpu.Defer(() => old.Dispose());
+            }
+            _tornRoom[slot] = Math.Max(bytes * 2L, 4096L);
+            _torn[slot] = Buffers.Create(_tornRoom[slot], VkBufferUsageFlags.VertexBufferBit, MemoryPreference.PreferCpu, "outline.torn");
+        }
+
+        var buffer = _torn[slot];
+        using (var mapped = buffer.Map())
+            MemoryMarshal.AsBytes(_tornVertices.AsSpan(0, count)).CopyTo(mapped.AsSpan());
+        push(new float4(0f, 0f, 0f, 1f), System.Numerics.Quaternion.Identity);
+        cmd.BindVertexBuffer(0, buffer.VkBuffer, ByteSize.Zero);
+        cmd.Draw(count, 1, 0, 0);
+        return bounds;
+    }
+
+    /// The land cover's colour round the camera, for what lights things from beneath: whitened as far as snow lies over it (snow's
+    /// as white as weather.glsl's, and a few centimetres of it, SnowWhitens, whiten the ground as they do there). It changes slowly, so
+    /// only every so often as the camera moves, or as the snow lying changes.
     private void UpdateGroundLight(TerrainSource source, Camera camera)
     {
         const double Step = 64.0;
         const double Across = 150.0;
+        const float SnowWhitens = 0.04f;
+        var snowAlbedo = new float3(0.85f, 0.87f, 0.9f);
+        var snow = Math.Clamp(Highball.Sim.Weather.Now.SnowDepth / SnowWhitens, 0f, 1f);
         var dx = camera.X - _groundLightX;
         var dz = camera.Z - _groundLightZ;
-        if (ReferenceEquals(source, _groundLightSource) && dx * dx + dz * dz < Step * Step)
+        if (ReferenceEquals(source, _groundLightSource) && dx * dx + dz * dz < Step * Step && MathF.Abs(snow - _groundLightSnow) < 0.02f)
             return;
 
         var sum = default(float3);
@@ -777,8 +1021,9 @@ public sealed class WorldRenderer : IDisposable
         if (samples == 0)
             return;
 
-        (_groundLightSource, _groundLightX, _groundLightZ) = (source, camera.X, camera.Z);
-        Sky.SetGroundColor(sum / samples);
+        (_groundLightSource, _groundLightX, _groundLightZ, _groundLightSnow) = (source, camera.X, camera.Z, snow);
+        var ground = sum / samples;
+        Sky.SetGroundColor(ground + (snowAlbedo - ground) * snow);
     }
 
     /// Draws the finished world into a rectangle of the screen (pixels), the selected vehicle's outline over it. Inside the present pass,
@@ -803,7 +1048,13 @@ public sealed class WorldRenderer : IDisposable
         _vegetation.Dispose();
         _clouds.Dispose();
         _smoke.Dispose();
+        _air.Dispose();
+        _particles.Dispose();
+        _flare.Dispose();
+        _beams.Dispose();
+        _water.Dispose();
         _gtao.Dispose();
+        _snow.Dispose();
         Track.Dispose();
         Switches.Dispose();
         Objects.Dispose();
@@ -821,6 +1072,12 @@ public sealed class WorldRenderer : IDisposable
         _exposure.Dispose();
         _post.Dispose();
         _vehicleOutline.Dispose();
+        for (var k = 0; k < _torn.Length; k++)
+            if (_tornRoom[k] > 0)
+            {
+                var buffer = _torn[k];
+                Gpu.Defer(() => buffer.Dispose());
+            }
         _motion.Dispose();
         _horizon.Dispose();
         _cover.Dispose();

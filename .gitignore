@@ -19,6 +19,8 @@ Logs/
 # each machine and backed up elsewhere.
 Content/*
 !Content/Shaders/
+# (Working builds compile the shaders beside their sources.)
+Content/Shaders/**/*.spv
 # The release history (Tools/Commit.py writes it, the game reads its build from it).
 !Content/Versions/
 

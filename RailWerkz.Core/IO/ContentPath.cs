@@ -1,6 +1,7 @@
 ﻿namespace RailWerkz.Core.IO;
 
-/// Finds Content/ next to the executable (a build) or above it (running from the repository) and builds paths into it.
+/// Finds Content/ next to the executable (a packaged build) or above it (running from the repository; a working build, Debug or Release,
+/// always reads the repository's, built with RW_REPO_CONTENT: Directory.Build.props) and builds paths into it.
 public static class ContentPath
 {
     private static string? _root;
@@ -12,6 +13,10 @@ public static class ContentPath
 
     private static string Find()
     {
+#if RW_REPO_CONTENT
+        if (Directory.Exists(Path.Combine(SourceRoot, "Fonts")))
+            return SourceRoot;
+#endif
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
 
         while (dir is not null)

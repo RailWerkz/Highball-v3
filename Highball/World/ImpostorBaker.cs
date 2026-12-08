@@ -183,11 +183,7 @@ public sealed unsafe class ImpostorBaker : IDisposable
         return pixels;
     }
 
-    private static readonly float[] ToLinear = [.. Enumerable.Range(0, 256).Select(i =>
-    {
-        var c = i / 255f;
-        return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
-    })];
+    private static readonly float[] ToLinear = [.. Enumerable.Range(0, 256).Select(i => RailWerkz.UI.Rgba.ToLinear(i / 255f))];
 
     private static byte ToSrgb(float linear)
     {

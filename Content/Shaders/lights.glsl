@@ -8,6 +8,8 @@
 #error "LIGHT_SET: the descriptor set lights are bound at"
 #endif
 
+#include "phase.glsl"
+
 layout(std140, set = LIGHT_SET, binding = 0) uniform LightUniforms
 {
     vec4 forward;  // the camera's forward (unit)
@@ -24,6 +26,7 @@ struct LocalLight
     vec4 colorOuter;  // its light a metre away (as the sun's light's measured); the cosine of its beam's edge furthest out (-1 all round)
     vec4 facingInner; // the way it points; the cosine of where its beam starts to fade
     vec4 sides;       // which way its pole is (level: x and z); the cosines of its beam's edge away from it and on its side
+    vec4 shadowed;    // x: its layer in the lamps' shadows, plus one (0: it casts none)
 };
 
 layout(std430, set = LIGHT_SET, binding = 1) readonly buffer LocalLightList
@@ -41,15 +44,17 @@ layout(std430, set = LIGHT_SET, binding = 3) readonly buffer LightCells
     uint lightCells[];
 };
 
-// One lamp's light on a surface: its fall with distance (as the square, brought smoothly to nothing at its reach) and its beam's edge.
-vec3 shadeLocalLight(Surface s, vec3 relative, LocalLight light)
+// One lamp's strength at a point (relative to the camera) whose surface faces normal (nought for air): its fall with distance (as the
+// square, brought smoothly to nothing at its reach), its beam's edge and its shadow. l: the way to it (unit); 0 where it doesn't reach.
+float localLightStrength(vec3 relative, vec3 normal, LocalLight light, out vec3 l)
 {
     vec3 to = light.placeRange.xyz - relative;
     float d2 = dot(to, to);
     float range = light.placeRange.w;
+    l = vec3(0.0);
     if (d2 >= range * range)
-        return vec3(0.0);
-    vec3 l = to * inversesqrt(max(d2, 1e-6));
+        return 0.0;
+    l = to * inversesqrt(max(d2, 1e-6));
     float fade = d2 / (range * range);
     fade = clamp(1.0 - fade * fade, 0.0, 1.0);
     float strength = fade * fade / max(d2, 0.25);
@@ -64,36 +69,102 @@ vec3 shadeLocalLight(Surface s, vec3 relative, LocalLight light)
         float edge = mix(light.sides.z, light.sides.w, toPole);
         strength *= smoothstep(edge, max(light.facingInner.w, edge + 1e-3), along);
     }
+    // (Cut by what stands in its beam, for the few lamps that cast shadows: LampShadow.)
+    if (light.shadowed.x > 0.5 && strength > 0.0)
+        strength *= lampShadow(int(light.shadowed.x) - 1, relative, normal);
+    return strength;
+}
+
+// One lamp's light on a surface.
+vec3 shadeLocalLight(Surface s, vec3 relative, LocalLight light)
+{
+    vec3 l;
+    float strength = localLightStrength(relative, s.normal, light, l);
     return strength > 0.0 ? shadeLight(s, l, light.colorOuter.rgb * strength) : vec3(0.0);
 }
 
-vec3 shadeLocalLights(Surface s, vec3 relative)
+// The run of lights that can reach a point (relative to the camera) at a place on the screen (pixels): the first and last of its band,
+// and where its cell's bits start. False when there are none.
+bool localLightRun(vec3 relative, vec2 pixel, out uint first, out uint last, out uint base)
 {
+    first = 1u;
+    last = 0u;
+    base = 0u;
     uint count = uint(lighting.counts.x);
     float ahead = dot(relative, lighting.forward.xyz);
     if (count == 0u || ahead <= 0.0)
-        return vec3(0.0);
+        return false;
     uint band = min(uint(ahead * lighting.measures.z), uint(lighting.counts.y) - 1u);
     uint run = lightBands[band];
-    uint first = run & 0xFFFFu;
-    uint last = run >> 16;
+    first = run & 0xFFFFu;
+    last = run >> 16;
     if (first > last)
-        return vec3(0.0);
+        return false;
 
-    uvec2 cell = min(uvec2(gl_FragCoord.xy * lighting.measures.x), uvec2(uint(lighting.measures.y), uint(lighting.counts.z)) - 1u);
-    uint base = (cell.y * uint(lighting.measures.y) + cell.x) * uint(lighting.measures.w);
+    uvec2 cell = min(uvec2(pixel * lighting.measures.x), uvec2(uint(lighting.measures.y), uint(lighting.counts.z)) - 1u);
+    base = (cell.y * uint(lighting.measures.y) + cell.x) * uint(lighting.measures.w);
+    return true;
+}
+
+// One word of a cell's bits (lights word * 32 on), kept to those of the run from first to last.
+uint localLightBits(uint base, uint word, uint first, uint last)
+{
+    uint bits = lightCells[base + word];
+    uint low = word == (first >> 5) ? (first & 31u) : 0u;
+    uint high = word == (last >> 5) ? (last & 31u) : 31u;
+    return bits & (0xFFFFFFFFu << low) & (0xFFFFFFFFu >> (31u - high));
+}
+
+// (Not in a compute pass, which has no pixel of its own: AIR_ONLY.)
+#ifndef AIR_ONLY
+vec3 shadeLocalLights(Surface s, vec3 relative)
+{
+    uint first, last, base;
+    if (!localLightRun(relative, gl_FragCoord.xy, first, last, base))
+        return vec3(0.0);
     vec3 sum = vec3(0.0);
     for (uint word = first >> 5; word <= (last >> 5); word++)
     {
-        uint bits = lightCells[base + word];
-        uint low = word == (first >> 5) ? (first & 31u) : 0u;
-        uint high = word == (last >> 5) ? (last & 31u) : 31u;
-        bits &= (0xFFFFFFFFu << low) & (0xFFFFFFFFu >> (31u - high));
+        uint bits = localLightBits(base, word, first, last);
         while (bits != 0u)
         {
             uint bit = uint(findLSB(bits));
             bits &= bits - 1u;
             sum += shadeLocalLight(s, relative, localLights[word * 32u + bit]);
+        }
+    }
+
+    return sum;
+}
+#endif
+
+// The lamps' light scattered towards the eye by air at a point (relative to the camera) seen along view (the way from the eye, unit),
+// per unit of scattering: each lamp that reaches it, as shadeLocalLight finds it (its fall, its beam, its shadow), through the phase.
+// pixel: where the point is on the screen (pixels), for its cell's lamps. beams: whether the lamps whose beams lamp_beams.frag works out
+// are taken too (the froxels leave them out; a mote or a flake in a headlight takes it).
+vec3 airLamps(vec3 relative, vec3 view, float g, vec2 pixel, bool beams)
+{
+    uint first, last, base;
+    if (!localLightRun(relative, pixel, first, last, base))
+        return vec3(0.0);
+    vec3 sum = vec3(0.0);
+    for (uint word = first >> 5; word <= (last >> 5); word++)
+    {
+        uint bits = localLightBits(base, word, first, last);
+        while (bits != 0u)
+        {
+            uint bit = uint(findLSB(bits));
+            bits &= bits - 1u;
+            LocalLight light = localLights[word * 32u + bit];
+            // (Those whose beams are worked out for each pixel instead: lamp_beams.frag.)
+            if (!beams && light.shadowed.y > 0.5)
+                continue;
+            vec3 l;
+            float strength = localLightStrength(relative, vec3(0.0), light, l);
+            if (strength <= 0.0)
+                continue;
+            // (Light from it heading away from the lamp, -l, turned towards the eye, -view.)
+            sum += light.colorOuter.rgb * strength * Pi * phaseHG(dot(-l, -view), g);
         }
     }
 

@@ -2,6 +2,7 @@
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "weather.glsl"
 #define LIGHT_SET 3
 #include "lights.glsl"
 #include "normal_maps.glsl"
@@ -12,7 +13,7 @@
 // of a face alike, in the haze. Its normal map's green is up its texture (GL), and a glTF model's texture runs down its image, so it's
 // laid on with its green turned over. A lamp's lens glows as its lamp's lit, as a signal's lens does (atmosphere.glsl's SignalGlow):
 // pushed in the camera's and the sun's spare w (VehicleMeshes.Glow) for a lens, nothing for anything else: its front headlight's,
-// and its rear's plus 2 where its ditch lights are lit; which a lens is, by where it is on its model (its front's +z; low at the front,
+// and its rear's plus 2 where its left ditch light's lit and 4 where its right's is (apart while they flash); which a lens is, by where it is on its model (its front's +z; low at the front,
 // a ditch light). A number face shows only its locomotive's road number's digits (vehicle_number.glsl). A cab display's screen
 // (pushed its number's z, 1) lit from within, as bright as ScreenGlow over its colour, its glass dark and matt over it. Drawn over their depth
 // (vehicle_depth.frag), its tests made before it runs, so it runs only for what's seen there and only that writes the motion.
@@ -47,6 +48,7 @@ layout(push_constant) uniform Push
     vec4 moved;
     vec4 before;
     vec4 number; // xy: its road number's digits' count and the digits (a number face's; none, nought); z: 1, a cab display's screen; w: a gauge's digit's glyph plus one
+    vec4 snow;   // the snow on its vehicle (VehicleMeshes.SnowOf): xyz the way it's been plowing (world), as long as how packed its front is; w how deep it lies on its roof (metres)
 } pc;
 
 // How high (metres, on its model) a lens at the front can be and still be a ditch light (the headlights are well above it), and how
@@ -93,12 +95,51 @@ void main()
     s.occlusion = arm.r * screenOcclusion(vRelative, vBack);
     s.specular = screen ? ScreenReflect : 1.0;
 
+    weatherSurface(s, vRelative, vRelative + pc.camera.xyz, VehicleKind, s.normal);
+
+    // (Its own snow, the ground's snow's look: packed on the faces that met it as it plowed, in clods, thick on the pilot and plow and
+    // patchier up the nose, little on the cab's front (its windows and lamps show) till it's plowed long and hard, when it climbs up the
+    // nose to the cab's windows; flung over its trucks and steps low down; and lying on
+    // its roof. Its grain laid on the model, so it rides with it.)
+    // (Read across every way its faces can turn, so its maps' mips are taken where every pixel runs; then the one its face is turned
+    // to taken.)
+    float packed = length(pc.snow.xyz);
+    if (!screen && (packed > 0.001 || pc.snow.w > 0.001))
+    {
+        vec3 ahead = packed > 0.001 ? pc.snow.xyz / packed : vec3(0.0);
+        float height = (vRelative - pc.offset.xyz).y;
+        float facing = dot(mesh, ahead);
+        float climbs = smoothstep(0.2, 0.8, packed);
+        float front = packed * smoothstep(0.2, 0.7, facing) * (1.0 - mix(0.85, 0.55, climbs) * smoothstep(0.9 + 1.4 * climbs, 3.2 + 1.0 * climbs, height));
+        float low = packed * 0.6 * (1.0 - smoothstep(0.4, 1.4, height)) * (1.0 - smoothstep(0.3, 0.8, -facing));
+        float roof = clamp(pc.snow.w / 0.03, 0.0, 1.0) * smoothstep(0.55, 0.85, mesh.y);
+        vec3 model = vModel * 1.6;
+        vec3 mdx = dFdx(model), mdy = dFdy(model);
+        int way = abs(mesh.y) > 0.6 ? 0 : abs(facing) > 0.5 ? 1 : 2;
+        vec2 place = way == 0 ? model.xz : way == 1 ? model.xy : model.zy;
+        vec2 pdx = way == 0 ? mdx.xz : way == 1 ? mdx.xy : mdx.zy;
+        vec2 pdy = way == 0 ? mdy.xz : way == 1 ? mdy.xy : mdy.zy;
+        float grainHeight = snowGrainHeight(place, pdx, pdy);
+        vec2 grain = snowGrain(place, dist, pdx, pdy);
+        // (What's packed on lands in clods: as much of the face covered as it's packed there, where the clods' noise stands highest.)
+        float caked = max(front, low);
+        float clods = weatherNoise(place * 0.8) * 0.6 + weatherNoise(place * 2.9 + 5.0) * 0.4 + (grainHeight - 0.5) * 0.15;
+        float cover = max(smoothstep(1.0 - caked, 1.12 - caked, clods), snowEdge(roof, grainHeight, weatherNoise(place * 1.6)));
+        if (cover > 0.0)
+        {
+            vec3 across = normalize(cross(mesh, abs(mesh.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+            vec3 face = normalize(mesh + (across * grain.x + cross(mesh, across) * grain.y) * 0.35);
+            snowLook(s, cover, face, grainHeight, 0.0, 0.0, 0.0);
+        }
+    }
+
     vec3 sun = pc.sun.xyz;
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, mesh, sun)) * mix(1.0, arm.r, 0.5) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
-    float ditch = step(1.5, pc.sun.w);
-    float lit = vModel.z > 0.0 ? (vModel.y < DitchHeight ? ditch : pc.camera.w) : pc.sun.w - 2.0 * ditch;
+    float right = step(3.5, pc.sun.w);
+    float left = step(1.5, pc.sun.w - 4.0 * right);
+    float lit = vModel.z > 0.0 ? (vModel.y < DitchHeight ? (vModel.x < 0.0 ? left : right) : pc.camera.w) : pc.sun.w - 4.0 * right - 2.0 * left;
     color += texel.rgb * SignalGlow * LensBright * lit;
     float exposure = texelFetch(measured, ivec2(0), 0).a;
     color += texel.rgb * ScreenGlow / (exposure > 1e-3 ? exposure : 1.0) * pc.number.z;
-    outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun), 1.0);
+    outColor = vec4(applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative), 1.0);
 }

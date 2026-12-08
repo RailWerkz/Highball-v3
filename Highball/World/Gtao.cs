@@ -56,7 +56,7 @@ public sealed unsafe class Gtao : IDisposable
             bindings[k] = new VkDescriptorSetLayoutBinding { Binding = k, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = Stage };
         var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 3, Bindings = bindings };
         _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
-        _layout = Pipelines.Layout(sizeof(Push), _setLayout);
+        _layout = Pipelines.ComputeLayout(sizeof(Push), _setLayout);
         using (var occlusion = Shader.Load("gtao.comp"))
             _occlusion = Pipelines.CreateCompute(occlusion, _layout);
         using var blur = Shader.Load("gtao_blur.comp");

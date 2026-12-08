@@ -29,7 +29,7 @@ public sealed class NetworkAudit
 
     private const double Hitch = 0.1, Gap = 0.15, Corrected = 0.1;
     private const int ClockMove = HostClock.ClockMove, MostEventsASecond = 10;
-    private const double Mph = 2.2369362920544;
+    private const double Mph = RailWerkz.Core.Settings.Units.MphPerMetrePerSecond;
 
     private static readonly CultureInfo C = CultureInfo.InvariantCulture;
 

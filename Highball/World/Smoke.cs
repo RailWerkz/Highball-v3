@@ -35,6 +35,7 @@ public sealed unsafe class Smoke : IDisposable
         public float4 Frame;    // x: frames drawn; y: the march's block (n x n pixels, one marched a frame); z: 1 where last frame's can be used
         public float4x4 PreviousViewProjection;
         public float4 Moved;    // how far the camera's moved since last frame
+        public float4 CabCentre, CabTurn, CabHalf; // inside the cab ridden in (CabInside.Packed): none where CabCentre's w is 0
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -56,10 +57,17 @@ public sealed unsafe class Smoke : IDisposable
     private const int TilesX = 48;
     private const int TilesY = 27;
 
-    /// The most capsules one tile lists: the thickest, so where old, spread-out, faint smoke crowds a tile, the dense fresh plume is
-    /// never what's left out.
-    private const int PerTile = 256;
-    private const int MaxIndices = TilesX * TilesY * PerTile;
+    /// The most capsules one tile lists: all of them, so none is ever left out. (Held to 1024, looking low along a train its whole
+    /// cloud, trail and dust fell in the few tiles round the plow, and those dropped the thinnest: the trail's top and the dust along the
+    /// cars cut off. The march keeps only what adds most to each ray anyway, so a crowded tile costs its pixels a test per capsule.)
+    private const int PerTile = MaxSegments;
+
+    /// Room for every capsule in every tile it covers (one covering more goes in the list for every pixel): never full, so no tile's
+    /// list is cut short, nor the tiles after it left empty.
+    private const int MaxIndices = MaxSegments * Wide + MaxSegments;
+
+    /// How many tiles a capsule covers to be listed for every pixel instead (a quarter of the screen).
+    private const int Wide = TilesX * TilesY / 4;
 
     /// The noise's tile, in metres; the camera's place in it wraps at a whole number of them so it stays precise.
     private const double NoiseTile = 2.5;
@@ -73,21 +81,32 @@ public sealed unsafe class Smoke : IDisposable
     private readonly VkPipeline _march, _resolve, _apply, _composite;
     private readonly BufferEx _uniforms, _segments, _tiles, _indices;
     private readonly GpuSegment[] _gpu = new GpuSegment[MaxSegments];
-    private readonly uint[] _tileRanges = new uint[TilesX * TilesY * 2];
+    private readonly uint[] _tileRanges = new uint[TilesX * TilesY * 2 + 2];     // each tile's list, then the one for every pixel
     private readonly uint[] _list = new uint[MaxIndices];
     private readonly List<int>[] _binned = [.. Enumerable.Range(0, TilesX * TilesY).Select(_ => new List<int>())];
     private readonly float[] _thickness = new float[MaxSegments];
     private readonly (int X0, int Y0, int X1, int Y1)[] _covers = new (int, int, int, int)[MaxSegments];
     private readonly int[] _thickest = new int[MaxSegments];
+    private readonly List<int> _everywhere = [];
     private readonly Comparer<int> _thickerFirst;
     /// What the march writes (its marched pixels'), the settled picture and its smoke's distance (this frame's and last's, taking turns),
     /// how far ahead the world is and how far the heat bends at each of its pixels, and what the apply pass makes at the full size.
-    private StorageImage? _fresh, _freshBend, _along, _bend, _picture;
+    private StorageImage? _fresh, _freshBend, _along, _bend, _picture, _over;
     private readonly StorageImage?[] _settled = new StorageImage?[2], _distance = new StorageImage?[2];
     private VkDescriptorPool _pool;
     private VkDescriptorSet _marchSet, _compositeSet;
     private readonly VkDescriptorSet[] _resolveSets = new VkDescriptorSet[2], _applySets = new VkDescriptorSet[2];
     private (int Version, int Scale) _built = (-1, -1);
+
+    /// The march's block this frame (smoke_march.comp): the setting's, or, where it marches one pixel of each 2 x 2 and the camera's
+    /// inside a cloud (Engulfed), one of each 4 x 4. In there all that's seen is the cloud's soft inside, near it filling the view, and
+    /// every pixel's ray ran the whole of it; the rest are taken from last frame, as the 2 x 2's are.
+    private int _block = 1;
+    private bool _engulfed;
+
+    /// How many capsules the camera must be well inside to count as in the cloud, and how few to count as out of it again (apart, so
+    /// it doesn't flicker between at its edge).
+    private const int EngulfedIn = 6, EngulfedOut = 2;
 
     /// The reactive image the apply passes mark (MotionVectors.Reactive), as their sets have it: written again when it's a new one.
     private StorageImage? _reactiveOf;
@@ -108,7 +127,7 @@ public sealed unsafe class Smoke : IDisposable
             uniform = VkDescriptorType.UniformBuffer;
         _marchSetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, storage, storage, storage, image, image, sampled, sampled);
         _resolveSetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, image, image, sampled, sampled, sampled, image, image, image, image);
-        _applySetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, sampled, sampled, sampled, sampled, sampled, image, image);
+        _applySetLayout = SetLayout(VkShaderStageFlags.ComputeBit, uniform, sampled, sampled, sampled, sampled, sampled, image, image, sampled, image);
         _compositeSetLayout = SetLayout(VkShaderStageFlags.FragmentBit, sampled);
         _marchLayout = Pipelines.Layout(0, _marchSetLayout);
         _resolveLayout = Pipelines.Layout(0, _resolveSetLayout);
@@ -182,12 +201,13 @@ public sealed unsafe class Smoke : IDisposable
         }
 
         _picture = new StorageImage(Math.Max(1, target.Size.X), Math.Max(1, target.Size.Y), 1, VkFormat.R16G16B16A16SFloat, false, false, "smoke.picture");
+        _over = new StorageImage(Math.Max(1, target.Size.X), Math.Max(1, target.Size.Y), 1, VkFormat.R16G16SFloat, false, false, "smoke.over");
 
         var sizes = stackalloc VkDescriptorPoolSize[4];
         sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 5 };
         sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 3 };
-        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 18 };
-        sizes[3] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 19 };
+        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 20 };
+        sizes[3] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 21 };
         var pool = new VkDescriptorPoolCreateInfo { MaxSets = 6, PoolSizeCount = 4, PoolSizes = sizes };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
         (_marchSet, _compositeSet) = (Allocate(_marchSetLayout), Allocate(_compositeSetLayout));
@@ -230,6 +250,8 @@ public sealed unsafe class Smoke : IDisposable
             Write(apply, 4, depth);
             Write(apply, 5, scene);
             Write(apply, 6, Written(_picture));
+            Write(apply, 8, Read(_distance[k]!));
+            Write(apply, 9, Written(_over));
             _reactiveOf = null;
         }
 
@@ -252,7 +274,7 @@ public sealed unsafe class Smoke : IDisposable
 
     private void Release()
     {
-        foreach (var image in (ReadOnlySpan<StorageImage?>)[_fresh, _freshBend, _along, _bend, _picture, _settled[0], _settled[1], _distance[0], _distance[1]])
+        foreach (var image in (ReadOnlySpan<StorageImage?>)[_fresh, _freshBend, _along, _bend, _picture, _over, _settled[0], _settled[1], _distance[0], _distance[1]])
             image?.Dispose();
     }
 
@@ -260,7 +282,8 @@ public sealed unsafe class Smoke : IDisposable
     /// in every tile, and writes them, with where the camera is, for the march; and the patch of the picture they may cover. The plumes
     /// are in the route's metres, the camera's from the terrain's origin tile. Outside any render pass, before the world's drawn (its
     /// target sized for this frame).
-    public void Upload(CommandBuffer cmd, Camera camera, float aspect, RenderTarget target, Clouds clouds, Tile origin, IReadOnlyList<SmokeSegment> segments, Sky sky)
+    public void Upload(CommandBuffer cmd, Camera camera, float aspect, RenderTarget target, Clouds clouds, Tile origin, IReadOnlyList<SmokeSegment> segments, Sky sky,
+        CabInside? cab = null)
     {
         // (Where the camera was last frame, and whether there's a last frame to take from: the exhaust drawn then, into these images.)
         var (previousViewProjection, previousCamera, drawnLast) = (_previousViewProjection, _previousCamera, _drawnLast);
@@ -275,6 +298,8 @@ public sealed unsafe class Smoke : IDisposable
             list.Clear();
 
         _count = 0;
+        var round = 0;
+        var raysMade = false;
         var (tx0, ty0, tx1, ty1) = (TilesX, TilesY, -1, -1);
         for (var i = 0; i < segments.Count && _count < MaxSegments; i++)
         {
@@ -289,11 +314,34 @@ public sealed unsafe class Smoke : IDisposable
             var heat = distance < hot.Reach ? s.Heat : 0f;
             if (ahead + reach < camera.Near || distance > SmokeReach || s.Density * MathF.Max(s.RadiusA, s.RadiusB) < 0.004f && heat < 0.01f)
                 continue;
+            if (distance < reach * 0.7f)
+                round++;
 
             // The tiles its bounding ball covers (all, with the camera in it or right by it), and a tile more each way, so nothing's
             // clipped along a tile's edge.
             int x0 = 0, x1 = TilesX - 1, y0 = 0, y1 = TilesY - 1;
-            if (ahead - reach > camera.Near * 2f)
+            if (ahead - reach <= camera.Near * 2f && distance > reach * 1.05f)
+            {
+                // (Beside the camera or reaching behind it, not round it: the tiles whose rays come within its cone from the camera,
+                // and a tile more. Up close in a plume most balls are like this, and each taking in every tile had every pixel
+                // looking through hundreds of them.)
+                if (!raysMade)
+                {
+                    TileRays(right, up, forward, tanX, tanY);
+                    raysMade = true;
+                }
+                var cone = MathF.Cos(MathF.Min(MathF.Asin(reach / distance) + _tileAngle * 2f, MathF.PI));
+                var towards = centre * (1f / distance);
+                (x0, y0, x1, y1) = (TilesX, TilesY, -1, -1);
+                for (var ty = 0; ty < TilesY; ty++)
+                    for (var tx = 0; tx < TilesX; tx++)
+                        if (Dot(_tileRays[ty * TilesX + tx], towards) >= cone)
+                            (x0, y0, x1, y1) = (Math.Min(x0, tx), Math.Min(y0, ty), Math.Max(x1, tx), Math.Max(y1, ty));
+                if (x1 < 0)
+                    continue;
+                (x0, y0, x1, y1) = (Math.Max(x0 - 1, 0), Math.Max(y0 - 1, 0), Math.Min(x1 + 1, TilesX - 1), Math.Min(y1 + 1, TilesY - 1));
+            }
+            else if (ahead - reach > camera.Near * 2f)
             {
                 // (Generous: a ball off to the side of the view is drawn stretched, wider than its outline at the middle.)
                 var spread = reach / MathF.Sqrt(MathF.Max(ahead * ahead - reach * reach, 1e-4f)) * 1.6f;
@@ -320,19 +368,32 @@ public sealed unsafe class Smoke : IDisposable
             (tx0, ty0, tx1, ty1) = (Math.Min(tx0, x0), Math.Min(ty0, y0), Math.Max(tx1, x1), Math.Max(ty1, y1));
         }
 
+        _engulfed = round >= EngulfedIn || _engulfed && round >= EngulfedOut;
+        _block = smoky.Block == 2 && _engulfed ? 4 : smoky.Block;
         if (_count == 0)
             return;
         var usable = !Build(target, clouds) && drawnLast;
         _drawnLast = true;
 
-        // (Into the tiles thickest first, so each tile's list is too: the march keeps the first it can, a tile the first PerTile.)
+        // (Into the tiles thickest first, so each tile's list is too: the march meets those that count most first, and seldom has to swap
+        // one it kept for a later one. A capsule that spreads over a good share of the screen (round the
+        // camera, or up close: inside a plow's cloud most are) goes in one list every pixel looks through instead, not into every tile's:
+        // listed in each, they crowded every tile past what it holds, and what a crowded tile dropped and its neighbour kept showed as
+        // its square edge, or cut off the cloud's trail.)
         for (var k = 0; k < _count; k++)
             _thickest[k] = k;
         Array.Sort(_thickest, 0, _count, _thickerFirst);
+        _everywhere.Clear();
         for (var k = 0; k < _count; k++)
         {
             var index = _thickest[k];
             var (x0, y0, x1, y1) = _covers[index];
+            if ((x1 - x0 + 1) * (y1 - y0 + 1) >= Wide)
+            {
+                _everywhere.Add(index);
+                continue;
+            }
+
             for (var y = y0; y <= y1; y++)
                 for (var x = x0; x <= x1; x++)
                     _binned[y * TilesX + x].Add(index);
@@ -342,13 +403,20 @@ public sealed unsafe class Smoke : IDisposable
         for (var t = 0; t < _binned.Length; t++)
         {
             var list = _binned[t];
-            var n = Math.Min(list.Count, PerTile);
+            var n = Math.Min(Math.Min(list.Count, PerTile), MaxIndices - MaxSegments - used);
             for (var k = 0; k < n; k++)
                 _list[used + k] = (uint)list[k];
             _tileRanges[t * 2] = (uint)used;
             _tileRanges[t * 2 + 1] = (uint)n;
             used += n;
         }
+
+        var wide = Math.Min(_everywhere.Count, MaxIndices - used);
+        for (var k = 0; k < wide; k++)
+            _list[used + k] = (uint)_everywhere[k];
+        _tileRanges[TilesX * TilesY * 2] = (uint)used;
+        _tileRanges[TilesX * TilesY * 2 + 1] = (uint)wide;
+        used += wide;
 
         // (The patch: the tiles used, in the picture's pixels.)
         var (px0, py0) = (tx0 * size.X / TilesX, ty0 * size.Y / TilesY);
@@ -370,9 +438,12 @@ public sealed unsafe class Smoke : IDisposable
             Quality = new float4(smoky.Steps, 1f, hot.Ripple ? 1f : 0f, Scale),
             Jitter = new float4(camera.Jitter.X, camera.Jitter.Y, size.X, size.Y),
             Rect = new float4(_rect.X, _rect.Y, _rect.Width, _rect.Height),
-            Frame = new float4(_frame++ % 4096, smoky.Block, usable ? 1f : 0f, 0f),
+            Frame = new float4(_frame++ % 4096, _block, usable ? 1f : 0f, 0f),
             PreviousViewProjection = previousViewProjection,
             Moved = new float4((float)(camera.X - previousCamera.X), (float)(camera.Y - previousCamera.Y), (float)(camera.Z - previousCamera.Z), 0f),
+            CabCentre = cab?.Packed.Item1 ?? default,
+            CabTurn = cab?.Packed.Item2 ?? default,
+            CabHalf = cab?.Packed.Item3 ?? default,
         };
         cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)));
         Write(cmd, _segments, MemoryMarshal.AsBytes(_gpu.AsSpan(0, _count)));
@@ -383,6 +454,23 @@ public sealed unsafe class Smoke : IDisposable
     }
 
     /// A buffer update carries 64 KB at most: more goes in several.
+    /// Each tile's middle ray this frame (unit vectors from the camera), and how far from it its corners lie at most (radians: a tile's
+    /// at the middle of the view, the widest).
+    private readonly float3[] _tileRays = new float3[TilesX * TilesY];
+    private float _tileAngle;
+
+    private void TileRays(float3 right, float3 up, float3 forward, float tanX, float tanY)
+    {
+        for (var ty = 0; ty < TilesY; ty++)
+            for (var tx = 0; tx < TilesX; tx++)
+            {
+                var (sx, sy) = ((tx + 0.5f) / TilesX * 2f - 1f, 1f - (ty + 0.5f) / TilesY * 2f);
+                var ray = forward + right * (sx * tanX) + up * (sy * tanY);
+                _tileRays[ty * TilesX + tx] = ray * (1f / MathF.Sqrt(Dot(ray, ray)));
+            }
+        _tileAngle = MathF.Atan(MathF.Sqrt(tanX * tanX / (TilesX * TilesX) + tanY * tanY / (TilesY * TilesY)));
+    }
+
     private static void Write(CommandBuffer cmd, BufferEx buffer, ReadOnlySpan<byte> bytes)
     {
         for (var start = 0; start < bytes.Length; start += 65536)
@@ -391,6 +479,13 @@ public sealed unsafe class Smoke : IDisposable
 
     /// Whether there's exhaust to draw this frame.
     public bool Any => _count > 0;
+
+    /// What the apply pass found of the smoke at each of the picture's pixels, for what's drawn over it after (Particles): r how much of
+    /// what's behind it gets through, g how far off it starts (metres); written this frame over Rect alone, null till there's been any.
+    public StorageImage? Over => _over;
+
+    /// The patch of the picture Over was written over this frame (x, y, width, height), or none (all zero) where there's no exhaust.
+    public float4 OverRect => _count > 0 && _over is not null ? new float4(_rect.X, _rect.Y, _rect.Width, _rect.Height) : default;
 
     /// Marches the exhaust, settles it with last frame's, and works out the patch of the picture it covers, marking it in the reactive
     /// image (its history not to be trusted). Outside any render pass, the world (and what's laid over it before, the clouds) finished
@@ -416,7 +511,7 @@ public sealed unsafe class Smoke : IDisposable
         };
         cmd.PipelineBarrier(VkPipelineStageFlags.ColorAttachmentOutputBit | VkPipelineStageFlags.LateFragmentTestsBit | VkPipelineStageFlags.FragmentShaderBit
             | VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [before], [], []);
-        var (w, h, n) = (_fresh!.Width, _fresh.Height, Smoky.Block);
+        var (w, h, n) = (_fresh!.Width, _fresh.Height, _block);
         var done = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
         cmd.BindPipeline(VkPipelineBindPoint.Compute, _march);
         cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _marchLayout, 0, [_marchSet], []);

@@ -74,6 +74,28 @@ public sealed unsafe class RenderTarget : IDisposable
     /// Goes up whenever the images are remade, so whatever holds their views knows to refresh.
     public int Version { get; private set; }
 
+    /// A set binding the depth (readable, as in the blend pass) at binding 0 of a layout that takes only that, in a pool of its own: made
+    /// again only when the images are (builtFor: the Version it was last made for), the old pool let go once the GPU's done with it.
+    public void DepthSet(VkDescriptorSetLayout setLayout, ref VkDescriptorPool pool, ref VkDescriptorSet set, ref int builtFor)
+    {
+        if (builtFor == Version)
+            return;
+        builtFor = Version;
+        var old = pool;
+        if (!old.IsNull())
+            Gpu.Defer(() => Gpu.Device.DestroyDescriptorPool(old, Gpu.Device.VkAllocator));
+        var size = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1 };
+        var info = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 1, PoolSizes = &size };
+        pool = Gpu.Device.CreateDescriptorPool(in info, Gpu.Device.VkAllocator);
+        var layout = setLayout;
+        var allocate = new VkDescriptorSetAllocateInfo { DescriptorPool = pool, DescriptorSetCount = 1, SetLayouts = &layout };
+        var sets = new VkDescriptorSet[1];
+        Gpu.Device.AllocateDescriptorSets(in allocate, sets);
+        set = sets[0];
+        var depth = new VkDescriptorImageInfo { Sampler = DepthSampler, ImageView = DepthView, ImageLayout = VkImageLayout.DepthStencilReadOnlyOptimal };
+        Gpu.Device.UpdateDescriptorSets([new VkWriteDescriptorSet { DstSet = set, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &depth }], []);
+    }
+
     public RenderTarget(VkFormat colorFormat = VkFormat.R16G16B16A16SFloat)
     {
         ColorFormat = colorFormat;

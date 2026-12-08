@@ -1,0 +1,59 @@
+#version 450
+#include "water_waves.glsl"
+
+// One pass of the inverse FFT over every row (or column) of each cascade's displacements and derivatives at once (KSA's FFT.comp:
+// Stockham's algorithm, all its stages in shared memory, no bit reversal). A workgroup a row; its threads past the size idle but keep
+// to the barriers.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+shared vec4 data0[256];
+shared vec4 data1[256];
+
+void main()
+{
+    uint id = gl_LocalInvocationID.x;
+    int cascade = int(gl_GlobalInvocationID.z);
+    uint n = uint(wp.size);
+    bool working = id < n;
+    ivec2 coords = ivec2(int(id), int(gl_GlobalInvocationID.y));
+    coords = wp.vertical > 0 ? coords.yx : coords;
+
+    if (working)
+    {
+        data0[id] = imageLoad(displacements[cascade], coords);
+        data1[id] = imageLoad(derivatives[cascade], coords);
+    }
+    barrier();
+
+    int stages = findMSB(int(n));
+    for (int stage = 0; stage < stages; stage++)
+    {
+        vec4 r0 = vec4(0.0), r1 = vec4(0.0);
+        if (working)
+        {
+            // (The butterfly: "Fast computation of general Fourier transforms on GPUs", 2016.)
+            uint step = 1u << uint(stage);
+            uint block = step * 2u;
+            uint even = id / block * step + id % step;
+            uint odd = even + n / 2u;
+            float angle = 2.0 * WavePi * float(id) / float(block);
+            vec2 twiddle = vec2(cos(angle), sin(angle));
+            r0 = vec4(data0[even].xy + complexMul(twiddle, data0[odd].xy), data0[even].zw + complexMul(twiddle, data0[odd].zw));
+            r1 = vec4(data1[even].xy + complexMul(twiddle, data1[odd].xy), data1[even].zw + complexMul(twiddle, data1[odd].zw));
+        }
+        barrier();
+        if (working)
+        {
+            data0[id] = r0;
+            data1[id] = r1;
+        }
+        barrier();
+    }
+
+    if (working)
+    {
+        imageStore(displacements[cascade], coords, data0[id]);
+        imageStore(derivatives[cascade], coords, data1[id]);
+    }
+}

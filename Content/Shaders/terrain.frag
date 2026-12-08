@@ -3,6 +3,7 @@
 #include "noise.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "weather.glsl"
 #define LIGHT_SET 4
 #include "lights.glsl"
 
@@ -590,10 +591,12 @@ void main()
     // Soil and grass at this scale are far bumpier than their maps say; water isn't.
     s.specular = mix(GroundSpecular, 1.0, clamp(m.z + m.w, 0.0, 1.0));
 
+    weatherSurface(s, vRelative, vRelative + pc.camera.xyz, GroundKind, n);
+
     // Shadow from the ground's own shape: the relief is too fine for the map to resolve, and would only speckle it.
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
 
-    color = applyFog(color, view, dist, pc.camera.y, sun);
+    color = applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative);
 
     // The editor's heatmaps: how thick what grows is (painted, or where nothing's painted the land cover's own), or how much is edited.
     if (overlay != 0u)

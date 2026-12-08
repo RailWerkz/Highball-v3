@@ -55,7 +55,7 @@ public sealed class Alerter : IDisposable
             return;
         }
 
-        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell);
+        var now = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell, c.LeadSand);
         var touched = reset || (_train == train.Id && _last is { } last && !last.Equals(now));
         if (_train != train.Id)
             Quiet(train.Id);
@@ -71,7 +71,7 @@ public sealed class Alerter : IDisposable
         else
         {
             _since += dt;
-            var mph = Math.Abs(train.Speed) * 2.2369363;
+            var mph = Math.Abs(train.Speed) * Units.MphPerMetrePerSecond;
             var wait = mode == AlerterMode.Simple ? SimpleSeconds : Math.Clamp(RealisticRule / Math.Max(mph, 1.0), RealisticLeast, RealisticMost);
             State = _since < wait ? AlerterState.Quiet
                 : _since < wait + WarningSeconds ? AlerterState.Warning
@@ -85,7 +85,7 @@ public sealed class Alerter : IDisposable
         if (State == AlerterState.Penalty)
         {
             (c.Notch, c.Dynamic, c.Automatic) = (0, 0.0, Math.Max(c.Automatic, 1.0));
-            _last = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell);
+            _last = (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell, c.LeadSand);
         }
 
         Sound(State switch

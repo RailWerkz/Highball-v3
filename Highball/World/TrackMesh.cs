@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using RailWerkz.Core.IO;
@@ -24,11 +24,13 @@ public struct TrackVertex(float3 position, float3 normal, float2 uv, float2 mate
 /// its tile's south-west corner), the number that picks its variant, the way it's turned to (flat, a unit vector: x east, z south: the
 /// way the track runs, or a plate's rail), and how much it's stretched across (a timber's length, a wide plate's width).
 [StructLayout(LayoutKind.Sequential)]
-public struct TieInstance(float3 top, float seed, float2 direction, float stretch = 1f)
+public struct TieInstance(float3 top, float seed, float2 direction, float stretch = 1f, float roll = 0f)
 {
     public float4 TopSeed = new(top.X, top.Y, top.Z, seed);
     public float2 Direction = direction;
-    public float2 Stretch = new(stretch, 0f);
+
+    /// How much it's stretched across, and how far it's rolled (the sine of the angle; plus: its right end up, on canted track).
+    public float2 Stretch = new(stretch, roll);
 
     public static readonly VertexAttribute[] Layout = [new(4, 4, 0), new(5, 2, 16), new(6, 2, 24)];
 
@@ -205,9 +207,9 @@ public static class TrackMesh
                 var t = ((k + 0.5) * spacing - s0) / (s1 - s0);
                 if (t < 0.0 || t >= 1.0 || Array.Exists(clips, c => t >= c.From && t <= c.To))
                     continue;
-                var (centre, _, _) = Frame(piece, t, x0, z0, scale);
+                var (centre, side, _) = Frame(piece, t, x0, z0, scale);
                 var (dx, dz) = part.DirectionAt(t);
-                ties.Add(new TieInstance(centre + new float3(0f, TieTop, 0f), Hash(p * 104729 + k * 31 + 7), new float2((float)dx, (float)dz)));
+                ties.Add(new TieInstance(centre + Up(side) * TieTop, Hash(p * 104729 + k * 31 + 7), new float2((float)dx, (float)dz), roll: side.Y));
             }
         }
 
@@ -302,14 +304,15 @@ public static class TrackMesh
     }
 
     /// The frames from one share of the way along a part to another: about every 2 m on a curve; on a straight, as few as keep a
-    /// straight line from one to the next within SectionSag of its height (two, on a steady grade; more where it bends in height: a
-    /// vertical curve, a reverse route easing off a straight's height, a diamond's level), its ties being laid on its height itself.
+    /// straight line from one to the next within SectionSag of its height and its rails' (two, on a steady grade; more where it bends in
+    /// height: a vertical curve, a reverse route easing off a straight's height, a diamond's level, or where a curve's cant's run off
+    /// along it starts or ends), its ties being laid on its height itself.
     private static (float3 Centre, float3 Side, float Along)[] Frames(Trackbed.Piece piece, double t0, double t1, double x0, double z0, double length,
         double scale)
     {
         (float3 Centre, float3 Side, float Along) At(double t) => Frame(piece, t, x0, z0, scale);
 
-        if (piece.Part.Curve)
+        if (piece.Part.Bends)
         {
             var rings = Math.Max(2, (int)Math.Ceiling((t1 - t0) * length / 2.0) + 1);
             return [.. Enumerable.Range(0, rings).Select(r => At(t0 + (t1 - t0) * r / (rings - 1)))];
@@ -318,7 +321,8 @@ public static class TrackMesh
         // (Its height every 5 m or so, then only the sections it takes: from each kept one, on to the furthest a line to which stays
         // within SectionSag of every height between.)
         var count = Math.Max(1, (int)Math.Ceiling((t1 - t0) * length / 5.0));
-        var samples = Enumerable.Range(0, count + 1).Select(k => t0 + (t1 - t0) * k / count).Select(t => (T: t, Y: piece.HeightAt(t))).ToArray();
+        var samples = Enumerable.Range(0, count + 1).Select(k => t0 + (t1 - t0) * k / count)
+            .Select(t => (T: t, Y: piece.HeightAt(t), Rise: Math.Sin(piece.RollAt(t)) * TrackCant.RailCentres * 0.5)).ToArray();
         var kept = new List<double> { samples[0].T };
         var from = 0;
         while (from < count)
@@ -337,7 +341,8 @@ public static class TrackMesh
             for (var k = a + 1; k < b; k++)
             {
                 var share = (samples[k].T - samples[a].T) / (samples[b].T - samples[a].T);
-                if (Math.Abs(samples[k].Y - (samples[a].Y + (samples[b].Y - samples[a].Y) * share)) > SectionSag)
+                if (Math.Abs(samples[k].Y - (samples[a].Y + (samples[b].Y - samples[a].Y) * share)) > SectionSag
+                    || Math.Abs(samples[k].Rise - (samples[a].Rise + (samples[b].Rise - samples[a].Rise) * share)) > SectionSag)
                     return false;
             }
 
@@ -429,13 +434,25 @@ public static class TrackMesh
     }
 
     /// Where a share t of the way along a part is (from the tile's corner, at its formation's height there), which way's to its right
-    /// (a unit vector, flat), and how far along it that is.
+    /// (a unit vector: flat, or where it's canted tipped up or down with it), and how far along it that is. Canted, it's rolled about
+    /// its low rail: its middle raised half the cant, its right tipped by the roll (Up: what's up across it then).
     private static (float3 Centre, float3 Side, float Along) Frame(Trackbed.Piece piece, double t, double x0, double z0, double scale)
     {
         var (x, z) = piece.Part.At(t);
         var (dx, dz) = piece.Part.DirectionAt(t);
         var along = (piece.Profile.S0 + (piece.Profile.S1 - piece.Profile.S0) * t) * scale;
-        return (new float3((float)(x - x0), (float)piece.HeightAt(t), (float)(z - z0)), new float3((float)-dz, 0f, (float)dx), (float)along);
+        var roll = piece.RollAt(t);
+        var (sin, cos) = (Math.Sin(roll), Math.Cos(roll));
+        var raise = Math.Abs(sin) * TrackCant.RailCentres * 0.5;
+        return (new float3((float)(x - x0), (float)(piece.HeightAt(t) + raise), (float)(z - z0)), new float3((float)(-dz * cos), (float)sin, (float)(dx * cos)),
+            (float)along);
+    }
+
+    /// What's up across a frame whose right's tipped as a side is (TrackMesh.Frame): straight up where it's flat.
+    private static float3 Up(float3 side)
+    {
+        var flat = MathF.Sqrt(side.X * side.X + side.Z * side.Z);
+        return flat < 1e-6f ? new float3(0f, 1f, 0f) : new float3(-side.X * side.Y / flat, flat, -side.Z * side.Y / flat);
     }
 
     /// A profile drawn along the frames, so far to the side and so far up: each edge of it its own strip (flat across, so its corners
@@ -469,13 +486,18 @@ public static class TrackMesh
             var material = new float2((float)category(k), seed);
             var first = (uint)vertices.Count;
             var (acrossA, acrossB) = flat ? (offset + a.X, offset + b.X) : (round, round + edge);
-            foreach (var (centre, side, along) in frames)
+            foreach (var (centre, tipped, along) in frames)
             {
-                var normal = side * nx + new float3(0f, ny, 0f);
+                // (Canted, a rail's turned with the track, rigid; a bed's regraded instead: flat across, its top raised to the ties'
+                // slope on the high side, its low side and its toes left where they are.)
+                var (side, up) = flat ? (Flat(tipped), new float3(0f, 1f, 0f)) : (tipped, Up(tipped));
+                var normal = side * nx + up * ny;
                 var (normalA, normalB) = smooth is null ? (normal, normal)
-                    : (side * smooth[k].X + new float3(0f, smooth[k].Y, 0f), side * smooth[k + 1].X + new float3(0f, smooth[k + 1].Y, 0f));
-                vertices.Add(new TrackVertex(centre + side * (offset + a.X) + new float3(0f, lift + a.Y, 0f), normalA, new float2(along, acrossA), material));
-                vertices.Add(new TrackVertex(centre + side * (offset + b.X) + new float3(0f, lift + b.Y, 0f), normalB, new float2(along, acrossB), material));
+                    : (side * smooth[k].X + up * smooth[k].Y, side * smooth[k + 1].X + up * smooth[k + 1].Y);
+                vertices.Add(new TrackVertex(centre + side * (offset + a.X) + up * (lift + a.Y + Regrade(tipped, flat, offset + a.X, a.Y)), normalA,
+                    new float2(along, acrossA), material));
+                vertices.Add(new TrackVertex(centre + side * (offset + b.X) + up * (lift + b.Y + Regrade(tipped, flat, offset + b.X, b.Y)), normalB,
+                    new float2(along, acrossB), material));
             }
 
             for (var r = 0; r + 1 < frames.Length; r++)
@@ -486,6 +508,26 @@ public static class TrackMesh
 
             round += edge;
         }
+    }
+
+    /// A tipped side made flat again (a unit vector).
+    private static float3 Flat(float3 side)
+    {
+        var flat = MathF.Max(MathF.Sqrt(side.X * side.X + side.Z * side.Z), 1e-6f);
+        return new float3(side.X / flat, 0f, side.Z / flat);
+    }
+
+    /// How far a canted bed's point is raised (metres), so far across (to the right) and up from the formation: as far as the ties'
+    /// slope lifts it on the high side, back to nothing at the formation (its toes), and nothing on the low side. (The frame's middle
+    /// is already raised half the cant, so this is less that.)
+    private static float Regrade(float3 tipped, bool flat, float across, float up)
+    {
+        if (!flat || MathF.Abs(tipped.Y) < 1e-6f)
+            return 0f;
+        var tan = tipped.Y / MathF.Max(MathF.Sqrt(tipped.X * tipped.X + tipped.Z * tipped.Z), 1e-6f);
+        var half = MathF.Abs(tipped.Y) * (float)TrackCant.RailCentres * 0.5f;
+        var top = MathF.Max(0f, half + across * tan);
+        return top * Math.Clamp(up / Crib, 0f, 1f) - half;
     }
 
     /// A quad's two triangles (its corners in order round it), wound counter-clockwise seen from the way its normal faces, as the

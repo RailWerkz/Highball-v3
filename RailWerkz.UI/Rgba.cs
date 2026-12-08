@@ -52,7 +52,8 @@ public readonly record struct Rgba(float R, float G, float B, float A = 1f)
         return c with { A = a.A + (b.A - a.A) * t };
     }
 
-    private static float ToLinear(float c) => c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+    /// An sRGB channel (0..1) as linear light.
+    public static float ToLinear(float c) => c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
     private static float ToGamma(float c) => c <= 0.0031308f ? c * 12.92f : 1.055f * MathF.Pow(c, 1f / 2.4f) - 0.055f;
 
     private static float3 ToOklab(Rgba c)

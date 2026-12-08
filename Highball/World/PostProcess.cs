@@ -355,8 +355,9 @@ public sealed unsafe class PostProcess : IDisposable
         var along = MathF.Max(forward, 0.02f);
         var sunUv = new float2(MathEx.Dot(sun, camera.Right) / (along * tanX) * 0.5f + 0.5f, 0.5f - MathEx.Dot(sun, camera.Up) / (along * tanY) * 0.5f);
 
-        // Stronger as the sun gets low and its light crosses more air.
-        var rays = s.GodRays ? 0.07f + 0.25f * (1f - MathF.Min(MathF.Max(sun.Y, 0f) * 2f, 1f)) : 0f;
+        // Stronger as the sun gets low and its light crosses more air. (With Volumetric lighting on, the sun's shafts come from the light
+        // in the air itself, Atmospherics, and the screen's god rays are left off.)
+        var rays = s.GodRays && s.VolumetricLights == 0 ? 0.07f + 0.25f * (1f - MathF.Min(MathF.Max(sun.Y, 0f) * 2f, 1f)) : 0f;
         var warmth = grade.Warmth;
 
         var uniforms = new Uniforms
@@ -404,7 +405,7 @@ public sealed unsafe class PostProcess : IDisposable
         Between(cmd, VkPipelineStageFlags.FragmentShaderBit);
 
         _previousViewProjection = viewProjection;
-        (_previousView, _previousProjection) = (Numerics(MathEx.LookTo(default, camera.Forward, new float3(0f, 1f, 0f))),
+        (_previousView, _previousProjection) = (Numerics(MathEx.LookTo(default, camera.Forward, camera.Roll == 0f ? new float3(0f, 1f, 0f) : camera.Up)),
             Numerics(MathEx.Perspective(camera.FieldOfView, aspect, camera.Near)));
         _previousCamera = (camera.X, camera.Y, camera.Z);
         _historyValid = true;

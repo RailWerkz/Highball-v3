@@ -1,0 +1,484 @@
+﻿using System.Runtime.InteropServices;
+using Brutal;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+using Highball.Sim;
+using RailWerkz.Vulkan;
+
+namespace Highball.World;
+
+/// Lakes and rivers (water.vert, water.frag): where each tile's land cover says there's water (WorldCover's class 80, its 8 m cells),
+/// flat surfaces at their levels, drawn over the world's picture with waves, the sky's reflection, what's under them showing through as
+/// deep as they are, rain's rings, and ice once the weather's been freezing long enough.
+///
+/// Each connected stretch of water is cut into pieces a block (BlockCells) a side, each at its own level: about the lowest of the ground
+/// under it, a little over (the ground's heights over water are the water's own, near enough), so a river steps down along its flow
+/// block by block and a lake lies flat; where the ground rises over the level at the shore, the ground hides the water (its depth, read
+/// as it's drawn), so the shoreline follows the ground, finer than the cells. Worked out per tile, in the background, only for tiles
+/// within Reach of the camera, and let go beyond it: nothing kept for the rest of the map, and a tile's water is its own work alone.
+/// Off with Water quality Off. Low: a few Gerstner waves, the sky reflected. Medium: KSA's FFT waves (WaterWaves, 128 texels a side), the
+/// world reflected. High: the FFT at 256, reflections marched further. Before it's drawn (Prepare) the picture's copied, for what's under
+/// it (seen bent through it) and what it reflects, and the waves worked out: nothing of it kept for the rest of the map.
+public sealed unsafe class Water : IDisposable
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Push
+    {
+        public float4x4 ViewProjection;
+        public float4 Offset, Camera, Sun, Look;
+    }
+
+    /// How many tiles each way from the camera's have their water made, and beyond how many it's let go.
+    private const int Reach = 2, LetGo = 3;
+
+    /// The water class in the land cover, a cover cell's size (metres), and how many cells a side each piece with its own level is.
+    private const byte WaterClass = 80;
+    private const double CellSize = Tiles.Size / TerrainSource.CoverCells;
+    private const int BlockCells = 32;
+
+    /// How many Gerstner waves each Water quality draws (Off first: Medium and High have the FFT's instead), the FFT's texels a side,
+    /// and how many steps the reflected rays march.
+    private static readonly float[] WaveCounts = [0f, 6f, 0f, 0f];
+    private static readonly int[] WaveTexels = [0, 0, 128, 256];
+    private static readonly int[] ReflectionSteps = [0, 0, 16, 32];
+
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Uniforms
+    {
+        public float4 Right, Up, Waves, Cascades;
+    }
+
+    /// How long freezing weather takes to ice the water over, and warm weather to thaw it (hours of it, at 5° either side of freezing).
+    private const double FreezeHours = 2.0, ThawHours = 1.0;
+
+    private const VkShaderStageFlags Stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit;
+
+    private sealed class TileWater
+    {
+        public Task<float[]>? Building;
+        public BufferEx? Vertices;
+        public int Count;
+        public int DrawableFrom;
+    }
+
+    private readonly Dictionary<Tile, TileWater> _tiles = [];
+    private readonly WaterWaves _waves = new();
+    private readonly BufferEx _uniforms;
+    private readonly VkDescriptorSetLayout _copySetLayout;
+    private readonly VkPipelineLayout _copyLayout;
+    private readonly VkPipeline _copy;
+    private VkDescriptorSet _copySet;
+    private StorageImage? _picture;
+    private bool _prepared;
+    private int _wavesFor = -1;
+    private readonly VkDescriptorSetLayout _setLayout;
+    private readonly VkPipelineLayout _layout;
+    private readonly VkPipeline _pipeline;
+    private VkDescriptorPool _pool;
+    private VkDescriptorSet _set;
+    private int _builtFor = -1, _frame;
+    private double _frozen = -1.0;
+
+    public Water()
+    {
+        // (0 the world's depth, 1 the picture copied, 2 and 3 the waves' slopes and shading (a cascade each), 4 the uniforms.)
+        var bindings = stackalloc VkDescriptorSetLayoutBinding[5];
+        const VkDescriptorType sampled = VkDescriptorType.CombinedImageSampler;
+        bindings[0] = new VkDescriptorSetLayoutBinding { Binding = 0, DescriptorType = sampled, DescriptorCount = 1, StageFlags = VkShaderStageFlags.FragmentBit };
+        bindings[1] = new VkDescriptorSetLayoutBinding { Binding = 1, DescriptorType = sampled, DescriptorCount = 1, StageFlags = VkShaderStageFlags.FragmentBit };
+        bindings[2] = new VkDescriptorSetLayoutBinding { Binding = 2, DescriptorType = sampled, DescriptorCount = WaterWaves.Cascades, StageFlags = VkShaderStageFlags.FragmentBit };
+        bindings[3] = new VkDescriptorSetLayoutBinding { Binding = 3, DescriptorType = sampled, DescriptorCount = WaterWaves.Cascades, StageFlags = VkShaderStageFlags.FragmentBit };
+        bindings[4] = new VkDescriptorSetLayoutBinding { Binding = 4, DescriptorType = VkDescriptorType.UniformBuffer, DescriptorCount = 1, StageFlags = VkShaderStageFlags.FragmentBit };
+        var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 5, Bindings = bindings };
+        _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
+        _uniforms = Buffers.Create(sizeof(Uniforms), VkBufferUsageFlags.UniformBufferBit | VkBufferUsageFlags.TransferDstBit, MemoryPreference.PreferGpu, "water.uniforms");
+
+        var copyBindings = stackalloc VkDescriptorSetLayoutBinding[2];
+        copyBindings[0] = new VkDescriptorSetLayoutBinding { Binding = 0, DescriptorType = sampled, DescriptorCount = 1, StageFlags = VkShaderStageFlags.ComputeBit };
+        copyBindings[1] = new VkDescriptorSetLayoutBinding { Binding = 1, DescriptorType = VkDescriptorType.StorageImage, DescriptorCount = 1, StageFlags = VkShaderStageFlags.ComputeBit };
+        var copyInfo = new VkDescriptorSetLayoutCreateInfo { BindingCount = 2, Bindings = copyBindings };
+        _copySetLayout = Gpu.Device.CreateDescriptorSetLayout(in copyInfo, Gpu.Device.VkAllocator);
+        _copyLayout = Pipelines.Layout(0, _copySetLayout);
+        using (var copy = Shader.Load("water_copy.comp"))
+            _copy = Pipelines.CreateCompute(copy, _copyLayout);
+        _layout = Pipelines.Layout(sizeof(Push), _setLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        using var vert = Shader.Load("water.vert");
+        using var frag = Shader.Load("water.frag");
+        _pipeline = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = vert, Fragment = frag, Layout = _layout, Attributes = [new VertexAttribute(0, 4, 0)], Stride = 16, Cull = VkCullModeFlags.None,
+            DepthTest = false, DepthWrite = false, Blend = true, SingleSample = true, DepthFormat = VkFormat.Undefined,
+        });
+    }
+
+    /// Once a frame (dt seconds on): the water made for tiles come within Reach of the camera, what's been made copied up, tiles gone
+    /// past LetGo let go; and how frozen it is, from the weather.
+    public void Update(TerrainSource source, Camera camera, float dt)
+    {
+        _frame++;
+        var weather = Sim.Weather.Now;
+        var target = weather.Temperature < 0f ? 1.0 : 0.0;
+        if (_frozen < 0.0)
+            _frozen = weather.Temperature < -5f ? 1.0 : 0.0;
+        else
+        {
+            var hours = target > _frozen ? FreezeHours : ThawHours;
+            var pace = Math.Clamp(Math.Abs(weather.Temperature) / 5.0, 0.0, 2.0) / (hours * 3600.0);
+            _frozen = Math.Clamp(_frozen + Math.Sign(target - _frozen) * pace * dt, 0.0, 1.0);
+        }
+
+        if (RailWerkz.Core.Settings.Settings.Current.WaterQuality <= 0)
+        {
+            Clear();
+            return;
+        }
+
+        var (wx, wz) = (camera.X, camera.Z);
+        var centre = new Tile((int)Math.Floor(wx / Tiles.Size), -(int)Math.Floor(wz / Tiles.Size) - 1);
+        // (Removing while going through is allowed: it doesn't disturb the walk.)
+        foreach (var (id, tile) in _tiles)
+            if (Math.Abs(id.I - centre.I) > LetGo || Math.Abs(id.J - centre.J) > LetGo)
+            {
+                Drop(tile);
+                _tiles.Remove(id);
+            }
+
+        for (var dj = -Reach; dj <= Reach; dj++)
+            for (var di = -Reach; di <= Reach; di++)
+            {
+                var id = new Tile(centre.I + di, centre.J + dj);
+                if (_tiles.ContainsKey(id) || !source.TilesHeld.TryGetValue(id, out var data) || data.Cover is not { } cover || Array.IndexOf(cover, WaterClass) < 0)
+                    continue;
+                var coarse = data.Coarse;
+                _tiles[id] = new TileWater { Building = Task.Run(() => Build(cover, coarse, source.CoarseSamples)) };
+            }
+
+        foreach (var tile in _tiles.Values)
+            if (tile.Building is { IsCompleted: true } built)
+            {
+                tile.Building = null;
+                if (built.IsCompletedSuccessfully && built.Result.Length > 0)
+                {
+                    tile.Vertices = Buffers.UploadLater(MemoryMarshal.AsBytes(built.Result.AsSpan()), VkBufferUsageFlags.VertexBufferBit, "water.tile");
+                    (tile.Count, tile.DrawableFrom) = (built.Result.Length / 4, _frame + 1);
+                }
+            }
+    }
+
+    /// A tile's water as triangles (x, y, z, and how far in from its edge, each, from its north-west corner): its water cells found, joined
+    /// into stretches, each block of a stretch given its level, spread out over the low ground round it to the bank, each row's runs of
+    /// cells at one level made two triangles; and a skirt
+    /// round them a few cells out, fading to nothing, so its edge isn't the cells' squares (where the ground rises it hides it first).
+    private static float[] Build(byte[] cover, float[] coarse, int coarseSide)
+    {
+        var side = TerrainSource.CoverCells;
+        var stretch = new int[side * side];
+        var count = 0;
+        var queue = new Queue<int>();
+        for (var start = 0; start < stretch.Length; start++)
+        {
+            if (cover[start] != WaterClass || stretch[start] != 0)
+                continue;
+            stretch[start] = ++count;
+            queue.Enqueue(start);
+            while (queue.Count > 0)
+            {
+                var at = queue.Dequeue();
+                var (x, z) = (at % side, at / side);
+                foreach (var (dx, dz) in (ReadOnlySpan<(int, int)>)[(1, 0), (-1, 0), (0, 1), (0, -1)])
+                {
+                    var (nx, nz) = (x + dx, z + dz);
+                    if (nx < 0 || nz < 0 || nx >= side || nz >= side)
+                        continue;
+                    var next = nz * side + nx;
+                    if (cover[next] == WaterClass && stretch[next] == 0)
+                    {
+                        stretch[next] = count;
+                        queue.Enqueue(next);
+                    }
+                }
+            }
+        }
+
+        // (Each cell's ground: the mean of its corners, the coarse heights falling on the cover's cells.)
+        var step = (coarseSide - 1) / side;
+        float Ground(int x, int z)
+        {
+            float At(int cx, int cz) => coarse[Math.Min(cz * step, coarseSide - 1) * coarseSide + Math.Min(cx * step, coarseSide - 1)];
+            return (At(x, z) + At(x + 1, z) + At(x, z + 1) + At(x + 1, z + 1)) * 0.25f;
+        }
+
+        // (Each piece's level: the lowest third of the ground under it, a little over.)
+        var heights = new Dictionary<(int Stretch, int Block), List<float>>();
+        for (var z = 0; z < side; z++)
+            for (var x = 0; x < side; x++)
+                if (stretch[z * side + x] is var s and > 0)
+                {
+                    var key = (s, z / BlockCells * (side / BlockCells) + x / BlockCells);
+                    if (!heights.TryGetValue(key, out var list))
+                        heights[key] = list = [];
+                    list.Add(Ground(x, z));
+                }
+
+        var levels = heights.ToDictionary(kv => kv.Key, kv =>
+        {
+            kv.Value.Sort();
+            return kv.Value[kv.Value.Count / 3] + 0.3f;
+        });
+
+        // (Each water cell's level; then the water spread out from the cover's cells over the ground round them that's still under it
+        // (up to Spread cells), so it meets the bank where the ground rises over it and the ground hides its edge, not the cells'
+        // squares. A cell it spreads to takes the level of the water it came from.)
+        const int Spread = 6;
+        var level = new float[side * side];
+        var spreadFor = new int[side * side];
+        Array.Fill(level, float.NaN);
+        for (var z = 0; z < side; z++)
+            for (var x = 0; x < side; x++)
+                if (stretch[z * side + x] is var s and > 0)
+                {
+                    level[z * side + x] = levels[(s, z / BlockCells * (side / BlockCells) + x / BlockCells)];
+                    queue.Enqueue(z * side + x);
+                }
+        while (queue.Count > 0)
+        {
+            var at = queue.Dequeue();
+            if (spreadFor[at] >= Spread)
+                continue;
+            var (x, z) = (at % side, at / side);
+            foreach (var (dx, dz) in (ReadOnlySpan<(int, int)>)[(1, 0), (-1, 0), (0, 1), (0, -1)])
+            {
+                var (nx, nz) = (x + dx, z + dz);
+                if (nx < 0 || nz < 0 || nx >= side || nz >= side)
+                    continue;
+                var next = nz * side + nx;
+                if (stretch[next] != 0 || Ground(nx, nz) > level[at] - 0.05f)
+                    continue;
+                (stretch[next], level[next], spreadFor[next]) = (stretch[at], level[at], spreadFor[at] + 1);
+                queue.Enqueue(next);
+            }
+        }
+        // (Every vertex's weight, how far it is from the nearest water cell's middle (Euclidean, in cells): 1 within half a cell, none
+        // past Skirt cells; and for each cell that isn't water but is that near, the water cell nearest it, whose level its skirt takes.)
+        const int Skirt = 3;
+        var weight = new float[(side + 1) * (side + 1)];
+        var nearest = new int[side * side];
+        Array.Fill(nearest, -1);
+        var nearestDistance = new float[side * side];
+        for (var z = 0; z < side; z++)
+            for (var x = 0; x < side; x++)
+            {
+                var at = z * side + x;
+                if (stretch[at] == 0)
+                    continue;
+                for (var dz = -Skirt; dz <= Skirt + 1; dz++)
+                    for (var dx = -Skirt; dx <= Skirt + 1; dx++)
+                    {
+                        var (vx, vz) = (x + dx, z + dz);
+                        if (vx < 0 || vz < 0 || vx > side || vz > side)
+                            continue;
+                        var d = MathF.Sqrt((vx - x - 0.5f) * (vx - x - 0.5f) + (vz - z - 0.5f) * (vz - z - 0.5f));
+                        var w = Math.Clamp(1f - (d - 0.75f) / (Skirt - 0.75f), 0f, 1f);
+                        ref var held = ref weight[vz * (side + 1) + vx];
+                        held = Math.Max(held, w);
+                        if (vx >= side || vz >= side || stretch[vz * side + vx] != 0 || (dx == 0 && dz == 0))
+                            continue;
+                        var cell = vz * side + vx;
+                        var dc = (vx - x) * (vx - x) + (vz - z) * (vz - z);
+                        if (dc <= Skirt * Skirt && (nearest[cell] < 0 || dc < nearestDistance[cell]))
+                            (nearest[cell], nearestDistance[cell]) = (at, dc);
+                    }
+            }
+
+        var vertices = new List<float>();
+        void Corner(int x, int z, float level) => vertices.AddRange([(float)(x * CellSize), level, (float)(z * CellSize), weight[z * (side + 1) + x]]);
+        for (var z = 0; z < side; z++)
+        {
+            var x = 0;
+            while (x < side)
+            {
+                var s = stretch[z * side + x];
+                if (s == 0)
+                {
+                    // (A skirt cell: fading out from the water nearest it, at its level.)
+                    if (nearest[z * side + x] is var from and >= 0)
+                    {
+                        var level0 = level[from];
+                        Corner(x, z, level0); Corner(x + 1, z, level0); Corner(x + 1, z + 1, level0);
+                        Corner(x, z, level0); Corner(x + 1, z + 1, level0); Corner(x, z + 1, level0);
+                    }
+
+                    x++;
+                    continue;
+                }
+
+                // (A run of water cells at one level: wholly in, its corners all within half a cell of water.)
+                var at = level[z * side + x];
+                var end = x + 1;
+                while (end < side && stretch[z * side + end] == s && level[z * side + end] == at)
+                    end++;
+                var (x0, x1, z0, z1) = ((float)(x * CellSize), (float)(end * CellSize), (float)(z * CellSize), (float)((z + 1) * CellSize));
+                vertices.AddRange([x0, at, z0, 1f, x1, at, z0, 1f, x1, at, z1, 1f, x0, at, z0, 1f, x1, at, z1, 1f, x0, at, z1, 1f]);
+                x = end;
+            }
+        }
+
+        return [.. vertices];
+    }
+
+    /// The picture's copy and the sets binding it, the world's depth and the waves: made again when the target is, or the waves'
+    /// images are.
+    private void Build(RenderTarget target)
+    {
+        if (_builtFor == target.Version && _wavesFor == _waves.Version)
+            return;
+        (_builtFor, _wavesFor) = (target.Version, _waves.Version);
+        var old = _pool;
+        if (!old.IsNull())
+            Gpu.Defer(() => Gpu.Device.DestroyDescriptorPool(old, Gpu.Device.VkAllocator));
+        _picture?.Dispose();
+        _picture = new StorageImage(Math.Max(1, target.Size.X), Math.Max(1, target.Size.Y), 1, VkFormat.R16G16B16A16SFloat, false, false, "water.picture");
+
+        var sizes = stackalloc VkDescriptorPoolSize[3];
+        sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 3 + 2 * WaterWaves.Cascades };
+        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 1 };
+        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 1 };
+        var pool = new VkDescriptorPoolCreateInfo { MaxSets = 2, PoolSizeCount = 3, PoolSizes = sizes };
+        _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
+        var layouts = stackalloc VkDescriptorSetLayout[2];
+        (layouts[0], layouts[1]) = (_setLayout, _copySetLayout);
+        var allocate = new VkDescriptorSetAllocateInfo { DescriptorPool = _pool, DescriptorSetCount = 2, SetLayouts = layouts };
+        var sets = new VkDescriptorSet[2];
+        Gpu.Device.AllocateDescriptorSets(in allocate, sets);
+        (_set, _copySet) = (sets[0], sets[1]);
+
+        var depth = new VkDescriptorImageInfo { Sampler = target.DepthSampler, ImageView = target.DepthView, ImageLayout = VkImageLayout.DepthStencilReadOnlyOptimal };
+        var copied = new VkDescriptorImageInfo { Sampler = _picture.Sampler, ImageView = _picture.View, ImageLayout = VkImageLayout.General };
+        var waves = stackalloc VkDescriptorImageInfo[2 * WaterWaves.Cascades];
+        for (var c = 0; c < WaterWaves.Cascades; c++)
+        {
+            waves[c] = new VkDescriptorImageInfo { Sampler = _waves.Slopes[c].Sampler, ImageView = _waves.Slopes[c].View, ImageLayout = VkImageLayout.General };
+            waves[WaterWaves.Cascades + c] = new VkDescriptorImageInfo { Sampler = _waves.Shading[c].Sampler, ImageView = _waves.Shading[c].View, ImageLayout = VkImageLayout.General };
+        }
+
+        var uniforms = new VkDescriptorBufferInfo { Buffer = _uniforms.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(sizeof(Uniforms)) };
+        var scene = new VkDescriptorImageInfo { Sampler = target.Sampler, ImageView = target.ColorView, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+        var into = new VkDescriptorImageInfo { ImageView = _picture.View, ImageLayout = VkImageLayout.General };
+        const VkDescriptorType sampled = VkDescriptorType.CombinedImageSampler;
+        Gpu.Device.UpdateDescriptorSets(
+        [
+            new VkWriteDescriptorSet { DstSet = _set, DstBinding = 0, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &depth },
+            new VkWriteDescriptorSet { DstSet = _set, DstBinding = 1, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &copied },
+            new VkWriteDescriptorSet { DstSet = _set, DstBinding = 2, DescriptorCount = WaterWaves.Cascades, DescriptorType = sampled, ImageInfo = waves },
+            new VkWriteDescriptorSet { DstSet = _set, DstBinding = 3, DescriptorCount = WaterWaves.Cascades, DescriptorType = sampled, ImageInfo = waves + WaterWaves.Cascades },
+            new VkWriteDescriptorSet { DstSet = _set, DstBinding = 4, DescriptorCount = 1, DescriptorType = VkDescriptorType.UniformBuffer, BufferInfo = &uniforms },
+            new VkWriteDescriptorSet { DstSet = _copySet, DstBinding = 0, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &scene },
+            new VkWriteDescriptorSet { DstSet = _copySet, DstBinding = 1, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageImage, ImageInfo = &into },
+        ], []);
+    }
+
+    /// Before the water's drawn (outside any render pass, the world's picture and what's laid over it finished and readable): the
+    /// waves worked out (Medium, High), the camera's rays for its shader, and the picture copied for it to read. Nothing if there's no
+    /// water to draw.
+    public void Prepare(CommandBuffer cmd, RenderTarget target, Camera camera, float aspect)
+    {
+        var quality = Math.Clamp(RailWerkz.Core.Settings.Settings.Current.WaterQuality, 0, WaveTexels.Length - 1);
+        _prepared = quality > 0 && _tiles.Values.Any(t => t.Vertices is not null && _frame >= t.DrawableFrom);
+        if (!_prepared)
+            return;
+        // (The waves' images are made even on Low, where they're not run: the shader's sets point at them whatever its quality.)
+        _waves.Ensure(Math.Max(WaveTexels[quality], 128));
+        Build(target);
+        var fft = WaveTexels[quality] > 0;
+        var (windX, windZ) = Sim.Weather.Now.Wind;
+        if (fft && _frozen < 0.5)
+            _waves.Run(cmd, RailWerkz.Core.Time.Time.Now, windX, windZ);
+
+        var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
+        var values = new Uniforms
+        {
+            Right = new float4(camera.Right * (tanY * aspect), 0f),
+            Up = new float4(camera.Up * tanY, 0f),
+            Waves = new float4(fft ? 1f : 0f, _waves.Size, 0f, ReflectionSteps[quality]),
+            Cascades = new float4(WaterWaves.Sizes[0], WaterWaves.Sizes[1], WaterWaves.Sizes[2], 0f),
+        };
+        var read = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.UniformReadBit | VkAccessFlags.ShaderReadBit, DstAccessMask = VkAccessFlags.TransferWriteBit | VkAccessFlags.ShaderWriteBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.FragmentShaderBit, VkPipelineStageFlags.TransferBit | VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [read], [], []);
+        cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in values)));
+
+        cmd.BindPipeline(VkPipelineBindPoint.Compute, _copy);
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _copyLayout, 0, [_copySet], []);
+        cmd.Dispatch((target.Size.X + 7) / 8, (target.Size.Y + 7) / 8, 1);
+        var done = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit | VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.UniformReadBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [done], [], []);
+    }
+
+    /// Draws the water near the camera over the picture (inside the target's blend pass, BeginBlend: its depth readable), the sky, shadows
+    /// and lamps bound for it.
+    public void Draw(CommandBuffer cmd, RenderTarget target, Camera camera, float aspect, float3 sun, Sky sky, SunShadows shadows, LocalLights lights)
+    {
+        var quality = Math.Clamp(RailWerkz.Core.Settings.Settings.Current.WaterQuality, 0, WaveCounts.Length - 1);
+        if (!_prepared)
+            return;
+        _prepared = false;
+        cmd.BindPipeline(VkPipelineBindPoint.Graphics, _pipeline);
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Graphics, _layout, 0, [_set], []);
+        sky.Bind(cmd, _layout);
+        shadows.Bind(cmd, _layout);
+        lights.Bind(cmd, _layout, 3);
+        var (windX, windZ) = Sim.Weather.Now.Wind;
+        var viewProjection = camera.JitteredViewProjection(aspect);
+        foreach (var (id, tile) in _tiles)
+        {
+            if (tile.Vertices is not { } vertices || _frame < tile.DrawableFrom)
+                continue;
+            var (x0, z0) = (id.I * Tiles.Size, (-id.J - 1) * Tiles.Size);
+            var push = new Push
+            {
+                ViewProjection = viewProjection,
+                Offset = new float4((float)(x0 - camera.X), (float)-camera.Y, (float)(z0 - camera.Z), 0f),
+                Camera = new float4((float)camera.X, (float)camera.Y, (float)camera.Z, (float)(RailWerkz.Core.Time.Time.Now % 3600.0)),
+                Sun = new float4(sun, camera.Near),
+                Look = new float4((float)windX, WaveCounts[quality], (float)windZ, (float)_frozen),
+            };
+            cmd.BindVertexBuffer(0, vertices.VkBuffer, ByteSize.Zero);
+            cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+            cmd.Draw(tile.Count, 1, 0, 0);
+        }
+    }
+
+    private static void Drop(TileWater tile)
+    {
+        if (tile.Vertices is { } vertices)
+            Gpu.Defer(vertices.Dispose);
+        tile.Vertices = null;
+    }
+
+    private void Clear()
+    {
+        foreach (var tile in _tiles.Values)
+            Drop(tile);
+        _tiles.Clear();
+    }
+
+    public void Dispose()
+    {
+        Clear();
+        _waves.Dispose();
+        _picture?.Dispose();
+        var (pool, layout, setLayout, copyLayout, copySetLayout, uniforms) = (_pool, _layout, _setLayout, _copyLayout, _copySetLayout, _uniforms);
+        Pipelines.Destroy(_pipeline, default);
+        Pipelines.Destroy(_copy, default);
+        Gpu.Defer(() =>
+        {
+            if (!pool.IsNull())
+                Gpu.Device.DestroyDescriptorPool(pool, Gpu.Device.VkAllocator);
+            Gpu.Device.DestroyPipelineLayout(layout, Gpu.Device.VkAllocator);
+            Gpu.Device.DestroyDescriptorSetLayout(setLayout, Gpu.Device.VkAllocator);
+            Gpu.Device.DestroyPipelineLayout(copyLayout, Gpu.Device.VkAllocator);
+            Gpu.Device.DestroyDescriptorSetLayout(copySetLayout, Gpu.Device.VkAllocator);
+            uniforms.Dispose();
+        });
+    }
+}

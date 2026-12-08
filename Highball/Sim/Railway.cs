@@ -28,6 +28,68 @@ public sealed class Railway(TrackNetwork network)
     /// Where the mileposts are along its track.
     public Mileposts Mileposts { get; } = new(network);
 
+    /// How far its track is from perfect at any place (TrackIrregularity).
+    public TrackIrregularity Irregularity { get; } = new(network);
+
+    /// How well wheels grip the rail at any place, as the weather and the trees beside the line have it (RailCondition).
+    public RailCondition Condition => _condition ??= new RailCondition { Crossed = CrossedSpans };
+
+    private RailCondition? _condition;
+
+    /// Each segment's stretches under grade crossings' roads (metres along it from its From; the road's width and its shoulders, wider
+    /// on the skew), and each crossing's road as it's laid, worked out as they're first wanted and again once the track's changed.
+    private readonly Dictionary<int, (int Version, (double Lo, double Hi)[] Spans)> _crossed = [];
+    private readonly Dictionary<int, (int Version, RouteObject Crossing, CrossingLayout? Layout)> _crossingLayouts = [];
+
+    /// How far off a segment a crossing's track may lie and still be it (metres).
+    private const double CrossedReach = 2.0;
+
+    /// A segment's stretches under grade crossings' roads, kept plowed by the roads' crews (metres along it from its From).
+    public (double Lo, double Hi)[] CrossedSpans(TrackSegment segment)
+    {
+        var version = Network.Version;
+        if (_crossed.TryGetValue(segment.Id, out var known) && known.Version == version)
+            return known.Spans;
+        var part = segment.Part;
+        var length = part.Length;
+        List<(double Lo, double Hi)>? spans = null;
+        foreach (var o in Network.ObjectsAround(segment.Tile))
+        {
+            if (o.Kind != ObjectKind.Crossing || LayoutOf(o, version) is not { } layout)
+                continue;
+            foreach (var track in layout.Tracks)
+            {
+                // (Where its track crosses, off the segment's nearest point along it and across: past an end, it's along the way on.)
+                var t = part.NearestShare(track.At);
+                var (px, pz) = part.At(t);
+                var (dx, dz) = part.DirectionAt(t);
+                var (ox, oz) = (track.At.X - px, track.At.Z - pz);
+                if (Math.Abs(ox * dz - oz * dx) > CrossedReach)
+                    continue;
+                var s = t * length + ox * dx + oz * dz;
+                var half = (layout.HalfWidth + Crossings.Shoulder) / Crossings.Sine(layout.Way, track.Way);
+                if (s + half >= 0.0 && s - half <= length)
+                    (spans ??= []).Add((s - half, s + half));
+            }
+        }
+
+        var found = spans?.ToArray() ?? [];
+        _crossed[segment.Id] = (version, found);
+        return found;
+    }
+
+    private CrossingLayout? LayoutOf(RouteObject crossing, int version)
+    {
+        if (_crossingLayouts.TryGetValue(crossing.Id, out var known) && known.Version == version && ReferenceEquals(known.Crossing, crossing))
+            return known.Layout;
+        var layout = Crossings.Lay(crossing, Network.SegmentsNear, ProfileOf, (_, _) => 0.0);
+        _crossingLayouts[crossing.Id] = (version, crossing, layout);
+        return layout;
+    }
+
+    /// The track wrecks have torn up (TrackDamage): trains running onto it come off.
+    public TrackDamage Damage { get; } = new();
+
     /// How each turnout's set for trains (by its junction's id): as it's laid (its Set) until a train or a driver throws it.
     private readonly Dictionary<int, int> _set = [];
 
@@ -42,10 +104,19 @@ public sealed class Railway(TrackNetwork network)
     /// Which route a turnout's set to, by its junction's id (straight, where it isn't read in).
     public int SetOf(int junction) => _set.TryGetValue(junction, out var set) ? set : Network.Junctions.TryGetValue(junction, out var j) ? j.Set : 0;
 
-    public void Throw(TrackJunction junction, int route) => _set[junction.Id] = route;
+    public void Throw(TrackJunction junction, int route)
+    {
+        if (_set.TryGetValue(junction.Id, out var was))
+            ThrownHash = unchecked(ThrownHash - HashCode.Combine(junction.Id, was));
+        _set[junction.Id] = route;
+        ThrownHash = unchecked(ThrownHash + HashCode.Combine(junction.Id, route));
+    }
 
     /// Every turnout thrown since the route was opened (its junction's id, its route), for the host to tell its players.
     public IEnumerable<(int Junction, int Route)> Thrown => _set.Select(kv => (kv.Key, kv.Value));
+
+    /// A hash of every turnout thrown and how (kept up as each is thrown), changing whenever any is: for Interlocking.Version.
+    public int ThrownHash { get; private set; }
 
     /// The leg on from the end of one: none where the track ends (or isn't read in yet). Only looking (look), a turnout run through
     /// from a route it's set against isn't thrown.
@@ -153,15 +224,15 @@ public sealed class Railway(TrackNetwork network)
         return profile;
     }
 
-    /// Where a place along a leg is (the route's metres; rail tops' height), and the way the leg runs there (a unit vector, its rise
-    /// with it).
+    /// Where a place along a leg is (the route's metres; rail tops' height, the middle between them: raised half the cant where it's
+    /// canted, its low rail where the formation has it), and the way the leg runs there (a unit vector, its rise with it).
     public ((double X, double Y, double Z) At, (double X, double Y, double Z) Way) Place(Leg leg, double along)
     {
         var part = leg.Segment.Part;
         var t = leg.ShareAt(along);
         var (x, z) = part.At(t);
         var profile = ProfileOf(leg.Segment);
-        var y = profile.HeightAt(t) + RailTop;
+        var y = profile.HeightAt(t) + RailTop + Math.Abs(Math.Sin(RollAt(leg.Segment, t))) * TrackCant.RailCentres * 0.5;
         var (dx, dz) = part.DirectionAt(t);
         if (!leg.Forward)
             (dx, dz) = (-dx, -dz);
@@ -173,8 +244,15 @@ public sealed class Railway(TrackNetwork network)
         return ((x, y, z), (dx / length, rise / length, dz / length));
     }
 
-    /// How sharply a leg curves at a place along it, 1 / radius (metres; none on a straight).
-    public static double Curvature(Leg leg) => leg.Segment.Part is { Curve: true, Radius: > 0.0 } part ? 1.0 / part.Radius : 0.0;
+    /// How far the track's rolled by its cant at a place along a leg (radians; plus: its right rail up, the way the leg's travelled).
+    public static double Roll(Leg leg, double along) => RollAt(leg.Segment, leg.ShareAt(along)) * (leg.Forward ? 1.0 : -1.0);
+
+    /// How far a segment's rolled a share t of the way along (radians; plus: its right rail up, as its part runs).
+    private static double RollAt(TrackSegment segment, double t) =>
+        Math.Asin(Math.Clamp(TrackCant.At(segment, t) * TrackCant.MetresPerInch / TrackCant.RailCentres, -1.0, 1.0));
+
+    /// How sharply a leg curves at a place along it, 1 / radius (metres; none on a straight; a spiral's as far into it as the place).
+    public static double Curvature(Leg leg, double along) => Math.Abs(leg.Segment.Part.CurvatureAt(leg.ShareAt(along)));
 
     /// The place on the track nearest a point (the route's metres) within reach, as a leg run the way nearest a heading (a unit
     /// vector), and how far along it.

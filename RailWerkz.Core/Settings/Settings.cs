@@ -179,6 +179,60 @@ public sealed class Settings
     /// The curve that fits the picture to the screen, by Tonemapper's id. ACES (Narkowicz's fit) is the one it always had.
     public string Tonemapper { get; set; } = "Aces";
 
+    /// How deep the volumetric lighting is: 0 Off, 1 Low, 2 Medium, 3 High, 4 Ultra (the Volumetric lighting setting: fog, haze, sun
+    /// shafts and lamp beams in one froxel volume, its cells finer each step).
+    public int VolumetricLights { get; set; } = 3;
+    /// How many motes, flakes and drops are drawn near the camera: 0 Off, 1 Low, 2 Medium, 3 High, 4 Ultra (the Particles setting).
+    public int Particles { get; set; } = 3;
+    /// How many lamps cast shadows (the lead unit's headlight and ditch lights, the nearest yard towers): 0 Off, 1 two, 2 four, 3 eight
+    /// (the Lamp shadows setting).
+    public int LampShadows { get; set; } = 2;
+    /// How fine snow and rain look on the ground and on trains, and what trains throw up: 0 Low, 1 Medium, 2 High, 3 Ultra (the Snow and
+    /// rain setting).
+    public int WeatherQuality { get; set; } = 2;
+    /// Whether bright lights facing the camera flare and glare in the air they shine through (the Lens flare setting).
+    public bool LensFlare { get; set; } = true;
+    /// How lakes and rivers are drawn: 0 Off, 1 Low (flat), 2 Medium (flowing, small waves), 3 High (full waves, reflections) (the Water
+    /// setting).
+    public int WaterQuality { get; set; } = 3;
+
+    // Ride and physics (General's Ride rows).
+    /// Whether the cars' bodies ride on their springs as they're drawn: bounce, pitch, roll, sway and their trucks' hunting (the Car motion
+    /// setting; off, they ride stiff on the track).
+    public bool CarMotion { get; set; } = true;
+    /// How strongly the cab view's seat and head move with the cab (0, off: the cab's camera fixed; to 2), and how far the head holds the
+    /// horizon against the cab's roll and pitch (0 not at all to 1 fully) (the Cab motion and Head stabilisation settings).
+    public float CabMotion { get; set; } = 1f;
+    public float HeadStabilisation { get; set; } = 0.7f;
+    /// Whether the cab control under the pointer shows a card saying what it is, and whether it's outlined (the Control hints and Control
+    /// silhouettes settings).
+    public bool ControlHints { get; set; } = true;
+    public bool ControlSilhouettes { get; set; } = true;
+    /// How readily trains derail and couplers break, and how violent a wreck is: 0 Gentle, 1 Realistic (the Wrecks setting). Hosting, it's
+    /// the host's.
+    public int Wrecks { get; set; } = 1;
+    /// How long an engine's computer takes to boot: 0 Arcade (a tenth of its own time), 1 Realistic (its own: Vehicle.xml Electrical Boot)
+    /// (the Computer boot setting). Hosting, it's the host's (a joined game's own only scales how its boot is shown, to match).
+    public int ComputerBoot { get; set; }
+    /// Whether road vehicles drive the roads near the camera and the trains, stopping at crossings (the Road traffic setting).
+    public bool RoadTraffic { get; set; } = true;
+
+    // Weather (the Weather tab). Hosting or alone, it's this game's weather; joined, the host's is shown.
+    /// Fixed (as set here) or Evolving (drifting from what's set here, fronts coming through).
+    public string WeatherMode { get; set; } = "Fixed";
+    /// The air's temperature (°C), how humid it is (0 to 1), the wind (m/s, the way it blows from in degrees clockwise from north, and how
+    /// gusty: 0 steady to 1), what's falling (None, Rain, Snow, Sleet, FreezingRain) and how hard (0 to 1), fog (0 to 1), and how deep
+    /// snow's lying when the game starts (metres).
+    public float Temperature { get; set; } = 15f;
+    public float Humidity { get; set; } = 0.6f;
+    public float WindSpeed { get; set; } = 3f;
+    public float WindDirection { get; set; } = 270f;
+    public float Gustiness { get; set; } = 0.3f;
+    public string Precipitation { get; set; } = "None";
+    public float PrecipitationRate { get; set; } = 0.5f;
+    public float Fog { get; set; }
+    public float SnowCover { get; set; }
+
     // Audio
     public float MasterVolume { get; set; } = 0.8f;
     public float MusicVolume { get; set; } = 0.55f;

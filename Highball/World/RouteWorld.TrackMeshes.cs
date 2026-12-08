@@ -1,4 +1,4 @@
-
+﻿
 namespace Highball.World;
 
 /// The track drawn (World.TrackMesh), kept in step with it: a tile's built again whenever its track changes (and for every tile of track
@@ -20,7 +20,10 @@ public sealed partial class RouteWorld
     /// The network's objects' version the renderer's lights, poles, signs and buildings were last set from; and its version, its
     /// grading's and its objects' the signals were (a signal's mast stands by its track); the tiles the network's changes have touched
     /// since the signals were (Track.Changed: those round them set again).
-    private int _objectsShown = -1, _signalsShown = -1;
+    private int _objectsShown = -1, _signalsShown = -1, _showsLooked = -1;
+
+    /// What each signal showed when it was last looked at (by its id).
+    private readonly Dictionary<int, SignalShow> _signalShows = [];
     private readonly HashSet<Tile> _signalWatch;
 
     /// The tiles the network's changes have touched since the lights, poles, signs and buildings were last set (those round them set
@@ -47,7 +50,8 @@ public sealed partial class RouteWorld
 
     /// A segment as a piece of track: its shape and its grade, and the stretches of it bridges carry.
     private Trackbed.Piece PieceOf(TrackSegment segment) =>
-        new(segment.Part, Track.ProfileOf(segment), Bridged: Terrain is { } terrain ? Track.BridgedOf(segment, terrain.Source.LoadedGroundAtRoute()) : null);
+        new(segment.Part, Track.ProfileOf(segment), Bridged: Terrain is { } terrain ? Track.BridgedOf(segment, terrain.Source.LoadedGroundAtRoute()) : null,
+            Cant: TrackCant.Along(segment));
 
     /// The bridges near a tile: those of the runs of the segments in it and the tiles round it, each once (BridgeMeshes builds those of
     /// them filed in it).
@@ -110,6 +114,7 @@ public sealed partial class RouteWorld
             return new Lying(segment.Id, turned, turned ? piece with
             {
                 Part = segment.Part.Reversed(), Profile = piece.Profile with { S0 = piece.Profile.S1, S1 = piece.Profile.S0 },
+                Cant = piece.Cant is { } cant ? [.. cant.Reverse().Select(p => (1.0 - p.T, -p.Inches))] : null,
             } : piece);
         }
 
@@ -483,7 +488,31 @@ public sealed partial class RouteWorld
                 var only = Round(_signalWatch, 1);
                 var filed = Round(_signalWatch, 2);
                 _signalWatch.Clear();
-                renderer.Signals.Set(Track.SignalPlacements(filed), Track.BridgePlacements(filed), only);
+                renderer.Signals.Set(Track.SignalPlacements(filed, ShowOf), Track.BridgePlacements(filed), only);
+            }
+
+            // (What the signals show looked at again whenever it might have changed: each tile where a signal filed in it shows other than
+            // it did set again, as above.)
+            if (ShowsVersion?.Invoke() is { } shows && shows != _showsLooked && ShowOf is { } showOf)
+            {
+                _showsLooked = shows;
+                var changed = new HashSet<Tile>();
+                foreach (var (tile, filed) in Track.TileSignals)
+                    foreach (var signal in filed.Values)
+                    {
+                        var now = showOf(signal);
+                        if (!_signalShows.TryGetValue(signal.Id, out var was) || was != now)
+                        {
+                            _signalShows[signal.Id] = now;
+                            changed.Add(tile);
+                        }
+                    }
+
+                if (changed.Count > 0)
+                {
+                    var twoOut = Round(changed, 2);
+                    renderer.Signals.Set(Track.SignalPlacements(twoOut, ShowOf), Track.BridgePlacements(twoOut), Round(changed, 1));
+                }
             }
         }
 

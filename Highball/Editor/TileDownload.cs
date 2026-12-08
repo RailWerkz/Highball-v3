@@ -21,6 +21,10 @@ public sealed class TileDownload
 
     private sealed record Way(long Id, bool Track, byte Kind, double[] Points, OsmRoad? Road, OsmRail? Rail);
 
+    /// A railway signal as OpenStreetMap has it, in the route's projection: the way it's for along the way it's on (forward, backward,
+    /// both), what it is (main, distant, combined, minor), its number and where it stands (left, right, bridge...).
+    private sealed record Signal(long Id, double X, double Y, string? Direction, string? Function, string? Ref, string? Position);
+
     private static readonly string[] Overpass =
     [
         "https://overpass-api.de/api/interpreter",
@@ -100,6 +104,7 @@ public sealed class TileDownload
         try
         {
             var ways = new Dictionary<long, Way>();
+            var signals = new Dictionary<long, Signal>();
             var fetched = new HashSet<Tile>();
 
             // (With imagery, the 1 m tiles downloaded already get only their photos: only 1 m tiles have photos.)
@@ -116,8 +121,11 @@ public sealed class TileDownload
             if (auto.Count > 0)
             {
                 var round = auto.SelectMany(t => Round(t)).Where(t => !jobs.ContainsKey(t) && !_have.Contains(t)).Except(auto).ToList();
-                foreach (var way in await Ways([.. auto, .. round], [], token))
+                var (autoWays, autoSignals) = await Ways([.. auto, .. round], [], token);
+                foreach (var way in autoWays)
                     ways[way.Id] = way;
+                foreach (var signal in autoSignals)
+                    signals[signal.Id] = signal;
                 fetched.UnionWith(auto);
                 fetched.UnionWith(round);
                 bool HasTrack(Tile t) => ways.Values.Any(w => w.Track && _track[w.Kind] && Cut(w, t).Count > 0);
@@ -156,8 +164,13 @@ public sealed class TileDownload
             var trackTiles = _track.Any(t => t) ? jobs.Keys.Where(t => !fetched.Contains(t)).ToList() : [];
             var roadTiles = _roads.Any(r => r) ? jobs.Values.Where(j => j.Roads).Select(j => j.Tile).ToList() : [];
             if (trackTiles.Count > 0 || roadTiles.Count > 0)
-                foreach (var way in await Ways(trackTiles, roadTiles, token))
+            {
+                var (more, moreSignals) = await Ways(trackTiles, roadTiles, token);
+                foreach (var way in more)
                     ways[way.Id] = way;
+                foreach (var signal in moreSignals)
+                    signals[signal.Id] = signal;
+            }
 
             // Each tile's heights, a few at once, and the tile written as soon as they're in.
             using var gate = new SemaphoreSlim(TerrainAtOnce);
@@ -179,8 +192,9 @@ public sealed class TileDownload
 
                     var roads = job.Roads ? _roadNames.Where((_, i) => _roads[i]).ToArray() : [];
                     var track = _trackNames.Where((_, i) => _track[i]).ToArray();
+                    var tileSignals = SignalsIn(signals.Values, ways.Values, job.Tile);
                     token.ThrowIfCancellationRequested();
-                    TileFiles.Write(job.Tile, job.Detail, _regions.OfTile(job.Tile), roads, track, heights, cover, trackWays, roadWays);
+                    TileFiles.Write(job.Tile, job.Detail, _regions.OfTile(job.Tile), roads, track, heights, cover, trackWays, roadWays, tileSignals);
                     Written.Enqueue((job.Tile, job.Detail));
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
@@ -230,13 +244,16 @@ public sealed class TileDownload
     private const string HighwayFilter =
         "[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary)(_link)?$|^(residential|unclassified|living_street|service)$\"]";
 
-    /// The ways of track in some tiles and of roads in others: one query, a box a tile (latitude and longitude round its corners), tried
-    /// on each server in turn and again after a wait, longer each time, while they're busy.
-    private async Task<List<Way>> Ways(List<Tile> track, List<Tile> roads, CancellationToken token)
+    /// The ways of track and the railway signals in some tiles, and the ways of roads in others: one query, a box a tile (latitude and
+    /// longitude round its corners), tried on each server in turn and again after a wait, longer each time, while they're busy.
+    private async Task<(List<Way> Ways, List<Signal> Signals)> Ways(List<Tile> track, List<Tile> roads, CancellationToken token)
     {
         var query = new StringBuilder("[out:json][timeout:180];(");
         foreach (var tile in track)
+        {
             query.Append("way").Append(RailwayFilter).Append(Box(tile)).Append(';');
+            query.Append("node[\"railway\"=\"signal\"]").Append(Box(tile)).Append(';');
+        }
         foreach (var tile in roads)
             query.Append("way").Append(HighwayFilter).Append(Box(tile)).Append(';');
         query.Append(");out tags geom;");
@@ -258,8 +275,8 @@ public sealed class TileDownload
                     }
 
                     var body = await Body(response, token);
-                    if (Parse(body) is { } ways)
-                        return ways;
+                    if (Parse(body) is { } answer)
+                        return answer;
                     Log.Warn($"Overpass {server}: an incomplete answer");
                 }
                 catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException && !token.IsCancellationRequested)
@@ -291,16 +308,30 @@ public sealed class TileDownload
         return string.Create(CultureInfo.InvariantCulture, $"({s - Pad:0.0000000},{w - Pad:0.0000000},{n + Pad:0.0000000},{e + Pad:0.0000000})");
     }
 
-    /// Overpass's answer as ways, in the route's projection; null if it stopped short (a remark that it ran out of time or memory).
-    private static List<Way>? Parse(byte[] body)
+    /// Overpass's answer as ways and signals, in the route's projection; null if it stopped short (a remark that it ran out of time or
+    /// memory).
+    private static (List<Way>, List<Signal>)? Parse(byte[] body)
     {
         using var json = JsonDocument.Parse(body);
         var root = json.RootElement;
         if (root.TryGetProperty("remark", out var remark) && remark.GetString() is { } text && text.Contains("error", StringComparison.OrdinalIgnoreCase))
             return null;
-        var ways = new List<Way>();
+        var (ways, signals) = (new List<Way>(), new List<Signal>());
         foreach (var element in root.GetProperty("elements").EnumerateArray())
         {
+            // (A signal: where it is, and its tags.)
+            if (element.GetProperty("type").GetString() == "node" && element.TryGetProperty("tags", out var nodeTags) && element.TryGetProperty("lat", out var lat))
+            {
+                string? NodeTag(string key) => nodeTags.TryGetProperty(key, out var v) ? v.GetString() : null;
+                if (NodeTag("railway") != "signal")
+                    continue;
+                var (sx, sy) = Tiles.Forward(lat.GetDouble(), element.GetProperty("lon").GetDouble());
+                var function = ((string[])["main", "combined", "distant", "minor"]).FirstOrDefault(f => NodeTag($"railway:signal:{f}") is not null);
+                signals.Add(new Signal(element.GetProperty("id").GetInt64(), sx, sy, NodeTag("railway:signal:direction"), function,
+                    NodeTag("railway:signal:ref") ?? NodeTag("ref"), NodeTag("railway:signal:position")));
+                continue;
+            }
+
             if (element.GetProperty("type").GetString() != "way" || !element.TryGetProperty("geometry", out var geometry) ||
                 !element.TryGetProperty("tags", out var tags))
                 continue;
@@ -332,7 +363,48 @@ public sealed class TileDownload
             }
         }
 
-        return ways;
+        return (ways, signals);
+    }
+
+    /// The signals in a tile, each where it is in the tile's metres and the way it's for: along the railway it stands on (the one with a
+    /// point within a metre of it), turned round if it's for the way backward; none for a signal on no railway downloaded.
+    private static List<OsmSignal> SignalsIn(IEnumerable<Signal> signals, IEnumerable<Way> ways, Tile tile)
+    {
+        var (x0, y0) = (tile.I * Tiles.Size, tile.J * Tiles.Size);
+        var found = new List<OsmSignal>();
+        var rails = ways.Where(w => w.Track).ToList();
+        foreach (var signal in signals)
+        {
+            if (signal.X < x0 || signal.X >= x0 + Tiles.Size || signal.Y < y0 || signal.Y >= y0 + Tiles.Size)
+                continue;
+            (double X, double Y)? along = null;
+            var nearest = 1.0;
+            foreach (var way in rails)
+            {
+                var p = way.Points;
+                var count = p.Length / 2;
+                for (var k = 0; k < count; k++)
+                {
+                    var d = Math.Abs(p[2 * k] - signal.X) + Math.Abs(p[2 * k + 1] - signal.Y);
+                    if (d >= nearest)
+                        continue;
+                    var (a, b) = (Math.Max(k - 1, 0), Math.Min(k + 1, count - 1));
+                    var (dx, dy) = (p[2 * b] - p[2 * a], p[2 * b + 1] - p[2 * a + 1]);
+                    var length = Math.Sqrt(dx * dx + dy * dy);
+                    if (length < 1e-6)
+                        continue;
+                    (nearest, along) = (d, (dx / length, dy / length));
+                }
+            }
+
+            if (along is not { } way2)
+                continue;
+            var back = signal.Direction == "backward" ? -1.0 : 1.0;
+            found.Add(new OsmSignal(signal.Id, (float)(signal.X - x0), (float)(signal.Y - y0), (float)(way2.X * back), (float)(way2.Y * back),
+                signal.Direction == "both", signal.Function, signal.Ref, signal.Position));
+        }
+
+        return found;
     }
 
     /// Which of the Tiles window's track kinds a railway is: Main lines, Branch lines, Industrial, Yards, Sidings, Disused.

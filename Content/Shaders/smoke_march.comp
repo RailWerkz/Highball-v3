@@ -10,6 +10,8 @@
 // as the plume does) and swirled by their smooth noise, so it rolls rather than slides; frayed into wisps at its edge and more so as it
 // ages, rounded into billows where the turbo's lagging. Lit by the sky, and by the sun through as much of the plume as lies between
 // (how deep in it a place is, its capsules' depth: no steps out towards the sun), near black: soot swallows almost all it meets.
+// Thrown snow and white vapour (a capsule's soot below nought) are kept apart from the soot where they meet, and lit as cloud is: bright,
+// the light scattering on through them many times.
 //
 // The heat: the capsules carry the stack's heat too, gone in a second or so. Hot air's thinner, so light bends through it towards the
 // cooler side, by how fast the heat changes across the ray: the heat, stirred by fine noise rising fast as hot air does, its change
@@ -18,6 +20,8 @@
 
 #define PI 3.14159265
 #define saturate(x) clamp(x, 0.0, 1.0)
+
+#include "phase.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -38,7 +42,12 @@ layout(set = 0, binding = 0) uniform SmokeUniforms
     vec4 frame;   // x: frames drawn (for the steps' start, and which of its block's pixels is marched); y: the block (n x n pixels)
     mat4 previousViewProjection;
     vec4 moved;
+    vec4 cabCentre; // inside the cab ridden in (cab.glsl): none where w's 0
+    vec4 cabTurn;
+    vec4 cabHalf;
 } u;
+
+#include "cab.glsl"
 
 struct Segment
 {
@@ -57,8 +66,25 @@ layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D resultBend; // x
 layout(set = 0, binding = 6) uniform sampler2D sceneDepth;
 layout(set = 0, binding = 7) uniform sampler3D noiseTexture; // the clouds': red billows, green finer, blue smooth
 
-const int MaxHits = 64;
-const int MaxSteps = 64;
+// (Those that add the most along the ray kept, past it: up close in a fire's plume or a plow's cloud dozens of big puffs overlap every
+// pixel, and each step reads every one it's inside.)
+const int MaxHits = 48;
+// (What a pixel may spend: its steps times the capsules its ray crosses. Past it, fewer steps, so a plume filling the view up close
+// costs about what a thin one does; the jitter, moved each frame, and the settling with last frame fill in between them.)
+const float StepBudget = 320.0;
+const int LeastSteps = 10;
+const int MaxSteps = 96;
+// (And what the march may spend all told, a step costing a look at each capsule it's inside and, where it's carved, the noise's dozen
+// reads (NoiseCost). Up close the steps are short, so inside a plow's cloud a pixel ran all its steps, each inside dozens of capsules:
+// past the budget the steps are stretched so what's left of the ray's stretches is still crossed to their end, never cut short.)
+const float CostBudget = 1400.0;
+const float NoiseCost = 12.0;
+// The capsules a work group's rays may cross, sifted together, a batch at a time (one each).
+const int Batch = 64;
+shared vec4 batchBall[Batch];   // xyz: its middle relative to the camera; w: how far it reaches from there
+shared vec2 batchWeight[Batch]; // its density and heat
+shared int batchIndex[Batch];
+shared uint batchCount;
 
 // How finely the hot air's stirred over the smoke's noise, how fast it rises through it (tiles a second), how far the light through it
 // bends for each unit of the heat's change across it, and the most it bends (radians).
@@ -70,14 +96,13 @@ const float MostBend = 0.006;
 int hits[MaxHits];
 float hitEnter[MaxHits];
 float hitLeave[MaxHits];
+float hitWorth[MaxHits];
 float spanFrom[MaxHits];
 float spanTo[MaxHits];
 int hitCount;
-
-float HenyeyGreenstein(float g, float cosine)
-{
-    return (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * cosine, 1.5));
-}
+// (Full, the one kept that adds least: a capsule that adds no more is turned away on one compare, not a look through all those kept.)
+int leastSlot;
+float leastWorth;
 
 // How far inside one capsule p is, 0 at its skin to 1 on its axis.
 float Falloff(Segment s, vec3 p)
@@ -94,23 +119,41 @@ float Falloff(Segment s, vec3 p)
     return f * f;
 }
 
-// The blended plume at p, t along the ray: its shape (0 to 1), and weighted by how far inside each it is, the capsules' density, soot,
-// age, billow, heat (as deep in as the shape: none at its skin) and radius. Only the capsules whose stretch of the ray takes in t.
-float Plume(vec3 p, float t, out float density, out float soot, out float age, out float billow, out float heat, out float radius)
+// The blended plume at p, t along the ray: its shape (0 to 1), and weighted by how far inside each it is, the capsules' density, age,
+// billow, heat (as deep in as the shape: none at its skin) and radius. Only the capsules whose stretch of the ray takes in t. And what
+// it's made of, by how much of each there is here (weighted by density too): how much of it is thrown snow or white vapour (snow: the
+// capsules' soot below nought), and how sooty the rest of it is (soot). Kept apart, so a plow's spray drifting through an engine's
+// exhaust stays white and the exhaust dark, not both grey where they meet.
+// And how many capsules span t (spanning): what a step here costs. (Kept in order of where they start along the ray, so the look stops
+// at the first that starts further on.)
+float Plume(vec3 p, float t, out float density, out float soot, out float snow, out float age, out float billow, out float heat, out float radius, out int spanning)
 {
-    float shape = 0.0, weights = 0.0, d = 0.0, s = 0.0, a = 0.0, b = 0.0, h = 0.0, r = 0.0;
+    float shape = 0.0, weights = 0.0, d = 0.0, s = 0.0, w_ = 0.0, smoke = 0.0, a = 0.0, b = 0.0, h = 0.0, r = 0.0, outside = 1.0;
+    spanning = 0;
     for (int i = 0; i < hitCount; i++)
     {
-        if (t < hitEnter[i] || t > hitLeave[i])
+        if (t < hitEnter[i])
+            break;
+        if (t > hitLeave[i])
             continue;
-        Segment seg = segments[hits[i]];
+        spanning++;
+        // (Its ends first, the rest only if p's inside it: most a step's inside are at their faint rims, or past them.)
+        Segment seg;
+        seg.a = segments[hits[i]].a;
+        seg.b = segments[hits[i]].b;
         float f = Falloff(seg, p);
         if (f <= 0.0)
             continue;
+        seg.look = segments[hits[i]].look;
+        seg.heat = segments[hits[i]].heat;
         shape = max(shape, f);
+        outside *= 1.0 - f;
         weights += f;
         d += f * seg.look.x;
-        s += f * seg.look.y;
+        float white = saturate(-seg.look.y);
+        w_ += f * seg.look.x * white;
+        s += f * seg.look.x * (1.0 - white) * max(seg.look.y, 0.0);
+        smoke += f * seg.look.x * (1.0 - white);
         a += f * seg.look.z;
         b += f * seg.look.w;
         h += f * seg.heat.x;
@@ -118,7 +161,11 @@ float Plume(vec3 p, float t, out float density, out float soot, out float age, o
     }
     float w = max(weights, 1e-6);
     density = d / w;
-    soot = s / w;
+    snow = w_ / max(d, 1e-6);
+    // (Snow's balls run together into one soft mass where they overlap, rather than each its own: by the most of them, a crease
+    // showed along every circle where two met, a cloud of rings.)
+    shape = mix(shape, 1.0 - outside, snow);
+    soot = s / max(smoke, 1e-6);
     age = a / w;
     billow = b / w;
     heat = h / w * shape;
@@ -143,7 +190,9 @@ vec3 Swirled(vec3 uvw)
     return uvw + (w - 0.5) * 0.6;
 }
 
-float Eroded(vec3 p, float shape, float billow, float age)
+// Thrown powder (snow 1) instead rolls in lobes, cauliflower-like, bigger than smoke's, each rounded where it bulges out of the next,
+// its outline broken by lumps as big as its puffs.
+float Eroded(vec3 p, float shape, float billow, float age, float snow)
 {
     vec3 uvw = Swirled(u.noise.xyz + p * u.noise.w + vec3(0.0, -u.info.w * 0.06, 0.0));
     float broad = Billows(uvw);
@@ -152,23 +201,84 @@ float Eroded(vec3 p, float shape, float billow, float age)
     float tatter = saturate(age / 3.0);
     float frayed = saturate(shape * (0.35 + 1.1 * broad) - (1.0 - fine) * (0.2 + 1.3 * edge + 0.5 * tatter));
     float puffy = saturate(shape * 1.5 - (1.0 - broad) * 0.95 - (1.0 - fine) * (0.25 + 0.6 * edge));
-    return mix(frayed, puffy, billow);
+    float smoke = mix(frayed, puffy, billow);
+    if (snow <= 0.01)
+        return smoke;
+    float lobes = Billows(uvw * 0.55 + vec3(0.13, 0.41, 0.29));
+    // (Its outline broken up by lumps as big as the puffs themselves, so a cloud several metres across doesn't show the round edge of
+    // each ball of it: the shape thinned or swelled by them, so where the snow's dense enough to show moves well in and out; and its
+    // rim eased over more of its depth.)
+    float big = Billows(uvw * 0.2 + vec3(0.57, 0.23, 0.81));
+    float lumped = shape * (0.45 + 1.1 * big);
+    float rolled = smoothstep(0.0, 0.85, lumped * 1.5 - (1.0 - lobes) * 0.9 - (1.0 - broad) * 0.35 - (1.0 - fine) * 0.3 * (1.0 - lumped));
+    return mix(smoke, rolled, snow);
+}
+
+// A capsule the ray may cross: kept (where along the ray it starts and ends) if it does, in front of the world. Past MaxHits it's those
+// that add the least along the ray that go: its density summed along the ray, as deep in as it runs. So a plow's old, faint, grown puffs and
+// the rays' grazes along balls' edges give way to the dense fresh cloud, wherever it lies along the ray, and what's left out barely
+// shows. (Kept thickest first, a cloud's puffs, much alike, dropped out wherever another crossed, each its round edge; kept nearest
+// first, the faint old trail between the camera and the plow crowded out the fresh cloud beyond it in a straight line.)
+void Consider(int index, vec4 ball, vec2 weight, vec3 ray, float inside, float solid)
+{
+    vec3 centre = ball.xyz;
+    float reach = ball.w;
+    float b = dot(centre, ray);
+    float h = b * b - (dot(centre, centre) - reach * reach);
+    if (h <= 0.0)
+        return;
+    h = sqrt(h);
+    float enter = max(b - h, inside), leave = min(b + h, solid);
+    if (leave <= enter)
+        return;
+    // (What it adds: its falloff summed along the ray, (1 - d^2/R^2)^2 across a ball of reach R, a chord of half-length h: 16/15 h^5/R^4,
+    // times the share of the chord in front of the world, (leave - enter) / 2h: only the ranking matters, so the constant's dropped. By the chord's length alone, a ray grazing a big grown puff's faint rim, where it
+    // hardly shows, weighed as much as one through the middle: low along a train, the rays past a plow's cloud to the cars skimmed dozens
+    // of its puffs and those crowded out the dust along the cars.)
+    float rim = h / reach;
+    rim *= rim;
+    float worth = (weight.x + weight.y * 0.05) * rim * rim * (leave - enter);
+    int slot = hitCount;
+    if (hitCount == MaxHits)
+    {
+        // (Full: in place of the one kept that adds least, if this adds more.)
+        if (worth <= leastWorth)
+            return;
+        slot = leastSlot;
+    }
+    else
+        hitCount++;
+    hits[slot] = index;
+    hitEnter[slot] = enter;
+    hitLeave[slot] = leave;
+    hitWorth[slot] = worth;
+    if (hitCount == MaxHits && (slot == leastSlot || hitCount - 1 == slot))
+    {
+        leastSlot = 0;
+        for (int j = 1; j < MaxHits; j++)
+            if (hitWorth[j] < hitWorth[leastSlot])
+                leastSlot = j;
+        leastWorth = hitWorth[leastSlot];
+    }
 }
 
 // Which pixel of its n x n block a frame marches, going round it (smoke_resolve.comp's too).
 ivec2 MarchedIn(ivec2 block, int n)
 {
     int k = int(u.frame.x) % (n * n);
-    int at = n == 2 ? (k == 0 ? 0 : k == 1 ? 3 : k == 2 ? 1 : 2) : 0;
+    // (4 x 4: in the order of a Bayer matrix, so each frame's pixels lie spread over the block's, not along a row.)
+    const int order4[16] = int[16](0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12);
+    int at = n == 2 ? (k == 0 ? 0 : k == 1 ? 3 : k == 2 ? 1 : 2) : n == 4 ? order4[k] : 0;
     return block * n + ivec2(at % n, at / n);
 }
 
 void main()
 {
     ivec2 size = imageSize(result);
-    ivec2 pixel = MarchedIn(ivec2(gl_GlobalInvocationID.xy), int(u.frame.y));
-    if (pixel.x >= size.x || pixel.y >= size.y)
-        return;
+    int n = int(u.frame.y);
+    ivec2 pixel = MarchedIn(ivec2(gl_GlobalInvocationID.xy), n);
+    // (Outside the picture it still helps sift the capsules (below), but keeps none.)
+    bool shown = pixel.x < size.x && pixel.y < size.y;
 
     // (Its ray as the world was drawn this frame: jittered.)
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
@@ -178,58 +288,111 @@ void main()
     float depth = textureLod(sceneDepth, uv, 0.0).r;
     float along = depth > 0.0 ? u.forward.w / depth : 1e9;
     float solid = along / max(dot(ray, forward), 1e-3);
+    // (From the cab, none of it inside: it starts where the ray leaves the cab.)
+    float inside = cabExit(ray, u.cabCentre, u.cabTurn, u.cabHalf);
 
-    // The capsules this ray crosses, from its tile's list, which comes thickest first (Smoke.Upload): past MaxHits it's the thinnest that
-    // go, old wisps that barely show, where dropping the dense fresh plume would cut it off in a hard line.
+    // The capsules this ray crosses, from its tile's list.
     ivec2 tile = min(ivec2(uv * u.info.yz), ivec2(u.info.yz) - 1);
-    uvec2 range = tiles[tile.y * int(u.info.y) + tile.x];
+    // (Then those spread over much of the screen, listed once for every pixel: Smoke.Upload.)
+    uvec2 wide = tiles[int(u.info.y) * int(u.info.z)];
     hitCount = 0;
-    for (uint k = 0u; k < range.y; k++)
+    leastSlot = 0;
+    leastWorth = 0.0;
+
+    // (The cone round all the group's rays: its pixels' block's corners, a couple of pixels wider for the jitter. Up close in a plow's
+    // cloud hundreds of capsules spread over much of the screen and every pixel looked at every one; sifted once for the group, each
+    // looks only at those near its own rays, read from the group's memory. A ball a ray of the group crosses always meets the cone.)
+    vec2 lo = vec2(gl_WorkGroupID.xy * uvec2(8u * uint(n))) / vec2(size);
+    vec2 hi = min(vec2((gl_WorkGroupID.xy + 1u) * uvec2(8u * uint(n))) / vec2(size), vec2(1.0));
+    vec3 corner0 = normalize(u.forward.xyz + (lo.x * 2.0 - 1.0) * u.right.xyz + (1.0 - lo.y * 2.0) * u.up.xyz);
+    vec3 corner1 = normalize(u.forward.xyz + (hi.x * 2.0 - 1.0) * u.right.xyz + (1.0 - lo.y * 2.0) * u.up.xyz);
+    vec3 corner2 = normalize(u.forward.xyz + (lo.x * 2.0 - 1.0) * u.right.xyz + (1.0 - hi.y * 2.0) * u.up.xyz);
+    vec3 corner3 = normalize(u.forward.xyz + (hi.x * 2.0 - 1.0) * u.right.xyz + (1.0 - hi.y * 2.0) * u.up.xyz);
+    vec3 axis = normalize(corner0 + corner1 + corner2 + corner3);
+    float pixelAngle = 2.0 * length(u.up.xyz) / float(size.y);
+    float coneCos = min(min(dot(axis, corner0), dot(axis, corner1)), min(dot(axis, corner2), dot(axis, corner3)));
+    float cone = acos(clamp(coneCos, -1.0, 1.0)) + 3.0 * pixelAngle;
+
+    // (Sifted list by list: each tile the group's pixels fall in, then the screen-wide list, so every pixel of the group goes round the
+    // same loops and meets each barrier together; each keeps only what's from its own tile's list or the screen-wide one. (Going round
+    // its own tile's list alone, a group across two tiles' edge went round different counts, and its barriers hung the GPU.))
+    ivec2 tiles_ = ivec2(u.info.yz);
+    ivec2 groupFirst = ivec2(gl_WorkGroupID.xy) * 8 * n;
+    ivec2 groupLast = min(groupFirst + 8 * n - 1, size - 1);
+    ivec2 tileLo = min(ivec2((vec2(groupFirst) + 0.5) / vec2(size) * vec2(tiles_)), tiles_ - 1);
+    ivec2 tileHi = min(ivec2((vec2(groupLast) + 0.5) / vec2(size) * vec2(tiles_)), tiles_ - 1);
+    int lists = (tileHi.x - tileLo.x + 1) * (tileHi.y - tileLo.y + 1) + 1;
+    uint me = gl_LocalInvocationIndex;
+    for (int list = 0; list < lists; list++)
     {
-        int index = int(indices[range.x + k]);
-        Segment s = segments[index];
-        vec3 centre = 0.5 * (s.a.xyz + s.b.xyz);
-        float reach = 0.5 * length(s.b.xyz - s.a.xyz) + max(s.a.w, s.b.w);
-        float b = dot(centre, ray);
-        float h = b * b - (dot(centre, centre) - reach * reach);
-        if (h <= 0.0)
-            continue;
-        h = sqrt(h);
-        float enter = max(b - h, 0.0), leave = min(b + h, solid);
-        if (leave <= enter)
-            continue;
-        hits[hitCount] = index;
-        hitEnter[hitCount] = enter;
-        hitLeave[hitCount] = leave;
-        if (++hitCount == MaxHits)
-            break;
+        bool everywhere = list == lists - 1;
+        ivec2 listTile = tileLo + ivec2(list % (tileHi.x - tileLo.x + 1), list / (tileHi.x - tileLo.x + 1));
+        uvec2 from = everywhere ? wide : tiles[listTile.y * tiles_.x + listTile.x];
+        bool mine = shown && (everywhere || listTile == tile);
+        for (uint first = 0u; first < from.y; first += uint(Batch))
+        {
+            if (me == 0u)
+                batchCount = 0u;
+            barrier();
+            uint k = first + me;
+            if (k < from.y)
+            {
+                int index = int(indices[from.x + k]);
+                Segment s = segments[index];
+                vec3 centre = 0.5 * (s.a.xyz + s.b.xyz);
+                float reach = 0.5 * length(s.b.xyz - s.a.xyz) + max(s.a.w, s.b.w);
+                float d = length(centre);
+                bool meets = d <= reach || acos(clamp(dot(centre, axis) / d, -1.0, 1.0)) <= cone + asin(min(reach / d, 1.0));
+                if (meets)
+                {
+                    uint slot = atomicAdd(batchCount, 1u);
+                    batchBall[slot] = vec4(centre, reach);
+                    batchWeight[slot] = vec2(s.look.x, s.heat.x);
+                    batchIndex[slot] = index;
+                }
+            }
+            barrier();
+            if (mine)
+            {
+                uint count = batchCount;
+                for (uint j = 0u; j < count; j++)
+                    Consider(batchIndex[j], batchBall[j], batchWeight[j], ray, inside, solid);
+            }
+            barrier();
+        }
+    }
+    if (!shown)
+        return;
+
+    // Those kept, in order of where they start along the ray (Plume stops at the first past its step).
+    for (int i = 1; i < hitCount; i++)
+    {
+        int index = hits[i];
+        float from = hitEnter[i], to = hitLeave[i];
+        int k = i;
+        while (k > 0 && hitEnter[k - 1] > from)
+        {
+            hits[k] = hits[k - 1];
+            hitEnter[k] = hitEnter[k - 1];
+            hitLeave[k] = hitLeave[k - 1];
+            k--;
+        }
+        hits[k] = index;
+        hitEnter[k] = from;
+        hitLeave[k] = to;
     }
 
     // The stretches of the ray they cover, nearest first, those that overlap run together: down a line of engines the steps go only
     // where there's exhaust, not metres apart across the gaps.
-    int spans = 0;
+    int merged = 0;
     for (int i = 0; i < hitCount; i++)
     {
-        float from = hitEnter[i], to = hitLeave[i];
-        int k = spans++;
-        while (k > 0 && spanFrom[k - 1] > from)
-        {
-            spanFrom[k] = spanFrom[k - 1];
-            spanTo[k] = spanTo[k - 1];
-            k--;
-        }
-        spanFrom[k] = from;
-        spanTo[k] = to;
-    }
-    int merged = 0;
-    for (int i = 0; i < spans; i++)
-    {
-        if (merged > 0 && spanFrom[i] <= spanTo[merged - 1])
-            spanTo[merged - 1] = max(spanTo[merged - 1], spanTo[i]);
+        if (merged > 0 && hitEnter[i] <= spanTo[merged - 1])
+            spanTo[merged - 1] = max(spanTo[merged - 1], hitLeave[i]);
         else
         {
-            spanFrom[merged] = spanFrom[i];
-            spanTo[merged] = spanTo[i];
+            spanFrom[merged] = hitEnter[i];
+            spanTo[merged] = hitLeave[i];
             merged++;
         }
     }
@@ -248,15 +411,18 @@ void main()
     vec3 sun = normalize(u.sun.xyz);
     float cosine = dot(ray, sun);
     // Mostly forward, a little back, scaled so even scattering is 1, matching the world's diffuse light.
-    float phase = (0.7 * HenyeyGreenstein(0.55, cosine) + 0.3 * HenyeyGreenstein(-0.2, cosine)) * 4.0 * PI;
-    vec3 sunLight = u.sunColor.rgb * phase * smoothstep(-0.05, 0.02, sun.y);
+    float phase = (0.7 * phaseHG(cosine, 0.55) + 0.3 * phaseHG(cosine, -0.2)) * 4.0 * PI;
+    vec3 sunOn = u.sunColor.rgb * smoothstep(-0.05, 0.02, sun.y);
+    vec3 sunLight = sunOn * phase;
     vec3 skyLight = mix(u.skyLow.rgb, u.skyTop.rgb, 0.6);
-    int steps = int(u.quality.x);
+    int steps = clamp(int(StepBudget / float(hitCount)), LeastSteps, int(u.quality.x));
     bool bends = u.quality.y > 0.5;
     float ripple = u.quality.z > 0.5 ? 0.35 : 0.0;
     vec3 across = normalize(u.right.xyz), upward = normalize(u.up.xyz);
 
-    float step_ = max(occupied / float(steps), 0.05);
+    // (Each step no longer than a share of how far off it is, so up close in a long cloud it isn't sliced into bands: the march gives
+    // up there, its light swallowed, long before it runs out of steps.)
+    float stepMost = max(occupied / float(steps), 0.05);
     // Interleaved gradient noise, moved on each frame: neighbouring pixels, and frames, start their steps at different depths.
     vec2 seed = vec2(pixel) + 5.588238 * mod(u.frame.x, 64.0);
     float jitter = fract(52.9829189 * fract(dot(seed, vec2(0.06711056, 0.00583715))));
@@ -265,9 +431,25 @@ void main()
     vec2 bent = vec2(0.0);
     float heatFrom = 1e4, smokeFrom = 1e4;
     int span = 0;
+    // (Longer where many capsules overlap, so a step's cost, a look at each it's inside and the noise, stays about what it is in a thin
+    // cloud: inside a plow's cloud every step was inside dozens, and the march cost several times what looking at the cloud did. The
+    // jitter, moved each frame, and the settling with last frame fill in between the longer steps.)
+    int spanning = 1;
+    float step_ = clamp(0.15 + 0.06 * spanFrom[0], 0.05, stepMost);
     float t = spanFrom[0] + jitter * step_;
+    // (What's spent so far.)
+    float spent = 0.0;
     for (int i = 0; i < MaxSteps; i++)
     {
+        float crowded = max(1.0, float(spanning + 10) / 16.0);
+        step_ = clamp(0.15 + 0.06 * t, 0.05, stepMost) * crowded;
+        // (The steps the budget has left, at what a step here costs, shared out evenly over how far off things are (as the eye sees
+        // them, a metre up close as much as ten far off): so short up close round the plow and longer down the trail, still crossing to
+        // the end of the last stretch. Shared evenly over the metres left, up close by the plow the steps were metres long and the
+        // billows round its nose smeared out.)
+        float stepsLeft = max((CostBudget - spent) / (float(spanning) + NoiseCost), 1.0);
+        float near_ = max(t, 0.5);
+        step_ = max(step_, near_ * log(max(spanTo[merged - 1], near_) / near_) / stepsLeft);
         while (span < merged && t > spanTo[span])
         {
             span++;
@@ -278,8 +460,9 @@ void main()
             break;
         vec3 p = ray * t;
         t += step_;
-        float density, soot, age, billow, heat, radius;
-        float shape = Plume(p, t - step_, density, soot, age, billow, heat, radius);
+        float density, soot, snow, age, billow, heat, radius;
+        float shape = Plume(p, t - step_, density, soot, snow, age, billow, heat, radius, spanning);
+        spent += float(spanning) + 1.0;
         if (shape <= 0.0)
             continue;
 
@@ -299,22 +482,43 @@ void main()
             heatFrom = min(heatFrom, t - step_);
         }
 
-        // Squared, so a dense plume's thin carved edge fades out rather than standing as a hard wall.
-        float eroded = Eroded(p, shape, billow, age);
+        // Squared, so a dense plume's thin carved edge fades out rather than standing as a hard wall. (Not carved at all where even the
+        // most it could come to (Eroded's at most 1, and never past a few times the shape) is too thin to count: its dozen noise reads are
+        // most of a step's cost, and a ball's faint rim, most of what a ray crosses, never shows.)
+        float most = min(1.0, 8.0 * shape);
+        if (most * most * density <= 1e-4)
+            continue;
+        float eroded = Eroded(p, shape, billow, age, snow);
+        spent += NoiseCost;
         float d = eroded * eroded * density;
         if (d <= 1e-4)
             continue;
         smokeFrom = min(smokeFrom, t - step_);
 
-        float extinction = d * mix(1.6, 3.0, soot);
+        // (Thrown snow (a plow's spray), and white vapour: thinner to the light than smoke.)
+        float extinction = d * mix(mix(1.6, 3.0, soot), 1.1, snow);
         // How much sun gets this far in: through about as much of the plume as it's deep in (a capsule's radius, more nearer its axis).
-        float sunDepth = density * mix(1.6, 3.0, soot) * radius * (0.4 + 0.8 * shape);
+        float sunDepth = density * mix(mix(1.6, 3.0, soot), 1.1, snow) * radius * (0.4 + 0.8 * shape);
         float sunThrough = exp(-sunDepth) * 0.7 + 0.3 / (1.0 + 0.35 * sunDepth + 0.065 * sunDepth * sunDepth);
 
-        // Black, a touch brown: a sooty plume reflects a percent or two of what lights it, a grey haze a few; a billow's bulges a little
-        // more, so the sun picks them out.
-        vec3 albedo = mix(vec3(0.045, 0.043, 0.04), vec3(0.012, 0.0105, 0.009), soot) * (1.0 + 0.8 * billow);
-        vec3 scattered = albedo * (sunLight * sunThrough + skyLight * mix(1.0, 0.55, shape));
+        // Smoke: black, a touch brown: a sooty plume reflects a percent or two of what lights it, a grey haze a few; a billow's bulges a
+        // little more, so the sun picks them out. Lit only once: what it doesn't reflect it swallows.
+        vec3 smokeAlbedo = mix(vec3(0.045, 0.043, 0.04), vec3(0.012, 0.0105, 0.009), soot) * (1.0 + 0.8 * billow);
+        vec3 smokeLit = smokeAlbedo * (sunLight * sunThrough + skyLight * mix(1.0, 0.55, shape));
+        // Powder snow: a cloud of ice that loses almost nothing, so light scatters on through it many times, as a cloud's does (the sky's
+        // clouds' octaves: each further scattering reaching deeper, less forward): bright and soft deep in, glowing where the sun's
+        // behind it, greyer only where it's thick between here and the sun. Lit from beneath by the snow it was thrown off.
+        // (Only where there's any: smoke and a fire's plume have none, and skip it.)
+        vec3 scattered = smokeLit;
+        if (snow > 0.001)
+        {
+            // (Three octaves, each half as strong, reaching twice as deep: exp(-0.6x), exp(-0.3x), exp(-0.15x), from one exp.)
+            float deepest = exp(-sunDepth * 0.15), deeper = deepest * deepest;
+            vec3 sunSnow = sunOn * (phase * deeper * deeper + 0.5 * mix(phase, 1.0, 0.5) * deeper + 0.25 * deepest);
+            // (Greyer deep in its thick heart and underneath, where the sky's light from above has come through the most of it.)
+            vec3 snowLit = vec3(0.9, 0.92, 0.95) * (sunSnow + skyLight * mix(1.0, 0.6, shape * eroded) + u.skyLow.rgb * 0.3);
+            scattered = mix(smokeLit, snowLit, snow);
+        }
         float kept = exp(-extinction * step_);
         light += transmit * scattered * (1.0 - kept);
         transmit *= kept;

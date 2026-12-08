@@ -64,18 +64,23 @@ public sealed partial class EditorScreen
     }
 
     /// Parts laid as segments (TrackNetwork.LayChain), new nodes at the height of track beside them, or the ground (HeightAt). Track
-    /// laid new (osmSpeed) with no speed limit given takes OpenStreetMap's for the railway each segment's over, where it has one; track
-    /// laid again keeps what it had.
+    /// laid new (osmSpeed) with no speed limit given takes OpenStreetMap's for the railway each segment's over, where it has one, and
+    /// with no signal rules given its operator's (RuleSets.ForOperator); track laid again keeps what it had.
     private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null,
-        double? speedLimit = null, string? name = null, bool osmSpeed = true)
+        double? speedLimit = null, string? name = null, bool osmSpeed = true, string? ruleSet = null)
     {
-        var laid = _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner, speedLimit, name);
-        if (!osmSpeed || speedLimit is not null)
+        var laid = _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner, speedLimit, name, ruleSet);
+        if (!osmSpeed)
             return;
         foreach (var segment in laid)
-            if (OsmRailNear(segment.Part.At(0.5), OsmRailReach)?.Way.Rail is { } tags
-                && (MphOf(tags.MaxSpeed) ?? Lowest(MphOf(tags.Forward), MphOf(tags.Backward))) is { } mph)
+        {
+            if (OsmRailNear(segment.Part.At(0.5), OsmRailReach)?.Way.Rail is not { } tags)
+                continue;
+            if (speedLimit is null && (MphOf(tags.MaxSpeed) ?? Lowest(MphOf(tags.Forward), MphOf(tags.Backward))) is { } mph)
                 _world.Track.SetSpeedLimit(segment, mph);
+            if (ruleSet is null && RuleSets.ForOperator(tags.Operator) is { } rules)
+                _world.Track.SetRuleSet(segment, rules.Id);
+        }
     }
 
     /// The last step undone (with a line being laid, its last point taken off instead).

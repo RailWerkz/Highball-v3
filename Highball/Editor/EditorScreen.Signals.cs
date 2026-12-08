@@ -1,4 +1,5 @@
 ﻿using Brutal.ImGuiApi;
+using Highball.Sim;
 using Highball.World;
 using static Highball.World.TrackNetwork;
 using RailWerkz.UI;
@@ -19,7 +20,8 @@ namespace Highball.Editor;
 /// its kind, side and each head's type (and how many; a dwarf's kind), on its mast or the bridge over it, turning it
 /// round, and every route it can clear (worked out from the track), one of which can be lit on the track. Delete takes it away. Each
 /// is one change to undo. Signals are drawn in the world (SignalMeshes); over it, only where one would go, faint, and the route of the
-/// one selected.
+/// one selected. Where OpenStreetMap has a signal on laid track (a tile's Signals.bin), a marker shows it on the Signals page, an arrow
+/// the way it's for; a click on one puts a joint there (or uses one within a few metres) and a signal governing each way it's for.
 public sealed partial class EditorScreen
 {
     private enum SignalPage { Circuits, Signals }
@@ -33,11 +35,33 @@ public sealed partial class EditorScreen
 
     private TrackSignal? _selectedSignal;
 
+    /// The signals worked as the game works them, on the track as it's laid (its switches as laid, no trains): what each shows in the
+    /// world here, and in the Inspector.
+    private Interlocking _interlocking = null!;
+
     /// The route of the signal selected lit on the track, if one is (its place among the signal's routes).
     private int _selectedRoute = -1;
 
     /// The signals in tiles on screen this frame.
     private readonly List<TrackSignal> _visibleSignals = [];
+
+    /// An OpenStreetMap signal where it is in the route, and the way a train it's for runs.
+    private sealed record OsmMarker(OsmSignal Signal, double X, double Z, (double X, double Z) Way);
+
+    /// Each tile's OpenStreetMap signals (read once, let go with the tile), the terrain's held tiles' version they were last let go
+    /// of at, and the marker under the pointer.
+    private readonly Dictionary<Tile, List<OsmSignal>> _osmSignals = [];
+    private int _osmSignalsOf = -1;
+    private OsmMarker? _osmHovered;
+
+    /// The OpenStreetMap signals shown (OsmMarkersShown), worked out once a frame (again if the track changes in it): the frame and
+    /// the track's version they're for.
+    private readonly List<OsmMarker> _osmShown = [];
+    private (int Frame, int Track) _osmShownAt = (-1, -1);
+
+    /// How far from the camera OpenStreetMap's signals are shown (metres); how far from one a joint already there is used (metres); how
+    /// far from one the track it's put on can be (metres); how near a signal there has to be for it to be taken as there (metres).
+    private const double OsmSignalReach = 2000.0, OsmJointNear = 6.0, OsmTrackNear = 10.0, OsmSignalThere = 20.0;
 
     /// The signal that would go down this frame (no id yet), if the pointer's by a joint.
     private TrackSignal? _signalGhost;
@@ -52,7 +76,10 @@ public sealed partial class EditorScreen
 
     /// The kinds of head as they're chosen (a dwarf's kind apart), and a dwarf's kinds.
     private static readonly (SignalType Type, string Name)[] SignalTypes =
-        [(SignalType.ColorLight, "Color light"), (SignalType.Searchlight, "Searchlight"), (SignalType.Dwarf, "Dwarf")];
+    [
+        (SignalType.ColorLight, "Color light"), (SignalType.Searchlight, "Searchlight"), (SignalType.Dwarf, "Dwarf"),
+        (SignalType.PositionLight, "Position light"), (SignalType.ColorPositionLight, "Color position"),
+    ];
     private static readonly (SignalType Type, string Name)[] DwarfKinds =
         [(SignalType.Dwarf, "1 head"), (SignalType.DwarfTwo, "2 heads"), (SignalType.DwarfThree, "3 lights")];
 
@@ -61,10 +88,12 @@ public sealed partial class EditorScreen
     private static SignalType? HeadChoice(string id, SignalType type, float width)
     {
         var third = new float2((width - S(16f)) / 3f, 0f);
+        var half = new float2((width - S(8f)) * 0.5f, 0f);
         SignalType? chosen = null;
         for (var k = 0; k < SignalTypes.Length; k++)
         {
-            if (k > 0)
+            // (Three on the first row, the position lights two on the second.)
+            if (k is > 0 and not 3)
                 ImGui.SameLine();
             var on = SignalTypes[k].Type switch
             {
@@ -72,13 +101,12 @@ public sealed partial class EditorScreen
                 SignalType.ColorLight => type is SignalType.ColorLight or SignalType.ColorLightTwo,
                 _ => type == SignalTypes[k].Type,
             };
-            if (Segment($"{SignalTypes[k].Name}##{id}type", on, third, Accent) && !on)
+            if (Segment($"{SignalTypes[k].Name}##{id}type", on, k < 3 ? third : half, Accent) && !on)
                 chosen = SignalTypes[k].Type;
         }
 
         if (type is SignalType.ColorLight or SignalType.ColorLightTwo)
         {
-            var half = new float2((width - S(8f)) * 0.5f, 0f);
             if (Segment($"3 lights##{id}lights", type == SignalType.ColorLight, half, Accent) && type != SignalType.ColorLight)
                 chosen = SignalType.ColorLight;
             ImGui.SameLine();
@@ -232,9 +260,23 @@ public sealed partial class EditorScreen
             _selectedSignal = null;
         }
 
+        _osmHovered = null;
         if (!over || _fly.Looking)
             return;
         var hovered = SignalUnderPointer(io.MousePos, source, origin, size);
+        if (hovered is null && OsmMarkerUnderPointer(io.MousePos, source, origin, size) is { } marker)
+        {
+            _osmHovered = marker;
+            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            {
+                ClearSelection();
+                _selectedRoute = -1;
+                PlaceFromOsm(marker);
+            }
+
+            return;
+        }
+
         if (_signallingPlace && hovered is null && NearestNode(io.MousePos, n => n.CircuitJoint, JointPickPixels) is { } joint && _pointerGround is { } ground &&
             joint.Segments.Count > 0)
         {
@@ -276,6 +318,105 @@ public sealed partial class EditorScreen
             if (ghost.Bridge != 0)
                 _world.Track.Replace(placed, placed = placed with { Bridge = ghost.Bridge });
             _selectedSignal = placed;
+        }
+
+        EndChange();
+    }
+
+    // --- OpenStreetMap's signals. ---
+
+    /// The OpenStreetMap signals to show: on tiles with laid track within OsmSignalReach of the camera, but where a signal's already
+    /// governing the way one's for (both ways, for one for both).
+    private List<OsmMarker> OsmMarkersShown(TerrainSource source)
+    {
+        var now = (ImGui.GetFrameCount(), _world.Track.Version);
+        if (_osmShownAt == now)
+            return _osmShown;
+        _osmShownAt = now;
+        _osmShown.Clear();
+        if (_osmSignalsOf != source.TilesVersion)
+        {
+            _osmSignalsOf = source.TilesVersion;
+            foreach (var gone in _osmSignals.Keys.Where(t => !source.TilesHeld.ContainsKey(new Tile(t.I - source.Origin.I, t.J - source.Origin.J))).ToList())
+                _osmSignals.Remove(gone);
+        }
+
+        var camera = source.ToRoute(_camera.X, _camera.Z);
+        foreach (var (tile, segments) in _world.Track.TileSegments)
+        {
+            var (cx, cz) = ((tile.I + 0.5) * Tiles.Size, -(tile.J + 0.5) * Tiles.Size);
+            if (segments.Count == 0 || Math.Max(Math.Abs(cx - camera.X), Math.Abs(cz - camera.Z)) > OsmSignalReach + Tiles.Size * 0.5)
+                continue;
+            if (!_osmSignals.TryGetValue(tile, out var signals))
+            {
+                try
+                {
+                    signals = TileFiles.ReadSignals(tile);
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or EndOfStreamException)
+                {
+                    RailWerkz.Core.Logging.Log.Warn($"{TileFiles.SignalsFile}: {TileFiles.NameOf(tile)}: {e.Message}");
+                    signals = [];
+                }
+
+                _osmSignals[tile] = signals;
+            }
+
+            foreach (var signal in signals)
+            {
+                var marker = new OsmMarker(signal, tile.I * Tiles.Size + signal.X, -tile.J * Tiles.Size - signal.Y, (signal.DX, -signal.DY));
+                if (!OsmGoverned(marker, marker.Way) || signal.Both && !OsmGoverned(marker, (-marker.Way.X, -marker.Way.Z)))
+                    _osmShown.Add(marker);
+            }
+        }
+
+        return _osmShown;
+    }
+
+    /// Whether a signal on screen near an OpenStreetMap signal's marker already governs a way it's for.
+    private bool OsmGoverned(OsmMarker marker, (double X, double Z) way)
+    {
+        foreach (var s in _visibleSignals)
+            if (_world.Track.Nodes.TryGetValue(s.Joint, out var j) && Math.Abs(j.X - marker.X) < OsmSignalThere && Math.Abs(j.Z - marker.Z) < OsmSignalThere
+                && WayOf(s.Facing) is var w && w.X * way.X + w.Z * way.Z > 0.5)
+                return true;
+        return false;
+    }
+
+    /// The OpenStreetMap signal's marker under the pointer, if one is near enough on screen.
+    private OsmMarker? OsmMarkerUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    {
+        OsmMarker? best = null;
+        var nearest = S(EndPickPixels);
+        foreach (var marker in OsmMarkersShown(source))
+            if (Project(Lifted(source, (marker.X, marker.Z), 0.3), origin, size) is { } at && float2.Distance(at, mouse) is var d && d < nearest)
+                (best, nearest) = (marker, d);
+        return best;
+    }
+
+    /// Signals put down where OpenStreetMap has one, as one change: a joint on the track nearest it (one within OsmJointNear kept), and
+    /// a signal of the head type chosen governing each way it's for that none does yet, on the side it's tagged (the right, untagged);
+    /// the last selected.
+    private void PlaceFromOsm(OsmMarker marker)
+    {
+        var at = (marker.X, marker.Z);
+        if (_world.Track.SegmentsNear(at, OsmTrackNear).MinBy(s => s.Part.DistanceTo(at)) is not { } on)
+            return;
+        var point = on.Part.At(on.Part.NearestShare(at));
+        BeginChange();
+        var joint = ((TrackNode[])[on.From, on.To]).Where(n => n.CircuitJoint && Math.Sqrt((n.X - point.X) * (n.X - point.X) + (n.Z - point.Z) * (n.Z - point.Z)) < OsmJointNear)
+            .FirstOrDefault() ?? _world.Track.PlaceJoint(on, point);
+        if (joint is not null)
+        {
+            var side = marker.Signal.Position == "left" ? Hand.Left : Hand.Right;
+            var ways = marker.Signal.Both ? (ReadOnlySpan<(double X, double Z)>)[marker.Way, (-marker.Way.X, -marker.Way.Z)] : [marker.Way];
+            foreach (var way in ways)
+            {
+                var onto = joint.Segments.MaxBy(s => Leaving(s, joint) is var d ? d.X * way.X + d.Z * way.Z : double.MinValue);
+                if (onto is null || _world.Track.SignalsAt(joint).Any(s => _world.Track.FacingSegment(s) == onto))
+                    continue;
+                _selectedSignal = _world.Track.PlaceSignal(joint, onto, side, _signalType);
+            }
         }
 
         EndChange();
@@ -325,6 +466,23 @@ public sealed partial class EditorScreen
                     RingDot(draw, foot, ReferenceEquals(signal, selected));
                 }
 
+        // (OpenStreetMap's signals on the Signals page: a marker, an arrow each way it's for; the one under the pointer ringed.)
+        if (_tool == Tool.Signalling && _signallingPlace && _signalPage == SignalPage.Signals && !_placeBridges)
+            foreach (var marker in OsmMarkersShown(source))
+            {
+                if (Project(Lifted(source, (marker.X, marker.Z), 0.3), origin, size) is not { } dot)
+                    continue;
+                var lit = _osmHovered is { } hover && hover.Signal.Id == marker.Signal.Id;
+                var amber = Rgba.Hex(0xF5A524);
+                foreach (var sign in marker.Signal.Both ? (ReadOnlySpan<double>)[1.0, -1.0] : [1.0])
+                    if (Project(Lifted(source, (marker.X + marker.Way.X * 8.0 * sign, marker.Z + marker.Way.Z * 8.0 * sign), 0.3), origin, size) is { } tip)
+                        Arrow(draw, dot, tip, amber, lit);
+                draw.AddQuadFilled(dot + new float2(0f, -S(6f)), dot + new float2(S(6f), 0f), dot + new float2(0f, S(6f)), dot + new float2(-S(6f), 0f), Rgba.Hex(0x101114, 0.85f));
+                draw.AddQuadFilled(dot + new float2(0f, -S(4f)), dot + new float2(S(4f), 0f), dot + new float2(0f, S(4f)), dot + new float2(-S(4f), 0f), amber);
+                if (lit)
+                    draw.AddCircle(dot, S(10f), Rgba.White, 0, S(2f));
+            }
+
         if (_tool == Tool.Signalling && _signalPage == SignalPage.Signals && _signalGhost is { } ghost && _world.Track.MastOf(ghost) is { } at)
             Mast(draw, source, at.At, at.Way, ghost.Heads, Rgba.White, false, 0.6f, origin, size);
         DrawBridges(draw, source, origin, size);
@@ -372,11 +530,25 @@ public sealed partial class EditorScreen
             Arrow(draw, foot, tip, Rgba.Hex(0xB4B6BA, alpha), false);
     }
 
-    /// The signal selected, in the Inspector: what it is; its kind, type, heads and side, and turning it round; its routes, any of
-    /// which lights on the track when clicked; where it is.
+    /// The signal selected, in the Inspector: what it is; what it shows on the track as it's laid (its aspect, the rule and its rule set,
+    /// and why it's at stop where it is); its kind, type, heads, side and aspects, and turning it round; its routes, any of which lights
+    /// on the track when clicked; where it is.
     private void InspectSignal(TrackSignal signal, float width)
     {
         Title($"Signal {signal.Id}", $"{signal.Kind} · {signal.Heads.Length} {(signal.Heads.Length == 1 ? "head" : "heads")}");
+        var shown = _interlocking.Shown(signal);
+        Heading("Shows");
+        var showsRows = new List<(string, string)>
+        {
+            ("Aspect", shown.Aspect is { } aspect ? $"{aspect.Name} ({aspect.Rule})" : "Stop"),
+            ("Lamps", shown.Display is { } display ? string.Join(' ', display.Lamps) + (display.Orbit is { } orbit ? $" · {orbit}" : "") : "Red"),
+            ("Rules", shown.Rules.Name),
+        };
+        if (shown.Route is { } lined && Interlocking.RouteSpeed(lined) is var speed && double.IsFinite(speed))
+            showsRows.Add(("Route", string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Diverging, {speed:0} mph")));
+        if (shown.Why.Length > 0)
+            showsRows.Add(("At stop", shown.Why));
+        Rows("##signalshows", [.. showsRows], width);
 
         var gap = S(4f);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, S(8f)));
@@ -444,6 +616,16 @@ public sealed partial class EditorScreen
                 ImGui.SameLine();
             if (Segment($"{side}##inspectside", signal.Side == side, half, Accent) && signal.Side != side)
                 Change(signal with { Side = side });
+        }
+
+        // (Three-aspect, or four: a four-aspect signal's Clear needs the next signal not at Approach.)
+        Heading("Aspects");
+        foreach (var aspects in (ReadOnlySpan<int>)[3, 4])
+        {
+            if (aspects == 4)
+                ImGui.SameLine();
+            if (Segment($"{aspects}-aspect##inspectaspects", signal.Aspects == aspects, half, Accent) && signal.Aspects != aspects)
+                Change(signal with { Aspects = aspects });
         }
 
         // (Turned round: governing the other way across its joint, if track leaves that way.)

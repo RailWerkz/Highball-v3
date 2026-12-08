@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.Sim;
 using RailWerkz.Core.Settings;
@@ -137,7 +137,7 @@ public sealed class DriveHud
             if (way != -1)
                 ImGui.SameLine();
             if (Segment(label + "##reverser", c.Reverser == way, third, Accent))
-                c.Reverser = way;
+                c.SetReverser(way);
         }
 
         var half = new float2((width - S(4f)) * 0.5f, 0f);
@@ -155,18 +155,18 @@ public sealed class DriveHud
     {
         var notch = Notches("##throttle", "Throttle", c.Notch, TrainControls.Notches, width, n => n == 0 ? "Idle" : $"Notch {n}", Accent);
         if (notch != c.Notch)
-            (c.Notch, c.Dynamic) = (notch, notch > 0 ? 0.0 : c.Dynamic);
+            c.SetNotch(notch);
         var dynamic = (int)Math.Round(c.Dynamic * TrainControls.Notches);
         var set = Notches("##dynamic", "Dynamic brake", dynamic, TrainControls.Notches, width, n => n == 0 ? "Off" : $"Notch {n}", Accent);
         if (set != dynamic)
-            (c.Dynamic, c.Notch) = (set / (double)TrainControls.Notches, set > 0 ? 0 : c.Notch);
+            c.SetDynamic(set / (double)TrainControls.Notches);
     }
 
     /// The train's air brake (its reduction shown), then the engines' independent: each a lever.
     private static void BrakeColumn(TrainControls c, float width)
     {
         c.Automatic = Lever("##automatic", "Auto Brake", (float)c.Automatic, width,
-            v => v <= 0.005f ? "Release" : string.Create(CultureInfo.InvariantCulture, $"{AirBrake.Reduction(v):0} psi"), Stop);
+            v => v <= AirBrake.Released ? "Release" : string.Create(CultureInfo.InvariantCulture, $"{AirBrake.Reduction(v):0} psi"), Stop);
         c.Independent = Lever("##independent", "Ind Brake", (float)c.Independent, width, v => v <= 0.005f ? "Release" : $"{v * 100f:0}%", Accent);
     }
 
@@ -174,11 +174,11 @@ public sealed class DriveHud
     private static void LampColumn(TrainControls c, float width)
     {
         var name = S(44f);
-        var cell = new float2((width - name - S(8f)) / 3f, 0f);
+        var cell = new float2((width - name - S(12f)) / 4f, 0f);
         Headlight Row(string end, Headlight at)
         {
             LabelRow(end, "", name);
-            foreach (var (word, setting) in new[] { ("Off", Headlight.Off), ("Dim", Headlight.Dim), ("Bright", Headlight.Bright) })
+            foreach (var (word, setting) in new[] { ("Off", Headlight.Off), ("Dim", Headlight.Dim), ("Medium", Headlight.Medium), ("Bright", Headlight.Bright) })
             {
                 ImGui.SameLine(0f, setting == Headlight.Off ? 0f : S(4f));
                 if (Segment($"{word}##{end}", at == setting, cell, Accent))
@@ -210,8 +210,8 @@ public sealed class DriveHud
             LabelRow("Fuel", string.Create(inv, $"{s.FuelShare * 100.0:0}%"), width, s.FuelShare < LowFuel ? Stop : null);
     }
 
-    /// The air flowing into the brake pipe at the lead's brake valve (its flow meter: cubic feet a minute), the lead's load meter (amps,
-    /// or an AC engine's effort), the hardest any coupling's working (draft or buff), the hottest wheels in the train, and the one thing
+    /// The air flowing into the brake pipe at the lead's brake valve (its flow meter: cubic feet a minute), the lead's load meter (amps;
+    /// an AC engine's effort, then its amps), the hardest any coupling's working (draft or buff), the hottest wheels in the train, and the one thing
     /// most worth noticing; each a row like the others' labels, its figure on the right.
     private static void ReadingColumn(Train train, TrainControls c, float width)
     {
@@ -220,13 +220,13 @@ public sealed class DriveHud
         LabelRow("Air flow", string.Create(inv, $"{train.Air.Flow:0} cfm"), width);
         if (train.LeadUnit >= 0)
         {
-            // (A DC engine's load meter in amps; an AC engine's, as its cab shows it, its effort. Red past its continuous rating.)
+            // (A DC engine's load meter in amps; an AC engine's, as its cab shows it, its effort, its motors' amps under it. Red past its
+            // continuous rating.)
             var (lead, def) = (train.Cars[train.LeadUnit], train.Cars[train.LeadUnit].Def);
             var over = lead.Effort > def.ContinuousEffort ? Stop : (Rgba?)null;
             if (def.Ac)
                 LabelRow("Effort", Force(lead.Effort), width, over);
-            else
-                LabelRow("Amps", string.Create(inv, $"{lead.Effort / Math.Max(def.ContinuousEffort, 1.0) * def.ContinuousAmps:0} A"), width, over);
+            LabelRow("Amps", string.Create(inv, $"{lead.Amps:0} A"), width, over);
         }
         else
             LabelRow("", "", width);
@@ -257,14 +257,14 @@ public sealed class DriveHud
             return "Ground relay";
         if (engines.Any(e => e.Faults.HasFlag(LocoFault.DynamicBrake)))
             return "Dynamic brake fault";
-        if (engines.Any(e => e.State == EngineState.Running && e.Water >= LocoSystems.HotAlarm))
+        if (engines.Any(e => e.State == EngineState.Running && e.Water >= e.HotAlarm))
             return "Hot engine";
         var motors = train.Cars.Where(car => car.Systems is not null).ToList();
         if (motors.Any(car => car.MotorCutOut))
             return "Motor cut out";
-        if (motors.Any(car => car.Def.MotorProtection && car.MotorTemperature >= Train.MotorLimit - 10.0))
+        if (motors.Any(car => car.Def.MotorProtection && car.MotorTemperature >= car.Def.Motors.MotorLimit - 10.0))
             return "Power cut back: motors hot";
-        if (motors.Any(car => car.MotorTemperature >= Train.MotorLimit - MotorWarning))
+        if (motors.Any(car => car.MotorTemperature >= car.Def.Motors.MotorLimit - MotorWarning))
             return "Motors hot";
         var hottest = train.Cars.Max(car => car.WheelTemperature);
         if (hottest >= Train.FadeFrom)
@@ -283,7 +283,7 @@ public sealed class DriveHud
             return "Wheel slip";
         if (engines.Count > 0 && !engines.Any(e => e.MakesPower))
             return "No engine on line";
-        if (c.Notch > 0 && motors.Any(car => car.PowerSetup > 0.0 && car.PowerSetup < Train.DynamicSetupSeconds))
+        if (c.Notch > 0 && motors.Any(car => car.PowerSetup > 0.0 && car.PowerSetup < car.Def.Motors.DynamicSetup))
             return "Switching to power";
         if (c.Sand && engines.Any(e => e.ControlPowered && e.Sand <= 0.0))
             return "Out of sand";

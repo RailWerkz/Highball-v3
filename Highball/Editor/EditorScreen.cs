@@ -1,6 +1,7 @@
 ﻿using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.App;
+using Highball.Sim;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 using Highball.World;
@@ -89,6 +90,8 @@ public sealed partial class EditorScreen : Screen
     {
         UseEditor(true);
         _world = new RouteWorld(TileFiles.RouteFolder, editing: true);
+        _interlocking = new Interlocking(new Railway(_world.Track));
+        (_world.ShowOf, _world.ShowsVersion) = (_interlocking.Show, () => _interlocking.Version);
         _fly = new FlyCamera(_camera);
         _downloaded = TileFiles.Downloaded();
         _drawOrder = null;

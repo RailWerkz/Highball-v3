@@ -31,7 +31,7 @@ public sealed class Ptc
     /// Below this the train's taken as stopped (metres a second: about a mile an hour).
     private const double Moving = 0.45;
 
-    private const double Mph = 2.2369362920544;
+    private const double Mph = RailWerkz.Core.Settings.Units.MphPerMetrePerSecond;
 
     /// A stretch of a leg the track it reads runs over: the leg, how far along it the stretch starts and ends, and how far from the cab
     /// its start and end are.

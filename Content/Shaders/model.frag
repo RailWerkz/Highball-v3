@@ -2,6 +2,7 @@
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "weather.glsl"
 #define LIGHT_SET 3
 #include "lights.glsl"
 
@@ -51,10 +52,12 @@ void main()
     s.occlusion = screenOcclusion(vRelative);
     s.specular = 0.6;
 
+    weatherSurface(s, vRelative, vRelative + pc.camera.xyz, ModelKind, s.normal);
+
     vec3 sun = pc.sun.xyz;
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
     int lamp = int(vMaterial.y + 0.5);
     if (vMaterial.x > 0.5 || (lamp > 0 && (lamp & int(pc.texOrigin.w + 0.5)) != 0))
         color += texel.rgb * SignalGlow * LensBright;
-    outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun), 1.0);
+    outColor = vec4(applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative), 1.0);
 }

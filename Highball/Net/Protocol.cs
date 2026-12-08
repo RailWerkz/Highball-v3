@@ -1,4 +1,4 @@
-using Highball.Sim;
+﻿using Highball.Sim;
 using Highball.World;
 
 namespace Highball.Net;
@@ -24,13 +24,14 @@ public sealed record Placed(int Owner, int Driver, List<CarSpec> Cars);
 ///   Split        host -> players   a train split in two at a coupling: its id, the coupling, its parts' ids, and each part (as placed)
 ///   Joined       host -> players   two trains coupled: the one ahead's id and whether it was turned, the one behind's, the id kept,
 ///                                  and the train made (as placed)
-public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined }
+///   Struck       host -> players   a train hit a road vehicle: the train's id and how heavy the vehicle was (kg), to jolt its cab
+public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined, Struck }
 
 /// The game's messages: commands, trains put on and taken off the track, and the host's snapshots written and read.
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 24;
+    public const int Version = 30;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -48,7 +49,7 @@ public static class Protocol
     /// How many players a host takes, itself apart.
     public const int Players = 16;
 
-    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple }
+    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch }
 
     public static void Write(MessageWriter w, Command command)
     {
@@ -57,7 +58,7 @@ public static class Protocol
         {
             case ControlsCommand c:
                 w.U8((byte)CommandKind.Controls).I32(c.Train).I32(c.Reverser).I32(c.Notch).F32((float)c.Dynamic).F32((float)c.Automatic).Bool(c.Emergency)
-                    .F32((float)c.Independent).Bool(c.Sand).U8((byte)c.Front).U8((byte)c.Rear).Bool(c.Ditch).Bool(c.Bail).Bool(c.Horn).Bool(c.Bell);
+                    .F32((float)c.Independent).Bool(c.Sand).U8((byte)c.Front).U8((byte)c.Rear).Bool(c.Ditch).Bool(c.Bail).Bool(c.Horn).Bool(c.Bell).Bool(c.LeadSand);
                 break;
             case RetainersCommand t:
                 w.U8((byte)CommandKind.Retainers).I32(t.Train).I32(t.Car).U8((byte)t.Retainer);
@@ -76,6 +77,9 @@ public static class Protocol
                 break;
             case LocoCommand l:
                 w.U8((byte)CommandKind.Loco).I32(l.Train).I32(l.Car).U8((byte)l.Action);
+                break;
+            case SwitchCommand s:
+                w.U8((byte)CommandKind.Switch).I32(s.Train).I32(s.Car).U8((byte)s.Switch).U8((byte)Math.Clamp(s.Position, 0, 255));
                 break;
             case DpCommand d:
                 w.U8((byte)CommandKind.Dp).I32(d.Train).U8((byte)d.Action).I32(d.Remote).I32(d.Value);
@@ -105,19 +109,29 @@ public static class Protocol
             case UncoupleCommand u:
                 w.U8((byte)CommandKind.Uncouple).I32(u.Train).I32(u.Coupling);
                 break;
+            case SignalCommand s:
+                w.U8((byte)CommandKind.Signal).I32(s.Signal).U8((byte)s.Control);
+                break;
+            case KnuckleCommand n:
+                w.U8((byte)CommandKind.Knuckle).I32(n.Train).I32(n.Coupling);
+                break;
+            case WreckCommand x:
+                w.U8((byte)CommandKind.Wreck).I32(x.Wreck).I32(x.Site).U8((byte)x.Action).I32(x.Segment).Bool(x.Forward).F64(x.Along);
+                break;
         }
     }
 
     public static Command? ReadCommand(ref MessageReader r) => (CommandKind)r.U8() switch
     {
         CommandKind.Controls => new ControlsCommand(r.I32(), r.I32(), r.I32(), r.F32(), r.F32(), r.Bool(), r.F32(), r.Bool(), (Headlight)r.U8(), (Headlight)r.U8(),
-            r.Bool(), r.Bool(), r.Bool(), r.Bool()),
+            r.Bool(), r.Bool(), r.Bool(), r.Bool(), r.Bool()),
         CommandKind.Retainers => new RetainersCommand(r.I32(), r.I32(), (Retainer)Math.Min(r.U8(), (byte)Retainer.HighPressure)),
         CommandKind.Handbrakes => new HandbrakesCommand(r.I32(), r.I32(), r.Bool()),
         CommandKind.Lading => new LadingCommand(r.I32(), r.I32(), r.F32()),
         CommandKind.Lead => new LeadCommand(r.I32(), r.I32()),
         CommandKind.Tag => new TagCommand(r.I32(), r.I32(), (Tag)r.U8(), r.Str()),
         CommandKind.Loco => new LocoCommand(r.I32(), r.I32(), (LocoAction)r.U8()),
+        CommandKind.Switch => new SwitchCommand(r.I32(), r.I32(), (LocoSwitch)r.U8(), r.U8()),
         CommandKind.Dp => new DpCommand(r.I32(), (DpAction)r.U8(), r.I32(), r.I32()),
         CommandKind.Place => ReadPlace(ref r),
         CommandKind.Throw => new ThrowCommand(r.I32()),
@@ -127,6 +141,9 @@ public static class Protocol
         CommandKind.Cock => new CockCommand(r.I32(), r.I32(), r.Bool(), (AngleCock)r.U8()),
         CommandKind.Hose => new HoseCommand(r.I32(), r.I32(), r.Bool()),
         CommandKind.Uncouple => new UncoupleCommand(r.I32(), r.I32()),
+        CommandKind.Signal => new SignalCommand(r.I32(), (SignalControl)r.U8()),
+        CommandKind.Knuckle => new KnuckleCommand(r.I32(), r.I32()),
+        CommandKind.Wreck => new WreckCommand(r.I32(), r.I32(), (WreckAction)Math.Min(r.U8(), (byte)WreckAction.Repair), r.I32(), r.Bool(), r.F64()),
         _ => null,
     };
 
@@ -266,7 +283,7 @@ public static class Protocol
             w.F64(train.Path.Rear).F64(train.Path.Front).F64(train.Odometer);
             var c = train.Controls;
             w.U8((byte)(c.Reverser + 1)).U8((byte)c.Notch).U8(Share(c.Dynamic)).U8(Share(c.Automatic)).U8(Share(c.Independent)).U8((byte)c.Front)
-                .U8((byte)c.Rear).U8((byte)((c.Emergency ? 1 : 0) | (c.Sand ? 2 : 0) | (c.Ditch ? 4 : 0) | (c.Bail ? 8 : 0) | (c.Horn ? 16 : 0) | (c.Bell ? 32 : 0)));
+                .U8((byte)c.Rear).U8((byte)((c.Emergency ? 1 : 0) | (c.Sand ? 2 : 0) | (c.Ditch ? 4 : 0) | (c.Bail ? 8 : 0) | (c.Horn ? 16 : 0) | (c.Bell ? 32 : 0) | (c.LeadSand ? 64 : 0)));
             w.I16((short)train.LeadUnit).U16((ushort)train.Cars.Count).F32((float)train.Speed);
             for (var i = 1; i < train.Cars.Count; i++)
                 w.I16(Relative(train.Velocity[i] - train.Speed));
@@ -285,16 +302,19 @@ public static class Protocol
                     w.U8((byte)Math.Round(Math.Clamp(car.Load, -1.0, 1.0) * 127.0 + 128.0)).U8(Share(car.DynamicLoad))
                         .U8((byte)((s.Battery ? 1 : 0) | (s.Control ? 2 : 0) | (s.FuelPump ? 4 : 0) | (s.Lights ? 8 : 0) | (s.OnLine ? 16 : 0) | (s.Sanding ? 32 : 0)
                             | (s.Slipping ? 64 : 0) | (a.Compressing ? 128 : 0)))
-                        .U8((byte)s.State).U8(Quarters(s.StateLeft)).U8(Quarters(s.Booted)).U8(Share(s.Revs)).U8(Share(s.Charge)).F32((float)s.Sand)
+                        .U8((byte)s.State).U8(Quarters(s.StateLeft)).U16(Seconds(s.Booted / LocoSystems.BootScale)).U8(Share(s.Revs)).U8(Share(s.Charge)).F32((float)s.Sand)
                         .U8(Share(s.SlipControl)).U8(Share(s.WheelSlip)).U8((byte)s.Notice)
                         .F32((float)s.Fuel).U8(Warm(s.Water)).U8(Warm(s.Oil)).U8((byte)(Math.Clamp(s.FansOn, 0, 127) | (s.Shutters ? 128 : 0))).U8((byte)((byte)s.Faults | (s.Hep ? 128 : 0))).F32((float)s.Rpm)
                         .U8(Psi(a.Pilot)).U8(Psi(a.Bailed)).U8(Pounds(a.MainReservoir)).U8(Psi(a.Equalizing))
                         .U8(Heat(car.MotorTemperature)).Bool(car.MotorCutOut).U8(Quarters(car.DynamicSetup))
-                        .U8(Quarters(car.PowerSetup));
+                        .U8(Quarters(car.PowerSetup)).U8((byte)s.Switches.Length);
+                if (car.Systems is not null)
+                    foreach (var position in car.Systems.Save().Switches)
+                        w.U8(position);
             }
 
             foreach (var car in train.Cars)
-                w.U8((byte)((byte)car.FrontCock | (byte)car.RearCock << 2));
+                w.U8((byte)((byte)car.FrontCock | (byte)car.RearCock << 2 | (car.FrontKnuckleBroken ? 16 : 0) | (car.RearKnuckleBroken ? 32 : 0)));
             for (var k = 0; k < train.Coupled.Length; k++)
                 w.U8((byte)((train.Coupled[k] ? 1 : 0) | (train.Hose[k] ? 2 : 0) | (train.Apart[k] ? 4 : 0)));
 
@@ -314,7 +334,89 @@ public static class Protocol
         w.I32(warnings.Count);
         foreach (var (crossing, warning) in warnings)
             w.I32(crossing).Bool(warning.On).F32((float)warning.Gates);
+
+        // (The control points the dispatcher's set other than to fleet, and those holding traffic on single track.)
+        var signals = simulation.Signals;
+        w.I32(signals.Controls.Count);
+        foreach (var (signal, control) in signals.Controls)
+            w.I32(signal).U8((byte)control);
+        w.I32(signals.Traffic.Count);
+        foreach (var signal in signals.Traffic)
+            w.I32(signal);
+
+        // (The weather, the host's: Weather.)
+        var weather = simulation.Weather.State;
+        w.F32(weather.Temperature).F32(weather.DewPoint).F32(weather.WindSpeed).F32(weather.WindFrom).U8(Share(weather.Gustiness)).U8((byte)weather.Falling)
+            .U8(Share(weather.Rate)).U8(Share(weather.Fog)).F32(weather.FogHeight).U8(CloudIndex(weather.Clouds))
+            .F32(weather.SnowDepth).U8(Share(weather.Wetness)).F32(weather.SinceFalling).U8(Share(weather.Grease)).F64(simulation.Weather.Clock);
+
+        // (The wrecked cars, the host's: Wrecks.)
+        var wrecks = simulation.Wrecks.Shown;
+        w.I32(wrecks.Count);
+        foreach (var wreck in wrecks)
+            w.I32(wreck.Id).I32(wreck.Site).Str(wreck.Car.Def.Id).U8((byte)wreck.Car.LiveryIndex).Str(wreck.Car.RoadNumber).Bool(wreck.Car.Reversed)
+                .F64(wreck.At.X).F64(wreck.At.Y).F64(wreck.At.Z).F32(wreck.Turn.X).F32(wreck.Turn.Y).F32(wreck.Turn.Z).F32(wreck.Turn.W)
+                .U8(Share(wreck.Fire)).U8(Share(wreck.Leak)).U8(Share(wreck.Dust)).U8(Share(wreck.Blast));
+
+        // (The track the wrecks have torn up, the host's: Railway.Damage. Each stretch its segment's id, metres along it, its wreck.)
+        var torn = simulation.Railway.Damage;
+        w.I32(torn.Count);
+        foreach (var (segment, lo, hi, site) in torn.Spans)
+            w.I32(segment).F64(lo).F64(hi).I32(site);
+        WriteTraffic(w, simulation);
     }
+
+    /// The road vehicles (the host's: RoadTraffic), after the wrecks.
+    private static void WriteTraffic(MessageWriter w, Simulation simulation)
+    {
+        var shown = simulation.Traffic.Shown;
+        w.I32(shown.Count);
+        foreach (var v in shown)
+        {
+            w.I32(v.Id).Str(v.Vehicle).F64(v.At.X).F64(v.At.Y).F64(v.At.Z).F32(v.Turn.X).F32(v.Turn.Y).F32(v.Turn.Z).F32(v.Turn.W).Bool(v.Trailer is not null);
+            if (v.Trailer is var ((x, y, z), turn))
+                w.F64(x).F64(y).F64(z).F32(turn.X).F32(turn.Y).F32(turn.Z).F32(turn.W);
+        }
+    }
+
+    private static void ReadTraffic(ref MessageReader r, Simulation simulation, bool newest)
+    {
+        var count = Math.Clamp(r.I32(), 0, 10000);
+        var shown = new List<RoadVehiclePose>(count);
+        for (var k = 0; k < count; k++)
+        {
+            var (id, vehicle, at) = (r.I32(), r.Str(), (r.F64(), r.F64(), r.F64()));
+            var turn = System.Numerics.Quaternion.Normalize(new System.Numerics.Quaternion(r.F32(), r.F32(), r.F32(), r.F32()));
+            ((double, double, double), System.Numerics.Quaternion)? trailer = null;
+            if (r.Bool())
+                trailer = ((r.F64(), r.F64(), r.F64()), System.Numerics.Quaternion.Normalize(new System.Numerics.Quaternion(r.F32(), r.F32(), r.F32(), r.F32())));
+            shown.Add(new RoadVehiclePose(id, vehicle, at, turn, trailer));
+        }
+
+        if (!newest)
+            return;
+        simulation.Traffic.Shown.Clear();
+        simulation.Traffic.Shown.AddRange(shown);
+    }
+
+    /// The cars of the wrecks a joined player's been sent, kept by their wreck's id so each isn't made again every snapshot; and the
+    /// simulation they were made for (another game's, joined since, starts them afresh: its wrecks' ids start again).
+    private static readonly Dictionary<int, TrainCar> WreckedCars = [];
+    private static Simulation? _wreckedFor;
+    private static readonly HashSet<int> WrecksShown = [];
+    private static readonly List<int> WrecksGone = [];
+
+    /// Which of the sky's presets clouds are (CloudPreset.All: the first, if none is).
+    private static byte CloudIndex(string clouds)
+    {
+        for (var k = 0; k < CloudPreset.All.Length; k++)
+            if (CloudPreset.All[k].Id == clouds)
+                return (byte)k;
+        return 0;
+    }
+
+    /// A struck road vehicle told to the players (Message.Struck): the train that hit it, and the vehicle's mass (kg).
+    public static void WriteStruck(MessageWriter w, Train train, double mass) => w.Begin(Message.Struck).I32(train.Id).F64(mass);
 
     /// A car's speed against its train's front car's in two bytes, to a millimetre a second (to 32 m/s apart), and back.
     private static short Relative(double v) => (short)Math.Round(Math.Clamp(v * 1000.0, short.MinValue, short.MaxValue));
@@ -356,6 +458,9 @@ public static class Protocol
 
     private static double Quarters(byte b) => b / 4.0;
 
+    /// A longer time sent in whole seconds (a computer's time booting: longer than Quarters holds; held at about 18 hours).
+    private static ushort Seconds(double seconds) => (ushort)Math.Clamp(Math.Floor(seconds), 0.0, ushort.MaxValue);
+
     /// What a DP remote's doing, as a snapshot carries it, and back.
     private static void WritePower(MessageWriter w, PowerCommand p) =>
         w.U8((byte)(p.Reverser + 1)).U8((byte)p.Notch).U8(Share(p.Dynamic)).Bool(p.Sand).U8(Psi(p.BrakePipe)).Bool(p.Emergency);
@@ -385,7 +490,7 @@ public static class Protocol
     {
         var flags = r.U8();
         var state = (EngineState)r.U8();
-        var (left, booted, revs, charge, sand, cut, slip) = (Quarters(r.U8()), Quarters(r.U8()), Share(r.U8()), Share(r.U8()), (double)r.F32(), Share(r.U8()),
+        var (left, booted, revs, charge, sand, cut, slip) = (Quarters(r.U8()), r.U16() * LocoSystems.BootScale, Share(r.U8()), Share(r.U8()), (double)r.F32(), Share(r.U8()),
             Share(r.U8()));
         var notice = (LocoNotice)r.U8();
         var (fuel, water, oil, fans, faults) = ((double)r.F32(), Warm(r.U8()), Warm(r.U8()), r.U8(), (LocoFault)r.U8());
@@ -393,7 +498,7 @@ public static class Protocol
         return (new LocoState((flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0, (flags & 16) != 0, charge, booted,
             Enum.IsDefined(state) ? state : EngineState.Stopped, left, revs, double.IsFinite(sand) ? Math.Max(sand, 0.0) : 0.0, (flags & 32) != 0, (flags & 64) != 0,
             Math.Max(cut, 0.2), slip, Enum.IsDefined(notice) ? notice : LocoNotice.None, double.IsFinite(fuel) ? Math.Max(fuel, 0.0) : 0.0, water, oil, fans & 127,
-            (fans & 128) != 0, faults & (LocoFault.Turbo | LocoFault.Alternator | LocoFault.DynamicBrake | LocoFault.Fan), ((byte)faults & 128) != 0, double.IsFinite(rpm) ? Math.Clamp(rpm, 0.0, 3000.0) : 0.0), (flags & 128) != 0);
+            (fans & 128) != 0, faults & (LocoFault.Turbo | LocoFault.Alternator | LocoFault.DynamicBrake | LocoFault.Fan), ((byte)faults & 128) != 0, double.IsFinite(rpm) ? Math.Clamp(rpm, 0.0, 3000.0) : 0.0, []), (flags & 128) != 0);
     }
 
     /// A host's snapshot taken into a joined player's copy (this player's, theirs to drive), each train run on by as many steps as the
@@ -449,7 +554,7 @@ public static class Protocol
             };
             var switches = r.U8();
             (controls.Emergency, controls.Sand, controls.Ditch, controls.Bail) = ((switches & 1) != 0, (switches & 2) != 0, (switches & 4) != 0, (switches & 8) != 0);
-            (controls.Horn, controls.Bell) = ((switches & 16) != 0, (switches & 32) != 0);
+            (controls.Horn, controls.Bell, controls.LeadSand) = ((switches & 16) != 0, (switches & 32) != 0, (switches & 64) != 0);
 
             // (Read whether or not there's a train to take it in, so the next train's read from its own place.)
             var (lead, carCount) = ((int)r.I16(), Math.Min((int)r.U16(), Train.MostCars));
@@ -494,6 +599,72 @@ public static class Protocol
             told.Add((r.I32(), r.Bool(), r.F32()));
         if (newest)
             simulation.Crossings.Take(told);
+
+        var signalControls = new List<(int, SignalControl)>();
+        var controlCount = Math.Clamp(r.I32(), 0, 100000);
+        for (var k = 0; k < controlCount; k++)
+            signalControls.Add((r.I32(), (SignalControl)r.U8()));
+        var traffic = new List<int>();
+        var holding = Math.Clamp(r.I32(), 0, 100000);
+        for (var k = 0; k < holding; k++)
+            traffic.Add(r.I32());
+        if (newest)
+            simulation.Signals.Take(signalControls, traffic);
+
+        var weather = new WeatherState(r.F32(), r.F32(), r.F32(), r.F32(), (float)Share(r.U8()), (Precipitation)Math.Min(r.U8(), (byte)Precipitation.FreezingRain), (float)Share(r.U8()),
+            (float)Share(r.U8()), r.F32(), CloudPreset.All[Math.Min((int)r.U8(), CloudPreset.All.Length - 1)].Id, r.F32(), (float)Share(r.U8()), r.F32(), (float)Share(r.U8()));
+        var weatherClock = r.F64();
+        if (newest)
+            simulation.Weather.Take(weather, weatherClock);
+
+        if (!ReferenceEquals(_wreckedFor, simulation))
+        {
+            WreckedCars.Clear();
+            _wreckedFor = simulation;
+        }
+
+        var wreckCount = Math.Clamp(r.I32(), 0, 10000);
+        var shown = new List<WreckPose>(wreckCount);
+        for (var k = 0; k < wreckCount; k++)
+        {
+            var (id, site, vehicle, livery, number, reversed) = (r.I32(), r.I32(), r.Str(), r.U8(), r.Str(), r.Bool());
+            var at = (r.F64(), r.F64(), r.F64());
+            var turn = new System.Numerics.Quaternion(r.F32(), r.F32(), r.F32(), r.F32());
+            var (fire, leak, dust, blast) = (r.U8() / 255f, r.U8() / 255f, r.U8() / 255f, r.U8() / 255f);
+            if (!WreckedCars.TryGetValue(id, out var car) || car.Def.Id != vehicle || car.LiveryIndex != livery || car.RoadNumber != number)
+            {
+                if (new CarSpec(vehicle, livery, reversed, 0.0, number, TrainCar.NoDestination).Make() is not { } made)
+                    continue;
+                WreckedCars[id] = car = made;
+            }
+
+            shown.Add(new WreckPose(id, site, car, at, System.Numerics.Quaternion.Normalize(turn), fire, leak, dust, blast));
+        }
+
+        if (newest)
+        {
+            simulation.Wrecks.Shown.Clear();
+            simulation.Wrecks.Shown.AddRange(shown);
+            WrecksShown.Clear();
+            foreach (var pose in shown)
+                WrecksShown.Add(pose.Id);
+            WrecksGone.Clear();
+            foreach (var id in WreckedCars.Keys)
+                if (!WrecksShown.Contains(id))
+                    WrecksGone.Add(id);
+            foreach (var gone in WrecksGone)
+                WreckedCars.Remove(gone);
+        }
+
+        var tornCount = Math.Clamp(r.I32(), 0, 100000);
+        var torn = new List<(int Segment, double Lo, double Hi, int Site)>(tornCount);
+        for (var k = 0; k < tornCount; k++)
+            torn.Add((r.I32(), r.F64(), r.F64(), r.I32()));
+        if (newest)
+            simulation.Railway.Damage.Take(torn);
+
+        ReadTraffic(ref r, simulation, newest);
+
         return corrections;
     }
 
@@ -503,7 +674,7 @@ public static class Protocol
         var (handbrakes, lading) = (new bool[carCount], new double[carCount]);
         var cars = new (double, double, AirState, double)[carCount];
         var wheels = new double[carCount];
-        var motors = Enumerable.Repeat((Train.Ambient, false, 0.0, Train.DynamicSetupSeconds), carCount).ToArray();
+        var motors = Enumerable.Repeat((Train.Ambient, false, 0.0, MotorsDef.Usual.DynamicSetup), carCount).ToArray();
         var locos = new LocoState?[carCount];
         for (var c = 0; c < carCount; c++)
         {
@@ -522,16 +693,22 @@ public static class Protocol
                 locos[c] = loco;
                 air = air with { Pilot = Psi(r.U8()), Bailed = Psi(r.U8()), MainReservoir = Pounds(r.U8()), Equalizing = Psi(r.U8()), Compressing = compressing };
                 motors[c] = (Heat(r.U8()), r.Bool(), Quarters(r.U8()), Quarters(r.U8()));
+                var switches = new byte[r.U8()];
+                for (var k = 0; k < switches.Length; k++)
+                    switches[k] = r.U8();
+                locos[c] = loco with { Switches = switches };
             }
 
             cars[c] = (load, dynamic, air, taken);
         }
 
         var cocks = new (AngleCock, AngleCock)[carCount];
+        var knuckles = new byte[carCount];
         for (var c = 0; c < carCount; c++)
         {
             var b = r.U8();
             cocks[c] = (Cock(b & 3), Cock((b >> 2) & 3));
+            knuckles[c] = (byte)((b >> 4) & 3);
         }
 
         var couplings = new byte[Math.Max(carCount - 1, 0)];
@@ -539,7 +716,7 @@ public static class Protocol
             couplings[k] = r.U8();
         var dp = ReadDp(ref r);
         var (cutOff, eot) = (r.Bool(), Quarters(r.U8()));
-        return new TrainDetail(handbrakes, lading, cars, locos, dp, cutOff, eot, wheels, motors, cocks, couplings);
+        return new TrainDetail(handbrakes, lading, cars, locos, dp, cutOff, eot, wheels, motors, cocks, couplings, knuckles);
     }
 
     private static AngleCock Cock(int b) => Enum.IsDefined((AngleCock)b) ? (AngleCock)b : AngleCock.Closed;

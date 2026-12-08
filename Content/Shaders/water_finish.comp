@@ -1,0 +1,27 @@
+#version 450
+#include "water_waves.glsl"
+
+// From the FFTs' results, each place's shading data (KSA's PostProcessFFT.comp): its slopes (corrected for the sideways
+// displacement) and their squares, so their mips carry the mean and second moments at any distance (the Atlas talk, GDC 2019); their
+// covariance; and the Jacobian's partial sum and its square for whitecaps (Dupuy and Bruneton, 2012).
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+void main()
+{
+    ivec2 coords = ivec2(gl_GlobalInvocationID.xy);
+    int cascade = int(gl_GlobalInvocationID.z);
+    if (coords.x >= wp.size || coords.y >= wp.size)
+        return;
+    vec4 d = imageLoad(derivatives[cascade], coords);
+    vec4 displacement = imageLoad(displacements[cascade], coords);
+    vec2 heightDerivatives = d.xy;
+    vec2 displacementDerivatives = d.zw;
+    float cross_ = displacement.a;
+
+    vec2 slope = heightDerivatives / (vec2(1.0) + abs(displacementDerivatives));
+    imageStore(slopes[cascade], coords, vec4(slope, slope * slope));
+
+    float jacobian = 0.25 + displacementDerivatives.x + displacementDerivatives.y + displacementDerivatives.x * displacementDerivatives.y - cross_ * cross_;
+    imageStore(shading[cascade], coords, vec4(slope.x * slope.y, jacobian, jacobian * jacobian, 0.0));
+}

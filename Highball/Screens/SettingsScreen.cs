@@ -6,11 +6,11 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// Settings: its tabs stacked down the left (General, Display, Graphics, Audio, Keybinds), the open one's rows in a panel beside them under
+/// Settings: its tabs stacked down the left (General, Display, Graphics, Weather, Audio, Keybinds), the open one's rows in a panel beside them under
 /// their headings (Tab and Shift+Tab, or a click, change tab). Changes are made to a draft: Apply puts them all into effect at once (the
 /// ground's textures got ready in the background and swapped in, the window put as Display has it) and saves them; Revert takes the draft
 /// back to what's in effect; leaving drops what wasn't applied.
-public sealed class SettingsScreen : MenuScreen
+public sealed partial class SettingsScreen : MenuScreen
 {
     /// The settings as they're being changed, not yet in effect.
     private readonly Settings _draft = Settings.Current.Clone();
@@ -24,8 +24,8 @@ public sealed class SettingsScreen : MenuScreen
     public SettingsScreen()
     {
         var s = _draft;
-        var (general, display, graphics, audio) = (new Menu(), new Menu(), new Menu(), new Menu());
-        _tabs = [("General", general), ("Display", display), ("Graphics", graphics), ("Audio", audio), ("Keybinds", new Menu())];
+        var (general, display, graphics, audio, weather) = (new Menu(), new Menu(), new Menu(), new Menu(), new Menu());
+        _tabs = [("General", general), ("Display", display), ("Graphics", graphics), ("Weather", weather), ("Audio", audio), ("Keybinds", new Menu())];
 
         general.Add(new MenuItem
         {
@@ -68,6 +68,7 @@ public sealed class SettingsScreen : MenuScreen
             Value = () => s.Alerter.ToString().ToUpperInvariant(),
             OnChange = d => s.Alerter = (AlerterMode)(((int)s.Alerter + d + 3) % 3),
         });
+        RideRows(general, s);
 
         // (The window: windowed, over the whole monitor it's on, or taking a monitor over at a resolution and refresh rate of its own
         // (Display); the monitor, resolution and refresh rate only for fullscreen.)
@@ -164,55 +165,22 @@ public sealed class SettingsScreen : MenuScreen
             Value = () => World.GroundTextures.SizeName(Sizes[Index(s.VehicleTextures)]),
             OnChange = d => s.VehicleTextures = Sizes[Math.Clamp(Index(s.VehicleTextures) + d, 0, Sizes.Length - 1)],
         });
-        graphics.Add(new MenuItem
-        {
-            Label = "Tree density",
-            Value = () => DensityLevels[Math.Clamp(s.TreeDensity, 0, DensityLevels.Length - 1)],
-            OnChange = d => s.TreeDensity = Math.Clamp(s.TreeDensity + d, 0, DensityLevels.Length - 1),
-        });
-        graphics.Add(new MenuItem
-        {
-            Label = "Tree distance",
-            Value = () => $"{DistanceLevels[Math.Clamp(s.TreeDistance, 0, DistanceLevels.Length - 1)]} · {Distance(s, MathF.Min(World.Vegetation.TreeDistanceOf(s.TreeDistance), s.ViewDistance))}",
-            OnChange = d => s.TreeDistance = Math.Clamp(s.TreeDistance + d, 0, DistanceLevels.Length - 1),
-        });
-        graphics.Add(new MenuItem
-        {
-            Label = "Grass density",
-            Value = () => DensityLevels[Math.Clamp(s.GrassDensity, 0, DensityLevels.Length - 1)],
-            OnChange = d => s.GrassDensity = Math.Clamp(s.GrassDensity + d, 0, DensityLevels.Length - 1),
-        });
+        graphics.Add(Level("Tree density", DensityLevels, () => s.TreeDensity, v => s.TreeDensity = v));
+        graphics.Add(Level("Tree distance", DistanceLevels, () => s.TreeDistance, v => s.TreeDistance = v,
+            name => $"{name} · {Distance(s, MathF.Min(World.Vegetation.TreeDistanceOf(s.TreeDistance), s.ViewDistance))}"));
+        graphics.Add(Level("Grass density", DensityLevels, () => s.GrassDensity, v => s.GrassDensity = v));
         graphics.Add(new MenuItem { Label = "Effects", Heading = true });
-        graphics.Add(new MenuItem
-        {
-            Label = "Cloud quality",
-            Value = () => CloudLevels[Math.Clamp(s.CloudQuality, 0, CloudLevels.Length - 1)],
-            OnChange = d => s.CloudQuality = Math.Clamp(s.CloudQuality + d, 0, CloudLevels.Length - 1),
-        });
-        graphics.Add(new MenuItem
-        {
-            Label = "Ambient occlusion",
-            Value = () => OcclusionLevels[Math.Clamp(s.AmbientOcclusion, 0, OcclusionLevels.Length - 1)],
-            OnChange = d => s.AmbientOcclusion = Math.Clamp(s.AmbientOcclusion + d, 0, OcclusionLevels.Length - 1),
-        });
-        graphics.Add(new MenuItem
-        {
-            Label = "Volumetric heat blur",
-            Value = () => CloudLevels[Math.Clamp(s.HeatBlurQuality, 0, CloudLevels.Length - 1)],
-            OnChange = d => s.HeatBlurQuality = Math.Clamp(s.HeatBlurQuality + d, 0, CloudLevels.Length - 1),
-        });
-        graphics.Add(new MenuItem
-        {
-            Label = "Volumetric exhaust smoke",
-            Value = () => CloudLevels[Math.Clamp(s.SmokeQuality, 0, CloudLevels.Length - 1)],
-            OnChange = d => s.SmokeQuality = Math.Clamp(s.SmokeQuality + d, 0, CloudLevels.Length - 1),
-        });
+        graphics.Add(Level("Cloud quality", CloudLevels, () => s.CloudQuality, v => s.CloudQuality = v));
+        graphics.Add(Level("Ambient occlusion", OcclusionLevels, () => s.AmbientOcclusion, v => s.AmbientOcclusion = v));
+        graphics.Add(Level("Volumetric heat blur", CloudLevels, () => s.HeatBlurQuality, v => s.HeatBlurQuality = v));
+        graphics.Add(Level("Volumetric exhaust smoke", CloudLevels, () => s.SmokeQuality, v => s.SmokeQuality = v));
         graphics.Add(new MenuItem
         {
             Label = "Solar textures",
             Value = () => World.GroundTextures.SizeName(SolarSizes[SolarIndex(s.SolarTextures)]),
             OnChange = d => s.SolarTextures = SolarSizes[Math.Clamp(SolarIndex(s.SolarTextures) + d, 0, SolarSizes.Length - 1)],
         });
+        WeatherEffectRows(graphics, s);
         // (Anti-aliasing: multisampled, each pixel's edges sampled 2, 4 or 8 times (the most the GPU can under it: RenderTarget.Samples),
         // or over frames, by ours, FSR or DLSS (those this GPU runs: World.AntiAliasing).)
         graphics.Add(new MenuItem { Label = "Anti-aliasing", Heading = true });
@@ -289,6 +257,7 @@ public sealed class SettingsScreen : MenuScreen
             },
         });
 
+        WeatherRows(weather, s);
         audio.Add(Volume("Master", () => s.MasterVolume, v => s.MasterVolume = v));
         audio.Add(Volume("Music", () => s.MusicVolume, v => s.MusicVolume = v));
         audio.Add(Volume("Effects", () => s.EffectsVolume, v => s.EffectsVolume = v));
@@ -304,6 +273,19 @@ public sealed class SettingsScreen : MenuScreen
         Value = () => $"{get() * 100f:0}%",
         Meter = get,
         OnChange = d => set(MathF.Round(Math.Clamp(get() + d * 0.05f, 0f, 1f) * 20f) / 20f),
+    };
+
+    /// A pick of one of a list of levels, held as its place in the list: left and right step through them, stopping at either end;
+    /// shown as the level's name (or as shown makes of it).
+    private static MenuItem Level(string label, string[] levels, Func<int> get, Action<int> set, Func<string, string>? shown = null) => new()
+    {
+        Label = label,
+        Value = () =>
+        {
+            var name = levels[Math.Clamp(get(), 0, levels.Length - 1)];
+            return shown is null ? name : shown(name);
+        },
+        OnChange = d => set(Math.Clamp(get() + d, 0, levels.Length - 1)),
     };
 
     /// The interface scale's range.

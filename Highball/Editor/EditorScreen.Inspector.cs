@@ -274,6 +274,8 @@ public sealed partial class EditorScreen
         var osmLimit = tags is null ? null : MphOf(tags.MaxSpeed) ?? Lowest(MphOf(tags.Forward), MphOf(tags.Backward));
         SpeedLimitRows(run, osmLimit, width);
         TrackNameRows(run, tags?.Name ?? tags?.TrackRef, width);
+        RuleSetRows(run, RuleSets.ForOperator(tags?.Operator), width);
+        RideRows(run, width);
         if (osm is { } found)
         {
             Heading("OpenStreetMap");
@@ -349,6 +351,64 @@ public sealed partial class EditorScreen
             SetTrackName(run, typed.Length == 0 ? null : typed);
         if (osm is { } named && ImGui.Button($"Use OpenStreetMap's ({named})##osmname", new float2(width, 0f)))
             SetTrackName(run, named);
+    }
+
+    /// The signal rules a run's under, as a list to choose from (what's chosen set on all of it as one change); what they are (the
+    /// railroad's, its rule numbers and book, speed or route signalling); where OpenStreetMap's operator signals by others, a button
+    /// setting those; and a button setting them on all the track it's joined to, out to track already under other rules (the
+    /// subdivision: as far as it's read in).
+    private void RuleSetRows(List<TrackSegment> run, RuleSet? osm, float width)
+    {
+        var id = run[0].RuleSet;
+        var mixed = !run.All(s => s.RuleSet == id);
+        var rules = RuleSets.Of(id) ?? RuleSets.Default;
+        Heading("Signal rules");
+        ImGui.SetNextItemWidth(width);
+        if (ImGui.BeginCombo("##rulesets", mixed ? "" : id is null ? $"{rules.Name} (default)" : rules.Name))
+        {
+            foreach (var set in RuleSets.List)
+            {
+                var chosen = !mixed && set.Id == id;
+                if (ImGui.Selectable($"{set.Name}##rules{set.Id}", chosen) && !chosen)
+                    SetRuleSet(run, set.Id);
+                if (chosen)
+                    ImGui.SetItemDefaultFocus();
+            }
+
+            ImGui.EndCombo();
+        }
+
+        if (!mixed)
+            Rows("##rules", [("Railroad", rules.Railroad), ("Rules", rules.Rules), ("Signalling", rules.Route ? "Route" : "Speed"), ("Book", rules.Book)], width);
+        if (osm is { } byOperator && byOperator.Id != id && ImGui.Button($"Use OpenStreetMap's ({byOperator.Name})##osmrules", new float2(width, 0f)))
+            SetRuleSet(run, byOperator.Id);
+        if (!mixed && ImGui.Button("Apply to the whole subdivision##subdivision", new float2(width, 0f)))
+            SetRuleSet(Subdivision(run), rules.Id);
+    }
+
+    /// The track joined to a run's, out through every node (junctions too) to track under other rules set than its (as far as it's read in).
+    private static List<TrackSegment> Subdivision(List<TrackSegment> run)
+    {
+        var id = run[0].RuleSet;
+        var found = new List<TrackSegment>(run);
+        var seen = new HashSet<TrackSegment>(run);
+        for (var k = 0; k < found.Count; k++)
+            foreach (var node in (ReadOnlySpan<TrackNode>)[found[k].From, found[k].To])
+                foreach (var next in node.Segments)
+                    if ((next.RuleSet is null || next.RuleSet == id) && seen.Add(next))
+                        found.Add(next);
+        return found;
+    }
+
+    /// Signal rules set on all of some track, as one change.
+    private void SetRuleSet(List<TrackSegment> run, string ruleSet)
+    {
+        if (run.All(s => s.RuleSet == ruleSet))
+            return;
+        BeginChange();
+        foreach (var segment in run)
+            _world.Track.SetRuleSet(segment, ruleSet);
+        EndChange();
     }
 
     /// A run's name set (or taken off) on all of it, as one change.
@@ -432,6 +492,15 @@ public sealed partial class EditorScreen
                 return (names[k], Units.Length(route.Sum(r => r.Length)) + (curves.Count > 0 ? $", {CurveLabel(curves.Min(r => r.Radius))}" : ", straight"));
             })], width);
             DrawJunctionControls(junction, width);
+        }
+
+        // (Signals round it and every junction beside it, of the head type the Signalling tool has chosen.)
+        Heading("Signalling");
+        if (ImGui.Button("Make control point##controlpoint"u8, new float2(width, 0f)))
+        {
+            BeginChange();
+            _world.Track.MakeControlPoint(junction, _signalType);
+            EndChange();
         }
 
         var points = junction.Points.Length > 0 && _world.Track.Nodes.TryGetValue(junction.Points[0], out var p) ? p : null;

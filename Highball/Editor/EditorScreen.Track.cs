@@ -197,6 +197,8 @@ public sealed partial class EditorScreen
                 {
                     Section("Curve");
                     ImGui.TextColored(TextDim.Float4, CurveLabel(curve.Radius));
+                    if (CantLabel(curve.Radius) is { } cant)
+                        ImGui.TextColored(TextDim.Float4, cant);
                 }
                 break;
 
@@ -404,17 +406,27 @@ public sealed partial class EditorScreen
             {
                 var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
                 var to = _layingTo[^1] is { } t && IsFreeEnd(t) ? t : null;
-                LayChain(source, [.. _laying], from, to, _trackType);
+                var (parts, inner) = Spiralled([.. _laying]);
+                LayChain(source, parts, from, to, _trackType, inner);
             }
             else
+            {
+                // (Spirals put in on the line drawn, then each track laid beside it.)
+                var (line, inner) = Spiralled([.. _laying]);
                 foreach (var off in TrackOffsets())
-                    if (Beside(_laying, off) is { Count: > 0 } track)
-                        LayChain(source, track, FreeEndAt(track[0].From), FreeEndAt(track[^1].To), _trackType);
+                    if (Beside(line, off) is { Count: > 0 } track)
+                        LayChain(source, track, FreeEndAt(track[0].From), FreeEndAt(track[^1].To), _trackType, inner);
+            }
             EndChange();
         }
 
         ClearLine();
     }
+
+    /// A line's parts with spirals put in where its curves call for them at the speed the kind of track being laid is run at
+    /// (TrackCant.SpiralLength), and which joints between them are inner.
+    private (List<Part> Parts, bool[] Inner) Spiralled(List<Part> parts, bool[]? inner = null) =>
+        WithSpirals(parts, curve => TrackCant.SpiralLength(_trackType, curve.Radius), inner);
 
     /// How far to the left of the line drawn (minus: the right) each track's laid.
     private IEnumerable<double> TrackOffsets()
@@ -480,7 +492,8 @@ public sealed partial class EditorScreen
             // (The line and the join laid as one, from where the line started to the end picked; then back to what was being laid.)
             var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
             BeginChange();
-            LayChain(source, [.. _laying, .. join], from, _joinEnds[0], _trackType, [.. _laying.Select(_ => false), true, false]);
+            var (parts, inner) = Spiralled([.. _laying, .. join], [.. _laying.Select(_ => false), true, false]);
+            LayChain(source, parts, from, _joinEnds[0], _trackType, inner);
             EndChange();
             ClearLine();
             _joinEnds.Clear();
@@ -614,10 +627,16 @@ public sealed partial class EditorScreen
         DrawBeside(draw, source, [next], origin, size);
         if (next.Curve && Project(Ground(source, next.To), origin, size) is { } label)
         {
-            var text = CurveLabel(next.Radius);
             var at = label + new float2(S(16f), -S(22f));
-            Canvas.Text(draw, Mono, S(12f), at + new float2(1f, 1f), Rgba.Hex(0x000000, 0.6f), text);
-            Canvas.Text(draw, Mono, S(12f), at, Rgba.White, text);
+            // (Its degrees and radius; under them its cant and the speed it balances at, where it's canted.)
+            foreach (var text in (ReadOnlySpan<string?>)[CurveLabel(next.Radius), CantLabel(next.Radius)])
+            {
+                if (text is null)
+                    continue;
+                Canvas.Text(draw, Mono, S(12f), at + new float2(1f, 1f), Rgba.Hex(0x000000, 0.6f), text);
+                Canvas.Text(draw, Mono, S(12f), at, Rgba.White, text);
+                at += new float2(0f, S(16f));
+            }
         }
     }
 

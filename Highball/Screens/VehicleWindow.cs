@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.Sim;
 using RailWerkz.Core.Settings;
@@ -245,18 +245,18 @@ public sealed class VehicleWindow
         Reading("LOAD", string.Create(inv, $"{Math.Abs(vehicle.Load) * 100.0:0}%"), Inner);
         var def = vehicle.Def;
         if (def.DynamicEffort > 0.0)
-            Reading("DYNAMIC", vehicle.DynamicSetup > 0.0 && vehicle.DynamicSetup < Train.DynamicSetupSeconds ? "SETTING UP"
-                : vehicle.PowerSetup > 0.0 && vehicle.PowerSetup < Train.DynamicSetupSeconds ? "SWITCHING TO POWER"
+            Reading("DYNAMIC", vehicle.DynamicSetup > 0.0 && vehicle.DynamicSetup < vehicle.Def.Motors.DynamicSetup ? "SETTING UP"
+                : vehicle.PowerSetup > 0.0 && vehicle.PowerSetup < vehicle.Def.Motors.DynamicSetup ? "SWITCHING TO POWER"
                 : string.Create(inv, $"{vehicle.DynamicLoad * 100.0:0}%"), Inner);
         Reading(def.Ac ? "EFFORT" : "AMPS", def.Ac ? Units.Imperial ? string.Create(inv, $"{vehicle.Effort / 4448.2216:0} KLBS") : string.Create(inv, $"{vehicle.Effort / 1000.0:0} KN")
             : string.Create(inv, $"{vehicle.Effort / Math.Max(def.ContinuousEffort, 1.0) * def.ContinuousAmps:0} A"), Inner, vehicle.Effort > def.ContinuousEffort ? Stop : null);
-        var hot = vehicle.MotorCutOut || vehicle.MotorTemperature >= Train.MotorLimit - 10.0;
+        var hot = vehicle.MotorCutOut || vehicle.MotorTemperature >= vehicle.Def.Motors.MotorLimit - 10.0;
         Reading("MOTORS", Units.Temperature(vehicle.MotorTemperature).ToUpperInvariant() + (vehicle.MotorCutOut ? "  ONE CUT OUT" : hot && def.MotorProtection ? "  POWER CUT BACK" : ""),
             Inner, hot ? Stop : null);
         Reading("FUEL", Units.Imperial ? string.Create(inv, $"{s.Fuel * 264.172:#,0} GAL  {s.FuelShare * 100.0:0}%")
             : string.Create(inv, $"{s.Fuel * 1000.0:#,0} L  {s.FuelShare * 100.0:0}%"), Inner, s.FuelShare < 0.1 ? Stop : null);
         Reading("WATER", Units.Temperature(s.Water).ToUpperInvariant() + string.Create(inv, $"  FANS {s.FansOn} OF {def.Engine.Fans}")
-            + (s.Shutters ? "" : "  SHUTTERS SHUT"), Inner, s.Water >= LocoSystems.HotAlarm ? Stop : null);
+            + (s.Shutters ? "" : "  SHUTTERS SHUT"), Inner, s.Water >= s.HotAlarm ? Stop : null);
         Reading("OIL", Units.Temperature(s.Oil).ToUpperInvariant() + string.Create(inv, $"  {s.OilPressure:0} PSI"), Inner);
         if (FaultsOf(s.Faults) is { } faults)
             Reading("FAULT", faults, Inner, Stop);

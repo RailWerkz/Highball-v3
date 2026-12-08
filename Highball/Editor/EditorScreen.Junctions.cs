@@ -260,7 +260,7 @@ public sealed partial class EditorScreen
                 var nearest = double.MaxValue;
                 foreach (var other in _visibleSegments)
                 {
-                    if (other == first || other.Part.Curve || _world.Track.IsLeg(other) || other.Part.ShareOf(foot) is <= 0.0 or >= 1.0)
+                    if (other == first || !other.Part.IsStraight || _world.Track.IsLeg(other) || other.Part.ShareOf(foot) is <= 0.0 or >= 1.0)
                         continue;
                     var across = other.Part.At(other.Part.ShareOf(foot));
                     var (vx, vz) = (across.X - foot.X, across.Z - foot.Z);
@@ -305,7 +305,7 @@ public sealed partial class EditorScreen
         var nearest = reach;
         foreach (var segment in _visibleSegments)
         {
-            if (segment == but || segment.Part.Curve || _world.Track.IsLeg(segment) || segment.Part.ShareOf(p) is <= 0.0 or >= 1.0)
+            if (segment == but || !segment.Part.IsStraight || _world.Track.IsLeg(segment) || segment.Part.ShareOf(p) is <= 0.0 or >= 1.0)
                 continue;
             var off = OffLine(segment.Part, p);
             if (off < nearest)

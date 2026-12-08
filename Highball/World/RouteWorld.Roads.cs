@@ -331,6 +331,7 @@ public sealed partial class RouteWorld
 
         _roadWatch.Clear();
         renderer.Roads.Set(Roads.TileSegments, Roads.TileAreas, CrossingEndAt(source), StopSignedAt, only);
+        renderer.SnowRoads = Roads;
     }
 
     /// The stop signs' version the roads were last drawn for.

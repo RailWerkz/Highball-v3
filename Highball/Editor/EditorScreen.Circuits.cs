@@ -296,6 +296,19 @@ public sealed partial class EditorScreen
                 }
             }
         }
+        // (Automatic signals between the control points either side, spaced for a train to stop in what they give it.)
+        if (_selectedCircuit is { } on && _world.Terrain is { } terrain)
+        {
+            Heading("Signals");
+            ImGui.Dummy(new float2(0f, S(2f)));
+            if (ImGui.Button("Signal this stretch##signalstretch"u8, new float2(width, 0f)))
+            {
+                BeginChange();
+                _world.Track.SignalStretch(on, _signalType, HeightAt(terrain.Source));
+                EndChange();
+            }
+        }
+
         var middle = _selectedCircuit!;
         Location(middle.Part.At(0.5), (middle.From.Y + middle.To.Y) * 0.5, width);
     }

@@ -54,11 +54,19 @@ public sealed class PipelineDesc
 public static unsafe class Pipelines
 {
     /// A layout with push constants only (visible to both stages) and any descriptor set layouts.
-    public static VkPipelineLayout Layout(int pushBytes, params VkDescriptorSetLayout[] sets)
+    public static VkPipelineLayout Layout(int pushBytes, params VkDescriptorSetLayout[] sets) =>
+        Layout(VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit, pushBytes, sets);
+
+    /// A compute pipeline's layout: its push constants given to the compute stage (a layout's push constants reach only the stages it
+    /// names).
+    public static VkPipelineLayout ComputeLayout(int pushBytes, params VkDescriptorSetLayout[] sets) =>
+        Layout(VkShaderStageFlags.ComputeBit, pushBytes, sets);
+
+    private static VkPipelineLayout Layout(VkShaderStageFlags stages, int pushBytes, VkDescriptorSetLayout[] sets)
     {
         var range = new VkPushConstantRange
         {
-            StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+            StageFlags = stages,
             Offset = (ByteSize32)0,
             Size = (ByteSize32)pushBytes,
         };

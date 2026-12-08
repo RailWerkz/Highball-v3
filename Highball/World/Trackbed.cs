@@ -1,4 +1,4 @@
-namespace Highball.World;
+﻿namespace Highball.World;
 
 /// Where the ground's shaped to carry the track, a sample a metre: how far it is from the nearest track's centreline (Distance), and the
 /// height of the track's formation there (Level: the height of the segment's nodes, evenly between them), if it's within Trackbed.Reach
@@ -45,9 +45,29 @@ public static class Trackbed
     /// along); where it's a turnout's reverse route, the straight route it keeps to the height of (Follows: a crossover's track two,
     /// one from each end); through a diamond, the level it keeps to (Levels); and the stretches a bridge carries it over (Bridged: shares
     /// of the way along), where the ground's left as it is.
+    /// Its cant (TrackCant.Along), where it has any: inches at shares of the way along (plus: its right rail raised, as its part runs),
+    /// evenly between (a spiral's ramps with its curvature, which is even along it; a curve's the same all along; a straight's runs off
+    /// a curve's beyond it).
     public readonly record struct Piece(TrackPart Part, SegmentProfile Profile, Clip[]? Clips = null, (double From, double To)[]? Ballast = null,
-        TurnoutFollow[]? Follows = null, Level[]? Levels = null, (double From, double To)[]? Bridged = null)
+        TurnoutFollow[]? Follows = null, Level[]? Levels = null, (double From, double To)[]? Bridged = null, (double T, double Inches)[]? Cant = null)
     {
+        /// How far it's rolled a share t of the way along (radians; plus: its right side up): its cant over the rails' centres.
+        public double RollAt(double t) => Cant is { } cant
+            ? Math.Asin(Math.Clamp(InchesAt(cant, Math.Clamp(t, 0.0, 1.0)) * TrackCant.MetresPerInch / TrackCant.RailCentres, -1.0, 1.0))
+            : 0.0;
+
+        private static double InchesAt((double T, double Inches)[] cant, double t)
+        {
+            for (var k = 1; k < cant.Length; k++)
+                if (t <= cant[k].T || k == cant.Length - 1)
+                {
+                    var (a, b) = (cant[k - 1], cant[k]);
+                    return b.T > a.T ? a.Inches + (b.Inches - a.Inches) * Math.Clamp((t - a.T) / (b.T - a.T), 0.0, 1.0) : b.Inches;
+                }
+
+            return cant[0].Inches;
+        }
+
         /// The formation's height a share t of the way along its part: its own grade's; or, where it's a turnout's reverse route, the
         /// straight route's beside it through the turnout (both lie in one plane there), and through a diamond, the diamond's level,
         /// each eased back to its own after (the difference each makes added).
@@ -248,8 +268,9 @@ public static class Trackbed
             (minX, minZ, maxX, maxZ) = (Math.Min(minX, x), Math.Min(minZ, z), Math.Max(maxX, x), Math.Max(maxZ, z));
         }
 
-        // (A curve bulges past its points by no more than its sagitta between them.)
-        var bulge = part.Curve ? part.Radius * (1.0 - Math.Cos(Math.Abs(part.Sweep) / steps * 0.5)) : 0.0;
+        // (A curve bulges past its points by no more than its sagitta between them; a spiral by no more than its tightest end's.)
+        var bulge = part.Curve ? part.Radius * (1.0 - Math.Cos(Math.Abs(part.Sweep) / steps * 0.5))
+            : part.Spiral ? Math.Max(Math.Abs(part.K0), Math.Abs(part.K1)) * Math.Pow(part.Length / steps, 2.0) / 8.0 : 0.0;
         return (minX - bulge, minZ - bulge, maxX + bulge, maxZ + bulge);
     }
 }

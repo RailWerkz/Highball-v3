@@ -11,7 +11,8 @@ namespace Highball.Editor;
 /// track followed on either way (at each node straight on: through a turnout along its straight route, over a diamond) as far as
 /// ProfileReach; drawn as its height along it (bold), the ground under the trackbed beneath it (shaded), and the track beside it
 /// (within GradeSolver.Beside: faint), with its turnouts' points, its diamonds and its held nodes marked and the selected place
-/// upright. Heights stretched to fill the graph; a legend under it. Under the pointer: how far along, the track's height and its grade there.
+/// upright. Heights stretched to fill the graph; its cant in a strip under it (0 to 6 in: ramping along each spiral, steady round each
+/// curve); a legend under that. Under the pointer: how far along, the track's height, its grade and its cant there.
 public sealed partial class EditorScreen
 {
     private bool _showProfile;
@@ -20,7 +21,11 @@ public sealed partial class EditorScreen
     private const double ProfileReach = 1500.0, ProfileStep = 2.0, BesideStep = 10.0;
 
     private sealed record ProfileTrace(List<(double Along, double Track, double Ground)> Samples, List<List<(double Along, double Height)>> Beside,
-        List<(double Along, int Kind)> Marks, double Selected);
+        List<(double Along, int Kind)> Marks, double Selected)
+    {
+        /// The cant along it (inches, whichever rail's raised), read where its heights are.
+        public List<(double Along, double Cant)> Cants { get; init; } = [];
+    }
 
     /// The profile as traced (Trace), and what it was traced from: the segment, the track's version and its grading's.
     private ProfileTrace? _profile;
@@ -56,6 +61,12 @@ public sealed partial class EditorScreen
         draw.AddRect(min, max, Stroke);
         if (_profile is { Samples.Count: > 1 } profile)
             DrawProfile(draw, profile, min, max);
+        var strip = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(new float2(width, S(44f)));
+        draw.AddRectFilled(strip, strip + new float2(width, S(44f)), Sunken);
+        draw.AddRect(strip, strip + new float2(width, S(44f)), Stroke);
+        if (_profile is { Samples.Count: > 1 } traced)
+            DrawCant(draw, traced, strip, strip + new float2(width, S(44f)));
         ProfileLegend(width);
         ImGui.End();
     }
@@ -78,6 +89,7 @@ public sealed partial class EditorScreen
 
         Entry("Track", p => draw.AddLine(p - new float2(S(8f), 0f), p + new float2(S(8f), 0f), Accent, S(2.5f)));
         Entry("Track beside", p => draw.AddLine(p - new float2(S(8f), 0f), p + new float2(S(8f), 0f), TextDim.WithAlpha(0.45f), S(1.5f)));
+        Entry("Cant", p => draw.AddRectFilled(p - new float2(S(8f), S(5f)), p + new float2(S(8f), S(5f)), CantColor));
         Entry("Ground", p => draw.AddRectFilled(p - new float2(S(8f), S(5f)), p + new float2(S(8f), S(5f)), Rgba.Hex(0x8A6A3F, 0.35f)));
         Entry("Selected", p => draw.AddLine(p - new float2(0f, S(7f)), p + new float2(0f, S(7f)), Accent.WithAlpha(0.5f), S(1f)));
         Entry("Turnout points", p => DrawMark(draw, p + new float2(0f, S(2f)), MarkPoints));
@@ -116,6 +128,7 @@ public sealed partial class EditorScreen
         path.AddRange(Follow(start, start.To, ProfileReach));
 
         var samples = new List<(double, double, double)>();
+        var cants = new List<(double, double)>();
         var beside = new Dictionary<int, List<(double, double)>>();
         var marks = new List<(double, int)>();
         var on = path.Select(p => p.Segment).ToHashSet();
@@ -137,6 +150,7 @@ public sealed partial class EditorScreen
                 var (wx, wz) = source.FromRoute(at);
                 var s = along + length * k / pieces;
                 samples.Add((s, profile.HeightAt(t), source.GroundAt(wx, wz)));
+                cants.Add((s, Math.Abs(TrackCant.At(segment, t))));
                 if (s < nextBeside)
                     continue;
                 nextBeside = s + BesideStep;
@@ -178,7 +192,7 @@ public sealed partial class EditorScreen
                         marks.Add((from + (forward ? t : 1.0 - t) * crossing.Part.Length, MarkDiamond));
                     }
 
-        return new ProfileTrace(samples, [.. beside.Values.Where(l => l.Count > 1)], marks, selected);
+        return new ProfileTrace(samples, [.. beside.Values.Where(l => l.Count > 1)], marks, selected) { Cants = cants };
     }
 
     /// The track on from a segment through one of its nodes, so far: at each node the segment most nearly straight on, till there's
@@ -288,6 +302,40 @@ public sealed partial class EditorScreen
         var at = new float2(Math.Min(mouse.X + S(8f), x1 - size.X), y0);
         draw.AddRectFilled(at - new float2(S(4f), S(2f)), at + size + new float2(S(4f), S(2f)), Surface);
         draw.AddText(at, Text, text);
+    }
+
+    private static readonly Rgba CantColor = Rgba.Hex(0xE5A445, 0.55f);
+
+    /// The cant strip under the graph: the cant along the track, 0 at its foot and 6 in at its top, lined up with the graph above it;
+    /// under the pointer, the cant there.
+    private static void DrawCant(ImDrawListPtr draw, ProfileTrace profile, float2 min, float2 max)
+    {
+        var cants = profile.Cants;
+        if (cants.Count < 2)
+            return;
+        var (pad, left) = (S(10f), S(64f));
+        var (x0, x1, y0, y1) = (min.X + left, max.X - pad, min.Y + S(4f), max.Y - S(4f));
+        var (a0, a1) = (profile.Samples[0].Along, profile.Samples[^1].Along);
+        float X(double a) => (float)(x0 + (a - a0) / Math.Max(a1 - a0, 1e-6) * (x1 - x0));
+        float Y(double c) => (float)(y1 - Math.Clamp(c / TrackCant.MaxCant, 0.0, 1.0) * (y1 - y0));
+        draw.AddText(new float2(min.X + S(6f), y0), TextFaint, "6 in"u8);
+        draw.AddText(new float2(min.X + S(6f), y1 - ImGui.GetTextLineHeight()), TextFaint, "0"u8);
+        for (var i = 0; i + 1 < cants.Count; i++)
+        {
+            var (p, q) = (cants[i], cants[i + 1]);
+            if (p.Cant <= 0.0 && q.Cant <= 0.0)
+                continue;
+            draw.AddQuadFilled(new float2(X(p.Along), Y(p.Cant)), new float2(X(q.Along), Y(q.Cant)), new float2(X(q.Along), y1), new float2(X(p.Along), y1), CantColor);
+        }
+
+        var mouse = ImGui.GetIO().MousePos;
+        if (mouse.X < x0 || mouse.X > x1 || mouse.Y < min.Y || mouse.Y > max.Y)
+            return;
+        var along = a0 + (mouse.X - x0) / (x1 - x0) * (a1 - a0);
+        var k = Math.Clamp(cants.FindIndex(c => c.Along >= along), 0, cants.Count - 1);
+        var text = string.Create(CultureInfo.InvariantCulture, $"{cants[k].Cant:0.##} in");
+        draw.AddLine(new float2(mouse.X, y0), new float2(mouse.X, y1), TextDim.WithAlpha(0.6f), S(1f));
+        draw.AddText(new float2(Math.Min(mouse.X + S(8f), x1 - ImGui.CalcTextSize(text).X), y0), Text, text);
     }
 
     /// The track's height so far along the profile.

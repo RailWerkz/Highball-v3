@@ -1,0 +1,258 @@
+#version 450
+#include "snow_shape.glsl"
+#include "cover.glsl"
+
+// The snow field round the camera (SnowField): for each texel, how deep the snow lies and where its top is. From the ground and what
+// stands over it, seen from straight above (SunShadows.RenderSnowMaps: depth from above, the ground in one layer and what's built over it
+// in the other): the snow lies as deep as the weather says, in gentle dunes (snow_shape.glsl's snowLyingAt); none under what's built
+// over the ground (a bridge, a canopy), thinning to its edge; none on slopes too steep to hold it, or on water. The wind drifts it
+// behind whatever stands up into it (a cut's wall, an embankment's edge, a building): deepest a few times its height downwind, up to
+// over its height, tailing off thirty times its height away, as snow fences' drifts are measured; a smaller drift on its windward side;
+// crests scoured. Where trains have plowed (the pieces of track they've swept), the plows' cut (snow_shape.glsl's plowedTop).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// Depth from above (SunShadows.TopDownMatrix: 1 at the top of its range, 0 where nothing was drawn): layer 0 the ground, 1 what's built.
+layout(set = 0, binding = 0) uniform sampler2DArray groundMaps;
+layout(set = 0, binding = 1, rgba32f) writeonly uniform image2D field;
+// The pieces of plowed track, sorted into a grid of cells over the field: its cells' first entries (one more for the end), then the
+// pieces' numbers in each; and the pieces, two vectors each (their ends relative to the field's corner; how swept, and how far its
+// start is from its span's ends where those stop in the snow, each way).
+layout(std430, set = 0, binding = 2) readonly buffer CarveCells { uint carveCell[]; };
+layout(std430, set = 0, binding = 3) readonly buffer CarvePieces { vec4 carvePiece[]; };
+
+layout(push_constant) uniform Push
+{
+    vec4 area;    // x, z: the field's north-west corner relative to the camera; y: metres a texel; w: texels a side
+    vec4 heights; // x: the maps' level relative to the camera; y: how far below it they reach; z: their depth's range; w: the field's level relative to the camera
+    vec4 camera;  // the camera's place in world metres; w: how deep snow lies (metres)
+    vec4 wind;    // x, z: the wind (m/s, east and south)
+    vec4 carve;   // x: the grid's cells a side; y: metres a cell; z: pieces; w: 1 when there are any
+} pc;
+
+// The height of the ground (layer 0) or what's built (layer 1) at a texel, relative to the camera; whether anything's there.
+float heightAt(ivec2 t, int layer, out bool found)
+{
+    int side = int(pc.area.w);
+    t = clamp(t, ivec2(0), ivec2(side - 1));
+    float z = texelFetch(groundMaps, ivec3(t, layer), 0).r;
+    found = z > 0.0;
+    return z * pc.heights.z - pc.heights.y + pc.heights.x;
+}
+
+float heightAt(ivec2 t, int layer, float otherwise)
+{
+    bool found;
+    float h = heightAt(t, layer, found);
+    return found ? h : otherwise;
+}
+
+// What stands highest at a texel (the ground, or what's built over it), relative to the camera.
+float topAt(ivec2 t, float otherwise)
+{
+    float ground = heightAt(t, 0, otherwise);
+    return max(ground, heightAt(t, 1, ground));
+}
+
+// How open a texel's ground is to the sky (1 open, 0 under something built over it, more than a little above it), softened over a
+// metre or so so a bridge's shadow in the snow has soft edges.
+float openAt(ivec2 t)
+{
+    float open = 0.0;
+    for (int j = -1; j <= 1; j++)
+        for (int i = -1; i <= 1; i++)
+        {
+            ivec2 s = t + ivec2(i, j) * 3;
+            bool found;
+            float ground = heightAt(s, 0, found);
+            float over = heightAt(s, 1, ground - 1.0);
+            open += over > ground + 0.4 ? 0.0 : 1.0;
+        }
+    return open / 9.0;
+}
+
+// How much deeper the wind's drifted snow at a texel (metres) whose ground stands at here, sloping as slope says (how it rises a metre
+// east and south), for snow this deep: behind what stands up into the wind upwind of it (Tabler's snow fence drifts: rising to 1.2 times
+// its height a few heights downwind, gone by thirty), and before what stands in its way downwind (half its height, gone by twelve);
+// taken from the deepest. What stands up is what rises over the ground's own slope here carried on (a slope that just keeps on, a
+// hillside, drifts nothing; a cut's wall or an embankment's edge does): its general slope, across several metres, as it's carried on
+// for dozens (a metre's slope, in a ditch's or a shoulder's lumps, would change from texel to texel and carried on so far raise a
+// different wall from each, drifting a row of blocks). And how scoured it is (1 not at all): on a crest the wind comes up to, it's blown
+// thin, the more the lower the ground falls away upwind.
+// What stands up at s as a barrier to the wind: the lowest of it and a metre to each side across the wind (across, in texels), so only
+// what's wide across it (a wall, a building, a cut's edge) drifts snow, as fences do; a pole or a signal's mast, a texel or two wide,
+// drifts next to nothing. (Taken alone, every mast drifted a dotted line far downwind: the steps up the wind only meet a thin thing
+// from some texels behind it.) Only looked to the sides where the middle stands up at all.
+float barrierAt(ivec2 s, vec2 across, float here, float least)
+{
+    float top = topAt(s, here);
+    if (top - here <= least)
+        return top;
+    return min(top, min(topAt(s + ivec2(round(across)), here), topAt(s - ivec2(round(across)), here)));
+}
+
+float driftAt(ivec2 t, float here, vec2 slope, float depth, out float scour)
+{
+    scour = 1.0;
+    float speed = length(pc.wind.xz);
+    if (speed < 1.0 || depth < 0.02)
+        return 0.0;
+    vec2 upwind = -pc.wind.xz / speed;
+    float texel = pc.area.y;
+    vec2 across = vec2(-upwind.y, upwind.x) * (1.0 / texel);
+    float grade = dot(slope, upwind);
+    float deepest = 0.0;
+    float lower = 0.0;
+    for (int k = 1; k <= 32; k++)
+    {
+        float d = float(k) * 1.5;
+        ivec2 s = t + ivec2(round(upwind * d / texel));
+        float rise = barrierAt(s, across, here, 0.3 + grade * d) - here;
+        float e = rise - grade * d;
+        if (e > 0.3)
+        {
+            float x = d / e;
+            float lee = 1.2 * smoothstep(0.0, 3.0, x) * (1.0 - smoothstep(5.0, 30.0, x));
+            deepest = max(deepest, lee * min(e, depth * 2.0));
+        }
+        if (k <= 4)
+            lower += 0.25 * smoothstep(0.5, 1.5, -rise);
+    }
+    for (int k = 1; k <= 8; k++)
+    {
+        float d = float(k) * 1.5;
+        ivec2 s = t - ivec2(round(upwind * d / texel));
+        float e = barrierAt(s, across, here, 0.3 - grade * d) - here + grade * d;
+        if (e > 0.3)
+            deepest = max(deepest, 0.5 * (1.0 - smoothstep(0.0, 12.0, d / e)) * min(e, depth * 1.5));
+    }
+    scour = mix(1.0, 0.6, lower * smoothstep(1.0, 6.0, speed));
+    return deepest * 0.8 * smoothstep(1.0, 6.0, speed);
+}
+
+// Over how far back from where a cut stops in the snow (metres) its end slopes in, and its banks grow to their full height.
+const float CutFrontSlope = 1.5;
+const float CutFrontBanks = 9.0;
+
+// Where the nearest plowed track is to a place (relative to the field's corner), if any's within reach: how far across from its middle,
+// the nearest point of its middle (relative to the field's corner), how swept, and how far back from where its cut stops in the snow;
+// and, where it's a road, its half width with its shoulders (track: 0).
+bool nearestTrack(vec2 p, out float across, out vec2 nearest, out float swept, out float fromEnd, out float road)
+{
+    int cells = int(pc.carve.x);
+    ivec2 c = ivec2(floor(p / pc.carve.y));
+    if (pc.carve.w < 0.5 || c.x < 0 || c.y < 0 || c.x >= cells || c.y >= cells)
+        return false;
+    int cell = c.y * cells + c.x;
+    uint first = carveCell[cell], last = carveCell[cell + 1];
+    float best = 1e9;
+    for (uint k = first; k < last; k++)
+    {
+        uint piece = carveCell[cells * cells + 1 + int(k)];
+        vec4 ends = carvePiece[piece * 2u];
+        vec4 about = carvePiece[piece * 2u + 1u];
+        vec2 a = ends.xy, b = ends.zw;
+        vec2 ab = b - a;
+        float run = max(length(ab), 1e-6);
+        float along = dot(p - a, ab) / run;
+        // (Only beside the piece, not round its ends: a capsule's cap would cut the snow in a half-circle out ahead of the plow. A
+        // tenth of a metre over each end closes the slivers between pieces on the outside of a bend.)
+        if (along < -0.1 || along > run + 0.1)
+            continue;
+        float t = clamp(along / run, 0.0, 1.0);
+        float d = length(p - (a + ab * t));
+        // (A road's piece wins anywhere on its width, over a plowed track it crosses: measured from its edge, less than none on it.)
+        float score = d - about.w;
+        if (score < best)
+        {
+            best = score;
+            across = d;
+            nearest = a + ab * t;
+            swept = about.x;
+            fromEnd = max(min(about.y + t * run, about.z - t * run), 0.0);
+            road = about.w;
+        }
+    }
+    return best < 1e8;
+}
+
+void main()
+{
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    int side = int(pc.area.w);
+    if (t.x >= side || t.y >= side)
+        return;
+
+    bool found;
+    float ground = heightAt(t, 0, found);
+    if (!found)
+    {
+        imageStore(field, t, vec4(-pc.heights.y - pc.heights.w + pc.heights.x, 0.0, 0.0, 0.0));
+        return;
+    }
+    float texel = pc.area.y;
+    vec2 local = (vec2(t) + 0.5) * texel;
+    vec2 relative = pc.area.xz + local;
+    vec3 world = pc.camera.xyz + vec3(relative.x, ground, relative.y);
+    float depth = pc.camera.w;
+    float thick = 0.0, thrown = 0.0, packed = 0.0;
+    if (depth > 0.001)
+    {
+        // (How steep the ground is, across a metre.)
+        float gx = (heightAt(t + ivec2(2, 0), 0, ground) - heightAt(t - ivec2(2, 0), 0, ground)) / (4.0 * texel);
+        float gz = (heightAt(t + ivec2(0, 2), 0, ground) - heightAt(t - ivec2(0, 2), 0, ground)) / (4.0 * texel);
+        float up = inversesqrt(1.0 + gx * gx + gz * gz);
+        float held = smoothstep(0.45, 0.8, up);
+
+        // (The ground's general slope for the drifts: fitted to sixteen places round a circle six metres out, so no one lump decides it.)
+        vec2 general = vec2(0.0);
+        for (int k = 0; k < 16; k++)
+        {
+            vec2 way = vec2(cos(float(k) * 0.3926991), sin(float(k) * 0.3926991));
+            general += way * heightAt(t + ivec2(round(way * 6.0 / texel)), 0, ground);
+        }
+        general /= 8.0 * 6.0;
+
+        // (The ground as it is across the snow's depth each way, not texel by texel: snow fills what's smaller than its depth, the
+        // ground's lumps along a ditch or a shoulder. Its top's laid over this, and its drifts measured from it, so those lumps neither
+        // show through it as rows of pits nor drift a heap each.)
+        float reach = min(depth, 2.0) / texel;
+        float level = 0.0;
+        for (int j = -2; j <= 2; j++)
+            for (int i = -2; i <= 2; i++)
+                level += heightAt(t + ivec2(round(vec2(i, j) * reach * 0.5)), 0, ground);
+        level /= 25.0;
+
+        float scour;
+        float lying = snowLyingAt(world.xz, pc.wind.xz, depth);
+        lying += driftAt(t, level, general, depth, scour);
+        lying *= scour;
+
+        vec4 cover, materials;
+        groundAt(world.xz, cover, materials);
+        thick = max(lying, 0.0) * held * openAt(t) * (1.0 - smoothstep(0.2, 0.6, materials.z));
+        thick = max(thick + (level - ground) * smoothstep(0.0, 0.3, thick), 0.0);
+
+        float across, swept, fromEnd, road;
+        vec2 nearest;
+        if (nearestTrack(local, across, nearest, swept, fromEnd, road) && swept > 0.0)
+        {
+            // (Its lumps placed in the world: the field's corner there, plus where in the field.)
+            vec2 corner = pc.camera.xz + pc.area.xz;
+            vec2 outward = across > 1e-3 ? (local - nearest) / across : vec2(1.0, 0.0);
+            float cut = road > 0.0 ? plowedRoad(across, road, corner + nearest + outward * road, world.xz, thick, thrown, packed)
+                : plowedTop(across, corner + nearest + outward * PlowedWall, world.xz, thick, thrown, packed);
+            // (Where it stops in the snow, at a plow's front, shaped as a plow leaves it, not a square wall: the cut's end sloped in over
+            // a metre and a half, the banks beside it grown from nothing at the plow to their full height several metres back, as the
+            // snow it pushes aside builds up behind its blades.)
+            float grown = smoothstep(0.0, CutFrontBanks, fromEnd);
+            cut = thick + (cut - thick) * (cut > thick ? grown : smoothstep(0.0, CutFrontSlope, fromEnd));
+            thrown *= grown;
+            thick = mix(thick, max(cut, 0.0), swept);
+            thrown *= swept;
+            packed *= swept;
+        }
+    }
+
+    imageStore(field, t, vec4(ground + thick - pc.heights.w, thick, thrown, packed));
+}

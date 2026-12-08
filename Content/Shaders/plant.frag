@@ -2,6 +2,7 @@
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "weather.glsl"
 #define LIGHT_SET 3
 #include "lights.glsl"
 #include "foliage.glsl"
@@ -54,6 +55,8 @@ void main()
     s.occlusion = (ksaBark ? m.occlusion : mix(0.55, 1.0, clamp(vHeight * 1.4, 0.0, 1.0))) * screenOcclusion(vRelative);
     s.specular = ksaBark ? 1.0 : 0.3;
 
+    weatherSurface(s, vRelative, vRelative + pc.camera.xyz + pc.cameraLow.xyz, PlantKind, s.normal);
+
     vec3 sun = pc.sun.xyz;
     vec3 direct;
     if (solid)
@@ -62,5 +65,5 @@ void main()
         direct = shadeFoliageSun(s, sun, SunColor * sunShadow(vRelative, foliageShadowNormal(mesh, sun), sun), m.through);
     vec3 color = direct + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
 
-    outColor = vec4(applyFog(color, away, dist, pc.camera.y + pc.cameraLow.y, sun), 1.0);
+    outColor = vec4(applyAir(applyFog(color, away, dist, pc.camera.y + pc.cameraLow.y, sun), vRelative), 1.0);
 }

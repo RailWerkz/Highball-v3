@@ -19,9 +19,11 @@ public readonly record struct PartPose((double X, double Y, double Z) At, Quater
 /// Vehicle: its kind's id (VehicleDef.Id: its lamps lit as Settings.LocoLamps has that kind's).
 /// Engine: a locomotive's diesel, as its exhaust takes it (none for a car). Number: its road number as its number faces show it (NumberOf).
 /// Readings: a locomotive's, as its gauges show them (CabReadings, by Reading; none, each nought).
+/// Snow: leading its train through snow, how deep it is ahead (metres) and how fast it's going along its own length (metres a second, +
+/// its front first), for the spray it throws (Exhaust.Spray).
 public sealed record VehiclePose(long Key, string Vehicle, string Model, string[] Hide, string? Trucks, string Coupler, PartPose Body, PartPose FrontTruck, PartPose RearTruck,
     double FrontSpin, double RearSpin, PartPose FrontCoupler, PartPose RearCoupler, double Sag, VehicleLights Lights = default, VehicleEngine? Engine = null,
-    float2 Number = default, float[]? Readings = null)
+    float2 Number = default, float[]? Readings = null, float2 Snow = default)
 {
     /// The most digits a number face shows (vehicle_number.glsl's NumberCells).
     public const int MostDigits = 5;
@@ -43,14 +45,16 @@ public readonly record struct VehicleEngine(float Revs, float Load);
 /// its lenses' glow (VehicleMeshes.Glow), where its origin was last frame from where it is now and how it was turned then (for
 /// temporal anti-aliasing: MotionVectors), and, its number faces', its road number (VehiclePose.Number: vehicle_number.glsl); and, a cab
 /// display's screen's, how much it's lit from within (1; else 0); and, a gauge's digit's, its glyph on its strip plus one (Gauges.Glyph:
-/// vehicle_number.glsl; else 0).
-public readonly record struct PartPush(float4 Offset, Quaternion Turn, float2 Glow, float3 Moved, Quaternion Before, float2 Number, float Screen = 0f, float Glyph = 0f);
+/// vehicle_number.glsl; else 0); and the snow on its vehicle (VehicleMeshes.SnowOf: the way it's been plowing, as long as how packed with
+/// snow its front is, and how deep the snow on its roof is, metres).
+public readonly record struct PartPush(float4 Offset, Quaternion Turn, float2 Glow, float3 Moved, Quaternion Before, float2 Number, float Screen = 0f, float Glyph = 0f,
+    float4 Snow = default);
 
 /// How a vehicle's lamps are lit (its model's own ends: 0 off to 1 bright): its headlight at its front and at its rear, and its ditch
-/// lights (at its front).
-public readonly record struct VehicleLights(float Front, float Rear, float Ditch)
+/// lights (at its front), each side's (Left its model's -x, Right its +x: apart while they flash).
+public readonly record struct VehicleLights(float Front, float Rear, float Left, float Right)
 {
-    public bool Any => Front > 0f || Rear > 0f || Ditch > 0f;
+    public bool Any => Front > 0f || Rear > 0f || Left > 0f || Right > 0f;
 }
 
 /// The rail vehicles drawn: each vehicle's parts (its body, its two trucks, a shared truck's frame and axles, its couplers), each a mesh
@@ -109,6 +113,13 @@ public sealed class VehicleMeshes : IDisposable
         public List<float3> Stacks = [];
         public List<(string Part, bool Front, float3 At)> Wheelsets = [];
         public Gauges? Gauges;
+        /// Its controls worked by hand (a cab's), and each one's triangles as its node has them (about its pivot, at rest), to point at.
+        public Controls? Controls;
+        public Dictionary<string, (float3[] Positions, uint[] Indices)> Hits = [];
+        /// Inside its windows: the box round its Body's glass (about its body's origin), taken down to below its floor; none without glass.
+        public (float3 Min, float3 Max)? Inside;
+        /// Its body's outline (about its body's origin): half its width and its top, for a plow's bow wave (Exhaust); 0 where it has none.
+        public float HalfWidth, Top;
     }
 
     /// A material's maps read: its colour (its alpha its holes, or a glass's opacity), its normal map, and its occlusion, roughness and
@@ -120,12 +131,12 @@ public sealed class VehicleMeshes : IDisposable
     private const int UploadBudget = 96 << 20;
 
     /// A loco's lamps (Lamps; their light as Settings.LocoLamps has its kind's): how much of a lamp's light Dim leaves, how far a ditch
-    /// light's beam is turned out to its side, and how far ahead of its node a lamp's light starts.
-    public const float Dim = 0.22f;
+    /// light's beam is turned out to its side, and how far ahead of its node a lamp's light starts; and Medium, halfway from Dim to bright.
+    public const float Dim = 0.22f, Medium = (Dim + 1f) * 0.5f;
     private const float DitchOut = 0.12f, LampAhead = 0.15f;
 
     /// A model's files read and its maps decoded, as they come back from the background.
-    private sealed record Read(Dictionary<string, List<(ModelFile.Shape Shape, Maps Maps, Detail Detail)>> Parts, Dictionary<string, float3> Origins, Gauges? Gauges);
+    private sealed record Read(Dictionary<string, List<(ModelFile.Shape Shape, Maps Maps, Detail Detail)>> Parts, Dictionary<string, float3> Origins, Gauges? Gauges, Controls? Controls);
 
     private readonly Dictionary<string, Kit?> _kits = [];
     private readonly Dictionary<string, Task<Read?>> _reading = [];
@@ -166,6 +177,81 @@ public sealed class VehicleMeshes : IDisposable
     /// The vehicles to draw this frame.
     public void Set(List<VehiclePose> poses) => _poses = poses;
 
+    /// The snow on a vehicle: how packed with snow its front is from plowing (0 to 1), the way it was going when it was (world, a unit
+    /// vector), how deep the snow lying on its roof is (metres), and where its body was last frame (for how fast it's going).
+    private sealed class VehicleSnow
+    {
+        public float Packed, Roof;
+        public float3 Ahead;
+        /// How fast it went last frame (metres a second) and which way (world, a unit vector; none standing).
+        public float Speed;
+        public float3 Going;
+        public (double X, double Y, double Z) Was;
+        /// The last Snowfall it was among the vehicles drawn in (_snowFrame).
+        public long Seen;
+    }
+
+    private readonly Dictionary<long, VehicleSnow> _snowOn = [];
+    private long _snowFrame;
+
+    /// How deep snow can lie on a roof before it slides off (metres), how fast it's blown off one going faster than BlowsOffFrom (metres
+    /// a second), and how fast plowing packs a front (a share for each metre plowed through a metre of snow: fully packed after about
+    /// 400 m through 0.5 m of it), more for wet snow, which sticks.
+    private const float RoofMost = 0.3f, BlowsOffFrom = 10f, BlowsOff = 0.002f, Packing = 0.005f;
+
+    /// Once a frame (dt seconds on): the snow on every vehicle drawn. A plow's front packs with snow as it cuts through it, the further
+    /// and deeper the more, wet snow sticking better than powder, and drops off slowly after, faster as it thaws. Snow settles on roofs as it falls on the ground (a vehicle first
+    /// seen has what's lying, as far as a roof holds), is blown off at speed and thaws as the ground's does. Vehicles gone are let go.
+    public void Snowfall(float dt)
+    {
+        if (dt <= 0f)
+            return;
+        var weather = Weather.Now;
+        var thaw = Math.Max(weather.Temperature, 0f);
+        var falling = weather.Falling == Precipitation.Snow ? 0.05f * weather.Rate : weather.Falling == Precipitation.Sleet ? 0.015f * weather.Rate : 0f;
+        _snowFrame++;
+        foreach (var pose in _poses)
+        {
+            var at = pose.Body.At;
+            if (!_snowOn.TryGetValue(pose.Key, out var snow))
+                _snowOn[pose.Key] = snow = new VehicleSnow { Roof = Math.Min(weather.SnowDepth, RoofMost), Was = at };
+            snow.Seen = _snowFrame;
+            var speed = (float)Math.Sqrt((at.X - snow.Was.X) * (at.X - snow.Was.X) + (at.Y - snow.Was.Y) * (at.Y - snow.Was.Y) + (at.Z - snow.Was.Z) * (at.Z - snow.Was.Z)) / dt;
+            var step = new float3((float)(at.X - snow.Was.X), (float)(at.Y - snow.Was.Y), (float)(at.Z - snow.Was.Z));
+            snow.Was = at;
+            // (A jump, the train put somewhere new, isn't speed.)
+            if (speed > 80f)
+                speed = 0f;
+            snow.Speed = speed;
+            snow.Going = speed > 0.1f ? step * (1f / (speed * dt)) : default;
+
+            var (depth, plowing) = (pose.Snow.X, pose.Snow.Y);
+            if (depth >= 0.03f && MathF.Abs(plowing) >= 0.5f)
+            {
+                var sticks = 0.6f + 0.8f * Math.Clamp((weather.Temperature + 8f) / 8f, 0f, 1f);
+                snow.Packed = Math.Min(snow.Packed + MathF.Abs(plowing) * dt * depth * Packing * sticks, 1f);
+                var ahead = Vector3.Transform(Vector3.UnitZ, pose.Body.Turn) * MathF.Sign(plowing);
+                snow.Ahead = new float3(ahead.X, ahead.Y, ahead.Z);
+            }
+            else
+                snow.Packed = Math.Max(snow.Packed - (0.001f + thaw * 0.0005f) * dt, 0f);
+
+            snow.Roof += falling * dt / 3600f;
+            snow.Roof -= (Math.Max(speed - BlowsOffFrom, 0f) * BlowsOff + thaw * 0.004f / 3600f) * dt;
+            snow.Roof = Math.Clamp(snow.Roof, 0f, RoofMost);
+        }
+
+        // (Removing while going through is allowed: it doesn't disturb the walk.)
+        foreach (var (key, snow) in _snowOn)
+            if (snow.Seen != _snowFrame)
+                _snowOn.Remove(key);
+    }
+
+    /// The snow on a vehicle as its parts are pushed (PartPush.Snow): the way it was plowing, as long as how packed its front is, and how
+    /// deep the snow on its roof is.
+    private float4 SnowOf(long vehicle) =>
+        _snowOn.TryGetValue(vehicle, out var snow) ? new float4(snow.Ahead * snow.Packed, snow.Roof) : default;
+
     /// The PTC's screen drawn live (made the first time it's wanted), shown on the cab ridden in's PTC screens (their material
     /// ..._ptc_Live_Screen).
     public LiveScreen Ptc => _ptc ??= new LiveScreen(Highball.Screens.PtcScreen.Pixels, "ptc.screen");
@@ -182,8 +268,35 @@ public sealed class VehicleMeshes : IDisposable
     /// shell's is), once it's made (read the first time it's wanted; its model's Body till then). None, every engine as it is.
     public (long Key, string Model)? Cab { get; set; }
 
-    /// What of a cab's model is read: its Body, and its gauges' pieces.
-    private static bool CabBody(string name) => name == "Body" || Gauges.IsGauge(name);
+    /// A cab model read ahead of its being ridden in (the engine the player drives: Livery.Cab), kept once it's made: none, none.
+    public string? CabAhead { get; set; }
+
+    /// How far below a cab's lowest window its floor may lie (metres): its box inside (CabInside) is taken down this far.
+    private const float BelowWindows = 1.6f;
+
+    /// Inside the cab ridden in, in the cab view (its cab model's Body's windows, taken down to its floor), relative to the camera (the
+    /// route's origin tile given): the box's middle, its turn and half its size. None outside the cab view, or till its cab's made.
+    public CabInside? Inside(Tile origin, double cx, double cy, double cz)
+    {
+        if (Cab is not var (cabKey, cabModel) || KitOf(cabModel, CabBody, []) is not { Inside: var (low, high) })
+            return null;
+        foreach (var pose in _poses)
+        {
+            if (pose.Key != cabKey)
+                continue;
+            low = new float3(low.X, low.Y - BelowWindows, low.Z);
+            var middle = Vector3.Transform(new Vector3((low.X + high.X) * 0.5f, (low.Y + high.Y) * 0.5f, (low.Z + high.Z) * 0.5f), pose.Body.Turn);
+            var at = pose.Body.At;
+            var centre = new float3((float)(at.X - origin.I * Tiles.Size - cx) + middle.X, (float)(at.Y - cy) + middle.Y,
+                (float)(at.Z + origin.J * Tiles.Size - cz) + middle.Z);
+            return new CabInside(centre, pose.Body.Turn, (high - low) * 0.5f);
+        }
+
+        return null;
+    }
+
+    /// What of a cab's model is read: its Body, its gauges' pieces and its controls.
+    private static bool CabBody(string name) => name == "Body" || Gauges.IsGauge(name) || Controls.IsControl(name);
 
     /// Where a train being placed would go, its first vehicle (its key GhostKey): drawn only as its silhouette (DrawSilhouette, for
     /// VehicleOutline), none of it lit, shaded or casting a shadow; none while nothing's being placed.
@@ -233,6 +346,9 @@ public sealed class VehicleMeshes : IDisposable
                 _making = null;
             }
         }
+
+        if (CabAhead is { } ahead)
+            KitOf(ahead, CabBody, []);
 
         // (Every model of a train asked for at once, so it comes in whole.)
         _waiting.Clear();
@@ -293,7 +409,7 @@ public sealed class VehicleMeshes : IDisposable
                 [.. looks.Values.SelectMany(l => l).Select(l => (l.Shape, !(l.Maps.Glass || l.Maps.Lens || l.Maps.Number || l.Maps.Screen)))]);
             var next = 0;
             var parts = looks.ToDictionary(p => p.Key, p => p.Value.Select(l => (optimized[next].Shape, l.Maps, optimized[next++].Detail)).ToList());
-            return new Read(parts, origins, whole ? null : Gauges.Of(path));
+            return new Read(parts, origins, whole ? null : Gauges.Of(path), whole ? null : Controls.Of(path));
         }
         catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or System.Text.Json.JsonException or KeyNotFoundException
             or IndexOutOfRangeException or UnauthorizedAccessException)
@@ -388,12 +504,32 @@ public sealed class VehicleMeshes : IDisposable
     {
         Origins = read.Origins,
         Gauges = read.Gauges,
+        Controls = read.Controls,
+        Hits = read.Parts.Where(p => Controls.IsControl(p.Key)).ToDictionary(p => p.Key, p => HitsOf(p.Value)),
         SpringHeight = read.Parts.TryGetValue("Springs", out var springs) ? springs.SelectMany(l => l.Shape.Positions).Select(p => p.Y).DefaultIfEmpty().Max() : 0f,
+        HalfWidth = read.Parts.TryGetValue("Body", out var body) ? body.SelectMany(l => l.Shape.Positions).Select(p => MathF.Abs(p.X)).DefaultIfEmpty().Max() : 0f,
+        Top = body is not null ? body.SelectMany(l => l.Shape.Positions).Select(p => p.Y).DefaultIfEmpty().Max() : 0f,
         // (Its lamps' and stacks' places from its body's origin, as its body's drawn about it.)
         Lamps = [.. read.Origins.Where(o => LampOf(o.Key) is not null).Select(o => (LampOf(o.Key)!.Value, o.Value - read.Origins.GetValueOrDefault("Body")))],
         Stacks = [.. read.Origins.Where(o => IsStack(o.Key)).Select(o => o.Value - read.Origins.GetValueOrDefault("Body"))],
         Wheelsets = [.. read.Origins.Where(o => IsWheelset(o.Key)).Select(o => WheelsetOf(o.Key, o.Value, read.Origins))],
     };
+
+    /// A part's triangles, its pieces' together (each piece's whole level).
+    private static (float3[], uint[]) HitsOf(List<(ModelFile.Shape Shape, Maps Maps, Detail Detail)> looks)
+    {
+        var (positions, indices) = (new List<float3>(), new List<uint>());
+        foreach (var (shape, _, detail) in looks)
+        {
+            var first = (uint)positions.Count;
+            positions.AddRange(shape.Positions);
+            var (from, count) = (detail.Levels[0].First, detail.Levels[0].Count);
+            for (var k = from; k < from + count; k++)
+                indices.Add(first + shape.Indices[k]);
+        }
+
+        return ([.. positions], [.. indices]);
+    }
 
     /// A wheelset's part, whether it's under the front truck (whichever of the two trucks' origins is nearer it), and where its axle is
     /// from that truck's.
@@ -444,6 +580,13 @@ public sealed class VehicleMeshes : IDisposable
 
                 pieces.Add(new Piece(binding.Maps, Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, shape.Indices, later: true), maps.Glass, maps.Lens, maps.Number,
                     maps.Screen, detail, binding.Live, binding.Screen));
+                if (part == "Body" && maps.Glass && shape.Positions.Length > 0)
+                {
+                    var (low, high) = kit.Inside ?? (shape.Positions[0], shape.Positions[0]);
+                    foreach (var p in shape.Positions)
+                        (low, high) = (float3.Min(low, p), float3.Max(high, p));
+                    kit.Inside = (low, high);
+                }
                 yield return bytes + vertices.Length * Marshal.SizeOf<TrackVertex>() + shape.Indices.Length * sizeof(uint);
             }
         }
@@ -481,6 +624,22 @@ public sealed class VehicleMeshes : IDisposable
                 if (shown.Gauges is { } gauges)
                     foreach (var piece in GaugeParts(shown, gauges, pose, centre))
                         yield return piece;
+                // (Its controls, each turned about its pivot as far as it's set (a push button slid along its way).)
+                if (shown.Controls is { } controls)
+                    for (var k = 0; k < controls.Levers.Length; k++)
+                    {
+                        var lever = controls.Levers[k];
+                        if (!shown.Parts.TryGetValue(lever.Node, out var handle))
+                            continue;
+                        var o = shown.Origins.GetValueOrDefault(lever.Node) - shown.Origins.GetValueOrDefault("Body");
+                        var p = Vector3.Transform(new Vector3(o.X, o.Y, o.Z) + Controls.Slide(lever, LeverValue(lever)), pose.Body.Turn);
+                        var turned = pose.Body.Turn * Controls.Turn(lever, LeverValue(lever));
+                        yield return (handle, Whole(centre + new float3(p.X, p.Y, p.Z)), turned, default, default, (pose.Key, ControlKeys + k), 0f);
+                        // (What slides round with it, turned with it about the same pivot.)
+                        for (var j = 0; j < lever.Follows.Length; j++)
+                            if (shown.Parts.TryGetValue(lever.Follows[j], out var follower))
+                                yield return (follower, Whole(centre + new float3(p.X, p.Y, p.Z)), turned, default, default, (pose.Key, FollowerKeys + k * 8 + j), 0f);
+                    }
                 if (pose.Trucks is null)
                 {
                     if (body.Parts.TryGetValue("Truck_Front", out var front))
@@ -580,8 +739,93 @@ public sealed class VehicleMeshes : IDisposable
         }
     }
 
-    /// Where a vehicle's gauges' parts' keys start (past any of its own parts').
-    private const int GaugeKeys = 1000;
+    /// Where a vehicle's gauges' parts' keys start (past any of its own parts'), its controls' (past its gauges') and what turns with them.
+    private const int GaugeKeys = 1000, ControlKeys = 5000, FollowerKeys = 6000;
+
+    /// How far each of the cab ridden in's levers is set (by its name: Controls.Lever.Name; one not given, at its low end).
+    public Dictionary<string, float> CabLevers { get; } = [];
+
+    private float LeverValue(Controls.Lever lever) => CabLevers.TryGetValue(lever.Name, out var value) ? value : lever.Low;
+
+    /// The control under the pointer in the cab ridden in (its lever's name: drawn as a filled silhouette, DrawControl), if any.
+    public string? HoveredControl { get; set; }
+
+    /// The cab ridden in's controls, once its model's made (none outside the cab view).
+    public Controls? CabControls => Cab is var (_, model) ? KitOf(model, CabBody, [])?.Controls : null;
+
+    /// Where a lever of the cab ridden in turns about, from its body's origin (in its body's own axes).
+    public Vector3 PivotOf(Controls.Lever lever)
+    {
+        if (Cab is not var (_, model) || KitOf(model, CabBody, []) is not { } kit)
+            return Vector3.Zero;
+        var o = kit.Origins.GetValueOrDefault(lever.Node) - kit.Origins.GetValueOrDefault("Body");
+        return new Vector3(o.X, o.Y, o.Z);
+    }
+
+    /// The lever of the cab ridden in that a ray meets first (from and way in its body's own axes, from its body's origin), as each is
+    /// set, and how far along the ray; none if it meets none.
+    public (Controls.Lever Lever, float Along)? ControlUnder(Vector3 from, Vector3 way)
+    {
+        if (Cab is not var (_, model) || KitOf(model, CabBody, []) is not { Controls: { } controls } kit)
+            return null;
+        (Controls.Lever, float)? best = null;
+        foreach (var lever in controls.Levers)
+        {
+            if (!kit.Hits.TryGetValue(lever.Node, out var hits))
+                continue;
+            var back = Quaternion.Conjugate(Controls.Turn(lever, LeverValue(lever)));
+            var (start, dir) = (Vector3.Transform(from - PivotOf(lever) - Controls.Slide(lever, LeverValue(lever)), back), Vector3.Transform(way, back));
+            var (positions, indices) = hits;
+            for (var k = 0; k + 2 < indices.Length; k += 3)
+                if (Meets(start, dir, Of(positions[indices[k]]), Of(positions[indices[k + 1]]), Of(positions[indices[k + 2]])) is { } along
+                    && (best is null || along < best.Value.Item2))
+                    best = (lever, along);
+        }
+
+        return best;
+    }
+
+    /// How far along a ray it meets a triangle (either face), if it does.
+    private static float? Meets(Vector3 from, Vector3 way, Vector3 a, Vector3 b, Vector3 c)
+    {
+        var (ab, ac) = (b - a, c - a);
+        var p = Vector3.Cross(way, ac);
+        var det = Vector3.Dot(ab, p);
+        if (MathF.Abs(det) < 1e-12f)
+            return null;
+        var t = from - a;
+        var u = Vector3.Dot(t, p) / det;
+        if (u < 0f || u > 1f)
+            return null;
+        var q = Vector3.Cross(t, ab);
+        var v = Vector3.Dot(way, q) / det;
+        if (v < 0f || u + v > 1f)
+            return null;
+        var along = Vector3.Dot(ac, q) / det;
+        return along > 0f ? along : null;
+    }
+
+    /// Draws the hovered control (HoveredControl) of the cab ridden in alone for its outline's mask, as DrawSilhouette draws a vehicle.
+    public (float3 Min, float3 Max)? DrawControl(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Action<float4, Quaternion> push)
+    {
+        if (HoveredControl is not { } name || Cab is not var (cabKey, _) || CabControls is not { } controls || _poses.FirstOrDefault(p => p.Key == cabKey) is not { } pose)
+            return null;
+        var index = Array.FindIndex(controls.Levers, l => l.Name == name);
+        if (index < 0)
+            return null;
+        foreach (var (pieces, offset, turn, _, _, key, _) in Placed([pose], origin, cx, cy, cz, (_, _) => true))
+        {
+            if (key.Item2 != ControlKeys + index)
+                continue;
+            push(offset, turn);
+            foreach (var piece in pieces)
+                piece.Draw(cmd);
+            var at = new float3(offset.X, offset.Y, offset.Z);
+            return (at, at);
+        }
+
+        return null;
+    }
 
     /// Draws them but their glass, with vehicle.frag's pipeline bound (its layout's set 0 each material's maps; push each part's PartPush:
     /// where it is, its lenses' glow, and how it's moved since last frame, kept as it's drawn); or (glass) only their glass, with
@@ -608,19 +852,25 @@ public sealed class VehicleMeshes : IDisposable
                     var (glow, shown) = (piece.Lens ? lit : default, piece.Number ? number : default);
                     if (pushed != (glow, shown, piece.Screen))
                     {
-                        push(new PartPush(offset, turn, glow, moved, before, shown, piece.Screen ? 1f : 0f, glyph));
+                        // (None on the engine ridden in, seen from its cab: its interior's faces would take the roof's and the nose's.)
+                        push(new PartPush(offset, turn, glow, moved, before, shown, piece.Screen ? 1f : 0f, glyph, key.Item1 == cab ? default : SnowOf(key.Item1)));
                         pushed = (glow, shown, piece.Screen);
                     }
 
                     // (A live screen in the cab ridden in shows what's drawn on it, once it's been drawn.)
                     (piece.LiveMaps is { } live && key.Item1 == cab && piece.Live!.Drawn ? live : piece.Maps).Bind(cmd, layout);
-                    piece.Draw(cmd, distance);
+                    // (The cab ridden in whole: its parts' origins lie metres off, its controls and bolts within reach.)
+                    if (key.Item1 == cab)
+                        piece.Draw(cmd);
+                    else
+                        piece.Draw(cmd, distance);
                 }
         }
     }
 
-    /// How a vehicle's lenses glow, as vehicle.frag takes it: its front headlight's, and its rear's plus 2 where its ditch lights are lit.
-    private static float2 Glow(VehicleLights lights) => new(lights.Front, lights.Rear + (lights.Ditch > 0f ? 2f : 0f));
+    /// How a vehicle's lenses glow, as vehicle.frag takes it: its front headlight's, and its rear's plus 2 where its left ditch light's lit
+    /// and 4 where its right's is.
+    private static float2 Glow(VehicleLights lights) => new(lights.Front, lights.Rear + (lights.Left > 0f ? 2f : 0f) + (lights.Right > 0f ? 4f : 0f));
 
     /// Every lit lamp of the vehicles drawn (the world's metres, from the terrain's origin tile, as the camera's): each a little ahead of
     /// its node, its beam along its end's way, tipped down (a ditch light's turned out a little to its side too), lit on its own switch,
@@ -638,7 +888,7 @@ public sealed class VehicleMeshes : IDisposable
             foreach (var (kind, at) in kit.Lamps)
             {
                 var front = at.Z > 0f;
-                var level = kind == LampKind.Ditch ? (front ? pose.Lights.Ditch : 0f) : front ? pose.Lights.Front : pose.Lights.Rear;
+                var level = kind == LampKind.Ditch ? (front ? (at.X < 0f ? pose.Lights.Left : pose.Lights.Right) : 0f) : front ? pose.Lights.Front : pose.Lights.Rear;
                 if (level <= 0f)
                     continue;
                 var lamp = kind == LampKind.Ditch ? lamps.Ditch : lamps.Headlight;
@@ -673,6 +923,55 @@ public sealed class VehicleMeshes : IDisposable
         }
     }
 
+    /// Each vehicle ploughing through snow at its leading end (Snow): where its end is, which way it's going and across it, how fast and
+    /// how deep the snow is.
+    public IEnumerable<SnowSpray> Sprays()
+    {
+        foreach (var pose in _poses)
+        {
+            var (depth, speed) = (pose.Snow.X, pose.Snow.Y);
+            if (depth < 0.03f || MathF.Abs(speed) < 0.5f || _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain))
+                continue;
+            var end = speed > 0f ? pose.FrontCoupler.At : pose.RearCoupler.At;
+            var along = Vector3.Transform(Vector3.UnitZ, pose.Body.Turn) * MathF.Sign(speed);
+            var across = Vector3.Transform(Vector3.UnitX, pose.Body.Turn);
+            // (Its body for the bow wave round it: its model's outline, or a road engine's (the loading gauge's) till that's read.)
+            var (front, rear) = (pose.FrontCoupler.At, pose.RearCoupler.At);
+            var length = (float)Math.Sqrt((front.X - rear.X) * (front.X - rear.X) + (front.Z - rear.Z) * (front.Z - rear.Z));
+            var kit = _kits.TryGetValue(KeyOf(pose.Model, pose.Hide), out var k) ? k : null;
+            var halfWidth = kit is { HalfWidth: > 0.8f and < 2.5f } ? kit.HalfWidth : 1.6f;
+            var roof = kit is { Top: > 1f } ? (float)(pose.Body.At.Y + kit.Top - (end.Y - 0.6)) : 4.4f;
+            yield return new SnowSpray(pose.Key, (end.X, end.Y - 0.6, end.Z), new float3(along.X, along.Y, along.Z), new float3(across.X, across.Y, across.Z),
+                MathF.Abs(speed), depth, halfWidth, Math.Clamp(roof, 2f, 6f), Math.Max(length, 5f));
+        }
+    }
+
+    /// Every vehicle running through lying snow near the camera (within DustReach of it: the route's origin tile given, the camera's
+    /// metres), for the powder kicked up round its underside (Exhaust.Dust): the middle of its underside over the rails, which way it's
+    /// going and across it, how long it is, how fast it's going and how deep the snow is.
+    public IEnumerable<SnowDust> Dusts(Tile origin, double cx, double cz)
+    {
+        var depth = Weather.Now.SnowDepth;
+        if (depth < 0.03f)
+            yield break;
+        foreach (var pose in _poses)
+        {
+            if (pose.Key == GhostKey || _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain) || !_snowOn.TryGetValue(pose.Key, out var snow) || snow.Speed < 2f)
+                continue;
+            var (x, z) = (pose.Body.At.X - origin.I * Tiles.Size - cx, pose.Body.At.Z + origin.J * Tiles.Size - cz);
+            if (x * x + z * z > DustReach * DustReach)
+                continue;
+            var across = Vector3.Transform(Vector3.UnitX, pose.Body.Turn);
+            var (front, rear) = (pose.FrontCoupler.At, pose.RearCoupler.At);
+            var length = (float)Math.Sqrt((front.X - rear.X) * (front.X - rear.X) + (front.Z - rear.Z) * (front.Z - rear.Z));
+            yield return new SnowDust(pose.Key, ((front.X + rear.X) * 0.5, (front.Y + rear.Y) * 0.5 - 0.6, (front.Z + rear.Z) * 0.5), snow.Going,
+                new float3(across.X, across.Y, across.Z), length, snow.Speed, depth);
+        }
+    }
+
+    /// How far from the camera vehicles kick up snow dust (metres).
+    private const float DustReach = 500f;
+
     /// A stack's key: its vehicle's times this, plus its place among the vehicle's stacks.
     private const long StacksPerVehicle = 8;
 
@@ -682,7 +981,8 @@ public sealed class VehicleMeshes : IDisposable
     /// (they'd shade as whole faces, digits or not).
     public void DrawCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float4, Quaternion> push)
     {
-        foreach (var (pieces, offset, turn, _, _, _, glyph) in Placed(origin, cx, cy, cz, inCascade))
+        var cab = Cab?.Key;
+        foreach (var (pieces, offset, turn, _, _, key, glyph) in Placed(origin, cx, cy, cz, inCascade))
         {
             // (A readout's digits cast none: a blank one's quad would shade whole.)
             if (glyph > 0f)
@@ -691,7 +991,13 @@ public sealed class VehicleMeshes : IDisposable
             var distance = MathF.Sqrt(offset.X * offset.X + offset.Y * offset.Y + offset.Z * offset.Z);
             foreach (var piece in pieces)
                 if (!piece.Number)
-                    piece.Draw(cmd, distance, ShadowSlack);
+                {
+                    // (The cab ridden in casts whole, as it's drawn: its controls' shadows fall on themselves, close.)
+                    if (key.Item1 == cab)
+                        piece.Draw(cmd);
+                    else
+                        piece.Draw(cmd, distance, ShadowSlack);
+                }
         }
     }
 

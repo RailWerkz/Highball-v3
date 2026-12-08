@@ -9,6 +9,9 @@ public static class Units
     public const double MetresPerFoot = 0.3048;
     public const double MetresPerMile = 1609.344;
 
+    /// Miles an hour in a metre a second (a speed in metres a second times this is in miles an hour).
+    public const double MphPerMetrePerSecond = 3600.0 / MetresPerMile;
+
     public static bool Imperial => Settings.Current.Units == UnitSystem.Imperial;
 
     /// A length to the nearest foot, or to a tenth of a metre.

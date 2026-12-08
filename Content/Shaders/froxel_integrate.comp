@@ -1,0 +1,39 @@
+#version 450
+// The light in the air gathered from the eye out (Atmospherics), a column of froxels at a time: at each slice, all the light the air
+// between the eye and its far side scatters towards the eye (each slice's own dimmed by all the air nearer), and how much of what's
+// behind gets through. What's drawn takes it at its own depth (weather.glsl's applyAir).
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image3D integrated;
+layout(set = 0, binding = 1) uniform sampler3D injected;
+
+layout(push_constant) uniform Push
+{
+    vec4 depths; // x: the nearest slice (metres), y: the furthest, z: slices
+} pc;
+
+void main()
+{
+    ivec3 size = imageSize(integrated);
+    ivec2 column = ivec2(gl_GlobalInvocationID.xy);
+    if (column.x >= size.x || column.y >= size.y)
+        return;
+
+    vec3 gathered = vec3(0.0);
+    float through = 1.0;
+    float nearSide = 0.0;
+    for (int k = 0; k < size.z; k++)
+    {
+        float farSide = pc.depths.x * pow(pc.depths.y / pc.depths.x, float(k + 1) / float(size.z));
+        vec4 air = texelFetch(injected, ivec3(column, k), 0);
+        float thick = farSide - nearSide;
+        float sigma = max(air.a, 1e-7);
+        float kept = exp(-sigma * thick);
+        // (Each slice's scattering summed exactly over its thickness, as the air in it dims it.)
+        gathered += through * air.rgb * (1.0 - kept) / sigma;
+        through *= kept;
+        imageStore(integrated, ivec3(column, k), vec4(gathered, through));
+        nearSide = farSide;
+    }
+}

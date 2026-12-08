@@ -8,15 +8,18 @@ public enum SignalKind { Automatic, Controlled }
 
 /// A signal head's kind: a colour light (a lamp for each colour: three, or two, ColorLightTwo); a searchlight (one lamp that changes
 /// colour); a dwarf, low by the track: a searchlight (Dwarf), two searchlights one over the other (DwarfTwo), or three colour lights
-/// (DwarfThree). A dwarf's a signal's only head.
-public enum SignalType { ColorLight, Searchlight, Dwarf, DwarfThree, DwarfTwo, ColorLightTwo }
+/// (DwarfThree); a position light's target (PositionLight: rows of lamps through its middle, lit in a line) or a colour position
+/// light's (ColorPositionLight: lamps in pairs round its middle, each pair its own colour, and orbit lamps above and below it). A dwarf's
+/// a signal's only head.
+public enum SignalType { ColorLight, Searchlight, Dwarf, DwarfThree, DwarfTwo, ColorLightTwo, PositionLight, ColorPositionLight }
 
 /// A signal: a mast at a circuit joint, governing travel one way across it, into the circuit beyond. It's kept with the track by its
 /// joint's node, and which way it governs is a bearing (degrees clockwise from north), so it finds its track again however that's
 /// re-laid; which side of the track it stands (looking the way it governs), whether the dispatcher clears it (Controlled, at a
 /// control point) or the blocks ahead do (Automatic), and its heads, top first: each a light fixture of its own (a colour light's
 /// lamps, a searchlight's one lamp that changes colour, a dwarf's low one). It stands on a mast of its own, or on a signal bridge over
-/// its track (Bridge: the bridge's id).
+/// its track (Bridge: the bridge's id). Aspects: whether the track it's on is signalled for three aspects or four (four: its Clear
+/// needs the next signal not at Approach, a signal before an Approach showing Advance Approach).
 public sealed record TrackSignal
 {
     public int Id { get; init; }
@@ -30,6 +33,7 @@ public sealed record TrackSignal
     public SignalKind Kind { get; init; }
     public SignalType[] Heads { get; init; } = [SignalType.ColorLight];
     public int Bridge { get; init; }
+    public int Aspects { get; init; } = 3;
 
     /// Whether a head's a dwarf (of any number of lights).
     public static bool IsDwarf(SignalType type) => type is SignalType.Dwarf or SignalType.DwarfTwo or SignalType.DwarfThree;
@@ -49,6 +53,7 @@ public sealed record SignalRoute(List<TrackSegment> Path, List<(TrackJunction Ju
 ///
 ///   <Signals Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
 ///     <Signal Id="1" Joint="731" Facing="74.0" Side="Right" Kind="Controlled" Heads="ColorLight ColorLight" Bridge="12" />
+///     <Signal Id="2" Joint="802" Facing="254.0" Side="Right" Kind="Automatic" Heads="Searchlight" Aspects="4" />   (four-aspect)
 ///   </Signals>
 public sealed partial class TrackNetwork
 {
@@ -274,6 +279,7 @@ public sealed partial class TrackNetwork
                 Kind = Enum.TryParse<SignalKind>((string?)e.Attribute("Kind"), out var kind) ? kind : SignalKind.Automatic,
                 Heads = [.. ((string?)e.Attribute("Heads") ?? "ColorLight").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(h => Enum.TryParse<SignalType>(h, out var head) ? head : SignalType.ColorLight)],
                 Bridge = (int?)e.Attribute("Bridge") ?? 0,
+                Aspects = (int?)e.Attribute("Aspects") == 4 ? 4 : 3,
             });
         return signals;
     }
@@ -297,6 +303,8 @@ public sealed partial class TrackNetwork
                 text.Append(c, $"  <Signal Id=\"{s.Id}\" Joint=\"{s.Joint}\" Facing=\"{s.Facing:0.0}\" Side=\"{s.Side}\" Kind=\"{s.Kind}\" Heads=\"{string.Join(' ', s.Heads)}\"");
                 if (s.Bridge != 0)
                     text.Append(c, $" Bridge=\"{s.Bridge}\"");
+                if (s.Aspects == 4)
+                    text.Append(" Aspects=\"4\"");
                 text.Append(" />\r\n");
             }
 
@@ -349,15 +357,18 @@ public sealed partial class TrackNetwork
     }
 
     /// The signals filed in some tiles as they're drawn (SignalMeshes): where each stands, its heads facing the trains coming to it
-    /// (against the way it governs), lit stop if it's Controlled, clear if Automatic.
-    public IEnumerable<SignalPlacement> SignalPlacements(IEnumerable<Tile> tiles)
+    /// (against the way it governs), lit as it shows (the interlocking's: none, at stop).
+    public IEnumerable<SignalPlacement> SignalPlacements(IEnumerable<Tile> tiles, Func<TrackSignal, SignalShow>? shows = null)
     {
         foreach (var tile in tiles)
             if (_tileSignals.TryGetValue(tile, out var filed))
                 foreach (var signal in filed.Values)
                     if (MastOf(signal) is { } at)
+                    {
+                        var show = shows?.Invoke(signal) ?? SignalShow.Stop(signal.Heads);
                         yield return new SignalPlacement(Tiles.Under(at.At), at.At.X, at.Y, at.At.Z, -at.Way.X, -at.Way.Z, string.Join(' ', signal.Heads),
-                            at.OnBridge, signal.Kind == SignalKind.Automatic);
+                            at.OnBridge, show.Lamps, show.Orbit);
+                    }
     }
 
     /// The signal bridges filed in some tiles as they're drawn (SignalMeshes), each as tall as the most heads a signal on it has need

@@ -17,6 +17,9 @@ public static class TrainPoses
     /// A vehicle's key (VehiclePose.Key): its train's id times this, plus its place in the train; so a key over this is its train.
     public const long KeysPerTrain = 4096;
 
+    /// How high over the rails a body rolls and pitches about on its springs (metres: about its centre plates' height).
+    private const double RollCentre = 0.9;
+
     /// Where a train's drawn: along a path, so far back from its front (metres), each coupling stretched so far (metres), its wheels
     /// turned as if it had rolled so much less than it has (metres).
     public readonly record struct Drawn(TrackPath Path, double Back, double[] Slack, double Spin);
@@ -62,7 +65,9 @@ public static class TrainPoses
     /// Its vehicles as it's run here (alpha: how far the clock's gone into the next step).
     public static void Add(Train train, Railway railway, double alpha, List<VehiclePose> into) => Add(train, railway, Live(train, alpha), into);
 
-    public static void Add(Train train, Railway railway, Drawn drawn, List<VehiclePose> into)
+    /// Its vehicles as drawn; with its cars' bodies riding on their springs (motion: stepped for this frame, so long since the last),
+    /// each body moved as its motion has it and its trucks rolled by the cross-level under them and yawed by their hunting.
+    public static void Add(Train train, Railway railway, Drawn drawn, List<VehiclePose> into, CarMotion? motion = null, double dt = 0.0)
     {
         var coupler = VehicleLibrary.Coupler;
         var turnRound = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
@@ -79,16 +84,35 @@ public static class TrainPoses
             if (i > 0)
                 slack += drawn.Slack[i - 1];
             var centre = train.CentreOf(i) + slack + back;
-            var (anchor, frontWay) = At(drawn.Path, railway, centre - def.FrontTruck * facing);
-            var (rearAt, rearWay) = At(drawn.Path, railway, centre - def.RearTruck * facing);
+            var (anchor, frontWay, frontRoll) = At(drawn.Path, railway, centre - def.FrontTruck * facing);
+            var (rearAt, rearWay, rearRoll) = At(drawn.Path, railway, centre - def.RearTruck * facing);
+            // (Its trucks rolled with the track's cant under each, its body between them; turned round, its right's the track's left.)
+            (frontRoll, rearRoll) = (frontRoll * facing, rearRoll * facing);
             var rear = new Vector3((float)(rearAt.X - anchor.X), (float)(rearAt.Y - anchor.Y), (float)(rearAt.Z - anchor.Z));
 
             // (Its load presses its trucks' springs further than as modelled (empty): its body let down by that, on them, bouncing as
             // it's loaded or emptied: TrainCar.Sag.)
             var sag = car.Sag;
             var forward = Vector3.Normalize(-rear);
-            var body = Basis(forward);
+            var body = Basis(forward, (frontRoll + rearRoll) * 0.5f);
             var origin = rear * 0.5f - forward * (float)((def.FrontTruck + def.RearTruck) * 0.5) - Vector3.UnitY * (float)sag;
+            var key = train.Id * KeysPerTrain + i;
+            var (frontTurn, rearTurn) = (Quaternion.Identity, Quaternion.Identity);
+            if (motion is not null)
+            {
+                var front = CarMotion.UnderTruck(drawn.Path, railway, centre - def.FrontTruck * facing, facing);
+                var under = CarMotion.UnderTruck(drawn.Path, railway, centre - def.RearTruck * facing, facing);
+                var speed = (i < train.Velocity.Length ? train.Velocity[i] : 0.0) * facing;
+                var riding = motion.Step(key, def, car.Lading, car.Mass, front, under, speed, EngineOf(car)?.Revs ?? 0.0, dt, car.Load * facing,
+                    car.SnowAhead, car.SnowPacked);
+                var (turn, move) = CarMotion.Pose(riding, RollCentre);
+                origin += Vector3.Transform(move, body);
+                body *= turn;
+                (frontRoll, rearRoll) = (frontRoll + (float)riding.FrontLevel, rearRoll + (float)riding.RearLevel);
+                (frontTurn, rearTurn) = (Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)-riding.FrontYaw),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)-riding.RearYaw));
+            }
+
             (double, double, double) Placed(Vector3 p) => (anchor.X + p.X, anchor.Y + p.Y, anchor.Z + p.Z);
             var pivot = (float)(def.Length * 0.5 - reach);
             var height = (float)coupler.Height;
@@ -96,17 +120,18 @@ public static class TrainPoses
             var rearPivot = Placed(origin + Vector3.Transform(new Vector3(0f, height, -pivot), body));
 
             var spin = (car.Rolled - drawn.Spin) * facing / Math.Max(def.WheelDiameter * 0.5, 0.1);
-            into.Add(new VehiclePose(train.Id * KeysPerTrain + i, def.Id, car.Livery.Model, def.Hide, def.Trucks is { } trucks ? VehicleLibrary.TruckModel(trucks) : null, coupler.Model,
+            into.Add(new VehiclePose(key, def.Id, car.Livery.Model, def.Hide, def.Trucks is { } trucks ? VehicleLibrary.TruckModel(trucks) : null, coupler.Model,
                 new PartPose(Placed(origin), body),
-                new PartPose(anchor, Basis(frontWay * facing)),
-                new PartPose(rearAt, Basis(rearWay * facing)),
+                new PartPose(anchor, Basis(frontWay * facing, frontRoll) * frontTurn),
+                new PartPose(rearAt, Basis(rearWay * facing, rearRoll) * rearTurn),
                 spin, spin,
                 new PartPose(frontPivot, body),
                 new PartPose(rearPivot, body * turnRound),
                 sag,
-                LightsOf(train, i, facing, car.Systems?.LampBrightness ?? 1.0),
+                LightsOf(train, i, car.Systems?.LampBrightness ?? 1.0),
                 EngineOf(car),
-                VehiclePose.NumberOf(car.RoadNumber)));
+                VehiclePose.NumberOf(car.RoadNumber),
+                Snow: car.SnowAhead > 0.0 ? new float2((float)car.SnowAhead, (float)((i < train.Velocity.Length ? train.Velocity[i] : 0.0) * facing)) : default));
             // (Its pivots as the train has them: towards its front, and towards its rear.)
             ends.Add(facing > 0 ? (frontPivot, rearPivot) : (rearPivot, frontPivot));
         }
@@ -137,36 +162,41 @@ public static class TrainPoses
         ? new VehicleEngine((float)systems.Revs, (float)Math.Abs(car.Load))
         : null;
 
-    /// A car's lamps as the lead's controls light them, as bright as its supply lets them, on its model's own ends (the other way round on
-    /// an engine turned round): the lead unit's headlight at the train's front and its ditch lights (lit only facing the train's front);
-    /// the train's rear headlight on the rear unit (Train.RearUnit: its rearmost DP remote), or with none on the lead unit; nothing on
-    /// any other car.
-    private static VehicleLights LightsOf(Train train, int car, int facing, double brightness)
+    /// A car's lamps as the lead's controls light them through each engine's MU headlight setup switch (Train.LampsOf), as bright as its
+    /// supply lets them, on its model's own ends; its ditch lights taking turns, one side then the other, while they flash (Train.DitchSide).
+    private static VehicleLights LightsOf(Train train, int car, double brightness)
     {
-        var (c, b, rear) = (train.Controls, (float)brightness, train.RearUnit);
-        float Level(Headlight h) => b * h switch { Headlight.Bright => 1f, Headlight.Dim => VehicleMeshes.Dim, _ => 0f };
-        var lead = car == train.LeadUnit;
-        var (toFront, toRear) = (lead ? Level(c.Front) : 0f, car == rear || (lead && rear < 0) ? Level(c.Rear) : 0f);
-        var ditch = lead && c.Ditch ? b : 0f;
-        return facing > 0 ? new VehicleLights(toFront, toRear, ditch) : new VehicleLights(toRear, toFront, 0f);
+        var b = (float)brightness;
+        float Level(Headlight h) => b * h switch { Headlight.Bright => 1f, Headlight.Medium => VehicleMeshes.Medium, Headlight.Dim => VehicleMeshes.Dim, _ => 0f };
+        var (front, rear, ditch) = train.LampsOf(car);
+        var side = ditch ? train.DitchSide(car) : 0;
+        return new VehicleLights(Level(front), Level(rear), ditch && side <= 0 ? b : 0f, ditch && side >= 0 ? b : 0f);
     }
 
     private static PartPose PoseAt((double X, double Y, double Z) at, Vector3 by, Quaternion turn) => new((at.X + by.X, at.Y + by.Y, at.Z + by.Z), turn);
 
-    /// The rail tops' middle so far back from a train's path's front (the route's metres), and the way the track runs there (towards the
-    /// train's front).
-    private static ((double X, double Y, double Z) At, Vector3 Way) At(TrackPath path, Railway railway, double fromFront)
+    /// The rail tops' middle so far back from a train's path's front (the route's metres), the way the track runs there (towards the
+    /// train's front), and how far its cant rolls it (radians; plus: its right rail up, facing the train's front).
+    private static ((double X, double Y, double Z) At, Vector3 Way, float Roll) At(TrackPath path, Railway railway, double fromFront)
     {
         var (leg, along) = path.At(fromFront);
         var (at, (dx, dy, dz)) = railway.Place(leg, along);
-        return (at, new Vector3((float)dx, (float)dy, (float)dz));
+        return (at, new Vector3((float)dx, (float)dy, (float)dz), (float)Railway.Roll(leg, along));
     }
 
-    /// The turn that faces a model's +z along a way, its +y as near up as that lets it be (no lean).
-    private static Quaternion Basis(Vector3 forward)
+    /// The turn that faces a model's +z along a way, its +y as near up as that lets it be, rolled about the way so far (radians; plus:
+    /// its right side up, as a canted curve leans it).
+    internal static Quaternion Basis(Vector3 forward, float roll = 0f)
     {
         var up = Vector3.Normalize(Vector3.UnitY - forward * Vector3.Dot(forward, Vector3.UnitY));
         var across = Vector3.Cross(up, forward);
+        // (Its +x is its left: rolled right side up, that goes down and up leans towards it.)
+        if (roll != 0f)
+        {
+            var (sin, cos) = MathF.SinCos(roll);
+            (across, up) = (across * cos - up * sin, up * cos + across * sin);
+        }
+
         var m = new Matrix4x4(across.X, across.Y, across.Z, 0f, up.X, up.Y, up.Z, 0f, forward.X, forward.Y, forward.Z, 0f, 0f, 0f, 0f, 1f);
         return Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(m));
     }

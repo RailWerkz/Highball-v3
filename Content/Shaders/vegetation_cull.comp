@@ -6,6 +6,8 @@
 // within (as plant_common.glsl takes them, a little wider), and that level's indirect draw counted one more. A second pass (mode 1)
 // keeps each count within its level's place.
 
+#include "hash.glsl"
+
 layout(local_size_x = 256) in;
 
 struct Instance
@@ -46,6 +48,7 @@ layout(std430, set = 0, binding = 3) readonly buffer Frame
     vec4 species[32];        // x: its height (at a size of 1); y: its group (0 grass, 1 bush, 2 tree); z: its reach (grass, bush)
     uvec4 speciesLevels[32]; // x: its first level; y: how many
     uvec4 counts;            // x: how many places of the pool to look at; y: how many levels
+    vec4 sun;                // xyz: the way to the sun; w: the longest shadow taken (metres; 0: the sun's down)
     Level levels[];
 } f;
 
@@ -58,12 +61,7 @@ layout(push_constant) uniform Push
 vec2 hashOf(vec2 p)
 {
     uvec2 u = floatBitsToUint(p);
-    uint h = u.x * 0x8da6b343u ^ u.y * 0xd8163841u;
-    h ^= h >> 16;
-    h *= 0x7feb352du;
-    h ^= h >> 15;
-    h *= 0x846ca68bu;
-    h ^= h >> 16;
+    uint h = lowbias32(u.x * 0x8da6b343u ^ u.y * 0xd8163841u);
     return vec2(float(h & 0xFFFFu), float(h >> 16)) / 65536.0;
 }
 
@@ -73,6 +71,20 @@ bool sees(vec3 centre, float radius)
     return along >= -radius
         && abs(dot(centre, f.right.xyz)) <= along * f.forward.w + radius * f.up.w
         && abs(dot(centre, f.up.xyz)) <= along * f.right.w + radius * f.measures.x;
+}
+
+// Whether a plant's shadow on level ground (from its foot, at, to where its top's falls, no longer than the longest taken) reaches into
+// view.
+bool shadowSeen(vec3 at, float tall)
+{
+    if (f.sun.w <= 0.0)
+        return false;
+    vec2 away = -f.sun.xz / max(f.sun.y, 1e-3) * tall;
+    float length2 = dot(away, away);
+    if (length2 > f.sun.w * f.sun.w)
+        away *= f.sun.w * inversesqrt(length2);
+    vec3 middle = at + vec3(0.5 * away.x, 0.5 * tall, 0.5 * away.y);
+    return sees(middle, 0.5 * (length(away) + tall));
 }
 
 void main()
@@ -124,9 +136,9 @@ void main()
             return;
     }
 
-    // (Out of view, unless it's near enough to cast a shadow into it.)
+    // (Out of view, unless it's near enough to cast a shadow into it, or its shadow falls in it.)
     float tall = sp.x * size;
-    if (away > f.measures.y && !sees(at + vec3(0.0, 0.5 * tall, 0.0), tall))
+    if (away > f.measures.y && !sees(at + vec3(0.0, 0.5 * tall, 0.0), tall) && !shadowSeen(at, tall))
         return;
 
     uint first = f.speciesLevels[s].x;

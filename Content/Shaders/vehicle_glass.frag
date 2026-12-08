@@ -2,6 +2,7 @@
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "weather.glsl"
 #define LIGHT_SET 3
 #include "lights.glsl"
 
@@ -52,11 +53,13 @@ void main()
     s.occlusion = 1.0;
     s.specular = 1.0;
 
+    weatherSurface(s, vRelative, vRelative + pc.camera.xyz, VehicleKind, s.normal);
+
     vec3 sun = pc.sun.xyz;
     float facing = clamp(dot(n, -view), 0.0, 1.0);
     float fresnel = GlassF0 + (1.0 - GlassF0) * pow(1.0 - facing, 5.0);
     float opacity = clamp(mix(texel.a, 1.0, fresnel), 0.0, 1.0);
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
-    outColor = vec4(applyFog(color, view, dist, pc.camera.y, sun) * opacity, 1.0 - opacity);
+    outColor = vec4(applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative) * opacity, 1.0 - opacity);
     imageStore(reactiveOut, ivec2(gl_FragCoord.xy), vec4(1.0));
 }

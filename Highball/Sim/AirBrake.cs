@@ -1,4 +1,4 @@
-namespace Highball.Sim;
+﻿namespace Highball.Sim;
 
 /// What a car's control valve (AAR ABD-type) is doing: released (its cylinder empty, its reservoirs charging from the brake pipe), in
 /// service (its auxiliary reservoir feeding its cylinder), lapped (holding), or in emergency (its pipe vented, both reservoirs dumped
@@ -41,15 +41,12 @@ public readonly record struct BrakeValveAt(int Car, double Equalizing, bool Emer
 /// than its front; air used has to be put back from the main reservoir through the one pipe, so a long train takes minutes to recharge.
 public sealed class AirBrake(List<TrainCar> cars)
 {
-    /// The brake pipe charged; a full service reduction and a first (minimum) one; the main reservoir charged.
+    /// The brake pipe charged; a full service reduction and a first (minimum) one; a main reservoir charged (a car's, which has none to
+    /// pump: an engine's is its compressor's cut-out, CompressorDef).
     public const double Charged = 90.0, FullService = 26.0, MinimumReduction = 6.0, MainCharged = 140.0;
 
-    /// The compressor's governor: cut in and cut out.
-    private const double CutIn = 130.0, CutOut = 140.0;
-
-    // --- Volumes, cubic feet: AAR freight car equipment (a 10 in cylinder at an 8 in stroke), a locomotive's main reservoirs. ---
-
-    private const double AuxiliaryVolume = 1.447, EmergencyVolume = 2.025, CylinderVolume = 0.588, MainVolume = 30.0, EngineCylinderVolume = 1.5;
+    // (Volumes, cubic feet: each car's brake gear its own, VehicleDef's CylinderVolume, AuxiliaryVolume, EmergencyVolume; an engine's
+    // main reservoirs and cylinders, and its compressor, its own, CompressorDef.)
 
     /// How far a partly open angle cock lets air through (a share of open); an open cock venting to the air (its conductance).
     public const double PartlyOpen = 0.2;
@@ -82,11 +79,11 @@ public sealed class AirBrake(List<TrainCar> cars)
     /// in emergency.
     private const double ServiceRate = 5.0, ErEase = 1.5, RechargeRate = 10.0, DumpRate = 40.0;
 
-    /// A compressor's delivery at its engine's top speed (cubic feet of free air a minute), and the atmosphere (psi).
-    private const double CompressorCfm = 250.0, Atmosphere = 14.696;
+    /// The atmosphere (psi).
+    private const double Atmosphere = 14.696;
 
-    /// An engine's independent brake at full; how fast its cylinder fills and empties (psi a second).
-    private const double IndependentMost = 72.0, EngineFill = 20.0, EngineExhaust = 12.0;
+    /// How fast an engine's cylinder fills and empties (psi a second; its independent brake at full its own, CompressorDef).
+    private const double EngineFill = 20.0, EngineExhaust = 12.0;
 
     /// How long the EOT takes to hear an emergency (seconds); the lead's brake pipe below which its pneumatic control switch cuts the
     /// power off, and above which it may be reset (throttle at idle, out of emergency).
@@ -116,11 +113,15 @@ public sealed class AirBrake(List<TrainCar> cars)
     private double[] _below = [], _diagonal = [], _above = [], _right = [], _volume = [];
 
     /// The equalizing reservoir the automatic brake handle asks for (0 released; past that, the minimum reduction to full service).
-    public static double Asked(double handle) => handle <= 0.005 ? Charged : Charged - Reduction(handle);
+    public static double Asked(double handle) => handle <= Released ? Charged : Charged - Reduction(handle);
 
     /// The reduction the automatic brake handle asks for (psi).
     public static double Reduction(double handle) =>
-        handle <= 0.005 ? 0.0 : MinimumReduction + (FullService - MinimumReduction) * Math.Clamp((handle - 0.005) / 0.995, 0.0, 1.0);
+        handle <= Released ? 0.0 : MinimumReduction + (FullService - MinimumReduction) * Math.Clamp((handle - Released) / (1.0 - Released), 0.0, 1.0);
+
+    /// The automatic brake handle at or below this is released (0 to 1); any further and it asks for MinimumReduction, up to full
+    /// service at 1.
+    public const double Released = 0.005;
 
     /// Runs on for a step of h seconds: the brake valves working (BrakeValveAt), the consists (each one's units sharing their main
     /// reservoirs), the lead's controls (its independent brake, bail-off, emergency; none, -1), and each coupling's hose (joined).
@@ -135,11 +136,12 @@ public sealed class AirBrake(List<TrainCar> cars)
         foreach (var car in cars)
             if (car.Systems is { } systems)
             {
-                car.Compressing = systems.State == EngineState.Running && (car.Compressing ? car.MainReservoir < CutOut : car.MainReservoir < CutIn);
+                var compressor = car.Def.Compressor;
+                car.Compressing = systems.State == EngineState.Running && (car.Compressing ? car.MainReservoir < compressor.CutOut : car.MainReservoir < compressor.CutIn);
                 if (car.Compressing)
                 {
                     var speed = systems.Rpm / Math.Max(car.Def.Engine.NotchRpm[^1], 1.0);
-                    car.MainReservoir += CompressorCfm / 60.0 * Atmosphere * speed * h / MainVolume;
+                    car.MainReservoir += compressor.Cfm / 60.0 * Atmosphere * speed * h / compressor.MainVolume;
                 }
             }
 
@@ -147,7 +149,10 @@ public sealed class AirBrake(List<TrainCar> cars)
         {
             if (units.Count < 2)
                 continue;
-            var shared = units.Average(u => cars[u].MainReservoir);
+            var (air, volume) = (0.0, 0.0);
+            foreach (var u in units)
+                (air, volume) = (air + cars[u].MainReservoir * cars[u].Def.Compressor.MainVolume, volume + cars[u].Def.Compressor.MainVolume);
+            var shared = air / Math.Max(volume, 1e-9);
             foreach (var u in units)
                 cars[u].MainReservoir = shared;
         }
@@ -261,7 +266,7 @@ public sealed class AirBrake(List<TrainCar> cars)
             if (!feeding)
                 continue;
             var fed = Feed * Math.Max(held - cars[at].BrakePipe, 0.0);
-            cars[at].MainReservoir = Math.Max(cars[at].MainReservoir - fed * h / MainVolume, 0.0);
+            cars[at].MainReservoir = Math.Max(cars[at].MainReservoir - fed * h / cars[at].Def.Compressor.MainVolume, 0.0);
             if (at == lead)
                 flow = fed / Atmosphere * 60.0;
         }
@@ -292,7 +297,8 @@ public sealed class AirBrake(List<TrainCar> cars)
     {
         var engine = car.Systems is not null;
         var empty = !engine && car.Def.EmptyLoad < 1.0 && car.Lading < LoadedFrom;
-        var cylinderVolume = empty ? CylinderVolume / car.Def.EmptyLoad : CylinderVolume;
+        var (auxiliaryVolume, emergencyVolume) = (car.Def.AuxiliaryVolume, car.Def.EmergencyVolume);
+        var cylinderVolume = empty ? car.Def.CylinderVolume / car.Def.EmptyLoad : car.Def.CylinderVolume;
         var cylinder = engine ? car.Pilot : car.Cylinder;
         var pipe = car.BrakePipe;
 
@@ -332,11 +338,11 @@ public sealed class AirBrake(List<TrainCar> cars)
             case BrakeValve.Service:
             {
                 // (Its auxiliary feeds its cylinder till it's down to the pipe: then it laps.)
-                var (auxiliary, filled) = Exchange(car.Auxiliary, AuxiliaryVolume, cylinder, cylinderVolume, ServicePort, h);
+                var (auxiliary, filled) = Exchange(car.Auxiliary, auxiliaryVolume, cylinder, cylinderVolume, ServicePort, h);
                 if (auxiliary < pipe + 0.1)
                 {
                     var spare = car.Auxiliary - (pipe + 0.1);
-                    (auxiliary, filled) = spare > 0.0 ? (pipe + 0.1, cylinder + spare * AuxiliaryVolume / cylinderVolume) : (car.Auxiliary, cylinder);
+                    (auxiliary, filled) = spare > 0.0 ? (pipe + 0.1, cylinder + spare * auxiliaryVolume / cylinderVolume) : (car.Auxiliary, cylinder);
                     car.Valve = BrakeValve.Lap;
                 }
 
@@ -352,17 +358,17 @@ public sealed class AirBrake(List<TrainCar> cars)
                 cylinder = Vent(cylinder, cylinderVolume, ReleasePort, h, holds);
                 var volume = _volume[i];
                 if (pipe > car.Auxiliary)
-                    (pipe, car.Auxiliary) = Exchange(pipe, volume, car.Auxiliary, AuxiliaryVolume, Charging, h);
+                    (pipe, car.Auxiliary) = Exchange(pipe, volume, car.Auxiliary, auxiliaryVolume, Charging, h);
                 if (pipe > car.EmergencyReservoir)
-                    (pipe, car.EmergencyReservoir) = Exchange(pipe, volume, car.EmergencyReservoir, EmergencyVolume, EmergencyCharging, h);
+                    (pipe, car.EmergencyReservoir) = Exchange(pipe, volume, car.EmergencyReservoir, emergencyVolume, EmergencyCharging, h);
                 car.BrakePipe = pipe;
                 break;
             }
             case BrakeValve.Emergency:
             {
                 // (Both its reservoirs dumped into its cylinder; its pipe vented while its vent's open.)
-                (car.Auxiliary, cylinder) = Exchange(car.Auxiliary, AuxiliaryVolume, cylinder, cylinderVolume, Dump, h);
-                (car.EmergencyReservoir, cylinder) = Exchange(car.EmergencyReservoir, EmergencyVolume, cylinder, cylinderVolume, Dump, h);
+                (car.Auxiliary, cylinder) = Exchange(car.Auxiliary, auxiliaryVolume, cylinder, cylinderVolume, Dump, h);
+                (car.EmergencyReservoir, cylinder) = Exchange(car.EmergencyReservoir, emergencyVolume, cylinder, cylinderVolume, Dump, h);
                 if (car.VentLeft > 0.0)
                     _diagonal[i] += EmergencyVent;
                 break;
@@ -381,11 +387,11 @@ public sealed class AirBrake(List<TrainCar> cars)
     private static void Engine(TrainCar car, TrainControls c, double h)
     {
         car.Bailed = c.Bail ? car.Pilot : Math.Min(car.Bailed, car.Pilot);
-        var wanted = Math.Min(Math.Max(Math.Clamp(c.Independent, 0.0, 1.0) * IndependentMost, (car.Pilot - car.Bailed) * (1.0 - car.AutoHeld)), car.MainReservoir);
+        var wanted = Math.Min(Math.Max(Math.Clamp(c.Independent, 0.0, 1.0) * car.Def.Compressor.Independent, (car.Pilot - car.Bailed) * (1.0 - car.AutoHeld)), car.MainReservoir);
         if (wanted > car.Cylinder)
         {
             var filled = Math.Min(wanted, car.Cylinder + EngineFill * h);
-            car.MainReservoir = Math.Max(car.MainReservoir - (filled - car.Cylinder) * EngineCylinderVolume / MainVolume, 0.0);
+            car.MainReservoir = Math.Max(car.MainReservoir - (filled - car.Cylinder) * car.Def.Compressor.Cylinders / car.Def.Compressor.MainVolume, 0.0);
             car.Cylinder = filled;
         }
         else

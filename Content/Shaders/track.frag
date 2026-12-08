@@ -2,6 +2,7 @@
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "weather.glsl"
 #define LIGHT_SET 3
 #include "lights.glsl"
 
@@ -297,12 +298,16 @@ void main()
     s.occlusion = surface.x * screenOcclusion(vRelative);
     s.specular = Specular[category];
 
+    // (A road's surface, its paint and a crossing's planks: kept plowed.)
+    bool road = category == Road || category == Line || category == Crossing;
+    weatherSurface(s, vRelative, vRelative + pc.camera.xyz, category == Ballast ? BallastKind : road ? RoadKind : TrackKind, n);
+
     vec3 sun = pc.sun.xyz;
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
     // (A lamp's lens lit as the lamps come on, by the sun itself: LocalLights.LampsOn.)
     if (category == Painted && paintOf(seed) == Lens)
         color += LensColour * LensGlow * (1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y));
-    color = applyFog(color, view, dist, pc.camera.y, sun);
+    color = applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative);
     // (A cable thinner than its pixel, over what's behind as much as it covers: its pipeline blends, what's behind kept by alpha.)
     float cover = category == Cable ? vMaterial.y : 1.0;
     outColor = vec4(color * cover, category == Cable ? 1.0 - cover : 1.0);

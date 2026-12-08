@@ -76,6 +76,7 @@ public sealed class HostLink : GameLink
         simulation.Tagged += train => Broadcast(w => Protocol.WriteTags(w, train));
         simulation.Driven += train => Broadcast(w => Protocol.WriteDriver(w, train));
         simulation.PermitsChanged += () => Broadcast(w => Protocol.WritePermits(w, simulation));
+        simulation.Traffic.Struck += (train, _, mass) => Broadcast(w => Protocol.WriteStruck(w, train, mass));
         simulation.Placed += train => _fresh.Add(train.Id);
         simulation.Split += (train, coupling, front, rear) =>
         {
@@ -305,6 +306,9 @@ public sealed class ClientLink : GameLink
 
     public bool Ready => Route is not null && _status is null;
 
+    /// A train hit a road vehicle on the host (the train, and the vehicle's mass, kg): Message.Struck.
+    public event Action<Train, double>? Struck;
+
     /// Why the last command of this player's the host couldn't carry out, if one wasn't (taken once).
     private string? _refused;
 
@@ -346,8 +350,8 @@ public sealed class ClientLink : GameLink
 
     public override string? Send(Command command)
     {
-        if (command is ControlsCommand or HandbrakesCommand or RetainersCommand or LadingCommand or LeadCommand or TagCommand or LocoCommand or DpCommand or CockCommand
-            or HoseCommand or UncoupleCommand)
+        if (command is ControlsCommand or HandbrakesCommand or RetainersCommand or LadingCommand or LeadCommand or TagCommand or LocoCommand or SwitchCommand or DpCommand or CockCommand
+            or HoseCommand or UncoupleCommand or KnuckleCommand)
             _simulation?.Apply(command, _player);
         Protocol.Write(_writer, command);
         _session.SendToHost(_writer.Bytes, Delivery.Reliable);
@@ -485,6 +489,11 @@ public sealed class ClientLink : GameLink
                 break;
             case Message.Ping:
                 Clock.Pinged(Seconds(arrived) - r.F64());
+                break;
+            case Message.Struck:
+                var (struckId, mass) = (r.I32(), r.F64());
+                if (_simulation?.Trains.FirstOrDefault(t => t.Id == struckId) is { } struck)
+                    Struck?.Invoke(struck, mass);
                 break;
         }
     }

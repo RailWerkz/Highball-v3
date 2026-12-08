@@ -1,4 +1,4 @@
-namespace Highball.Sim;
+﻿namespace Highball.Sim;
 
 /// Where a locomotive's diesel is in its life: stopped, its fuel primed, cranking, running, or running down.
 public enum EngineState : byte { Stopped, Priming, Cranking, Running, Stopping }
@@ -7,6 +7,23 @@ public enum EngineState : byte { Stopped, Priming, Cranking, Running, Stopping }
 /// isolation switch thrown over; its engine started or shut down; or the whole of it started up (every switch on, its engine started
 /// once its computer's up, put on line once it runs) or shut down (its engine stopped, then every switch off).
 public enum LocoAction : byte { Battery, Control, FuelPump, Lights, Isolation, Start, Stop, StartUp, ShutDown, Hep }
+
+/// A locomotive's own switches set by hand in its cab, beyond its breakers (LocoAction), each at a position (LocoSystems.SwitchAt):
+/// MuLights its MU headlight setup switch (MuLights); EngineControl its engine control switch (EngineControl: at run it's on line, as
+/// its isolation switch); EngineRun, GenField and DynamicBrake its console's breakers (1 in, 0 out: without engine run or gen field it
+/// makes no power, its engine idling; without dynamic brake, no dynamic braking); ShortHoodHeadlights and LongHoodHeadlights its panel's
+/// headlight breakers (without one, the headlight at that end dark).
+public enum LocoSwitch : byte { MuLights, EngineControl, EngineRun, GenField, DynamicBrake, ShortHoodHeadlights, LongHoodHeadlights }
+
+/// Where a locomotive's engine control switch is turned, as its panel has it: jog, start, isolate or run (on line).
+public enum EngineControl : byte { Jog, Start, Isolate, Run }
+
+/// Where a locomotive's MU headlight setup switch is set, as its panel has it: which of its headlights the lead engine's headlight
+/// switches work. Single or middle: alone, its own (its Front its short hood's, its Rear its long hood's); in the middle of a consist,
+/// none. Leading unit, short or long hood leading: the lead's Front switch its headlight at that end; its Rear switch sent down the
+/// train (the MU trainline) to the trailing unit. Trailing unit, short or long hood trailing: its headlight at that end lit by the lead's
+/// Rear switch.
+public enum MuLights : byte { SingleOrMiddle, LeadShortHood, LeadLongHood, TrailShortHood, TrailLongHood }
 
 /// Why a locomotive's engine stopped or wouldn't start, the last time it did (as its cab would say it).
 public enum LocoNotice : byte
@@ -91,26 +108,41 @@ public sealed class LocoSystems(VehicleDef def)
 
     // --- The battery and supply (v2's). ---
 
-    /// A cell's volts open: OpenVolts with the battery flat, ChargeVolts more full; its resistance (ohms), its amp hours, and the least
-    /// charge it's let go down to.
-    private const double OpenVolts = 58.0, ChargeVolts = 8.0, InternalResistance = 0.012, AmpHours = 450.0, LowestCharge = 0.35;
+    /// Its battery's volts open: OpenVolts with it flat, ChargeVolts more full; its resistance (ohms) and its amp hours (its own:
+    /// ElectricalDef); and the least charge it's let go down to.
+    private double OpenVolts => def.Electrical.OpenVolts;
+    private double ChargeVolts => def.Electrical.ChargeVolts;
+    private double InternalResistance => def.Electrical.Resistance;
+    private double AmpHours => def.Electrical.AmpHours;
+    private const double LowestCharge = 0.35;
 
-    /// The auxiliary alternator's volts, the resistance it charges through (ohms) and the most it charges with (amps).
-    private const double AlternatorVolts = 74.0, ChargeResistance = 0.08, MostCharge = 120.0;
+    /// Its auxiliary alternator's volts and the most it charges with (amps: its own), and the resistance it charges through (ohms).
+    private double AlternatorVolts => def.Electrical.AlternatorVolts;
+    private double MostCharge => def.Electrical.MostCharge;
+    private const double ChargeResistance = 0.08;
 
-    /// What its control circuits and fuel pump draw (amps); what cranking draws at first, how much of that it eases off, and over how
-    /// long (seconds).
-    private const double ControlAmps = 30.0, PumpAmps = 12.0, CrankAmps = 1400.0, CrankEase = 0.45, CrankEaseSeconds = 4.5;
+    /// What its control circuits draw and its cranking at first (amps: its own); its fuel pump's draw, and how much of its cranking draw
+    /// it eases off, and over how long (seconds).
+    private double ControlAmps => def.Electrical.ControlAmps;
+    private double CrankAmps => def.Electrical.CrankAmps;
+    private const double PumpAmps = 12.0, CrankEase = 0.45, CrankEaseSeconds = 4.5;
 
-    /// A headlight's draw, bright and dim, and a ditch light pair's (amps).
-    public const double BrightAmps = 9.0, DimAmps = 4.0, DitchAmps = 8.0;
+    /// A headlight's draw, bright, medium (halfway) and dim, and a ditch light pair's (amps).
+    public const double BrightAmps = 9.0, MediumAmps = (BrightAmps + DimAmps) * 0.5, DimAmps = 4.0, DitchAmps = 8.0;
 
     /// The least volts its control circuits work on.
     private const double ControlVolts = 40.0;
 
-    /// How long its computer takes to boot, its fuel to prime, and its engine to run down (seconds); the wait between engines started up
-    /// together.
-    private const double BootSeconds = 6.0, PrimeSeconds = 3.0, StopSeconds = 8.0;
+    /// How long its computer takes to boot, its fuel to prime, and its engine to run down (seconds: its own, ElectricalDef and EngineDef;
+    /// its boot a tenth as long, ArcadeBoot, with the Computer boot setting Arcade); the wait between engines started up together.
+    private double BootSeconds => def.Electrical.Boot * BootScale;
+    private const double ArcadeBoot = 0.1;
+
+    /// How long a computer takes to boot as a share of its own time, as the Computer boot setting has it (sent between games as its own
+    /// time, so a joined game shows its computer up as the host's does).
+    public static double BootScale => RailWerkz.Core.Settings.Settings.Current.ComputerBoot == 0 ? ArcadeBoot : 1.0;
+    private double PrimeSeconds => def.Engine.PrimeSeconds;
+    private double StopSeconds => def.Engine.StopSeconds;
     public const double StartApart = 3.0;
 
     // --- The governor. ---
@@ -124,48 +156,71 @@ public sealed class LocoSystems(VehicleDef def)
 
     // --- Sand and wheel slip. ---
 
-    /// The sanders' flow (cubic metres a second: about 0.6 cu ft a minute), and how much they add to its wheels' grip.
-    private const double SandFlow = 0.6 * 0.0283168 / 60.0;
+    /// Its sanders' flow (cubic metres a second: its own, VehicleDef.SandFlow), and how much sand adds to its wheels' grip.
+    private double SandFlow => def.SandFlow;
     public const double SandGrip = 1.2;
 
-    /// Its wheel slip control's least cut, and how quickly its spinning shown follows (seconds).
-    private const double LeastCut = 0.2, SlipEase = 0.3;
+    /// How much of its sanders its lead truck's sand works (its leading truck's of its two), and so how much of its wheels it sands.
+    public const double LeadTruckShare = 0.5;
+
+    /// How much of its wheels it's sanding (0 none, LeadTruckShare its lead truck's alone, 1 every one), as its last step left it.
+    public double Sanded { get; private set; }
+
+    /// Its wheel slip control's least cut (its own: MotorsDef), and how quickly its spinning shown follows (seconds).
+    private double LeastCut => def.Motors.LeastCut;
+    private const double SlipEase = 0.3;
 
     // --- Fuel, cooling water and oil. ---
 
-    /// Diesel's energy (joules a litre), the share of what's burned that goes into the cooling water, and the engine's heat (its water
-    /// and iron together: joules a degree).
-    private const double FuelEnergy = 36e6, ToWater = 0.28, EngineHeat = 10e6;
+    /// Diesel's energy (joules a litre), the share of what's burned that goes into the cooling water; and its engine's heat (its water
+    /// and iron together: joules a degree; its own, as all its cooling below is: CoolingDef).
+    private const double FuelEnergy = 36e6, ToWater = 0.28;
+    private double EngineHeat => def.Cooling.Heat;
 
     /// Its water placed ready (°C); its shutters' opening and shutting temperatures; its first fan's, each next fan's step above that, and
     /// how far under its own each goes off again.
-    public const double Warm = 77.0;
-    private const double ShuttersOpen = 72.0, ShuttersShut = 68.0, FirstFan = 79.0, FanStep = 3.0, FanOff = 4.0;
+    private double Warm => def.Cooling.Warm;
+    private double ShuttersOpen => def.Cooling.ShuttersOpen;
+    private double ShuttersShut => def.Cooling.ShuttersShut;
+    private double FirstFan => def.Cooling.FirstFan;
+    private double FanStep => def.Cooling.FanStep;
+    private double FanOff => def.Cooling.FanOff;
 
     /// Its water at full power with every fan turning (°C: what its radiators are sized for), and what the air takes through them with
     /// its shutters open and its fans stopped, and shut (shares of all its fans').
-    private const double FullWater = 86.0, OpenAir = 0.1, ShutAir = 0.01;
+    private double FullWater => def.Cooling.FullWater;
+    private const double OpenAir = 0.1, ShutAir = 0.01;
 
     /// A hot engine: its alarm; a protected engine (its computer watching) cutting its power back from EngineDerateFrom to LeastPower
     /// at EngineDerateTo; any shut down at HotShutdown, and not started again till it's under RestartBelow (°C).
-    public const double HotAlarm = 96.0;
-    private const double EngineDerateFrom = 98.0, EngineDerateTo = 108.0, LeastPower = 0.5, HotShutdown = 113.0, RestartBelow = 105.0;
+    public double HotAlarm => def.Cooling.HotAlarm;
+    private double EngineDerateFrom => def.Cooling.DerateFrom;
+    private double EngineDerateTo => def.Cooling.DerateTo;
+    private double LeastPower => def.Cooling.LeastPower;
+    private double HotShutdown => def.Cooling.Shutdown;
+    private double RestartBelow => def.Cooling.Restart;
 
     /// Its oil: how far over its water it runs at idle and at full power (°C), how long it takes to follow (seconds); its pressure at
-    /// idle and notch 8 (psi), falling as it gets hot past OilThins, and the least it runs on.
-    private const double OilOver = 6.0, OilOverFull = 12.0, OilEase = 180.0, OilIdle = 30.0, OilFull = 95.0, OilThins = 100.0, LowOilPressure = 12.0;
+    /// idle and notch 8 (psi: its own), falling as it gets hot past OilThins, and the least it runs on (its own).
+    private const double OilOver = 6.0, OilOverFull = 12.0, OilEase = 180.0, OilThins = 100.0;
+    private double OilIdle => def.Cooling.OilIdle;
+    private double OilFull => def.Cooling.OilFull;
+    private double LowOilPressure => def.Cooling.LowOil;
 
-    /// A radiator fan's draw on the engine (watts), the power a turbocharger fault leaves (a share), and how long an engine runs, on
-    /// average, between faults (seconds).
-    public const double FanDraw = 30000.0;
-    private const double TurboPower = 0.6, FaultEvery = 25.0 * 3600.0;
+    /// The power a turbocharger fault leaves (a share: its own, EngineDef), and how long an engine runs, on average, between faults
+    /// (seconds). (A radiator fan's draw on its engine: its own, CoolingDef.FanDraw.)
+    private double TurboPower => def.Engine.TurboPower;
+    private const double FaultEvery = 25.0 * 3600.0;
 
     public bool ControlPowered => Battery && ControlBreaker && Volts >= ControlVolts;
 
     public bool ComputerReady => ControlPowered && Booted >= BootSeconds;
 
-    /// Running and on line: it takes the throttle.
-    public bool MakesPower => State == EngineState.Running && OnLine;
+    /// Running and on line, its engine run and gen field breakers in: it takes the throttle.
+    public bool MakesPower => State == EngineState.Running && OnLine && In(LocoSwitch.EngineRun) && In(LocoSwitch.GenField);
+
+    /// Whether one of its breakers set as a switch (LocoSwitch) is in.
+    public bool In(LocoSwitch s) => SwitchAt(s) != 0;
 
     /// Its engine's speed (rpm): its governor's while it runs, low while it cranks, falling as it runs down.
     public double Rpm => State switch
@@ -200,13 +255,53 @@ public sealed class LocoSystems(VehicleDef def)
     public double PowerShare => (Faults.HasFlag(LocoFault.Turbo) ? TurboPower : 1.0)
         * (def.MotorProtection ? Math.Clamp(1.0 - (Water - EngineDerateFrom) / (EngineDerateTo - EngineDerateFrom) * (1.0 - LeastPower), LeastPower, 1.0) : 1.0);
 
+    /// Its own switches set by hand (LocoSwitch), each at a position: its breakers in, its engine control off run (where it's turned
+    /// while it's off line: its isolation switch says whether it's at run).
+    private readonly byte[] _switches = [(byte)MuLights.SingleOrMiddle, (byte)EngineControl.Isolate, 1, 1, 1, 1, 1];
+
+    public const int SwitchCount = 7;
+
+    /// The most each switch's position may be.
+    private static int MostOf(LocoSwitch s) => s switch
+    {
+        LocoSwitch.MuLights => (int)MuLights.TrailLongHood,
+        LocoSwitch.EngineControl => (int)EngineControl.Run,
+        _ => 1,
+    };
+
+    public byte SwitchAt(LocoSwitch s) => s == LocoSwitch.EngineControl && OnLine ? (byte)EngineControl.Run : _switches[(int)s];
+
+    /// One of its switches set (its engine control at run put on line, anywhere else off line, as its isolation switch).
+    public void Set(LocoSwitch s, int position)
+    {
+        if ((int)s >= SwitchCount)
+            return;
+        var at = (byte)Math.Clamp(position, 0, MostOf(s));
+        if (s == LocoSwitch.EngineControl)
+        {
+            if (at == (byte)EngineControl.Run)
+            {
+                if (!OnLine)
+                    Do(LocoAction.Isolation);
+                return;
+            }
+
+            if (OnLine)
+                Do(LocoAction.Isolation);
+        }
+
+        _switches[(int)s] = at;
+    }
+
+    public MuLights MuLights => (MuLights)_switches[(int)LocoSwitch.MuLights];
+
     /// Put on the track ready to go: battery on, every breaker in, its computer up, its engine running and on line, its head end power
     /// on if asked (if it has it).
     public void Ready(bool hep)
     {
         Hep = hep && def.Engine.HepPower > 0.0;
         (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine) = (true, true, true, true, true);
-        (Volts, Booted, State, Revs, _rpm, Notice) = (AlternatorVolts, BootSeconds, EngineState.Running, 0.0, def.Engine.NotchRpm[0], LocoNotice.None);
+        (Volts, Booted, State, Revs, _rpm, Notice) = (AlternatorVolts, def.Electrical.Boot, EngineState.Running, 0.0, def.Engine.NotchRpm[0], LocoNotice.None);
         (Fuel, Water, Oil, FansOn, Shutters, Faults) = (def.Fuel, Warm, Warm + OilOver, 0, true, LocoFault.None);
     }
 
@@ -229,6 +324,8 @@ public sealed class LocoSystems(VehicleDef def)
                 break;
             case LocoAction.Isolation:
                 OnLine = !OnLine;
+                if (!OnLine && _switches[(int)LocoSwitch.EngineControl] == (byte)EngineControl.Run)
+                    _switches[(int)LocoSwitch.EngineControl] = (byte)EngineControl.Isolate;
                 if (!OnLine)
                     Faults &= ~(LocoFault.Alternator | LocoFault.DynamicBrake);
                 break;
@@ -293,8 +390,8 @@ public sealed class LocoSystems(VehicleDef def)
     }
 
     /// Runs on for a step of h seconds, with the lead's controls (its notch, reverser and dynamic brake), whether it's asked to sand,
-    /// and what its lamps draw (amps).
-    public void Step(double h, int notch, int reverser, double dynamic, bool sand, double lamps)
+    /// what its lamps draw (amps), and whether it's asked to sand its lead truck alone (the lead engine's lead sand).
+    public void Step(double h, int notch, int reverser, double dynamic, bool sand, double lamps, bool leadSand = false)
     {
         // (The supply: the alternator's while the engine runs, charging the battery; else the battery's, sagging under its load.)
         if (!Battery)
@@ -373,9 +470,10 @@ public sealed class LocoSystems(VehicleDef def)
             _rpm += (towards > 0.0 ? Math.Min(def.Engine.RpmUp, towards) : Math.Max(-def.Engine.RpmDown, towards)) * h;
         }
 
-        Sanding = sand && ControlPowered && Sand > 0.0;
+        Sanded = !ControlPowered || Sand <= 0.0 ? 0.0 : sand ? 1.0 : leadSand ? LeadTruckShare : 0.0;
+        Sanding = Sanded > 0.0;
         if (Sanding)
-            Sand = Math.Max(Sand - SandFlow * h, 0.0);
+            Sand = Math.Max(Sand - SandFlow * Sanded * h, 0.0);
     }
 
     /// Its engine's fuel, water and oil run on for a step of h seconds, turning out so much (watts: its auxiliaries and its traction).
@@ -446,16 +544,20 @@ public sealed class LocoSystems(VehicleDef def)
 
     /// Its state as a host's snapshot carries it, and back (a joined player's copy: Net.Protocol).
     public LocoState Save() => new(Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine, Charge, Booted, State, StateLeft, Revs, Sand,
-        Sanding, Slipping, SlipControl, WheelSlip, Notice, Fuel, Water, Oil, FansOn, Shutters, Faults, Hep, _rpm);
+        Sanding, Slipping, SlipControl, WheelSlip, Notice, Fuel, Water, Oil, FansOn, Shutters, Faults, Hep, _rpm, [.. _switches]);
 
-    public void Take(LocoState s) =>
+    public void Take(LocoState s)
+    {
+        for (var k = 0; k < SwitchCount && k < s.Switches.Length; k++)
+            _switches[k] = (byte)Math.Clamp((int)s.Switches[k], 0, MostOf((LocoSwitch)k));
         (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine, Charge, Booted, State, StateLeft, Revs, Sand, Sanding, Slipping, SlipControl, WheelSlip, Notice,
             Fuel, Water, Oil, FansOn, Shutters, Faults, Hep, _rpm) =
         (s.Battery, s.Control, s.FuelPump, s.Lights, s.OnLine, s.Charge, s.Booted, s.State, s.StateLeft, s.Revs, s.Sand, s.Sanding, s.Slipping, s.SlipControl,
             s.WheelSlip, s.Notice, s.Fuel, s.Water, s.Oil, s.FansOn, s.Shutters, s.Faults, s.Hep && def.Engine.HepPower > 0.0, s.Rpm);
+    }
 }
 
 /// A locomotive's systems' state, as a host's snapshot carries it (LocoSystems.Save, Take).
 public readonly record struct LocoState(bool Battery, bool Control, bool FuelPump, bool Lights, bool OnLine, double Charge, double Booted, EngineState State,
     double StateLeft, double Revs, double Sand, bool Sanding, bool Slipping, double SlipControl, double WheelSlip, LocoNotice Notice, double Fuel, double Water,
-    double Oil, int FansOn, bool Shutters, LocoFault Faults, bool Hep, double Rpm);
+    double Oil, int FansOn, bool Shutters, LocoFault Faults, bool Hep, double Rpm, byte[] Switches);
