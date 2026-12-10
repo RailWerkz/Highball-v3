@@ -213,12 +213,12 @@ public static class InterlockingScenes
         shown = sim.Signals.Shown(track.Signals[behind]);
         run.Note($"      Signal {behind} behind the switch, lined normal: {shown.Aspect?.Name} ({shown.Why})");
         run.Check(shown.Here is not (HereIndication.Stop or HereIndication.StopProceed), "Switch normal: the automatic behind it doesn't stop");
-        sim.Apply(new ThrowCommand(turnout.Id), 0);
+        sim.Apply(new ThrowCommand(turnout.Id, null, true), 0);
         Advance(sim, 0.5);
         shown = sim.Signals.Shown(track.Signals[behind]);
         run.Note($"      Switch thrown reverse by hand: {shown.Aspect?.Name} ({shown.Why})");
         run.Check(shown.Here is HereIndication.Stop or HereIndication.StopProceed, "Switch lined reverse: its block reads occupied, the automatic behind drops to stop");
-        sim.Apply(new ThrowCommand(turnout.Id), 0);
+        sim.Apply(new ThrowCommand(turnout.Id, null, true), 0);
         Advance(sim, 0.5);
         shown = sim.Signals.Shown(track.Signals[behind]);
         run.Check(shown.Here is not (HereIndication.Stop or HereIndication.StopProceed), $"Thrown back: clears again ({shown.Aspect?.Name})");
@@ -543,7 +543,7 @@ public static class InterlockingScenes
         into = track.Signals[into.Id];
         var gaps = sim.Signals.CantShow(into);
         run.Check(gaps.Exists(g => g.Contains("into dark track")), $"One searchlight head: says it can't show Restricting ({string.Join("; ", gaps)})");
-        Advance(sim, 0.2);
+        Advance(sim, Interlocking.ThrowHeld + 0.2);
         shown = sim.Signals.Shown(into);
         run.Check(!shown.Proceeding && shown.Why.Contains("can't show"), $"Cleared, it stands at Stop saying why ({shown.Why})");
         run.Check(sim.Signals.Locked(turnout) is null, $"And doesn't hold the switch it can't clear over ({sim.Signals.Locked(turnout)})");
@@ -598,6 +598,13 @@ public static class InterlockingScenes
             Run("Siding: no route lined", NoRoute);
             Run("Siding: knocked down with a train coming", KnockedDown);
             Run("Siding: cleared once, a train passes", ProceedOnce);
+            Run("Siding: running time", RunningTime);
+            Run("Siding: fleeted for two trains", FleetForTwo);
+            Run("Siding: a signal blocked", SignalBlocked);
+            Run("Siding: a switch just thrown", JustThrown);
+            Run("Siding: a turnout unlocked", Unlocked);
+            Run("Siding: track and time", TrackAndTime);
+            Run("Siding: told to a joined player", Told);
             Run("Siding: a meet", Meet);
             Run("Four-aspect to the end of the track", FourAspectToTheEnd);
             Run("Approach lighting", ApproachLighting);
@@ -726,7 +733,7 @@ public static class InterlockingScenes
             foreach (var junction in new[] { _west, _east })
                 if (_sim.Railway.SetOf(junction) != 0)
                     _sim.Apply(new ThrowCommand(junction.Id), 0);
-            Wait(0.5);
+            Wait(Interlocking.ThrowHeld + 0.5);
         }
 
         private string? Clear(TrackSignal signal, SignalControl control = SignalControl.Fleet)
@@ -883,6 +890,199 @@ public static class InterlockingScenes
             Expect(_sim.Signals.Locked(_west) is null, "Switch W free once the time's run");
             Expect(!_sim.Signals.Traffic.Contains(eb.Id), "The traffic let go once the time's run");
             Expect(Clear(wb) is null, "CP E westward then clears");
+            if (train is not null)
+                Remove(train);
+        }
+
+        /// Put back to stop with a train coming: it runs time, neither it nor the one facing it over the same switch clearing till it's run;
+        /// with no train coming, none.
+        private void RunningTime()
+        {
+            var (eb, opposing) = (Cp("W", "EB", "main"), Cp("W", "WB", "main"));
+            Clear(eb);
+            Clear(eb, SignalControl.Stop);
+            Expect(_sim.Signals.Running.Count == 0, "No train coming: no running time");
+            Wait(1.0);
+            var train = Place(_track.Nodes[eb.Joint].X - 60.0, false, true);
+            Clear(eb);
+            Clear(eb, SignalControl.Stop);
+            Expect(_sim.Signals.Running.TryGetValue(eb.Id, out var left) && left is > 14.0 and <= Interlocking.TimeLocking, $"A train coming: it runs time ({left:0.0} s)");
+            Expect(Clear(eb) is { } why && why.Contains("running time"), "It can't clear again while it runs");
+            Expect(Clear(opposing) is { } other && other.Contains("running time"), "Nor the one facing it over the same track");
+            Wait(Interlocking.TimeLocking + 0.5);
+            Expect(_sim.Signals.Running.Count == 0, "It's run");
+            Expect(Clear(eb) is null && Proceeding(eb), "And then it clears");
+            if (train is not null)
+                Remove(train);
+        }
+
+        /// Fleeted for two trains: cleared again after the first, at stop after the second; a block set on the track counts for none.
+        private void FleetForTwo()
+        {
+            var eb = Cp("W", "EB", "main");
+            var onto = _track.FacingSegment(eb)!;
+            var joint = _track.Nodes[eb.Joint].X;
+            Expect(_sim.Apply(new SignalCommand(eb.Id, SignalControl.Fleet, null, 2), 0) is null && Proceeding(eb) && _sim.Signals.FleetLeft(eb.Id) == 2, "CP W eastward fleeted for two");
+            Wait(0.3);
+            _sim.Apply(new BlockCommand(onto.Id, -1, true), 0);
+            Wait(0.3);
+            _sim.Apply(new BlockCommand(onto.Id, -1, false), 0);
+            Wait(0.3);
+            Expect(_sim.Signals.FleetLeft(eb.Id) == 2, "A block counts for none");
+            var train = Place(joint + 40.0, false, true);
+            Wait(0.5);
+            Expect(_sim.Signals.FleetLeft(eb.Id) == 1 && _sim.Signals.ControlOf(eb.Id) == SignalControl.Fleet, $"The first past: one left ({_sim.Signals.FleetLeft(eb.Id)})");
+            if (train is not null)
+                Remove(train);
+            Wait(0.5);
+            Expect(Proceeding(eb), "Cleared again for the second");
+            train = Place(joint + 40.0, false, true);
+            Wait(0.5);
+            Expect(_sim.Signals.ControlOf(eb.Id) == SignalControl.Stop && _sim.Signals.FleetLeft(eb.Id) == 0, "The second past: at stop");
+            if (train is not null)
+                Remove(train);
+            Wait(0.5);
+            Expect(!Proceeding(eb), "And stays there");
+        }
+
+        /// A signal blocked while it's cleared: put to stop, and it won't clear till it's let be.
+        private void SignalBlocked()
+        {
+            var eb = Cp("W", "EB", "main");
+            Clear(eb);
+            Expect(_sim.Apply(new BlockCommand(-1, -1, true, null, eb.Id), 0) is null && !Proceeding(eb) && _sim.Signals.ControlOf(eb.Id) == SignalControl.Stop, "Blocked: put to stop");
+            Wait(1.0);
+            Expect(Clear(eb) is { } why && why.Contains("blocked"), "It won't clear");
+            _sim.Apply(new BlockCommand(-1, -1, false, null, eb.Id), 0);
+            Expect(Clear(eb) is null && Proceeding(eb), "Let be: it clears");
+        }
+
+        /// A switch thrown, by itself or lining a route: it can't be again for a while.
+        private void JustThrown()
+        {
+            Expect(Throw(_west) is null && _sim.Railway.SetOf(_west) == 1, "Thrown");
+            Expect(Throw(_west) is { } why && why.Contains("just thrown") && _sim.Railway.SetOf(_west) == 1, "Not again at once");
+            Wait(Interlocking.ThrowHeld - 1.0);
+            Expect(Throw(_west) is not null, "Nor a second short of it");
+            Wait(1.5);
+            Expect(_sim.Signals.JustThrown.Count == 0 && Throw(_west) is null && _sim.Railway.SetOf(_west) == 0, "Then it's thrown back");
+            Wait(Interlocking.ThrowHeld + 0.5);
+            var (eb, siding) = (Cp("W", "EB", "main"), Cp("E", "EB", "siding"));
+            var routed = _sim.Apply(new RouteCommand(eb.Id, siding.Id, -1, SignalControl.Proceed), 0);
+            _run.Note($"      Route into the siding: {routed ?? "done"}");
+            Expect(routed is null && _sim.Signals.JustThrown.ContainsKey(_west.Id) && Throw(_west) is not null, "One a route's thrown is held too");
+            Clear(eb, SignalControl.Stop);
+            Wait(Interlocking.ThrowHeld + 1.0);
+            Expect(Throw(_west) is null, "And let go");
+        }
+
+        /// A control point's turnout: the crew can't throw it till it's unlocked; then the dispatcher can't, and nothing clears over it.
+        private void Unlocked()
+        {
+            var eb = Cp("W", "EB", "main");
+            string? Local(bool on) => _sim.Apply(new LocalCommand(_west.Id, on), 0);
+            string? Crew() => _sim.Apply(new ThrowCommand(_west.Id, null, true), 0);
+            Expect(Crew() is { } locked && locked.Contains("locked"), "The crew can't throw it locked");
+            Clear(eb);
+            Expect(Local(true) is { } cleared && cleared.Contains("cleared"), "It isn't unlocked with a signal cleared over it");
+            Clear(eb, SignalControl.Stop);
+            Wait(1.0);
+            Expect(Local(true) is null, "Unlocked");
+            Expect(Throw(_west) is { } refused && refused.StartsWith("Cannot throw turnout ", StringComparison.Ordinal) && refused.EndsWith(" as it is in local control!", StringComparison.Ordinal), "The dispatcher's refused, in TMDS's words");
+            Expect(Clear(eb) is { } why && why.Contains("local control"), "No signal clears over it");
+            Expect(Crew() is null && _sim.Railway.SetOf(_west) == 1, "The crew throws it");
+            var train = Place(_track.Nodes[_west.Points[0]].X + 20.0, false, true);
+            Expect(train is not null && Crew() is not null, "Not with a car on it");
+            if (train is not null)
+                Expect(Local(false) is not null, "Nor is it locked with a car on it");
+            if (train is not null)
+                Remove(train);
+            var before = _sim.Railway.SetOf(_west);
+            var short_ = Place(_track.Nodes[_west.Points[0]].X - 10.0, false, true);
+            Expect(short_ is not null && Crew() is null, "Thrown back with an engine stood just short of the points");
+            if (short_ is not null)
+                Remove(short_);
+            Expect(_sim.Railway.SetOf(_west) != before, "The points moved");
+            Expect(Local(false) is null && Crew() is not null && Clear(eb) is null && Proceeding(eb), "Locked: the signal clears again");
+        }
+
+        /// Track and time: no signal clears into it, run out or not, till it's reported clear.
+        private void TrackAndTime()
+        {
+            var (eb, wb) = (Cp("W", "EB", "main"), Cp("E", "WB", "main"));
+            var middle = _track.Segments.Values.First(s => s.TrackType == "Main" && !_track.IsLeg(s) && s.Part.DistanceTo((4000.0, 0.0)) < 0.5);
+            var segments = _track.CircuitOf(middle).Segments.Select(s => s.Id).ToArray();
+            var train = Place(_track.Nodes[eb.Joint].X - 400.0, false, true);
+            if (train is null)
+            {
+                Expect(false, "A train to give it to");
+                return;
+            }
+
+            string? Give(int id, double seconds) => _sim.Apply(new TrackTimeCommand(id, train.Id, "NS 1", "W to E", segments, seconds), 0);
+            string? End() => _sim.Apply(new TrackTimeCommand(_sim.Signals.TrackTimes.Keys.FirstOrDefault(), train.Id, "", "", [], 0.0), 0);
+            Clear(eb);
+            Expect(Give(-1, 600.0) is { } cleared && cleared.Contains("cleared"), "Not given with a signal cleared into it");
+            Clear(eb, SignalControl.Stop);
+            Wait(Interlocking.TimeLocking + 1.0);
+            Expect(Give(-1, 60.0) is null && _sim.Signals.TrackTimes.Count == 1, "Given");
+            var id = _sim.Signals.TrackTimes.Keys.First();
+            Expect(Give(-1, 60.0) is not null, "Not given twice");
+            Expect(!Proceeding(eb) && !Proceeding(wb), "Neither way's signal shows to proceed");
+            var (one, other) = (Clear(eb), Clear(wb));
+            _run.Note($"      {one ?? "done"} / {other ?? "done"}");
+            Expect(!Proceeding(eb) && !Proceeding(wb) && one is not null && other is not null, "Nor clears");
+            Wait(62.0);
+            Expect(_sim.Signals.TimeLeft(id) < 0.0 && !Proceeding(eb), "Run out: overdue, still held");
+            Expect(Give(id, 300.0) is null && _sim.Signals.TimeLeft(id) > 200.0 && _sim.Signals.TrackTimes[id].Name == "NS 1", "Changed: more time");
+            Remove(train);
+            var inside = Place(4000.0, false, true);
+            Expect(inside is not null, "A train in it");
+            if (inside is not null)
+                Remove(inside);
+            Expect(End() is null && _sim.Signals.TrackTimes.Count == 0, "Reported clear");
+            Expect(Clear(eb) is null && Proceeding(eb), "The signal clears again");
+            Clear(eb, SignalControl.Stop);
+            Wait(1.0);
+            train = Place(4000.0, false, true);
+            if (train is null)
+                return;
+            segments = [.. segments, .. train.Path.Legs.Select(l => l.Segment.Id).Where(s => !segments.Contains(s))];
+            Expect(Give(-1, 60.0) is null && End() is { } still && still.Contains("still in"), "Not reported clear with its train still in it");
+            Remove(train);
+            Expect(End() is null, "Reported clear once it's out");
+        }
+
+        /// The host's running time, blocks and fleet counts as a joined player's copy has them, and their commands as the host reads them.
+        private void Told()
+        {
+            var (eb, wb) = (Cp("W", "EB", "main"), Cp("E", "WB", "main"));
+            var writer = new Highball.Net.MessageWriter();
+            foreach (var sent in new Command[] { new SignalCommand(eb.Id, SignalControl.Fleet, null, 3), new SignalCommand(eb.Id, SignalControl.Stop, new Tile(4, -5)),
+                         new BlockCommand(-1, -1, true, null, wb.Id), new BlockCommand(7, -1, false, new Tile(1, 2)),
+                         new ThrowCommand(4, null, true), new LocalCommand(4, true, new Tile(1, 2)) })
+            {
+                Highball.Net.Protocol.Write(writer, sent);
+                var reader = new Highball.Net.MessageReader(writer.Bytes);
+                var read = Highball.Net.Protocol.ReadCommand(ref reader);
+                Expect(read is not null && read.Equals(sent), $"{sent} read back the same");
+            }
+
+            var time = new TrackTimeCommand(-1, 3, "NS 1", "W to E", [5, 6, 7], 600.0);
+            Highball.Net.Protocol.Write(writer, time);
+            var timeReader = new Highball.Net.MessageReader(writer.Bytes);
+            Expect(Highball.Net.Protocol.ReadCommand(ref timeReader) is TrackTimeCommand told && told.Segments.SequenceEqual(time.Segments) && (told with { Segments = time.Segments }) == time, "Track and time read back the same");
+
+            var train = Place(_track.Nodes[eb.Joint].X - 60.0, false, true);
+            Clear(eb);
+            Clear(eb, SignalControl.Stop);
+            _sim.Apply(new BlockCommand(-1, -1, true, null, wb.Id), 0);
+            var copy = new Interlocking(_sim.Railway);
+            var host = _sim.Signals;
+            copy.Take([.. host.Controls.Select(c => (c.Key, c.Value))], [.. host.Traffic], [.. host.BlockedSegments], [.. host.BlockedSwitches], [.. host.BlockedSignals],
+                [.. host.Running.Select(x => (x.Key, x.Value))], [.. host.FleetFor.Select(x => (x.Key, x.Value))]);
+            Expect(copy.Running.ContainsKey(eb.Id) && copy.BlockedSignals.Contains(wb.Id), "A joined player's copy has the running time and the block");
+            _sim.Apply(new BlockCommand(-1, -1, false, null, wb.Id), 0);
             if (train is not null)
                 Remove(train);
         }

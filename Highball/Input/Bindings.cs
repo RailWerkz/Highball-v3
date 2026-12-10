@@ -25,7 +25,8 @@ public static class Bindings
         new("Game.Pause", "Pause", "Game", Context.Global, Press.Once, K(ImGuiKey.P), K(ImGuiKey.Pause)),
         new("Window.Drive", "Drive panel", "Windows", Context.Global, Press.Once, K(ImGuiKey.F1)),
         new("Window.Consist", "Consist Creator", "Windows", Context.Global, Press.Once, K(ImGuiKey.F2)),
-        new("Window.Board", "Dispatch board", "Windows", Context.Global, Press.Once, K(ImGuiKey.F3)),
+        new("Window.Board", "TMDS", "Windows", Context.Global, Press.Once, K(ImGuiKey.F3)),
+        new("Window.Map", "Map", "Windows", Context.Global, Press.Once),
         new("Window.Horns", "Horn & bell", "Windows", Context.Global, Press.Once, K(ImGuiKey.F6)),
         new("Window.Weather", "Time & Weather", "Windows", Context.Global, Press.Once),
 
@@ -90,6 +91,15 @@ public static class Bindings
         new("Unit.MuHeadlights.Down", "MU headlights down", "Engine", Context.Driving, Press.Once),
         new("Ifd.F1", "Distance counter", "IFD", Context.Driving, Press.Once),
         new("Ifd.1", "Distance counter up or down", "IFD", Context.Driving, Press.Once),
+        new("Ptc.1", "Key 1", "PTC", Context.Driving, Press.Once),
+        new("Ptc.2", "Key 2", "PTC", Context.Driving, Press.Once),
+        new("Ptc.3", "Key 3", "PTC", Context.Driving, Press.Once),
+        new("Ptc.4", "Key 4", "PTC", Context.Driving, Press.Once),
+        new("Ptc.5", "Key 5", "PTC", Context.Driving, Press.Once),
+        new("Ptc.6", "Key 6", "PTC", Context.Driving, Press.Once),
+        new("Ptc.7", "Key 7", "PTC", Context.Driving, Press.Once),
+        new("Ptc.8", "Key 8", "PTC", Context.Driving, Press.Once),
+        new("Ptc.Dim", "Dimmer", "PTC", Context.Driving, Press.Once),
 
         // The editor's.
         new("Edit.Undo", "Undo", "Edit", Context.Editor, Press.Repeat, K(ImGuiKey.Z, Ctrl: true)),

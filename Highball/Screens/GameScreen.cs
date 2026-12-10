@@ -64,6 +64,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private readonly SoundsWindow _soundsWindow = new();
     private readonly HornsWindow _hornsWindow = new();
     private readonly DispatchBoard _board = new();
+    private readonly RouteMap _map = new();
     private readonly TimeWeatherWindow _weather = new();
     private readonly Options.MenuBar _bar = new();
     private readonly LoadingScreen _loading = new();
@@ -239,6 +240,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _drive.Update();
         _hornsWindow.Update();
         _board.Update();
+        _map.Update();
         if (Bindings.Pressed("Window.Weather"))
             _weather.Shown = !_weather.Shown;
     }
@@ -383,21 +385,11 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                     PlaceTrain(terrain.Source, simulation, link, size);
                 else if (hovered is { } junction)
                 {
-                    if (link.Send(new ThrowCommand(junction)) is { } why)
+                    if (link.Send(new ThrowCommand(junction, Crew: true)) is { } why)
                         RefusedThrow(simulation, junction, why);
                 }
-                else if (pointed is { } signal)
-                {
-                    // (A control point's signal: a click lets it fleet (clear for every train) or holds it at stop again; Shift, clears it once; Ctrl, calls on.)
-                    var io = ImGui.GetIO();
-                    var control = io.KeyShift ? SignalControl.Proceed : io.KeyCtrl ? SignalControl.CallOn
-                        : simulation.Signals.ControlOf(signal.Id) == SignalControl.Fleet ? SignalControl.Stop : SignalControl.Fleet;
-                    if (link.Send(new SignalCommand(signal.Id, control)) is { } why)
-                        _messages.Refused(why);
-                    else
-                        SaySignal(simulation, signal);
-                }
-                else if (_shown != View.Cab)
+                // (A control point's signal's worked from the dispatch board: a click on it does nothing.)
+                else if (pointed is null && _shown != View.Cab)
                 {
                     // (Not from the cab: there a click's for its controls, never a vehicle, coupler or wreck outside.)
                     var vehicle = VehicleUnderPointer(terrain.Source, size);
@@ -488,7 +480,9 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         if (_counter.Update(driven))
             Click("event:/Cab/CounterBeep");
         // (PTC, where the engine driven has it: through its penalty the brakes and throttle sent are its.)
-        _ptc.Update(_paused ? 0.0 : dt, simulation.Railway, driven, c);
+        _ptc.Update(_paused ? 0.0 : dt, simulation.Railway, driven, c, simulation.Trains, simulation.Signals, link is not ClientLink { Silent: > HostQuiet });
+        if (_ptc.TakeAlert())
+            Click("event:/Cab/CounterBeep");
         var (notch, automatic) = _alerter.Sent(c);
         (notch, automatic) = _ptc.Sent(notch, automatic);
         var now = (c.Reverser, notch, c.Dynamic, automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell, c.LeadSand);
@@ -533,7 +527,15 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _lamps.Draw(size, driven);
         _soundsWindow.Draw(size);
         _hornsWindow.Draw(size, driven, command => link.Send(command));
-        _board.Draw(size, world, simulation, link.Send);
+        _board.Draw(size, world, simulation, command =>
+        {
+            var why = link.Send(command);
+            if (why is not null && command is ThrowCommand t && simulation.Signals.Unlocked.Contains(t.Junction))
+                _messages.Refused(why);
+            return why;
+        });
+        TellTrackTime(simulation, driven);
+        _map.Draw(size, world, world.Terrain?.Source.ToRoute(_camera.X, _camera.Z));
         if (_shown == View.Cab && _riding is { } riding && (riding.Def.Cab is null || riding.Def.CabEyeWindow))
             _eye.Draw(size, riding.Def, riding.Side);
         _network.Record(dt, driven ?? (_followed is var (followedTrain, _) ? simulation.Trains.FirstOrDefault(t => t.Id == followedTrain) : null), driven is not null,
@@ -1086,8 +1088,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     /// How long till the throttle, dynamic brake or reverser can be put another notch (Paced).
     private float _notchWait;
 
-    /// A control point's signal under the pointer: a card just over it with what it shows now (and why), how it's set, and what each click
-    /// does to it.
+    /// A control point's signal under the pointer: a card just over it with what it shows now (and why), and how it's set.
     private static void SignalHint(Simulation simulation, TrackSignal signal)
     {
         var shown = simulation.Signals.Shown(signal);
@@ -1102,9 +1103,6 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         [
             $"Signal {signal.Id}: {shown.Aspect?.Name ?? "Stop"}" + (shown.Why.Length > 0 ? $" ({shown.Why})" : ""),
             $"Now {control}",
-            "Click: Stop -> Fleet -> Stop (fleet: clears for every train)",
-            "Shift+click: clear once (one train, then back to Stop)",
-            "Ctrl+click: call on (Restricting into an occupied block)",
         ];
         var list = ImGui.GetForegroundDrawList();
         var (font, height, line, pad) = (MonoBold, S(12f), S(16f), new float2(S(8f), S(5f)));
@@ -1115,7 +1113,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         list.AddRectFilled(min, min + box + pad * 2f, Surface.WithAlpha(0.9f), S(4f));
         list.AddRect(min, min + box + pad * 2f, Stroke, S(4f));
         for (var k = 0; k < lines.Length; k++)
-            Canvas.Text(list, font, height, min + pad + new float2(0f, line * k), k < 2 ? Text : Text.WithAlpha(0.7f), lines[k]);
+            Canvas.Text(list, font, height, min + pad + new float2(0f, line * k), Text, lines[k]);
     }
 
     /// A control's hint: a card as a vehicle's tag is, just over the pointer.
@@ -1361,10 +1359,13 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     }
 
     /// The keys that work a cab's pull levers (other than the horn and the bell, which follow their controls), and the levers' names
-    /// (the IFD's on either screen).
+    /// (the IFD's and the PTC's on either screen).
     private static readonly (string Verb, string[] Names)[] PullKeys =
     [
         ("Alerter.Acknowledge", ["CabSignalAck"]), ("Ifd.F1", ["Ifd1_F1", "Ifd2_F1"]), ("Ifd.1", ["Ifd1_1", "Ifd2_1"]),
+        ("Ptc.1", ["Ptc1_1", "Ptc2_1"]), ("Ptc.2", ["Ptc1_2", "Ptc2_2"]), ("Ptc.3", ["Ptc1_3", "Ptc2_3"]), ("Ptc.4", ["Ptc1_4", "Ptc2_4"]),
+        ("Ptc.5", ["Ptc1_5", "Ptc2_5"]), ("Ptc.6", ["Ptc1_6", "Ptc2_6"]), ("Ptc.7", ["Ptc1_7", "Ptc2_7"]), ("Ptc.8", ["Ptc1_8", "Ptc2_8"]),
+        ("Ptc.Dim", ["Ptc1_Dim", "Ptc2_Dim"]),
         ("Unit.EngineStart", ["EngineStart"]), ("Unit.FuelTrip", ["EmergencyFuelTrip"]),
     ];
 
@@ -1408,10 +1409,18 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         Acknowledge = () => _acknowledged = true,
         CounterPress = _counter.Press,
         CounterSwitch = _counter.Switch,
+        PtcPress = PtcPressed,
     };
 
+    /// A key of the PTC's pressed (Ptc.Press), its screen drawn afresh at once.
+    private void PtcPressed(int key)
+    {
+        _ptc.Press(key);
+        _ptcIn = 0f;
+    }
+
     /// A pull lever pulled: the horn blown while it's held, the bell rung (or stopped) as it's pushed; an IFD's F1 the distance counter
-    /// started or reset, its 1 key switched up or down; ENGINE START the engine started (with its engine control switch at start),
+    /// started or reset, its 1 key switched up or down; a PTC's keys pressed; ENGINE START the engine started (with its engine control switch at start),
     /// EMERGENCY FUEL TRIP it stopped; its sound as it's pulled.
     private void Pulled(Highball.World.Controls.Lever lever)
     {
@@ -1432,6 +1441,9 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                 break;
             case "Ifd1_1" or "Ifd2_1":
                 Driving.Do("Ifd.1", Drive(_cabUnit));
+                break;
+            case ['P', 't', 'c', '1' or '2', '_', .. var key]:
+                Driving.Do("Ptc." + key, Drive(_cabUnit));
                 break;
             case "EngineStart":
                 Driving.Do("Unit.EngineStart", Drive(_cabUnit));
@@ -1501,6 +1513,9 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     /// sounding.
     private (double Automatic, bool Bail)? _brakeWas;
     private Emitter? _autoApply, _autoRelease;
+
+    /// How long the host's to have said nothing for the PTC's link with the office to be lost (seconds).
+    private const double HostQuiet = 3.0;
 
     /// The engine whose PTC was drawn last (its key), and how long till it's drawn again (seconds).
     private long _ptcFor = -1;
@@ -1598,24 +1613,45 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         return best?.Junction;
     }
 
-    /// A control point's signal just worked: what it shows, said under its own key for a few seconds, as it changes (its aspect by its
-    /// rule set's name, and why it's at stop where it is).
-    private void SaySignal(Simulation simulation, TrackSignal signal) =>
-        _messages.Say($"signal {signal.Id}", () => simulation.Signals.Shown(signal) is var shown
-            ? $"Signal {signal.Id}: {shown.Aspect?.Name ?? "Stop"}" + (shown.Why.Length > 0 ? $" ({shown.Why})" : "") : null, Text);
+    /// The track and time the train this player's driving has (its limits, how long it was given for, whether it's overdue), as last told.
+    private readonly Dictionary<int, (string Limits, double Given, bool Overdue)> _trackTimes = [];
+
+    /// The driver told of their track and time: as it's given or changed, as its time runs out, and as it's ended.
+    private void TellTrackTime(Simulation simulation, Train? driven)
+    {
+        var signals = simulation.Signals;
+        if (_trackTimes.Count == 0 && signals.TrackTimes.Count == 0)
+            return;
+        foreach (var time in signals.TrackTimes.Values)
+        {
+            var now = (time.Limits, time.Given, signals.TimeLeft(time.Id) < 0.0);
+            if (time.Train != driven?.Id || (_trackTimes.TryGetValue(time.Id, out var told) && told == now))
+                continue;
+            _trackTimes[time.Id] = now;
+            _messages.Say($"track time {time.Id}", () => $"Track and time, {time.Limits}: {DispatchBoard.Left(signals.TimeLeft(time.Id))}", now.Item3 ? Stop : Text, 10.0);
+        }
+
+        foreach (var (id, told) in _trackTimes.ToList())
+            if (!signals.TrackTimes.ContainsKey(id))
+            {
+                _trackTimes.Remove(id);
+                _messages.Say($"track time {id}", () => $"Track and time, {told.Limits}: reported clear", Text, 10.0);
+            }
+    }
 
     /// A switch that wouldn't throw: why, said under its own key; while the interlocking here still holds it (a time lock counting down,
     /// a train still on it), live till it lets go.
     private void RefusedThrow(Simulation simulation, int junction, string why)
     {
         var key = $"switch {junction}";
-        if (simulation.Railway.Network.Junctions.TryGetValue(junction, out var j) && simulation.Signals.Locked(j) is not null)
-            _messages.Live(key, () => simulation.Signals.Locked(j), Stop);
+        if (simulation.Railway.Network.Junctions.TryGetValue(junction, out var j) && simulation.Signals.CrewLocked(j, simulation.Trains) is not null
+            && (simulation.Signals.Unlocked.Contains(j.Id) || !simulation.Signals.AtControlPoint(j)))
+            _messages.Live(key, () => simulation.Signals.CrewLocked(j, simulation.Trains), Stop);
         else
             _messages.Say(key, () => why, Stop);
     }
 
-    /// How far from the camera a control point's signal can be worked (metres), how near the ray through the pointer has to pass its mast
+    /// How far from the camera a control point's signal can be pointed at (metres), how near the ray through the pointer has to pass its mast
     /// (metres), and how far up its mast its heads are looked for (over its foot: a mast's, a bridge's catwalk).
     private const double SignalReach = 400.0, SignalPick = 0.9, HeadsFrom = 3.0, HeadsTo = 9.0, BridgeHeadsTo = 4.0;
 

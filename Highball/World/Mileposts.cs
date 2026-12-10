@@ -8,8 +8,9 @@ namespace Highball.World;
 /// beside a segment may stand over a tile's edge), and again only once the track or its objects change.
 public sealed class Mileposts(TrackNetwork network)
 {
-    /// A milepost on a segment: how far along it (a share of it, as its part has it) and its number.
-    public readonly record struct Post(double T, double Number);
+    /// A milepost on a segment: how far along it (a share of it, as its part has it), its number, and the letters over it (the line
+    /// it's numbered along).
+    public readonly record struct Post(double T, double Number, string Line);
 
     /// How far beside the track a sign stands by another can be for the sign to be its too (metres), and how near a sign of its own with
     /// the same number has to be to be the one it goes by instead.
@@ -44,7 +45,7 @@ public sealed class Mileposts(TrackNetwork network)
             if (o.Kind != ObjectKind.Sign || o.Model != SignMeshes.Milepost || NumberOf(o.Text) is not { } number
                 || network.TrackBeside(o) is not { } beside)
                 continue;
-            Add(beside.Segment, new Post(beside.T, number));
+            Add(beside.Segment, new Post(beside.T, number, LineOf(o.Text)));
 
             // (The tracks running the same way abreast of it there, of the same line.)
             var foot = beside.Segment.Part.At(beside.T);
@@ -56,7 +57,7 @@ public sealed class Mileposts(TrackNetwork network)
                 var (p, way) = (segment.Part.At(t), segment.Part.DirectionAt(t));
                 var abreast = Math.Abs((foot.X - p.X) * way.X + (foot.Z - p.Z) * way.Z) < 0.5;
                 if (abreast && Math.Abs(way.X * beside.Way.X + way.Z * beside.Way.Z) > 0.95 && !HasOwn(segment, o, number))
-                    Add(segment, new Post(t, number));
+                    Add(segment, new Post(t, number, LineOf(o.Text)));
             }
         }
     }
@@ -80,6 +81,13 @@ public sealed class Mileposts(TrackNetwork network)
                             && (own == segment || segment.From.Segments.Contains(own) || segment.To.Segments.Contains(own)))
                             return true;
         return false;
+    }
+
+    /// A milepost sign's letters: its text over its number.
+    public static string LineOf(string text)
+    {
+        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return string.Join(' ', lines[..^1]);
     }
 
     /// A milepost sign's number: the last line of its text, as a number; none where it isn't one.

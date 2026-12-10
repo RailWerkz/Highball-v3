@@ -77,9 +77,11 @@ public sealed class BoardPagesTest : ITest
         var table = Subdivisions.Load(TileFiles.RouteFolder);
         run.Check(table.TryGetValue(Line, out var info) && info is { Railroad: "Test Railroad", Division: "Test Division", Prefix: "TS" },
             "The subdivision's railroad, division and milepost letters saved and read back");
-        var drafted = layout.Pages(copy, Line, table);
+        run.Check(layout.Lines.Any(l => l.Name == Line), $"A page for each subdivision: {string.Join(", ", layout.Lines.Select(l => l.Name))}");
+        var whole = Line;
+        var drafted = layout.Pages(copy, whole, table);
         var mileposts = drafted.SelectMany(p => p.Items).Where(i => i is { Kind: BoardItemKind.Label, Style: BoardLabelStyle.Milepost }).Select(i => i.Text).ToList();
-        run.Check(mileposts.Count > 0 && mileposts.All(m => m.StartsWith("TS ")), $"Mileposts carry its letters: {string.Join(", ", mileposts)}");
+        run.Check(mileposts.Exists(m => m.StartsWith("TS ")), $"Mileposts carry its letters: {string.Join(", ", mileposts)}");
         run.Check(drafted.All(p => p.Subdivision == Line), "The drafted page is filed under its subdivision");
         var bars = drafted[0].Items.Where(i => i.Kind == BoardItemKind.Track).ToList();
         var split = 0;
@@ -93,7 +95,7 @@ public sealed class BoardPagesTest : ITest
                 }
 
         run.Check(split == 0, $"Each circuit's straight run is one piece ({bars.Count} pieces of track, {split} still split)");
-        run.Check(bars.All(b => b.X0 * 2f % 1f == 0f && b.Y0 * 2f % 1f == 0f && b.X1 * 2f % 1f == 0f && b.Y1 * 2f % 1f == 0f), "All of it on the grid");
+        run.Check(bars.All(b => b.X0 * 4f % 1f == 0f && b.Y0 * 4f % 1f == 0f && b.X1 * 4f % 1f == 0f && b.Y1 * 4f % 1f == 0f), "All of it on the grid");
         var lineMarks = layout.Switches.Where(m => drafted[0].Items.Any(i => i.Segments.Intersect(m.Ways.Select(w => w.Segment)).Any())).Select(m => m.Junction).ToHashSet();
         foreach (var j in lineMarks.Where(j => !bars.Exists(b => b.Junction == j)))
             foreach (var m in layout.Switches.Where(m => m.Junction == j))
@@ -105,7 +107,7 @@ public sealed class BoardPagesTest : ITest
         Peek.Set(editor, "_boardPage", pages.Count - 1);
         var page = pages[^1];
         var saved = BoardPages.Load(TileFiles.RouteFolder);
-        run.Check(saved.Count == pages.Count && saved[^1].Items.Count == page.Items.Count && saved[^1].Name == Line,
+        run.Check(saved.Count == pages.Count && saved[^1].Items.Count == page.Items.Count && saved[^1].Name == drafted[0].Name,
             $"Saved and read back: {saved.Count} page(s), {saved.LastOrDefault()?.Items.Count ?? 0} items, \"{saved.LastOrDefault()?.Name}\"");
         run.Check(saved[^1].Items.Zip(page.Items).All(z => z.First.Kind == z.Second.Kind && z.First.Segments.SequenceEqual(z.Second.Segments) &&
                                                            Math.Abs(z.First.X0 - z.Second.X0) < 0.01f && z.First.Signal == z.Second.Signal),
@@ -116,15 +118,17 @@ public sealed class BoardPagesTest : ITest
         // (On the page with the mouse: where its grid is on screen, from the page window's place (the editor puts it there; no layout's kept).)
         var view = Peek.Field<BoardView>(editor, "_boardView");
         var style = ImGui.GetStyle();
-        var side = new float2(min.X + S(8f) + style.WindowPadding.X, min.Y + (max.Y - min.Y) * 0.28f + ImGui.GetFontSize() + style.FramePadding.Y * 2f +
-                                                                     style.WindowPadding.Y + ImGui.GetFontSize() + S(10f) + S(6f));
+        // (The window in the middle of the view, as big as the page in it and what's round that.)
+        var canvas = Peek.Field<float2>(editor, "_boardArea");
+        var (wide, tall) = (Math.Min(S(1210f), max.X - min.X - S(16f)), Math.Min(S(720f), max.Y - min.Y - S(16f)));
+        var side = new float2(min.X + (max.X - min.X - wide) * 0.5f + style.WindowPadding.X, (min.Y + max.Y + tall) * 0.5f - style.WindowPadding.Y - canvas.Y);
         var origin = side;
-        var column = max.X - S(8f) - S(10f) - S(300f);
+        var column = origin.X + canvas.X;
         // (A signal clicked: picked.)
         bool OnScreen(float x, float y) => BoardCanvas.ToScreen(view, origin, x, y) is var q && q.Y > origin.Y + S(10f) && q.Y < max.Y - S(30f) &&
                                            q.X > origin.X + S(20f) && q.X < column - S(40f);
         // (Its background clicked: no sound.)
-        var empty = new float2(origin.X + S(60f), max.Y - S(50f));
+        var empty = new float2(origin.X + S(60f), origin.Y + canvas.Y - S(40f));
         Input.Point(empty.X, empty.Y);
         yield return Step.For(0.4);
         heard = Sounded;
@@ -262,9 +266,9 @@ public sealed class BoardPagesTest : ITest
         Input.Press(ImGuiKey.F3);
         yield return Step.Until(() => board.Shown, 5, "the board to open on F3");
         yield return Step.Until(() => board.Pages.Count > 0, 120, "the board's pages");
-        run.Check(board.Pages.Any(p => p.Name == Line && p.Items.Count == page.Items.Count), $"The game's board shows the page drawn: {string.Join(", ", board.Pages.Select(p => $"{p.Name} ({p.Items.Count})"))}");
+        run.Check(board.Pages.Any(p => p.Name == drafted[0].Name && p.Items.Count == page.Items.Count), $"The game's board shows the page drawn: {string.Join(", ", board.Pages.Select(p => $"{p.Name} ({p.Items.Count})"))}");
         var groups = Peek.Field<List<(string Heading, List<int> Pages)>>(board, "_regions");
-        run.Check(groups.Any(g => g.Heading == "Test Railroad · Test Division" && g.Pages.Any(k => board.Pages[k].Name == Line)),
+        run.Check(groups.Any(g => g.Heading == "Test Railroad · Test Division" && g.Pages.Any(k => board.Pages[k].Name == drafted[0].Name)),
             $"Filed under its railroad and division: {string.Join(", ", groups.Select(g => $"{g.Heading} ({g.Pages.Count})"))}");
         yield return Step.For(2.0);
         var screenSize = ImGui.GetIO().DisplaySize;

@@ -284,16 +284,25 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 return null;
             case ThrowCommand t:
                 ReadNear(t.Near);
-                return Throw(t.Junction);
+                return Throw(t.Junction, t.Crew);
+            case LocalCommand l:
+                ReadNear(l.Near);
+                return Signals.Unlock(l.Junction, l.On, Trains);
+            case TrackTimeCommand t:
+                return t.Segments.Length == 0 ? Signals.EndTime(t.Id, Trains)
+                    : Signals.GiveTime(t.Id, t.Train, Clean(t.Name, LongestLimits), Clean(t.Limits, LongestLimits), t.Segments, t.Seconds, Trains);
+            case OrderCommand o:
+                return o.Segments.Length == 0 ? Signals.EndOrder(o.Id)
+                    : Signals.GiveOrder(o.Kind, o.Mph, Clean(o.Name), Clean(o.Limits, LongestLimits), o.Segments, Trains);
             case SignalCommand s when Enum.IsDefined(s.Control):
                 ReadNear(s.Near);
-                return Signals.Set(s.Signal, s.Control);
+                return Signals.Set(s.Signal, s.Control, s.Trains);
             case RouteCommand o when o.Control is SignalControl.Fleet or SignalControl.Proceed:
                 ReadNear(o.Near);
                 return Signals.Route(o.Signal, o.ToSignal, o.ToSegment, o.Control);
             case BlockCommand b:
                 ReadNear(b.Near);
-                return Signals.Block(b.Segment, b.Junction, b.On);
+                return Signals.Block(b.Segment, b.Junction, b.On, b.Signal);
         }
 
         return null;
@@ -340,7 +349,10 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
     private const int SoundLongest = 64;
 
-    private static string Clean(string? text) => new string([.. (text ?? "").Where(ch => ch is >= ' ' and <= '~').Take(TagCommand.Longest)]).Trim();
+    /// The longest track and time's name and limits can be.
+    private const int LongestLimits = 48;
+
+    private static string Clean(string? text, int longest = TagCommand.Longest) => new string([.. (text ?? "").Where(ch => ch is >= ' ' and <= '~').Take(longest)]).Trim();
 
     /// A train made up of cars put on the track for a player with its front at a place (its leg run the way it's to face), driven by
     /// them if they drive nothing else, its engines ready to go (LocoSystems.Ready), its symbol and each car's writing as asked (an engine's road number
@@ -403,13 +415,16 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
     /// A turnout thrown over to its other route, unless the interlocking holds it (a train on it, a signal cleared over it with one
     /// coming: Interlocking.Locked): the next train to come to its points facing takes the route it's set to. Why not, if it can't be.
-    private string? Throw(int junction)
+    private string? Throw(int junction, bool crew = false)
     {
         if (!Railway.Network.Junctions.TryGetValue(junction, out var j))
             return null;
-        if (Signals.Locked(j) is { } why)
+        if ((crew ? Signals.CrewLocked(j, Trains) : Signals.Locked(j)) is { } why)
             return why;
-        Railway.Throw(j, 1 - Railway.SetOf(j));
+        if (crew)
+            Railway.Throw(j, 1 - Railway.SetOf(j));
+        else
+            Signals.Throw(j, 1 - Railway.SetOf(j));
         return null;
     }
 

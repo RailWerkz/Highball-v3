@@ -15,6 +15,7 @@ public sealed class Drive
     public Action? Acknowledge { get; init; }
     public Action? CounterPress { get; init; }
     public Action? CounterSwitch { get; init; }
+    public Action<int>? PtcPress { get; init; }
 }
 
 /// How each of the train's controls is worked, said once: the cab's levers (as they're moved by hand), the Drive panel's widgets and the
@@ -161,6 +162,15 @@ public static class Driving
         ["Unit.MuHeadlights.Down"] = d => { if (d.Unit is { } u) MuKnobTo(u, MuKnobPlace(u.Unit) - 1); },
         ["Ifd.F1"] = d => d.CounterPress?.Invoke(),
         ["Ifd.1"] = d => d.CounterSwitch?.Invoke(),
+        ["Ptc.1"] = d => d.PtcPress?.Invoke(1),
+        ["Ptc.2"] = d => d.PtcPress?.Invoke(2),
+        ["Ptc.3"] = d => d.PtcPress?.Invoke(3),
+        ["Ptc.4"] = d => d.PtcPress?.Invoke(4),
+        ["Ptc.5"] = d => d.PtcPress?.Invoke(5),
+        ["Ptc.6"] = d => d.PtcPress?.Invoke(6),
+        ["Ptc.7"] = d => d.PtcPress?.Invoke(7),
+        ["Ptc.8"] = d => d.PtcPress?.Invoke(8),
+        ["Ptc.Dim"] = d => d.PtcPress?.Invoke(0),
     };
 
     /// A driving bind's press done, however it came (a key, or the cab's button that does the same).

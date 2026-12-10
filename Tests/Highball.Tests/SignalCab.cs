@@ -48,12 +48,28 @@ public sealed class SignalCab : ITest
         run.Shot("4-cab");
 
         var cab = Peek.Field<App.CabCamera>(scene.Screen, "_cab");
-        foreach (var (turn, tilt, zoom, name) in new[] { (-0.62f, -0.34f, 1f, "5-ptc"), (-0.66f, -0.30f, 2.2f, "6-ptc-close") })
+        foreach (var (turn, tilt, zoom, name) in new[] { (-0.62f, -0.34f, 1f, "5-ptc"), (-0.94f, -0.17f, 1.8f, "6-ptc-close") })
         {
             Peek.Set(cab, "_turnTarget", turn);
             Peek.Set(cab, "_tiltTarget", tilt);
             Peek.Set(cab, "_zoomTarget", zoom);
             yield return Step.For(2.0);
+            run.Shot(name);
+        }
+
+        // (The PTC's map: told its track but not enforcing, then enforcing.)
+        void Put(string name, object value) => typeof(Ptc).GetProperty(name)!.SetValue(Peek.Field<Ptc>(scene.Screen, "_ptc"), value);
+        Put("Consist", PtcConsist.Of(train));
+        Put("Located", true);
+        var screen = Peek.Field<Ptc>(scene.Screen, "_ptc");
+        foreach (var (state, page, name) in new[] { (PtcState.Restricted, PtcPage.Map, "6a-ptc-restricted"), (PtcState.Active, PtcPage.RestrictOn, "6b-ptc-restrict-ask"),
+                     (PtcState.Active, PtcPage.Menu, "6c-ptc-menu"), (PtcState.Disengaged, PtcPage.Degraded, "6d-ptc-degraded"), (PtcState.Active, PtcPage.Map, "6e-ptc-active") })
+        {
+            Put("State", state);
+            Put("Page", page);
+            Put("Parked", name.StartsWith("6c"));
+            Peek.Set(screen, "_degrading", page == PtcPage.Degraded ? 90.0 : null!);
+            yield return Step.For(1.0);
             run.Shot(name);
         }
 
@@ -73,7 +89,7 @@ public sealed class SignalCab : ITest
         foreach (var (mph, name) in new[] { (12.0, "7-moving-12mph"), (22.0, "8-moving-22mph") })
         {
             yield return Step.Until(() => Mph() >= mph || ptc.Warning is not null || ptc.Penalty, 120, $"{mph} mph");
-            run.Note($"NOTE  {name}: {Mph():0.0} mph, SD {Ptc.StoppingDistance(Math.Abs(train.Velocity[0])):0} m, warning {ptc.Warning?.ToString() ?? "none"}, penalty {ptc.Penalty}");
+            run.Note($"NOTE  {name}: {Mph():0.0} mph, SD {ptc.Stopping ?? 0.0:0} m, warning {ptc.Warning?.ToString() ?? "none"}, penalty {ptc.Penalty}");
             yield return Step.For(0.5);
             run.Shot(name);
             if (ptc.Warning is not null || ptc.Penalty)

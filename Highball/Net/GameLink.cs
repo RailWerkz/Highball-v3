@@ -59,6 +59,9 @@ public sealed class HostLink : GameLink
     /// Trains put on, split or coupled since the last snapshots: in the next, with their details, for every player.
     private readonly HashSet<int> _fresh = [];
     private double _sinceSnapshot;
+
+    /// The dispatcher's orders as they were last told to the players (Interlocking.OrdersVersion).
+    private int _ordersTold;
     private string? _status;
 
     /// The game told to the local network, while it's hosted.
@@ -151,6 +154,12 @@ public sealed class HostLink : GameLink
             foreach (var peer in _waiting.Where(p => _players.ContainsKey(p)).ToList())
                 Welcome(peer);
 
+        if (_ordersTold != _simulation.Signals.OrdersVersion)
+        {
+            _ordersTold = _simulation.Signals.OrdersVersion;
+            Broadcast(w => Protocol.WriteOrders(w, _simulation.Signals));
+        }
+
         _sinceSnapshot += seconds;
         if (_sinceSnapshot < Simulation.SnapshotEvery)
             return;
@@ -218,6 +227,8 @@ public sealed class HostLink : GameLink
         _waiting.Remove(peer);
         _session.Send(peer, _writer.Begin(Message.Welcome).I32(_players[peer]).Str(_route).Str(_fingerprint.Result).Bytes, Delivery.Reliable);
         Protocol.WritePermits(_writer, _simulation);
+        _session.Send(peer, _writer.Bytes, Delivery.Reliable);
+        Protocol.WriteOrders(_writer, _simulation.Signals);
         _session.Send(peer, _writer.Bytes, Delivery.Reliable);
         foreach (var train in _simulation.Trains)
         {
@@ -334,6 +345,7 @@ public sealed class ClientLink : GameLink
     {
         _simulation = simulation;
         TakePermits();
+        TakeOrders();
     }
 
     /// The last word of who lets others work their trains (Message.Permits), kept till there's a simulation to take it into.
@@ -348,6 +360,21 @@ public sealed class ClientLink : GameLink
         _permits = null;
     }
 
+    /// The last word of the dispatcher's orders (Message.Orders), kept the same.
+    private byte[]? _orders;
+
+    private void TakeOrders()
+    {
+        if (_orders is null || _simulation is null)
+            return;
+        var r = new MessageReader(_orders);
+        Protocol.ReadOrders(ref r, _simulation.Signals);
+        _orders = null;
+    }
+
+    /// How long since anything came from the host (seconds).
+    public double Silent { get; private set; }
+
     public override string? Send(Command command)
     {
         if (command is ControlsCommand or HandbrakesCommand or RetainersCommand or LadingCommand or LeadCommand or TagCommand or LocoCommand or SwitchCommand or DpCommand or CockCommand
@@ -361,6 +388,7 @@ public sealed class ClientLink : GameLink
     public override void Update(double seconds, long now)
     {
         TakenNow.Clear();
+        Silent += seconds;
         _events.Clear();
         _session.Poll(_events);
         foreach (var e in _events)
@@ -375,6 +403,7 @@ public sealed class ClientLink : GameLink
                     Fail(e.Reason ?? "The connection was lost");
                     break;
                 case Session.EventKind.Message when e.Data is { } data:
+                    Silent = 0.0;
                     Take(data, e.Arrived);
                     break;
             }
@@ -473,6 +502,10 @@ public sealed class ClientLink : GameLink
             case Message.Permits:
                 _permits = data;
                 TakePermits();
+                break;
+            case Message.Orders:
+                _orders = data;
+                TakeOrders();
                 break;
             case Message.TrainRemoved:
                 var removed = r.I32();

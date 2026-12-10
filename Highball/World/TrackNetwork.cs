@@ -213,6 +213,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// be made again.
     public int Version { get; private set; }
 
+    /// Counts every name set (which shapes nothing, so Version doesn't), for what shows them.
+    public int NameVersion { get; private set; }
+
     /// The tiles each change (its grading's too) touches, for what's made from the network to make again only round them.
     public ChangedTiles Changed { get; } = new();
 
@@ -757,6 +760,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         if (_change is { } change)
             change.Names[segment] = (change.Names.TryGetValue(segment, out var known) ? known.Before : segment.Name, name);
         segment.Name = name;
+        NameVersion++;
     }
 
     /// A segment's signal rules set (or taken off), as part of the change being made. Nothing's shaped by it: only its file's saved.

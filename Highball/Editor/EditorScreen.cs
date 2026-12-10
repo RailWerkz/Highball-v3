@@ -37,6 +37,7 @@ public sealed partial class EditorScreen : Screen
     private int _railwayStyle;
     private readonly ContentBrowser _content = new();
     private readonly TimeWeatherWindow _weather = new();
+    private readonly Screens.RouteMap _map = new();
     private readonly KeybindsWindow _keybinds = new(Context.Editor, Context.Camera);
 
     private bool _showOutliner = true, _showInspector = true, _showContent = true, _resetLayout;
@@ -139,6 +140,15 @@ public sealed partial class EditorScreen : Screen
     private readonly Screens.ExitConfirm _confirm = new();
     private string? _routeName;
 
+    /// Where the editor's looking (the route's metres): its camera, or in 2D the middle of its map.
+    private (double X, double Z) MapCentre()
+    {
+        if (_world3D && _world.Terrain is { } terrain)
+            return terrain.Source.ToRoute(_camera.X, _camera.Z);
+        var (x, y) = World.Tiles.Forward(Lat(_y), Lon(_x));
+        return (x, -y);
+    }
+
     public override void Draw(ImDrawListPtr draw, float2 size)
     {
         // (The keys read for Keybinds before they're held: the key waited for, or one pressed to find its binds.)
@@ -201,6 +211,8 @@ public sealed partial class EditorScreen : Screen
         var (latitude, longitude) = _world.Lighting is { } lighting ? (lighting.Latitude, lighting.Longitude) : (Lat(_y), Lon(_x));
         _weather.Draw(latitude, longitude, false, Where.Editor);
         _keybinds.Draw();
+        _map.Update();
+        _map.Draw(size, _world, MapCentre());
         SettingMenus.Update();
         SaveSettingsOnceLetGo();
         PollDownload();
@@ -285,6 +297,9 @@ public sealed partial class EditorScreen : Screen
             ImGui.MenuItem("Legend", "", ref _showLegend);
             ImGui.MenuItem("Compass", "", ref _showCompass);
             ImGui.MenuItem("Grade Profile", "", ref _showProfile);
+            var map = _map.Shown;
+            if (ImGui.MenuItem("Map", Bindings.Shortcut("Window.Map"), ref map))
+                _map.Shown = map;
             ImGui.EndMenu();
         }
 
@@ -357,7 +372,7 @@ public sealed partial class EditorScreen : Screen
         if (RailButton("##board", _tool == Tool.Board, BoardIcon))
             _tool = _tool == Tool.Board ? Tool.Look : Tool.Board;
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Board");
+            ImGui.SetTooltip("Dispatching");
         if (RailButton("##roads", _tool == Tool.Roads, RoadsIcon))
             _tool = _tool == Tool.Roads ? Tool.Look : Tool.Roads;
         if (ImGui.IsItemHovered())

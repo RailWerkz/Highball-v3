@@ -70,7 +70,17 @@ public sealed record DpCommand(int Train, DpAction Action, int Remote, int Value
 
 public sealed record PlaceCommand(IReadOnlyList<CarSpec> Cars, int Segment, bool Forward, double Along, string Symbol = "") : Command;
 
-public sealed record ThrowCommand(int Junction, Tile? Near = null) : Command;
+/// A turnout thrown: by the dispatcher, or on the spot by a crew (Crew: Interlocking.CrewLocked). Near: as RouteCommand's.
+public sealed record ThrowCommand(int Junction, Tile? Near = null, bool Crew = false) : Command;
+
+/// A control point's turnout given to the crew to throw on the spot, or taken back (Interlocking.Unlock). Near: as RouteCommand's.
+public sealed record LocalCommand(int Junction, bool On, Tile? Near = null) : Command;
+
+/// Track and time (Interlocking.GiveTime, EndTime): given to a train (Id -1), changed (its Id), or, no Segments, reported clear.
+public sealed record TrackTimeCommand(int Id, int Train, string Name, string Limits, int[] Segments, double Seconds) : Command;
+
+/// The dispatcher's order over a stretch of track (Interlocking.GiveOrder, EndOrder): made, or, no Segments, the one with its Id taken off.
+public sealed record OrderCommand(int Id, OrderKind Kind, int Mph, string Name, string Limits, int[] Segments) : Command;
 
 /// Control of a train taken (Take: one nobody's driving, that the player may work, letting go of any they drive) or let go of.
 public sealed record ControlCommand(int Train, bool Take) : Command;
@@ -94,18 +104,18 @@ public sealed record UncoupleCommand(int Train, int Coupling) : Command;
 /// A coupling's broken knuckle replaced (a new one fitted, as a crew carries): the train stood still.
 public sealed record KnuckleCommand(int Train, int Coupling) : Command;
 
-/// A control point's signal set by the dispatcher (anyone): to fleet, to clear once, held at stop, or called on (Interlocking.Set). Near:
+/// A control point's signal set by the dispatcher (anyone): to fleet (for so many Trains, 0 every one), to clear once, held at stop, or called on (Interlocking.Set). Near:
 /// as RouteCommand's.
-public sealed record SignalCommand(int Signal, SignalControl Control, Tile? Near = null) : Command;
+public sealed record SignalCommand(int Signal, SignalControl Control, Tile? Near = null, int Trains = 0) : Command;
 
 /// A route asked for, as a dispatcher's entrance–exit (Interlocking.Route): from a control point's signal to a place, the signal at its
 /// far end (ToSignal) or a track (ToSegment: a siding's, a dead end's), its switches lined and the signal cleared (to fleet, or once).
 /// Near: the tile the signal's in, read in first where it isn't (the board's, asking for a control point out of sight).
 public sealed record RouteCommand(int Signal, int ToSignal, int ToSegment, SignalControl Control, Tile? Near = null) : Command;
 
-/// A circuit (any of its segments: Segment) or a switch (Junction) blocked so nothing's routed over it (work, a broken rail), or let be
+/// A circuit (any of its segments: Segment), a switch (Junction) or a control point's signal (Signal) blocked so nothing's routed over it (work, a broken rail), or let be
 /// again (Interlocking.Block). Near: as RouteCommand's.
-public sealed record BlockCommand(int Segment, int Junction, bool On, Tile? Near = null) : Command;
+public sealed record BlockCommand(int Segment, int Junction, bool On, Tile? Near = null, int Signal = -1) : Command;
 
 /// What's done with a wreck: one of its cars put back on the track, the whole of it cleared away, or the track it tore up mended.
 public enum WreckAction : byte

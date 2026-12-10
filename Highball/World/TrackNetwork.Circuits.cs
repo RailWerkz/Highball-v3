@@ -1,7 +1,8 @@
 ﻿namespace Highball.World;
 
 /// A track circuit (a block): track that's detected as one, occupied while any of it has a train on it; everything reachable from a
-/// segment without passing a joint, or running off the end of the track.
+/// segment without passing a joint, or running off the end of the track. A controlled crossover has a joint in its middle of its own (each
+/// of the tracks it joins a circuit apart), with none put there.
 /// Yard track is dark: on no circuit, nothing detected on it (trains move there under yard rules), its own circuit kept apart from the
 /// circuited track it meets, there as if at a joint.
 public sealed record TrackCircuit(IReadOnlyList<TrackSegment> Segments, IReadOnlyList<TrackNode> Joints, double Length)
@@ -130,18 +131,30 @@ public sealed partial class TrackNetwork
         for (var k = 0; k < segments.Count; k++)
             foreach (var node in (ReadOnlySpan<TrackNode>)[segments[k].From, segments[k].To])
             {
-                if (node.CircuitJoint)
+                if (EndsCircuit(node))
                     continue;
                 foreach (var next in node.Segments)
                     if (TrackCircuit.IsDark(next) == TrackCircuit.IsDark(segment) && seen.Add(next))
                         segments.Add(next);
             }
 
-        var joints = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Where(n => n.CircuitJoint).Distinct().ToList();
+        var joints = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Where(EndsCircuit).Distinct().ToList();
         var circuit = new TrackCircuit(segments, joints, segments.Sum(s => s.Part.Length));
         foreach (var s in segments)
             _circuits[s] = circuit;
         return circuit;
+    }
+
+    /// Whether circuits end at a node: a joint, or the middle of a controlled crossover.
+    private bool EndsCircuit(TrackNode node)
+    {
+        if (node.CircuitJoint)
+            return true;
+        if (node.Segments.Count != 2 || JunctionOfLeg(node.Segments[0]) is not { Kind: JunctionKind.Crossover, Controlled: true } junction)
+            return false;
+        var middle = junction.Legs.Length / 2;
+        var (a, b) = (Array.IndexOf(junction.Legs, node.Segments[0].Id), Array.IndexOf(junction.Legs, node.Segments[1].Id));
+        return Math.Min(a, b) == middle - 1 && Math.Max(a, b) == middle;
     }
 
     // --- Blocks. ---

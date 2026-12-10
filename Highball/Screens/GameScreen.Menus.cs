@@ -77,7 +77,7 @@ public sealed partial class GameScreen
             if (ImGui.MenuItem("Free view", Bindings.Shortcut("View.Free"), _view == View.Free))
                 _view = View.Free;
             var board = _board.Shown;
-            if (ImGui.MenuItem("Dispatch board", Bindings.Shortcut("Window.Board"), ref board))
+            if (ImGui.MenuItem("TMDS", Bindings.Shortcut("Window.Board"), ref board))
                 _board.Shown = board;
             ImGui.Separator();
             if (ImGui.BeginMenu($"Vehicle tags: {TagNames[(int)_tags]}###tags"))

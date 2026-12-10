@@ -13,6 +13,9 @@ internal sealed class BoardFiles : IDisposable
 
     public BoardFiles()
     {
+        // (Not with the game open: what it saves meanwhile would be lost.)
+        if (System.Diagnostics.Process.GetProcessesByName("Highball").Length > 0)
+            throw new InvalidOperationException("The game's open: close it first.");
         _had = new byte[]?[_files.Length];
         for (var k = 0; k < _files.Length; k++)
         {

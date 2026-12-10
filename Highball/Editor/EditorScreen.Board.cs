@@ -6,8 +6,8 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The Board tool: the dispatch board's pages (BoardPages) drawn by hand, all in one window laid out as the editor is. Along its top, a
-/// new page, one drafted out of a subdivision (BoardLayout, from a copy of the route's track read whole on a worker, once) and Fit; the
+/// The Dispatching tool: the dispatch board's pages (BoardPages) drawn by hand, all in one window laid out as the editor is. Along its top, a
+/// new page, one drafted (BoardLayout, from a copy of the route's track read whole on a worker), the one shown drafted again, and Fit; the
 /// page shown, on its grid; down its right the Outliner (every page under its railroad and division, the one shown opened to what's on
 /// it, then what's near the camera on no page yet: hovered, lit in the world; clicked or dragged, carried to the page and put down) and
 /// the Inspector (what's picked, or the page).
@@ -48,8 +48,14 @@ public sealed partial class EditorScreen
     private BoardEntry? _boardHoverEntry, _boardCarried;
     private bool _boardCarryDragged;
 
-    /// The whole route's track read on a worker, for drafts: its layout, its lines' names.
+    /// The whole route's track read on a worker, for drafts, and its layout.
     private Task<(TrackNetwork Copy, BoardLayout Layout)>? _boardCopy;
+
+    /// What's to be done once it's read, and the page to be drafted again.
+    private enum BoardWant { None, Draft, Redraft }
+
+    private BoardWant _boardWants;
+    private int _boardRedraft;
 
     /// Each page's subdivision, worked out again when its items are added to or taken from, or till its track's read in (a page renamed
     /// or undone is a new one).
@@ -100,11 +106,13 @@ public sealed partial class EditorScreen
     {
         var (min, max) = _viewport;
         var size = max - min;
-        ImGui.SetNextWindowPos(new float2(min.X + S(8f), min.Y + size.Y * 0.28f), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(size.X - S(16f), size.Y * 0.72f - S(8f)), ImGuiCond.FirstUseEver);
+        // (Big enough for its page and its panels to show all that's in them; never past the view.)
+        var asked = new float2(Math.Min(S(1210f), size.X - S(16f)), Math.Min(S(720f), size.Y - S(16f)));
+        ImGui.SetNextWindowPos(min + (size - asked) * 0.5f, ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(asked, ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSizeConstraints(new float2(Math.Min(S(640f), size.X), Math.Min(S(260f), size.Y)), size);
         var shown = true;
-        var open = ImGui.Begin("Board###boardwindow", ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        var open = ImGui.Begin("Dispatching###boardwindow", ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         if (!shown)
             _tool = Tool.Look;
         if (open)
@@ -168,7 +176,7 @@ public sealed partial class EditorScreen
         }
 
         ImGui.SameLine();
-        BoardDraftButton();
+        BoardDraftButtons();
         ImGui.SameLine();
         ImGui.BeginDisabled(PageShown is null);
         if (ImGui.Button("Fit"))
@@ -307,7 +315,7 @@ public sealed partial class EditorScreen
 
     private static Dictionary<string, SubdivisionInfo> Copy(Dictionary<string, SubdivisionInfo> table) => new(table, StringComparer.OrdinalIgnoreCase);
 
-    /// A subdivision's railroad, division or milepost letters changed: a step to undo, saved.
+    /// A subdivision's railroad, division, milepost letters or PTC changed: a step to undo, saved.
     private void ChangeSubdivision(SubdivisionInfo info)
     {
         var before = Copy(SubdivisionTable);
@@ -335,7 +343,7 @@ public sealed partial class EditorScreen
 
         var names = new SortedSet<string>(SubdivisionTable.Keys, StringComparer.OrdinalIgnoreCase);
         if (_boardCopy is { IsCompletedSuccessfully: true } read)
-            names.UnionWith(read.Result.Layout.Lines.Select(l => l.Name).Where(n => n.Length > 0));
+            names.UnionWith(read.Result.Layout.Lines.Select(l => l.Subdivision).Where(n => n.Length > 0));
         foreach (var page in BoardPagesNow)
             if (page.Subdivision.Length > 0)
                 names.Add(page.Subdivision);
@@ -385,36 +393,64 @@ public sealed partial class EditorScreen
         Field("MP letters");
         if (TextBox($"subprefix{info.Name}", info.Prefix, width, 8) is { } prefix && prefix != info.Prefix)
             ChangeSubdivision(info with { Prefix = prefix.Trim().ToUpperInvariant() });
+        Field("PTC");
+        var ptc = info.Ptc;
+        if (ImGui.Checkbox($"##subptc{info.Name}", ref ptc))
+            ChangeSubdivision(info with { Ptc = ptc });
     }
 
-    /// Draft: pages laid out of a subdivision picked, or of every one, added (the route's track read whole on a worker, the first time).
-    private void BoardDraftButton()
+    /// The route's track read whole on a worker, and laid out.
+    private Task<(TrackNetwork Copy, BoardLayout Layout)> ReadBoardCopy()
     {
-        _boardCopy ??= Task.Run(() =>
+        var (folder, regions) = (_world.Track.RouteFolder, _world.Regions);
+        return Task.Run(() =>
         {
-            var copy = new TrackNetwork(_world.Track.RouteFolder, _world.Regions);
+            var copy = new TrackNetwork(folder, regions);
             copy.Open();
             copy.ReadAll();
             return (copy, BoardLayout.Build(copy));
         });
-        var ready = _boardCopy.IsCompletedSuccessfully;
-        ImGui.BeginDisabled(!ready);
+    }
+
+    /// Draft: a page laid out, or all of them, added. Redraft: the page shown laid out again, what's been done to it by hand kept. The
+    /// track's read anew for each, as it is now.
+    private void BoardDraftButtons()
+    {
+        _boardCopy ??= ReadBoardCopy();
+        ImGui.BeginDisabled(!_boardCopy.IsCompleted);
         if (ImGui.Button("Draft"))
-            ImGui.OpenPopup("##boarddraft");
+            (_boardCopy, _boardWants) = (ReadBoardCopy(), BoardWant.Draft);
+        ImGui.SameLine();
+        ImGui.BeginDisabled(PageShown?.Had is null);
+        if (ImGui.Button("Redraft"))
+            (_boardCopy, _boardWants, _boardRedraft) = (ReadBoardCopy(), BoardWant.Redraft, _boardPage);
         ImGui.EndDisabled();
-        if (!ready || !ImGui.BeginPopup("##boarddraft"))
-            return;
-        var (copy, layout) = _boardCopy.Result;
-        var names = layout.Lines.Select(l => l.Name).Where(n => n.Length > 0).Distinct().ToList();
-        List<BoardPage>? drafted = null;
-        foreach (var name in names)
-            if (ImGui.MenuItem(name))
-                drafted = layout.Pages(copy, name, SubdivisionTable);
-        if (names.Count > 1)
+        ImGui.EndDisabled();
+        if (_boardCopy.IsCompleted && _boardWants != BoardWant.None)
         {
-            ImGui.Separator();
-            if (ImGui.MenuItem("All of them"))
-                drafted = layout.Pages(copy, null, SubdivisionTable);
+            if (_boardCopy.IsCompletedSuccessfully && _boardWants == BoardWant.Draft)
+                ImGui.OpenPopup("##boarddraft");
+            else if (_boardCopy.IsCompletedSuccessfully)
+                RedraftBoard(_boardRedraft);
+            _boardWants = BoardWant.None;
+        }
+
+        if (!ImGui.BeginPopup("##boarddraft"))
+            return;
+        List<BoardPage>? drafted = null;
+        if (_boardCopy is { IsCompletedSuccessfully: true } read)
+        {
+            var (copy, layout) = read.Result;
+            var names = layout.Lines.Select(l => l.Name).Where(n => n.Length > 0).Distinct().ToList();
+            foreach (var name in names)
+                if (ImGui.MenuItem(name))
+                    drafted = layout.Pages(copy, name, SubdivisionTable);
+            if (names.Count > 1)
+            {
+                ImGui.Separator();
+                if (ImGui.MenuItem("All of them"))
+                    drafted = layout.Pages(copy, null, SubdivisionTable);
+            }
         }
 
         ImGui.EndPopup();
@@ -423,6 +459,22 @@ public sealed partial class EditorScreen
         ChangeBoard(p => p.AddRange(drafted));
         ShowBoardPage(BoardPagesNow.Count - drafted.Count);
         _boardViewOf = -1;
+    }
+
+    /// A page drafted again: as its subdivision's drafted now, or the one with the most of its track.
+    private void RedraftBoard(int at)
+    {
+        if (at >= BoardPagesNow.Count || BoardPagesNow[at].Had is null)
+            return;
+        var (copy, layout) = _boardCopy!.Result;
+        var page = BoardPagesNow[at];
+        var of = BoardPages.SubdivisionOf(page, copy);
+        var fresh = layout.Pages(copy, null, SubdivisionTable).OrderByDescending(p => p.Subdivision == of).ThenByDescending(p => BoardPages.Shared(page, p)).FirstOrDefault();
+        if (fresh is null || BoardPages.Shared(page, fresh) == 0)
+            return;
+        ChangeBoard(p => p[at] = BoardPages.Redrafted(page, fresh));
+        PickBoard(-1);
+        _boardEntriesAt = double.NegativeInfinity;
     }
 
     /// The circuits, control point signals and controlled switches read in near the camera that are on no page, nearest first.
@@ -572,7 +624,10 @@ public sealed partial class EditorScreen
         }
 
         RefindBoard(page);
-        if (_boardViewOf != _boardPage && page.Items.Count > 0)
+        // (Fitted as it's first shown, and again as the window's sized, till it's been moved or zoomed.)
+        var asFitted = _boardFitted.Pan.X == _boardView.Pan.X && _boardFitted.Pan.Y == _boardView.Pan.Y && _boardFitted.Zoom == _boardView.Zoom;
+        var sized = _boardFitted.Area.X != area.X || _boardFitted.Area.Y != area.Y;
+        if (page.Items.Count > 0 && (_boardViewOf != _boardPage || (asFitted && sized)))
         {
             _boardViewOf = _boardPage;
             FitBoard(page, area);
@@ -597,7 +652,9 @@ public sealed partial class EditorScreen
         }
 
         BoardCanvas.Draw(draw, page, _boardView, origin, new BoardCanvas.Look(
-            item => item.Junction >= 0 ? BoardCanvas.Unlined : BoardCanvas.Clear, _ => (false, false), i => _boardPicked.Contains(i) || i == under, CircuitOf));
+            item => item.Junction < 0 || !track.Junctions.TryGetValue(item.Junction, out var j) || j.Set == item.Route ? BoardCanvas.Clear : BoardCanvas.Unlined, _ => (BoardCanvas.Occupied, false),
+            i => _boardPicked.Contains(i) || i == under || (under >= 0 && under < page.Items.Count && page.Items[under] is { Junction: >= 0 } way && page.Items[i].Junction == way.Junction && page.Items[i].Route == way.Route),
+            CircuitOf));
         if (_boardPicked.Count == 1 && _boardItem >= 0 && _boardItem < page.Items.Count && page.Items[_boardItem] is { Kind: BoardItemKind.Track } picked)
             foreach (var end in (ReadOnlySpan<float2>)[new float2(picked.X0, picked.Y0), new float2(picked.X1, picked.Y1)])
                 draw.AddCircleFilled(BoardCanvas.ToScreen(_boardView, origin, end.X, end.Y), S(6f), Accent);
@@ -605,29 +662,21 @@ public sealed partial class EditorScreen
         var grid = BoardCanvas.ToGrid(_boardView, origin, mouse);
         if (_boardCarried is { } carried && over)
             BoardCanvas.Draw(draw, new BoardPage("", BoardEntryItems(carried, new float2(Snap(grid.X), Snap(grid.Y)))), _boardView, origin,
-                new BoardCanvas.Look(_ => Accent, _ => (false, false), _ => false, _ => -1));
+                new BoardCanvas.Look(_ => Accent, _ => (BoardCanvas.Occupied, false), _ => false, _ => -1));
         draw.PopClipRect();
     }
 
-    /// The page fitted in view: all of it where that's big enough to read, else from its left end.
+    /// The page as it was last fitted: in how big a canvas, and how that looks at it.
+    private (float2 Area, float2 Pan, float Zoom) _boardFitted;
+
+    /// The page fitted in view, all of it: its track, its signals and its labels' words.
     private void FitBoard(BoardPage page, float2 area)
     {
-        var (left, top, right, bottom) = (float.MaxValue, float.MaxValue, float.MinValue, float.MinValue);
-        foreach (var item in page.Items)
-        {
-            var (x1, y1) = item.Kind == BoardItemKind.Track ? (item.X1, item.Y1) : (item.X0, item.Y0);
-            (left, right) = (Math.Min(left, Math.Min(item.X0, x1)), Math.Max(right, Math.Max(item.X0, x1)));
-            (top, bottom) = (Math.Min(top, Math.Min(item.Y0, y1)), Math.Max(bottom, Math.Max(item.Y0, y1)));
-        }
-
-        (left, right, top, bottom) = (left - 1f, right + 1f, top - 1f, bottom + 1f);
-        _boardView.Zoom = Math.Clamp(Math.Min(area.X / (right - left), area.Y / (bottom - top)) / S(BoardCanvas.Square), 0.6f, 1.2f);
-        var unit = BoardCanvas.Unit(_boardView);
-        var (across, down) = (area.X / unit, area.Y / unit);
-        _boardView.Pan = new float2(across >= right - left ? (left + right - across) * 0.5f : left, down >= bottom - top ? (top + bottom - down) * 0.5f : top);
+        BoardCanvas.Fit(page, _boardView, area);
+        _boardFitted = (area, _boardView.Pan, _boardView.Zoom);
     }
 
-    private static float Snap(float v) => MathF.Floor(v * 2f + 0.5f) / 2f;
+    private static float Snap(float v) => MathF.Floor(v * 4f + 0.5f) / 4f;
 
     private void BoardPageInput(BoardPage page, float2 origin, bool hovered, bool over, int under)
     {

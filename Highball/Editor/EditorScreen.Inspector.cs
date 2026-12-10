@@ -108,11 +108,14 @@ public sealed partial class EditorScreen
         };
     }
 
+    /// A run's track number: the lowest of its segments'.
+    private static int NumberOf(List<TrackSegment> run) => run.Min(s => s.Id);
+
     private static string RunLabel(List<TrackSegment> run)
     {
         var (count, _) = CurvesOf(run);
         var shape = count switch { 0 => "straight", 1 => "1 curve", _ => $"{count} curves" };
-        return $"{run[0].TrackType} · {Units.Length(run.Sum(s => s.Part.Length))} · {shape}";
+        return $"Track {NumberOf(run)} · {run[0].TrackType} · {Units.Length(run.Sum(s => s.Part.Length))} · {shape}";
     }
 
     /// Where a place is, the route's metres: its latitude, its longitude, and the region and tile it's in.
@@ -258,7 +261,7 @@ public sealed partial class EditorScreen
         var rise = _world.Track.NodeHeight(b) - _world.Track.NodeHeight(a);
         var grade = Math.Abs(rise) / Math.Max(length, 1e-6);
         var steep = grade > GradeRules.Track.MaxGrade + 1e-4;
-        Title($"{run[0].TrackType} track", $"{EndName(a)} to {EndName(b)}");
+        Title($"Track {NumberOf(run)}", $"{run[0].TrackType} · {EndName(a)} to {EndName(b)}");
         Heading("Details");
         Rows("##track",
         [

@@ -124,6 +124,77 @@ public sealed class Board : ITest
         foreach (var (time, text, refused) in Peek.Field<List<(string, string, bool)>>(board, "_log"))
             run.Note($"      log {time} {(refused ? "REFUSED " : "")}{text}");
         run.Shot("board-working");
+        run.Check(Peek.Field<Dictionary<int, int>>(board, "_ahead").Count > 0, $"The route's circuits are pointed where it goes on ({Peek.Field<Dictionary<int, int>>(board, "_ahead").Count})");
+
+        // (A way through a switch clicked lines it that way; clicked again, it stays.)
+        var number = Peek.Field<int>(board, "_page");
+        var page = board.Pages[number];
+        var view = Peek.Field<Dictionary<int, BoardView>>(board, "_views")[number];
+        var way = page.Items.FindIndex(i => i.Kind == BoardItemKind.Track && i.Junction == 79 && i.Route != sim.Railway.SetOf(79));
+        run.Check(way >= 0, "CP 79's switch has a way not lined to click");
+        if (way >= 0)
+        {
+            var item = page.Items[way];
+            var screenSize = ImGui.GetIO().DisplaySize;
+            var found = false;
+            for (var y = 0f; y < 160f && !found; y += 6f)
+            {
+                var at = BoardCanvas.ToScreen(view, screenSize * 0.05f + new Brutal.Numerics.float2(0f, y), (item.X0 + item.X1) * 0.5f, (item.Y0 + item.Y1) * 0.5f);
+                Input.Point(at.X, at.Y);
+                yield return Step.For(0.15);
+                found = Peek.Field<int>(board, "_hovered") is >= 0 and var over && page.Items[over].Junction == 79 && page.Items[over].Route == item.Route;
+            }
+
+            run.Check(found, "The pointer's on it");
+            run.Shot("board-hover");
+            for (var k = 0; k < 2; k++)
+            {
+                Input.Click();
+                yield return Step.For(3.0);
+                run.Check(sim.Railway.SetOf(79) == item.Route, $"Clicked {(k == 0 ? "" : "again ")}it's lined that way (route {sim.Railway.SetOf(79)}, wanted {item.Route})");
+            }
+
+            run.Shot("board-lined");
+        }
+
+        // (A label to another subdivision clicked shows its page.)
+        {
+            var off = page.Items.Find(i => i.Kind == BoardItemKind.Label && i.Text.Contains("PLYMOUTH SUB"));
+            run.Check(off is not null, "There's a label to the Plymouth page to click");
+            var screenSize = ImGui.GetIO().DisplaySize;
+            var found = false;
+            for (var y = 0f; y < 160f && !found && off is not null; y += 6f)
+            {
+                var at = BoardCanvas.ToScreen(view, screenSize * 0.05f + new Brutal.Numerics.float2(0f, y), off.X0, off.Y0);
+                Input.Point(at.X, at.Y);
+                yield return Step.For(0.15);
+                found = Peek.Field<int>(board, "_hovered") is >= 0 and var over && page.Items[over] == off;
+            }
+
+            run.Check(found, "The pointer's on it");
+            Input.Click();
+            yield return Step.For(1.0);
+            run.Check(board.Pages[Peek.Field<int>(board, "_page")].Name.Contains("Plymouth"), $"Clicked, its page is shown ({board.Pages[Peek.Field<int>(board, "_page")].Name})");
+            run.Shot("board-to");
+        }
+
+        // (Its panels put away.)
+        {
+            var settings = RailWerkz.Core.Settings.Settings.Current;
+            var (trains, log) = (settings.BoardTrains, settings.BoardLog);
+            (settings.BoardTrains, settings.BoardLog) = (false, false);
+            yield return Step.For(0.5);
+            run.Shot("board-clean");
+            (settings.BoardTrains, settings.BoardLog) = (trains, log);
+            yield return Step.For(0.5);
+        }
+
+        for (var k = 0; k < board.Pages.Count; k++)
+        {
+            Peek.Set(board, "_page", k);
+            yield return Step.For(1.0);
+        }
+
         run.Pass("Board shot");
     }
 }

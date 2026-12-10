@@ -16,7 +16,9 @@ public enum BoardLabelStyle { ControlPoint, Milepost, Siding, Place }
 /// One thing on a board page, on its grid (X right, Y down, in grid squares: track runs straight or at 45° between grid points).
 /// Track: from (X0, Y0) to (X1, Y1), its segments (by id, and each one's middle in the route's metres, to find it again after the track's
 /// been split or laid again), and the switch whose route it is (Junction, -1 none; Route: the route that lines it). Signal: where it
-/// stands, its id, facing left (Flip) or right. Label: where it is (its middle), its text and style.
+/// stands, its id, facing left (Flip) or right. Label: where it is (its middle), its text and style. One that was drafted also has what
+/// it's of (Key, its own on its page; none: put on by hand), and where it was drafted and what it said (Was, WasText), so what's been
+/// moved or typed since is kept when its page is drafted again.
 public sealed record BoardItem
 {
     public BoardItemKind Kind { get; init; }
@@ -32,10 +34,14 @@ public sealed record BoardItem
     public bool Flip { get; init; }
     public string Text { get; init; } = "";
     public BoardLabelStyle Style { get; init; }
+    public string Key { get; init; } = "";
+    public float[] Was { get; init; } = [];
+    public string WasText { get; init; } = "";
 }
 
-/// A board page: its name, what's on it, and the subdivision it's filed under ("": the one most of its track is named, SubdivisionOf).
-public sealed record BoardPage(string Name, List<BoardItem> Items, string Subdivision = "");
+/// A board page: its name, what's on it, and the subdivision it's filed under ("": the one most of its track is named, SubdivisionOf),
+/// and all it was last drafted with (each segment, and each signal's and label's key), so what's been thrown away since stays off it.
+public sealed record BoardPage(string Name, List<BoardItem> Items, string Subdivision = "", string[]? Had = null);
 
 /// The dispatch board's pages, drawn by hand in the editor (its Board tool) and worked in the game (F3): kept in the route's folder
 /// (Board/Pages.xml), read whole (a page is a few hundred items), written whole when one changes.
@@ -75,10 +81,14 @@ public static class BoardPages
                         Flip = (bool?)e.Attribute("Flip") ?? false,
                         Text = (string?)e.Attribute("Text") ?? "",
                         Style = Enum.TryParse<BoardLabelStyle>((string?)e.Attribute("Style"), out var style) ? style : BoardLabelStyle.Place,
+                        Key = (string?)e.Attribute("Key") ?? "",
+                        Was = [.. ((string?)e.Attribute("Was") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => float.Parse(v, c))],
+                        WasText = (string?)e.Attribute("WasText") ?? "",
                     });
                 }
 
-                pages.Add(new BoardPage((string?)page.Attribute("Name") ?? "Page", items, (string?)page.Attribute("Subdivision") ?? ""));
+                pages.Add(new BoardPage((string?)page.Attribute("Name") ?? "Page", items, (string?)page.Attribute("Subdivision") ?? "",
+                    ((string?)page.Attribute("Had"))?.Split(' ', StringSplitOptions.RemoveEmptyEntries)));
             }
 
             return pages;
@@ -102,6 +112,8 @@ public static class BoardPages
             text.Append($"  <Page Name=\"{System.Security.SecurityElement.Escape(page.Name)}\"");
             if (page.Subdivision.Length > 0)
                 text.Append($" Subdivision=\"{System.Security.SecurityElement.Escape(page.Subdivision)}\"");
+            if (page.Had is { } had)
+                text.Append($" Had=\"{System.Security.SecurityElement.Escape(string.Join(' ', had))}\"");
             text.Append(">\r\n");
             foreach (var item in page.Items)
             {
@@ -120,6 +132,10 @@ public static class BoardPages
                 }
                 else
                     text.Append($" Text=\"{System.Security.SecurityElement.Escape(item.Text)}\" Style=\"{item.Style}\"");
+                if (item.Key.Length > 0)
+                    text.Append($" Key=\"{System.Security.SecurityElement.Escape(item.Key)}\" Was=\"{string.Join(' ', item.Was.Select(v => v.ToString("0.##", c)))}\"");
+                if (item.WasText.Length > 0)
+                    text.Append($" WasText=\"{System.Security.SecurityElement.Escape(item.WasText)}\"");
                 text.Append(" />\r\n");
             }
 
@@ -165,6 +181,59 @@ public static class BoardPages
         if (segments.Count == 0)
             return Read() ? null : item;
         return segments.SequenceEqual(item.Segments) ? item : item with { Segments = [.. segments], Middles = [.. middles] };
+    }
+
+    /// A page as it's drafted: each thing on it marked with where it was drafted, and the page with all of them.
+    public static BoardPage Drafted(BoardPage page)
+    {
+        var items = page.Items.Select(i => i with { Key = i.Key.Length > 0 ? i.Key : "t", Was = [i.X0, i.Y0, i.X1, i.Y1], WasText = i.Text }).ToList();
+        return page with { Items = items, Had = [.. items.SelectMany(i => i.Kind == BoardItemKind.Track ? i.Segments.Select(id => $"t{id}") : [i.Key]).Distinct()] };
+    }
+
+    /// How much of a page's track another has (segments).
+    public static int Shared(BoardPage page, BoardPage other)
+    {
+        var ids = page.Items.SelectMany(i => i.Segments).ToHashSet();
+        return other.Items.SelectMany(i => i.Segments).Distinct().Count(ids.Contains);
+    }
+
+    /// A page drafted again: as it's drafted now (fresh), but what's been moved since it was last drafted moved as much, what's been typed
+    /// kept, what was put on by hand still on, and what was thrown away still off.
+    public static BoardPage Redrafted(BoardPage page, BoardPage fresh)
+    {
+        var old = page.Items.Where(i => i.Key.Length > 0).ToList();
+        var hand = page.Items.Where(i => i.Key.Length == 0).ToList();
+        var had = (page.Had ?? []).ToHashSet();
+        var tracked = page.Items.SelectMany(i => i.Segments).ToHashSet();
+        var byHand = hand.SelectMany(i => i.Segments).ToHashSet();
+        var signals = hand.Where(i => i.Kind == BoardItemKind.Signal).Select(i => i.Signal).ToHashSet();
+        var items = new List<BoardItem>();
+        foreach (var item in fresh.Items)
+        {
+            var was = item.Kind != BoardItemKind.Track ? old.Find(o => o.Kind == item.Kind && o.Key == item.Key)
+                : old.Where(o => o.Kind == BoardItemKind.Track && o.Junction == item.Junction && o.Route == item.Route && o.Segments.Intersect(item.Segments).Any())
+                    .MaxBy(o => o.Segments.Intersect(item.Segments).Count());
+            if (was is not null)
+            {
+                old.Remove(was);
+                float Moved(int k, float now, float at) => was.Was.Length == 4 ? now + at - was.Was[k] : now;
+                items.Add(item with
+                {
+                    X0 = Moved(0, item.X0, was.X0), Y0 = Moved(1, item.Y0, was.Y0), X1 = Moved(2, item.X1, was.X1), Y1 = Moved(3, item.Y1, was.Y1),
+                    Text = was.Text != was.WasText ? was.Text : item.Text, Style = was.Style, Flip = was.Flip,
+                });
+                continue;
+            }
+
+            var off = item.Kind == BoardItemKind.Track
+                ? item.Segments.Any(byHand.Contains) || (item.Segments.All(id => had.Contains($"t{id}")) && !item.Segments.Any(tracked.Contains))
+                : had.Contains(item.Key) || (item.Kind == BoardItemKind.Signal && signals.Contains(item.Signal));
+            if (!off)
+                items.Add(item);
+        }
+
+        items.AddRange(hand);
+        return page with { Items = items, Had = fresh.Had };
     }
 
     /// The subdivision a page's filed under: the one it's given, else the name most of its track (read in) carries; "" if none's known.

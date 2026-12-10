@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.3.540",
+        "build": "v3.4.556",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -547,6 +547,30 @@
                     "Editor: track edits stutter far less, the ground and track near an edit rebuilt on many threads and only where changed",
                     "Editor: the Outliner follows what's added and deleted",
                     "Isolated tests for the board, interlocking, editing, weather, signals, mileposts and windows"
+                ]
+            },
+            {
+                "build": "v3.4.556",
+                "patch": "556",
+                "date": "2026-12-10",
+                "author": "Wizxrd",
+                "changes": [
+                    "PTC: started up from cold through its own pages and softkeys, worked in the cab, from the keyboard or from the overlay",
+                    "PTC: the train's consist, a departure test, and braking worked out from the train itself, with a warning before it brakes",
+                    "PTC: signals shown and enforced on its moving map, stopping at red and holding a signal's speed",
+                    "PTC: restricted mode, cut-out, and penalty brakes",
+                    "Dispatcher: slow orders and work zones from the board's track menu, which the cab acknowledges or is stopped by",
+                    "PTC: track and time's limits held to, joint occupancy asked about, work zones entered only on the foreman's word",
+                    "PTC: the clearance number comes from the board's train information",
+                    "PTC: SYNC and NON COMM when the link to the host goes",
+                    "Editor: PTC turned off for a subdivision, in the Board tool",
+                    "Dispatch board: track and time, hand-thrown and local control, switches flashing as they're thrown, fleeting and running time shown",
+                    "Dispatch board: pages draft themselves as a CTC panel's drawn, and keep what's been moved by hand when drafted again",
+                    "Dispatch board: drafted pages cover where subdivisions meet, with links from one page to another",
+                    "Editor: a run of track's number shown in the Inspector",
+                    "A cab screen's own typeface, and railroad time by time zone",
+                    "Junctions that use two track types no longer have broken meshes",
+                    "Isolated tests for PTC"
                 ]
             }
         ]

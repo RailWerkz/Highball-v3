@@ -102,6 +102,9 @@ public sealed class Settings
     public int WindowX { get; set; }
     public int WindowY { get; set; }
     public bool WindowMaximized { get; set; }
+    /// Whether the TMDS window's train information and log are shown.
+    public bool BoardTrains { get; set; } = true;
+    public bool BoardLog { get; set; } = true;
     public bool VSync { get; set; } = true;
     public float UiScale { get; set; } = 1f;
     public bool ReduceMotion { get; set; }

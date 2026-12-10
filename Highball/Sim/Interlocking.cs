@@ -10,10 +10,15 @@ public enum SignalControl : byte { Fleet, Proceed, Stop, CallOn }
 
 /// What's happened on the railroad (Interlocking.Happened): a control point's signal cleared (Value: its SignalControl) or held at stop,
 /// one cleared once put back as a train passed it, traffic taken or let go (Id: the signal holding it), a switch thrown (Value: its
-/// route), a circuit (Id: its key, Value 0) or a switch (Value 1) blocked or let be.
-public enum SignalEventKind : byte { Cleared, Held, Passed, TrafficTaken, TrafficFreed, Thrown, Blocked, Unblocked }
+/// route), a circuit (Id: its key, Value 0), a switch (Value 1) or a signal (Value 2) blocked or let be, a
+/// switch given to the crew or taken back, track and time given or ended (Id: its own).
+public enum SignalEventKind : byte { Cleared, Held, Passed, TrafficTaken, TrafficFreed, Thrown, Blocked, Unblocked, Unlocked, Locked, TimeGiven, TimeEnded, OrderGiven, OrderEnded }
 
 public readonly record struct SignalEvent(SignalEventKind Kind, int Id, int Value);
+
+/// Track and time: a stretch of track (its segments) a train has to itself, to work in either way with no signals; its name, what the
+/// stretch is called, and how long it was given for (seconds: how long's left, Interlocking.TimeLeft).
+public sealed record TrackTime(int Id, int Train, string Name, string Limits, int[] Segments, double Given);
 
 /// What a signal shows and why: the aspect chosen (from its rule set) and how it's shown on its heads, the route it's cleared for, its
 /// indication as the next signal back reads it (Here; the route's speed, mph, infinite on a normal route; how many signals on from it
@@ -54,12 +59,16 @@ public sealed record SignalShown(RuleSet Rules, SignalAspect? Aspect, AspectDisp
 ///
 /// Turnouts are locked while a train's on their circuit (detector locking), or while a controlled signal's cleared over them (route
 /// locking); put back to stop with a train coming, the signal's route (and the traffic it holds) stays locked TimeLocking seconds more
-/// (time locking).
+/// (time locking): it's running time, and neither it nor any other over its route clears till that's run.
+///
+/// A control point's turnout is thrown by the dispatcher, till it's unlocked: given to the crew, in local control, thrown on the spot
+/// (only a car on it stops them) and by nobody else, no signal clearing over it till it's locked again. Track and time gives a train
+/// track: no signal clears into it, till it's reported clear (its time run out or not).
 ///
 /// Nothing's kept per signal but what the dispatcher's set and the traffic taken: every signal's worked out when it's asked for, from
 /// what's occupied and how the switches lie, and kept till either changes (Version), so it's as cheap at any map size as the signals
 /// round the trains and the camera make it.
-public sealed class Interlocking(Railway railway)
+public sealed partial class Interlocking(Railway railway)
 {
     // --- Blocks. ---
 
@@ -67,8 +76,12 @@ public sealed class Interlocking(Railway railway)
     /// and the switches blocked: nothing's routed over them, and the signals into blocked track see it occupied.
     private readonly HashSet<int> _blockedSegments = [], _blockedSwitches = [];
 
+    /// The control point signals blocked: held at stop till they're let be.
+    private readonly HashSet<int> _blockedSignals = [];
+
     public IReadOnlyCollection<int> BlockedSegments => _blockedSegments;
     public IReadOnlyCollection<int> BlockedSwitches => _blockedSwitches;
+    public IReadOnlyCollection<int> BlockedSignals => _blockedSignals;
 
     /// Whether a circuit's blocked.
     public bool Blocked(TrackCircuit circuit) => _blockedSegments.Count > 0 && circuit.Segments.Any(s => _blockedSegments.Contains(s.Id));
@@ -76,9 +89,20 @@ public sealed class Interlocking(Railway railway)
     /// Whether a switch is blocked.
     public bool Blocked(TrackJunction junction) => _blockedSwitches.Contains(junction.Id);
 
-    /// A circuit (any of its segments) or a switch blocked, or let be again (the host's: BlockCommand). Why not, if it can't be.
-    public string? Block(int segmentId, int junctionId, bool on)
+    /// A circuit (any of its segments), a switch or a control point's signal (put to stop if it's cleared) blocked, or let be again (the host's: BlockCommand). Why not, if it can't be.
+    public string? Block(int segmentId, int junctionId, bool on, int signalId = -1)
     {
+        if (signalId >= 0)
+        {
+            if (!Network.Signals.TryGetValue(signalId, out var signal))
+                return "That signal isn't read in";
+            if (signal.Kind != SignalKind.Controlled)
+                return "Only a control point's signal is worked by the dispatcher";
+            if (on ? _blockedSignals.Add(signalId) : _blockedSignals.Remove(signalId))
+                _changes++;
+            return on && ControlOf(signalId) != SignalControl.Stop ? Set(signalId, SignalControl.Stop) : null;
+        }
+
         if (junctionId >= 0)
         {
             if (!Network.Junctions.TryGetValue(junctionId, out var junction))
@@ -98,6 +122,225 @@ public sealed class Interlocking(Railway railway)
             changed |= on ? _blockedSegments.Add(s.Id) : _blockedSegments.Remove(s.Id);
         if (changed)
             _changes++;
+        return null;
+    }
+
+    // --- Turnouts just thrown. ---
+
+    /// How long a turnout the dispatcher's thrown can't be thrown again (seconds); how long each has left of it.
+    public const double ThrowHeld = 15.0;
+    private readonly Dictionary<int, double> _thrown = [];
+
+    /// The turnouts the dispatcher's just thrown, and how many seconds more each can't be again.
+    public IReadOnlyDictionary<int, double> JustThrown => _thrown;
+
+    /// A turnout thrown by the dispatcher.
+    public void Throw(TrackJunction junction, int set)
+    {
+        railway.Throw(junction, set);
+        _thrown[junction.Id] = ThrowHeld;
+    }
+
+    /// Why a turnout just thrown can't be again yet (none, it can).
+    private string? JustThrew(TrackJunction junction) =>
+        _thrown.TryGetValue(junction.Id, out var left) && left > 0.0 ? $"That switch was just thrown: {Math.Ceiling(left):0} s more" : null;
+
+    // --- Turnouts in local control. ---
+
+    private readonly HashSet<int> _unlocked = [];
+
+    /// The control points' turnouts unlocked: in local control.
+    public IReadOnlyCollection<int> Unlocked => _unlocked;
+
+    /// Whether a turnout's a control point's (its circuit governed into by one's signal).
+    public bool AtControlPoint(TrackJunction junction)
+    {
+        HandThrown();
+        return _atControlPoints.Contains(junction.Id);
+    }
+
+    /// What a turnout's called: its control point's name, as the board has it (the one given any of its turnouts, else CP and the
+    /// lowest of their ids).
+    private string CallOf(TrackJunction junction)
+    {
+        var circuits = LegsOf(junction).Select(s => Network.CircuitOf(s).Key).ToHashSet();
+        var all = Network.Junctions.Values.Where(j => j.Kind != JunctionKind.Diamond && LegsOf(j).Any(s => circuits.Contains(Network.CircuitOf(s).Key)))
+            .Append(junction).OrderBy(j => j.Id).ToList();
+        return (all.Select(j => j.Name).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? $"CP {all[0].Id}").ToUpperInvariant();
+    }
+
+    /// A control point's turnout unlocked (given to the crew), or locked again (the host's: LocalCommand). Why not, if it can't be.
+    public string? Unlock(int junctionId, bool on, IReadOnlyList<Train> trains)
+    {
+        if (!Network.Junctions.TryGetValue(junctionId, out var junction))
+            return "That switch isn't read in";
+        if (on == _unlocked.Contains(junctionId))
+            return null;
+        if (!on)
+        {
+            if (CarOn(junction, trains))
+                return $"A car's on turnout {CallOf(junction)}";
+            _unlocked.Remove(junctionId);
+            _changes++;
+            return null;
+        }
+
+        if (!AtControlPoint(junction))
+            return "Only a control point's turnout is unlocked";
+        if (_blockedSwitches.Contains(junctionId))
+            return "That switch is blocked";
+        if (_timeLocked.TryGetValue(junctionId, out var left) && left > 0.0)
+            return $"That switch is time locked for {Math.Ceiling(left):0} s";
+        foreach (var id in Cleared())
+            if (Network.Signals.TryGetValue(id, out var signal) && RouteOf(signal) is { } route && route.Switches.Exists(s => s.Junction.Id == junctionId))
+                return $"Signal {id}'s cleared over that switch";
+        var circuits = LegsOf(junction).Select(s => Network.CircuitOf(s).Key).ToHashSet();
+        foreach (var train in trains)
+            if (Math.Abs(train.Speed) > 0.3 && train.Path.Legs.Any(l => circuits.Contains(Network.CircuitOf(l.Segment).Key)))
+                return "A train's moving over that switch";
+        _unlocked.Add(junctionId);
+        _changes++;
+        return null;
+    }
+
+    /// How near a turnout's points a car can stand, short of them (metres).
+    private const double PointsClear = 2.0;
+
+    /// Whether a car's on a turnout itself: on its legs, beside them on the track straight on, or right up to its points.
+    private bool CarOn(TrackJunction junction, IReadOnlyList<Train> trains)
+    {
+        var long_ = junction.Legs.Where(Network.Segments.ContainsKey).Sum(id => Network.Segments[id].Part.Length) / Math.Max(junction.Points.Length, 1);
+        foreach (var train in trains)
+        {
+            var (path, legs) = (train.Path, train.Path.Legs);
+            for (var k = 0; k < legs.Count; k++)
+            {
+                var leg = legs[k];
+                if (junction.Legs.Contains(leg.Segment.Id))
+                    return true;
+                var (from, to) = (k == 0 ? path.Rear : 0.0, k == legs.Count - 1 ? path.Front : leg.Length);
+                foreach (var node in (TrackNode[])[leg.Start, leg.End])
+                    if (junction.Points.Contains(node.Id) && (node == leg.Start ? from : leg.Length - to) < (Toe(junction, node, leg.Segment) ? PointsClear : long_))
+                        return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// Whether a segment at a junction's points is the track in (its toe): the one leaving them the other way from its leg.
+    private static bool Toe(TrackJunction junction, TrackNode node, TrackSegment segment)
+    {
+        if (node.Segments.FirstOrDefault(s => junction.Legs.Contains(s.Id)) is not { } leg)
+            return false;
+        var ((ax, az), (bx, bz)) = (TrackNetwork.Leaving(segment, node), TrackNetwork.Leaving(leg, node));
+        return ax * bx + az * bz < 0.0;
+    }
+
+    /// Why a crew can't throw a turnout on the spot (none, they can): a control point's that isn't unlocked, or with a car on it; one out
+    /// on the line, as Locked.
+    public string? CrewLocked(TrackJunction junction, IReadOnlyList<Train> trains)
+    {
+        if (!AtControlPoint(junction) && !_unlocked.Contains(junction.Id))
+            return Locked(junction);
+        if (!_unlocked.Contains(junction.Id))
+            return $"Turnout {CallOf(junction)} is locked: the dispatcher unlocks it";
+        return _blockedSwitches.Contains(junction.Id) ? "That switch is blocked" : JustThrew(junction) is { } thrown ? thrown : CarOn(junction, trains) ? "A car's on that switch" : null;
+    }
+
+    // --- Track and time. ---
+
+    /// The track and time out, by its id, how long each has left (seconds; under nought, overdue), and which has each segment.
+    private readonly Dictionary<int, TrackTime> _trackTimes = [];
+    private readonly Dictionary<int, double> _timeLeft = [];
+    private readonly Dictionary<int, int> _timeOn = [];
+
+    /// The most track and time covers (segments), and is given for (seconds).
+    private const int MostTimeSegments = 4096;
+    private const double LeastTime = 60.0, MostTime = 86400.0;
+
+    public IReadOnlyDictionary<int, TrackTime> TrackTimes => _trackTimes;
+
+    /// How long track and time has left (seconds; under nought, it's overdue).
+    public double TimeLeft(int id) => _timeLeft.GetValueOrDefault(id);
+
+    /// The track and time a segment's in (none, it's in none).
+    public TrackTime? TrackTimeOn(int segment) => _timeOn.TryGetValue(segment, out var id) ? _trackTimes.GetValueOrDefault(id) : null;
+
+    /// Track and time given to a train (id -1), or what's out changed (its track, how long it has from now), the host's:
+    /// TrackTimeCommand. Why not, if it can't be.
+    public string? GiveTime(int id, int train, string name, string limits, int[] segments, double seconds, IReadOnlyList<Train> trains)
+    {
+        TrackTime? was = null;
+        if (id >= 0 && !_trackTimes.TryGetValue(id, out was))
+            return "That track and time's ended";
+        if (segments.Length is 0 or > MostTimeSegments || !double.IsFinite(seconds))
+            return "No track's picked";
+        if (was is null && !trains.Any(t => t.Id == train))
+            return "That train's gone";
+        var (all, had) = (segments.ToHashSet(), was?.Segments.ToHashSet() ?? []);
+        var holder = was?.Train ?? train;
+        var added = all.Where(s => !had.Contains(s)).ToHashSet();
+        foreach (var segment in added)
+        {
+            if (TrackTimeOn(segment) is { } other)
+                return $"That track's out to {other.Name}";
+            if (_blockedSegments.Contains(segment))
+                return "That track's blocked";
+        }
+
+        foreach (var t in trains)
+        {
+            if (t.Id != holder && t.Path.Legs.Any(l => added.Contains(l.Segment.Id)))
+                return "Another train's in that track";
+            if (t.Id == holder && t.Path.Legs.Any(l => had.Contains(l.Segment.Id) && !all.Contains(l.Segment.Id)))
+                return "The train's still in the track taken off";
+        }
+
+        bool Over(int key) => CircuitByKey(key) is { } circuit && circuit.Segments.Any(s => added.Contains(s.Id));
+        foreach (var signalId in Cleared().Concat(_running.Keys).Concat(_traffic).Distinct())
+        {
+            if (!Network.Signals.TryGetValue(signalId, out var signal) || TrafficOf(signal).Circuits is var stretch && !stretch.Any(Over))
+                continue;
+            if (ControlOf(signalId) != SignalControl.Stop)
+                return $"Signal {signalId}'s cleared into it";
+            if (_running.ContainsKey(signalId))
+                return $"Signal {signalId}'s running time into it";
+            // (Its traffic still held, a train on its way in it.)
+            if (trains.Any(t => t.Id != holder && t.Path.Legs.Any(l => stretch.Contains(Network.CircuitOf(l.Segment).Key))))
+                return "Another train's coming to that track";
+        }
+
+        if (was is null)
+            id = _trackTimes.Count == 0 ? 1 : _trackTimes.Keys.Max() + 1;
+        else
+            foreach (var segment in had)
+                _timeOn.Remove(segment);
+        seconds = Math.Clamp(seconds, LeastTime, MostTime);
+        _trackTimes[id] = new TrackTime(id, holder, was?.Name ?? name, limits, segments, seconds);
+        _timeLeft[id] = seconds;
+        foreach (var segment in segments)
+            _timeOn[segment] = id;
+        _changes++;
+        return null;
+    }
+
+    /// Track and time reported clear. Why not, if it can't be: its train still in it, or a turnout in it still unlocked.
+    public string? EndTime(int id, IReadOnlyList<Train> trains)
+    {
+        if (!_trackTimes.TryGetValue(id, out var time))
+            return null;
+        var segments = time.Segments.ToHashSet();
+        if (trains.Any(t => t.Id == time.Train && t.Path.Legs.Any(l => segments.Contains(l.Segment.Id))))
+            return $"{time.Name} is still in that track";
+        foreach (var junctionId in _unlocked)
+            if (Network.Junctions.TryGetValue(junctionId, out var junction) && junction.Legs.Any(segments.Contains))
+                return $"Turnout {CallOf(junction)} is still unlocked";
+        _trackTimes.Remove(id);
+        _timeLeft.Remove(id);
+        foreach (var segment in time.Segments)
+            _timeOn.Remove(segment);
+        _changes++;
         return null;
     }
 
@@ -121,7 +364,7 @@ public sealed class Interlocking(Railway railway)
         var throws = route.Switches.Where(s => railway.SetOf(s.Junction) != s.Set).ToList();
         foreach (var (junction, _) in throws)
             if (Locked(junction) is { } locked)
-                return $"Switch {junction.Id}: {locked}";
+                return _unlocked.Contains(junction.Id) ? locked : $"Switch {junction.Id}: {locked}";
         if (BlockedOn(route) is { } blocked)
             return $"Signal {signalId}: {blocked}";
         var was = throws.Select(s => (s.Junction, railway.SetOf(s.Junction))).ToList();
@@ -134,6 +377,8 @@ public sealed class Interlocking(Railway railway)
             return why;
         }
 
+        foreach (var (junction, set) in throws)
+            Throw(junction, set);
         return null;
     }
 
@@ -175,6 +420,15 @@ public sealed class Interlocking(Railway railway)
     /// How many seconds more a switch is time locked (0: it isn't).
     public double TimeLockLeft(TrackJunction junction) => _timeLocked.TryGetValue(junction.Id, out var left) ? Math.Max(left, 0.0) : 0.0;
 
+    /// The signals running time (put back to stop with a train coming), and how many seconds more each has.
+    public IReadOnlyDictionary<int, double> Running => _running;
+
+    /// How many more trains a fleeted signal clears for before it's held at stop (0: every one).
+    public int FleetLeft(int signalId) => _fleetFor.GetValueOrDefault(signalId);
+
+    /// Every signal fleeted for so many trains, and how many more, for the host to tell its players.
+    public IReadOnlyDictionary<int, int> FleetFor => _fleetFor;
+
     /// The stretch a signal holding traffic holds (its circuits, by key; empty, it holds none).
     public IReadOnlyCollection<int> HeldBy(int signalId) => _traffic.Contains(signalId) && Network.Signals.TryGetValue(signalId, out var signal)
         ? TrafficOf(signal).Circuits : [];
@@ -185,7 +439,7 @@ public sealed class Interlocking(Railway railway)
     {
         var tiles = _heldTiles;
         tiles.Clear();
-        foreach (var id in _controls.Where(c => c.Value != SignalControl.Stop).Select(c => c.Key).Concat(_traffic))
+        foreach (var id in _controls.Where(c => c.Value != SignalControl.Stop).Select(c => c.Key).Concat(_traffic).Concat(_running.Keys))
             if (Network.Signals.TryGetValue(id, out var signal))
             {
                 tiles.Add(signal.Tile);
@@ -194,7 +448,7 @@ public sealed class Interlocking(Railway railway)
                         tiles.Add(segment.Tile);
             }
 
-        foreach (var id in _timeLocked.Keys)
+        foreach (var id in _timeLocked.Keys.Concat(_unlocked))
             if (Network.Junctions.TryGetValue(id, out var junction))
                 foreach (var segment in LegsOf(junction))
                     tiles.Add(segment.Tile);
@@ -210,7 +464,7 @@ public sealed class Interlocking(Railway railway)
     public event Action<SignalEvent>? Happened;
 
     private readonly Dictionary<int, SignalControl> _seenControls = [];
-    private readonly HashSet<int> _seenTraffic = [], _seenBlockedSegments = [], _seenBlockedSwitches = [], _passed = [];
+    private readonly HashSet<int> _seenTraffic = [], _seenBlockedSegments = [], _seenBlockedSwitches = [], _seenBlockedSignals = [], _seenUnlocked = [], _seenTimes = [], _passed = [];
     private readonly Dictionary<int, int> _seenThrown = [];
     private int _noticedAt = int.MinValue;
 
@@ -247,6 +501,25 @@ public sealed class Interlocking(Railway railway)
         foreach (var id in _seenBlockedSwitches)
             if (!_blockedSwitches.Contains(id))
                 happened(new SignalEvent(SignalEventKind.Unblocked, id, 1));
+        foreach (var id in _blockedSignals)
+            if (!_seenBlockedSignals.Contains(id))
+                happened(new SignalEvent(SignalEventKind.Blocked, id, 2));
+        foreach (var id in _seenBlockedSignals)
+            if (!_blockedSignals.Contains(id))
+                happened(new SignalEvent(SignalEventKind.Unblocked, id, 2));
+        foreach (var id in _unlocked)
+            if (!_seenUnlocked.Contains(id))
+                happened(new SignalEvent(SignalEventKind.Unlocked, id, 0));
+        foreach (var id in _seenUnlocked)
+            if (!_unlocked.Contains(id))
+                happened(new SignalEvent(SignalEventKind.Locked, id, 0));
+        foreach (var id in _trackTimes.Keys)
+            if (!_seenTimes.Contains(id))
+                happened(new SignalEvent(SignalEventKind.TimeGiven, id, 0));
+        foreach (var id in _seenTimes)
+            if (!_trackTimes.ContainsKey(id))
+                happened(new SignalEvent(SignalEventKind.TimeEnded, id, 0));
+        NoticeOrders(happened);
         // (A circuit blocked told once, by its lowest segment.)
         foreach (var id in _blockedSegments)
             if (!_seenBlockedSegments.Contains(id) && Network.Segments.TryGetValue(id, out var segment) && Network.CircuitOf(segment).Key == id)
@@ -271,6 +544,13 @@ public sealed class Interlocking(Railway railway)
         _seenBlockedSegments.UnionWith(_blockedSegments);
         _seenBlockedSwitches.Clear();
         _seenBlockedSwitches.UnionWith(_blockedSwitches);
+        _seenBlockedSignals.Clear();
+        _seenBlockedSignals.UnionWith(_blockedSignals);
+        _seenUnlocked.Clear();
+        _seenUnlocked.UnionWith(_unlocked);
+        _seenTimes.Clear();
+        _seenTimes.UnionWith(_trackTimes.Keys);
+        RememberOrders();
         _passed.Clear();
     }
 
@@ -290,6 +570,13 @@ public sealed class Interlocking(Railway railway)
 
     /// The controlled signals put back to stop with a train coming, and how long more the traffic each holds is kept (seconds).
     private readonly Dictionary<int, double> _trafficLocked = [];
+
+    /// The signals running time (Running).
+    private readonly Dictionary<int, double> _running = [];
+
+    /// The signals fleeted for so many trains, and how many more; whether a train was on the track just past each when last looked at.
+    private readonly Dictionary<int, int> _fleetFor = [];
+    private readonly Dictionary<int, bool> _fleetOver = [];
 
     /// Kept to be filled again each look (Look's circuits found, swapped with _occupied when they differ; the turnouts time locked;
     /// the controls set; the trains' tiles and the controlled signals near them: TakeTraffic).
@@ -348,8 +635,12 @@ public sealed class Interlocking(Railway railway)
 
     // --- The dispatcher. ---
 
-    /// A controlled signal set as the dispatcher asks (the host's: SignalCommand). Why not, if it can't be.
-    public string? Set(int signalId, SignalControl control)
+    /// The most trains a signal's fleeted for at once.
+    public const int MostFleet = 99;
+
+    /// A controlled signal set as the dispatcher asks (the host's: SignalCommand); fleeted, for so many trains (0: every one). Why not,
+    /// if it can't be.
+    public string? Set(int signalId, SignalControl control, int trains = 0)
     {
         if (!Network.Signals.TryGetValue(signalId, out var signal))
             return "That signal isn't read in";
@@ -370,17 +661,27 @@ public sealed class Interlocking(Railway railway)
                 }
             if (_traffic.Contains(signalId))
                 _trafficLocked[signalId] = TimeLocking;
+            _running[signalId] = TimeLocking;
         }
 
+        _fleetFor.Remove(signalId);
+        _fleetOver.Remove(signalId);
+        if (control == SignalControl.Fleet && trains > 0)
+            _fleetFor[signalId] = Math.Min(trains, MostFleet);
         Change(signalId, control);
         TakeTraffic(signal);
         return null;
     }
 
-    /// Why a controlled signal at stop can't be cleared (none, it can): no route lined, another controlled signal cleared over any of
+    /// Why a controlled signal at stop can't be cleared (none, it can): it's blocked, or it or another over any of the same track is
+    /// running time, no route lined, another controlled signal cleared over any of
     /// the same track, or the track it'd clear into held the other way.
     private string? Refused(TrackSignal signal)
     {
+        if (_blockedSignals.Contains(signal.Id))
+            return $"Signal {signal.Id}'s blocked";
+        if (_running.TryGetValue(signal.Id, out var left))
+            return $"Signal {signal.Id}'s running time for {Math.Ceiling(left):0} s";
         if (RouteOf(signal) is not { } route)
             return $"Signal {signal.Id}: no route's lined";
         // (Over the same track: any segment both routes run over. A crossover's two straight routes share none, so parallel moves through
@@ -389,12 +690,42 @@ public sealed class Interlocking(Railway railway)
         foreach (var id in Cleared())
             if (id != signal.Id && Network.Signals.TryGetValue(id, out var other) && RouteOf(other) is { } theirs && theirs.Path.Any(path.Contains))
                 return $"Signal {signal.Id}: signal {id}'s cleared over that track";
+        foreach (var (junction, _) in route.Switches)
+            if (_unlocked.Contains(junction.Id))
+                return $"Signal {signal.Id}: turnout {CallOf(junction)} is in local control";
+        if ((TimeOver(route) ?? TimeInto(signal)) is { } time)
+            return $"Signal {signal.Id}: the track's out to {time.Name}";
+        foreach (var (id, seconds) in _running)
+            if (Network.Signals.TryGetValue(id, out var other) && RouteOf(other) is { } theirs && theirs.Path.Any(path.Contains))
+                return $"Signal {signal.Id}: signal {id}'s running time over that track for {Math.Ceiling(seconds):0} s";
         if (TrafficAgainst(signal, route) is { } holder)
             return $"Signal {signal.Id}: traffic's set against it (signal {holder})";
         if (BlockedOn(route) is { } blocked)
             return $"Signal {signal.Id}: {blocked}";
         if (AcrossDiamond(signal, route) is { } across)
             return $"Signal {signal.Id}: {across}";
+        return null;
+    }
+
+    /// The track and time a route runs into, if it does.
+    private TrackTime? TimeOver(SignalRoute route)
+    {
+        if (_timeOn.Count > 0)
+            foreach (var segment in route.Path)
+                if (TrackTimeOn(segment.Id) is { } time)
+                    return time;
+        return null;
+    }
+
+    /// The track and time anywhere in the stretch a signal clears into (TrafficOf), if there's any.
+    private TrackTime? TimeInto(TrackSignal signal)
+    {
+        if (_timeOn.Count == 0)
+            return null;
+        var circuits = TrafficOf(signal).Circuits;
+        foreach (var (segment, id) in _timeOn)
+            if (Network.Segments.TryGetValue(segment, out var on) && circuits.Contains(Network.CircuitOf(on).Key))
+                return _trackTimes.GetValueOrDefault(id);
         return null;
     }
 
@@ -413,11 +744,15 @@ public sealed class Interlocking(Railway railway)
     /// main track hand-thrown switch is wired in: the signals over it see the block occupied.
     private readonly List<(TrackJunction Switch, List<int> Circuits)> _handThrown = [];
 
+    /// The turnouts at control points, found with them.
+    private readonly HashSet<int> _atControlPoints = [];
+
     private List<(TrackJunction Switch, List<int> Circuits)> HandThrown()
     {
         if (_handThrownAt == Network.Version)
             return _handThrown;
         _handThrown.Clear();
+        _atControlPoints.Clear();
         _handThrownAt = Network.Version;
         var governed = new HashSet<int>();
         foreach (var signal in Network.Signals.Values)
@@ -425,11 +760,13 @@ public sealed class Interlocking(Railway railway)
                 governed.Add(Network.CircuitOf(onto).Key);
         foreach (var junction in Network.Junctions.Values)
         {
-            if (junction.Kind is not (JunctionKind.Turnout or JunctionKind.Crossover))
+            if (junction.Kind == JunctionKind.Diamond)
                 continue;
             var circuits = junction.Legs.Where(Network.Segments.ContainsKey).Select(id => Network.CircuitOf(Network.Segments[id]))
                 .Where(c => !c.Dark).Select(c => c.Key).Distinct().ToList();
-            if (circuits.Count > 0 && !circuits.Exists(governed.Contains))
+            if (circuits.Exists(governed.Contains))
+                _atControlPoints.Add(junction.Id);
+            else if (circuits.Count > 0 && junction.Kind != JunctionKind.Wye)
                 _handThrown.Add((junction, circuits));
         }
 
@@ -512,10 +849,12 @@ public sealed class Interlocking(Railway railway)
         _changes++;
     }
 
-    /// Why a turnout can't be thrown now (none, it can): a train on it, a signal cleared over it with a train coming, or held after one
+    /// Why the dispatcher can't throw a turnout now (none, they can): it's in local control, a train on it, a signal cleared over it with a train coming, or held after one
     /// was put back.
     public string? Locked(TrackJunction junction)
     {
+        if (_unlocked.Contains(junction.Id))
+            return $"Cannot throw turnout {CallOf(junction)} as it is in local control!";
         foreach (var leg in LegsOf(junction))
             if (Trained(Network.CircuitOf(leg)))
                 return "A train's on that switch";
@@ -527,7 +866,7 @@ public sealed class Interlocking(Railway railway)
             if (Network.Signals.TryGetValue(id, out var signal) && RouteOf(signal) is { } route && route.Switches.Exists(s => s.Junction.Id == junction.Id) &&
                 !Shown(signal).CantShow)
                 return $"Signal {signal.Id}'s cleared over that switch";
-        return null;
+        return JustThrew(junction);
     }
 
     /// A junction's track at its points (its legs, and the segments at its points nodes).
@@ -559,7 +898,7 @@ public sealed class Interlocking(Railway railway)
     /// train's passed it; traffic taken and let go; time locks run down.
     public void Step(double seconds, IReadOnlyList<Train> trains)
     {
-        foreach (var locks in (ReadOnlySpan<Dictionary<int, double>>)[_timeLocked, _trafficLocked])
+        foreach (var locks in (ReadOnlySpan<Dictionary<int, double>>)[_timeLocked, _trafficLocked, _running, _thrown])
         {
             if (locks.Count == 0)
                 continue;
@@ -572,6 +911,9 @@ public sealed class Interlocking(Railway railway)
                     _changes++;
                 }
         }
+
+        foreach (var id in _trackTimes.Keys)
+            _timeLeft[id] = TimeLeft(id) - seconds;
 
         _owed += seconds;
         if (_owed < LookEvery)
@@ -591,7 +933,40 @@ public sealed class Interlocking(Railway railway)
                 _passed.Add(id);
             }
 
+        CountFleeted(trains);
         TakeTraffic(trains);
+    }
+
+    /// Each train onto the track just past a signal fleeted for so many counted; its last one's, put back to stop.
+    private void CountFleeted(IReadOnlyList<Train> trains)
+    {
+        if (_fleetFor.Count == 0)
+            return;
+        _ids.Clear();
+        _ids.AddRange(_fleetFor.Keys);
+        foreach (var id in _ids)
+        {
+            if (!Network.Signals.TryGetValue(id, out var signal) || Network.FacingSegment(signal) is not { } onto)
+                continue;
+            var over = false;
+            foreach (var train in trains)
+                foreach (var leg in train.Path.Legs)
+                    over |= leg.Segment.Id == onto.Id;
+            var entered = over && _fleetOver.TryGetValue(id, out var was) && !was;
+            _fleetOver[id] = over;
+            if (!entered)
+                continue;
+            if (--_fleetFor[id] > 0)
+            {
+                _changes++;
+                continue;
+            }
+
+            _fleetFor.Remove(id);
+            _fleetOver.Remove(id);
+            Change(id, SignalControl.Stop);
+            _passed.Add(id);
+        }
     }
 
     /// A joined player's: the circuits their copy's trains occupy found (the controls and traffic are the host's: Take).
@@ -771,8 +1146,68 @@ public sealed class Interlocking(Railway railway)
 
     /// The traffic a host's snapshot says its control points hold, and how the dispatcher has its controlled signals, taken in.
     public void Take(IReadOnlyList<(int Signal, SignalControl Control)> controls, IReadOnlyList<int> traffic, IReadOnlyList<int>? blockedSegments = null,
-        IReadOnlyList<int>? blockedSwitches = null)
+        IReadOnlyList<int>? blockedSwitches = null, IReadOnlyList<int>? blockedSignals = null, IReadOnlyList<(int Signal, double Left)>? running = null,
+        IReadOnlyList<(int Signal, int Left)>? fleetFor = null, IReadOnlyList<int>? unlocked = null, IReadOnlyList<(TrackTime Time, double Left)>? times = null,
+        IReadOnlyList<(int Junction, double Left)>? thrown = null)
     {
+        if (thrown is not null)
+        {
+            _thrown.Clear();
+            foreach (var (junction, left) in thrown)
+                _thrown[junction] = left;
+        }
+
+        if (unlocked is not null && !_unlocked.SetEquals(unlocked))
+        {
+            _unlocked.Clear();
+            _unlocked.UnionWith(unlocked);
+            _changes++;
+        }
+
+        if (times is not null)
+        {
+            if (_trackTimes.Count != times.Count || !times.All(t => _trackTimes.TryGetValue(t.Time.Id, out var had) && had.Given == t.Time.Given && had.Segments.SequenceEqual(t.Time.Segments)))
+            {
+                _trackTimes.Clear();
+                _timeOn.Clear();
+                foreach (var (time, _) in times)
+                {
+                    _trackTimes[time.Id] = time;
+                    foreach (var segment in time.Segments)
+                        _timeOn[segment] = time.Id;
+                }
+
+                _changes++;
+            }
+
+            _timeLeft.Clear();
+            foreach (var (time, left) in times)
+                _timeLeft[time.Id] = left;
+        }
+
+        if (blockedSignals is not null && !_blockedSignals.SetEquals(blockedSignals))
+        {
+            _blockedSignals.Clear();
+            _blockedSignals.UnionWith(blockedSignals);
+            _changes++;
+        }
+
+        if (running is not null)
+        {
+            if (_running.Count != running.Count || !running.All(x => _running.ContainsKey(x.Signal)))
+                _changes++;
+            _running.Clear();
+            foreach (var (signal, left) in running)
+                _running[signal] = left;
+        }
+
+        if (fleetFor is not null)
+        {
+            _fleetFor.Clear();
+            foreach (var (signal, left) in fleetFor)
+                _fleetFor[signal] = left;
+        }
+
         if (blockedSegments is not null && blockedSwitches is not null && (!_blockedSegments.SetEquals(blockedSegments) || !_blockedSwitches.SetEquals(blockedSwitches)))
         {
             _blockedSegments.Clear();
@@ -895,6 +1330,8 @@ public sealed class Interlocking(Railway railway)
         if (TrafficAgainst(signal, route) is { } holder)
             return AtStop($"Traffic's against it (signal {holder})", route);
 
+        if (TimeOver(route) is { } out_)
+            return Choose(signal, rules, HereIndication.Stop, route, double.PositiveInfinity, null, $"The track's out to {out_.Name}");
         var speed = RouteSpeed(route);
         var occupied = route.Path.Select(Network.CircuitOf).Any(Occupied);
         if (control == SignalControl.CallOn)

@@ -5,8 +5,8 @@ using RailWerkz.Core.IO;
 namespace Highball.World;
 
 /// What a subdivision is part of, as its railroad runs it: the railroad (CSX), its division (Chicago Division), and the letters its
-/// mileposts carry (CH: CH 24.5). Filled in by hand in the editor (Board tool), once a subdivision: no map data says it.
-public sealed record SubdivisionInfo(string Name, string Railroad = "", string Division = "", string Prefix = "");
+/// mileposts carry (CH: CH 24.5); and whether it's PTC track (Screens.Ptc). Filled in by hand in the editor (Board tool), once a subdivision: no map data says it.
+public sealed record SubdivisionInfo(string Name, string Railroad = "", string Division = "", string Prefix = "", bool Ptc = true);
 
 /// The route's subdivisions (Board/Subdivisions.xml in its folder), by name: the name the track's segments carry. Read whole, written
 /// whole when one changes (a route has tens of them).
@@ -25,7 +25,7 @@ public static class Subdivisions
             foreach (var e in XDocument.Load(file).Root!.Elements("Subdivision"))
                 if ((string?)e.Attribute("Name") is { Length: > 0 } name)
                     table[name] = new SubdivisionInfo(name, (string?)e.Attribute("Railroad") ?? "", (string?)e.Attribute("Division") ?? "",
-                        (string?)e.Attribute("Prefix") ?? "");
+                        (string?)e.Attribute("Prefix") ?? "", (string?)e.Attribute("Ptc") != "false");
         }
         catch (Exception)
         {
@@ -40,7 +40,7 @@ public static class Subdivisions
         static string E(string s) => System.Security.SecurityElement.Escape(s);
         var text = new StringBuilder("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Subdivisions Version=\"1\">\r\n");
         foreach (var info in table.Values.OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase))
-            text.Append($"  <Subdivision Name=\"{E(info.Name)}\" Railroad=\"{E(info.Railroad)}\" Division=\"{E(info.Division)}\" Prefix=\"{E(info.Prefix)}\" />\r\n");
+            text.Append($"  <Subdivision Name=\"{E(info.Name)}\" Railroad=\"{E(info.Railroad)}\" Division=\"{E(info.Division)}\" Prefix=\"{E(info.Prefix)}\"{(info.Ptc ? "" : " Ptc=\"false\"")} />\r\n");
         text.Append("</Subdivisions>\r\n");
         var file = FileOf(routeFolder);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);

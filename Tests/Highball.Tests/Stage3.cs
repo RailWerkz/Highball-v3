@@ -112,7 +112,7 @@ public sealed class Stage3 : ITest
         foreach (var junction in new[] { 58, 137 })
             if (SetOf(junction) != 0 && Throw(junction) is { } refused)
                 _run.Note($"      (reset: J{junction} not thrown back: {refused})");
-        yield return Settle();
+        yield return Step.For(Interlocking.ThrowHeld + 1.0);
         _run.Note($"      (reset: J58 {SetOf(58)}, J137 {SetOf(137)}, {_sim.Trains.Count} trains, traffic {_sim.Signals.Traffic.Count})");
     }
 

@@ -1,33 +1,28 @@
 ﻿using Highball.Sim;
+using Highball.World;
 
 namespace Highball.Screens;
 
 /// The PTC (I-ETMS) on the engine this player drives, where its cab has it (VehicleDef.Ptc), worked on their side as the alerter is:
 /// from its lead unit's cab it reads the track ahead (Read: the speed limits set on it in the editor, a reduced one held till the
 /// whole train's past it), and keeps the train to them:
-///   late braking: where the train couldn't slow to a lower limit ahead in time from its speed (braking at BrakingRate after
-///   BrakingDelay), it warns WarnSeconds before it'd have to brake;
-///   over speed: more than OverMph over the limit it's under, it warns, and brakes OverSeconds later if it's still over;
+///   late braking: where the train couldn't slow to a lower limit ahead in time from its speed (Reckon), it warns before it'd have to
+///   brake;
+///   over speed: over the limit it's under, it warns, and further over, brakes (Watch);
 /// then it makes a penalty application (the driver's controls put to the automatic brake at full service, the throttle at idle and the
-/// dynamic brake off, and held there) till the train's stopped. Track with no limit set has none: nothing's enforced there.
-public sealed class Ptc
+/// dynamic brake off, and held there) till the train's stopped. Track with no limit set has none: nothing's enforced there. It
+/// starts cut out, enforcing nothing till its crew have taken it through its start-up with its eight keys (Press, PtcState, PtcPage).
+public sealed partial class Ptc
 {
-    /// How far it reads behind the cab and ahead of it (metres: three quarters of a mile, three miles), as its screen shows (the cab
-    /// a fifth of the way across it).
-    public const double Behind = 1207.008, Ahead = 4828.032;
+    /// How far it reads behind the cab and ahead of it (metres: a mile and a quarter, five miles), as its screen shows (the cab a fifth
+    /// of the way across it).
+    public const double Behind = 2011.68, Ahead = 8046.72;
+
+    /// How far ahead of the train's front it looks for its next target (metres: six miles).
+    public const double Targets = 9656.064;
 
     /// How often it reads the track afresh (seconds).
     private const double Every = 0.25;
-
-    /// The braking it counts on (metres a second each second: about half a mile an hour a second, a heavy freight's full service), and
-    /// how long the brakes take to come on (seconds).
-    private const double BrakingRate = 0.25, BrakingDelay = 8.0;
-
-    /// How long before it'd have to brake it warns (seconds).
-    private const double WarnSeconds = 30.0;
-
-    /// How far over a limit is over speed (mph), and how long that's let go on before it brakes (seconds).
-    private const double OverMph = 3.0, OverSeconds = 10.0;
 
     /// Below this the train's taken as stopped (metres a second: about a mile an hour).
     private const double Moving = 0.45;
@@ -39,33 +34,66 @@ public sealed class Ptc
     public readonly record struct Step(Leg Leg, double From, double To, double Start, double End);
 
     /// The limit the train's front's held to (mph) from one place to another (metres from the cab, behind it less than nought): the
-    /// lowest of the track's under the whole train with its front there.
-    public readonly record struct Limit(double Start, double End, double Mph);
+    /// lowest of the track's under the whole train with its front there, and of the signals'; whether it's restricted speed.
+    public readonly record struct Limit(double Start, double End, double Mph, bool Restricted = false);
 
-    /// The next limit lower than the one it's under: what (mph), and how far ahead of the train's front it starts (metres).
-    public readonly record struct Target(double Mph, double Distance);
+    /// The next limit lower than the one it's under, or place to stop: what (mph), how far ahead of the train's front it starts
+    /// (metres), and what it is.
+    public readonly record struct Target(double Mph, double Distance, TargetKind Kind = TargetKind.Speed);
 
     /// A milepost sign by the way read: how far from the cab (behind it, less than nought), and its number.
     public readonly record struct Post(double Distance, double Number);
 
+    /// A stretch of the way (metres from the cab) numbered on from one milepost to the next: its signs.
+    public sealed record Miles(double From, double To, List<Post> Posts);
+
+    /// A named place by the way read: how far from the cab, and its name.
+    public readonly record struct Place(double Distance, string Name);
+
     /// The track read from a cab: the way on ahead and behind (as the turnouts are set), where the train is from the cab (its rear and
     /// front, along the way the cab faces), the limits along it, the one it's under now (none where none's set), and its next target;
-    /// the milepost signs along it (nearest behind first), and the name of the track under the train's front (none where none's set).
+    /// the stretches of it numbered by its milepost signs (furthest behind first), what the track under the train's front is (its type: Main, Siding), and whether
+    /// the way on's known as far as targets are looked for (all its track read in).
+    /// And the grade crossings along it (how far from the cab each is), and its named places.
     public sealed record Look(List<Step> Ahead, List<Step> Behind, double Rear, double Front, List<Limit> Limits, double? Current, Target? Next,
-        List<Post> Posts, string? Track)
+        List<Miles> Numbered, string? Track, bool Known, List<double> Crossings, List<Place> Places)
     {
-        /// The milepost at a place (metres from the cab): between two signs, so far between their numbers as it is between them; past
-        /// the last on either side, a mile a mile on from it, counting the way they do. None with fewer than two signs to go by.
+        /// The places to stop at ahead (nearest first); the signals along it; the stretches at restricted speed; whether the train's in
+        /// one; whether it's backing up, and how far back its block ends (and the signal there).
+        public List<StopAt> Stops { get; init; } = [];
+        public List<SignalMark> Signals { get; init; } = [];
+        public List<(double Start, double End)> Slow { get; init; } = [];
+        public bool Restricted { get; init; }
+        public bool Reversing { get; init; }
+        public (double Distance, int Id)? Fence { get; init; }
+
+        /// The dispatcher's orders along it (metres from the cab); whether the train's front's on track that isn't PTC's, and how far
+        /// on PTC's starts again.
+        public List<(double Start, double End, TrackOrder Order)> Orders { get; init; } = [];
+        public bool Off { get; init; }
+        public double? Edge { get; init; }
+
+        /// The milepost at a place (metres from the cab), as the stretch it's on is numbered: between two signs, so far between their
+        /// numbers as it is between them; past the last on either side, a mile a mile on from it, counting the way they do. None with
+        /// fewer than two signs to go by.
         public double? MilepostAt(double distance)
         {
-            if (Posts.Count < 2)
+            if (Numbered.Count == 0)
                 return null;
-            var k = Posts.FindIndex(p => p.Distance > distance);
+            return At(Numbered.Find(m => distance < m.To) ?? Numbered[^1], distance);
+        }
+
+        private static double? At(Miles miles, double distance)
+        {
+            var posts = miles.Posts;
+            if (posts.Count < 2)
+                return null;
+            var k = posts.FindIndex(p => p.Distance > distance);
             var (a, b) = k switch
             {
-                < 0 => (Posts[^2], Posts[^1]),
-                0 => (Posts[0], Posts[1]),
-                _ => (Posts[k - 1], Posts[k]),
+                < 0 => (posts[^2], posts[^1]),
+                0 => (posts[0], posts[1]),
+                _ => (posts[k - 1], posts[k]),
             };
             var span = b.Distance - a.Distance;
             if (span <= 1e-6)
@@ -77,21 +105,35 @@ public sealed class Ptc
             return from.Number + sign * (distance - from.Distance) / MileLength;
         }
 
-        /// The whole miles from one place to another (metres from the cab): where each is, and its number.
+        /// The whole miles from one place to another (metres from the cab), where there's track: where each is, and its number.
         public IEnumerable<(double Distance, int Number)> WholeMiles(double from, double to)
         {
-            if (MilepostAt(from) is not { } m0 || MilepostAt(to) is not { } m1)
-                yield break;
-            // (Between each pair of places the numbers are straight, the signs and the ends.)
-            var knots = Posts.Select(p => p.Distance).Where(d => d > from && d < to).Prepend(from).Append(to).ToList();
-            for (var k = 0; k + 1 < knots.Count; k++)
+            from = Math.Max(from, Behind.Count > 0 ? -Behind[^1].End : 0.0);
+            to = Math.Min(to, Ahead.Count > 0 ? Ahead[^1].End : 0.0);
+            foreach (var miles in Numbered)
             {
-                if (MilepostAt(knots[k]) is not { } a || MilepostAt(knots[k + 1]) is not { } b || Math.Abs(b - a) < 1e-9)
+                var (start, end) = (Math.Max(from, miles.From), Math.Min(to, miles.To));
+                if (start >= end)
                     continue;
-                var (low, high) = (Math.Min(a, b), Math.Max(a, b));
-                for (var n = (int)Math.Ceiling(low); n <= high; n++)
-                    if (n != high || k + 2 == knots.Count)
-                        yield return (knots[k] + (n - a) / (b - a) * (knots[k + 1] - knots[k]), n);
+                // (Only one sign to go by: its own.)
+                if (miles.Posts is [var only])
+                {
+                    if (only.Distance >= start && only.Distance <= end && Math.Abs(only.Number - Math.Round(only.Number)) < 1e-9)
+                        yield return (only.Distance, (int)Math.Round(only.Number));
+                    continue;
+                }
+
+                // (Between each pair of places the numbers are straight, the signs and the ends.)
+                var knots = miles.Posts.Select(p => p.Distance).Where(d => d > start && d < end).Prepend(start).Append(end).ToList();
+                for (var k = 0; k + 1 < knots.Count; k++)
+                {
+                    if (At(miles, knots[k]) is not { } a || At(miles, knots[k + 1]) is not { } b || Math.Abs(b - a) < 1e-9)
+                        continue;
+                    var (low, high) = (Math.Min(a, b), Math.Max(a, b));
+                    for (var n = (int)Math.Ceiling(low); n <= high; n++)
+                        if (Math.Abs(n - b) > 1e-9 || k + 2 == knots.Count)
+                            yield return (knots[k] + (n - a) / (b - a) * (knots[k + 1] - knots[k]), n);
+                }
             }
         }
     }
@@ -105,8 +147,9 @@ public sealed class Ptc
     /// The most legs a walk takes (track that loops back on itself short enough).
     private const int MostLegs = 2000;
 
-    /// The track read from a train's car's cab, looking the way it faces.
-    public static Look Read(Railway railway, Train train, int car)
+    /// The track read from a train's car's cab, looking the way it faces; its signals, as they're worked (none: not looked at), and as
+    /// the PTC that's on it has come by them.
+    public static Look Read(Railway railway, Train train, int car, Interlocking? signals = null, Ptc? on = null)
     {
         var unit = train.Cars[car];
         var cabFromFront = train.CentreOf(car) - unit.Facing * unit.Def.Length * 0.5;
@@ -115,52 +158,61 @@ public sealed class Ptc
         var (leg, along) = train.Path.At(cabFromFront);
         if (unit.Facing < 0)
             (leg, along) = (leg.Reversed, leg.Length - along);
-        var ahead = Walk(railway, leg, along, Ahead + Math.Max(x1, 0.0));
-        var behind = Walk(railway, leg.Reversed, leg.Length - along, Math.Max(Behind, -x0));
+        var ahead = Walk(railway, leg, along, Targets + Math.Max(x1, 0.0));
+        var behind = Walk(railway, leg.Reversed, leg.Length - along, Math.Max(Behind, Behind - x0));
 
         // (The track's own limits, then each held on past its end for the train's length: with its front at a place, the lowest of
         // those it's over.)
-        var own = new List<(double Start, double End, double Mph)>();
-        foreach (var s in behind)
-            if (s.Leg.Segment.SpeedLimit is { } mph)
-                own.Add((-s.End, -s.Start, mph));
-        foreach (var s in ahead)
-            if (s.Leg.Segment.SpeedLimit is { } mph)
-                own.Add((s.Start, s.End, mph));
+        var path = behind.AsEnumerable().Reverse().Select(s => (Leg: s.Leg.Reversed, Start: -s.End, End: -s.Start)).Concat(ahead.Select(s => (s.Leg, s.Start, s.End))).ToList();
+        var seen = signals is null ? null : See(railway, signals, path, x0, x1, train.Id, on);
+        var orders = signals is null ? [] : OrdersAlong(signals, path);
+        var offTrack = on?.OffTrack(path) ?? [];
+        bool Off(double at) => offTrack.Exists(o => o.Start <= at && at < o.End);
         var length = x1 - x0;
+        var own = seen?.Holds ?? [];
+        own.RemoveAll(k => Off(k.Start + 0.01));
+        foreach (var s in behind)
+            if (s.Leg.Segment.SpeedLimit is { } mph && !Off(-(s.Start + s.End) * 0.5))
+                own.Add(new Keep(-s.End, -s.Start, mph, false, length));
+        foreach (var s in ahead)
+            if (s.Leg.Segment.SpeedLimit is { } mph && !Off((s.Start + s.End) * 0.5))
+                own.Add(new Keep(s.Start, s.End, mph, false, length));
+        foreach (var (start, end, order) in orders)
+            if (order.Kind == OrderKind.Slow && !Off(start + 0.01))
+                own.Add(new Keep(start, end, order.Mph, false, length));
+        var stops = seen?.Stops ?? [];
+        if (on is not null)
+            stops.AddRange(on.OrderStops(orders, x1));
+        stops.RemoveAll(s => Off(s.Distance + StopShort + 0.1));
+        stops.Sort((a, b) => a.Distance.CompareTo(b.Distance));
         var (first, last) = (behind.Count > 0 ? -behind[^1].End : 0.0, ahead.Count > 0 ? ahead[^1].End : 0.0);
-        var breaks = own.SelectMany(o => (double[])[o.Start, o.End + length]).Append(first).Append(last)
+        var breaks = own.SelectMany(o => (double[])[o.Start, o.End + o.Tail]).Append(first).Append(last)
             .Where(b => b >= first && b <= last).Distinct().Order().ToList();
         var limits = new List<Limit>();
         for (var k = 0; k + 1 < breaks.Count; k++)
         {
             var middle = (breaks[k] + breaks[k + 1]) * 0.5;
-            double? lowest = null;
+            (double Mph, bool Restricted)? lowest = null;
             foreach (var o in own)
-                if (o.Start <= middle && middle < o.End + length)
-                    lowest = Math.Min(lowest ?? double.MaxValue, o.Mph);
+                if (o.Start <= middle && middle < o.End + o.Tail && (lowest is not { } so || o.Mph < so.Mph || o.Mph == so.Mph && o.Restricted))
+                    lowest = (o.Mph, o.Restricted);
             if (lowest is not { } held)
                 continue;
-            if (limits.Count > 0 && limits[^1].Mph == held && Math.Abs(limits[^1].End - breaks[k]) < 1e-6)
+            if (limits.Count > 0 && (limits[^1].Mph, limits[^1].Restricted) == held && Math.Abs(limits[^1].End - breaks[k]) < 1e-6)
                 limits[^1] = limits[^1] with { End = breaks[k + 1] };
             else
-                limits.Add(new Limit(breaks[k], breaks[k + 1], held));
+                limits.Add(new Limit(breaks[k], breaks[k + 1], held.Mph, held.Restricted));
         }
 
         double? current = null;
+        var restricted = false;
         foreach (var l in limits)
             if (l.Start <= x1 && x1 < l.End)
-                current = l.Mph;
-        Target? next = null;
-        foreach (var l in limits)
-            if (l.Start > x1 && l.Mph < (current ?? double.MaxValue))
-            {
-                next = new Target(l.Mph, l.Start - x1);
-                break;
-            }
+                (current, restricted) = (l.Mph, l.Restricted);
+        var next = NextOf(limits, stops, current, x1);
 
         // (The milepost signs on the way read, and further behind for the last ones passed.)
-        var posts = new List<Post>();
+        var posts = new List<(double Distance, double Number, string Line)>();
         void Gather(List<Step> steps, int way)
         {
             foreach (var s in steps)
@@ -168,23 +220,140 @@ public sealed class Ptc
                 {
                     var along = (s.Leg.Forward ? post.T : 1.0 - post.T) * s.Leg.Length;
                     if (along >= s.From && along <= s.To)
-                        posts.Add(new Post(way * (s.Start + along - s.From), post.Number));
+                        posts.Add((way * (s.Start + along - s.From), post.Number, post.Line));
                 }
         }
 
-        Gather(Walk(railway, leg.Reversed, leg.Length - along, Math.Max(PostsBehind, -x0)), -1);
+        var back = Walk(railway, leg.Reversed, leg.Length - along, Math.Max(PostsBehind, -x0));
+        Gather(back, -1);
         Gather(ahead, 1);
         posts = [.. posts.DistinctBy(p => Math.Round(p.Distance, 2)).OrderBy(p => p.Distance)];
+        var numbered = Number(posts, ahead, back);
 
         string? track = null;
         foreach (var s in ahead)
             if (s.Start <= x1 && x1 <= s.End)
             {
-                track = s.Leg.Segment.Name;
+                track = s.Leg.Segment.TrackType;
                 break;
             }
 
-        return new Look(ahead, behind, x0, x1, limits, current, next, posts, track);
+        // (The way on known: read as far as it's looked along, or to where the track ends, the ground past that read in.)
+        var known = last >= Targets + x1 - 1.0;
+        if (!known && ahead.Count > 0)
+        {
+            var (end, way) = railway.Place(ahead[^1].Leg, ahead[^1].To);
+            known = railway.Network.IsLoaded(Tiles.Under((end.X, end.Z))) && railway.Network.IsLoaded(Tiles.Under((end.X + way.X * 50.0, end.Z + way.Z * 50.0)));
+        }
+
+        var (crossings, places) = Marks(railway, ahead, behind);
+        return new Look(ahead, behind, x0, x1, limits, current, next, numbered, track, known, crossings, places)
+        {
+            Orders = orders, Off = Off(x1), Edge = offTrack.Find(o => o.Start <= x1 && x1 < o.End) is { End: > 0.0 } here && here.End < last - 0.01 ? here.End : null,
+            Stops = stops, Signals = seen?.Marks ?? [], Slow = seen?.Slow ?? [], Restricted = restricted, Fence = seen?.Fence,
+        };
+    }
+
+    /// The way as its milepost signs number it (in order, from the cab): one stretch where each sign's number goes on from the last's
+    /// about as far as it is from it, along the same line (the same letters); where one doesn't, another starts, where the track
+    /// turns from one subdivision's to another's between the two signs (or halfway).
+    private static List<Miles> Number(List<(double Distance, double Number, string Line)> posts, List<Step> ahead, List<Step> behind)
+    {
+        var stretches = new List<Miles>();
+        var from = double.NegativeInfinity;
+        var run = new List<Post>();
+        for (var k = 0; k < posts.Count; k++)
+        {
+            var (at, number, line) = posts[k];
+            if (run.Count > 0)
+            {
+                var (miles, count) = ((at - run[^1].Distance) / MileLength, Math.Abs(number - run[^1].Number));
+                if (line == posts[k - 1].Line && count < 1e-9 && miles < 0.5)
+                    continue;
+                var turned = run.Count > 1 && Math.Sign(number - run[^1].Number) != Math.Sign(run[^1].Number - run[^2].Number);
+                if (line != posts[k - 1].Line || turned || count < miles * 0.5 || count > miles * 2.0)
+                {
+                    var (low, high) = (run[^1].Distance, at);
+                    var middle = (low + high) * 0.5;
+                    var name = NameAt(low);
+                    var end = ahead.Select(s => (s.Start, s.Leg.Segment.Name)).Concat(behind.Select(s => (Start: -s.End, s.Leg.Segment.Name)))
+                        .Where(s => s.Start > low && s.Start < high && s.Name != name).OrderBy(s => s.Start).Select(s => (double?)s.Start).FirstOrDefault() ?? middle;
+                    stretches.Add(new Miles(from, end, run));
+                    (from, run) = (end, []);
+                }
+            }
+
+            run.Add(new Post(at, number));
+        }
+
+        if (run.Count > 0)
+            stretches.Add(new Miles(from, double.PositiveInfinity, run));
+        return stretches;
+
+        string? NameAt(double distance)
+        {
+            var (steps, far) = distance < 0.0 ? (behind, -distance) : (ahead, distance);
+            return steps.Find(s => s.Start <= far && far <= s.End).Leg.Segment?.Name;
+        }
+    }
+
+    /// How near a crossing a segment is to be looked at for its road, and how near the way a station's sign stands to be on it (metres).
+    private const double CrossingNear = 60.0, SignNear = 60.0;
+
+    /// The grade crossings and the named places on the way read (from the cab): the stations with a sign by the track, and the
+    /// control points that have been named.
+    private static (List<double> Crossings, List<Place> Places) Marks(Railway railway, List<Step> ahead, List<Step> behind)
+    {
+        var steps = ahead.Select(s => (Step: s, Way: 1)).Concat(behind.Select(s => (Step: s, Way: -1))).ToList();
+        var (crossings, places) = (new List<double>(), new List<Place>());
+
+        // (Where something along a segment, so far along it as its part has it, is from the cab: none, off the stretch read.)
+        static double? From((Step Step, int Way) s, double along)
+        {
+            var leg = s.Step.Leg;
+            var on = leg.Forward ? along : leg.Length - along;
+            return on >= s.Step.From - 0.01 && on <= s.Step.To + 0.01 ? s.Way * (s.Step.Start + on - s.Step.From) : null;
+        }
+
+        void Name(double at, string name)
+        {
+            name = string.Join(' ', name.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToUpperInvariant();
+            if (name.Length > 0 && !places.Any(p => p.Name == name))
+                places.Add(new Place(at, name));
+        }
+
+        var network = railway.Network;
+        var tiles = new HashSet<Tile>();
+        foreach (var (s, _) in steps)
+            for (var dj = -1; dj <= 1; dj++)
+                for (var di = -1; di <= 1; di++)
+                    tiles.Add(new Tile(s.Leg.Segment.Tile.I + di, s.Leg.Segment.Tile.J + dj));
+        foreach (var tile in tiles)
+        {
+            if (!network.TileObjects.TryGetValue(tile, out var objects))
+                continue;
+            foreach (var o in objects.Values)
+                if (o.Kind == ObjectKind.Crossing)
+                {
+                    foreach (var s in steps)
+                        if (s.Step.Leg.Segment.Part.DistanceTo((o.X, o.Z)) < CrossingNear)
+                            foreach (var (lo, hi) in railway.CrossedSpans(s.Step.Leg.Segment))
+                                if (From(s, (lo + hi) * 0.5) is { } at && !crossings.Any(c => Math.Abs(c - at) < 1.0))
+                                    crossings.Add(at);
+                }
+                else if (o.Kind == ObjectKind.Sign && o.Model == SignMeshes.StationSign && steps.Count > 0)
+                {
+                    var s = steps.MinBy(x => x.Step.Leg.Segment.Part.DistanceTo((o.X, o.Z)));
+                    var part = s.Step.Leg.Segment.Part;
+                    if (part.DistanceTo((o.X, o.Z)) < SignNear && From(s, part.NearestShare((o.X, o.Z)) * part.Length) is { } at)
+                        Name(at, o.Text);
+                }
+        }
+
+        foreach (var (s, way) in steps)
+            if (s.To >= s.Leg.Length - 0.01 && network.JunctionAt(s.Leg.End) is { } junction && !string.IsNullOrWhiteSpace(junction.Name))
+                Name(way * s.End, junction.Name);
+        return (crossings, places);
     }
 
     /// The track on from a place along a leg, so far (as its turnouts are set, throwing none), as far as it goes.
@@ -211,92 +380,61 @@ public sealed class Ptc
     public Look? Last { get; private set; }
     private double _readIn, _moved;
 
-    /// How long it's been over speed (seconds).
-    private double _over;
-
-    /// Whether its penalty's on (the controls sent are Sent's, not the driver's).
-    public bool Penalty { get; private set; }
-
-    /// How long till it brakes (whole seconds), while it warns.
-    public int? Warning { get; private set; }
+    /// How bright its screen is (a share of its full brightness: the dimmer key steps it down, then back to full).
+    public float Brightness => Dims[_dim];
+    private static readonly float[] Dims = [1f, 0.7f, 0.45f, 0.25f, 0.12f];
+    private int _dim;
 
     /// Brought up to date for a frame (seconds since the last; none while the game's paused) for the train this player drives (none,
-    /// not driving) and their controls for it.
-    public void Update(double dt, Railway railway, Train? train, TrainControls c)
+    /// not driving) and their controls for it; every train there is, for telling whether another's driving the engine it was on;
+    /// its signals (none: not gone by); and whether its link with the office is up.
+    public void Update(double dt, Railway railway, Train? train, TrainControls c, IReadOnlyList<Train> trains, Interlocking? signals = null, bool linked = true)
     {
+        Follow(train, trains);
+        ReadTerritory(railway);
+        (_signals, _train, _railway) = (signals, train, railway);
         if (train is null || train.LeadUnit < 0 || !train.Cars[train.LeadUnit].Def.Ptc)
         {
-            (TrainId, Last, Penalty, Warning, _over) = (-1, null, false, null, 0.0);
+            (TrainId, Last) = (-1, null);
+            Quiet();
             return;
         }
 
         if (train.Id != TrainId)
-            (TrainId, Last, Penalty, Warning, _over, _readIn) = (train.Id, null, false, null, 0.0, 0.0);
+        {
+            (TrainId, Last, _readIn) = (train.Id, null, 0.0);
+            (_memory, _overrun) = (new Memory(), false);
+            Quiet();
+        }
+
         var v = Math.Abs(train.Velocity[train.LeadUnit]);
         _readIn -= dt;
         _moved += v * dt;
+        _v = v;
+        Way(train, c);
         if (_readIn <= 0.0 || Last is null)
-            (Last, _readIn, _moved) = (Read(railway, train, train.LeadUnit), Every, 0.0);
-
-        if (Penalty)
         {
-            Warning = null;
-            if (v < Moving)
-                Penalty = false;
-        }
-        else
-        {
-            var mph = v * Mph;
-            var left = double.MaxValue;
-            // (Late braking: each lower limit ahead, while it's going ahead: how long till it couldn't slow to it in time.)
-            if (c.Reverser >= 0 && v >= Moving)
-                foreach (var limit in Last.Limits)
-                {
-                    var room = limit.Start - Last.Front - _moved;
-                    var to = limit.Mph / Mph;
-                    if (room < -1.0 || to >= v)
-                        continue;
-                    left = Math.Min(left, (room - Needs(v, to)) / v);
-                }
-
-            _over = Last.Current is { } current && mph > current + OverMph ? _over + dt : 0.0;
-            if (_over > 0.0)
-                left = Math.Min(left, OverSeconds - _over);
-            Penalty = left <= 0.0;
-            Warning = !Penalty && left <= WarnSeconds ? (int)Math.Ceiling(left) : null;
+            (Last, _readIn, _moved) = (Read(railway, train, train.LeadUnit, signals, this), Every, 0.0);
+            Reckon(railway, train);
+            Territory();
+            FindSharing(train, trains, signals);
         }
 
-        // (Through a penalty the driver's controls are put where it holds them, and held there: the throttle and the dynamic brake off,
+        Office(dt, linked);
+        Work(dt);
+        Run(dt, train);
+        Asks();
+        _reverser = c.Reverser;
+        Enforce(dt, train);
+
+        // (Through a penalty, or a departure test, the driver's controls are put where it holds them, and held there: the throttle and the dynamic brake off,
         // the automatic brake at full service at least.)
-        if (Penalty)
+        if (Holding)
             (c.Notch, c.Dynamic, c.Automatic) = (0, 0.0, Math.Max(c.Automatic, 1.0));
+        if (Penalty && _emergency)
+            c.Emergency = true;
     }
 
-    /// How far braking takes to slow from one speed to another (metres a second; metres), as it counts on braking.
-    private static double Needs(double v, double to) => v * BrakingDelay + (v * v - to * to) / (2.0 * BrakingRate);
-
-    /// How far the train would go stopping if it braked now (its speed, metres a second; metres): SD on its screen.
-    public static double StoppingDistance(double v) => Needs(v, 0.0);
-
-    /// How far the train's front is from where it'd be warned of the nearest lower limit ahead it'd have to brake for, at its speed
-    /// (metres a second; metres, none past it): WD on its screen. None where there's no lower limit ahead, or it's stopped.
-    public static double? WarningDistance(Look look, double v)
-    {
-        if (v < Moving)
-            return null;
-        double? nearest = null;
-        foreach (var limit in look.Limits)
-        {
-            var room = limit.Start - look.Front;
-            var to = limit.Mph / Mph;
-            if (room < -1.0 || to >= v)
-                continue;
-            nearest = Math.Min(nearest ?? double.MaxValue, Math.Max(room - Needs(v, to) - v * WarnSeconds, 0.0));
-        }
-
-        return nearest;
-    }
-
-    /// The throttle and automatic brake to send for those given: through a penalty, idle and full service (at least).
-    public (int Notch, double Automatic) Sent(int notch, double automatic) => Penalty ? (0, Math.Max(automatic, 1.0)) : (notch, automatic);
+    /// The throttle and automatic brake to send for those given: through a penalty or a departure test, idle and full service (at least).
+    public (int Notch, double Automatic) Sent(int notch, double automatic) => Holding ? (0, Math.Max(automatic, 1.0)) : (notch, automatic);
 }

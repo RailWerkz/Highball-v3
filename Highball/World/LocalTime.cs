@@ -59,6 +59,24 @@ public static class LocalTime
     public static string ClockName(int year, int month, int day, double hour) =>
         Daylight(year, month, day, hour) ? Region.DaylightName : Region.StandardName;
 
+    /// The clock the railroads keep at a place (degrees): its letter (E, C, M, P) and time zone. By its longitude, the line between
+    /// Eastern and Central as it bends through Indiana, Kentucky and Tennessee.
+    public static (char Letter, TimeZoneInfo Zone) RailroadClock(double latitude, double longitude)
+    {
+        var eastern = latitude > 41.8 ? -87.0 : latitude > 38.0 ? -87.3 : latitude > 36.6 ? -86.0 : -85.3;
+        var (letter, id) = longitude > eastern ? ('E', "Eastern Standard Time") : longitude > -101.5 ? ('C', "Central Standard Time")
+            : longitude > -114.5 ? ('M', "Mountain Standard Time") : ('P', "Pacific Standard Time");
+        return (letter, TimeZoneInfo.FindSystemTimeZoneById(id));
+    }
+
+    /// A moment on the route's clock, on another clock.
+    public static DateTime At(SkyMoment moment, TimeZoneInfo zone)
+    {
+        var here = Moment(moment.SkyYear, Math.Clamp(moment.SkyMonth, 1, 12), moment.SkyDay, moment.SkyHour);
+        var utc = DateTime.SpecifyKind(here - Region.GetUtcOffset(here), DateTimeKind.Utc);
+        return TimeZoneInfo.ConvertTimeFromUtc(utc, zone);
+    }
+
     /// Hours ahead of UTC as it's written ("UTC−4", "UTC+5:30").
     public static string OffsetName(double hours)
     {

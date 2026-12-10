@@ -556,14 +556,8 @@ public sealed partial class RouteWorld
 
         if (_meshWork is not null || _meshDue.Count == 0)
             return;
-        // (The junctions two tiles round those due gathered: whole for the segments a tile round them, and for the junctions a tile round
-        // them, whose points and stands are replaced.)
-        JunctionsGathered gathered;
-        HashSet<Tile> redoing;
-        using (MainSteps.Junctions.Begin())
-            (gathered, redoing) = (GatherJunctions(Round(_meshDue, 2)), Round(_meshDue, 1));
-        // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it; those found
-        // before their ground was in, again once more of it is.)
+        // (The tiles whose bridges were found before their ground was in due again once more of it is: before the junctions are gathered,
+        // so theirs are too.)
         if (_bridgesGround != source.GroundVersion)
         {
             _bridgesGround = source.GroundVersion;
@@ -571,6 +565,13 @@ public sealed partial class RouteWorld
                 TrackbedDue(ready);
         }
 
+        // (The junctions two tiles round those due gathered: whole for the segments a tile round them, and for the junctions a tile round
+        // them, whose points and stands are replaced.)
+        JunctionsGathered gathered;
+        HashSet<Tile> redoing;
+        using (MainSteps.Junctions.Begin())
+            (gathered, redoing) = (GatherJunctions(Round(_meshDue, 2)), Round(_meshDue, 1));
+        // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it.)
         using (MainSteps.Bridges.Begin())
             foreach (var tile in _meshDue)
                 renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute());

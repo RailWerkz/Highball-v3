@@ -190,6 +190,9 @@ public static class Style
     public static ImFontPtr Mono { get; private set; }
     public static ImFontPtr MonoBold { get; private set; }
 
+    /// A cab screen's face: Windows' own Arial Bold, as the real ones look; without it, Heavy.
+    public static ImFontPtr Screen { get; private set; }
+
     /// After the ImGui context exists, before the first frame.
     public static void LoadFonts()
     {
@@ -231,6 +234,8 @@ public static class Style
         else
             io.FontDefault = Regular;
         _deckFonts = (Regular, Medium, Bold, Heavy);
+        var arial = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arialbd.ttf");
+        Screen = File.Exists(arial) && io.Fonts.AddFontFromFileTTF(arial, 18f) is var face && !face.IsNull() ? face : Heavy;
 
         // The editor's face: JetBrains Mono, at its regular weight for text (the deck's light is too thin at panel sizes).
         _editorFonts = Mono.IsNull() ? _deckFonts : (Mono, Mono, MonoBold, monoHeavy);

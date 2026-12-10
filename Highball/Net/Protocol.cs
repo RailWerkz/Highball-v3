@@ -26,13 +26,13 @@ public sealed record Placed(int Owner, int Driver, List<CarSpec> Cars);
 ///   Joined       host -> players   two trains coupled: the one ahead's id and whether it was turned, the one behind's, the id kept,
 ///                                  and the train made (as placed)
 ///   Struck       host -> players   a train hit a road vehicle: the train's id and how heavy the vehicle was (kg), to jolt its cab
-public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined, Struck }
+public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined, Struck, Orders }
 
 /// The game's messages: commands, trains put on and taken off the track, and the host's snapshots written and read.
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 33;
+    public const int Version = 37;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -50,7 +50,7 @@ public static class Protocol
     /// How many players a host takes, itself apart.
     public const int Players = 16;
 
-    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block }
+    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order }
 
     public static void Write(MessageWriter w, Command command)
     {
@@ -92,6 +92,7 @@ public static class Protocol
             case ThrowCommand t:
                 w.U8((byte)CommandKind.Throw).I32(t.Junction);
                 WriteNear(w, t.Near);
+                w.Bool(t.Crew);
                 break;
             case ControlCommand k:
                 w.U8((byte)CommandKind.Control).I32(k.Train).Bool(k.Take);
@@ -114,6 +115,7 @@ public static class Protocol
             case SignalCommand s:
                 w.U8((byte)CommandKind.Signal).I32(s.Signal).U8((byte)s.Control);
                 WriteNear(w, s.Near);
+                w.I32(s.Trains);
                 break;
             case RouteCommand o:
                 w.U8((byte)CommandKind.Route).I32(o.Signal).I32(o.ToSignal).I32(o.ToSegment).U8((byte)o.Control);
@@ -122,6 +124,19 @@ public static class Protocol
             case BlockCommand b:
                 w.U8((byte)CommandKind.Block).I32(b.Segment).I32(b.Junction).Bool(b.On);
                 WriteNear(w, b.Near);
+                w.I32(b.Signal);
+                break;
+            case LocalCommand l:
+                w.U8((byte)CommandKind.Local).I32(l.Junction).Bool(l.On);
+                WriteNear(w, l.Near);
+                break;
+            case TrackTimeCommand t:
+                w.U8((byte)CommandKind.TrackTime).I32(t.Id).I32(t.Train).Str(t.Name).Str(t.Limits).F64(t.Seconds);
+                WriteIds(w, t.Segments);
+                break;
+            case OrderCommand o:
+                w.U8((byte)CommandKind.Order).I32(o.Id).U8((byte)o.Kind).I32(o.Mph).Str(o.Name).Str(o.Limits);
+                WriteIds(w, o.Segments);
                 break;
             case KnuckleCommand n:
                 w.U8((byte)CommandKind.Knuckle).I32(n.Train).I32(n.Coupling);
@@ -130,6 +145,22 @@ public static class Protocol
                 w.U8((byte)CommandKind.Wreck).I32(x.Wreck).I32(x.Site).U8((byte)x.Action).I32(x.Segment).Bool(x.Forward).F64(x.Along);
                 break;
         }
+    }
+
+    /// So many ids.
+    private static void WriteIds(MessageWriter w, int[] ids)
+    {
+        w.I32(ids.Length);
+        foreach (var id in ids)
+            w.I32(id);
+    }
+
+    private static int[] ReadIds(ref MessageReader r)
+    {
+        var ids = new int[Math.Clamp(r.I32(), 0, 8192)];
+        for (var k = 0; k < ids.Length; k++)
+            ids[k] = r.I32();
+        return ids;
     }
 
     /// A command's tile to read in first (none: false alone).
@@ -155,20 +186,55 @@ public static class Protocol
         CommandKind.Switch => new SwitchCommand(r.I32(), r.I32(), (LocoSwitch)r.U8(), r.U8()),
         CommandKind.Dp => new DpCommand(r.I32(), (DpAction)r.U8(), r.I32(), r.I32()),
         CommandKind.Place => ReadPlace(ref r),
-        CommandKind.Throw => new ThrowCommand(r.I32(), ReadNear(ref r)),
+        CommandKind.Throw => new ThrowCommand(r.I32(), ReadNear(ref r), r.Bool()),
         CommandKind.Control => new ControlCommand(r.I32(), r.Bool()),
         CommandKind.Permit => new PermitCommand(r.Bool()),
         CommandKind.Remove => new RemoveCommand(r.I32()),
         CommandKind.Cock => new CockCommand(r.I32(), r.I32(), r.Bool(), (AngleCock)r.U8()),
         CommandKind.Hose => new HoseCommand(r.I32(), r.I32(), r.Bool()),
         CommandKind.Uncouple => new UncoupleCommand(r.I32(), r.I32()),
-        CommandKind.Signal => new SignalCommand(r.I32(), (SignalControl)r.U8(), ReadNear(ref r)),
+        CommandKind.Signal => new SignalCommand(r.I32(), (SignalControl)r.U8(), ReadNear(ref r), r.I32()),
         CommandKind.Route => new RouteCommand(r.I32(), r.I32(), r.I32(), (SignalControl)r.U8(), ReadNear(ref r)),
-        CommandKind.Block => new BlockCommand(r.I32(), r.I32(), r.Bool(), ReadNear(ref r)),
+        CommandKind.Block => new BlockCommand(r.I32(), r.I32(), r.Bool(), ReadNear(ref r), r.I32()),
+        CommandKind.Local => new LocalCommand(r.I32(), r.Bool(), ReadNear(ref r)),
+        CommandKind.TrackTime => ReadTrackTime(ref r),
+        CommandKind.Order => ReadOrder(ref r) is var o ? new OrderCommand(o.Id, o.Kind, o.Mph, o.Name, o.Limits, o.Segments) : null,
         CommandKind.Knuckle => new KnuckleCommand(r.I32(), r.I32()),
         CommandKind.Wreck => new WreckCommand(r.I32(), r.I32(), (WreckAction)Math.Min(r.U8(), (byte)WreckAction.Repair), r.I32(), r.Bool(), r.F64()),
         _ => null,
     };
+
+    private static TrackOrder ReadOrder(ref MessageReader r)
+    {
+        var (id, kind, mph, name, limits) = (r.I32(), (OrderKind)r.U8(), r.I32(), r.Str(), r.Str());
+        return new TrackOrder(id, kind, mph, name, limits, ReadIds(ref r));
+    }
+
+    /// The dispatcher's orders, and what the trains' clearance numbers are worked out from (Interlocking.Orders).
+    public static void WriteOrders(MessageWriter w, Interlocking signals)
+    {
+        w.Begin(Message.Orders).I32(signals.Office).I32(signals.Orders.Count);
+        foreach (var order in signals.Orders.Values)
+        {
+            w.I32(order.Id).U8((byte)order.Kind).I32(order.Mph).Str(order.Name).Str(order.Limits);
+            WriteIds(w, order.Segments);
+        }
+    }
+
+    public static void ReadOrders(ref MessageReader r, Interlocking signals)
+    {
+        var office = r.I32();
+        var orders = new List<TrackOrder>();
+        for (var k = Math.Clamp(r.I32(), 0, 10000); k > 0; k--)
+            orders.Add(ReadOrder(ref r));
+        signals.Take(office, orders);
+    }
+
+    private static TrackTimeCommand ReadTrackTime(ref MessageReader r)
+    {
+        var (id, train, name, limits, seconds) = (r.I32(), r.I32(), r.Str(), r.Str(), r.F64());
+        return new TrackTimeCommand(id, train, name, limits, ReadIds(ref r), seconds);
+    }
 
     private static PlaceCommand ReadPlace(ref MessageReader r)
     {
@@ -358,7 +424,8 @@ public static class Protocol
         foreach (var (crossing, warning) in warnings)
             w.I32(crossing).Bool(warning.On).F32((float)warning.Gates);
 
-        // (The control points the dispatcher's set other than to fleet, and those holding traffic on single track.)
+        // (The control points the dispatcher's set other than at stop, those holding traffic on single track, what's blocked, the signals
+        // running time and those fleeted for so many trains, the turnouts in local control, the track and time out, the switches just thrown.)
         var signals = simulation.Signals;
         w.I32(signals.Controls.Count);
         foreach (var (signal, control) in signals.Controls)
@@ -372,6 +439,26 @@ public static class Protocol
         w.I32(signals.BlockedSwitches.Count);
         foreach (var junction in signals.BlockedSwitches)
             w.I32(junction);
+        w.I32(signals.BlockedSignals.Count);
+        foreach (var signal in signals.BlockedSignals)
+            w.I32(signal);
+        w.I32(signals.Running.Count);
+        foreach (var (signal, left) in signals.Running)
+            w.I32(signal).F32((float)left);
+        w.I32(signals.FleetFor.Count);
+        foreach (var (signal, left) in signals.FleetFor)
+            w.I32(signal).I32(left);
+        WriteIds(w, [.. signals.Unlocked]);
+        w.I32(signals.TrackTimes.Count);
+        foreach (var time in signals.TrackTimes.Values)
+        {
+            w.I32(time.Id).I32(time.Train).Str(time.Name).Str(time.Limits).F64(time.Given).F32((float)signals.TimeLeft(time.Id));
+            WriteIds(w, time.Segments);
+        }
+
+        w.I32(signals.JustThrown.Count);
+        foreach (var (junction, left) in signals.JustThrown)
+            w.I32(junction).F32((float)left);
 
         // (The weather, the host's: Weather.)
         var weather = simulation.Weather.State;
@@ -652,8 +739,34 @@ public static class Protocol
         blockedCount = Math.Clamp(r.I32(), 0, 1000000);
         for (var k = 0; k < blockedCount; k++)
             blockedSwitches.Add(r.I32());
+        var blockedSignals = new List<int>();
+        blockedCount = Math.Clamp(r.I32(), 0, 100000);
+        for (var k = 0; k < blockedCount; k++)
+            blockedSignals.Add(r.I32());
+        var running = new List<(int, double)>();
+        var runningCount = Math.Clamp(r.I32(), 0, 100000);
+        for (var k = 0; k < runningCount; k++)
+            running.Add((r.I32(), r.F32()));
+        var fleetFor = new List<(int, int)>();
+        var fleetCount = Math.Clamp(r.I32(), 0, 100000);
+        for (var k = 0; k < fleetCount; k++)
+            fleetFor.Add((r.I32(), r.I32()));
+        var unlocked = ReadIds(ref r);
+        var times = new List<(TrackTime, double)>();
+        var timeCount = Math.Clamp(r.I32(), 0, 10000);
+        for (var k = 0; k < timeCount; k++)
+        {
+            var (timeId, timeTrain, timeName, limits, given, left) = (r.I32(), r.I32(), r.Str(), r.Str(), r.F64(), r.F32());
+            times.Add((new TrackTime(timeId, timeTrain, timeName, limits, ReadIds(ref r), given), left));
+        }
+
+        var justThrown = new List<(int, double)>();
+        var justCount = Math.Clamp(r.I32(), 0, 100000);
+        for (var k = 0; k < justCount; k++)
+            justThrown.Add((r.I32(), r.F32()));
+
         if (newest)
-            simulation.Signals.Take(signalControls, traffic, blockedSegments, blockedSwitches);
+            simulation.Signals.Take(signalControls, traffic, blockedSegments, blockedSwitches, blockedSignals, running, fleetFor, unlocked, times, justThrown);
 
         var weather = new WeatherState(r.F32(), r.F32(), r.F32(), r.F32(), (float)Share(r.U8()), (Precipitation)Math.Min(r.U8(), (byte)Precipitation.FreezingRain), (float)Share(r.U8()),
             (float)Share(r.U8()), r.F32(), CloudPreset.All[Math.Min((int)r.U8(), CloudPreset.All.Length - 1)].Id, r.F32(), (float)Share(r.U8()), r.F32(), (float)Share(r.U8()), r.F32());
