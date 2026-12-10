@@ -1,5 +1,6 @@
 using System.Globalization;
 using Brutal.ImGuiApi;
+using Highball.App;
 using Highball.Net;
 using Highball.Sim;
 using Highball.World;
@@ -9,7 +10,7 @@ using Row = Highball.Screens.OverlayCard.Row;
 
 namespace Highball.Screens;
 
-/// F9 in a game: how it's connected, on a card in the bottom left corner (OverlayCard), as F11's and F12's are in the top corners.
+/// Developer > Network in a game: how it's connected, on a card in the bottom left corner (OverlayCard), as the hardware and performance cards are in the top corners.
 /// Joined: the host and the connection to it (its ping, packets lost, bytes in and out a second); the snapshots (how many came in the
 /// last second and how big, how old the last was, how unevenly they come: HostClock); and the trains (the most a snapshot put one right
 /// by, and how many jumped, too far out to be eased in). Hosting: the players, all that goes out and comes in, the biggest snapshot,
@@ -25,14 +26,22 @@ public sealed class NetworkOverlay
     private ClientLink? _client;
     private string? _saved;
 
-    /// Once a frame: F9 shows or hides it; twice a second, shown, its figures read from the game's link.
-    public void Update(GameLink? link)
+    /// Shown or put away (from the menu bar's Developer menu); shown, its figures read at once.
+    public bool Shown
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F9, false))
+        get => _shown;
+        set
         {
-            (_shown, _readAt) = (!_shown, 0.0);
+            if (value == _shown)
+                return;
+            (_shown, _readAt) = (value, 0.0);
             Sfx.Toggle();
         }
+    }
+
+    /// Once a frame: twice a second, shown, its figures read from the game's link.
+    public void Update(GameLink? link)
+    {
 
         _client = link as ClientLink;
 
@@ -139,6 +148,7 @@ public sealed class NetworkOverlay
         var (button, margin) = (new float2(S(240f), S(30f)), S(16f));
         ImGui.SetNextWindowPos(new float2(margin - (button.X + margin * 2f) * (1f - slid), Top - S(8f)), ImGuiCond.Always, new float2(0f, 1f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
+        PopOut.KeepNextIn();
         ImGui.Begin("##audit"u8, ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoNav
             | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoFocusOnAppearing);
         var label = _audit.Running

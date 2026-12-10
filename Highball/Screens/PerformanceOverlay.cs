@@ -8,7 +8,7 @@ using Row = Highball.Screens.OverlayCard.Row;
 
 namespace Highball.Screens;
 
-/// F12 in a game: how it's running, on a card in the top right corner (OverlayCard), as F11's hardware is in the top left. Graphics:
+/// Developer > Performance in a game: how it's running, on a card in the top right corner (OverlayCard), as the hardware card is in the top left. Graphics:
 /// the anti-aliasing running (and its upscaling step) and frame generation, where the GPU runs it. Performance: the frame rate (over
 /// the last second; the frames shown, drawn and generated, where frames can be) and its 1% low (the slowest hundredth of the last
 /// thousand frames), what a frame costs the GPU and the CPU. Hardware: the GPU, its memory and the game's. The GPU's frame: how its
@@ -35,14 +35,22 @@ public sealed class PerformanceOverlay
 
     private const double Gigabyte = 1024.0 * 1024.0 * 1024.0;
 
-    /// Once a frame: F12 shows or hides it; the frame's time kept; twice a second, shown, its figures read.
-    public void Update()
+    /// Shown or put away (from the menu bar's Developer menu); shown, its figures read at once.
+    public bool Shown
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F12, false))
+        get => _shown;
+        set
         {
-            (_shown, _readAt) = (!_shown, 0.0);
+            if (value == _shown)
+                return;
+            (_shown, _readAt) = (value, 0.0);
             Sfx.Toggle();
         }
+    }
+
+    /// Once a frame: the frame's time kept; twice a second, shown, its figures read.
+    public void Update()
+    {
         _frames[_at] = ImGui.GetIO().DeltaTime * 1000f;
         _at = (_at + 1) % _frames.Length;
         _count = Math.Min(_count + 1, _frames.Length);

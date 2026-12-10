@@ -105,7 +105,11 @@ public sealed class Menu
 
     private static void Change(MenuItem item, int direction)
     {
+        // (Only what changes sounds: a choice at its end, or a value at its limit, stays quiet.)
+        var (was, wasMeter) = (item.Value?.Invoke(), item.Meter?.Invoke());
         item.OnChange!(direction);
+        if (item.Value?.Invoke() == was && item.Meter?.Invoke() == wasMeter)
+            return;
         if (item.Meter is not null)
             Sfx.Slider();
         else

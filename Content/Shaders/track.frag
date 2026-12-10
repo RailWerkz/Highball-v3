@@ -100,6 +100,10 @@ const float Tile[13] = float[](BallastWidth, 1.0, 0.4, 0.5, 0.3, 1.0, 3.5, 2.4, 
 // still far enough apart on screen to tell (every TieSpacing along each segment from its start, where TrackMesh lays them), as their
 // average where they aren't; across its middle as far as their ends. Faded in over the last 20 m before it.
 const float TieReach = 300.0;
+
+// The ties' wood and the rail's rusted base shaded a little darker and browner than their textures.
+const vec3 TieShade = vec3(0.70, 0.62, 0.55);
+const vec3 RailBaseShade = vec3(0.60, 0.50, 0.41);
 const float TieSpacing = 0.495;
 const float TieHalfWidth = 0.1145;
 const float TieHalfLength = 1.2955;
@@ -263,6 +267,10 @@ void main()
     }
     else
         readMaps(category, at, duv1, duv2, albedo, normal, surface);
+    if (category == Sleepers)
+        albedo *= TieShade;
+    else if (category == RailBase)
+        albedo *= RailBaseShade;
     if (yellow)
         albedo = PaintColour[1] * clamp(dot(albedo, vec3(0.2126, 0.7152, 0.0722)) / 0.3, 0.55, 1.25);
     if (category == Line)
@@ -281,7 +289,7 @@ void main()
         float ties = mix(oneByOne, TieHalfWidth * 2.0 / TieSpacing, smoothstep(0.25, 0.5, alongPixel / TieSpacing));
         float band = clamp((TieHalfLength - abs(vUv.y)) / acrossPixel + 0.5, 0.0, 1.0);
         float k = ties * band * painted;
-        albedo = mix(albedo, textureLod(sleeperAlbedo, vec3(0.5, 0.5, 0.0), 16.0).rgb, k);
+        albedo = mix(albedo, textureLod(sleeperAlbedo, vec3(0.5, 0.5, 0.0), 16.0).rgb * TieShade, k);
         normal = mix(normal, vec2(0.5), k);
     }
     // (The normal maps' green points up their images, against the way v runs here.)

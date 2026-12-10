@@ -13,6 +13,9 @@ public sealed class SnowChase : ITest
     /// The deepest Snow lying goes (metres: its slider's end), and how many wheel steps in the chase view's brought (each 1.15 times
     /// nearer, to its nearest, 8 m).
     private const float DeepestSnow = 1.5f;
+
+    /// The air for it (°C): (fixed weather keeps no snow on a warm day).
+    private const float Cold = -5f;
     private const int WheelSteps = 8;
 
     public IEnumerable<Step> Run(Run run)
@@ -20,7 +23,7 @@ public sealed class SnowChase : ITest
         var scene = new LocoScene();
         foreach (var step in scene.Enter(run, () =>
                  {
-                     Settings.Current.SnowCover = DeepestSnow;
+                     (Settings.Current.SnowCover, Settings.Current.Temperature) = (DeepestSnow, Cold);
                      run.Note($"NOTE  Snow lying {DeepestSnow} m, {Settings.Current.Temperature} C, weather {Settings.Current.WeatherMode}");
                  }, farEnd: true))
             yield return step;

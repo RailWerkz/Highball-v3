@@ -12,6 +12,10 @@ namespace Highball.World;
 public sealed class TrainSounds : IDisposable
 {
     /// How far each is heard (metres; let go a little further out than it's made, so it doesn't flicker at the edge).
+    /// How much of being inside the cab an engine's own sound (its running and its start) is heard with: less muffled and quieter in there
+    /// than everything else (Emitter.CabShare), so it's heard well over the rest from its cab.
+    private const float EngineInCab = 0.7f;
+
     private const double EngineReach = 1500.0, CompressorReach = 300.0, FanReach = 400.0, DynamicReach = 800.0, MotorReach = 200.0, LetGo = 1.1;
 
     /// How far a horn and a bell are heard (metres: Run8's horn's still heard at 2 km; its bell's gone by 300 m).
@@ -173,8 +177,11 @@ public sealed class TrainSounds : IDisposable
             // its Crank (timed to the recording) its engine's own sound comes in at idle under it, crossfaded with even power, as Run8's
             // idle does, the start gone as it runs. Its engine: from then till it's stopped, its speed and load followed.)
             var state = systems.State;
-            if (state == EngineState.Cranking && _was != EngineState.Cranking && distance <= EngineReach)
-                _start ??= Emitter.Make(Path("Start"));
+            if (state == EngineState.Cranking && _was != EngineState.Cranking && distance <= EngineReach && _start is null && Emitter.Make(Path("Start")) is { } start)
+            {
+                start.CabShare = EngineInCab;
+                _start = start;
+            }
             _was = state;
             var fade = car.Def.Sounds.StartFade;
             var handing = state == EngineState.Cranking && systems.StateLeft <= fade;
@@ -199,6 +206,7 @@ public sealed class TrainSounds : IDisposable
             var running = state is EngineState.Running or EngineState.Stopping;
             if (Keep(ref _engine, running || handing, distance, EngineReach, Path("Engine")) is { } engine)
             {
+                engine.CabShare = EngineInCab;
                 engine.Place(At("Exhaust"), velocity, f, u);
                 var rpm = handing ? car.Def.Engine.NotchRpm[0] : systems.Rpm;
                 var load = (float)Math.Clamp(Math.Abs(car.Load), 0.0, 1.0);

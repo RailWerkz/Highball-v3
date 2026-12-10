@@ -42,6 +42,9 @@ public sealed record TrackJunction
     public bool Controlled { get; init; }
     public int Set { get; init; }
 
+    /// The control point's name it's given (the dispatch board's: N SACO, KERN JCT), if it has one.
+    public string? Name { get; init; }
+
     public int[] Crossing { get; init; } = [];
     public (double X, double Z) At { get; init; }
     public double Angle { get; init; }

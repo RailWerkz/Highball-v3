@@ -40,6 +40,7 @@ public sealed partial class EditorScreen
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(8f), 0f));
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Panel.Float4);
         ImGui.PushStyleColor(ImGuiCol.Border, Edge.Float4);
+        PopOut.KeepNextIn();
         ImGui.Begin("##viewswitch", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
                                     ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav);
         if (Segment("2D", !_world3D, button, Accent) && _world3D)
@@ -121,6 +122,7 @@ public sealed partial class EditorScreen
         {
             TrackInput(over);
             SignallingInput(over);
+            BoardInput(over);
             ObjectsInput(over);
             RoadsInput(over);
             BrushInput(over);

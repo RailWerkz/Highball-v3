@@ -32,6 +32,24 @@ public static class Input
         io.AddMouseButtonEvent(0, false);
     }
 
+    /// The left button pressed (held till Up), where the pointer is.
+    public static void Down() => ImGui.GetIO().AddMouseButtonEvent(0, true);
+
+    /// The left button let go.
+    public static void Up() => ImGui.GetIO().AddMouseButtonEvent(0, false);
+
+    /// A key pressed with Ctrl held, and let go.
+    public static void Ctrl(ImGuiKey key)
+    {
+        var io = ImGui.GetIO();
+        io.AddKeyEvent(ImGuiKey.Mod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey.LeftCtrl, true);
+        io.AddKeyEvent(key, true);
+        io.AddKeyEvent(key, false);
+        io.AddKeyEvent(ImGuiKey.LeftCtrl, false);
+        io.AddKeyEvent(ImGuiKey.Mod_Ctrl, false);
+    }
+
     /// The mouse wheel turned (steps: forward positive).
     public static void Wheel(float steps) => ImGui.GetIO().AddMouseWheelEvent(0f, steps);
 

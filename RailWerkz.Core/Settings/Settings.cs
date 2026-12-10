@@ -50,6 +50,40 @@ public sealed class LocoLamps
     public LocoLamp Ditch { get; set; } = new() { Kelvin = 4300f, Power = 4000f, Range = 160f, Inner = 6f, Outer = 18f, Down = 3.4f };
 }
 
+/// The game-wide physics the player can tune (Settings.Physics; Highball's Tuning: the host's in a joined game), each as the simulation
+/// takes it, in SI units, its default the game's own. A vehicle's own numbers are its Vehicle.xml's, not these.
+public sealed class PhysicsTuning
+{
+    /// Closing speeds (m/s) past which a coupling breaks a knuckle instead of coupling, and past which the trains crash instead.
+    public double BreakSpeed { get; set; } = 6.71;
+    public double CrashSpeed { get; set; } = 8.94;
+
+    /// A knuckle's play (metres).
+    public double FreeSlack { get; set; } = 0.0127;
+
+    /// The most of a car's weight its braked wheels hold on dry rail, and how much more grip sand gives an engine's wheels (a factor).
+    public double BrakeAdhesion { get; set; } = 0.25;
+    public double SandGrip { get; set; } = 1.2;
+
+    /// The wheel temperature (°C) at which brake shoes start to fade.
+    public double FadeFrom { get; set; } = 315.0;
+
+    /// Each car's brake pipe leak (the air brake's per-car leak conductance).
+    public double PipeLeak { get; set; } = 1.5e-4;
+
+    /// The flange-climb limit (sideways push over downward load), the speed (m/s) past which running off the end of the track
+    /// derails, and the speed (m/s) past which a derailed car's thrown off on straight track (sooner off a curve).
+    public double NadalLimit { get; set; } = 1.0;
+    public double OffEndSpeed { get; set; } = 2.5;
+    public double WreckSpeed { get; set; } = 11.2;
+
+    /// An engine's average running time between faults (hours).
+    public double FaultHours { get; set; } = 25.0;
+
+    /// A copy, nothing shared.
+    public PhysicsTuning Clone() => (PhysicsTuning)MemberwiseClone();
+}
+
 public sealed class Settings
 {
     // Display
@@ -217,7 +251,10 @@ public sealed class Settings
     /// Whether road vehicles drive the roads near the camera and the trains, stopping at crossings (the Road traffic setting).
     public bool RoadTraffic { get; set; } = true;
 
-    // Weather (the Weather tab). Hosting or alone, it's this game's weather; joined, the host's is shown.
+    /// The game-wide physics as tuned (PhysicsTuning: its defaults the game's own). Hosting, it's the host's.
+    public PhysicsTuning Physics { get; set; } = new();
+
+    // Weather (Time & Weather, in a game or the editor). Hosting or alone, it's this game's weather; joined, the host's is shown.
     /// Fixed (as set here) or Evolving (drifting from what's set here, fronts coming through).
     public string WeatherMode { get; set; } = "Fixed";
     /// The air's temperature (°C), how humid it is (0 to 1), the wind (m/s, the way it blows from in degrees clockwise from north, and how
@@ -241,6 +278,10 @@ public sealed class Settings
 
     // Simulation
     public UnitSystem Units { get; set; } = UnitSystem.Imperial;
+
+    /// The keys of each bind the player's changed (by its id: Highball's Bindings), each as its words ("Ctrl+Z"); an empty list,
+    /// unbound. A bind not here has its own defaults.
+    public Dictionary<string, string[]> Keybinds { get; set; } = [];
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 

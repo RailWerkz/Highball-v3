@@ -1,6 +1,7 @@
 using System.Security;
 using System.Text.RegularExpressions;
 using Brutal.ImGuiApi;
+using Highball.Input;
 using Highball.Sim;
 using RailWerkz.Core.Audio;
 using RailWerkz.Core.IO;
@@ -13,7 +14,7 @@ namespace Highball.Screens;
 /// F6 in a game: the driven train's lead unit's horn and bell, picked from every one there is (the Horns and Bells banks), searched by
 /// name (every word searched for somewhere in it, spaces, underscores and dashes in either not counted: "ns k5lla" finds
 /// "K5LLA NS 1041" and "K5LLA_NS_1073"); the first of each list its kind's own (Vehicle.xml Sounds). Each pick is the train's owner's command, so every player hears it
-/// (as Run8 has each unit's own); Space blows it and B rings it to hear it. Up and down step through the list shown; Save writes the horn
+/// (as Run8 has each unit's own); its horn and bell keys (Horn, Bell) blow and ring it to hear it. Up and down step through the list shown; Save writes the horn
 /// and bell it has now into its kind's Vehicle.xml (Sounds Horn and Bell: the repository's and the running game's), its own from then on
 /// (every one of its kind, the next time the game's started).
 public sealed partial class HornsWindow
@@ -24,9 +25,19 @@ public sealed partial class HornsWindow
 
     public void Update()
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F6, false))
+        if (Bindings.Pressed("Window.Horns"))
+            Shown = !Shown;
+    }
+
+    /// Shown or put away (its key, or the menu bar's Train menu).
+    public bool Shown
+    {
+        get => _shown;
+        set
         {
-            _shown = !_shown;
+            if (value == _shown)
+                return;
+            _shown = value;
             Sfx.Toggle();
         }
     }
@@ -70,6 +81,7 @@ public sealed partial class HornsWindow
                 var at = shown.IndexOf(chosen);
                 stepped = shown[at < 0 ? (step > 0 ? 0 : shown.Count - 1) : (at + step + shown.Count) % shown.Count];
                 send(new TagCommand(train.Id, lead, tag, stepped));
+                Sfx.Hover();
             }
 
             ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(10f)));

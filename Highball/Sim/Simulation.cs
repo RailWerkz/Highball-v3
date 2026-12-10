@@ -43,7 +43,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// a knuckle breaks as they meet (they're together, pushing, but not coupled); past CrashSpeed (20 mph) they don't couple but
     /// crash, the cars that meet coming off, and twice that the ones behind them too. However hard they meet below it, the shock leaves
     /// every car on the rails for ShockFor.
-    private const double BreakSpeed = 6.71, CrashSpeed = 8.94, GentleSpeeds = 1.5, ShockFor = 2.0;
+    private const double GentleSpeeds = 1.5, ShockFor = 2.0;
+    private static double BreakSpeed => Tuning.Now.BreakSpeed;
+    private static double CrashSpeed => Tuning.Now.CrashSpeed;
 
     /// How much tree canopy there is at a place on the route (its metres; 0 to 1), for leaves on the rail; none: the line's clear of trees.
     public Func<double, double, double>? Canopy
@@ -80,6 +82,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
     /// Two trains coupled here (the host's, and a joined player's copy doing as the host did): the train made, and the coupling they met at.
     public event Action<Train, int>? Coupling;
+
+    /// A car came off the rails (the host's): its train (as it was), the car, why, and how fast it was going (m/s).
+    public event Action<Train, TrainCar, Derailment, double>? Derailed;
 
     /// How far an uncoupled coupling's cars draw apart before they're two trains (metres); how far past a train's end another's is looked
     /// for as it comes (metres).
@@ -278,12 +283,28 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     return "The track there isn't long enough for the train";
                 return null;
             case ThrowCommand t:
+                ReadNear(t.Near);
                 return Throw(t.Junction);
             case SignalCommand s when Enum.IsDefined(s.Control):
+                ReadNear(s.Near);
                 return Signals.Set(s.Signal, s.Control);
+            case RouteCommand o when o.Control is SignalControl.Fleet or SignalControl.Proceed:
+                ReadNear(o.Near);
+                return Signals.Route(o.Signal, o.ToSignal, o.ToSegment, o.Control);
+            case BlockCommand b:
+                ReadNear(b.Near);
+                return Signals.Block(b.Segment, b.Junction, b.On);
         }
 
         return null;
+    }
+
+    /// A command's tile and those round it read in now, where they aren't (one asked for from the board, out of sight: kept read while
+    /// the interlocking holds them, Tiles).
+    private void ReadNear(Tile? near)
+    {
+        if (near is { } tile && Math.Abs(tile.I) < 1 << 20 && Math.Abs(tile.J) < 1 << 20)
+            Railway.Network.SegmentsNear(tile);
     }
 
     /// The train of an id if a player's driving it; if they may work its cars.
@@ -472,7 +493,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                         // ahead and the other behind (turned if its rear met it). Kept: the one driven, else the older.)
                         // (Run into each other too fast to couple: the cars that meet come off (and the next ones too, hit very hard).)
                         var closing = (aRear ? -a.Velocity[^1] : a.Velocity[0]) + (bRear ? -b.Velocity[^1] : b.Velocity[0]);
-                        var gentle = RailWerkz.Core.Settings.Settings.Current.Wrecks == 0 ? GentleSpeeds : 1.0;
+                        var gentle = Tuning.Gentle ? GentleSpeeds : 1.0;
                         var crash = CrashSpeed * gentle;
                         if (closing > crash)
                         {
@@ -542,6 +563,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             toFront = toFront.LengthSquared() > 1e-6f ? Vector3.Normalize(toFront) : new Vector3((float)way.X, (float)way.Y, (float)way.Z);
             var facing = car.Facing;
             var speed = train.Velocity[d];
+            Derailed?.Invoke(train, car, why, speed);
             var coupled = new List<(TrainCar, bool, bool)>();
             if (d > 0 && train.Coupled[d - 1])
                 coupled.Add((train.Cars[d - 1], facing < 0, train.Cars[d - 1].Facing > 0));
@@ -724,10 +746,13 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             Crossings.Follow(seconds);
             Signals.Follow(seconds, Trains);
         }
+
+        Signals.Notice();
     }
 
-    /// The tiles under the trains (and, following a host, under those not drawn yet: Wanted), for the track round them to be kept read in.
-    public HashSet<Tile> Tiles() => [.. Trains.SelectMany(t => t.Path.Legs).Select(l => l.Segment.Tile).Concat(Wanted)];
+    /// The tiles under the trains (and, following a host, under those not drawn yet: Wanted), and those the interlocking holds (its
+    /// cleared signals' routes: Interlocking.Tiles), for the track round them to be kept read in.
+    public HashSet<Tile> Tiles() => [.. Trains.SelectMany(t => t.Path.Legs).Select(l => l.Segment.Tile).Concat(Wanted).Concat(Signals.Tiles())];
 
     /// The tiles a host's snapshot says its trains are on, those a joined player's copy can't draw yet (their track not read in).
     public HashSet<Tile> Wanted { get; } = [];

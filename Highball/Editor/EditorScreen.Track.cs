@@ -60,7 +60,7 @@ public sealed partial class EditorScreen
 
     /// The kinds of track a segment can be, and which new track's laid as.
     private static readonly string[] TrackTypes = ["Main", "Branch", "Siding", "Yard", "Industry"];
-    private string _trackType = "Main";
+    private string _trackType = AutoType;
 
     /// The part to the pointer last drawn, for the window to show a curve's degrees and radius.
     private Part? _preview;
@@ -186,7 +186,7 @@ public sealed partial class EditorScreen
                 ImGui.SetNextItemWidth(width);
                 if (ImGui.BeginCombo("##tracktype", _trackType))
                 {
-                    foreach (var type in TrackTypes)
+                    foreach (var type in (string[])[AutoType, .. TrackTypes])
                         if (ImGui.Selectable(type, type == _trackType))
                             _trackType = type;
                     ImGui.EndCombo();
@@ -197,7 +197,7 @@ public sealed partial class EditorScreen
                 {
                     Section("Curve");
                     ImGui.TextColored(TextDim.Float4, CurveLabel(curve.Radius));
-                    if (CantLabel(curve.Radius) is { } cant)
+                    if (CantLabel(curve) is { } cant)
                         ImGui.TextColored(TextDim.Float4, cant);
                 }
                 break;
@@ -218,7 +218,7 @@ public sealed partial class EditorScreen
         var io = ImGui.GetIO();
         if (_tool != Tool.Track || !_world3D || _world.Terrain is not { } terrain)
         {
-            _joinEnds.Clear();
+            ClearJoin();
             _parallelStart = null;
             EndDrag();
             _junctionPlans = [];
@@ -232,7 +232,7 @@ public sealed partial class EditorScreen
             _junctionPlans = [];
         if (_trackPage != TrackPage.Lay)
         {
-            _joinEnds.Clear();
+            ClearJoin();
             _parallelStart = null;
             if (_trackPage == TrackPage.Edit)
                 EditInput(over, source);
@@ -245,7 +245,7 @@ public sealed partial class EditorScreen
             _parallelStart = null;
         if (_trackMode == TrackMode.Parallel)
         {
-            _joinEnds.Clear();
+            ClearJoin();
             ParallelInput(over, source);
             return;
         }
@@ -256,11 +256,20 @@ public sealed partial class EditorScreen
             return;
         }
 
-        _joinEnds.Clear();
+        ClearJoin();
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
+        {
+            if (Laying)
+                Sfx.Select();
             FinishLine(source);
+        }
+
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && Laying)
+        {
             DiscardLine();
+            Sfx.Back();
+        }
+
 
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Backspace, false) && Laying)
             BackOne();
@@ -335,15 +344,19 @@ public sealed partial class EditorScreen
     /// picked off, Delete both.
     /// In the middle of a line, its end is the first end: a click picks the one to join it to, Enter lays the join and finishes the line
     /// there (with none picked, just finishes it), Backspace takes the end picked off (or with none, the line's last point), Delete lets
-    /// it go (or with none, throws the line away).
+    /// it go (or with none, throws the line away). Ctrl and a click picks pieces of track to make one (SimplifyInput).
     private void JoinInput(bool over, TerrainSource source)
     {
         var io = ImGui.GetIO();
         var typing = io.WantTextInput;
+        if (SimplifyInput(over, source))
+            return;
         // (Ends that aren't free any more since they were picked aren't kept.)
         _joinEnds.RemoveAll(e => !IsFreeEnd(e));
         if (!typing && (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
         {
+            if (Laying || _joinEnds.Count > 0)
+                Sfx.Select();
             if (Laying && _joinEnds.Count == 0)
                 FinishLine(source);
             else
@@ -352,8 +365,10 @@ public sealed partial class EditorScreen
 
         if (!typing && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
         {
+            if (_joinEnds.Count > 0 || Laying)
+                Sfx.Back();
             if (_joinEnds.Count > 0 || !Laying)
-                _joinEnds.Clear();
+                ClearJoin();
             else
                 DiscardLine();
         }
@@ -370,7 +385,10 @@ public sealed partial class EditorScreen
             return;
         var (min, max) = _viewport;
         if (NearestNode(io.MousePos, IsFreeEnd) is { } end && !_joinEnds.Contains(end))
+        {
+            _simplify.Clear();
             _joinEnds.Add(end);
+        }
     }
 
     /// Where the line's got to, and the way it's going there (none until its first part, unless it started from a free end).
@@ -407,7 +425,7 @@ public sealed partial class EditorScreen
                 var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
                 var to = _layingTo[^1] is { } t && IsFreeEnd(t) ? t : null;
                 var (parts, inner) = Spiralled([.. _laying]);
-                LayChain(source, parts, from, to, _trackType, inner);
+                LayChain(source, parts, from, to, LayType(parts), inner);
             }
             else
             {
@@ -415,7 +433,7 @@ public sealed partial class EditorScreen
                 var (line, inner) = Spiralled([.. _laying]);
                 foreach (var off in TrackOffsets())
                     if (Beside(line, off) is { Count: > 0 } track)
-                        LayChain(source, track, FreeEndAt(track[0].From), FreeEndAt(track[^1].To), _trackType, inner);
+                        LayChain(source, track, FreeEndAt(track[0].From), FreeEndAt(track[^1].To), LayType(track), inner);
             }
             EndChange();
         }
@@ -426,7 +444,7 @@ public sealed partial class EditorScreen
     /// A line's parts with spirals put in where its curves call for them at the speed the kind of track being laid is run at
     /// (TrackCant.SpiralLength), and which joints between them are inner.
     private (List<Part> Parts, bool[] Inner) Spiralled(List<Part> parts, bool[]? inner = null) =>
-        WithSpirals(parts, curve => TrackCant.SpiralLength(_trackType, curve.Radius), inner);
+        LayType(parts) is var type ? WithSpirals(parts, curve => TrackCant.SpiralLength(type, curve.Radius), inner) : default;
 
     /// How far to the left of the line drawn (minus: the right) each track's laid.
     private IEnumerable<double> TrackOffsets()
@@ -493,18 +511,18 @@ public sealed partial class EditorScreen
             var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
             BeginChange();
             var (parts, inner) = Spiralled([.. _laying, .. join], [.. _laying.Select(_ => false), true, false]);
-            LayChain(source, parts, from, _joinEnds[0], _trackType, inner);
+            LayChain(source, parts, from, _joinEnds[0], LayType(parts), inner);
             EndChange();
             ClearLine();
-            _joinEnds.Clear();
+            ClearJoin();
             _trackMode = _modeBeforeJoin;
             return;
         }
 
         BeginChange();
-        LayChain(source, join, _joinEnds[0], _joinEnds[1], _trackType, [true, false]);
+        LayChain(source, join, _joinEnds[0], _joinEnds[1], LayType(join), [true, false]);
         EndChange();
-        _joinEnds.Clear();
+        ClearJoin();
     }
 
     // --- Drawing. ---
@@ -525,6 +543,7 @@ public sealed partial class EditorScreen
         foreach (var end in _joinEnds)
             if (end.Segments.Count > 0)
                 lit.UnionWith(RunOf(end.Segments[0]).Segments);
+        lit.UnionWith(_simplify);
         // (With circuits shown, each in its colour; the selected one lit.)
         var circuits = CircuitsShown;
         var selectedCircuit = SelectedCircuit;
@@ -534,7 +553,7 @@ public sealed partial class EditorScreen
                 break;
             if (_dragHidden.Contains(segment))
                 continue;
-            var circuit = circuits ? _world.Track.CircuitOf(segment) : null;
+            var circuit = circuits && _world.Track.CircuitOf(segment) is { Dark: false } on ? on : null;
             var isLit = lit.Contains(segment) || (_selectedRun?.Contains(segment) ?? false) || (circuit is not null && circuit == selectedCircuit);
             // (Signalling shows only the circuits, not the plain track's line.)
             if (_tool == Tool.Signalling && !isLit && circuit is null)
@@ -546,6 +565,8 @@ public sealed partial class EditorScreen
             DrawJoints(draw, source, origin, size);
         if (trackTools)
             DrawSignals(draw, source, origin, size);
+        if (_tool == Tool.Board)
+            DrawBoardWorld(draw, source, origin, size);
         if (ObjectTool)
             DrawObjects(draw, source, origin, size);
         if (OnRoadsPage)
@@ -585,6 +606,12 @@ public sealed partial class EditorScreen
 
         if (_tool == Tool.Track && _trackPage == TrackPage.Lay)
         {
+            // (Joining, the nodes between pieces too, as Edit marks them.)
+            if (_trackMode == TrackMode.Join)
+                foreach (var node in _visibleNodes)
+                    if (!IsFreeEnd(node) && Editable(node) && ScreenOf(node) is { } p)
+                        RingDot(draw, p, false);
+
             // (Every free end marked, to snap to or pick; the one under the pointer bigger; the ones picked to join filled.)
             var hovered = NearestNode(ImGui.GetIO().MousePos, IsFreeEnd);
             foreach (var node in _visibleNodes)
@@ -601,6 +628,7 @@ public sealed partial class EditorScreen
             if (_trackMode == TrackMode.Join && JoinParts() is { } join)
                 foreach (var part in join)
                     DrawPart(draw, source, part, origin, size, Rgba.Hex(0xB4B6BA, 0.85f), S(3f));
+            DrawSimplify(draw, source, origin, size);
             if (_trackMode == TrackMode.Parallel)
                 DrawParallel(draw, source, origin, size);
         }
@@ -629,7 +657,7 @@ public sealed partial class EditorScreen
         {
             var at = label + new float2(S(16f), -S(22f));
             // (Its degrees and radius; under them its cant and the speed it balances at, where it's canted.)
-            foreach (var text in (ReadOnlySpan<string?>)[CurveLabel(next.Radius), CantLabel(next.Radius)])
+            foreach (var text in (ReadOnlySpan<string?>)[CurveLabel(next.Radius), CantLabel(next)])
             {
                 if (text is null)
                     continue;

@@ -272,6 +272,7 @@ public sealed partial class EditorScreen
         var osm = OsmRailNear(at, OsmRailReach);
         var tags = osm?.Way.Rail;
         var osmLimit = tags is null ? null : MphOf(tags.MaxSpeed) ?? Lowest(MphOf(tags.Forward), MphOf(tags.Backward));
+        TrackTypeRows(run, width);
         SpeedLimitRows(run, osmLimit, width);
         TrackNameRows(run, tags?.Name ?? tags?.TrackRef, width);
         RuleSetRows(run, RuleSets.ForOperator(tags?.Operator), width);
@@ -400,6 +401,26 @@ public sealed partial class EditorScreen
         return found;
     }
 
+    /// A run's track type: chosen, set on all of it as one change (Yard track's on no circuit: dark).
+    private void TrackTypeRows(List<TrackSegment> run, float width)
+    {
+        Heading("Track type");
+        var now = run.All(s => s.TrackType == run[0].TrackType) ? run[0].TrackType : "Mixed";
+        ImGui.SetNextItemWidth(width);
+        if (!ImGui.BeginCombo("##runtracktype", now))
+            return;
+        foreach (var type in TrackTypes)
+            if (ImGui.Selectable(type, type == now) && type != now)
+            {
+                BeginChange();
+                foreach (var segment in run)
+                    _world.Track.SetTrackType(segment, type);
+                EndChange();
+            }
+
+        ImGui.EndCombo();
+    }
+
     /// Signal rules set on all of some track, as one change.
     private void SetRuleSet(List<TrackSegment> run, string ruleSet)
     {
@@ -503,6 +524,14 @@ public sealed partial class EditorScreen
             EndChange();
         }
 
+        // (Its control point's name, as the dispatch board shows it.)
+        if (junction.Kind != JunctionKind.Diamond)
+        {
+            Heading("Control point name");
+            if (TextBox($"junctionname{junction.Id}", junction.Name ?? "", width, 32) is { } typed && typed != (junction.Name ?? ""))
+                ChangeJunction(junction, junction with { Name = typed.Length > 0 ? typed : null });
+        }
+
         var points = junction.Points.Length > 0 && _world.Track.Nodes.TryGetValue(junction.Points[0], out var p) ? p : null;
         Location(points is not null ? (points.X, points.Z) : junction.At, points?.Y, width);
     }
@@ -522,7 +551,7 @@ public sealed partial class EditorScreen
     {
         // (Made again when what it lists changes: not when grading only moves heights, unless that moves bridges; a little a frame, the
         // lines as they were shown till it's done.)
-        var version = HashCode.Combine(_world.Track.Version, _world.Track.BridgesVersion, _world.Roads.Version, _world.Terrain?.Source.TilesVersion ?? -1);
+        var version = HashCode.Combine(_world.Track.Version, _world.Track.ObjectsVersion, _world.Track.BridgesVersion, _world.Roads.Version, _world.Terrain?.Source.TilesVersion ?? -1);
         if (version != _outlineVersion && version != _outliningVersion)
             (_outlining, _outliningVersion) = (BuildOutline(version).GetEnumerator(), version);
         if (_outlining is { } building)
@@ -596,14 +625,20 @@ public sealed partial class EditorScreen
         else if (item.Run is { } run && _world.Track.Segments.ContainsKey(run[0].Id))
             _selectedRun = RunOf(run[0]).Segments;
 
-        var (lat, lon) = Tiles.Inverse(item.At.X, -item.At.Z);
+        GoTo(item.At);
+    }
+
+    /// The view taken to a place in the route.
+    private void GoTo((double X, double Z) at)
+    {
+        var (lat, lon) = Tiles.Inverse(at.X, -at.Z);
         if (!_world3D || _world.Terrain is not { } terrain)
         {
             (_x, _y) = (MapX(lon), MapY(lat));
             return;
         }
 
-        var (x, y, z) = Ground(terrain.Source, item.At);
+        var (x, y, z) = Ground(terrain.Source, at);
         var f = _camera.Forward;
         (_camera.X, _camera.Y, _camera.Z) = (x - f.X * FlyBack, y - f.Y * FlyBack, z - f.Z * FlyBack);
         _fly.Stop();
@@ -651,6 +686,9 @@ public sealed partial class EditorScreen
                 continue;
             var circuit = _world.Track.CircuitOf(segment);
             inCircuit.UnionWith(circuit.Segments);
+            // (Dark track, a yard's, is on no circuit.)
+            if (circuit.Dark)
+                continue;
             var at = segment.Part.At(0.5);
             var joints = circuit.Joints.Count == 1 ? "1 joint" : $"{circuit.Joints.Count} joints";
             In(at, 2).Add(new OutlineItem($"{Distance(circuit.Length)} · {joints}", null, null, segment, at));

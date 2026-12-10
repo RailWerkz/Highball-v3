@@ -101,6 +101,7 @@ public sealed partial class EditorScreen
             _world.Track.RemoveJoint(doomed, HeightAt(source));
             EndChange();
             _selectedJoint = null;
+            Sfx.Back();
         }
 
         var joint = over ? NearestNode(io.MousePos, n => n.CircuitJoint) : null;
@@ -296,7 +297,7 @@ public sealed partial class EditorScreen
                 }
             }
         }
-        // (Automatic signals between the control points either side, spaced for a train to stop in what they give it.)
+        // (Automatic signals between the control points either side, blocks the length set above where a train can stop in that.)
         if (_selectedCircuit is { } on && _world.Terrain is { } terrain)
         {
             Heading("Signals");
@@ -304,7 +305,7 @@ public sealed partial class EditorScreen
             if (ImGui.Button("Signal this stretch##signalstretch"u8, new float2(width, 0f)))
             {
                 BeginChange();
-                _world.Track.SignalStretch(on, _signalType, HeightAt(terrain.Source));
+                _world.Track.SignalStretch(on, _signalType, HeightAt(terrain.Source), _blockLength);
                 EndChange();
             }
         }

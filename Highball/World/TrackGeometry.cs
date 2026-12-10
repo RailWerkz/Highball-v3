@@ -333,8 +333,8 @@ public static class TrackGeometry
 
     /// Two arcs from one place and way to another place and way, meeting smoothly half way (equal tangent lengths); either is a straight
     /// where it would be too gentle to tell. Where both are gentler than a twentieth of a degree (shown as 0°), one straight from place
-    /// to place instead.
-    public static List<TrackPart> Biarc((double X, double Z) p1, (double X, double Z) t1, (double X, double Z) p2, (double X, double Z) t2)
+    /// to place instead (not with flatten off: then the ways are kept exactly, however gentle).
+    public static List<TrackPart> Biarc((double X, double Z) p1, (double X, double Z) t1, (double X, double Z) p2, (double X, double Z) t2, bool flatten = true)
     {
         var (vx, vz) = (p2.X - p1.X, p2.Z - p1.Z);
         var (tx, tz) = (t1.X + t2.X, t1.Z + t2.Z);
@@ -354,7 +354,7 @@ public static class TrackGeometry
         var first = ArcTo(p1, t1, middle);
         var second = ArcTo(p2, (-t2.X, -t2.Z), middle).Reversed();
         static bool Flat(TrackPart part) => !part.Curve || DegreesOf(part.Radius) < 0.05;
-        return Flat(first) && Flat(second) ? [TrackPart.Straight(p1, p2)] : [first, second];
+        return flatten && Flat(first) && Flat(second) ? [TrackPart.Straight(p1, p2)] : [first, second];
     }
 
     /// The arc leaving a place along a way and passing through a point (or the straight to it, if it's straight ahead), any radius.
@@ -379,6 +379,113 @@ public static class TrackGeometry
             while (sweep >= 0) sweep -= Math.Tau;
         var degrees = (int)Math.Round(DegreesOf(radius));
         return new TrackPart(true, from, to, centre, radius, start, sweep, degrees);
+    }
+
+    /// Parts one after another made the simplest thing that runs from one place and way to another, where they start and end (an end
+    /// that's free, any way): the same parts put together where they carry straight on, one straight, one curve, one spiral bending one
+    /// way, or two curves meeting (inner). The first of those that keeps within so far of the parts, else the nearest (Moved: how far
+    /// off them it goes at most, metres); none bends sharper than they did, or 12 degrees. Null where none will do.
+    public static (List<TrackPart> Parts, bool[] Inner, double Moved)? Simplified(List<TrackPart> parts, (double X, double Z) p1, (double X, double Z) t1, (double X, double Z) p2,
+        (double X, double Z) t2, bool freeStart, bool freeEnd, double most)
+    {
+        var sharpest = Math.Max(1.0 / RadiusOf(MaxDegrees), parts.Max(Sharpness) * 1.1);
+        (List<TrackPart>, bool[], double)? nearest = null;
+        foreach (var tried in Tries())
+        {
+            if (tried.Exists(p => p.Length < 0.5 || Sharpness(p) > sharpest))
+                continue;
+            var moved = Apart(parts, tried);
+            if (moved <= most)
+                return (tried, [.. tried.Select((_, k) => k < tried.Count - 1)], moved);
+            if (nearest is not var (_, _, least) || moved < least)
+                nearest = (tried, [.. tried.Select((_, k) => k < tried.Count - 1)], moved);
+        }
+
+        return nearest;
+
+        static double Sharpness(TrackPart part) => Math.Max(Math.Abs(part.CurvatureAt(0.0)), Math.Abs(part.CurvatureAt(1.0)));
+
+        // (Within a tenth of a degree.)
+        static bool Along((double X, double Z)? a, (double X, double Z) b) => a is var (x, z) && x * b.X + z * b.Z > 0.9999985;
+
+        bool Meets(TrackPart part) => (freeStart || Along(part.StartDirection(), t1)) && (freeEnd || Along(part.EndDirection(), t2));
+
+        IEnumerable<List<TrackPart>> Tries()
+        {
+            if (Merged(parts) is { Count: 1 } whole && Meets(whole[0]))
+                yield return whole;
+            var straight = TrackPart.Straight(p1, p2);
+            if (Meets(straight))
+                yield return [straight];
+            foreach (var arc in new[] { ArcTo(p1, t1, p2), ArcTo(p2, (-t2.X, -t2.Z), p1).Reversed() })
+                if (arc.Curve && Meets(arc))
+                    yield return [arc];
+            if (SpiralTo(p1, t1, p2, t2) is { } spiral)
+                yield return [spiral];
+            yield return Biarc(p1, t1, p2, t2, false);
+        }
+    }
+
+    /// The spiral from one place and way to another place and way, bending one way only: null where there's none.
+    private static TrackPart? SpiralTo((double X, double Z) p1, (double X, double Z) t1, (double X, double Z) p2, (double X, double Z) t2)
+    {
+        var heading = Math.Atan2(t1.Z, t1.X);
+        var turn = Math.IEEERemainder(Math.Atan2(t2.Z, t2.X) - heading, Math.Tau);
+        var (dx, dz) = (p2.X - p1.X, p2.Z - p1.Z);
+        // (Its length and its curvature at the start found by Newton's: what's at the end follows, as it has to turn so far.)
+        var length = Math.Sqrt(dx * dx + dz * dz);
+        var k0 = turn / Math.Max(length, 1.0);
+        (double X, double Z) Off(double k, double l)
+        {
+            var (x, z) = TrackPart.Integrate(heading, k, 2.0 * turn / l - k, l, l);
+            return (x - dx, z - dz);
+        }
+
+        for (var n = 0; n < 20; n++)
+        {
+            var (x, z) = Off(k0, length);
+            if (Math.Abs(x) + Math.Abs(z) < 1e-7)
+            {
+                var k1 = 2.0 * turn / length - k0;
+                return k0 * k1 < 0.0 ? null : TrackPart.Clothoid(p1, heading, k0, k1, length) with { To = p2 };
+            }
+
+            var (hk, hl) = (1e-7, 1e-4);
+            var (kx, kz) = Off(k0 + hk, length);
+            var (lx, lz) = Off(k0, length + hl);
+            var (a, b, c, d) = ((kx - x) / hk, (lx - x) / hl, (kz - z) / hk, (lz - z) / hl);
+            var det = a * d - b * c;
+            if (Math.Abs(det) < 1e-12)
+                return null;
+            k0 -= (x * d - z * b) / det;
+            length -= (z * a - x * c) / det;
+            if (length is not (> 0.5 and < 1e5))
+                return null;
+        }
+
+        return null;
+    }
+
+    /// How far two lines of parts are apart at most, metres: every 2 m along either, to the nearest of the other.
+    private static double Apart(List<TrackPart> a, List<TrackPart> b)
+    {
+        static double OneWay(List<TrackPart> from, List<TrackPart> to)
+        {
+            var most = 0.0;
+            foreach (var part in from)
+            {
+                var steps = Math.Max(2, (int)Math.Ceiling(part.Length / 2.0));
+                for (var k = 0; k <= steps; k++)
+                {
+                    var p = part.At(k / (double)steps);
+                    most = Math.Max(most, to.Min(q => q.DistanceTo(p)));
+                }
+            }
+
+            return most;
+        }
+
+        return Math.Max(OneWay(a, b), OneWay(b, a));
     }
 
     /// Parts one after another with those that carry straight on into each other made one: straights in line, and curves round the

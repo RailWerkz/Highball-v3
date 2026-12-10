@@ -74,7 +74,11 @@ public sealed class Wrecks : IDisposable
 
     /// How fast a car must be going to come off thrown, not just dropped (metres a second: 25 mph on straight track, 18 mph off a
     /// curve, where it's already being flung outwards), and the slowest it's thrown at all (a walk).
-    private const double WreckSpeed = 11.2, CurveWreckSpeed = 8.0, DropSpeed = 2.2;
+    private const double DropSpeed = 2.2;
+
+    /// Thrown off past the tuned speed on straight track (Tuning), sooner off a curve (8 m/s at the default 11.2).
+    private static double WreckSpeed => Tuning.Now.WreckSpeed;
+    private static double CurveWreckSpeed => Tuning.Now.WreckSpeed * (8.0 / 11.2);
 
     /// The ground's grip: steel sliding on ballast and dirt; steel on steel (cars against each other); and how hard the ballast and
     /// the rails' line hold a car still sliding along the track bed sideways (a share of its weight: it keeps more or less to the line,
@@ -186,7 +190,7 @@ public sealed class Wrecks : IDisposable
     /// Whether the site near a place is full (it's taken as many cars as it takes: PileUp).
     public bool Full(double x, double z)
     {
-        var most = RailWerkz.Core.Settings.Settings.Current.Wrecks == 0 ? GentlePileUp : PileUp;
+        var most = Tuning.Gentle ? GentlePileUp : PileUp;
         return _sites.Any(s => Near(s, x, z) && s.Cars.Count >= most);
     }
 
@@ -352,7 +356,7 @@ public sealed class Wrecks : IDisposable
             car.Leak = (float)(0.4 + 0.6 * v);
             car.LeakLeft = tank ? 120.0 + 600.0 * car.Car.Lading : 300.0;
             // (A fire's chance is of the car's, so it's taken as of its leak's.)
-            var fire = (tank ? FireTank : FireFuel) / leak * (RailWerkz.Core.Settings.Settings.Current.Wrecks == 0 ? 0.5 : 1.0);
+            var fire = (tank ? FireTank : FireFuel) / leak * (Tuning.Gentle ? 0.5 : 1.0);
             if (fate.NextDouble() < fire)
                 Ignite(car, fate);
         }

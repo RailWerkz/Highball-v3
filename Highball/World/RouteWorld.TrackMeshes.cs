@@ -336,6 +336,28 @@ public sealed partial class RouteWorld
             }
         }
 
+        // (Two turnouts facing each other on one straight, near enough that their own track would overlap on it: it shared between them.)
+        var ends = new Dictionary<(long, long), int>();
+        static (long, long) Key((double X, double Z) p) => ((long)Math.Round(p.X * 10.0), (long)Math.Round(p.Z * 10.0));
+        static (double X, double Z) EndOf(List<Trackbed.Piece> route) => route[^1].Part.At(1.0);
+        for (var k = 0; k < turnouts.Count; k++)
+            if (turnouts[k].Item2 is { Normal.Count: > 0, Beside: 0.0 } plan)
+                ends.TryAdd(Key(plan.Normal[0].Part.At(0.0)), k);
+        for (var k = 0; k < turnouts.Count; k++)
+        {
+            var (tile, plan, change) = turnouts[k];
+            if (plan is not { Normal.Count: > 0, Beside: 0.0, Facing: null } || !ends.TryGetValue(Key(EndOf(plan.Normal)), out var j) || j <= k)
+                continue;
+            var (otherTile, other, otherChange) = turnouts[j];
+            if (other.Facing is not null || Key(EndOf(other.Normal)) != Key(plan.Normal[0].Part.At(0.0)))
+                continue;
+            if (TurnoutMesh.Facing(plan, other, plan.Normal.Sum(p => p.Part.Length)) is var (mine, theirs))
+            {
+                turnouts[k] = (tile, plan with { Facing = mine }, change);
+                turnouts[j] = (otherTile, other with { Facing = theirs }, otherChange);
+            }
+        }
+
         var diamonds = Diamonds(gathered.Diamonds, Cover);
         var clipped = covered.ToDictionary(c => c.Key, c => c.Value.Over());
         return (turnouts, diamonds, clipped);
@@ -561,7 +583,7 @@ public sealed partial class RouteWorld
             using var working = Workers.Pool("Track meshes").Begin();
             var (turnouts, diamonds, clipped) = JunctionTrack(gathered);
             var ballast = TrackTextures.SeedOf("Ballast", DefaultBallast);
-            var tiles = batch.Select(t => (t.Tile, TrackMesh.Build(t.Tile, [.. t.Pieces.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : s.Piece)],
+            var tiles = batch.AsParallel().WithDegreeOfParallelism(Math.Max(1, Environment.ProcessorCount / 2)).Select(t => (t.Tile, TrackMesh.Build(t.Tile, [.. t.Pieces.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : s.Piece)],
                 [.. turnouts.Where(x => x.Tile == t.Tile).Select(x => x.Plan)], [.. diamonds.Where(d => d.Tile == t.Tile).Select(d => d.Plan)], ballast))).ToList();
             return new BuiltBatch(tiles, [.. turnouts.Select(x => (x.Tile, x.Switch))], redoing);
         });

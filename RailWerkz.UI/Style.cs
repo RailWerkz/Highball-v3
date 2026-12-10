@@ -256,12 +256,15 @@ public static class Style
         return clicked;
     }
 
-    /// A slider: its label on the left and its value on the right, then a rounded track filled in the accent up to the value, with a
-    /// knob ringed in the panel's colour (it swells, ringed in the accent, while it's hovered or dragged); menu: the menus' slider instead
-    /// (Frame.Slider), ticking as it's moved across each of 24 steps. Clicked anywhere on the track, it jumps there. Dim, and not to be
-    /// moved, when it's off.
+    /// The slider being held, and the step its handle was last in.
+    private static ImGuiID _sliderHeld;
+    private static int _sliderStep;
+
+    /// A slider: its label on the left and its value on the right, then the game's slider (Frame.Slider: a thin line filled up to the
+    /// value, a square handle, white while it's hovered or dragged), ticking as it's moved across each of 24 steps. Clicked anywhere on
+    /// the track, it jumps there. Dim, and not to be moved, when it's off.
     public static void Slider(string id, string label, ref float value, float min, float max, float width, string format, bool enabled = true,
-        Func<float, string>? show = null, bool menu = false)
+        Func<float, string>? show = null)
     {
         var list = ImGui.GetWindowDrawList();
         var at = ImGui.GetCursorScreenPos();
@@ -270,7 +273,7 @@ public static class Style
         list.AddText(at, enabled ? TextDim : TextFaint, label);
         list.AddText(new float2(at.X + width - ImGui.CalcTextSize(shown).X, at.Y), enabled ? Text : TextFaint, shown);
 
-        var (track, knob, height) = (S(5f), S(7f), S(22f));
+        var (knob, height) = (S(7f), S(22f));
         var top = at.Y + labelHeight + S(4f);
         ImGui.SetCursorScreenPos(new float2(at.X, top));
         ImGui.BeginDisabled(!enabled);
@@ -285,21 +288,22 @@ public static class Style
 
         var middle = top + height * 0.5f;
         var lit = enabled && (active || hovered);
-        if (menu)
+        WidgetSounds.Quiet();
+        // (Ticking as the handle crosses a step, from the step it was last in while held: not from the value given back, which whoever
+        // owns it may have snapped since, else held still between a snapped value's step and the pointer's it'd tick every frame.)
+        if (enabled && active)
         {
-            WidgetSounds.Quiet();
-            if (Step(was, min, max, 24) != Step(value, min, max, 24))
+            var item = ImGui.GetItemID();
+            var step = Step(value, min, max, 24);
+            if (_sliderHeld != item)
+                (_sliderHeld, _sliderStep) = (item, Step(was, min, max, 24));
+            if (step != _sliderStep)
                 Sfx.Slider();
-            Frame.Slider(list, new float2(left, middle), right - left, (value - min) / (max - min), enabled, lit);
-            return;
+            _sliderStep = step;
         }
-
-        var knobX = left + (right - left) * Math.Clamp((value - min) / (max - min), 0f, 1f);
-        list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(right, middle + track * 0.5f), lit ? RaisedHover : Raised, track * 0.5f);
-        list.AddRectFilled(new float2(left, middle - track * 0.5f), new float2(knobX, middle + track * 0.5f), enabled ? Accent : TextFaint, track * 0.5f);
-        var r = lit ? knob * 1.2f : knob;
-        list.AddCircleFilled(new float2(knobX, middle), r + S(2f), lit ? Accent.WithAlpha(0.35f) : Surface);
-        list.AddCircleFilled(new float2(knobX, middle), r, enabled ? Text : TextFaint);
+        else if (_sliderHeld == ImGui.GetItemID())
+            _sliderHeld = default;
+        Frame.Slider(list, new float2(left, middle), right - left, (value - min) / (max - min), enabled, lit);
     }
 
     /// A row as tall as a button: a name on the left, dim, and a value on the right (in a colour: Text, or another to draw the eye), each

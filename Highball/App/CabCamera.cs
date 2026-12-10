@@ -1,5 +1,6 @@
 using System.Numerics;
 using Brutal.ImGuiApi;
+using Highball.Input;
 using Highball.World;
 
 namespace Highball.App;
@@ -59,8 +60,8 @@ public sealed class CabCamera(Camera camera)
         // (The keys: the way it looks, level, across the body; kept on it, in its own frame.)
         if (!RailWerkz.UI.Keyboard.KeysBlocked)
         {
-            static float Held(ImGuiKey plus, ImGuiKey minus) => (ImGui.IsKeyDown(plus) ? 1f : 0f) - (ImGui.IsKeyDown(minus) ? 1f : 0f);
-            var (ahead, across, up) = (Held(ImGuiKey.W, ImGuiKey.S), Held(ImGuiKey.D, ImGuiKey.A), Held(ImGuiKey.E, ImGuiKey.Q));
+            static float Held(string plus, string minus) => (Bindings.Down(plus) ? 1f : 0f) - (Bindings.Down(minus) ? 1f : 0f);
+            var (ahead, across, up) = (Held("Camera.Forward", "Camera.Back"), Held("Camera.Right", "Camera.Left"), Held("Camera.Up", "Camera.Down"));
             if (ahead != 0f || across != 0f || up != 0f)
             {
                 var (sy, cy) = MathF.SinCos(camera.Yaw);

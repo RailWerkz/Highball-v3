@@ -22,6 +22,10 @@ public sealed partial class RouteWorld
     private readonly HashSet<Tile> _trackbedTileWatch;
     private Task<List<(Tile Tile, EditGrid<TrackbedSample> Grid, (int X0, int Z0, int X1, int Z1)? Changed)>>? _trackbedWork;
 
+    /// What each tile's trackbed was last worked out from (Trackbed.StampOf), and the trackbed that was: one due again with neither changed
+    /// (a tile beside one whose track changed, mostly) isn't worked out again.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Tile, (int Stamp, EditGrid<TrackbedSample>? Grid)> _trackbedBuilt = new();
+
     /// The route tiles whose guides are to be baked again; the batch being baked (each tile's roads' and track's guides, none where it
     /// has no such ways); the writing of their files, one after another.
     private readonly HashSet<Tile> _guidesDue = [], _roadGuidesLooked = [];
@@ -116,12 +120,21 @@ public sealed partial class RouteWorld
                 var clipped = JunctionTrack(gathered).Clipped;
                 // (Each against the tile's trackbed as it is: only one batch is worked out at a time, and only its taking in replaces
                 // them. The tile's edits read here, not on the main thread.)
-                return batch.Select(t =>
+                var built = new System.Collections.Concurrent.ConcurrentBag<(Tile, EditGrid<TrackbedSample>, (int, int, int, int)?)>();
+                Parallel.ForEach(batch, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) }, t =>
                 {
-                    var grid = Trackbed.Build(t.Tile, [.. t.Pieces.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : s.Piece)], t.Roads, t.Areas);
+                    List<Trackbed.Piece> pieces = [.. t.Pieces.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : s.Piece)];
                     var was = TerrainSource.Edits.Find(t.Tile)?.Trackbed;
-                    return (t.Tile, grid, was is null ? grid.Bounds() : was.Differs(grid));
-                }).ToList();
+                    var stamp = Trackbed.StampOf(pieces, t.Roads, t.Areas);
+                    if (_trackbedBuilt.TryGetValue(t.Tile, out var last) && last.Stamp == stamp && ReferenceEquals(last.Grid, was))
+                        return;
+                    var grid = Trackbed.Build(t.Tile, pieces, t.Roads, t.Areas);
+                    var changed = was is null ? grid.Bounds() : was.Differs(grid);
+                    _trackbedBuilt[t.Tile] = (stamp, changed is null ? was : grid);
+                    if (changed is not null)
+                        built.Add((t.Tile, grid, changed));
+                });
+                return built.ToList();
             });
     }
 

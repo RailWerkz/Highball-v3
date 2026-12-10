@@ -769,6 +769,7 @@ public sealed partial class EditorScreen
                 _world.Track.DeleteObject(doomed);
                 EndChange();
                 _selectedObject = null;
+                Sfx.Back();
             }
 
             if ((_gizmoHandle != GizmoHandle.None || over && !_fly.Looking) && GizmoInput(io.MousePos, edited.Source, _viewport.Min, _viewport.Max - _viewport.Min))
@@ -790,8 +791,12 @@ public sealed partial class EditorScreen
             return;
         }
 
-        if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
+        if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)) && _fenceStart is not null)
+        {
             _fenceStart = null;
+            Sfx.Back();
+        }
+
         if (!over || _fly.Looking || _pointerGround is not { } ground)
             return;
         var source = _world.Terrain!.Source;
@@ -985,6 +990,7 @@ public sealed partial class EditorScreen
                 _world.Track.Unwire(a, b);
                 EndChange();
                 _selectedSpan = null;
+                Sfx.Back();
             }
             else
                 _wireFrom = null;

@@ -1,4 +1,5 @@
 ﻿using Brutal.ImGuiApi;
+using Highball.Input;
 using Highball.World;
 using Part = Highball.World.TrackPart;
 
@@ -11,7 +12,8 @@ public sealed partial class EditorScreen
     /// A step to undo or redo: a change to the track, a line being laid that was thrown away (where it started, its parts, and the
     /// nodes it started and finished at), or a brush stroke.
     private sealed record EditStep(TrackChange? Change, ((double X, double Z) Start, List<Part> Parts, TrackNode? From, List<TrackNode?> To)? Discarded,
-        BrushStroke? Stroke = null, RoadChange? Roads = null);
+        BrushStroke? Stroke = null, RoadChange? Roads = null, (List<BoardPage> Before, List<BoardPage> After)? Board = null,
+        (Dictionary<string, SubdivisionInfo> Before, Dictionary<string, SubdivisionInfo> After)? Subdivisions = null);
 
     private const int UndoSteps = 200;
     private readonly List<EditStep> _undo = [], _redo = [];
@@ -81,6 +83,8 @@ public sealed partial class EditorScreen
             if (ruleSet is null && RuleSets.ForOperator(tags.Operator) is { } rules)
                 _world.Track.SetRuleSet(segment, rules.Id);
         }
+
+        FillLaid(laid);
     }
 
     /// The last step undone (with a line being laid, its last point taken off instead).
@@ -104,6 +108,10 @@ public sealed partial class EditorScreen
         }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, false);
+        if (step.Board is { } board)
+            PutBoard(board.Before);
+        if (step.Subdivisions is { } table)
+            PutSubdivisions(table.Before);
         if (step.Roads is { } roads)
         {
             _world.Roads.Undo(roads);
@@ -135,6 +143,10 @@ public sealed partial class EditorScreen
         }
         if (step.Stroke is { } stroke)
             PutStroke(stroke, true);
+        if (step.Board is { } board)
+            PutBoard(board.After);
+        if (step.Subdivisions is { } table)
+            PutSubdivisions(table.After);
         if (step.Roads is { } roads)
         {
             _world.Roads.Redo(roads);
@@ -150,7 +162,7 @@ public sealed partial class EditorScreen
     private void AfterUndo()
     {
         EndDrag();
-        _joinEnds.Clear();
+        ClearJoin();
         _parallelStart = null;
         if (_selected is { } node && !_world.Track.Nodes.ContainsKey(node.Id))
             _selected = null;
@@ -171,20 +183,14 @@ public sealed partial class EditorScreen
             _selectedJunction = null;
     }
 
-    /// Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes (not while typing).
+    /// Undo's keys undo, Redo's redo (Bindings: Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z, till they're changed; not while typing).
     private void UndoKeys()
     {
-        var io = ImGui.GetIO();
-        if (io.WantTextInput || !io.KeyCtrl)
+        if (ImGui.GetIO().WantTextInput)
             return;
-        if (ImGui.IsKeyPressed(ImGuiKey.Z, false))
-        {
-            if (io.KeyShift)
-                Redo();
-            else
-                Undo();
-        }
-        else if (ImGui.IsKeyPressed(ImGuiKey.Y, false))
+        if (Bindings.Pressed("Edit.Redo"))
             Redo();
+        else if (Bindings.Pressed("Edit.Undo"))
+            Undo();
     }
 }

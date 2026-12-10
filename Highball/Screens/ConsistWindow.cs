@@ -1,5 +1,7 @@
 using System.Globalization;
 using Brutal.ImGuiApi;
+using Highball.App;
+using Highball.Input;
 using Highball.Sim;
 using RailWerkz.Core.Settings;
 using RailWerkz.UI;
@@ -17,8 +19,8 @@ namespace Highball.Screens;
 /// As (the train as it's made up here: each car's livery, load and way round; with the road numbers, destinations and symbol of the
 /// player's train on the track where that's the same vehicles in the same order), and Place
 /// on the track, green when there's a train to place: the window's put away while the track's clicked (the game screen shows where the
-/// train would go); once it's placed it stays put away (F2 brings it back), and Delete stops placing and brings it back (Placing). A card as F11's and F12's are (their type, headings in the
-/// accent), against the screen's left edge, kept below F11's card and above F1's panel; it slides in from the left as it's shown and back
+/// train would go); once it's placed it stays put away (F2 brings it back), and Delete stops placing and brings it back (Placing). A card as the hardware and performance ones are (their type, headings in the
+/// accent), against the screen's left edge, kept below the hardware card and above F1's panel; it slides in from the left as it's shown and back
 /// out as it's put away (not to be clicked till it's all the way in).
 public sealed class ConsistWindow
 {
@@ -26,9 +28,6 @@ public sealed class ConsistWindow
 
     /// The train being made up, front first.
     public List<TrainCar> Cars { get; } = [];
-
-    /// What came of the last click on the track, if the train couldn't be put there (shown by the pointer).
-    public string? Refused { get; set; }
 
     /// Waiting for a click on the track to put the train there (until it's put on, or Delete's pressed).
     public bool Placing { get; set; }
@@ -57,7 +56,14 @@ public sealed class ConsistWindow
 
     public void Update()
     {
-        if (!ImGui.IsKeyPressed(ImGuiKey.F2, false) || Placing)
+        if (Bindings.Pressed("Window.Consist"))
+            Toggle();
+    }
+
+    /// Shown or put away (its key, or the menu bar's Train menu); not while a train's being placed.
+    public void Toggle()
+    {
+        if (Placing)
             return;
         Shown = !Shown;
         Sfx.Toggle();
@@ -74,21 +80,19 @@ public sealed class ConsistWindow
         Symbol = train.Symbol;
         _opened = train.Name;
         _name = new ImInputString(TrainFiles.LongestName + 1, System.Text.Encoding.UTF8.GetBytes(train.Name));
-        (Placing, Refused, _savedNote) = (false, null, null);
+        (Placing, _savedNote) = (false, null);
         if (!Shown)
             _saved = TrainFiles.All();
         Shown = true;
     }
 
     /// yours: the player's train on the track, if they have one (its road numbers and symbol saved with this train, where it's this train);
-    /// top and bottom: the room down the screen it's kept within (below F11's card, above F1's panel).
+    /// top and bottom: the room down the screen it's kept within (below the hardware card, above F1's panel).
     public void Draw(float2 size, Train? yours, float top, float bottom)
     {
         // (Slid toward in while it's shown and not placing, else toward out; drawn while any of it's in sight.)
         var showing = Shown && !Placing;
         var slid = _slide.Update(showing);
-        if (Placing && Refused is { } why)
-            ImGui.GetForegroundDrawList().AddText(ImGui.GetIO().MousePos + new float2(S(18f), S(14f)), Stop, why);
         if (!_slide.Seen)
             return;
 
@@ -110,6 +114,7 @@ public sealed class ConsistWindow
         // (Not to be clicked while it slides; drawn as it is, not dimmed, all the while.)
         var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings
             | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | (_slide.Home && showing ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs);
+        PopOut.KeepNextIn();
         if (ImGui.Begin("##consist creator", flags))
         {
             if (OverlayCard.Title("Consist Creator") && showing)
@@ -270,7 +275,7 @@ public sealed class ConsistWindow
             ImGui.SameLine();
             ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, ImGui.GetContentRegionAvail().X - place));
             if (Placer(place) && Cars.Count > 0)
-                (Placing, Refused) = (true, null);
+                Placing = true;
         }
 
         ImGui.End();

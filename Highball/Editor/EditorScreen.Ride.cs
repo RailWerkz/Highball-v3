@@ -74,11 +74,12 @@ public sealed partial class EditorScreen
 
     /// A curve being laid's cant and the speed it balances at, as the kind of track being laid has it (its spirals bring it in): "4.5 in
     /// cant, balances at 52 mph"; none where that kind isn't canted, or the curve's too gentle to need any.
-    private string? CantLabel(double radius)
+    private string? CantLabel(Part curve)
     {
-        if (!TrackCant.Canted(_trackType))
+        var (radius, type) = (curve.Radius, LayType([curve]));
+        if (!TrackCant.Canted(type))
             return null;
-        var cant = TrackCant.Auto(radius, TrackCant.DesignSpeed(_trackType, radius));
+        var cant = TrackCant.Auto(radius, TrackCant.DesignSpeed(type, radius));
         return cant <= 0.0 ? null
             : string.Create(CultureInfo.InvariantCulture, $"{cant:0.#} in cant, balances at {Units.Speed(TrackCant.BalanceSpeed(radius, cant) / Units.MphPerMetrePerSecond)}");
     }

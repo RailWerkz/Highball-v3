@@ -1,4 +1,5 @@
 using Brutal.ImGuiApi;
+using Highball.Input;
 using Highball.World;
 
 namespace Highball.App;
@@ -90,16 +91,16 @@ public sealed class FlyCamera(Camera camera)
         {
             var (forward, right) = (Camera.Forward, Camera.Right);
             var move = default(float3);
-            if (ImGui.IsKeyDown(ImGuiKey.W)) move += forward;
-            if (ImGui.IsKeyDown(ImGuiKey.S)) move -= forward;
-            if (ImGui.IsKeyDown(ImGuiKey.D)) move += right;
-            if (ImGui.IsKeyDown(ImGuiKey.A)) move -= right;
-            if (ImGui.IsKeyDown(ImGuiKey.E)) move.Y += 1f;
-            if (ImGui.IsKeyDown(ImGuiKey.Q)) move.Y -= 1f;
+            if (Bindings.Down("Camera.Forward")) move += forward;
+            if (Bindings.Down("Camera.Back")) move -= forward;
+            if (Bindings.Down("Camera.Right")) move += right;
+            if (Bindings.Down("Camera.Left")) move -= right;
+            if (Bindings.Down("Camera.Up")) move.Y += 1f;
+            if (Bindings.Down("Camera.Down")) move.Y -= 1f;
             var length = MathF.Sqrt(move.X * move.X + move.Y * move.Y + move.Z * move.Z);
             if (length > 0f)
             {
-                var speed = Speed * (ImGui.IsKeyDown(ImGuiKey.LeftShift) ? 4.0 : 1.0) / length;
+                var speed = Speed * (Bindings.Down("Camera.Faster") ? 4.0 : 1.0) / length;
                 wanted = new double3(move.X * speed, move.Y * speed, move.Z * speed);
             }
         }

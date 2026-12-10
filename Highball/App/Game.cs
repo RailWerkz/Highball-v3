@@ -31,6 +31,10 @@ public sealed class Game : IDisposable
     private VulkanBackend _vulkanBackend = null!;
     private ImGuiContextPtr _imgui;
     private bool _quit;
+
+    /// Panning (or looking round) with the right button held, from a press over the view (not over a window): the interface left out
+    /// of the pointer meanwhile, nothing on it hovered, sounded or clicked as the pointer passes over it.
+    private bool _panning;
     private double _transitionAt = -10.0;
 
     /// How long a screen takes to come in (the deck darkened over it, lifting).
@@ -134,6 +138,7 @@ public sealed class Game : IDisposable
             MinAllocationSize = ByteSize.FromMegabytes(1),
         };
         _vulkanBackend = new VulkanBackend(in backend);
+        PopOut.Init(_window);
         Style.LoadFonts();
         ApplyTheme();
         ApplyDisplay();
@@ -396,6 +401,7 @@ public sealed class Game : IDisposable
         while (!_quit && !_window.ShouldClose)
         {
             Streamline.BeginFrame();
+            PopOut.BeforeEvents();
             Glfw.PollEvents();
             _frameClock.Restart();
             MouseInput.BeginFrame();
@@ -413,6 +419,11 @@ public sealed class Game : IDisposable
             FrameStamp = System.Diagnostics.Stopwatch.GetTimestamp();
             _glfwBackend.NewFrame();
             _vulkanBackend.NewFrame();
+            PopOut.BeforeFrame();
+            if (_panning)
+                ImGui.GetIO().ConfigFlags |= ImGuiConfigFlags.NoMouse;
+            else
+                ImGui.GetIO().ConfigFlags &= ~ImGuiConfigFlags.NoMouse;
             ImGui.NewFrame();
             ImString.SharedStorage.Reset();
             Tween.BeginFrame(Time.RealDelta);
@@ -428,6 +439,7 @@ public sealed class Game : IDisposable
             top?.Update(Time.RealDelta);
 
             // The deck: one transparent window over the whole display that every screen draws on.
+            PopOut.KeepNextIn();
             ImGui.SetNextWindowPos(new float2(0f, 0f));
             ImGui.SetNextWindowSize(display);
             ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
@@ -438,6 +450,10 @@ public sealed class Game : IDisposable
             ImGui.Internal.BringWindowToDisplayBack(ImGui.Internal.GetCurrentWindow());
             var draw = ImGui.GetWindowDrawList();
             Keyboard.PointerBlocked = !ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
+            // (The view keeps the pointer while it's panned: the interface has none, so the deck isn't hovered either.)
+            _panning = ImGui.IsMouseDown(ImGuiMouseButton.Right) && (_panning || (ImGui.IsMouseClicked(ImGuiMouseButton.Right) && !Keyboard.PointerBlocked));
+            if (_panning)
+                Keyboard.PointerBlocked = false;
             Keyboard.KeysBlocked = ImGui.GetIO().WantTextInput;
 
             var first = _screens.Count - 1;
@@ -448,6 +464,8 @@ public sealed class Game : IDisposable
 
             ImGui.End();
             ImGui.PopStyleVar(2);
+            // (The sounds of ImGui's own controls, once every screen and window's drawn: the game's and the editor's alike.)
+            WidgetSounds.Update();
 
             var fade = 1f - Tween.Progress(_transitionAt, Transition);
             if (fade > 0.001f)
@@ -455,6 +473,7 @@ public sealed class Game : IDisposable
 
             using (MainSteps.Interface.Begin())
                 ImGui.Render();
+            ImGui.UpdatePlatformWindows();
             Keyboard.EndFrame();
 
             // (Frames generated between those drawn only where the world fills the screen, by whichever the setting picks (the GPU
@@ -496,6 +515,8 @@ public sealed class Game : IDisposable
                 cpu += _frameClock.Elapsed.TotalMilliseconds;
                 GpuTimers.Drain(TakeGpuTime);
                 Gpu.EndFrame();
+                // (The interface's windows outside the game's, drawn after it: what they show of the world has just been.)
+                ImGui.RenderPlatformWindowsDefault();
                 // (Shown once the BRUTAL screen's drawn in it, its way in done; the splash taken away a moment after, putting it in front.)
                 if (_shown && Tween.Now - _shownAt >= HandOver)
                     Splash.Close(Brutal.GlfwApi.Win32.Win32Extensions.GetWin32Window(_window));

@@ -62,7 +62,8 @@ public sealed class AirBrake(List<TrainCar> cars)
 
     /// The brake pipe between two cars, for each foot between their middles; a relay valve feeding it and exhausting it; a brake valve's
     /// (or the EOT's) emergency vent; each car's leak.
-    private const double PipeConductance = 6000.0, Feed = 10.0, Exhaust = 10.0, ValveVent = 6.0, Leak = 1.5e-4;
+    private const double PipeConductance = 6000.0, Feed = 10.0, Exhaust = 10.0, ValveVent = 6.0;
+    private static double Leak => Tuning.Now.PipeLeak;
 
     /// A control valve's ports: charging the auxiliary and emergency reservoirs; service (auxiliary to cylinder); release (cylinder to
     /// atmosphere); emergency (both reservoirs to cylinder); its quick service and emergency vents (brake pipe to atmosphere).

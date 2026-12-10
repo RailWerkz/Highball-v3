@@ -9,8 +9,8 @@ public enum Precipitation : byte { None, Rain, Snow, Sleet, FreezingRain }
 /// The weather at a moment, as the host has it (and sends its players, a few bytes in each snapshot): the air's temperature and dew
 /// point (°C), the wind (m/s, the way it blows from: degrees clockwise from north, its gustiness 0 to 1), what's falling and how hard
 /// (0 to 1), fog (0 to 1, and how high it reaches, metres), the sky (CloudPreset's id), and what it's left: snow lying (metres) and how
-/// wet the ground is (0 to 1); how long since rain or snow last fell (hours, for the rail drying) and how much of the railhead's film is
-/// light rain's grease (0 to 1, B4's worst case).
+/// wet the ground is (0 to 1); how long since rain or snow last fell (hours, for the rail drying), how much of the railhead's film is
+/// light rain's grease (0 to 1, B4's worst case), and how thick the ice on lakes and rivers is (metres).
 public readonly record struct WeatherState(
     float Temperature,
     float DewPoint,
@@ -25,8 +25,12 @@ public readonly record struct WeatherState(
     float SnowDepth,
     float Wetness,
     float SinceFalling,
-    float Grease)
+    float Grease,
+    float Ice)
 {
+    /// How thick ice has to be before the water's drawn frozen over (metres).
+    public const float IceShows = 0.02f;
+
     /// The relative humidity the dew point makes at the temperature (0 to 1; Magnus).
     public float Humidity => MathF.Exp(17.62f * DewPoint / (243.12f + DewPoint) - 17.62f * Temperature / (243.12f + Temperature));
 
@@ -49,9 +53,11 @@ public readonly record struct WeatherState(
 }
 
 /// The weather, run by the host on the simulation's clock (Step) and followed by its players (Take): Fixed, it's what Settings' Weather
-/// tab says (the snow lying and the ground's wetness still building and melting from it); Evolving, it starts from that and drifts,
-/// fronts coming through every few hours with their own wind, sky and rain or snow, the temperature following the season and the time
-/// of day. Wind's gusts are a field of noise across the route that moves with the wind (GustAt): the same at the same place and moment
+/// tab says, kept as it is (the snow lying as set, never building or melting; ice on the water whenever it's below freezing), only
+/// what can be at the temperature set (Fit: no snow lying or falling on a hot day); Evolving, it starts from the air and wind set,
+/// the snow and ice the season would have left, and drifts, fronts coming through every few hours with their own wind, sky and rain
+/// or snow, the temperature following the season and the time of day, snow building up as it falls and settling and melting, the
+/// ice thickening in the cold and thawing. Wind's gusts are a field of noise across the route that moves with the wind (GustAt): the same at the same place and moment
 /// for every car, tree and snowflake. Nothing's stored per place: snow and wetness are one figure for the route, the rest worked out
 /// where it's asked for.
 public sealed class Weather
@@ -78,15 +84,79 @@ public sealed class Weather
     /// How quickly the weather eases towards an evolving front's (per second): most of the way in an hour.
     private const double Easing = 1.0 / 1200.0;
 
-    /// The weather as Settings sets it, the ground's snow as lying there and dry if nothing's falling.
+    /// The weather as Settings sets it. Fixed: what's falling and the snow lying as set, as far as the temperature allows them (Fit,
+    /// MostSnowLying), ice whenever it's below freezing. Evolving: nothing falling yet (the first front brings what it brings), the
+    /// snow and ice the season would have left by now (SeasonSnow, SeasonIce). The ground dry if nothing's falling.
     public static WeatherState FromSettings(Settings s)
     {
-        var falling = Enum.TryParse<Precipitation>(s.Precipitation, out var p) ? p : Precipitation.None;
+        var evolving = s.WeatherMode == "Evolving";
+        var set = Enum.TryParse<Precipitation>(s.Precipitation, out var p) ? p : Precipitation.None;
+        var falling = evolving ? Precipitation.None : Fit(set, s.Temperature);
         var dew = DewPointOf(s.Temperature, s.Humidity);
+        var snow = evolving ? SeasonSnow(s.Temperature) : Math.Min(s.SnowCover, MostSnowLying(s.Temperature));
+        var ice = evolving ? SeasonIce(s.Temperature) : FixedIce(s.Temperature);
         return new WeatherState(s.Temperature, dew, s.WindSpeed, s.WindDirection, s.Gustiness, falling, falling == Precipitation.None ? 0f : s.PrecipitationRate,
-            s.Fog, FogHeightOf(s.Fog, s.Temperature, dew), SkyFor(s.Clouds, falling, s.PrecipitationRate, s.WindSpeed), s.SnowCover,
-            falling is Precipitation.Rain or Precipitation.Sleet or Precipitation.FreezingRain ? 0.6f : 0f, falling == Precipitation.None ? 12f : 0f, 0f);
+            s.Fog, FogHeightOf(s.Fog, s.Temperature, dew), SkyFor(s.Clouds, falling, s.PrecipitationRate, s.WindSpeed), snow,
+            falling is Precipitation.Rain or Precipitation.Sleet or Precipitation.FreezingRain ? 0.6f : 0f, falling == Precipitation.None ? 12f : 0f, 0f, ice);
     }
+
+    /// Whether something can fall at a temperature (°C): rain above freezing, snow up to a little over it, sleet either side of it,
+    /// freezing rain at or a little below it.
+    public static bool Fits(Precipitation falling, float temperature) => falling switch
+    {
+        Precipitation.Rain => temperature >= 1f,
+        Precipitation.Snow => temperature <= 2f,
+        Precipitation.Sleet => temperature is >= -3f and <= 4f,
+        Precipitation.FreezingRain => temperature is >= -10f and <= 0f,
+        _ => true,
+    };
+
+    /// What falls instead, where what's set can't at the temperature: snow too warm turns to sleet, then rain; rain too cold to freezing
+    /// rain, then snow; sleet to snow or rain; freezing rain to rain or snow.
+    public static Precipitation Fit(Precipitation falling, float temperature)
+    {
+        if (Fits(falling, temperature))
+            return falling;
+        return falling switch
+        {
+            Precipitation.Snow => temperature <= 4f ? Precipitation.Sleet : Precipitation.Rain,
+            Precipitation.Rain => temperature >= -3f ? Precipitation.FreezingRain : Precipitation.Snow,
+            Precipitation.Sleet => temperature < -3f ? Precipitation.Snow : Precipitation.Rain,
+            _ => temperature > 0f ? Precipitation.Rain : Precipitation.Snow,
+        };
+    }
+
+    /// The most snow that can lie at a temperature (metres): any depth up to a few degrees over freezing, none by a mild day (13 °C), less
+    /// and less between, as old snow lingers into a thaw.
+    public static float MostSnowLying(float temperature) => 1.5f * Math.Clamp((13f - temperature) / 10f, 0f, 1f);
+
+    /// Fixed weather's ice (metres): thick enough to show whenever it's below freezing, none above.
+    private static float FixedIce(float temperature) => temperature < 0f ? 0.3f : 0f;
+
+    /// The winter so far, as the date and the air set would have it: how cold it's been on the whole (°C, the season's average day
+    /// and the air set, between them, so a cold snap set in a mild month counts for something).
+    private static float WinterChill(float temperature)
+    {
+        var (day, _) = Calendar();
+        return (SeasonTemperature(day, 9f) + temperature) * 0.5f;
+    }
+
+    /// The snow an evolving weather starts with (metres): what the winter would have left by now, deeper the colder it's been (half a
+    /// metre at its coldest), none once it's mild, never more than can lie at the air set.
+    private static float SeasonSnow(float temperature) =>
+        Math.Min(0.5f * Math.Clamp((2f - WinterChill(temperature)) / 12f, 0f, 1f), MostSnowLying(temperature));
+
+    /// The ice an evolving weather starts with (metres): as thick as six weeks at the winter's chill would freeze it (Stefan's law,
+    /// IceGrowth), none if it's been above freezing or the air set is mild.
+    private static float SeasonIce(float temperature)
+    {
+        var chill = WinterChill(temperature);
+        return chill >= 0f || temperature > 5f ? 0f : IceGrowth * MathF.Sqrt(-chill * 42f);
+    }
+
+    /// Stefan's law for lake ice: so thick (metres) for each square root of degree-days of frost (°C days), and how much faster
+    /// ice thaws for each degree over freezing (metres a day), more in sunshine.
+    private const float IceGrowth = 0.027f, IceThaw = 0.005f;
 
     /// The dew point of air at a temperature (°C) and relative humidity (0 to 1; Magnus).
     public static float DewPointOf(float temperature, float humidity)
@@ -110,10 +180,10 @@ public sealed class Weather
         return set is "Nimbostratus" or "Storm" or "Layered" or "Cumulonimbus" ? set : "Nimbostratus";
     }
 
-    /// The day of the year and the hour on the route's clock (Settings' sky date and time).
+    /// The day of the year and the hour on the route's clock (the world's: World.SkyClock).
     public static (int Day, float Hour) Calendar()
     {
-        var s = Settings.Current;
+        var s = World.SkyClock.Now;
         var month = Math.Clamp(s.SkyMonth, 1, 12);
         return (new DateTime(2001, month, Math.Clamp(s.SkyDay, 1, DateTime.DaysInMonth(2001, month))).DayOfYear, s.SkyHour);
     }
@@ -134,19 +204,25 @@ public sealed class Weather
         var taken = (s.WeatherMode, s.Temperature, s.Humidity, s.WindSpeed, s.WindDirection, s.Gustiness, s.Precipitation, s.PrecipitationRate, s.Fog, s.SnowCover, s.Clouds);
         if (taken != _taken)
         {
-            // (Set again in Settings: from what's set, the snow lying as set there (unchanged unless that's what changed).)
-            var snow = _taken.Snow == s.SnowCover && _taken.Mode is not null ? State.SnowDepth : s.SnowCover;
-            var wet = _taken.Mode is not null ? State.Wetness : FromSettings(s).Wetness;
-            State = FromSettings(s) with { SnowDepth = snow, Wetness = wet };
+            // (Set again in Settings: from what's set. Evolving on, its snow and ice kept as they've built; the ground's wetness kept.)
+            var fresh = FromSettings(s);
+            var going = _taken.Mode == "Evolving" && s.WeatherMode == "Evolving";
+            State = fresh with
+            {
+                SnowDepth = going ? State.SnowDepth : fresh.SnowDepth,
+                Ice = going ? State.Ice : fresh.Ice,
+                Wetness = _taken.Mode is not null ? State.Wetness : fresh.Wetness,
+            };
             _taken = taken;
             _front = State;
             _nextFront = 0.0;
         }
 
         var state = State;
-        if (s.WeatherMode == "Evolving")
+        var evolving = s.WeatherMode == "Evolving";
+        if (evolving)
             state = Evolve(state, dt);
-        State = Ground(state, dt);
+        State = Ground(state, dt, evolving);
     }
 
     /// A joined player's copy: the host's weather, as its snapshot has it.
@@ -212,25 +288,54 @@ public sealed class Weather
             Fog = 0f, Clouds = SkyFor("Nimbostratus", falling, rate, wind) };
     }
 
-    /// What's on the ground run on: snow lying built by snowfall (up to 5 cm an hour of fresh snow at the hardest) and melted by warm air
-    /// and rain (about 4 mm an hour for each degree over freezing, more in the sun); the ground wetted by rain and melt, and dried by warm
-    /// air, wind and dry air; the hours since anything fell; and light rain's grease on the rail building as it starts and washed off by
-    /// rain that keeps on hard.
-    private static WeatherState Ground(WeatherState w, double dt)
+    /// What's on the ground run on. Evolving: snow lying built by snowfall (its water up to 4 mm an hour at the hardest, made fluffier
+    /// snow the colder it is: 6 times as deep near freezing, up to 20 times in hard frost), settling under its own weight (faster the
+    /// warmer), and melted by warm air (about half a millimetre of depth an hour for each degree over freezing), the sun and rain; the
+    /// ice on the water thickening in frost by Stefan's law (slower under snow) and thawing above freezing. Fixed: both kept as they are.
+    /// Either way, the ground wetted by rain and melt, and dried by warm air, wind and dry air; the hours since anything fell; and light
+    /// rain's grease on the rail building as it starts and washed off by rain that keeps on hard.
+    private static WeatherState Ground(WeatherState w, double dt, bool evolving)
     {
         var hours = (float)(dt / 3600.0);
         var snow = w.SnowDepth;
-        if (w.Falling == Precipitation.Snow)
-            snow += 0.05f * w.Rate * hours;
-        else if (w.Falling == Precipitation.Sleet)
-            snow += 0.015f * w.Rate * hours;
-        var melt = Math.Max(w.Temperature, 0f) * 0.004f + (w.Raining && w.Temperature > 0f ? 0.01f * w.Rate : 0f);
-        snow = Math.Max(snow - melt * hours, 0f);
+        var ice = w.Ice;
+        var melt = 0f;
+        if (evolving)
+        {
+            var t = w.Temperature;
+            var water = 0.004f * w.Rate * hours;
+            var fluff = t >= 0f ? 6f : Math.Min(6f + -t * 1.4f, 20f);
+            if (w.Falling == Precipitation.Snow)
+                snow += water * fluff;
+            else if (w.Falling == Precipitation.Sleet)
+                snow += water * 3f;
+            snow -= snow * Math.Min(0.002f + 0.0004f * Math.Max(t + 10f, 0f), 0.01f) * hours;
+
+            // (The sun's warmth on it in the middle of a clear day, once it's near thawing.)
+            var (_, hour) = Calendar();
+            var clear = w.Clouds is "Clear" or "FairWeather" or "Cirrus" ? 1f : 0.3f;
+            var sun = Math.Max(MathF.Cos((hour - 13f) * MathF.Tau / 24f) * 1.6f - 0.6f, 0f) * clear * (t > -3f ? 1f : 0f);
+            melt = Math.Max(t, 0f) * 0.0006f + sun * 0.0012f + (w.Raining && t > 0f ? 0.003f * w.Rate : 0f);
+            snow = Math.Max(snow - melt * hours, 0f);
+
+            // (Ice: Stefan's law, h² growing with the frost's degree-days, half as fast under a blanket of snow; thawing from above.)
+            var days = hours / 24f;
+            if (t < 0f)
+            {
+                var grow = IceGrowth * IceGrowth * -t * days / (2f * Math.Max(ice, 0.005f));
+                ice += grow * (snow > 0.1f ? 0.5f : 1f);
+            }
+            else
+                ice -= (IceThaw * t + sun * 0.01f) * days;
+            ice = Math.Clamp(ice, 0f, 1f);
+        }
+        else
+            ice = FixedIce(w.Temperature);
 
         var wet = w.Wetness;
         if (w.Raining)
             wet += (0.4f + 1.6f * w.Rate) * hours;
-        wet += melt * 20f * hours * (w.SnowDepth > 0f ? 1f : 0f);
+        wet += melt * 60f * hours * (w.SnowDepth > 0f ? 1f : 0f);
         if (!w.Raining)
             wet -= (0.08f + Math.Max(w.Temperature, 0f) * 0.012f + w.WindSpeed * 0.01f) * (1f - w.Humidity * 0.8f) * hours;
         wet = Math.Clamp(wet, 0f, 1f);
@@ -243,7 +348,7 @@ public sealed class Weather
         else
             grease -= 0.3f * hours;
         grease = Math.Clamp(grease, 0f, 1f);
-        return w with { SnowDepth = snow, Wetness = wet, SinceFalling = since, Grease = grease };
+        return w with { SnowDepth = snow, Wetness = wet, SinceFalling = since, Grease = grease, Ice = ice };
     }
 
     /// How hard the wind blows at a place (route metres) right now: its velocity (m/s, east and south), the steady wind and its gusts. The

@@ -1,5 +1,6 @@
 ﻿using Highball.Sim;
 using Highball.World;
+using RailWerkz.Core.Settings;
 
 namespace Highball.Net;
 
@@ -31,7 +32,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 30;
+    public const int Version = 33;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -49,7 +50,7 @@ public static class Protocol
     /// How many players a host takes, itself apart.
     public const int Players = 16;
 
-    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch }
+    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block }
 
     public static void Write(MessageWriter w, Command command)
     {
@@ -90,6 +91,7 @@ public static class Protocol
                 break;
             case ThrowCommand t:
                 w.U8((byte)CommandKind.Throw).I32(t.Junction);
+                WriteNear(w, t.Near);
                 break;
             case ControlCommand k:
                 w.U8((byte)CommandKind.Control).I32(k.Train).Bool(k.Take);
@@ -111,6 +113,15 @@ public static class Protocol
                 break;
             case SignalCommand s:
                 w.U8((byte)CommandKind.Signal).I32(s.Signal).U8((byte)s.Control);
+                WriteNear(w, s.Near);
+                break;
+            case RouteCommand o:
+                w.U8((byte)CommandKind.Route).I32(o.Signal).I32(o.ToSignal).I32(o.ToSegment).U8((byte)o.Control);
+                WriteNear(w, o.Near);
+                break;
+            case BlockCommand b:
+                w.U8((byte)CommandKind.Block).I32(b.Segment).I32(b.Junction).Bool(b.On);
+                WriteNear(w, b.Near);
                 break;
             case KnuckleCommand n:
                 w.U8((byte)CommandKind.Knuckle).I32(n.Train).I32(n.Coupling);
@@ -120,6 +131,16 @@ public static class Protocol
                 break;
         }
     }
+
+    /// A command's tile to read in first (none: false alone).
+    private static void WriteNear(MessageWriter w, Tile? near)
+    {
+        w.Bool(near is not null);
+        if (near is { } tile)
+            w.I32(tile.I).I32(tile.J);
+    }
+
+    private static Tile? ReadNear(ref MessageReader r) => r.Bool() ? new Tile(r.I32(), r.I32()) : null;
 
     public static Command? ReadCommand(ref MessageReader r) => (CommandKind)r.U8() switch
     {
@@ -134,14 +155,16 @@ public static class Protocol
         CommandKind.Switch => new SwitchCommand(r.I32(), r.I32(), (LocoSwitch)r.U8(), r.U8()),
         CommandKind.Dp => new DpCommand(r.I32(), (DpAction)r.U8(), r.I32(), r.I32()),
         CommandKind.Place => ReadPlace(ref r),
-        CommandKind.Throw => new ThrowCommand(r.I32()),
+        CommandKind.Throw => new ThrowCommand(r.I32(), ReadNear(ref r)),
         CommandKind.Control => new ControlCommand(r.I32(), r.Bool()),
         CommandKind.Permit => new PermitCommand(r.Bool()),
         CommandKind.Remove => new RemoveCommand(r.I32()),
         CommandKind.Cock => new CockCommand(r.I32(), r.I32(), r.Bool(), (AngleCock)r.U8()),
         CommandKind.Hose => new HoseCommand(r.I32(), r.I32(), r.Bool()),
         CommandKind.Uncouple => new UncoupleCommand(r.I32(), r.I32()),
-        CommandKind.Signal => new SignalCommand(r.I32(), (SignalControl)r.U8()),
+        CommandKind.Signal => new SignalCommand(r.I32(), (SignalControl)r.U8(), ReadNear(ref r)),
+        CommandKind.Route => new RouteCommand(r.I32(), r.I32(), r.I32(), (SignalControl)r.U8(), ReadNear(ref r)),
+        CommandKind.Block => new BlockCommand(r.I32(), r.I32(), r.Bool(), ReadNear(ref r)),
         CommandKind.Knuckle => new KnuckleCommand(r.I32(), r.I32()),
         CommandKind.Wreck => new WreckCommand(r.I32(), r.I32(), (WreckAction)Math.Min(r.U8(), (byte)WreckAction.Repair), r.I32(), r.Bool(), r.F64()),
         _ => null,
@@ -343,12 +366,25 @@ public static class Protocol
         w.I32(signals.Traffic.Count);
         foreach (var signal in signals.Traffic)
             w.I32(signal);
+        w.I32(signals.BlockedSegments.Count);
+        foreach (var segment in signals.BlockedSegments)
+            w.I32(segment);
+        w.I32(signals.BlockedSwitches.Count);
+        foreach (var junction in signals.BlockedSwitches)
+            w.I32(junction);
 
         // (The weather, the host's: Weather.)
         var weather = simulation.Weather.State;
         w.F32(weather.Temperature).F32(weather.DewPoint).F32(weather.WindSpeed).F32(weather.WindFrom).U8(Share(weather.Gustiness)).U8((byte)weather.Falling)
             .U8(Share(weather.Rate)).U8(Share(weather.Fog)).F32(weather.FogHeight).U8(CloudIndex(weather.Clouds))
-            .F32(weather.SnowDepth).U8(Share(weather.Wetness)).F32(weather.SinceFalling).U8(Share(weather.Grease)).F64(simulation.Weather.Clock);
+            .F32(weather.SnowDepth).U8(Share(weather.Wetness)).F32(weather.SinceFalling).U8(Share(weather.Grease)).F32(weather.Ice).F64(simulation.Weather.Clock);
+
+        // (The world's date and time of day, the host's: SkyClock; and the physics it runs with, and its Wrecks setting: Tuning.)
+        var sky = SkyClock.Now;
+        w.Str(sky.SkyRegion).I32(sky.SkyYear).U8((byte)sky.SkyMonth).U8((byte)sky.SkyDay).F32(sky.SkyHour);
+        var tuning = Tuning.Now;
+        w.F64(tuning.BreakSpeed).F64(tuning.CrashSpeed).F64(tuning.FreeSlack).F64(tuning.BrakeAdhesion).F64(tuning.SandGrip).F64(tuning.FadeFrom)
+            .F64(tuning.PipeLeak).F64(tuning.NadalLimit).F64(tuning.OffEndSpeed).F64(tuning.WreckSpeed).F64(tuning.FaultHours).U8((byte)Tuning.Wrecks);
 
         // (The wrecked cars, the host's: Wrecks.)
         var wrecks = simulation.Wrecks.Shown;
@@ -608,14 +644,38 @@ public static class Protocol
         var holding = Math.Clamp(r.I32(), 0, 100000);
         for (var k = 0; k < holding; k++)
             traffic.Add(r.I32());
+        var blockedSegments = new List<int>();
+        var blockedCount = Math.Clamp(r.I32(), 0, 1000000);
+        for (var k = 0; k < blockedCount; k++)
+            blockedSegments.Add(r.I32());
+        var blockedSwitches = new List<int>();
+        blockedCount = Math.Clamp(r.I32(), 0, 1000000);
+        for (var k = 0; k < blockedCount; k++)
+            blockedSwitches.Add(r.I32());
         if (newest)
-            simulation.Signals.Take(signalControls, traffic);
+            simulation.Signals.Take(signalControls, traffic, blockedSegments, blockedSwitches);
 
         var weather = new WeatherState(r.F32(), r.F32(), r.F32(), r.F32(), (float)Share(r.U8()), (Precipitation)Math.Min(r.U8(), (byte)Precipitation.FreezingRain), (float)Share(r.U8()),
-            (float)Share(r.U8()), r.F32(), CloudPreset.All[Math.Min((int)r.U8(), CloudPreset.All.Length - 1)].Id, r.F32(), (float)Share(r.U8()), r.F32(), (float)Share(r.U8()));
+            (float)Share(r.U8()), r.F32(), CloudPreset.All[Math.Min((int)r.U8(), CloudPreset.All.Length - 1)].Id, r.F32(), (float)Share(r.U8()), r.F32(), (float)Share(r.U8()), r.F32());
         var weatherClock = r.F64();
         if (newest)
             simulation.Weather.Take(weather, weatherClock);
+
+        var region = r.Str();
+        var (year, month, day, hour) = (r.I32(), (int)r.U8(), (int)r.U8(), r.F32());
+        var tuned = new PhysicsTuning
+        {
+            BreakSpeed = r.F64(), CrashSpeed = r.F64(), FreeSlack = r.F64(), BrakeAdhesion = r.F64(), SandGrip = r.F64(), FadeFrom = r.F64(),
+            PipeLeak = r.F64(), NadalLimit = r.F64(), OffEndSpeed = r.F64(), WreckSpeed = r.F64(), FaultHours = r.F64(),
+        };
+        var wrecksSetting = (int)r.U8();
+        if (newest)
+        {
+            month = Math.Clamp(month, 1, 12);
+            year = Math.Clamp(year, 1900, 2100);
+            SkyClock.Take(new SkyMoment(year, month, Math.Clamp(day, 1, DateTime.DaysInMonth(year, month)), Math.Clamp(hour, 0f, 24f), region));
+            Tuning.Take(tuned, Math.Clamp(wrecksSetting, 0, 1));
+        }
 
         if (!ReferenceEquals(_wreckedFor, simulation))
         {

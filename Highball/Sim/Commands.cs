@@ -1,3 +1,5 @@
+using Highball.World;
+
 namespace Highball.Sim;
 
 /// A car as it's asked for: its vehicle's id, its livery, whether it's turned round, how full it is (0 to 1), and what's written on
@@ -68,7 +70,7 @@ public sealed record DpCommand(int Train, DpAction Action, int Remote, int Value
 
 public sealed record PlaceCommand(IReadOnlyList<CarSpec> Cars, int Segment, bool Forward, double Along, string Symbol = "") : Command;
 
-public sealed record ThrowCommand(int Junction) : Command;
+public sealed record ThrowCommand(int Junction, Tile? Near = null) : Command;
 
 /// Control of a train taken (Take: one nobody's driving, that the player may work, letting go of any they drive) or let go of.
 public sealed record ControlCommand(int Train, bool Take) : Command;
@@ -92,8 +94,18 @@ public sealed record UncoupleCommand(int Train, int Coupling) : Command;
 /// A coupling's broken knuckle replaced (a new one fitted, as a crew carries): the train stood still.
 public sealed record KnuckleCommand(int Train, int Coupling) : Command;
 
-/// A control point's signal set by the dispatcher (anyone): to fleet, to clear once, held at stop, or called on (Interlocking.Set).
-public sealed record SignalCommand(int Signal, SignalControl Control) : Command;
+/// A control point's signal set by the dispatcher (anyone): to fleet, to clear once, held at stop, or called on (Interlocking.Set). Near:
+/// as RouteCommand's.
+public sealed record SignalCommand(int Signal, SignalControl Control, Tile? Near = null) : Command;
+
+/// A route asked for, as a dispatcher's entrance–exit (Interlocking.Route): from a control point's signal to a place, the signal at its
+/// far end (ToSignal) or a track (ToSegment: a siding's, a dead end's), its switches lined and the signal cleared (to fleet, or once).
+/// Near: the tile the signal's in, read in first where it isn't (the board's, asking for a control point out of sight).
+public sealed record RouteCommand(int Signal, int ToSignal, int ToSegment, SignalControl Control, Tile? Near = null) : Command;
+
+/// A circuit (any of its segments: Segment) or a switch (Junction) blocked so nothing's routed over it (work, a broken rail), or let be
+/// again (Interlocking.Block). Near: as RouteCommand's.
+public sealed record BlockCommand(int Segment, int Junction, bool On, Tile? Near = null) : Command;
 
 /// What's done with a wreck: one of its cars put back on the track, the whole of it cleared away, or the track it tore up mended.
 public enum WreckAction : byte

@@ -175,17 +175,15 @@ public static class Trackbed
         foreach (var piece in pieces)
         {
             var part = piece.Part;
-            var (minX, minZ, maxX, maxZ) = Bounds(part);
-            var (sx0, sx1) = (Math.Max((int)Math.Ceiling(minX - Reach - x0), 0), Math.Min((int)Math.Floor(maxX + Reach - x0), Last));
-            var (sz0, sz1) = (Math.Max((int)Math.Ceiling(minZ - Reach - z0), 0), Math.Min((int)Math.Floor(maxZ + Reach - z0), Last));
-            for (var sz = sz0; sz <= sz1; sz++)
-                for (var sx = sx0; sx <= sx1; sx++)
+            var (sz0, rows) = Rows(part, Reach, x0, z0, Last);
+            for (var sz = sz0; sz < sz0 + rows.Length; sz++)
+                for (var sx = rows[sz - sz0].X0; sx <= rows[sz - sz0].X1; sx++)
                 {
                     var p = (x0 + sx, z0 + sz);
                     var t = part.NearestShare(p);
                     var (px, pz) = part.At(t);
                     var d = Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz));
-                    if (d > Reach || piece.Bridged is { } bridged && bridged.Any(b => t > b.From && t < b.To))
+                    if (d > Reach || IsBridged(piece.Bridged, t))
                         continue;
                     ref var s = ref grid.At(sx, sz, null);
                     if (s.On == 0 || d < s.Distance)
@@ -196,12 +194,9 @@ public static class Trackbed
         foreach (var road in roads)
         {
             var part = road.Part;
-            var (minX, minZ, maxX, maxZ) = Bounds(part);
-            var reach = road.HalfWidth - Formation + Reach;
-            var (sx0, sx1) = (Math.Max((int)Math.Ceiling(minX - reach - x0), 0), Math.Min((int)Math.Floor(maxX + reach - x0), Last));
-            var (sz0, sz1) = (Math.Max((int)Math.Ceiling(minZ - reach - z0), 0), Math.Min((int)Math.Floor(maxZ + reach - z0), Last));
-            for (var sz = sz0; sz <= sz1; sz++)
-                for (var sx = sx0; sx <= sx1; sx++)
+            var (sz0, rows) = Rows(part, road.HalfWidth - Formation + Reach, x0, z0, Last);
+            for (var sz = sz0; sz < sz0 + rows.Length; sz++)
+                for (var sx = rows[sz - sz0].X0; sx <= rows[sz - sz0].X1; sx++)
                 {
                     var p = (x0 + sx, z0 + sz);
                     var t = part.NearestShare(p);
@@ -249,6 +244,89 @@ public static class Trackbed
         return grid;
     }
 
+    /// Whether a share of the way along a piece is over one of its bridges.
+    private static bool IsBridged((double From, double To)[]? bridged, double t)
+    {
+        foreach (var (from, to) in bridged ?? [])
+            if (t > from && t < to)
+                return true;
+        return false;
+    }
+
+    /// The samples of a tile (its north-west corner at x0, z0) that can be within reach of a part: the first row, and each row's first
+    /// and last (first past last: none). The part taken in stretches of 10 m or so, so one running across the tile's corner to corner
+    /// takes a band along it, not all the ground its ends span.
+    private static (int Z0, (int X0, int X1)[] Rows) Rows(TrackPart part, double reach, double x0, double z0, int last)
+    {
+        var (minX, minZ, maxX, maxZ) = Bounds(part);
+        var (sz0, sz1) = (Math.Max((int)Math.Ceiling(minZ - reach - z0), 0), Math.Min((int)Math.Floor(maxZ + reach - z0), last));
+        if (sz1 < sz0 || maxX + reach < x0 || minX - reach > x0 + last)
+            return (0, []);
+        var rows = new (int X0, int X1)[sz1 - sz0 + 1];
+        Array.Fill(rows, (int.MaxValue, int.MinValue));
+        var steps = Steps(part);
+        var margin = reach + Bulge(part, steps);
+        var a = part.At(0.0);
+        for (var k = 1; k <= steps; k++)
+        {
+            var b = part.At(k / (double)steps);
+            var (from, to) = (Math.Max((int)Math.Ceiling(Math.Min(a.X, b.X) - margin - x0), 0), Math.Min((int)Math.Floor(Math.Max(a.X, b.X) + margin - x0), last));
+            var (top, bottom) = (Math.Max((int)Math.Ceiling(Math.Min(a.Z, b.Z) - margin - z0), sz0), Math.Min((int)Math.Floor(Math.Max(a.Z, b.Z) + margin - z0), sz1));
+            for (var z = top; z <= bottom; z++)
+                rows[z - sz0] = (Math.Min(rows[z - sz0].X0, from), Math.Max(rows[z - sz0].X1, to));
+            a = b;
+        }
+
+        return (sz0, rows);
+    }
+
+    /// What a tile's trackbed is worked out from (Build), as one number.
+    public static int StampOf(List<Piece> pieces, List<Road> roads, List<Area> areas)
+    {
+        var stamp = new HashCode();
+        void Profile(SegmentProfile profile)
+        {
+            stamp.Add((profile.S0, profile.S1, profile.From0, profile.To0));
+            foreach (var h in profile.Heights)
+                stamp.Add(h);
+        }
+
+        foreach (var piece in pieces)
+        {
+            stamp.Add(piece.Part);
+            Profile(piece.Profile);
+            foreach (var bridged in piece.Bridged ?? [])
+                stamp.Add(bridged);
+            foreach (var level in piece.Levels ?? [])
+                stamp.Add(level);
+            foreach (var f in piece.Follows ?? [])
+            {
+                stamp.Add((f.Points, f.Way, f.Start, f.Length, f.Turned, f.Until, f.Own));
+                foreach (var (profile, length) in f.Straight)
+                {
+                    Profile(profile);
+                    stamp.Add(length);
+                }
+            }
+        }
+
+        foreach (var road in roads)
+        {
+            stamp.Add((road.Part, road.HalfWidth));
+            foreach (var h in road.Heights)
+                stamp.Add(h);
+        }
+
+        foreach (var area in areas)
+        {
+            stamp.Add(area.Shoulder);
+            foreach (var corner in area.Ring)
+                stamp.Add(corner);
+        }
+
+        return stamp.ToHashCode();
+    }
+
     /// Whether a piece of track comes within Reach of a route tile.
     public static bool Near(TrackPart part, Tile tile)
     {
@@ -257,10 +335,18 @@ public static class Trackbed
         return maxX + Reach >= x0 && minX - Reach <= x0 + Tiles.Size && maxZ + Reach >= z0 && minZ - Reach <= z0 + Tiles.Size;
     }
 
+    /// How many stretches of 10 m or so a part's taken in.
+    private static int Steps(TrackPart part) => Math.Max(1, (int)Math.Ceiling(part.Length / 10.0));
+
+    /// How far a part bulges past its points, taken in so many stretches: a curve by no more than its sagitta between them; a spiral by
+    /// no more than its tightest end's.
+    private static double Bulge(TrackPart part, int steps) => part.Curve ? part.Radius * (1.0 - Math.Cos(Math.Abs(part.Sweep) / steps * 0.5))
+        : part.Spiral ? Math.Max(Math.Abs(part.K0), Math.Abs(part.K1)) * Math.Pow(part.Length / steps, 2.0) / 8.0 : 0.0;
+
     /// A part's bounds (its points every 10 m or so, and its ends).
     private static (double MinX, double MinZ, double MaxX, double MaxZ) Bounds(TrackPart part)
     {
-        var steps = Math.Max(1, (int)Math.Ceiling(part.Length / 10.0));
+        var steps = Steps(part);
         var (minX, minZ, maxX, maxZ) = (double.MaxValue, double.MaxValue, double.MinValue, double.MinValue);
         for (var k = 0; k <= steps; k++)
         {
@@ -268,9 +354,7 @@ public static class Trackbed
             (minX, minZ, maxX, maxZ) = (Math.Min(minX, x), Math.Min(minZ, z), Math.Max(maxX, x), Math.Max(maxZ, z));
         }
 
-        // (A curve bulges past its points by no more than its sagitta between them; a spiral by no more than its tightest end's.)
-        var bulge = part.Curve ? part.Radius * (1.0 - Math.Cos(Math.Abs(part.Sweep) / steps * 0.5))
-            : part.Spiral ? Math.Max(Math.Abs(part.K0), Math.Abs(part.K1)) * Math.Pow(part.Length / steps, 2.0) / 8.0 : 0.0;
+        var bulge = Bulge(part, steps);
         return (minX - bulge, minZ - bulge, maxX + bulge, maxZ + bulge);
     }
 }

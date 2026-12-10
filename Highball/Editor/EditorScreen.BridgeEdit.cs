@@ -113,6 +113,7 @@ public sealed partial class EditorScreen
                 DeletePier(picked, pier.Part.Pier);
             else
                 ResetBridge(picked);
+            Sfx.Back();
             return true;
         }
 

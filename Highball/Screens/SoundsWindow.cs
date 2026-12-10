@@ -6,7 +6,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F7 in a game (hosting or joined too: what's set is this machine's own): the locomotives' sounds tuned by ear (SoundTuning), heard at once and saved as each change is let go of.
+/// Developer > Sound tuning in a game (hosting or joined too: what's set is this machine's own): the locomotives' sounds tuned by ear (SoundTuning), heard at once and saved as each change is let go of.
 /// Engines: each engine sound set's levels (its engine, how much louder at full load, its start, its blowers, its fans, its compressor,
 /// its traction motors, its horn, its bell). World: the world's sounds as a whole, how much distance dulls them, the Doppler shift, the blowers' spin up and
 /// down, a GE's blower floor and how far it differs unit to unit, and how far each unit's pitch is off others of its kind.
@@ -19,11 +19,15 @@ public sealed class SoundsWindow
     private static string[]? _sets;
     private static string[] Sets => _sets ??= [.. VehicleLibrary.All.Select(v => v.Sounds.Engine).Where(s => s.Length > 0).Distinct().Order(StringComparer.OrdinalIgnoreCase)];
 
-    public void Update()
+    /// Shown or put away (from the menu bar's Developer menu).
+    public bool Shown
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F7, false))
+        get => _shown;
+        set
         {
-            _shown = !_shown;
+            if (value == _shown)
+                return;
+            _shown = value;
             Sfx.Toggle();
         }
     }

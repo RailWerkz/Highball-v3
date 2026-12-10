@@ -1,4 +1,5 @@
 ﻿using Brutal.ImGuiApi;
+using Highball.Input;
 using Highball.World;
 using static Highball.World.TrackNetwork;
 using Part = Highball.World.TrackPart;
@@ -43,8 +44,8 @@ public sealed partial class EditorScreen
     private void NudgeInput(TrackNode node, TerrainSource source, bool shift)
     {
         var step = shift ? NudgeShift : Nudge;
-        double? height = ImGui.IsKeyPressed(ImGuiKey.PageUp, true) ? node.Y + step : ImGui.IsKeyPressed(ImGuiKey.PageDown, true) ? node.Y - step : null;
-        var release = height is null && node.Held && ImGui.IsKeyPressed(ImGuiKey.Home, false);
+        double? height = Bindings.Pressed("Node.Raise") ? node.Y + step : Bindings.Pressed("Node.Lower") ? node.Y - step : null;
+        var release = height is null && node.Held && Bindings.Pressed("Node.Release");
         if (height is null && !release)
             return;
         if (release)
@@ -107,6 +108,7 @@ public sealed partial class EditorScreen
                 DeleteSelectedJunction(source);
             else
                 DeleteSelectedTrack();
+            Sfx.Back();
         }
 
         if (!io.WantTextInput && _selected is { } nudged)

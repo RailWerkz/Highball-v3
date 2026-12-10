@@ -27,7 +27,7 @@ public static class LocalTime
     {
         get
         {
-            var id = Settings.Current.SkyRegion;
+            var id = SkyClock.Now.SkyRegion;
             if (id == _region.Id)
                 return _region.Zone;
             TimeZoneInfo zone;

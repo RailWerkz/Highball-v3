@@ -23,8 +23,10 @@ public sealed class LocoScene
 
     /// before: done once the main menu's up, before the game's gone into (settings changed for the test, say). farEnd: the engine put
     /// at the other end of the route instead, on track in the tile with track furthest from where it opens (the camera flown there and
-    /// the ground let load round it first).
-    public IEnumerable<Step> Enter(Run run, Action? before = null, bool farEnd = false, string? loco = null)
+    /// the ground let load round it first). place: where on the track to put it instead (the railway, where the route opened: a place
+    /// on the track, route metres, or none).
+    public IEnumerable<Step> Enter(Run run, Action? before = null, bool farEnd = false, string? loco = null,
+        Func<Railway, (double X, double Z), (double X, double Y, double Z)?>? place = null)
     {
         yield return Step.Until(() => Game.Instance?.Top is MainMenuScreen, 60, "the main menu");
         run.Pass("Main menu up");
@@ -77,7 +79,7 @@ public sealed class LocoScene
             run.Shot("1b-far-end");
         }
 
-        var middle = railway.Network.SegmentsNear(opened, Search)
+        var middle = place is not null ? place(railway, opened) : railway.Network.SegmentsNear(opened, Search)
             .Where(s => s.Part.Length > def.Length + 10.0)
             .Select(s => railway.Place(new Leg(s, true), s.Part.Length * 0.5).At)
             .OrderBy(p => (p.X - opened.X) * (p.X - opened.X) + (p.Z - opened.Z) * (p.Z - opened.Z))
@@ -102,8 +104,8 @@ public sealed class LocoScene
         run.Shot("2-placing");
         var before_ = simulation.Trains.Count;
         Input.Click();
-        yield return Step.Until(() => simulation.Trains.Count > before_ || consist.Refused is not null, 10, "the engine to be placed");
-        if (!run.Check(simulation.Trains.Count > before_, $"Locomotive placed{(consist.Refused is { } why ? $" (refused: {why})" : "")}"))
+        yield return Step.Until(() => simulation.Trains.Count > before_, 10, "the engine to be placed");
+        if (!run.Check(simulation.Trains.Count > before_, "Locomotive placed"))
             yield break;
         Train = simulation.Trains[^1];
         yield return Step.For(1.5);

@@ -23,6 +23,9 @@ public readonly record struct SignalShow(string Lamps, string Orbit)
         SignalType.ColorPositionLight => "R46",
         _ => "R",
     })), "");
+
+    /// Every head dark (an approach lit signal with no train coming).
+    public static SignalShow Dark(SignalType[] heads) => new(string.Join(' ', heads.Select(_ => "-")), "");
 }
 
 /// Where a signal bridge stands, as it's drawn: the middle of it (y the track's height there), the way the tracks under it run (degrees
@@ -63,7 +66,7 @@ public sealed class SignalMeshes : IDisposable
     private const float LensReach = 12f, LensPower = 4f, LensInner = 30f, LensEdge = 70f;
     private static readonly Dictionary<string, float3> LensLight = new()
     {
-        ["red"] = new(1f, 0.07f, 0.03f), ["yellow"] = new(1f, 0.62f, 0.05f), ["green"] = new(0.1f, 1f, 0.45f), ["lunar"] = new(0.75f, 0.85f, 1f),
+        ["red"] = new(1f, 0.01f, 0f), ["yellow"] = new(1f, 0.6f, 0f), ["green"] = new(0f, 1f, 0.35f), ["lunar"] = new(0.75f, 0.85f, 1f),
         ["white"] = new(1f, 0.9f, 0.75f),
     };
 
@@ -84,7 +87,8 @@ public sealed class SignalMeshes : IDisposable
     public static bool FlashLit => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency * FlashesAMinute / 60.0 % 1.0 < 0.5;
 
     /// The lamps each head of a signal can light (top first): a colour light's or searchlight's lens letters (G Y R, and L where its model
-    /// has a lunar lens: a head of a mast of two or three alike), or PL (a position light's target, any of its lamps) or CPL (a colour
+    /// has a lunar lens: a head of a colour light mast of two or three alike, or a searchlight mast of three; not a mast of two
+    /// searchlights, sl_2h), or PL (a position light's target, any of its lamps) or CPL (a colour
     /// position light's). As it's drawn (ModelOf, Stack): what a rule set's display may ask of it.
     public static string[] LensesOf(SignalType[] heads)
     {
@@ -98,16 +102,18 @@ public sealed class SignalMeshes : IDisposable
                 SignalType.PositionLight => "PL",
                 SignalType.ColorPositionLight => "CPL",
                 SignalType.ColorLightTwo => "GR",
+                SignalType.ColorLightFour => "GYRL",
                 _ => "GYR",
             })];
         var count = Math.Min(heads.Length, 3);
-        return [.. Enumerable.Repeat(count == 1 ? "GYR" : "GYRL", count)];
+        var lunar = count == 3 || (count == 2 && heads[0] != SignalType.Searchlight);
+        return [.. Enumerable.Repeat(lunar ? "GYRL" : "GYR", count)];
     }
 
     /// Whether a mast's heads are stacked a head at a time (not one of the kits' models): of more than one kind, or a two-light colour
     /// light, or a position light's.
     private static bool Stacked(SignalType[] heads) =>
-        !TrackSignal.IsDwarf(heads[0]) && (heads.Any(h => h != heads[0]) || heads.Any(h => h is SignalType.ColorLightTwo or SignalType.PositionLight or SignalType.ColorPositionLight));
+        !TrackSignal.IsDwarf(heads[0]) && (heads.Any(h => h != heads[0]) || heads.Any(h => h is SignalType.ColorLightTwo or SignalType.ColorLightFour or SignalType.PositionLight or SignalType.ColorPositionLight));
 
     /// A model's part: the texture it's drawn with (a file in Textures; empty for none), which lens it is if it's one (shown lit only
     /// when the aspect lights it), its shape.
@@ -286,15 +292,15 @@ public sealed class SignalMeshes : IDisposable
     /// it), and the gap between heads.
     private const float PoleFrom = 0.19f, LowestHead = 3.8f, OverCatwalk = 0.25f, StackGap = 0.15f;
 
-    /// A signal of heads of both kinds (or with a two-light colour light, or a position light's), a head at a time (a colour light's
-    /// head_cl, two-light head_cl2, a searchlight's head_sl; a position light's or colour position light's target made here: Target),
+    /// A signal of heads of both kinds (or with a two- or four-light colour light, or a position light's), a head at a time (a colour
+    /// light's head_cl, two-light head_cl2, four-light head_cl4, a searchlight's head_sl; a position light's or colour position light's target made here: Target),
     /// each head's lamps lit as given: up a mast (the kit's, its pole stretched to the top head's top) from LowestHead; on a bridge, up a
     /// pole (the mast's, without its footing) from the catwalk. A colour position light's orbit lamps go with its top target.
     private void Stack(SignalType[] heads, string[] lit, string orbit, bool onBridge, float3 foot, float3 along, Dictionary<string, (List<TrackVertex>, List<uint>)> groups,
         List<Lamp> lamps, double2 corner)
     {
         var units = heads.Select(h => h is SignalType.PositionLight or SignalType.ColorPositionLight ? null
-            : Model(h switch { SignalType.Searchlight => "head_sl", SignalType.ColorLightTwo => "head_cl2", _ => "head_cl" })).ToArray();
+            : Model(h switch { SignalType.Searchlight => "head_sl", SignalType.ColorLightTwo => "head_cl2", SignalType.ColorLightFour => "head_cl4", _ => "head_cl" })).ToArray();
         if (units.Where((u, k) => u is null && heads[k] is not (SignalType.PositionLight or SignalType.ColorPositionLight)).Any() || Model("mast") is not { } mast)
             return;
         var top = heads.Length > 0 && heads[0] == SignalType.ColorPositionLight;
@@ -354,9 +360,9 @@ public sealed class SignalMeshes : IDisposable
     /// The colour a target's lamp is drawn in lit, and dark; its backplate's.
     private static string LampTexture(char letter) => letter switch
     {
-        'G' => "#20FF70",
-        'Y' => "#FFB020",
-        'R' => "#FF2010",
+        'G' => "#19ff32",//"#20FF70",
+        'Y' => "#ffff32", //FFB020
+        'R' => "#ff0505",//"#FF2010",
         'L' => "#C8DCFF",
         'W' => "#FFF0D8",
         _ => "#FFFFFF",
@@ -439,8 +445,59 @@ public sealed class SignalMeshes : IDisposable
                 orbits[where] = (look[^1], look.StartsWith('f'));
         foreach (var where in (ReadOnlySpan<string>)["T", "TL", "TR", "B", "BL", "BR"])
             if (OrbitAt(where) is { } place)
+            {
+                // (A marker lamp of its own on its own small background; one over or under the pole on the pole, one off to a side held
+                // to the pole by a cross piece and an angle-iron brace back towards the target.)
+                var at = middle + across * place.Across + new float3(0f, place.Up, 0f);
+                Disc(at, across, along, OrbitLamp * MarkerBackground, 0.04f, Backplate, default, groups);
+                if (place.Across != 0f)
+                {
+                    var behind = along * -0.04f;
+                    var pole = middle + new float3(0f, place.Up, 0f) + behind;
+                    Bar(pole, at + behind, MarkerIron, MarkerIron, across, along, Backplate, groups);
+                    Bar(at + behind, middle + new float3(0f, MathF.Sign(place.Up) * radius * 0.75f, 0f) + behind, MarkerIron, MarkerIron, across, along,
+                        Backplate, groups);
+                }
+
                 Lamp(place, OrbitLamp, orbits.TryGetValue(where, out var o) ? o : null);
+            }
     }
+
+    /// A marker lamp's background's radius (so many times its lamp's), and the width of the iron that holds one off to a side.
+    private const float MarkerBackground = 1.6f, MarkerIron = 0.03f;
+
+    /// A square bar (a marker lamp's cross piece or brace) from one place to another in a target's plane, so wide and so thick (back from
+    /// its face), facing along, of a solid colour (a texture's name).
+    private static void Bar(float3 from, float3 to, float width, float thick, float3 across, float3 along, string texture,
+        Dictionary<string, (List<TrackVertex> Vertices, List<uint> Indices)> groups)
+    {
+        if (!groups.TryGetValue(texture, out var group))
+            groups[texture] = group = ([], []);
+        var (vertices, indices) = group;
+        var side = Unit(Cross(along, Unit(to - from))) * (width * 0.5f);
+        var back = along * -thick;
+        float3[] corners = [from - side, from + side, to + side, to - side];
+        void Face(float3 a, float3 b, float3 c, float3 d, float3 normal)
+        {
+            var first = (uint)vertices.Count;
+            foreach (var v in (ReadOnlySpan<float3>)[a, b, c, d])
+                vertices.Add(new TrackVertex(v, normal, new float2(0.5f, 0.5f), default));
+            // (Wound as Disc's faces are: clockwise seen from the side it faces.)
+            indices.AddRange(Dot(Cross(b - a, c - a), normal) < 0f
+                ? [first, first + 1, first + 2, first, first + 2, first + 3]
+                : [first, first + 2, first + 1, first, first + 3, first + 2]);
+        }
+
+        var sideways = Unit(side);
+        Face(corners[0], corners[1], corners[2], corners[3], along);
+        Face(corners[0] + back, corners[1] + back, corners[2] + back, corners[3] + back, along * -1f);
+        Face(corners[1], corners[2], corners[2] + back, corners[1] + back, sideways);
+        Face(corners[0], corners[3], corners[3] + back, corners[0] + back, sideways * -1f);
+    }
+
+    private static float3 Unit(float3 v) => v / MathF.Sqrt(Dot(v, v));
+    private static float3 Cross(float3 a, float3 b) => new(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+    private static float Dot(float3 a, float3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
 
     /// A flat disc (a target's backplate, a lamp), its middle where given, facing along (towards the trains), so thick (back to its back
     /// face), of a solid colour (a texture's name, #RRGGBB), its material as Append's.
@@ -589,6 +646,45 @@ public sealed class SignalMeshes : IDisposable
         }
     }
 
+    /// The signal outlined (the one the pointer's over; none, none), its mesh built here when it changes: every part of it as one.
+    public void Outline(SignalPlacement? signal)
+    {
+        if (signal == _outlined)
+            return;
+        _outline?.Dispose();
+        (_outline, _outlined) = (null, signal);
+        if (signal is null)
+            return;
+        var (vertices, indices) = (new List<TrackVertex>(), new List<uint>());
+        foreach (var (_, v, i) in Build(signal.Tile, [signal], []).Groups)
+        {
+            var first = (uint)vertices.Count;
+            vertices.AddRange(v);
+            indices.AddRange(i.Select(k => k + first));
+        }
+
+        if (indices.Count > 0)
+            _outline = Mesh.Create<TrackVertex>([.. vertices], TrackVertex.Layout, [.. indices], later: true);
+    }
+
+    private SignalPlacement? _outlined;
+    private Mesh? _outline;
+
+    /// Draws the signal outlined into the outline's mask, with its pipeline bound (push its tile's corner from the camera, its height kept
+    /// whole, unturned: VehicleOutline.Record). Where it stands from the camera, foot to top (none outlined, none).
+    public (float3 Min, float3 Max)? DrawSilhouette(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Action<float4, System.Numerics.Quaternion> push)
+    {
+        if (_outline is null || _outlined is not { } signal)
+            return null;
+        push(new float4(Where(signal.Tile, origin, cx, cy, cz, (_, _) => true).Offset, 1f), System.Numerics.Quaternion.Identity);
+        _outline.Draw(cmd);
+        var foot = new float3((float)(signal.X - origin.I * Tiles.Size - cx), (float)(signal.Y - cy), (float)(signal.Z + origin.J * Tiles.Size - cz));
+        return (foot, foot + new float3(0f, OutlineTall, 0f));
+    }
+
+    /// How tall a signal's taken to be for where its outline's laid over the picture (metres: its top head's top, about).
+    private const float OutlineTall = 9f;
+
     /// Draws them into the sun's shadows, those that could shade the cascade (with its casters' pipeline bound; push each tile's offset).
     public void DrawCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float3> push)
     {
@@ -605,6 +701,8 @@ public sealed class SignalMeshes : IDisposable
 
     public void Dispose()
     {
+        _outline?.Dispose();
+        _outline = null;
         foreach (var (meshes, _, _, _) in _tiles.Values)
             foreach (var (_, mesh) in meshes)
                 mesh.Dispose();

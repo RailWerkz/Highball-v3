@@ -3,6 +3,7 @@
          (Highball/bin/Agent), into that folder beside it, and run with the game's own runtime files (run.ps1), so it finds the game's
          Content and libraries as Highball.exe does. Deleting Tests/ (and Highball.Tests.* in bin/Agent) leaves the game as it was. -->
     <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <OutputType>Exe</OutputType>
         <AssemblyName>Highball.Tests</AssemblyName>
         <RootNamespace>Highball.Tests</RootNamespace>

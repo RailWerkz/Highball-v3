@@ -3,6 +3,7 @@ using Brutal.VulkanApi;
 using Highball.App;
 using Highball.World;
 using RailWerkz.Core.IO;
+using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
@@ -68,6 +69,7 @@ public sealed class ModelViewerScreen : Screen
         var io = ImGui.GetIO();
         if (ImGui.IsKeyPressed(ImGuiKey.Escape, false))
         {
+            Sfx.Back();
             Game.Instance.Pop();
             return;
         }
@@ -105,6 +107,7 @@ public sealed class ModelViewerScreen : Screen
         ImGui.SetNextWindowPos(new float2(0f, 0f), ImGuiCond.Always);
         ImGui.SetNextWindowSize(new float2(PanelWidth, size.Y), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
+        PopOut.KeepNextIn();
         if (ImGui.Begin("Model Viewer##viewer", ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove))
         {
             ImGui.TextColored(TextDim.Float4, "Content/Meshes");

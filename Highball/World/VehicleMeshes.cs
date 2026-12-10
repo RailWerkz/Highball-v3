@@ -118,6 +118,8 @@ public sealed class VehicleMeshes : IDisposable
         public Dictionary<string, (float3[] Positions, uint[] Indices)> Hits = [];
         /// Inside its windows: the box round its Body's glass (about its body's origin), taken down to below its floor; none without glass.
         public (float3 Min, float3 Max)? Inside;
+        /// The highest of its Body (about its body's origin): a cab's ceiling, which its box inside is taken up to.
+        public float? BodyTop;
         /// Its body's outline (about its body's origin): half its width and its top, for a plow's bow wave (Exhaust); 0 where it has none.
         public float HalfWidth, Top;
     }
@@ -274,12 +276,14 @@ public sealed class VehicleMeshes : IDisposable
     /// How far below a cab's lowest window its floor may lie (metres): its box inside (CabInside) is taken down this far.
     private const float BelowWindows = 1.6f;
 
-    /// Inside the cab ridden in, in the cab view (its cab model's Body's windows, taken down to its floor), relative to the camera (the
-    /// route's origin tile given): the box's middle, its turn and half its size. None outside the cab view, or till its cab's made.
+    /// Inside the cab ridden in, in the cab view (its cab model's Body's windows, taken down to its floor and up to its ceiling, so
+    /// nothing outside is drawn in the cab above the windows either), relative to the camera (the route's origin tile given): the box's
+    /// middle, its turn and half its size. None outside the cab view, or till its cab's made.
     public CabInside? Inside(Tile origin, double cx, double cy, double cz)
     {
-        if (Cab is not var (cabKey, cabModel) || KitOf(cabModel, CabBody, []) is not { Inside: var (low, high) })
+        if (Cab is not var (cabKey, cabModel) || KitOf(cabModel, CabBody, []) is not { Inside: var (low, high) } kit)
             return null;
+        high = new float3(high.X, Math.Max(high.Y, kit.BodyTop ?? high.Y), high.Z);
         foreach (var pose in _poses)
         {
             if (pose.Key != cabKey)
@@ -580,6 +584,9 @@ public sealed class VehicleMeshes : IDisposable
 
                 pieces.Add(new Piece(binding.Maps, Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, shape.Indices, later: true), maps.Glass, maps.Lens, maps.Number,
                     maps.Screen, detail, binding.Live, binding.Screen));
+                if (part == "Body")
+                    foreach (var p in shape.Positions)
+                        kit.BodyTop = Math.Max(kit.BodyTop ?? p.Y, p.Y);
                 if (part == "Body" && maps.Glass && shape.Positions.Length > 0)
                 {
                     var (low, high) = kit.Inside ?? (shape.Positions[0], shape.Positions[0]);

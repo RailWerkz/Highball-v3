@@ -29,9 +29,10 @@ internal static partial class Screenshot
     private const int RenderFullContent = 2, ClientOnly = 1, SourceCopy = 0x00CC0020;
 
     /// Why there's none, or null once it's saved.
-    public static unsafe string? Take(string path)
+    public static unsafe string? Take(string path, nint window = 0)
     {
-        var window = Window.Find();
+        if (window == 0)
+            window = Window.Find();
         if (window == 0 || !Window.IsWindowVisible(window))
             return "the window isn't up";
         var (at, width, height) = Window.Client(window);

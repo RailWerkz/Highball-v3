@@ -51,6 +51,7 @@ public static class Frame
     /// inputs, it takes the focus and the pointer from the windows under it, without, they're let through. Ended with EndCover.
     public static ImDrawListPtr BeginCover(ReadOnlySpan<byte> name, float2 size, bool inputs = true)
     {
+        ImGui.SetNextWindowViewport(ImGui.GetMainViewport().ID);
         ImGui.SetNextWindowPos(new float2(0f, 0f));
         ImGui.SetNextWindowSize(size);
         if (inputs)
@@ -172,7 +173,13 @@ public static class Frame
     {
         var hovered = Over(min, max);
         if (Keyboard.Clicked())
+        {
+            // (Clicked into, it sounds as a button does.)
+            if (hovered && !picked)
+                Sfx.Select();
             picked = hovered;
+        }
+
         if (picked)
             Keyboard.Edit(ref text, longest, allow);
         draw.AddRectFilled(min, max, Rgba.Black.WithAlpha(hovered || picked ? 0.55f : 0.4f));

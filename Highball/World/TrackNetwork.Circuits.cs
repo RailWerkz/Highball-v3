@@ -2,10 +2,18 @@
 
 /// A track circuit (a block): track that's detected as one, occupied while any of it has a train on it; everything reachable from a
 /// segment without passing a joint, or running off the end of the track.
+/// Yard track is dark: on no circuit, nothing detected on it (trains move there under yard rules), its own circuit kept apart from the
+/// circuited track it meets, there as if at a joint.
 public sealed record TrackCircuit(IReadOnlyList<TrackSegment> Segments, IReadOnlyList<TrackNode> Joints, double Length)
 {
     /// What it's told apart by: the lowest id of its segments.
     public int Key { get; } = Segments.Min(s => s.Id);
+
+    /// Whether it's dark track (a yard's), not detected.
+    public bool Dark { get; } = IsDark(Segments[0]);
+
+    /// Whether a segment's dark track.
+    public static bool IsDark(TrackSegment segment) => segment.TrackType == "Yard";
 }
 
 /// Track circuits on the route's track. Nothing's stored for them but a mark on the nodes they end at (TrackNode.CircuitJoint); each is
@@ -125,7 +133,7 @@ public sealed partial class TrackNetwork
                 if (node.CircuitJoint)
                     continue;
                 foreach (var next in node.Segments)
-                    if (seen.Add(next))
+                    if (TrackCircuit.IsDark(next) == TrackCircuit.IsDark(segment) && seen.Add(next))
                         segments.Add(next);
             }
 

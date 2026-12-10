@@ -6,18 +6,22 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F8 in a game: the driven train's lead unit's kind's lamps (Settings.LocoLamps: every engine of the kind lit alike), set as they're
+/// Developer > Lamp tuning in a game: the driven train's lead unit's kind's lamps (Settings.LocoLamps: every engine of the kind lit alike), set as they're
 /// seen: its headlights or its ditch lights, their colour, brightness, reach, beam and tilt. Each applies at once, and is saved once a
 /// change is let go of.
 public sealed class LampsWindow
 {
     private bool _shown, _ditch, _changed;
 
-    public void Update()
+    /// Shown or put away (from the menu bar's Developer menu).
+    public bool Shown
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F8, false))
+        get => _shown;
+        set
         {
-            _shown = !_shown;
+            if (value == _shown)
+                return;
+            _shown = value;
             Sfx.Toggle();
         }
     }

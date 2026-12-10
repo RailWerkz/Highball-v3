@@ -6,12 +6,12 @@ namespace Highball.World;
 
 public enum SignalKind { Automatic, Controlled }
 
-/// A signal head's kind: a colour light (a lamp for each colour: three, or two, ColorLightTwo); a searchlight (one lamp that changes
+/// A signal head's kind: a colour light (a lamp for each colour: three, or two, ColorLightTwo, or four with a lunar, ColorLightFour); a searchlight (one lamp that changes
 /// colour); a dwarf, low by the track: a searchlight (Dwarf), two searchlights one over the other (DwarfTwo), or three colour lights
 /// (DwarfThree); a position light's target (PositionLight: rows of lamps through its middle, lit in a line) or a colour position
 /// light's (ColorPositionLight: lamps in pairs round its middle, each pair its own colour, and orbit lamps above and below it). A dwarf's
 /// a signal's only head.
-public enum SignalType { ColorLight, Searchlight, Dwarf, DwarfThree, DwarfTwo, ColorLightTwo, PositionLight, ColorPositionLight }
+public enum SignalType { ColorLight, Searchlight, Dwarf, DwarfThree, DwarfTwo, ColorLightTwo, PositionLight, ColorPositionLight, ColorLightFour }
 
 /// A signal: a mast at a circuit joint, governing travel one way across it, into the circuit beyond. It's kept with the track by its
 /// joint's node, and which way it governs is a bearing (degrees clockwise from north), so it finds its track again however that's
@@ -35,8 +35,17 @@ public sealed record TrackSignal
     public int Bridge { get; init; }
     public int Aspects { get; init; } = 3;
 
+    /// Whether its number of heads was set by hand (the Inspector's), kept as it is; else worked out from its routes again whenever the
+    /// track or signals round it change (HeadsAround).
+    public bool HeadsSet { get; init; }
+
     /// Whether a head's a dwarf (of any number of lights).
     public static bool IsDwarf(SignalType type) => type is SignalType.Dwarf or SignalType.DwarfTwo or SignalType.DwarfThree;
+
+    /// A mast's heads as a railroad has them: a colour position light's always its one head (its orbit lamps show the diverging routes;
+    /// no rule set's aspect has two), any other's as given.
+    public static SignalType[] MastOf(SignalType[] heads) =>
+        heads.Contains(SignalType.ColorPositionLight) ? [SignalType.ColorPositionLight] : heads;
 
     /// Whether it's a dwarf.
     public bool Dwarf => Heads.Length > 0 && IsDwarf(Heads[0]);
@@ -45,7 +54,9 @@ public sealed record TrackSignal
 /// A route a signal can clear, worked out from the track: the segments from the signal on to the next signal facing the same way
 /// (or the end of the track), the junctions it needs set and how (TrackJunction.Set: 0 straight on, 1 reverse...), the signal it
 /// leads to (none at the end of the track) and how long it is.
-public sealed record SignalRoute(List<TrackSegment> Path, List<(TrackJunction Junction, int Set)> Switches, TrackSignal? Next, double Length);
+/// IntoDark: it runs from circuited track into dark track (a yard's: TrackCircuit.Dark), and ends there, its first segment in it the last.
+public sealed record SignalRoute(List<TrackSegment> Path, List<(TrackJunction Junction, int Set)> Switches, TrackSignal? Next, double Length,
+    bool IntoDark = false);
 
 /// The route's signals, kept with its track: streamed, saved and undone with it, a tile's signals in their own file. Only where each
 /// stands is stored; its routes are worked out from the track (RoutesOf). A signal goes, as part of the change, when its joint does
@@ -66,6 +77,9 @@ public sealed partial class TrackNetwork
     /// How many routes from a signal are worked out at most, and how far along the track one's followed.
     private const int MaxRoutes = 64;
     private const double MaxRouteLength = 100000.0;
+
+    /// How far back along the track from a change signals have their heads worked out again (metres: past any block's length).
+    private const double HeadsReach = 25000.0;
 
     public IReadOnlyDictionary<int, TrackSignal> Signals => _signals;
 
@@ -150,6 +164,26 @@ public sealed partial class TrackNetwork
 
     /// A signal put at a circuit joint, as part of the change being made, governing travel onto one of its segments, on a side: as
     /// the routes it'd clear call for (SignalFor). The signal.
+    /// Which side of its track a signal governing from a joint onto a segment stands (as the trains it governs go): its right, unless a
+    /// track of the same kind runs alongside on its right and none on its left (double track: each track's signals on its field side,
+    /// the outside, so the two ways stand back to back at one place and none between the tracks). Three or more alongside, the right.
+    public Hand FieldSide(TrackNode joint, TrackSegment onto)
+    {
+        var way = Leaving(onto, joint);
+        bool Beside(Hand hand)
+        {
+            var side = JunctionGeometry.SideOf(way, hand);
+            var at = (joint.X + side.X * BesideAt, joint.Z + side.Z * BesideAt);
+            return SegmentsNear(at, BesideReach).Any(s => s.TrackType == onto.TrackType && !joint.Segments.Contains(s));
+        }
+
+        return Beside(Hand.Right) && !Beside(Hand.Left) ? Hand.Left : Hand.Right;
+    }
+
+    /// How far to a side a track alongside is looked for (metres, from the track's centre line), and how far either side of that it may
+    /// be: track centres of about 3 to 8 m.
+    private const double BesideAt = 5.5, BesideReach = 2.5;
+
     public TrackSignal PlaceSignal(TrackNode joint, TrackSegment onto, Hand side, SignalType type)
     {
         var signal = SignalFor(joint, onto, side, type) with { Id = _nextSignalId++ };
@@ -159,22 +193,73 @@ public sealed partial class TrackNetwork
 
     /// The signal a joint calls for, governing travel onto one of its segments, on a side (its id not given yet): Controlled if the
     /// circuit it governs has a junction in it (a control point's), else Automatic; a head for each way on it can send a train (the
-    /// routes it'd clear, three at most: straight on at the top, the diverging routes below), all of the type given (a dwarf, one head); a
-    /// single dwarf where the track it governs is a yard's, a siding's or an industry's.
+    /// routes it'd clear, three at most: straight on at the top, the diverging routes below; more where the aspects it'll need take them:
+    /// HeadsOf), all of the type given (a dwarf or a colour position light, one head); a control point's a single dwarf where the track it
+    /// governs is a yard's, a siding's or an industry's (an automatic block signal's never a dwarf: a single dwarf can't show Approach or
+    /// Stop and Proceed).
     public TrackSignal SignalFor(TrackNode joint, TrackSegment onto, Hand side, SignalType type)
     {
+        // (One facing the other way at the joint already, on the ground: on its side, so the two share its mast, heads back to back.)
+        if (SignalsAt(joint).FirstOrDefault(s => FacingSegment(s) is { } other && other != onto && !s.Dwarf && s.Bridge == 0) is { } opposite)
+            side = opposite.Side == Hand.Right ? Hand.Left : Hand.Right;
         var junction = CircuitOf(onto).Segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Any(n => _atPoints.ContainsKey(n.Id));
         var signal = new TrackSignal
         {
             Tile = Tiles.Under((joint.X, joint.Z)), Joint = joint.Id, Facing = BearingOf(Leaving(onto, joint)), Side = side,
             Kind = junction ? SignalKind.Controlled : SignalKind.Automatic,
         };
-        if (onto.TrackType is "Yard" or "Siding" or "Industry")
+        if (signal.Kind == SignalKind.Controlled && onto.TrackType is "Yard" or "Siding" or "Industry")
             return signal with { Heads = [SignalType.Dwarf] };
-        if (TrackSignal.IsDwarf(type))
-            return signal with { Heads = [type] };
-        var routes = Math.Clamp(RoutesOf(signal).Count, 1, 3);
-        return signal with { Heads = [.. Enumerable.Repeat(type, routes)] };
+        return signal with { Heads = HeadsOf(signal, onto, type) };
+    }
+
+    /// The heads a signal (a colour light's, searchlight's or position light's) governing onto a segment is given, of a type: one for
+    /// each route it'd clear (three at most), and as many as the aspects it'll need take in its rule set: a diverging route slower than
+    /// Medium, Slow aspects (a third head: R R G, R R Y); four-aspect (it, or the next signal on), Advance Approach (CSX's Y Y); a route
+    /// to the end of the track or into dark track, Restricting (a lunar lens: R L): where heads of the type have none (a searchlight's,
+    /// a two-light's), the bottom head a four-light colour light (the rest kept, two heads at least: R over L). A dwarf or a colour
+    /// position light, one head.
+    public SignalType[] HeadsOf(TrackSignal signal, TrackSegment onto, SignalType type)
+    {
+        if (TrackSignal.IsDwarf(type) || type == SignalType.ColorPositionLight)
+            return [type];
+        var rules = RuleSets.Of(onto.RuleSet) ?? RuleSets.Default;
+        var routes = RoutesOf(signal);
+        var heads = Math.Clamp(routes.Count, 1, 3);
+        if (heads == 2 && routes.Exists(r => Sim.Interlocking.RouteSpeed(r) < rules.SpeedOf("Medium")))
+            heads = 3;
+        if (signal.Aspects >= 4 || routes.Exists(r => r.Next is { Aspects: >= 4 }))
+            heads = Math.Max(heads, Sim.Interlocking.HeadsToShow(rules, type, a => a.Here == HereIndication.Normal && a.Next == NextIndication.Second));
+        static bool Restricted(SignalAspect a) => a.Here == HereIndication.Restricted;
+        if (!routes.Exists(r => r.IntoDark || EndsAtTrackEnd(signal, r)))
+            return [.. Enumerable.Repeat(type, heads)];
+        // (The fewest heads that show it: of the type, or (two at least) with a four-light at the bottom.)
+        for (var n = heads; n <= 3; n++)
+        {
+            SignalType[] same = [.. Enumerable.Repeat(type, n)];
+            if (Sim.Interlocking.CanShow(rules, same, Restricted))
+                return same;
+            SignalType[] four = [.. Enumerable.Repeat(type, n - 1), SignalType.ColorLightFour];
+            if (n >= 2 && type != SignalType.ColorLightFour && Sim.Interlocking.CanShow(rules, four, Restricted))
+                return four;
+        }
+
+        return [.. Enumerable.Repeat(type, heads)];
+    }
+
+    /// Whether a signal's route runs to the end of the track: no signal past it, its last segment ending at a free end.
+    public bool EndsAtTrackEnd(TrackSignal signal, SignalRoute route)
+    {
+        if (route.Next is not null || route.Path.Count == 0 || !_nodes.TryGetValue(signal.Joint, out var at))
+            return false;
+        foreach (var segment in route.Path)
+        {
+            if (segment.From != at && segment.To != at)
+                return false;
+            at = Other(segment, at);
+        }
+
+        return IsFreeEnd(at);
     }
 
     /// Before a change is saved: every signal it left with no joint (its node gone, or no longer a joint) taken away too.
@@ -184,6 +269,79 @@ public sealed partial class TrackNetwork
             foreach (var signal in SignalsAt(node).ToList())
                 if (!_nodes.ContainsKey(node.Id) || !node.CircuitJoint)
                     RemoveSignal(signal);
+    }
+
+    /// Before a change is saved: the heads of every signal it could have changed the routes of worked out again (HeadsOf), those not
+    /// set by hand: the signals it put down, moved or changed, and those behind the track it touched, back along every way to a signal
+    /// governing toward it (whose routes end there), HeadsReach at most. Only as many heads as it needs: their types kept.
+    private void HeadsAround(TrackChange change)
+    {
+        var seeds = new HashSet<TrackNode>();
+        void Seed(TrackNode node)
+        {
+            if (_nodes.TryGetValue(node.Id, out var live))
+                seeds.Add(live);
+        }
+
+        foreach (var segment in change.Added.Concat(change.Removed).Concat(change.Speeds.Keys).Concat(change.RuleSets.Keys).Concat(change.Types.Keys))
+        {
+            Seed(segment.From);
+            Seed(segment.To);
+        }
+        foreach (var node in change.AddedNodes.Concat(change.RemovedNodes).Concat(change.Moved.Keys).Concat(change.Joints.Keys))
+            Seed(node);
+        foreach (var junction in change.AddedJunctions.Concat(change.RemovedJunctions))
+            foreach (var id in junction.Points)
+                if (_nodes.TryGetValue(id, out var points))
+                    seeds.Add(points);
+        foreach (var signal in change.AddedSignals.Concat(change.RemovedSignals))
+            if (_nodes.TryGetValue(signal.Joint, out var joint))
+                seeds.Add(joint);
+        if (seeds.Count == 0)
+            return;
+
+        // (Back from each along every segment, each walked once, stopping past a signal governing onto the segment walked back along.)
+        var found = new HashSet<int>();
+        var walked = new HashSet<TrackSegment>();
+        var queue = new Queue<(TrackNode Node, double Gone)>();
+        foreach (var seed in seeds)
+        {
+            found.UnionWith(SignalsAt(seed).Select(s => s.Id));
+            queue.Enqueue((seed, 0.0));
+        }
+
+        while (queue.Count > 0)
+        {
+            var (node, gone) = queue.Dequeue();
+            foreach (var segment in node.Segments)
+            {
+                if (!walked.Add(segment))
+                    continue;
+                // (A signal there governing onto it, toward the change: its routes run through it, and none behind it does (they end at
+                // it). One facing the other way: walked on past.)
+                var far = Other(segment, node);
+                var toward = SignalsAt(far).Where(s => FacingSegment(s) == segment).ToList();
+                found.UnionWith(toward.Select(s => s.Id));
+                var length = gone + segment.Part.Length;
+                if (length < HeadsReach && toward.Count == 0)
+                    queue.Enqueue((far, length));
+            }
+        }
+
+        foreach (var id in found)
+        {
+            if (!_signals.TryGetValue(id, out var signal) || signal.HeadsSet || signal.Heads.Length == 0 || signal.Dwarf ||
+                FacingSegment(signal) is not { } onto)
+                continue;
+            // (Their types kept, but for a bottom four-light given for Restricting, or taken back to the mast's type where it's not
+            // needed now.)
+            var type = signal.Heads.FirstOrDefault(h => h != SignalType.ColorLightFour, SignalType.ColorLight);
+            var heads = HeadsOf(signal, onto, type);
+            var mast = signal.Heads.Where(h => h != SignalType.ColorLightFour).DefaultIfEmpty(type).ToArray();
+            SignalType[] kept = [.. heads.Select((h, k) => h == SignalType.ColorLightFour ? h : k < mast.Length ? mast[k] : mast[^1])];
+            if (!kept.SequenceEqual(signal.Heads))
+                Replace(signal, signal with { Heads = kept });
+        }
     }
 
     /// The signals at a joint moved to another node, as part of the change being made.
@@ -210,6 +368,14 @@ public sealed partial class TrackNetwork
                 if (path.Contains(segment) || length > MaxRouteLength)
                 {
                     routes.Add(new SignalRoute(path, switches, null, length));
+                    return;
+                }
+
+                // (Into dark track from circuited: it ends there, nothing past it known.)
+                if (TrackCircuit.IsDark(segment) && !TrackCircuit.IsDark(first))
+                {
+                    path.Add(segment);
+                    routes.Add(new SignalRoute(path, switches, null, length + segment.Part.Length, IntoDark: true));
                     return;
                 }
 
@@ -277,10 +443,15 @@ public sealed partial class TrackNetwork
                 Facing = (double)e.Attribute("Facing")!,
                 Side = Enum.TryParse<Hand>((string?)e.Attribute("Side"), out var side) ? side : Hand.Right,
                 Kind = Enum.TryParse<SignalKind>((string?)e.Attribute("Kind"), out var kind) ? kind : SignalKind.Automatic,
-                Heads = [.. ((string?)e.Attribute("Heads") ?? "ColorLight").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(h => Enum.TryParse<SignalType>(h, out var head) ? head : SignalType.ColorLight)],
+                Heads = TrackSignal.MastOf([.. ((string?)e.Attribute("Heads") ?? "ColorLight").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(h => Enum.TryParse<SignalType>(h, out var head) ? head : SignalType.ColorLight)]),
                 Bridge = (int?)e.Attribute("Bridge") ?? 0,
                 Aspects = (int?)e.Attribute("Aspects") == 4 ? 4 : 3,
+                HeadsSet = (bool?)e.Attribute("HeadsSet") ?? false,
             });
+        // (Heads of more than one kind were styled by hand, before that was kept: kept as set.)
+        for (var k = 0; k < signals.Count; k++)
+            if (!signals[k].HeadsSet && signals[k].Heads.Distinct().Count() > 1)
+                signals[k] = signals[k] with { HeadsSet = true };
         return signals;
     }
 
@@ -305,6 +476,8 @@ public sealed partial class TrackNetwork
                     text.Append(c, $" Bridge=\"{s.Bridge}\"");
                 if (s.Aspects == 4)
                     text.Append(" Aspects=\"4\"");
+                if (s.HeadsSet)
+                    text.Append(" HeadsSet=\"true\"");
                 text.Append(" />\r\n");
             }
 
@@ -338,8 +511,17 @@ public sealed partial class TrackNetwork
         var way = FacingSegment(signal) is { } onto ? Leaving(onto, joint) : WayOf(signal.Facing);
         if (signal.Bridge != 0 && Objects.TryGetValue(signal.Bridge, out var bridge))
         {
-            // (On the gantry over its track, at its catwalk.)
-            return (OnBridge(bridge, (joint.X, joint.Z)), way, bridge.Y + SignalMeshes.Floor, true);
+            // (On the gantry over its track, at its catwalk: on its front; one facing the other way, on its back, the catwalk's that much
+            // deeper behind its middle than before it.)
+            var on = OnBridge(bridge, (joint.X, joint.Z));
+            var front = WayOf(bridge.Heading);
+            if (-way.X * front.X - way.Z * front.Z < 0.0)
+            {
+                var back = SignalMeshes.GantryBack - SignalMeshes.GantryFront;
+                on = (on.X - way.X * back, on.Z - way.Z * back);
+            }
+
+            return (on, way, bridge.Y + SignalMeshes.Floor, true);
         }
         // (A dwarf stands nearer the track than a mast, in the ballast.)
         var side = JunctionGeometry.SideOf(way, signal.Side);
@@ -369,6 +551,16 @@ public sealed partial class TrackNetwork
                         yield return new SignalPlacement(Tiles.Under(at.At), at.At.X, at.Y, at.At.Z, -at.Way.X, -at.Way.Z, string.Join(' ', signal.Heads),
                             at.OnBridge, show.Lamps, show.Orbit);
                     }
+    }
+
+    /// One signal as it's drawn, at stop (for its outline: SignalMeshes.Outline), if its joint's in.
+    public SignalPlacement? PlacementOf(TrackSignal signal)
+    {
+        if (MastOf(signal) is not { } at)
+            return null;
+        var show = SignalShow.Stop(signal.Heads);
+        return new SignalPlacement(Tiles.Under(at.At), at.At.X, at.Y, at.At.Z, -at.Way.X, -at.Way.Z, string.Join(' ', signal.Heads),
+            at.OnBridge, show.Lamps, show.Orbit);
     }
 
     /// The signal bridges filed in some tiles as they're drawn (SignalMeshes), each as tall as the most heads a signal on it has need

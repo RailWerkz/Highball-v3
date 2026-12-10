@@ -1,4 +1,5 @@
 ﻿using Brutal.ImGuiApi;
+using Highball.Input;
 using Highball.World;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Settings;
@@ -217,13 +218,13 @@ public sealed partial class EditorScreen
             return;
         ref var size = ref _tool == Tool.Cover ? ref _coverSize : ref _terrainSize;
         ref var strength = ref _tool == Tool.Cover ? ref _coverStrength : ref _terrainStrength;
-        if (ImGui.IsKeyPressed(ImGuiKey.LeftBracket))
+        if (Bindings.Pressed("Brush.Smaller"))
             size = Math.Clamp(size / 1.125f, 2f, 200f);
-        if (ImGui.IsKeyPressed(ImGuiKey.RightBracket))
+        if (Bindings.Pressed("Brush.Larger"))
             size = Math.Clamp(size * 1.125f, 2f, 200f);
-        if (ImGui.IsKeyPressed(ImGuiKey.Minus))
+        if (Bindings.Pressed("Brush.Weaker"))
             strength = Math.Clamp(MathF.Round((strength - 0.05f) * 20f) / 20f, 0f, 1f);
-        if (ImGui.IsKeyPressed(ImGuiKey.Equal))
+        if (Bindings.Pressed("Brush.Stronger"))
             strength = Math.Clamp(MathF.Round((strength + 0.05f) * 20f) / 20f, 0f, 1f);
     }
 

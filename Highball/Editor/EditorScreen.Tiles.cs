@@ -379,8 +379,11 @@ public sealed partial class EditorScreen
             _dragFrom = null;
         }
 
-        if (_tool == Tool.Tiles && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && !io.WantTextInput)
+        if (_tool == Tool.Tiles && ImGui.IsKeyPressed(ImGuiKey.Delete, false) && !io.WantTextInput && _removing.Count > 0)
+        {
             DeselectMarked();
+            Sfx.Back();
+        }
     }
 
     /// The tiles marked to be deselected, deselected.

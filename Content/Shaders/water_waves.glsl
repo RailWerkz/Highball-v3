@@ -19,7 +19,7 @@ layout(push_constant) uniform WavePush
     float fetch;         // how far the wind's blown over the water (metres)
     float depth;         // how deep the water is (metres)
     float gravity;
-    vec4 cascades;       // xyz: each cascade's size (metres)
+    vec4 cascades;       // xyz: each cascade's size (metres); w: how grown the waves are for the wind (0 glass to 1 the spectrum's own)
 } wp;
 
 layout(set = 0, binding = 0, rgba16f) uniform image2D spectra[WaveCascades];
@@ -130,5 +130,5 @@ float jonswap(vec2 k, float dk)
     // (The smallest waves suppressed (Tessendorf), and KSA's fudge for longer, more natural waves.)
     s *= exp(-kl * kl * SmallWaves * SmallWaves) * 0.5;
     s *= omegaDerivative(omega, kl, g, wp.depth) / kl;
-    return sqrt(max(2.0 * s, 0.0)) * dk;
+    return sqrt(max(2.0 * s, 0.0)) * dk * wp.cascades.w;
 }

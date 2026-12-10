@@ -1,5 +1,6 @@
 ﻿using System.Globalization;
 using Brutal.ImGuiApi;
+using Highball.App;
 using Highball.Sim;
 using RailWerkz.Core.Settings;
 using RailWerkz.UI;
@@ -7,16 +8,16 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// The vehicle selected in a game (clicked: GameScreen), what it is and what can be done with it, on a card that looks as F11's and
-/// F12's do (OverlayCard: their type, sections under bright headings, rows a dim name and a figure). Its name, then: what it is (livery,
+/// The vehicle selected in a game (clicked: GameScreen), what it is and what can be done with it, on a card that looks as the hardware and
+/// performance cards do (OverlayCard: their type, sections under bright headings, rows a dim name and a figure). Its name, then: what it is (livery,
 /// its place in the train, length, mass). A car: its handbrake, its air brake, and how full it is (a car that carries a load: as it runs,
 /// its body bouncing on its springs as it changes). An engine: its train's (every engine started up or shut down, every handbrake set
 /// or let off, its distributed power set up, the engine made the lead unit), its engine (started or stopped; its isolation switch), its
 /// electrics (battery and breakers, its supply, its computer), its handbrake, its air brake and sand, and its train's distributed power.
 /// Each is a command (its engines, DP and lead unit its driver's; its cars' handbrakes, loads and tags whoever may work them: Simulation.May;
 /// what the player can't do shown but can't be worked), under who's driving it (control taken or let go of, the train taken off). It slides in from
-/// the right edge as a vehicle's selected: in the top right corner, or with F12's card there, in the middle of the room under it (above
-/// F1's panel and F10's window in the bottom right corner), moving smoothly as that changes; and out again
+/// the right edge as a vehicle's selected: in the top right corner, or with the performance card there, in the middle of the room under it (above
+/// F1's panel in the bottom right corner), moving smoothly as that changes; and out again
 /// (still showing the vehicle it showed) as it's let go, as the F keys' windows do.
 public sealed class VehicleWindow
 {
@@ -29,9 +30,6 @@ public sealed class VehicleWindow
     private (Train Train, int Car)? _shown;
     public float Height { get; private set; }
     private float _y;
-
-    /// Why the last thing asked of it couldn't be done (the host's word), shown under its control till another vehicle's shown.
-    public string? Notice { get; set; }
 
     /// Drawn for a car of a train (none: slid out), whether the player may work its cars (Simulation.May), drives it, and may take it
     /// off the track; what's done with a command, what's done when it's closed, and the room down the screen it's kept within (top and
@@ -50,12 +48,11 @@ public sealed class VehicleWindow
         {
             _boxesFor = (train.Id, car);
             _boxes.Clear();
-            Notice = null;
         }
         var (margin, width) = (S(16f), Inner + S(24f));
         var (above, below) = (MathF.Max(top, 0f) + margin, MathF.Min(bottom, size.Y) - margin);
         // (Put straight there while it slides; once it's in, moved smoothly as the room changes.)
-        // (Nothing over it (F12 off): in the top right corner; else in the middle of the room between.)
+        // (Nothing over it (the performance card off): in the top right corner; else in the middle of the room between.)
         var y = top <= 0f ? above : MathF.Max(above, (above + below - Height) * 0.5f);
         _y = _slide.Home && !RailWerkz.UI.Anim.Tween.ReduceMotion ? _y + (y - _y) * (1f - MathF.Exp(-ImGui.GetIO().DeltaTime * 10f)) : y;
         ImGui.SetNextWindowPos(new float2(size.X - margin - width + (width + margin * 2f) * (1f - slid), _y), ImGuiCond.Always);
@@ -71,6 +68,7 @@ public sealed class VehicleWindow
         // (Not to be clicked while it slides.)
         var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar
             | ImGuiWindowFlags.AlwaysAutoResize | (_slide.Home && showing ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs);
+        PopOut.KeepNextIn();
         if (ImGui.Begin("##vehicle", flags))
         {
             Height = ImGui.GetWindowHeight();
@@ -108,14 +106,6 @@ public sealed class VehicleWindow
         if (ImGui.Button("REMOVE TRAIN", half))
             send(new RemoveCommand(train.Id));
         ImGui.EndDisabled();
-        if (Notice is { } why)
-        {
-            ImGui.PushStyleColor(ImGuiCol.Text, Stop.Float4);
-            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Inner);
-            ImGui.TextWrapped(why.ToUpperInvariant());
-            ImGui.PopTextWrapPos();
-            ImGui.PopStyleColor();
-        }
     }
 
     /// Its name (its road number before it, where it has one), and a close button at the right. Whether it's closed.

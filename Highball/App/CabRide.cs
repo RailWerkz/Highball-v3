@@ -8,7 +8,9 @@ namespace Highball.App;
 /// leaning as two damped pendulums the floor's acceleration swings (thrown to the left in a right-hand curve, back as it pulls away); and
 /// the head on top, which holds itself partly level (Head stabilisation: the share of the body's roll and pitch it takes out). A
 /// tremble with speed, and knocks (joints, frogs, crossings, couplings) kicked into the seat; and its own engine's shake through the
-/// floor (CabEngine). All scaled by Cab motion (0: the camera fixed in the cab, as it was).
+/// floor (CabEngine). An isolated cab (its file's Cab Isolated) sits on mounts off the frame: what comes up through them filtered (the
+/// floor's quick jerks smoothed, the knocks, the track's vibration and the engine's shake softened), its sway and lean as before. All
+/// scaled by Cab motion (0: the camera fixed in the cab, as it was).
 public sealed class CabRide
 {
     /// The seat's spring (hertz), its damping (share of critical) and its travel either way (metres).
@@ -34,7 +36,14 @@ public sealed class CabRide
     private EngineState _engineWas = EngineState.Stopped;
     private double _sinceCatch = double.PositiveInfinity;
 
-    /// How far it may sway or lean (radians).
+    /// An isolated cab's mounts: the floor's motion passed through them only below MountHz (hertz: its sway and lean, not its jerks), and
+    /// how much of the knocks, the track's vibration and the engine's shake gets through them.
+    private const double MountHz = 4.0, IsolatedKnock = 0.45, IsolatedVibration = 0.4, IsolatedEngine = 0.35;
+
+    /// The floor's acceleration as it's come through an isolated cab's mounts.
+    private Vector3 _mounted;
+
+        /// How far it may sway or lean (radians).
     private const double MostSway = 0.12;
 
     /// The seat's travel and its rate (up), and the upper body's sway (top to the left) and lean (top back), and their rates.
@@ -60,12 +69,13 @@ public sealed class CabRide
     public void Jolt(double mass) => _leanD -= Math.Min(mass / 2000.0, 6.0) * 0.4;
 
     /// Back at rest: a new cab ridden in.
-    public void Restart() => (_seat, _seatD, _sway, _swayD, _lean, _leanD, Eye, Roll, Pitch, _cabRollSet, _engineWas, _sinceCatch) =
-        (0, 0, 0, 0, 0, 0, default, 0f, 0f, false, EngineState.Stopped, double.PositiveInfinity);
+    public void Restart() => (_seat, _seatD, _sway, _swayD, _lean, _leanD, Eye, Roll, Pitch, _cabRollSet, _engineWas, _sinceCatch, _mounted) =
+        (0, 0, 0, 0, 0, 0, default, 0f, 0f, false, EngineState.Stopped, double.PositiveInfinity, Vector3.Zero);
 
     /// One frame (seconds) riding a body (null: no car motion: only the tremble) turned as it is, at a speed (m/s), its own engine as it
-    /// runs (none, a car's or no engine's); gain is Cab motion, steady Head stabilisation.
-    public void Step(CarMotion.Body? body, Quaternion turn, double speed, double dt, float gain, float steady, CabEngine? engine = null)
+    /// runs (none, a car's or no engine's), its cab isolated or not; gain is Cab motion, steady Head stabilisation.
+    public void Step(CarMotion.Body? body, Quaternion turn, double speed, double dt, float gain, float steady, CabEngine? engine = null,
+        bool isolated = false)
     {
         // (The cab's roll: on a cant, the cab and the engineer in it lean together, the view with them.)
         var across = Vector3.Transform(Vector3.UnitX, turn);
@@ -81,7 +91,8 @@ public sealed class CabRide
         dt = Math.Min(dt, 0.1);
         _clock += dt;
         var floor = body?.Floor ?? Vector3.Zero;
-        var knock = body?.Knock ?? 0.0;
+        var soften = isolated ? IsolatedKnock : 1.0;
+        var knock = (body?.Knock ?? 0.0) * soften;
         // (Stepped in pieces no longer than a 240th of a second, so the stiffest of it stays steady at any frame rate.)
         var steps = Math.Max(1, (int)Math.Ceiling(dt * 240.0));
         var h = dt / steps;
@@ -90,16 +101,25 @@ public sealed class CabRide
         // (Its engine catching, a knock up through the seat; and coming to a stop, it rocks once on its mounts.)
         var state = engine?.State ?? EngineState.Stopped;
         if (state == EngineState.Running && _engineWas == EngineState.Cranking)
-            (_seatD, _swayD, _sinceCatch) = (_seatD + CatchKnock, _swayD + CatchKnock * 0.3 / TorsoLength, 0.0);
+            (_seatD, _swayD, _sinceCatch) = (_seatD + CatchKnock * soften, _swayD + CatchKnock * soften * 0.3 / TorsoLength, 0.0);
         if (state == EngineState.Stopped && _engineWas == EngineState.Stopping)
-            (_seatD, _swayD) = (_seatD - StopKnock, _swayD - StopKnock * 0.3 / TorsoLength);
+            (_seatD, _swayD) = (_seatD - StopKnock * soften, _swayD - StopKnock * soften * 0.3 / TorsoLength);
         _engineWas = state;
         _sinceCatch += dt;
-        _swayD += (body?.KnockSide ?? 0.0) * 0.012 / TorsoLength;
+        _swayD += (body?.KnockSide ?? 0.0) * soften * 0.012 / TorsoLength;
         // (Its plow hitting deeper snow: thrown forward in the seat, a few degrees at the hardest.)
-        _leanD -= (body?.KnockAlong ?? 0.0) * 0.12;
+        _leanD -= (body?.KnockAlong ?? 0.0) * soften * 0.12;
+        var mount = 1.0 - Math.Exp(-2.0 * Math.PI * MountHz * h);
+        var raw = floor;
         for (var k = 0; k < steps; k++)
         {
+            // (Through an isolated cab's mounts, the floor's quick jerks smoothed away.)
+            if (isolated)
+            {
+                _mounted += (raw - _mounted) * (float)mount;
+                floor = _mounted;
+            }
+
             // (The floor rising leaves the seat behind, squashed: so its acceleration up pushes the seat's travel down.)
             _seatD += (-ws * ws * _seat - 2.0 * SeatDamping * ws * _seatD - floor.Y) * h;
             _seat += _seatD * h;
@@ -127,7 +147,7 @@ public sealed class CabRide
             (Math.Sin(t * Math.Tau * 4.1 + phase) * 0.7 + Math.Sin(t * Math.Tau * 7.3 + phase * 1.7) * 0.3)
             / Math.Pow(Math.Tau * 5.0, 2.0) * 1.414;
         // (And the shudder of the snow its plow's cutting, on top: Body.Shudder.)
-        var vibration = (bySpeed * rough + (body?.Shudder ?? 0.0)) * VibrationShown;
+        var vibration = (bySpeed * rough + (body?.Shudder ?? 0.0)) * VibrationShown * (isolated ? IsolatedVibration : 1.0);
         var (shakeUp, shakeAcross, shakeAlong) = (VibrationUp * vibration * Ring(0.0), VibrationAcross * vibration * Ring(1.9), VibrationAlong * vibration * Ring(4.4));
         if (engine is { } e && EngineShake(e, t) is var (hard, hz) && hard > 0.0)
         {
@@ -135,7 +155,7 @@ public sealed class CabRide
             // track's is, so the two weigh alike.)
             double Firing(double phase) =>
                 (Math.Sin(t * Math.Tau * hz + phase) * 0.7 + Math.Sin(t * Math.Tau * hz * 0.53 + phase * 1.3) * 0.3) / Math.Pow(Math.Tau * 5.0, 2.0) * 1.414;
-            var shown = hard * VibrationShown;
+            var shown = hard * VibrationShown * (isolated ? IsolatedEngine : 1.0);
             (shakeUp, shakeAcross, shakeAlong) = (shakeUp + shown * Firing(0.7), shakeAcross + shown * EngineAcross * Firing(2.3), shakeAlong + shown * EngineAlong * Firing(5.1));
         }
         var g = (double)gain;

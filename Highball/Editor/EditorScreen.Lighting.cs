@@ -6,12 +6,12 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// View > Lighting, in two pages. Night: how dark the night looks, the moonlight and the stars. Lamps: one kind of lamp at a time (its
+/// Developer > Lighting, in two pages. Night: how dark the night looks, the moonlight and the stars. Lamps: one kind of lamp at a time (its
 /// beam drawn from the side as it's set), its colour, brightness, reach and beam, and when the lamps come on. Each applies at once
 /// and is saved once a change is let go of.
 public sealed partial class EditorScreen
 {
-    private bool _showLighting, _lightingLamps;
+    private bool _showLighting, _lightingLamps, _settingsChanged;
     private string _lampShown = "light_cobra";
 
     /// The kinds of lamp by the names they're shown by.
@@ -177,5 +177,27 @@ public sealed partial class EditorScreen
         }
 
         list.PopClipRect();
+    }
+
+    /// Once a frame, after the windows: a change made here saved once it's let go of, not on every frame of a drag.
+    private void SaveSettingsOnceLetGo()
+    {
+        if (_settingsChanged && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        {
+            Settings.Save();
+            _settingsChanged = false;
+        }
+    }
+
+    /// A number slid between two, shown as given, and set (and saved once it's let go of) as it changes.
+    private void Setting(string id, string label, float value, float min, float max, Func<float, string> show, Action<float> set, float width)
+    {
+        var slid = value;
+        Slider(id, label, ref slid, min, max, width, "", true, show);
+        if (slid != value)
+        {
+            set(slid);
+            _settingsChanged = true;
+        }
     }
 }

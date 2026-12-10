@@ -98,20 +98,24 @@ public sealed partial class EditorScreen
             var on = SignalTypes[k].Type switch
             {
                 SignalType.Dwarf => TrackSignal.IsDwarf(type),
-                SignalType.ColorLight => type is SignalType.ColorLight or SignalType.ColorLightTwo,
+                SignalType.ColorLight => type is SignalType.ColorLight or SignalType.ColorLightTwo or SignalType.ColorLightFour,
                 _ => type == SignalTypes[k].Type,
             };
             if (Segment($"{SignalTypes[k].Name}##{id}type", on, k < 3 ? third : half, Accent) && !on)
                 chosen = SignalTypes[k].Type;
         }
 
-        if (type is SignalType.ColorLight or SignalType.ColorLightTwo)
+        if (type is SignalType.ColorLight or SignalType.ColorLightTwo or SignalType.ColorLightFour)
         {
-            if (Segment($"3 lights##{id}lights", type == SignalType.ColorLight, half, Accent) && type != SignalType.ColorLight)
-                chosen = SignalType.ColorLight;
-            ImGui.SameLine();
-            if (Segment($"2 lights##{id}lights", type == SignalType.ColorLightTwo, half, Accent) && type != SignalType.ColorLightTwo)
-                chosen = SignalType.ColorLightTwo;
+            foreach (var (lights, kind) in (ReadOnlySpan<(string, SignalType)>)[("4 lights", SignalType.ColorLightFour), ("3 lights", SignalType.ColorLight),
+                         ("2 lights", SignalType.ColorLightTwo)])
+            {
+                if (kind != SignalType.ColorLightFour)
+                    ImGui.SameLine();
+                if (Segment($"{lights}##{id}lights", type == kind, third, Accent) && type != kind)
+                    chosen = kind;
+            }
+
             return chosen;
         }
 
@@ -231,6 +235,7 @@ public sealed partial class EditorScreen
             else if (SelectedJoint is { } joint)
                 _world.Track.RemoveJoint(joint, HeightAt(source));
             EndChange();
+            Sfx.Back();
             (_selectedSignal, _selectedJoint, _selectedObject) = (null, null, null);
         }
 
@@ -258,6 +263,7 @@ public sealed partial class EditorScreen
             _world.Track.RemoveSignal(doomed);
             EndChange();
             _selectedSignal = null;
+            Sfx.Back();
         }
 
         _osmHovered = null;
@@ -408,14 +414,15 @@ public sealed partial class EditorScreen
             .FirstOrDefault() ?? _world.Track.PlaceJoint(on, point);
         if (joint is not null)
         {
-            var side = marker.Signal.Position == "left" ? Hand.Left : Hand.Right;
+            // (On the side OpenStreetMap has it, else the track's field side: FieldSide.)
+            Hand? tagged = marker.Signal.Position switch { "left" => Hand.Left, "right" => Hand.Right, _ => null };
             var ways = marker.Signal.Both ? (ReadOnlySpan<(double X, double Z)>)[marker.Way, (-marker.Way.X, -marker.Way.Z)] : [marker.Way];
             foreach (var way in ways)
             {
                 var onto = joint.Segments.MaxBy(s => Leaving(s, joint) is var d ? d.X * way.X + d.Z * way.Z : double.MinValue);
                 if (onto is null || _world.Track.SignalsAt(joint).Any(s => _world.Track.FacingSegment(s) == onto))
                     continue;
-                _selectedSignal = _world.Track.PlaceSignal(joint, onto, side, _signalType);
+                _selectedSignal = _world.Track.PlaceSignal(joint, onto, tagged ?? _world.Track.FieldSide(joint, onto), _signalType);
             }
         }
 
@@ -473,12 +480,12 @@ public sealed partial class EditorScreen
                 if (Project(Lifted(source, (marker.X, marker.Z), 0.3), origin, size) is not { } dot)
                     continue;
                 var lit = _osmHovered is { } hover && hover.Signal.Id == marker.Signal.Id;
-                var amber = Rgba.Hex(0xF5A524);
+                var mark = Rgba.Hex(0xD65CFF);
                 foreach (var sign in marker.Signal.Both ? (ReadOnlySpan<double>)[1.0, -1.0] : [1.0])
                     if (Project(Lifted(source, (marker.X + marker.Way.X * 8.0 * sign, marker.Z + marker.Way.Z * 8.0 * sign), 0.3), origin, size) is { } tip)
-                        Arrow(draw, dot, tip, amber, lit);
+                        Arrow(draw, dot, tip, mark, lit);
                 draw.AddQuadFilled(dot + new float2(0f, -S(6f)), dot + new float2(S(6f), 0f), dot + new float2(0f, S(6f)), dot + new float2(-S(6f), 0f), Rgba.Hex(0x101114, 0.85f));
-                draw.AddQuadFilled(dot + new float2(0f, -S(4f)), dot + new float2(S(4f), 0f), dot + new float2(0f, S(4f)), dot + new float2(-S(4f), 0f), amber);
+                draw.AddQuadFilled(dot + new float2(0f, -S(4f)), dot + new float2(S(4f), 0f), dot + new float2(0f, S(4f)), dot + new float2(-S(4f), 0f), mark);
                 if (lit)
                     draw.AddCircle(dot, S(10f), Rgba.White, 0, S(2f));
             }
@@ -507,7 +514,7 @@ public sealed partial class EditorScreen
             var head = top + new float2(0f, S(13f) * k);
             switch (heads[k])
             {
-                case SignalType.ColorLight or SignalType.ColorLightTwo:
+                case SignalType.ColorLight or SignalType.ColorLightTwo or SignalType.ColorLightFour:
                     draw.AddRectFilled(head - new float2(S(4.5f), S(6f)), head + new float2(S(4.5f), S(6f)), dark, S(2f));
                     draw.AddCircleFilled(head - new float2(0f, S(2.5f)), S(2f), lit);
                     draw.AddCircleFilled(head + new float2(0f, S(2.5f)), S(2f), lit.WithAlpha(0.45f * alpha));
@@ -548,13 +555,15 @@ public sealed partial class EditorScreen
             showsRows.Add(("Route", string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Diverging, {speed:0} mph")));
         if (shown.Why.Length > 0)
             showsRows.Add(("At stop", shown.Why));
+        // (What its routes call for that its heads can't show: set by hand, or styled, short of them.)
+        foreach (var missing in _interlocking.CantShow(signal))
+            showsRows.Add(("Can't show", missing));
         Rows("##signalshows", [.. showsRows], width);
 
         var gap = S(4f);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(0f, S(6f)));
         var half = new float2((width - gap) * 0.5f, 0f);
-        var third = new float2((width - gap * 2f) / 3f, 0f);
         void Change(TrackSignal changed)
         {
             BeginChange();
@@ -573,17 +582,20 @@ public sealed partial class EditorScreen
         }
 
         // (How many heads, then each one's type, top first.)
-        // (A dwarf's one head; a mast's, as many as it's given. Made a dwarf, a signal's heads are that one dwarf; a dwarf made anything
-        // else, its one head that.)
-        if (!signal.Dwarf)
+        // (A dwarf's one head, and a colour position light's; a mast's, as many as it's given. Made a dwarf or a colour position light, a
+        // signal's heads are that one head; a dwarf made anything else, its one head that.)
+        // (Auto: as many as its routes need, worked out again as the track round it changes; a number, set by hand and kept.)
+        if (!signal.Dwarf && !signal.Heads.Contains(SignalType.ColorPositionLight))
         {
             Heading("Heads");
+            var quarter = new float2((width - gap * 3f) / 4f, 0f);
+            if (Segment("Auto##inspectheads", !signal.HeadsSet, quarter, Accent) && signal.HeadsSet)
+                Change(signal with { HeadsSet = false });
             for (var n = 1; n <= 3; n++)
             {
-                if (n > 1)
-                    ImGui.SameLine();
-                if (Segment($"{n}##inspectheads", signal.Heads.Length == n, third, Accent) && signal.Heads.Length != n)
-                    Change(signal with { Heads = [.. Enumerable.Range(0, n).Select(k => k < signal.Heads.Length ? signal.Heads[k] : signal.Heads[^1])] });
+                ImGui.SameLine();
+                if (Segment($"{n}##inspectheads", signal.HeadsSet && signal.Heads.Length == n, quarter, Accent) && !(signal.HeadsSet && signal.Heads.Length == n))
+                    Change(signal with { HeadsSet = true, Heads = [.. Enumerable.Range(0, n).Select(k => k < signal.Heads.Length ? signal.Heads[k] : signal.Heads[^1])] });
             }
         }
 
@@ -594,7 +606,8 @@ public sealed partial class EditorScreen
             {
                 var heads = signal.Heads.ToArray();
                 heads[h] = type;
-                Change(signal with { Heads = TrackSignal.IsDwarf(type) ? [type] : signal.Dwarf ? [type] : heads });
+                // (Styled by hand: its count kept as it is from now on, Auto no longer changing it.)
+                Change(signal with { HeadsSet = true, Heads = TrackSignal.IsDwarf(type) ? [type] : signal.Dwarf ? [type] : TrackSignal.MastOf(heads) });
             }
         }
 

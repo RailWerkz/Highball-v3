@@ -1,5 +1,6 @@
 ﻿using System.Globalization;
 using Brutal.ImGuiApi;
+using Highball.App;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 
@@ -70,6 +71,7 @@ public sealed partial class EditorScreen
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(0f, 0f));
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Panel.Float4);
         ImGui.PushStyleColor(ImGuiCol.Border, Edge.Float4);
+        PopOut.KeepNextIn();
         ImGui.Begin(id, ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
                         ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoInputs);
         var list = ImGui.GetWindowDrawList();

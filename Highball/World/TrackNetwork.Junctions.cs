@@ -68,6 +68,16 @@ public sealed partial class TrackNetwork
                 _dependents[s] = list = [];
             list.Add(junction);
         }
+
+        MarkLegs(junction);
+    }
+
+    /// Its legs' marks (TrackSegment.Leg) set as they now are.
+    private void MarkLegs(TrackJunction junction)
+    {
+        foreach (var id in junction.Legs)
+            if (_segments.TryGetValue(id, out var leg))
+                leg.Leg = IsLeg(leg);
     }
 
     private void DetachJunction(TrackJunction junction)
@@ -88,6 +98,8 @@ public sealed partial class TrackNetwork
                 if (list.Count == 0)
                     _dependents.Remove(s);
             }
+
+        MarkLegs(junction);
     }
 
     public void AddJunction(TrackJunction junction)
@@ -161,6 +173,7 @@ public sealed partial class TrackNetwork
                 Hand = Enum.TryParse<Hand>((string?)e.Attribute("Hand"), out var hand) ? hand : Hand.Left,
                 Stand = Enum.TryParse<Hand>((string?)e.Attribute("Stand"), out var stand) ? stand : Hand.Left,
                 Controlled = (bool?)e.Attribute("Controlled") ?? false,
+                Name = (string?)e.Attribute("Name") is { Length: > 0 } name ? name : null,
                 Set = (int?)e.Attribute("Set") ?? 0,
                 Crossing = Ids(e, "Crossing"),
                 At = (at[0], -at[1]),
@@ -199,6 +212,8 @@ public sealed partial class TrackNetwork
                     text.Append(c, $" Stand=\"{j.Stand}\"");
                 if (j.Controlled)
                     text.Append(" Controlled=\"true\"");
+                if (j.Name is { Length: > 0 } name)
+                    text.Append($" Name=\"{System.Security.SecurityElement.Escape(name)}\"");
                 if (j.Set != 0)
                     text.Append(c, $" Set=\"{j.Set}\"");
                 if (j.Crossing.Length > 0)
@@ -695,7 +710,14 @@ public sealed partial class TrackNetwork
             _ when hand == junction.Hand => PlanCrossover(first!, second!, at, frame.Way, number, junction.Stand),
             _ => PlanCrossover(second!, first!, beside, frame.Way, number, junction.Stand),
         };
-        return plan is null ? null : Place(plan with { Controlled = junction.Controlled }, heightAt, junction.Id, junction.Set);
+        if (plan is null || Place(plan with { Controlled = junction.Controlled }, heightAt, junction.Id, junction.Set) is not { } placed)
+            return null;
+        // (Its name kept.)
+        if (junction.Name is null)
+            return placed;
+        var named = placed with { Name = junction.Name };
+        Replace(placed, named);
+        return named;
     }
 
     /// Where a junction is and the way it faces: a turnout's (a wye's) points and the way its legs leave them; a crossover's middle on

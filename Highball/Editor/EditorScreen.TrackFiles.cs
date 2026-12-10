@@ -46,6 +46,7 @@ public sealed partial class EditorScreen
             Node(node);
         foreach (var node in _joinEnds)
             Node(node);
+        held.UnionWith(_simplify.Select(s => s.Tile));
         if (_selectedRun is { } run)
             held.UnionWith(run.Select(s => s.Tile));
         if (_selectedCircuit is { } circuit)

@@ -62,6 +62,8 @@ public static class Runner
         }
 
         _done = true;
+        // (A test stopped part way still puts back what it changed.)
+        _steps.Dispose();
         _run.Write();
         return _run.Passed ? 0 : 1;
     }

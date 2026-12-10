@@ -77,6 +77,7 @@ public static class AudioEngine
         _studio.getBus("bus:/Voice", out _voice);
         _studio.getBus("bus:/Interface", out _interface);
         Volumes();
+        Bass();
         _studio.update();
 
         Clock.Start();
@@ -86,6 +87,29 @@ public static class AudioEngine
         _core.getDriverInfo(0, out string driver, 256, out _, out _, out _, out _);
         Log.Info($"Audio: FMOD, {driver}");
         return true;
+    }
+
+    /// The world's sounds' bass lifted a little (a low shelf on the Effects bus, under BassFrequency by BassGain dB): fuller, the
+    /// interface and the music as they are.
+    private const float BassFrequency = 120f, BassGain = 3f;
+
+    private static void Bass()
+    {
+        if (_effects.lockChannelGroup() != FMOD.RESULT.OK)
+            return;
+        _studio.flushCommands();
+        if (_effects.getChannelGroup(out var group) != FMOD.RESULT.OK || _core.createDSPByType(FMOD.DSP_TYPE.MULTIBAND_EQ, out var eq) != FMOD.RESULT.OK)
+        {
+            Log.Warn("Audio: no bass shelf on the Effects bus");
+            return;
+        }
+
+        eq.setParameterInt((int)FMOD.DSP_MULTIBAND_EQ.A_FILTER, (int)FMOD.DSP_MULTIBAND_EQ_FILTER_TYPE.LOWSHELF);
+        eq.setParameterFloat((int)FMOD.DSP_MULTIBAND_EQ.A_FREQUENCY, BassFrequency);
+        eq.setParameterFloat((int)FMOD.DSP_MULTIBAND_EQ.A_Q, 0.707f);
+        eq.setParameterFloat((int)FMOD.DSP_MULTIBAND_EQ.A_GAIN, BassGain);
+        if (group.addDSP(FMOD.CHANNELCONTROL_DSP_INDEX.TAIL, eq) is var added && added != FMOD.RESULT.OK)
+            Log.Warn($"Audio: no bass shelf on the Effects bus ({FMOD.Error.String(added)})");
     }
 
     /// A bank from Content/Audio/Banks loaded (once), waiting for it or not (then loading off the frame); whether it's there.

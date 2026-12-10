@@ -126,7 +126,7 @@ public sealed class WorldRenderer : IDisposable
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
     private VkPipeline _plants, _impostors;
-    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicleDepth, _vehicles, _vehicleGlass, _outline, _terrainWire, _trackWire, _tiesWire;
+    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicleDepth, _vehicles, _vehicleGlass, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
     public TrackMeshes Track { get; } = new();
@@ -167,9 +167,10 @@ public sealed class WorldRenderer : IDisposable
     public SwitchMeshes Switches { get; } = new();
     public int? HoveredSwitch { get; set; }
 
+    /// Whether a signal's outlined (the one the pointer's over: Signals.Outline).
+    public bool HoveredSignal { get; set; }
+
     /// The outline's colour (linear) and how far it swells round what it outlines (metres).
-    private static readonly float4 OutlineColour = new(1.0f, 0.36f, 0.01f, 1f);
-    private const float OutlineSwell = 0.025f;
 
     /// The route's lights and poles, drawn with the track; their lamps light what's drawn (LocalLights).
     public ObjectMeshes Objects { get; } = new();
@@ -354,14 +355,6 @@ public sealed class WorldRenderer : IDisposable
             Vertex = trackVert, Fragment = wireFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             Cull = VkCullModeFlags.None, DepthWrite = false, Wireframe = true, DepthBiasConstant = 4f, DepthBiasSlope = 2f,
         });
-        // An outline: what it's round swelled out, its front faces culled, so only its rim shows behind it.
-        using var outlineVert = Shader.Load("outline.vert");
-        using var outlineFrag = Shader.Load("outline.frag");
-        _outline = Pipelines.Create(new PipelineDesc
-        {
-            Vertex = outlineVert, Fragment = outlineFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
-            Cull = VkCullModeFlags.FrontBit,
-        });
         // The ties: one model drawn for each tie, its place and turn from its instance.
         _ties = Pipelines.Create(new PipelineDesc
         {
@@ -418,11 +411,12 @@ public sealed class WorldRenderer : IDisposable
             Vertex = impostorVert, Fragment = impostorFrag, Layout = _impostorLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
             InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None,
         });
-        // The wires between poles: ribbons turned to the eye (either side may face it), a far one faded to what of its pixel it covers.
+        // The wires between poles: ribbons turned to the eye (either side may face it), a far one faded to what of its pixel it covers, drawn
+        // last, over all behind them, writing no depth.
         _cables = Pipelines.Create(new PipelineDesc
         {
             Vertex = cableVert, Fragment = trackFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
-            Cull = VkCullModeFlags.None, Blend = true,
+            Cull = VkCullModeFlags.None, Blend = true, DepthWrite = false,
         });
         _tiesWire = Pipelines.Create(new PipelineDesc
         {
@@ -465,7 +459,6 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_plants, default);
         Pipelines.Destroy(_impostors, default);
         Pipelines.Destroy(_tiesWire, default);
-        Pipelines.Destroy(_outline, default);
         _snow.DestroyPipeline();
     }
 
@@ -661,19 +654,6 @@ public sealed class WorldRenderer : IDisposable
                 span = GpuTimers.Begin(cmd, "Ballast and rails");
                 Track.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
                 Switches.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
-                if (HoveredSwitch is { } hovered)
-                {
-                    cmd.BindPipeline(VkPipelineBindPoint.Graphics, _outline);
-                    var rim = push;
-                    rim.TexOrigin = OutlineColour;
-                    Switches.DrawOutline(cmd, hovered, terrain.Source.Origin, camera.X, camera.Y, camera.Z, offset =>
-                    {
-                        rim.Offset = new float4(offset, OutlineSwell);
-                        cmd.PushConstants(_trackLayout, Stages, ByteSize.Zero, rim);
-                    });
-                    cmd.BindPipeline(VkPipelineBindPoint.Graphics, _track);
-                }
-
                 GpuTimers.End(cmd, span);
                 span = GpuTimers.Begin(cmd, "Grade crossings");
                 Crossings.DrawGround(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
@@ -687,10 +667,6 @@ public sealed class WorldRenderer : IDisposable
                 span = GpuTimers.Begin(cmd, "Lights, poles and signals");
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _objects);
                 Objects.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
-                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _cables);
-                push.Camera.W = 2f * MathF.Tan(camera.FieldOfView * 0.5f) / size.Y; // (cable.vert: a pixel, as an angle)
-                Objects.DrawWires(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
-                push.Camera.W = 0f;
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
                 Sky.Bind(cmd, _modelLayout);
                 _shadows.Bind(cmd, _modelLayout);
@@ -827,6 +803,26 @@ public sealed class WorldRenderer : IDisposable
         cmd.Draw(3, 1, 0, 0);
         GpuTimers.End(cmd, span);
 
+        // (The wires between poles after the sky and all else, writing no depth: a far one, faded to what of its pixel it covers, is
+        // then over what's really behind it, not over the black the sky's not yet drawn on, which the sky then can't draw past.)
+        if (_ground.Binding is not null && _trackTextures.Binding is { } wireTextures)
+        {
+            var wires = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun, TexOrigin = TexOriginOf(camera) };
+            wires.Camera.W = 2f * tanY / size.Y; // (cable.vert: a pixel, as an angle)
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _cables);
+            wireTextures.Bind(cmd, _trackLayout);
+            Sky.Bind(cmd, _trackLayout);
+            _shadows.Bind(cmd, _trackLayout);
+            _lights.Bind(cmd, _trackLayout, 3);
+            span = GpuTimers.Begin(cmd, "Wires");
+            Objects.DrawWires(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, camera.View(aspect), offset =>
+            {
+                wires.Offset = new float4(offset, 0f);
+                cmd.PushConstants(_trackLayout, Stages, ByteSize.Zero, wires);
+            });
+            GpuTimers.End(cmd, span);
+        }
+
         // (The vehicles' glass last of all, over everything behind it, the sky too.)
         cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicleGlass);
         Sky.Bind(cmd, _vehicleLayout);
@@ -839,6 +835,19 @@ public sealed class WorldRenderer : IDisposable
 
         _target.End(cmd);
         ViewDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
+
+        // (Lakes and rivers, straight over the world: their waves worked out and the picture and depth copied for them, then drawn, their
+        // surface written into the world's depth, so the clouds, the exhaust and the plows' powder, and what's in the air, all drawn
+        // after, stop at the water rather than going on to the bottom under it, and aren't drawn over by it.)
+        _water.Prepare(cmd, _target, camera, aspect);
+        if (_water.Prepared)
+        {
+            span = GpuTimers.Begin(cmd, "Water");
+            _target.BeginBlendDepth(cmd);
+            _water.Draw(cmd, _target, camera, aspect, Sun, Sky, _shadows, _lights);
+            _target.End(cmd);
+            GpuTimers.End(cmd, span);
+        }
 
         // (The clouds marched against the world's depth, then laid over its picture.)
         span = GpuTimers.Begin(cmd, "Clouds");
@@ -863,14 +872,9 @@ public sealed class WorldRenderer : IDisposable
             GpuTimers.End(cmd, span);
         }
 
-        // (The water's waves worked out and the picture copied for it, before it's drawn over it.)
-        _water.Prepare(cmd, _target, camera, aspect);
-
         // (Motes, snow and rain over it all, against the world's depth.)
         span = GpuTimers.Begin(cmd, "Particles");
         _target.BeginBlend(cmd);
-        // (Lakes and rivers first, under what's in the air.)
-        _water.Draw(cmd, _target, camera, aspect, Sun, Sky, _shadows, _lights);
         // (The headlights' beams in the air, each pixel's own, over all that's under them.)
         _beams.Draw(cmd, _target, camera, aspect, Sky, _shadows, _lights, _air);
         _particles.Draw(cmd, _target, camera, aspect, Sky, _shadows, _lights, weather, _smoke, _cabInside, Time.RealDelta);
@@ -890,7 +894,15 @@ public sealed class WorldRenderer : IDisposable
         Vehicles.Ghost = Ghost?.Pose;
         _vehicleOutline.Look = Ghost is { } ghost ? (ghost.Fits ? GhostFits : GhostDoesnt, true) : (VehicleOutline.White, false);
         var outlined = Ghost is not null ? VehicleMeshes.GhostKey : SelectedVehicle;
-        if (Ghost is null && outlined is null && SelectedCoupling is null && SelectedWreck is { } wreck)
+        if (Ghost is null && (HoveredSwitch is not null || HoveredSignal))
+        {
+            // (A switch stand or a control point's signal under the pointer: filled in the accent colour, as a cab's control is.)
+            _vehicleOutline.Look = (AccentLinear(), true);
+            _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, true, push => HoveredSwitch is { } hovered
+                ? Switches.DrawSilhouette(cmd, hovered, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push)
+                : Signals.DrawSilhouette(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
+        }
+        else if (Ghost is null && outlined is null && SelectedCoupling is null && SelectedWreck is { } wreck)
         {
             _vehicleOutline.Look = (WreckRed, false);
             _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, true, push => DrawWreck(cmd, wreck, terrain.Source.Origin, camera, push));

@@ -12,8 +12,9 @@ namespace Highball.Screens;
 /// dynamic brake off, and held there) till the train's stopped. Track with no limit set has none: nothing's enforced there.
 public sealed class Ptc
 {
-    /// How far it reads behind the cab and ahead of it (metres: half a mile, three miles), as its screen shows.
-    public const double Behind = 804.672, Ahead = 4828.032;
+    /// How far it reads behind the cab and ahead of it (metres: three quarters of a mile, three miles), as its screen shows (the cab
+    /// a fifth of the way across it).
+    public const double Behind = 1207.008, Ahead = 4828.032;
 
     /// How often it reads the track afresh (seconds).
     private const double Every = 0.25;
@@ -187,7 +188,7 @@ public sealed class Ptc
     }
 
     /// The track on from a place along a leg, so far (as its turnouts are set, throwing none), as far as it goes.
-    private static List<Step> Walk(Railway railway, Leg leg, double along, double reach)
+    public static List<Step> Walk(Railway railway, Leg leg, double along, double reach)
     {
         var steps = new List<Step>();
         var at = 0.0;
@@ -255,8 +256,7 @@ public sealed class Ptc
                     var to = limit.Mph / Mph;
                     if (room < -1.0 || to >= v)
                         continue;
-                    var needs = v * BrakingDelay + (v * v - to * to) / (2.0 * BrakingRate);
-                    left = Math.Min(left, (room - needs) / v);
+                    left = Math.Min(left, (room - Needs(v, to)) / v);
                 }
 
             _over = Last.Current is { } current && mph > current + OverMph ? _over + dt : 0.0;
@@ -270,6 +270,31 @@ public sealed class Ptc
         // the automatic brake at full service at least.)
         if (Penalty)
             (c.Notch, c.Dynamic, c.Automatic) = (0, 0.0, Math.Max(c.Automatic, 1.0));
+    }
+
+    /// How far braking takes to slow from one speed to another (metres a second; metres), as it counts on braking.
+    private static double Needs(double v, double to) => v * BrakingDelay + (v * v - to * to) / (2.0 * BrakingRate);
+
+    /// How far the train would go stopping if it braked now (its speed, metres a second; metres): SD on its screen.
+    public static double StoppingDistance(double v) => Needs(v, 0.0);
+
+    /// How far the train's front is from where it'd be warned of the nearest lower limit ahead it'd have to brake for, at its speed
+    /// (metres a second; metres, none past it): WD on its screen. None where there's no lower limit ahead, or it's stopped.
+    public static double? WarningDistance(Look look, double v)
+    {
+        if (v < Moving)
+            return null;
+        double? nearest = null;
+        foreach (var limit in look.Limits)
+        {
+            var room = limit.Start - look.Front;
+            var to = limit.Mph / Mph;
+            if (room < -1.0 || to >= v)
+                continue;
+            nearest = Math.Min(nearest ?? double.MaxValue, Math.Max(room - Needs(v, to) - v * WarnSeconds, 0.0));
+        }
+
+        return nearest;
     }
 
     /// The throttle and automatic brake to send for those given: through a penalty, idle and full service (at least).

@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using Brutal;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
@@ -26,6 +26,10 @@ public sealed unsafe class WaterWaves : IDisposable
     /// again (metres a second, radians).
     private const float LeastWind = 0.5f, WindChanges = 0.2f, TurnChanges = 0.03f;
 
+    /// The winds the waves grow in (metres a second): glass in still air, ripples coming up in a light air, the spectrum's waves in full
+    /// by a gentle breeze. (The spectrum alone leaves centimetre waves as steep at any wind: only their reach grows with it.)
+    private const float CalmBelow = 0.2f, FullFrom = 5f;
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Push
     {
@@ -43,7 +47,7 @@ public sealed unsafe class WaterWaves : IDisposable
     private VkDescriptorSet _set;
     private StorageImage[] _spectra = [], _displacements = [], _derivatives = [], _slopes = [], _shading = [];
     private bool _spectrumDue = true;
-    private float _windSpeed = -1f, _windDirection;
+    private float _windSpeed = -1f, _windDirection, _wind = -1f;
 
     /// Texels a side (0: not made yet).
     public int Size { get; private set; }
@@ -117,14 +121,16 @@ public sealed unsafe class WaterWaves : IDisposable
     {
         if (Size == 0)
             return;
-        var speed = MathF.Max((float)Math.Sqrt(windX * windX + windZ * windZ), LeastWind);
+        var wind = (float)Math.Sqrt(windX * windX + windZ * windZ);
         var direction = (float)Math.Atan2(windZ, windX);
         var turned = MathF.Abs(MathF.IEEERemainder(direction - _windDirection, MathF.Tau));
-        if (MathF.Abs(speed - _windSpeed) > WindChanges || turned > TurnChanges)
+        if (MathF.Abs(wind - _wind) > WindChanges || turned > TurnChanges)
         {
-            (_windSpeed, _windDirection) = (speed, direction);
+            (_wind, _windSpeed, _windDirection) = (wind, MathF.Max(wind, LeastWind), direction);
             _spectrumDue = true;
         }
+
+        var grown = Math.Clamp((_wind - CalmBelow) / (FullFrom - CalmBelow), 0f, 1f);
 
         var whole = Math.Floor(seconds / 1024.0) * 1024.0;
         var rest = seconds - whole;
@@ -133,7 +139,7 @@ public sealed unsafe class WaterWaves : IDisposable
             Size = Size, WindSpeed = _windSpeed, WindDirection = _windDirection,
             Time = new float4((float)whole, (float)Math.Floor(rest), (float)(rest - Math.Floor(rest)), 0f),
             Directionality = Directionality, Fetch = Fetch, Depth = Depth, Gravity = Gravity,
-            Cascades = new float4(Sizes[0], Sizes[1], Sizes[2], 0f),
+            Cascades = new float4(Sizes[0], Sizes[1], Sizes[2], grown * grown * (3f - 2f * grown)),
         };
         var groups = (Size + 7) / 8;
         var between = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit };

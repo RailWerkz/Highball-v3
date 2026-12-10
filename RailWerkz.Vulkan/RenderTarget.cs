@@ -252,6 +252,35 @@ public sealed unsafe class RenderTarget : IDisposable
         Pipelines.SetViewport(cmd, Size);
     }
 
+    /// As BeginBlend, with the one-sample depth too, kept and written to (what's laid over the world that what comes after must stop at,
+    /// such as the water's surface); End ends it, leaving both ready to be sampled again.
+    public void BeginBlendDepth(CommandBuffer cmd)
+    {
+        Gpu.Barrier(cmd, _color.VkImage, Subresources.Full(VkImageAspectFlags.ColorBit), VkImageLayout.ShaderReadOnlyOptimal, VkImageLayout.ColorAttachmentOptimal,
+            VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.FragmentShaderBit, VkPipelineStageFlags.ColorAttachmentOutputBit, VkAccessFlags.ShaderReadBit,
+            VkAccessFlags.ColorAttachmentReadBit | VkAccessFlags.ColorAttachmentWriteBit);
+        Gpu.Barrier(cmd, _depth.VkImage, Subresources.Full(VkImageAspectFlags.DepthBit), VkImageLayout.DepthStencilReadOnlyOptimal, VkImageLayout.DepthAttachmentOptimal,
+            VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.FragmentShaderBit, VkPipelineStageFlags.EarlyFragmentTestsBit | VkPipelineStageFlags.LateFragmentTestsBit,
+            VkAccessFlags.ShaderReadBit, VkAccessFlags.DepthStencilAttachmentReadBit | VkAccessFlags.DepthStencilAttachmentWriteBit);
+        var color = new VkRenderingAttachmentInfo
+        {
+            ImageView = _colorView.VkImageView,
+            ImageLayout = VkImageLayout.ColorAttachmentOptimal,
+            LoadOp = VkAttachmentLoadOp.Load,
+            StoreOp = VkAttachmentStoreOp.Store,
+        };
+        var depth = new VkRenderingAttachmentInfo
+        {
+            ImageView = _depthView.VkImageView,
+            ImageLayout = VkImageLayout.DepthAttachmentOptimal,
+            LoadOp = VkAttachmentLoadOp.Load,
+            StoreOp = VkAttachmentStoreOp.Store,
+        };
+        var info = new VkRenderingInfo { RenderArea = new VkRect2D(Size.X, Size.Y), LayerCount = 1, ColorAttachmentCount = 1, ColorAttachments = &color, DepthAttachment = &depth };
+        cmd.BeginRendering(in info);
+        Pipelines.SetViewport(cmd, Size);
+    }
+
     /// Ends rendering and leaves the colour image ready to be sampled.
     public void EndOverlay(CommandBuffer cmd)
     {

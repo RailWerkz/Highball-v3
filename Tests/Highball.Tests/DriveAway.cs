@@ -29,7 +29,7 @@ public sealed class DriveAway(string name = "drive-away", float snow = 1.5f, int
         var scene = new LocoScene();
         foreach (var step in scene.Enter(run, () =>
                  {
-                     Settings.Current.SnowCover = snow;
+                     (Settings.Current.SnowCover, Settings.Current.Temperature) = (snow, -5f);
                      run.Note($"NOTE  Snow lying {snow} m, {Settings.Current.Temperature} C, weather {Settings.Current.WeatherMode}");
                  }, farEnd: true))
             yield return step;

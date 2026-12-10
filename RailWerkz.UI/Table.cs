@@ -5,7 +5,7 @@ namespace RailWerkz.UI;
 
 /// A list in a panel (Frame.Panel): a heading row naming its columns, then its rows, the accent bar across the one picked (Frame.Lit), a
 /// faint wash across the one under the pointer. Picked with a click or the arrows (when it has the keys), scrolled with the wheel or by following the pick;
-/// a double click or Enter opens the row picked (Opened).
+/// a double click or Enter opens the row picked (Opened), with a button's click.
 public sealed class Table(params (string Name, float Share)[] columns)
 {
     /// Which row's picked (-1: none).
@@ -98,6 +98,9 @@ public sealed class Table(params (string Name, float Share)[] columns)
         }
 
         draw.PopClipRect();
+        // (Opening a row sounds as a button's click does, whether by Enter or a double click.)
+        if (Opened)
+            Sfx.Select();
 
         // (How far down it's scrolled: a bar down its right, dragged to scroll.)
         Frame.ScrollBar(draw, new float2(right - S(6f), headerBottom), new float2(right, bottom), ref _scroll, total, view, ref _grab);

@@ -58,6 +58,10 @@ public sealed class TrackSegment
 
     /// How it's built, as it is: what's set, or the default for its kind of track (welded main line, jointed elsewhere; wood ties).
     public RailKind RailIs => Rail ?? (TrackType == "Main" ? RailKind.Welded : RailKind.Jointed);
+
+    /// Whether it's a junction's leg (a turnout's diverging track, a crossover's...): laid level, as the junction is (TrackCant). Kept by
+    /// its network as junctions and segments come and go.
+    public bool Leg { get; internal set; }
     public TieKind TiesAre => Ties ?? TieKind.Wood;
 }
 
@@ -83,11 +87,12 @@ public sealed class TrackChange
     public readonly Dictionary<TrackSegment, (string? Before, string? After)> Names = [];
     public readonly Dictionary<TrackSegment, (string? Before, string? After)> RuleSets = [];
     public readonly Dictionary<TrackSegment, (SegmentRide Before, SegmentRide After)> Rides = [];
+    public readonly Dictionary<TrackSegment, (string Before, string After)> Types = [];
 
     public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Moved.Count == 0 &&
                          AddedJunctions.Count == 0 && RemovedJunctions.Count == 0 && Joints.Count == 0 && Holds.Count == 0 &&
                          AddedSignals.Count == 0 && RemovedSignals.Count == 0 && AddedObjects.Count == 0 && RemovedObjects.Count == 0 && Speeds.Count == 0 &&
-                         Names.Count == 0 && RuleSets.Count == 0 && Rides.Count == 0;
+                         Names.Count == 0 && RuleSets.Count == 0 && Rides.Count == 0 && Types.Count == 0;
 
     /// The tiles whose files it touches: where its segments and junctions are, and where the segments of the nodes it moved are.
     public HashSet<Tile> Tiles()
@@ -100,6 +105,7 @@ public sealed class TrackChange
         tiles.UnionWith(Names.Keys.Select(s => s.Tile));
         tiles.UnionWith(RuleSets.Keys.Select(s => s.Tile));
         tiles.UnionWith(Rides.Keys.Select(s => s.Tile));
+        tiles.UnionWith(Types.Keys.Select(s => s.Tile));
         foreach (var node in Moved.Keys.Concat(Joints.Keys).Concat(Holds.Keys))
             tiles.UnionWith(node.Segments.Select(s => s.Tile));
         return tiles;
@@ -117,7 +123,9 @@ public sealed class TrackChange
             tiles.UnionWith(node.Segments.Select(s => s.Tile));
         // (Cant and ties change how its track's built; and a curve's cant, or the track either side of a curve, how far the straights
         // beyond it are canted, as its cant's run off along them: TrackCant.RunOffTiles.)
-        var canted = Rides.Where(r => r.Value.Before.Cant != r.Value.After.Cant || r.Value.Before.Ties != r.Value.After.Ties).Select(r => r.Key).ToList();
+        // (A track type's change does too: its rail (Main's welded, the rest jointed) and its curves' cant.)
+        var canted = Rides.Where(r => r.Value.Before.Cant != r.Value.After.Cant || r.Value.Before.Ties != r.Value.After.Ties).Select(r => r.Key)
+            .Concat(Types.Keys).ToList();
         tiles.UnionWith(canted.Select(s => s.Tile));
         foreach (var segment in canted.Concat(Added).Concat(Removed).Concat(Moved.Keys.Concat(Holds.Keys).SelectMany(n => n.Segments)))
             tiles.UnionWith(TrackCant.RunOffTiles(segment));
@@ -252,6 +260,16 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
     }
 
+    /// The route's folder.
+    public string RouteFolder => routeFolder;
+
+    /// Every tile with a file read in now (a copy that reads the whole route and never changes it: the dispatch board's, BoardLayout).
+    public void ReadAll()
+    {
+        foreach (var tile in _files.Keys.Concat(_junctionFiles.Keys).Concat(_signalFiles.Keys).Concat(_objectFiles.Keys).Distinct().ToList())
+            EnsureLoaded(tile);
+    }
+
     /// Tiles read on the world's tile streamer from now on (null: one after another, alone). Reads asked for on the one before are
     /// asked for again.
     public void UseStreamer(TileStreamer? streamer)
@@ -344,7 +362,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
     }
 
-    private bool IsLoaded(Tile tile) =>
+    /// Whether a tile's track is read in (or it has none to read).
+    public bool IsLoaded(Tile tile) =>
         _loadedTiles.Contains(tile) || (!_files.ContainsKey(tile) && !_junctionFiles.ContainsKey(tile) && !_signalFiles.ContainsKey(tile) &&
                                      !_objectFiles.ContainsKey(tile));
 
@@ -393,6 +412,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             objectFile is null ? [] : ReadObjects(tile, objectFile), ReadGrades(file));
     }
 
+    /// The shortest a curve's read as one from its file (metres, end to end): any shorter's read straight.
+    private const double ShortestCurve = 0.5;
+
     /// A tile's file, read, taken in: its nodes (one node however many tiles' files it's in) and segments.
     private void TakeIn(Tile tile, TileTrack read)
     {
@@ -403,10 +425,12 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         foreach (var s in read.Segments)
             if (!_segments.ContainsKey(s.Id) && _nodes.TryGetValue(s.From, out var from) && _nodes.TryGetValue(s.To, out var to))
             {
-                // (A spiral's file has north up, so its way's z and its turn are the other way round.)
+                // (A spiral's file has north up, so its way's z and its turn are the other way round. A curve too short for its middle,
+                // saved to the millimetre, to say how it bends (a scrap cut off at a tile's edge just past a joint) is read straight.)
                 var part = s.Spiral is [var wx, var wn, var k0, var k1, var length]
                     ? TrackPart.Clothoid((from.X, from.Z), Math.Atan2(-wn, wx), -k0, -k1, length) with { To = (to.X, to.Z) }
-                    : s.Mid is { } m ? TrackPart.Through((from.X, from.Z), m, (to.X, to.Z)) : TrackPart.Straight((from.X, from.Z), (to.X, to.Z));
+                    : s.Mid is { } m && Math.Sqrt((to.X - from.X) * (to.X - from.X) + (to.Z - from.Z) * (to.Z - from.Z)) >= ShortestCurve
+                        ? TrackPart.Through((from.X, from.Z), m, (to.X, to.Z)) : TrackPart.Straight((from.X, from.Z), (to.X, to.Z));
                 Attach(new TrackSegment
                 {
                     Id = s.Id, From = from, To = to, Part = part, TrackType = s.Type, Tile = tile, SpeedLimit = s.Speed, Name = s.Name, RuleSet = s.RuleSet,
@@ -604,6 +628,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             CheckJunctions(making);
             CheckSignals(making);
             FollowTrack(making);
+            HeadsAround(making);
         }
         var change = _change;
         _change = null;
@@ -759,6 +784,19 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         Version++;
     }
 
+    /// A segment's track type set (Main, Branch, Siding, Yard, Industry), as part of the change being made. Its rail's look follows it
+    /// (only its own tile's made again); its circuit too (Yard track's on none) and the heads of the signals round it (HeadsAround).
+    public void SetTrackType(TrackSegment segment, string type)
+    {
+        if (segment.TrackType == type)
+            return;
+        if (_change is { } change)
+            change.Types[segment] = (change.Types.TryGetValue(segment, out var known) ? known.Before : segment.TrackType, type);
+        segment.TrackType = type;
+        Changed.Touch(segment.Tile);
+        Version++;
+    }
+
     /// A change undone, and the tiles it touched saved.
     public void Undo(TrackChange change)
     {
@@ -784,6 +822,11 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             segment.RuleSet = before;
         foreach (var (segment, (before, _)) in change.Rides)
             (segment.Cant, segment.Rail, segment.Ties) = (before.Cant, before.Rail, before.Ties);
+        foreach (var (segment, (before, _)) in change.Types)
+        {
+            segment.TrackType = before;
+            Changed.Touch(segment.Tile);
+        }
         foreach (var routeObject in change.AddedObjects)
             DetachObject(routeObject);
         foreach (var signal in change.AddedSignals)
@@ -846,6 +889,11 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             segment.RuleSet = after;
         foreach (var (segment, (_, after)) in change.Rides)
             (segment.Cant, segment.Rail, segment.Ties) = (after.Cant, after.Rail, after.Ties);
+        foreach (var (segment, (_, after)) in change.Types)
+        {
+            segment.TrackType = after;
+            Changed.Touch(segment.Tile);
+        }
         Version++;
         Changed.Touch(change.Tiles());
         foreach (var node in change.Moved.Keys)
@@ -863,6 +911,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         inTile.Add(segment);
         segment.From.Segments.Add(segment);
         segment.To.Segments.Add(segment);
+        segment.Leg = IsLeg(segment);
     }
 
     private void Detach(TrackSegment segment)

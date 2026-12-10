@@ -90,6 +90,10 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     /// Eye="true"), so its eye can be moved again.
     public bool CabEyeWindow { get; init; }
 
+    /// Whether its cab is isolated (its file's Cab Isolated="true"): the whole cab on resilient mounts off the frame, so the track's and
+    /// its engine's buzz and the sharp knocks reach the engineer softened, the slow sway and lean still coming through (App.CabRide).
+    public bool CabIsolated { get; init; }
+
     /// Its ditch lights flashing, lit, while its horn's blown and for DitchFlash seconds after (its file's Lights DitchFlash; 0, none:
     /// they stay steady), one side then the other, each FlashRate times a minute (Lights FlashRate; else 60).
     public double DitchFlash { get; init; }
@@ -388,6 +392,7 @@ public static class VehicleLibrary
                 : null,
             Ptc = (string?)root.Element("Cab")?.Attribute("Ptc") == "true",
             CabEyeWindow = (string?)root.Element("Cab")?.Attribute("Eye") == "true",
+            CabIsolated = (string?)root.Element("Cab")?.Attribute("Isolated") == "true",
             DitchFlash = Math.Clamp(Number(root.Element("Lights"), "DitchFlash"), 0.0, 120.0),
             FlashRate = Math.Clamp(Number(root.Element("Lights"), "FlashRate", 60.0), 20.0, 200.0),
             Ride = VehicleRide.Read(root.Element("Ride"), GroupOf(folder), kindName == "Locomotive" ? VehicleKind.Locomotive : VehicleKind.Car),

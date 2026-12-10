@@ -34,11 +34,11 @@ public sealed class Lighting
     /// midnight: the sun at its lowest, half a day from noon).
     public static readonly string[] Presets = ["Dawn", "Noon", "Dusk", "Midnight"];
 
-    /// The hour (on the region's clock) of a preset on the Settings' date at a place on Earth; or none, where the sun doesn't rise or
+    /// The hour (on the region's clock) of a preset on the sky clock's date at a place on Earth; or none, where the sun doesn't rise or
     /// set that day (near the poles: dawn and dusk).
     public static double? PresetHour(string preset, double latitude, double longitude)
     {
-        var s = Settings.Current;
+        var s = SkyClock.Now;
         var day = SunPosition.At(latitude, longitude, s.SkyYear, s.SkyMonth, s.SkyDay, 12.0, LocalTime.Offset(s.SkyYear, s.SkyMonth, s.SkyDay, 12.0));
         var hour = preset switch
         {
@@ -50,17 +50,17 @@ public sealed class Lighting
         return double.IsNaN(hour) ? null : (hour % 24.0 + 24.0) % 24.0;
     }
 
-    /// Where the sun is at the Settings' date and time.
+    /// Where the sun is at the sky clock's date and time.
     public SunPosition Sun()
     {
-        var s = Settings.Current;
+        var s = SkyClock.Now;
         return SunPosition.At(_latitude, _longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, Zone());
     }
 
-    /// The region's clock's hours ahead of UTC at the Settings' date and time.
+    /// The region's clock's hours ahead of UTC at the sky clock's date and time.
     private static double Zone()
     {
-        var s = Settings.Current;
+        var s = SkyClock.Now;
         return LocalTime.Offset(s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour);
     }
 
@@ -102,13 +102,14 @@ public sealed class Lighting
         if (sky.Name == Sky.Procedural)
         {
             var overcast = CloudPreset.Find(Highball.Sim.Weather.Now.Clouds).Overcast;
-            var key = (sky.Name, sky.Version, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, s.SkyRegion, overcast, s.SkyLightingKey());
+            var t = SkyClock.Now;
+            var key = (sky.Name, sky.Version, t.SkyYear, t.SkyMonth, t.SkyDay, t.SkyHour, t.SkyRegion, overcast, s.SkyLightingKey());
             if (key != _applied)
             {
                 var sun = Sun();
                 sky.SetSun(sun.Elevation, (float)(sun.Azimuth + _gridNorth),
-                    ToGrid(MoonPosition.At(_latitude, _longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, Zone())),
-                    ToGrid(MoonPosition.StarTurn(_latitude, _longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, Zone())),
+                    ToGrid(MoonPosition.At(_latitude, _longitude, t.SkyYear, t.SkyMonth, t.SkyDay, t.SkyHour, Zone())),
+                    ToGrid(MoonPosition.StarTurn(_latitude, _longitude, t.SkyYear, t.SkyMonth, t.SkyDay, t.SkyHour, Zone())),
                     overcast);
                 _applied = key;
             }

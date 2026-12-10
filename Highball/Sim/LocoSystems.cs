@@ -158,7 +158,7 @@ public sealed class LocoSystems(VehicleDef def)
 
     /// Its sanders' flow (cubic metres a second: its own, VehicleDef.SandFlow), and how much sand adds to its wheels' grip.
     private double SandFlow => def.SandFlow;
-    public const double SandGrip = 1.2;
+    public static double SandGrip => Tuning.Now.SandGrip;
 
     /// How much of its sanders its lead truck's sand works (its leading truck's of its two), and so how much of its wheels it sands.
     public const double LeadTruckShare = 0.5;
@@ -210,7 +210,7 @@ public sealed class LocoSystems(VehicleDef def)
     /// The power a turbocharger fault leaves (a share: its own, EngineDef), and how long an engine runs, on average, between faults
     /// (seconds). (A radiator fan's draw on its engine: its own, CoolingDef.FanDraw.)
     private double TurboPower => def.Engine.TurboPower;
-    private const double FaultEvery = 25.0 * 3600.0;
+    private static double FaultEvery => Tuning.Now.FaultHours * 3600.0;
 
     public bool ControlPowered => Battery && ControlBreaker && Volts >= ControlVolts;
 

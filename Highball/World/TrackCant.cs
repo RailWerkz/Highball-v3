@@ -65,12 +65,22 @@ public static class TrackCant
     /// The cant a share t of the way along a segment (inches; plus: its right rail raised, as it runs from its From; the outer rail's
     /// the one raised, so a curve turning right (plus curvature) has its left raised, minus): a curve's all the way along; a spiral's
     /// ramped in with its curvature to what's set on it (or worked out for its tightest end), so it's full where it meets its curve
-    /// and none where it meets its straight; on a straight, the run-off of a canted curve it leads straight on to (RunOffAt).
+    /// and none where it meets its straight; on a straight or a curve with no cant of its own, the run-off of a canted curve it leads on to (RunOffAt); and all of it
+    /// run off to none where a junction's level track starts (Flattened), a junction's legs level.
     public static double At(TrackSegment segment, double t)
     {
+        if (segment.Leg)
+            return 0.0;
+        var cant = Unflattened(segment, t);
+        return cant == 0.0 ? 0.0 : cant * Flattened(segment, t, cant);
+    }
+
+    /// The cant a share t of the way along a segment, as it's laid (At), before it's run off to a junction.
+    private static double Unflattened(TrackSegment segment, double t)
+    {
         var part = segment.Part;
-        if (part.Curve)
-            return -Math.Sign(part.Sweep) * Of(segment);
+        if (part.Curve && Of(segment) is var own && own > 0.0)
+            return -Math.Sign(part.Sweep) * own;
         if (!part.Spiral)
             return RunOffAt(segment, t);
         var tight = Math.Max(Math.Abs(part.K0), Math.Abs(part.K1));
@@ -80,30 +90,112 @@ public static class TrackCant
         return -full * part.CurvatureAt(t) / tight;
     }
 
+    /// How much of a canted place's cant's kept (0 to 1) for a junction ahead or behind: a turnout's laid level, so the cant's run off
+    /// to none at its points, evenly over as long as it'd run off at the end of a curve (RunOff), inside the curve where it must be
+    /// (a curve leading straight into a turnout); all of it, with none in reach.
+    private static double Flattened(TrackSegment segment, double t, double cant)
+    {
+        var length = segment.Part.Length;
+        var reach = Reach(segment, Math.Abs(cant));
+        var kept = 1.0;
+        if (JunctionBeyond(segment, true, reach) is { } ahead)
+            kept = Math.Min(kept, (ahead + (1.0 - t) * length) / reach);
+        if (JunctionBeyond(segment, false, reach) is { } behind)
+            kept = Math.Min(kept, (behind + t * length) / reach);
+        return Math.Clamp(kept, 0.0, 1.0);
+    }
+
+    /// How long the cant on a segment's run off over to a junction (metres): a canted curve's as at its end (RunOff); a spiral's at its
+    /// track's speed for the cant it has; on track that only has a canted curve's run-off on it (a straight, a curve with no cant of its
+    /// own), that curve's (the longer, with one each way), so it's the same ramp, unbroken, from the curve on over it.
+    private static double Reach(TrackSegment segment, double cant)
+    {
+        var part = segment.Part;
+        if (part.Curve && Of(segment) is var own && own > 0.0)
+            return Math.Max(RunOff(segment, own), 1.0);
+        if (part.Spiral)
+        {
+            var v = DesignSpeed(segment.TrackType, double.PositiveInfinity, segment.SpeedLimit);
+            return Math.Max(Math.Max(62.0 * cant, 1.63 * cant * v) / FeetPerMetre, 1.0);
+        }
+
+        var reach = 1.0;
+        if (CurveBeyond(segment, false) is var (_, _, lb))
+            reach = Math.Max(reach, lb);
+        if (CurveBeyond(segment, true) is var (_, _, la))
+            reach = Math.Max(reach, la);
+        return reach;
+    }
+
+    /// Whether a segment only has a canted curve's run-off on it, if any cant (RunOffAt): a straight, or a curve with no cant of its own.
+    private static bool RunsOff(TrackSegment segment) => !segment.Part.Spiral && (!segment.Part.Curve || Of(segment) <= 0.0);
+
+    /// How far beyond an end of a segment (ahead: its To; or its From) a junction's level track starts (metres: its points, where more
+    /// than two segments meet, or the end of one of its legs), walking on through plain joints over any track; none within so far, or the
+    /// track ending first.
+    private static double? JunctionBeyond(TrackSegment segment, bool ahead, double reach)
+    {
+        var (node, from, walked) = (ahead ? segment.To : segment.From, segment, 0.0);
+        while (walked < reach)
+        {
+            if (node.Segments.Count > 2)
+                return walked;
+            if (node.Segments.Count < 2)
+                return null;
+            var next = node.Segments[0] == from ? node.Segments[1] : node.Segments[0];
+            if (next.Leg)
+                return walked;
+            (walked, node, from) = (walked + next.Part.Length, TrackNetwork.Other(next, node), next);
+        }
+
+        return null;
+    }
+
     /// A segment's cant along it as points to run evenly between (shares of the way along it, inches, as At), or none where it has
     /// none: its ends, and on a straight, where a run-off starts or ends along it.
     public static (double T, double Inches)[]? Along(TrackSegment segment)
     {
         var shares = new List<double> { 0.0, 1.0 };
-        if (!segment.Part.Curve && !segment.Part.Spiral)
+        var length = segment.Part.Length;
+        if (RunsOff(segment))
         {
-            var length = segment.Part.Length;
             if (CurveBeyond(segment, false) is var (db, _, lb) && lb - db > 0.0 && lb - db < length)
                 shares.Add((lb - db) / length);
             if (CurveBeyond(segment, true) is var (da, _, la) && la - da > 0.0 && la - da < length)
                 shares.Add(1.0 - (la - da) / length);
-            shares.Sort();
         }
+
+        // (Where it's run off to a junction: from where that starts, in steps (on a straight its run-off's own ramp's over it too).)
+        var most = shares.Select(t => Math.Abs(Unflattened(segment, t))).Max();
+        if (most > 0.0)
+        {
+            var reach = Reach(segment, most);
+            foreach (var ahead in (ReadOnlySpan<bool>)[true, false])
+                if (JunctionBeyond(segment, ahead, reach) is { } beyond && reach - beyond > 0.0)
+                {
+                    var from = Math.Clamp((reach - beyond) / length, 0.0, 1.0);
+                    for (var k = 0; k <= RunOffSteps; k++)
+                    {
+                        var share = from * k / RunOffSteps;
+                        shares.Add(ahead ? 1.0 - share : share);
+                    }
+                }
+        }
+
+        shares = [.. shares.Distinct().Order()];
 
         var points = shares.Select(t => (T: t, Inches: At(segment, t))).ToArray();
         return points.Any(p => p.Inches != 0.0) ? points : null;
     }
 
+    /// How many steps a run-off to a junction's drawn in along a segment.
+    private const int RunOffSteps = 6;
+
     /// How far a straight's walked along for the canted curves it leads on to (metres): past the longest run-off there can be.
     private const double RunOffReach = 400.0;
 
-    /// The cant a share t of the way along a straight (inches, as At): where it leads straight on (through plain joints, over more
-    /// straight track) to a canted curve with no spiral at that end, ramped evenly from none, so far back from the curve, to the curve's
+    /// The cant a share t of the way along a straight, or a curve with no cant of its own (inches, as At): where it leads on (through
+    /// plain joints, over more such track) to a canted curve with no spiral at that end, ramped evenly from none, so far back from the curve, to the curve's
     /// cant where it starts (RunOff); from both ends where there's one each way. Where two such curves are too close for each run-off
     /// to have its whole length (reverse curves, or two the same way, a short straight between), evenly from one's cant to the other's.
     private static double RunOffAt(TrackSegment straight, double t)
@@ -132,7 +224,7 @@ public static class TrackCant
         return Math.Max(62.0 * cant, 1.63 * cant * v) / FeetPerMetre;
     }
 
-    /// The canted curve a straight leads straight on to from one end (ahead: its To; or its From), if there is one in reach: how far
+    /// The canted curve a straight (or a curve with no cant of its own) leads on to from one end (ahead: its To; or its From), if there is one in reach: how far
     /// from that end it starts (metres), its cant there (inches, as At along the straight), and how long its run-off is.
     /// (Walked every time a straight's cant's asked for, a wheel at a time each frame, so without making anything.)
     private static (double Distance, double Cant, double Length)? CurveBeyond(TrackSegment straight, bool ahead)
@@ -142,15 +234,13 @@ public static class TrackCant
         {
             if (next.Part.Spiral)
                 return null;
-            if (!next.Part.Curve)
+            if (RunsOff(next))
                 continue;
             var cant = Of(next);
-            if (cant <= 0.0)
-                return null;
             var entered = walk.Node == next.From;
             // (Its cant as it runs, turned to the straight's way: the same way where, walking on from the straight, it's entered at
             // its From going ahead, or at its To going back.)
-            return (walk.Walked, At(next, entered ? 0.0 : 1.0) * (entered == ahead ? 1.0 : -1.0), RunOff(next, cant));
+            return (walk.Walked, Unflattened(next, entered ? 0.0 : 1.0) * (entered == ahead ? 1.0 : -1.0), RunOff(next, cant));
         }
 
         return null;
@@ -165,14 +255,30 @@ public static class TrackCant
         {
             var walk = new Walk(start, segment);
             while (walk.Next() is { } next)
-                if (!next.Part.Curve && !next.Part.Spiral)
+                if (RunsOff(next))
                     tiles.Add(next.Tile);
+
+            // (And the track on from it every way as far as a run-off to a junction can reach (out from a junction's points too): its
+            // cant's run off to that junction's points.)
+            foreach (var first in start.Segments)
+            {
+                if (first == segment)
+                    continue;
+                tiles.Add(first.Tile);
+                var (node, from, walked) = (TrackNetwork.Other(first, start), first, first.Part.Length);
+                while (walked < RunOffReach && node.Segments.Count == 2)
+                {
+                    var next = node.Segments[0] == from ? node.Segments[1] : node.Segments[0];
+                    tiles.Add(next.Tile);
+                    (walked, node, from) = (walked + next.Part.Length, TrackNetwork.Other(next, node), next);
+                }
+            }
         }
 
         return tiles;
     }
 
-    /// A walk on from a segment through one of its nodes: through plain joints (where only two meet), over straight track, up to the
+    /// A walk on from a segment through one of its nodes: through plain joints (where only two meet), over straight track and curves with no cant of their own, up to the
     /// first segment that isn't straight and no further than RunOffReach. Node: the node the last segment given was entered at;
     /// Walked: how far that is from the start (metres).
     private struct Walk(TrackNode node, TrackSegment from)
@@ -187,7 +293,7 @@ public static class TrackCant
         {
             if (_last is not null)
             {
-                if (_last.Part.Curve || _last.Part.Spiral)
+                if (!RunsOff(_last))
                     return null;
                 (Walked, Node, _from) = (Walked + _last.Part.Length, TrackNetwork.Other(_last, Node), _last);
             }

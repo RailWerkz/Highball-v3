@@ -8,7 +8,7 @@ using Row = Highball.Screens.OverlayCard.Row;
 
 namespace Highball.Screens;
 
-/// F11 in a game: the hardware, on a card in the top left corner (OverlayCard), as F12's is in the top right, with nothing F12 shows:
+/// Developer > Hardware in a game: the hardware, on a card in the top left corner (OverlayCard), as the performance card is in the top right, with nothing that one shows:
 /// the CPU (its name, and how busy it is, all of it); the GPU's own sensors where it's NVIDIA's (GpuSensors: load, temperature, clock,
 /// power, fan), coloured from green to red near their limits (its slowdown temperature, its power limit); and the frame time, the
 /// last frame's and the last frames' as a line. Read twice a second; the line every frame.
@@ -27,14 +27,22 @@ public sealed class HardwareOverlay
     private static readonly string CpuName = ReadCpuName();
     private ulong _idle, _total;
 
-    /// Once a frame: F11 shows or hides it; the frame's time kept; twice a second, shown, its figures read.
-    public void Update()
+    /// Shown or put away (from the menu bar's Developer menu); shown, its figures read at once.
+    public bool Shown
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.F11, false))
+        get => _shown;
+        set
         {
-            (_shown, _readAt) = (!_shown, 0.0);
+            if (value == _shown)
+                return;
+            (_shown, _readAt) = (value, 0.0);
             Sfx.Toggle();
         }
+    }
+
+    /// Once a frame: the frame's time kept; twice a second, shown, its figures read.
+    public void Update()
+    {
         _frames[_at] = ImGui.GetIO().DeltaTime * 1000f;
         _at = (_at + 1) % _frames.Length;
         if (!_shown || ImGui.GetTime() < _readAt)

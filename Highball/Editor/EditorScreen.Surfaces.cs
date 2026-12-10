@@ -130,12 +130,20 @@ public sealed partial class EditorScreen
 
         if (!io.WantTextInput)
         {
-            if (ImGui.IsKeyPressed(ImGuiKey.Delete, false))
+            if (ImGui.IsKeyPressed(ImGuiKey.Delete, false) && _surfaceCorners.Count > 0)
+            {
                 _surfaceCorners.Clear();
+                Sfx.Back();
+            }
+
             if (ImGui.IsKeyPressed(ImGuiKey.Backspace, false) && _surfaceCorners.Count > 0)
                 _surfaceCorners.RemoveAt(_surfaceCorners.Count - 1);
             if (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false))
+            {
                 LaySurface();
+                Sfx.Select();
+            }
+
         }
 
         _surfacePointer = null;
@@ -195,6 +203,7 @@ public sealed partial class EditorScreen
             _world.Roads.RemoveArea(doomed);
             EndChange();
             _selectedArea = null;
+            Sfx.Back();
         }
 
         if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _pointerGround is not { } ground)

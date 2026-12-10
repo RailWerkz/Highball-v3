@@ -6,9 +6,36 @@ namespace Highball.World;
 /// the straight's right, -1 to its left), the side its stand's on and whether it's controlled (a power machine, not a hand throw), and
 /// its two routes as pieces of track from its points (each part turned to run away from them, its height with it: the reverse route's
 /// the straight's through the turnout). A crossover's end: how far beside its track the other is, and how far along its middle is (its
-/// ties and bed laid to there, across both tracks where they'd reach the other's). Which way it's set is drawn apart (SwitchMeshes).
+/// ties and bed laid to there, across both tracks where they'd reach the other's). Another turnout facing it on its straight, near enough
+/// that their own track would overlap: how the two share it (TurnoutFacing). Which way it's set is drawn apart (SwitchMeshes).
 public sealed record TurnoutPlan(int Number, int Hand, Hand Stand, bool Controlled, List<Trackbed.Piece> Normal, List<Trackbed.Piece> Reverse,
-    double Beside = 0.0, double Half = 0.0);
+    double Beside = 0.0, double Half = 0.0, TurnoutFacing? Facing = null)
+{
+    private List<(double U, double Along, double Out)>? _spread;
+
+    /// How its reverse route runs out from its straight (TurnoutMesh.SpreadOf), worked out once: a lot of work, so shared with copies made
+    /// of it (with), which only ever change its heights or how it's shared, never where its routes run.
+    public List<(double U, double Along, double Out)> Spread => _spread ??= TurnoutMesh.SpreadOf(this);
+}
+
+/// Two turnouts facing each other on one straight (their points at its two ends), so near that each's own track (its long ties and bed)
+/// would reach over the other's: the straight split between them (between their frogs), each laying its ties and bed only to the split
+/// (Until, along its straight), and there its ties and bed reaching across the other's reverse route too, as one set of long switch ties
+/// under both, with plates for its rails. The other's reverse route's middle, out from this one's straight toward this one's reverse
+/// route's side (negative: the far side), every SampleStep along it from the points; from how far along its ties and its bed take the
+/// other's route in (where the other's own would have); and whether the two go off to the same side (their inner rails one, split too).
+public sealed record TurnoutFacing(double Until, double TiesFrom, double BedFrom, double[] Out, bool SameSide)
+{
+    public const double SampleStep = 0.5;
+
+    /// The other's reverse route's middle out from the straight a distance along it.
+    public double OutAt(double along)
+    {
+        var f = Math.Clamp(along / SampleStep, 0.0, Out.Length - 1.0);
+        var k = Math.Min((int)f, Out.Length - 2);
+        return k < 0 ? Out[0] : Out[k] + (Out[k + 1] - Out[k]) * (f - k);
+    }
+}
 
 /// How far from its points a turnout's own track reaches along each route: past it each route's plain track takes over (its ties and
 /// inner rail; its ballast from a little further, where the two routes' beds' tops no longer overlap); before it the turnout lays its own.
@@ -87,7 +114,7 @@ public static class TurnoutMesh
     /// The reverse route's middle sampled along it (every 10 cm): how far along the normal route the place square across from it is,
     /// and how far out from the normal route it is there, toward the reverse route's side (the normal route going on straight past
     /// its end; curving, for a wye's).
-    private static List<(double U, double Along, double Out)> Spread(TurnoutPlan plan)
+    public static List<(double U, double Along, double Out)> SpreadOf(TurnoutPlan plan)
     {
         var h = plan.Hand;
         var normalLength = LengthOf(plan.Normal);
@@ -118,7 +145,7 @@ public static class TurnoutMesh
     }
 
     /// How far along a turnout's reverse route is square across from a distance along its normal route.
-    public static double ReverseAlong(TurnoutPlan plan, double along) => AtAlong(Spread(plan), along).U;
+    public static double ReverseAlong(TurnoutPlan plan, double along) => AtAlong(plan.Spread, along).U;
 
     /// The sample of the reverse route nearest a distance along the straight (the first at or past it).
     private static (double U, double Along, double Out) AtAlong(List<(double U, double Along, double Out)> spread, double along)
@@ -157,7 +184,7 @@ public static class TurnoutMesh
     /// square across from there, so neither route's own ties or ballast are left out where the turnout's don't reach.
     public static TurnoutZone Zone(TurnoutPlan plan)
     {
-        var spread = Spread(plan);
+        var spread = plan.Spread;
         var (u, along) = Where(spread, Apart);
         var (bu, bAlong) = Where(spread, 2.0 * TrackMesh.Shoulder);
         var normal = LengthOf(plan.Normal);
@@ -165,6 +192,35 @@ public static class TurnoutMesh
         return new TurnoutZone(Math.Min(along, normal), along > normal ? Math.Min(u, uAtEnd) : u, Math.Min(bAlong, normal),
             bAlong > normal ? Math.Min(bu, uAtEnd) : bu);
     }
+
+    /// How two turnouts facing each other on a straight so long (each's points at the other's end of it) share it, if their own track
+    /// would overlap on it: split midway through the overlap, kept between their frogs (past each's wing rails) so neither's frog or guard
+    /// rails are on the other's ties; none where they don't overlap, or their frogs are too close for a split between (a lapped turnout).
+    public static (TurnoutFacing A, TurnoutFacing B)? Facing(TurnoutPlan a, TurnoutPlan b, double apart)
+    {
+        var (za, zb) = (Zone(a), Zone(b));
+        if (za.Normal + zb.Normal <= apart && za.BallastNormal + zb.BallastNormal <= apart)
+            return null;
+        var (sa, sb) = (a.Spread, b.Spread);
+        var (lo, hi) = (Where(sa, 2.0 * RailCentre).Along + FrogClear, apart - Where(sb, 2.0 * RailCentre).Along - FrogClear);
+        if (hi <= lo)
+            return null;
+        var split = Math.Clamp((apart - zb.Normal + za.Normal) * 0.5, lo, hi);
+        var same = a.Hand * b.Hand < 0;
+        TurnoutFacing Of(TurnoutPlan me, List<(double U, double Along, double Out)> other, int otherHand, TurnoutZone zone, double until)
+        {
+            var count = (int)Math.Ceiling(until / TurnoutFacing.SampleStep) + 2;
+            var outs = new double[count];
+            for (var k = 0; k < count; k++)
+                outs[k] = -me.Hand * otherHand * AtAlong(other, apart - k * TurnoutFacing.SampleStep).Out;
+            return new TurnoutFacing(until, apart - zone.Normal, apart - zone.BallastNormal, outs, same);
+        }
+
+        return (Of(a, sb, b.Hand, zb, split), Of(b, sa, a.Hand, za, apart - split));
+    }
+
+    /// How far past a frog a split between two facing turnouts is kept (its wing rails and guard rails, and a little).
+    private const double FrogClear = 4.0;
 
     /// Where a turnout's stand is (the route's metres, on the head-block ties' tops), and the way out from the track it faces.
     public static ((double X, double Y, double Z) At, (double X, double Z) Outward) StandOf(TurnoutPlan plan)
@@ -181,7 +237,7 @@ public static class TurnoutMesh
     public static void Build(TurnoutPlan plan, double x0, double z0, List<TrackVertex> vertices, List<uint> indices, List<TieInstance> timbers,
         List<TieInstance> plates, float ballastSeed, TurnoutParts parts = TurnoutParts.Fixed, float opened = 0f)
     {
-        var spread = Spread(plan);
+        var spread = plan.Spread;
         var h = plan.Hand;
         var zone = Zone(plan);
         var frog = Where(spread, 2.0 * RailCentre);
@@ -267,7 +323,8 @@ public static class TurnoutMesh
             var pointOff = bladeLength;
             while (pointOff < fr && SpreadOff(pointOff) < Gauge + FrogPoint)
                 pointOff += 0.05;
-            Rail(plan.Normal, pointOn, zone.Normal, 0.2, _ => h * RailCentre, s => Half(SpreadOn(s), -h));
+            Rail(plan.Normal, pointOn, plan.Facing is { SameSide: true } same ? Math.Min(zone.Normal, same.Until) : zone.Normal, 0.2, _ => h * RailCentre,
+                s => Half(SpreadOn(s), -h));
             Rail(plan.Reverse, pointOff, zone.Reverse, 0.2, _ => -h * RailCentre, u => Half(SpreadOff(u), h));
 
             // A guard rail inside each route's outer rail facing the frog, a flangeway off it, a little lower, its ends flared in.
@@ -281,7 +338,9 @@ public static class TurnoutMesh
             // guard rail's and its rail's one wide plate).
             // (A crossover's ends lay their ties to its middle, each running on under the other track too where they'd reach it: long ties
             // under both, as one, with plates for its rails; that track's own ties are left out there.)
-            var tiesTo = plan.Beside > 0.0 ? plan.Half : zone.Normal;
+            // (A turnout facing it on its straight: its ties to the split between them, reaching under the other's reverse route too.)
+            var facing = plan.Facing;
+            var tiesTo = Math.Min(plan.Beside > 0.0 ? plan.Half : zone.Normal, facing?.Until ?? double.MaxValue);
             for (var k = 0; (k + 0.5) * TieSpacing < tiesTo; k++)
             {
                 var s = (k + 0.5) * TieSpacing;
@@ -295,6 +354,10 @@ public static class TurnoutMesh
                 var both = plan.Beside > 0.0 && out_ >= plan.Beside - Apart;
                 var (near, far) = (-h * TieLength * 0.5f, h * ((float)(both ? plan.Beside : out_) + TieLength * 0.5f));
                 var (low, high) = (MathF.Min(near, far), MathF.Max(near, far));
+                var other = facing is not null && s >= facing.TiesFrom ? (float?)facing.OutAt(s) : null;
+                if (other is { } o)
+                    (low, high) = (MathF.Min(low, MathF.Min(h * (o - TieLength * 0.5f), h * (o + TieLength * 0.5f))),
+                        MathF.Max(high, MathF.Max(h * (o - TieLength * 0.5f), h * (o + TieLength * 0.5f))));
                 if (k < 2)
                 {
                     var reach = RailCentre + (plan.Controlled ? MachineOut + MachineReach : HandThrowOut + HandThrowReach);
@@ -313,6 +376,8 @@ public static class TurnoutMesh
                 };
                 if (both)
                     rails.AddRange([(h * ((float)plan.Beside - RailCentre), way, 0f, 0f), (h * ((float)plan.Beside + RailCentre), way, 0f, 0f)]);
+                if (other is { } across)
+                    rails.AddRange([(h * (across - RailCentre), way, 0f, 0f), (h * (across + RailCentre), way, 0f, 0f)]);
                 var placed = new List<float>();
                 foreach (var (lateral, railWay, wide, toward) in rails)
                 {
@@ -337,26 +402,37 @@ public static class TurnoutMesh
                 // (A crossover's end's to its middle, as wide as both tracks where it'd reach the other's bed (that one's let down there): it
                 // widens at one section, exactly where its top's edge meets the other track's, as that one's bed ends. There the two together
                 // are the wide bed's shape, so it widens with nothing to cut through.)
-                var rings = new List<(float3 Centre, float3 Right, float Along, float Out, bool Wide)>();
-                var bedTo = plan.Beside > 0.0 ? plan.Half : zone.BallastNormal;
+                var rings = new List<(float3 Centre, float3 Right, float Along, float Out, bool Wide, float Near)>();
+                // (A turnout facing it: its bed all the way to the split, so the two meet there, its own reverse route left out past where
+                // that one's own bed takes it (zone.BallastNormal), the other's taken in from where its own would have; each a step, two
+                // sections at one place, as the other's bed ends or starts there.)
+                var bedTo = facing is not null ? facing.Until : plan.Beside > 0.0 ? plan.Half : zone.BallastNormal;
                 var widens = plan.Beside > 0.0 ? Where(spread, plan.Beside - 2.0 * shoulder).Along : double.MaxValue;
                 if (widens >= bedTo)
                     widens = double.MaxValue;
-                void Ring(double s, bool wide)
+                void Ring(double s, bool wide, bool own = true, bool other = false)
                 {
                     var (at, way, height) = Along(plan.Normal, s);
-                    rings.Add((Local(at, height), Right(way), (float)AlongRun(s), (float)OutAt(s), wide));
+                    // (A facing turnout's reverse route taken in: out past it on its side, its own bed's edge.)
+                    var o = other ? (float)facing!.OutAt(s) : 0f;
+                    rings.Add((Local(at, height), Right(way), (float)AlongRun(s), MathF.Max(own ? (float)OutAt(s) : 0f, o), wide, MathF.Min(o, 0f)));
                 }
 
+                var (ownTo, otherFrom) = facing is not null ? (zone.BallastNormal, facing.BedFrom) : (double.MaxValue, double.MaxValue);
                 var steps = Math.Max(2, (int)Math.Ceiling(bedTo / 0.5) + 1);
                 for (var k = 0; k < steps; k++)
                 {
                     var (s, next) = (bedTo * k / (steps - 1), bedTo * (k + 1) / (steps - 1));
-                    Ring(s, s > widens);
+                    Ring(s, s > widens, s <= ownTo, s >= otherFrom);
                     if (s < widens && next > widens)
                     {
                         Ring(widens, false);
                         Ring(widens, true);
+                    }
+                    foreach (var step in new[] { ownTo, otherFrom }.Where(t => s < t && next > t).Order())
+                    {
+                        Ring(step, false, step <= ownTo, step > otherFrom);
+                        Ring(step, false, step < ownTo, step >= otherFrom);
                     }
                 }
 
@@ -364,11 +440,12 @@ public static class TurnoutMesh
                 // route, its toe; and which track each edge is textured from, 0 the straight, 1 the reverse route.)
                 // (Its corners rounded and shaded smooth, as plain track's bed is: TrackMesh.RoundBallast.)
                 float Far(float out_, bool wide) => wide ? (float)plan.Beside : out_;
-                float2[] Profile(float out_, bool wide)
+                float2[] Profile(float out_, bool wide, float nearOut)
                 {
                     var far = Far(out_, wide);
+                    var near = nearOut - shoulder;
                     return TrackMesh.RoundBallast(
-                        [new(-shoulder - crib * 2f, 0f), new(-shoulder, crib), new(far * 0.5f, crib), new(far + shoulder, crib), new(far + shoulder + crib * 2f, 0f)]);
+                        [new(near - crib * 2f, 0f), new(near, crib), new(far * 0.5f, crib), new(far + shoulder, crib), new(far + shoulder + crib * 2f, 0f)]);
                 }
                 static float2 EdgeNormal(float2 a, float2 b)
                 {
@@ -378,14 +455,14 @@ public static class TurnoutMesh
                 }
 
                 var material = new float2(0f, ballastSeed);
-                var sections = rings.Select(r => Profile(r.Out, r.Wide)).ToList();
+                var sections = rings.Select(r => Profile(r.Out, r.Wide, r.Near)).ToList();
                 var normals = sections.Select(p => TrackMesh.PointNormals(p, EdgeNormal)).ToList();
                 for (var e = 0; e + 1 < sections[0].Length; e++)
                 {
                     var first = (uint)vertices.Count;
                     for (var r = 0; r < rings.Count; r++)
                     {
-                        var (centre, right, along, out_, wide) = rings[r];
+                        var (centre, right, along, out_, wide, _) = rings[r];
                         var (profile, normal) = (sections[r], normals[r]);
                         var (a, b) = (profile[e], profile[e + 1]);
                         // (Textured across from the straight up to midway between the routes, from the reverse route (or the other track) past it.)

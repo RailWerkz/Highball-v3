@@ -49,9 +49,6 @@ public sealed unsafe class Water : IDisposable
         public float4 Right, Up, Waves, Cascades;
     }
 
-    /// How long freezing weather takes to ice the water over, and warm weather to thaw it (hours of it, at 5° either side of freezing).
-    private const double FreezeHours = 2.0, ThawHours = 1.0;
-
     private const VkShaderStageFlags Stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit;
 
     private sealed class TileWater
@@ -69,7 +66,7 @@ public sealed unsafe class Water : IDisposable
     private readonly VkPipelineLayout _copyLayout;
     private readonly VkPipeline _copy;
     private VkDescriptorSet _copySet;
-    private StorageImage? _picture;
+    private StorageImage? _picture, _bed;
     private bool _prepared;
     private int _wavesFor = -1;
     private readonly VkDescriptorSetLayout _setLayout;
@@ -78,7 +75,8 @@ public sealed unsafe class Water : IDisposable
     private VkDescriptorPool _pool;
     private VkDescriptorSet _set;
     private int _builtFor = -1, _frame;
-    private double _frozen = -1.0;
+    /// How frozen over it is (0 open to 1 ice), from the weather's ice (WeatherState.Ice: the host's, so every player sees the same).
+    private double _frozen;
 
     public Water()
     {
@@ -94,10 +92,13 @@ public sealed unsafe class Water : IDisposable
         _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
         _uniforms = Buffers.Create(sizeof(Uniforms), VkBufferUsageFlags.UniformBufferBit | VkBufferUsageFlags.TransferDstBit, MemoryPreference.PreferGpu, "water.uniforms");
 
-        var copyBindings = stackalloc VkDescriptorSetLayoutBinding[2];
+        // (The copy's: 0 the picture, 1 its copy, 2 the world's depth, 3 its copy, what's under the water.)
+        var copyBindings = stackalloc VkDescriptorSetLayoutBinding[4];
         copyBindings[0] = new VkDescriptorSetLayoutBinding { Binding = 0, DescriptorType = sampled, DescriptorCount = 1, StageFlags = VkShaderStageFlags.ComputeBit };
         copyBindings[1] = new VkDescriptorSetLayoutBinding { Binding = 1, DescriptorType = VkDescriptorType.StorageImage, DescriptorCount = 1, StageFlags = VkShaderStageFlags.ComputeBit };
-        var copyInfo = new VkDescriptorSetLayoutCreateInfo { BindingCount = 2, Bindings = copyBindings };
+        copyBindings[2] = new VkDescriptorSetLayoutBinding { Binding = 2, DescriptorType = sampled, DescriptorCount = 1, StageFlags = VkShaderStageFlags.ComputeBit };
+        copyBindings[3] = new VkDescriptorSetLayoutBinding { Binding = 3, DescriptorType = VkDescriptorType.StorageImage, DescriptorCount = 1, StageFlags = VkShaderStageFlags.ComputeBit };
+        var copyInfo = new VkDescriptorSetLayoutCreateInfo { BindingCount = 4, Bindings = copyBindings };
         _copySetLayout = Gpu.Device.CreateDescriptorSetLayout(in copyInfo, Gpu.Device.VkAllocator);
         _copyLayout = Pipelines.Layout(0, _copySetLayout);
         using (var copy = Shader.Load("water_copy.comp"))
@@ -108,7 +109,9 @@ public sealed unsafe class Water : IDisposable
         _pipeline = Pipelines.Create(new PipelineDesc
         {
             Vertex = vert, Fragment = frag, Layout = _layout, Attributes = [new VertexAttribute(0, 4, 0)], Stride = 16, Cull = VkCullModeFlags.None,
-            DepthTest = false, DepthWrite = false, Blend = true, SingleSample = true, DepthFormat = VkFormat.Undefined,
+            // (Its surface written into the world's depth, so what's drawn after it, the smoke, the plows' powder and chunks, the
+            // clouds, stops at it rather than going on down to what's under it.)
+            DepthTest = true, DepthWrite = true, Blend = true, SingleSample = true,
         });
     }
 
@@ -117,16 +120,7 @@ public sealed unsafe class Water : IDisposable
     public void Update(TerrainSource source, Camera camera, float dt)
     {
         _frame++;
-        var weather = Sim.Weather.Now;
-        var target = weather.Temperature < 0f ? 1.0 : 0.0;
-        if (_frozen < 0.0)
-            _frozen = weather.Temperature < -5f ? 1.0 : 0.0;
-        else
-        {
-            var hours = target > _frozen ? FreezeHours : ThawHours;
-            var pace = Math.Clamp(Math.Abs(weather.Temperature) / 5.0, 0.0, 2.0) / (hours * 3600.0);
-            _frozen = Math.Clamp(_frozen + Math.Sign(target - _frozen) * pace * dt, 0.0, 1.0);
-        }
+        _frozen = Sim.Weather.Now.Ice >= Sim.WeatherState.IceShows ? 1.0 : 0.0;
 
         if (RailWerkz.Core.Settings.Settings.Current.WaterQuality <= 0)
         {
@@ -339,11 +333,13 @@ public sealed unsafe class Water : IDisposable
             Gpu.Defer(() => Gpu.Device.DestroyDescriptorPool(old, Gpu.Device.VkAllocator));
         _picture?.Dispose();
         _picture = new StorageImage(Math.Max(1, target.Size.X), Math.Max(1, target.Size.Y), 1, VkFormat.R16G16B16A16SFloat, false, false, "water.picture");
+        _bed?.Dispose();
+        _bed = new StorageImage(Math.Max(1, target.Size.X), Math.Max(1, target.Size.Y), 1, VkFormat.R32SFloat, false, false, "water.bed");
 
         var sizes = stackalloc VkDescriptorPoolSize[3];
-        sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 3 + 2 * WaterWaves.Cascades };
+        sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 4 + 2 * WaterWaves.Cascades };
         sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 1 };
-        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 1 };
+        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 2 };
         var pool = new VkDescriptorPoolCreateInfo { MaxSets = 2, PoolSizeCount = 3, PoolSizes = sizes };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
         var layouts = stackalloc VkDescriptorSetLayout[2];
@@ -353,7 +349,10 @@ public sealed unsafe class Water : IDisposable
         Gpu.Device.AllocateDescriptorSets(in allocate, sets);
         (_set, _copySet) = (sets[0], sets[1]);
 
-        var depth = new VkDescriptorImageInfo { Sampler = target.DepthSampler, ImageView = target.DepthView, ImageLayout = VkImageLayout.DepthStencilReadOnlyOptimal };
+        // (What's under the water: the world's depth as copied before the water's surface is written into it.)
+        var depth = new VkDescriptorImageInfo { Sampler = target.DepthSampler, ImageView = _bed.View, ImageLayout = VkImageLayout.General };
+        var worldDepth = new VkDescriptorImageInfo { Sampler = target.DepthSampler, ImageView = target.DepthView, ImageLayout = VkImageLayout.DepthStencilReadOnlyOptimal };
+        var bedInto = new VkDescriptorImageInfo { ImageView = _bed.View, ImageLayout = VkImageLayout.General };
         var copied = new VkDescriptorImageInfo { Sampler = _picture.Sampler, ImageView = _picture.View, ImageLayout = VkImageLayout.General };
         var waves = stackalloc VkDescriptorImageInfo[2 * WaterWaves.Cascades];
         for (var c = 0; c < WaterWaves.Cascades; c++)
@@ -375,6 +374,8 @@ public sealed unsafe class Water : IDisposable
             new VkWriteDescriptorSet { DstSet = _set, DstBinding = 4, DescriptorCount = 1, DescriptorType = VkDescriptorType.UniformBuffer, BufferInfo = &uniforms },
             new VkWriteDescriptorSet { DstSet = _copySet, DstBinding = 0, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &scene },
             new VkWriteDescriptorSet { DstSet = _copySet, DstBinding = 1, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageImage, ImageInfo = &into },
+            new VkWriteDescriptorSet { DstSet = _copySet, DstBinding = 2, DescriptorCount = 1, DescriptorType = sampled, ImageInfo = &worldDepth },
+            new VkWriteDescriptorSet { DstSet = _copySet, DstBinding = 3, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageImage, ImageInfo = &bedInto },
         ], []);
     }
 
@@ -414,8 +415,11 @@ public sealed unsafe class Water : IDisposable
         cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit | VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [done], [], []);
     }
 
-    /// Draws the water near the camera over the picture (inside the target's blend pass, BeginBlend: its depth readable), the sky, shadows
-    /// and lamps bound for it.
+    /// Whether Prepare found water to draw this frame.
+    public bool Prepared => _prepared;
+
+    /// Draws the water near the camera over the picture (inside the target's blend pass with its depth, BeginBlendDepth: its surface
+    /// written into the depth, what's under it read from the copy Prepare made), the sky, shadows and lamps bound for it.
     public void Draw(CommandBuffer cmd, RenderTarget target, Camera camera, float aspect, float3 sun, Sky sky, SunShadows shadows, LocalLights lights)
     {
         var quality = Math.Clamp(RailWerkz.Core.Settings.Settings.Current.WaterQuality, 0, WaveCounts.Length - 1);
@@ -467,6 +471,7 @@ public sealed unsafe class Water : IDisposable
         Clear();
         _waves.Dispose();
         _picture?.Dispose();
+        _bed?.Dispose();
         var (pool, layout, setLayout, copyLayout, copySetLayout, uniforms) = (_pool, _layout, _setLayout, _copyLayout, _copySetLayout, _uniforms);
         Pipelines.Destroy(_pipeline, default);
         Pipelines.Destroy(_copy, default);

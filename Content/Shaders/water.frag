@@ -317,7 +317,8 @@ void main()
     {
         vec2 slope = vec2(0.0);
         int waves = int(pc.look.y + 0.5);
-        float amplitude = 0.05 + 0.18 * clamp(windSpeed / 12.0, 0.0, 1.0);
+        // (No wind, glass: the waves grow with it, most of the way by a fresh breeze.)
+        float amplitude = 0.23 * smoothstep(0.0, 12.0, windSpeed);
         float wavelength = 3.0 + windSpeed * 1.2;
         float pixel = dist * 0.0015;
         float windAngle = windSpeed > 0.1 ? atan(wind.y, wind.x) : 0.0;

@@ -12,6 +12,7 @@ public static class Keyboard
     {
         if (codepoint is >= 32 and < 127)
             Typed.Enqueue((char)codepoint);
+        TypedCount++;
     }
 
     /// Set by the app while something above the deck (an ImGui window) has the pointer: the deck's menus ignore it.
@@ -32,7 +33,14 @@ public static class Keyboard
     }
 
     /// Drops what nobody read this frame.
-    public static void EndFrame() => Typed.Clear();
+    public static void EndFrame()
+    {
+        Typed.Clear();
+        TypedCount = 0;
+    }
+
+    /// How many characters were typed this frame (whatever took them: the deck's fields or ImGui's text boxes).
+    public static int TypedCount { get; private set; }
 
     public static bool Pressed(ImGuiKey key, bool repeat = false) => !KeysBlocked && ImGui.IsKeyPressed(key, repeat);
 

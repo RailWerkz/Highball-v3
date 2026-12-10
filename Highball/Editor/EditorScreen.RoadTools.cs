@@ -164,7 +164,11 @@ public sealed partial class EditorScreen
         if (!io.WantTextInput)
         {
             if (ImGui.IsKeyPressed(ImGuiKey.Delete, false))
+            {
                 ClearRoad();
+                Sfx.Back();
+            }
+
             if (ImGui.IsKeyPressed(ImGuiKey.Backspace, false))
             {
                 if (_roadParts.Count > 0)
@@ -174,7 +178,10 @@ public sealed partial class EditorScreen
             }
 
             if ((ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)) && _roadParts.Count > 0)
+            {
                 LayRoad(source, null);
+                Sfx.Select();
+            }
         }
 
         (_roadPointer, _roadPointerEnd) = (null, null);
@@ -282,6 +289,7 @@ public sealed partial class EditorScreen
                 _world.Roads.RemoveSegment(doomed);
             EndChange();
             (_selectedRoad, _selectedRoadNode) = (null, null);
+            Sfx.Back();
         }
 
         if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))

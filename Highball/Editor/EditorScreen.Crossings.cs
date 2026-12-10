@@ -532,6 +532,8 @@ public sealed partial class EditorScreen
                     EndChange();
                     (_selectedObject, _crossingDevice) = (null, -1);
                 }
+
+                Sfx.Back();
             }
 
             if (CrossingKept() && _selectedObject is { } circuited && (_circuitFrom is not null || over && !_fly.Looking)

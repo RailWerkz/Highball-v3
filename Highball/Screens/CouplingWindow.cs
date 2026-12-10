@@ -1,5 +1,6 @@
 using System.Globalization;
 using Brutal.ImGuiApi;
+using Highball.App;
 using Highball.Sim;
 using RailWerkz.Core.Settings;
 using RailWerkz.UI;
@@ -25,32 +26,17 @@ public sealed class CouplingWindow
     public float Height { get; private set; }
     private float _y;
 
-    /// Why the last thing asked of it couldn't be done (the host's word), till another coupling's shown.
-    public string? Notice { get; set; }
-
-    /// Whether the shown coupling's knuckle was broken last frame.
-    private bool _knuckleWasBroken;
-
     /// Drawn for a coupling of a train (none: slid out), whether the player may work it, what's done with a command, what's done when
     /// it's closed, and the room down the screen it's kept within (top and bottom).
     public void Draw(float2 size, Train? train, int coupling, bool worked, Action<Command> send, Action close, float top, float bottom)
     {
         var showing = train is not null && coupling >= -1 && coupling < train.Cars.Count;
-        if (showing && (_shown is not var (was, wasAt) || was.Id != train!.Id || wasAt != coupling))
-            Notice = null;
         if (showing)
             _shown = (train!, coupling);
         var slid = _slide.Update(showing);
         if (!_slide.Seen || _shown is not var (shownTrain, shownCoupling) || shownCoupling >= shownTrain.Cars.Count)
             return;
         (train, coupling) = (shownTrain, shownCoupling);
-
-        // (A refusal's stale once the knuckle it was about is mended: fitted while the card's up.)
-        var knuckleBroken = coupling < 0 ? train.Cars[0].KnuckleBroken(false)
-            : coupling >= train.Cars.Count - 1 ? train.Cars[^1].KnuckleBroken(true) : train.KnuckleBrokenAt(coupling);
-        if (_knuckleWasBroken && !knuckleBroken)
-            Notice = null;
-        _knuckleWasBroken = knuckleBroken;
 
         var (margin, width) = (S(16f), Inner + S(24f));
         var (above, below) = (MathF.Max(top, 0f) + margin, MathF.Min(bottom, size.Y) - margin);
@@ -68,6 +54,7 @@ public sealed class CouplingWindow
         ImGui.PushFont(MonoBold, S(12f));
         var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar
             | ImGuiWindowFlags.AlwaysAutoResize | (_slide.Home && showing ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs);
+        PopOut.KeepNextIn();
         if (ImGui.Begin("##coupling", flags))
         {
             Height = ImGui.GetWindowHeight();
@@ -82,14 +69,6 @@ public sealed class CouplingWindow
             else
                 Between(train, coupling, send);
             ImGui.EndDisabled();
-            if (Notice is { } why)
-            {
-                ImGui.PushStyleColor(ImGuiCol.Text, Stop.Float4);
-                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Inner);
-                ImGui.TextWrapped(why.ToUpperInvariant());
-                ImGui.PopTextWrapPos();
-                ImGui.PopStyleColor();
-            }
         }
 
         ImGui.End();

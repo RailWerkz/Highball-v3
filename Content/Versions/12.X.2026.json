@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.2.498",
+        "build": "v3.3.540",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -497,6 +497,56 @@
                     "The flashlight dims down to 0.5%",
                     "ES44AH: cab eye moved, and only the lenses glow when its lamps are lit",
                     "Shadows, smoke, exhaust and track drawing reworked for the above"
+                ]
+            },
+            {
+                "build": "v3.3.540",
+                "patch": "540",
+                "date": "2026-12-09",
+                "author": "Wizxrd",
+                "changes": [
+                    "Dispatch board (F3): a CTC panel of the route's control points, signals, switches and occupied circuits",
+                    "Editor: the Board tool draws the dispatch board's pages by hand, by subdivision",
+                    "Control points can be named",
+                    "Interlocking rebuilt: clearing a control point's signal is what sets which way trains go, and opposing signals can't clear against it",
+                    "Entrance to exit routing: ask for a route and its switches are lined and the signal cleared",
+                    "Circuits and switches can be blocked so nothing's routed over them",
+                    "Time locking holds a route a while after its signal's put back with a train coming",
+                    "Diamonds interlocked: a route cleared across one locks out the other track",
+                    "Hand-thrown switches lined reverse show the block occupied",
+                    "Approach lighting: automatic signals stay dark until a train's coming; control points stay lit",
+                    "Track that ends shows Restricting",
+                    "Control points' signals worked in the world by clicking, with a card showing what each shows and why",
+                    "Four-light colour light heads, and richer red, yellow and green lamps",
+                    "Editor warns where a signal's heads can't show an aspect its routes call for",
+                    "PTC screen: track strip with turnouts and sidings, stopping distance and warning distance",
+                    "Menu bar in the game, hidden until the pointer's at the top edge",
+                    "Settings described once and shared by the game, the editor and the main menu",
+                    "Keybinds: two keys each with modifiers, search, find by pressing a key, and reset",
+                    "Driving keys, the F1 panel and the cab's levers work the same controls, animated and heard alike",
+                    "Keybinds for bail-off and for setting or releasing all handbrakes",
+                    "Time & Weather window for the world's date, time and weather, in the game and the editor",
+                    "The host's date, time, physics and Wrecks setting are shared with every player",
+                    "Tunable game physics, the host's in multiplayer",
+                    "Pause in single player",
+                    "Messages at the top right, saying why a car derailed or a switch won't throw",
+                    "Windows can be dragged out of the game's window, onto the desktop or another screen",
+                    "Evolving weather starts with the snow and ice its season would have left",
+                    "Fixed weather only allows what the temperature does: no snow on a hot day",
+                    "Lake and river waves follow the wind, down to glass",
+                    "Isolated cabs (Vehicle.xml Cab Isolated): knocks and vibration softened",
+                    "Wheels feel a curve as the whole car does, so a small kink no longer derails it",
+                    "More bass in the sound, and a quieter muffle in the cab",
+                    "Editor: Simplify joins picked pieces of track into one segment",
+                    "Editor: Audit finds track missing its type, speed, name or signal rules and fills it in",
+                    "Mileposts count for parallel tracks beside them, one sign for all",
+                    "Turnouts facing each other close together no longer overlap, and cant eases into a turnout",
+                    "Ties and rail bases shaded darker and browner",
+                    "Distant utility wires get thinner, not thicker",
+                    "Panning with the right button no longer touches or sounds the interface; interface sounds and sliders fixed",
+                    "Editor: track edits stutter far less, the ground and track near an edit rebuilt on many threads and only where changed",
+                    "Editor: the Outliner follows what's added and deleted",
+                    "Isolated tests for the board, interlocking, editing, weather, signals, mileposts and windows"
                 ]
             }
         ]

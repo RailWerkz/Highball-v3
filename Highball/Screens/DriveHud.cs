@@ -1,5 +1,7 @@
 ﻿using System.Globalization;
 using Brutal.ImGuiApi;
+using Highball.App;
+using Highball.Input;
 using Highball.Sim;
 using RailWerkz.Core.Settings;
 using RailWerkz.UI;
@@ -10,7 +12,7 @@ namespace Highball.Screens;
 /// F1 in a game: driving the train, with the mouse, from one panel along the bottom of the screen: a row of columns of even width and
 /// padding, a hairline between each. Its speed, a large figure; the reverser (R, N, F), the sanders and
 /// emergency, and bail-off (held); the throttle's notches (idle, 1 to 8; opened, the dynamic brake's let off) and the dynamic brake's
-/// (off, 1 to 8; taken up, the throttle's put to idle); the train's air brake (released, then its reduction to full service) and the
+/// (off, set up, then its notches; taken up, the throttle's put to idle); the train's air brake (released, then its reduction to full service) and the
 /// engines' independent; the lead unit's lamps (its headlight front and rear: off, dim, bright; its ditch lights); the lead unit's air
 /// gauges (main reservoir, equalizing reservoir, brake pipe, brake cylinder); and what the train's doing (the air flowing into its brake
 /// pipe, the hardest any coupling's working) with the one thing most worth the driver's notice.
@@ -45,11 +47,15 @@ public sealed class DriveHud
             _readied = true;
         }
 
-        if (ImGui.IsKeyPressed(ImGuiKey.F1, false))
-        {
-            Shown = !Shown;
-            Sfx.Toggle();
-        }
+        if (Bindings.Pressed("Window.Drive"))
+            Toggle();
+    }
+
+    /// Shown or put away (its key, or the menu bar's Train menu).
+    public void Toggle()
+    {
+        Shown = !Shown;
+        Sfx.Toggle();
     }
 
     /// Drawn for a train (what it's doing: its speed, brakes and pull), with this player's controls for it (set here, sent as they change).
@@ -68,6 +74,7 @@ public sealed class DriveHud
         ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new float2(S(16f), 0f));
         ImGui.PushStyleColor(ImGuiCol.TableBorderLight, Stroke.Float4);
         var inputs = _slide.Home && Shown ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs;
+        PopOut.KeepNextIn();
         if (ImGui.Begin("##drive", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.AlwaysAutoResize | inputs)
             && ImGui.BeginTable("##columns", 7, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.NoHostExtendX))
         {
@@ -137,7 +144,7 @@ public sealed class DriveHud
             if (way != -1)
                 ImGui.SameLine();
             if (Segment(label + "##reverser", c.Reverser == way, third, Accent))
-                c.SetReverser(way);
+                Driving.Reverser(c, way);
         }
 
         var half = new float2((width - S(4f)) * 0.5f, 0f);
@@ -145,29 +152,46 @@ public sealed class DriveHud
             c.Sand = !c.Sand;
         ImGui.SameLine();
         if (Segment("Emergency##emergency", c.Emergency, half, Stop))
-            c.Emergency = !c.Emergency;
+        {
+            if (c.Emergency)
+                Driving.Release(c);
+            else
+                Driving.Emergency(c);
+        }
         Segment("Bail##bail", c.Bail, new float2(width, 0f), Accent);
         c.Bail = ImGui.IsItemActive();
     }
 
-    /// The throttle's notches, then the dynamic brake's: each let off as the other's taken up.
+    /// The throttle's notches, then the dynamic brake's places (off, set up, its notches): each let off as the other's taken up (Driving).
     private static void PowerColumn(TrainControls c, float width)
     {
         var notch = Notches("##throttle", "Throttle", c.Notch, TrainControls.Notches, width, n => n == 0 ? "Idle" : $"Notch {n}", Accent);
         if (notch != c.Notch)
-            c.SetNotch(notch);
-        var dynamic = (int)Math.Round(c.Dynamic * TrainControls.Notches);
-        var set = Notches("##dynamic", "Dynamic brake", dynamic, TrainControls.Notches, width, n => n == 0 ? "Off" : $"Notch {n}", Accent);
-        if (set != dynamic)
-            c.SetDynamic(set / (double)TrainControls.Notches);
+            Driving.Throttle(c, notch);
+        var place = Driving.DynamicPlace(c);
+        var set = Notches("##dynamic", "Dynamic brake", place, Driving.DynamicPlaces - 1, width, n => n == 0 ? "Off" : n == 1 ? "Set up" : $"Notch {n - 1}", Accent);
+        if (set != place)
+            Driving.Dynamic(c, set);
     }
 
     /// The train's air brake (its reduction shown), then the engines' independent: each a lever.
     private static void BrakeColumn(TrainControls c, float width)
     {
-        c.Automatic = Lever("##automatic", "Auto Brake", (float)c.Automatic, width,
+        // (The auto brake's handle released, or through its service range from its minimum reduction (Driving); moved off emergency,
+        // out of it.)
+        var auto = Lever("##automatic", "Auto Brake", (float)c.Automatic, width,
             v => v <= AirBrake.Released ? "Release" : string.Create(CultureInfo.InvariantCulture, $"{AirBrake.Reduction(v):0} psi"), Stop);
-        c.Independent = Lever("##independent", "Ind Brake", (float)c.Independent, width, v => v <= 0.005f ? "Release" : $"{v * 100f:0}%", Accent);
+        if (auto != (float)c.Automatic)
+        {
+            if (auto <= AirBrake.Released)
+                Driving.Release(c);
+            else
+                Driving.ServiceAt(c, (auto - Driving.AutoMinimum) / (1.0 - Driving.AutoMinimum));
+        }
+
+        var independent = Lever("##independent", "Ind Brake", (float)c.Independent, width, v => v <= 0.005f ? "Release" : $"{v * 100f:0}%", Accent);
+        if (independent != (float)c.Independent)
+            Driving.Independent(c, independent);
     }
 
     /// The lead unit's headlight at its front and at its rear, and its ditch lights: each a row, its name on the left.

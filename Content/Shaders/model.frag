@@ -31,6 +31,19 @@ layout(push_constant) uniform Push
 // How bright a lit lens glows, over its texture's colour.
 const float LensBright = 2.5;
 
+// A lit lens's colour, rich: a coloured one's (red, yellow, green: well away from grey) with the white in it taken out, its hue and
+// brightness kept, so it glows its own colour rather than going pale; a lunar or white one's as it is.
+vec3 richLens(vec3 c)
+{
+    float most = max(c.r, max(c.g, c.b));
+    float least = min(c.r, min(c.g, c.b));
+    if (most < 1e-4)
+        return c;
+    float saturation = 1.0 - least / most;
+    vec3 pure = (c - least) * (most / max(most - least, 1e-4));
+    return mix(c, pure, smoothstep(0.35, 0.6, saturation));
+}
+
 void main()
 {
     vec4 texel = texture(albedoMap, vUv);
@@ -58,6 +71,6 @@ void main()
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
     int lamp = int(vMaterial.y + 0.5);
     if (vMaterial.x > 0.5 || (lamp > 0 && (lamp & int(pc.texOrigin.w + 0.5)) != 0))
-        color += texel.rgb * SignalGlow * LensBright;
+        color += richLens(texel.rgb) * SignalGlow * LensBright;
     outColor = vec4(applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative), 1.0);
 }

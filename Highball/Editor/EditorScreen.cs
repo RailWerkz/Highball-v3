@@ -1,6 +1,9 @@
 ﻿using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.App;
+using Highball.Input;
+using Highball.Options;
+using Highball.Screens;
 using Highball.Sim;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
@@ -33,12 +36,14 @@ public sealed partial class EditorScreen : Screen
     private float _railwayOpacity = 1f;
     private int _railwayStyle;
     private readonly ContentBrowser _content = new();
+    private readonly TimeWeatherWindow _weather = new();
+    private readonly KeybindsWindow _keybinds = new(Context.Editor, Context.Camera);
 
     private bool _showOutliner = true, _showInspector = true, _showContent = true, _resetLayout;
     private bool _osmLayer = true, _showLayers;
 
     /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
-    private enum Tool { Look, Track, Signalling, Roads, Signage, Lineside, Buildings, Cover, Terrain, Tiles }
+    private enum Tool { Look, Track, Signalling, Board, Roads, Signage, Lineside, Buildings, Cover, Terrain, Tiles }
     private Tool _tool = Tool.Look;
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
@@ -90,7 +95,7 @@ public sealed partial class EditorScreen : Screen
     {
         UseEditor(true);
         _world = new RouteWorld(TileFiles.RouteFolder, editing: true);
-        _interlocking = new Interlocking(new Railway(_world.Track));
+        _interlocking = new Interlocking(new Railway(_world.Track)) { Unset = SignalControl.Fleet };
         (_world.ShowOf, _world.ShowsVersion) = (_interlocking.Show, () => _interlocking.Version);
         _fly = new FlyCamera(_camera);
         _downloaded = TileFiles.Downloaded();
@@ -119,16 +124,12 @@ public sealed partial class EditorScreen : Screen
         foreach (var map in _railway)
             map.Dispose();
         _content.Dispose();
-        if (_earth is { } earth)
-        {
-            Game.Instance.RemoveTexture(earth.Ref);
-            RailWerkz.Vulkan.Gpu.Defer(earth.Texture.Dispose);
-        }
+        _weather.Dispose();
     }
 
     public override void Update(float dt)
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !ImGui.GetIO().WantTextInput)
+        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !ImGui.GetIO().WantTextInput && !_keybinds.Capturing)
             _confirm.Toggle();
         _confirm.Update();
     }
@@ -140,8 +141,12 @@ public sealed partial class EditorScreen : Screen
 
     public override void Draw(ImDrawListPtr draw, float2 size)
     {
-        if (_confirm.Open || _loading.Holding)
+        // (The keys read for Keybinds before they're held: the key waited for, or one pressed to find its binds.)
+        _keybinds.Listen();
+        if (_confirm.Open || _loading.Holding || _keybinds.Capturing)
             Keyboard.Hold();
+        else if (_keybinds.WantsKeys)
+            Keyboard.KeysBlocked = true;
         DrawBackground(draw, size);
         var top = DrawMenuBar();
         DrawRail(top, size.Y - top - StatusHeight);
@@ -187,14 +192,16 @@ public sealed partial class EditorScreen : Screen
             DrawGpuTimingsWindow();
         if (_showThreads)
             DrawThreadsWindow();
+        if (_showAudit)
+            DrawAuditWindow();
         if (_showProfile)
             DrawProfileWindow();
-        if (_showSettings)
-            DrawSettingsWindow();
         if (_showLighting)
             DrawLightingWindow();
-        if (_showDayNight)
-            DrawDayNightWindow();
+        var (latitude, longitude) = _world.Lighting is { } lighting ? (lighting.Latitude, lighting.Longitude) : (Lat(_y), Lon(_x));
+        _weather.Draw(latitude, longitude, false, Where.Editor);
+        _keybinds.Draw();
+        SettingMenus.Update();
         SaveSettingsOnceLetGo();
         PollDownload();
         if (_tool == Tool.Tiles)
@@ -204,6 +211,8 @@ public sealed partial class EditorScreen : Screen
             DrawTrackWindow();
         if (_tool == Tool.Signalling)
             DrawSignallingWindow();
+        if (_tool == Tool.Board)
+            DrawBoardWindow();
         switch (_tool)
         {
             case Tool.Roads: DrawRoadsWindow(); break;
@@ -239,19 +248,31 @@ public sealed partial class EditorScreen : Screen
         var height = ImGui.GetWindowSize().Y;
         if (ImGui.BeginMenu("File"))
         {
-            ImGui.MenuItem("Settings", "", ref _showSettings);
-            ImGui.Separator();
-            if (ImGui.MenuItem("Exit editor", "Esc"))
-                Game.Instance.Pop();
+            // (Asked first, as Escape asks.)
+            if (ImGui.MenuItem("Exit editor", "Esc") && !_confirm.Open)
+                _confirm.Toggle();
             ImGui.EndMenu();
         }
 
         if (ImGui.BeginMenu("Edit"))
         {
-            if (ImGui.MenuItem("Undo", "Ctrl+Z", false, CanUndo))
+            if (ImGui.MenuItem("Undo", Bindings.Shortcut("Edit.Undo"), false, CanUndo))
                 Undo();
-            if (ImGui.MenuItem("Redo", "Ctrl+Y", false, CanRedo))
+            if (ImGui.MenuItem("Redo", Bindings.Shortcut("Edit.Redo"), false, CanRedo))
                 Redo();
+            ImGui.EndMenu();
+        }
+
+        SettingMenus.Menu(Page.General, Where.Editor);
+        SettingMenus.Menu(Page.Display, Where.Editor);
+        SettingMenus.Menu(Page.Graphics, Where.Editor);
+        SettingMenus.Menu(Page.Audio, Where.Editor);
+
+        if (ImGui.BeginMenu("Weather"))
+        {
+            var shown = _weather.Shown;
+            if (ImGui.MenuItem("Time & Weather", "", ref shown))
+                _weather.Shown = shown;
             ImGui.EndMenu();
         }
 
@@ -263,14 +284,6 @@ public sealed partial class EditorScreen : Screen
             ImGui.MenuItem("Track circuits", "", ref _showCircuits);
             ImGui.MenuItem("Legend", "", ref _showLegend);
             ImGui.MenuItem("Compass", "", ref _showCompass);
-            ImGui.Separator();
-            ImGui.MenuItem("Lighting", "", ref _showLighting);
-            ImGui.MenuItem("Day n Nite", "", ref _showDayNight);
-            ImGui.Separator();
-            ImGui.MenuItem("Wireframe", "", ref _showWireframe);
-            ImGui.MenuItem("Frame Statistics", "", ref _showFrameStats);
-            ImGui.MenuItem("GPU Timings", "", ref _showGpuTimings);
-            ImGui.MenuItem("Threads", "", ref _showThreads);
             ImGui.MenuItem("Grade Profile", "", ref _showProfile);
             ImGui.EndMenu();
         }
@@ -283,6 +296,26 @@ public sealed partial class EditorScreen : Screen
             ImGui.Separator();
             if (ImGui.MenuItem("Reset layout"))
                 (_resetLayout, _showOutliner, _showInspector, _showContent) = (true, true, true, true);
+            ImGui.EndMenu();
+        }
+
+        if (ImGui.BeginMenu("Controls"))
+        {
+            var keys = _keybinds.Shown;
+            if (ImGui.MenuItem("Keybinds", "", ref keys))
+                _keybinds.Shown = keys;
+            ImGui.EndMenu();
+        }
+
+        if (ImGui.BeginMenu("Developer"))
+        {
+            ImGui.MenuItem("Lighting", "", ref _showLighting);
+            ImGui.MenuItem("Segment Audit", "", ref _showAudit);
+            ImGui.Separator();
+            ImGui.MenuItem("Wireframe", "", ref _showWireframe);
+            ImGui.MenuItem("Frame Statistics", "", ref _showFrameStats);
+            ImGui.MenuItem("GPU Timings", "", ref _showGpuTimings);
+            ImGui.MenuItem("Threads", "", ref _showThreads);
             ImGui.EndMenu();
         }
 
@@ -304,6 +337,7 @@ public sealed partial class EditorScreen : Screen
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Chrome.Float4);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(6f), S(6f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        PopOut.KeepNextIn();
         ImGui.Begin("##rail", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
                               ImGuiWindowFlags.NoBringToFrontOnFocus);
         ImGui.GetWindowDrawList().AddLine(new float2(RailWidth - 1f, top), new float2(RailWidth - 1f, top + height), Edge, 1f);
@@ -320,6 +354,10 @@ public sealed partial class EditorScreen : Screen
             _tool = _tool == Tool.Signalling ? Tool.Look : Tool.Signalling;
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Signalling");
+        if (RailButton("##board", _tool == Tool.Board, BoardIcon))
+            _tool = _tool == Tool.Board ? Tool.Look : Tool.Board;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Board");
         if (RailButton("##roads", _tool == Tool.Roads, RoadsIcon))
             _tool = _tool == Tool.Roads ? Tool.Look : Tool.Roads;
         if (ImGui.IsItemHovered())
@@ -415,6 +453,18 @@ public sealed partial class EditorScreen : Screen
         list.AddRect(new float2(x - w * 0.22f, min.Y), new float2(x + w * 0.22f, min.Y + h * 0.55f), color, S(2f), ImDrawFlags.None, S(1.5f));
         list.AddCircleFilled(new float2(x, min.Y + h * 0.15f), w * 0.09f, color);
         list.AddCircleFilled(new float2(x, min.Y + h * 0.38f), w * 0.09f, color);
+    }
+
+    /// Board: a panel's track, a main with a siding off it up at 45°, and a signal's dot.
+    private static void BoardIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
+    {
+        var (w, h) = (max.X - min.X, max.Y - min.Y);
+        list.AddRect(min, max, color, S(2f), ImDrawFlags.None, S(1.5f));
+        var y = min.Y + h * 0.68f;
+        list.AddLine(new float2(min.X + w * 0.12f, y), new float2(max.X - w * 0.12f, y), color, S(2f));
+        list.AddLine(new float2(min.X + w * 0.3f, y), new float2(min.X + w * 0.52f, min.Y + h * 0.4f), color, S(2f));
+        list.AddLine(new float2(min.X + w * 0.52f, min.Y + h * 0.4f), new float2(max.X - w * 0.12f, min.Y + h * 0.4f), color, S(2f));
+        list.AddCircleFilled(new float2(min.X + w * 0.22f, min.Y + h * 0.3f), w * 0.08f, color);
     }
 
     /// Lights & Utility: a utility pole, its crossarm near the top with an insulator at each end and one either side of the pole, and a
@@ -1019,6 +1069,7 @@ public sealed partial class EditorScreen : Screen
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 0f);
+        PopOut.KeepNextIn();
         ImGui.Begin("##dockhost"u8, ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
                                     ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoNavFocus | ImGuiWindowFlags.NoBackground |
                                     ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
@@ -1064,6 +1115,7 @@ public sealed partial class EditorScreen : Screen
         ImGui.SetNextWindowSize(new float2(size.X, StatusHeight));
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Chrome.Float4);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        PopOut.KeepNextIn();
         ImGui.Begin("##status", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
                                 ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoInputs);
         var list = ImGui.GetWindowDrawList();

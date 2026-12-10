@@ -1056,12 +1056,18 @@ public static unsafe class Gpu
             _surface = default;
         }
 
+        var streamline = Streamline.Proxies is not null;
         Streamline.Stop();
         Device.DestroyRenderPass(PresentPass, Device.VkAllocator);
         if (!_hudlessPass.IsNull())
             Device.DestroyRenderPass(_hudlessPass, Device.VkAllocator);
         Device.DestroyCommandPool(_oneShotPool, Device.VkAllocator);
         DestroyAllocator();
+        // (The driver crashes letting the device go once Streamline's run on it with another window's swapchain (the interface's windows
+        // dragged out of the game's): left, with its instance, for Windows to take back as the game ends.)
+        if (streamline)
+            return;
+
         Device.Dispose();
 
         if (!_surface.IsNull())

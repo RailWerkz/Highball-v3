@@ -1,5 +1,6 @@
 using System.Globalization;
 using Brutal.ImGuiApi;
+using Highball.App;
 using Highball.Sim;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
@@ -19,15 +20,10 @@ public sealed class WreckWindow
     private float _y;
     public float Height { get; private set; }
 
-    /// Why the last thing asked of it couldn't be done (the host's word), till another wreck's shown.
-    public string? Notice { get; set; }
-
     /// Drawn for a wrecked car (none: slid out), with all the wrecked cars (for how many share its wreck), what's done with a command,
     /// what's done when it's closed, and the room down the screen it's kept within (top and bottom).
     public void Draw(float2 size, WreckPose? wreck, IReadOnlyList<WreckPose> all, Action<Command> send, Action close, float top, float bottom)
     {
-        if (wreck is { } now && _shown is { } was && was.Id != now.Id)
-            Notice = null;
         if (wreck is not null)
             _shown = wreck;
         var slid = _slide.Update(wreck is not null);
@@ -50,6 +46,7 @@ public sealed class WreckWindow
         ImGui.PushFont(MonoBold, S(12f));
         var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar
             | ImGuiWindowFlags.AlwaysAutoResize | (_slide.Home && wreck is not null ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs);
+        PopOut.KeepNextIn();
         if (ImGui.Begin("##wreck"u8, flags))
         {
             Height = ImGui.GetWindowHeight();
@@ -66,14 +63,6 @@ public sealed class WreckWindow
                 send(new WreckCommand(shown.Id, shown.Site, WreckAction.Repair));
             if (ImGui.Button("CLEAR THE WRECK AWAY"u8, new float2(Inner, 0f)))
                 send(new WreckCommand(shown.Id, shown.Site, WreckAction.Clear));
-            if (Notice is { } why)
-            {
-                ImGui.PushStyleColor(ImGuiCol.Text, Stop.Float4);
-                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Inner);
-                ImGui.TextWrapped(why.ToUpperInvariant());
-                ImGui.PopTextWrapPos();
-                ImGui.PopStyleColor();
-            }
         }
 
         ImGui.End();

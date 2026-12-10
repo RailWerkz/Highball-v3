@@ -9,8 +9,8 @@ public readonly record struct SwitchPlan(int Junction, int End, TurnoutPlan Plan
 /// The turnouts' moving parts drawn (TurnoutMesh.Build's Points and Stand: the switch points, stretchers and throw rod, and the stand),
 /// apart from their tiles' track, each a little mesh of its own about its points, with the track's pipeline. Each eases from one route
 /// to the other over ThrowSeconds as its junction's thrown (Update, once a frame: the route each's set to now), and only one that's
-/// moving is built again. Drawn as far as the ties are. One junction's stands can be drawn again outlined (DrawOutline: the one the
-/// pointer's over).
+/// moving is built again. Drawn as far as the ties are. One junction's stands can be drawn into the outline's mask (DrawSilhouette: the
+/// one the pointer's over, VehicleOutline).
 public sealed class SwitchMeshes : IDisposable
 {
     /// How long a turnout takes to go over from one route to the other, seconds.
@@ -133,16 +133,24 @@ public sealed class SwitchMeshes : IDisposable
         }
     }
 
-    /// Draws one junction's stands again, with the outline's pipeline bound (push as Draw's).
-    public void DrawOutline(CommandBuffer cmd, int junction, Tile origin, double cx, double cy, double cz, Action<float3> push)
+    /// Draws one junction's stands into the outline's mask, with its pipeline bound (push each's origin from the camera, its height kept
+    /// whole, unturned: VehicleOutline.Record). Where they are from the camera (none drawn, none).
+    public (float3 Min, float3 Max)? DrawSilhouette(CommandBuffer cmd, int junction, Tile origin, double cx, double cy, double cz,
+        Action<float4, System.Numerics.Quaternion> push)
     {
+        (float3 Min, float3 Max)? bounds = null;
         foreach (var b in _built.Values)
         {
             if (b.Plan.Junction != junction || b.Stand is not { } stand)
                 continue;
-            push(OffsetOf(b, origin, cx, cy, cz));
+            push(new float4(OffsetOf(b, origin, cx, cy, cz), 1f), System.Numerics.Quaternion.Identity);
             stand.Draw(cmd);
+            var (x, y, z) = TurnoutMesh.StandOf(b.Plan.Plan).At;
+            var at = new float3((float)(x - origin.I * Tiles.Size - cx), (float)(y - cy), (float)(z + origin.J * Tiles.Size - cz));
+            bounds = bounds is var (min, max) ? (float3.Min(min, at), float3.Max(max, at)) : (at, at);
         }
+
+        return bounds;
     }
 
     public void Dispose()

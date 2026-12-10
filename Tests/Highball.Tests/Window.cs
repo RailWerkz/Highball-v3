@@ -31,8 +31,36 @@ internal static partial class Window
     [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool SetForegroundWindow(nint window);
 
+    [LibraryImport("user32.dll")]
+    private static partial nint GetWindow(nint window, uint which);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetWindowRect(nint window, out Rect rect);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool ShowWindow(nint window, int how);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetCursorPos(out Point point);
+
+    [LibraryImport("user32.dll", EntryPoint = "mouse_event")]
+    public static partial void MouseEvent(uint flags, int x, int y, uint data, nuint extra);
+    [LibraryImport("user32.dll")]
+    private static partial nint WindowFromPoint(Point point);
+
+    /// Whether the window at this place on the screen is one of the game's.
+    public static bool OursUnder(int x, int y)
+    {
+        GetWindowThreadProcessId(WindowFromPoint(new Point { X = x, Y = y }), out var process);
+        return process == (uint)Environment.ProcessId;
+    }
+
     /// The game's window (none till it's made).
-    public static nint Find()
+    public static nint Find() => Find(0);
+
+    /// The interface's window dragged out of the game's (none if there's none up).
+    public static nint FindOut() => Find(Find(0)) is var found && found != 0 && IsWindowVisible(found) ? found : 0;
+
+    private static nint Find(nint owner)
     {
         var pid = (uint)Environment.ProcessId;
         nint found = 0;
@@ -43,7 +71,7 @@ internal static partial class Window
             if (process != pid)
                 return true;
             var length = GetClassName(window, name, name.Length);
-            if (new string(name, 0, length) != "GLFW30")
+            if (new string(name, 0, length) != "GLFW30" || GetWindow(window, 4) != owner)
                 return true;
             found = window;
             return false;

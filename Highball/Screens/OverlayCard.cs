@@ -4,7 +4,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// The card F9, F11 and F12 show their figures on: rows down it, in sections each under a bright heading; a row a dim name on the left
+/// The card the network, hardware and performance windows show their figures on: rows down it, in sections each under a bright heading; a row a dim name on the left
 /// and its figure on the right (coloured from green to red by how bad it is, where that's given; a swatch of colour before its name,
 /// where one's given), or a graph across it. As wide as its widest row has been (it never narrows as rows change, so it holds still).
 public static class OverlayCard

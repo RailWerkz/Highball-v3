@@ -27,7 +27,7 @@ public sealed partial class EditorScreen
     /// A bridge's ends out from the track it's started on (its leg's, its arm's: the gantry's, its first track 2.286 m from its middle);
     /// how far along the track from a bridge a signal's joint can be and still stand on it (metres); how near the pointer has to be to a
     /// bridge on screen to pick it (pixels).
-    private const double LegPast = 8.85 - 2.286, ArmPast = 2.96 + 2.286, BridgeReach = 6.0;
+    private const double LegPast = BridgeLegPast, ArmPast = BridgeArmPast, BridgeReach = 6.0;
     private const float BridgePickPixels = 10f;
 
     /// The way across a bridge (from one end to the other), the tracks under it running a way (as SignalMeshes has it).
@@ -53,8 +53,12 @@ public sealed partial class EditorScreen
     {
         _bridgeGhost = null;
         var io = ImGui.GetIO();
-        if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
+        if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)) && _bridgeStart is not null)
+        {
             _bridgeStart = null;
+            Sfx.Back();
+        }
+
         if (!over || _fly.Looking || _pointerGround is not { } ground)
             return;
         var (origin, size) = (_viewport.Min, _viewport.Max - _viewport.Min);

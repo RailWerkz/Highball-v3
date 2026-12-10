@@ -50,10 +50,10 @@ public sealed class Run
     }
 
     /// A picture of the game's window as it is now (name.png).
-    public void Shot(string name)
+    public void Shot(string name, nint window = 0)
     {
         var path = Path.Combine(Folder, name + ".png");
-        if (Screenshot.Take(path) is { } why)
+        if (Screenshot.Take(path, window) is { } why)
             Note($"NOTE  No picture {name}: {why}");
         else
             Note($"SHOT  {path}");

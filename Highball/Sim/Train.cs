@@ -420,6 +420,22 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     }
 
     /// How far back from its path's front a car's middle is, its couplings closed up.
+    /// How sharply the track curves under a car (1 / radius, metres), as the car feels it: its heading's turn from its rear truck's
+    /// pin to its front's over how far apart they are, so a kink or a scrap of tight curve shorter than the car (a joint left a little
+    /// out of line) is felt as the turn it makes across the car, not as a curve as tight as the scrap's own.
+    private double CurvatureUnder(Railway railway, double centre, VehicleDef def)
+    {
+        var apart = def.TruckCentres > 0.5 ? def.TruckCentres : def.Length * 0.7;
+        var (frontLeg, frontAlong) = Path.At(Math.Max(centre - apart * 0.5, 0.0));
+        var (rearLeg, rearAlong) = Path.At(centre + apart * 0.5);
+        var (front, rear) = (railway.Place(frontLeg, frontAlong).Way, railway.Place(rearLeg, rearAlong).Way);
+        var (fl, rl) = (Math.Sqrt(front.X * front.X + front.Z * front.Z), Math.Sqrt(rear.X * rear.X + rear.Z * rear.Z));
+        if (fl < 1e-9 || rl < 1e-9)
+            return Railway.Curvature(Path.At(centre).Leg, Path.At(centre).Along);
+        var dot = Math.Clamp((front.X * rear.X + front.Z * rear.Z) / (fl * rl), -1.0, 1.0);
+        return Math.Acos(dot) / apart;
+    }
+
     public double CentreOf(int index)
     {
         var at = Margin;
@@ -560,7 +576,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// The knuckles' play (metres; an inch in all); how much of the draft gears' force friction lets them give back as they ease off
     /// (where a run-in's energy goes); and how fast a coupling has to be easing off for its friction to let go wholly (metres a second:
     /// eased over, so it doesn't chatter).
-    public const double FreeSlack = 0.0127;
+    public static double FreeSlack => Tuning.Now.FreeSlack;
     private const double Unloading = 0.45, LetGo = 0.02;
 
     /// Each coupling's draft gears, its two cars' ends together (worked out each step: DraftGear.Coupled).
@@ -586,7 +602,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     private const double SteelHeat = 460.0, StillCooling = 15.0, MovingCooling = 6.0;
 
     /// The wheel temperature its shoes start to fade at, and where they've faded to their least, and that least (a share of their grip).
-    public const double FadeFrom = 315.0;
+    public static double FadeFrom => Tuning.Now.FadeFrom;
     private const double FadedAt = 540.0, LeastFade = 0.35;
 
     /// Each car's brakes against its kind's (a few percent either way, the odd one weak), drawn from the train's id and its place in
@@ -611,7 +627,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     private const double DerateFrom = 10.0, DerateOver = 25.0, LeastDerate = 0.4, CutOutPast = 15.0, CutInBelow = 20.0;
 
     /// The most of a car's weight its braked wheels can hold back with on dry rail, and the share of that they hold with sliding.
-    private const double BrakeAdhesion = 0.25, SlidingShare = 0.7;
+    private const double SlidingShare = 0.7;
+    private static double BrakeAdhesion => Tuning.Now.BrakeAdhesion;
 
     /// The friction of a wheel's flange pressed against the rail's side by a crosswind.
     private const double FlangeFriction = 0.25;
@@ -624,7 +641,9 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// over once the push on its middle (as high as its centre of gravity, as loaded as it is: its Ride's) is past what its weight holds
     /// it down with; buffed hard with mismatched couplers (loaded against empty), one overriding the other; and running off the end of
     /// the track faster than a walk. Gentle wrecks: far harder to do.
-    private const double NadalLimit = 1.0, ClimbFor = 0.05, HalfGauge = 0.75, Override = 0.9e6, OffEndSpeed = 2.5;
+    private const double ClimbFor = 0.05, HalfGauge = 0.75, Override = 0.9e6;
+    private static double NadalLimit => Tuning.Now.NadalLimit;
+    private static double OffEndSpeed => Tuning.Now.OffEndSpeed;
 
     /// How far over the limits a car must go to derail with Gentle wrecks.
     private const double GentleMargin = 1.5;
@@ -871,9 +890,9 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             // knocking it about at speed; what holds it down: its weight, taken off its outer wheels as it leans.)
             if (car.Derailed == Derailment.None)
             {
-                var margin = RailWerkz.Core.Settings.Settings.Current.Wrecks == 0 ? GentleMargin : 1.0;
+                var margin = Tuning.Gentle ? GentleMargin : 1.0;
                 var weight = mass * Gravity;
-                var curve = Railway.Curvature(leg, along);
+                var curve = CurvatureUnder(railway, centre, def);
                 var unbalanced = mass * (v * v * curve - Gravity * Math.Sin(Math.Abs(Railway.Roll(leg, along))));
                 var (aheadForce, behindForce) = (i > 0 ? CouplerForce[i - 1] : 0.0, i < CouplerForce.Length ? CouplerForce[i] : 0.0);
                 // (Taking a coupling's shock: its couplers' push and pull leave it on the rails.)
@@ -1027,7 +1046,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         // coupling stretched by how its two cars moved (semi-implicit Euler).)
         if (_knuckleHolds.Length != _pull.Length)
             (_knuckleHolds, _gears) = (new double[_pull.Length], new DraftGear[_pull.Length]);
-        var gentle = RailWerkz.Core.Settings.Settings.Current.Wrecks == 0 ? 1.5 : 1.0;
+        var gentle = Tuning.Gentle ? 1.5 : 1.0;
         var stiffest = DraftGear.Coupled(DraftGear.Usual, DraftGear.Usual).SolidStiffness;
         for (var k = 0; k < _knuckleHolds.Length; k++)
         {

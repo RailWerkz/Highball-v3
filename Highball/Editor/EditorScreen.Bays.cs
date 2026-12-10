@@ -119,7 +119,12 @@ public sealed partial class EditorScreen
         if (_bayDrawing)
         {
             if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
+            {
+                if (_bayStart is not null)
+                    Sfx.Back();
                 (_bayDrawing, _bayStart) = (false, null);
+            }
+
             if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || at is not { } p)
                 return true;
             if (_bayStart is not { } start)
@@ -141,6 +146,7 @@ public sealed partial class EditorScreen
         {
             var doomed = _selectedBay;
             SetBays(area, [.. area.Bays.Where((_, k) => k != doomed)]);
+            Sfx.Back();
             return true;
         }
 

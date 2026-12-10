@@ -1,4 +1,5 @@
 ﻿using Brutal.ImGuiApi;
+using Highball.Input;
 using Highball.World;
 using static Highball.World.TrackNetwork;
 using RailWerkz.UI;
@@ -108,7 +109,7 @@ public sealed partial class EditorScreen
 
         (_toTrackSpot, _toTrackEnd, _toTrackPlan) = (null, null, null);
         var io = ImGui.GetIO();
-        if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.F, false))
+        if (!io.WantTextInput && Bindings.Pressed("Junction.Flip"))
             _junctionFlipped = !_junctionFlipped;
         var plan = over && !_fly.Looking ? PlanAtPointer(source) : null;
         _junctionPlans = plan is null ? [] : plan.Kind == JunctionKind.Diamond ? _world.Track.DiamondGroup(plan) : [plan];
@@ -116,8 +117,11 @@ public sealed partial class EditorScreen
         if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _junctionPlans.Count == 0 || _tooClose)
             return;
         BeginChange();
-        foreach (var each in _junctionPlans)
-            _world.Track.Place(each with { Controlled = _layControlled }, HeightAt(source));
+        PlaceFilled(() =>
+        {
+            foreach (var each in _junctionPlans)
+                _world.Track.Place(each with { Controlled = _layControlled }, HeightAt(source));
+        });
         EndChange();
         _junctionPlans = [];
     }
@@ -128,8 +132,12 @@ public sealed partial class EditorScreen
     private void ConnectionInput(bool over, TerrainSource source)
     {
         if (!ImGui.GetIO().WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Escape, false) || ImGui.IsKeyPressed(ImGuiKey.Delete, false) ||
-                ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
+                ImGui.IsKeyPressed(ImGuiKey.Backspace, false)) && _connectionFrom is not null)
+        {
             _connectionFrom = null;
+            Sfx.Back();
+        }
+
         if (_connectionFrom is { } held && !_world.Track.Segments.ContainsKey(held.Segment.Id))
             _connectionFrom = null;
         var at = over && !_fly.Looking ? StraightAtPointer(source) : null;
@@ -148,7 +156,7 @@ public sealed partial class EditorScreen
         if (_connectionPlan is not { } laid)
             return;
         BeginChange();
-        _world.Track.PlaceConnection(laid, HeightAt(source));
+        PlaceFilled(() => _world.Track.PlaceConnection(laid, HeightAt(source)));
         EndChange();
         (_junctionPlans, _connectionFrom, _connectionPlan) = ([], null, null);
     }
@@ -161,8 +169,12 @@ public sealed partial class EditorScreen
     {
         var io = ImGui.GetIO();
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Escape, false) || ImGui.IsKeyPressed(ImGuiKey.Delete, false) ||
-                ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
+                ImGui.IsKeyPressed(ImGuiKey.Backspace, false)) && (_toTrackSpot is not null || _toTrackEnd is not null))
+        {
             (_toTrackSpot, _toTrackEnd) = (null, null);
+            Sfx.Back();
+        }
+
         if (_toTrackSpot is { } held && !_world.Track.Segments.ContainsKey(held.Segment.Id))
             _toTrackSpot = null;
         if (_toTrackEnd is { } kept && (!_world.Track.Nodes.ContainsKey(kept.Id) || !IsFreeEnd(kept)))
@@ -188,7 +200,7 @@ public sealed partial class EditorScreen
         if (_toTrackPlan is { } laid && (_toTrackSpot is not null || _toTrackEnd is not null))
         {
             BeginChange();
-            _world.Track.PlaceToTrack(laid, HeightAt(source));
+            PlaceFilled(() => _world.Track.PlaceToTrack(laid, HeightAt(source)));
             EndChange();
             (_junctionPlans, _toTrackSpot, _toTrackEnd, _toTrackPlan) = ([], null, null, null);
             return;
@@ -400,6 +412,7 @@ public sealed partial class EditorScreen
         BeginChange();
         if (_world.Track.Rebuild(junction, number, hand, spacing, slide, HeightAt(source)) is { } relaid)
         {
+            FillLaid(LegsOf(relaid));
             EndChange();
             _selectedJunction = relaid;
         }

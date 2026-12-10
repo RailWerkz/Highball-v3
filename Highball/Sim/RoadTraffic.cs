@@ -197,7 +197,7 @@ public sealed class RoadTraffic
             if (vehicle.Thrown)
                 Tumble(vehicle, seconds);
             else
-                Drive(vehicle, seconds, crossings, trains, settings.Wrecks == 0);
+                Drive(vehicle, seconds, crossings, trains, Tuning.Gentle);
         }
 
         // (Those gone taken away, the rest kept in order; then no more than MostThrown lying about at once: the longest lying taken
@@ -243,7 +243,7 @@ public sealed class RoadTraffic
             if (!_layouts.ContainsKey(crossing.Id))
                 _layouts[crossing.Id] = Crossings.Lay(crossing, railway.Network.SegmentsNear, railway.ProfileOf, (x, z) =>
                     Ground?.Invoke(x, z) is { } g && double.IsFinite(g) ? g : crossing.Y);
-        var fouls = RailWerkz.Core.Settings.Settings.Current.Wrecks == 0 ? GentleFouls : Fouls;
+        var fouls = Tuning.Gentle ? GentleFouls : Fouls;
         foreach (var crossing in _near.Values)
             foreach (var way in (ReadOnlySpan<int>)[1, -1])
             {

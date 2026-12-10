@@ -16,11 +16,26 @@ public sealed class Emitter : IDisposable
     private static readonly List<Emitter> All = [];
     private static float _cab;
 
+    /// How much of being inside a cab it's heard with (0 none to 1 all: its event's Cab muffling and level down that far along).
+    private float _cabShare = 1f;
+
     private Emitter(Studio.EventDescription description, Studio.EventInstance instance)
     {
         (_description, _instance) = (description, instance);
         All.Add(this);
         Set("Cab", _cab);
+    }
+
+    /// How much of being inside a cab it's heard with (1, as made: all of it; less, less muffled and quieter in there).
+    public float CabShare
+    {
+        set
+        {
+            if (value == _cabShare)
+                return;
+            _cabShare = value;
+            Set("Cab", _cab * value);
+        }
     }
 
     /// Whether the camera's inside a cab (every emitter heard from in there, as Run8's InsideCab has them).
@@ -33,7 +48,7 @@ public sealed class Emitter : IDisposable
                 return;
             _cab = cab;
             foreach (var emitter in All)
-                emitter.Set("Cab", cab);
+                emitter.Set("Cab", cab * emitter._cabShare);
         }
     }
 

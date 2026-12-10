@@ -37,8 +37,12 @@ public sealed partial class EditorScreen
         var io = ImGui.GetIO();
         if (_parallelStart is { } stale && (!_world.Track.Segments.ContainsKey(stale.Along.Id) || stale.From is { } f && !IsFreeEnd(f)))
             _parallelStart = null;
-        if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)))
+        if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Delete, false) || ImGui.IsKeyPressed(ImGuiKey.Backspace, false)) && _parallelStart is not null)
+        {
             _parallelStart = null;
+            Sfx.Back();
+        }
+
         (_parallelLine, _parallelTo) = (null, null);
         if (!over || _pointerGround is not { } ground)
             return;
@@ -58,7 +62,7 @@ public sealed partial class EditorScreen
         if (_parallelLine is not { Count: > 0 } line)
             return;
         BeginChange();
-        LayChain(source, line, begun.From, _parallelTo, _trackType, JunctionGeometry.Inner(line));
+        LayChain(source, line, begun.From, _parallelTo, LayType(line), JunctionGeometry.Inner(line));
         EndChange();
         (_parallelStart, _parallelLine) = (null, null);
     }
