@@ -420,12 +420,15 @@ public sealed partial class Ptc
             FindSharing(train, trains, signals);
         }
 
+        var braking = Penalty;
         Office(dt, linked);
         Work(dt);
         Run(dt, train);
         Asks();
         _reverser = c.Reverser;
         Enforce(dt, train);
+        if (Penalty && !braking)
+            _penaltyAt = Milepost();
 
         // (Through a penalty, or a departure test, the driver's controls are put where it holds them, and held there: the throttle and the dynamic brake off,
         // the automatic brake at full service at least.)

@@ -3,10 +3,6 @@ using Highball.World;
 
 namespace Highball.Screens;
 
-/// Where the PTC's got to: starting itself up, cut out, being initialized by its crew, initialized but not enforcing, enforcing,
-/// or holding the train to restricted speed and no more.
-public enum PtcState { SelfTest, CutOut, Initializing, Disengaged, Active, Restricted }
-
 /// What the PTC's screen shows: the map, its second page of keys over it, the consist as it was accepted; the steps of starting it up,
 /// in their order; and what it asks of its own, or of a key pressed.
 public enum PtcPage
@@ -14,7 +10,7 @@ public enum PtcPage
     Map, Menu, Consist, Directives,
     Erase, Railroads, WaitConfiguration, Terms, Logon, EmployeeId, Pin, WaitVerification, Clearance, TrainId, Accept, Modify, Number, Locos, Loco,
     DepartBegin, DepartTest, DepartHeard, Track, TrackConfirm, Direction,
-    RestrictOn, RestrictOff, CutOutAsk, Degraded, Switch, Reverse, ReverseConfirm, Directive, Zone, ZoneConfirm, Sharing, Sync,
+    RestrictOn, RestrictOff, CutOutAsk, Degraded, Switch, Reverse, ReverseConfirm, Directive, Zone, ZoneConfirm, Sharing, Sync, Permit,
 }
 
 /// An engine in the consist as the crew have it: its mark and number, its place, whether it's running, and which way it faces (unknown
@@ -320,7 +316,7 @@ public sealed partial class Ptc
         PtcPage.DepartHeard => ["", "", "", "Fail Test", "", "Re-run Audible Test", "", "Pass Test"],
         PtcPage.Track => ["Cancel", "", "^", "v", Rows.Count > 0 ? "Select" : "", Located ? "Select Direction" : "", "Unmapped Track", ""],
         PtcPage.TrackConfirm => ["YES", "", "", "", "", "", "", "NO"],
-        PtcPage.Directive or PtcPage.Sharing => ["", "", "", "", "Acknowledge", "", "", ""],
+        PtcPage.Directive or PtcPage.Sharing or PtcPage.Permit => ["", "", "", "", "Acknowledge", "", "", ""],
         PtcPage.Sync => ["", "", "Acknowledge", "", "", "", "", ""],
         PtcPage.Reverse or PtcPage.Zone => ["", "", "", "", "Received", "", "", ""],
         PtcPage.ReverseConfirm or PtcPage.ZoneConfirm => ["", "", "", "", "Confirm", "", "", ""],
@@ -346,6 +342,7 @@ public sealed partial class Ptc
         PtcPage.Directive when NewOrder is { } order => $"{KindOf(order)} {DetailOf(order)}\n{order.Limits.ToUpperInvariant()}",
         PtcPage.Zone or PtcPage.ZoneConfirm when ZoneAsked is { } zone => $"PRESS KEY WHEN YOU HAVE PERMISSION FROM\nFOREMAN {zone.Name} TO ENTER THE WORK ZONE",
         PtcPage.Sharing => $"JOINT OCCUPANCY WITH TRAIN {SharingName}",
+        PtcPage.Permit => NewPermit is { Permit: PtcPermit.Restricted } ? "DISPATCHER PERMITS MOVEMENT\nAT RESTRICTED SPEED" : "DISPATCHER AUTHORIZES PTC CUT OUT",
         PtcPage.Sync => "SYNCHRONIZATION ERROR. PRESS KEY TO ACKNOWLEDGE\nTHAT THE SYSTEM WILL BE DISABLING ENFORCEMENT",
         PtcPage.CutOutAsk => "ARE YOU SURE YOU WANT TO CUT OUT?",
         PtcPage.Degraded => "PRESS KEY TO ACKNOWLEDGE DEGRADED SYSTEM STATE",
@@ -431,6 +428,10 @@ public sealed partial class Ptc
             case (PtcPage.Sharing, "Acknowledge"):
                 if (NewSharing is { } other)
                     _sharingTold.Add(other);
+                Page = PtcPage.Map;
+                return;
+            case (PtcPage.Permit, "Acknowledge"):
+                _permitTold = NewPermit?.Id ?? _permitTold;
                 Page = PtcPage.Map;
                 return;
             case (PtcPage.Sync, "Acknowledge"):

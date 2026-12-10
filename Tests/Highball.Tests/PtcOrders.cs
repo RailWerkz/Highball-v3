@@ -323,6 +323,69 @@ public static class PtcOrders
             Press("Submit");
             Check(_ptc.Page == PtcPage.TrainId && _ptc.TrainName == DispatchBoard.NameOf(_train).ToUpperInvariant(), $"{number}: {_ptc.TrainName}");
 
+            Scenario("What the dispatcher sees, and lets its crew do");
+            Start(9000.0);
+            var seen = new List<SignalEvent>();
+            _sim.Signals.Happened += seen.Add;
+            Interlocking Sync(Simulation to)
+            {
+                var sent2 = new Highball.Net.MessageWriter();
+                Highball.Net.Protocol.WritePtc(sent2, _sim.Signals);
+                var got2 = new Highball.Net.MessageReader(sent2.Bytes.ToArray());
+                Highball.Net.Protocol.ReadPtc(ref got2, to.Signals);
+                return to.Signals;
+            }
+
+            void Tell() => _sim.Apply(new PtcCommand(_train.Id, _ptc.Report!), 0);
+            Check(_sim.Apply(new PtcPermitCommand(_train.Id, PtcPermit.CutOut), 0) is not null, "Not told of: nothing to let it do");
+            Tell();
+            Check(_sim.Signals.Ptc[_train.Id] is { State: PtcState.Active, Penalty: false }, $"Told: {_sim.Signals.Ptc[_train.Id]}");
+            _sim.Apply(new PtcCommand(_train.Id, new TrainPtc(PtcState.CutOut)), 5);
+            Check(_sim.Signals.Ptc[_train.Id].State == PtcState.Active, "Told by someone not driving it: not taken");
+            var joinedCopy = new Simulation(_track);
+            var heard = new List<SignalEvent>();
+            joinedCopy.Signals.Happened += heard.Add;
+            Check(Sync(joinedCopy).Ptc[_train.Id] == _sim.Signals.Ptc[_train.Id] && heard.Count == 0, "A joined player's copy the same");
+            var told2 = new Highball.Net.MessageWriter();
+            Highball.Net.Protocol.Write(told2, new PtcCommand(_train.Id, new TrainPtc(PtcState.Restricted, true, "CC 82.5")));
+            var r2 = new Highball.Net.MessageReader(told2.Bytes.ToArray());
+            Check(Highball.Net.Protocol.ReadCommand(ref r2) is PtcCommand { Ptc: { State: PtcState.Restricted, Penalty: true, At: "CC 82.5" } }, "Sent and read");
+            Roll(60.0, 1.0);
+            Tell();
+            Check(_ptc.Penalty && seen.Count(e => e.Kind == SignalEventKind.PtcPenalty && e.Id == _train.Id) == 1, $"Over speed: its penalty told of ({_sim.Signals.Ptc[_train.Id]})");
+            Roll(60.0, 1.0);
+            Tell();
+            Sync(joinedCopy);
+            Sync(joinedCopy);
+            Check(seen.Count(e => e.Kind == SignalEventKind.PtcPenalty) == 1 && heard.Count(e => e.Kind == SignalEventKind.PtcPenalty) == 1, "The once, for both");
+            Roll(0.0, 2.0);
+            Tell();
+            Check(!_sim.Signals.Ptc[_train.Id].Penalty, "Stopped: let go");
+
+            Check(_sim.Apply(new PtcPermitCommand(_train.Id, PtcPermit.Restricted), 0) is null, "Let run at restricted speed");
+            _ptc.TakeAlert();
+            Roll(0.0, 1.0);
+            Check(_ptc.Page == PtcPage.Permit && _ptc.TakeAlert(), $"Prompted: {_ptc.Prompt.Replace('\n', ' ')}");
+            Press("Acknowledge");
+            Roll(0.0, 1.0);
+            Check(_ptc.Page == PtcPage.Map && _ptc.State == PtcState.Active, "Acknowledged, not asked again; still active");
+            Press("Restricted Mode On");
+            Press("YES");
+            Tell();
+            Check(_sim.Signals.Ptc[_train.Id].State == PtcState.Restricted && _sim.Signals.Permits.Count == 0, "In restricted mode: told, and that done with");
+            Check(_sim.Apply(new PtcPermitCommand(_train.Id, PtcPermit.Restricted), 0) is not null, "Again refused");
+            Check(_sim.Apply(new PtcPermitCommand(_train.Id, PtcPermit.CutOut), 0) is null && Sync(joinedCopy).Permits[_train.Id].Permit == PtcPermit.CutOut, "Let cut out");
+            Check(heard.Count(e => e.Kind == SignalEventKind.PtcPermitted) == 1 && seen.Count(e => e.Kind == SignalEventKind.PtcPermitted) == 2, "Told of");
+            Roll(0.0, 1.0);
+            Check(_ptc.Page == PtcPage.Permit, $"Prompted: {_ptc.Prompt}");
+            Press("Acknowledge");
+            Press("Menu 1");
+            Press("Cut Out");
+            Press("YES");
+            Roll(0.0, 0.5);
+            Tell();
+            Check(_sim.Signals.Ptc[_train.Id].State == PtcState.CutOut && _sim.Signals.Permits.Count == 0 && _sim.Apply(new PtcPermitCommand(_train.Id, PtcPermit.CutOut), 0) is not null, "Cut out: told");
+
             Scenario("The subdivisions' file");
             var table = Subdivisions.Load(folder);
             Check(table.Values.Count(s => !s.Ptc) == 1 && table["Off Sub"].Railroad == "CSX" && table["On Sub"].Ptc, "Read back the same");

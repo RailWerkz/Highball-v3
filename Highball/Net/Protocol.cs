@@ -25,14 +25,15 @@ public sealed record Placed(int Owner, int Driver, List<CarSpec> Cars);
 ///   Split        host -> players   a train split in two at a coupling: its id, the coupling, its parts' ids, and each part (as placed)
 ///   Joined       host -> players   two trains coupled: the one ahead's id and whether it was turned, the one behind's, the id kept,
 ///                                  and the train made (as placed)
+///   Ptc          host -> players   the trains' PTC, and what the dispatcher's let their crews do, when they change (and to a player let in)
 ///   Struck       host -> players   a train hit a road vehicle: the train's id and how heavy the vehicle was (kg), to jolt its cab
-public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined, Struck, Orders }
+public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined, Struck, Orders, Ptc }
 
 /// The game's messages: commands, trains put on and taken off the track, and the host's snapshots written and read.
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 37;
+    public const int Version = 38;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -50,7 +51,7 @@ public static class Protocol
     /// How many players a host takes, itself apart.
     public const int Players = 16;
 
-    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order }
+    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit }
 
     public static void Write(MessageWriter w, Command command)
     {
@@ -138,6 +139,13 @@ public static class Protocol
                 w.U8((byte)CommandKind.Order).I32(o.Id).U8((byte)o.Kind).I32(o.Mph).Str(o.Name).Str(o.Limits);
                 WriteIds(w, o.Segments);
                 break;
+            case PtcCommand p:
+                w.U8((byte)CommandKind.Ptc).I32(p.Train);
+                WriteTrainPtc(w, p.Ptc);
+                break;
+            case PtcPermitCommand p:
+                w.U8((byte)CommandKind.PtcPermit).I32(p.Train).U8((byte)p.Permit);
+                break;
             case KnuckleCommand n:
                 w.U8((byte)CommandKind.Knuckle).I32(n.Train).I32(n.Coupling);
                 break;
@@ -199,6 +207,8 @@ public static class Protocol
         CommandKind.Local => new LocalCommand(r.I32(), r.Bool(), ReadNear(ref r)),
         CommandKind.TrackTime => ReadTrackTime(ref r),
         CommandKind.Order => ReadOrder(ref r) is var o ? new OrderCommand(o.Id, o.Kind, o.Mph, o.Name, o.Limits, o.Segments) : null,
+        CommandKind.Ptc => new PtcCommand(r.I32(), ReadTrainPtc(ref r)),
+        CommandKind.PtcPermit => new PtcPermitCommand(r.I32(), (PtcPermit)r.U8()),
         CommandKind.Knuckle => new KnuckleCommand(r.I32(), r.I32()),
         CommandKind.Wreck => new WreckCommand(r.I32(), r.I32(), (WreckAction)Math.Min(r.U8(), (byte)WreckAction.Repair), r.I32(), r.Bool(), r.F64()),
         _ => null,
@@ -228,6 +238,43 @@ public static class Protocol
         for (var k = Math.Clamp(r.I32(), 0, 10000); k > 0; k--)
             orders.Add(ReadOrder(ref r));
         signals.Take(office, orders);
+    }
+
+    private static void WriteTrainPtc(MessageWriter w, TrainPtc ptc) => w.U8((byte)ptc.State).Bool(ptc.Penalty).Str(ptc.At);
+
+    private static TrainPtc ReadTrainPtc(ref MessageReader r) => new((PtcState)r.U8(), r.Bool(), r.Str());
+
+    /// The trains' PTC, and what the dispatcher's let their crews do with it (Interlocking.Ptc, Permits).
+    public static void WritePtc(MessageWriter w, Interlocking signals)
+    {
+        w.Begin(Message.Ptc).I32(signals.Ptc.Count);
+        foreach (var (train, ptc) in signals.Ptc)
+        {
+            w.I32(train);
+            WriteTrainPtc(w, ptc);
+        }
+
+        w.I32(signals.Permits.Count);
+        foreach (var (train, let) in signals.Permits)
+            w.I32(train).I32(let.Id).U8((byte)let.Permit);
+    }
+
+    public static void ReadPtc(ref MessageReader r, Interlocking signals)
+    {
+        var (ptc, permits) = (new Dictionary<int, TrainPtc>(), new Dictionary<int, (int Id, PtcPermit Permit)>());
+        for (var k = Math.Clamp(r.I32(), 0, 10000); k > 0; k--)
+        {
+            var train = r.I32();
+            ptc[train] = ReadTrainPtc(ref r);
+        }
+
+        for (var k = Math.Clamp(r.I32(), 0, 10000); k > 0; k--)
+        {
+            var train = r.I32();
+            permits[train] = (r.I32(), (PtcPermit)r.U8());
+        }
+
+        signals.TakePtc(ptc, permits);
     }
 
     private static TrackTimeCommand ReadTrackTime(ref MessageReader r)

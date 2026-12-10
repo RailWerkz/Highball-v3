@@ -222,25 +222,48 @@ public static class BoardCanvas
         return joins;
     }
 
-    /// A train's name on the grid: from x on, over the track at y, or under it where there's a signal or a label in the way.
-    public static void Name(ImDrawListPtr draw, BoardPage page, BoardView view, float2 origin, float x, float y, Rgba colour, string text)
+    /// A name by some track (the best of it first): over it or under it, wherever along it there's no signal, label, other track or
+    /// name (taken: where the names so far are, on the grid) in the way; nowhere, over the first of it.
+    public static void Name(ImDrawListPtr draw, BoardPage page, BoardView view, float2 origin, IReadOnlyList<BoardItem> by, Rgba colour, string text,
+        List<(float2 From, float2 To)> taken)
     {
+        if (by.Count == 0)
+            return;
         var font = ImGui.GetFont();
         var label = ImGui.GetFontSize() * Math.Clamp(view.Zoom, 0.7f, 1.6f);
         var size = label * 0.9f;
         var unit = Unit(view);
         var extent = Canvas.TextSize(font, size, text) / unit;
-        bool Clear(float at) => page.Items.TrueForAll(i =>
+        bool Clear(float x, float at) => !taken.Exists(t => t.To.X > x && t.From.X < x + extent.X && t.To.Y > at - extent.Y * 0.5f && t.From.Y < at + extent.Y * 0.5f) && page.Items.TrueForAll(i =>
         {
             if (i.Kind == BoardItemKind.Track)
+            {
+                for (var k = 0; k <= 8; k++)
+                    if (DistanceTo(new float2(x + extent.X * k / 8f, at), new float2(i.X0, i.Y0), new float2(i.X1, i.Y1)) < 0.12f + extent.Y * 0.5f)
+                        return false;
                 return true;
+            }
+
             var half = i.Kind == BoardItemKind.Signal ? new float2(0.25f, 0.12f) : Canvas.TextSize(font, label, i.Text) / unit * 0.5f;
             var middle = i.Kind == BoardItemKind.Signal ? i.X0 + (i.Flip ? -0.2f : 0.2f) : i.X0;
             return middle + half.X < x || middle - half.X > x + extent.X || Math.Abs(i.Y0 - at) > half.Y + extent.Y * 0.5f;
         });
         var off = Math.Max(0.35f, 0.15f + extent.Y * 0.5f);
-        var over = Clear(y - off) || !Clear(y + off);
-        Canvas.Text(draw, font, size, ToScreen(view, origin, x, over ? y - off : y + off) - new float2(0f, size * 0.5f), colour, text);
+        var (left, middle) = (Math.Min(by[0].X0, by[0].X1) + 0.1f, Math.Min(by[0].Y0, by[0].Y1) - off);
+        var placed = false;
+        foreach (var item in by)
+        {
+            var (low, high, y) = (Math.Min(item.X0, item.X1) + 0.1f, Math.Max(item.X0, item.X1), Math.Min(item.Y0, item.Y1));
+            for (var x = low; !placed && x < high; x += 0.5f)
+                foreach (var at in (ReadOnlySpan<float>)[y - off, y + off])
+                    if (!placed && Clear(x, at))
+                        (left, middle, placed) = (x, at, true);
+            if (placed)
+                break;
+        }
+
+        taken.Add((new float2(left, middle - extent.Y * 0.5f), new float2(left + extent.X, middle + extent.Y * 0.5f)));
+        Canvas.Text(draw, font, size, ToScreen(view, origin, left, middle) - new float2(0f, size * 0.5f), colour, text);
     }
 
     /// Where a track's bar runs on screen: a gap short of each end that meets track of another circuit, else on past it as far as makes it whole.

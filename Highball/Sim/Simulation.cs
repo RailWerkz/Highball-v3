@@ -294,6 +294,11 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             case OrderCommand o:
                 return o.Segments.Length == 0 ? Signals.EndOrder(o.Id)
                     : Signals.GiveOrder(o.Kind, o.Mph, Clean(o.Name), Clean(o.Limits, LongestLimits), o.Segments, Trains);
+            case PtcCommand c when Driving(c.Train, player) is { } train && Enum.IsDefined(c.Ptc.State):
+                Signals.Report(train.Id, c.Ptc with { At = Clean(c.Ptc.At) }, Trains);
+                return null;
+            case PtcPermitCommand c when Trains.FirstOrDefault(t => t.Id == c.Train) is { } train:
+                return Signals.LetPtc(train, c.Permit);
             case SignalCommand s when Enum.IsDefined(s.Control):
                 ReadNear(s.Near);
                 return Signals.Set(s.Signal, s.Control, s.Trains);

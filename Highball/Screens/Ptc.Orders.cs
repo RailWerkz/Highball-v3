@@ -9,6 +9,7 @@ namespace Highball.Screens;
 ///   they say its foreman's let them in, and asked of again if they stop in it;
 ///   the end of its authority: its track and time's limits (See); another train sharing its track, told of;
 ///   its link with the dispatcher's office (a joined player's with their host): lost, it says so, and stops enforcing;
+///   what the dispatcher's let its crew do with it (Interlocking.Permits), put to them;
 ///   the track that isn't PTC's (a subdivision's, SubdivisionInfo.Ptc): disengaged on it, and a place to stop where PTC's starts again,
 ///   till its crew have said which track they're on.
 public sealed partial class Ptc
@@ -40,6 +41,7 @@ public sealed partial class Ptc
     /// The subdivisions that aren't PTC's; whether the train's on one's track, and whether its crew have said which track they're on,
     /// to go back onto PTC's.
     private HashSet<string> _notPtc = [];
+    private Dictionary<string, SubdivisionInfo> _subdivisions = [];
     private bool _offTrack, _ready;
 
     /// Whether it's lost its link with the office (its flags), once it's past its start-up.
@@ -103,8 +105,26 @@ public sealed partial class Ptc
     private void ReadTerritory(Railway railway)
     {
         if (!ReferenceEquals(railway, _railway))
-            _notPtc = Subdivisions.Load(railway.Network.RouteFolder).Values.Where(s => !s.Ptc).Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        {
+            _subdivisions = Subdivisions.Load(railway.Network.RouteFolder);
+            _notPtc = _subdivisions.Values.Where(s => !s.Ptc).Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
     }
+
+    /// The number of the last thing its crew acknowledged the dispatcher letting them do, and the one they're yet to.
+    private int _permitTold;
+
+    private (int Id, PtcPermit Permit)? NewPermit => _signals is { } signals && signals.Permits.TryGetValue(TrainId, out var let) && let.Id != _permitTold ? let : null;
+
+    /// Where its penalty began (the milepost).
+    private string _penaltyAt = "";
+
+    /// It as the dispatcher's to see it (none: not on an engine driven).
+    public TrainPtc? Report => TrainId < 0 ? null : new TrainPtc(State, Penalty, Penalty ? _penaltyAt : "");
+
+    /// The milepost the train's front's at, as its railroad has it (CC 82.5).
+    private string Milepost() => Last is { } look && look.MilepostAt(look.Front) is { } post
+        ? Subdivisions.Milepost(_subdivisions, look.Ahead.Find(s => s.Start <= look.Front && look.Front <= s.End).Leg.Segment?.Name ?? "", post.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)) : "";
 
     /// Its way read afresh: on track that isn't PTC's, disengaged, with only the place PTC's starts again to stop for; back on PTC's
     /// and told which track it's on, enforcing.

@@ -264,6 +264,9 @@ public sealed partial class Ptc
             case PtcPage.Map or PtcPage.Menu or PtcPage.Consist or PtcPage.Directives when running && NewOrder is not null:
                 (Page, _alert) = (PtcPage.Directive, true);
                 break;
+            case PtcPage.Map or PtcPage.Menu or PtcPage.Consist or PtcPage.Directives when running && NewPermit is not null:
+                (Page, _alert) = (PtcPage.Permit, true);
+                break;
             case PtcPage.Map when map && ZoneAsked is not null:
                 (Page, _alert) = (PtcPage.Zone, true);
                 break;
@@ -277,6 +280,7 @@ public sealed partial class Ptc
                 Page = PtcPage.Switch;
                 break;
             case PtcPage.Directive when !running || NewOrder is null:
+            case PtcPage.Permit when !running || NewPermit is null:
             case PtcPage.Zone or PtcPage.ZoneConfirm when !map || ZoneAsked is null:
             case PtcPage.Sharing when !(map || State == PtcState.Restricted) || NewSharing is null:
             case PtcPage.Reverse or PtcPage.ReverseConfirm when !map || FenceRoom is null:

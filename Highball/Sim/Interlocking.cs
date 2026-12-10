@@ -12,7 +12,7 @@ public enum SignalControl : byte { Fleet, Proceed, Stop, CallOn }
 /// one cleared once put back as a train passed it, traffic taken or let go (Id: the signal holding it), a switch thrown (Value: its
 /// route), a circuit (Id: its key, Value 0), a switch (Value 1) or a signal (Value 2) blocked or let be, a
 /// switch given to the crew or taken back, track and time given or ended (Id: its own).
-public enum SignalEventKind : byte { Cleared, Held, Passed, TrafficTaken, TrafficFreed, Thrown, Blocked, Unblocked, Unlocked, Locked, TimeGiven, TimeEnded, OrderGiven, OrderEnded }
+public enum SignalEventKind : byte { Cleared, Held, Passed, TrafficTaken, TrafficFreed, Thrown, Blocked, Unblocked, Unlocked, Locked, TimeGiven, TimeEnded, OrderGiven, OrderEnded, PtcPenalty, PtcPermitted }
 
 public readonly record struct SignalEvent(SignalEventKind Kind, int Id, int Value);
 
@@ -429,7 +429,7 @@ public sealed partial class Interlocking(Railway railway)
     /// Every signal fleeted for so many trains, and how many more, for the host to tell its players.
     public IReadOnlyDictionary<int, int> FleetFor => _fleetFor;
 
-    /// The stretch a signal holding traffic holds (its circuits, by key; empty, it holds none).
+    /// The stretch a signal holding traffic holds (its circuits, by key, in order from it; empty, it holds none).
     public IReadOnlyCollection<int> HeldBy(int signalId) => _traffic.Contains(signalId) && Network.Signals.TryGetValue(signalId, out var signal)
         ? TrafficOf(signal).Circuits : [];
 

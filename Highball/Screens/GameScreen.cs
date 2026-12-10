@@ -47,6 +47,9 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private readonly Alerter _alerter = new();
     private readonly DistanceCounter _counter = new();
     private readonly Ptc _ptc = new();
+
+    /// The train this player drives, and its PTC as the dispatcher was last told of it.
+    private (int Train, TrainPtc Ptc)? _ptcTold;
     private readonly CabReadings _readings = new();
     private readonly VehicleWindow _vehicle = new();
     private readonly CouplingWindow _couplingWindow = new();
@@ -481,6 +484,15 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             Click("event:/Cab/CounterBeep");
         // (PTC, where the engine driven has it: through its penalty the brakes and throttle sent are its.)
         _ptc.Update(_paused ? 0.0 : dt, simulation.Railway, driven, c, simulation.Trains, simulation.Signals, link is not ClientLink { Silent: > HostQuiet });
+        // (Told to the dispatcher as it changes.)
+        if (driven is null || _ptc.Report is not { } report || _ptc.TrainId != driven.Id)
+            _ptcTold = null;
+        else if (_ptcTold != (driven.Id, report))
+        {
+            _ptcTold = (driven.Id, report);
+            link.Send(new PtcCommand(driven.Id, report));
+        }
+
         if (_ptc.TakeAlert())
             Click("event:/Cab/CounterBeep");
         var (notch, automatic) = _alerter.Sent(c);

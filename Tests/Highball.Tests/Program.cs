@@ -15,6 +15,8 @@ if (args is [PtcMap.Name])
     return PtcMap.Check();
 if (args is [PtcSignals.Name])
     return PtcSignals.Check();
+if (args is [BoardLights.Name])
+    return BoardLights.Check();
 if (args is [PtcOrders.Name])
     return PtcOrders.Check();
 if (args is [InterlockingScenes.Name])

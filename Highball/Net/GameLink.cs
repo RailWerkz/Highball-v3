@@ -62,6 +62,9 @@ public sealed class HostLink : GameLink
 
     /// The dispatcher's orders as they were last told to the players (Interlocking.OrdersVersion).
     private int _ordersTold;
+
+    /// The trains' PTC as it was last told to them (Interlocking.PtcVersion).
+    private int _ptcTold;
     private string? _status;
 
     /// The game told to the local network, while it's hosted.
@@ -160,6 +163,12 @@ public sealed class HostLink : GameLink
             Broadcast(w => Protocol.WriteOrders(w, _simulation.Signals));
         }
 
+        if (_ptcTold != _simulation.Signals.PtcVersion)
+        {
+            _ptcTold = _simulation.Signals.PtcVersion;
+            Broadcast(w => Protocol.WritePtc(w, _simulation.Signals));
+        }
+
         _sinceSnapshot += seconds;
         if (_sinceSnapshot < Simulation.SnapshotEvery)
             return;
@@ -229,6 +238,8 @@ public sealed class HostLink : GameLink
         Protocol.WritePermits(_writer, _simulation);
         _session.Send(peer, _writer.Bytes, Delivery.Reliable);
         Protocol.WriteOrders(_writer, _simulation.Signals);
+        _session.Send(peer, _writer.Bytes, Delivery.Reliable);
+        Protocol.WritePtc(_writer, _simulation.Signals);
         _session.Send(peer, _writer.Bytes, Delivery.Reliable);
         foreach (var train in _simulation.Trains)
         {
@@ -346,6 +357,7 @@ public sealed class ClientLink : GameLink
         _simulation = simulation;
         TakePermits();
         TakeOrders();
+        TakePtc();
     }
 
     /// The last word of who lets others work their trains (Message.Permits), kept till there's a simulation to take it into.
@@ -370,6 +382,18 @@ public sealed class ClientLink : GameLink
         var r = new MessageReader(_orders);
         Protocol.ReadOrders(ref r, _simulation.Signals);
         _orders = null;
+    }
+
+    /// The last word of the trains' PTC (Message.Ptc), kept the same.
+    private byte[]? _ptc;
+
+    private void TakePtc()
+    {
+        if (_ptc is null || _simulation is null)
+            return;
+        var r = new MessageReader(_ptc);
+        Protocol.ReadPtc(ref r, _simulation.Signals);
+        _ptc = null;
     }
 
     /// How long since anything came from the host (seconds).
@@ -506,6 +530,10 @@ public sealed class ClientLink : GameLink
             case Message.Orders:
                 _orders = data;
                 TakeOrders();
+                break;
+            case Message.Ptc:
+                _ptc = data;
+                TakePtc();
                 break;
             case Message.TrainRemoved:
                 var removed = r.I32();

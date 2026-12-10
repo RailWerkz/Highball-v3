@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.4.556",
+        "build": "v3.4.568",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -571,6 +571,26 @@
                     "A cab screen's own typeface, and railroad time by time zone",
                     "Junctions that use two track types no longer have broken meshes",
                     "Isolated tests for PTC"
+                ]
+            },
+            {
+                "build": "v3.4.568",
+                "patch": "568",
+                "date": "2026-12-10",
+                "author": "Wizxrd",
+                "changes": [
+                    "Dispatch board: each driven train's PTC state shown in its train information, for every player's train",
+                    "Dispatch board: PTC penalty brakes logged, with the train and the milepost",
+                    "Dispatcher: a crew authorized to cut out PTC or run at restricted speed, from the train's right-click menu, prompted in the cab",
+                    "Dispatch board: track that isn't PTC labelled NON-PTC",
+                    "Dispatch board: only the way a train's lined through a control point goes red, not all its tracks",
+                    "Dispatch board: the block ahead of a train stays green till it's in it",
+                    "Dispatch board: train, track and time and order names keep clear of signals, labels and other track",
+                    "Dispatch board: a crossover into a siding drawn with a flat bit before its slant",
+                    "Map window: the route's track from above, coloured by subdivision, with switches, signals and mileposts, in the game and the editor",
+                    "Dispatch board renamed TMDS, with its log and train information as cards that can be hidden",
+                    "Keybinds for the PTC's eight keys and its dimmer",
+                    "Isolated tests for PTC on the board and what the board lights"
                 ]
             }
         ]

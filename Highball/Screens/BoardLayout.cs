@@ -1714,6 +1714,26 @@ public sealed class BoardLayout
             items[beside] = items[beside] with { Segments = ids, Middles = [.. ids.Select(id => BoardPages.MiddleOf(network.Segments[id]))] };
         }
 
+        // (A slant with nothing but a straight of its own circuit on from its end, as a crossover into a siding with no joint at its
+        // points: the straight's last bit its switch's too, so it's on the flat that it's lit otherwise.)
+        for (var i = 0; i < items.Count; i++)
+        {
+            var slant = items[i];
+            if (slant.Junction < 0 || slant.X0 == slant.X1 || slant.Y0 == slant.Y1)
+                continue;
+            foreach (var end in (ReadOnlySpan<float2>)[new float2(slant.X0, slant.Y0), new float2(slant.X1, slant.Y1)])
+            {
+                var on = Enumerable.Range(0, items.Count).Where(k => k != i && (BoardCanvas.Near(items[k].X0, items[k].Y0, end) || BoardCanvas.Near(items[k].X1, items[k].Y1, end))).ToList();
+                if (on.Count != 1 || items[on[0]] is not { Junction: < 0 } flat || flat.Y0 != flat.Y1 || flat.X1 - flat.X0 < Inset + LeastGap ||
+                    CircuitOf[flat.Segments[0]] != CircuitOf[slant.Segments[0]])
+                    continue;
+                var right = BoardCanvas.Near(flat.X1, flat.Y1, end);
+                var cut = right ? flat.X1 - (float)Inset : flat.X0 + (float)Inset;
+                items[on[0]] = right ? flat with { X1 = cut } : flat with { X0 = cut };
+                items.Add(slant with { X0 = right ? cut : flat.X0, Y0 = flat.Y0, X1 = right ? flat.X1 : cut, Y1 = flat.Y1 });
+            }
+        }
+
         return items;
     }
 

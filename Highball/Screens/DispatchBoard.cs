@@ -24,11 +24,15 @@ namespace Highball.Screens;
 public sealed class DispatchBoard
 {
     private bool _shown;
-    private Task<(TrackNetwork Copy, List<BoardPage> Pages, List<(string, List<int>)> Regions, List<string> SubdivisionOf)>? _building;
+    private Task<(TrackNetwork Copy, List<BoardPage> Pages, List<(string, List<int>)> Regions, List<string> SubdivisionOf, HashSet<string> NotPtc)>? _building;
     private TrackNetwork? _copy;
     private List<BoardPage> _pages = [];
     private List<(string Heading, List<int> Pages)> _regions = [];
     private List<string> _subdivisionOf = [];
+
+    /// The subdivisions whose track isn't PTC's, and what of each page shown is on them (each subdivision's, longest first).
+    private HashSet<string> _notPtc = [];
+    private readonly Dictionary<int, List<List<BoardItem>>> _offPtc = [];
     private int _page;
 
     /// The page to be shown next, its tab picked (-1 none).
@@ -93,10 +97,11 @@ public sealed class DispatchBoard
                 var pages = BoardPages.Load(world.Track.RouteFolder)
                     .Select(p => p with { Items = [.. p.Items.Select(i => BoardPages.Refound(i, copy)).OfType<BoardItem>()] }).ToList();
                 var subdivisionOf = pages.Select(p => BoardPages.SubdivisionOf(p, copy)).ToList();
-                return (copy, pages, BoardPages.ByDivision(subdivisionOf, subdivisions), subdivisionOf);
+                return (copy, pages, BoardPages.ByDivision(subdivisionOf, subdivisions), subdivisionOf,
+                    subdivisions.Values.Where(s => !s.Ptc).Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
             });
             if (_building.IsCompletedSuccessfully)
-                (_copy, _pages, _regions, _subdivisionOf) = _building.Result;
+                (_copy, _pages, _regions, _subdivisionOf, _notPtc) = _building.Result;
         }
 
         ImGui.SetNextWindowPos(size * 0.05f, ImGuiCond.FirstUseEver);
@@ -211,8 +216,8 @@ public sealed class DispatchBoard
 
         if (Settings.Current.BoardTrains)
         {
-            var size = new float2(Math.Min(S(280f), most.X), Math.Min(S(44f) + S(17f) * Math.Max(simulation.Trains.Count, 1), Math.Min(S(240f), most.Y)));
-            Card("TRAIN INFORMATION", start + new float2(room.X - margin - size.X, room.Y - margin - size.Y), size, () => TrainInformation(simulation));
+            var size = new float2(Math.Min(S(420f), most.X), Math.Min(S(44f) + S(17f) * Math.Max(simulation.Trains.Count, 1), Math.Min(S(240f), most.Y)));
+            Card("TRAIN INFORMATION", start + new float2(room.X - margin - size.X, room.Y - margin - size.Y), size, () => TrainInformation(simulation, send));
         }
     }
 
@@ -273,6 +278,9 @@ public sealed class DispatchBoard
     /// The trains' circuits (each named over the one its front's in), those the interlocking has occupied or blocked, the segments of
     /// cleared routes (and of those running time): lit this frame.
     private readonly Dictionary<int, string> _trains = [];
+
+    /// The segments the trains are on.
+    private readonly HashSet<int> _under = [];
     private readonly HashSet<int> _routed = [], _running = [];
     private readonly Dictionary<int, (bool Occupied, bool Blocked)> _states = [];
     private readonly Dictionary<int, int> _circuitOf = [];
@@ -315,6 +323,7 @@ public sealed class DispatchBoard
         var draw = ImGui.GetWindowDrawList();
         draw.PushClipRect(origin, origin + area, true);
         Light(copy, simulation);
+        FindApart(page, simulation);
         FindAhead(page, simulation);
         var live = simulation.Railway.Network;
         var look = new BoardCanvas.Look(
@@ -335,42 +344,85 @@ public sealed class DispatchBoard
         if (_entrance is { } from && page.Items.FindIndex(i => i.Kind == BoardItemKind.Signal && i.Signal == from) is >= 0 and var picked && picked != _hovered)
             BoardCanvas.Hover(draw, page, view, origin, look, picked);
 
-        // (Each train's name from the left of its front's circuit, the longest of its track there.)
+        // (Each train's name by its front's circuit, the longest of the track it's lit on there.)
+        var names = new List<(float2, float2)>();
+        static float Long(BoardItem i) => Math.Abs(i.X1 - i.X0) - Math.Abs(i.Y1 - i.Y0) * 2f;
         foreach (var (circuit, name) in _trains)
         {
             if (name.Length == 0)
                 continue;
-            var item = page.Items.Where(i => i.Kind == BoardItemKind.Track && CircuitOf(i) == circuit && (i.Junction < 0 || simulation.Railway.SetOf(i.Junction) == i.Route))
-                .MaxBy(i => Math.Abs(i.X1 - i.X0) - Math.Abs(i.Y1 - i.Y0) * 2f);
-            if (item is not null)
-                BoardCanvas.Name(draw, page, view, origin, Math.Min(item.X0, item.X1) + 0.1f, Math.Min(item.Y0, item.Y1), BoardCanvas.Tag, name);
+            var by = page.Items.Where(i => i.Kind == BoardItemKind.Track && CircuitOf(i) == circuit && (i.Junction < 0 || simulation.Railway.SetOf(i.Junction) == i.Route) && !_apart.Contains(i))
+                .OrderByDescending(Long).ToList();
+            BoardCanvas.Name(draw, page, view, origin, by, BoardCanvas.Tag, name, names);
         }
 
         // (Each track and time's, over the longest of its track on the page with no train's name on it.)
         foreach (var group in _timed.GroupBy(t => t.Value, t => t.Key))
         {
             var circuits = group.ToHashSet();
-            var item = page.Items.Where(i => i.Kind == BoardItemKind.Track && CircuitOf(i) is var c && circuits.Contains(c) && _trains.GetValueOrDefault(c, "").Length == 0)
-                .MaxBy(i => Math.Abs(i.X1 - i.X0) - Math.Abs(i.Y1 - i.Y0) * 2f);
-            if (item is not null)
-                BoardCanvas.Name(draw, page, view, origin, Math.Min(item.X0, item.X1) + 0.1f, Math.Min(item.Y0, item.Y1), BoardCanvas.Time,
-                    $"TNT {group.Key.Name}{(simulation.Signals.TimeLeft(group.Key.Id) < 0.0 ? " OVERDUE" : "")}");
+            var by = page.Items.Where(i => i.Kind == BoardItemKind.Track && CircuitOf(i) is var c && circuits.Contains(c) && _trains.GetValueOrDefault(c, "").Length == 0)
+                .OrderByDescending(Long).ToList();
+            BoardCanvas.Name(draw, page, view, origin, by, BoardCanvas.Time,
+                $"TNT {group.Key.Name}{(simulation.Signals.TimeLeft(group.Key.Id) < 0.0 ? " OVERDUE" : "")}", names);
         }
 
         // (Each order's, over the next longest with no name on it yet.)
         var named = new HashSet<BoardItem>();
         foreach (var (order, circuits) in _ordered)
         {
-            var item = page.Items.Where(i => i.Kind == BoardItemKind.Track && !named.Contains(i) && CircuitOf(i) is var c && circuits.Contains(c) && _trains.GetValueOrDefault(c, "").Length == 0 && !_timed.ContainsKey(c))
-                .MaxBy(i => Math.Abs(i.X1 - i.X0) - Math.Abs(i.Y1 - i.Y0) * 2f);
-            if (item is null)
+            var by = page.Items.Where(i => i.Kind == BoardItemKind.Track && !named.Contains(i) && CircuitOf(i) is var c && circuits.Contains(c) && _trains.GetValueOrDefault(c, "").Length == 0 && !_timed.ContainsKey(c))
+                .OrderByDescending(Long).ToList();
+            if (by.Count == 0)
                 continue;
-            named.Add(item);
-            BoardCanvas.Name(draw, page, view, origin, Math.Min(item.X0, item.X1) + 0.1f, Math.Min(item.Y0, item.Y1), BoardCanvas.Order, NameOf(order));
+            named.Add(by[0]);
+            BoardCanvas.Name(draw, page, view, origin, by, BoardCanvas.Order, NameOf(order), names);
         }
+
+        // (Track that isn't PTC's, said so on each subdivision's of it.)
+        if (!_offPtc.TryGetValue(_page, out var offPtc))
+            _offPtc[_page] = offPtc = _notPtc.Count == 0 ? [] : [.. page.Items.Where(i => i.Kind == BoardItemKind.Track && i.Segments.Length > 0)
+                .Select(i => (Item: i, Name: copy.Segments.TryGetValue(i.Segments[0], out var s) ? s.Name ?? "" : "")).Where(i => _notPtc.Contains(i.Name))
+                .GroupBy(i => i.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.Select(i => i.Item).OrderByDescending(Long).ToList())];
+        foreach (var by in offPtc)
+            BoardCanvas.Name(draw, page, view, origin, by, BoardCanvas.Unlined, "NON-PTC", names);
 
         draw.PopClipRect();
         Work(page, copy, simulation, send, hovered);
+    }
+
+    /// The track of the page shown that's in a train's circuit but doesn't lead to where the train is, as its switches are lined (the
+    /// other track through a control point): not lit for it.
+    private readonly HashSet<BoardItem> _apart = new(ReferenceEqualityComparer.Instance);
+
+    private void FindApart(BoardPage page, Simulation simulation)
+    {
+        _apart.Clear();
+        if (_trains.Count == 0)
+            return;
+        foreach (var group in page.Items.Where(i => i.Kind == BoardItemKind.Track && _trains.ContainsKey(CircuitOf(i))).GroupBy(CircuitOf))
+        {
+            var track = group.ToList();
+            if (!track.Exists(i => i.Junction >= 0))
+                continue;
+            // (From what a train's on, on from end to end through what's lined.)
+            var lined = track.FindAll(i => i.Junction < 0 || simulation.Railway.SetOf(i.Junction) == i.Route);
+            var reached = lined.FindAll(i => i.Segments.Any(_under.Contains));
+            if (reached.Count == 0)
+                continue;
+            lined.RemoveAll(i => reached.Exists(r => ReferenceEquals(r, i)));
+            for (var k = 0; k < reached.Count; k++)
+                for (var n = lined.Count - 1; n >= 0; n--)
+                    if (Joined(reached[k], lined[n]))
+                    {
+                        reached.Add(lined[n]);
+                        lined.RemoveAt(n);
+                    }
+
+            _apart.UnionWith(lined);
+        }
+
+        static bool Joined(BoardItem a, BoardItem b) => Ends(a, new float2(b.X0, b.Y0)) || Ends(a, new float2(b.X1, b.Y1));
+        static bool Ends(BoardItem a, float2 at) => BoardCanvas.Near(a.X0, a.Y0, at) || BoardCanvas.Near(a.X1, a.Y1, at);
     }
 
     /// The end of each item of the page shown that a cleared route goes on from (0 its first, 1 its other), for the interlocking as it was.
@@ -443,7 +495,7 @@ public sealed class DispatchBoard
 
         var circuit = CircuitOf(item);
         var (occupied, blocked) = StateOf(circuit, simulation);
-        return _trains.ContainsKey(circuit) || (occupied && !blocked) ? BoardCanvas.Occupied
+        return (_trains.ContainsKey(circuit) ? !_apart.Contains(item) : occupied && !blocked) ? BoardCanvas.Occupied
             : _local.Contains(circuit) ? BoardCanvas.Local
             : _draft?.Circuits.Contains(circuit) ?? _timed.ContainsKey(circuit) ? BoardCanvas.Time
             : blocked ? BoardCanvas.Blocked
@@ -484,8 +536,11 @@ public sealed class DispatchBoard
         var live = simulation.Railway.Network;
         _states.Clear();
         _trains.Clear();
+        _under.Clear();
         foreach (var train in simulation.Trains)
         {
+            foreach (var leg in train.Path.Legs)
+                _under.Add(leg.Segment.Id);
             foreach (var leg in train.Path.Legs)
                 if (copy.Segments.TryGetValue(leg.Segment.Id, out var on))
                     _trains.TryAdd(copy.CircuitOf(on).Key, "");
@@ -542,6 +597,27 @@ public sealed class DispatchBoard
                     break;
                 at = next;
             }
+
+            _routes.Add(along);
+        }
+
+        // (A signal put back to stop as a train went by it: what it was cleared into, on ahead of the train, till it's there.)
+        foreach (var id in signals.Traffic)
+        {
+            if (signals.ControlOf(id) != SignalControl.Stop)
+                continue;
+            var held = signals.HeldBy(id).ToList();
+            var last = held.FindLastIndex(c => copy.Segments.TryGetValue(c, out var on) && _trains.ContainsKey(copy.CircuitOf(on).Key));
+            if (last < 0)
+                continue;
+            var along = new List<int>();
+            foreach (var key in held.Skip(last))
+                if (copy.Segments.TryGetValue(key, out var on) && copy.CircuitOf(on) is var circuit)
+                {
+                    along.Add(circuit.Key);
+                    if (along.Count > 1)
+                        _routed.UnionWith(circuit.Segments.Select(s => s.Id));
+                }
 
             _routes.Add(along);
         }
@@ -692,6 +768,17 @@ public sealed class DispatchBoard
             }
         }
 
+        // (The trains on it.)
+        var here = simulation.Trains.Where(t => t.LeadUnit >= 0 && t.Cars[t.LeadUnit].Def.Ptc && t.Path.Legs.Any(l => copy.Segments.TryGetValue(l.Segment.Id, out var s) && copy.CircuitOf(s).Key == CircuitOf(item))).ToList();
+        if (here.Count > 0)
+            ImGui.Separator();
+        foreach (var train in here)
+            if (ImGui.BeginMenu($"{NameOf(train)}##boardtrain{train.Id}"))
+            {
+                TrainMenu(train, simulation.Signals, send);
+                ImGui.EndMenu();
+            }
+
         if (item.Junction < 0)
             return;
         ImGui.Separator();
@@ -707,6 +794,15 @@ public sealed class DispatchBoard
         var switchBlocked = simulation.Signals.BlockedSwitches.Contains(item.Junction);
         if (ImGui.MenuItem(switchBlocked ? "REMOVE DEVICE BLOCK" : "DEVICE BLOCK"))
             Send(send, new BlockCommand(-1, item.Junction, !switchBlocked, near), $"Switch {item.Junction}");
+    }
+
+    /// A train's menu: what its crew can be let do with its PTC, what can't greyed.
+    private void TrainMenu(Train train, Interlocking signals, Func<Command, string?> send)
+    {
+        if (ImGui.MenuItem("PTC CUT OUT-AUTHORIZE", "", false, signals.MayPermit(train, PtcPermit.CutOut)))
+            Send(send, new PtcPermitCommand(train.Id, PtcPermit.CutOut), NameOf(train));
+        if (ImGui.MenuItem("RESTRICTED SPEED-AUTHORIZE", "", false, signals.MayPermit(train, PtcPermit.Restricted)))
+            Send(send, new PtcPermitCommand(train.Id, PtcPermit.Restricted), NameOf(train));
     }
 
     // --- Track and time. ---
@@ -956,12 +1052,16 @@ public sealed class DispatchBoard
             SignalEventKind.TimeGiven => _listening?.Signals.TrackTimes.GetValueOrDefault(e.Id) is { } given ? $"Track and time out to {_timeNames[e.Id] = $"{given.Name}, {given.Limits}"}" : "",
             SignalEventKind.OrderGiven => _listening?.Signals.Orders.GetValueOrDefault(e.Id) is { } made ? $"{(made.Kind == OrderKind.Slow ? "Slow order" : "Work zone")} created: {_orderNames[e.Id] = $"{NameOf(made)}, {made.Limits}"}" : "",
             SignalEventKind.OrderEnded => $"Order removed: {_orderNames.GetValueOrDefault(e.Id)}",
+            SignalEventKind.PtcPenalty => $"{TrainOf(e.Id)}: PTC penalty brake{(_listening?.Signals.Ptc.GetValueOrDefault(e.Id) is { At.Length: > 0 } braked ? $" at {braked.At}" : "")}",
+            SignalEventKind.PtcPermitted => $"{TrainOf(e.Id)}: {((PtcPermit)e.Value == PtcPermit.CutOut ? "PTC cut out" : "restricted speed")} authorized",
             SignalEventKind.TimeEnded => $"Track and time reported clear: {_timeNames.GetValueOrDefault(e.Id)}",
             _ => "",
         };
         if (text.Length > 0)
             Log(text, false);
     }
+
+    private string TrainOf(int id) => _listening?.Trains.FirstOrDefault(t => t.Id == id) is { } train ? NameOf(train) : $"Train {id}";
 
     private void Log(string text, bool refused)
     {
@@ -972,22 +1072,50 @@ public sealed class DispatchBoard
             _log.RemoveAt(0);
     }
 
-    /// Each train: its name, its clearance number where its cab has PTC, where it is (the nearest control point label to its front on the page shown), and who's driving it.
-    private void TrainInformation(Simulation simulation)
+    /// Each train: its name (right-clicked, its menu), how its PTC's getting on, its clearance number where its cab has PTC, where it is (the nearest control point label to its front on the page shown), and who's driving it.
+    private void TrainInformation(Simulation simulation, Func<Command, string?> send)
     {
         ImGui.PushTextWrapPos(0f);
         var page = _page < _pages.Count ? _pages[_page] : null;
+        var opened = false;
         foreach (var train in simulation.Trains)
         {
             var where = "";
             if (page is not null && train.Path.Legs.Count > 0 && _copy is { } copy && copy.Segments.TryGetValue(train.Path.Legs[^1].Segment.Id, out var front)
                 && page.Items.Find(i => i.Kind == BoardItemKind.Track && CircuitOf(i) == copy.CircuitOf(front).Key) is { } on)
                 where = page.Items.Where(i => i.Kind == BoardItemKind.Label && i.Style == BoardLabelStyle.ControlPoint).MinBy(l => Math.Abs(l.X0 - on.X0))?.Text ?? "";
+            var fitted = train.LeadUnit >= 0 && train.Cars[train.LeadUnit].Def.Ptc;
             ImGui.TextColored(Text.Float4, NameOf(train));
+            if (fitted && ImGui.IsItemClicked(ImGuiMouseButton.Right))
+                (_trainMenu, opened) = (train.Id, true);
             ImGui.SameLine();
-            ImGui.TextColored(TextDim.Float4, $"{(train.LeadUnit >= 0 && train.Cars[train.LeadUnit].Def.Ptc ? $"clearance {simulation.Signals.ClearanceOf(train.Id)}  " : "")}{(where.Length > 0 ? $"near {where}" : "")}{(train.Driver != Train.NoDriver ? "  driven" : "")}");
+            if (fitted && train.Driver != Train.NoDriver && simulation.Signals.Ptc.TryGetValue(train.Id, out var ptc))
+            {
+                ImGui.TextColored((ptc.Penalty ? Rgba.Hex(0xff5a4a) : Text).Float4, ptc.State switch
+                {
+                    PtcState.SelfTest => "SELF TEST",
+                    PtcState.CutOut => "CUT OUT",
+                    PtcState.Initializing => "INITIALIZING",
+                    PtcState.Disengaged => "DISENGAGED",
+                    PtcState.Restricted => "RESTRICTED",
+                    _ => "ACTIVE",
+                });
+                ImGui.SameLine();
+            }
+
+            ImGui.TextColored(TextDim.Float4, $"{(fitted ? $"clearance {simulation.Signals.ClearanceOf(train.Id)}  " : "")}{(where.Length > 0 ? $"near {where}" : "")}{(train.Driver != Train.NoDriver ? "  driven" : "")}");
         }
 
         ImGui.PopTextWrapPos();
+        if (opened)
+            ImGui.OpenPopup("##boardtrainmenu");
+        if (!ImGui.BeginPopup("##boardtrainmenu"))
+            return;
+        if (simulation.Trains.FirstOrDefault(t => t.Id == _trainMenu) is { } chosen)
+            TrainMenu(chosen, simulation.Signals, send);
+        ImGui.EndPopup();
     }
+
+    /// The train a right-click opened a menu on.
+    private int _trainMenu = -1;
 }

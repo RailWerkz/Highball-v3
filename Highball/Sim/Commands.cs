@@ -82,6 +82,12 @@ public sealed record TrackTimeCommand(int Id, int Train, string Name, string Lim
 /// The dispatcher's order over a stretch of track (Interlocking.GiveOrder, EndOrder): made, or, no Segments, the one with its Id taken off.
 public sealed record OrderCommand(int Id, OrderKind Kind, int Mph, string Name, string Limits, int[] Segments) : Command;
 
+/// A train's PTC as it is now, told by its driver (Interlocking.Report).
+public sealed record PtcCommand(int Train, TrainPtc Ptc) : Command;
+
+/// A train's crew let do something with its PTC by the dispatcher (Interlocking.LetPtc).
+public sealed record PtcPermitCommand(int Train, PtcPermit Permit) : Command;
+
 /// Control of a train taken (Take: one nobody's driving, that the player may work, letting go of any they drive) or let go of.
 public sealed record ControlCommand(int Train, bool Take) : Command;
 
