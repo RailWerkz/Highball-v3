@@ -41,8 +41,8 @@ public sealed class WorldRenderer : IDisposable
         public float4 Snow;
     }
 
-    /// How far texture coordinates run before they wrap. The camera's own position is a float in the shaders, which 100 km
-    /// out can only move in steps of centimetres; textures laid from it would step with it. Laid from the camera's place
+    /// How far texture coordinates run before they wrap. The camera's own position is a float in the shaders (Camera.Wrapped), which
+    /// can move in steps of most of a centimetre; textures laid from it would step with it. Laid from the camera's place
     /// within this period instead (exact to half a millimetre), they glide. It's a whole number of every ground texture's repeat
     /// (terrain.frag: 4, 6, 9, 12 and 7 m) and of terrain.frag's larger, turned layer of each (5 x Second x its repeat, from the 3-4-5
     /// Turn), so the wrap leaves no seam in them. Change a repeat or Second and this must change too.
@@ -514,7 +514,8 @@ public sealed class WorldRenderer : IDisposable
         _target.Resize(size);
         _post.Jitter(camera, size, output);
         var aspect = size.X / (float)size.Y;
-        var camPos = new float4((float)camera.X, (float)camera.Y, (float)camera.Z, 0f);
+        var (wrappedX, wrappedZ) = camera.Wrapped;
+        var camPos = new float4((float)wrappedX, (float)camera.Y, (float)wrappedZ, 0f);
         var sun = new float4(Sun, 0f);
 
         UpdateGroundLight(terrain.Source, camera);
@@ -536,6 +537,7 @@ public sealed class WorldRenderer : IDisposable
         var (draws, triangles) = (DrawCounts.Draws, DrawCounts.Triangles);
         span = GpuTimers.Begin(cmd, "Shadows");
         Vehicles.Update();
+        Vehicles.HangHoses(terrain.Source.Origin, camera.X, camera.Z, Time.RealDelta);
         Crossings.Update(terrain.Source.Origin, camera.X, camera.Z);
         _exhaust.Update(Vehicles.Stacks(), Vehicles.Sprays(), Vehicles.Dusts(terrain.Source.Origin, camera.X, camera.Z), Plumes, Time.RealDelta);
         Vehicles.Snowfall(Time.RealDelta);
@@ -557,6 +559,11 @@ public sealed class WorldRenderer : IDisposable
         Sky.SetWeatherAir(cmd, fogPerMetre * (float)Math.Exp(-aboveFog / 60.0) + fallingPerMetre, _air.Volume is null ? 0f : Atmospherics.Far);
         var (sweptCells, sweptArea) = Swept.Update(terrain.Source, camera, Time.Now, Crossings);
         _shadows.UseSwept(cmd, sweptCells, sweptArea);
+        // (The land cover's slots brought up to date: copies, so before the frame's drawing starts, and before the snow reads them.)
+        var copies = GpuTimers.Begin(cmd, "Land cover copies");
+        _cover.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z), camera.WrapTiles);
+        Imagery.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z), camera.WrapTiles);
+        GpuTimers.End(cmd, copies);
         _snow.Update(cmd, camera, terrain, _shadows, _cover, Swept, sweptCells is not null, Time.Now, SnowRoads, Crossings);
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
@@ -583,12 +590,6 @@ public sealed class WorldRenderer : IDisposable
         _cabInside = Vehicles.Inside(terrain.Source.Origin, camera.X, camera.Y, camera.Z);
         _smoke.Upload(cmd, camera, aspect, _target, _clouds, terrain.Source.Origin, _exhaust.Segments, Sky, _cabInside);
         _particles.UploadChunks(cmd, camera, terrain.Source.Origin, _exhaust.Chunks);
-
-        // (The land cover's slots brought up to date: copies, so before the frame's drawing starts.)
-        span = GpuTimers.Begin(cmd, "Land cover copies");
-        _cover.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z));
-        Imagery.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z));
-        GpuTimers.End(cmd, span);
 
         _motion.BeginFrame(cmd, _target);
         _target.Begin(cmd, new float4(0f, 0f, 0f, 1f));
@@ -738,25 +739,28 @@ public sealed class WorldRenderer : IDisposable
 
             // (The far woods, from where they begin to the horizon: the ground's patches again, its sets still bound but for the
             // pipeline's, where they begin in the camera's spare w and a number for each frame in the sun's.)
-            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _canopy);
-            Sky.Bind(cmd, _terrainLayout);
-            _shadows.Bind(cmd, _terrainLayout);
-            ground.Bind(cmd, _terrainLayout);
-            _cover.Bind(cmd, _terrainLayout);
-            Imagery.Bind(cmd, _terrainLayout);
-            _lights.Bind(cmd, _terrainLayout, 4);
-            span = GpuTimers.Begin(cmd, "Far woods");
-            var woods = push with
+            if (Vegetation.TreesShown)
             {
-                Camera = new float4(camPos.X, camPos.Y, camPos.Z, Vegetation.WoodsFrom),
-                Sun = new float4(sun.X, sun.Y, sun.Z, ++_canopyFrame % 4096 * 0.618034f % 1f),
-            };
-            terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, Vegetation.WoodsFrom, offset =>
-            {
-                woods.Offset = new float4(offset, 0f);
-                cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, woods);
-            });
-            GpuTimers.End(cmd, span);
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _canopy);
+                Sky.Bind(cmd, _terrainLayout);
+                _shadows.Bind(cmd, _terrainLayout);
+                ground.Bind(cmd, _terrainLayout);
+                _cover.Bind(cmd, _terrainLayout);
+                Imagery.Bind(cmd, _terrainLayout);
+                _lights.Bind(cmd, _terrainLayout, 4);
+                span = GpuTimers.Begin(cmd, "Far woods");
+                var woods = push with
+                {
+                    Camera = new float4(camPos.X, camPos.Y, camPos.Z, Vegetation.WoodsFrom),
+                    Sun = new float4(sun.X, sun.Y, sun.Z, ++_canopyFrame % 4096 * 0.618034f % 1f),
+                };
+                terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, Vegetation.WoodsFrom, offset =>
+                {
+                    woods.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, woods);
+                });
+                GpuTimers.End(cmd, span);
+            }
 
             if (guides || roadGuides)
             {
@@ -884,11 +888,13 @@ public sealed class WorldRenderer : IDisposable
         GpuTimers.End(cmd, span);
 
         span = GpuTimers.Begin(cmd, "Ambient occlusion");
-        _occlusionFrom = (camera.JitteredViewProjection(aspect), (camera.X, camera.Y, camera.Z), _gtao.Run(cmd, _target, camera, aspect));
+        _motion.Record(cmd);
+        var (was, stood, ran) = _occlusionFrom;
+        _occlusionFrom = (camera.JitteredViewProjection(aspect), (camera.X, camera.Y, camera.Z), _gtao.Run(cmd, _target, camera, aspect, _motion.Image!, was,
+            new float3((float)(camera.X - stood.X), (float)(camera.Y - stood.Y), (float)(camera.Z - stood.Z)), ran));
         GpuTimers.End(cmd, span);
 
         span = GpuTimers.Begin(cmd, "Post-processing");
-        _motion.Record(cmd);
         _post.Draw(cmd, _target, output, _motion, camera, aspect, Sky);
         GpuTimers.End(cmd, span);
         Vehicles.Ghost = Ghost?.Pose;

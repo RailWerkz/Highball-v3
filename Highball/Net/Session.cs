@@ -69,13 +69,16 @@ public sealed unsafe class Session : IDisposable
             stats.ValueOverLastSecond[ResentBytes], stats.PacketlossLastSecond);
     }
 
+    /// This PC's own address.
+    public const string Loopback = "127.0.0.1";
+
     /// Listening on a UDP port for up to so many players (a message whose id is echo sent straight back as it arrives); why not, if it
-    /// can't.
-    public string? Host(int port, int players, byte? echo = null)
+    /// can't. Heard only from this PC, if that's asked for.
+    public string? Host(int port, int players, byte? echo = null, bool thisPc = false)
     {
         Close();
         _peer = RakNetLibrary.CreateInstance();
-        var socket = new SocketDescriptor((ushort)port);
+        var socket = thisPc ? new SocketDescriptor(Loopback, port) : new SocketDescriptor((ushort)port);
         if (_peer.Startup((uint)players, new Span<SocketDescriptor>(ref socket)) is var result and not StartupResult.RaknetStarted)
         {
             Close();

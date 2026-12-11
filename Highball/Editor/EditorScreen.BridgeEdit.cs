@@ -7,7 +7,7 @@ namespace Highball.Editor;
 
 /// The Track tool's Edit page, for bridges (TrackNetwork.BridgesOf, Groups): a ring at the middle of each bridge's abutments (its ends)
 /// and of each pier, on its deck. A press on one picks it and drags it along the track: an end forward or back (no nearer the other than
-/// BridgeLeast), a pier between its neighbours; let go, the bridge is set so by hand (a Bridge object for each of its tracks, its ends
+/// BridgeShortest), a pier between its neighbours; let go, the bridge is set so by hand (a Bridge object for each of its tracks, its ends
 /// and piers), as one change to undo. Picked, the Track window's Bridge section adds a pier (in the middle of its longest span), takes
 /// the picked one away, or lets the bridge go back to being found and its piers set evenly (Delete does the last two).
 public sealed partial class EditorScreen
@@ -31,18 +31,15 @@ public sealed partial class EditorScreen
         : null;
 
     /// How near each other a bridge's ends can be brought, and a pier to an end or another pier (metres).
-    private const double BridgeShortest = 15.0, PierRoom = 4.0;
+    private const double BridgeShortest = TrackNetwork.BridgeLeast, PierRoom = 4.0;
 
     /// The bridges of the track on screen, gathered into those carrying tracks side by side.
     private List<BridgeGroup> BridgesInView(TerrainSource source)
     {
         var groundAt = source.LoadedGroundAtRoute();
         var bridges = new List<TrackBridge>();
-        var seen = new HashSet<(TrackSegment, double)>();
         foreach (var segment in _visibleSegments)
-            foreach (var bridge in _world.Track.BridgesOf(segment, groundAt))
-                if (seen.Add(bridge.Key))
-                    bridges.Add(bridge);
+            TrackNetwork.AddBridges(bridges, _world.Track.BridgesOn(segment, groundAt));
         return TrackNetwork.Groups(bridges, _world.Track);
     }
 
@@ -139,7 +136,7 @@ public sealed partial class EditorScreen
     {
         var length = group.Along.Run.Max(r => Math.Max(r.S0, r.S1));
         if (part.End)
-            return part.Far ? Math.Clamp(s, group.From + BridgeShortest, length) : Math.Clamp(s, 0.0, group.To - BridgeShortest);
+            return part.Far ? Math.Min(Math.Max(s, group.From + BridgeShortest), length) : Math.Max(Math.Min(s, group.To - BridgeShortest), 0.0);
         var span = group.To - group.From;
         var piers = group.Piers;
         var low = group.From + (part.Pier > 0 ? piers[part.Pier - 1] * span : 0.0) + PierRoom;

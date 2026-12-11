@@ -44,7 +44,7 @@ public sealed class WreckWindow
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.WithAlpha(0.9f).Float4);
         ImGui.PushStyleColor(ImGuiCol.Border, Stroke.Float4);
         ImGui.PushFont(MonoBold, S(12f));
-        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar
+        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoScrollbar
             | ImGuiWindowFlags.AlwaysAutoResize | (_slide.Home && wreck is not null ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs);
         PopOut.KeepNextIn();
         if (ImGui.Begin("##wreck"u8, flags))

@@ -88,12 +88,34 @@ public static unsafe class PopOut
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void Place(ImGuiViewportPtr viewport, float2 at) => _setPosition(viewport, new float2(at.X + _origin.X, at.Y + _origin.Y));
 
-    /// A window shown, owned by the game's: Windows keeps it in front of it, and minimizes it with it.
+    /// The next window kept a window of the desktop's of its own, as any program's are: its title and buttons Windows', in its own place on the
+    /// taskbar, in front of nothing.
+    public static void Apart()
+    {
+        var apart = new ImGuiWindowClass
+        {
+            ParentViewportId = default, DockingAllowUnclassed = true, ViewportFlagsOverrideSet = ImGuiViewportFlags.NoAutoMerge,
+            ViewportFlagsOverrideClear = ImGuiViewportFlags.NoDecoration | ImGuiViewportFlags.NoTaskBarIcon,
+        };
+        ImGui.SetNextWindowClass(&apart);
+    }
+
+    /// The next window, where it's out of the game's, kept in front of another (a viewport's).
+    public static void OwnedBy(ImGuiID viewport)
+    {
+        var owned = new ImGuiWindowClass { ParentViewportId = viewport, DockingAllowUnclassed = true };
+        ImGui.SetNextWindowClass(&owned);
+    }
+
+    /// A window shown, owned by the one it's of (the game's, unless it's another's: OwnedBy, or Apart: none's): Windows keeps it in front of
+    /// that one, and minimizes it with it.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void Show(ImGuiViewportPtr viewport)
     {
         const int owner = -8;
-        SetWindowLongPtrW(viewport.PlatformHandleRaw, owner, Brutal.GlfwApi.Win32.Win32Extensions.GetWin32Window(_window));
+        if (ImGui.FindViewportByID(viewport.ParentViewportId) is var parent && !parent.IsNull())
+            SetWindowLongPtrW(viewport.PlatformHandleRaw, owner,
+                parent.ID == ImGui.GetMainViewport().ID ? Brutal.GlfwApi.Win32.Win32Extensions.GetWin32Window(_window) : parent.PlatformHandleRaw);
         _show(viewport);
     }
 

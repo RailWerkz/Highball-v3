@@ -51,6 +51,8 @@ layout(set = 2, binding = 11) uniform sampler2D snowHeightMap;
 // Deep snow's surface round the camera (SnowField): r its top over the level shadow.snowLevel.x gives, g how deep it is there, b how
 // much of it plows threw, a how much is packed in a plowed cut.
 layout(set = 2, binding = 12) uniform sampler2D snowField;
+// The shadow map's depths themselves (1 nearest the sun), for how far off what's in the way is.
+layout(set = 2, binding = 13) uniform sampler2DArray shadowDepthMap;
 
 // The snow field at a place (x, z relative to the camera), for a field lying where area says (shadow.snowArea's form: given, for what's
 // drawn before this frame's uniforms are); none off it.
@@ -120,16 +122,60 @@ float sweptAt(vec3 relative)
     return mix(mix(sweptByte(c), sweptByte(c + ivec2(1, 0)), t.x), mix(sweptByte(c + ivec2(0, 1)), sweptByte(c + ivec2(1, 1)), t.x), t.y);
 }
 
+// How many of the cascades, nearest first, soften with distance; how many texels a shadow's edge is ever softened each way, how much
+// (metres each way) for each metre between what casts it and what it falls on (the sun's own width makes it 0.005: more, as leaves'
+// shadows are too fine for the map), and the taps it's made of. (HARD_SHADOWS, for what's too many points or too soft to show: none.)
+const int SoftCascades = 2;
+const float SoftMost = 5.0;
+const float SoftPerMetre = 0.012;
+const int SoftTaps = 16;
+
 // How lit a point is in a shadow layer, 0 to 1: four filtered taps (each the hardware's own 2 x 2 compare) three quarters of a
 // texel off each way, for an edge a couple of texels soft at under half the cost of a 3 x 3 grid. lift: how far off the
 // surface along its normal it's looked up, so a surface doesn't shadow itself.
-float shadowInLayer(int layer, mat4 cascade, vec3 relative, vec3 n, float lift)
+float shadowInLayer(int layer, mat4 cascade, vec3 relative, vec3 n, float lift, float nl)
 {
     vec4 p = cascade * vec4(relative + n * lift, 1.0);
     // The world's viewport is flipped so +y is up, and these were drawn the same way.
     vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
 
     vec2 step = vec2(1.0) / vec2(textureSize(shadowMap, 0).xy);
+#ifndef HARD_SHADOWS
+    // (The near cascades': softer the further off what's in the way is, as the sun's shadows are: a leaf's blurred, a rail's crisp, so
+    // trees' dapples don't strobe as they pass. What's in the way is looked for within the most it's ever softened; where there's
+    // nothing, or it's close by, the four taps below.)
+    int c = layer & 3;
+    if (c < SoftCascades)
+    {
+        float metres = 1.0 / length(vec3(cascade[0].z, cascade[1].z, cascade[2].z)); // how far a whole depth is
+        // (A slope rises towards the sun across what's looked at round it: that much isn't in its own way.)
+        float slope = shadow.texels[c] * min(sqrt(max(1.0 - nl * nl, 0.0)) / max(nl, 0.05), 2.0) / metres;
+        float away = 0.0, found = 0.0;
+        for (int k = 0; k < 5; k++)
+        {
+            vec2 at = k == 0 ? vec2(0.0) : vec2((k & 1) * 2 - 1, (k & 2) - 1) * SoftMost * 0.7;
+            vec4 depths = textureGather(shadowDepthMap, vec3(uv + at * step, float(layer)), 0);
+            vec4 nearer = depths - (p.z + slope * SoftMost);
+            vec4 blocks = vec4(greaterThan(nearer, vec4(0.0)));
+            away += dot(max(depths - p.z, 0.0), blocks);
+            found += dot(blocks, vec4(1.0));
+        }
+
+        float soft = found > 0.0 ? min(away / found * metres * SoftPerMetre / shadow.texels[c], SoftMost) : 0.0;
+        if (soft > 1.0)
+        {
+            float sum = 0.0;
+            for (int k = 0; k < SoftTaps; k++)
+            {
+                float r = sqrt((float(k) + 0.5) / float(SoftTaps)) * soft;
+                float a = float(k) * 2.39996323;
+                sum += texture(shadowMap, vec4(uv + vec2(cos(a), sin(a)) * r * step, float(layer), p.z + slope * r));
+            }
+            return sum / float(SoftTaps);
+        }
+    }
+#endif
+
     vec2 off = step * 0.75;
     float lit = texture(shadowMap, vec4(uv + vec2(-off.x, -off.y), float(layer), p.z))
               + texture(shadowMap, vec4(uv + vec2(off.x, -off.y), float(layer), p.z))
@@ -144,9 +190,9 @@ float shadowInCascade(int cascade, vec3 relative, vec3 n, float nl)
 {
     // Off the surface along its normal, more when the sun grazes it.
     float lift = shadow.texels[cascade] * (1.0 + 2.0 * (1.0 - nl));
-    float lit = shadowInLayer(cascade, shadow.cascades[cascade], relative, n, lift);
+    float lit = shadowInLayer(cascade, shadow.cascades[cascade], relative, n, lift, nl);
     if (shadow.moving[cascade] > 0.5)
-        lit = min(lit, shadowInLayer(cascade + 4, shadow.cascades[cascade], relative, n, lift));
+        lit = min(lit, shadowInLayer(cascade + 4, shadow.cascades[cascade], relative, n, lift, nl));
     return lit;
 }
 
@@ -224,7 +270,8 @@ float cloudShadow(vec3 relative)
 
 // How much of the sky a point sees past what's round it (ambient occlusion), 0 to 1: last frame's, found where the point was then (its
 // own move given, for one that moves: a rail vehicle's), taken only where what was there was the point (as far from the eye as it would
-// be), else none: what's just come into view has no occlusion of its own yet.
+// be), else none: what's just come into view has no occlusion of its own yet. Just off last frame's view, as what's come in at the
+// screen's edge as the camera turned or moved is, it's what's at the edge there, less the further off.
 float screenOcclusion(vec3 relative, vec3 ownMove)
 {
     if (shadow.occlusion.x < 0.5)
@@ -234,15 +281,32 @@ float screenOcclusion(vec3 relative, vec3 ownMove)
     if (clip.w <= 0.0)
         return 1.0;
     vec2 uv = vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+    // (Eased off outside last frame's view, never within it: all of it to the screen's edge, and no hard line where that view ended,
+    // which shows across bright ground, snow most of all, as the camera moves back or aside.)
+    vec2 edge = clamp(uv, vec2(0.0), vec2(1.0));
+    vec2 off = abs(uv - edge);
+    float kept = (1.0 - smoothstep(0.0, 0.06, off.x)) * (1.0 - smoothstep(0.0, 0.06, off.y));
+    if (kept <= 0.0)
         return 1.0;
-    vec2 found = textureLod(occlusionMap, uv, 0.0).rg;
+    vec2 found = textureLod(occlusionMap, edge, 0.0).rg;
     float distance = length(then);
-    // (Eased off towards the edge of last frame's view: off it there's none, and with the camera moving back or aside its edge comes
-    // into this frame's, a hard-cornered rectangle across bright ground, snow most of all, where it stopped.)
-    vec2 edge = min(uv, 1.0 - uv);
-    float kept = smoothstep(0.0, 0.06, edge.x) * smoothstep(0.0, 0.06, edge.y);
-    return abs(found.y - distance) <= distance * 0.06 + 0.1 ? mix(1.0, found.x, shadow.occlusion.y * kept) : 1.0;
+    // (Off it, what's at the edge is nearer or further than the point by about as much as the point's off.)
+    float apart = 0.06 + 2.0 * max(off.x, off.y);
+    if (abs(found.y - distance) <= distance * apart + 0.1)
+        return mix(1.0, found.x, shadow.occlusion.y * kept);
+    // (Just come out from behind something: what's beside it then, if that's as far off, rather than none, which flashes.)
+    vec2 reach = 8.0 / vec2(textureSize(occlusionMap, 0));
+    float sum = 0.0, count = 0.0;
+    for (int k = 0; k < 4; k++)
+    {
+        vec2 beside = textureLod(occlusionMap, clamp(edge + vec2((k & 1) * 2 - 1, (k & 2) - 1) * reach, vec2(0.0), vec2(1.0)), 0.0).rg;
+        if (abs(beside.y - distance) <= distance * apart + 0.1)
+        {
+            sum += beside.x;
+            count += 1.0;
+        }
+    }
+    return count > 0.0 ? mix(1.0, sum / count, shadow.occlusion.y * kept) : 1.0;
 }
 
 float screenOcclusion(vec3 relative)

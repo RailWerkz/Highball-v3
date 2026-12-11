@@ -10,7 +10,7 @@ namespace Highball.Screens;
 
 /// A game's menu bar (Options.MenuBar: hidden till the pointer's at the top edge): Game (pause, leave), the settings' pages (General,
 /// Display, Graphics, Physics, Audio: Options.SettingMenus), Weather (Time & Weather), View, Train (the windows for driving and making
-/// up trains), Controls (the keys) and Developer (the cards and tuning windows that had F-keys). Each item shows its keys (Bindings).
+/// up trains, and the Extra Board), Controls (the keys) and Developer (the cards and tuning windows that had F-keys). Each item shows its keys (Bindings).
 /// Joined, what's the host's (the weather, the time, the physics) is shown and not changed.
 public sealed partial class GameScreen
 {
@@ -102,6 +102,9 @@ public sealed partial class GameScreen
             var horns = _hornsWindow.Shown;
             if (ImGui.MenuItem("Horn & bell", Bindings.Shortcut("Window.Horns"), ref horns))
                 _hornsWindow.Shown = horns;
+            var extra = _extraBoardWindow.Shown;
+            if (ImGui.MenuItem("Extra Board", Bindings.Shortcut("Window.ExtraBoard"), ref extra))
+                _extraBoardWindow.Shown = extra;
             ImGui.EndMenu();
         }
 

@@ -442,7 +442,7 @@ public sealed unsafe class Water : IDisposable
             {
                 ViewProjection = viewProjection,
                 Offset = new float4((float)(x0 - camera.X), (float)-camera.Y, (float)(z0 - camera.Z), 0f),
-                Camera = new float4((float)camera.X, (float)camera.Y, (float)camera.Z, (float)(RailWerkz.Core.Time.Time.Now % 3600.0)),
+                Camera = new float4((float)camera.Wrapped.X, (float)camera.Y, (float)camera.Wrapped.Z, (float)(RailWerkz.Core.Time.Time.Now % 3600.0)),
                 Sun = new float4(sun, camera.Near),
                 Look = new float4((float)windX, WaveCounts[quality], (float)windZ, (float)_frozen),
             };

@@ -1,21 +1,27 @@
 // What the plants' shaders share (Vegetation: plant.vert, plant.frag, impostor.vert, impostor.frag): their push constants, how an
 // instance stands, and how one level of detail hands over to the next.
 
+#include "plant_place.glsl"
+
 layout(push_constant) uniform Push
 {
     mat4 viewProjection; // camera at the origin
-    vec4 camera;         // xyz: the camera (metres from the origin tile) as a float; w: a number that changes every frame
+    vec4 camera;         // xyz: the camera (Camera.Wrapped) as a float; w: a number that changes every frame
     vec4 cameraLow;      // xyz: what the float camera's short of the real one; w: an impostor's sphere's centre's height (at a size of 1)
     vec4 sun;            // xyz: towards the sun; w: an impostor's sphere's radius (at a size of 1)
     vec4 band;           // x, y: from and to how far off this level's drawn; z: how far the plant reaches, thinning to it; w: how
                          // much its normals lean up (0: a solid thing, lit on the side seen)
 } pc;
 
-// Where an instance stands relative to the camera: its place less the camera's float, exact (the two are near each other at any
-// distance from the origin), less what that's short of the camera.
+// Where an instance stands relative to the camera: its place (wrapped, so put in the camera's own period of it) less the camera's
+// float, exact, the two being near each other, less what that's short of the camera. In that order (precise), or the two parts of the
+// camera added together first would lose what the second's for, and every plant shake as the camera moves.
 vec3 standingAt(vec3 place)
 {
-    return (place - pc.camera.xyz) - pc.cameraLow.xyz;
+    precise vec3 here = placeNear(place, pc.camera.xz);
+    precise vec3 near = here - pc.camera.xyz;
+    precise vec3 standing = near - pc.cameraLow.xyz;
+    return standing;
 }
 
 // Vegetation's ThinFrom: past it, ThinFrom over the distance of the trees are kept, those with the lowest random numbers.

@@ -445,7 +445,7 @@ public sealed class Game : IDisposable
             ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
             ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
             const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoMove |
-                                           ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoScrollWithMouse;
+                                           ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoDocking;
             ImGui.Begin("##deck"u8, flags);
             ImGui.Internal.BringWindowToDisplayBack(ImGui.Internal.GetCurrentWindow());
             var draw = ImGui.GetWindowDrawList();
@@ -473,7 +473,6 @@ public sealed class Game : IDisposable
 
             using (MainSteps.Interface.Begin())
                 ImGui.Render();
-            ImGui.UpdatePlatformWindows();
             Keyboard.EndFrame();
 
             // (Frames generated between those drawn only where the world fills the screen, by whichever the setting picks (the GPU
@@ -515,13 +514,19 @@ public sealed class Game : IDisposable
                 cpu += _frameClock.Elapsed.TotalMilliseconds;
                 GpuTimers.Drain(TakeGpuTime);
                 Gpu.EndFrame();
-                // (The interface's windows outside the game's, drawn after it: what they show of the world has just been.)
+                // (The interface's windows outside the game's, drawn after it: what they show of the world has just been. Each moved only as
+                // it's drawn: moved before the game's frame, what's in it, the docking guides too, shook about as it was dragged.)
+                ImGui.UpdatePlatformWindows();
                 ImGui.RenderPlatformWindowsDefault();
                 // (Shown once the BRUTAL screen's drawn in it, its way in done; the splash taken away a moment after, putting it in front.)
                 if (_shown && Tween.Now - _shownAt >= HandOver)
                     Splash.Close(Brutal.GlfwApi.Win32.Win32Extensions.GetWin32Window(_window));
                 else if (!_shown && top is not null && Tween.Now - _transitionAt >= Transition)
                     (_window.Visible, _shown, _shownAt) = (true, true, Tween.Now);
+            }
+            else
+            {
+                ImGui.UpdatePlatformWindows();
             }
 
             FrameCpuMs = (float)cpu;

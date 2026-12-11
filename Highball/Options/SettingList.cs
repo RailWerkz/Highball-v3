@@ -12,7 +12,7 @@ public static class SettingList
     // (The lists the settings are made with: set before All, which reads them as it's made.)
     private static readonly string[] Levels4 = ["Low", "Medium", "High", "Ultra"];
     private static readonly string[] OffLevels = ["Off", "Low", "Medium", "High", "Ultra"];
-    private static readonly string[] Densities = ["Low", "Medium", "High", "Ultra", "Insane"];
+    private static readonly string[] Densities = ["Off", "Low", "Medium", "High", "Ultra", "Insane"];
     private static readonly string[] AntiAliasingNames = ["Off", "TAA", "FSR", "DLSS", "MSAA 2x", "MSAA 4x", "MSAA 8x"];
     private static readonly string[] WeatherModes = ["Fixed", "Evolving"];
     private static readonly string[] Falling = Enum.GetNames<Sim.Precipitation>();
@@ -138,7 +138,7 @@ public static class SettingList
         yield return Sizes("Plant textures", quality, () => World.Vegetation.TextureSizes, s => s.PlantTextures, (s, v) => s.PlantTextures = v);
         yield return Sizes("Signage textures", quality, () => World.SignMeshes.TextureSizes, s => s.SignageTextures, (s, v) => s.SignageTextures = v);
         yield return Sizes("Vehicle textures", quality, () => World.GroundTextures.Sizes, s => s.VehicleTextures, (s, v) => s.VehicleTextures = v);
-        yield return Level("Tree density", Page.Graphics, quality, Densities, s => s.TreeDensity, (s, v) => s.TreeDensity = v);
+        yield return Level("Tree density", Page.Graphics, quality, Densities, s => s.TreeDensity + 1, (s, v) => s.TreeDensity = v - 1);
         yield return new Choice
         {
             Label = "Tree distance", Page = Page.Graphics, Group = quality,
@@ -147,7 +147,7 @@ public static class SettingList
             Set = (s, v) => s.TreeDistance = v,
             Words = (s, name) => $"{name} · {Distance(s, MathF.Min(World.Vegetation.TreeDistanceOf(s.TreeDistance), s.ViewDistance))}",
         };
-        yield return Level("Grass density", Page.Graphics, quality, Densities, s => s.GrassDensity, (s, v) => s.GrassDensity = v);
+        yield return Level("Grass density", Page.Graphics, quality, Densities, s => s.GrassDensity + 1, (s, v) => s.GrassDensity = v - 1);
 
         yield return Level("Cloud quality", Page.Graphics, effects, Levels4, s => s.CloudQuality, (s, v) => s.CloudQuality = v);
         yield return Level("Ambient occlusion", Page.Graphics, effects, OffLevels, s => s.AmbientOcclusion, (s, v) => s.AmbientOcclusion = v);

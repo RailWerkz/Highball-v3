@@ -112,7 +112,7 @@ public sealed class ConsistWindow
         ImGui.PushStyleColor(ImGuiCol.Border, Stroke.Float4);
         ImGui.PushFont(MonoBold, S(12f));
         // (Not to be clicked while it slides; drawn as it is, not dimmed, all the while.)
-        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings
+        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking
             | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | (_slide.Home && showing ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs);
         PopOut.KeepNextIn();
         if (ImGui.Begin("##consist creator", flags))
@@ -328,7 +328,7 @@ public sealed class ConsistWindow
             if (yours is not null && yours.Cars.Select(c => c.Def.Id).SequenceEqual(Cars.Select(c => c.Def.Id)))
             {
                 for (var i = 0; i < Cars.Count; i++)
-                    (Cars[i].RoadNumber, Cars[i].Destination) = (yours.Cars[i].RoadNumber, yours.Cars[i].Destination);
+                    (Cars[i].RoadNumber, Cars[i].Destination, Cars[i].Devices) = (yours.Cars[i].RoadNumber, yours.Cars[i].Destination, yours.Cars[i].Devices);
                 Symbol = yours.Symbol;
             }
 

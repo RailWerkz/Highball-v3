@@ -12,7 +12,7 @@ namespace Highball.Screens;
 /// slides in and out where it does. Between two cars: their knuckles (coupled, and what they're carrying; or apart, and how far), the
 /// pin lifted to uncouple them; their air hose (joined or parted) and the angle cock either side of it, the brake pipe each side and
 /// how the air stands across it; and the steps to uncouple them, each ticked as it's done. At a train's end: its angle cock, and
-/// whether it's venting. Each is a command (only for whoever may work the train: Simulation.May); why the last couldn't be done shown
+/// whether it's venting; at its rear, the EOT or flag hung on it. Each is a command (only for whoever may work the train: Simulation.May); why the last couldn't be done shown
 /// under it.
 public sealed class CouplingWindow
 {
@@ -52,7 +52,7 @@ public sealed class CouplingWindow
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.WithAlpha(0.9f).Float4);
         ImGui.PushStyleColor(ImGuiCol.Border, Stroke.Float4);
         ImGui.PushFont(MonoBold, S(12f));
-        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollbar
+        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoScrollbar
             | ImGuiWindowFlags.AlwaysAutoResize | (_slide.Home && showing ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs);
         PopOut.KeepNextIn();
         if (ImGui.Begin("##coupling", flags))
@@ -94,6 +94,22 @@ public sealed class CouplingWindow
         Reading("BP", string.Create(CultureInfo.InvariantCulture, $"{vehicle.BrakePipe:0} PSI"), Inner);
         var open = vehicle.CockAt(rear) != AngleCock.Closed;
         Reading("AIR", open ? "OPEN: VENTING" : "CLOSED", Inner, open ? Stop : Clear);
+
+        if (rear)
+        {
+            var hung = vehicle.DeviceAt(rear: true);
+            Section("END OF TRAIN");
+            Reading("DEVICE", hung switch { EndDevice.Eot => "EOT", EndDevice.Flag => "FLAG", _ => "NONE" }, Inner);
+            void Hang(string label, EndDevice device)
+            {
+                if (hung != device && ImGui.Button(label, new float2(Inner, 0f)))
+                    send(new EndDeviceCommand(train.Id, device));
+            }
+
+            Hang("ADD EOT", EndDevice.Eot);
+            Hang("ADD FLAG", EndDevice.Flag);
+            Hang("REMOVE", EndDevice.None);
+        }
 
         // (Its knuckle: one broken where the train parted stays broken at the end it's left on.)
         var broken = vehicle.KnuckleBroken(rear);

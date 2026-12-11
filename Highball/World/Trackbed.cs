@@ -15,11 +15,21 @@ public struct TrackbedSample
 /// (1 in 2) or up to the ground above it in a cut (1 in 1.5) until they meet it, as far as Reach. Worked out from the track, a tile at
 /// a time (Build: from the segments near it), kept with the tile's edits (TileEdits.Trackbed), and laid over the ground last (Apply),
 /// against whatever ground's there as it's read, so the slopes always meet it. The formation's ground is dirt (DirtOf). A grade
-/// crossing's road shapes it too (Road), as a formation of its own width: On 1 where a track's shaped it, 2 a road.
+/// crossing's road shapes it too (Road), as a formation of its own width: On 1 where a track's shaped it, 2 a road; 3 under a bridge,
+/// where it's never filled, only dug down clear of the bridge (Level); 4 at a bridge's end, where the fill it runs out from falls
+/// steeply away into the span, and nothing's dug.
 public static class Trackbed
 {
     /// How far either side of a track's centreline its formation's flat (metres).
     public const double Formation = 3.66;
+
+    /// How far under a bridge's track the ground's kept clear for its deck and girders; how far under it other track has to be to be
+    /// passing beneath it, not beside it; how steeply the fill at a bridge's end falls into its span (a metre along), and how far (metres).
+    private const double UnderBridge = 2.1, Beneath = 3.0, EndSlope = 3.0, EndReach = 2.5;
+
+    /// How many times steeper a fill's sides are near a bridge's end (so they don't run down into a span that's aslant), how far from the
+    /// end they're so, and how far they're eased over back to their own slope (metres).
+    private const double EndSteeper = 12.0, EndNear = 20.0, EndEase = 20.0;
 
     /// How far either side of a track's middle a crossing's road leaves the ground to the track (its ties' half length and a little).
     public const double UnderTies = 1.4;
@@ -143,6 +153,10 @@ public static class Trackbed
     public static float Apply(TrackbedSample s, float ground)
     {
         var beyond = (float)(s.Distance - Formation);
+        if (s.On == 3)
+            return MathF.Min(ground, s.Level + MathF.Max(beyond, 0f) * CutSlope);
+        if (s.On == 4)
+            return MathF.Max(ground, s.Level - MathF.Max(beyond, 0f) * FillSlope);
         if (beyond <= 0f)
             return s.Level;
         return s.Level >= ground ? MathF.Max(ground, s.Level - beyond * FillSlope) : MathF.Min(ground, s.Level + beyond * CutSlope);
@@ -157,7 +171,7 @@ public static class Trackbed
     /// shoulders' outer edge less Formation: its own edge Crossings.Shoulder in from Formation.)
     public static int DirtOf(TrackbedSample sample) => sample.On == 2
         ? (int)Math.Clamp((Formation - Crossings.Shoulder + RoadDirt + 0.5 - sample.Distance) * 2.0 * 255.0, 0.0, 255.0)
-        : DirtOf(sample.Distance);
+        : sample.On == 3 ? 0 : DirtOf(sample.Distance);
 
     /// How far past a crossing's road's edge the ground's all dirt.
     public const double RoadDirt = 0.3;
@@ -167,11 +181,39 @@ public static class Trackbed
     /// its own width (its distance from its middle less its half width, so its flat ends at its edge as a track's does at Formation),
     /// over any sample but those under a track's ties (so where the road crosses, the ground's filled up to it from the ties' ends,
     /// over the ballast's shoulders). Empty where there's none.
+    /// Where the nearest track's on a bridge there, it's that bridge's (no fill from any track, the solid ground at its ends or track
+    /// beside it, spills into its span), but for track passing beneath it.
     public static EditGrid<TrackbedSample> Build(Tile tile, List<Piece> pieces, List<Road> roads, List<Area> areas)
     {
         var grid = new EditGrid<TrackbedSample>(TileEdits.HeightSamples);
         var (x0, z0) = (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size);
         const int Last = TileEdits.HeightSamples - 1;
+        // (The bridges' own samples first, kept apart till the solid ground's done.)
+        var spans = new EditGrid<TrackbedSample>(TileEdits.HeightSamples);
+        foreach (var piece in pieces)
+        {
+            if (piece.Bridged is null)
+                continue;
+            var part = piece.Part;
+            var (sz0, rows) = Rows(part, Reach, x0, z0, Last);
+            for (var sz = sz0; sz < sz0 + rows.Length; sz++)
+                for (var sx = rows[sz - sz0].X0; sx <= rows[sz - sz0].X1; sx++)
+                {
+                    var p = (x0 + sx, z0 + sz);
+                    var t = part.NearestShare(p);
+                    if (!IsBridged(piece.Bridged, t))
+                        continue;
+                    var (px, pz) = part.At(t);
+                    var d = Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz));
+                    // (Past an end of it, what's beyond isn't across from it.)
+                    if (d > Reach || (t <= 0.0 || t >= 1.0) && !Across(part, t, (px, pz), p))
+                        continue;
+                    ref var s = ref spans.At(sx, sz, null);
+                    if (s.On == 0 || d < s.Distance)
+                        s = new TrackbedSample { Level = (float)(piece.HeightAt(t) - UnderBridge), Distance = (float)d, On = 3 };
+                }
+        }
+
         foreach (var piece in pieces)
         {
             var part = piece.Part;
@@ -185,11 +227,41 @@ public static class Trackbed
                     var d = Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz));
                     if (d > Reach || IsBridged(piece.Bridged, t))
                         continue;
+                    var height = piece.HeightAt(t);
+                    if (spans.Any && spans.Get(sx, sz) is { On: > 0 } span && d >= span.Distance &&
+                        height > (span.On == 3 ? span.Level + UnderBridge : span.Level) - Beneath)
+                    {
+                        // (Nearer a bridge: only the fill at its end falls a little way into its span.)
+                        var past = Math.Sqrt(Math.Max(d * d - (double)span.Distance * span.Distance, 0.0));
+                        var level = (float)(height - past * EndSlope - Math.Max(span.Distance - Formation, 0.0) * FillSlope * (EndSteeper - 1.0));
+                        if (past <= EndReach && (span.On == 3 || level > span.Level))
+                            spans.At(sx, sz, null) = span with { Level = level, On = 4 };
+                        continue;
+                    }
+
                     ref var s = ref grid.At(sx, sz, null);
                     if (s.On == 0 || d < s.Distance)
-                        s = new TrackbedSample { Level = (float)piece.HeightAt(t), Distance = (float)d, On = 1 };
+                        s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = 1 };
                 }
         }
+
+        // (The fills' sides near the bridges' ends steeper: what's there stood further off.)
+        var nearEnd = new Dictionary<(int X, int Z), double>();
+        foreach (var piece in pieces)
+            foreach (var (from, to) in piece.Bridged ?? [])
+                foreach (var end in (ReadOnlySpan<(double X, double Z)>)[piece.Part.At(from), piece.Part.At(to)])
+                    NearEnd(nearEnd, grid, end.X - x0, end.Z - z0);
+        foreach (var ((sx, sz), near) in nearEnd)
+        {
+            ref var s = ref grid.At(sx, sz, null);
+            s.Distance = (float)(Formation + (s.Distance - Formation) * (1.0 + (EndSteeper - 1.0) * near));
+        }
+
+        if (spans.Bounds() is { } b)
+            for (var sz = b.Z0; sz <= b.Z1; sz++)
+                for (var sx = b.X0; sx <= b.X1; sx++)
+                    if (spans.Get(sx, sz) is { On: > 0 } span && grid.Get(sx, sz).On == 0)
+                        grid.At(sx, sz, null) = span;
 
         foreach (var road in roads)
         {
@@ -207,8 +279,9 @@ public static class Trackbed
                     ref var s = ref grid.At(sx, sz, null);
                     if (s.On == 1 && s.Distance <= UnderTies)
                         continue;
-                    if (s.On == 0 || d < s.Distance)
-                        s = new TrackbedSample { Level = (float)road.HeightAt(t), Distance = (float)d, On = 2 };
+                    var height = road.HeightAt(t);
+                    if (s.On == 0 || d < s.Distance || s.On is 3 or 4 && height <= s.Level)
+                        s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = 2 };
                 }
         }
 
@@ -244,13 +317,37 @@ public static class Trackbed
         return grid;
     }
 
+    /// The samples beside track near a bridge's end (a place in samples), each with how near (1, beside it, to 0), the nearest of any.
+    private static void NearEnd(Dictionary<(int X, int Z), double> nearEnd, EditGrid<TrackbedSample> grid, double x, double z)
+    {
+        const double Round = EndNear + EndEase;
+        var (sx0, sx1) = (Math.Max((int)Math.Ceiling(x - Round), 0), Math.Min((int)Math.Floor(x + Round), TileEdits.HeightSamples - 1));
+        var (sz0, sz1) = (Math.Max((int)Math.Ceiling(z - Round), 0), Math.Min((int)Math.Floor(z + Round), TileEdits.HeightSamples - 1));
+        for (var sz = sz0; sz <= sz1; sz++)
+            for (var sx = sx0; sx <= sx1; sx++)
+            {
+                if (grid.Get(sx, sz) is not { On: 1 } s || s.Distance <= Formation)
+                    continue;
+                var near = Math.Clamp((Round - Math.Sqrt((sx - x) * (sx - x) + (sz - z) * (sz - z))) / EndEase, 0.0, 1.0);
+                if (near > nearEnd.GetValueOrDefault((sx, sz)))
+                    nearEnd[(sx, sz)] = near;
+            }
+    }
+
     /// Whether a share of the way along a piece is over one of its bridges.
     private static bool IsBridged((double From, double To)[]? bridged, double t)
     {
         foreach (var (from, to) in bridged ?? [])
-            if (t > from && t < to)
+            if (t > from && t < to || t <= 0.0 && from <= 0.0 || t >= 1.0 && to >= 1.0)
                 return true;
         return false;
+    }
+
+    /// Whether a place is straight across from a part's end (not past it): within a metre of square to it.
+    private static bool Across(TrackPart part, double t, (double X, double Z) end, (double X, double Z) p)
+    {
+        var way = part.DirectionAt(t);
+        return Math.Abs((p.X - end.X) * way.X + (p.Z - end.Z) * way.Z) < 1.0;
     }
 
     /// The samples of a tile (its north-west corner at x0, z0) that can be within reach of a part: the first row, and each row's first

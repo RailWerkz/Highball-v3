@@ -319,6 +319,7 @@ public sealed partial class Interlocking(Railway railway)
         seconds = Math.Clamp(seconds, LeastTime, MostTime);
         _trackTimes[id] = new TrackTime(id, holder, was?.Name ?? name, limits, segments, seconds);
         _timeLeft[id] = seconds;
+        NoteTime(id, seconds);
         foreach (var segment in segments)
             _timeOn[segment] = id;
         _changes++;
@@ -338,6 +339,7 @@ public sealed partial class Interlocking(Railway railway)
                 return $"Turnout {CallOf(junction)} is still unlocked";
         _trackTimes.Remove(id);
         _timeLeft.Remove(id);
+        ForgetTime(id);
         foreach (var segment in time.Segments)
             _timeOn.Remove(segment);
         _changes++;
@@ -753,6 +755,7 @@ public sealed partial class Interlocking(Railway railway)
             return _handThrown;
         _handThrown.Clear();
         _atControlPoints.Clear();
+        _controlPointIn.Clear();
         _handThrownAt = Network.Version;
         var governed = new HashSet<int>();
         foreach (var signal in Network.Signals.Values)
@@ -765,7 +768,11 @@ public sealed partial class Interlocking(Railway railway)
             var circuits = junction.Legs.Where(Network.Segments.ContainsKey).Select(id => Network.CircuitOf(Network.Segments[id]))
                 .Where(c => !c.Dark).Select(c => c.Key).Distinct().ToList();
             if (circuits.Exists(governed.Contains))
+            {
                 _atControlPoints.Add(junction.Id);
+                foreach (var circuit in circuits.Where(governed.Contains))
+                    _controlPointIn.TryAdd(circuit, junction.Id);
+            }
             else if (circuits.Count > 0 && junction.Kind != JunctionKind.Wye)
                 _handThrown.Add((junction, circuits));
         }
@@ -935,6 +942,7 @@ public sealed partial class Interlocking(Railway railway)
 
         CountFleeted(trains);
         TakeTraffic(trains);
+        NoticeOs(trains);
     }
 
     /// Each train onto the track just past a signal fleeted for so many counted; its last one's, put back to stop.

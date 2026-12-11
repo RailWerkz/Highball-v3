@@ -432,7 +432,7 @@ public sealed unsafe class PostProcess : IDisposable
 
         if (FsrFrameGeneration.Generating)
             FsrFrameGeneration.Prepare(cmd, target.DepthImage, _velocity!.VkImage, target.Size, jitter, Time.RealDelta * 1000f, !_historyValid,
-                camera.Near, camera.FieldOfView, new float3((float)camera.X, (float)camera.Y, (float)camera.Z), camera.Up, camera.Right, camera.Forward);
+                camera.Near, camera.FieldOfView, new float3((float)camera.Wrapped.X, (float)camera.Y, (float)camera.Wrapped.Z), camera.Up, camera.Right, camera.Forward);
 
         var picture = _history[_current]!;
         var built = mode switch
@@ -481,7 +481,7 @@ public sealed unsafe class PostProcess : IDisposable
             JitterY = jitter.Y,
             MvecScaleX = 1f,
             MvecScaleY = 1f,
-            PosX = (float)camera.X, PosY = (float)camera.Y, PosZ = (float)camera.Z,
+            PosX = (float)camera.Wrapped.X, PosY = (float)camera.Y, PosZ = (float)camera.Wrapped.Z,
             UpX = up.X, UpY = up.Y, UpZ = up.Z,
             RightX = right.X, RightY = right.Y, RightZ = right.Z,
             FwdX = forward.X, FwdY = forward.Y, FwdZ = forward.Z,

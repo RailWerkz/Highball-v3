@@ -713,14 +713,11 @@ public sealed partial class EditorScreen
         {
             var groundAt = terrain.Source.LoadedGroundAtRoute();
             var bridges = new List<TrackBridge>();
-            var found = new HashSet<(TrackSegment, double)>();
             foreach (var segment in segments)
             {
                 if (++step % OutlineSlice == 0)
                     yield return true;
-                foreach (var bridge in _world.Track.BridgesOf(segment, groundAt))
-                    if (found.Add(bridge.Key))
-                        bridges.Add(bridge);
+                TrackNetwork.AddBridges(bridges, _world.Track.BridgesOn(segment, groundAt));
             }
 
             foreach (var group in TrackNetwork.Groups(bridges, _world.Track))

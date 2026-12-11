@@ -18,7 +18,7 @@ public enum Reading
     /// Its traction motors' effort (thousands of pounds: - holding back in dynamic brake), the same unsigned, and every engine's in
     /// the train together.
     EffortKlb, EffortKlbAbs, ConsistEffortKlb,
-    /// The brake pipe at the train's rear; the air flowing into the pipe at the lead's brake valve; its own main reservoir, brake
+    /// The brake pipe at the train's rear (its EOT's word: blank without one); the air flowing into the pipe at the lead's brake valve; its own main reservoir, brake
     /// cylinder, equalizing reservoir and brake pipe.
     RearBP, Flow, MR, BC, ER, BP,
     /// The throttle's notch (blank in dynamic brake), and the dynamic brake's (blank out of it).
@@ -107,7 +107,7 @@ public sealed class CabReadings
         Set(Reading.EffortKlb, Math.Abs(car.Effort) * Klb * (dynamic ? -1.0 : 1.0));
         Set(Reading.EffortKlbAbs, Math.Abs(car.Effort) * Klb);
         Set(Reading.ConsistEffortKlb, engines.Sum(e => Math.Abs(e.Effort)) * Klb);
-        Set(Reading.RearBP, train.Cars[^1].BrakePipe);
+        Set(Reading.RearBP, train.HasEot ? train.Cars[^1].BrakePipe : double.NaN);
         Set(Reading.Flow, train.Air.Flow);
         Set(Reading.MR, car.MainReservoir);
         Set(Reading.BC, car.Cylinder);
@@ -125,8 +125,8 @@ public sealed class CabReadings
         Set(Reading.Sanding, s?.Sanding == true ? 1 : 0);
         Set(Reading.LightsOff, c.Front == Headlight.Off ? 1 : 0);
         Set(Reading.Alerter, alerter ? 1 : 0);
-        Set(Reading.EotMoving, train.Cars.Count > 1 && rear > 0.1 ? 1 : 0);
-        Set(Reading.EotStopped, train.Cars.Count > 1 && rear <= 0.1 ? 1 : 0);
+        Set(Reading.EotMoving, train.HasEot && rear > 0.1 ? 1 : 0);
+        Set(Reading.EotStopped, train.HasEot && rear <= 0.1 ? 1 : 0);
         Set(Reading.PcsOpen, train.Air.PowerCutOff ? 1 : 0);
         Set(Reading.Reverser, c.Reverser * car.Facing * train.LeadFacing);
         Set(Reading.SettingUp, dynamic && car.DynamicSetup < car.Def.Motors.DynamicSetup ? 1 : 0);

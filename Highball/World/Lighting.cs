@@ -3,15 +3,15 @@
 namespace Highball.World;
 
 /// Puts the Settings screen's sky, time of day and exposure onto a world renderer. The sun comes from the date and time and the
-/// route's place on Earth. A skybox brings its own sun, so they only apply to the procedural sky.
+/// camera's place on Earth. A skybox brings its own sun, so they only apply to the procedural sky.
 public sealed class Lighting
 {
     private readonly WorldRenderer _renderer;
-    private readonly double _latitude;
-    private readonly double _longitude;
+    private double _latitude;
+    private double _longitude;
     /// How far true north is turned from the world's north (-z), degrees clockwise: the sun, moon and stars turn with it.
-    private readonly double _gridNorth;
-    private (string Sky, int Version, int Year, int Month, int Day, float Hour, string Region, float Overcast, int Lighting) _applied = ("", -1, 0, 0, 0, 0f, "", 0f, 0);
+    private double _gridNorth;
+    private (string Sky, int Version, int Year, int Month, int Day, float Hour, string Region, float Overcast, int Lighting, double Latitude, double Longitude) _applied = ("", -1, 0, 0, 0, 0f, "", 0f, 0, 0.0, 0.0);
 
     private string _skySetting = Settings.Current.Skybox;
 
@@ -26,7 +26,14 @@ public sealed class Lighting
         _gridNorth = gridNorth;
     }
 
-    /// Where the route is on Earth.
+    /// The sky's moved to a place on Earth (where the camera is), to the hundredth of a degree: about a kilometre.
+    public void Over(double latitude, double longitude)
+    {
+        (_latitude, _longitude) = (Math.Round(latitude, 2), Math.Round(longitude, 2));
+        _gridNorth = Tiles.Convergence(_longitude);
+    }
+
+    /// Where the sky's seen from on Earth.
     public double Latitude => _latitude;
     public double Longitude => _longitude;
 
@@ -103,7 +110,7 @@ public sealed class Lighting
         {
             var overcast = CloudPreset.Find(Highball.Sim.Weather.Now.Clouds).Overcast;
             var t = SkyClock.Now;
-            var key = (sky.Name, sky.Version, t.SkyYear, t.SkyMonth, t.SkyDay, t.SkyHour, t.SkyRegion, overcast, s.SkyLightingKey());
+            var key = (sky.Name, sky.Version, t.SkyYear, t.SkyMonth, t.SkyDay, t.SkyHour, t.SkyRegion, overcast, s.SkyLightingKey(), _latitude, _longitude);
             if (key != _applied)
             {
                 var sun = Sun();

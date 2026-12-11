@@ -58,11 +58,11 @@ public sealed class PlayScreen(bool multiplayer) : MenuScreen
             return;
         var (route, port, address) = (Route, Port ?? Protocol.DefaultPort, _address);
         if (!multiplayer)
-            Game.Instance.Push(new TrainScreen("Launch", train => new GameScreen(GameRole.Alone, route!, train: train)));
+            Game.Instance.Push(new TrainScreen("Launch", route!, (train, start) => new GameScreen(GameRole.Alone, route!, train: train, start: start)));
         else if (_join)
-            Game.Instance.Push(new TrainScreen("Join", train => new GameScreen(GameRole.Join, address: address, port: port, train: train)));
+            Game.Instance.Push(new TrainScreen("Join", null, (train, start) => new GameScreen(GameRole.Join, address: address, port: port, train: train, start: start)));
         else
-            Game.Instance.Push(new TrainScreen("Host", train => new GameScreen(GameRole.Host, route!, port: port, train: train)));
+            Game.Instance.Push(new TrainScreen("Host", route!, (train, start) => new GameScreen(GameRole.Host, route!, port: port, train: train, start: start)));
     }
 
     protected override void DrawPage(ImDrawListPtr draw, float2 min, float2 max)

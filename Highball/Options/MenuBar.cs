@@ -58,7 +58,7 @@ public sealed class MenuBar
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 0f);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, new float2(1f, 1f));
         PopOut.KeepNextIn();
-        ImGui.Begin("##menubar", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.MenuBar |
+        ImGui.Begin("##menubar", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.MenuBar |
                                  ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoFocusOnAppearing);
         ImGui.PopStyleVar(3);
         ImGui.BeginMenuBar();

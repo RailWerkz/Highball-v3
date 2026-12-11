@@ -111,7 +111,7 @@ public sealed class KeybindsWindow
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.WithAlpha(0.9f).Float4);
         PopOut.KeepNextIn();
-        ImGui.Begin("##keybindspage", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings);
+        ImGui.Begin("##keybindspage", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking);
         ImGui.PopStyleColor();
         ImGui.PopStyleVar(2);
         Binds();

@@ -45,6 +45,10 @@
         <!-- FMOD's runtime, beside the exe. -->
         <None Include="$(RwRoot)Vendor/Fmod/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
+    <!-- TMDS.exe beside Highball.exe: the same program under another name, which is what tells it to start as the dispatcher's (Program). -->
+    <Target Name="Tmds" AfterTargets="Build" Condition="Exists('$(OutDir)$(AssemblyName).exe')">
+        <Copy SourceFiles="$(OutDir)$(AssemblyName).exe" DestinationFiles="$(OutDir)TMDS.exe" SkipUnchangedFiles="true" />
+    </Target>
     <!-- GLSL in Content/Shaders compiles to SPIR-V (name.vert -> name.vert.spv): into the output's Content/Shaders, packaged; beside its
          source, working (git leaves the .spv out). With glslc from the Vulkan SDK (VULKAN_SDK, else the newest install under
          C:\VulkanSDK) or the PATH. -->

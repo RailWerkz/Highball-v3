@@ -61,7 +61,13 @@ public sealed partial class RouteWorld
     }
 
     /// A tile's guides due baked again (its ground's been shaped by hand).
-    public void GuidesDue(Tile tile) => _guidesDue.Add(tile);
+    public void GuidesDue(Tile tile)
+    {
+        _guidesDue.Add(tile);
+        // (And the gaps under its track looked for again: one may have been dug, or filled.)
+        Track.GroundShaped(tile);
+        _bridgeLook.UnionWith(Round([tile], 1));
+    }
 
     /// Once a frame, editing: a batch worked out taken in; tiles of track read without a trackbed marked; and, with none being worked out,
     /// the tiles due started (the track near each copied now, worked out in the background).

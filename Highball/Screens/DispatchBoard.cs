@@ -1,8 +1,8 @@
 using Brutal.ImGuiApi;
+using Highball.App;
 using Highball.Input;
 using Highball.Sim;
 using Highball.World;
-using RailWerkz.Core.Settings;
 using RailWerkz.UI;
 using static RailWerkz.UI.Style;
 
@@ -18,13 +18,29 @@ namespace Highball.Screens;
 /// then where the train's to go (a signal at the far end, or a track) lines the route and clears it once (RouteCommand); right-click a
 /// signal to fleet it, clear it once, hold it or call on; a way through a switch clicked lines it that way, the square where its ways join throws it (flashing while it can't be thrown again); right-click a switch or a track to block
 /// it or let it be, give track and time, or make or take off a slow order or a work zone. A control point out of sight has its track read in first (each command's Near tile). Dragged with the middle
-/// button, or the left on nothing, to look round; the wheel zooms. Its log tells what's happened (Interlocking.Happened) and
-/// what was refused; its train information, each train, where it is and its clearance number (each a small card over the diagram's foot, put away from its View menu). A label to another
+/// button, or the left on nothing, to look round; the wheel zooms. Its System Logs tell what's happened (Interlocking.Happened) and
+/// what was refused; its System Summary, its trains (each a window of its own, shown and put away with its button on the menu bar). A label to another
 /// subdivision (<< PLYMOUTH SUB) clicked shows its page.
-public sealed class DispatchBoard
+///
+/// Outside the game (TMDS.exe: Outside.Tmds), its first window fills the program's own, and each other (outside: 2 and up) is a window of the
+/// desktop's, all working the same railroad.
+public sealed partial class DispatchBoard(int outside = 0)
 {
+    /// Its windows' ids' end: each board's its own.
+    private readonly string _id = outside == 0 ? "" : $"{outside}";
+
+    /// Outside the game: where its window is, how big, and the desktop's window it's in.
+    private float2 _at, _size;
+    private ImGuiID _viewport;
+
+    /// The camera taken to a place (outside the game: none).
+    public Action<ExtraBoardPlace>? Travel { get; set; }
+
+    /// Another window of it asked for (outside the game: none, no button for it).
+    public Action? NewWindow { get; init; }
+
     private bool _shown;
-    private Task<(TrackNetwork Copy, List<BoardPage> Pages, List<(string, List<int>)> Regions, List<string> SubdivisionOf, HashSet<string> NotPtc)>? _building;
+    private Task<BoardRoute>? _building;
     private TrackNetwork? _copy;
     private List<BoardPage> _pages = [];
     private List<(string Heading, List<int> Pages)> _regions = [];
@@ -41,7 +57,7 @@ public sealed class DispatchBoard
     private Simulation? _listening;
     private int? _entrance;
     private readonly List<(string Time, string Text, bool Refused)> _log = [];
-    private const int MostLog = 200;
+    private const int MostLog = 2000;
 
     /// The item under the pointer on the page shown, and the one a right-click opened a menu on.
     private int _hovered = -1, _menu = -1;
@@ -74,125 +90,183 @@ public sealed class DispatchBoard
     /// The pages shown.
     public IReadOnlyList<BoardPage> Pages => _pages;
 
-    public void Draw(float2 size, RouteWorld world, Simulation simulation, Func<Command, string?> send)
-    {
-        if (!ReferenceEquals(_listening, simulation))
-        {
-            if (_listening is { } was)
-                was.Signals.Happened -= Happened;
-            simulation.Signals.Happened += Happened;
-            (_listening, _draft) = (simulation, null);
-        }
+    /// The route it's of, read already (outside the game).
+    public void Open(BoardRoute route) => (_copy, _pages, _regions, _subdivisionOf, _notPtc) = (route.Copy, route.Pages, route.Regions, route.SubdivisionOf, route.NotPtc);
 
-        if (!_shown)
-            return;
-        if (_copy is null)
+    /// A frame of it in the game.
+    public void Draw(float2 size, RouteWorld world, Simulation simulation, Func<Command, string?> send, string connection)
+    {
+        if (_shown && _copy is null)
         {
             _building ??= Task.Run(() =>
             {
                 var copy = new TrackNetwork(world.Track.RouteFolder, world.Regions);
                 copy.Open();
                 copy.ReadAll();
-                var subdivisions = Subdivisions.Load(world.Track.RouteFolder);
-                var pages = BoardPages.Load(world.Track.RouteFolder)
-                    .Select(p => p with { Items = [.. p.Items.Select(i => BoardPages.Refound(i, copy)).OfType<BoardItem>()] }).ToList();
-                var subdivisionOf = pages.Select(p => BoardPages.SubdivisionOf(p, copy)).ToList();
-                return (copy, pages, BoardPages.ByDivision(subdivisionOf, subdivisions), subdivisionOf,
-                    subdivisions.Values.Where(s => !s.Ptc).Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
+                return BoardRoute.Of(copy);
             });
             if (_building.IsCompletedSuccessfully)
-                (_copy, _pages, _regions, _subdivisionOf, _notPtc) = _building.Result;
+                Open(_building.Result);
         }
 
-        ImGui.SetNextWindowPos(size * 0.05f, ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(size * 0.9f, ImGuiCond.FirstUseEver);
+        Draw(size, simulation, send, connection);
+    }
+
+    /// A frame of it (no simulation: not connected to a game).
+    public void Draw(float2 size, Simulation? simulation, Func<Command, string?> send, string connection)
+    {
+        if (!ReferenceEquals(_listening, simulation))
+        {
+            if (_listening is { } was)
+                was.Signals.Happened -= Happened;
+            if (simulation is not null)
+                simulation.Signals.Happened += Happened;
+            (_listening, _draft, _sheet) = (simulation, null, null);
+            _notes.Clear();
+            // (Nothing to see till it's logged into: asked for at once.)
+            if (outside == 1 && LoggedOut)
+                _loggingIn = "";
+        }
+
+        if (!_shown)
+            return;
+        var post = send;
+        if (simulation is not null)
+            send = command => Barred(command, simulation) ?? post(command);
+        var flags = ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.MenuBar | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+        if (outside == 1)
+        {
+            PopOut.KeepNextIn();
+            ImGui.SetNextWindowPos(new float2(0f, 0f));
+            ImGui.SetNextWindowSize(size);
+            flags |= OutsideFlags | ImGuiWindowFlags.NoBringToFrontOnFocus;
+        }
+        else
+        {
+            ImGui.SetNextWindowPos(outside == 0 ? size * 0.05f : new float2(S(40f), S(40f)) * (outside - 1), ImGuiCond.FirstUseEver);
+            ImGui.SetNextWindowSize(size * 0.9f, ImGuiCond.FirstUseEver);
+            if (outside > 0)
+            {
+                // (A window of the desktop's as any program's is, with its own title and its own place on the taskbar.)
+                PopOut.Apart();
+                flags |= OutsideFlags;
+            }
+        }
+
         var open = _shown;
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(12f), S(6f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(6f)));
+        // (Its top, title to tabs, as its System windows look; what's under it, and its menus, as the game's do.)
+        PushGreys(bold: false);
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 0f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), 0f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
-        var visible = ImGui.Begin("TMDS###dispatchboard", ref open, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.MenuBar | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, outside == 0 ? ImGui.GetStyle().WindowBorderSize : 0f);
+        var visible = ImGui.Begin($"TMDS###dispatchboard{_id}", ref open, flags);
+        if (outside > 0)
+            (_at, _size, _viewport) = (ImGui.GetWindowPos(), ImGui.GetWindowSize(), ImGui.GetWindowViewport().ID);
         ImGui.PopStyleVar();
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(10f)));
         if (visible)
         {
-            Menus();
+            KeepOver();
+            Menus(simulation, send);
             Tabs();
-            Panes(simulation, send);
         }
 
-        ImGui.End();
-        TimeWindow(simulation, send);
         ImGui.PopStyleVar(3);
+        PopGreys();
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(12f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(10f)));
+        if (visible)
+            Panes(simulation, send, connection);
+
+        ImGui.End();
+        if (simulation is not null)
+            TimeWindow(simulation, send);
+        ImGui.PopStyleVar(3);
+        SystemWindows(outside == 0 ? size : _size, simulation, send);
         if (!open)
             Shown = false;
     }
 
-    /// The window's menu bar: what's shown in it.
-    private static void Menus()
+    private const ImGuiWindowFlags OutsideFlags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoDocking |
+                                                  ImGuiWindowFlags.NoSavedSettings;
+
+    /// The next window, one of the board's own, kept with it (outside the game: in front of the desktop's window the board's in).
+    private void Kept()
+    {
+        if (outside > 0)
+            PopOut.OwnedBy(_viewport);
+    }
+
+    /// The window's menu bar: a button for each System window, showing it or putting it away (and, outside the game, for another board).
+    private void Menus(Simulation? simulation, Func<Command, string?> send)
     {
         if (!ImGui.BeginMenuBar())
             return;
-        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + S(8f));
-        if (ImGui.BeginMenu("View"))
-        {
-            var (trains, log) = (Settings.Current.BoardTrains, Settings.Current.BoardLog);
-            if (ImGui.MenuItem("Train information", "", ref trains) | ImGui.MenuItem("Log", "", ref log))
-            {
-                (Settings.Current.BoardTrains, Settings.Current.BoardLog) = (trains, log);
-                Settings.Save();
-            }
-
-            ImGui.EndMenu();
-        }
-
+        if (ImGui.MenuItem("SYSTEM SUMMARY"))
+            _summary = !_summary;
+        if (ImGui.MenuItem("SYSTEM LOG"))
+            _logs = !_logs;
+        if (NewWindow is not null && ImGui.MenuItem("NEW WINDOW"))
+            NewWindow();
+        LoginMenus(simulation, send);
         ImGui.EndMenuBar();
     }
 
-    /// Each railroad's division a tab, its pages as tabs under it.
+    /// The pages' tabs; where there's more than one railroad's division, each division's under a tab of its own.
     private void Tabs()
     {
-        if (_regions.Count == 0)
+        var regions = _regions.FindAll(r => r.Pages.Exists(Seen));
+        if (regions.Count == 0)
             return;
-        ImGui.SetCursorPos(ImGui.GetCursorPos() + new float2(S(8f), S(4f)));
+        if (regions.Count == 1)
+        {
+            PageTabs(regions[0].Heading, regions[0].Pages);
+            return;
+        }
+
         if (!ImGui.BeginTabBar("##boardregions"))
             return;
-        foreach (var (region, pages) in _regions)
+        foreach (var (region, pages) in regions)
             if (ImGui.BeginTabItem($"{region}##boardregion{region}", pages.Contains(_goTo) ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None))
             {
-                if (!pages.Contains(_page))
-                    (_page, _entrance) = (pages[0], null);
-                ImGui.SetCursorPosX(ImGui.GetCursorPosX() + S(8f));
-                if (ImGui.BeginTabBar($"##boardpages{region}"))
-                {
-                    foreach (var k in pages)
-                        if (ImGui.BeginTabItem($"{_pages[k].Name}##boardpage{k}", k == _goTo ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None))
-                        {
-                            if (_page != k)
-                                (_page, _entrance) = (k, null);
-                            if (k == _goTo)
-                                _goTo = -1;
-                            ImGui.EndTabItem();
-                        }
-
-                    ImGui.EndTabBar();
-                }
-
+                PageTabs(region, pages);
                 ImGui.EndTabItem();
             }
 
         ImGui.EndTabBar();
     }
 
-    /// The diagram, over all the window; over its foot, the log's card (on the left) and the train information's (on the right).
-    private void Panes(Simulation simulation, Func<Command, string?> send)
+    private void PageTabs(string region, List<int> pages)
+    {
+        if (!pages.Contains(_page))
+            (_page, _entrance) = (pages[0], null);
+        if (!ImGui.BeginTabBar($"##boardpages{region}"))
+            return;
+        foreach (var k in pages)
+            if (ImGui.BeginTabItem($"{_pages[k].Name}##boardpage{k}", k == _goTo ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None))
+            {
+                if (_page != k)
+                    (_page, _entrance) = (k, null);
+                if (k == _goTo)
+                    _goTo = -1;
+                ImGui.EndTabItem();
+            }
+
+        ImGui.EndTabBar();
+    }
+
+    /// The diagram, over all the window but its bottom.
+    private void Panes(Simulation? simulation, Func<Command, string?> send, string connection)
     {
         var (start, room) = (ImGui.GetCursorPos(), ImGui.GetContentRegionAvail());
+        room.Y -= BottomHeight;
         if (room.X < 1f || room.Y < 1f)
             return;
         ImGui.PushStyleColor(ImGuiCol.ChildBg, Rgba.Black.Float4);
         if (ImGui.BeginChild("##boarddiagram", room, ImGuiChildFlags.None, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
         {
-            if (_copy is { } copy && _page < _pages.Count)
+            if (simulation is not null && _copy is { } copy && _page < _pages.Count && !LoggedOut)
                 Diagram(_pages[_page], copy, simulation, send);
             else if (ImGui.GetContentRegionAvail() is { X: >= 1f, Y: >= 1f } empty)
             {
@@ -204,63 +278,8 @@ public sealed class DispatchBoard
 
         ImGui.EndChild();
         ImGui.PopStyleColor();
-        var margin = S(16f);
-        var most = new float2((room.X - margin * 3f) * 0.5f, room.Y - margin * 2f);
-        if (most.X < S(60f) || most.Y < S(60f))
-            return;
-        if (Settings.Current.BoardLog)
-        {
-            var size = new float2(Math.Min(S(340f), most.X), Math.Min(S(140f), most.Y));
-            Card("LOG", start + new float2(margin, room.Y - margin - size.Y), size, LogLines);
-        }
-
-        if (Settings.Current.BoardTrains)
-        {
-            var size = new float2(Math.Min(S(420f), most.X), Math.Min(S(44f) + S(17f) * Math.Max(simulation.Trains.Count, 1), Math.Min(S(240f), most.Y)));
-            Card("TRAIN INFORMATION", start + new float2(room.X - margin - size.X, room.Y - margin - size.Y), size, () => TrainInformation(simulation, send));
-        }
-    }
-
-    /// A small card over the diagram, as the performance and hardware windows are (OverlayCard): its heading, what's in it under that.
-    private static void Card(string name, float2 at, float2 size, Action draw)
-    {
-        ImGui.SetCursorPos(at);
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, Surface.WithAlpha(0.9f).Float4);
-        ImGui.PushStyleColor(ImGuiCol.Border, Stroke.Float4);
-        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, S(6f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(10f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(3f)));
-        ImGui.PushFont(MonoBold, S(12f));
-        if (ImGui.BeginChild($"##boardcard{name}", size, ImGuiChildFlags.Borders, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
-        {
-            ImGui.TextColored(Accent.Float4, name);
-            ImGui.PushStyleColor(ImGuiCol.ChildBg, default(float4));
-            if (ImGui.BeginChild("##in", ImGui.GetContentRegionAvail()))
-                draw();
-            ImGui.EndChild();
-            ImGui.PopStyleColor();
-        }
-
-        ImGui.EndChild();
-        ImGui.PopFont();
-        ImGui.PopStyleVar(3);
-        ImGui.PopStyleColor(2);
-    }
-
-    /// What's been logged, the newest last.
-    private void LogLines()
-    {
-        ImGui.PushTextWrapPos(0f);
-        foreach (var (time, text, refused) in _log)
-        {
-            ImGui.TextColored(TextDim.Float4, time);
-            ImGui.SameLine();
-            ImGui.TextColored((refused ? Rgba.Hex(0xff5a4a) : Text).Float4, text);
-        }
-
-        ImGui.PopTextWrapPos();
-        if (ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - S(4f))
-            ImGui.SetScrollHereY(1f);
+        ImGui.SetCursorPos(start + new float2(0f, room.Y));
+        Bottom(room, connection, simulation is not null);
     }
 
     /// The page a label leads to (<< PLYMOUTH SUB: that subdivision's), -1 none.
@@ -269,7 +288,7 @@ public sealed class DispatchBoard
         if (item.Kind != BoardItemKind.Label || !(item.Text.StartsWith("<<", StringComparison.Ordinal) || item.Text.EndsWith(">>", StringComparison.Ordinal)))
             return -1;
         var tag = item.Text.Trim('<', '>', ' ');
-        return Enumerable.Range(0, _pages.Count).FirstOrDefault(k => k != _page && (string.Equals(BoardLayout.TagOf(_subdivisionOf[k]), tag, StringComparison.OrdinalIgnoreCase) ||
+        return Enumerable.Range(0, _pages.Count).FirstOrDefault(k => k != _page && Seen(k) && (string.Equals(BoardLayout.TagOf(_subdivisionOf[k]), tag, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(_pages[k].Name, tag, StringComparison.OrdinalIgnoreCase)), -1);
     }
 
@@ -308,6 +327,12 @@ public sealed class DispatchBoard
             if (page.Items.Count > 0)
                 view.Pan = new float2(page.Items.Min(i => Math.Min(i.X0, i.Kind == BoardItemKind.Track ? i.X1 : i.X0)) - 1f,
                     page.Items.Min(i => Math.Min(i.Y0, i.Kind == BoardItemKind.Track ? i.Y1 : i.Y0)) - 2f);
+        }
+
+        if (_centre is var (to, at) && to == _page)
+        {
+            view.Pan = at - area / (BoardCanvas.Unit(view) * 2f);
+            _centre = null;
         }
 
         _hovered = hovered ? BoardCanvas.Under(page, view, origin, ImGui.GetIO().MousePos, S(10f)) : -1;
@@ -644,6 +669,12 @@ public sealed class DispatchBoard
         var item = _hovered >= 0 ? page.Items[_hovered] : null;
         if (item is not null && item.Kind != BoardItemKind.Label)
             ImGui.SetTooltip(HoverText(copy, simulation, item));
+        if (Travel is not null && item is not null && Bindings.Pressed("Board.FastTravel") && PlaceOf(page, item, copy) is { } place)
+        {
+            Travel(place);
+            Shown = false;
+        }
+
         if (ImGui.IsKeyPressed(ImGuiKey.Escape))
             (_entrance, _draft) = (null, null);
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -769,13 +800,13 @@ public sealed class DispatchBoard
         }
 
         // (The trains on it.)
-        var here = simulation.Trains.Where(t => t.LeadUnit >= 0 && t.Cars[t.LeadUnit].Def.Ptc && t.Path.Legs.Any(l => copy.Segments.TryGetValue(l.Segment.Id, out var s) && copy.CircuitOf(s).Key == CircuitOf(item))).ToList();
+        var here = simulation.Trains.Where(t => t.Path.Legs.Any(l => copy.Segments.TryGetValue(l.Segment.Id, out var s) && copy.CircuitOf(s).Key == CircuitOf(item))).ToList();
         if (here.Count > 0)
             ImGui.Separator();
         foreach (var train in here)
             if (ImGui.BeginMenu($"{NameOf(train)}##boardtrain{train.Id}"))
             {
-                TrainMenu(train, simulation.Signals, send);
+                TrainMenu(train, simulation, send);
                 ImGui.EndMenu();
             }
 
@@ -796,9 +827,25 @@ public sealed class DispatchBoard
             Send(send, new BlockCommand(-1, item.Junction, !switchBlocked, near), $"Switch {item.Junction}");
     }
 
-    /// A train's menu: what its crew can be let do with its PTC, what can't greyed.
-    private void TrainMenu(Train train, Interlocking signals, Func<Command, string?> send)
+    /// A train's menu: its sheet, what it's ordered to do, the board turned to it, and what its crew can be let do with its PTC; what
+    /// can't be done greyed.
+    private void TrainMenu(Train train, Simulation simulation, Func<Command, string?> send)
     {
+        var signals = simulation.Signals;
+        void Order(TrainOrder order) => Send(send, new TrainOrderCommand(train.Id, order), NameOf(train));
+        if (ImGui.MenuItem("EDIT"))
+            _sheet = new SheetDraft(train, signals.SheetOf(train.Id), osTimes: false);
+        if (ImGui.MenuItem("OS TIMES"))
+            _sheet = new SheetDraft(train, signals.SheetOf(train.Id), osTimes: true);
+        if (ImGui.MenuItem("RELINQUISH TRAIN", "", false, train.Driver != Train.NoDriver))
+            Order(TrainOrder.Relinquish);
+        if (ImGui.MenuItem("STOP TRAIN"))
+            Order(TrainOrder.Stop);
+        var held = signals.SheetOf(train.Id).Held;
+        if (ImGui.MenuItem("HOLD TRAIN", "", held))
+            Order(held ? TrainOrder.Release : TrainOrder.Hold);
+        if (ImGui.MenuItem("SWITCH TO LAYOUT"))
+            SwitchTo(train);
         if (ImGui.MenuItem("PTC CUT OUT-AUTHORIZE", "", false, signals.MayPermit(train, PtcPermit.CutOut)))
             Send(send, new PtcPermitCommand(train.Id, PtcPermit.CutOut), NameOf(train));
         if (ImGui.MenuItem("RESTRICTED SPEED-AUTHORIZE", "", false, signals.MayPermit(train, PtcPermit.Restricted)))
@@ -831,9 +878,10 @@ public sealed class DispatchBoard
     /// The window an order's made out in: a slow order's speed, or a work zone's foreman; the track it's over picked on the diagram.
     private void OrderWindow(TimeDraft draft, OrderKind kind, TrackNetwork copy, Func<Command, string?> send)
     {
-        ImGui.SetNextWindowPos(ImGui.GetIO().DisplaySize * 0.5f, ImGuiCond.Appearing, new float2(0.5f, 0.5f));
+        Kept();
+        ImGui.SetNextWindowPos(outside == 0 ? ImGui.GetIO().DisplaySize * 0.5f : _at + _size * 0.5f, ImGuiCond.Appearing, new float2(0.5f, 0.5f));
         var open = true;
-        if (ImGui.Begin($"{(kind == OrderKind.Slow ? "Slow order" : "Work zone")}###trackorder", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
+        if (ImGui.Begin($"{(kind == OrderKind.Slow ? "Slow order" : "Work zone")}###trackorder{_id}", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
         {
             var width = S(240f);
             ImGui.SetNextItemWidth(width);
@@ -930,9 +978,10 @@ public sealed class DispatchBoard
             return;
         }
 
-        ImGui.SetNextWindowPos(ImGui.GetIO().DisplaySize * 0.5f, ImGuiCond.Appearing, new float2(0.5f, 0.5f));
+        Kept();
+        ImGui.SetNextWindowPos(outside == 0 ? ImGui.GetIO().DisplaySize * 0.5f : _at + _size * 0.5f, ImGuiCond.Appearing, new float2(0.5f, 0.5f));
         var open = true;
-        if (ImGui.Begin("Track and time###tracktime", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
+        if (ImGui.Begin($"Track and time###tracktime{_id}", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
         {
             var width = S(240f);
             var train = simulation.Trains.FirstOrDefault(t => t.Id == draft.Train);
@@ -985,6 +1034,63 @@ public sealed class DispatchBoard
 
     private static Tile? JunctionTile(TrackNetwork copy, int junction) => copy.Junctions.TryGetValue(junction, out var j) ? j.Tile : null;
 
+    /// Why the host wouldn't carry a command out, told after it was sent (joined).
+    public void Refused(string why) => Log(why, true);
+
+    /// Where Fast Travel goes for an item: by its signal, its switch's points (the nearest to it, of more than one), or halfway along its
+    /// track, a little way back and above, looking along. None, a label's or what's gone.
+    private ExtraBoardPlace? PlaceOf(BoardPage page, BoardItem item, TrackNetwork copy)
+    {
+        if (item.Kind == BoardItemKind.Signal)
+            return copy.Signals.TryGetValue(item.Signal, out var signal) && copy.Nodes.TryGetValue(signal.Joint, out var joint) && copy.MastOf(signal) is { } mast
+                ? Looking((joint.X, joint.Y, joint.Z), mast.Way) : null;
+        if (item.Kind != BoardItemKind.Track)
+            return null;
+
+        var along = item.Segments.Select(id => copy.Segments.GetValueOrDefault(id)).OfType<TrackSegment>().ToList();
+        // (What's marked as the switch goes to the switch: its ways, and the bit up to its points.)
+        var junctionId = item.Junction >= 0 ? item.Junction : BoardCanvas.JoinsBy(page, item, CircuitOf).Select(j => j.Junction).FirstOrDefault(-1);
+        if (copy.Junctions.TryGetValue(junctionId, out var junction) && copy.FacingOf(junction) is { Count: > 0 } facing)
+        {
+            var by = along.Count > 0 ? BoardPages.MiddleOf(along[0]) : (facing[0].Points.X, facing[0].Points.Z);
+            var (points, way) = facing.MinBy(f => (f.Points.X - by.X) * (f.Points.X - by.X) + (f.Points.Z - by.Z) * (f.Points.Z - by.Z));
+            return Looking((points.X, points.Y, points.Z), way);
+        }
+
+        var left = along.Sum(s => s.Part.Length) * 0.5;
+        for (var k = 0; k < along.Count; k++)
+        {
+            var s = along[k];
+            if (left > s.Part.Length && k < along.Count - 1)
+            {
+                left -= s.Part.Length;
+                continue;
+            }
+
+            // (From whichever of its ends the track so far, or the track on, has it taken from.)
+            var backwards = k > 0 ? Ends(along[k - 1], s.To) : along.Count > 1 && Ends(along[1], s.From);
+            var share = s.Part.Length > 0.0 ? Math.Clamp(left / s.Part.Length, 0.0, 1.0) : 0.5;
+            if (backwards)
+                share = 1.0 - share;
+            var at = s.Part.At(share);
+            var (from, to) = (s.Part.At(Math.Max(share - 0.01, 0.0)), s.Part.At(Math.Min(share + 0.01, 1.0)));
+            var (dx, dz) = (to.X - from.X, to.Z - from.Z);
+            var length = Math.Sqrt(dx * dx + dz * dz);
+            return Looking((at.X, s.From.Y + (s.To.Y - s.From.Y) * share, at.Z), length > 1e-6 ? (dx / length, dz / length) : (0.0, -1.0));
+        }
+
+        return null;
+
+        static bool Ends(TrackSegment segment, TrackNode node) => segment.From == node || segment.To == node;
+
+        // (A place in the route's metres, seen from behind it as the way given goes.)
+        static ExtraBoardPlace Looking((double X, double Y, double Z) at, (double X, double Z) way)
+        {
+            const double Back = 25.0, Above = 7.0;
+            return new ExtraBoardPlace("", at.X - way.X * Back, at.Y + Above, -(at.Z - way.Z * Back), (float)(Math.Atan2(way.X, -way.Z) * 180.0 / Math.PI), -10f);
+        }
+    }
+
     /// A command sent; a refusal logged (what's done is logged as it's seen happen: Happened).
     private void Send(Func<Command, string?> send, Command command, string what)
     {
@@ -1033,7 +1139,7 @@ public sealed class DispatchBoard
         return text;
     }
 
-    // --- The log and the train information. ---
+    // --- The log. ---
 
     private void Happened(SignalEvent e)
     {
@@ -1071,51 +1177,18 @@ public sealed class DispatchBoard
         if (_log.Count > MostLog)
             _log.RemoveAt(0);
     }
+}
 
-    /// Each train: its name (right-clicked, its menu), how its PTC's getting on, its clearance number where its cab has PTC, where it is (the nearest control point label to its front on the page shown), and who's driving it.
-    private void TrainInformation(Simulation simulation, Func<Command, string?> send)
+/// What a board needs of its route: its track (all of it, read), and its pages, by railroad and division.
+public sealed record BoardRoute(TrackNetwork Copy, List<BoardPage> Pages, List<(string Heading, List<int> Pages)> Regions, List<string> SubdivisionOf, HashSet<string> NotPtc)
+{
+    public static BoardRoute Of(TrackNetwork copy)
     {
-        ImGui.PushTextWrapPos(0f);
-        var page = _page < _pages.Count ? _pages[_page] : null;
-        var opened = false;
-        foreach (var train in simulation.Trains)
-        {
-            var where = "";
-            if (page is not null && train.Path.Legs.Count > 0 && _copy is { } copy && copy.Segments.TryGetValue(train.Path.Legs[^1].Segment.Id, out var front)
-                && page.Items.Find(i => i.Kind == BoardItemKind.Track && CircuitOf(i) == copy.CircuitOf(front).Key) is { } on)
-                where = page.Items.Where(i => i.Kind == BoardItemKind.Label && i.Style == BoardLabelStyle.ControlPoint).MinBy(l => Math.Abs(l.X0 - on.X0))?.Text ?? "";
-            var fitted = train.LeadUnit >= 0 && train.Cars[train.LeadUnit].Def.Ptc;
-            ImGui.TextColored(Text.Float4, NameOf(train));
-            if (fitted && ImGui.IsItemClicked(ImGuiMouseButton.Right))
-                (_trainMenu, opened) = (train.Id, true);
-            ImGui.SameLine();
-            if (fitted && train.Driver != Train.NoDriver && simulation.Signals.Ptc.TryGetValue(train.Id, out var ptc))
-            {
-                ImGui.TextColored((ptc.Penalty ? Rgba.Hex(0xff5a4a) : Text).Float4, ptc.State switch
-                {
-                    PtcState.SelfTest => "SELF TEST",
-                    PtcState.CutOut => "CUT OUT",
-                    PtcState.Initializing => "INITIALIZING",
-                    PtcState.Disengaged => "DISENGAGED",
-                    PtcState.Restricted => "RESTRICTED",
-                    _ => "ACTIVE",
-                });
-                ImGui.SameLine();
-            }
-
-            ImGui.TextColored(TextDim.Float4, $"{(fitted ? $"clearance {simulation.Signals.ClearanceOf(train.Id)}  " : "")}{(where.Length > 0 ? $"near {where}" : "")}{(train.Driver != Train.NoDriver ? "  driven" : "")}");
-        }
-
-        ImGui.PopTextWrapPos();
-        if (opened)
-            ImGui.OpenPopup("##boardtrainmenu");
-        if (!ImGui.BeginPopup("##boardtrainmenu"))
-            return;
-        if (simulation.Trains.FirstOrDefault(t => t.Id == _trainMenu) is { } chosen)
-            TrainMenu(chosen, simulation.Signals, send);
-        ImGui.EndPopup();
+        var subdivisions = Subdivisions.Load(copy.RouteFolder);
+        var pages = BoardPages.Load(copy.RouteFolder)
+            .Select(p => p with { Items = [.. p.Items.Select(i => BoardPages.Refound(i, copy)).OfType<BoardItem>()] }).ToList();
+        var subdivisionOf = pages.Select(p => BoardPages.SubdivisionOf(p, copy)).ToList();
+        return new BoardRoute(copy, pages, BoardPages.ByDivision(subdivisionOf, subdivisions), subdivisionOf,
+            subdivisions.Values.Where(s => !s.Ptc).Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
     }
-
-    /// The train a right-click opened a menu on.
-    private int _trainMenu = -1;
 }

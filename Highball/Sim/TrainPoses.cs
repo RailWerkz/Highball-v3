@@ -131,9 +131,21 @@ public static class TrainPoses
                 LightsOf(train, i, car.Systems?.LampBrightness ?? 1.0),
                 EngineOf(car),
                 VehiclePose.NumberOf(car.RoadNumber),
-                Snow: car.SnowAhead > 0.0 ? new float2((float)car.SnowAhead, (float)((i < train.Velocity.Length ? train.Velocity[i] : 0.0) * facing)) : default));
+                Snow: car.SnowAhead > 0.0 ? new float2((float)car.SnowAhead, (float)((i < train.Velocity.Length ? train.Velocity[i] : 0.0) * facing)) : default,
+                FrontDevice: car.FrontDevice, RearDevice: car.RearDevice, Length: (float)def.Length, Loads: CarLoads.Of(car)));
             // (Its pivots as the train has them: towards its front, and towards its rear.)
             ends.Add(facing > 0 ? (frontPivot, rearPivot) : (rearPivot, frontPivot));
+        }
+
+        // (Each pair whose air hoses are joined.)
+        for (var k = 0; k + 1 < train.Cars.Count; k++)
+        {
+            if (!train.Hose[k])
+                continue;
+            var (carA, carB) = (into[first + k], into[first + k + 1]);
+            var (rearA, rearB) = (train.Cars[k].Facing > 0, train.Cars[k + 1].Facing < 0);
+            into[first + k] = rearA ? carA with { RearHose = (carB.Key, rearB) } : carA with { FrontHose = (carB.Key, rearB) };
+            into[first + k + 1] = rearB ? carB with { RearHose = (carA.Key, rearA) } : carB with { FrontHose = (carA.Key, rearA) };
         }
 
         // (Each coupled pair (and an uncoupled one only while it's bunched: drawn apart, each points straight out from its car): the one at the rear of the car ahead and the one at the front of the car behind, each turned from its pivot

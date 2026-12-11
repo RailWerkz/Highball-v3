@@ -75,7 +75,7 @@ public sealed class DriveHud
         ImGui.PushStyleColor(ImGuiCol.TableBorderLight, Stroke.Float4);
         var inputs = _slide.Home && Shown ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs;
         PopOut.KeepNextIn();
-        if (ImGui.Begin("##drive", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.AlwaysAutoResize | inputs)
+        if (ImGui.Begin("##drive", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.AlwaysAutoResize | inputs)
             && ImGui.BeginTable("##columns", 7, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.NoHostExtendX))
         {
             var (narrow, wide) = (S(166f), S(196f));

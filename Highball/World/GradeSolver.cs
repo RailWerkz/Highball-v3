@@ -10,7 +10,11 @@ public sealed record GradeWindow(Tile Centre, int NetworkVersion, GradeWindow.Se
     GradeWindow.Diamond[] Diamonds, GradeRules Rules)
 {
     public sealed record Segment(int Id, TrackPart Part, bool Inner, bool Leg, int From, int To, (double X, double Z)[] Points, double[] Ground,
-        double[] Now, bool Solved);
+        double[] Now, bool Solved, double[]? Fine = null);
+
+    /// How many samples of the ground a segment's Fine has to a station (Fine: the ground along it closer together than its stations, so
+    /// a gap between two of them isn't missed; none for a road).
+    public const int FineEach = 4;
 
     public readonly record struct Node(double Y, bool Placed, bool Held);
 
@@ -53,6 +57,10 @@ public static class GradeSolver
 
     /// The share of the ground's pull it keeps over a gap.
     private const double GapShare = 0.05;
+
+    /// How far along the track, each way, the ground's looked at for a gap's two sides (metres): where it stands GapDrop or more over a
+    /// station both ways, the station's in a gap.
+    private const double GapReach = 200.0;
 
     /// How far to the side track runs beside a station for the two to be kept level (metres: a yard's or double track's spacing, and a
     /// little), and how near level they have to be now (metres: further apart, it's a flyover or a line climbing past, kept apart);
@@ -100,7 +108,9 @@ public static class GradeSolver
 
         var system = new Sparse(count, rules.Bend);
 
-        // Along each segment: the ground, the margin held, and its bending.
+        // Along each segment: the ground (hardly at all in a gap, so the first solve isn't drawn down into it), the margin held, and its
+        // bending.
+        var gaps = Gaps(window);
         for (var s = 0; s < segments.Length; s++)
         {
             var (seg, ix) = (segments[s], index[s]);
@@ -111,7 +121,7 @@ public static class GradeSolver
                 var share = step * (k == 0 || k == n ? 0.5 : 1.0);
                 // (Ground not in yet (NaN) doesn't pull: what's round it holds it.)
                 if (!double.IsNaN(seg.Ground[k]))
-                    system.Fit(ix[k], seg.Ground[k], GroundWeight * share);
+                    system.Fit(ix[k], seg.Ground[k], GroundWeight * share * (gaps[s][k] ? GapShare : 1.0));
                 if (!seg.Inner && seg.Solved)
                     system.Fit(ix[k], seg.Now[k], MarginWeight * share);
             }
@@ -138,6 +148,16 @@ public static class GradeSolver
             list.Add((neighbour, step, way));
         }
 
+        // (A node laid in a gap was put at the gap's bottom: it hardly pulls either.)
+        var inGap = new HashSet<int>();
+        for (var s = 0; s < segments.Length; s++)
+        {
+            if (gaps[s][0])
+                inGap.Add(segments[s].From);
+            if (gaps[s][^1])
+                inGap.Add(segments[s].To);
+        }
+
         foreach (var (id, list) in ends)
         {
             var u = nodeIndex[id];
@@ -146,7 +166,7 @@ public static class GradeSolver
                 if (node.Held)
                     system.Fit(u, node.Y, HeldWeight);
                 else if (node.Placed)
-                    system.Fit(u, node.Y, PlacedWeight);
+                    system.Fit(u, node.Y, PlacedWeight * (inGap.Contains(id) ? GapShare : 1.0));
             }
 
             for (var a = 0; a < list.Count; a++)
@@ -223,7 +243,7 @@ public static class GradeSolver
             // (Against the higher of this first solve and the heights it was last solved at, so once it's carried over a gap it stays
             // so: windows round it can't take it down into the gap and back up again, over and over.)
             for (var k = 0; k <= n; k++)
-                if (seg.Ground[k] < Math.Max(heights[ix[k]], seg.Solved ? seg.Now[k] : double.MinValue) - rules.GapDrop)
+                if (!gaps[s][k] && seg.Ground[k] < Math.Max(heights[ix[k]], seg.Solved ? seg.Now[k] : double.MinValue) - rules.GapDrop)
                 {
                     system.Fit(ix[k], seg.Ground[k], -GroundWeight * step * (k == 0 || k == n ? 0.5 : 1.0) * (1.0 - GapShare));
                     gap = true;
@@ -259,6 +279,85 @@ public static class GradeSolver
             if (segments[s].Inner)
                 result[segments[s].Id] = [.. index[s].Select(u => heights[u])];
         return result;
+    }
+
+    /// Which of a window's stations are in a gap, as the ground itself has it (before any track's put over it): the ground within
+    /// GapReach along the track standing over them by the rules' GapDrop on both sides. On a hillside or a long grade one side's no
+    /// higher, so it's none.
+    private static bool[][] Gaps(GradeWindow window)
+    {
+        var segments = window.Segments;
+        var gaps = segments.Select(s => new bool[s.Points.Length]).ToArray();
+        if (double.IsInfinity(window.Rules.GapDrop))
+            return gaps;
+
+        // (Each segment's ends, the way on from them: the straightest other segment at the node.)
+        var at = new Dictionary<int, List<(int Segment, bool Start, (double X, double Z) Way)>>();
+        for (var s = 0; s < segments.Length; s++)
+        {
+            var points = segments[s].Points;
+            foreach (var (node, start, way) in (ReadOnlySpan<(int, bool, (double X, double Z))>)
+                     [(segments[s].From, true, Way(points[0], points[1])), (segments[s].To, false, Way(points[^1], points[^2]))])
+            {
+                if (!at.TryGetValue(node, out var list))
+                    at[node] = list = [];
+                list.Add((s, start, way));
+            }
+        }
+
+        (int Segment, bool Start)? On(int s, bool start)
+        {
+            var list = at[start ? segments[s].From : segments[s].To];
+            var own = list.Find(e => e.Segment == s && e.Start == start).Way;
+            (int, bool)? best = null;
+            var straightest = -0.7;
+            foreach (var e in list)
+                if (e.Segment != s && e.Way.X * own.X + e.Way.Z * own.Z is var dot && dot < straightest)
+                    (best, straightest) = ((e.Segment, e.Start), dot);
+            return best;
+        }
+
+        // (The highest ground along the track within GapReach of a place, one way.)
+        double Rim(int s, int j, bool forward)
+        {
+            var (highest, gone) = (double.NegativeInfinity, 0.0);
+            for (var hops = 0; hops < 64; hops++)
+            {
+                var fine = segments[s].Fine;
+                if (fine is null)
+                    return highest;
+                var step = segments[s].Part.Length / (fine.Length - 1);
+                while (true)
+                {
+                    if (fine[j] > highest)
+                        highest = fine[j];
+                    var next = j + (forward ? 1 : -1);
+                    if (next < 0 || next >= fine.Length)
+                        break;
+                    gone += step;
+                    if (gone > GapReach)
+                        return highest;
+                    j = next;
+                }
+
+                if (On(s, !forward) is not { } on)
+                    return highest;
+                (s, forward) = (on.Segment, on.Start);
+                j = forward ? 0 : (segments[s].Fine?.Length ?? 1) - 1;
+            }
+
+            return highest;
+        }
+
+        for (var s = 0; s < segments.Length; s++)
+            if (segments[s].Fine is { } ground)
+                for (var k = 0; k < gaps[s].Length; k++)
+                {
+                    var j = k * GradeWindow.FineEach;
+                    gaps[s][k] = Math.Min(Rim(s, j, true), Rim(s, j, false)) - ground[j] > window.Rules.GapDrop;
+                }
+
+        return gaps;
     }
 
     /// A height a share of the way along stations.

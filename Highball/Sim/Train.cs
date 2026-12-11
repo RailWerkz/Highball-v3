@@ -82,6 +82,35 @@ public sealed class TrainCar(VehicleDef def)
 
     public bool KnuckleBroken(bool rear) => rear == (Facing > 0) ? RearKnuckleBroken : FrontKnuckleBroken;
 
+    /// What's hung on the coupler at its own front or rear (EndDevice); the one at its end towards its train's front or rear, as it faces.
+    public EndDevice FrontDevice { get; set; }
+    public EndDevice RearDevice { get; set; }
+
+    public EndDevice DeviceAt(bool rear) => rear == (Facing > 0) ? RearDevice : FrontDevice;
+
+    public void SetDevice(bool rear, EndDevice device)
+    {
+        if (rear == (Facing > 0))
+            RearDevice = device;
+        else
+            FrontDevice = device;
+    }
+
+    /// Which of the things it may carry it's carrying (0 to 15: CarLoads), the host's pick as it's put on the track.
+    public int Mix { get; set; }
+
+    /// Both its ends' devices in a byte (its front's in the low two bits, its rear's two up four), as they're told and saved, with its
+    /// Mix in the bits between.
+    public byte Devices
+    {
+        get => (byte)((int)FrontDevice | (int)RearDevice << 4 | (Mix & 3) << 2 | (Mix >> 2 & 3) << 6);
+        set
+        {
+            static EndDevice Of(int bits) => Enum.IsDefined((EndDevice)bits) ? (EndDevice)bits : EndDevice.None;
+            (FrontDevice, RearDevice, Mix) = (Of(value & 3), Of(value >> 4 & 3), value >> 2 & 3 | (value >> 6 & 3) << 2);
+        }
+    }
+
     public void SetKnuckleBroken(bool rear, bool broken)
     {
         if (rear == (Facing > 0))
@@ -268,8 +297,12 @@ public sealed class TrainControls
         (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Bail, c.Sand, c.Front, c.Rear, c.Ditch, c.Horn, c.Bell, c.LeadSand);
 }
 
-/// A train's symbol, and its cars' road numbers and destinations (Train.Tags).
-public sealed record TrainTags(string Symbol, string[] Numbers, string[] Destinations, string[] Horns, string[] Bells);
+/// What's hung on a train's last coupler to mark its end: an end-of-train device (it tells the engine the brake pipe's pressure there,
+/// and vents it in an emergency: AirBrake), or a red flag.
+public enum EndDevice : byte { None, Eot, Flag }
+
+/// A train's symbol, and its cars' road numbers, destinations, horns, bells and end devices (Train.Tags).
+public sealed record TrainTags(string Symbol, string[] Numbers, string[] Destinations, string[] Horns, string[] Bells, byte[] Devices);
 
 /// A train as a host's snapshot has it (Net.Protocol), for a joined player's copy to take in (Train.Take): the track it covers, how far
 /// its front's gone, its controls, the engine it's driven from, each car's speed, each coupling's stretch, and, in some snapshots, its
@@ -336,13 +369,14 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 
     /// Its symbol, and each car's road number and destination, as a host tells its players (Net.Protocol), and taken back in.
     public TrainTags Tags => new(Symbol, [.. Cars.Select(c => c.RoadNumber)], [.. Cars.Select(c => c.Destination)], [.. Cars.Select(c => c.Horn)],
-        [.. Cars.Select(c => c.Bell)]);
+        [.. Cars.Select(c => c.Bell)], [.. Cars.Select(c => c.Devices)]);
 
     public void Take(TrainTags tags)
     {
         Symbol = tags.Symbol;
         for (var i = 0; i < Math.Min(Cars.Count, tags.Numbers.Length); i++)
-            (Cars[i].RoadNumber, Cars[i].Destination, Cars[i].Horn, Cars[i].Bell) = (tags.Numbers[i], tags.Destinations[i], tags.Horns[i], tags.Bells[i]);
+            (Cars[i].RoadNumber, Cars[i].Destination, Cars[i].Horn, Cars[i].Bell, Cars[i].Devices) =
+                (tags.Numbers[i], tags.Destinations[i], tags.Horns[i], tags.Bells[i], tags.Devices[i]);
     }
 
     /// Its front car's speed (metres a second along the rails, + towards its front); how far its front went in its last step (a joined
@@ -510,6 +544,13 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 var car = from.Cars[c];
                 if (piece.Turned)
                     car.Reversed = !car.Reversed;
+                // (Coupled: what hung on either coupler comes off.)
+                if (p > 0 && j == 0)
+                {
+                    cars[^1].SetDevice(rear: true, EndDevice.None);
+                    car.SetDevice(rear: false, EndDevice.None);
+                }
+
                 if (kept && from == keeps && c == keeps.LeadUnit)
                     lead = cars.Count;
                 cars.Add(car);
@@ -544,6 +585,21 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         }
 
         return train;
+    }
+
+    /// Whether an EOT's at its rear.
+    public bool HasEot => Cars.Count > 0 && Cars[^1].DeviceAt(rear: true) == EndDevice.Eot;
+
+    /// What's hung on its couplers taken off but at its two ends.
+    public void ClearDevices()
+    {
+        for (var i = 0; i < Cars.Count; i++)
+        {
+            if (i > 0)
+                Cars[i].SetDevice(rear: false, EndDevice.None);
+            if (i < Cars.Count - 1)
+                Cars[i].SetDevice(rear: true, EndDevice.None);
+        }
     }
 
     /// Its front car's front angle cock and its rear car's rear one closed (nothing coupled to them).

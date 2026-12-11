@@ -120,11 +120,15 @@ public static unsafe class Gpu
     /// Each step of starting it as it begins, told (its name, as a player would read it), if anything's listening.
     public static Action<string>? Starting;
 
-    public static void Init(IEnumerable<string> instanceExtensions, Func<nint, ulong> createSurface, nint window, int2 size, bool vsync, bool validation)
+    public static void Init(IEnumerable<string> instanceExtensions, Func<nint, ulong> createSurface, nint window, int2 size, bool vsync, bool validation, bool upscalers = true)
     {
         (_vsync, _createSurface, _window) = (vsync, createSurface, window);
-        Starting?.Invoke("Loading NVIDIA Streamline");
-        Streamline.Start();
+        if (upscalers)
+        {
+            Starting?.Invoke("Loading NVIDIA Streamline");
+            Streamline.Start();
+        }
+
         Starting?.Invoke("Starting Vulkan");
         CreateInstance(instanceExtensions, validation);
         _surface = new VkSurfaceKHR((nint)createSurface(Instance.VkHandle));

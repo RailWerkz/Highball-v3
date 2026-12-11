@@ -369,8 +369,8 @@ public sealed unsafe class SunShadows : IDisposable
     public bool Enabled { get; set; } = true;
 
     /// The layout of the shadows' set: their uniforms, the depth array, the horizon map's two images, the clouds' shadow, the ambient
-    /// occlusion, the map looking down, the lamps' shadows, the light in the air, the swept map, the snow's normal and height maps, and the
-    /// snow field.
+    /// occlusion, the map looking down, the lamps' shadows, the light in the air, the swept map, the snow's normal and height maps, the
+    /// snow field, and the depth array's depths themselves.
     public static VkDescriptorSetLayout SetLayout
     {
         get
@@ -380,14 +380,14 @@ public sealed unsafe class SunShadows : IDisposable
 
             // (Read by what's drawn, the particles' vertices, and the light in the air's compute passes.)
             const VkShaderStageFlags stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit | VkShaderStageFlags.ComputeBit;
-            var bindings = stackalloc VkDescriptorSetLayoutBinding[13];
+            var bindings = stackalloc VkDescriptorSetLayoutBinding[14];
             bindings[0] = new VkDescriptorSetLayoutBinding { Binding = 0, DescriptorType = VkDescriptorType.UniformBuffer, DescriptorCount = 1, StageFlags = stages };
             for (var i = 1; i < 9; i++)
                 bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = stages };
             bindings[9] = new VkDescriptorSetLayoutBinding { Binding = 9, DescriptorType = VkDescriptorType.StorageBuffer, DescriptorCount = 1, StageFlags = stages };
-            for (var i = 10; i < 13; i++)
+            for (var i = 10; i < 14; i++)
                 bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = stages };
-            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 13, Bindings = bindings };
+            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 14, Bindings = bindings };
             _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
             return _setLayout;
         }
@@ -453,7 +453,7 @@ public sealed unsafe class SunShadows : IDisposable
 
         var sizes = stackalloc VkDescriptorPoolSize[3];
         sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 1 };
-        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 11 };
+        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 12 };
         sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 1 };
         var pool = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 3, PoolSizes = sizes };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
@@ -466,6 +466,7 @@ public sealed unsafe class SunShadows : IDisposable
 
         var buffer = new VkDescriptorBufferInfo { Buffer = _uniforms.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(sizeof(Uniforms)) };
         var image = new VkDescriptorImageInfo { Sampler = _map.Sampler, ImageView = _map.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+        var depths = image with { Sampler = _map.DepthSampler };
         var image0 = new VkDescriptorImageInfo { Sampler = horizon0.Sampler, ImageView = horizon0.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
         var image1 = new VkDescriptorImageInfo { Sampler = horizon1.Sampler, ImageView = horizon1.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
         var clouds = _cloudShadow is { } cloudShadow
@@ -499,6 +500,7 @@ public sealed unsafe class SunShadows : IDisposable
             new() { DstSet = _set, DstBinding = 10, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &snowNormal },
             new() { DstSet = _set, DstBinding = 11, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &snowHeight },
             new() { DstSet = _set, DstBinding = 12, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &snowField },
+            new() { DstSet = _set, DstBinding = 13, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &depths },
         ];
         Gpu.Device.UpdateDescriptorSets(writes, []);
     }

@@ -4,7 +4,7 @@ using RailWerkz.Core.Logging;
 
 namespace Highball.Net;
 
-/// Where a player's commands go, and how the trains they see are kept: playing alone (LocalLink) or hosting (HostLink), they're applied
+/// Where a player's commands go, and how the trains they see are kept: playing alone or hosting (HostLink), they're applied
 /// to the simulation that's run here, at once; joined (ClientLink), they're sent to the host, and the host's snapshots kept. The game
 /// screen hands every command to one of these, the same way whichever it is.
 public abstract class GameLink : IDisposable
@@ -29,20 +29,15 @@ public abstract class GameLink : IDisposable
     }
 }
 
-/// Playing alone: commands carried out at once.
-public sealed class LocalLink(Simulation simulation) : GameLink
-{
-    public override int Player => 0;
-
-    public override string? Send(Command command) => simulation.Apply(command, Player);
-}
-
 /// Hosting: the host's own commands carried out at once, as a lone player's are; players joining (on Protocol.DefaultPort or another)
 /// welcomed once they say they speak this protocol, told the route (its name and fingerprint, once it's worked out) and the trains on
 /// it; their commands carried out as theirs (Simulation.Apply), and their trains taken off when they leave; trains put on and taken off
 /// told to them all, and what's written on them (Protocol.WriteTags) when it changes; a snapshot sent to each every
 /// Simulation.SnapshotEvery, of the trains due to them (Due); their pings sent straight back as they arrive (Session); and where each is looking kept
 /// (LookedAt), for the track to be read in round them and for which trains are near them.
+///
+/// Playing alone's the same, but only this PC is listened to (alone: on Protocol.AlonePort, the network never seeing it), for TMDS.exe:
+/// whoever joins is this player too, their commands carried out as this player's. With that port taken, nothing can join.
 public sealed class HostLink : GameLink
 {
     private readonly Simulation _simulation;
@@ -65,17 +60,32 @@ public sealed class HostLink : GameLink
 
     /// The trains' PTC as it was last told to them (Interlocking.PtcVersion).
     private int _ptcTold;
+
+    /// What's blocked, as it was last told to them (Interlocking.BlocksVersion).
+    private int _blocksTold;
+
+    /// Who's dispatching, as it was last told to them (Dispatchers.Version).
+    private int _dispatchersTold;
     private string? _status;
 
     /// The game told to the local network, while it's hosted.
     private readonly LanAnnouncer? _lan;
 
-    public HostLink(Simulation simulation, string route, int port)
+    /// Playing alone: only this PC's listened to.
+    public bool Alone { get; }
+
+    public HostLink(Simulation simulation, string route, int port, bool alone = false)
     {
+        Alone = alone;
         (_simulation, _route) = (simulation, route);
         _fingerprint = RouteFingerprint.Of(route);
-        _status = _session.Host(port, Protocol.Players, echo: (byte)(Session.UserBase + (byte)Message.Ping));
-        if (_status is null)
+        _status = _session.Host(port, Protocol.Players, echo: (byte)(Session.UserBase + (byte)Message.Ping), alone);
+        if (alone && _status is { } why)
+        {
+            Log.Warn($"TMDS can't join: {why}");
+            _status = null;
+        }
+        else if (_status is null && !alone)
             _lan = new LanAnnouncer(port, TileFiles.RouteName(route));
         simulation.Placed += train => Broadcast(w => Protocol.WritePlaced(w, train));
         simulation.Removed += train => Broadcast(w => w.Begin(Message.TrainRemoved).I32(train.Id));
@@ -142,7 +152,8 @@ public sealed class HostLink : GameLink
                     _looking.Remove(e.Peer);
                     if (_players.Remove(e.Peer, out var gone))
                     {
-                        _simulation.Left(gone);
+                        if (!Alone)
+                            _simulation.Left(gone);
                         Log.Info($"Player {gone} left: {e.Reason}");
                     }
 
@@ -168,6 +179,22 @@ public sealed class HostLink : GameLink
             _ptcTold = _simulation.Signals.PtcVersion;
             Broadcast(w => Protocol.WritePtc(w, _simulation.Signals));
         }
+
+        if (_blocksTold != _simulation.Signals.BlocksVersion)
+        {
+            _blocksTold = _simulation.Signals.BlocksVersion;
+            Broadcast(w => Protocol.WriteBlocks(w, _simulation.Signals));
+        }
+
+        if (_dispatchersTold != _simulation.Dispatchers.Version)
+        {
+            _dispatchersTold = _simulation.Dispatchers.Version;
+            Broadcast(w => Protocol.WriteDispatchers(w, _simulation.Dispatchers));
+        }
+
+        foreach (var train in _simulation.Signals.SheetsToTell)
+            Broadcast(w => Protocol.WriteSheet(w, _simulation.Signals, train));
+        _simulation.Signals.SheetsToTell.Clear();
 
         _sinceSnapshot += seconds;
         if (_sinceSnapshot < Simulation.SnapshotEvery)
@@ -222,7 +249,7 @@ public sealed class HostLink : GameLink
                 _players[peer] = _nextPlayer++;
                 break;
             case Message.Command when _players.TryGetValue(peer, out var player) && !_waiting.Contains(peer):
-                if (Protocol.ReadCommand(ref r) is { } command && _simulation.Apply(command, player) is { } why)
+                if (Protocol.ReadCommand(ref r) is { } command && _simulation.Apply(command, Alone ? Player : player) is { } why)
                     _session.Send(peer, _writer.Begin(Message.Refused).Str(why).Bytes, Delivery.Reliable);
                 break;
             case Message.Looking when _players.ContainsKey(peer):
@@ -241,6 +268,16 @@ public sealed class HostLink : GameLink
         _session.Send(peer, _writer.Bytes, Delivery.Reliable);
         Protocol.WritePtc(_writer, _simulation.Signals);
         _session.Send(peer, _writer.Bytes, Delivery.Reliable);
+        Protocol.WriteBlocks(_writer, _simulation.Signals);
+        _session.Send(peer, _writer.Bytes, Delivery.Reliable);
+        Protocol.WriteDispatchers(_writer, _simulation.Dispatchers);
+        _session.Send(peer, _writer.Bytes, Delivery.Reliable);
+        foreach (var train in _simulation.Signals.Sheeted)
+        {
+            Protocol.WriteSheet(_writer, _simulation.Signals, train);
+            _session.Send(peer, _writer.Bytes, Delivery.Reliable);
+        }
+
         foreach (var train in _simulation.Trains)
         {
             Protocol.WritePlaced(_writer, train);
@@ -302,7 +339,8 @@ public sealed class ClientLink : GameLink
     public ClientLink(string address, int port)
     {
         _address = address;
-        _status = _session.Join(address, port) ?? $"Joining {address}";
+        var failed = _session.Join(address, port);
+        (_status, Failed) = (failed ?? $"Joining {address}", failed is not null);
     }
 
     public override int Player => _player;
@@ -327,6 +365,10 @@ public sealed class ClientLink : GameLink
     public string? Route { get; private set; }
 
     public bool Ready => Route is not null && _status is null;
+
+    /// Whether the host's answered, and whether the connection's gone (or never came: Status says why).
+    public bool Answered { get; private set; }
+    public bool Failed { get; private set; }
 
     /// A train hit a road vehicle on the host (the train, and the vehicle's mass, kg): Message.Struck.
     public event Action<Train, double>? Struck;
@@ -358,6 +400,9 @@ public sealed class ClientLink : GameLink
         TakePermits();
         TakeOrders();
         TakePtc();
+        TakeBlocks();
+        TakeDispatchers();
+        TakeSheets();
     }
 
     /// The last word of who lets others work their trains (Message.Permits), kept till there's a simulation to take it into.
@@ -396,13 +441,51 @@ public sealed class ClientLink : GameLink
         _ptc = null;
     }
 
+    /// The last word of what's blocked (Message.Blocks), kept the same; and the train sheets (Message.Sheet).
+    private byte[]? _blocks;
+    private readonly List<byte[]> _sheets = [];
+
+    private void TakeBlocks()
+    {
+        if (_blocks is null || _simulation is null)
+            return;
+        var r = new MessageReader(_blocks);
+        Protocol.ReadBlocks(ref r, _simulation.Signals);
+        _blocks = null;
+    }
+
+    /// The last word of who's dispatching (Message.Dispatchers), kept the same.
+    private byte[]? _dispatchers;
+
+    private void TakeDispatchers()
+    {
+        if (_dispatchers is null || _simulation is null)
+            return;
+        var r = new MessageReader(_dispatchers);
+        Protocol.ReadDispatchers(ref r, _simulation.Dispatchers);
+        _dispatchers = null;
+    }
+
+    private void TakeSheets()
+    {
+        if (_simulation is null)
+            return;
+        foreach (var sheet in _sheets)
+        {
+            var r = new MessageReader(sheet);
+            Protocol.ReadSheet(ref r, _simulation.Signals);
+        }
+
+        _sheets.Clear();
+    }
+
     /// How long since anything came from the host (seconds).
     public double Silent { get; private set; }
 
     public override string? Send(Command command)
     {
         if (command is ControlsCommand or HandbrakesCommand or RetainersCommand or LadingCommand or LeadCommand or TagCommand or LocoCommand or SwitchCommand or DpCommand or CockCommand
-            or HoseCommand or UncoupleCommand or KnuckleCommand)
+            or HoseCommand or UncoupleCommand or KnuckleCommand or EndDeviceCommand)
             _simulation?.Apply(command, _player);
         Protocol.Write(_writer, command);
         _session.SendToHost(_writer.Bytes, Delivery.Reliable);
@@ -419,6 +502,7 @@ public sealed class ClientLink : GameLink
             switch (e.Kind)
             {
                 case Session.EventKind.Connected:
+                    Answered = true;
                     _session.SendToHost(_writer.Begin(Message.Hello).I32(Protocol.Version).Bytes, Delivery.Reliable);
                     _status = $"Waiting for {_address} to let us in";
                     break;
@@ -535,6 +619,18 @@ public sealed class ClientLink : GameLink
                 _ptc = data;
                 TakePtc();
                 break;
+            case Message.Blocks:
+                _blocks = data;
+                TakeBlocks();
+                break;
+            case Message.Dispatchers:
+                _dispatchers = data;
+                TakeDispatchers();
+                break;
+            case Message.Sheet:
+                _sheets.Add(data);
+                TakeSheets();
+                break;
             case Message.TrainRemoved:
                 var removed = r.I32();
                 _pending.Remove(removed);
@@ -610,7 +706,7 @@ public sealed class ClientLink : GameLink
 
     private void Fail(string why)
     {
-        _status = why;
+        (_status, Failed) = (why, true);
         _session.Close();
     }
 

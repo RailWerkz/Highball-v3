@@ -13,6 +13,8 @@ public sealed unsafe class ShadowMap : IDisposable
     public int Layers { get; }
     public VkImageView View => _arrayView.VkImageView;
     public VkSampler Sampler { get; }
+    /// Reads the depths themselves, not compared.
+    public VkSampler DepthSampler { get; }
 
     public ShadowMap(int size, int layers)
     {
@@ -45,6 +47,10 @@ public sealed unsafe class ShadowMap : IDisposable
         sampler.CompareOp = VkCompareOp.GreaterOrEqual;
         sampler.MaxLod = 0f;
         Sampler = Gpu.Device.CreateSampler(in sampler, Gpu.Device.VkAllocator);
+        var plain = Presets.Sampler.SamplerLinearClamped;
+        plain.MagFilter = plain.MinFilter = VkFilter.Nearest;
+        plain.MaxLod = 0f;
+        DepthSampler = Gpu.Device.CreateSampler(in plain, Gpu.Device.VkAllocator);
     }
 
     /// Gets every layer ready to render into. Call once a frame, before the first BeginLayer.
@@ -91,10 +97,11 @@ public sealed unsafe class ShadowMap : IDisposable
 
     public void Dispose()
     {
-        var (image, array, layers, sampler) = (_image, _arrayView, _layerViews, Sampler);
+        var (image, array, layers, sampler, plain) = (_image, _arrayView, _layerViews, Sampler, DepthSampler);
         Gpu.Defer(() =>
         {
             Gpu.Device.DestroySampler(sampler, Gpu.Device.VkAllocator);
+            Gpu.Device.DestroySampler(plain, Gpu.Device.VkAllocator);
             foreach (var view in layers)
                 view.Dispose();
             array.Dispose();

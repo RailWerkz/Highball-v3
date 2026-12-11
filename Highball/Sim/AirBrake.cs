@@ -202,8 +202,8 @@ public sealed class AirBrake(List<TrainCar> cars)
                 relays[relayCount++] = (valve.Car, held, feeding);
         }
 
-        // (The two-way EOT: once it's heard the lead's emergency, it vents the rear.)
-        Eot = c.Emergency && lead >= 0 && n > 1 ? Eot + h : 0.0;
+        // (The two-way EOT, where there's one on the rear: once it's heard the lead's emergency, it vents the rear.)
+        Eot = c.Emergency && lead >= 0 && n > 1 && cars[n - 1].DeviceAt(rear: true) == EndDevice.Eot ? Eot + h : 0.0;
         if (Eot >= EotDelay)
             _diagonal[n - 1] += ValveVent;
 

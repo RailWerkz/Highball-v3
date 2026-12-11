@@ -179,7 +179,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// What a tile's file holds, read.
     private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind, bool CircuitJoint, bool Held)> Nodes,
         List<(int Id, int From, int To, (double X, double Z)? Mid, string Type, double? Speed, string? Name, string? RuleSet, double[]? Spiral, SegmentRide Ride)> Segments, List<TrackJunction> Junctions, List<TrackSignal> Signals,
-        List<RouteObject> Objects, Dictionary<int, double[]> Grades);
+        List<RouteObject> Objects, Dictionary<int, (double[] Heights, Gap[]? Gaps)> Grades);
 
     private readonly Dictionary<int, TrackNode> _nodes = [];
     private readonly Dictionary<int, TrackSegment> _segments = [];
@@ -449,8 +449,12 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         foreach (var routeObject in read.Objects)
             if (!_objects.ContainsKey(routeObject.Id))
                 AttachObject(routeObject);
-        foreach (var (id, heights) in read.Grades)
+        foreach (var (id, (heights, gaps)) in read.Grades)
+        {
             _solved.TryAdd(id, heights);
+            if (gaps is not null)
+                _gaps.TryAdd(id, new FoundGaps(gaps, 0, false, true, ++_gapsCount));
+        }
     }
 
     /// A tile read now, if it has a file and isn't yet (after what's being read and written before it): before a change saves it.
@@ -510,6 +514,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 Detach(segment);
                 _solved.Remove(segment.Id);
                 _gradedAt.Remove(segment.Id);
+                ForgetGaps(segment);
                 foreach (var end in (ReadOnlySpan<TrackNode>)[segment.From, segment.To])
                     if (end.Segments.Count == 0)
                         _nodes.Remove(end.Id);

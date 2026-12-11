@@ -283,7 +283,7 @@ public sealed unsafe class SnowField : IDisposable
         {
             Area = new float4(centre.X - Radius, Texel, centre.Z - Radius, Side),
             Heights = new float4(centre.Y, Radius, SunShadows.TopDownAbove + Radius, centre.Y),
-            Camera = new float4((float)camera.X, (float)camera.Y, (float)camera.Z, weather.X),
+            Camera = new float4((float)camera.Wrapped.X, (float)camera.Y, (float)camera.Wrapped.Z, weather.X),
             Wind = new float4(weather.Z, 0f, weather.W, 0f),
             Carve = new float4(GridSide, GridCell, _pieceCount, _pieceCount > 0 ? 1f : 0f),
         };
@@ -474,7 +474,7 @@ public sealed unsafe class SnowField : IDisposable
             ViewProjection = camera.JitteredViewProjection(aspect),
             Corners01 = corners01,
             Corners23 = corners23,
-            Camera = new float4((float)camera.X, (float)camera.Y, (float)camera.Z, (float)Wrap(camera.Z)),
+            Camera = new float4((float)camera.Wrapped.X, (float)camera.Y, (float)camera.Wrapped.Z, (float)Wrap(camera.Z)),
             Sun = new float4(sun, (float)Wrap(camera.X)),
         };
         cmd.BindPipeline(VkPipelineBindPoint.Graphics, _surface);

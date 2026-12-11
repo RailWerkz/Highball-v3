@@ -17,7 +17,7 @@ public readonly record struct PlantVertex(float3 Position, float3 Normal, float2
     public static readonly VertexAttribute[] Layout = [new(0, 3, 0), new(1, 3, 12), new(2, 2, 24)];
 }
 
-/// One plant standing: where (metres from the origin tile, as the camera is), how big, its tint and its random number (which turns
+/// One plant standing: where (metres from the origin tile, its x and z wrapped: Camera.Wrap), how big, its tint and its random number (which turns
 /// it, and says how soon it thins out with distance).
 [StructLayout(LayoutKind.Sequential)]
 public struct PlantInstance
@@ -307,15 +307,23 @@ public sealed class Vegetation : IDisposable
         ? RailWerkz.Core.Settings.Settings.Current.PlantTextures
         : TextureSizes[0];
 
-    /// The Tree density setting's share of the trees the land calls for: Low, Medium, High, Ultra (all of them), Insane (a quarter more).
+    /// The Tree density setting's share of the trees the land calls for (Off: none): Low, Medium, High, Ultra (all of them), Insane (a quarter more).
     public static readonly float[] TreeShares = [0.25f, 0.5f, 0.75f, 1f, 1.25f];
-    private static float WantedTreeShare => TreeShares[Math.Clamp(RailWerkz.Core.Settings.Settings.Current.TreeDensity, 0, TreeShares.Length - 1)];
+    private static float WantedTreeShare => TreesShown ? TreeShares[Math.Min(RailWerkz.Core.Settings.Settings.Current.TreeDensity, TreeShares.Length - 1)] : 0f;
+
+    /// Whether there are trees (and far woods) at all: the Tree density setting isn't Off.
+    public static bool TreesShown => RailWerkz.Core.Settings.Settings.Current.TreeDensity >= 0;
     private float _treeShare = WantedTreeShare;
 
-    /// The Grass density setting's share of the grass the land calls for, Low to Insane: Low as it always grew, each step a quarter more.
+    /// The Grass density setting's share of the grass the land calls for (Off: none, and no bushes), Low to Insane: Low as it always grew, each step a quarter more.
     public static readonly float[] GrassShares = [1f, 1.25f, 1.5f, 1.75f, 2f];
-    private static float WantedGrassShare => GrassShares[Math.Clamp(RailWerkz.Core.Settings.Settings.Current.GrassDensity, 0, GrassShares.Length - 1)];
+    private static float WantedGrassShare => RailWerkz.Core.Settings.Settings.Current.GrassDensity < 0 ? 0f
+        : GrassShares[Math.Min(RailWerkz.Core.Settings.Settings.Current.GrassDensity, GrassShares.Length - 1)];
     private float _grassShare = WantedGrassShare;
+
+    /// Whether the settings leave nothing for a cell to grow: grass's, with the grass off; a tree ring's, with the trees off (the first's,
+    /// which grows the bushes too, with both off).
+    private bool Off(CellKey key) => key.Grass ? _grassShare <= 0f : _treeShare <= 0f && (key.Ring > 0 || _grassShare <= 0f);
 
     private readonly Dictionary<CellKey, Cell> _cells = [];
     private readonly ConcurrentQueue<(CellKey Key, Cell Cell, PlantInstance[] Instances, int[] Count)> _grown = new();
@@ -574,9 +582,11 @@ public sealed class Vegetation : IDisposable
         if (WantedTreeShare != _treeShare || WantedGrassShare != _grassShare)
         {
             var (trees, grass) = (WantedTreeShare != _treeShare, WantedGrassShare != _grassShare);
+            // (Bushes, grown with the first ring's trees, come and go with the grass.)
+            var bushes = _grassShare <= 0f != WantedGrassShare <= 0f;
             (_treeShare, _grassShare) = (WantedTreeShare, WantedGrassShare);
             foreach (var (key, cell) in _cells)
-                if (key.Grass ? grass : trees)
+                if (key.Grass ? grass : trees || bushes && key.Ring == 0)
                     cell.Stale = true;
         }
 
@@ -694,6 +704,8 @@ public sealed class Vegetation : IDisposable
                 for (var x = x0; x <= x1; x++)
                 {
                     var key = new CellKey(grass, ring, x, z);
+                    if (Off(key))
+                        continue;
                     var distance = FlatDistance(key, camera);
                     if (distance > reach || FarDistance(key, camera) < inner)
                         continue;
@@ -745,12 +757,12 @@ public sealed class Vegetation : IDisposable
             });
         }
 
-        // (Those well out of their ring (or past their reach) let go: what's being grown for them thrown away when it's done.)
+        // (Those well out of their ring (or past their reach), or turned off, let go: what's being grown for them thrown away when it's done.)
         foreach (var (key, cell) in _cells.ToList())
         {
             var ringShown = key.Grass || Rings[key.Ring].From < TreeReach;
             var (inner, outer) = key.Grass ? (0.0, (double)ReachOf(Group.Grass)) : ringShown ? Span(key.Ring) : (0.0, 0.0);
-            if (ringShown && FlatDistance(key, camera) <= outer + key.Size * 2 && FarDistance(key, camera) >= inner - key.Size * 2)
+            if (ringShown && !Off(key) && FlatDistance(key, camera) <= outer + key.Size * 2 && FarDistance(key, camera) >= inner - key.Size * 2)
                 continue;
             cell.Dropped = true;
             if (cell.Drawn is { } drawn)
@@ -935,12 +947,13 @@ public sealed class Vegetation : IDisposable
             words[at + 3] = BitConverter.SingleToUInt32Bits(w);
         }
 
-        var (hx, hy, hz) = ((float)camera.X, (float)camera.Y, (float)camera.Z);
+        var (atX, atZ) = camera.Wrapped;
+        var (hx, hy, hz) = ((float)atX, (float)camera.Y, (float)atZ);
         var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
         var tanX = tanY * aspect;
         var (forward, right, up) = (camera.Forward, camera.Right, camera.Up);
         Vec(0, hx, hy, hz, 0f);
-        Vec(4, (float)(camera.X - hx), (float)(camera.Y - hy), (float)(camera.Z - hz), TreeReach);
+        Vec(4, (float)(atX - hx), (float)(camera.Y - hy), (float)(atZ - hz), TreeReach);
         Vec(8, forward.X, forward.Y, forward.Z, tanX);
         Vec(12, right.X, right.Y, right.Z, tanY);
         Vec(16, up.X, up.Y, up.Z, MathF.Sqrt(1f + tanX * tanX));
@@ -1058,12 +1071,13 @@ public sealed class Vegetation : IDisposable
     {
         if (!_culledAny)
             return;
-        var (hx, hy, hz) = ((float)camera.X, (float)camera.Y, (float)camera.Z);
+        var (atX, atZ) = camera.Wrapped;
+        var (hx, hy, hz) = ((float)atX, (float)camera.Y, (float)atZ);
         var push = new Push
         {
             ViewProjection = viewProjection,
             Camera = new float4(hx, hy, hz, _frame % 4096 * 0.618034f % 1f),
-            CameraLow = new float4((float)(camera.X - hx), (float)(camera.Y - hy), (float)(camera.Z - hz), 0f),
+            CameraLow = new float4((float)(atX - hx), (float)(camera.Y - hy), (float)(atZ - hz), 0f),
             Sun = new float4(sun, 0f),
         };
         var stride = Marshal.SizeOf<PlantInstance>();
@@ -1103,12 +1117,13 @@ public sealed class Vegetation : IDisposable
     {
         if (!_culledAny)
             return;
-        var (hx, hy, hz) = ((float)camera.X, (float)camera.Y, (float)camera.Z);
+        var (atX, atZ) = camera.Wrapped;
+        var (hx, hy, hz) = ((float)atX, (float)camera.Y, (float)atZ);
         var push = new Push
         {
             ViewProjection = light,
             Camera = new float4(hx, hy, hz, _frame % 4096 * 0.618034f % 1f),
-            CameraLow = new float4((float)(camera.X - hx), (float)(camera.Y - hy), (float)(camera.Z - hz), 0f),
+            CameraLow = new float4((float)(atX - hx), (float)(camera.Y - hy), (float)(atZ - hz), 0f),
         };
         var stride = Marshal.SizeOf<PlantInstance>();
         cmd.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
@@ -1165,7 +1180,7 @@ public sealed class Vegetation : IDisposable
                     var expected = density * Cover * Cover;
                     var count = (int)expected + (main.Next() < expected - (int)expected ? 1 : 0);
                     // (Past all of them, the further trees or grass from a seed of their own, after the rest.)
-                    var share = group switch { Group.Tree => treeShare, Group.Grass => grassShare, _ => 1f };
+                    var share = group switch { Group.Tree => treeShare, Group.Grass => grassShare, _ => grassShare > 0f ? 1f : 0f };
                     var extra = 0;
                     var more = new Random32(Hash(rx, rz, key.Grass ? 4 : 3));
                     if (share > 1f)
@@ -1203,7 +1218,7 @@ public sealed class Vegetation : IDisposable
                             continue;
                         bySpecies[s].Add(new PlantInstance
                         {
-                            Place = new float4((float)(tileX + px), y, (float)(tileZ + pz), size),
+                            Place = new float4((float)Camera.Wrap(tileX + px), y, (float)Camera.Wrap(tileZ + pz), size),
                             Look = new float4(tint, Coded(s, 0, random)),
                         });
                     }
@@ -1286,7 +1301,7 @@ public sealed class Vegetation : IDisposable
                     tint = new float3(tint.X * (1f + warmth * 0.05f), tint.Y, tint.Z * (1f - warmth * 0.08f));
                     bySpecies[s].Add(new PlantInstance
                     {
-                        Place = new float4((float)(tileX + px), y, (float)(tileZ + pz), size),
+                        Place = new float4((float)Camera.Wrap(tileX + px), y, (float)Camera.Wrap(tileZ + pz), size),
                         Look = new float4(tint, Coded(s, key.Ring, random)),
                     });
                 }

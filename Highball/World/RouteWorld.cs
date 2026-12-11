@@ -24,7 +24,8 @@ public sealed partial class RouteWorld : IDisposable
         (_trackbedTileWatch, _meshTileWatch) = (Track.Changed.Listen(), Track.Changed.Listen());
         Track.Open();
         Roads = new RoadNetwork(folder, Regions);
-        (_crossingRoadWatch, _roadWatch) = (Roads.Changed.Listen(), Roads.Changed.Listen());
+        (_crossingRoadWatch, _roadWatch, _bridgeRoadWatch) = (Roads.Changed.Listen(), Roads.Changed.Listen(), Roads.Changed.Listen());
+        Track.RoadsUnder = Roads;
         Roads.Open();
     }
 
@@ -89,6 +90,8 @@ public sealed partial class RouteWorld : IDisposable
         Terrain = new Terrain(source);
         Track.UseStreamer(source.Streamer);
         Roads.UseStreamer(source.Streamer);
+        Track.GroundWhole = (x, z) => source.FromRoute((x, z)) is var (wx, wz) && source.GroundLoaded(wx, wz);
+        Track.WaterAt = (x, z) => source.FromRoute((x, z)) is var (wx, wz) && source.WaterAt(wx, wz);
         var (lat, lon) = Tiles.Inverse((source.Origin.I + 0.5) * Tiles.Size, (source.Origin.J + 0.5) * Tiles.Size);
         Lighting = Renderer is null ? null : new Lighting(Renderer, lat, lon, Tiles.Convergence(lon));
         return source;
@@ -103,6 +106,9 @@ public sealed partial class RouteWorld : IDisposable
         if (Terrain is not { } terrain || Renderer is not { } renderer)
             return;
         var source = terrain.Source;
+        var (east, south) = source.ToRoute(camera.X, camera.Z);
+        var (lat, lon) = Tiles.Inverse(east, -south);
+        Lighting?.Over(lat, lon);
         var above = Math.Max(0.0, camera.Y - source.HeightAt(camera.X, camera.Z));
         ViewLimit = Settings.Current.ViewDistance + above;
         renderer.Sky.SetViewLimit((float)ViewLimit);
@@ -126,6 +132,8 @@ public sealed partial class RouteWorld : IDisposable
                 RebakeGuides(source);
         }
 
+        using (MainSteps.Bridges.Begin())
+            LookAtBridges(source);
         using (MainSteps.TrackMeshes.Begin())
             UpdateTrackMeshes(source);
         using (MainSteps.Crossings.Begin())

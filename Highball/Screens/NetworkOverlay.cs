@@ -51,7 +51,7 @@ public sealed class NetworkOverlay
         _rows = link switch
         {
             ClientLink client => Joined(client),
-            HostLink host => Hosting(host),
+            HostLink { Alone: false } host => Hosting(host),
             _ => [Row.Heading("NETWORK"), new("PLAYING", "ALONE")],
         };
     }
@@ -149,7 +149,7 @@ public sealed class NetworkOverlay
         ImGui.SetNextWindowPos(new float2(margin - (button.X + margin * 2f) * (1f - slid), Top - S(8f)), ImGuiCond.Always, new float2(0f, 1f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
         PopOut.KeepNextIn();
-        ImGui.Begin("##audit"u8, ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoNav
+        ImGui.Begin("##audit"u8, ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoNav
             | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoFocusOnAppearing);
         var label = _audit.Running
             ? string.Create(C, $"STOP AUDIT  {(int)(_audit.Elapsed / 60.0):00}:{(int)(_audit.Elapsed % 60.0):00} / {(int)(NetworkAudit.Longest / 60.0)}:00")

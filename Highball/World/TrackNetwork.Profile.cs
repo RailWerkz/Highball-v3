@@ -45,7 +45,11 @@ public sealed partial class TrackNetwork
     /// A run: its segments in order from one laid node to the next (each with which way it's walked: from its From, or its To), their
     /// lengths, its two end nodes, and where along it each segment's part starts and ends (by segment id: SpanOf).
     private sealed record Run(List<(TrackSegment Segment, bool Forward)> Segments, TrackNode Start, TrackNode End, double Length,
-        Dictionary<int, (double S0, double S1)> Spans);
+        Dictionary<int, (double S0, double S1)> Spans)
+    {
+        /// The same run whichever of its segments it's walked from: its lowest segment's id.
+        public int Key { get; } = Segments.Min(s => s.Segment.Id);
+    }
 
     /// Each segment's run as last walked, by its id, and the track's Version then: walked again (when it's asked for) once the track's
     /// changed, the same Run for all its segments.

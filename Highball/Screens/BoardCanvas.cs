@@ -164,10 +164,7 @@ public static class BoardCanvas
         }
         else
         {
-            // (The bit up to a switch's points, in the same circuit: part of the switch.)
-            var circuit = look.CircuitOf(item);
-            foreach (var junction in page.Items.Where(i => i.Kind == BoardItemKind.Track && i.Junction >= 0 && look.CircuitOf(i) == circuit).Select(i => i.Junction).Distinct())
-                joins.AddRange(JoinsOf(page, junction).Where(j => Distance(j, new float2(item.X0, item.Y0)) < 0.1f || Distance(j, new float2(item.X1, item.Y1)) < 0.1f));
+            joins.AddRange(JoinsBy(page, item, look.CircuitOf).Select(j => j.At));
         }
 
         if (item.Junction < 0 && joins.Count == 0)
@@ -186,6 +183,17 @@ public static class BoardCanvas
             var at = ToScreen(view, origin, join.X, join.Y);
             draw.AddRect(at - square, at + square, Hovered, 0f, ImDrawFlags.None, S(1.5f));
         }
+    }
+
+    /// The switches a bit of track that's none of their ways leads up to the points of, in the same circuit (part of the switch, so), and
+    /// where each one's ways join there.
+    public static IEnumerable<(int Junction, float2 At)> JoinsBy(BoardPage page, BoardItem item, Func<BoardItem, int> circuitOf)
+    {
+        var circuit = circuitOf(item);
+        foreach (var junction in page.Items.Where(i => i.Kind == BoardItemKind.Track && i.Junction >= 0 && circuitOf(i) == circuit).Select(i => i.Junction).Distinct())
+            foreach (var join in JoinsOf(page, junction))
+                if (Distance(join, new float2(item.X0, item.Y0)) < 0.1f || Distance(join, new float2(item.X1, item.Y1)) < 0.1f)
+                    yield return (junction, join);
     }
 
     /// How big the square where a switch's ways join is, half of it, as big as a grid square's drawn.

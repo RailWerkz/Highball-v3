@@ -94,6 +94,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// or anyone where its owner lets others (or has left).
     public bool May(Train train, int player) => train.Owner == player || train.Driver == player || Permits.Contains(train.Owner) || Gone.Contains(train.Owner);
 
+    /// Who's dispatching each subdivision.
+    public Dispatchers Dispatchers { get; } = new();
+
     private double _owed;
     private int _nextId = 1;
 
@@ -146,6 +149,13 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// turnout thrown. Why not, if it can't be.
     public string? Apply(Command command, int player)
     {
+        if (!Remote && Dispatchers.Had.Count > 0)
+        {
+            ReadNear(NearOf(command));
+            if (Dispatchers.Refuses(command, player, Railway.Network, Signals, Trains) is { } had)
+                return had;
+        }
+
         switch (command)
         {
             case ControlCommand k when Trains.FirstOrDefault(t => t.Id == k.Train) is { } train:
@@ -177,6 +187,12 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 return null;
             case CockCommand k when Worked(k.Train, player) is { } train && k.Car >= 0 && k.Car < train.Cars.Count && Enum.IsDefined(k.Cock):
                 train.Cars[k.Car].SetCock(k.Rear, k.Cock);
+                return null;
+            case EndDeviceCommand e when Worked(e.Train, player) is { } train && Enum.IsDefined(e.Device):
+                if (Moving(train))
+                    return "Stop the train first";
+                train.Cars[^1].SetDevice(rear: true, e.Device);
+                Tagged?.Invoke(train);
                 return null;
             case HoseCommand o when Worked(o.Train, player) is { } train && o.Coupling >= 0 && o.Coupling < train.Hose.Length:
                 if (o.Joined && Math.Abs(train.Extension[o.Coupling]) > HoseJoins)
@@ -285,6 +301,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             case ThrowCommand t:
                 ReadNear(t.Near);
                 return Throw(t.Junction, t.Crew);
+            case SubdivisionCommand s when !Remote:
+                return Dispatchers.Set(Clean(s.Subdivision, Dispatchers.LongestName), s.On, player, Clean(s.Name, Dispatchers.LongestName));
             case LocalCommand l:
                 ReadNear(l.Near);
                 return Signals.Unlock(l.Junction, l.On, Trains);
@@ -307,11 +325,61 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 return Signals.Route(o.Signal, o.ToSignal, o.ToSegment, o.Control);
             case BlockCommand b:
                 ReadNear(b.Near);
-                return Signals.Block(b.Segment, b.Junction, b.On, b.Signal);
+                if (Signals.Block(b.Segment, b.Junction, b.On, b.Signal) is { } unblocked)
+                    return unblocked;
+                Signals.NoteBlock(b.Segment, b.Junction, b.Signal, b.On, player);
+                return null;
+            case BlockNotesCommand n:
+                Signals.WriteNotes(n.Kind, n.Id, Clean(n.Notes, Interlocking.LongestNotes));
+                return null;
+            case TrainSheetCommand c when Trains.FirstOrDefault(t => t.Id == c.Train) is { } train:
+                Signals.Write(train.Id, c.Sheet with
+                {
+                    Engine = Clean(c.Sheet.Engine, TrainSheet.LongestName), Direction = Clean(c.Sheet.Direction), Hotd = Clean(c.Sheet.Hotd, TrainSheet.LongestName),
+                    Engineer = Clean(c.Sheet.Engineer, TrainSheet.LongestName), Conductor = Clean(c.Sheet.Conductor, TrainSheet.LongestName),
+                    Comments = new string([.. c.Sheet.Comments.Where(ch => ch is '\n' or (>= ' ' and <= '~')).Take(TrainSheet.LongestComments)]),
+                    MaxSpeed = Math.Clamp(c.Sheet.MaxSpeed, 0, 999), Tbop = Math.Clamp(c.Sheet.Tbop, 0, 9999), TotalHp = Math.Clamp(c.Sheet.TotalHp, 0, 999999),
+                    Priority = Enum.IsDefined(c.Sheet.Priority) ? c.Sheet.Priority : TrainPriority.Normal, Held = Signals.SheetOf(train.Id).Held,
+                });
+                if (Clean(c.Symbol) is var symbol && symbol != train.Symbol)
+                {
+                    train.Symbol = symbol;
+                    Tagged?.Invoke(train);
+                }
+
+                return null;
+            case TrainOrderCommand c when Trains.FirstOrDefault(t => t.Id == c.Train) is { } train && Enum.IsDefined(c.Order):
+                switch (c.Order)
+                {
+                    case TrainOrder.Stop:
+                        _stopping.Add(train.Id);
+                        break;
+                    case TrainOrder.Hold or TrainOrder.Release:
+                        Signals.Write(train.Id, Signals.SheetOf(train.Id) with { Held = c.Order == TrainOrder.Hold });
+                        break;
+                    case TrainOrder.Relinquish when !May(train, player):
+                        return "Its owner doesn't let others work their trains";
+                    case TrainOrder.Relinquish:
+                        Drive(train, Train.NoDriver);
+                        break;
+                }
+
+                return null;
         }
 
         return null;
     }
+
+    /// The tile to be read in first for a command (none, it has none).
+    private static Tile? NearOf(Command command) => command switch
+    {
+        SignalCommand c => c.Near,
+        RouteCommand c => c.Near,
+        ThrowCommand c => c.Near,
+        LocalCommand c => c.Near,
+        BlockCommand c => c.Near,
+        _ => null,
+    };
 
     /// A command's tile and those round it read in now, where they aren't (one asked for from the board, out of sight: kept read while
     /// the interlocking holds them, Tiles).
@@ -338,6 +406,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     {
         foreach (var train in Trains.Where(t => t.Driver == player).ToList())
             Drive(train, Train.NoDriver);
+        Dispatchers.Left(player);
         Permits.Remove(player);
         Gone.Add(player);
         PermitsChanged?.Invoke();
@@ -373,11 +442,13 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             car.Systems?.Ready(hep: passenger);
             car.Settle();
             car.RoadNumber = car.Livery.Carried(car.RoadNumber) ?? car.Livery.Number;
+            car.Mix = Random.Shared.Next(16);
             car.Destination = Clean(car.Destination) is { Length: > 0 } destination ? destination : TrainCar.NoDestination;
         }
 
         var train = new Train(_nextId++, player, cars, path) { Symbol = symbol, Driver = TrainOf(player) is null ? player : Train.NoDriver };
         Secure(train);
+        train.ClearDevices();
         train.SetUpMuLights();
         train.LinkDp();
         train.CloseEnds();
@@ -551,6 +622,20 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             }
     }
 
+    /// The trains the dispatcher's stopping (by id), till each has.
+    private readonly HashSet<int> _stopping = [];
+
+    /// A train the dispatcher's stopping, or holding, kept at idle in full service.
+    private void Halt(Train train)
+    {
+        var stopping = _stopping.Contains(train.Id);
+        if (!stopping && !Signals.SheetOf(train.Id).Held)
+            return;
+        (train.Controls.Notch, train.Controls.Dynamic, train.Controls.Automatic) = (0, 0.0, 1.0);
+        if (stopping && !Moving(train))
+            _stopping.Remove(train.Id);
+    }
+
     private static bool Moving(Train train) => train.Velocity.Any(v => v != 0.0);
 
     /// The host's cars off the rails this step (Train.Step: the first found, one a step) taken out of their trains into a wreck (Wrecks),
@@ -643,7 +728,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     return fault;
                 // (Laid just as it was found to fit: placing it can't fail now.)
                 Wrecks.Take(w.Wreck);
-                (pose.Car.Reversed, pose.Car.Derailed) = (false, Derailment.None);
+                (pose.Car.Reversed, pose.Car.Derailed, pose.Car.Devices) = (false, Derailment.None, 0);
                 Place([pose.Car], "", leg, w.Along, player);
                 return null;
             case WreckAction.Clear:
@@ -743,6 +828,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             {
                 if (!Remote)
                 {
+                    Halt(train);
                     train.Radio(Step, Railway, Ground);
                     train.Wear(Step, _wear);
                 }

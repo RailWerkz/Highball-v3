@@ -180,13 +180,8 @@ public sealed class Board : ITest
 
         // (Its panels put away.)
         {
-            var settings = RailWerkz.Core.Settings.Settings.Current;
-            var (trains, log) = (settings.BoardTrains, settings.BoardLog);
-            (settings.BoardTrains, settings.BoardLog) = (false, false);
             yield return Step.For(0.5);
             run.Shot("board-clean");
-            (settings.BoardTrains, settings.BoardLog) = (trains, log);
-            yield return Step.For(0.5);
         }
 
         for (var k = 0; k < board.Pages.Count; k++)

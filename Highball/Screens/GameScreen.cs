@@ -15,16 +15,17 @@ namespace Highball.Screens;
 public enum GameRole { Alone, Host, Join }
 
 /// Playing a route: the route as it was saved (RouteWorld, not editing: nothing worked out again, nothing written), drawn across the
-/// whole window, flown round (FlyCamera) from over its middle tile or following the train driven (ChaseCamera), and its trains run
+/// whole window, flown round (FlyCamera) from the place picked on its Extra Board (none: where the player last was on it; over its middle tile the first
+/// time) or following the train driven (ChaseCamera), and its trains run
 /// (Simulation) and drawn. Alone or hosting, the route's the one picked and the trains are run here; joined, the route's the host's
 /// (once this player's copy is checked against it) and the trains are the host's snapshots (GameLink). F1 drives this player's train
-/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow; a train picked in the menu, already made up there), F6 its horns and bell (HornsWindow); the rest
+/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow; a train picked in the menu, already made up there), F4 saves places and goes to them (ExtraBoardWindow), F6 its horns and bell (HornsWindow); the rest
 /// (time and weather, settings, keybinds, the developer windows) is in the menu bar along the top (DrawMenus); the pointer over a turnout's stand within SwitchReach outlines it, and a click throws it; a click on a
 /// vehicle selects it (outlined, its window open: VehicleWindow), a click on nothing lets it go; 1 follows it, 2 flies free, Page Up and
 /// Page Down step through its train, T steps the tags over the vehicles (Keys). Everything the player does to the trains is a command,
 /// carried out by whoever runs them (GameLink.Send). Till the world's ready it's under a loading screen (LoadingScreen); Escape asks
 /// whether to go back (ExitConfirm).
-public sealed partial class GameScreen(GameRole role, string route = "", string address = "", int port = Protocol.DefaultPort, SavedTrain? train = null) : Screen
+public sealed partial class GameScreen(GameRole role, string route = "", string address = "", int port = Protocol.DefaultPort, SavedTrain? train = null, ExtraBoardPlace? start = null) : Screen
 {
     private GameLink? _link;
     private RouteWorld? _world;
@@ -66,6 +67,10 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private readonly LampsWindow _lamps = new();
     private readonly SoundsWindow _soundsWindow = new();
     private readonly HornsWindow _hornsWindow = new();
+    private readonly ExtraBoardWindow _extraBoardWindow = new();
+
+    /// The route's Extra Board, once its ground's open.
+    private ExtraBoard? _extraBoard;
     private readonly DispatchBoard _board = new();
     private readonly RouteMap _map = new();
     private readonly TimeWeatherWindow _weather = new();
@@ -126,6 +131,13 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
     public override void Enter()
     {
+        if (role != GameRole.Alone)
+            _board.Login = new DispatchLogin(() => _link?.Player ?? -1);
+        _board.Travel = place =>
+        {
+            if (_world?.Terrain is { } ground)
+                Travel(ground.Source, place);
+        };
         (_fly, _chase, _cab) = (new FlyCamera(_camera), new ChaseCamera(_camera), new CabCamera(_camera));
         // (The train picked on the way in, made up in F2 to be put on.)
         if (train is not null)
@@ -142,7 +154,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         Weather.Current = _simulation.Weather;
         _simulation.Traffic.Struck += (train, _, mass) => Struck(train, mass);
         _simulation.Derailed += SayDerailed;
-        _link = role == GameRole.Host ? new HostLink(_simulation!, route, port) : new LocalLink(_simulation!);
+        _link = role == GameRole.Host ? new HostLink(_simulation!, route, port) : new HostLink(_simulation!, route, Protocol.AlonePort, alone: true);
     }
 
     /// When a car last came off the rails (Environment.TickCount64; none yet), and how long after it the rest of its wreck's cars aren't said too.
@@ -189,6 +201,14 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             AudioEngine.PauseWorld(false);
         }
 
+        // (Where the player was kept, to start from next time.)
+        if (_extraBoard is { } board && _world?.Terrain is { } ground)
+        {
+            board.Last = Here(ground.Source, "");
+            board.Save();
+        }
+
+        _extraBoard = null;
         _network.Exit();
         // (Joined, the host's sky and physics let go: this player's own again.)
         SkyClock.Release();
@@ -242,6 +262,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _consist.Update();
         _drive.Update();
         _hornsWindow.Update();
+        _extraBoardWindow.Update();
         _board.Update();
         _map.Update();
         if (Bindings.Pressed("Window.Weather"))
@@ -309,9 +330,15 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     {
         if (world.TakeOpened() is { } opened)
         {
-            // (Over the middle of the tile the ground's opened round.)
-            (_camera.X, _camera.Z) = (Tiles.Size * 0.5, -Tiles.Size * 0.5);
-            _camera.Y = opened.HeightAt(_camera.X, _camera.Z) + StartHeight;
+            _extraBoard = new ExtraBoard(role == GameRole.Join ? ((ClientLink)link).Route! : route);
+            if ((start ?? _extraBoard.Last) is { } place)
+                Travel(opened, place);
+            else
+            {
+                // (Over the middle of the tile the ground's opened round.)
+                (_camera.X, _camera.Z) = (Tiles.Size * 0.5, -Tiles.Size * 0.5);
+                _camera.Y = opened.HeightAt(_camera.X, _camera.Z) + StartHeight;
+            }
         }
 
         var driven = simulation.TrainOf(link.Player);
@@ -539,19 +566,39 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _lamps.Draw(size, driven);
         _soundsWindow.Draw(size);
         _hornsWindow.Draw(size, driven, command => link.Send(command));
+        var here = world.Terrain?.Source;
+        _extraBoardWindow.Draw(size, _extraBoard, here is null ? null : name => Here(here, name), place => Travel(here!, place));
         _board.Draw(size, world, simulation, command =>
         {
             var why = link.Send(command);
             if (why is not null && command is ThrowCommand t && simulation.Signals.Unlocked.Contains(t.Junction))
                 _messages.Refused(why);
             return why;
-        });
+        }, role switch { GameRole.Host => "Hosting", GameRole.Join => link.Status is null ? "Connected" : "Disconnected", _ => "Playing alone" });
         TellTrackTime(simulation, driven);
         _map.Draw(size, world, world.Terrain?.Source.ToRoute(_camera.X, _camera.Z));
         if (_shown == View.Cab && _riding is { } riding && (riding.Def.Cab is null || riding.Def.CabEyeWindow))
             _eye.Draw(size, riding.Def, riding.Side);
         _network.Record(dt, driven ?? (_followed is var (followedTrain, _) ? simulation.Trains.FirstOrDefault(t => t.Id == followedTrain) : null), driven is not null,
             world.Terrain is { } ground ? Tiles.Under(ground.Source.ToRoute(_camera.X, _camera.Z)) : null);
+    }
+
+    /// Where the camera is, as a place of a name.
+    private ExtraBoardPlace Here(TerrainSource source, string name)
+    {
+        var (east, south) = source.ToRoute(_camera.X, _camera.Z);
+        return new ExtraBoardPlace(name, east, _camera.Y, -south, _camera.Yaw * 180f / MathF.PI, _camera.Pitch * 180f / MathF.PI);
+    }
+
+    /// The camera taken to a place, flying free there; the trains stay where they are.
+    private void Travel(TerrainSource source, ExtraBoardPlace place)
+    {
+        (_camera.X, _camera.Z) = source.FromRoute((place.East, -place.North));
+        // (Never under ground that's in; what's still being read is flown over once it is.)
+        _camera.Y = source.TryHeightAt(_camera.X, _camera.Z, out var ground) ? Math.Max(place.Height, ground + FlyCamera.GroundClearance) : place.Height;
+        (_view, _camera.Roll, _heard) = (View.Free, 0f, null);
+        _fly.Look(place.Yaw * MathF.PI / 180f, place.Pitch * MathF.PI / 180f, 1f, _fly.Speed);
+        _shown = View.Free;
     }
 
     /// Where a train's drawn: joined, another player's as the host had it a little while ago, between its snapshots (TrainPoses.Between);
@@ -590,7 +637,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             _poses.Add(new VehiclePose(-1 - wreck.Id, def.Id, car.Livery.Model, def.Hide, def.Trucks is { } trucks ? VehicleLibrary.TruckModel(trucks) : null, coupler.Model,
                 new PartPose(wreck.At, turn), At(0f, def.FrontTruck, turn), At(0f, def.RearTruck, turn), 0.0, 0.0,
                 At((float)coupler.Height, pivot, turn), At((float)coupler.Height, -pivot, turn * turnRound), 0.0,
-                Number: VehiclePose.NumberOf(car.RoadNumber)));
+                Number: VehiclePose.NumberOf(car.RoadNumber), Length: (float)def.Length, Loads: CarLoads.Of(car)));
         }
     }
 

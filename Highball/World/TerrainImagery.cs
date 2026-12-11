@@ -38,7 +38,7 @@ public sealed unsafe class TerrainImagery : IDisposable
 
     private readonly int[] _windowWords = new int[Header + Window * Window];
     private bool _windowDue = true;
-    private Tile _centre;
+    private Tile _centre, _wrapped;
     private Tile _origin;
 
     /// Each tile's layer (by the tile, as the route numbers it), the free layers, which tiles have a photo (looked for once, till
@@ -92,8 +92,9 @@ public sealed unsafe class TerrainImagery : IDisposable
     }
 
     /// Once a frame, before the world's drawn (outside any render pass): the window centred on the camera's tile (relative to the
-    /// source's origin), the photos in reach read and copied up, those gone out of it let go.
-    public void Update(CommandBuffer cmd, TerrainSource source, Tile camera)
+    /// source's origin; wrapped: the tiles the shaders' camera's place leaves out, Camera.WrapTiles), the photos in reach read and
+    /// copied up, those gone out of it let go.
+    public void Update(CommandBuffer cmd, TerrainSource source, Tile camera, Tile wrapped)
     {
         if (_window.IsNull())
             Create(1);
@@ -111,8 +112,8 @@ public sealed unsafe class TerrainImagery : IDisposable
 
         if (Shown != (_windowWords[2] != 0))
             (_windowWords[2], _windowDue) = (Shown ? 1 : 0, true);
-        if (camera != _centre)
-            (_centre, _windowDue) = (camera, true);
+        if (camera != _centre || wrapped != _wrapped)
+            (_centre, _wrapped, _windowDue) = (camera, wrapped, true);
 
         if (Shown)
             Stream(cmd);
@@ -121,7 +122,7 @@ public sealed unsafe class TerrainImagery : IDisposable
         {
             _windowDue = false;
             Array.Clear(_windowWords, Header, Window * Window);
-            (_windowWords[0], _windowWords[1]) = (_centre.I, _centre.J);
+            (_windowWords[0], _windowWords[1]) = (_centre.I - _wrapped.I, _centre.J - _wrapped.J);
             foreach (var (tile, layer) in _layers)
                 if (InWindow(new Tile(tile.I - _origin.I, tile.J - _origin.J)) is { } at)
                     _windowWords[at] = layer + 1;

@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.4.568",
+        "build": "v3.5.597",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -591,6 +591,43 @@
                     "Dispatch board renamed TMDS, with its log and train information as cards that can be hidden",
                     "Keybinds for the PTC's eight keys and its dimmer",
                     "Isolated tests for PTC on the board and what the board lights"
+                ]
+            },
+            {
+                "build": "v3.5.597",
+                "patch": "597",
+                "date": "2026-12-11",
+                "author": "Wizxrd",
+                "changes": [
+                    "TMDS.exe: the dispatch board as its own program beside the game, joining the game on this PC or one played with others, in as many windows as asked for",
+                    "Multiplayer dispatching: log into a division and activate subdivisions, each worked only by whoever has it",
+                    "TMDS: System Summary, with trains, track and time, and blocks, and each train's clearance number",
+                    "TMDS: train sheets, with the times each train's passed control points",
+                    "TMDS: System Logs and a User Profile",
+                    "TMDS: a new top, with System buttons and tabs by railroad and division; nothing opens until it's asked for",
+                    "TMDS: a train's menu stops, holds and lets it go",
+                    "TMDS: Fast Travel (G) takes the camera to a signal, switch or track",
+                    "TMDS: notes on blocks, and why a command was refused",
+                    "Extra Board (F4): places on the route saved, gone to and renamed, and picked to start a game at",
+                    "Air hoses between cars, joined and parted as the cars are, in place of the models' own",
+                    "End-of-train devices and red flags hung on a train's last coupler, the EOT flashing day and night",
+                    "The two-way EOT dumps the train's rear in an emergency, and gives the cab its rear pressure",
+                    "Loads seen: containers in well cars, and loads on centerbeams",
+                    "Bridges rebuilt: gaps found in the ground itself, at its full detail, and saved with the grades",
+                    "Bridges made over any road or track passed well above, their piers kept clear of it",
+                    "Bridges of tracks side by side made as one, and spans carried across nodes",
+                    "The ground at a bridge's ends and under its span no longer fills or spills into it",
+                    "Grades no longer sag down into gaps",
+                    "Nothing shakes far from the route's origin: the world's drawn in places near the camera",
+                    "The sky, sun and stars follow where the camera is on Earth",
+                    "Ambient occlusion steadier from frame to frame, and no longer fading at the screen's edges",
+                    "Cab interiors shaded by how open they are to the sky",
+                    "Sun shadows soften with distance, so trees' dapples no longer strobe",
+                    "Plants' shadows no longer sparkle",
+                    "Tree density and Grass density can be Off",
+                    "Windows dragged out of the game no longer lag, shake their docking guides or go see-through",
+                    "The game's fixed panels can't be docked onto",
+                    "Isolated tests for TMDS, dispatching, bridges, hoses, freight cars and places far out"
                 ]
             }
         ]

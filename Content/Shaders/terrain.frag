@@ -364,8 +364,8 @@ const float GroundSpecular = 0.25;
 
 void main()
 {
-    // world: where this is, for broad patterns only. Far out the camera's position is coarse as a float (centimetres, 100 km
-    // from the origin), which a pattern tens of metres across doesn't show. local: the same place within the texture period,
+    // world: where this is (wrapped: Camera.Wrapped), for broad patterns only: the camera's position is a float good to about a
+    // centimetre, which a pattern tens of metres across doesn't show. local: the same place within the texture period,
     // exact to under a millimetre anywhere, for everything finer; the period is a whole number of every texture's repeat, so
     // the wrap leaves no seam in them.
     vec3 world = pc.camera.xyz + vRelative;

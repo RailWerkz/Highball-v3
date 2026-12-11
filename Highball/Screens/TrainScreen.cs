@@ -9,12 +9,15 @@ namespace Highball.Screens;
 
 /// Setting up a game, second step: the train. The trains saved (TrainFiles) in a list on the left, None first to start without one, and
 /// Delete under it; the train picked on the right: its name, symbol, how many engines and cars, how long and heavy, and its engines one by
-/// one. The page's button (launch: its label) goes into the game (game: the game screen for the train picked), the train made up in F2
-/// to be put on the track.
-public sealed class TrainScreen(string launch, Func<SavedTrain?, GameScreen> game) : MenuScreen
+/// one; and on the far right the route's Extra Board, the places saved on it, to start at the one picked (the first, where the player
+/// last was; none of it joining, the route not known yet). The page's button (launch: its label) goes into the game (game: the game
+/// screen for the train and the place picked), the train made up in F2 to be put on the track.
+public sealed class TrainScreen(string launch, string? route, Func<SavedTrain?, ExtraBoardPlace?, GameScreen> game) : MenuScreen
 {
     private readonly Table _list = new(("Name", 2f), ("Saved", 1f));
     private List<SavedTrain> _trains = [];
+    private readonly Table _placeList = new(("Extra Board", 1f));
+    private ExtraBoard? _board;
 
     /// The train picked's makeup, worked out once it's picked (the row it was for).
     private (int Row, TrainCar[] Cars)? _makeup;
@@ -24,6 +27,8 @@ public sealed class TrainScreen(string launch, Func<SavedTrain?, GameScreen> gam
         base.Enter();
         _trains = TrainFiles.All();
         _list.Picked = 0;
+        _board = route is null ? null : new ExtraBoard(route);
+        _placeList.Picked = 0;
     }
 
     /// Back from a game: trains saved in it listed, the one picked kept.
@@ -34,20 +39,26 @@ public sealed class TrainScreen(string launch, Func<SavedTrain?, GameScreen> gam
         _trains = TrainFiles.All();
         _list.Picked = picked is null ? 0 : _trains.FindIndex(t => t.Name == picked) + 1;
         _makeup = null;
+        var place = Place?.Name;
+        _board = route is null ? null : new ExtraBoard(route);
+        _placeList.Picked = place is null ? 0 : _board?.Places.ToList().FindIndex(p => p.Name == place) + 1 ?? 0;
     }
 
     /// The train picked (none: None).
     private SavedTrain? Picked => _list.Picked > 0 && _list.Picked <= _trains.Count ? _trains[_list.Picked - 1] : null;
 
+    /// The place on the Extra Board picked (none: where the player last was).
+    private ExtraBoardPlace? Place => _board is { } board && _placeList.Picked > 0 && _placeList.Picked <= board.Places.Count ? board.Places[_placeList.Picked - 1] : null;
+
     protected override string Title => "Train";
     protected override string BackLabel => "Route";
     protected override string Primary => launch;
-    protected override void OnPrimary() => App.Game.Instance.Push(game(Picked));
+    protected override void OnPrimary() => App.Game.Instance.Push(game(Picked, Place));
 
     protected override void DrawPage(ImDrawListPtr draw, float2 min, float2 max)
     {
         var button = S(40f);
-        var listMax = new float2(min.X + (max.X - min.X) * 0.55f, max.Y - button - Gap);
+        var listMax = new float2(min.X + (max.X - min.X) * (_board is null ? 0.55f : 0.4f), max.Y - button - Gap);
         string[][] rows = [["None", ""], .. _trains.Select(t => new[] { t.Name, t.Saved.ToString("yyyy.MM.dd  HH:mm", CultureInfo.InvariantCulture) })];
         _list.Draw(draw, min, listMax, rows);
         if (_list.Opened)
@@ -60,7 +71,18 @@ public sealed class TrainScreen(string launch, Func<SavedTrain?, GameScreen> gam
             _list.Picked = Math.Min(_list.Picked, _trains.Count);
         }
 
-        DrawTrain(draw, new float2(listMax.X + Gap, min.Y), new float2(max.X, listMax.Y));
+        var right = max.X;
+        if (_board is { } board)
+        {
+            var placeMin = min.X + (max.X - min.X) * 0.7f;
+            string[][] places = [[board.Last is null ? "Middle of the route" : "Last position"], .. board.Places.Select(p => new[] { p.Name })];
+            _placeList.Draw(draw, new float2(placeMin, min.Y), new float2(max.X, listMax.Y), places, keys: false);
+            if (_placeList.Opened)
+                OnPrimary();
+            right = placeMin - Gap;
+        }
+
+        DrawTrain(draw, new float2(listMax.X + Gap, min.Y), new float2(right, listMax.Y));
     }
 
     /// The train picked: its name, symbol, how many engines and cars, how long and heavy, and its engines one by one.

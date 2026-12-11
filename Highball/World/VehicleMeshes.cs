@@ -21,9 +21,13 @@ public readonly record struct PartPose((double X, double Y, double Z) At, Quater
 /// Readings: a locomotive's, as its gauges show them (CabReadings, by Reading; none, each nought).
 /// Snow: leading its train through snow, how deep it is ahead (metres) and how fast it's going along its own length (metres a second, +
 /// its front first), for the spray it throws (Exhaust.Spray).
+/// FrontDevice, RearDevice: what's hung on its own front and rear couplers.
+/// Length: over its pulling faces (metres), for where its air hoses hang (none, 0). FrontHose, RearHose: the hose each end's is joined to (its
+/// vehicle's key, and whether it's that one's rear one), parted none. Loads: what it's seen carrying (none, nothing).
 public sealed record VehiclePose(long Key, string Vehicle, string Model, string[] Hide, string? Trucks, string Coupler, PartPose Body, PartPose FrontTruck, PartPose RearTruck,
     double FrontSpin, double RearSpin, PartPose FrontCoupler, PartPose RearCoupler, double Sag, VehicleLights Lights = default, VehicleEngine? Engine = null,
-    float2 Number = default, float[]? Readings = null, float2 Snow = default)
+    float2 Number = default, float[]? Readings = null, float2 Snow = default, EndDevice FrontDevice = EndDevice.None, EndDevice RearDevice = EndDevice.None,
+    float Length = 0f, (long Vehicle, bool Rear)? FrontHose = null, (long Vehicle, bool Rear)? RearHose = null, IReadOnlyList<LoadPiece>? Loads = null)
 {
     /// The most digits a number face shows (vehicle_number.glsl's NumberCells).
     public const int MostDigits = 5;
@@ -67,7 +71,7 @@ public readonly record struct VehicleLights(float Front, float Rear, float Left,
 /// its maps compressed or read from where they're kept), then made a piece at a time, no more uploaded in a frame than UploadBudget;
 /// a train's drawn once every model of every one of its vehicles is made, so it comes in whole. All read again at another size when
 /// the setting's changed.
-public sealed class VehicleMeshes : IDisposable
+public sealed partial class VehicleMeshes : IDisposable
 {
     /// How far from the camera they're drawn (metres).
     private const float DrawReach = 3000f;
@@ -122,6 +126,8 @@ public sealed class VehicleMeshes : IDisposable
         public float? BodyTop;
         /// Its body's outline (about its body's origin): half its width and its top, for a plow's bow wave (Exhaust); 0 where it has none.
         public float HalfWidth, Top;
+        /// Where its own air hoses were fixed at each end (about its body's origin: OwnHoses).
+        public (float3? Front, float3? Rear) HoseEnds;
     }
 
     /// A material's maps read: its colour (its alpha its holes, or a glass's opacity), its normal map, and its occlusion, roughness and
@@ -138,7 +144,8 @@ public sealed class VehicleMeshes : IDisposable
     private const float DitchOut = 0.12f, LampAhead = 0.15f;
 
     /// A model's files read and its maps decoded, as they come back from the background.
-    private sealed record Read(Dictionary<string, List<(ModelFile.Shape Shape, Maps Maps, Detail Detail)>> Parts, Dictionary<string, float3> Origins, Gauges? Gauges, Controls? Controls);
+    private sealed record Read(Dictionary<string, List<(ModelFile.Shape Shape, Maps Maps, Detail Detail)>> Parts, Dictionary<string, float3> Origins, Gauges? Gauges, Controls? Controls,
+        (float3? Front, float3? Rear) HoseEnds = default);
 
     private readonly Dictionary<string, Kit?> _kits = [];
     private readonly Dictionary<string, Task<Read?>> _reading = [];
@@ -166,7 +173,8 @@ public sealed class VehicleMeshes : IDisposable
 
     /// What of a vehicle's model is read: its body and trucks, its lamps' nodes (any whose name says Headlight or DitchLight), its
     /// exhaust stacks' (Exhaust), and its own trucks' wheelsets (a node whose name starts Wheelset: drawn apart from its truck, turning).
-    private static bool BodyOrLamp(string name) => BodyParts.Contains(name) || LampOf(name) is not null || IsStack(name) || IsWheelset(name) || Gauges.IsGauge(name);
+    private static bool BodyOrLamp(string name) => BodyParts.Contains(name) || LampOf(name) is not null || IsStack(name) || IsWheelset(name) || Gauges.IsGauge(name)
+        || name is HoseFront or HoseRear;
 
     private static bool IsWheelset(string node) => node.StartsWith("Wheelset", StringComparison.OrdinalIgnoreCase);
 
@@ -357,7 +365,8 @@ public sealed class VehicleMeshes : IDisposable
         // (Every model of a train asked for at once, so it comes in whole.)
         _waiting.Clear();
         foreach (var pose in _poses)
-            if (!Done(pose.Model, BodyOrLamp, pose.Hide) | (pose.Trucks is { } trucks && !Done(trucks, TruckParts.Contains, [])) | !Done(pose.Coupler, _ => false, [], whole: true))
+            if (!Done(pose.Model, BodyOrLamp, pose.Hide) | (pose.Trucks is { } trucks && !Done(trucks, TruckParts.Contains, [])) | !Done(pose.Coupler, _ => false, [], whole: true)
+                | Devices(pose).Any(d => !Done(d.Model, _ => false, [], whole: true)))
                 _waiting.Add(pose.Key / TrainPoses.KeysPerTrain);
     }
 
@@ -403,6 +412,17 @@ public sealed class VehicleMeshes : IDisposable
         {
             var origins = new Dictionary<string, float3>();
             var groups = whole ? new Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>> { ["Whole"] = ModelFile.ReadLooks(path) } : ModelFile.ReadNodes(path, names, origins, IsWheelset);
+            // (Its own air hoses left out: they're hung apart, moving.)
+            (float3?, float3?) hoses = default;
+            if (!whole && groups.TryGetValue("Body", out var body))
+            {
+                var shapes = body.Select(l => l.Shape).ToArray();
+                hoses = OwnHoses(shapes, [.. body.Select(l => l.Look.Name)], origins.GetValueOrDefault("Body"));
+                if (origins.TryGetValue(HoseFront, out var front) && origins.TryGetValue(HoseRear, out var rear))
+                    hoses = (front - origins.GetValueOrDefault("Body"), rear - origins.GetValueOrDefault("Body"));
+                groups["Body"] = [.. body.Select((l, k) => (shapes[k], l.Look))];
+            }
+
             // (A material's maps read once however many parts it's in: a display's many pieces share theirs.)
             var maps = new Dictionary<string, Maps>();
             var looks = groups.ToDictionary(g => g.Key, g => g.Value.Where(l => !hide.Contains(l.Look.Name) && l.Shape.Indices.Length > 0)
@@ -413,7 +433,7 @@ public sealed class VehicleMeshes : IDisposable
                 [.. looks.Values.SelectMany(l => l).Select(l => (l.Shape, !(l.Maps.Glass || l.Maps.Lens || l.Maps.Number || l.Maps.Screen)))]);
             var next = 0;
             var parts = looks.ToDictionary(p => p.Key, p => p.Value.Select(l => (optimized[next].Shape, l.Maps, optimized[next++].Detail)).ToList());
-            return new Read(parts, origins, whole ? null : Gauges.Of(path), whole ? null : Controls.Of(path));
+            return new Read(parts, origins, whole ? null : Gauges.Of(path), whole ? null : Controls.Of(path), hoses);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or System.Text.Json.JsonException or KeyNotFoundException
             or IndexOutOfRangeException or UnauthorizedAccessException)
@@ -507,6 +527,7 @@ public sealed class VehicleMeshes : IDisposable
     private static Kit Begin(Read read) => new()
     {
         Origins = read.Origins,
+        HoseEnds = read.HoseEnds,
         Gauges = read.Gauges,
         Controls = read.Controls,
         Hits = read.Parts.Where(p => Controls.IsControl(p.Key)).ToDictionary(p => p.Key, p => HitsOf(p.Value)),
@@ -559,7 +580,8 @@ public sealed class VehicleMeshes : IDisposable
             {
                 var vertices = new TrackVertex[shape.Positions.Length];
                 for (var k = 0; k < vertices.Length; k++)
-                    vertices[k] = new TrackVertex(shape.Positions[k], shape.Normals[k], shape.Uvs[k], default);
+                    vertices[k] = new TrackVertex(shape.Positions[k], shape.Normals[k], shape.Uvs[k],
+                        shape.Open is { } open ? new float2(1f - Math.Clamp(open[k], 0f, 1f), 0f) : default);
                 // (A material's maps made once, every piece of it bound to them.)
                 var bytes = 0;
                 if (!bound.TryGetValue(maps, out var binding))
@@ -698,6 +720,29 @@ public sealed class VehicleMeshes : IDisposable
                 yield return (heads, Whole(Offset(pose.FrontCoupler.At)), pose.FrontCoupler.Turn, default, default, (pose.Key, part++), 0f);
                 yield return (heads, Whole(Offset(pose.RearCoupler.At)), pose.RearCoupler.Turn, default, default, (pose.Key, part++), 0f);
             }
+
+            // (What it's carrying.)
+            if (pose.Loads is { } loads)
+                for (var k = 0; k < loads.Count; k++)
+                    if (KitOf(loads[k].Model, _ => false, [], whole: true) is { } carried && carried.Parts.TryGetValue("Whole", out var load))
+                    {
+                        var up = Vector3.Transform(new Vector3(0f, loads[k].Up, 0f), pose.Body.Turn);
+                        yield return (load, Whole(centre + new float3(up.X, up.Y, up.Z)), pose.Body.Turn, default, default, (pose.Key, LoadKeys + k), 0f);
+                    }
+
+            // (Its air hoses.)
+            if (pose.Key != GhostKey && _hoses.TryGetValue(pose.Key, out var hoses))
+                foreach (var bit in hoses)
+                    yield return (bit.Pieces, new float4(Offset(bit.At), bit.Tall), bit.Turn, default, default, (pose.Key, bit.Key), 0f);
+
+            // (What's hung on its couplers, its back to whatever's behind: an EOT's lens as its light flashes.)
+            foreach (var (model, on, front) in Devices(pose))
+                if (KitOf(model, _ => false, [], whole: true) is { } device && device.Parts.TryGetValue("Whole", out var hung))
+                {
+                    var (place, turn) = HungOn(on);
+                    var lit = model == EotModel ? EotLit : 0f;
+                    yield return (hung, Whole(Offset(place)), turn, new VehicleLights(lit, lit, lit, lit), default, (pose.Key, DeviceKeys + (front ? 0 : 1)), 0f);
+                }
         }
     }
 
@@ -834,6 +879,42 @@ public sealed class VehicleMeshes : IDisposable
         return null;
     }
 
+    // --- What's hung on a train's last coupler (EndDevice). ---
+
+    private static readonly string EotModel = DeviceModel("EOT/ATX/LOD0/eot_atx.glb"), FlagModel = DeviceModel("EOT/Flag/LOD0/flag.glb");
+
+    private static string DeviceModel(string path) => Path.Combine(VehicleLibrary.Folder, path);
+
+    /// Their parts' keys (a vehicle's other parts' are well under it).
+    private const int DeviceKeys = 900000, LoadKeys = 920000;
+
+    /// How far out along its coupler a device hangs (metres: its knuckle), where the EOT's light is on its model (a little behind its lens), how far
+    /// and bright it lights, and how often it flashes (a second) and for how much of that.
+    private const float HungAt = 0.42f, EotReach = 10f, EotPower = 120f, EotFlashes = 1f, EotOn = 0.3f;
+    private static readonly float3 EotLight = new(-0.294f, 0.56f, -0.02f);
+
+    private static bool EotFlash => RailWerkz.Core.Time.Time.Now * EotFlashes % 1.0 < EotOn;
+
+    /// How brightly an EOT's lens is lit now: it flashes day and night.
+    private static float EotLit => EotFlash ? 1f : 0f;
+
+    /// What's hung on a vehicle's couplers: its model, the coupler it's on, and whether that's the vehicle's own front one.
+    private static IEnumerable<(string Model, PartPose Coupler, bool Front)> Devices(VehiclePose pose)
+    {
+        static string ModelOf(EndDevice device) => device == EndDevice.Eot ? EotModel : FlagModel;
+        if (pose.FrontDevice != EndDevice.None)
+            yield return (ModelOf(pose.FrontDevice), pose.FrontCoupler, true);
+        if (pose.RearDevice != EndDevice.None)
+            yield return (ModelOf(pose.RearDevice), pose.RearCoupler, false);
+    }
+
+    /// Where a device hung on a coupler is, and how it's turned (its model's back, -z, out the way the coupler points).
+    private static ((double X, double Y, double Z) At, Quaternion Turn) HungOn(PartPose coupler)
+    {
+        var outward = Vector3.Transform(Vector3.UnitZ, coupler.Turn) * HungAt;
+        return ((coupler.At.X + outward.X, coupler.At.Y + outward.Y, coupler.At.Z + outward.Z), coupler.Turn * Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI));
+    }
+
     /// Draws them but their glass, with vehicle.frag's pipeline bound (its layout's set 0 each material's maps; push each part's PartPush:
     /// where it is, its lenses' glow, and how it's moved since last frame, kept as it's drawn); or (glass) only their glass, with
     /// vehicle_glass.frag's.
@@ -887,6 +968,20 @@ public sealed class VehicleMeshes : IDisposable
         var (ox, oz) = (origin.I * Tiles.Size, -origin.J * Tiles.Size);
         static float Cosine(float degrees) => MathF.Cos(degrees * MathF.PI / 180f);
         var unset = new RailWerkz.Core.Settings.LocoLamps();
+        // (Each EOT's light, while it's flashed: what it lights shows only once it's dark, as the lamps' that aren't a train's own does.)
+        if (EotFlash)
+            foreach (var pose in _poses)
+                foreach (var (model, coupler, _) in Devices(pose))
+                {
+                    if (model != EotModel || pose.Key == GhostKey || _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain))
+                        continue;
+                    var (hung, turn) = HungOn(coupler);
+                    var place = Vector3.Transform(new Vector3(EotLight.X, EotLight.Y, EotLight.Z), turn);
+                    var back = Vector3.Transform(-Vector3.UnitZ, turn);
+                    yield return new Lamp(hung.X - ox + place.X, hung.Y + place.Y, hung.Z - oz + place.Z, new float3(back.X, back.Y, back.Z), EotReach,
+                        new float3(1f, 0.03f, 0.02f) * EotPower, Cosine(25f), Cosine(80f), Cosine(80f), default);
+                }
+
         foreach (var pose in _poses)
         {
             if (!pose.Lights.Any || _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain) || !_kits.TryGetValue(KeyOf(pose.Model, pose.Hide), out var kit) || kit is null)

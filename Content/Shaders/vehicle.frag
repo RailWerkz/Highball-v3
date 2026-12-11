@@ -23,7 +23,7 @@ layout(early_fragment_tests) in;
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
 layout(location = 2) in vec2 vUv;
-layout(location = 3) flat in vec2 vMaterial;
+layout(location = 3) in vec2 vMaterial;
 layout(location = 4) in vec3 vModel;
 layout(location = 5) in vec3 vBack;
 layout(location = 0) out vec4 outColor;
@@ -92,7 +92,9 @@ void main()
     s.roughness = screen ? ScreenRough : arm.g;
     s.normal = n;
     s.view = -view;
-    s.occlusion = arm.r * screenOcclusion(vRelative, vBack);
+    // (Where its shade's already worked out, a cab's inside, what's on the screen only adds the small touches.)
+    float live = screenOcclusion(vRelative, vBack);
+    s.occlusion = arm.r * (1.0 - vMaterial.x) * (vMaterial.x > 0.0 ? mix(1.0, live, 0.5) : live);
     s.specular = screen ? ScreenReflect : 1.0;
 
     weatherSurface(s, vRelative, vRelative + pc.camera.xyz, VehicleKind, s.normal);

@@ -66,7 +66,16 @@ public sealed class MessageWriter
         return this;
     }
 
-    /// A string: its length (to 255 bytes of UTF-8), then them.
+    /// A long string: its length (to 65535 bytes of UTF-8), then them; a string, to 255.
+    public MessageWriter Text(string value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        var count = Math.Min(bytes.Length, ushort.MaxValue);
+        U16((ushort)count);
+        bytes.AsSpan(0, count).CopyTo(Take(count));
+        return this;
+    }
+
     public MessageWriter Str(string value)
     {
         var bytes = Encoding.UTF8.GetBytes(value);
@@ -106,6 +115,12 @@ public ref struct MessageReader(ReadOnlySpan<byte> data)
     public float F32() => Take(4) is { Length: 4 } s ? BinaryPrimitives.ReadSingleLittleEndian(s) : 0f;
 
     public double F64() => Take(8) is { Length: 8 } s ? BinaryPrimitives.ReadDoubleLittleEndian(s) : 0.0;
+
+    public string Text()
+    {
+        var count = U16();
+        return Take(count) is var s && s.Length == count ? Encoding.UTF8.GetString(s) : "";
+    }
 
     public string Str()
     {

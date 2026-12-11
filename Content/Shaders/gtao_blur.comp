@@ -1,11 +1,15 @@
 #version 450
 // The ambient occlusion smoothed (Gtao.cs): each of its pixels the mean of the 4 x 4 round it (as wide as gtao.comp's pattern, which it
-// takes away whole, so it's steady frame to frame), each weighted by how near its point is to this one's (an edge isn't smudged across),
-// then made deeper by Gtao's power. Written with this pixel's distance, for finding it again next frame.
+// takes away whole), each weighted by how near its point is to this one's (an edge isn't smudged across),
+// then made deeper by Gtao's power, and blended into what it's been over the last frames
+// there (found where the point was then, its own move taken back, as a train's is: steady from frame to frame). Written with this pixel's distance, for finding it again next frame.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 1) uniform sampler2D sceneDepth;
+layout(set = 0, binding = 3) uniform sampler2D history; // this pass's own, last frame's
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D motion; // MotionVectors': where what moves was last frame, w minus its depth
 layout(set = 0, binding = 2) uniform sampler2D raw; // gtao.comp's: r what's open, g its point's distance (none: the sky)
 
 layout(push_constant) uniform Push
@@ -14,7 +18,9 @@ layout(push_constant) uniform Push
     vec4 up;
     vec4 forward;
     vec4 look; // x: how far it looks; y: steps; z: slices; w: the world's pixels a side for each of these
-    vec4 shade; // x: how much deeper (the power the open share's raised to)
+    vec4 shade; // x: how much deeper (the power the open share's raised to); y: this frame's turn of the pattern; z: 1 when there's a last frame's
+    mat4 previous; // last frame's view and projection (relative to its camera)
+    vec4 moved;    // how far the camera's moved since
 } pc;
 
 void main()
@@ -31,6 +37,7 @@ void main()
     }
 
     float sum = 0.0, weights = 0.0;
+    float least = 1.0, most = 0.0;
     for (int y = -1; y <= 2; y++)
         for (int x = -1; x <= 2; x++)
         {
@@ -38,8 +45,40 @@ void main()
             float w = there.g > 0.0 ? exp(-abs(there.g - here.g) / (here.g * 0.04 + 0.05)) : 0.0;
             sum += there.r * w;
             weights += w;
+            if (w > 0.3)
+            {
+                least = min(least, there.r);
+                most = max(most, there.r);
+            }
         }
 
     float open = weights > 1e-4 ? sum / weights : here.r;
-    imageStore(result, pixel, vec4(pow(open, pc.shade.x), here.g, 0.0, 0.0));
+    open = pow(open, pc.shade.x);
+
+    if (pc.shade.z > 0.5)
+    {
+        // (Where the point is, and was: raw's distance along its way from the eye.)
+        int scale = int(pc.look.w);
+        ivec2 depthSize = textureSize(sceneDepth, 0);
+        ivec2 at = min(pixel * scale + scale / 2, depthSize - 1);
+        vec2 uv = (vec2(at) + 0.5) / vec2(depthSize);
+        vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        vec3 then = normalize(pc.forward.xyz + ndc.x * pc.right.xyz + ndc.y * pc.up.xyz) * here.g + pc.moved.xyz;
+        float depth = texelFetch(sceneDepth, at, 0).r;
+        vec4 moving = imageLoad(motion, at);
+        if (moving.w > 0.5 || moving.w < 0.0 && abs(-moving.w / max(depth, 1e-8) - 1.0) < 0.01)
+            then += moving.xyz;
+        vec4 clip = pc.previous * vec4(then, 1.0);
+        vec2 was = vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+        if (clip.w > 0.0 && all(greaterThanEqual(was, vec2(0.0))) && all(lessThanEqual(was, vec2(1.0))))
+        {
+            vec2 last = textureLod(history, was, 0.0).rg;
+            float distance = length(then);
+            // (Only where that was this point, and kept to what's round it now, so nothing that's gone leaves its shade behind.)
+            if (abs(last.g - distance) <= distance * 0.03 + 0.02)
+                open = mix(clamp(last.r, pow(least, pc.shade.x), pow(most, pc.shade.x)), open, 0.1);
+        }
+    }
+
+    imageStore(result, pixel, vec4(open, here.g, 0.0, 0.0));
 }

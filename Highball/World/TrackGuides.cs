@@ -151,7 +151,7 @@ public sealed class TrackGuides(string fileName = "Guides.bin") : IDisposable
                     continue;
                 foreach (var p in guide.Junctions)
                 {
-                    var (px, pz) = (guide.Origin.X + p.X, guide.Origin.Z + p.Z);
+                    var (px, pz) = ((double)guide.Origin.X + p.X, (double)guide.Origin.Z + p.Z);
                     if ((px - x) * (px - x) + (pz - z) * (pz - z) <= reach * reach)
                         near.Add((px, p.Y, pz));
                 }

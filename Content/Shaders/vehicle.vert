@@ -12,7 +12,7 @@ layout(location = 3) in vec2 inMaterial;
 layout(location = 0) out vec3 vRelative;
 layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec2 vUv;
-layout(location = 3) flat out vec2 vMaterial;
+layout(location = 3) out vec2 vMaterial;     // x: how much of the sky's light is kept off it by what's round it (worked out when it's built: a cab's inside)
 layout(location = 4) out vec3 vModel; // where on its model (a lamp's lens glows by which end it's at: vehicle.frag)
 layout(location = 5) out vec3 vBack;  // where this point was last frame, from where it is now (MotionVectors)
 

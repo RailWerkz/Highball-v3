@@ -54,6 +54,34 @@ internal static partial class Window
         return process == (uint)Environment.ProcessId;
     }
 
+    /// Another program's windows up (GLFW's), what owns one, whether one's under a place on the screen, and one asked to close.
+    public static List<nint> Of(int program)
+    {
+        var found = new List<nint>();
+        var name = new char[64];
+        EnumWindows((window, _) =>
+        {
+            GetWindowThreadProcessId(window, out var process);
+            if (process == (uint)program && IsWindowVisible(window) && new string(name, 0, GetClassName(window, name, name.Length)).StartsWith("GLFW", StringComparison.Ordinal))
+                found.Add(window);
+            return true;
+        }, 0);
+        return found;
+    }
+
+    public static nint Owner(nint window) => GetWindow(window, 4);
+
+    public static bool Under(int x, int y, int program)
+    {
+        GetWindowThreadProcessId(WindowFromPoint(new Point { X = x, Y = y }), out var process);
+        return process == (uint)program;
+    }
+
+    [LibraryImport("user32.dll", EntryPoint = "PostMessageW")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool PostMessage(nint window, uint message, nint w, nint l);
+
+    public static void Close(nint window) => PostMessage(window, 0x10, 0, 0);
+
     /// The game's window (none till it's made).
     public static nint Find() => Find(0);
 

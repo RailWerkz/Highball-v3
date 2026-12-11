@@ -7,12 +7,13 @@
 // keeps each count within its level's place.
 
 #include "hash.glsl"
+#include "plant_place.glsl"
 
 layout(local_size_x = 256) in;
 
 struct Instance
 {
-    vec4 place; // xyz: where (metres from the origin tile); w: its size (0: a free place in the pool)
+    vec4 place; // xyz: where (metres from the origin tile, wrapped: plant_place.glsl); w: its size (0: a free place in the pool)
     vec4 look;  // rgb: its tint; w: its species and ring (the whole part: species + 32 * ring) and its random number (the fraction)
 };
 
@@ -38,7 +39,7 @@ struct Level
 
 layout(std430, set = 0, binding = 3) readonly buffer Frame
 {
-    vec4 camera;    // xyz: the camera as a float; w: unused
+    vec4 camera;    // xyz: the camera (Camera.Wrapped) as a float; w: unused
     vec4 cameraLow; // xyz: what that's short of the real one; w: how far trees reach
     vec4 forward;   // w: the view's tangent across
     vec4 right;     // w: its tangent up
@@ -107,7 +108,8 @@ void main()
     uint s = uint(code) & 31u;
     uint ring = uint(code) >> 5;
     vec4 sp = f.species[s];
-    vec3 at = (p.place.xyz - f.camera.xyz) - f.cameraLow.xyz;
+    precise vec3 near = placeNear(p.place.xyz, f.camera.xz) - f.camera.xyz;
+    precise vec3 at = near - f.cameraLow.xyz;
     float away = length(at);
     float size = p.place.w;
 

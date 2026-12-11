@@ -26,14 +26,17 @@ public sealed record Placed(int Owner, int Driver, List<CarSpec> Cars);
 ///   Joined       host -> players   two trains coupled: the one ahead's id and whether it was turned, the one behind's, the id kept,
 ///                                  and the train made (as placed)
 ///   Ptc          host -> players   the trains' PTC, and what the dispatcher's let their crews do, when they change (and to a player let in)
+///   Sheet        host -> players   a train's sheet and the times it's passed control points, when they change (and to a player let in)
+///   Blocks       host -> players   who blocked what, and when track and time was given, when they change (and to a player let in)
+///   Dispatchers  host -> players   who's dispatching each subdivision, when it changes (and to a player let in)
 ///   Struck       host -> players   a train hit a road vehicle: the train's id and how heavy the vehicle was (kg), to jolt its cab
-public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined, Struck, Orders, Ptc }
+public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined, Struck, Orders, Ptc, Sheet, Blocks, Dispatchers }
 
 /// The game's messages: commands, trains put on and taken off the track, and the host's snapshots written and read.
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 38;
+    public const int Version = 40;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -48,10 +51,13 @@ public static class Protocol
     /// Where hosted games tell the local network they're there (LanAnnouncer), and joining players listen (LanServers).
     public const int DiscoveryPort = 27961;
 
+    /// The port a game played alone takes TMDS on, from this PC only.
+    public const int AlonePort = 27962;
+
     /// How many players a host takes, itself apart.
     public const int Players = 16;
 
-    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit }
+    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit, EndDevice, TrainSheet, TrainOrder, BlockNotes, Subdivision }
 
     public static void Write(MessageWriter w, Command command)
     {
@@ -107,6 +113,9 @@ public static class Protocol
             case CockCommand k:
                 w.U8((byte)CommandKind.Cock).I32(k.Train).I32(k.Car).Bool(k.Rear).U8((byte)k.Cock);
                 break;
+            case EndDeviceCommand e:
+                w.U8((byte)CommandKind.EndDevice).I32(e.Train).U8((byte)e.Device);
+                break;
             case HoseCommand o:
                 w.U8((byte)CommandKind.Hose).I32(o.Train).I32(o.Coupling).Bool(o.Joined);
                 break;
@@ -142,6 +151,19 @@ public static class Protocol
             case PtcCommand p:
                 w.U8((byte)CommandKind.Ptc).I32(p.Train);
                 WriteTrainPtc(w, p.Ptc);
+                break;
+            case TrainSheetCommand s:
+                w.U8((byte)CommandKind.TrainSheet).I32(s.Train).Str(s.Symbol);
+                WriteSheet(w, s.Sheet);
+                break;
+            case TrainOrderCommand o:
+                w.U8((byte)CommandKind.TrainOrder).I32(o.Train).U8((byte)o.Order);
+                break;
+            case BlockNotesCommand n:
+                w.U8((byte)CommandKind.BlockNotes).U8((byte)n.Kind).I32(n.Id).Str(n.Notes);
+                break;
+            case SubdivisionCommand s:
+                w.U8((byte)CommandKind.Subdivision).Str(s.Subdivision).Bool(s.On).Str(s.Name);
                 break;
             case PtcPermitCommand p:
                 w.U8((byte)CommandKind.PtcPermit).I32(p.Train).U8((byte)p.Permit);
@@ -199,6 +221,7 @@ public static class Protocol
         CommandKind.Permit => new PermitCommand(r.Bool()),
         CommandKind.Remove => new RemoveCommand(r.I32()),
         CommandKind.Cock => new CockCommand(r.I32(), r.I32(), r.Bool(), (AngleCock)r.U8()),
+        CommandKind.EndDevice => new EndDeviceCommand(r.I32(), (EndDevice)r.U8()),
         CommandKind.Hose => new HoseCommand(r.I32(), r.I32(), r.Bool()),
         CommandKind.Uncouple => new UncoupleCommand(r.I32(), r.I32()),
         CommandKind.Signal => new SignalCommand(r.I32(), (SignalControl)r.U8(), ReadNear(ref r), r.I32()),
@@ -209,6 +232,10 @@ public static class Protocol
         CommandKind.Order => ReadOrder(ref r) is var o ? new OrderCommand(o.Id, o.Kind, o.Mph, o.Name, o.Limits, o.Segments) : null,
         CommandKind.Ptc => new PtcCommand(r.I32(), ReadTrainPtc(ref r)),
         CommandKind.PtcPermit => new PtcPermitCommand(r.I32(), (PtcPermit)r.U8()),
+        CommandKind.TrainSheet => new TrainSheetCommand(r.I32(), r.Str(), ReadSheet(ref r)),
+        CommandKind.TrainOrder => new TrainOrderCommand(r.I32(), (TrainOrder)r.U8()),
+        CommandKind.BlockNotes => new BlockNotesCommand((BlockedKind)r.U8(), r.I32(), r.Str()),
+        CommandKind.Subdivision => new SubdivisionCommand(r.Str(), r.Bool(), r.Str()),
         CommandKind.Knuckle => new KnuckleCommand(r.I32(), r.I32()),
         CommandKind.Wreck => new WreckCommand(r.I32(), r.I32(), (WreckAction)Math.Min(r.U8(), (byte)WreckAction.Repair), r.I32(), r.Bool(), r.F64()),
         _ => null,
@@ -277,6 +304,72 @@ public static class Protocol
         signals.TakePtc(ptc, permits);
     }
 
+    private static void WriteSheet(MessageWriter w, TrainSheet s) => w.Str(s.Engine).Str(s.Direction).Str(s.Hotd).I32(s.MaxSpeed).I32(s.Tbop).I32(s.TotalHp)
+        .U8((byte)s.Priority).Bool(s.HazMat).Bool(s.HighWide).Bool(s.KeyTrain).Bool(s.Helper).Text(s.Comments).Str(s.Engineer).Str(s.Conductor).Bool(s.Held);
+
+    private static TrainSheet ReadSheet(ref MessageReader r) => new()
+    {
+        Engine = r.Str(), Direction = r.Str(), Hotd = r.Str(), MaxSpeed = r.I32(), Tbop = r.I32(), TotalHp = r.I32(),
+        Priority = (TrainPriority)r.U8(), HazMat = r.Bool(), HighWide = r.Bool(), KeyTrain = r.Bool(), Helper = r.Bool(), Comments = r.Text(),
+        Engineer = r.Str(), Conductor = r.Str(), Held = r.Bool(),
+    };
+
+    /// A train's sheet, and the times it's passed control points (Interlocking.SheetOf, OsOf).
+    public static void WriteSheet(MessageWriter w, Interlocking signals, int train)
+    {
+        w.Begin(Message.Sheet).I32(train);
+        WriteSheet(w, signals.SheetOf(train));
+        var times = signals.OsOf(train);
+        w.I32(times.Count);
+        foreach (var os in times)
+            w.Str(os.Time).Str(os.Location).Str(os.Subdivision).I32(os.Mph).Str(os.Direction);
+    }
+
+    public static void ReadSheet(ref MessageReader r, Interlocking signals)
+    {
+        var (train, sheet, times) = (r.I32(), ReadSheet(ref r), new List<TrainOs>());
+        for (var k = Math.Clamp(r.I32(), 0, 1000); k > 0; k--)
+            times.Add(new TrainOs(r.Str(), r.Str(), r.Str(), r.I32(), r.Str()));
+        signals.TakeSheet(train, sheet, times);
+    }
+
+    /// Who's dispatching each subdivision (Simulation.Dispatchers).
+    public static void WriteDispatchers(MessageWriter w, Dispatchers dispatchers)
+    {
+        w.Begin(Message.Dispatchers).I32(dispatchers.Had.Count);
+        foreach (var (subdivision, who) in dispatchers.Had)
+            w.Str(subdivision).I32(who.Player).Str(who.Name);
+    }
+
+    public static void ReadDispatchers(ref MessageReader r, Dispatchers dispatchers)
+    {
+        var had = new List<(string, int, string)>();
+        for (var k = Math.Clamp(r.I32(), 0, 10000); k > 0; k--)
+            had.Add((r.Str(), r.I32(), r.Str()));
+        dispatchers.Take(had);
+    }
+
+    /// Who blocked what, and when, and when track and time was given and is till (Interlocking.DeviceBlocks, TimeWhen).
+    public static void WriteBlocks(MessageWriter w, Interlocking signals)
+    {
+        w.Begin(Message.Blocks).I32(signals.DeviceBlocks.Count);
+        foreach (var block in signals.DeviceBlocks.Values)
+            w.U8((byte)block.Kind).I32(block.Id).I32(block.Player).Str(block.Time).Str(block.Notes);
+        w.I32(signals.TimeWhen.Count);
+        foreach (var (id, when) in signals.TimeWhen)
+            w.I32(id).Str(when.Ok).Str(when.Until);
+    }
+
+    public static void ReadBlocks(ref MessageReader r, Interlocking signals)
+    {
+        var (blocks, times) = (new List<DeviceBlock>(), new List<(int, string, string)>());
+        for (var k = Math.Clamp(r.I32(), 0, 10000); k > 0; k--)
+            blocks.Add(new DeviceBlock((BlockedKind)r.U8(), r.I32(), r.I32(), r.Str(), r.Str()));
+        for (var k = Math.Clamp(r.I32(), 0, 10000); k > 0; k--)
+            times.Add((r.I32(), r.Str(), r.Str()));
+        signals.TakeBlocks(blocks, times);
+    }
+
     private static TrackTimeCommand ReadTrackTime(ref MessageReader r)
     {
         var (id, train, name, limits, seconds) = (r.I32(), r.I32(), r.Str(), r.Str(), r.F64());
@@ -293,7 +386,7 @@ public static class Protocol
     {
         w.I32(cars.Count);
         foreach (var c in cars)
-            w.Str(c.Vehicle).I32(c.Livery).Bool(c.Reversed).F64(c.Lading).Str(c.RoadNumber).Str(c.Destination);
+            w.Str(c.Vehicle).I32(c.Livery).Bool(c.Reversed).F64(c.Lading).Str(c.RoadNumber).Str(c.Destination).U8(c.Devices);
     }
 
     private static List<CarSpec> ReadCars(ref MessageReader r)
@@ -301,7 +394,7 @@ public static class Protocol
         var count = Math.Clamp(r.I32(), 0, Train.MostCars);
         var cars = new List<CarSpec>(count);
         for (var k = 0; k < count; k++)
-            cars.Add(new CarSpec(r.Str(), r.I32(), r.Bool(), r.F64(), r.Str(), r.Str()));
+            cars.Add(new CarSpec(r.Str(), r.I32(), r.Bool(), r.F64(), r.Str(), r.Str(), r.U8()));
         return cars;
     }
 
@@ -379,16 +472,16 @@ public static class Protocol
         var tags = train.Tags;
         w.Begin(Message.Tags).I32(train.Id).Str(tags.Symbol).I32(tags.Numbers.Length);
         for (var k = 0; k < tags.Numbers.Length; k++)
-            w.Str(tags.Numbers[k]).Str(tags.Destinations[k]).Str(tags.Horns[k]).Str(tags.Bells[k]);
+            w.Str(tags.Numbers[k]).Str(tags.Destinations[k]).Str(tags.Horns[k]).Str(tags.Bells[k]).U8(tags.Devices[k]);
     }
 
     public static (int Id, TrainTags Tags) ReadTags(ref MessageReader r)
     {
         var (id, symbol, count) = (r.I32(), r.Str(), Math.Clamp(r.I32(), 0, 1000));
-        var (numbers, destinations, horns, bells) = (new string[count], new string[count], new string[count], new string[count]);
+        var (numbers, destinations, horns, bells, devices) = (new string[count], new string[count], new string[count], new string[count], new byte[count]);
         for (var k = 0; k < count; k++)
-            (numbers[k], destinations[k], horns[k], bells[k]) = (r.Str(), r.Str(), r.Str(), r.Str());
-        return (id, new TrainTags(symbol, numbers, destinations, horns, bells));
+            (numbers[k], destinations[k], horns[k], bells[k], devices[k]) = (r.Str(), r.Str(), r.Str(), r.Str(), r.U8());
+        return (id, new TrainTags(symbol, numbers, destinations, horns, bells, devices));
     }
 
     /// The host's snapshot for one player, as it was at its step (Simulation.Tick, and how far its clock's gone into the next: Alpha, in a

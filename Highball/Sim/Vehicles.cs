@@ -39,6 +39,9 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     /// Whether it carries a load (a car whose loaded mass is more than its empty).
     public bool Loads => MassLoaded > MassEmpty;
 
+    /// What's seen of its load (its file's Load; none, nothing is).
+    public CarLoad? Load { get; init; }
+
     /// Its empty/load valve's proportion (a car built with one: empty, it brakes at about this share of its cylinder pressure loaded;
     /// 1, none).
     public double EmptyLoad { get; init; } = 1.0;
@@ -379,6 +382,7 @@ public static class VehicleLibrary
             engine,
             Number(root.Element("Supplies"), "Sand"))
         {
+            Load = CarLoad.Read(root.Element("Load"), folder),
             Group = GroupOf(folder), File = file, EmptyLoad = Math.Clamp(Number(brake, "EmptyLoad", 1.0), 0.2, 1.0),
             BrakeRatio = Math.Clamp(Number(brake, "Ratio", usualRatio), 0.01, 1.0), Shoes = shoes,
             MotorProtection = (string?)traction?.Attribute("Protection") != "None", ContinuousAmps = Number(traction, "ContinuousAmps", 1100.0),

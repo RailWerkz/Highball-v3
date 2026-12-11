@@ -8,7 +8,8 @@ namespace Highball.World;
 /// each window's solved (TakeGrades) and saved with its tile, read with its track and let go with it:
 ///
 ///   <Grades Tile="Tile_+0500_+0217">
-///     <Segment Id="12" Heights="225.410 225.388 225.360 …" />     (its heights at its stations, from its part's From)
+///     <Segment Id="12" Heights="225.410 225.388 225.360 …" Gaps="31.0-47.0! …" />     (its heights at its stations, from its part's
+///                                                                      From; the gaps under it, metres along it: TrackNetwork.Gap)
 ///   </Grades>
 ///
 /// in Grades/{tile}.xml beside its track file. A window's track (GradeWindowAt) is taken on the main thread for the worker, from the
@@ -68,12 +69,22 @@ public sealed partial class TrackNetwork
                         ground[k] = groundAt(points[k].X, points[k].Z);
                     }
 
+                    var fine = new double[n * GradeWindow.FineEach + 1];
+                    for (var k = 0; k < fine.Length; k++)
+                        if (k % GradeWindow.FineEach == 0)
+                            fine[k] = ground[k / GradeWindow.FineEach];
+                        else
+                        {
+                            var p = part.At((double)k / (fine.Length - 1));
+                            fine[k] = groundAt(p.X, p.Z);
+                        }
+
                     var (first, last) = EndsOf(segment);
                     var solved = _solved.TryGetValue(segment.Id, out var known) && known.Length == n + 1;
                     var now = solved ? (double[])known!.Clone() : [.. Enumerable.Range(0, n + 1).Select(k => NodeHeight(first) + (NodeHeight(last) - NodeHeight(first)) * k / n)];
                     nodes[first.Id] = new GradeWindow.Node(first.Y, first.Kind == NodeKind.Placed, first.Held);
                     nodes[last.Id] = new GradeWindow.Node(last.Y, last.Kind == NodeKind.Placed, last.Held);
-                    segments.Add(new GradeWindow.Segment(segment.Id, part, inner, IsLeg(segment), first.Id, last.Id, points, ground, now, solved));
+                    segments.Add(new GradeWindow.Segment(segment.Id, part, inner, IsLeg(segment), first.Id, last.Id, points, ground, now, solved, fine));
                     ids.Add(segment.Id);
                 }
             }
@@ -128,22 +139,28 @@ public sealed partial class TrackNetwork
         text.Append(c, $"<Grades Tile=\"{TileFiles.NameOf(tile)}\">\r\n");
         foreach (var segment in filed.OrderBy(s => s.Id))
             if (_solved.TryGetValue(segment.Id, out var heights))
-                text.Append(c, $"  <Segment Id=\"{segment.Id}\" Heights=\"{string.Join(' ', heights.Select(h => h.ToString("0.000", c)))}\" />\r\n");
+            {
+                var gaps = _gaps.TryGetValue(segment.Id, out var found) && found.Saved ? $" Gaps=\"{string.Join(' ', found.Gaps.Select(g => g.Text))}\"" : "";
+                text.Append(c, $"  <Segment Id=\"{segment.Id}\" Heights=\"{string.Join(' ', heights.Select(h => h.ToString("0.000", c)))}\"{gaps} />\r\n");
+            }
+
+
         text.Append("</Grades>\r\n");
         Write(GradeFileOf(tile), text.ToString());
     }
 
     /// A tile's grades read (none where there's no file, or it can't be read).
-    private static Dictionary<int, double[]> ReadGrades(string? trackFile)
+    private static Dictionary<int, (double[] Heights, Gap[]? Gaps)> ReadGrades(string? trackFile)
     {
-        var grades = new Dictionary<int, double[]>();
+        var grades = new Dictionary<int, (double[] Heights, Gap[]? Gaps)>();
         if (trackFile is null || GradeFileBeside(trackFile) is not { } file || !File.Exists(file))
             return grades;
         try
         {
             var c = CultureInfo.InvariantCulture;
             foreach (var e in XDocument.Load(file).Root!.Elements("Segment"))
-                grades[(int)e.Attribute("Id")!] = [.. ((string)e.Attribute("Heights")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))];
+                grades[(int)e.Attribute("Id")!] = ([.. ((string)e.Attribute("Heights")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))],
+                    ((string?)e.Attribute("Gaps"))?.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Gap.Of).ToArray());
         }
         catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException or System.Xml.XmlException or NullReferenceException)
         {

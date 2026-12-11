@@ -26,9 +26,13 @@ public static class Bindings
         new("Window.Drive", "Drive panel", "Windows", Context.Global, Press.Once, K(ImGuiKey.F1)),
         new("Window.Consist", "Consist Creator", "Windows", Context.Global, Press.Once, K(ImGuiKey.F2)),
         new("Window.Board", "TMDS", "Windows", Context.Global, Press.Once, K(ImGuiKey.F3)),
+        new("Window.ExtraBoard", "Extra Board", "Windows", Context.Global, Press.Once, K(ImGuiKey.F4)),
         new("Window.Map", "Map", "Windows", Context.Global, Press.Once),
         new("Window.Horns", "Horn & bell", "Windows", Context.Global, Press.Once, K(ImGuiKey.F6)),
         new("Window.Weather", "Time & Weather", "Windows", Context.Global, Press.Once),
+
+        // The dispatch board's.
+        new("Board.FastTravel", "Fast Travel", "TMDS", Context.Global, Press.Once, K(ImGuiKey.G)),
 
         // Looking about.
         new("View.Cab", "Cab view", "View", Context.View, Press.Once, K(ImGuiKey._1)),

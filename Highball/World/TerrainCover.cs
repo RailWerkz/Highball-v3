@@ -29,7 +29,7 @@ public sealed unsafe class TerrainCover : IDisposable
     /// How many tiles the window is a side, the tile it's centred on in the middle: 256 tiles, 524 km.
     public const int Window = 256;
 
-    /// The window's three words before its tiles: the tile it's centred on (relative to the source's origin), and the heatmap drawn over
+    /// The window's three words before its tiles: the tile it's centred on (relative to the source's origin, as the shaders take it: Camera.WrapTiles), and the heatmap drawn over
     /// the ground (GroundOverlay).
     private const int Header = 3;
 
@@ -44,7 +44,7 @@ public sealed unsafe class TerrainCover : IDisposable
     private int _capacity, _paintCapacity;
     private int _version = -1, _paintVersion = -1;
     private readonly uint[] _windowWords = new uint[Header + Window * Window];
-    private Tile _centre;
+    private Tile _centre, _wrapped;
     private readonly Dictionary<Tile, (int Slot, uint[] Splat)> _slots = [];
     private readonly Stack<int> _free = new();
     private readonly Dictionary<Tile, (int Slot, TileEdits Edits, int Version)> _paintSlots = [];
@@ -80,8 +80,9 @@ public sealed unsafe class TerrainCover : IDisposable
     }
 
     /// Once a frame, before the world's drawn (outside any render pass): the window moved with the camera (the tile it's over,
-    /// relative to the source's origin) if it's strayed, and the slots brought in line with the tiles' splats.
-    public void Update(CommandBuffer cmd, TerrainSource source, Tile camera)
+    /// relative to the source's origin) if it's strayed, and the slots brought in line with the tiles' splats. wrapped: the tiles the
+    /// shaders' camera's place leaves out (Camera.WrapTiles).
+    public void Update(CommandBuffer cmd, TerrainSource source, Tile camera, Tile wrapped)
     {
         var windowChanged = false;
         if (_window.IsNull())
@@ -105,12 +106,14 @@ public sealed unsafe class TerrainCover : IDisposable
             (_version, _paintVersion) = (-1, -1);
         }
 
+        if (wrapped != _wrapped)
+            (_wrapped, windowChanged) = (wrapped, true);
         if (Overlay != _shownOverlay)
             (_shownOverlay, windowChanged) = (Overlay, true);
         if (source.TilesVersion == _version && TerrainSource.Edits.PaintVersion == _paintVersion && !windowChanged)
             return;
         (_version, _paintVersion) = (source.TilesVersion, TerrainSource.Edits.PaintVersion);
-        (_windowWords[0], _windowWords[1], _windowWords[2]) = ((uint)_centre.I, (uint)_centre.J, (uint)_shownOverlay);
+        (_windowWords[0], _windowWords[1], _windowWords[2]) = ((uint)(_centre.I - _wrapped.I), (uint)(_centre.J - _wrapped.J), (uint)_shownOverlay);
 
         // (Tiles let go, gone out of the window, or whose splat's been worked out again: their slots given back, once the frames
         // reading them are done.)
@@ -181,6 +184,8 @@ public sealed unsafe class TerrainCover : IDisposable
 
         if (windowChanged)
         {
+            // (What reads the window from the frame before done with it first.)
+            cmd.PipelineBarrier(Reading, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [], [], []);
             Copy(cmd, MemoryMarshal.AsBytes(_windowWords.AsSpan()), _window, 0);
             written = true;
         }
@@ -188,9 +193,11 @@ public sealed unsafe class TerrainCover : IDisposable
         if (written)
         {
             var barrier = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
-            cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [barrier], [], []);
+            cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, Reading, VkDependencyFlags.None, [barrier], [], []);
         }
     }
+
+    private const VkPipelineStageFlags Reading = VkPipelineStageFlags.VertexShaderBit | VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ComputeShaderBit;
 
     private int? InWindow(Tile id)
     {

@@ -30,9 +30,6 @@ public sealed partial class RouteWorld
     /// again: a span of wire's kept by one of its poles, the other maybe in the tile beside it).
     private readonly HashSet<Tile> _objectWatch;
 
-    /// The ground's version when the bridges waiting for it were last looked at again.
-    private int _bridgesGround = -1;
-
     /// Each turnout end's points and stand as last worked out, by its junction and end: those near the tiles built again replaced
     /// (JunctionTrack), the rest kept.
     private readonly Dictionary<(int Junction, int End), SwitchPlan> _switchPlans = [];
@@ -57,14 +54,38 @@ public sealed partial class RouteWorld
     /// them filed in it).
     private List<TrackBridge> BridgesNear(Tile tile, TerrainSource source)
     {
+        Track.SegmentsNear(tile);
+        return Track.BridgesRound(tile, source.LoadedGroundAtRoute());
+    }
+
+    /// The tiles whose roads have changed since the bridges were last looked at; the tiles they're to be looked at again in.
+    private readonly HashSet<Tile> _bridgeRoadWatch, _bridgeLook = [];
+
+    /// How many tiles at once have their ground read at its full detail only to find the gaps under their track.
+    private const int GapTilesAtOnce = 4;
+
+    /// Once a frame: the bridges looked for again where the ground's come in or been shaped or the roads have changed since, the tiles
+    /// where they've changed built again; and, editing, the gaps found saved.
+    private void LookAtBridges(TerrainSource source)
+    {
         var groundAt = source.LoadedGroundAtRoute();
-        var found = new List<TrackBridge>();
-        var seen = new HashSet<(TrackSegment, double)>();
-        foreach (var segment in Track.SegmentsNear(tile))
-            foreach (var bridge in Track.BridgesOf(segment, groundAt))
-                if (seen.Add(bridge.Key))
-                    found.Add(bridge);
-        return found;
+        var state = HashCode.Combine(source.GroundVersion, source.FullVersion);
+        if (Track.GroundState != state)
+        {
+            Track.GroundState = state;
+            _bridgeLook.UnionWith(Track.RecheckGaps(groundAt));
+            source.FullAsked = [.. Track.GapTilesWaiting(GapTilesAtOnce).Select(t => new Tile(t.I - source.Origin.I, t.J - source.Origin.J))];
+        }
+
+        _bridgeLook.UnionWith(Round(_bridgeRoadWatch, 1));
+        _bridgeRoadWatch.Clear();
+        foreach (var tile in _bridgeLook)
+            if (Track.TileSegments.ContainsKey(tile))
+                Track.BridgesRound(tile, groundAt);
+        _bridgeLook.Clear();
+        TrackbedDue(Track.TakeBridgesChanged());
+        if (Editing)
+            Track.SaveGaps();
     }
 
     /// What the turnouts and diamonds over a segment lay in place of its own track, gathered from each before its piece is made
@@ -556,15 +577,6 @@ public sealed partial class RouteWorld
 
         if (_meshWork is not null || _meshDue.Count == 0)
             return;
-        // (The tiles whose bridges were found before their ground was in due again once more of it is: before the junctions are gathered,
-        // so theirs are too.)
-        if (_bridgesGround != source.GroundVersion)
-        {
-            _bridgesGround = source.GroundVersion;
-            if (Track.TakeBridgesWaiting(t => source.TilesHeld.ContainsKey(new Tile(t.I - source.Origin.I, t.J - source.Origin.J))) is { Count: > 0 } ready)
-                TrackbedDue(ready);
-        }
-
         // (The junctions two tiles round those due gathered: whole for the segments a tile round them, and for the junctions a tile round
         // them, whose points and stands are replaced.)
         JunctionsGathered gathered;

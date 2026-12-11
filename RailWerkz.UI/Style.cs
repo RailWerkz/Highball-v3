@@ -193,6 +193,12 @@ public static class Style
     /// A cab screen's face: Windows' own Arial Bold, as the real ones look; without it, Heavy.
     public static ImFontPtr Screen { get; private set; }
 
+    /// The face of a Windows program's own windows: Segoe UI Bold; without it, MonoBold.
+    public static ImFontPtr SystemBold { get; private set; }
+
+    /// The same, not bold: the TMDS window's top.
+    public static ImFontPtr SystemPlain { get; private set; }
+
     /// After the ImGui context exists, before the first frame.
     public static void LoadFonts()
     {
@@ -236,6 +242,10 @@ public static class Style
         _deckFonts = (Regular, Medium, Bold, Heavy);
         var arial = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arialbd.ttf");
         Screen = File.Exists(arial) && io.Fonts.AddFontFromFileTTF(arial, 18f) is var face && !face.IsNull() ? face : Heavy;
+        var segoe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "segoeuib.ttf");
+        SystemBold = File.Exists(segoe) && io.Fonts.AddFontFromFileTTF(segoe, 18f) is var bold && !bold.IsNull() ? bold : MonoBold;
+        var segoePlain = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "segoeui.ttf");
+        SystemPlain = File.Exists(segoePlain) && io.Fonts.AddFontFromFileTTF(segoePlain, 18f) is var plain && !plain.IsNull() ? plain : SystemBold;
 
         // The editor's face: JetBrains Mono, at its regular weight for text (the deck's light is too thin at panel sizes).
         _editorFonts = Mono.IsNull() ? _deckFonts : (Mono, Mono, MonoBold, monoHeavy);

@@ -117,13 +117,14 @@ public sealed class BridgeMeshes : IDisposable
             // The piers (the group's: set by hand, else evenly): a cap beam across every track, on columns as many as its width needs,
             // bearings under the girders.
             var (capLeft, capRight) = (offsets.Max() + GirderOffset + CapPast, offsets.Min() - GirderOffset - CapPast);
-            foreach (var share in group.Piers)
+            void Pier(double s)
             {
-                var s = from + length * share;
                 var (at, way, height) = bridge.Point(network, s);
                 var side = JunctionGeometry.LeftOf(way);
                 (double X, double Z) Beside(double l) => (at.X + side.X * l, at.Z + side.Z * l);
                 var capTop = height + girderBottom - BearingHigh;
+                if (groundAt(at.X, at.Z) > capTop)
+                    return;
                 b.Box(Beside((capLeft + capRight) * 0.5), way, CapAlong, (capLeft - capRight) * 0.5, capTop - CapDepth, capTop, pier);
                 foreach (var offset in offsets)
                     foreach (var sign in (ReadOnlySpan<double>)[1.0, -1.0])
@@ -139,10 +140,20 @@ public sealed class BridgeMeshes : IDisposable
                 }
             }
 
-            // The abutments, just past each end: an end wall across the bridge, a wing wall each side back into the embankment.
+            foreach (var share in group.Piers)
+                Pier(from + length * share);
+
+            // The abutments, just past each end (none where the track runs on over the gap, past a node, on another bridge: a pier there): an end wall across the bridge, a wing wall each side back into the embankment.
             var (wallLeft, wallRight) = (offsets.Max() + AbutmentHalf, offsets.Min() - AbutmentHalf);
             foreach (var (s, out_) in (ReadOnlySpan<(double, double)>)[(from, -1.0), (to, 1.0)])
             {
+                if (network.RunsOn(bridge with { From = from, To = to }, out_ > 0.0) is (true, var pierHere))
+                {
+                    if (pierHere && !group.Clear.Any(c => s > c.From && s < c.To))
+                        Pier(s);
+                    continue;
+                }
+
                 var (at, way, height) = bridge.Point(network, s);
                 var outward = (X: way.X * out_, Z: way.Z * out_);
                 var side = JunctionGeometry.LeftOf(way);

@@ -8,7 +8,9 @@ namespace Highball.World;
 /// what draws a model brings its own.
 public static class ModelFile
 {
-    public sealed record Shape(float3[] Positions, float3[] Normals, float2[] Uvs, uint[] Indices);
+    /// Open: how much of the sky's light reaches each corner past what's round it (1 all), where the file has it (_OPEN: a cab's, worked
+    /// out when it's built).
+    public sealed record Shape(float3[] Positions, float3[] Normals, float2[] Uvs, uint[] Indices, float[]? Open = null);
 
     /// A material as the file has it: its name, its colour (linear; its texture's multiplied by it), its colour texture's image (the
     /// file's bytes, PNG or JPEG) and that image's name if it has one, how rough and how metallic it is (glTF's own, 1 and 1, where it
@@ -121,6 +123,10 @@ public static class ModelFile
         }
 
         var groups = new Dictionary<string, List<(Shape, Look)>>(StringComparer.OrdinalIgnoreCase);
+        // (What's open to the sky, beside the positions it's for, for what has any: what hasn't, all of it.)
+        var opens = new Dictionary<List<float3>, List<float>>(ReferenceEqualityComparer.Instance);
+        float[]? OpenOf(List<float3> positions) =>
+            opens.TryGetValue(positions, out var open) ? [.. open, .. Enumerable.Repeat(1f, positions.Count - open.Count)] : null;
         string NameOf(int index) => nodes[index].TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
         bool Apart(int index) => apart is not null && NameOf(index) is var name && groupOf(name) is not null && apart(name);
 
@@ -153,6 +159,14 @@ public static class ModelFile
                     var n = attributes.TryGetProperty("NORMAL", out var na) ? Floats(root, bytes, binStart, na.GetInt32(), 3) : null;
                     var uv = attributes.TryGetProperty("TEXCOORD_0", out var ta) ? Floats(root, bytes, binStart, ta.GetInt32(), 2) : null;
                     var count = p.Length / 3;
+                    if (attributes.TryGetProperty("_OPEN", out var oa))
+                    {
+                        if (!opens.TryGetValue(positions, out var open))
+                            opens[positions] = open = [];
+                        open.AddRange(Enumerable.Repeat(1f, positions.Count - open.Count));
+                        open.AddRange(Floats(root, bytes, binStart, oa.GetInt32(), 1));
+                    }
+
                     Matrix4x4.Invert(world, out var inverse);
                     var normalMatrix = Matrix4x4.Transpose(inverse);
                     for (var k = 0; k < count; k++)
@@ -223,7 +237,7 @@ public static class ModelFile
                         Gather(child.GetInt32(), basis, byMaterial, childName.StartsWith(group, StringComparison.Ordinal) ? face : null);
                     }
 
-                groups[group] = [.. byMaterial.Select(m => (new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4]), LookOf(root, bytes, binStart, m.Key, images)))];
+                groups[group] = [.. byMaterial.Select(m => (new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4], OpenOf(m.Value.Item1)), LookOf(root, bytes, binStart, m.Key, images)))];
                 if (faces is not null && face.Count > 0)
                     faces[group] = (new float2(face.Min(f => f.X), face.Min(f => f.Y)), new float2(face.Max(f => f.X), face.Max(f => f.Y)));
                 return;

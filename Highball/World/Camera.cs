@@ -10,6 +10,45 @@ public sealed class Camera
     public double Y;
     public double Z;
 
+    /// How far positions given to the shaders run before they wrap (metres: 64 tiles). A float holds one this far out to under a
+    /// centimetre; a place given as it is, thousands of kilometres from the origin, would land on steps of a quarter of a metre.
+    public const double WrapPeriod = 64.0 * Tiles.Size;
+
+    /// How many periods over each way the shaders' positions are taken from now.
+    private long _wrapsX, _wrapsZ;
+
+    /// Where the camera is as the shaders are given it: its x and z less whole periods. What's read by it (patterns, the land cover's
+    /// tiles: WrapTiles) is the same wherever it is. It only changes periods once it's well past the middle between two, so one going
+    /// to and fro there doesn't keep changing.
+    public (double X, double Z) Wrapped
+    {
+        get
+        {
+            Keep(ref _wrapsX, X);
+            Keep(ref _wrapsZ, Z);
+            return (X - _wrapsX * WrapPeriod, Z - _wrapsZ * WrapPeriod);
+
+            static void Keep(ref long wraps, double at)
+            {
+                if (Math.Abs(at - wraps * WrapPeriod) > WrapPeriod * 0.625)
+                    wraps = (long)Math.Round(at / WrapPeriod);
+            }
+        }
+    }
+
+    /// How many tiles Wrapped has left out: the tile that's there, less this, is the tile the shaders take it for.
+    public Tile WrapTiles
+    {
+        get
+        {
+            _ = Wrapped;
+            return new Tile((int)(_wrapsX * 64), (int)(-_wrapsZ * 64));
+        }
+    }
+
+    /// A place along x or z less whole periods, nearest none: as a plant's is kept, the shaders finding the camera's own period of it.
+    public static double Wrap(double at) => at - Math.Round(at / WrapPeriod) * WrapPeriod;
+
     /// Radians: yaw 0 looks north, increasing clockwise seen from above; pitch up is positive.
     public float Yaw;
     public float Pitch;

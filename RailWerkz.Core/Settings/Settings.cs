@@ -102,9 +102,10 @@ public sealed class Settings
     public int WindowX { get; set; }
     public int WindowY { get; set; }
     public bool WindowMaximized { get; set; }
-    /// Whether the TMDS window's train information and log are shown.
-    public bool BoardTrains { get; set; } = true;
-    public bool BoardLog { get; set; } = true;
+    /// The dispatcher's name, as TMDS shows it (its User Profile).
+    public string DispatcherFirst { get; set; } = "";
+    public string DispatcherMiddle { get; set; } = "";
+    public string DispatcherLast { get; set; } = "";
     public bool VSync { get; set; } = true;
     public float UiScale { get; set; } = 1f;
     public bool ReduceMotion { get; set; }
@@ -182,13 +183,13 @@ public sealed class Settings
     /// How fine and how far off the shimmer of the hot air over engines' stacks is: 0 Low, 1 Medium, 2 High, 3 Ultra (the Volumetric
     /// heat blur setting).
     public int HeatBlurQuality { get; set; } = 2;
-    /// How many trees grow: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Tree density setting: a quarter, half, three quarters, all
+    /// How many trees grow: -1 Off (none, nor the far woods), 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Tree density setting: a quarter, half, three quarters, all
     /// and a quarter more again of what the land calls for).
     public int TreeDensity { get; set; } = 3;
     /// How far off trees are drawn: 0 Low, 1 Medium, 2 High, 3 Ultra (the Tree distance setting: 2, 4, 6 and 8 km, never past the view
     /// distance; past them the far woods carry on as a canopy over the ground, out to the horizon).
     public int TreeDistance { get; set; } = 0;
-    /// How thick the grass grows: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Grass density setting: as it always grew, then a
+    /// How thick the grass grows: -1 Off (none, nor bushes), 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Grass density setting: as it always grew, then a
     /// quarter more each step, to twice as thick).
     public int GrassDensity { get; set; } = 0;
     /// The sky's clouds, by its preset's id (World.CloudPreset: Clear, FairWeather, Layered, Storm, Cumulus, Stratocumulus, Altocumulus, Nimbostratus, Cumulonimbus, Cirrus).

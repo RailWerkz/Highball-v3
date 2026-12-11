@@ -12,6 +12,7 @@ layout(set = 0, binding = 1) uniform sampler3D history;
 
 #include "atmosphere.glsl"
 #include "lighting.glsl"
+#define HARD_SHADOWS
 #include "shadows.glsl"
 #define LIGHT_SET 3
 #define AIR_ONLY

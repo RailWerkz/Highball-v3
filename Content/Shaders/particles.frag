@@ -21,6 +21,7 @@ layout(set = 0, binding = 2) uniform sampler2D smokeOver;
 
 #include "atmosphere.glsl"
 #include "lighting.glsl"
+#define HARD_SHADOWS
 #include "shadows.glsl"
 #include "weather.glsl"
 #define LIGHT_SET 3

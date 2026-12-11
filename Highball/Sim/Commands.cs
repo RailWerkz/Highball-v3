@@ -3,17 +3,17 @@ using Highball.World;
 namespace Highball.Sim;
 
 /// A car as it's asked for: its vehicle's id, its livery, whether it's turned round, how full it is (0 to 1), and what's written on
-/// it (an engine's road number, empty for its livery's own; its destination).
-public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed, double Lading, string RoadNumber, string Destination)
+/// it (an engine's road number, empty for its livery's own; its destination), and what's hung on its couplers (TrainCar.Devices).
+public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed, double Lading, string RoadNumber, string Destination, byte Devices = 0)
 {
-    public static CarSpec Of(TrainCar car) => new(car.Def.Id, car.LiveryIndex, car.Reversed, car.Lading, car.RoadNumber, car.Destination);
+    public static CarSpec Of(TrainCar car) => new(car.Def.Id, car.LiveryIndex, car.Reversed, car.Lading, car.RoadNumber, car.Destination, car.Devices);
 
     /// The car it asks for, if there's such a vehicle.
     public TrainCar? Make() => VehicleLibrary.Find(Vehicle) is { } def
         ? new TrainCar(def)
         {
             LiveryIndex = Math.Clamp(Livery, 0, def.Liveries.Count - 1), Reversed = Reversed,
-            Lading = def.Loads && double.IsFinite(Lading) ? Math.Clamp(Lading, 0.0, 1.0) : 0.0, RoadNumber = RoadNumber, Destination = Destination,
+            Lading = def.Loads && double.IsFinite(Lading) ? Math.Clamp(Lading, 0.0, 1.0) : 0.0, RoadNumber = RoadNumber, Destination = Destination, Devices = Devices,
         }
         : null;
 }
@@ -100,6 +100,9 @@ public sealed record RemoveCommand(int Train) : Command;
 /// A car's angle cock set: the one at its end towards its train's rear (Rear) or front.
 public sealed record CockCommand(int Train, int Car, bool Rear, AngleCock Cock) : Command;
 
+/// What's hung on a train's last coupler (its rear's): an EOT, a flag, or nothing.
+public sealed record EndDeviceCommand(int Train, EndDevice Device) : Command;
+
 /// A coupling's air hose (between car Coupling and the next) joined (its cars close enough) or parted.
 public sealed record HoseCommand(int Train, int Coupling, bool Joined) : Command;
 
@@ -122,6 +125,17 @@ public sealed record RouteCommand(int Signal, int ToSignal, int ToSegment, Signa
 /// A circuit (any of its segments: Segment), a switch (Junction) or a control point's signal (Signal) blocked so nothing's routed over it (work, a broken rail), or let be
 /// again (Interlocking.Block). Near: as RouteCommand's.
 public sealed record BlockCommand(int Segment, int Junction, bool On, Tile? Near = null, int Signal = -1) : Command;
+
+/// A train's sheet (and its symbol) written by the dispatcher (Interlocking.Write).
+public sealed record TrainSheetCommand(int Train, string Symbol, TrainSheet Sheet) : Command;
+
+/// What the dispatcher orders of a train: stopped where it is, kept stopped, let go on again, or let go of by its driver.
+public enum TrainOrder : byte { Stop, Hold, Release, Relinquish }
+
+public sealed record TrainOrderCommand(int Train, TrainOrder Order) : Command;
+
+/// A block's notes written (Interlocking.WriteNotes).
+public sealed record BlockNotesCommand(BlockedKind Kind, int Id, string Notes) : Command;
 
 /// What's done with a wreck: one of its cars put back on the track, the whole of it cleared away, or the track it tore up mended.
 public enum WreckAction : byte

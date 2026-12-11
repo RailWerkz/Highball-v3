@@ -519,6 +519,10 @@ public sealed class TerrainSource : IDisposable
                         near.Add(tile);
         }
 
+        foreach (var id in FullAsked)
+            if (tiles.TryGetValue(id, out var asked) && asked.Detail == TileDetail.Fine && !near.Contains(asked))
+                near.Add(asked);
+
         foreach (var tile in near.OrderBy(t => DistanceTo(t.Id, x, z)))
         {
             tile.Used = _clock;
@@ -788,12 +792,25 @@ public sealed class TerrainSource : IDisposable
         Locate(_built, (int)Math.Floor(x / Spacing), (int)Math.Floor(z / Spacing), out var id, out _, out _)
         && _tiles.TryGetValue(id, out var tile) && (tile.Detail != TileDetail.Fine || tile.Full is not null || tile.FullFailed);
 
+    /// Whether the land cover at a point in world metres is water (none known where its tile's not in).
+    public bool WaterAt(double x, double z)
+    {
+        if (!Locate(_built, (int)Math.Floor(x / Spacing), (int)Math.Floor(z / Spacing), out var id, out var sx, out var sz) ||
+            !_tiles.TryGetValue(id, out var tile) || tile.Cover is not { } cover)
+            return false;
+        var (cx, cz) = (Math.Min(sx * CoverCells / Quads, CoverCells - 1), Math.Min(sz * CoverCells / Quads, CoverCells - 1));
+        return cover[cz * CoverCells + cx] == 80;
+    }
+
     /// Whether the ground under a point in world metres is in at all (its tile's heights read, coarse or full): GroundAt's not a guess
     /// from what's known of the tiles round it.
     public bool HasGround(double x, double z) => TryGround((int)Math.Floor(x / Spacing), (int)Math.Floor(z / Spacing), out _);
 
     /// Counts up whenever a tile's full heights come in (or fail to), so what waits for them knows to look again.
     public int FullVersion { get; private set; }
+
+    /// Tiles (here) whose full heights are wanted wherever the camera is (the gaps under their track looked for).
+    public List<Tile> FullAsked { get; set; } = [];
 
     /// The ground under a point in world metres as shaped by hand, the trackbed left out (TryGround), interpolated; outside the tiles
     /// in, from what's known of them.

@@ -42,7 +42,8 @@ public static class TrainFiles
                 var vehicle = (string?)car.Attribute("Vehicle") ?? "";
                 var livery = VehicleLibrary.Find(vehicle) is { } def ? Math.Max(0, def.Liveries.ToList().FindIndex(l => l.Id == (string?)car.Attribute("Livery"))) : 0;
                 cars.Add(new CarSpec(vehicle, livery, (bool?)car.Attribute("Reversed") ?? false, (double?)car.Attribute("Lading") ?? 0.0,
-                    (string?)car.Attribute("RoadNumber") ?? "", (string?)car.Attribute("Destination") ?? TrainCar.NoDestination));
+                    (string?)car.Attribute("RoadNumber") ?? "", (string?)car.Attribute("Destination") ?? TrainCar.NoDestination,
+                    Devices(car)));
             }
 
             return new SavedTrain(Path.GetFileNameWithoutExtension(file), File.GetLastWriteTime(file), (string?)root.Attribute("Symbol") ?? "", cars);
@@ -52,6 +53,15 @@ public static class TrainFiles
             Log.Warn($"Trains: {Path.GetFileName(file)}: {e.Message}");
             return null;
         }
+    }
+
+    /// What's hung on a car's couplers, as a file has it.
+    private static readonly (string Name, Func<TrainCar, EndDevice> Of)[] Ends = [("FrontDevice", c => c.FrontDevice), ("RearDevice", c => c.RearDevice)];
+
+    private static byte Devices(XElement car)
+    {
+        int Of(string end) => Enum.TryParse<EndDevice>((string?)car.Attribute(end), out var device) && Enum.IsDefined(device) ? (int)device : 0;
+        return (byte)(Of(Ends[0].Name) | Of(Ends[1].Name) << 4);
     }
 
     /// A name made fit for a file's: what Windows won't take in one left out, trimmed, LongestName at most.
@@ -70,7 +80,7 @@ public static class TrainFiles
         var root = new XElement("Train", new XAttribute("Symbol", symbol),
             cars.Select(c => new XElement("Car", new XAttribute("Vehicle", c.Def.Id), new XAttribute("Livery", c.Livery.Id), new XAttribute("Reversed", c.Reversed),
                 new XAttribute("Lading", c.Lading.ToString("0.###", CultureInfo.InvariantCulture)), new XAttribute("RoadNumber", c.RoadNumber),
-                new XAttribute("Destination", c.Destination))));
+                new XAttribute("Destination", c.Destination), Ends.Where(e => e.Of(c) != EndDevice.None).Select(e => new XAttribute(e.Name, e.Of(c))))));
         try
         {
             Directory.CreateDirectory(Folder);
