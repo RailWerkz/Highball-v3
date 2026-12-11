@@ -571,6 +571,6 @@ public sealed partial class TrackNetwork
             .Where(s => s.Bridge != 0).GroupBy(s => s.Bridge).ToDictionary(g => g.Key, g => g.Max(s => s.Heads.Length));
         return tiles.SelectMany(t => _tileObjects.TryGetValue(t, out var filed) ? filed.Values : Enumerable.Empty<RouteObject>())
             .Where(o => o.Kind == ObjectKind.SignalBridge)
-            .Select(o => new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, heads.GetValueOrDefault(o.Id, 1)));
+            .Select(o => new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, heads.GetValueOrDefault(o.Id, 1), SignalGantry.BaysOf(o.Span)));
     }
 }

@@ -29,8 +29,9 @@ public readonly record struct SignalShow(string Lamps, string Orbit)
 }
 
 /// Where a signal bridge stands, as it's drawn: the middle of it (y the track's height there), the way the tracks under it run (degrees
-/// clockwise from north: its front, the catwalk behind), the end its leg's at (-1, +1), and the most heads a signal on it has.
-public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, double Heading, int Leg, int Heads);
+/// clockwise from north: its front, the catwalk behind), the end its leg's at (-1, +1), the most heads a signal on it has, and how many bays its arm's let
+/// out by (SignalGantry).
+public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, double Heading, int Leg, int Heads, int Bays);
 
 /// The route's signals and signal bridges, drawn from the Trainz packs' models (Content/Meshes/Signals, their textures in its Textures; made by
 /// Tools/Trainz/import_signals.py): a colour light's (cl_1h, cl_2h, cl_3h: Safetran's), a searchlight's (sl_1h..3: the H-style pack's),
@@ -40,7 +41,7 @@ public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, do
 /// that has a two-light colour light, is stacked a head at a time (head_cl, head_cl2, head_sl) on the kit's mast (mast), stretched to
 /// them, or on its pole on a gantry's catwalk. A
 /// bridge is one of the signal kit's two gantries as it is (an L over two tracks, its leg at one end: gantry_2h, or gantry_3h for three
-/// heads), mirrored if its leg's at its other end. Each part drawn with its own texture (model.frag: lit by the sun, the sky and the lamps, shadowed, in the
+/// heads), its arm let out as far as the bridge is long (SignalGantry), mirrored if its leg's at its other end. Each part drawn with its own texture (model.frag: lit by the sun, the sky and the lamps, shadowed, in the
 /// haze); a head's lenses lit as its aspect has it (a model's Light parts: glowing in their colour; one flashing, on and off together
 /// with every other flashing lens, FlashesAMinute), and each lens lit a lamp too (Lamps). A position light's or colour position light's
 /// head is made here, not read: a black round target, a lamp at each place on it (a keypad's: a colour position light's has no middle
@@ -52,7 +53,7 @@ public sealed class SignalMeshes : IDisposable
     private const float DrawReach = 2500f;
 
     /// The gantry (the kit's): its catwalk over the track (where a bridge's heads stand), its top, its length (its model's x, from its
-    /// arm's end to its own: every bridge's), its front and back (out from its middle), and where its leg stands along it.
+    /// arm's end to its own: a bridge's, its arm not let out), its front and back (out from its middle), and where its leg stands along it.
     public const double Floor = 8.74, DeckHeight = 10.61, GantryLength = GantryEnd - GantryStart;
     private const double GantryStart = -2.96, GantryEnd = 8.85;
     public const double GantryFront = 0.2, GantryBack = 1.32, GantryLeg = 7.215 - GantryStart;
@@ -162,6 +163,15 @@ public sealed class SignalMeshes : IDisposable
         }
 
         return parts;
+    }
+
+    /// The gantry's parts (the three head one's, or the two's), its arm let out by so many bays, made once.
+    private List<Part>? Gantry(bool three, int bays)
+    {
+        var name = three ? "gantry_3h" : "gantry_2h";
+        return bays <= 0 ? Model(name) : _models.GetOrAdd($"{name}+{bays}", _ => new Lazy<List<Part>?>(() => Model(name) is { } parts
+            ? [.. parts.Select(p => p with { Shape = SignalGantry.Lengthened(p.Shape, bays, p.Texture.Contains("grate", StringComparison.OrdinalIgnoreCase), three) })]
+            : null)).Value;
     }
 
     /// A texture's binding (white where there's none, or it won't load), made the first time it's wanted.
@@ -544,17 +554,17 @@ public sealed class SignalMeshes : IDisposable
         }
     }
 
-    /// A signal bridge: the kit's gantry as it is, its middle on the bridge's (its leg at its +x end; mirrored for a bridge whose leg's at
+    /// A signal bridge: the kit's gantry, its arm let out as far as it is, its middle on the bridge's (its leg at its +x end; mirrored for a bridge whose leg's at
     /// its other end).
     private void Bridge(BridgePlacement bridge, float3 middle, Dictionary<string, (List<TrackVertex>, List<uint>)> groups)
     {
-        if (Model(bridge.Heads >= 3 ? "gantry_3h" : "gantry_2h") is not { } parts)
+        if (Gantry(bridge.Heads >= 3, bridge.Bays) is not { } parts)
             return;
         var way = TrackNetwork.WayOf(bridge.Heading);
         var along = new float3((float)way.X, 0f, (float)way.Z);
         var across = new float3(along.Z, 0f, -along.X);
         var side = bridge.Leg < 0 ? -1f : 1f;
-        var origin = middle - across * ((float)(GantryStart + GantryEnd) * 0.5f * side);
+        var origin = middle - across * ((float)(GantryStart - bridge.Bays * SignalGantry.Bay + GantryEnd) * 0.5f * side);
         foreach (var part in parts)
             Append(part.Shape, origin, across, along, new float3(side, 1f, 1f), default, groups, part.Texture);
     }

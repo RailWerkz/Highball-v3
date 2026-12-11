@@ -94,8 +94,8 @@ public sealed partial class RouteWorld
                     near.Add(tile);
                     if (layout is not null && !ready)
                         _crossingsWaiting.Add(o.Id);
-                    else
-                        _crossingsWaiting.Remove(o.Id);
+                    else if (_crossingsWaiting.Remove(o.Id))
+                        _crossingTilesDue.Add(tile);
                 }
             }
 
@@ -224,6 +224,43 @@ public sealed partial class RouteWorld
         return (layout, ready);
     }
 
+    /// Whether a crossing that shapes a tile's trackbed (one filed in it or the tiles round it) is still waiting for its ground.
+    private bool CrossingWaitingNear(TerrainSource source, Tile tile)
+    {
+        Relay(source);
+        if (_crossingsWaiting.Count == 0)
+            return false;
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
+                if (_crossingsIn.TryGetValue(new Tile(tile.I + di, tile.J + dj), out var filed) && filed.Overlaps(_crossingsWaiting))
+                    return true;
+        return false;
+    }
+
+    /// The ground of the crossings waiting for it asked for (a few tiles at a time, of those held), however far off the camera is.
+    private void AskForCrossingGround(TerrainSource source)
+    {
+        var asked = 0;
+        foreach (var id in _crossingsWaiting)
+        {
+            if (!Track.Objects.TryGetValue(id, out var o))
+                continue;
+            const double Reach = Crossings.MaxApproach + 60.0;
+            foreach (var (dx, dz) in (ReadOnlySpan<(double, double)>)[(-Reach, -Reach), (Reach, -Reach), (-Reach, Reach), (Reach, Reach)])
+            {
+                var tile = Tiles.Under(o.X + dx, o.Z + dz);
+                var local = new Tile(tile.I - source.Origin.I, tile.J - source.Origin.J);
+                var (x0, z0) = (local.I * source.Quads, -(local.J + 1) * source.Quads);
+                if (source.FullReady(x0, z0, x0 + source.Quads - 1, z0 + source.Quads - 1))
+                    continue;
+                if (!source.FullAsked.Contains(local))
+                    source.FullAsked.Add(local);
+                if (++asked >= GapTilesAtOnce * 4)
+                    return;
+            }
+        }
+    }
+
     /// The crossings' roads near a tile, for its trackbed (those filed in it and the tiles round it), those still waiting for their
     /// ground left out; each end a road's laid on from kept under its pavement (not met flush with the ground).
     private List<Trackbed.Road> CrossingRoadsNear(TerrainSource source, Tile tile)
@@ -250,6 +287,8 @@ public sealed partial class RouteWorld
             return;
         using (MainSteps.CrossingsLayingOut.Begin())
             Relay(source);
+        if (Editing && _crossingsWaiting.Count > 0)
+            AskForCrossingGround(source);
         if (_crossingTilesDue.Count > 0)
         {
             TrackbedDue(_crossingTilesDue);

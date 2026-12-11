@@ -3,6 +3,8 @@ using Highball.Tests;
 // The test named runs inside the game as it's played: the game started as Highball.exe starts it, the test stepped once a frame on its
 // thread (Runner), till it's done or out of time; what it found in Tests/Results/<test>/.
 var tests = new ITest[] { new LocoViews(), new CabGpu(), new SnowChase(), new DriveAway(), new DriveAway("plow-spray", 0.5f, 8, 30.0), new WaterSpray(), new WeatherCheck(), new CabPlow(), new BareGround(), new CarView("well-car", "wellcar_nsc_53"), new SignalCab(), new PoleWires(), new TurnoutPair(), new TurnoutCant(), new TurnoutCant(41), new WyeLook(), new RouteSignals(), new Stage3(), new Board(), new BoardPagesTest(), new SimplifyTest(), new AuditTest(), new MilepostsTest(), new EditingTest(), new MapTest(), new PopOutTest(), new PopOutDriving(), new SystemWindowsTest(), new Hoses(), new FreightCars(), new BoardTop() };
+if (args is [Gantry.Name])
+    return Gantry.Check();
 if (args is [BridgeSpans.Name])
     return BridgeSpans.Check();
 if (args is [Precision.Name])

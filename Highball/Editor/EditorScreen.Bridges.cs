@@ -6,13 +6,14 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// Signal bridges, on the Signalling tool's Signals page (Place: Bridge): the signal kit's gantry as it is, an L over two tracks. A click
+/// Signal bridges, on the Signalling tool's Signals page (Place: Bridge): the signal kit's gantry, an L over two tracks. A click
 /// on a track starts one across it there, square to it, the track under the gantry's first track's place; its leg goes out on the
 /// pointer's side, its arm reaching over a second track the other; a second click puts it down (Delete or Backspace lets it go).
 /// Every signal standing at a joint under it goes up onto it, the bridge turned so its front (where the heads hang) faces the way they
 /// do, its catwalk behind. The Inspector turns one round. A signal put at
 /// a joint under a bridge stands on it. Edit: a click on a bridge (its deck, or the ring at its middle) selects it (shown in the
-/// Inspector); Delete takes it away, and its
+/// Inspector); the ring at its arm's end, dragged, lets the arm out over more tracks, or back in, a bay of its truss at a time
+/// (SignalGantry), the masts at joints it comes over going up onto it and those it leaves back down; Delete takes it away, and its
 /// signals back down onto masts of their own. Each is one change to undo.
 public sealed partial class EditorScreen
 {
@@ -23,6 +24,9 @@ public sealed partial class EditorScreen
     /// be put down (no id yet).
     private ((double X, double Z) At, (double X, double Z) Way)? _bridgeStart;
     private RouteObject? _bridgeGhost;
+
+    /// The bridge selected as its arm's being dragged to, while it is.
+    private RouteObject? _bridgeArm;
 
     /// A bridge's ends out from the track it's started on (its leg's, its arm's: the gantry's, its first track 2.286 m from its middle);
     /// how far along the track from a bridge a signal's joint can be and still stand on it (metres); how near the pointer has to be to a
@@ -109,6 +113,77 @@ public sealed partial class EditorScreen
     /// A bridge turned round where it stands: its catwalk on its other side (its one leg, an L's, kept at the same end).
     private static RouteObject TurnedRound(RouteObject bridge) => bridge with { Heading = (bridge.Heading + 180.0) % 360.0, Leg = -bridge.Leg };
 
+    /// Once a frame editing, with a bridge selected: the ring at its arm's end dragged, its arm let out or in to the bay nearest the
+    /// pointer; let go, the bridge set so, as one change to undo. Whether it took the input.
+    private bool BridgeArmInput(bool over, TerrainSource source, float2 origin, float2 size)
+    {
+        var io = ImGui.GetIO();
+        if (!ObjectKept() || _selectedObject is not { Kind: ObjectKind.SignalBridge } bridge)
+        {
+            _bridgeArm = null;
+            return false;
+        }
+
+        if (_bridgeArm is null)
+        {
+            if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) ||
+                Project(ArmEnd(source, bridge), origin, size) is not { } ring || Distance(ring, io.MousePos) >= S(SpotPixels))
+                return false;
+            _bridgeArm = bridge;
+            return true;
+        }
+
+        if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        {
+            var nearest = float.MaxValue;
+            for (var bays = 0; bays <= SignalGantry.MostBays; bays++)
+            {
+                var let = LetOut(bridge, bays);
+                if (Project(ArmEnd(source, let), origin, size) is { } at && Distance(at, io.MousePos) is var away && away < nearest)
+                    (_bridgeArm, nearest) = (let, away);
+            }
+
+            return true;
+        }
+
+        var set = _bridgeArm;
+        _bridgeArm = null;
+        if (set.Span == bridge.Span)
+            return true;
+        BeginChange();
+        _world.Track.Replace(bridge, set);
+        foreach (var signal in _world.Track.Signals.Values.ToList())
+        {
+            if (signal.Dwarf || signal.Bridge != 0 && signal.Bridge != bridge.Id || !_world.Track.Nodes.TryGetValue(signal.Joint, out var joint))
+                continue;
+            var (was, now) = (Covers(bridge, (joint.X, joint.Z)), Covers(set, (joint.X, joint.Z)));
+            if (was != now && (signal.Bridge != 0) != now)
+                _world.Track.Replace(signal, signal with { Bridge = now ? bridge.Id : 0 });
+        }
+
+        EndChange();
+        _selectedObject = set;
+        return true;
+    }
+
+    /// A bridge with its arm let out by so many bays, its leg where it was.
+    private static RouteObject LetOut(RouteObject bridge, int bays)
+    {
+        if (bays == SignalGantry.BaysOf(bridge.Span))
+            return bridge;
+        var across = AcrossOf(WayOf(bridge.Heading));
+        var span = SignalGantry.SpanOf(bays);
+        var out_ = ArmSide(bridge) * (span - bridge.Span) * 0.5;
+        var (x, z) = (bridge.X + across.X * out_, bridge.Z + across.Z * out_);
+        return bridge with { X = x, Z = z, Span = span, Tile = Tiles.Under((x, z)) };
+    }
+
+    /// Which end of a bridge its arm's is, away from its leg (+1 or -1), and where that is at its deck, in the world.
+    private static double ArmSide(RouteObject bridge) => bridge.Leg < 0 ? 1.0 : -1.0;
+
+    private static (double X, double Y, double Z) ArmEnd(TerrainSource source, RouteObject bridge) =>
+        OnBridgeAt(source, bridge, ArmSide(bridge) * bridge.Span * 0.5, 0.0, SignalMeshes.DeckHeight);
+
     /// A place on a bridge in the world: so far along it from its middle (toward its +1 end), so far out from its middle toward its front
     /// (its catwalk's behind), so high over the track it stands on.
     private static (double X, double Y, double Z) OnBridgeAt(TerrainSource source, RouteObject bridge, double along, double outward, double up)
@@ -180,6 +255,12 @@ public sealed partial class EditorScreen
                 draw.AddLine(pa, pb, Rgba.Hex(0x101114, 0.6f), S(6f));
                 draw.AddLine(pa, pb, Accent, S(3f));
             }
+
+            // (Editing, the ring at its arm's end to drag; and, dragged, the bridge as it'd be.)
+            if (_bridgeArm is { } arm)
+                BridgeOutline(draw, source, arm, Rgba.White.WithAlpha(0.75f), S(1.5f), origin, size);
+            if (_tool == Tool.Signalling && !_signallingPlace && Project(ArmEnd(source, _bridgeArm ?? selected), origin, size) is { } end)
+                RingDot(draw, end, _bridgeArm is not null);
         }
 
         // (Editing, a ring at the middle of each bridge's deck to pick it by.)

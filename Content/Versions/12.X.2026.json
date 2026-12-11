@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.5.597",
+        "build": "v3.5.599",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -628,6 +628,17 @@
                     "Windows dragged out of the game no longer lag, shake their docking guides or go see-through",
                     "The game's fixed panels can't be docked onto",
                     "Isolated tests for TMDS, dispatching, bridges, hoses, freight cars and places far out"
+                ]
+            },
+            {
+                "build": "v3.5.599",
+                "patch": "599",
+                "date": "2026-12-11",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: a signal bridge's arm dragged out over three or four tracks, or back in, its signals going up onto it and back down to masts",
+                    "The ground at grade crossings no longer saved dug out or heaped up before its terrain's read in",
+                    "An isolated test for signal bridges"
                 ]
             }
         ]

@@ -195,12 +195,14 @@ public sealed partial class EditorScreen
         _bridgeGhost = null;
         if (_tool != Tool.Signalling || !_world3D || _world.Terrain is not { } terrain)
         {
-            (_jointGhost, _jointSliding, _bridgeStart) = (null, false, null);
+            (_jointGhost, _jointSliding, _bridgeStart, _bridgeArm) = (null, false, null, null);
             return;
         }
 
         if (!_signallingPlace || _signalPage != SignalPage.Signals || !_placeBridges)
             _bridgeStart = null;
+        if (_signallingPlace)
+            _bridgeArm = null;
         if (!_signallingPlace)
             SignallingEdit(over, terrain.Source);
         else if (_signalPage == SignalPage.Circuits)
@@ -224,6 +226,9 @@ public sealed partial class EditorScreen
             SlideJoint(source, origin, size);
             return;
         }
+
+        if (BridgeArmInput(over, source, origin, size))
+            return;
 
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
         {

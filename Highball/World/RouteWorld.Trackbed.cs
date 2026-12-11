@@ -114,7 +114,10 @@ public sealed partial class RouteWorld
                 continue;
             var pieces = Track.SegmentsNear(tile).Where(s => Trackbed.Near(s.Part, tile))
                 .Select(s => (s.Id, gathered.Pieces.TryGetValue(s.Id, out var p) ? p : PieceOf(s))).ToList();
-
+            // (A crossing near it whose ground isn't in: its road's heights, and those of the roads laid on from it, are only a guess,
+            // and the ground would be saved dug or heaped to it. Left as it was: marked again once the crossing's laid.)
+            if (CrossingWaitingNear(source, tile))
+                continue;
             batch.Add((tile, pieces, RoadsNear(source, tile), AreasNear(tile)));
         }
 
