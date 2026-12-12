@@ -37,8 +37,6 @@ public static class VehicleSpecs
         Expect(run, "viewliner2_diner", v => v.Electrical.Hep == 100000.0, "hep 100 kW");
         Expect(run, "es44ah", v => v.StartingEffort == 881000.0 && v.Adhesion == 0.38 && v.Engine.FuelRate == 0.23 && v.Electrical.Boot == 90.0
             && v.Cooling.FanDraw == 42000.0 && v.Compressor.Cfm == 236.0 && v.Motors.DynamicSetup == 10.0 && v.Truck.WheelMass == 320.0, "ES44AH figures");
-        Expect(run, "ac4400cw", v => v.Engine.Fans == 3 && v.Cooling.OilIdle == 20.0 && v.Electrical.Boot == 60.0 && v.Engine.TurboPower == 0.45
-            && Math.Abs(v.SandFlow - 0.25 * VehicleDef.CubicFootMinute) < 1e-9, "AC4400CW figures");
     }
 
     private static void Expect(Run run, string id, Func<VehicleDef, bool> ok, string what) =>

@@ -102,6 +102,9 @@ public sealed class WorldRenderer : IDisposable
     /// sky, shadows and lamps as the models'; and the plants into the sun's shadows (their maps only, for their cut-outs).
     private readonly Vegetation _vegetation = new();
 
+    /// How many kinds of plant are still loading (Vegetation.Loading).
+    public int PlantsLoading => _vegetation.Loading;
+
     /// The sky's clouds: their shadow mapped before the world, marched and laid over it after.
     private readonly Clouds _clouds = new();
 
@@ -273,9 +276,9 @@ public sealed class WorldRenderer : IDisposable
         _vehicleLayout = Pipelines.Layout(Marshal.SizeOf<VehiclePush>(), TextureBinding.SetLayoutFor(3), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout,
             MotionVectors.SetLayout, TextureBinding.SetLayout);
         _exposure = new TextureBinding((_post.Measured.Sampler, _post.Measured.View, VkImageLayout.General));
-        _plantLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(5), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        _plantLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
         _impostorLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(2), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
-        _plantShadowLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(5));
+        _plantShadowLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4));
         using (var plantVert = Shader.Load("plant.vert"))
         using (var shadowFrag = Shader.Load("shadow_plant.frag"))
             _plantShadows = Pipelines.Create(new PipelineDesc
@@ -300,6 +303,8 @@ public sealed class WorldRenderer : IDisposable
             Crossings.DrawSwinging(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, inCascade, push);
         _shadows.Vehicles = (shadowCmd, inCascade, push) =>
             Vehicles.DrawCasters(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, inCascade, push);
+        _shadows.CabCasters = (shadowCmd, push) =>
+            Vehicles.DrawCabCasters(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, push);
         _shadows.Snow = (shadowCmd, light) => _snow.DrawCasters(shadowCmd, _frameCamera!, light, _shadows);
         _shadows.UseSnowField(_snow.Field);
         CreateWorldPipelines();
@@ -565,6 +570,9 @@ public sealed class WorldRenderer : IDisposable
         Imagery.Update(cmd, terrain.Source, Tiles.Under(camera.X, camera.Z), camera.WrapTiles);
         GpuTimers.End(cmd, copies);
         _snow.Update(cmd, camera, terrain, _shadows, _cover, Swept, sweptCells is not null, Time.Now, SnowRoads, Crossings);
+        // (Inside the cab ridden in: its own map of the sun's shadows drawn with the cascades, and what's in the air kept out of it.)
+        _cabInside = Vehicles.Inside(terrain.Source.Origin, camera.X, camera.Y, camera.Z);
+        _shadows.Cab = _cabInside;
         _shadows.Render(cmd, camera, aspect, Sun, terrain);
         GpuTimers.End(cmd, span);
         ShadowDrawn = (DrawCounts.Draws - draws, DrawCounts.Triangles - triangles);
@@ -587,7 +595,6 @@ public sealed class WorldRenderer : IDisposable
         GpuTimers.End(cmd, span);
 
         // (The exhaust's capsules sorted to the screen's tiles and copied up: before the frame's drawing starts.)
-        _cabInside = Vehicles.Inside(terrain.Source.Origin, camera.X, camera.Y, camera.Z);
         _smoke.Upload(cmd, camera, aspect, _target, _clouds, terrain.Source.Origin, _exhaust.Segments, Sky, _cabInside);
         _particles.UploadChunks(cmd, camera, terrain.Source.Origin, _exhaust.Chunks);
 

@@ -14,7 +14,7 @@ layout(local_size_x = 256) in;
 struct Instance
 {
     vec4 place; // xyz: where (metres from the origin tile, wrapped: plant_place.glsl); w: its size (0: a free place in the pool)
-    vec4 look;  // rgb: its tint; w: its species and ring (the whole part: species + 32 * ring) and its random number (the fraction)
+    vec4 look;  // rgb: its tint; w: its species and ring (the whole part: species + 64 * ring) and its random number (the fraction)
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer Pool { Instance pool[]; };
@@ -46,8 +46,8 @@ layout(std430, set = 0, binding = 3) readonly buffer Frame
     vec4 up;        // w: how far a sphere's radius reaches across a side
     vec4 measures;  // x: the same up; y: how near plants are kept out of view too; z: pixels a metre is at a metre off; w: ThinFrom
     vec4 rings[8];  // a tree ring's: x, y: from and to (metres); z, w: the stretches it hands over across at each
-    vec4 species[32];        // x: its height (at a size of 1); y: its group (0 grass, 1 bush, 2 tree); z: its reach (grass, bush)
-    uvec4 speciesLevels[32]; // x: its first level; y: how many
+    vec4 species[64];        // x: its height (at a size of 1); y: its group (0 grass, 1 bush, 2 tree); z: its reach (grass, bush)
+    uvec4 speciesLevels[64]; // x: its first level; y: how many
     uvec4 counts;            // x: how many places of the pool to look at; y: how many levels
     vec4 sun;                // xyz: the way to the sun; w: the longest shadow taken (metres; 0: the sun's down)
     Level levels[];
@@ -105,8 +105,8 @@ void main()
         return;
     float code = floor(p.look.w);
     float random = p.look.w - code;
-    uint s = uint(code) & 31u;
-    uint ring = uint(code) >> 5;
+    uint s = uint(code) & 63u;
+    uint ring = uint(code) >> 6;
     vec4 sp = f.species[s];
     precise vec3 near = placeNear(p.place.xyz, f.camera.xz) - f.camera.xyz;
     precise vec3 at = near - f.cameraLow.xyz;

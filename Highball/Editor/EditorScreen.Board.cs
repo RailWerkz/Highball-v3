@@ -501,13 +501,14 @@ public sealed partial class EditorScreen
         var seen = new HashSet<int>();
         foreach (var segment in track.Segments.Values)
         {
-            if (TrackCircuit.IsDark(segment) || Far(segment.Part.At(0.5)) > 6000.0 * 6000.0)
+            if (BoardLayout.IsOff(segment) || Far(segment.Part.At(0.5)) > 6000.0 * 6000.0)
                 continue;
             var circuit = track.CircuitOf(segment);
             if (!seen.Add(circuit.Key))
                 continue;
-            var plain = circuit.Segments.Where(s => !track.IsLeg(s)).ToList();
-            var own = (plain.Count > 0 ? plain : circuit.Segments).ToList();
+            var shown = circuit.Segments.Where(s => !BoardLayout.IsOff(s)).ToList();
+            var plain = shown.Where(s => !track.IsLeg(s)).ToList();
+            var own = plain.Count > 0 ? plain : shown;
             if (own.Any(s => segments.Contains(s.Id)))
                 continue;
             var bounds = circuit.Joints.SelectMany(j => track.SignalsAt(j)).Select(s => s.Id).Distinct().OrderBy(i => i).Take(2).ToList();
@@ -973,7 +974,7 @@ public sealed partial class EditorScreen
 
         foreach (var segment in _visibleSegments)
         {
-            if (TrackCircuit.IsDark(segment))
+            if (BoardLayout.IsOff(segment))
                 continue;
             var on = placedCircuits.Contains(track.CircuitOf(segment).Key);
             DrawPart(draw, source, segment.Part, origin, size, lit.Contains(segment.Id) ? Accent : on ? Rgba.White.WithAlpha(0.55f) : Accent.WithAlpha(0.55f),

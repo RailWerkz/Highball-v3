@@ -119,7 +119,7 @@ public sealed class TrackIrregularity(TrackNetwork network)
     /// How rough the track is at a place compared to its class (1: typical): its kind, its ties, turnouts, and the wear field.
     public static double Roughness(TrackSegment segment, double x, double z)
     {
-        var kind = segment.TrackType switch { "Industry" => 1.5, "Yard" => 1.3, "Siding" => 1.2, "Branch" => 1.0, _ => 0.85 };
+        var kind = segment.TrackType switch { "Industry" => 1.5, "Yard" or "Controlled Yard" => 1.3, "Siding" => 1.2, "Branch" => 1.0, _ => 0.85 };
         var ties = segment.TiesAre == TieKind.Concrete ? 0.7 : 1.0;
         // (Wear: a slow field, a few hundred metres across; its top tenth worn, its bottom twentieth freshly surfaced.)
         var wear = Noise(x / 600.0, z / 600.0, 8);

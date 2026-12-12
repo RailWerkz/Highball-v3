@@ -91,7 +91,7 @@ public static class TrackCant
     }
 
     /// How much of a canted place's cant's kept (0 to 1) for a junction ahead or behind: a turnout's laid level, so the cant's run off
-    /// to none at its points, evenly over as long as it'd run off at the end of a curve (RunOff), inside the curve where it must be
+    /// to none where its own track starts (its points, or past them where its long ties end), evenly over as long as it'd run off at the end of a curve (RunOff), inside the curve where it must be
     /// (a curve leading straight into a turnout); all of it, with none in reach.
     private static double Flattened(TrackSegment segment, double t, double cant)
     {
@@ -131,24 +131,86 @@ public static class TrackCant
     private static bool RunsOff(TrackSegment segment) => !segment.Part.Spiral && (!segment.Part.Curve || Of(segment) <= 0.0);
 
     /// How far beyond an end of a segment (ahead: its To; or its From) a junction's level track starts (metres: its points, where more
-    /// than two segments meet, or the end of one of its legs), walking on through plain joints over any track; none within so far, or the
-    /// track ending first.
+    /// than two segments meet, or the end of one of its legs; less, or below nothing, inside the segment, as far as a turnout's own
+    /// track reaches this way past that), walking on through plain joints over any track; none within so far, or the track ending first.
     private static double? JunctionBeyond(TrackSegment segment, bool ahead, double reach)
     {
         var (node, from, walked) = (ahead ? segment.To : segment.From, segment, 0.0);
-        while (walked < reach)
+        while (walked < reach + LevelMost)
         {
             if (node.Segments.Count > 2)
-                return walked;
+                return walked - LevelPast(node, from);
             if (node.Segments.Count < 2)
                 return null;
             var next = node.Segments[0] == from ? node.Segments[1] : node.Segments[0];
             if (next.Leg)
-                return walked;
+                return walked - LevelPastLeg(node, next);
             (walked, node, from) = (walked + next.Part.Length, TrackNetwork.Other(next, node), next);
         }
 
         return null;
+    }
+
+    /// The furthest a turnout's own track reaches from its points (metres), and a little.
+    private const double LevelMost = 100.0;
+
+    /// How far past a turnout's points its own track (its long ties, laid level) reaches along a segment out of them: straight on; none
+    /// the other way from the points, or where none of what meets there's a leg.
+    private static double LevelPast(TrackNode points, TrackSegment segment)
+    {
+        var way = TrackNetwork.Leaving(segment, points);
+        var most = 0.0;
+        foreach (var leg in points.Segments)
+            if (leg.Leg && leg.Part.Curve && TrackNetwork.Leaving(leg, points) is var out_ && out_.X * way.X + out_.Z * way.Z > 0.0)
+                most = Math.Max(most, Parting(points, leg, way).Along);
+        return most;
+    }
+
+    /// How far past a leg's end (a node) its turnout's own track reaches: where the leg's only its curve, ending before its ties do.
+    private static double LevelPastLeg(TrackNode end, TrackSegment leg)
+    {
+        var (node, length) = (TrackNetwork.Other(leg, end), leg.Part.Length);
+        while (node.Segments.Count == 2 && TrackNetwork.Beyond(node, leg) is { Leg: true } next && length < LevelMost)
+            (leg, node, length) = (next, TrackNetwork.Other(next, node), length + next.Part.Length);
+        if (node.Segments.Count < 3 || !leg.Part.Curve)
+            return 0.0;
+        var out_ = TrackNetwork.Leaving(leg, node);
+        foreach (var straight in node.Segments)
+            if (!straight.Leg && TrackNetwork.Leaving(straight, node) is var way && out_.X * way.X + out_.Z * way.Z > 0.0)
+                return Math.Max(0.0, Parting(node, leg, way).Off - length);
+        return 0.0;
+    }
+
+    /// Where a turnout's two routes have parted enough for ties of their own (TurnoutMesh.Apart): how far along the straight (the way
+    /// it leaves the points), and how far along the leg and the track on from it.
+    private static (double Along, double Off) Parting(TrackNode points, TrackSegment leg, (double X, double Z) way)
+    {
+        double Out((double X, double Z) p) => Math.Abs((p.X - points.X) * -way.Z + (p.Z - points.Z) * way.X);
+        double Along((double X, double Z) p) => (p.X - points.X) * way.X + (p.Z - points.Z) * way.Z;
+        var (node, gone) = (points, 0.0);
+        while (true)
+        {
+            var (end, length) = (TrackNetwork.Other(leg, node), leg.Part.Length);
+            if (Out((end.X, end.Z)) >= TurnoutMesh.Apart)
+            {
+                var (near, far) = (0.0, 1.0);
+                for (var k = 0; k < 12; k++)
+                {
+                    var mid = (near + far) * 0.5;
+                    if (Out(leg.Part.At(leg.From == node ? mid : 1.0 - mid)) >= TurnoutMesh.Apart)
+                        far = mid;
+                    else
+                        near = mid;
+                }
+
+                return (Along(leg.Part.At(leg.From == node ? far : 1.0 - far)), gone + far * length);
+            }
+
+            gone += length;
+            if (gone > LevelMost || end.Segments.Count != 2)
+                return (Along((end.X, end.Z)), gone);
+            (leg, node) = (TrackNetwork.Beyond(end, leg), end);
+        }
     }
 
     /// A segment's cant along it as points to run evenly between (shares of the way along it, inches, as At), or none where it has
@@ -174,6 +236,8 @@ public static class TrackCant
                 if (JunctionBeyond(segment, ahead, reach) is { } beyond && reach - beyond > 0.0)
                 {
                     var from = Math.Clamp((reach - beyond) / length, 0.0, 1.0);
+                    if (Math.Clamp(-beyond / length, 0.0, 1.0) is var level and > 0.0)
+                        shares.Add(ahead ? 1.0 - level : level);
                     for (var k = 0; k <= RunOffSteps; k++)
                     {
                         var share = from * k / RunOffSteps;
@@ -220,11 +284,11 @@ public static class TrackCant
     /// would ramp it in, no steeper than 1" in 62 ft and no faster than 1.25" a second at the speed it's laid for.
     public static double RunOff(TrackSegment curve, double cant)
     {
-        var v = DesignSpeed(curve.TrackType, curve.Part.Radius, curve.SpeedLimit);
+        var v = DesignSpeed(curve.TrackType, curve.Part.Curve ? curve.Part.Radius : double.PositiveInfinity, curve.SpeedLimit);
         return Math.Max(62.0 * cant, 1.63 * cant * v) / FeetPerMetre;
     }
 
-    /// The canted curve a straight (or a curve with no cant of its own) leads on to from one end (ahead: its To; or its From), if there is one in reach: how far
+    /// The canted curve (or spiral canted at its near end) a straight (or a curve with no cant of its own) leads on to from one end (ahead: its To; or its From), if there is one in reach: how far
     /// from that end it starts (metres), its cant there (inches, as At along the straight), and how long its run-off is.
     /// (Walked every time a straight's cant's asked for, a wheel at a time each frame, so without making anything.)
     private static (double Distance, double Cant, double Length)? CurveBeyond(TrackSegment straight, bool ahead)
@@ -232,12 +296,13 @@ public static class TrackCant
         var walk = new Walk(ahead ? straight.To : straight.From, straight);
         while (walk.Next() is { } next)
         {
-            if (next.Part.Spiral)
-                return null;
             if (RunsOff(next))
                 continue;
-            var cant = Of(next);
             var entered = walk.Node == next.From;
+            // (A spiral that's still canted at this end (one between two curves) runs off as a curve does; one that's eased to none, nothing to.)
+            var cant = next.Part.Spiral ? Math.Abs(Unflattened(next, entered ? 0.0 : 1.0)) : Of(next);
+            if (cant < 1e-3)
+                return null;
             // (Its cant as it runs, turned to the straight's way: the same way where, walking on from the straight, it's entered at
             // its From going ahead, or at its To going back.)
             return (walk.Walked, Unflattened(next, entered ? 0.0 : 1.0) * (entered == ahead ? 1.0 : -1.0), RunOff(next, cant));

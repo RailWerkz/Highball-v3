@@ -14,8 +14,8 @@ public sealed class Hoses : ITest
     public TimeSpan Longest => TimeSpan.FromMinutes(10);
 
     private static readonly string[] Mixed = ["es44ah", "boxcar_60_hc", "autorack_89_trilevel", "flatcar_aar_50ton", "gondola_greenville_52", "wellcar_nsc_53", "open_hopper_ps3_2bay",
-        "covered_hopper_trinity_2bay", "flatcar_bulkhead_62", "boxcar_csx_acf50", "tank_23000_funnelflow", "amfleet2_coach", "viewliner2_sleeper", "ac4400cw"];
-    private static readonly string[] Curved = ["ac4400cw", "autorack_89_trilevel", "covered_hopper_acf_2971", "flatcar_centerbeam_73", "boxcar_fmc_50"];
+        "covered_hopper_trinity_2bay", "flatcar_bulkhead_62", "boxcar_csx_acf50", "tank_23000_funnelflow", "amfleet2_coach", "viewliner2_sleeper"];
+    private static readonly string[] Curved = ["es44ah", "autorack_89_trilevel", "covered_hopper_acf_2971", "flatcar_centerbeam_73", "boxcar_fmc_50"];
 
     public IEnumerable<Step> Run(Run run)
     {

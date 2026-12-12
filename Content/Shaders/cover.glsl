@@ -4,7 +4,7 @@
 // The land cover's splats (TerrainCover): the tile the window's centred on, whether the vegetation's heatmap is shown, then which layer each tile of the window is (its low 16
 // bits, its splat's; its high 16, its paint's; 0: none), and every layer's cells,
 // SplatCells a side, rows north to south, two words each: the ground's colour (square-rooted, in RGB; tree canopy in A) and how much of
-// each texture (grass, bare earth, water).
+// each texture (grass, bare earth, water; how dry the land is, 0 humid to 1 arid, in the fourth).
 layout(std430, set = 3, binding = 0) readonly buffer CoverTiles { uint coverTile[]; };
 layout(std430, set = 3, binding = 1) readonly buffer CoverCells { uint coverCell[]; };
 // The edits of tiles edited in the editor (TileEdits.Pack): PaintCells a side, rows north to south, two words each: how much of it is

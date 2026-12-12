@@ -79,7 +79,8 @@ void main()
     float top = smoothstep(1.0 - woods, 1.0, crown + 0.15);
 
     Surface s;
-    s.albedo = cover.rgb * vec3(0.55, 0.7, 0.5) * mix(0.75, 1.1, top);
+    // (Shaded as the ground's canopy is: greener where the land's humid, only darker where it's arid.)
+    s.albedo = cover.rgb * mix(vec3(0.55, 0.7, 0.5), vec3(0.6), clamp(materials.w, 0.0, 1.0)) * mix(0.75, 1.1, top);
     s.metallic = 0.0;
     s.roughness = 0.85;
     s.normal = n;

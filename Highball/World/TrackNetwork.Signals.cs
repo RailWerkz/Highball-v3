@@ -208,7 +208,7 @@ public sealed partial class TrackNetwork
             Tile = Tiles.Under((joint.X, joint.Z)), Joint = joint.Id, Facing = BearingOf(Leaving(onto, joint)), Side = side,
             Kind = junction ? SignalKind.Controlled : SignalKind.Automatic,
         };
-        if (signal.Kind == SignalKind.Controlled && onto.TrackType is "Yard" or "Siding" or "Industry")
+        if (signal.Kind == SignalKind.Controlled && onto.TrackType is "Yard" or "Controlled Yard" or "Siding" or "Industry")
             return signal with { Heads = [SignalType.Dwarf] };
         return signal with { Heads = HeadsOf(signal, onto, type) };
     }

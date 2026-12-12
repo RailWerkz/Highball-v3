@@ -413,8 +413,10 @@ void main()
 
     // At the edge of a triangle MSAA can read these from beyond its corners, where they overshoot, by more the smaller it is: +30 of one and
     // -29 of another still add up to 1, but anything left out because it weighs nothing leaves the rest 30 times too bright.
-    vec4 m = max(vMaterials, vec4(0.0));
+    // (The splat's fourth isn't a material: it's how dry the land is.)
+    vec4 m = max(vec4(vMaterials.xyz, 0.0), vec4(0.0));
     m /= max(dot(m, vec4(1.0)), 1e-3);
+    float dry = clamp(vMaterials.w, 0.0, 1.0);
 
     // Each material's place in its hex lattice (hexAt), worked out only where its near scale is read.
     // (The footprint taken here, where every pixel runs: derivatives inside the branches below would be undefined.)
@@ -496,10 +498,11 @@ void main()
 
     vec3 surface = normalize(vec3(n.x + bump.x, n.y, n.z + bump.y));
 
-    // Tree canopy: dark clumps with lighter crowns.
+    // Tree canopy: dark clumps with lighter crowns, greener where the land's humid, only darker where it's arid.
     float canopy = vCover.a > 0.0 ? vCover.a * smoothstep(0.35, 0.6, broad2(world.xz * 0.06)) : 0.0;
+    vec3 shade = mix(vec3(0.55, 0.7, 0.5), vec3(0.6), dry);
     if (canopy > 0.0)
-        albedo = mix(albedo, albedo * vec3(0.55, 0.7, 0.5), canopy * 0.6);
+        albedo = mix(albedo, albedo * shade, canopy * 0.6);
 
     // Steep ground is cliff.
     float rock = smoothstep(0.80, 0.62, n.y);
@@ -565,7 +568,7 @@ void main()
         pAlbedo /= painted;
         pFinish /= painted;
         if (canopy > 0.0)
-            pAlbedo = mix(pAlbedo, pAlbedo * vec3(0.55, 0.7, 0.5), canopy * 0.6);
+            pAlbedo = mix(pAlbedo, pAlbedo * shade, canopy * 0.6);
         albedo = mix(albedo, pAlbedo, painted);
         surface = normalize(mix(surface, pSurface, painted));
         finish = mix(finish, pFinish, painted);

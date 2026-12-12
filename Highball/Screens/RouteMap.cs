@@ -133,7 +133,7 @@ public sealed class RouteMap
         foreach (var sketch in sketches)
             foreach (var line in coarse ? sketch.Coarse : sketch.Lines)
             {
-                var yard = line.Type == "Yard";
+                var yard = line.Type is "Yard" or "Controlled Yard";
                 var colour = yard ? Yard : ColourOf(line.Name);
                 var thick = S(yard ? 1f : line.Type == "Main" ? 2.5f : line.Type == "Branch" ? 2f : 1.5f);
                 var from = At(line.Points[0]);

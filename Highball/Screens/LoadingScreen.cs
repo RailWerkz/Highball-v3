@@ -105,7 +105,7 @@ public sealed class LoadingScreen
     }
 
     /// What's being loaded: what's waited on (a host), the world opened, its ground (the patches still to build), its track and its
-    /// roads (the tiles still being read); done, ready.
+    /// roads (the tiles still being read), its plants (the kinds still loading); done, ready.
     private static string Loading(string? waiting, RouteWorld? world, bool wanted, bool done)
     {
         if (done)
@@ -122,6 +122,8 @@ public sealed class LoadingScreen
             return world.Track.Reading > 0 ? $"Loading track ({world.Track.Reading} tiles)" : "Loading track";
         if (!world.Roads.Streamed || world.Roads.Reading > 0)
             return world.Roads.Reading > 0 ? $"Loading roads ({world.Roads.Reading} tiles)" : "Loading roads";
+        if (world.Renderer is { PlantsLoading: > 0 } renderer)
+            return $"Loading plants ({renderer.PlantsLoading} left)";
         return "Ready";
     }
 }

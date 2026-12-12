@@ -66,7 +66,7 @@ public static class TurnoutMesh
     private const float PlateWidth = 0.3556f, GuardPlate = HeadWidth + Flangeway;
 
     /// How far apart the routes' middles are where they get ties of their own (a tie's length, and a little).
-    private const double Apart = TieLength + 0.3;
+    public const double Apart = TieLength + 0.3;
 
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> KitLeft = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_kit_l.glb")));
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> KitRight = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_kit_r.glb")));

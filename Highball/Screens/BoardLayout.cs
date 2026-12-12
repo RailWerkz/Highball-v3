@@ -3,8 +3,8 @@ using Highball.World;
 
 namespace Highball.Screens;
 
-/// The dispatch board's pages laid out (the editor's Draft) from the route's own circuited track (yard track, dark, and what's off a
-/// hand-thrown switch aren't on it), as a CTC panel draws it: long lines straight across, distances squeezed so the control points fit,
+/// The dispatch board's pages laid out (the editor's Draft) from the route's own circuited track (yard track, dark, industry track and what's off
+/// a hand-thrown switch aren't on it), as a CTC panel draws it: long lines straight across, distances squeezed so the control points fit,
 /// every track straight in its lane, switches on the slant.
 ///
 /// How: where subdivisions meet, all of them are one page (PagesOf). On a page the track's cut into chains (from switch to switch). The
@@ -1841,8 +1841,11 @@ public sealed class BoardLayout
         return [.. ways.Where(w => given.Contains(w.Segment))];
     }
 
+    /// Whether a segment's never on the board: a yard's, or an industry's.
+    public static bool IsOff(TrackSegment segment) => TrackCircuit.IsDark(segment) || segment.TrackType == "Industry";
+
     /// The track the signals govern: from each signal on, the way it faces, to the next signal facing the same way (or the end of the
-    /// track, or yard track): through a controlled switch both ways, through a hand-thrown one only straight on. Yards and industry tracks laid off the main by hand aren't on the board.
+    /// track, or a yard's or an industry's): through a controlled switch both ways, through a hand-thrown one only straight on. Yards and industry tracks laid off the main by hand aren't on the board.
     private static HashSet<TrackSegment> Signalled(TrackNetwork network)
     {
         var junctionAt = new Dictionary<int, TrackJunction>();
@@ -1855,7 +1858,7 @@ public sealed class BoardLayout
         var stack = new Stack<(TrackSegment Segment, TrackNode Toward)>();
         foreach (var signal in network.Signals.Values)
         {
-            if (!network.Nodes.TryGetValue(signal.Joint, out var joint) || network.FacingSegment(signal) is not { } onto || TrackCircuit.IsDark(onto))
+            if (!network.Nodes.TryGetValue(signal.Joint, out var joint) || network.FacingSegment(signal) is not { } onto || IsOff(onto))
                 continue;
             stack.Push((onto, TrackNetwork.Other(onto, joint)));
         }
@@ -1868,7 +1871,7 @@ public sealed class BoardLayout
             signalled.Add(segment);
             // (The next signal facing on the same way: its block ends here.)
             // (On the way it's going, never back the way it came: a switch's leg isn't onward from its straight route.)
-            var onward = node.Segments.Where(s => s != segment && !TrackCircuit.IsDark(s) && IsStraightOn(segment, s, node)).ToList();
+            var onward = node.Segments.Where(s => s != segment && !IsOff(s) && IsStraightOn(segment, s, node)).ToList();
             if (network.SignalsAt(node).Any(g => network.FacingSegment(g) is { } facing && onward.Contains(facing)))
                 continue;
             if (junctionAt.TryGetValue(node.Id, out var junction))

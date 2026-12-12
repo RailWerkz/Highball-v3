@@ -78,15 +78,15 @@ public sealed partial class EditorScreen
             runs.Add((run, MapUnder(run.Select(s => s.Part)), track.JunctionOfLeg(run[0])));
         }
 
-        // (Types first: what's filled in after goes by them. A switch's own track stays on a circuit, unless it's all yard there.)
+        // (Types first: what's filled in after goes by them. The map can't tell a yard's controlled. A switch's own track stays on a circuit, unless it's all yard there.)
         var types = new Dictionary<TrackSegment, string>();
         string TypeOf(TrackSegment s) => types.GetValueOrDefault(s, s.TrackType);
         foreach (var (run, map, at) in runs)
             if (at is null && Most(map, w => MapType(w.Kind)) is { } type)
                 foreach (var s in run)
-                    types[s] = type;
+                    types[s] = type == "Yard" && s.TrackType == "Controlled Yard" ? s.TrackType : type;
         foreach (var (run, map, at) in runs)
-            if (at is not null && Most(map, w => MapType(w.Kind)) == "Yard" &&
+            if (at is not null && TypeOf(run[0]) != "Controlled Yard" && Most(map, w => MapType(w.Kind)) == "Yard" &&
                 at.Points.All(id => track.Nodes.TryGetValue(id, out var points) && points.Segments.All(s => track.IsLeg(s) || TypeOf(s) == "Yard")))
                 foreach (var s in run)
                     types[s] = "Yard";
@@ -96,7 +96,7 @@ public sealed partial class EditorScreen
         var names = new Dictionary<TrackSegment, string>();
         foreach (var (run, map, at) in runs)
         {
-            var speed = at is not null ? SwitchSpeed(at.Number) : Most(map, MapSpeed) ?? (TypeOf(run[0]) == "Yard" ? YardSpeed : null);
+            var speed = at is not null ? SwitchSpeed(at.Number) : Most(map, MapSpeed) ?? (TypeOf(run[0]) is "Yard" or "Controlled Yard" ? YardSpeed : null);
             var name = at is null ? LineName(Most(map, w => w.Rail?.Name)) : null;
             foreach (var s in run)
             {

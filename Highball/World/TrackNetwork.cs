@@ -793,7 +793,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         Version++;
     }
 
-    /// A segment's track type set (Main, Branch, Siding, Yard, Industry), as part of the change being made. Its rail's look follows it
+    /// A segment's track type set (Main, Branch, Siding, Controlled Yard, Yard, Industry), as part of the change being made. Its rail's look follows it
     /// (only its own tile's made again); its circuit too (Yard track's on none) and the heads of the signals round it (HeadsAround).
     public void SetTrackType(TrackSegment segment, string type)
     {

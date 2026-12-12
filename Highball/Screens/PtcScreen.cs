@@ -10,9 +10,12 @@ namespace Highball.Screens;
 /// warning), the time of day (the sky's, on the clock kept where it is), PTC's state and the engine's mark and number; the message band, while there's one; and
 /// the eight keys (Ptc.Keys: blue, or green where one changes between the map's pages of them). Not on the engine this player drives, it's
 /// cut out; its engine's control power off, it's dark.
-///   the map: the track strip, Behind to Ahead along the track (the way on as its turnouts are set), the cab a fifth of the way across:
-///   its curves along a line at the top, its height as a filled profile with the train on it, the train's length under a grey box, the
-///   tracks close beside the line and a tick to each from where it leaves the line, the grade crossings (cyan ticks), the named places,
+///   the map: the track strip, Behind to Ahead along the track (behind, the way the train came; on, as its turnouts are set), the cab a
+///   fifth of the way across: its curves along a line at the top, its height as a filled profile with the train on it, the train's
+///   length under a grey box, our line (green as far as the train has its way, a red bar where that ends, grey on) moving a lane over
+///   where it turns off onto a track beside it, the tracks close beside it a lane each, out from it in order, each turnout on it its
+///   two legs parted from its points (the one it's set for solid, the other a stub; set against the train, red and flashing), the
+///   grade crossings (cyan ticks), the named places,
 ///   where the train would stop braking now and where it would be warned from (a red line and a yellow: SD and WD ahead); each lower
 ///   limit ahead than the train's under a red bar over the line (one of nothing, hatched red); the mileposts along the profile's foot
 ///   (each whole mile, from the milepost signs by the track: Ptc.Look.WholeMiles); under it SD and WD (feet, or miles from a mile on),
@@ -20,7 +23,7 @@ namespace Highball.Screens;
 ///   the train's front is at and what track it's on, and the next target (that lower limit);
 ///   its distances blank, and it grey and hatched over, while it's not enforcing; not yet told which track it's on, no map;
 ///   the consist: what the crew have the train as; and the pages it's started up through (PtcPage).
-///   its signals (Ptc.See), a mast and head each; past one at restricted speed, the line yellow and hatched about; past one at stop,
+///   its signals (Ptc.See), a mast each on the side of its track it stands and a head lit as it shows, a control point's marked; past one at restricted speed, the line yellow and hatched about; past one at stop,
 ///   red and hatched; backing up, a red fence where its block ends.
 ///   the dispatcher's orders: the line yellow over a slow order, and a red bar over the line at a work zone; past the end of its
 ///   authority, red and hatched.
@@ -223,10 +226,17 @@ public static class PtcScreen
         var (ahead, behind) = (look.Ahead, look.Behind);
         var heights = Profile(d, railway, look, active ? Cyan : Idle);
         var (from, to) = (behind.Count > 0 ? Math.Max(-behind[^1].End, -Behind) : 0.0, ahead.Count > 0 ? Math.Min(ahead[^1].End, Ahead) : 0.0);
-        d.AddLine(P(X(from), Line), P(X(to), Line), active ? Green : Beyond, 3f * K);
+        var (route, turnouts, tracks) = Lay(railway, look, from, to);
+        var held = Math.Clamp(X(route.Held), X(from), X(to));
+        route.Draw(d, X(from), held, active ? Green : Beyond, 3f * K);
+        route.Draw(d, held, X(to), Beyond, 3f * K);
         Curves(d, look, X(from), X(to));
         if (active)
-            Limits(d, look);
+        {
+            Limits(d, look, route);
+            if (double.IsFinite(route.Held) && X(route.Held) is >= 0f and var bar && bar <= Size.X)
+                d.AddLine(P(bar, route.Y(bar) - 10f), P(bar, route.Y(bar) + 10f), Red, 3f * K);
+        }
 
         // (Backing up: the fence at its block's end.)
         if (active && look is { Reversing: true, Fence: { } fence } && X(fence.Distance) is >= 0f and var end)
@@ -241,36 +251,39 @@ public static class PtcScreen
                 if (away is { } metres && X(look.Reversing ? look.Rear - metres : look.Front + metres) is >= 0f and var x && x <= Size.X)
                     d.AddLine(P(x, ZoneTop), P(x, ZoneFoot), colour, 2.5f * K);
 
-        Tracks(d, railway, look, from, to);
+        var flash = System.Environment.TickCount64 / 500 % 2 == 0;
+        Tracks(d, route, turnouts, tracks, active, flash);
 
-        // (The signals: a mast and its head, below the line for trains this way, above for the other; the next one's the one to watch.)
+        // (The signals: a mast each on the side of its track it stands, between the line and the lane beside it, its head pointing the
+        // way it governs and lit as it shows; the next one's the one to watch, a control point's marked.)
         var next = true;
         foreach (var signal in look.Signals)
         {
-            var (x, way) = (X(signal.Distance), signal.Ours ? 1f : -1f);
+            var x = X(signal.Distance);
             if (x >= 0f && x <= Size.X)
             {
-                var y = Line + way * 13f;
-                d.AddLine(P(x, y - 5f), P(x, y + 5f), Rgba.White, 1.5f * K);
-                d.AddLine(P(x, y), P(x + way * 10f, y), Rgba.White, 1.5f * K);
-                d.AddCircleFilled(P(x + way * 12f, y), 4f * K, Rgba.White);
-                if (next && signal.Ours && signal.Distance > look.Front)
-                    Text(d, font, 15f, x + 20f, y + 5f, Rgba.White, "ACP");
+                var (way, side) = (signal.Ours ? 1f : -1f, (signal.Side == Hand.Left ? -1f : 1f) * (signal.Ours ? 1f : -1f));
+                var y = route.Y(x);
+                var lamp = y + side * 9f;
+                d.AddLine(P(x, y + side * 2.5f), P(x, lamp), Rgba.White, 1.5f * K);
+                d.AddTriangleFilled(P(x + way * 4f, lamp), P(x - way * 3f, lamp + way * 3.5f), P(x - way * 3f, lamp - way * 3.5f), Lit(signal.Here));
+                if (next && signal.Ours && signal.Distance > look.Front && signal.Kind == SignalKind.Controlled)
+                    Text(d, font, 15f, x + 7f, lamp + 5f, Rgba.White, "CP");
             }
 
             next &= !signal.Ours || signal.Distance <= look.Front;
         }
 
-        // (A switch to see to: flashing.)
-        if (active && System.Environment.TickCount64 / 500 % 2 == 0)
+        // (A switch to see to that isn't set against the train (one that is is red at its points): flashing.)
+        if (active && flash)
             foreach (var stop in look.Stops)
-                if (stop.Kind == TargetKind.Switch && X(stop.Distance) is >= 0f and var x && x <= Size.X)
-                    d.AddCircleFilled(P(x, Line), 7f * K, Ours);
+                if (stop.Kind == TargetKind.Switch && !turnouts.Exists(t => t.Against && t.Id == stop.Id) && X(stop.Distance) is >= 0f and var x && x <= Size.X)
+                    d.AddCircleFilled(P(x, route.Y(x)), 7f * K, Ours);
 
         // (The grade crossings, and the named places.)
         foreach (var at in look.Crossings)
             if (X(at) is >= 0f and var x && x <= Size.X)
-                d.AddLine(P(x, Line - 9f), P(x, Line + 9f), Cyan, 2f * K);
+                d.AddLine(P(x, route.Y(x) - 9f), P(x, route.Y(x) + 9f), Cyan, 2f * K);
         foreach (var (at, name) in look.Places)
             if (X(at) is >= 0f and var x && x <= Size.X)
                 Text(d, font, 19f, x, 417f, Rgba.White, name, Align.Center);
@@ -472,7 +485,7 @@ public static class PtcScreen
     /// The dispatcher's orders. What the signals hold the train to: restricted speed, the line yellow and hatched about; a stop, red and hatched on from it.
     /// Each lower limit ahead of the train than the one it's under (or any, where it's under none): a red bar over the line; one of
     /// nothing, marked off in red, hatched, the line under it red.
-    private static void Limits(ImDrawListPtr d, Ptc.Look look)
+    private static void Limits(ImDrawListPtr d, Ptc.Look look, Route route)
     {
         foreach (var (start, end, order) in look.Orders)
         {
@@ -480,9 +493,9 @@ public static class PtcScreen
             if (x1 <= x0)
                 continue;
             if (order.Kind == OrderKind.Slow)
-                d.AddLine(P(x0, Line), P(x1, Line), Ours, 3f * K);
+                route.Draw(d, x0, x1, Ours, 3f * K);
             else
-                d.AddLine(P(x0, Line - 26f), P(x1, Line - 26f), Red, 4f * K);
+                route.Draw(d, x0, x1, Red, 4f * K, -26f);
         }
 
         foreach (var (start, end) in look.Slow)
@@ -490,14 +503,15 @@ public static class PtcScreen
             var (x0, x1) = (Math.Clamp(X(start), 0f, Size.X), Math.Clamp(X(end), 0f, Size.X));
             if (x1 <= x0)
                 continue;
-            Hatch(d, x0, x1, Ours, Line - 23f, Line + 23f);
-            d.AddLine(P(x0, Line), P(x1, Line), Ours, 3f * K);
+            var (top, foot) = route.Span(x0, x1);
+            Hatch(d, x0, x1, Ours, top - 23f, foot + 23f);
+            route.Draw(d, x0, x1, Ours, 3f * K);
         }
 
         if (!look.Reversing && look.Stops.Find(s => s.Kind is TargetKind.Stop or TargetKind.Authority) is { Kind: TargetKind.Stop or TargetKind.Authority } stop && X(stop.Distance + Ptc.StopShort) is var from && from < Size.X)
         {
             Hatch(d, Math.Max(from, 0f), Size.X, Red);
-            d.AddLine(P(Math.Max(from, 0f), Line), P(look.Ahead.Count > 0 ? Math.Min(X(look.Ahead[^1].End), Size.X) : Size.X, Line), Red, 3f * K);
+            route.Draw(d, Math.Max(from, 0f), look.Ahead.Count > 0 ? Math.Min(X(look.Ahead[^1].End), Size.X) : Size.X, Red, 3f * K);
         }
 
         foreach (var limit in look.Limits)
@@ -507,12 +521,12 @@ public static class PtcScreen
                 continue;
             if (limit.Mph > 0.0)
             {
-                d.AddLine(P(x0, Line - 26f), P(x1, Line - 26f), Red, 4f * K);
+                route.Draw(d, x0, x1, Red, 4f * K, -26f);
                 continue;
             }
 
             Hatch(d, x0, x1, Red);
-            d.AddLine(P(x0, Line), P(x1, Line), Red, 3f * K);
+            route.Draw(d, x0, x1, Red, 3f * K);
         }
     }
 
@@ -659,19 +673,84 @@ public static class PtcScreen
         return feet < 5280.0 ? string.Create(c, $"{Math.Round(feet):0} ft") : string.Create(c, $"{feet / 5280.0:0.0} mi");
     }
 
-    /// How far along the line a tick from it to a track beside it goes, and how far to the side that's drawn (pixels).
+    /// How far along the line a turnout's legs are drawn from its points, and how far apart the tracks beside it are drawn (pixels).
     private const float Splay = 9f, Beside = 15.4f;
 
-    /// How close to the line a track off it's followed beside it, and how far apart they're looked at to tell (metres).
-    private const double Close = 60.0, Every = 25.0;
+    /// The most lanes drawn to either side of the middle: as many as there's room for between the rules over and under the strip.
+    private const int Lanes = 2;
+
+    /// How close to the line a track's drawn beside it, the least it's off it to be (nearer, it's leaving the line or joining it), how
+    /// near two are to be taken for one, and how far apart the line's looked along to tell (metres); and how near the way the line runs
+    /// it's to run there (the cosine of the angle between).
+    private const double Close = 60.0, Apart = 2.5, Same = 1.5, Every = 25.0, Parallel = 0.9976;
+
+    /// How far past a move to a lane beside the middle our line's kept there at least (metres), and how many places in a row it's to
+    /// have no track left on the side it moved from to go back.
+    private const double Hold = 100.0;
+    private const int Clear = 4;
+
+    /// How far along the strip a turnout's legs go (metres), how far our line's eased back to the middle, and the furthest apart a
+    /// turnout it turns off at and the one it turns on at are to be the one move (a crossover's).
+    private static readonly double Spread = Splay * (Behind + Ahead) / Size.X, Ease = 2.0 * Spread, Crossover = 3.0 * Spread;
 
     /// A stretch of the line along the strip, the way the strip runs: its leg (that way), from and to (metres from the cab), how far
     /// along its leg it starts, and whether it runs to its leg's end (a node).
     private readonly record struct Run(Leg Leg, double Start, double End, double Along, bool AtEnd);
 
-    /// Every turnout on the line (from the strip's start to its end, metres from the cab), facing or trailing: a tick from it to the track
-    /// off it, and that beside the line, to its side, as far as it keeps close or comes back to the line (a siding).
-    private static void Tracks(ImDrawListPtr d, Railway railway, Ptc.Look look, double from, double to)
+    /// A turnout on our line: where its points are (metres from the cab), the way its legs part along the strip (1 on, -1 back), how
+    /// many lanes across from our line's its other leg goes (nought: ours is the one turning off), whether it's set for our line,
+    /// whether it's set against the train ahead of its front, and its junction's id.
+    private readonly record struct Points(double At, int Way, int Other, bool Lined, bool Against, int Id);
+
+    /// Our line's way across the strip: where it moves a lane (Beside) up or down off the middle, from one place to another across
+    /// (pixels), its lane at the cab the middle; and how far from the cab the train has its way (metres: to the first place ahead it's
+    /// to stop short of, a signal at stop, its authority's end or a switch set against it; none, all of it).
+    private sealed class Route
+    {
+        private readonly List<(float X0, float X1, float By)> _moves;
+        private readonly float _base;
+
+        public Route(List<(float X0, float X1, float By)> moves, double held)
+        {
+            (_moves, Held) = (moves, held);
+            _base = -Moved(X(0.0));
+        }
+
+        public double Held { get; }
+
+        private float Moved(float x)
+        {
+            var lane = 0f;
+            foreach (var (x0, x1, by) in _moves)
+                lane += by * (x >= x1 ? 1f : x <= x0 ? 0f : (x - x0) / (x1 - x0));
+            return lane;
+        }
+
+        /// Its lane at a place across (down, more than nought), and where that's drawn (pixels down).
+        public float Lane(float x) => _base + Moved(x);
+        public float Y(float x) => Line + Beside * Lane(x);
+
+        /// It from one place to another across (pixels), drawn so far over or under it.
+        public void Draw(ImDrawListPtr d, float x0, float x1, Rgba colour, float width, float off = 0f)
+        {
+            if (x1 > x0)
+                d.AddPolyline(Bends(x0, x1).Select(x => P(x, Y(x) + off)).ToArray(), colour, ImDrawFlags.None, width);
+        }
+
+        /// Its highest and lowest from one place to another across (pixels down).
+        public (float Top, float Foot) Span(float x0, float x1)
+        {
+            var ys = Bends(x0, x1).ConvertAll(Y);
+            return (ys.Min(), ys.Max());
+        }
+
+        private List<float> Bends(float x0, float x1) => [.. _moves.SelectMany(m => (float[])[m.X0, m.X1]).Where(x => x > x0 && x < x1).Append(x0).Append(x1).Order()];
+    }
+
+    /// The strip's track laid out, from its start to its end (metres from the cab): our line's way across it (Route); each turnout on
+    /// it; and the tracks beside it, each its places (pixels across) and its lane off our line's there (out from it in order: less than
+    /// nought, to its left, up).
+    private static (Route Route, List<Points> Turnouts, List<List<(float X, int Lane)>> Tracks) Lay(Railway railway, Ptc.Look look, double from, double to)
     {
         var runs = new List<Run>();
         for (var k = look.Behind.Count - 1; k >= 0; k--)
@@ -685,29 +764,171 @@ public static class PtcScreen
             if (s.Start < to)
                 runs.Add(new Run(s.Leg, s.Start, s.End, s.From, s.To >= s.Leg.Length - 1e-6));
 
-        // (Where the line passes each node, metres from the cab; and where it goes, a place every so often.)
-        var nodes = new Dictionary<int, double>();
-        var line = new List<(double At, double X, double Z)>();
+        // (Our line, a place every so often: how far from the cab, where, and the way it runs there, on the flat.)
+        var line = new List<(double At, double X, double Z, double WX, double WZ)>();
+        var ours = new HashSet<int>();
         foreach (var r in runs)
         {
-            if (r.AtEnd)
-                nodes[r.Leg.End.Id] = r.End;
-            for (var m = Math.Max(r.Start, line.Count > 0 ? line[^1].At + Every : r.Start); m < r.End; m += Every)
+            ours.Add(r.Leg.Segment.Id);
+            for (var m = Math.Max(Math.Max(r.Start, from), line.Count > 0 ? line[^1].At + Every : from); m <= Math.Min(r.End, to); m += Every)
             {
-                var p = railway.Place(r.Leg, r.Along + m - r.Start).At;
-                line.Add((m, p.X, p.Z));
+                var (p, w) = railway.Place(r.Leg, r.Along + m - r.Start);
+                var flat = Math.Sqrt(w.X * w.X + w.Z * w.Z);
+                if (flat > 1e-9)
+                    line.Add((m, p.X, p.Z, w.X / flat, w.Z / flat));
             }
         }
 
-        var sides = new List<(float X0, float X1, float Side)>();
-        var ticks = new List<(float X, float Way, float Side)>();
+        // (Its places filed by where they are, Close square; the nearest within reach of a point, looked for so many squares round it.)
+        static (long, long) Cell(double x, double z) => ((long)Math.Floor(x / Close), (long)Math.Floor(z / Close));
+        var cells = new Dictionary<(long, long), List<int>>();
+        for (var i = 0; i < line.Count; i++)
+        {
+            var cell = Cell(line[i].X, line[i].Z);
+            if (!cells.TryGetValue(cell, out var filed))
+                cells[cell] = filed = [];
+            filed.Add(i);
+        }
+
+        int Nearest(double x, double z, int round, double reach)
+        {
+            var (best, nearest) = (-1, reach * reach);
+            var (ci, cj) = Cell(x, z);
+            for (var dj = -round; dj <= round; dj++)
+                for (var di = -round; di <= round; di++)
+                    if (cells.TryGetValue((ci + di, cj + dj), out var filed))
+                        foreach (var i in filed)
+                            if ((line[i].X - x) * (line[i].X - x) + (line[i].Z - z) * (line[i].Z - z) is var apart && apart < nearest)
+                                (best, nearest) = (i, apart);
+            return best;
+        }
+
+        // (The tracks near it: every other segment filed in a tile it or the ground either side of it's in, looked along where it comes
+        // within reach of it; at each of our line's places, those beside it, off to one side and running its way.)
+        var tiles = new HashSet<Tile>();
+        foreach (var p in line)
+            for (var s = -1; s <= 1; s++)
+                tiles.Add(Tiles.Under(p.X + p.WZ * Close * s, p.Z - p.WX * Close * s));
+        var near = new List<(TrackSegment Track, double Lateral, double Off)>?[line.Count];
+        var looked = new HashSet<int>();
+        foreach (var tile in tiles)
+        {
+            if (!railway.Network.TileSegments.TryGetValue(tile, out var filed))
+                continue;
+            foreach (var segment in filed)
+            {
+                var part = segment.Part;
+                var length = part.Length;
+                if (length < 1e-6 || ours.Contains(segment.Id) || !looked.Add(segment.Id))
+                    continue;
+                var reaches = false;
+                for (var s = 0.0; s < length + Close && !reaches; s += Close)
+                {
+                    var (qx, qz) = part.At(Math.Min(s / length, 1.0));
+                    reaches = Nearest(qx, qz, 2, 2.0 * Close) >= 0;
+                }
+
+                if (!reaches)
+                    continue;
+                for (var s = Every * 0.25; s < length; s += Every * 0.5)
+                {
+                    var t = s / length;
+                    var (qx, qz) = part.At(t);
+                    if (Nearest(qx, qz, 1, Close) is not (>= 0 and var i))
+                        continue;
+                    var p = line[i];
+                    var (dx, dz) = (qx - p.X, qz - p.Z);
+                    var (along, lateral) = (Math.Abs(dx * p.WX + dz * p.WZ), dx * p.WZ - dz * p.WX);
+                    var (ux, uz) = part.DirectionAt(t);
+                    if (along > Every * 0.5 || Math.Abs(lateral) < Apart || Math.Abs(ux * p.WX + uz * p.WZ) < Parallel)
+                        continue;
+                    var found = near[i] ??= [];
+                    var k = found.FindIndex(f => f.Track == segment);
+                    if (k < 0)
+                        found.Add((segment, lateral, along));
+                    else if (along < found[k].Off)
+                        found[k] = (segment, lateral, along);
+                }
+            }
+        }
+
+        // (Each place's tracks beside it, a lane each, out from our line in order on either side.)
+        var beside = new List<(TrackSegment Track, double Lateral, int Lane)>[line.Count];
+        for (var i = 0; i < line.Count; i++)
+        {
+            beside[i] = [];
+            foreach (var side in (int[])[-1, 1])
+            {
+                var (lane, last) = (0, double.NaN);
+                foreach (var (track, lateral, _) in (near[i] ?? []).Where(f => (f.Lateral > 0.0 ? -1 : 1) == side).OrderBy(f => Math.Abs(f.Lateral)))
+                    if (!(Math.Abs(Math.Abs(lateral) - last) < Same))
+                    {
+                        last = Math.Abs(lateral);
+                        beside[i].Add((track, lateral, side * ++lane));
+                    }
+            }
+        }
+
+        // (Each track beside it followed from place to place: the same segment, one on from it, or one as far off our line; where one
+        // parts in two, both from where it was.)
+        static bool Meets(TrackSegment a, TrackSegment b) => a.From == b.From || a.From == b.To || a.To == b.From || a.To == b.To;
+        var tracks = new List<List<(float X, int Lane)>>();
+        var chains = Array.Empty<int>();
+        for (var i = 0; i < line.Count; i++)
+        {
+            var now = new int[beside[i].Count];
+            var x = X(line[i].At);
+            for (var e = 0; e < now.Length; e++)
+            {
+                var (track, lateral, lane) = beside[i][e];
+                var match = -1;
+                for (var f = 0; i > 0 && f < beside[i - 1].Count; f++)
+                {
+                    var was = beside[i - 1][f];
+                    if (Math.Sign(was.Lane) == Math.Sign(lane) && (was.Track == track || Meets(was.Track, track) || Math.Abs(was.Lateral - lateral) < Same)
+                        && (match < 0 || Math.Abs(was.Lateral - lateral) < Math.Abs(beside[i - 1][match].Lateral - lateral)))
+                        match = f;
+                }
+
+                if (match < 0)
+                {
+                    now[e] = tracks.Count;
+                    tracks.Add([(x, lane)]);
+                }
+                else if (now.AsSpan(0, e).Contains(chains[match]))
+                {
+                    now[e] = tracks.Count;
+                    tracks.Add([(X(line[i - 1].At), beside[i - 1][match].Lane), (x, lane)]);
+                }
+                else
+                {
+                    now[e] = chains[match];
+                    tracks[now[e]].Add((x, lane));
+                }
+            }
+
+            chains = now;
+        }
+
+        // (The turnouts on our line, facing or trailing: which way each leg goes, and which it's set for. Where our line turns off at
+        // one, it moves a lane that way: from its points on (facing), or up to them (trailing); a crossover's two, the one move.)
+        var turnouts = new List<Points>();
+        var moves = new List<(double A, double B, int By)>();
         for (var i = 0; i < runs.Count; i++)
         {
             var run = runs[i];
             var on = i + 1 < runs.Count ? runs[i + 1].Leg : railway.Onward(run.Leg, look: true);
-            if (!run.AtEnd || run.End < from || run.End > to || on is not { } next)
+            if (!run.AtEnd || run.End < from || run.End > to || on is not { } next || railway.Network.JunctionAt(run.Leg.End) is not { } junction)
                 continue;
-            // (Each way's lean: how far to the left of the line it's gone a little way on from the points.)
+            var facing = railway.Branches(run.Leg).Count == 2;
+            var points = facing ? run.Leg : next.Reversed;
+            var ways = railway.Branches(points);
+            var mine = facing ? next : run.Leg.Reversed;
+            if (ways.Count != 2 || !ways.Contains(mine))
+                continue;
+            var other = ways[0] == mine ? ways[1] : ways[0];
+
+            // (Each way's lean: how far to the left of our line it's gone a little way on from the points.)
             var (at, way) = railway.Place(run.Leg, run.Leg.Length);
             double Lean(Leg branch)
             {
@@ -716,80 +937,118 @@ public static class PtcScreen
                 return dx * way.Z - dz * way.X;
             }
 
-            var x = X(run.End);
-            if (railway.Branches(run.Leg) is { Count: 2 } ways)
+            var (lean, off) = (Lean(mine), Lean(other));
+            var (turns, side) = (Math.Abs(lean) > Math.Abs(off), off > lean ? -1 : 1);
+            if (turns && !facing && turnouts.Count > 0 && turnouts[^1] is { Way: 1, Other: 0 } last && moves.Count > 0 && moves[^1].A == last.At
+                && moves[^1].By == side && run.End - last.At <= Crossover)
+                moves[^1] = (last.At, run.End, side);
+            else if (turns)
+                moves.Add(facing ? (run.End, run.End + Spread, -side) : (run.End - Spread, run.End, side));
+            var set = railway.Onward(points, look: true);
+            turnouts.Add(new Points(run.End, facing ? 1 : -1, turns ? 0 : side, set == mine, !facing && set != mine && run.End > look.Front, junction.Id));
+        }
+
+        // (Our line's lanes, out from the cab each way: a lane over at each move, as far as there's room; and back toward the middle
+        // once it's had no track on the side it moved from for a while.)
+        var lanes = new List<(float X0, float X1, float By)>();
+        var cab = line.FindIndex(p => p.At >= 0.0) is >= 0 and var c ? c : line.Count;
+        foreach (var dir in (int[])[1, -1])
+        {
+            var steps = dir > 0 ? moves.Where(m => m.A + m.B >= 0.0).OrderBy(m => m.A).ToList() : moves.Where(m => m.A + m.B < 0.0).OrderByDescending(m => m.B).ToList();
+            var (lane, k, hold, empty) = (0, 0, 0.0, 0);
+            for (var i = dir > 0 ? cab : cab - 1; i >= 0 && i < line.Count; i += dir)
             {
-                // (Facing: the other way on, and the track off it ahead.)
-                var other = ways[0] == next ? ways[1] : ways[0];
-                var side = Lean(other) - Lean(next) >= 0.0 ? -1f : 1f;
-                var (end, back) = Follow(railway, other, nodes, line, run.End, 1, to);
-                sides.Add((x + Splay, back ? X(end) - Splay : X(end), side));
-                ticks.Add((x, 1f, side));
-            }
-            else if (railway.Branches(next.Reversed) is { Count: 2 } backs)
-            {
-                // (Trailing: the other way back, and the track off it behind.)
-                var other = backs[0] == run.Leg.Reversed ? backs[1] : backs[0];
-                var side = Lean(other) - Lean(run.Leg.Reversed) >= 0.0 ? -1f : 1f;
-                var (end, back) = Follow(railway, other, nodes, line, run.End, -1, from);
-                sides.Add((back ? X(end) + Splay : X(end), x - Splay, side));
-                ticks.Add((x, -1f, side));
+                var m = line[i].At;
+                while (k < steps.Count && (dir > 0 ? steps[k].A <= m : steps[k].B >= m))
+                {
+                    var (a, b, by) = steps[k++];
+                    var moved = Math.Clamp(lane + dir * by, -Lanes, Lanes);
+                    if (moved != lane)
+                        lanes.Add((X(a), X(b), dir * (moved - lane)));
+                    (lane, hold, empty) = (moved, dir > 0 ? b + Hold : a - Hold, 0);
+                }
+
+                if (lane == 0 || dir * (m - hold) <= 0.0)
+                    continue;
+                var (left, right) = (beside[i].Count(t => t.Lane < 0), beside[i].Count(t => t.Lane > 0));
+                var room = lane > 0 ? Math.Min(lane, left) : Math.Max(lane, -right);
+                if (room == lane)
+                {
+                    empty = 0;
+                    continue;
+                }
+
+                if (++empty < Clear)
+                    continue;
+                lanes.Add(dir > 0 ? (X(m), X(m + Ease), room - lane) : (X(m - Ease), X(m), lane - room));
+                (lane, hold, empty) = (room, m + dir * Ease, 0);
             }
         }
 
-        // (The tracks on each side, those that run on from one another or over each other one; then the ticks to them.)
-        foreach (var of in (float[])[-1f, 1f])
+        // (How far the train has its way: to the first place ahead it's to stop short of.)
+        var held = double.PositiveInfinity;
+        if (!look.Reversing)
         {
-            (float From, float To)? open = null;
-            void Put()
-            {
-                if (open is { } one)
-                    d.AddLine(P(Math.Max(one.From, 0f), Line + of * Beside), P(Math.Min(one.To, Size.X), Line + of * Beside), Beyond, 2.5f * K);
-            }
+            if (look.Stops.Find(s => s.Kind is TargetKind.Stop or TargetKind.Authority) is { Kind: TargetKind.Stop or TargetKind.Authority } stop)
+                held = stop.Distance + Ptc.StopShort;
+            foreach (var t in turnouts)
+                if (t.Against)
+                    held = Math.Min(held, t.At);
+        }
 
-            foreach (var (x0, x1, _) in sides.Where(s => s.Side == of && s.X1 > s.X0 && s.X1 > 0f && s.X0 < Size.X).OrderBy(s => s.X0))
-                if (open is { } one && x0 <= one.To + 1f)
-                    open = (one.From, Math.Max(one.To, x1));
-                else
-                {
+        return (new Route(lanes, held), turnouts, tracks);
+    }
+
+    /// The tracks beside our line, each in its lane (those there's room for); and each turnout on it: its two legs parted from its
+    /// points the way they face, the one it's set for solid (as our line is there; set against the train ahead of it, red, flashing)
+    /// and the other a thin grey stub, our line broken where it isn't the one.
+    private static void Tracks(ImDrawListPtr d, Route route, List<Points> turnouts, List<List<(float X, int Lane)>> tracks, bool active, bool flash)
+    {
+        var run = new List<float2>();
+        void Put()
+        {
+            if (run.Count > 1)
+                d.AddPolyline(run.ToArray(), Beyond, ImDrawFlags.None, 2.5f * K);
+            run.Clear();
+        }
+
+        foreach (var track in tracks)
+        {
+            foreach (var (x, lane) in track)
+                if (Math.Abs(route.Lane(x) + lane) > Lanes + 0.5f)
                     Put();
-                    open = (x0, x1);
-                }
-
+                else
+                    run.Add(P(x, route.Y(x) + lane * Beside));
             Put();
         }
 
-        foreach (var (x, way, side) in ticks)
-            d.AddLine(P(x, Line), P(x + way * Splay, Line + side * (Beside + 1f)), Rgba.White, 2.5f * K);
-    }
-
-    /// Where along the line (metres from the cab) a track off it at a turnout stops keeping close beside it, followed ahead (1) or back
-    /// (-1) to a limit, as its turnouts are set; and whether that's where it comes back to the line.
-    private static (double End, bool Back) Follow(Railway railway, Leg leg, Dictionary<int, double> nodes, List<(double At, double X, double Z)> line,
-        double start, int way, double limit)
-    {
-        var end = start;
-        if (line.Count == 0)
-            return (end, false);
-        // (The place on the line it's beside, kept up with as it's followed.)
-        var by = line.FindIndex(p => p.At >= start) is >= 0 and var first ? first : line.Count - 1;
-        double Off(int k, double x, double z) => (line[k].X - x) * (line[k].X - x) + (line[k].Z - z) * (line[k].Z - z);
-        foreach (var s in Ptc.Walk(railway, leg, 0.0, Math.Abs(limit - start) + Close))
+        foreach (var t in turnouts)
         {
-            for (var along = Every * 0.5; along < s.To; along += Every)
+            var x = X(t.At);
+            if (x < 0f || x > Size.X)
+                continue;
+            var (end, y) = (x + t.Way * Splay, route.Y(x));
+            var far = y + t.Other * Beside;
+            if (t.Lined)
             {
-                var p = railway.Place(s.Leg, along).At;
-                while (by + way >= 0 && by + way < line.Count && Off(by + way, p.X, p.Z) <= Off(by, p.X, p.Z))
-                    by += way;
-                if (Off(by, p.X, p.Z) > Close * Close)
-                    return (end, false);
-                end = way > 0 ? Math.Max(end, line[by].At) : Math.Min(end, line[by].At);
+                d.AddLine(P(x, y), P(x + (end - x) * 0.6f, y + (far - y) * 0.6f), Beyond, 1.5f * K);
+                continue;
             }
 
-            if (s.To >= s.Leg.Length - 1e-6 && nodes.TryGetValue(s.Leg.End.Id, out var m) && way * (m - start) > 1e-6)
-                return (m, true);
+            var red = t.Against && flash;
+            var (x0, x1) = (Math.Min(x, end), Math.Max(x, end));
+            route.Draw(d, x0, x1, Rgba.Black, 3.5f * K);
+            route.Draw(d, t.Way > 0 ? x : x - Splay * 0.6f, t.Way > 0 ? x + Splay * 0.6f : x, red ? Red : Beyond, 1.5f * K);
+            d.AddLine(P(x, y), P(end, far), red ? Red : active && t.At < route.Held ? Green : Beyond, 3f * K);
         }
-
-        return (end, false);
     }
+
+    /// A signal's head as it's lit for what it shows: at stop, red; to stop and then go on, or restricted speed, yellow; any other,
+    /// green.
+    private static Rgba Lit(HereIndication here) => here switch
+    {
+        HereIndication.Stop => Red,
+        HereIndication.StopProceed or HereIndication.Restricted => Ours,
+        _ => Green,
+    };
 }

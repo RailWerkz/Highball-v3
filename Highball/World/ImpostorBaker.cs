@@ -47,7 +47,7 @@ public sealed unsafe class ImpostorBaker : IDisposable
 
     public ImpostorBaker()
     {
-        _layout = Pipelines.Layout(Marshal.SizeOf<Push>(), TextureBinding.SetLayoutFor(5));
+        _layout = Pipelines.Layout(Marshal.SizeOf<Push>(), TextureBinding.SetLayoutFor(4));
         using var vert = Shader.Load("impostor_bake.vert");
         using var frag = Shader.Load("impostor_bake.frag");
         PipelineDesc Desc(VkFormat format) => new()

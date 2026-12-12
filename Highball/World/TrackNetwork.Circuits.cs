@@ -4,7 +4,7 @@
 /// segment without passing a joint, or running off the end of the track. A controlled crossover has a joint in its middle of its own (each
 /// of the tracks it joins a circuit apart), with none put there.
 /// Yard track is dark: on no circuit, nothing detected on it (trains move there under yard rules), its own circuit kept apart from the
-/// circuited track it meets, there as if at a joint.
+/// circuited track it meets, there as if at a joint. A controlled yard's isn't: it's detected, signalled and on the board as any track.
 public sealed record TrackCircuit(IReadOnlyList<TrackSegment> Segments, IReadOnlyList<TrackNode> Joints, double Length)
 {
     /// What it's told apart by: the lowest id of its segments.

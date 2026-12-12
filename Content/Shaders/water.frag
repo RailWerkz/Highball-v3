@@ -273,7 +273,11 @@ void main()
     float sceneDepth = texelFetch(worldDepth, ivec2(gl_FragCoord.xy), 0).r;
     float ahead = dot(vRelative, shadow.forward.xyz);
     float sceneAhead = sceneDepth <= 0.0 ? 1e9 : pc.sun.w / sceneDepth;
-    if (sceneAhead < ahead - 0.05)
+    // (Within its cells, not its skirt, the ground a little over it is its own bed, covered: by more the further off it is, where the
+    // ground's drawn coarser than its heights and would come and go through it. At its shore and near, as close as it's drawn.)
+    float sceneOver = view.y * (sceneAhead / max(dot(view, shadow.forward.xyz), 0.05)) - vRelative.y;
+    float bed = vEdge > 0.99 ? clamp(dist * 0.002, 0.0, 3.0) : 0.0;
+    if (sceneAhead < ahead - 0.05 && sceneOver > bed)
         discard;
     // (How much of it's there: the skirt round it fading out, its edge broken up so it isn't the cells' lines.)
     float edge = smoothstep(0.3, 0.7, vEdge + (weatherNoise(world.xz * 0.15) - 0.5) * 0.5);
@@ -281,7 +285,7 @@ void main()
         discard;
     vec3 here = textureLod(picture, screen, 0.0).rgb;
     float cosine = max(dot(view, shadow.forward.xyz), 0.05);
-    float under = (sceneAhead - ahead) / cosine;
+    float under = max(sceneAhead - ahead, 0.0) / cosine;
 
     vec2 wind = pc.look.xz;
     float windSpeed = length(wind);

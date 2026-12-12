@@ -18,7 +18,6 @@
         <!-- Managed MP3 decoder for the music (OpenAL plays PCM, it does not read files). -->
         <!-- Managed Ogg Vorbis decoder for the interface's sounds (Content/Audio/UI). -->
         <!-- Managed Zstandard, for the supercompressed KTX2 textures (the vegetation). -->
-        <PackageVersion Include="ZstdSharp.Port" Version="0.8.6" />
         <!-- Rigid bodies for wrecks: derailed cars, piled up, on the ground (Sim/Wrecks). -->
         <PackageVersion Include="BepuPhysics" Version="2.4.0" />
         <!-- The tests (Highball.Tests). -->

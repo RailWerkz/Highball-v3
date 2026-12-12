@@ -565,6 +565,19 @@ public static class InterlockingScenes
         track.SetTrackType(main, "Yard");
         track.End();
         run.Check(track.CircuitOf(main).Dark, "Its type changed to Yard where it's laid: dark");
+
+        track.Begin();
+        foreach (var segment in track.Segments.Values.Where(s => s.TrackType == "Yard").ToList())
+            track.SetTrackType(segment, "Controlled Yard");
+        track.End();
+        yard = track.Segments.Values.Where(s => s.TrackType == "Controlled Yard").MinBy(s => s.Part.DistanceTo((2000.0, end.Z)))!;
+        run.Check(!track.CircuitOf(yard).Dark, "Made a controlled yard: on a circuit");
+        Advance(sim, 0.2);
+        run.Check(sim.Signals.Shown(into) is { Here: not HereIndication.Restricted, Proceeding: false }, $"The engine standing in it's detected: Stop into it ({sim.Signals.Shown(into).Why})");
+        track.Begin();
+        track.Replace(track.Junctions[turnout.Id], track.Junctions[turnout.Id] with { Controlled = true });
+        track.End();
+        run.Check(Highball.Screens.BoardLayout.Build(track).CircuitOf.ContainsKey(yard.Id), "And it's on the board");
     }
 
     private sealed class Scene

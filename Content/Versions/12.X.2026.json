@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.5.599",
+        "build": "v3.6.600",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -639,6 +639,28 @@
                     "Editor: a signal bridge's arm dragged out over three or four tracks, or back in, its signals going up onto it and back down to masts",
                     "The ground at grade crossings no longer saved dug out or heaped up before its terrain's read in",
                     "An isolated test for signal bridges"
+                ]
+            },
+            {
+                "build": "v3.6.600",
+                "patch": "600",
+                "date": "2026-12-11",
+                "author": "Wizxrd",
+                "changes": [
+                    "Vegetation: 20 regional trees (Northeast, Midwest, South, West) with full, reduced, clump and far models, impostors only past 3000 m; bushes are young trees of the region; KSA trees, bushes, their textures and card code removed",
+                    "Vegetation: plants load during the loading screen (models read and textures compressed on jobs, a few set up a frame); loading screen waits for them (\"Loading plants\")",
+                    "Vegetation: meadow grass darker; bunchgrass on dry ground, darker straw; the other grass thinner and straw-tinted there",
+                    "Vegetation: cull places counted for every ring's trees, fixing whole patches of trees flickering 2 to 3.5 km out",
+                    "Plants: the detail handover's pattern fixed from frame to frame, so trees no longer shimmer between their models",
+                    "Sun shadows: the cab ridden in gets its own fine shadow map, fixing sun leaking onto cab surfaces it can't reach",
+                    "Vehicles: a cab's box inside taken from its windows only, not lamp lenses low on its frame",
+                    "Terrain: dry-climate ground colours from each area's own cover (tan scrub with dirt, gold grass, olive chaparral, sand washes); humid ground unchanged",
+                    "Water: a stretch lying within 1.5 m is a lake at one level, no more stepped pieces and ground lines across it; the ground a little over it within its cells covered as its bed, stopping distant water flickering",
+                    "PTC screen: switches show the way their points face and the leg they're lined for (red when against us); our line follows crossovers and ends at stops and the end of authority; a row for each track beside ours; signals at their own place and side, coloured by aspect; \"CP\" only on controlled signals; the train's own path walked behind and ahead",
+                    "Track: cant run off to level where a turnout's own track starts, past its points where its long ties end",
+                    "Track: controlled yard track type, detected, signalled and on the board as any track; industry track kept off the board",
+                    "Textures: KTX2 loading and the ZstdSharp package removed",
+                    "Isolated tests: turnouts laid level, controlled yard interlocking scenes; ES44AH in place of the AC4400CW in vehicle checks"
                 ]
             }
         ]

@@ -50,7 +50,8 @@ public sealed partial class Ptc
     /// A named place by the way read: how far from the cab, and its name.
     public readonly record struct Place(double Distance, string Name);
 
-    /// The track read from a cab: the way on ahead and behind (as the turnouts are set), where the train is from the cab (its rear and
+    /// The track read from a cab: the way on ahead and behind (over the track under the train, the way it came; on from it, as the
+    /// turnouts are set), where the train is from the cab (its rear and
     /// front, along the way the cab faces), the limits along it, the one it's under now (none where none's set), and its next target;
     /// the stretches of it numbered by its milepost signs (furthest behind first), what the track under the train's front is (its type: Main, Siding), and whether
     /// the way on's known as far as targets are looked for (all its track read in).
@@ -155,11 +156,17 @@ public sealed partial class Ptc
         var cabFromFront = train.CentreOf(car) - unit.Facing * unit.Def.Length * 0.5;
         var (front, rear) = (Train.Margin, Train.Margin + Train.LengthOf(train.Cars));
         var (x0, x1) = unit.Facing > 0 ? (cabFromFront - rear, cabFromFront - front) : (front - cabFromFront, rear - cabFromFront);
-        var (leg, along) = train.Path.At(cabFromFront);
-        if (unit.Facing < 0)
-            (leg, along) = (leg.Reversed, leg.Length - along);
-        var ahead = Walk(railway, leg, along, Targets + Math.Max(x1, 0.0));
-        var behind = Walk(railway, leg.Reversed, leg.Length - along, Math.Max(Behind, Behind - x0));
+        // (The legs under the train from the cab on to its front, and back to its rear, each run the way it's gone from the cab: the
+        // way it took over them, however its turnouts have been thrown since; the way the cab faces, ahead.)
+        var legs = train.Path.Legs;
+        var (under, cab) = (legs.Count - 1, train.Path.Front - cabFromFront);
+        while (cab < 0.0 && under > 0)
+            cab += legs[--under].Length;
+        cab = Math.Clamp(cab, 0.0, legs[under].Length);
+        List<Leg> toFront = [.. legs.Skip(under)], toRear = [.. legs.Take(under + 1).Reverse().Select(l => l.Reversed)];
+        var (onward, along, backward, backAlong) = unit.Facing > 0 ? (toFront, cab, toRear, legs[under].Length - cab) : (toRear, legs[under].Length - cab, toFront, cab);
+        var ahead = Walk(railway, onward, along, Targets + Math.Max(x1, 0.0));
+        var behind = Walk(railway, backward, backAlong, Math.Max(Behind, Behind - x0));
 
         // (The track's own limits, then each held on past its end for the train's length: with its front at a place, the lowest of
         // those it's over.)
@@ -224,7 +231,7 @@ public sealed partial class Ptc
                 }
         }
 
-        var back = Walk(railway, leg.Reversed, leg.Length - along, Math.Max(PostsBehind, -x0));
+        var back = Walk(railway, backward, backAlong, Math.Max(PostsBehind, -x0));
         Gather(back, -1);
         Gather(ahead, 1);
         posts = [.. posts.DistinctBy(p => Math.Round(p.Distance, 2)).OrderBy(p => p.Distance)];
@@ -357,11 +364,16 @@ public sealed partial class Ptc
     }
 
     /// The track on from a place along a leg, so far (as its turnouts are set, throwing none), as far as it goes.
-    public static List<Step> Walk(Railway railway, Leg leg, double along, double reach)
+    public static List<Step> Walk(Railway railway, Leg leg, double along, double reach) => Walk(railway, [leg], along, reach);
+
+    /// The track on from a place along the first of legs that run on from one another, so far: over them, then on as its turnouts are
+    /// set (throwing none), as far as it goes.
+    private static List<Step> Walk(Railway railway, List<Leg> legs, double along, double reach)
     {
         var steps = new List<Step>();
         var at = 0.0;
-        Leg? next = leg;
+        var k = 0;
+        Leg? next = legs[0];
         while (next is { } l && at < reach && steps.Count < MostLegs)
         {
             var span = Math.Min(l.Length - along, reach - at);
@@ -369,7 +381,7 @@ public sealed partial class Ptc
                 steps.Add(new Step(l, along, along + span, at, at + span));
             at += Math.Max(span, 0.0);
             along = 0.0;
-            next = railway.Onward(l, look: true);
+            next = ++k < legs.Count ? legs[k] : railway.Onward(l, look: true);
         }
 
         return steps;

@@ -23,6 +23,10 @@ layout(set = 2, binding = 0) uniform ShadowUniforms
     mat4 lamps[8];    // each shadowed lamp's view (SunShadows.RenderLamps)
     vec4 snowArea;    // the snow field (SnowField): x, z its north-west corner relative to the camera; y metres a texel; w texels a side (0: none)
     vec4 snowLevel;   // x: the height its tops are measured from, relative to the camera; y: how far out its surface is drawn (metres)
+    mat4 cabLight;    // the cab ridden in's own map (SunShadows.RenderCab)
+    vec4 cabCentre;   // inside the cab ridden in, widened: its middle relative to the camera; w 1 when there's one
+    vec4 cabTurn;     // its turn (a quaternion)
+    vec4 cabHalf;     // xyz: half its size; w: its map's texel (metres)
 } shadow;
 
 layout(set = 2, binding = 1) uniform sampler2DArrayShadow shadowMap;
@@ -53,6 +57,8 @@ layout(set = 2, binding = 11) uniform sampler2D snowHeightMap;
 layout(set = 2, binding = 12) uniform sampler2D snowField;
 // The shadow map's depths themselves (1 nearest the sun), for how far off what's in the way is.
 layout(set = 2, binding = 13) uniform sampler2DArray shadowDepthMap;
+// The cab ridden in's own depth, seen from the sun, only it in it, its glass left out (one layer).
+layout(set = 2, binding = 14) uniform sampler2DArrayShadow cabShadowMap;
 
 // The snow field at a place (x, z relative to the camera), for a field lying where area says (shadow.snowArea's form: given, for what's
 // drawn before this frame's uniforms are); none off it.
@@ -198,6 +204,47 @@ float shadowInCascade(int cascade, vec3 relative, vec3 n, float nl)
 
 float cascadeShadow(vec3 relative, vec3 n, float nl, float depth);
 
+// How soft the cab's own shadows' edges are (metres each way: the sun's width, a window's frame a metre off), and how far past its box
+// towards the sun the cascades are read for the rest of the world (clear of its walls and roof, and of their blur in the cascades).
+const float CabSoft = 0.005;
+const float CabClear = 0.3;
+
+// A vector (relative to the cab's box's middle) in the box's own frame: turned back by its turn.
+vec3 cabFrame(vec3 v)
+{
+    vec3 q = -shadow.cabTurn.xyz;
+    return v + 2.0 * cross(q, cross(q, v) + shadow.cabTurn.w * v);
+}
+
+// How lit a point inside the cab ridden in is by what of the cab's in the way, 0 to 1: its own map, lifted off the surface and
+// softened by its own texel (millimetres), as shadowInLayer does a cascade.
+float cabShadow(vec3 relative, vec3 n, float nl)
+{
+    float texel = shadow.cabHalf.w;
+    vec4 p = shadow.cabLight * vec4(relative + n * texel * (1.0 + 2.0 * (1.0 - nl)), 1.0);
+    vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    vec2 step = vec2(1.0) / vec2(textureSize(cabShadowMap, 0).xy);
+#ifndef HARD_SHADOWS
+    float metres = 1.0 / length(vec3(shadow.cabLight[0].z, shadow.cabLight[1].z, shadow.cabLight[2].z));
+    float slope = texel * min(sqrt(max(1.0 - nl * nl, 0.0)) / max(nl, 0.05), 2.0) / metres;
+    float soft = max(CabSoft / texel, 1.0);
+    float sum = 0.0;
+    for (int k = 0; k < SoftTaps; k++)
+    {
+        float r = sqrt((float(k) + 0.5) / float(SoftTaps)) * soft;
+        float a = float(k) * 2.39996323;
+        sum += texture(cabShadowMap, vec4(uv + vec2(cos(a), sin(a)) * r * step, 0.0, p.z + slope * r));
+    }
+    return sum / float(SoftTaps);
+#else
+    vec2 off = step * 0.75;
+    return (texture(cabShadowMap, vec4(uv + vec2(-off.x, -off.y), 0.0, p.z))
+          + texture(cabShadowMap, vec4(uv + vec2(off.x, -off.y), 0.0, p.z))
+          + texture(cabShadowMap, vec4(uv + vec2(-off.x, off.y), 0.0, p.z))
+          + texture(cabShadowMap, vec4(uv + vec2(off.x, off.y), 0.0, p.z))) * 0.25;
+#endif
+}
+
 // How much of the sun reaches a point past what's on the ground. Cascades blend over the last tenth of their reach, and the
 // last fades out.
 float groundShadow(vec3 relative, vec3 n, vec3 sun)
@@ -208,6 +255,22 @@ float groundShadow(vec3 relative, vec3 n, vec3 sun)
     float nl = max(dot(n, sun), 0.0);
     if (nl <= 0.0)
         return 1.0; // already facing away: no direct light for a shadow to take
+
+    // (Inside the cab ridden in: what of the cab's in the way from its own map, fine enough to tell its thin roof from the open cab
+    // under it and to edge the sun through its windows with their frames; the rest of the world from the cascades, read on the way to
+    // the sun just past its box, where the cab's no longer in the way.)
+    if (shadow.cabCentre.w > 0.5)
+    {
+        vec3 o = cabFrame(relative - shadow.cabCentre.xyz);
+        if (all(lessThanEqual(abs(o), shadow.cabHalf.xyz)))
+        {
+            vec3 d = cabFrame(sun);
+            vec3 safe = vec3(abs(d.x) < 1e-6 ? 1e-6 : d.x, abs(d.y) < 1e-6 ? 1e-6 : d.y, abs(d.z) < 1e-6 ? 1e-6 : d.z);
+            vec3 far_ = max((-shadow.cabHalf.xyz - o) / safe, (shadow.cabHalf.xyz - o) / safe);
+            vec3 past = relative + sun * (max(min(far_.x, min(far_.y, far_.z)), 0.0) + CabClear);
+            return cabShadow(relative, n, nl) * cascadeShadow(past, sun, 1.0, dot(past, shadow.forward.xyz));
+        }
+    }
 
     return cascadeShadow(relative, n, nl, dot(relative, shadow.forward.xyz));
 }

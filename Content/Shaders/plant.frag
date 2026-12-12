@@ -13,11 +13,10 @@
 // lamps), in the haze. Bark (no lean) is lit on the side seen; leaves and grass keep their normals whichever way they're seen, and
 // take the sun as leaves do (foliage.glsl: and a little through them).
 //
-// Its maps as KSA's clutter has them (pc.sun.w 1) or as ours (0): see plant_maps.glsl. Ours are darker low down, where they shade
-// themselves. KSA's bark takes all its maps; its leaves only their colour, cut-out and thickness, lit on their (leaned) mesh normals
-// as ours are: their normal maps, laid on cut-out cards by a frame from the screen's derivatives, turn half of every card from the
-// light, and their occlusion darkens the crown again on top of its own shadows, so a tree's far side went near black (v1 lit these
-// same trees from their colour alone, and they looked far softer).
+// Its maps as our trees' (pc.sun.w 1) or a PNG's (0): see plant_maps.glsl. A PNG's plant is darker low down, where it shades itself.
+// Our trees' bark takes all its maps; their leaves only their colour, cut-out and light through, lit on their (leaned) mesh normals:
+// a normal map laid on cut-out cards by a frame from the screen's derivatives turns half of every card from the light, and an
+// occlusion map darkens the crown again on top of its own shadows, so a tree's far side goes near black.
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
@@ -45,15 +44,15 @@ void main()
         mesh = -mesh;
     }
 
-    bool ksaBark = m.ksa && solid;
+    bool oursBark = m.ours && solid;
     Surface s;
     s.albedo = m.albedo;
-    s.metallic = ksaBark ? m.metallic : 0.0;
-    s.roughness = ksaBark ? m.roughness : 0.85;
-    s.normal = m.ksa && !solid ? mesh : n;
+    s.metallic = 0.0;
+    s.roughness = oursBark ? m.roughness : 0.85;
+    s.normal = m.ours && !solid ? mesh : n;
     s.view = -away;
-    s.occlusion = (ksaBark ? m.occlusion : mix(0.55, 1.0, clamp(vHeight * 1.4, 0.0, 1.0))) * screenOcclusion(vRelative);
-    s.specular = ksaBark ? 1.0 : 0.3;
+    s.occlusion = (oursBark ? m.occlusion : mix(0.55, 1.0, clamp(vHeight * 1.4, 0.0, 1.0))) * screenOcclusion(vRelative);
+    s.specular = oursBark ? 1.0 : 0.3;
 
     weatherSurface(s, vRelative, vRelative + pc.camera.xyz + pc.cameraLow.xyz, PlantKind, s.normal);
 

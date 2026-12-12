@@ -40,9 +40,9 @@ public sealed partial class RouteWorld : IDisposable
     public Lighting? Lighting { get; private set; }
     private Task<TerrainSource>? _opening;
 
-    /// What's still being got ready round the camera: the ground's patches being built, and the track's and the roads' tiles being read
-    /// (not drawn, the track's only; none: the ground's not open yet).
-    public int? Preparing => Terrain is not { } terrain ? null : Renderer is null ? Track.Reading : terrain.Building + Track.Reading + Roads.Reading;
+    /// What's still being got ready round the camera: the ground's patches being built, the track's and the roads' tiles being read, and
+    /// the kinds of plant still loading (not drawn, the track's only; none: the ground's not open yet).
+    public int? Preparing => Terrain is not { } terrain ? null : Renderer is null ? Track.Reading : terrain.Building + Track.Reading + Roads.Reading + Renderer.PlantsLoading;
 
     /// Everything round the camera ready to be seen: the ground open and its patches built, the track and the roads read round it (not
     /// drawn: the ground open and the track read).

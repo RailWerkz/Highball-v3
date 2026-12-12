@@ -61,8 +61,9 @@ float staggerOf(float random)
 
 // Between two levels (a tree's full model and its reduced one, the reduced one and its impostor) both are drawn over a short
 // stretch of distance, and each pixel is answered by exactly one of them: the pixel's own random number against how far through
-// the stretch the instance is, the same in both draws, so the two never both show nor both leave a hole. The number changes every
-// frame, which the temporal pass blends into a smooth fade (after SmartImposter's dithered transitions, MIT).
+// the stretch the instance is, the same in both draws, so the two never both show nor both leave a hole (after SmartImposter's
+// dithered transitions, MIT). The number stays the same from frame to frame: one changing every frame left the temporal pass to
+// blend two different models' leaves into one, which shimmered as the camera moved.
 const float FadeWidth = 0.12;
 
 // x: how much of the way it's come in at the near edge (1: all of it); y: how far it's gone out at the far one (0: none).
@@ -88,6 +89,6 @@ float pixelRandom(vec2 fragCoord, float seed)
 
 bool fadedOut(vec2 fade, vec2 fragCoord)
 {
-    float h = pixelRandom(fragCoord, pc.camera.w);
+    float h = pixelRandom(fragCoord, 0.0);
     return h >= fade.x || h < fade.y;
 }

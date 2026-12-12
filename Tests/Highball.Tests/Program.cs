@@ -5,6 +5,8 @@ using Highball.Tests;
 var tests = new ITest[] { new LocoViews(), new CabGpu(), new SnowChase(), new DriveAway(), new DriveAway("plow-spray", 0.5f, 8, 30.0), new WaterSpray(), new WeatherCheck(), new CabPlow(), new BareGround(), new CarView("well-car", "wellcar_nsc_53"), new SignalCab(), new PoleWires(), new TurnoutPair(), new TurnoutCant(), new TurnoutCant(41), new WyeLook(), new RouteSignals(), new Stage3(), new Board(), new BoardPagesTest(), new SimplifyTest(), new AuditTest(), new MilepostsTest(), new EditingTest(), new MapTest(), new PopOutTest(), new PopOutDriving(), new SystemWindowsTest(), new Hoses(), new FreightCars(), new BoardTop() };
 if (args is [Gantry.Name])
     return Gantry.Check();
+if (args is [LevelSwitches.Name])
+    return LevelSwitches.Check();
 if (args is [BridgeSpans.Name])
     return BridgeSpans.Check();
 if (args is [Precision.Name])

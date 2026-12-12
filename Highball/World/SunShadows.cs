@@ -66,6 +66,10 @@ public sealed unsafe class SunShadows : IDisposable
         public float4x4 Lamp0, Lamp1, Lamp2, Lamp3, Lamp4, Lamp5, Lamp6, Lamp7;
         public float4 SnowArea;    // the snow field (SnowField): x, z its north-west corner relative to the camera; y metres a texel; w texels a side (0: none)
         public float4 SnowLevel;   // x: the height its tops are measured from, relative to the camera; y: how far out its surface is drawn
+        public float4x4 CabLight;  // the cab ridden in's own map (RenderCab)
+        public float4 CabCentre;   // inside the cab ridden in, widened by CabMargin: its middle relative to the camera; w 1 when there's one
+        public float4 CabTurn;     // its turn (x, y, z, w)
+        public float4 CabHalf;     // xyz: half its size; w: the cab's map's texel (metres)
     }
 
     /// What the weather looks like this frame, for every surface (weather.glsl): set before Render.
@@ -162,6 +166,21 @@ public sealed unsafe class SunShadows : IDisposable
     }
 
     private readonly LampLayer[] _lampLayers = new LampLayer[MostLampShadows];
+
+    /// Inside the cab ridden in (VehicleMeshes.Inside: none outside the cab view): set before Render. It has a map of its own, drawn
+    /// each frame with only that cab in it (CabCasters), fitted round its box: the cascades' texels are a hand wide there, and lifted off
+    /// a surface by one or more, a lookup under the cab's thin roof landed in the open cab, and the sun lit what it can't reach.
+    public CabInside? Cab;
+
+    /// The cab ridden in's casters, its glass left out (the sun comes in through its windows, their frames shading): drawn with the
+    /// vehicles' casters' pipeline bound, each part pushing its offset (and how far it's squashed upright, its w) and its turn.
+    public Action<CommandBuffer, Action<float4, System.Numerics.Quaternion>>? CabCasters;
+
+    private ShadowMap _cabMap = new(Quality.ShadowSize, 1);
+
+    /// How far round the cab's box (metres) its map's read (its walls, roof and floor lie about its edges), and how far towards the sun
+    /// past its box what's drawn into it reaches (the rest of its engine, up-sun of it).
+    private const float CabMargin = 0.5f, CabTowards = 30f;
 
     /// How far (metres, each way) a lamp may be from where its layer was drawn and the layer still be kept.
     private const double LampStill = 1e-3;
@@ -370,7 +389,7 @@ public sealed unsafe class SunShadows : IDisposable
 
     /// The layout of the shadows' set: their uniforms, the depth array, the horizon map's two images, the clouds' shadow, the ambient
     /// occlusion, the map looking down, the lamps' shadows, the light in the air, the swept map, the snow's normal and height maps, the
-    /// snow field, and the depth array's depths themselves.
+    /// snow field, the depth array's depths themselves, and the cab ridden in's map.
     public static VkDescriptorSetLayout SetLayout
     {
         get
@@ -380,14 +399,14 @@ public sealed unsafe class SunShadows : IDisposable
 
             // (Read by what's drawn, the particles' vertices, and the light in the air's compute passes.)
             const VkShaderStageFlags stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit | VkShaderStageFlags.ComputeBit;
-            var bindings = stackalloc VkDescriptorSetLayoutBinding[14];
+            var bindings = stackalloc VkDescriptorSetLayoutBinding[15];
             bindings[0] = new VkDescriptorSetLayoutBinding { Binding = 0, DescriptorType = VkDescriptorType.UniformBuffer, DescriptorCount = 1, StageFlags = stages };
             for (var i = 1; i < 9; i++)
                 bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = stages };
             bindings[9] = new VkDescriptorSetLayoutBinding { Binding = 9, DescriptorType = VkDescriptorType.StorageBuffer, DescriptorCount = 1, StageFlags = stages };
-            for (var i = 10; i < 14; i++)
+            for (var i = 10; i < 15; i++)
                 bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = stages };
-            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 14, Bindings = bindings };
+            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 15, Bindings = bindings };
             _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
             return _setLayout;
         }
@@ -453,7 +472,7 @@ public sealed unsafe class SunShadows : IDisposable
 
         var sizes = stackalloc VkDescriptorPoolSize[3];
         sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 1 };
-        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 12 };
+        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 13 };
         sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 1 };
         var pool = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 3, PoolSizes = sizes };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
@@ -485,6 +504,7 @@ public sealed unsafe class SunShadows : IDisposable
         var snowHeight = new VkDescriptorImageInfo { Sampler = heightMap.Sampler, ImageView = heightMap.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
         var fieldImage = _snowField ?? _noSnowField;
         var snowField = new VkDescriptorImageInfo { Sampler = fieldImage.Sampler, ImageView = fieldImage.View, ImageLayout = VkImageLayout.General };
+        var cab = new VkDescriptorImageInfo { Sampler = _cabMap.Sampler, ImageView = _cabMap.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
         VkWriteDescriptorSet[] writes =
         [
             new() { DstSet = _set, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.UniformBuffer, BufferInfo = &buffer },
@@ -501,6 +521,7 @@ public sealed unsafe class SunShadows : IDisposable
             new() { DstSet = _set, DstBinding = 11, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &snowHeight },
             new() { DstSet = _set, DstBinding = 12, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &snowField },
             new() { DstSet = _set, DstBinding = 13, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &depths },
+            new() { DstSet = _set, DstBinding = 14, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &cab },
         ];
         Gpu.Device.UpdateDescriptorSets(writes, []);
     }
@@ -533,6 +554,9 @@ public sealed unsafe class SunShadows : IDisposable
             var old = _map;
             _map = new ShadowMap(Quality.ShadowSize, Cascades * 2);
             Gpu.Defer(old.Dispose);
+            var oldCab = _cabMap;
+            (_cabMap, _cabReady) = (new ShadowMap(Quality.ShadowSize, 1), false);
+            Gpu.Defer(oldCab.Dispose);
             MakeSet(_horizon0!, _horizon1!);
         }
 
@@ -585,6 +609,7 @@ public sealed unsafe class SunShadows : IDisposable
             draw(cmd);
         _map.EndFrame(cmd);
 
+        (uniforms.CabLight, uniforms.CabCentre, uniforms.CabTurn, uniforms.CabHalf) = RenderCab(cmd, camera, right, up, sun, active);
         (uniforms.TopDown, uniforms.TopDownArea) = RenderTopDown(cmd, camera, terrain);
         (uniforms.Weather, uniforms.Wind, uniforms.Air) = (Weather, Wind, _airArea);
         uniforms.Screen = new float4(Screen.X, Screen.Y, 1f / Math.Max(Screen.X, 1), 1f / Math.Max(Screen.Y, 1));
@@ -602,6 +627,47 @@ public sealed unsafe class SunShadows : IDisposable
         cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)));
         var barrier = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.UniformReadBit };
         cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.FragmentShaderBit, VkDependencyFlags.None, [barrier], [], []);
+    }
+
+    /// Whether the cab's map has been drawn into at all (till it has, it's cleared once, so it can be read).
+    private bool _cabReady;
+
+    /// The cab ridden in's map drawn, if there's a cab and shadows: seen from the sun, round the sphere about its box (CabMargin wider),
+    /// so its texel stays the same however the cab's turned, and in whole texels of the world, so its edges don't crawl as it moves;
+    /// what's in it the cab's parts, its glass left out, as far as CabTowards towards the sun. Its matrix, and the box it's read in
+    /// (shadows.glsl's cabCentre, cabTurn and cabHalf): none, read nowhere.
+    private (float4x4 Light, float4 Centre, float4 Turn, float4 Half) RenderCab(CommandBuffer cmd, Camera camera, float3 right, float3 up, float3 sun, bool active)
+    {
+        var draw = active && Cab is not null && CabCasters is not null;
+        if (!draw && _cabReady)
+            return default;
+
+        _cabMap.BeginFrame(cmd);
+        _cabMap.BeginLayer(cmd, 0);
+        _cabReady = true;
+        if (!draw)
+        {
+            _cabMap.EndLayer(cmd);
+            _cabMap.EndFrame(cmd);
+            return default;
+        }
+
+        var cab = Cab!.Value;
+        var half = cab.Half + new float3(CabMargin, CabMargin, CabMargin);
+        var radius = MathEx.Length(half);
+        var texel = radius * 2f / _cabMap.Size;
+        var centre = cab.Centre;
+        centre += right * Snap(centre, right, camera, texel) + up * Snap(centre, up, camera, texel);
+        var light = Matrix(centre, right, up, sun, radius, CabTowards);
+        cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
+        CabCasters!(cmd, (offset, turn) =>
+        {
+            var push = new VehiclePush { Light = light, Offset = offset, Turn = new float4(turn.X, turn.Y, turn.Z, turn.W) };
+            cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+        });
+        _cabMap.EndLayer(cmd);
+        _cabMap.EndFrame(cmd);
+        return (light, new float4(cab.Centre, 1f), new float4(cab.Turn.X, cab.Turn.Y, cab.Turn.Z, cab.Turn.W), new float4(half, texel));
     }
 
     /// The map looking down drawn again if it's due (TopDownEvery frames on, or the camera's strayed from it, across or up and down), and
@@ -777,10 +843,11 @@ public sealed unsafe class SunShadows : IDisposable
     }
 
     /// World metres (relative to the camera) to the cascade's clip space: x and y across it, depth 1 at the sun's end of
-    /// the range and 0 at the other, with the row-vector convention of the rest of the game's matrices.
-    private static float4x4 Matrix(float3 centre, float3 right, float3 up, float3 sun, float radius)
+    /// the range (towards metres towards the sun from its centre) and 0 at the other (radius away from it), with the row-vector convention
+    /// of the rest of the game's matrices.
+    private static float4x4 Matrix(float3 centre, float3 right, float3 up, float3 sun, float radius, float towards = TowardsSun)
     {
-        var depth = TowardsSun + radius;
+        var depth = towards + radius;
         return new float4x4(
             right.X / radius, up.X / radius, sun.X / depth, 0f,
             right.Y / radius, up.Y / radius, sun.Y / depth, 0f,
@@ -1023,6 +1090,7 @@ public sealed unsafe class SunShadows : IDisposable
         _map.Dispose();
         _topDown.Dispose();
         _lampMap.Dispose();
+        _cabMap.Dispose();
         _noAir.Dispose();
         _noSnowField.Dispose();
         var swept = _swept;

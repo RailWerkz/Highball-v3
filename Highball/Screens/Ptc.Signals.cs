@@ -15,8 +15,9 @@ public enum TargetKind { Speed, Restricted, Stop, Switch, Authority, WorkZone, D
 /// the signals into it aren't gone by, and where it ends is a place to stop short of (unless a signal there's cleared out of it).
 public sealed partial class Ptc
 {
-    /// A signal by the way: how far from the cab, and whether it's for trains going the way it looks.
-    public readonly record struct SignalMark(double Distance, bool Ours);
+    /// A signal by the way: how far from the cab, whether it's for trains going the way it looks, its id, whether it's a control point's
+    /// or the blocks', the side of its track it stands (looking the way it governs), and what it shows.
+    public readonly record struct SignalMark(double Distance, bool Ours, int Id, SignalKind Kind, Hand Side, HereIndication Here);
 
     /// A place to stop at: how far from the cab, what for, and the signal's or the switch's id.
     public readonly record struct StopAt(double Distance, TargetKind Kind, int Id);
@@ -89,7 +90,7 @@ public sealed partial class Ptc
             foreach (var signal in network.SignalsAt(node))
                 if (network.FacingSegment(signal) is { } onto && (onto == b.Leg.Segment || onto == a.Leg.Segment))
                 {
-                    seen.Marks.Add(new SignalMark(at, onto == b.Leg.Segment));
+                    seen.Marks.Add(new SignalMark(at, onto == b.Leg.Segment, signal.Id, signal.Kind, signal.Side, signals.Shown(signal).Here));
                     if (onto == b.Leg.Segment ? Held(b.Leg) : Held(a.Leg))
                         continue;
                     if (onto == b.Leg.Segment)

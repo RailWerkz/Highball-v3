@@ -120,10 +120,34 @@ public sealed partial class VehicleMeshes : IDisposable
         /// Its controls worked by hand (a cab's), and each one's triangles as its node has them (about its pivot, at rest), to point at.
         public Controls? Controls;
         public Dictionary<string, (float3[] Positions, uint[] Indices)> Hits = [];
-        /// Inside its windows: the box round its Body's glass (about its body's origin), taken down to below its floor; none without glass.
-        public (float3 Min, float3 Max)? Inside;
+        /// Its Body's glass (about its body's origin), every corner of it.
+        public List<float3> Glass = [];
         /// The highest of its Body (about its body's origin): a cab's ceiling, which its box inside is taken up to.
         public float? BodyTop;
+
+        /// Inside its windows: the box round its Body's glass in the upper half of its body (about its body's origin), taken down to below
+        /// its floor; none without glass. (Not the lamps' lenses low on its front, glass too, which would take it down past its frame to
+        /// the track.)
+        public (float3 Min, float3 Max)? Inside
+        {
+            get
+            {
+                if (Glass.Count == 0)
+                    return null;
+                if (_inside is { } known && _insideOf == (Glass.Count, BodyTop))
+                    return known;
+                var upper = (BodyTop ?? 0f) * 0.5f;
+                var windows = Glass.Any(p => p.Y >= upper) ? Glass.Where(p => p.Y >= upper) : Glass;
+                var (low, high) = (windows.First(), windows.First());
+                foreach (var p in windows)
+                    (low, high) = (float3.Min(low, p), float3.Max(high, p));
+                (_inside, _insideOf) = ((low, high), (Glass.Count, BodyTop));
+                return _inside;
+            }
+        }
+
+        private (float3 Min, float3 Max)? _inside;
+        private (int, float?) _insideOf;
         /// Its body's outline (about its body's origin): half its width and its top, for a plow's bow wave (Exhaust); 0 where it has none.
         public float HalfWidth, Top;
         /// Where its own air hoses were fixed at each end (about its body's origin: OwnHoses).
@@ -609,13 +633,8 @@ public sealed partial class VehicleMeshes : IDisposable
                 if (part == "Body")
                     foreach (var p in shape.Positions)
                         kit.BodyTop = Math.Max(kit.BodyTop ?? p.Y, p.Y);
-                if (part == "Body" && maps.Glass && shape.Positions.Length > 0)
-                {
-                    var (low, high) = kit.Inside ?? (shape.Positions[0], shape.Positions[0]);
-                    foreach (var p in shape.Positions)
-                        (low, high) = (float3.Min(low, p), float3.Max(high, p));
-                    kit.Inside = (low, high);
-                }
+                if (part == "Body" && maps.Glass)
+                    kit.Glass.AddRange(shape.Positions);
                 yield return bytes + vertices.Length * Marshal.SizeOf<TrackVertex>() + shape.Indices.Length * sizeof(uint);
             }
         }
@@ -1100,6 +1119,24 @@ public sealed partial class VehicleMeshes : IDisposable
                     else
                         piece.Draw(cmd, distance, ShadowSlack);
                 }
+        }
+    }
+
+    /// Draws the cab ridden in alone into its own map of the sun's shadows (SunShadows.CabCasters), whole, with their casters' pipeline
+    /// bound: its glass left out, so the sun comes in through its windows, their frames shading the desk and floor; its number faces and
+    /// its readouts' digits cast none, as in DrawCasters. Nothing outside the cab view.
+    public void DrawCabCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Action<float4, Quaternion> push)
+    {
+        if (Cab is not var (cabKey, _) || _poses.FirstOrDefault(p => p.Key == cabKey) is not { } pose)
+            return;
+        foreach (var (pieces, offset, turn, _, _, _, glyph) in Placed([pose], origin, cx, cy, cz, (_, _) => true))
+        {
+            if (glyph > 0f)
+                continue;
+            push(offset, turn);
+            foreach (var piece in pieces)
+                if (!piece.Number && !piece.Glass)
+                    piece.Draw(cmd);
         }
     }
 

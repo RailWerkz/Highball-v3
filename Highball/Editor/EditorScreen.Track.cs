@@ -59,7 +59,7 @@ public sealed partial class EditorScreen
             (JunctionKind.Diamond, "Diamond", false), (JunctionKind.Turnout, "Connection", true)];
 
     /// The kinds of track a segment can be, and which new track's laid as.
-    private static readonly string[] TrackTypes = ["Main", "Branch", "Siding", "Yard", "Industry"];
+    private static readonly string[] TrackTypes = ["Main", "Branch", "Siding", "Controlled Yard", "Yard", "Industry"];
     private string _trackType = AutoType;
 
     /// The part to the pointer last drawn, for the window to show a curve's degrees and radius.

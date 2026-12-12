@@ -13,7 +13,7 @@ namespace Highball.World;
 ///
 /// Each connected stretch of water is cut into pieces a block (BlockCells) a side, each at its own level: about the lowest of the ground
 /// under it, a little over (the ground's heights over water are the water's own, near enough), so a river steps down along its flow
-/// block by block and a lake lies flat; where the ground rises over the level at the shore, the ground hides the water (its depth, read
+/// block by block; a lake (its pieces all near one level) lies flat at its highest piece's; where the ground rises over the level at the shore, the ground hides the water (its depth, read
 /// as it's drawn), so the shoreline follows the ground, finer than the cells. Worked out per tile, in the background, only for tiles
 /// within Reach of the camera, and let go beyond it: nothing kept for the rest of the map, and a tile's water is its own work alone.
 /// Off with Water quality Off. Low: a few Gerstner waves, the sky reflected. Medium: KSA's FFT waves (WaterWaves, 128 texels a side), the
@@ -220,6 +220,16 @@ public sealed unsafe class Water : IDisposable
             kv.Value.Sort();
             return kv.Value[kv.Value.Count / 3] + 0.3f;
         });
+
+        // (A stretch whose pieces all lie within LakeSpan of each other is a lake: one level, its highest piece's, so the ground under it,
+        // never quite flat in the heights, doesn't come through it along its pieces' edges. One falling further is a river, stepping.)
+        const float LakeSpan = 1.5f;
+        foreach (var lake in levels.GroupBy(kv => kv.Key.Stretch).Where(g => g.Max(kv => kv.Value) - g.Min(kv => kv.Value) < LakeSpan).ToList())
+        {
+            var top = lake.Max(kv => kv.Value);
+            foreach (var (key, _) in lake)
+                levels[key] = top;
+        }
 
         // (Each water cell's level; then the water spread out from the cover's cells over the ground round them that's still under it
         // (up to Spread cells), so it meets the bank where the ground rises over it and the ground hides its edge, not the cells'

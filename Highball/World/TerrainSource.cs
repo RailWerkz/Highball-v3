@@ -41,7 +41,7 @@ public sealed class TerrainSource : IDisposable
         public byte[]? Cover { get; init; }
         /// The ground's look worked out from the cover round it (Splat), for each 16 m cell (SplatCells a side), rows north to south,
         /// two words each: the ground's colour (linear, square-rooted, in RGB; how much is tree canopy in A) and how much of each texture
-        /// it calls for (grass, bare earth, water), each a byte.
+        /// it calls for (grass, bare earth, water; how dry the land is, 0 humid to 1 arid, in the fourth), each a byte.
         public volatile uint[]? Splat;
         public bool Splatting;
         public bool Loading;
@@ -833,7 +833,7 @@ public sealed class TerrainSource : IDisposable
     }
 
     /// The ground's colour (linear; alpha, how much is tree canopy) and how much of each ground texture it calls for (grass, bare
-    /// earth, water) at a sample, from its tile's splat (nearest cell).
+    /// earth, water; w, how dry the land is) at a sample, from its tile's splat (nearest cell).
     public (float4 Cover, float4 Materials) Ground(int gx, int gz)
     {
         if (!Locate(_built, gx, gz, out var id, out var sx, out var sz) || !_tiles.TryGetValue(id, out var tile) || tile.Splat is not { } splat)
@@ -889,17 +889,33 @@ public sealed class TerrainSource : IDisposable
         var splat = new uint[SplatCells * SplatCells * 2];
         var cell = Quads / (float)SplatCells;
         var (x0, z0) = (id.I * Quads, -(id.J + 1) * Quads);
+
+        // (How dry the land is, worked out on a lattice DrynessStep apart in world metres and blended between its nodes: a node on an
+        // edge two tiles share comes out the same from either, so the ground's colour runs on across it.)
+        var nodes = Quads / DrynessStep + 1;
+        var dryness = new float[nodes * nodes];
+        for (var j = 0; j < nodes; j++)
+            for (var i = 0; i < nodes; i++)
+                dryness[j * nodes + i] = Dryness(id, round, present, x0 + i * DrynessStep, z0 + j * DrynessStep);
+
         for (var row = 0; row < SplatCells; row++)
             for (var column = 0; column < SplatCells; column++)
             {
                 var x = x0 + (column + 0.5f) * cell;
                 var z = z0 + (row + 0.5f) * cell;
+                var (nx, nz) = ((column + 0.5f) * cell / DrynessStep, (row + 0.5f) * cell / DrynessStep);
+                var (ni, nj) = (Math.Min((int)nx, nodes - 2), Math.Min((int)nz, nodes - 2));
+                var (fx, fz) = (nx - ni, nz - nj);
+                var top = dryness[nj * nodes + ni] + (dryness[nj * nodes + ni + 1] - dryness[nj * nodes + ni]) * fx;
+                var bottom = dryness[(nj + 1) * nodes + ni] + (dryness[(nj + 1) * nodes + ni + 1] - dryness[(nj + 1) * nodes + ni]) * fx;
+                var dry = top + (bottom - top) * fz;
                 x += WarpLarge * (ValueNoise(x / 140f, z / 140f) * 2f - 1f) + WarpSmall * (ValueNoise(x / 35f + 17.3f, z / 35f) * 2f - 1f);
                 z += WarpLarge * (ValueNoise(x / 140f + 41.7f, z / 140f + 9.1f) * 2f - 1f) + WarpSmall * (ValueNoise(x / 35f, z / 35f + 63.2f) * 2f - 1f);
-                var (localCover, localMaterials) = Blend(id, round, present, x, z, LocalRadius, 3);
-                var (regionalCover, regionalMaterials) = Blend(id, round, present, x, z, RegionalRadius, 2);
+                var (localCover, localMaterials) = Blend(id, round, present, x, z, LocalRadius, 3, dry);
+                var (regionalCover, regionalMaterials) = Blend(id, round, present, x, z, RegionalRadius, 2, dry);
                 var cover = localCover + (regionalCover - localCover) * RegionalShare;
                 var materials = localMaterials + (regionalMaterials - localMaterials) * RegionalShare;
+                materials = new float4(materials.X, materials.Y, materials.Z, dry);
                 static uint B(float v) => (uint)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
                 splat[(row * SplatCells + column) * 2] = B(MathF.Sqrt(cover.X)) | B(MathF.Sqrt(cover.Y)) << 8 | B(MathF.Sqrt(cover.Z)) << 16 | B(cover.W) << 24;
                 splat[(row * SplatCells + column) * 2 + 1] = B(materials.X) | B(materials.Y) << 8 | B(materials.Z) << 16 | B(materials.W) << 24;
@@ -908,16 +924,19 @@ public sealed class TerrainSource : IDisposable
         return splat;
     }
 
-    /// Each class's colour and textures (Palette, MaterialsOf), looked up.
-    private static readonly float4[] Palettes = [.. Enumerable.Range(0, 256).Select(c => Palette((byte)c))];
-    private static readonly float4[] Materials = [.. Enumerable.Range(0, 256).Select(c => MaterialsOf((byte)c))];
+    /// Each class's colour and textures (Palette, MaterialsOf) where the land's humid and where it's arid, looked up.
+    private static readonly float4[] Palettes = [.. Enumerable.Range(0, 256).Select(c => Palette((byte)c, 0f))];
+    private static readonly float4[] AridPalettes = [.. Enumerable.Range(0, 256).Select(c => Palette((byte)c, 1f))];
+    private static readonly float4[] Materials = [.. Enumerable.Range(0, 256).Select(c => MaterialsOf((byte)c, 0f))];
+    private static readonly float4[] AridMaterials = [.. Enumerable.Range(0, 256).Select(c => MaterialsOf((byte)c, 1f))];
 
     /// Tent-weighted averages of the cover's colour and textures around (x, z) world metres, over (2n + 1)^2 points out to radius,
-    /// read across tile edges (from the covers round the tile id); points off the tiles don't count.
-    private (float4 Cover, float4 Materials) Blend(Tile id, byte[]?[] round, bool[] present, float x, float z, float radius, int n)
+    /// read across tile edges (from the covers round the tile id), as they look as dry as given (0 humid to 1 arid); points off the
+    /// tiles don't count.
+    private (float4 Cover, float4 Materials) Blend(Tile id, byte[]?[] round, bool[] present, float x, float z, float radius, int n, float dryness)
     {
-        var cover = default(float4);
-        var materials = default(float4);
+        var (cover, arid) = (default(float4), default(float4));
+        var (materials, aridMaterials) = (default(float4), default(float4));
         var weights = 0f;
         for (var j = -n; j <= n; j++)
             for (var i = -n; i <= n; i++)
@@ -927,12 +946,58 @@ public sealed class TerrainSource : IDisposable
                 if (w <= 0f || CoverAt(id, round, present, x + u * radius, z + v * radius) is not { } c)
                     continue;
                 cover += Palettes[c] * w;
+                arid += AridPalettes[c] * w;
                 materials += Materials[c] * w;
+                aridMaterials += AridMaterials[c] * w;
                 weights += w;
             }
 
-        return weights > 0f ? (cover / weights, materials / weights) : (Palette(30), MaterialsOf(30));
+        if (weights <= 0f)
+            return (Palette(30, dryness), MaterialsOf(30, dryness));
+        return ((cover + (arid - cover) * dryness) / weights, (materials + (aridMaterials - materials) * dryness) / weights);
     }
+
+    // How dry the land is, from its own cover rather than where it is (the West runs from rainforest to desert): each class's say in
+    // it (Aridity), averaged out to DrynessRadius, between DryFrom and DryTo going from humid to arid.
+    private const int DrynessStep = 128;
+    private const float DrynessRadius = 600f;
+    private const float DryFrom = 0.3f;
+    private const float DryTo = 0.65f;
+
+    /// How dry the land round (x, z) world metres is, 0 (humid) to 1 (arid), from the cover out to DrynessRadius (read across tile
+    /// edges as Blend reads it); humid where none of it has a say.
+    private float Dryness(Tile id, byte[]?[] round, bool[] present, float x, float z)
+    {
+        const int n = 6;
+        var (sum, weights) = (0f, 0f);
+        for (var j = -n; j <= n; j++)
+            for (var i = -n; i <= n; i++)
+            {
+                var (u, v) = ((float)i / n, (float)j / n);
+                var w = MathF.Max(0f, 1f - MathF.Sqrt(u * u + v * v) * 0.8f);
+                if (w <= 0f || CoverAt(id, round, present, x + u * DrynessRadius, z + v * DrynessRadius) is not { } c || Aridity(c) is not { } a)
+                    continue;
+                sum += a * w;
+                weights += w;
+            }
+
+        if (weights <= 0f)
+            return 0f;
+        var t = Math.Clamp((sum / weights - DryFrom) / (DryTo - DryFrom), 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    /// How much a class says the land's arid, 0 to 1: scrub most, then bare ground (in a wet place, yards and diggings), grassland
+    /// and farmland a little, woods and wetland none. Towns, water, snow and moss say nothing either way.
+    private static float? Aridity(int cover) => cover switch
+    {
+        10 or 90 or 95 => 0f,
+        20 => 1f,
+        30 => 0.35f,
+        40 => 0.15f,
+        60 => 0.6f,
+        _ => null,
+    };
 
     /// The cover class of the 8 m cell under a point (world metres), from whichever of the tiles round id it's in (grassland in one
     /// downloaded without its cover); null off the tiles.
@@ -970,17 +1035,32 @@ public sealed class TerrainSource : IDisposable
         return top + (bottom - top) * tz;
     }
 
-    /// Each class's ground texture: x grass (and the forest floor), y bare earth, z water.
-    private static float4 MaterialsOf(byte cover) => cover switch
+    /// Each class's ground texture, as dry as given (0 humid to 1 arid): x grass (and the forest floor), y bare earth, z water.
+    private static float4 MaterialsOf(byte cover, float dryness) => cover switch
     {
+        20 => new float4(1f - 0.4f * dryness, 0.4f * dryness, 0f, 0f), // shrubland: in a dry place, earth between the bushes
         50 => new float4(0.35f, 0.65f, 0f, 0f), // built-up: yards and verges between the hard ground
         60 or 70 => new float4(0f, 1f, 0f, 0f),
         80 => new float4(0f, 0f, 1f, 0f),
         _ => new float4(1f, 0f, 0f, 0f),
     };
 
-    /// Linear albedo for each ESA WorldCover class; alpha is how much of it is tree canopy.
-    private static float4 Palette(byte cover) => cover switch
+    /// Linear albedo for each ESA WorldCover class, as dry as given (0 humid to 1 arid); alpha is how much of it is tree canopy.
+    private static float4 Palette(byte cover, float dryness) => Humid(cover) + (Arid(cover) - Humid(cover)) * dryness;
+
+    /// Linear albedo for each class where the land's arid: sage scrub, dry gold grass, dark olive chaparral and pale sand. The rest as
+    /// where it's humid.
+    private static float4 Arid(byte cover) => cover switch
+    {
+        10 => new float4(0.061f, 0.065f, 0.032f, 1f),   // tree cover
+        20 => new float4(0.262f, 0.205f, 0.114f, 0.3f), // shrubland
+        30 => new float4(0.305f, 0.242f, 0.114f, 0f),   // grassland
+        60 => new float4(0.429f, 0.376f, 0.283f, 0f),   // bare
+        _ => Humid(cover),
+    };
+
+    /// Linear albedo for each ESA WorldCover class where the land's humid; alpha is how much of it is tree canopy.
+    private static float4 Humid(byte cover) => cover switch
     {
         10 => new float4(0.040f, 0.062f, 0.026f, 1f),   // tree cover
         20 => new float4(0.072f, 0.082f, 0.044f, 0.3f), // shrubland

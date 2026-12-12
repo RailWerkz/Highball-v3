@@ -1,17 +1,14 @@
 // A plant's maps (set 0) and what a pixel of it is, for plant.frag and shadow_plant.frag. Include after plant_common.glsl.
 //
-//   0 its colour; 1 its cut-out; 2 its normal map; 3 its occlusion, roughness and metalness; 4 its thickness.
+//   0 its colour; 1 its cut-out; 2 its normal map; 3 its occlusion, roughness and how much light comes through.
 //
-// Ours (pc.sun.w 0): the colour map's colour, times the instance's tint, cut out by its alpha; the others unused (flat).
+// A PNG's (pc.sun.w 0: the grass and flowers): the colour map's colour, times the instance's tint, cut out by its alpha; the others
+// unused (flat).
 //
-// KSA's clutter's (pc.sun.w 1), read as its shader reads them (Content/Core/Shaders/Planet/GroundClutter/Solid.frag, ported):
-//   colour: where its alpha's 0, a colour as it is (sRGB); where it's 1, detail round the ground's colour (linear). Either is doubled
-//     (it's stored about a half), and taken as relative to the planet's mean albedo: the exact one times Earth's (0.3), the detail
-//     one times the ground's own colour there (the instance's tint, which for KSA's trees is the ground's albedo);
-//   cut-out: a map of its own (red);
-//   normal map: BC5 (red and green), x flipped, laid on the mesh's normal by a frame worked out from the screen's derivatives;
-//   occlusion, roughness, metalness: red, green and blue;
-//   thickness: how little comes through a leaf (red: 1 none).
+// Our trees' (pc.sun.w 1: Tools/Vegetation/Highball/export.py's): the colour map's colour times the instance's tint; a cut-out of its
+// own (red); a normal map (red and green, green up, laid on the mesh's normal by a frame worked out from the screen's derivatives);
+// occlusion, roughness and how much light comes through in the third map's red, green and blue. Bark takes all its maps, leaves their
+// mesh's normal (plant.frag).
 
 #include "normal_maps.glsl"
 
@@ -19,13 +16,9 @@ layout(set = 0, binding = 0) uniform sampler2D albedoMap;
 layout(set = 0, binding = 1) uniform sampler2D cutoutMap;
 layout(set = 0, binding = 2) uniform sampler2D normalMap;
 layout(set = 0, binding = 3) uniform sampler2D pbrMap;
-layout(set = 0, binding = 4) uniform sampler2D thicknessMap;
 
 // Below this (its coverage held up with distance) a texel's a hole.
 const float PlantCutoff = 0.4;
-
-// Earth's mean albedo, as KSA has it: what its clutter's colours are relative to.
-const float KsaMeanAlbedo = 0.3;
 
 struct PlantSample
 {
@@ -34,9 +27,8 @@ struct PlantSample
     vec3 normal;
     float occlusion;
     float roughness;
-    float metallic;
     float through;
-    bool ksa;
+    bool ours;
 };
 
 // A cut-out's alpha raised with its mip level: averaging thin blades and leaves into a smaller mip thins their alpha out, so with a
@@ -53,32 +45,26 @@ PlantSample samplePlant(vec2 uv, vec3 tint, vec3 relative, vec3 meshNormal)
     float cutout = texture(cutoutMap, uv).r;
     vec2 bumps = texture(normalMap, uv).rg * 2.0 - 1.0;
     vec3 pbr = texture(pbrMap, uv).rgb;
-    float thickness = texture(thicknessMap, uv).r;
     mat3 frame = cotangentFrame(meshNormal, relative, uv);
 
     PlantSample m;
-    m.ksa = pc.sun.w > 0.5;
-    if (!m.ksa)
+    m.ours = pc.sun.w > 0.5;
+    m.albedo = colour.rgb * tint;
+    if (!m.ours)
     {
-        m.albedo = colour.rgb * tint;
         m.alpha = holdCoverage(colour.a, uv);
         m.normal = meshNormal;
         m.occlusion = 1.0;
         m.roughness = 0.85;
-        m.metallic = 0.0;
         m.through = 1.0;
         return m;
     }
 
-    vec3 exact = pow(colour.rgb, vec3(2.2)) * 2.0 * KsaMeanAlbedo;
-    vec3 detail = colour.rgb * 2.0 * tint;
-    m.albedo = mix(exact, detail, colour.a);
     m.alpha = holdCoverage(cutout, uv);
-    vec3 bump = vec3(-bumps.x, bumps.y, sqrt(1.0 - clamp(dot(bumps, bumps), 0.0, 1.0)));
+    vec3 bump = vec3(bumps.x, -bumps.y, sqrt(1.0 - clamp(dot(bumps, bumps), 0.0, 1.0)));
     m.normal = normalize(frame * bump);
     m.occlusion = pbr.r;
     m.roughness = max(pbr.g, 0.05);
-    m.metallic = pbr.b;
-    m.through = 1.0 - thickness;
+    m.through = pbr.b;
     return m;
 }
