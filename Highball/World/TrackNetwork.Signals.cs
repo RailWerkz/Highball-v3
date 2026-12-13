@@ -7,11 +7,11 @@ namespace Highball.World;
 public enum SignalKind { Automatic, Controlled }
 
 /// A signal head's kind: a colour light (a lamp for each colour: three, or two, ColorLightTwo, or four with a lunar, ColorLightFour); a searchlight (one lamp that changes
-/// colour); a dwarf, low by the track: a searchlight (Dwarf), two searchlights one over the other (DwarfTwo), or three colour lights
-/// (DwarfThree); a position light's target (PositionLight: rows of lamps through its middle, lit in a line) or a colour position
+/// colour); a dwarf, low by the track: a searchlight (Dwarf), two searchlights one over the other (DwarfTwo; DwarfTwoLunar, its lower
+/// one with a lunar too), or three colour lights (DwarfThree; DwarfFour, a lunar over them); a position light's target (PositionLight: rows of lamps through its middle, lit in a line) or a colour position
 /// light's (ColorPositionLight: lamps in pairs round its middle, each pair its own colour, and orbit lamps above and below it). A dwarf's
 /// a signal's only head.
-public enum SignalType { ColorLight, Searchlight, Dwarf, DwarfThree, DwarfTwo, ColorLightTwo, PositionLight, ColorPositionLight, ColorLightFour }
+public enum SignalType { ColorLight, Searchlight, Dwarf, DwarfThree, DwarfTwo, ColorLightTwo, PositionLight, ColorPositionLight, ColorLightFour, DwarfFour, DwarfTwoLunar }
 
 /// A signal: a mast at a circuit joint, governing travel one way across it, into the circuit beyond. It's kept with the track by its
 /// joint's node, and which way it governs is a bearing (degrees clockwise from north), so it finds its track again however that's
@@ -40,7 +40,11 @@ public sealed record TrackSignal
     public bool HeadsSet { get; init; }
 
     /// Whether a head's a dwarf (of any number of lights).
-    public static bool IsDwarf(SignalType type) => type is SignalType.Dwarf or SignalType.DwarfTwo or SignalType.DwarfThree;
+    public static bool IsDwarf(SignalType type) => type is SignalType.Dwarf or SignalType.DwarfTwo or SignalType.DwarfThree or SignalType.DwarfFour or SignalType.DwarfTwoLunar;
+
+    /// A dwarf's kind without its lunar (DwarfFour's three lights, DwarfTwoLunar's two heads), and with it (none for a one-head dwarf).
+    public static SignalType Plain(SignalType type) => type switch { SignalType.DwarfFour => SignalType.DwarfThree, SignalType.DwarfTwoLunar => SignalType.DwarfTwo, _ => type };
+    public static SignalType? Lunar(SignalType type) => Plain(type) switch { SignalType.DwarfThree => SignalType.DwarfFour, SignalType.DwarfTwo => SignalType.DwarfTwoLunar, _ => null };
 
     /// A mast's heads as a railroad has them: a colour position light's always its one head (its orbit lamps show the diverging routes;
     /// no rule set's aspect has two), any other's as given.
@@ -218,10 +222,21 @@ public sealed partial class TrackNetwork
     /// Medium, Slow aspects (a third head: R R G, R R Y); four-aspect (it, or the next signal on), Advance Approach (CSX's Y Y); a route
     /// to the end of the track or into dark track, Restricting (a lunar lens: R L): where heads of the type have none (a searchlight's,
     /// a two-light's), the bottom head a four-light colour light (the rest kept, two heads at least: R over L). A dwarf or a colour
-    /// position light, one head.
+    /// position light, one head: a dwarf's with its lunar (DwarfFour, DwarfTwoLunar) where its routes need Restricting and it shows
+    /// it only so, else without.
     public SignalType[] HeadsOf(TrackSignal signal, TrackSegment onto, SignalType type)
     {
-        if (TrackSignal.IsDwarf(type) || type == SignalType.ColorPositionLight)
+        if (TrackSignal.IsDwarf(type))
+        {
+            var plain = TrackSignal.Plain(type);
+            var book = RuleSets.Of(onto.RuleSet) ?? RuleSets.Default;
+            static bool Restricting(SignalAspect a) => a.Here == HereIndication.Restricted;
+            return TrackSignal.Lunar(plain) is { } lunar && RoutesOf(signal).Exists(r => r.IntoDark || EndsAtTrackEnd(signal, r))
+                && !Sim.Interlocking.CanShow(book, [plain], Restricting, dwarf: true) && Sim.Interlocking.CanShow(book, [lunar], Restricting, dwarf: true)
+                ? [lunar] : [plain];
+        }
+
+        if (type == SignalType.ColorPositionLight)
             return [type];
         var rules = RuleSets.Of(onto.RuleSet) ?? RuleSets.Default;
         var routes = RoutesOf(signal);
@@ -330,9 +345,16 @@ public sealed partial class TrackNetwork
 
         foreach (var id in found)
         {
-            if (!_signals.TryGetValue(id, out var signal) || signal.HeadsSet || signal.Heads.Length == 0 || signal.Dwarf ||
-                FacingSegment(signal) is not { } onto)
+            if (!_signals.TryGetValue(id, out var signal) || signal.HeadsSet || signal.Heads.Length == 0 || FacingSegment(signal) is not { } onto)
                 continue;
+            // (A dwarf's kind kept, with its lunar or without as its routes need.)
+            if (signal.Dwarf)
+            {
+                if (HeadsOf(signal, onto, signal.Heads[0]) is var dwarf && !dwarf.SequenceEqual(signal.Heads))
+                    Replace(signal, signal with { Heads = dwarf });
+                continue;
+            }
+
             // (Their types kept, but for a bottom four-light given for Restricting, or taken back to the mast's type where it's not
             // needed now.)
             var type = signal.Heads.FirstOrDefault(h => h != SignalType.ColorLightFour, SignalType.ColorLight);

@@ -113,7 +113,10 @@ public sealed class FlyCamera(Camera camera)
         Camera.Y += _velocity.Y * dt;
         Camera.Z += _velocity.Z * dt;
 
-        if (KeepAboveGround && source.TryHeightAt(Camera.X, Camera.Z, out var under))
+        // (Inside a tunnel, kept over its floor and under its roof rather than over the ground over it.)
+        if (KeepAboveGround && source.InTunnel(Camera.X, Camera.Y, Camera.Z, out var level, out var clear))
+            Camera.Y = Math.Clamp(Camera.Y, level + GroundClearance, level + Math.Max(clear - GroundClearance, GroundClearance));
+        else if (KeepAboveGround && source.TryHeightAt(Camera.X, Camera.Z, out var under))
             Camera.Y = Math.Max(Camera.Y, under + GroundClearance);
     }
 

@@ -58,6 +58,9 @@ public sealed class BoardLayout
     /// spur's stub; how near two places are taken as one; how near a line's spine is beside it (metres).
     private const double Slant = 150.0, SpurMost = 400.0, Same = 12.0, Beside = 60.0;
 
+    /// How far off a switch's points two tracks out of it are compared, for which is nearer the spine (metres).
+    private const double NearSwitch = 20.0;
+
     /// How near two tracks' joints are drawn one over the other (metres).
     private const double Abreast = 200.0;
 
@@ -230,9 +233,11 @@ public sealed class BoardLayout
             if (!page.Contains(segment))
                 page.UnionWith(Circuit(segment));
 
-        // (The control points' circuits: those with a switch's points in, or on a diamond.)
+        // (The control points' circuits: those with a switch's points in, or on a diamond. A control point's whole (its switches, those
+        // sharing a circuit) where any of it's on the page: one whose switches are on two subdivisions' track on both their pages.)
         var points = new HashSet<int>();
         var crossed = new Dictionary<int, List<int>>();
+        var ats = new List<HashSet<TrackSegment>>();
         foreach (var junction in network.Junctions.Values.OrderBy(j => j.Id))
         {
             if (!junction.Controlled && junction.Kind != JunctionKind.Diamond)
@@ -244,12 +249,40 @@ public sealed class BoardLayout
             else
                 foreach (var id in junction.Crossing)
                     crossed[id] = [.. crossed.GetValueOrDefault(id, []), .. junction.Crossing.Where(c => c != id)];
-            if (at.Any(own.Contains))
-                foreach (var segment in at)
-                    page.UnionWith(Circuit(segment));
+            ats.Add(at);
         }
 
-        // (Off each end of those: on to where it comes back to them, or a block.)
+        // (Joined where they share a circuit.)
+        var group = Enumerable.Range(0, ats.Count).ToArray();
+        int Find(int k) => group[k] == k ? k : group[k] = Find(group[k]);
+        var byCircuit = new Dictionary<int, int>();
+        for (var k = 0; k < ats.Count; k++)
+            foreach (var key in ats[k].Select(s => network.CircuitOf(s).Key))
+                if (byCircuit.TryGetValue(key, out var other))
+                    group[Find(k)] = Find(other);
+                else
+                    byCircuit[key] = k;
+        void Whole(Func<TrackSegment, bool> on)
+        {
+            var groups = Enumerable.Range(0, ats.Count).Where(k => ats[k].Any(on)).Select(Find).ToHashSet();
+            for (var k = 0; k < ats.Count; k++)
+                if (groups.Contains(Find(k)))
+                    foreach (var segment in ats[k])
+                        page.UnionWith(Circuit(segment));
+        }
+
+        Whole(own.Contains);
+
+        // (Off each end of those: on to where it comes back to them, or a block; and a control point reached so, whole, and off its ends
+        // again.)
+        Onward();
+        var had = page.Count;
+        Whole(page.Contains);
+        if (page.Count > had)
+            Onward();
+
+        void Onward()
+        {
         foreach (var first in page.OrderBy(s => s.Id).ToList())
             foreach (var node in (TrackNode[])[first.From, first.To])
                 foreach (var start in node.Segments.Where(s => circuited.Contains(s) && !page.Contains(s)).ToList())
@@ -271,6 +304,7 @@ public sealed class BoardLayout
                     if (gone.Count > 0)
                         page.UnionWith(reached ? gone : Circuit(start));
                 }
+        }
 
         // (A crossover to track that isn't on it left off.)
         foreach (var junction in network.Junctions.Values)
@@ -571,16 +605,42 @@ public sealed class BoardLayout
             chain.Offset = route.Course.Offset((middle.X, middle.Z));
             if (chain.Offset == 0.0)
                 chain.Offset = 1.0;
-            // (One with a signal along it, or over a diamond, is no stub: it has a lane.)
+            // (One with a control point's signal along it or at its end, or over a diamond, is no stub: it has a lane.)
+            var attach = degree(chain.Start) == 1 ? chain.End : chain.Start;
             chain.Spur = (degree(chain.Start) == 1) != (degree(chain.End) == 1) && chain.Length < SpurMost &&
-                         !chain.Nodes.Skip(1).SkipLast(1).Any(n => network.SignalsAt(n).Any(g => g.Kind == SignalKind.Controlled)) &&
+                         !chain.Nodes.Where(n => n != attach).Any(n => network.SignalsAt(n).Any(g => g.Kind == SignalKind.Controlled)) &&
                          !chain.Segments.Exists(s => crossed.Contains(s.Id));
             chain.Slant = degree(chain.Start) >= 3 && degree(chain.End) >= 3 && chain.Length < Slant && chain.Segments.Exists(network.IsLeg);
         }
 
         (double Low, double High) Span(Chain c) => (Math.Min(route.At[c.Start], route.At[c.End]), Math.Max(route.At[c.Start], route.At[c.End]));
+        // (Two off the same switch's points on the same side, in the order they're in just off it: the one nearer the spine there first.)
+        var laned = route.Chains.Where(c => !route.Spine.Contains(c) && !c.Slant && !c.Spur).OrderBy(c => Math.Abs(c.Offset)).ToList();
+        double Near(Chain chain, TrackNode node)
+        {
+            var first = node == chain.Start ? chain.Segments[0] : chain.Segments[^1];
+            var share = Math.Min(1.0, NearSwitch / first.Part.Length);
+            var at = first.Part.At(first.From == node ? share : 1.0 - share);
+            return Math.Abs(route.Course.Offset((at.X, at.Z)));
+        }
+
+        for (var i = 0; i < laned.Count; i++)
+            for (var k = i + 1; k < laned.Count; k++)
+            {
+                var (a, b) = (laned[i], laned[k]);
+                if (Math.Sign(a.Offset) != Math.Sign(b.Offset))
+                    continue;
+                var shared = (ReadOnlySpan<TrackNode>)[a.Start, a.End];
+                foreach (var node in shared)
+                    if ((node == b.Start || node == b.End) && network.JunctionAt(node) is { Kind: not JunctionKind.Diamond } && Near(b, node) < Near(a, node))
+                    {
+                        (laned[i], laned[k]) = (b, a);
+                        break;
+                    }
+            }
+
         var placed = new List<Chain>();
-        foreach (var chain in route.Chains.Where(c => !route.Spine.Contains(c) && !c.Slant && !c.Spur).OrderBy(c => Math.Abs(c.Offset)))
+        foreach (var chain in laned)
         {
             var side = Math.Sign(chain.Offset);
             var (low, high) = Span(chain);

@@ -34,6 +34,9 @@ public sealed partial class RouteWorld : IDisposable
     public TrackNetwork Track { get; }
     public RoadNetwork Roads { get; }
 
+    /// The roads' bridges, worked out from its track and roads.
+    public RoadBridges RoadBridges => field ??= new RoadBridges(Track, Roads);
+
     /// What draws it, made by Open (none, not drawn); its ground and lighting (drawn), once the ground's open.
     public WorldRenderer? Renderer { get; private set; }
     public Terrain? Terrain { get; private set; }
@@ -92,6 +95,7 @@ public sealed partial class RouteWorld : IDisposable
         Roads.UseStreamer(source.Streamer);
         Track.GroundWhole = (x, z) => source.FromRoute((x, z)) is var (wx, wz) && source.GroundLoaded(wx, wz);
         Track.WaterAt = (x, z) => source.FromRoute((x, z)) is var (wx, wz) && source.WaterAt(wx, wz);
+        Track.OsmTunnelAt = OsmTunnelAt;
         var (lat, lon) = Tiles.Inverse((source.Origin.I + 0.5) * Tiles.Size, (source.Origin.J + 0.5) * Tiles.Size);
         Lighting = Renderer is null ? null : new Lighting(Renderer, lat, lon, Tiles.Convergence(lon));
         return source;

@@ -125,6 +125,7 @@ public sealed partial class EditorScreen
             BoardInput(over);
             ObjectsInput(over);
             RoadsInput(over);
+            StructuresInput(over);
             BrushInput(over);
         }
 

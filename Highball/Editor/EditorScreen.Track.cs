@@ -105,11 +105,9 @@ public sealed partial class EditorScreen
             _trackPage = TrackPage.Edit;
         ImGui.EndDisabled();
 
-        // (Editing's done on what's selected: a bridge's part picked, its Bridge section; nothing more.)
+        // (Editing's done on what's selected: nothing more.)
         if (_trackPage == TrackPage.Edit)
         {
-            if (_world.Terrain is { } terrain)
-                BridgeSection(terrain.Source, width);
             ImGui.PopStyleVar(2);
             ImGui.End();
             return;
@@ -569,6 +567,8 @@ public sealed partial class EditorScreen
             DrawBoardWorld(draw, source, origin, size);
         if (ObjectTool)
             DrawObjects(draw, source, origin, size);
+        if (_tool == Tool.Structures)
+            DrawStructures(draw, source, origin, size);
         if (OnRoadsPage)
             DrawRoads(draw, source, origin, size);
         else if (OnSurfacesPage)

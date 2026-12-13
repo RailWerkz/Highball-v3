@@ -13,7 +13,8 @@ public sealed partial class TrackNetwork
     private const double CoarseStep = 150.0;
 
     /// Whether a tile has anything filed.
-    public bool IsFiled(Tile tile) => _files.ContainsKey(tile) || _junctionFiles.ContainsKey(tile) || _signalFiles.ContainsKey(tile) || _objectFiles.ContainsKey(tile);
+    public bool IsFiled(Tile tile) => _files.ContainsKey(tile) || _junctionFiles.ContainsKey(tile) || _signalFiles.ContainsKey(tile) || _objectFiles.ContainsKey(tile) ||
+                                          _bridgeFiles.ContainsKey(tile) || _tunnelFiles.ContainsKey(tile);
 
     /// The tiles with track filed.
     public IReadOnlyCollection<Tile> TrackTiles => _files.Keys;

@@ -1459,7 +1459,8 @@ public sealed partial class Interlocking(Railway railway)
         {
             NextIndication.Any or NextIndication.Stop => true,
             NextIndication.Restricted => proceeding,
-            NextIndication.Second => proceeding && !restricted,
+            // (Stop at the second signal: the next at track speed through it, only its own Next short of Normal.)
+            NextIndication.Second => proceeding && !restricted && double.IsPositiveInfinity(next!.RouteSpeed),
             NextIndication.Normal => proceeding && !restricted && double.IsPositiveInfinity(next!.RouteSpeed) && (!four || next.Clear >= 2),
             NextIndication.Limited or NextIndication.Medium or NextIndication.Slow => proceeding && !restricted && nextSpeed >= rules.SpeedOf(aspect.Next.ToString()),
             NextIndication.Diverging or NextIndication.Speed => proceeding && !restricted && nextSpeed >= (aspect.NextSpeed ?? 0.0),
@@ -1477,10 +1478,11 @@ public sealed partial class Interlocking(Railway railway)
         return 1;
     }
 
-    /// Whether heads (an automatic's, as they're drawn) show any of a rule set's aspects that are so.
-    public static bool CanShow(RuleSet rules, SignalType[] heads, Func<SignalAspect, bool> which)
+    /// Whether heads (an automatic's, as they're drawn; a dwarf's, a controlled signal's) show any of a rule set's aspects that are so.
+    public static bool CanShow(RuleSet rules, SignalType[] heads, Func<SignalAspect, bool> which, bool dwarf = false)
     {
-        var probe = new TrackSignal { Heads = heads, Kind = SignalKind.Automatic };
+        // (A dwarf's as a controlled signal's: a dwarf's never an automatic.)
+        var probe = new TrackSignal { Heads = heads, Kind = dwarf ? SignalKind.Controlled : SignalKind.Automatic };
         var lenses = SignalMeshes.LensesOf(heads);
         return rules.Aspects.Any(a => a.Purpose.Length == 0 && which(a) && Display(a, probe, lenses) is not null);
     }

@@ -36,6 +36,7 @@ public sealed unsafe class Smoke : IDisposable
         public float4x4 PreviousViewProjection;
         public float4 Moved;    // how far the camera's moved since last frame
         public float4 CabCentre, CabTurn, CabHalf; // inside the cab ridden in (CabInside.Packed): none where CabCentre's w is 0
+        public float4 HazeColor, SootColor, BlueColor; // what the grey haze, black soot and blue haze give back (ExhaustTuning)
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -44,7 +45,7 @@ public sealed unsafe class Smoke : IDisposable
         public float4 A;    // one end relative to the camera; its radius
         public float4 B;    // the other
         public float4 Look; // density, soot, age, billow
-        public float4 Heat; // x: how hot
+        public float4 Heat; // x: how hot; y: how blue its haze
     }
 
     /// The quality levels, Low to Ultra: the smoke's (the Volumetric exhaust smoke setting's: the picture's pixels a side for each marched
@@ -362,7 +363,7 @@ public sealed unsafe class Smoke : IDisposable
                 A = new float4(a, s.RadiusA),
                 B = new float4(b, s.RadiusB),
                 Look = new float4(s.Density, s.Soot, s.Age, s.Billow),
-                Heat = new float4(heat, 0f, 0f, 0f),
+                Heat = new float4(heat, s.Blue, 0f, 0f),
             };
             _covers[index] = (x0, y0, x1, y1);
             (tx0, ty0, tx1, ty1) = (Math.Min(tx0, x0), Math.Min(ty0, y0), Math.Max(tx1, x1), Math.Max(ty1, y1));
@@ -424,6 +425,7 @@ public sealed unsafe class Smoke : IDisposable
         _rect = (px0, py0, Math.Max(px1 - px0, 1), Math.Max(py1 - py0, 1));
 
         static float Wrap(double v) => (float)((v - Math.Floor(v / NoiseWrap) * NoiseWrap) / NoiseTile);
+        var tune = ExhaustTuning.Current;
         var uniforms = new Uniforms
         {
             Right = new float4(right * tanX, 0f),
@@ -444,6 +446,9 @@ public sealed unsafe class Smoke : IDisposable
             CabCentre = cab?.Packed.Item1 ?? default,
             CabTurn = cab?.Packed.Item2 ?? default,
             CabHalf = cab?.Packed.Item3 ?? default,
+            HazeColor = new float4(tune.HazeR, tune.HazeG, tune.HazeB, 0f),
+            SootColor = new float4(tune.SootR, tune.SootG, tune.SootB, 0f),
+            BlueColor = new float4(tune.BlueR, tune.BlueG, tune.BlueB, 0f),
         };
         cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)));
         Write(cmd, _segments, MemoryMarshal.AsBytes(_gpu.AsSpan(0, _count)));

@@ -214,7 +214,7 @@ public sealed partial class EditorScreen
         Heading("Details");
         Rows("##road",
         [
-            ("Preset", section.Name), ("Surface", road.Surface), .. section.Divided ? Array.Empty<(string, string)>() : [("Centre line", RoadSection.CentreNames[(int)road.Centre])],
+            ("Preset", section.Name), ("Surface", road.Surface), .. section.Divided || section.OneWay ? Array.Empty<(string, string)>() : [("Centre line", RoadSection.CentreNames[(int)road.Centre])],
             ("Length", Units.Length(road.Part.Length)),
         ], width);
         if (osm is not null)
@@ -622,7 +622,10 @@ public sealed partial class EditorScreen
         else if (item.Area is { } area && _world.Roads.Areas.ContainsKey(area.Id))
             _selectedArea = area;
         else if (item.Bridge is { } bridge)
+        {
+            (_tool, _structuresPage) = (Tool.Structures, StructuresPage.Bridges);
             (_bridgePicked, _bridgeDragAt) = ((bridge.Along.Run[0].Segment, (bridge.From + bridge.To) * 0.5, BridgePart.First), null);
+        }
         else if (item.Circuit is { } circuit)
             _selectedCircuit = circuit;
         else if (item.Run is { } run && _world.Track.Segments.ContainsKey(run[0].Id))
@@ -725,7 +728,8 @@ public sealed partial class EditorScreen
                 var at = group.Along.Point(_world.Track, (group.From + group.To) * 0.5).At;
                 var tracks = group.Members.Count == 1 ? "1 track" : $"{group.Members.Count} tracks";
                 var spans = group.Piers.Length + 1;
-                In(at, 4).Add(new OutlineItem($"{Distance(group.To - group.From)} · {tracks} · {spans} {(spans == 1 ? "span" : "spans")}", null, null, null, at)
+                var kind = group.Type == BridgeType.ThroughTruss ? "Truss" : "Girder";
+                In(at, 4).Add(new OutlineItem($"{kind} · {Distance(group.To - group.From)} · {tracks} · {spans} {(spans == 1 ? "span" : "spans")}", null, null, null, at)
                     { Bridge = group });
             }
         }

@@ -99,9 +99,6 @@ public sealed partial class EditorScreen
             return;
         }
 
-        if (BridgeEditInput(over, source, origin, size))
-            return;
-
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
         {
             if (_selectedJunction is not null)
@@ -295,7 +292,6 @@ public sealed partial class EditorScreen
     /// and the selected node's gizmo.
     private void DrawEdit(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
-        DrawBridgeRings(draw, source, origin, size);
         var mouse = ImGui.GetIO().MousePos;
         var hovered = _dragAxis == Axis.None ? NearestNode(mouse, Editable) : null;
         if (_dragRuns is { } runs)

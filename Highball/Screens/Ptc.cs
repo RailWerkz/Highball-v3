@@ -21,6 +21,9 @@ public sealed partial class Ptc
     /// How far ahead of the train's front it looks for its next target (metres: six miles).
     public const double Targets = 9656.064;
 
+    /// How far past the strip's ends the track's read for the map (metres), for the tracks coming onto it to be laid out before they do.
+    public const double Past = 400.0;
+
     /// How often it reads the track afresh (seconds).
     private const double Every = 0.25;
 
@@ -163,10 +166,11 @@ public sealed partial class Ptc
         while (cab < 0.0 && under > 0)
             cab += legs[--under].Length;
         cab = Math.Clamp(cab, 0.0, legs[under].Length);
-        List<Leg> toFront = [.. legs.Skip(under)], toRear = [.. legs.Take(under + 1).Reverse().Select(l => l.Reversed)];
+        // (Back past the train's rear, the legs it came over, as the PTC on it has kept them.)
+        List<Leg> toFront = [.. legs.Skip(under)], toRear = [.. legs.Take(under + 1).Reverse().Select(l => l.Reversed), .. (on?.TrainId == train.Id ? on._trail : []).Select(l => l.Reversed)];
         var (onward, along, backward, backAlong) = unit.Facing > 0 ? (toFront, cab, toRear, legs[under].Length - cab) : (toRear, legs[under].Length - cab, toFront, cab);
         var ahead = Walk(railway, onward, along, Targets + Math.Max(x1, 0.0));
-        var behind = Walk(railway, backward, backAlong, Math.Max(Behind, Behind - x0));
+        var behind = Walk(railway, backward, backAlong, Math.Max(Behind, Behind - x0) + Past);
 
         // (The track's own limits, then each held on past its end for the train's length: with its front at a place, the lowest of
         // those it's over.)
@@ -392,6 +396,34 @@ public sealed partial class Ptc
     public Look? Last { get; private set; }
     private double _readIn, _moved;
 
+    /// The legs the train it's on has come over back from its rear (nearest first, each run the way the train went over it), as far as
+    /// its map reads behind and the train's length again; and the legs under it as they last were.
+    private List<Leg> _trail = [], _under = [];
+
+    /// Each track's lane on its map as last laid out (PtcScreen.Lay), for its tracks to stay where they were.
+    public PtcLayout.Memory Map { get; } = new();
+
+    /// The legs the train's rear has left since it was last looked at put at the trail's head (those it's backed onto again taken off),
+    /// and the trail cut to as far as it's wanted; where the train's somewhere it doesn't join on from (moved, not run), begun afresh.
+    private void Trail(Train train)
+    {
+        var legs = train.Path.Legs;
+        while (_trail.Count > 0 && legs.Contains(_trail[0]))
+            _trail.RemoveAt(0);
+        var rear = _under.IndexOf(legs[0]);
+        if (rear > 0)
+            _trail.InsertRange(0, _under.Take(rear).Reverse());
+        else if (rear < 0 && !(_under.Count > 0 && legs.Contains(_under[0])))
+            _trail.Clear();
+        if (_trail.Count > 0 && _trail[0].End != legs[0].Start)
+            _trail.Clear();
+        var (kept, want) = (0, Behind + Train.LengthOf(train.Cars) + 500.0);
+        for (var gone = 0.0; kept < _trail.Count && gone < want; kept++)
+            gone += _trail[kept].Length;
+        _trail.RemoveRange(kept, _trail.Count - kept);
+        _under = [.. legs];
+    }
+
     /// How bright its screen is (a share of its full brightness: the dimmer key steps it down, then back to full).
     public float Brightness => Dims[_dim];
     private static readonly float[] Dims = [1f, 0.7f, 0.45f, 0.25f, 0.12f];
@@ -415,10 +447,13 @@ public sealed partial class Ptc
         if (train.Id != TrainId)
         {
             (TrainId, Last, _readIn) = (train.Id, null, 0.0);
+            (_trail, _under) = ([], []);
+            Map.Clear();
             (_memory, _overrun) = (new Memory(), false);
             Quiet();
         }
 
+        Trail(train);
         var v = Math.Abs(train.Velocity[train.LeadUnit]);
         _readIn -= dt;
         _moved += v * dt;

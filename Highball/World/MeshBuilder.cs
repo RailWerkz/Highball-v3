@@ -89,6 +89,40 @@ public sealed class MeshBuilder((double X, double Z) corner)
         Quad(b0, b1, b2, b3, new double3(0.0, -1.0, 0.0), Flat(b0), Flat(b1), Flat(b2), Flat(b3), material);
     }
 
+    /// A straight beam from one point to another (route metres), square to its length: so wide across (side to side, square to up) and so
+    /// deep (the way of up, as near as it can be square to its length); its four sides and its ends, of a material, textured in metres
+    /// along it and round it.
+    public void Beam(double3 a, double3 b, double3 up, double halfWidth, double halfDepth, float2 material)
+    {
+        static double3 Cross(double3 p, double3 q) => new(p.Y * q.Z - p.Z * q.Y, p.Z * q.X - p.X * q.Z, p.X * q.Y - p.Y * q.X);
+        static double3 Unit(double3 p) => p * (1.0 / Math.Max(Math.Sqrt(p.X * p.X + p.Y * p.Y + p.Z * p.Z), 1e-12));
+        var d = b - a;
+        var length = Math.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
+        if (length < 1e-6)
+            return;
+        d = d * (1.0 / length);
+        var side = Cross(d, up);
+        if (side.X * side.X + side.Y * side.Y + side.Z * side.Z < 1e-9)
+            side = Cross(d, new double3(1.0, 0.0, 0.0));
+        side = Unit(side);
+        var deep = Unit(Cross(side, d));
+        var (w, h) = (side * halfWidth, deep * halfDepth);
+        double3[] ring = [w + h, w - h, -w - h, -w + h];
+        var (around, l) = (0f, (float)length);
+        for (var k = 0; k < 4; k++)
+        {
+            var (p, q) = (ring[k], ring[(k + 1) % 4]);
+            var e = q - p;
+            var span = (float)Math.Sqrt(e.X * e.X + e.Y * e.Y + e.Z * e.Z);
+            Quad(a + p, b + p, b + q, a + q, (p + q) * 0.5, new float2(0f, around), new float2(l, around), new float2(l, around + span), new float2(0f, around + span), material);
+            around += span;
+        }
+
+        foreach (var (end, out_) in (ReadOnlySpan<(double3, double3)>)[(a, -d), (b, d)])
+            Quad(end + ring[0], end + ring[1], end + ring[2], end + ring[3], out_, new float2(0f, 0f), new float2(0f, (float)halfDepth * 2f),
+                new float2((float)halfWidth * 2f, (float)halfDepth * 2f), new float2((float)halfWidth * 2f, 0f), material);
+    }
+
     /// A round column standing upright (route metres, eight-sided): its foot's middle, its radius, its bottom's and top's heights;
     /// textured round it and up it, in metres.
     public void Column((double X, double Z) foot, double radius, double bottom, double top, float2 material)

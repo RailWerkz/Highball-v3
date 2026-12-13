@@ -11,8 +11,10 @@ namespace Highball.World;
 /// (BackgroundBuilds: a tile's models drawn as they were until it's done, TakeIn; its textures decoded there too). Drawn with the models'
 /// pipeline (model.frag: both sides, alpha cut at a half) and into the sun's shadows. The road signs' (SignMeshes) and the buildings'
 /// (BuildingMeshes). Each object can bring shapes of its own besides its model's (extrasOf: a railway sign's text, in its model's axes).
+/// With ownRoughness each material's roughness goes to the shader with its vertices (TrackVertex.Material's y, negated: model.frag),
+/// so a matte one (shingles, brick) has no sheen; without, every one's drawn as the models' shader has them by default.
 public sealed class PlacedModels(string name, float reach, Func<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?> looksOf,
-    Func<RouteObject, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?>? extrasOf = null) : IDisposable
+    Func<RouteObject, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?>? extrasOf = null, bool ownRoughness = false) : IDisposable
 {
     /// Each look's texture, by its key (read in the background too: a look's decoded there if it has none yet).
     private readonly ConcurrentDictionary<int, TextureBinding> _textures = [];
@@ -106,11 +108,12 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
                 if (!builders.TryGetValue(key, out var b))
                     builders[key] = b = ([], [], look);
                 var first = (uint)b.Vertices.Count;
+                var material = ownRoughness ? new float2(0f, -Math.Clamp(look.Roughness, 0.01f, 1f)) : default;
                 for (var k = 0; k < shape.Positions.Length; k++)
                 {
                     var (p, n) = (shape.Positions[k], shape.Normals[k]);
                     b.Vertices.Add(new TrackVertex(foot + xAxis * p.X + new float3(0f, p.Y, 0f) + zAxis * p.Z, xAxis * n.X + new float3(0f, n.Y, 0f) + zAxis * n.Z,
-                        shape.Uvs[k], default));
+                        shape.Uvs[k], material));
                 }
 
                 foreach (var index in shape.Indices)
@@ -209,7 +212,7 @@ public sealed class BuildingMeshes : IDisposable
     private readonly ConcurrentDictionary<string, Lazy<List<(ModelFile.Shape Shape, ModelFile.Look Look)>?>> _models = new(StringComparer.OrdinalIgnoreCase);
     private readonly PlacedModels _placed;
 
-    public BuildingMeshes() => _placed = new PlacedModels("buildings", DrawReach, LooksOf);
+    public BuildingMeshes() => _placed = new PlacedModels("buildings", DrawReach, LooksOf, ownRoughness: true);
 
     public int Version => _placed.Version;
 

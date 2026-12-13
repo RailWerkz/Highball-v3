@@ -171,6 +171,7 @@ public sealed class TrackChange
 public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 {
     private const string TrackFolderName = "Track", JunctionFolderName = "Junctions", SignalFolderName = "Signals", ObjectFolderName = "Objects",
+        BridgeFolderName = "Bridges", TunnelFolderName = "Tunnels",
         NextIdsFileName = "NextIds.xml";
 
     /// The tile streamer's band for track: with the guides, after the terrain's coarse heights.
@@ -189,7 +190,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// The tiles taken in; every tile with a track file (and the file), and with a junctions file; tiles whose files couldn't be read
     /// (never written, so they aren't lost); tiles being read, and those read.
     private readonly HashSet<Tile> _loadedTiles = [];
-    private readonly Dictionary<Tile, string> _files = [], _junctionFiles = [], _signalFiles = [], _objectFiles = [];
+    private readonly Dictionary<Tile, string> _files = [], _junctionFiles = [], _signalFiles = [], _objectFiles = [], _bridgeFiles = [], _tunnelFiles = [];
     private readonly HashSet<Tile> _unreadable = [];
     private readonly HashSet<Tile> _loading = [];
     private readonly ConcurrentQueue<(Tile Tile, TileTrack? Read)> _read = new();
@@ -243,7 +244,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     public void Open()
     {
         foreach (var region in regions.Names)
-            foreach (var (name, files) in (ReadOnlySpan<(string, Dictionary<Tile, string>)>)[(TrackFolderName, _files), (JunctionFolderName, _junctionFiles), (SignalFolderName, _signalFiles), (ObjectFolderName, _objectFiles)])
+            foreach (var (name, files) in (ReadOnlySpan<(string, Dictionary<Tile, string>)>)[(TrackFolderName, _files), (JunctionFolderName, _junctionFiles), (SignalFolderName, _signalFiles), (ObjectFolderName, _objectFiles),
+                         (BridgeFolderName, _bridgeFiles), (TunnelFolderName, _tunnelFiles)])
             {
                 var folder = Path.Combine(routeFolder, regions.FolderOf(region), name);
                 if (!Directory.Exists(folder))
@@ -269,7 +271,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// Every tile with a file read in now (a copy that reads the whole route and never changes it: the dispatch board's, BoardLayout).
     public void ReadAll()
     {
-        foreach (var tile in _files.Keys.Concat(_junctionFiles.Keys).Concat(_signalFiles.Keys).Concat(_objectFiles.Keys).Distinct().ToList())
+        foreach (var tile in _files.Keys.Concat(_junctionFiles.Keys).Concat(_signalFiles.Keys).Concat(_objectFiles.Keys).Concat(_bridgeFiles.Keys).Concat(_tunnelFiles.Keys).Distinct().ToList())
             EnsureLoaded(tile);
     }
 
@@ -322,13 +324,13 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             if (IsLoaded(tile) || _loading.Contains(tile) || _unreadable.Contains(tile))
                 continue;
             _loading.Add(tile);
-            var (file, junctionFile, signalFile, objectFile) =
-                (_files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile), _signalFiles.GetValueOrDefault(tile), _objectFiles.GetValueOrDefault(tile));
+            var (file, junctionFile, signalFile) = (_files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile), _signalFiles.GetValueOrDefault(tile));
+            string?[] objectFiles = [_objectFiles.GetValueOrDefault(tile), _bridgeFiles.GetValueOrDefault(tile), _tunnelFiles.GetValueOrDefault(tile)];
             void Read()
             {
                 try
                 {
-                    _read.Enqueue((tile, ReadTile(tile, file, junctionFile, signalFile, objectFile)));
+                    _read.Enqueue((tile, ReadTile(tile, file, junctionFile, signalFile, objectFiles)));
                 }
                 catch (Exception)
                 {
@@ -368,7 +370,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// Whether a tile's track is read in (or it has none to read).
     public bool IsLoaded(Tile tile) =>
         _loadedTiles.Contains(tile) || (!_files.ContainsKey(tile) && !_junctionFiles.ContainsKey(tile) && !_signalFiles.ContainsKey(tile) &&
-                                     !_objectFiles.ContainsKey(tile));
+                                     !_objectFiles.ContainsKey(tile) && !_bridgeFiles.ContainsKey(tile) && !_tunnelFiles.ContainsKey(tile));
 
     /// The region a tile's track is filed in: the one its middle's in, or the nearest.
     private string RegionOf(Tile tile)
@@ -381,8 +383,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     private string FileOf(Tile tile, string folder = TrackFolderName) =>
         Path.Combine(routeFolder, regions.FolderOf(RegionOf(tile)), folder, TileFiles.NameOf(tile) + ".xml");
 
-    /// A tile's files read (its track, its junctions, either it has). Positions to the route's metres (x east, z south).
-    private static TileTrack ReadTile(Tile tile, string? file, string? junctionFile, string? signalFile, string? objectFile)
+    /// A tile's files read (its track, its junctions, its signals, its objects, bridges and tunnels: those it has). Positions to the
+    /// route's metres (x east, z south).
+    private static TileTrack ReadTile(Tile tile, string? file, string? junctionFile, string? signalFile, string?[] objectFiles)
     {
         var c = CultureInfo.InvariantCulture;
         var root = file is null ? new XElement("TrackDatabase") : XDocument.Load(file).Root!;
@@ -412,7 +415,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
 
         return new TileTrack(nodes, segments, junctionFile is null ? [] : ReadJunctions(tile, junctionFile), signalFile is null ? [] : ReadSignals(tile, signalFile),
-            objectFile is null ? [] : ReadObjects(tile, objectFile), ReadGrades(file));
+            [.. objectFiles.Where(f => f is not null).SelectMany(f => ReadObjects(tile, f!))], ReadGrades(file));
     }
 
     /// The shortest a curve's read as one from its file (metres, end to end): any shorter's read straight.
@@ -485,7 +488,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         try
         {
             TakeIn(tile, ReadTile(tile, _files.GetValueOrDefault(tile), _junctionFiles.GetValueOrDefault(tile), _signalFiles.GetValueOrDefault(tile),
-                _objectFiles.GetValueOrDefault(tile)));
+                [_objectFiles.GetValueOrDefault(tile), _bridgeFiles.GetValueOrDefault(tile), _tunnelFiles.GetValueOrDefault(tile)]));
         }
         catch (Exception)
         {

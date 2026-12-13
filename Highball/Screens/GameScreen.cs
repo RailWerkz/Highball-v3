@@ -65,6 +65,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private int? _rerailAsked;
     private readonly WreckWindow _wreckWindow = new();
     private readonly LampsWindow _lamps = new();
+    private readonly ExhaustWindow _exhaustWindow = new();
     private readonly SoundsWindow _soundsWindow = new();
     private readonly HornsWindow _hornsWindow = new();
     private readonly ExtraBoardWindow _extraBoardWindow = new();
@@ -564,6 +565,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _followedCar = _followed is var (followId, followCar) && simulation.Trains.FirstOrDefault(t => t.Id == followId) is { } follow && followCar < follow.Cars.Count
             ? follow.Cars[followCar] : null;
         _lamps.Draw(size, driven);
+        _exhaustWindow.Draw(size);
         _soundsWindow.Draw(size);
         _hornsWindow.Draw(size, driven, command => link.Send(command));
         var here = world.Terrain?.Source;

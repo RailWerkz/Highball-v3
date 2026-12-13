@@ -89,9 +89,11 @@ public sealed class RoadMeshes : IDisposable
         return heights[k] + (heights[k + 1] - heights[k]) * (x - k);
     }
 
-    /// How far a carriageway's surface is under its crown, so far from the road's middle.
-    private static double Fall(RoadSection section, double left) =>
-        Crossings.Crossfall * (section.Divided ? Math.Max(Math.Abs(left) - section.Inner, 0.0) : Math.Abs(left));
+    /// How far a carriageway's surface is under its crown, so far from the road's middle (left of its part). A one-way road's has none:
+    /// it falls from its traffic's left edge to its right (way: 1 its traffic along its part, -1 against it), its middle at its height.
+    private static double Fall(RoadSection section, double left, double way = 1.0) =>
+        section.OneWay ? -Crossings.Crossfall * left * way
+        : Crossings.Crossfall * (section.Divided ? Math.Max(Math.Abs(left) - section.Inner, 0.0) : Math.Abs(left));
 
     /// A piece as the trackbed shapes the ground under it: its middle, the ground Crossings.Pavement under its edges' surface, flat as
     /// far as Crossings.Shoulder past its outer edges (as a crossing's road's is).
@@ -99,7 +101,7 @@ public sealed class RoadMeshes : IDisposable
     {
         var section = segment.Section;
         var heights = Met(segment, crossingEnd);
-        var edge = Fall(section, section.Outer) + Crossings.Pavement;
+        var edge = Math.Max(Fall(section, section.Outer), Fall(section, -section.Outer)) + Crossings.Pavement;
         return new Trackbed.Road(segment.Part, [.. heights.Select(h => (float)(h - edge))], section.Outer + Crossings.Shoulder);
     }
 
@@ -222,8 +224,8 @@ public sealed class RoadMeshes : IDisposable
                 Joint(s, s.From, crossingEnd), Joint(s, s.To, crossingEnd), crossingEnd(s.From)?.Height, crossingEnd(s.To)?.Height,
                 SetbackOf(junctions, mouths, s, s.From), SetbackOf(junctions, mouths, s, s.To)));
             signature = here.Aggregate(signature, (h, j) => HashCode.Combine(h, j.Node.Id, j.Node.Y,
-                j.Arms.Aggregate(0, (g, a) => HashCode.Combine(g, a.Shape.Segment.Id, a.Shape.Segment.Type, a.Shape.Segment.Surface,
-                    a.Shape.Segment.Centre, a.Shape.Segment.Heights, a.Setback, a.Shape.Segment.Width)),
+                j.Arms.Aggregate(0, (g, a) => HashCode.Combine(g, a.Shape.Segment.Id, a.Shape.Segment.Look,
+                    a.Shape.Segment.Heights, a.Setback)),
                 Enumerable.Range(0, j.Arms.Length).Aggregate(0, (g, k) => g * 2 + (StopLined(j, k, signed) ? 1 : 0))));
             signature = lots.Aggregate(signature, (h, a) => HashCode.Combine(h, a.Id, a.Look));
             signature = joins.Aggregate(signature, (h, m) => HashCode.Combine(h, m.Node.Id, m.Node.X, m.Node.Z, m.Shape.Segment.Heights,
@@ -307,7 +309,7 @@ public sealed class RoadMeshes : IDisposable
             else if (_endCut is { } e && s > Length - turn)
                 side = (e.X + (side.X - e.X) * ((Length - s) / turn), e.Z + (side.Z - e.Z) * ((Length - s) / turn));
             var paved = Math.Clamp(Math.Abs(left), Section.Inner, Section.Outer) * Math.Sign(left);
-            return new double3(x + side.X * left, HeightAt(_heights, t) - Fall(Section, paved) - down, z + side.Z * left);
+            return new double3(x + side.X * left, HeightAt(_heights, t) - Fall(Section, paved, Way) - down, z + side.Z * left);
         }
 
         /// Whether its part starts at a node.
@@ -335,6 +337,22 @@ public sealed class RoadMeshes : IDisposable
         /// How far its edge lines are from its middle, and the inner edge of its lanes (a divided road's carriageway's).
         public double EdgeLine => LaneFrom + Section.LanesEach * Section.Lane;
         public double LaneFrom => Section.Inner + Section.InnerShoulder;
+
+        /// Which way a one-way road's traffic runs: 1 along its part, -1 against it.
+        public double Way => Segment.Against ? -1.0 : 1.0;
+
+        /// A one-way road's edge lines, left of its part: its traffic's left (yellow) and its right (white).
+        public double LeftEdge => Way * (Section.Outer - Section.InnerShoulder);
+        public double RightEdge => -Way * (Section.Outer - Section.Shoulder);
+
+        /// How far its edge line is from its middle on one side of the way out of one of its nodes (1 its left, -1 its right).
+        public double EdgeFrom(RoadNode node, double side)
+        {
+            if (!Section.OneWay)
+                return EdgeLine;
+            var yellow = StartsAt(node) ? LeftEdge : -LeftEdge;
+            return Math.Sign(yellow) == Math.Sign(side) ? Math.Abs(LeftEdge) : Math.Abs(RightEdge);
+        }
     }
 
     // --- Junctions. ---
@@ -604,7 +622,7 @@ public sealed class RoadMeshes : IDisposable
             if (!a.Shape.Section.EdgeLines || !c.Shape.Section.EdgeLines)
                 continue;
             var corner = junction.Corners[i];
-            var (ea, ec) = (a.Shape.EdgeLine, c.Shape.EdgeLine);
+            var (ea, ec) = (a.Shape.EdgeFrom(node, -1.0), c.Shape.EdgeFrom(node, 1.0));
             var from = a.Shape.FromNode(node, a.Setback, -ea);
             var to = c.Shape.FromNode(node, c.Setback, ec);
             var line = new List<(double X, double Z)> { (from.X, from.Z) };
@@ -635,6 +653,17 @@ public sealed class RoadMeshes : IDisposable
             var arm = junction.Arms[k];
             var s = arm.Setback + StopIn + CrossingMeshes.StopWidth * 0.5;
             var shape = arm.Shape;
+            // (A one-way road's coming in: across all its lanes, edge to edge; going out, none.)
+            if (shape.Section.OneWay)
+            {
+                if (shape.StartsAt(node) != shape.Segment.Against)
+                    continue;
+                var (yellow, white) = shape.StartsAt(node) ? (shape.LeftEdge, shape.RightEdge) : (-shape.LeftEdge, -shape.RightEdge);
+                Strip(b, [.. new[] { yellow, (yellow + white) * 0.5, white }.Select(l => shape.FromNode(node, s, l, -RoadSection.PaintLift))],
+                    CrossingMeshes.StopWidth, RoadSection.LineMaterial(false, node.Id * 7 + junction.Arms.Length + k));
+                continue;
+            }
+
             var middleOf = shape.Section.Divided ? shape.LaneFrom
                 : shape.Segment.Centre != CentreLine.None ? RoadSection.DoubleOffset + RoadSection.LineWidth * 0.5 : 0.0;
             var edge = shape.EdgeLine;
@@ -933,6 +962,16 @@ public sealed class RoadMeshes : IDisposable
                         shape.At(s1, left - w, -RoadSection.PaintLift), shape.At(s0, left - w, -RoadSection.PaintLift), MeshBuilder.Up,
                         new float2((float)s0, 0f), new float2((float)s1, 0f), new float2((float)s1, 1f), new float2((float)s0, 1f), paint);
                 }
+            }
+
+            // (A one-way road: its traffic's left edge yellow, its right white, its lanes dashed white between.)
+            if (section.OneWay)
+            {
+                Line(shape.LeftEdge, true, false);
+                Line(shape.RightEdge, false, false);
+                for (var lane = 1; lane < section.LanesEach; lane++)
+                    Line(shape.LeftEdge - shape.Way * lane * section.Lane, false, true);
+                continue;
             }
 
             foreach (var sign in (ReadOnlySpan<double>)[1.0, -1.0])

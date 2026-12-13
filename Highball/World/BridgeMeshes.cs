@@ -8,9 +8,10 @@ namespace Highball.World;
 /// its outer edges; two steel I-girders under each track; piers across the gap (as set by hand, else evenly), each a cap
 /// beam across every track on round columns down into the ground (as many as its width needs), bearings on it under the girders; and at
 /// each end an abutment, an end wall across the bridge with a wing wall each side running back into the embankment. Textured from the
-/// Bridges textures (Concrete024B its deck, parapets and abutments; Concrete041C its piers; Rust010 its girders and bearings); drawn
-/// with the track's pipeline, a tile's bridges one mesh, and into the sun's shadows.
-public sealed class BridgeMeshes : IDisposable
+/// Bridges textures (Concrete024B its deck, parapets and abutments; Concrete041C its piers; Rust010Dark, a dark rust brown, its girders and bearings); drawn
+/// with the track's pipeline, a tile's bridges one mesh, and into the sun's shadows. A bridge set to be a truss is built as one instead
+/// (BridgeMeshes.Truss).
+public sealed partial class BridgeMeshes : IDisposable
 {
     /// How far from the camera they're drawn (metres).
     private const float DrawReach = 3000f;
@@ -32,12 +33,12 @@ public sealed class BridgeMeshes : IDisposable
 
     /// A tile's bridges built again from those near it (groundAt: the ground under the trackbed, the route's metres), in place of what it
     /// had: each bridge of tracks side by side that's filed in it (its first track's middle in it).
-    public void Set(Tile tile, List<TrackBridge> bridges, TrackNetwork network, Func<double, double, double> groundAt)
+    public void Set(Tile tile, List<TrackBridge> bridges, TrackNetwork network, Func<double, double, double> groundAt, List<RoadDeck>? roads = null)
     {
         if (_tiles.Remove(tile, out var was))
             was?.Dispose();
-        if (bridges.Count > 0)
-            _tiles[tile] = Build(tile, bridges, network, groundAt);
+        if (Lay(tile, bridges, network, groundAt, roads).Build() is { } mesh)
+            _tiles[tile] = mesh;
         Version++;
     }
 
@@ -50,16 +51,24 @@ public sealed class BridgeMeshes : IDisposable
         }
     }
 
-    private static Mesh? Build(Tile tile, List<TrackBridge> bridges, TrackNetwork network, Func<double, double, double> groundAt)
+    /// A tile's bridges laid out, ready to be built: each bridge of tracks side by side that's filed in it; and the tunnels' parts standing
+    /// in it (BridgeMeshes.Tunnels).
+    public static MeshBuilder Lay(Tile tile, List<TrackBridge> bridges, TrackNetwork network, Func<double, double, double> groundAt, List<RoadDeck>? roads = null)
     {
         var b = new MeshBuilder((tile.I * Tiles.Size, -tile.J * Tiles.Size));
         float2 Of(string variant) => new(8f, TrackTextures.SeedOf("Bridges", variant));
-        var (deck, pier, steel) = (Of("Concrete024B"), Of("Concrete041C"), Of("Rust010"));
+        var (deck, pier, steel) = (Of("Concrete024B"), Of("Concrete041C"), Of("Rust010Dark"));
         foreach (var group in TrackNetwork.Groups(bridges, network))
         {
             var (bridge, from, to, offsets) = (group.Along, group.From, group.To, group.Offsets);
             if (bridge.Tile(network) != tile)
                 continue;
+            if (group.Type == BridgeType.ThroughTruss)
+            {
+                Truss(b, group, network, groundAt, deck, pier, steel);
+                continue;
+            }
+
             var (left, right) = (offsets.Max() + DeckHalf, offsets.Min() - DeckHalf);
             double3 Off(double s, double l, double y)
             {
@@ -165,7 +174,10 @@ public sealed class BridgeMeshes : IDisposable
             }
         }
 
-        return b.Build();
+        Tunnels(b, tile, network, deck, pier);
+        foreach (var road in roads ?? [])
+            RoadDeck(b, road, groundAt, deck, pier, steel);
+        return b;
     }
 
     /// The offset of a tile's corner from the camera, and whether it's near enough (and, as sees says, where it's wanted) to draw.

@@ -24,7 +24,7 @@ public sealed record OsmSignal(long Id, float X, float Y, float DX, float DY, bo
 /// What OpenStreetMap says of a railway beyond its kind, each as it's tagged (null where it isn't): its speed limit ("40 mph"; a bare
 /// number is km/h), and each way's along it (forward: the way its points run), its name, its track's number (railway:track_ref), and
 /// who runs it.
-public sealed record OsmRail(string? MaxSpeed, string? Forward, string? Backward, string? Name, string? TrackRef, string? Operator);
+public sealed record OsmRail(string? MaxSpeed, string? Forward, string? Backward, string? Name, string? TrackRef, string? Operator, bool Tunnel = false);
 
 /// The route's tiles on disk: Content/Route/{route}/Tiles/Tile_{column}_{row}, each with its Tile.xml (its detail, region, the
 /// filters it came with, when), Heights.bin (its heights, 32-bit floats, rows south to north, deflated), Cover.bin (its land cover, a
@@ -266,7 +266,7 @@ public static class TileFiles
     private static void WriteWays(string path, List<TileWay> ways)
     {
         using var w = new BinaryWriter(File.Create(path));
-        w.Write("HBW3"u8);
+        w.Write("HBW4"u8);
         w.Write(ways.Count);
         foreach (var way in ways)
         {
@@ -295,7 +295,10 @@ public static class TileFiles
 
             w.Write(way.Rail is not null);
             if (way.Rail is { } rail)
+            {
                 Texts([rail.MaxSpeed, rail.Forward, rail.Backward, rail.Name, rail.TrackRef, rail.Operator]);
+                w.Write(rail.Tunnel);
+            }
         }
     }
 
@@ -348,13 +351,14 @@ public static class TileFiles
         return signals;
     }
 
-    /// A tile's ways read back from Track.bin or Roads.bin, as WriteWays wrote them (or as it did before railways' tags were kept, "HBW2":
-    /// roads' alone; or before roads' were, "HBW1": none).
+    /// A tile's ways read back from Track.bin or Roads.bin, as WriteWays wrote them (or as it did before whether a railway's in a tunnel was
+    /// kept, "HBW3"; before railways' tags were, "HBW2": roads' alone; or before roads' were, "HBW1": none).
     public static List<TileWay> ReadWays(string path)
     {
         using var r = new BinaryReader(File.OpenRead(path));
         var magic = r.ReadBytes(4);
-        var railed = magic.AsSpan().SequenceEqual("HBW3"u8);
+        var tunnelled = magic.AsSpan().SequenceEqual("HBW4"u8);
+        var railed = tunnelled || magic.AsSpan().SequenceEqual("HBW3"u8);
         var tagged = railed || magic.AsSpan().SequenceEqual("HBW2"u8);
         if (!tagged && !magic.AsSpan().SequenceEqual("HBW1"u8))
             throw new InvalidDataException($"{Path.GetFileName(path)}: not a ways file");
@@ -378,7 +382,7 @@ public static class TileFiles
             {
                 var (speed, forward, backward) = (Text(), Text(), Text());
                 var (name, track, runBy) = (Text(), Text(), Text());
-                rail = new OsmRail(speed, forward, backward, name, track, runBy);
+                rail = new OsmRail(speed, forward, backward, name, track, runBy, tunnelled && r.ReadBoolean());
             }
 
             ways.Add(new TileWay(id, kind, points, road, rail));

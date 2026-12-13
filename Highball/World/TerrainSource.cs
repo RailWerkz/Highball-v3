@@ -664,6 +664,200 @@ public sealed class TerrainSource : IDisposable
     /// tiles.
     public bool TryHeight(int gx, int gz, out float height) => TryHeight(gx, gz, out height, true);
 
+    /// A tunnel's mouth as the coarser patches keep it open (Opened): its portal's middle (samples), the way along the track out of it,
+    /// how far across either side of its middle its inside reaches, and the track's height there.
+    public readonly record struct Mouth(double X, double Z, double WayX, double WayZ, double Half, float Level);
+
+    /// The tunnels' mouths round the route held (set by the world, RouteWorld.OpenMouths), read by the patches being built.
+    private volatile Mouth[] _mouths = [];
+
+    /// A tunnel's inside, for what flies through it (InTunnel): its middle's points (samples) a step apart from portal to portal, the
+    /// track's height at each, how far across either side of its middle it reaches, and how high over the track it's clear.
+    public sealed record Inside((double X, double Z)[] Points, float[] Levels, double Half, double Clear);
+
+    /// A box tunnel's wing wall, for the finest patches' samples beside it drawn against it (ToWalls): its tunnel's middle a sample apart
+    /// from its portal to the wall's end, the way across to the wall from each, how far out its inner face is there and the height of its
+    /// top.
+    public sealed record Wall((double X, double Z)[] Points, (double X, double Z)[] Across, float[] Out, float[] Tops)
+    {
+        public bool Same(Wall other) =>
+            Points.AsSpan().SequenceEqual(other.Points) && Across.AsSpan().SequenceEqual(other.Across) && Out.AsSpan().SequenceEqual(other.Out) &&
+            Tops.AsSpan().SequenceEqual(other.Tops);
+
+        /// How far round its points what it moves reaches (samples).
+        public (double X0, double Z0, double X1, double Z1) Bounds { get; } = BoundsOf(Points, Out);
+
+        private static (double, double, double, double) BoundsOf((double X, double Z)[] points, float[] outs)
+        {
+            var reach = outs.Max() + Trackbed.Wing + WallBand + 1.0;
+            return (points.Min(p => p.X) - reach, points.Min(p => p.Z) - reach, points.Max(p => p.X) + reach, points.Max(p => p.Z) + reach);
+        }
+    }
+
+    /// How far either side of a wing wall a sample's drawn against it (samples: a diagonal's reach, so no triangle of the ground reaches
+    /// across it from the cut to behind it but between its faces), and how far off its faces those are drawn (so the ground doesn't
+    /// flicker through them).
+    public const double WallBand = 1.5, WallTuck = 0.01;
+
+    /// The box tunnels' wing walls round the route held (set with their mouths).
+    private volatile Wall[] _walls = [];
+
+    /// The wing walls set: the patches round those that have come, gone or moved built again.
+    public void SetWalls(Wall[] walls)
+    {
+        var was = _walls;
+        _walls = walls;
+        foreach (var w in was.Where(w => !walls.Any(w.Same)).Concat(walls.Where(w => !was.Any(w.Same))))
+        {
+            var (x0, z0, x1, z1) = w.Bounds;
+            HeightsEdited((int)Math.Floor(x0), (int)Math.Floor(z0), (int)Math.Ceiling(x1), (int)Math.Ceiling(z1));
+        }
+    }
+
+    /// The wing walls within reach of a sample rectangle.
+    public Wall[] WallsNear(int gx0, int gz0, int gx1, int gz1) =>
+        [.. _walls.Where(w => w.Bounds is var b && b.X1 >= gx0 && b.X0 <= gx1 && b.Z1 >= gz0 && b.Z0 <= gz1)];
+
+    /// Whether a patch over a sample rectangle, its samples so many apart, has a tunnel's portal in it: a mouth within the reach its
+    /// samples would be let down in (Opened), or a box's wing wall. Such a patch is split down to the finest wherever that's in (Terrain),
+    /// so no coarser one ever slopes across a mouth or over a wall.
+    public bool AnyPortal(int gx0, int gz0, int gx1, int gz1, int step)
+    {
+        var reach = Trackbed.Lining + Trackbed.Mouth + step * 2;
+        foreach (var m in _mouths)
+            if (m.X + m.Half + reach >= gx0 && m.X - m.Half - reach <= gx1 && m.Z + m.Half + reach >= gz0 && m.Z - m.Half - reach <= gz1)
+                return true;
+        foreach (var w in _walls)
+            if (w.Bounds is var b && b.X1 >= gx0 && b.X0 <= gx1 && b.Z1 >= gz0 && b.Z0 <= gz1)
+                return true;
+        return false;
+    }
+
+    /// Where a finest patch's sample beside a wing wall is drawn (samples, from where it is): one within WallBand in front of it against
+    /// its inner face, at its height (the track's: Trackbed); one within WallBand behind its inner face against its back, at its top. So
+    /// the ground runs flat to the wall's foot in front and from its top behind, never across it, whatever the samples' spacing.
+    public static (float X, float Z, float? Height) ToWalls(int gx, int gz, Wall[] near)
+    {
+        foreach (var wall in near)
+        {
+            var points = wall.Points;
+            for (var k = 0; k + 1 < points.Length; k++)
+            {
+                var (ax, az) = points[k];
+                var (wx, wz) = (points[k + 1].X - ax, points[k + 1].Z - az);
+                var length2 = wx * wx + wz * wz;
+                if (length2 < 1e-9)
+                    continue;
+                var t = ((gx - ax) * wx + (gz - az) * wz) / length2;
+                if (t < 0.0 || t > 1.0)
+                    continue;
+                var (cx, cz) = (wall.Across[k].X + (wall.Across[k + 1].X - wall.Across[k].X) * t, wall.Across[k].Z + (wall.Across[k + 1].Z - wall.Across[k].Z) * t);
+                var c = Math.Sqrt(cx * cx + cz * cz);
+                (cx, cz) = (cx / c, cz / c);
+                var e = (gx - ax - wx * t) * cx + (gz - az - wz * t) * cz;
+                var inner = wall.Out[k] + (wall.Out[k + 1] - wall.Out[k]) * t;
+                if (e <= inner - WallBand || e >= inner + WallBand)
+                    continue;
+                var front = e <= inner;
+                var to = front ? inner - WallTuck : inner + Trackbed.Wing + WallTuck;
+                var top = wall.Tops[k] + (wall.Tops[k + 1] - wall.Tops[k]) * (float)t;
+                return ((float)(cx * (to - e)), (float)(cz * (to - e)), front ? null : top);
+            }
+        }
+
+        return (0f, 0f, null);
+    }
+
+    /// The tunnels' insides round the route held (set with their mouths).
+    private volatile Inside[] _insides = [];
+
+    /// The tunnels' insides set (SetMouths).
+    public void SetInsides(Inside[] insides) => _insides = insides;
+
+    /// Whether a place (samples, and a height) is inside a tunnel (between its portals, within its sides, under its roof), and if so, the
+    /// track's height there and how high over it it's clear.
+    public bool InTunnel(double x, double y, double z, out float level, out float clear)
+    {
+        (level, clear) = (0f, 0f);
+        foreach (var inside in _insides)
+        {
+            var points = inside.Points;
+            for (var k = 0; k + 1 < points.Length; k++)
+            {
+                var (ax, az, bx, bz) = (points[k].X, points[k].Z, points[k + 1].X, points[k + 1].Z);
+                var (wx, wz) = (bx - ax, bz - az);
+                var length2 = wx * wx + wz * wz;
+                if (length2 < 1e-9)
+                    continue;
+                var t = ((x - ax) * wx + (z - az) * wz) / length2;
+                if (t < 0.0 || t > 1.0)
+                    continue;
+                var (px, pz) = (ax + wx * t - x, az + wz * t - z);
+                if (px * px + pz * pz > inside.Half * inside.Half)
+                    continue;
+                var at = (float)(inside.Levels[k] + (inside.Levels[k + 1] - inside.Levels[k]) * t);
+                if (y > at + inside.Clear)
+                    continue;
+                (level, clear) = (at, (float)inside.Clear);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// The tunnels' mouths set: the patches round those that have come, gone or moved built again.
+    public void SetMouths(Mouth[] mouths)
+    {
+        var was = _mouths;
+        _mouths = mouths;
+        foreach (var m in was.Except(mouths).Concat(mouths.Except(was)))
+        {
+            var reach = (int)Math.Ceiling(m.Half + Trackbed.Lining + Trackbed.Mouth + OpenedSteps * 2 + 2);
+            HeightsEdited((int)m.X - reach, (int)m.Z - reach, (int)m.X + reach, (int)m.Z + reach);
+        }
+    }
+
+    /// How far apart (samples) a coarser patch's samples are at most for a tunnel's mouth to be kept open in it (further off, past
+    /// seeing).
+    public const int OpenedSteps = 32;
+
+    /// How far under the track at a tunnel's mouth a coarser patch's ground is let down (under its floor and the track's bed).
+    public const float OpenedUnder = 0.5f;
+
+    /// A height in a patch whose samples are so many apart (coarser than the finest, which has the mouth's samples missing, IsHole): where
+    /// a tunnel's mouth is within a sample of it, along or across, let down a little under the track there. Every sample round the mouth
+    /// let down, the ground rises from it only past its sides, so none of it slopes across the mouth (a sample across only half one's
+    /// reach left the ground sloping up over its corners).
+    public float Opened(int gx, int gz, int step, float height, Mouth[] near)
+    {
+        foreach (var m in near)
+        {
+            var (dx, dz) = (gx - m.X, gz - m.Z);
+            var along = dx * m.WayX + dz * m.WayZ;
+            var across = -dx * m.WayZ + dz * m.WayX;
+            if (Math.Abs(along) <= Trackbed.Mouth + step && Math.Abs(across) <= m.Half + Trackbed.Lining + step)
+                height = MathF.Min(height, m.Level - OpenedUnder);
+        }
+
+        return height;
+    }
+
+    /// The tunnels' mouths within reach of a sample rectangle, for a patch whose samples are so many apart; none past OpenedSteps.
+    public Mouth[] MouthsNear(int gx0, int gz0, int gx1, int gz1, int step)
+    {
+        var mouths = _mouths;
+        if (mouths.Length == 0 || step > OpenedSteps)
+            return [];
+        var reach = Trackbed.Lining + Trackbed.Mouth + step * 2;
+        return [.. mouths.Where(m => m.X + m.Half + reach >= gx0 && m.X - m.Half - reach <= gx1 && m.Z + m.Half + reach >= gz0 && m.Z - m.Half - reach <= gz1)];
+    }
+
+    /// Whether there's no ground at a sample: a tunnel's mouth (Trackbed: its portal's headwall and lining stand over it).
+    public bool IsHole(int gx, int gz) =>
+        Locate(_built, gx, gz, out var id, out var sx, out var sz) && _tiles.TryGetValue(id, out var tile) && tile.Edits is { Trackbed: { Any: true } bed } &&
+        bed.Get(sx, sz).On == 6;
+
     /// The height at a sample shaped by hand but not by the trackbed: the ground a crossing's road is laid on.
     private bool TryGround(int gx, int gz, out float height) => TryHeight(gx, gz, out height, true, false);
 

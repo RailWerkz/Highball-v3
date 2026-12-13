@@ -35,7 +35,8 @@ public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, do
 
 /// The route's signals and signal bridges, drawn from the Trainz packs' models (Content/Meshes/Signals, their textures in its Textures; made by
 /// Tools/Trainz/import_signals.py): a colour light's (cl_1h, cl_2h, cl_3h: Safetran's), a searchlight's (sl_1h..3: the H-style pack's),
-/// a dwarf's (dwarf_sl, a searchlight; dwarf_sl2, two; dwarf_cl, three colour lights), each standing on its own footing beside the
+/// a dwarf's (dwarf_sl, a searchlight; dwarf_sl2, two; dwarf_cl, three colour lights; dwarf_cl4 and dwarf_sl2l, those with a lunar:
+/// Tools/Trainz/make_dwarf_lunar.py), each standing on its own footing beside the
 /// track, a model a signal by its kind and its heads; on a bridge, its gantry heads over its track (cl_1h_gantry..., or a
 /// searchlight's: sl_1h_gantry..., its heads on a mast cut to stand on the catwalk). A signal whose heads aren't all of one kind, or
 /// that has a two-light colour light, is stacked a head at a time (head_cl, head_cl2, head_sl) on the kit's mast (mast), stretched to
@@ -96,7 +97,13 @@ public sealed class SignalMeshes : IDisposable
         if (heads.Length == 0)
             return [];
         if (TrackSignal.IsDwarf(heads[0]))
-            return heads[0] == SignalType.DwarfTwo ? ["GYR", "GYR"] : ["GYR"];
+            return heads[0] switch
+            {
+                SignalType.DwarfTwo => ["GYR", "GYR"],
+                SignalType.DwarfTwoLunar => ["GYR", "GYRL"],
+                SignalType.DwarfFour => ["GYRL"],
+                _ => ["GYR"],
+            };
         if (Stacked(heads))
             return [.. heads.Select(h => h switch
             {
@@ -202,7 +209,11 @@ public sealed class SignalMeshes : IDisposable
     {
         var count = Math.Clamp(heads.Length, 1, 3);
         if (heads.Length > 0 && TrackSignal.IsDwarf(heads[0]))
-            return heads[0] switch { SignalType.DwarfThree => "dwarf_cl", SignalType.DwarfTwo => "dwarf_sl2", _ => "dwarf_sl" };
+            return heads[0] switch
+            {
+                SignalType.DwarfThree => "dwarf_cl", SignalType.DwarfFour => "dwarf_cl4", SignalType.DwarfTwo => "dwarf_sl2", SignalType.DwarfTwoLunar => "dwarf_sl2l",
+                _ => "dwarf_sl",
+            };
         var kind = heads.Length > 0 && heads[0] == SignalType.Searchlight ? "sl" : "cl";
         return onBridge ? $"{kind}_{count}h_gantry" : $"{kind}_{count}h";
     }

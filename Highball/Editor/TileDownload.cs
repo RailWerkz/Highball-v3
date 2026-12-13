@@ -356,9 +356,9 @@ public sealed class TileDownload
                 var road = track ? null : new OsmRoad(Tag("name"), Tag("ref"), Tag("maxspeed"),
                     int.TryParse(Tag("lanes"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var lanes) ? lanes : null,
                     Tag("oneway") is "yes" or "true" or "1" or "-1");
-                // (A railway's speed limits, name, track number and operator, as tagged.)
+                // (A railway's speed limits, name, track number and operator, as tagged, and whether it's in a tunnel.)
                 var rail = track ? new OsmRail(Tag("maxspeed"), Tag("maxspeed:forward"), Tag("maxspeed:backward"), Tag("name"),
-                    Tag("railway:track_ref"), Tag("operator")) : null;
+                    Tag("railway:track_ref"), Tag("operator"), Tag("tunnel") is { } tunnel && tunnel != "no") : null;
                 ways.Add(new Way(element.GetProperty("id").GetInt64(), track, (byte)kind, [.. points], road, rail));
             }
         }

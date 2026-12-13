@@ -118,6 +118,10 @@ public sealed class Terrain : IDisposable
 
     private float SpacingOf(int level) => _source.Spacing * (1 << level);
 
+    /// How far round the camera the finest heights are streamed in (TerrainSource.Stream), and so how far off a tunnel's portal is drawn
+    /// at the finest (Select).
+    private double PortalReach => DetailFactor * SpacingOf(FullLevels) * 1.6;
+
     private static int SamplesOf(int level) => Quads << level;
 
     /// The patch's sample rectangle.
@@ -135,7 +139,7 @@ public sealed class Terrain : IDisposable
         _frame++;
         _camera = (cx, cy, cz);
         var (ax, ay, az) = Ahead(cx, cy, cz);
-        _source.Stream(cx, cz, ax, az, Facing, ViewLimit > 0.0 ? ViewLimit : 20000.0, DetailFactor * SpacingOf(FullLevels) * 1.6);
+        _source.Stream(cx, cz, ax, az, Facing, ViewLimit > 0.0 ? ViewLimit : 20000.0, PortalReach);
         if (_source.TakeTileChanges() is { Count: > 0 } changes)
             Refresh(changes);
 
@@ -253,10 +257,13 @@ public sealed class Terrain : IDisposable
         if (ViewLimit > 0.0 && distance > ViewLimit)
             return;
 
-        var wantSplit = k.Level > 0 && distance < DetailFactor * SpacingOf(k.Level) && (k.Level > FullLevels || _source.AnyFine(x0, z0, x1, z1));
+        // A tunnel's portal split down to the finest wherever the finest heights are in, so its mouth stays open and its wing walls
+        // stand in the ground from afar.
+        var portal = k.Level > 0 && distance < PortalReach && _source.AnyPortal(x0, z0, x1, z1, 1 << k.Level);
+        var wantSplit = k.Level > 0 && (distance < DetailFactor * SpacingOf(k.Level) || portal) && (k.Level > FullLevels || _source.AnyFine(x0, z0, x1, z1));
 
         // Children are built a little before they're needed, so splitting rarely waits.
-        if (k.Level > 0 && distance < DetailFactor * SpacingOf(k.Level) * 1.5 && (k.Level > FullLevels || _source.AnyFine(x0, z0, x1, z1)))
+        if (k.Level > 0 && (distance < DetailFactor * SpacingOf(k.Level) * 1.5 || portal) && (k.Level > FullLevels || _source.AnyFine(x0, z0, x1, z1)))
             foreach (var child in Children(k))
                 if (CanBuild(child))
                     Request(child, DetailFactor * SpacingOf(child.Level) * 0.5);
@@ -399,6 +406,10 @@ public sealed class Terrain : IDisposable
         var origin = new float3(x0 * _source.Spacing, 0f, z0 * _source.Spacing);
         var vertices = new TerrainVertex[width * width];
         bool[]? valid = null;
+        // (In a coarser patch, the tunnels' mouths in it let down to their track, as the finest has them missing.)
+        var mouths = k.Level == 0 ? [] : _source.MouthsNear(x0, z0, x0 + Quads * step, z0 + Quads * step, step);
+        // (In the finest, the samples beside box tunnels' wing walls drawn against them, so the ground meets them.)
+        var walls = k.Level == 0 ? _source.WallsNear(x0, z0, x0 + Quads, z0 + Quads) : [];
 
         for (var z = 0; z < width; z++)
         {
@@ -406,12 +417,16 @@ public sealed class Terrain : IDisposable
             {
                 var gx = x0 + x * step;
                 var gz = z0 + z * step;
-                if (!_source.TryHeight(gx, gz, out var h))
+                // (A tunnel's mouth only in the finest patches: further off, a coarser one's sample there would open a hole far wider.)
+                if (!_source.TryHeight(gx, gz, out var h) || k.Level == 0 && _source.IsHole(gx, gz))
                 {
                     valid ??= Enumerable.Repeat(true, width * width).ToArray();
                     valid[z * width + x] = false;
                     continue;
                 }
+
+                if (mouths.Length > 0)
+                    h = _source.Opened(gx, gz, step, h, mouths);
 
                 // Central differences one vertex spacing out, one-sided where the route ends.
                 var hl = _source.TryHeight(gx - step, gz, out var l) ? l : h;
@@ -420,7 +435,14 @@ public sealed class Terrain : IDisposable
                 var hd = _source.TryHeight(gx, gz + step, out var d) ? d : h;
                 var normal = Normalize(new float3(hl - hr, 2f * spacing, hu - hd));
 
-                vertices[z * width + x] = new TerrainVertex(new float3(x * spacing, h, z * spacing), normal);
+                var (dx, dz) = (0f, 0f);
+                if (walls.Length > 0)
+                {
+                    (dx, dz, var top) = TerrainSource.ToWalls(gx, gz, walls);
+                    (dx, dz, h) = (dx * _source.Spacing, dz * _source.Spacing, top ?? h);
+                }
+
+                vertices[z * width + x] = new TerrainVertex(new float3(x * spacing + dx, h, z * spacing + dz), normal);
             }
         }
 

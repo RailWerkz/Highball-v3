@@ -103,6 +103,8 @@ public sealed partial class RouteWorld
 
         if (_trackbedWork is not null || _trackbedDue.Count == 0)
             return;
+        if (Editing)
+            RoadsOverTunnelsGraded(source);
         using var copying = MainSteps.TrackbedGettingReady.Begin();
         var batch = new List<(Tile Tile, List<(int Id, Trackbed.Piece Piece)> Pieces, List<Trackbed.Road> Roads, List<Trackbed.Area> Areas)>();
         // (Turnouts' reverse routes at their straights' heights, as the track's drawn: the junctions read now, their track worked out
@@ -149,6 +151,50 @@ public sealed partial class RouteWorld
 
     /// A tile's trackbed worked out, laid over the ground (nothing done where it's as it was): the patch where it changed built again,
     /// its dirt there painted, saved.
+    /// The least heights over the tunnels under them the roads over tunnels were last graded to (RoadsOverTunnelsGraded).
+    private readonly Dictionary<RoadSegment, double[]> _gradedOverTunnels = [];
+
+    /// How far a piece of road's graded ends can be from its nodes' heights before it's taken to have been graded wrong (to a crossing's
+    /// road's ends laid before their ground was in) and is graded again.
+    private const double OffItsNodes = 5.0;
+
+    /// The roads graded again this session for being off their nodes (once each: one held up by a road bridge stays so).
+    private readonly HashSet<RoadSegment> _gradedOffNodes = [];
+
+    /// The roads in the tiles due graded again (once they and the crossings near them can be: ReadyToGrade): those over a tunnel the
+    /// first time they're seen this session and whenever the least heights the tunnels under them hold them at have changed since
+    /// (RoadBridges.TunnelLeast: a tunnel set, found, moved or graded again under them, or how they're held changed), and any whose ends
+    /// are more than OffItsNodes from its nodes; their tiles due too.
+    private void RoadsOverTunnelsGraded(TerrainSource source)
+    {
+        var due = new HashSet<RoadSegment>();
+        foreach (var tile in _trackbedDue)
+            if (Roads.TileSegments.TryGetValue(tile, out var near))
+                foreach (var road in near)
+                {
+                    if (road.Heights is not { Length: > 1 } heights || !ReadyToGrade(source, road))
+                        continue;
+                    var (first, last) = RoadNetwork.EndsOf(road);
+                    if ((Math.Abs(heights[0] - first.Y) > OffItsNodes || Math.Abs(heights[^1] - last.Y) > OffItsNodes) && _gradedOffNodes.Add(road))
+                    {
+                        due.Add(road);
+                        continue;
+                    }
+
+                    if (RoadBridges.TunnelLeast(road, heights.Length) is not { } least)
+                        continue;
+                    if (_gradedOverTunnels.TryGetValue(road, out var was) && was.Length == least.Length && was.Zip(least).All(p => Math.Abs(p.First - p.Second) < 0.01))
+                        continue;
+                    _gradedOverTunnels[road] = least;
+                    due.Add(road);
+                }
+
+        if (due.Count == 0)
+            return;
+        Roads.Regrade(due, source.LoadedGroundAtRoute(), CrossingHeightAt(source), RoadBridges.RoadLeast());
+        TrackbedDue(due.Select(r => r.Tile).Distinct());
+    }
+
     private void LayTrackbed(TerrainSource source, Tile tile, EditGrid<TrackbedSample> grid, (int X0, int Z0, int X1, int Z1)? changed)
     {
         if (changed is not { } c)

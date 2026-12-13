@@ -14,7 +14,8 @@ public struct TrackVertex(float3 position, float3 normal, float2 uv, float2 mate
     public float3 Normal = normal;
     /// Where on its texture, in metres (track.frag scales them for each category); a model's, its own.
     public float2 Uv = uv;
-    /// Its category (TrackTextures.Categories' index) and a number from 0 to 1 that picks its variant (a tie's from its instance).
+    /// Its category (TrackTextures.Categories' index) and a number from 0 to 1 that picks its variant (a tie's from its instance). A
+    /// model's: whether it's a lit lens, and its lamp; or, below zero, its material's roughness negated (PlacedModels' ownRoughness).
     public float2 Material = material;
 
     public static readonly VertexAttribute[] Layout = [new(0, 3, 0), new(1, 3, 12), new(2, 2, 24), new(3, 2, 32)];

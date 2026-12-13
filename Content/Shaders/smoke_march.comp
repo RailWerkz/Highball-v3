@@ -45,6 +45,9 @@ layout(set = 0, binding = 0) uniform SmokeUniforms
     vec4 cabCentre; // inside the cab ridden in (cab.glsl): none where w's 0
     vec4 cabTurn;
     vec4 cabHalf;
+    vec4 hazeColor; // what the exhaust's grey haze gives back of what lights it, each colour (ExhaustTuning)
+    vec4 sootColor; // its black soot's
+    vec4 blueColor; // a worked diesel's faint blue haze's
 } u;
 
 #include "cab.glsl"
@@ -54,10 +57,11 @@ struct Segment
     vec4 a;    // one end relative to the camera; its radius
     vec4 b;
     vec4 look; // density, soot, age, billow
-    vec4 heat; // x: how hot the air in it is
+    vec4 heat; // x: how hot the air in it is; y: how much of its haze is a worked diesel's faint blue
 };
 
 layout(std430, set = 0, binding = 1) readonly buffer Segments { Segment segments[]; };
+
 layout(std430, set = 0, binding = 2) readonly buffer Tiles { uvec2 tiles[]; };
 layout(std430, set = 0, binding = 3) readonly buffer Indices { uint indices[]; };
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D result;     // rgb: the light the smoke adds; a: how much of what's behind shows
@@ -122,13 +126,14 @@ float Falloff(Segment s, vec3 p)
 // The blended plume at p, t along the ray: its shape (0 to 1), and weighted by how far inside each it is, the capsules' density, age,
 // billow, heat (as deep in as the shape: none at its skin) and radius. Only the capsules whose stretch of the ray takes in t. And what
 // it's made of, by how much of each there is here (weighted by density too): how much of it is thrown snow or white vapour (snow: the
-// capsules' soot below nought), and how sooty the rest of it is (soot). Kept apart, so a plow's spray drifting through an engine's
+// capsules' soot below nought), how sooty the rest of it is (soot) and how blue its haze (blue). Kept apart, so a plow's spray drifting through an engine's
 // exhaust stays white and the exhaust dark, not both grey where they meet.
 // And how many capsules span t (spanning): what a step here costs. (Kept in order of where they start along the ray, so the look stops
 // at the first that starts further on.)
-float Plume(vec3 p, float t, out float density, out float soot, out float snow, out float age, out float billow, out float heat, out float radius, out int spanning)
+float Plume(vec3 p, float t, out float density, out float soot, out float snow, out float age, out float billow, out float heat, out float radius, out int spanning,
+    out float blue)
 {
-    float shape = 0.0, weights = 0.0, d = 0.0, s = 0.0, w_ = 0.0, smoke = 0.0, a = 0.0, b = 0.0, h = 0.0, r = 0.0, outside = 1.0;
+    float shape = 0.0, weights = 0.0, d = 0.0, s = 0.0, w_ = 0.0, smoke = 0.0, a = 0.0, b = 0.0, h = 0.0, r = 0.0, outside = 1.0, bl = 0.0;
     spanning = 0;
     for (int i = 0; i < hitCount; i++)
     {
@@ -154,6 +159,7 @@ float Plume(vec3 p, float t, out float density, out float soot, out float snow, 
         w_ += f * seg.look.x * white;
         s += f * seg.look.x * (1.0 - white) * max(seg.look.y, 0.0);
         smoke += f * seg.look.x * (1.0 - white);
+        bl += f * seg.look.x * (1.0 - white) * seg.heat.y;
         a += f * seg.look.z;
         b += f * seg.look.w;
         h += f * seg.heat.x;
@@ -166,6 +172,7 @@ float Plume(vec3 p, float t, out float density, out float soot, out float snow, 
     // showed along every circle where two met, a cloud of rings.)
     shape = mix(shape, 1.0 - outside, snow);
     soot = s / max(smoke, 1e-6);
+    blue = bl / max(smoke, 1e-6);
     age = a / w;
     billow = b / w;
     heat = h / w * shape;
@@ -460,8 +467,8 @@ void main()
             break;
         vec3 p = ray * t;
         t += step_;
-        float density, soot, snow, age, billow, heat, radius;
-        float shape = Plume(p, t - step_, density, soot, snow, age, billow, heat, radius, spanning);
+        float density, soot, snow, age, billow, heat, radius, blue;
+        float shape = Plume(p, t - step_, density, soot, snow, age, billow, heat, radius, spanning, blue);
         spent += float(spanning) + 1.0;
         if (shape <= 0.0)
             continue;
@@ -502,8 +509,10 @@ void main()
         float sunThrough = exp(-sunDepth) * 0.7 + 0.3 / (1.0 + 0.35 * sunDepth + 0.065 * sunDepth * sunDepth);
 
         // Smoke: black, a touch brown: a sooty plume reflects a percent or two of what lights it, a grey haze a few; a billow's bulges a
-        // little more, so the sun picks them out. Lit only once: what it doesn't reflect it swallows.
-        vec3 smokeAlbedo = mix(vec3(0.045, 0.043, 0.04), vec3(0.012, 0.0105, 0.009), soot) * (1.0 + 0.8 * billow);
+        // little more, so the sun picks them out. Lit only once: what it doesn't reflect it swallows. A diesel worked hard and burning clean
+        // gives off a faint blue haze (its finest droplets scattering the blue of what lights them): the haze turned that, as blue as it is.
+        vec3 smokeAlbedo = mix(u.hazeColor.rgb, u.sootColor.rgb, soot) * (1.0 + 0.8 * billow);
+        smokeAlbedo = mix(smokeAlbedo, u.blueColor.rgb, blue);
         vec3 smokeLit = smokeAlbedo * (sunLight * sunThrough + skyLight * mix(1.0, 0.55, shape));
         // Powder snow: a cloud of ice that loses almost nothing, so light scatters on through it many times, as a cloud's does (the sky's
         // clouds' octaves: each further scattering reaching deeper, less forward): bright and soft deep in, glowing where the sun's

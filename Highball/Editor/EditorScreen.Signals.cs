@@ -81,7 +81,10 @@ public sealed partial class EditorScreen
         (SignalType.PositionLight, "Position light"), (SignalType.ColorPositionLight, "Color position"),
     ];
     private static readonly (SignalType Type, string Name)[] DwarfKinds =
-        [(SignalType.Dwarf, "1 head"), (SignalType.DwarfTwo, "2 heads"), (SignalType.DwarfThree, "3 lights")];
+    [
+        (SignalType.Dwarf, "1 head"), (SignalType.DwarfTwo, "2 heads"), (SignalType.DwarfThree, "3 lights"), (SignalType.DwarfTwoLunar, "2 heads + lunar"),
+        (SignalType.DwarfFour, "3 lights + lunar"),
+    ];
 
     /// Head type (and a colour light's lights, or a dwarf's kind) as rows of choices; the type chosen, if one is. (A dwarf's a signal's
     /// only head.)
@@ -121,11 +124,12 @@ public sealed partial class EditorScreen
 
         if (!TrackSignal.IsDwarf(type))
             return chosen;
+        // (Three on the first row, those with a lunar two on the second.)
         for (var k = 0; k < DwarfKinds.Length; k++)
         {
-            if (k > 0)
+            if (k is > 0 and not 3)
                 ImGui.SameLine();
-            if (Segment($"{DwarfKinds[k].Name}##{id}dwarf", type == DwarfKinds[k].Type, third, Accent) && type != DwarfKinds[k].Type)
+            if (Segment($"{DwarfKinds[k].Name}##{id}dwarf", type == DwarfKinds[k].Type, k < 3 ? third : half, Accent) && type != DwarfKinds[k].Type)
                 chosen = DwarfKinds[k].Type;
         }
 

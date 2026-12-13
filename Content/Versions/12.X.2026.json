@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.6.600",
+        "build": "v3.7.618",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -661,6 +661,32 @@
                     "Track: controlled yard track type, detected, signalled and on the board as any track; industry track kept off the board",
                     "Textures: KTX2 loading and the ZstdSharp package removed",
                     "Isolated tests: turnouts laid level, controlled yard interlocking scenes; ES44AH in place of the AC4400CW in vehicle checks"
+                ]
+            },
+            {
+                "build": "v3.7.618",
+                "patch": "618",
+                "date": "2026-12-13",
+                "author": "Wizxrd",
+                "changes": [
+                    "Tunnels: set by hand or found where the track runs deep under a hill or OpenStreetMap tags it in a tunnel; on a hill the grade's kept to a tunnel rather than built up onto a bridge",
+                    "Box tunnels (cut and cover, after the I-15 box at Cajon): concrete box, headwall and flared wing walls, one or more tracks through it",
+                    "Tunnels: the mouth kept open in the ground, the camera flies through, and the ground over and round a portal drawn at full detail out to 900 m so the mouth stays open from afar",
+                    "Box tunnels: the ground meets the wing walls flush, at track level in front and at their tops behind, eased past their ends; held as the walls hold it round the portal so hand edits aren't cut off at a crease; kept up behind walls that stand past their segment's end; kept just under the headwall's top so it doesn't flicker",
+                    "Bridges & Tunnels tool: a bridge's ends and piers dragged, set as a girder bridge or a Warren through truss, piers added and taken away, or let go back to being found",
+                    "Truss and girder rust darker, less orange",
+                    "Roads over a tunnel graded as over any ground (no crossing put down over a tunnel's track, nor the road dragged down into it), graded again when the tunnel under them changes",
+                    "Roads graded only once their ground and that of the crossings near them is in; one saved far off its own ends graded again once",
+                    "One-way highway: 1 to 8 lanes, its direction reversible, painted and crowned one way",
+                    "Ground under the track: a hill's grade solved to tunnel through it",
+                    "PTC map: tracks beside ours each in its lane as the dispatch board has them, kept where they were; turnout legs and crossovers, diamonds, signals over their tracks, the aspect change point labelled clear; the trail behind the train kept",
+                    "Dispatch board: a control point's circuits joined whole; tracks off a switch in the order they leave it",
+                    "Dwarf signals with a lunar (three lights and a lunar, two searchlights with a lunar below), shown only where their routes need Restricting",
+                    "Interlocking: stop at the second signal, the next at track speed through it",
+                    "Exhaust: worked hard, a tall shimmer column over the stack and a faint blue haze; Developer menu Exhaust tuning window",
+                    "Buildings: matte materials (shingles, brick) without sheen",
+                    "Tile downloads keep whether a railway's in a tunnel",
+                    "Isolated tests: bridges and tunnels, truss bridges, one-way roads, lunar dwarfs, PTC cab and map, the tunnels on the route"
                 ]
             }
         ]

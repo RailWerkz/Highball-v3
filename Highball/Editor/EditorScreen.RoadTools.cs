@@ -97,9 +97,9 @@ public sealed partial class EditorScreen
             Section("Selected");
             ImGui.TextColored(TextDim.Float4, $"{road.Section.Name} · {Units.Length(road.Part.Length)}");
             var (type, surface) = RoadLook(road.Type, road.Surface, width, "edit");
-            // (A new preset brings its own centre line; a divided road's carriageways have none.)
+            // (A new preset brings its own centre line; a divided road's carriageways and a one-way road have none.)
             var centre = type != road.Type ? RoadSection.Of(type).Centre : road.Centre;
-            if (!RoadSection.Of(type).Divided)
+            if (!RoadSection.Of(type).Divided && !RoadSection.Of(type).OneWay)
             {
                 string? name = RoadSection.CentreNames[(int)centre];
                 ModelList("Centre line", "##roadcentreedit", RoadSection.CentreNames, ref name, width);
@@ -118,13 +118,66 @@ public sealed partial class EditorScreen
                     paved = _drivewayWidth;
             }
 
-            if ((type, surface, centre, paved) != road.Look)
+            // (A one-way road's lanes, 1 to RoadSection.MostLanes, and its way: a new preset brings its own lanes and runs along the piece.)
+            var (lanes, against) = type != road.Type ? (0, false) : (road.Lanes, road.Against);
+            if (RoadSection.Of(type).OneWay)
+            {
+                Section("Lanes");
+                var each = new float2((width - S(16f) - ImGui.GetStyle().ItemSpacing.X * (RoadSection.MostLanes - 1)) / RoadSection.MostLanes, 0f);
+                var now = RoadSection.Of(type, paved, lanes).LanesEach;
+                for (var n = 1; n <= RoadSection.MostLanes; n++)
+                {
+                    if (n > 1)
+                        ImGui.SameLine();
+                    if (Segment($"{n}##roadlanes", now == n, each, Accent) && now != n)
+                        lanes = n;
+                }
+
+                if (ImGui.Button("Reverse direction##road", new float2(width - S(16f), 0f)))
+                    against = !against;
+            }
+
+            if ((type, surface, centre, paved, lanes, against) != road.Look)
             {
                 BeginChange();
-                _world.Roads.SetLook(road, type, surface, centre, paved);
+                _world.Roads.SetLook(road, type, surface, centre, paved, lanes, against);
                 EndChange();
             }
+
+            // (Carried over what it crosses on a bridge, or not.)
+            if (_world.Terrain is { } terrain)
+            {
+                var bridge = _world.RoadBridges.RoadBridgeOver(road);
+                if (ImGui.Button(bridge is null ? "Make bridge##road" : "Remove bridge##road", new float2(width - S(16f), 0f)))
+                    SetRoadBridge(terrain.Source, road, bridge);
+            }
         }
+    }
+
+    /// A road bridge made on a piece of road (over the track it crosses, or all of it), or one taken away; its road graded up to it or
+    /// back down, all one change to undo.
+    private void SetRoadBridge(TerrainSource source, RoadSegment road, RouteObject? bridge)
+    {
+        BeginChange();
+        HashSet<RoadSegment> graded;
+        if (bridge is null)
+        {
+            var (from, to, height) = _world.RoadBridges.RoadBridgeOn(road);
+            var placed = _world.Track.PlaceObject(new RouteObject
+            {
+                Kind = ObjectKind.Bridge, Model = RoadBridges.RoadBridgeModel, X = from.X, Y = height, Z = from.Z, EndX = to.X, EndZ = to.Z,
+            });
+            graded = _world.RoadBridges.RoadOf(placed);
+        }
+        else
+        {
+            graded = _world.RoadBridges.RoadOf(bridge);
+            _world.Track.DeleteObject(bridge);
+        }
+
+        _world.Roads.Regrade(graded, source.LoadedGroundAtRoute(), _world.CrossingHeightAt(source), _world.RoadBridges.RoadLeast());
+        EndChange();
+        _world.TrackbedDue(graded.Select(s => s.Tile).Distinct());
     }
 
     /// A road's preset (a list of them, by name) and surface, chosen; what's chosen now.
@@ -468,7 +521,8 @@ public sealed partial class EditorScreen
     private const double CrossingTogether = 30.0, PassesUnder = 3.0;
 
     /// The crossings of track along a road being laid put down, as part of the change being made: where its parts cross track (but under a
-    /// crossing already there, or where the track's more than PassesUnder over the ground: the road goes under it), those within
+    /// crossing already there, where the track's more than PassesUnder over the ground: the road goes under it, or where the track's in a
+    /// tunnel: the road goes over it), those within
     /// CrossingTogether of each other one crossing at their middle, its road running the road's way
     /// there, as short past the tracks as a crossing goes. The road's parts as they're laid round them: up to each crossing's road's near
     /// end, and on from its far end (none shorter than a metre), each with whether it starts where the road does and ends where it does;
@@ -506,7 +560,8 @@ public sealed partial class EditorScreen
         bool Overhead((double X, double Z) p) =>
             segments.MinBy(s => s.Part.DistanceTo(p)) is { } track && source.GroundAtRoute() is var groundAt &&
             _world.Track.ProfileOf(track).HeightAt(track.Part.NearestShare(p)) - groundAt(p.X, p.Z) > PassesUnder;
-        var crossed = TrackCrossings(u => At(u * total), total, segments).Select(u => u * total).Where(s => !Covered(At(s)) && !Overhead(At(s))).Order().ToList();
+        var crossed = TrackCrossings(u => At(u * total), total, segments).Select(u => u * total)
+            .Where(s => !Covered(At(s)) && !Overhead(At(s)) && !_world.Track.InTunnel(At(s))).Order().ToList();
         if (crossed.Count == 0)
             return [(parts, true, true)];
 

@@ -130,6 +130,9 @@ public sealed partial class GameScreen
                 _soundsWindow.Shown = sounds;
             if (ImGui.MenuItem("Lamp tuning", "", ref lamps))
                 _lamps.Shown = lamps;
+            var exhaust = _exhaustWindow.Shown;
+            if (ImGui.MenuItem("Exhaust tuning", "", ref exhaust))
+                _exhaustWindow.Shown = exhaust;
             ImGui.EndMenu();
         }
 

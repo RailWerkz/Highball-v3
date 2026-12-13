@@ -5,11 +5,12 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The Track tool's Edit page, for bridges (TrackNetwork.BridgesOf, Groups): a ring at the middle of each bridge's abutments (its ends)
+/// The Bridges & Tunnels tool's Bridges page (TrackNetwork.BridgesOf, Groups): a ring at the middle of each bridge's abutments (its ends)
 /// and of each pier, on its deck. A press on one picks it and drags it along the track: an end forward or back (no nearer the other than
-/// BridgeShortest), a pier between its neighbours; let go, the bridge is set so by hand (a Bridge object for each of its tracks, its ends
-/// and piers), as one change to undo. Picked, the Track window's Bridge section adds a pier (in the middle of its longest span), takes
-/// the picked one away, or lets the bridge go back to being found and its piers set evenly (Delete does the last two).
+/// BridgeShortest), a pier between its neighbours; let go, the bridge is set so by hand (a Bridge object for each of its tracks, its ends,
+/// piers and what it's built as), as one change to undo. Picked, the window's Bridge section sets what it's built as (a girder bridge or
+/// a truss), adds a pier (in the middle of its longest span), takes the picked one away, or lets the bridge go back to being found and its
+/// piers set evenly (Delete does the last two).
 public sealed partial class EditorScreen
 {
     /// A part of a bridge: its first end, its far end, or a pier (by number).
@@ -146,8 +147,9 @@ public sealed partial class EditorScreen
 
     /// A bridge set by hand, as one change to undo: for each of its tracks, its ends where the bridge's are (across from them on its own
     /// run) and its piers (null: still set evenly), in a Bridge object (that track's, if it has one, changed).
-    private void SetBridge(BridgeGroup group, double from, double to, double[]? piers)
+    private void SetBridge(BridgeGroup group, double from, double to, double[]? piers, BridgeType? type = null)
     {
+        var built = type ?? group.Type;
         BeginChange();
         foreach (var (member, offset) in group.Members.Zip(group.Offsets))
         {
@@ -161,7 +163,7 @@ public sealed partial class EditorScreen
             }
 
             var (a, b) = (EndOf(from), EndOf(to));
-            var set = new RouteObject { Kind = ObjectKind.Bridge, Model = "bridge", X = a.X, Y = a.Y, Z = a.Z, EndX = b.X, EndZ = b.Z, Piers = piers };
+            var set = new RouteObject { Kind = ObjectKind.Bridge, Model = "bridge", X = a.X, Y = a.Y, Z = a.Z, EndX = b.X, EndZ = b.Z, Piers = piers, Type = built };
             if (_world.Track.BridgeObjectOf(member) is { } was)
                 _world.Track.Replace(was, set with { Id = was.Id, Tile = Tiles.Under((set.X, set.Z)) });
             else
@@ -202,13 +204,24 @@ public sealed partial class EditorScreen
         _bridgePicked = null;
     }
 
-    /// The Track window's Bridge section, with a bridge's part picked: add a pier, take the picked one away, or let it be found again.
+    /// The Bridges page's Bridge section, with a bridge's part picked: what it's built as, its tracks and spans; add a pier, take the
+    /// picked one away, or let it be found again.
     private void BridgeSection(TerrainSource source, float width)
     {
         if (_bridgePicked is not { } held || Picked(BridgesInView(source)) is not { } group)
             return;
         Section("Bridge");
         var half = new float2((width - S(8f)) * 0.5f, 0f);
+        foreach (var (type, name) in (ReadOnlySpan<(BridgeType, string)>)[(BridgeType.Girder, "Girder"), (BridgeType.ThroughTruss, "Truss")])
+        {
+            if (type != BridgeType.Girder)
+                ImGui.SameLine();
+            if (Segment($"{name}##bridgetype", group.Type == type, half, Accent) && group.Type != type)
+                SetBridge(group, group.From, group.To, group.Along.Piers, type);
+        }
+
+        var spans = group.Piers.Length + 1;
+        ImGui.TextWrapped($"{Distance(group.To - group.From)} · {(group.Members.Count == 1 ? "1 track" : $"{group.Members.Count} tracks")} · {spans} {(spans == 1 ? "span" : "spans")}");
         if (Segment("Add pier##bridge", false, half, Accent))
             AddPier(group);
         ImGui.SameLine();

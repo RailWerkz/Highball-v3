@@ -48,7 +48,7 @@ public sealed partial class RouteWorld
     /// A segment as a piece of track: its shape and its grade, and the stretches of it bridges carry.
     private Trackbed.Piece PieceOf(TrackSegment segment) =>
         new(segment.Part, Track.ProfileOf(segment), Bridged: Terrain is { } terrain ? Track.BridgedOf(segment, terrain.Source.LoadedGroundAtRoute()) : null,
-            Cant: TrackCant.Along(segment));
+            Cant: TrackCant.Along(segment), Tunnels: Track.TunnelsOf(segment));
 
     /// The bridges near a tile: those of the runs of the segments in it and the tiles round it, each once (BridgeMeshes builds those of
     /// them filed in it).
@@ -86,7 +86,91 @@ public sealed partial class RouteWorld
         TrackbedDue(Track.TakeBridgesChanged());
         if (Editing)
             Track.SaveGaps();
+        OpenMouths(source);
     }
+
+    /// What the tunnels' mouths were last worked out from (OpenMouths).
+    private (int, int, int, int, int) _mouthsOf = (-1, -1, -1, -1, -1);
+
+    /// The tunnels' mouths round the route held given to the terrain (TerrainSource.SetMouths: its coarser patches keep them open), once
+    /// anything they're worked out from has changed: the track, its grades, its objects, the tunnels found, the tiles held.
+    private void OpenMouths(TerrainSource source)
+    {
+        var now = (Track.Version, Track.GradeVersion, Track.ObjectsVersion, Track.TunnelsVersion, source.TilesHeld.Count);
+        if (now == _mouthsOf)
+            return;
+        _mouthsOf = now;
+        var tunnels = new Dictionary<int, TrackTunnel>();
+        foreach (var local in source.TilesHeld.Keys)
+        {
+            var tile = source.Route(local);
+            if (Track.TileSegments.ContainsKey(tile))
+                foreach (var tunnel in Track.TunnelsNear(tile))
+                    tunnels.TryAdd(tunnel.Object.Id, tunnel);
+        }
+
+        var mouths = new List<TerrainSource.Mouth>();
+        var insides = new List<TerrainSource.Inside>();
+        var walls = new List<TerrainSource.Wall>();
+        foreach (var tunnel in tunnels.Values)
+        {
+            var steps = Math.Max(1, (int)Math.Ceiling((tunnel.Along.To - tunnel.Along.From) / InsideStep));
+            var points = new (double X, double Z)[steps + 1];
+            var levels = new float[steps + 1];
+            for (var k = 0; k <= steps; k++)
+            {
+                var (at, way, height) = tunnel.Along.Point(Track, tunnel.Along.From + (tunnel.Along.To - tunnel.Along.From) * k / steps);
+                var left = JunctionGeometry.LeftOf(way);
+                points[k] = source.FromRoute((at.X + left.X * tunnel.Middle, at.Z + left.Z * tunnel.Middle));
+                levels[k] = (float)height;
+            }
+
+            insides.Add(new TerrainSource.Inside(points, levels, tunnel.BoreHalf, tunnel.Crown));
+            foreach (var (s, outward) in (ReadOnlySpan<(double, double)>)[(tunnel.Along.From, -1.0), (tunnel.Along.To, 1.0)])
+            {
+                var (at, way, height) = tunnel.Along.Point(Track, s);
+                var left = JunctionGeometry.LeftOf(way);
+                var (x, z) = source.FromRoute((at.X + left.X * tunnel.Middle, at.Z + left.Z * tunnel.Middle));
+                mouths.Add(new TerrainSource.Mouth(x, z, way.X * outward, way.Z * outward, tunnel.BoreHalf, (float)height));
+                if (tunnel.Box)
+                    foreach (var side in (ReadOnlySpan<double>)[-1.0, 1.0])
+                        walls.Add(WallOf(Track, tunnel, s, outward, side, source.FromRoute));
+            }
+        }
+
+        source.SetMouths([.. mouths]);
+        source.SetInsides([.. insides]);
+        source.SetWalls([.. walls]);
+    }
+
+    /// A box tunnel's wing wall out from a portal (at s along it, outward the way out of it) on a side of it (1, its left), given to the
+    /// terrain: as BridgeMeshes lays it, a point every metre out to its end, past the track's end straight on.
+    public static TerrainSource.Wall WallOf(TrackNetwork track, TrackTunnel tunnel, double s, double outward, double side,
+        Func<(double X, double Z), (double X, double Z)> toSamples)
+    {
+        var along = tunnel.Along;
+        var length = along.Run.Max(r => Math.Max(r.S0, r.S1));
+        var reach = Trackbed.WingAlong * tunnel.Head;
+        var steps = Math.Max(1, (int)Math.Ceiling(reach));
+        var (points, across, outs, tops) = (new (double X, double Z)[steps + 1], new (double X, double Z)[steps + 1], new float[steps + 1], new float[steps + 1]);
+        for (var k = 0; k <= steps; k++)
+        {
+            var past = reach * k / steps;
+            var station = s + outward * past;
+            var (at, way, height) = along.Point(track, Math.Clamp(station, 0.0, length));
+            var left = JunctionGeometry.LeftOf(way);
+            var beyond = station < 0.0 ? station : station > length ? station - length : 0.0;
+            points[k] = toSamples((at.X + left.X * tunnel.Middle + way.X * beyond, at.Z + left.Z * tunnel.Middle + way.Z * beyond));
+            across[k] = (left.X * side, left.Z * side);
+            var wing = Trackbed.WingAt(past, tunnel.BoreHalf, tunnel.Head)!.Value;
+            (outs[k], tops[k]) = ((float)wing.Out, (float)(height + wing.Top));
+        }
+
+        return new TerrainSource.Wall(points, across, outs, tops);
+    }
+
+    /// How far apart along a tunnel the points of its inside given to the terrain are (metres).
+    private const double InsideStep = 4.0;
 
     /// What the turnouts and diamonds over a segment lay in place of its own track, gathered from each before its piece is made
     /// (Trackbed.Piece: its stretches clipped, its ballast let down, the straights and levels it keeps to), over its own piece.
@@ -586,7 +670,7 @@ public sealed partial class RouteWorld
         // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it.)
         using (MainSteps.Bridges.Begin())
             foreach (var tile in _meshDue)
-                renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute());
+                renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute(), RoadBridges.RoadDecksIn(tile));
         using var copying = MainSteps.TrackMeshesGettingReady.Begin();
         var batch = _meshDue.Select(tile => (Tile: tile,
             Pieces: segments.TryGetValue(tile, out var set) ? set.Select(s => (s.Id, Piece: gathered.Pieces.TryGetValue(s.Id, out var p) ? p : PieceOf(s))).ToList() : [])).ToList();

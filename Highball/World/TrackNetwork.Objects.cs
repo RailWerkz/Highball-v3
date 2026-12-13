@@ -4,7 +4,13 @@ using System.Xml.Linq;
 
 namespace Highball.World;
 
-public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, Bridge }
+public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, Bridge, Tunnel }
+
+/// What a bridge is built as: a concrete deck on steel girders, or a Warren through truss with verticals (BridgeMeshes).
+public enum BridgeType { Girder, ThroughTruss }
+
+/// What a tunnel's built as: bored through a hill (a horseshoe), or a box laid in a cut and covered (cut and cover).
+public enum TunnelType { Bored, Box }
 
 /// A thing placed on the route that isn't track: a light, a structure, a pole. Where it stands (the route's metres, x east, z south;
 /// y the ground's height there), the way it faces (degrees clockwise from north), and its model (at its true size). A light or a pole
@@ -15,7 +21,8 @@ public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, B
 /// facing the way its road runs: its road Width wide, running on Approach past the tracks each side (or, an Island, only its surface
 /// over the tracks), its panels' Surface, what warns of it (its masts' parts, a Cantilever over its road and its parts), and its masts
 /// on the left of each way in (Swap) rather than the right. A road sign (Sign) stands where it was put, facing the way it's set. A track
-/// bridge's ends as set by hand (Bridge): one at X, Z, the other at End, both on the track it carries (TrackNetwork.BridgesOf).
+/// bridge's ends as set by hand (Bridge): one at X, Z, the other at End, both on the track it carries (TrackNetwork.BridgesOf), and what
+/// it's built as. A tunnel (Tunnel): its portals, one at X, Z, the other at End, both on the track through it (TrackNetwork.TunnelsOf).
 public sealed record RouteObject
 {
     public int Id { get; init; }
@@ -44,6 +51,12 @@ public sealed record RouteObject
     public double EndX { get; init; }
     public double EndZ { get; init; }
     public double[]? Piers { get; init; }
+
+    /// What a track bridge is built as.
+    public BridgeType Type { get; init; }
+
+    /// A tunnel's: what it's built as.
+    public TunnelType Bore { get; init; }
 
     /// A grade crossing's road: its preset (RoadSection: how wide it is, its lanes and paint), how far it runs on past the tracks each
     /// side (metres), whether it's only its surface over the tracks (an island: no road on either side), what its road's made of
@@ -118,7 +131,7 @@ public sealed partial class TrackNetwork
     public int ObjectsVersion { get; private set; }
 
     /// Whether an object shapes the ground or lies on the track: a grade crossing's road, a bridge's deck.
-    public static bool ShapesGround(RouteObject routeObject) => routeObject.Kind is ObjectKind.Crossing or ObjectKind.Bridge;
+    public static bool ShapesGround(RouteObject routeObject) => routeObject.Kind is ObjectKind.Crossing or ObjectKind.Bridge or ObjectKind.Tunnel;
 
     private void ObjectChanged(RouteObject routeObject)
     {
@@ -352,6 +365,8 @@ public sealed partial class TrackNetwork
                 EndX = end?[0] ?? 0.0,
                 EndZ = end is null ? 0.0 : -end[1],
                 Piers = (string?)e.Attribute("Piers") is { } piers ? [.. piers.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))] : null,
+                Type = Enum.TryParse<BridgeType>((string?)e.Attribute("Type"), out var type) ? type : BridgeType.Girder,
+                Bore = Enum.TryParse<TunnelType>((string?)e.Attribute("Bore"), out var bore) ? bore : TunnelType.Bored,
                 Approach = (double?)e.Attribute("Approach") ?? 0.0,
                 Island = (bool?)e.Attribute("Island") ?? false,
                 RoadSurface = (string?)e.Attribute("Road") ?? "",
@@ -398,11 +413,22 @@ public sealed partial class TrackNetwork
         return (mast, cantilever);
     }
 
-    /// A tile's objects file written again with the objects filed in it, in the background (not where it has none and never had).
+    /// A tile's objects files written again with the objects filed in it, in the background: its bridges in its Bridges file, its tunnels
+    /// in its Tunnels file, the rest in its Objects file (each not where it has none and never had). A bridge read from an Objects file
+    /// (saved before bridges had their own) goes to the Bridges file then.
     private void SaveObjects(Tile tile)
     {
-        var objects = _tileObjects.TryGetValue(tile, out var inTile) ? inTile.Values.OrderBy(o => o.Id).ToList() : [];
-        if (_unreadable.Contains(tile) || (objects.Count == 0 && !_objectFiles.ContainsKey(tile)))
+        if (_unreadable.Contains(tile))
+            return;
+        var all = _tileObjects.TryGetValue(tile, out var inTile) ? inTile.Values.OrderBy(o => o.Id).ToList() : [];
+        SaveObjects(tile, [.. all.Where(o => o.Kind is not (ObjectKind.Bridge or ObjectKind.Tunnel))], "Objects", ObjectFolderName, _objectFiles);
+        SaveObjects(tile, [.. all.Where(o => o.Kind == ObjectKind.Bridge)], "Bridges", BridgeFolderName, _bridgeFiles);
+        SaveObjects(tile, [.. all.Where(o => o.Kind == ObjectKind.Tunnel)], "Tunnels", TunnelFolderName, _tunnelFiles);
+    }
+
+    private void SaveObjects(Tile tile, List<RouteObject> objects, string root, string folder, Dictionary<Tile, string> files)
+    {
+        if (objects.Count == 0 && !files.ContainsKey(tile))
             return;
         var c = CultureInfo.InvariantCulture;
         // (Its text made as it's written, in the background: the objects are records, never changed in place.)
@@ -411,7 +437,7 @@ public sealed partial class TrackNetwork
         {
             var text = new StringBuilder();
             text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n");
-            text.Append(c, $"<Objects Region=\"{System.Security.SecurityElement.Escape(region)}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
+            text.Append(c, $"<{root} Region=\"{System.Security.SecurityElement.Escape(region)}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
             foreach (var o in objects)
             {
                 text.Append(c, $"  <Object Id=\"{o.Id}\" Kind=\"{o.Kind}\" Model=\"{System.Security.SecurityElement.Escape(o.Model)}\" Position=\"{o.X:0.000} {o.Y:0.000} {-o.Z:0.000}\"");
@@ -426,12 +452,17 @@ public sealed partial class TrackNetwork
                     text.Append(c, $" Wires=\"{string.Join(' ', o.Wires)}\"");
                 if (o.Text.Length > 0)
                     text.Append($" Text=\"{System.Security.SecurityElement.Escape(o.Text).Replace("\n", "&#xA;")}\"");
+                if (o.Kind is ObjectKind.Bridge or ObjectKind.Tunnel)
+                    text.Append(c, $" End=\"{o.EndX:0.000} {-o.EndZ:0.000}\"");
                 if (o.Kind == ObjectKind.Bridge)
                 {
-                    text.Append(c, $" End=\"{o.EndX:0.000} {-o.EndZ:0.000}\"");
                     if (o.Piers is { } piers)
                         text.Append(c, $" Piers=\"{string.Join(' ', piers.Select(p => p.ToString("0.0000", c)))}\"");
+                    if (o.Type != BridgeType.Girder)
+                        text.Append($" Type=\"{o.Type}\"");
                 }
+                if (o.Kind == ObjectKind.Tunnel && o.Bore != TunnelType.Bored)
+                    text.Append($" Bore=\"{o.Bore}\"");
                 if (o.Kind == ObjectKind.Crossing)
                 {
                     text.Append(c, $" Approach=\"{o.Approach:0.00}\"");
@@ -458,12 +489,12 @@ public sealed partial class TrackNetwork
                 text.Append(" />\r\n");
             }
 
-            text.Append("</Objects>\r\n");
+            text.Append($"</{root}>\r\n");
             return text.ToString();
         }
 
-        var file = FileOf(tile, ObjectFolderName);
-        _objectFiles[tile] = file;
+        var file = FileOf(tile, folder);
+        files[tile] = file;
         _loadedTiles.Add(tile);
         _writing.AddOrUpdate(tile, 1, (_, n) => n + 1);
         Write(file, Text, tile);

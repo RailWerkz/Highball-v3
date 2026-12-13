@@ -10,6 +10,8 @@
 // (alpha under a half) left out, lit as the world is (the sun, shadowed, the sky and the lamps), both sides of a face alike, in the
 // haze. A lit lens (vMaterial.x 1) glows in its own colour, day and night; so does a flasher's lens (vMaterial.y its lamp: 1 or 2)
 // while its lamp's lit (texOrigin.w: a mask of the lamps lit, pushed for a crossing's lenses as its flashers flash: CrossingMeshes).
+// A part whose material gives its own roughness (vMaterial.y below zero: the roughness, negated; a building's) is that rough, its
+// highlights fading out as it goes from 0.6 to fully rough (tar shingles, brick: no sheen at all); any other is 0.6 rough.
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
@@ -59,11 +61,12 @@ void main()
     Surface s;
     s.albedo = texel.rgb;
     s.metallic = 0.0;
-    s.roughness = 0.6;
+    bool own = vMaterial.y < 0.0;
+    s.roughness = own ? -vMaterial.y : 0.6;
     s.normal = n;
     s.view = -view;
     s.occlusion = screenOcclusion(vRelative);
-    s.specular = 0.6;
+    s.specular = own ? 0.6 * clamp((1.0 - s.roughness) / 0.4, 0.0, 1.0) : 0.6;
 
     weatherSurface(s, vRelative, vRelative + pc.camera.xyz, ModelKind, s.normal);
 

@@ -35,7 +35,7 @@ public sealed partial class EditorScreen
     {
         // (The roads it laid or moved graded, with those round them, as part of it.)
         if (_world.Terrain is { } terrain && _world.Roads.Touched() is { Count: > 0 } touched)
-            _world.Roads.Regrade(touched, terrain.Source.LoadedGroundAtRoute(), _world.CrossingHeightAt(terrain.Source));
+            _world.Roads.Regrade(touched, terrain.Source.LoadedGroundAtRoute(), _world.CrossingHeightAt(terrain.Source), _world.RoadBridges.RoadLeast());
         var (track, roads) = (_world.Track.End(), _world.Roads.End());
         if (track is null && roads is null)
             return;

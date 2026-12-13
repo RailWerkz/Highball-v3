@@ -35,9 +35,10 @@ public readonly record struct SnowChunk(double X, double Y, double Z, float Radi
 
 /// One piece of a plume as it's marched (Smoke): a capsule from one puff to the next (the route's metres), its radius at each end; how
 /// thick its smoke is at its heart (per metre), how sooty (0 a grey haze, 1 black; below nought thrown snow, -1 white), how old (seconds), how round (0 frayed into wisps,
-/// 1 the billows of turbo lag), and how hot the air in it still is (0 to 1: how far it bends the light through it).
+/// 1 the billows of turbo lag), how hot the air in it still is (0 to 1: how far it bends the light through it), and how much of its haze
+/// is the faint blue of a diesel's clean exhaust worked hard (0 to 1).
 public readonly record struct SmokeSegment(double AX, double AY, double AZ, float RadiusA, double BX, double BY, double BZ, float RadiusB,
-    float Density, float Soot, float Age, float Billow, float Heat);
+    float Density, float Soot, float Age, float Billow, float Heat, float Blue = 0f);
 
 /// The exhaust from every locomotive's stack: a stream of puffs, each carrying its share of the smoke and of the stack's heat, rising,
 /// spreading and drifting, joined into capsules for marching (Smoke). A diesel smokes black when there's more fuel going in than air to
@@ -45,7 +46,9 @@ public readonly record struct SmokeSegment(double AX, double AY, double AZ, floa
 ///  - opening the throttle, the fuel's there at once but the turbo takes seconds to spool up and bring the air, and till it does it
 ///    pours black, round billows (the GE's turbo lag), the further and faster it's opened from low revs the more;
 ///  - loaded hard at a crawl, before the boost's built, it smokes a lighter grey-black;
-///  - running steady, even in notch 8, there's only a thin haze, and the shimmer of hot air over the stack, more as it's revved.
+///  - running steady there's only a thin haze, and the shimmer of hot air over the stack, more as it's revved; worked hard (notch 8
+///    under load) it blasts its hot gas out of the stack fast, a tall column of shimmer climbing high over it, and its haze turns a faint
+///    blue.
 /// The air round each engine isn't still: gusts that wander, different for each, so no two plumes or moments are quite alike.
 public sealed class Exhaust
 {
@@ -58,16 +61,13 @@ public sealed class Exhaust
     /// Faster than this between frames (metres a second), a stack's jumped, not moved.
     private const float MostSpeed = 80f;
 
-    /// How long a puff's heat takes to fade (seconds, to about a third) in still air, and how fast the air past a stack has to go (metres
-    /// a second) to mix it away twice as fast; and how fast to halve how long its smoke lasts. Under way the air tears the exhaust apart
-    /// and mixes it in, so its heat and smoke don't trail far behind.
-    private const float HeatFade = 0.9f, HeatMixing = 5f, SmokeMixing = 18f;
 
     private struct Puff
     {
         public double X, Y, Z;
         public float3 Velocity, Drift;
-        public float Radius0, Growth, Density0, Heat0, HeatLife, Soot, Age, Life, Lift, Billow;
+        public float Radius0, Growth, Density0, Heat0, HeatLife, Soot, Age, Life, Lift, Billow, Blue;
+        public float RiseFade, Drag; // an engine's exhaust: how long its rise lasts (seconds) and how hard the air slows it (ExhaustTuning); others, 0
         public float Loose;     // how much less the air holds it back than smoke (0 to 1: a plow's powder, thrown hard, carries)
         public bool Dust;       // powder kicked up round a vehicle's underside (counted apart: MostDustPuffs)
         public double Ceiling;  // the most a plow's powder cloud rises to (its top, the route's metres): none, 0
@@ -212,6 +212,7 @@ public sealed class Exhaust
         var gust = new float3(MathF.Sin(t * 0.37f) * 0.9f + MathF.Sin(t * 1.31f + 1.7f) * 0.45f, MathF.Sin(t * 0.83f + 0.4f) * 0.25f,
             MathF.Cos(t * 0.29f + 2.1f) * 0.9f + MathF.Sin(t * 1.07f + 0.9f) * 0.45f);
 
+        var tune = ExhaustTuning.Current;
         // The heat: up over a few seconds as it's revved, down slowly.
         var heat = 0.5f + 0.5f * revs;
         e.Heat += (heat - e.Heat) * MathF.Min(1f, dt / (heat > e.Heat ? 3f : 25f));
@@ -219,26 +220,31 @@ public sealed class Exhaust
         // The fuel the governor's giving and the air the turbo's bringing for it: the boost comes up behind the fuel over a few seconds,
         // and falls away faster. While the fuel's ahead of the air it smokes. Loaded hard at a crawl the boost never builds and it pours.
         var fuel = revs * (0.35f + 0.65f * load);
-        e.Boost += (fuel - e.Boost) * MathF.Min(1f, dt / (fuel > e.Boost ? 2.8f : 0.7f));
-        var rich = Math.Clamp((fuel - e.Boost) * 3.5f, 0f, 1f);
-        var lugging = load * load * Math.Clamp(1f - speed / 10f, 0f, 1f) * 0.8f;
+        e.Boost += (fuel - e.Boost) * MathF.Min(1f, dt / (fuel > e.Boost ? tune.TurboSpool : tune.TurboDrop));
+        var rich = Math.Clamp((fuel - e.Boost) * tune.Rich, 0f, 1f);
+        var lugging = load * load * Math.Clamp(1f - speed / 10f, 0f, 1f) * tune.Lugging;
         var black = MathF.Max(rich, lugging);
 
-        var clean = 0.04f + 0.1f * revs * load;
-        var plume = (clean + 16f * MathF.Pow(black, 1.1f)) / (1f + speed / 14f);
+        // (Worked hard (push: its revs and its load together, 1 in notch 8 pulling its hardest): its turbo's at full boost and its gas
+        // blasts out of the stack, fast and hot, and climbs: faster out, more rise, living longer, its heat lasting longer and its puffs
+        // spreading as a jet does; and its clean haze a faint blue, the more the harder it's worked, none while it's smoking.)
+        var push = revs * load;
+        var clean = tune.Haze + tune.HazeWorked * push;
+        var plume = (clean + tune.BlackThickness * MathF.Pow(black, 1.1f)) / (1f + speed / 14f);
         var soot = Math.Clamp(0.35f + 0.65f * black / MathF.Max(black + clean, 1e-3f), 0f, 1f);
-        var billow = 0.6f * rich;
-        var exit = 1.5f + 3f * revs + 4f * black;
-        var lift = 0.6f + 1.2f * black + 0.8f * e.Heat;
-        var life = (1.8f + 2.8f * black) / (1f + speed / SmokeMixing);
-        var heatLife = HeatFade / (1f + speed / HeatMixing);
-        var growth = 0.6f + 0.9f * black + 0.03f * speed + 0.4f * billow;
+        var billow = tune.Billow * rich;
+        var blue = Math.Clamp(tune.Blue * push * push * (1f - black), 0f, 1f);
+        var exit = tune.Exit + tune.ExitRevs * revs + tune.ExitBlack * black + tune.ExitWorked * push;
+        var lift = tune.Lift + tune.LiftBlack * black + tune.LiftHeat * e.Heat + tune.LiftWorked * push;
+        var life = (tune.Life + tune.LifeBlack * black + tune.LifeWorked * push) / (1f + speed / MathF.Max(tune.SmokeMixing, 0.1f));
+        var heatLife = tune.HeatLife * (1f + tune.HeatWorked * push) / (1f + speed / MathF.Max(tune.HeatMixing, 0.1f));
+        var growth = tune.Growth + tune.GrowthBlack * black + 0.03f * speed + 0.4f * billow + tune.GrowthWorked * push;
 
         // Enough of them that each is well inside the one before as it leaves: the faster it goes (out of the stack, or past in the
         // air under way), the more.
-        var rate = Math.Clamp(MathF.Max(exit, speed) * 2f, 8f, 25f);
+        var rate = Math.Clamp(MathF.Max(exit, speed) * 2f, 8f, MathF.Max(tune.MostPuffs, 8f));
         var half = Opening * 0.5f;
-        var r0 = MathF.Max(0.28f, 0.45f * MathF.Max(half.X, half.Y)) * (1f + 0.8f * billow + 0.4f * black);
+        var r0 = MathF.Max(0.28f, tune.Size * MathF.Max(half.X, half.Y)) * (1f + 0.8f * billow + 0.4f * black);
         var up = new float3(0f, 1f, 0f);
         e.Owed += rate * dt;
         while (e.Owed >= 1f)
@@ -258,13 +264,16 @@ public sealed class Exhaust
                 Radius0 = r0 * (0.8f + 0.4f * (float)_random.NextDouble()),
                 Growth = growth * (0.8f + 0.4f * (float)_random.NextDouble()),
                 Density0 = plume * (0.7f + 0.6f * (float)_random.NextDouble()),
-                Heat0 = e.Heat,
+                Heat0 = e.Heat * tune.Shimmer,
                 HeatLife = heatLife,
                 Soot = soot,
                 Age = lag,
                 Life = life * (0.75f + 0.5f * (float)_random.NextDouble()),
                 Lift = lift,
                 Billow = billow,
+                Blue = blue,
+                RiseFade = MathF.Max(tune.RiseFade, 0.1f),
+                Drag = tune.Drag,
                 Chain = stack.Key,
             });
         }
@@ -651,13 +660,13 @@ public sealed class Exhaust
                 _sprayPuffs++;
 
             var radius = p.Radius0 + p.Growth * MathF.Pow(p.Age, 0.75f);
-            var still = p.Drift + new float3(0f, p.Lift * MathF.Exp(-p.Age / 3f) + 0.1f, 0f);
+            var still = p.Drift + new float3(0f, p.Lift * MathF.Exp(-p.Age / (p.RiseFade > 0f ? p.RiseFade : 3f)) + 0.1f, 0f);
             // (A plow's powder: the air round its vehicle's nose is pushed up and aside ahead of it, and carries the powder with it.)
             var bow = p.Bow != 0 && _bows.TryGetValue(p.Bow, out var plow) ? plow : (SnowSpray?)null;
             if (bow is { } b)
                 still += BowAir(p.X, p.Y, p.Z, b);
             var through = still - p.Velocity;
-            var drag = 1.8f / (1f + radius * 0.6f) * (1f + Length(through) / 5f) * (1f - p.Loose);
+            var drag = (p.RiseFade > 0f ? p.Drag : 1.8f) / (1f + radius * 0.6f) * (1f + Length(through) / 5f) * (1f - p.Loose);
             p.Velocity += through * MathF.Min(1f, drag * dt);
             if (p.Ceiling != 0.0)
             {
@@ -806,13 +815,13 @@ public sealed class Exhaust
                 if (dx * dx + dy * dy + dz * dz < reach * reach && (Shows(p) || Shows(q)))
                 {
                     _segments.Add(new SmokeSegment(q.X, q.Y, q.Z, q.Radius, p.X, p.Y, p.Z, p.Radius, 0.5f * (p.Density + q.Density), 0.5f * (p.Soot + q.Soot),
-                        0.5f * (p.Age + q.Age), 0.5f * (p.Billow + q.Billow), 0.5f * (p.Heat + q.Heat)));
+                        0.5f * (p.Age + q.Age), 0.5f * (p.Billow + q.Billow), 0.5f * (p.Heat + q.Heat), 0.5f * (p.Blue + q.Blue)));
                     joined = true;
                 }
             }
 
             if (!joined && Shows(p))
-                _segments.Add(new SmokeSegment(p.X, p.Y, p.Z, p.Radius, p.X, p.Y, p.Z, p.Radius, p.Density, p.Soot, p.Age, p.Billow, p.Heat));
+                _segments.Add(new SmokeSegment(p.X, p.Y, p.Z, p.Radius, p.X, p.Y, p.Z, p.Radius, p.Density, p.Soot, p.Age, p.Billow, p.Heat, p.Blue));
             _last[p.Chain] = i;
         }
     }

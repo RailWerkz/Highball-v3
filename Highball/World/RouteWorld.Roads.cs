@@ -360,11 +360,11 @@ public sealed partial class RouteWorld
                 if (Roads.TileSegments.TryGetValue(tile, out var pieces))
                     _looseRoads.UnionWith(pieces.Where(p => p.Heights.Length < 2));
             _looseRoads.RemoveWhere(p => p.Heights.Length >= 2 || !Roads.Segments.ContainsKey(p.Id));
-            var loose = _looseRoads.Where(p => GroundIn(source, p)).ToList();
+            var loose = _looseRoads.Where(p => ReadyToGrade(source, p)).ToList();
             if (loose.Count > 0)
             {
                 _looseRoads.ExceptWith(loose);
-                Roads.Regrade(loose, source.LoadedGroundAtRoute(), CrossingHeightAt(source));
+                Roads.Regrade(loose, source.LoadedGroundAtRoute(), CrossingHeightAt(source), RoadBridges.RoadLeast());
             }
         }
 
@@ -398,6 +398,10 @@ public sealed partial class RouteWorld
     }
 
     /// Whether the ground under a piece of road is in (at its ends and its middle).
+    /// Whether a piece of road can be graded now: its ground's in, and that of every crossing near it (a crossing laid before its ground
+    /// is has its road's ends at a guess, the tile's middling height, and a road graded to them would be held there).
+    private bool ReadyToGrade(TerrainSource source, RoadSegment segment) => GroundIn(source, segment) && !CrossingWaitingNear(source, segment.Tile);
+
     private static bool GroundIn(TerrainSource source, RoadSegment segment) =>
         new[] { 0.0, 0.5, 1.0 }.All(t => source.FromRoute(segment.Part.At(t)) is var (x, z) && source.HasGround(x, z));
 
@@ -456,7 +460,7 @@ public sealed partial class RouteWorld
                 Roads.EnsureLoaded(round);
                 if (!Roads.TileSegments.TryGetValue(round, out var segments))
                     continue;
-                roads.AddRange(segments.Select(s => RoadMeshes.BedOf(s, crossingEnd)));
+                roads.AddRange(segments.Select(s => RoadMeshes.BedOf(s, crossingEnd) with { Bridged = RoadBridges.RoadBridged(s) }));
                 junctions.UnionWith(segments.SelectMany(s => (RoadNode[])[s.From, s.To]).Where(n => n.Segments.Count >= 3));
                 ends.UnionWith(segments.SelectMany(s => (RoadNode[])[s.From, s.To]).Where(n => n.Segments.Count == 1));
                 if (Roads.TileAreas.TryGetValue(round, out var filed))

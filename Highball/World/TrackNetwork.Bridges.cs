@@ -2,10 +2,11 @@ namespace Highball.World;
 
 /// A bridge carrying the track over a gap: the run it's on (its segments in order, each where along the run its part starts and ends:
 /// S0 at its part's From, S1 at its To), how far along the run it starts and ends (metres), and its piers as set by hand (shares of the
-/// way from From to To; null where they're set evenly); whether it's set by hand; and what under its run its piers keep clear of (a road or
-/// a track: metres along the run).
+/// way from From to To; null where they're set evenly); whether it's set by hand; what under its run its piers keep clear of (a road or
+/// a track: metres along the run); what it's built as (set by hand; found, a girder bridge); and the way what it crosses runs (a road's
+/// or a track's, where it crosses one: a truss's ends are skewed to it; none, square).
 public sealed record TrackBridge(List<(TrackSegment Segment, double S0, double S1)> Run, double From, double To, double[]? Piers = null, bool Set = false,
-    (double From, double To)[]? Clear = null)
+    (double From, double To)[]? Clear = null, BridgeType Type = BridgeType.Girder, (double X, double Z)? Across = null)
 {
     /// A place on it, so far along its run: where its middle is, the way the run goes there, and the track's height.
     public ((double X, double Z) At, (double X, double Z) Way, double Height) Point(TrackNetwork network, double s)
@@ -57,21 +58,55 @@ public sealed record TrackBridge(List<(TrackSegment Segment, double S0, double S
 /// A bridge carrying tracks side by side (TrackNetwork.Groups): the bridges of its tracks (Members), one of them it's built along (Along:
 /// the same one whichever tile it's gathered in), the stretch along Along's run they span together, each member's offset to Along's left
 /// (Offsets, in Members' order), and its piers (shares of the way from From to To): Along's as set by hand, else evenly, no more than
-/// TrackNetwork.BridgeSpanMost apart, but none in a road or track beneath it (Clear, along Along's run).
+/// TrackNetwork.BridgeSpanMost apart, but none in a road or track beneath it (Clear, along Along's run). A truss's piers stand at its
+/// panel points (Panels of them: TrussPanel long, evened out), each span no more than TrussSpans panels.
 public sealed record BridgeGroup(TrackBridge Along, double From, double To, double[] Offsets, List<TrackBridge> Members,
     (double From, double To)[] Clear)
 {
     /// How near each other, or a bridge's end, two piers can stand (metres).
     private const double PierNear = 3.0;
 
-    public double[] Piers => Along.Piers ?? Spaced();
+    /// A truss's panel: Southern Avenue's (Dearborn, 1930: 233 ft in 9 panels), metres; the most panels a span between piers takes (its
+    /// longest), and the fewest panels a truss has (an end post each end and a panel of top chord between).
+    public const double TrussPanel = 71.02 / 9.0;
+    public const int TrussSpans = 5, TrussFewest = 3;
 
-    /// Piers set evenly, each in the way of what's beneath moved to its nearer side (left out where neither side has room).
+    /// What it's built as: a truss where any of its tracks' is set so.
+    public BridgeType Type => Members.Exists(m => m.Type == BridgeType.ThroughTruss) ? BridgeType.ThroughTruss : BridgeType.Girder;
+
+    /// The way what it crosses runs (the first of its tracks' that crosses something), if it crosses a road or track.
+    public (double X, double Z)? Across => Members.Select(m => m.Across).FirstOrDefault(a => a is not null);
+
+    /// A truss's panels, end to end.
+    public int Panels => Math.Max(TrussFewest, (int)Math.Round((To - From) / TrussPanel));
+
+    public double[] Piers => Type == BridgeType.ThroughTruss ? AtPanels(Along.Piers ?? Spaced()) : Along.Piers ?? Spaced();
+
+    /// Piers moved to their nearest panel points (none at an end, none twice).
+    private double[] AtPanels(double[] piers) =>
+        [.. piers.Select(p => (int)Math.Round(p * Panels)).Where(k => k > 0 && k < Panels).Distinct().Order().Select(k => (double)k / Panels)];
+
+    /// Piers set evenly, each in the way of what's beneath moved to its nearer side (left out where neither side has room); a truss's
+    /// at panel points, moved to the nearest one clear.
     private double[] Spaced()
     {
         var piers = new List<double>();
         bool Beneath(double s) => Clear.Any(c => s > c.From && s < c.To);
         bool Free(double s) => s > From + PierNear && s < To - PierNear && !Beneath(s) && !piers.Exists(p => Math.Abs(p - s) < PierNear);
+        if (Type == BridgeType.ThroughTruss)
+        {
+            var (n, spans) = (Panels, (int)Math.Ceiling((double)Panels / TrussSpans));
+            for (var i = 1; i < spans; i++)
+            {
+                var k = (int)Math.Round((double)i * n / spans);
+                var place = Enumerable.Range(1, n - 1).OrderBy(j => Math.Abs(j - k)).Select(j => From + (To - From) * j / n).Where(Free).Select(s => (double?)s).FirstOrDefault();
+                if (place is { } s)
+                    piers.Add(s);
+            }
+
+            return [.. piers.Order().Select(s => (s - From) / (To - From))];
+        }
+
         foreach (var share in Even(To - From))
         {
             var s = From + (To - From) * share;
@@ -127,19 +162,30 @@ public sealed partial class TrackNetwork
     /// How near its run a bridge's end set by hand has to be to be on it (metres); the most a span between piers reaches when they're set
     /// evenly (metres); how near each other two tracks' bridges have to be to be one, and how near level (metres).
     private const double BridgeOnRun = 3.0, BridgeTogether = 7.0, BridgeLevel = 1.5;
+
+    /// How near each other two tracks' bridges have to be to be one where either's a truss: as far apart as Southern Avenue's tracks in its
+    /// two trusses side by side are (11 m), and a little (metres).
+    private const double TrussTogether = 12.0;
+
+    /// How near each other two bridges have to be to be one.
+    private static double Together(BridgeType a, BridgeType b) => a == BridgeType.ThroughTruss || b == BridgeType.ThroughTruss ? TrussTogether : BridgeTogether;
     public const double BridgeSpanMost = 22.0;
 
-    /// A gap under a segment: from how far along its part to how far (metres), and whether it's deep.
-    public readonly record struct Gap(double From, double To, bool Deep)
+    /// A gap under a segment: from how far along its part to how far (metres), and whether it's deep. Or (Bore) where it's through a
+    /// hill (TrackNetwork.FoundTunnels): the ground a bored tunnel's portal's height over it (Deep), or OpenStreetMap's railway in a
+    /// tunnel there.
+    public readonly record struct Gap(double From, double To, bool Deep, bool Bore = false)
     {
-        /// As it's saved: from-to, and a ! where it's deep.
-        public string Text => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{From:0.0}-{To:0.0}{(Deep ? "!" : "")}");
+        /// As it's saved: from-to, a ! where it's deep, and a ^ where it's through a hill.
+        public string Text => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{From:0.0}-{To:0.0}{(Deep ? "!" : "")}{(Bore ? "^" : "")}");
 
         public static Gap Of(string text)
         {
             var c = System.Globalization.CultureInfo.InvariantCulture;
-            var ends = text.TrimEnd('!').Split('-');
-            return ends.Length == 2 ? new Gap(double.Parse(ends[0], c), double.Parse(ends[1], c), text.EndsWith('!')) : throw new FormatException(text);
+            var bore = text.EndsWith('^');
+            var bare = text.TrimEnd('^');
+            var ends = bare.TrimEnd('!').Split('-');
+            return ends.Length == 2 ? new Gap(double.Parse(ends[0], c), double.Parse(ends[1], c), bare.EndsWith('!'), bore) : throw new FormatException(text);
         }
     }
 
@@ -162,6 +208,9 @@ public sealed partial class TrackNetwork
     /// in (any number that changes as more of it comes in); the roads the track may pass over. Set by the world it's in.
     public Func<double, double, bool>? GroundWhole { get; set; }
     public Func<double, double, bool>? WaterAt { get; set; }
+
+    /// Whether OpenStreetMap has a railway in a tunnel at a place (the route's metres). Set by the world it's in.
+    public Func<double, double, bool>? OsmTunnelAt { get; set; }
     public int GroundState { get; set; }
     public RoadNetwork? RoadsUnder { get; set; }
 
@@ -258,7 +307,7 @@ public sealed partial class TrackNetwork
         var length = part.Length;
         var n = Math.Max(1, (int)Math.Ceiling(length / BridgeStep));
         var step = length / n;
-        var (drops, low, wet) = (new double[n + 1], new double[n + 1], new bool[n + 1]);
+        var (drops, low, wet, osm) = (new double[n + 1], new double[n + 1], new bool[n + 1], new bool[n + 1]);
         for (var k = 0; k <= n; k++)
         {
             var t = (double)k / n;
@@ -272,6 +321,7 @@ public sealed partial class TrackNetwork
             }
 
             wet[k] = height - ground > BridgeWater && WaterAt is { } water && water(p.X, p.Z);
+            osm[k] = OsmTunnelAt is { } tunnelAt && tunnelAt(p.X, p.Z);
 
             (low[k], drops[k]) = (ground, height - ground);
         }
@@ -322,8 +372,34 @@ public sealed partial class TrackNetwork
                 gaps.Add(new Gap(from, to, deep));
         }
 
+        // (Then where it's through a hill: deep enough for a bored tunnel's portal, or in OpenStreetMap's tunnel.)
+        var bores = new List<Gap>();
+        for (var k = 0; k <= n; k++)
+        {
+            var deep = -drops[k] >= PortalCover;
+            if (!deep && !osm[k])
+                continue;
+            var (from, to) = (Math.Max((k - 0.5) * step, 0.0), Math.Min((k + 0.5) * step, length));
+            if (bores.Count > 0 && bores[^1].Deep == deep && from - bores[^1].To < 1e-6)
+                bores[^1] = bores[^1] with { To = to };
+            else
+                bores.Add(new Gap(from, to, deep, true));
+        }
+
+        gaps.AddRange(bores);
+        var bored = known is not null && known.Gaps.Where(g => g.Bore).SequenceEqual(bores);
         var same = known is not null && known.Gaps.Length == gaps.Count &&
-                   known.Gaps.Zip(gaps).All(g => Math.Abs(g.First.From - g.Second.From) < 0.1 && Math.Abs(g.First.To - g.Second.To) < 0.1 && g.First.Deep == g.Second.Deep);
+                   known.Gaps.Zip(gaps).All(g => Math.Abs(g.First.From - g.Second.From) < 0.1 && Math.Abs(g.First.To - g.Second.To) < 0.1 &&
+                                                 g.First.Deep == g.Second.Deep && g.First.Bore == g.Second.Bore);
+        // (Where it's through a hill otherwise than it was, the tunnels found round it changed: its trackbed and theirs built again.)
+        if (!bored && (known is not null || bores.Count > 0))
+        {
+            _tunnelsFound.Clear();
+            TunnelsVersion++;
+            for (var dj = -1; dj <= 1; dj++)
+                for (var di = -1; di <= 1; di++)
+                    _bridgesChanged.Add(new Tile(segment.Tile.I + di, segment.Tile.J + dj));
+        }
         var found = new FoundGaps(same ? known!.Gaps : [.. gaps], stamp, whole, whole, same ? known!.Number : ++_gapsCount);
         _gaps[segment.Id] = found;
         if (whole)
@@ -445,34 +521,35 @@ public sealed partial class TrackNetwork
 
     /// What a segment's carried over: each road and track it crosses far enough above, where along its part (metres), and how far either
     /// side is to be kept clear of it.
-    private IEnumerable<(double At, double Half)> CarriedOver(TrackSegment segment)
+    private IEnumerable<(double At, double Half, (double X, double Z) Way)> CarriedOver(TrackSegment segment)
     {
         foreach (var crossed in CrossedBy(segment))
         {
             var height = ProfileOf(segment).HeightAt(crossed.T);
-            if (crossed.Road is { } road && height - GradeSolver.Interpolate(RoadNetwork.HeightsFor(road), crossed.There) > UnderRoad ||
-                crossed.Track is { } track && height - ProfileOf(track).HeightAt(crossed.There) > UnderTrack)
-                yield return (crossed.T * segment.Part.Length, crossed.Half);
+            if (crossed.Road is { } road && height - GradeSolver.Interpolate(RoadNetwork.HeightsFor(road), crossed.There) > UnderRoad)
+                yield return (crossed.T * segment.Part.Length, crossed.Half, road.Part.DirectionAt(crossed.There));
+            else if (crossed.Track is { } track && height - ProfileOf(track).HeightAt(crossed.There) > UnderTrack)
+                yield return (crossed.T * segment.Part.Length, crossed.Half, track.Part.DirectionAt(crossed.There));
         }
     }
 
     /// What a run's carried over, along the run (its own segments', and those of the segments it meets at its ends that reach back past
     /// the node onto it).
-    private List<(double At, double Half)> CarriedOver(Run run)
+    private List<(double At, double Half, (double X, double Z) Way)> CarriedOver(Run run)
     {
-        var over = new List<(double At, double Half)>();
+        var over = new List<(double At, double Half, (double X, double Z) Way)>();
         foreach (var (segment, _) in run.Segments)
         {
             var (s0, s1) = SpanOf(run, segment);
-            foreach (var (at, half) in CarriedOver(segment))
-                over.Add((s1 > s0 ? s0 + at : s0 - at, half));
+            foreach (var (at, half, across) in CarriedOver(segment))
+                over.Add((s1 > s0 ? s0 + at : s0 - at, half, across));
         }
 
         foreach (var (node, s, way) in (ReadOnlySpan<(TrackNode, double, double)>)[(run.Start, 0.0, -1.0), (run.End, run.Length, 1.0)])
             foreach (var segment in node.Segments)
                 if (!run.Spans.ContainsKey(segment.Id))
-                    foreach (var (at, half) in CarriedOver(segment))
-                        over.Add((s + way * (EndsOf(segment).First == node ? at : segment.Part.Length - at), half));
+                    foreach (var (at, half, across) in CarriedOver(segment))
+                        over.Add((s + way * (EndsOf(segment).First == node ? at : segment.Part.Length - at), half, across));
         return over;
     }
 
@@ -505,7 +582,7 @@ public sealed partial class TrackNetwork
         var over = CarriedOver(run);
         var gaps = run.Segments.Select(r => (r.Segment, Found: GapsOf(r.Segment, groundAt))).ToList();
         var beyond = (Start: GapBeyond(run.Start, run, groundAt), End: GapBeyond(run.End, run, groundAt));
-        var stamp = RunStamp(run, [.. over, beyond], gaps.Select(g => g.Found.Number));
+        var stamp = RunStamp(run, over, beyond, gaps.Select(g => g.Found.Number));
         _bridgesChecked.Add(run.Key);
         var had = _bridges.TryGetValue(run.Key, out known);
         if (had && known.Stamp == stamp)
@@ -515,7 +592,7 @@ public sealed partial class TrackNetwork
         foreach (var (each, found) in gaps)
         {
             var (s0, s1) = SpanOf(run, each);
-            foreach (var gap in found.Gaps)
+            foreach (var gap in found.Gaps.Where(g => !g.Bore))
                 stretches.Add(s1 > s0 ? (s0 + gap.From, s0 + gap.To, gap.Deep) : (s0 - gap.To, s0 - gap.From, gap.Deep));
         }
 
@@ -552,8 +629,10 @@ public sealed partial class TrackNetwork
         (double, double)[] clear = [.. over.Select(o => (o.At - o.Half, o.At + o.Half))];
         var bridges = new List<TrackBridge>();
         var set = BridgeObjectsOn(new TrackBridge(pieces, 0.0, run.Length));
-        bridges.AddRange(joined.Where(j => !set.Any(o => j.From < o.Stretch.To && j.To > o.Stretch.From)).Select(j => new TrackBridge(pieces, j.From, j.To, Clear: clear)));
-        bridges.AddRange(set.Select(o => new TrackBridge(pieces, o.Stretch.From, o.Stretch.To, o.Bridge.Piers, true, clear)));
+        (double X, double Z)? AcrossIn(double from, double to) => over.Where(o => o.At >= from && o.At <= to).Select(o => ((double X, double Z)?)o.Way).FirstOrDefault();
+        bridges.AddRange(joined.Where(j => !set.Any(o => j.From < o.Stretch.To && j.To > o.Stretch.From))
+            .Select(j => new TrackBridge(pieces, j.From, j.To, Clear: clear, Across: AcrossIn(j.From, j.To))));
+        bridges.AddRange(set.Select(o => new TrackBridge(pieces, o.Stretch.From, o.Stretch.To, o.Bridge.Piers, true, clear, o.Bridge.Type, AcrossIn(o.Stretch.From, o.Stretch.To))));
         bridges.Sort((a, b) => a.From.CompareTo(b.From));
         _bridges[run.Key] = (bridges, stamp);
         // (Where they've changed: those that weren't there, or aren't any more.)
@@ -582,7 +661,7 @@ public sealed partial class TrackNetwork
                 var length = segment.Part.Length;
                 var first = EndsOf(segment).First == at;
                 var reached = 0.0;
-                foreach (var gap in GapsOf(segment, groundAt).Gaps.Select(g => first ? (g.From, g.To) : (From: length - g.To, To: length - g.From)).OrderBy(g => g.From))
+                foreach (var gap in GapsOf(segment, groundAt).Gaps.Where(g => !g.Bore).Select(g => first ? (g.From, g.To) : (From: length - g.To, To: length - g.From)).OrderBy(g => g.From))
                 {
                     if (gap.From - reached >= BridgeGap)
                         break;
@@ -680,7 +759,7 @@ public sealed partial class TrackNetwork
                         bridges.Remove(b);
                     }
 
-                    bridges.Add(new TrackBridge(pieces, from, to, Clear: over.Count > 0 ? over[0].Clear : null));
+                    bridges.Add(new TrackBridge(pieces, from, to, Clear: over.Count > 0 ? over[0].Clear : null, Across: over.Count > 0 ? over[0].Across : group.Across));
                     grown = true;
                 }
 
@@ -691,13 +770,14 @@ public sealed partial class TrackNetwork
         return _bridgesRound[tile] = bridges;
     }
 
-    /// The stretch of a run that lies beside a group's bridge: along it, no further than BridgeTogether from one of its tracks and near
-    /// level with it. None where that's nothing to speak of.
+    /// The stretch of a run that lies beside a group's bridge: along it, no further than BridgeTogether from one of its tracks (a truss's,
+    /// TrussTogether) and near level with it. None where that's nothing to speak of.
     private (double From, double To)? BesideOf(BridgeGroup group, TrackBridge run)
     {
         var along = group.Along;
+        var together = Together(group.Type, BridgeType.Girder);
         var middle = along.Point(this, (group.From + group.To) * 0.5).At;
-        if (run.Nearest(middle).Distance > (group.To - group.From) * 0.5 + BridgeTogether + group.Offsets.Max(Math.Abs))
+        if (run.Nearest(middle).Distance > (group.To - group.From) * 0.5 + together + group.Offsets.Max(Math.Abs))
             return null;
         var (from, to) = (double.MaxValue, double.MinValue);
         var steps = Math.Max(1, (int)Math.Ceiling((group.To - group.From) / BridgeStep));
@@ -708,7 +788,7 @@ public sealed partial class TrackNetwork
             foreach (var offset in group.Offsets)
             {
                 var n = run.Nearest((at.X + left.X * offset, at.Z + left.Z * offset));
-                if (n.Distance >= BridgeTogether || n.Distance - Math.Abs(n.Left) > 0.3)
+                if (n.Distance >= together || n.Distance - Math.Abs(n.Left) > 0.3)
                     continue;
                 var there = run.Point(this, n.S);
                 if (Math.Abs(way.X * there.Way.X + way.Z * there.Way.Z) < 0.99 || Math.Abs(there.Height - height) > BridgeLevel)
@@ -738,7 +818,7 @@ public sealed partial class TrackNetwork
 
     /// What a run's bridges are worked out from, as one number: its segments (the same ones, in order) and their gaps, what it's carried
     /// over, and the bridges set by hand round it (their places).
-    private int RunStamp(Run run, List<(double At, double Half)> over, IEnumerable<int> gaps)
+    private int RunStamp(Run run, List<(double At, double Half, (double X, double Z) Way)> over, (double, double) beyond, IEnumerable<int> gaps)
     {
         var stamp = new HashCode();
         var tiles = new HashSet<Tile>();
@@ -752,6 +832,7 @@ public sealed partial class TrackNetwork
             stamp.Add(number);
         foreach (var each in over)
             stamp.Add(each);
+        stamp.Add(beyond);
 
         foreach (var tile in tiles)
             for (var dj = -1; dj <= 1; dj++)
@@ -760,7 +841,7 @@ public sealed partial class TrackNetwork
                         foreach (var o in objects.Values)
                             if (o.Kind == ObjectKind.Bridge)
                             {
-                                stamp.Add((o.Id, o.X, o.Z, o.EndX, o.EndZ));
+                                stamp.Add((o.Id, o.X, o.Z, o.EndX, o.EndZ, o.Type));
                                 foreach (var pier in o.Piers ?? [])
                                     stamp.Add(pier);
                             }
@@ -781,7 +862,7 @@ public sealed partial class TrackNetwork
             if (!_tileObjects.TryGetValue(tile, out var objects))
                 continue;
             foreach (var o in objects.Values)
-                if (o.Kind == ObjectKind.Bridge && run.Nearest((o.X, o.Z)) is { Distance: <= BridgeOnRun } a &&
+                if (o.Kind == ObjectKind.Bridge && !RoadBridges.IsRoadBridge(o) && run.Nearest((o.X, o.Z)) is { Distance: <= BridgeOnRun } a &&
                     run.Nearest((o.EndX, o.EndZ)) is { Distance: <= BridgeOnRun } b && Math.Abs(b.S - a.S) > 1.0)
                     on.Add((o, (Math.Min(a.S, b.S), Math.Max(a.S, b.S))));
         }
@@ -794,7 +875,7 @@ public sealed partial class TrackNetwork
         BridgeObjectsOn(bridge).Where(o => o.Stretch.From < bridge.To && o.Stretch.To > bridge.From).Select(o => o.Bridge).FirstOrDefault();
 
     /// Bridges gathered into ones that carry tracks side by side: running the same way (within a few degrees), each within BridgeTogether
-    /// of another of them at its middle, spanning the same gap.
+    /// (either a truss, TrussTogether) of another of them at its middle, spanning the same gap.
     public static List<BridgeGroup> Groups(List<TrackBridge> bridges, TrackNetwork network)
     {
         var groups = new List<List<TrackBridge>>();
@@ -805,7 +886,7 @@ public sealed partial class TrackNetwork
             {
                 var n = other.Nearest(middle);
                 var there = other.Point(network, n.S).Way;
-                return n.Distance < BridgeTogether && Math.Abs(way.X * there.X + way.Z * there.Z) > 0.99 && n.S > other.From - 5.0 && n.S < other.To + 5.0;
+                return n.Distance < Together(bridge.Type, other.Type) && Math.Abs(way.X * there.X + way.Z * there.Z) > 0.99 && n.S > other.From - 5.0 && n.S < other.To + 5.0;
             }
 
             var group = groups.Find(g => g.Exists(Beside));

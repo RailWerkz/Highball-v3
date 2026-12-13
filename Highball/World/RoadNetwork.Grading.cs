@@ -33,9 +33,11 @@ public sealed partial class RoadNetwork
     }
 
     /// The roads round some pieces graded again (groundAt: the ground under the trackbed, the route's metres, NaN where it's not in;
-    /// heldAt: the height a node's held at, a crossing's road's end's, or null). Made with no change being made (pieces read with no
-    /// heights), the tiles whose pieces changed saved.
-    public void Regrade(IReadOnlyCollection<RoadSegment> around, Func<double, double, double> groundAt, Func<RoadNode, double?> heldAt)
+    /// heldAt: the height a node's held at, a crossing's road's end's, or null; least: the least heights a piece's to be at, so many
+    /// evenly along it, for a bridge on its road, or null). Made with no change being made (pieces read with no heights), the tiles whose
+    /// pieces changed saved.
+    public void Regrade(IReadOnlyCollection<RoadSegment> around, Func<double, double, double> groundAt, Func<RoadNode, double?> heldAt,
+        Func<RoadSegment, int, double[]?>? least = null)
     {
         if (around.Count == 0)
             return;
@@ -80,6 +82,10 @@ public sealed partial class RoadNetwork
         foreach (var (id, heights) in solved)
             if (_segments.TryGetValue(id, out var segment))
             {
+                // (Up to a bridge on its road, and graded down from it.)
+                if (least?.Invoke(segment, heights.Length) is { } lifted)
+                    for (var k = 0; k < heights.Length; k++)
+                        heights[k] = Math.Max(heights[k], lifted[k]);
                 SetHeights(segment, heights);
                 changed.Add(segment.Tile);
             }
@@ -100,6 +106,9 @@ public sealed partial class RoadNetwork
     /// A piece's nodes at its part's From and its To.
     public static (RoadNode First, RoadNode Last) EndsOf(RoadSegment segment) =>
         Squared(segment.Part.From, segment.From) <= Squared(segment.Part.From, segment.To) ? (segment.From, segment.To) : (segment.To, segment.From);
+
+    /// A height a share of the way along evenly spaced heights (a piece's, HeightsFor).
+    public static double HeightAlong(double[] heights, double t) => Interpolate(heights, t);
 
     /// A height a share of the way along evenly spaced heights.
     private static double Interpolate(double[] heights, double t)

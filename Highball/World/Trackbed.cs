@@ -17,7 +17,11 @@ public struct TrackbedSample
 /// against whatever ground's there as it's read, so the slopes always meet it. The formation's ground is dirt (DirtOf). A grade
 /// crossing's road shapes it too (Road), as a formation of its own width: On 1 where a track's shaped it, 2 a road; 3 under a bridge,
 /// where it's never filled, only dug down clear of the bridge (Level); 4 at a bridge's end, where the fill it runs out from falls
-/// steeply away into the span, and nothing's dug.
+/// steeply away into the span, and nothing's dug; 5 over a tunnel (and behind a box tunnel's wing walls), where the ground's kept between
+/// two heights: built up to no lower than Level (over a tunnel, its lining covered; behind a wing wall, to its top), cut down no higher
+/// than Distance (there, not a distance: the headwall's or the wing wall's top, rising from it into the hill), and else left whole;
+/// 6 at a tunnel's mouth, in its bore's width either side of its portal, where there's no ground (TerrainSource.IsHole): the cut runs up
+/// to the hill there, and the portal's headwall and lining stand over where they'd meet.
 public static class Trackbed
 {
     /// How far either side of a track's centreline its formation's flat (metres).
@@ -58,8 +62,10 @@ public static class Trackbed
     /// Its cant (TrackCant.Along), where it has any: inches at shares of the way along (plus: its right rail raised, as its part runs),
     /// evenly between (a spiral's ramps with its curvature, which is even along it; a curve's the same all along; a straight's runs off
     /// a curve's beyond it).
+    /// The tunnels it runs through (Tunnels).
     public readonly record struct Piece(TrackPart Part, SegmentProfile Profile, Clip[]? Clips = null, (double From, double To)[]? Ballast = null,
-        TurnoutFollow[]? Follows = null, Level[]? Levels = null, (double From, double To)[]? Bridged = null, (double T, double Inches)[]? Cant = null)
+        TurnoutFollow[]? Follows = null, Level[]? Levels = null, (double From, double To)[]? Bridged = null, (double T, double Inches)[]? Cant = null,
+        Bore[]? Tunnels = null)
     {
         /// How far it's rolled a share t of the way along (radians; plus: its right side up): its cant over the rails' centres.
         public double RollAt(double t) => Cant is { } cant
@@ -129,11 +135,121 @@ public static class Trackbed
         }
     }
 
+    /// A tunnel a piece runs through (TrackNetwork.TunnelsOf): where along its part its portals are (shares of the way along it; beyond
+    /// its ends where they're on the track before or after it), how far from this track the bore's insides are on its part's left and
+    /// on its right (with tracks side by side, nearer on one side than the other), how high over the formation its portals' headwalls
+    /// stand, how high its lining's top is (the ground's built up over it at least Cover more), and whether it's a box (cut and cover:
+    /// wing walls out along the cut from its portals) or bored.
+    public readonly record struct Bore(double From, double To, double Left, double Right, double Head, double Top, bool Box);
+
+    /// How deep the ground's built up over a tunnel's lining at least where the hill's too thin (metres).
+    public const double Cover = 1.0;
+
+    /// A box tunnel's wing walls (measured from the I-15 box at Cajon Summit, from the side): how long each runs out from the portal (so
+    /// many times the portal's height), how high its top is at its far end (a share of the portal's), how far it flares out from along
+    /// the track (radians), and how thick it is (metres).
+    public const double WingAlong = 3.6, WingEnd = 0.15, WingFlare = 5.0 * Math.PI / 180.0, Wing = 0.4;
+
+    /// How far out from a box tunnel's wing wall's back the ground's kept level with its top before falling or rising to the ground
+    /// round it (metres: past the samples drawn against it, TerrainSource.ToWalls, so what grows there stands on the ground as drawn).
+    public const double Ledge = 1.5;
+
+    /// How far past a box tunnel's wing wall's end the ground behind it's eased into the cut's sides (metres).
+    public const double WingEndEase = 6.0;
+
+    /// How far under the top of a box tunnel's headwall the ground over it's kept, as far back as its top reaches and a sample past it
+    /// (TrackTunnel.BoxHeadwall), so the two don't flicker through each other (metres).
+    public const double HeadTuck = 0.15;
+
+    /// How far out a box tunnel's wing wall's inner face is from the track so far out from its portal (flush with the box's inside at
+    /// it), and how high over the formation its top is there (half: the box's inside from the track; head: the portal's height); null
+    /// past its end.
+    public static (double Out, double Top)? WingAt(double past, double half, double head)
+    {
+        var along = WingAlong * head;
+        if (past < 0.0 || past > along)
+            return null;
+        return (half + past * Math.Tan(WingFlare), head - head * (1.0 - WingEnd) * past / along);
+    }
+
+    /// How thick a tunnel's lining is, how far its portal's ring course stands over it and its coping over that (metres); how far
+    /// either side of a portal there's no ground in its bore's width (its mouth: under its headwall and lining), and how far either side
+    /// of it its headwall stands (the ground over it kept to its top as far as its back).
+    public const double Lining = 0.6, Ring = 0.35, Coping = 0.45, Mouth = 1.0, Headwall = 2.5;
+
+    /// How high over the formation a portal's headwall stands, its bore's crown so high over it.
+    public static double HeadOver(double crown) => crown + Lining + Ring + Coping;
+
+    /// The trackbed at a place a share t along a piece, so far from it, where a tunnel's there: in its bore's width near a portal, its
+    /// mouth (6); inside it, over it (5: no higher than the headwall's top over the headwall, rising past it into the hill at a cut's slope, and
+    /// as the cut either side of the headwall). Null elsewhere.
+    /// (The highest the ground's cut down to, for those over it (5): kept apart, put in their Distance once all's built.)
+    private static (TrackbedSample Sample, float Cap)? Bored(Piece piece, double t, double d, bool left, double height)
+    {
+        var length = piece.Part.Length;
+        foreach (var bore in piece.Tunnels ?? [])
+        {
+            // (Its inside on this side of the track.)
+            var half = left ? bore.Left : bore.Right;
+            var inside = t >= bore.From && t <= bore.To;
+            var past = inside ? Math.Min(t - bore.From, bore.To - t) * length : -Math.Min(Math.Abs(t - bore.From), Math.Abs(t - bore.To)) * length;
+            if (Math.Abs(past) <= Mouth && d <= half)
+                return (new TrackbedSample { Level = (float)height, Distance = (float)d, On = 6 }, 0f);
+            // (A box's ground held as its wing walls hold it at its portal: kept up to its top as far as Ledge past their backs, and cut
+            // down to their top there, rising at a cut's slope past that and further in from its headwall's back; so the ground beside
+            // it and over it meets that behind its wing walls with no step.)
+            if (inside)
+            {
+                var tuck = past <= TrackTunnel.BoxHeadwall + 1.0 && d <= half + Lining + Wing + 1.0 ? HeadTuck : 0.0;
+                var cap = bore.Box
+                    ? height + bore.Head - tuck + Math.Max(Math.Max(past - Headwall, 0.0), Math.Max(d - half - Wing - Ledge, 0.0)) * CutSlope
+                    : height + Math.Max(bore.Head, Math.Max(d - Formation, 0.0) * CutSlope) + Math.Max(past - Headwall, 0.0) * CutSlope;
+                var least = Math.Min(height + bore.Top + Cover - Math.Max(d - half - (bore.Box ? Wing + Ledge : Lining), 0.0) * FillSlope, cap);
+                return (new TrackbedSample { Level = (float)least, Distance = (float)d, On = 5 }, (float)cap);
+            }
+
+            // (Before a box's portal, between its wing walls flat at the track's level; behind them, level with their tops as far as
+            // Ledge past their backs, then falling or rising to the ground round them. The samples either side of a wall are drawn
+            // against its faces, TerrainSource.ToWalls, so the ground meets it at its foot in front and at its top behind.)
+            if (bore.Box && WingAt(-past, half, bore.Head) is { } wing)
+            {
+                if (d <= wing.Out)
+                    return (new TrackbedSample { Level = (float)height, Distance = (float)Math.Min(d, Formation), On = 1 }, 0f);
+                var behind = Math.Max(d - wing.Out - Wing - Ledge, 0.0);
+                return (new TrackbedSample { Level = (float)(height + wing.Top - behind * FillSlope), Distance = (float)d, On = 5 },
+                    (float)(height + wing.Top + behind * CutSlope));
+            }
+
+            // (Past a wing wall's end, eased into the cut's sides over WingEndEase: the ground behind it falling on from its top there at a
+            // fill's slope round its end, no lower than the cut's side would leave it; cut down to what it is at the wall's end, rising
+            // from there at a cut's slope along the track, no higher than the cut's side would.)
+            var wingLength = WingAlong * bore.Head;
+            if (bore.Box && -past > wingLength && -past - wingLength < WingEndEase && WingAt(wingLength, half, bore.Head) is { } end && d > end.Out)
+            {
+                var (beyond, behind, side) = (-past - wingLength, Math.Max(d - end.Out - Wing - Ledge, 0.0), Math.Max(d - Formation, 0.0));
+                var level = Math.Max(height + end.Top - (beyond + behind) * FillSlope, height - side * FillSlope);
+                var cap = Math.Min(height + end.Top + (behind + beyond) * CutSlope, height + side * CutSlope);
+                return (new TrackbedSample { Level = (float)level, Distance = (float)d, On = 5 }, (float)Math.Max(level, cap));
+            }
+        }
+
+        return null;
+    }
+
+    /// Whether a place is to the left of a part, a share t along it (its nearest place to it).
+    private static bool LeftOf(TrackPart part, double t, (double X, double Z) p)
+    {
+        var (foot, way) = (part.At(t), part.DirectionAt(t));
+        var left = JunctionGeometry.LeftOf(way);
+        return (p.X - foot.X) * left.X + (p.Z - foot.Z) * left.Z >= 0.0;
+    }
+
     /// A grade crossing's road (Crossings.RoadBed): its middle from one end to the other, the height the ground's shaped to under it
     /// at evenly spaced places along it (Heights, the first at Part's From, the last at its To), and how far either side of its middle
     /// that's flat (its half width and its shoulders). The ground's shaped to it as to a track's formation, its sides sloping to the
     /// ground past that; never under a track's ties.
-    public sealed record Road(TrackPart Part, float[] Heights, double HalfWidth)
+    /// The stretches of it a bridge carries (shares of the way along it), where the ground's left as it is.
+    public sealed record Road(TrackPart Part, float[] Heights, double HalfWidth, (double From, double To)[]? Bridged = null)
     {
         public double HeightAt(double t)
         {
@@ -157,6 +273,10 @@ public static class Trackbed
             return MathF.Min(ground, s.Level + MathF.Max(beyond, 0f) * CutSlope);
         if (s.On == 4)
             return MathF.Max(ground, s.Level - MathF.Max(beyond, 0f) * FillSlope);
+        if (s.On == 5)
+            return Math.Clamp(ground, s.Level, MathF.Max(s.Distance, s.Level));
+        if (s.On == 6)
+            return s.Level;
         if (beyond <= 0f)
             return s.Level;
         return s.Level >= ground ? MathF.Max(ground, s.Level - beyond * FillSlope) : MathF.Min(ground, s.Level + beyond * CutSlope);
@@ -171,7 +291,7 @@ public static class Trackbed
     /// shoulders' outer edge less Formation: its own edge Crossings.Shoulder in from Formation.)
     public static int DirtOf(TrackbedSample sample) => sample.On == 2
         ? (int)Math.Clamp((Formation - Crossings.Shoulder + RoadDirt + 0.5 - sample.Distance) * 2.0 * 255.0, 0.0, 255.0)
-        : sample.On == 3 ? 0 : DirtOf(sample.Distance);
+        : sample.On is 3 or 5 ? 0 : DirtOf(sample.Distance);
 
     /// How far past a crossing's road's edge the ground's all dirt.
     public const double RoadDirt = 0.3;
@@ -190,6 +310,7 @@ public static class Trackbed
         const int Last = TileEdits.HeightSamples - 1;
         // (The bridges' own samples first, kept apart till the solid ground's done.)
         var spans = new EditGrid<TrackbedSample>(TileEdits.HeightSamples);
+        var caps = new Dictionary<(int X, int Z), float>();
         foreach (var piece in pieces)
         {
             if (piece.Bridged is null)
@@ -241,7 +362,16 @@ public static class Trackbed
 
                     ref var s = ref grid.At(sx, sz, null);
                     if (s.On == 0 || d < s.Distance)
-                        s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = 1 };
+                    {
+                        if (piece.Tunnels is not null && Bored(piece, t, d, LeftOf(part, t, p), height) is { } bored)
+                        {
+                            s = bored.Sample;
+                            if (bored.Sample.On == 5)
+                                caps[(sx, sz)] = bored.Cap;
+                        }
+                        else
+                            s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = 1 };
+                    }
                 }
         }
 
@@ -274,12 +404,21 @@ public static class Trackbed
                     var t = part.NearestShare(p);
                     var (px, pz) = part.At(t);
                     var d = Math.Max(Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz)) - road.HalfWidth + Formation, 0.0);
-                    if (d > Reach)
+                    if (d > Reach || road.Bridged is not null && IsBridged(road.Bridged, t))
                         continue;
                     ref var s = ref grid.At(sx, sz, null);
-                    if (s.On == 1 && s.Distance <= UnderTies)
+                    if (s.On == 1 && s.Distance <= UnderTies || s.On == 6)
                         continue;
                     var height = road.HeightAt(t);
+                    // (Over a tunnel, the road's only where it and its sides stand over its top (the fill less Cover: the road's graded up
+                    // over the fill, RoadBridges.RoadLeast, its bed a pavement under that); else the fill's kept, not cut down to it.)
+                    if (s.On == 5)
+                    {
+                        if (height - Math.Max(d - Formation, 0.0) * FillSlope >= s.Level - Cover)
+                            s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = 2 };
+                        continue;
+                    }
+
                     if (s.On == 0 || d < s.Distance || s.On is 3 or 4 && height <= s.Level)
                         s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = 2 };
                 }
@@ -312,6 +451,14 @@ public static class Trackbed
                     if (s.On == 0 || d < s.Distance)
                         s = new TrackbedSample { Level = (float)level, Distance = (float)d, On = 2 };
                 }
+        }
+
+        // (Over a tunnel, the highest it's cut down to put in its Distance, now it's no longer looked at as a distance.)
+        foreach (var ((sx, sz), cap) in caps)
+        {
+            ref var s = ref grid.At(sx, sz, null);
+            if (s.On == 5)
+                s.Distance = cap;
         }
 
         return grid;
@@ -394,6 +541,8 @@ public static class Trackbed
             Profile(piece.Profile);
             foreach (var bridged in piece.Bridged ?? [])
                 stamp.Add(bridged);
+            foreach (var bore in piece.Tunnels ?? [])
+                stamp.Add(bore);
             foreach (var level in piece.Levels ?? [])
                 stamp.Add(level);
             foreach (var f in piece.Follows ?? [])
@@ -410,6 +559,8 @@ public static class Trackbed
         foreach (var road in roads)
         {
             stamp.Add((road.Part, road.HalfWidth));
+            foreach (var bridged in road.Bridged ?? [])
+                stamp.Add(bridged);
             foreach (var h in road.Heights)
                 stamp.Add(h);
         }
