@@ -49,15 +49,15 @@ public static class TrackCant
     public static double BalanceSpeed(double radius, double cant) =>
         radius <= 0.0 || double.IsInfinity(radius) ? double.PositiveInfinity : Math.Sqrt(Math.Max(cant, 0.0) / (0.0007 * TrackGeometry.DegreesOf(radius)));
 
-    /// The cant a curve segment's laid with (inches): what's set on it, or worked out for its speed, where it has a spiral into or out
-    /// of it (a curve with none isn't canted unless it's set: there's nowhere to ramp it in); none on anything but a curve.
+    /// The cant a curve segment's laid with (inches): what's set on it, or worked out for its speed (spiral or none: with none, it's ramped
+    /// in along the straight beyond, RunOffAt); none on anything but a curve.
     public static double Of(TrackSegment segment)
     {
         if (!segment.Part.Curve)
             return 0.0;
         if (segment.Cant is { } set)
             return set;
-        if (!Canted(segment.TrackType) || !Spiralled(segment))
+        if (!Canted(segment.TrackType))
             return 0.0;
         return Auto(segment.Part.Radius, DesignSpeed(segment.TrackType, segment.Part.Radius, segment.SpeedLimit));
     }
@@ -80,52 +80,108 @@ public static class TrackCant
     {
         var part = segment.Part;
         if (part.Curve && Of(segment) is var own && own > 0.0)
-            return -Math.Sign(part.Sweep) * own;
+            return MetCant(segment, t, -Math.Sign(part.Sweep) * own);
         if (!part.Spiral)
             return RunOffAt(segment, t);
-        var tight = Math.Max(Math.Abs(part.K0), Math.Abs(part.K1));
+        var (tight, curve) = WholeSpiral(segment);
         if (tight < 1e-9)
             return 0.0;
-        var full = segment.Cant ?? (Canted(segment.TrackType) ? Auto(1.0 / tight, DesignSpeed(segment.TrackType, 1.0 / tight, segment.SpeedLimit)) : 0.0);
+        // (Full where it meets its curve: that curve's own cant, so they meet without a step; with none, what's set on it or worked out.)
+        var full = curve is not null && Of(curve) is var met && met > 0.0 ? met
+            : segment.Cant ?? (Canted(segment.TrackType) ? Auto(1.0 / tight, DesignSpeed(segment.TrackType, 1.0 / tight, segment.SpeedLimit)) : 0.0);
         return -full * part.CurvatureAt(t) / tight;
     }
 
+    /// The tightest curvature of the whole spiral a piece of spiral's part of (walking on over the pieces it's cut into, where they meet
+    /// at the same curvature), so every piece ramps the same; and the curve it eases into at that end, if it meets one there.
+    private static (double Tight, TrackSegment? Curve) WholeSpiral(TrackSegment spiral)
+    {
+        var tight = Math.Max(Math.Abs(spiral.Part.K0), Math.Abs(spiral.Part.K1));
+        TrackSegment? curve = null;
+        foreach (var ahead in (ReadOnlySpan<bool>)[true, false])
+        {
+            var (node, from) = (ahead ? spiral.To : spiral.From, spiral);
+            for (var k = 0; k < 16 && node.Segments.Count == 2; k++)
+            {
+                var here = Math.Abs(from.From == node ? from.Part.K0 : from.Part.K1);
+                var next = node.Segments[0] == from ? node.Segments[1] : node.Segments[0];
+                if (next.Part.Curve && Math.Abs(1.0 / next.Part.Radius - here) < 1e-6 + here * 1e-3)
+                {
+                    curve = next;
+                    break;
+                }
+
+                // (Pieces of one spiral meet at the same curvature, never none: two spirals meeting at none are two.)
+                if (!next.Part.Spiral || here < 1e-9 || Math.Abs(Math.Abs(next.From == node ? next.Part.K0 : next.Part.K1) - here) > 1e-6 + here * 1e-3)
+                    break;
+                tight = Math.Max(tight, Math.Max(Math.Abs(next.Part.K0), Math.Abs(next.Part.K1)));
+                (node, from) = (TrackNetwork.Other(next, node), next);
+            }
+        }
+
+        return (tight, curve);
+    }
+
+    /// A canted curve's cant (its own, signed as Unflattened) where it meets another canted curve straight on with a different cant (a
+    /// compound or reverse curve, no spiral between): ramped evenly to half way between the two at the joint, over half as long as the
+    /// difference would run off (RunOff), so there's no step; its own where there's none in reach.
+    private static double MetCant(TrackSegment curve, double t, double own)
+    {
+        var cant = own;
+        var length = curve.Part.Length;
+        foreach (var ahead in (ReadOnlySpan<bool>)[true, false])
+            if (CurveMet(curve, ahead, own) is var (walked, other))
+            {
+                var reach = Math.Max(RunOff(curve, Math.Abs(other - own)) * 0.5, 1.0);
+                var away = walked + (ahead ? 1.0 - t : t) * length;
+                cant += ((own + other) * 0.5 - own) * Math.Max(0.0, 1.0 - away / reach);
+            }
+
+        return cant;
+    }
+
+    /// The canted curve a canted curve meets straight on from one end (ahead: its To; or its From) with a different cant: how far from
+    /// that end (walking on over the pieces of it cut at tiles' edges, the same cant), and its cant there (inches, signed the curve's way).
+    private static (double Walked, double Cant)? CurveMet(TrackSegment curve, bool ahead, double own)
+    {
+        var (node, from, walked) = (ahead ? curve.To : curve.From, curve, 0.0);
+        while (walked < RunOffReach && node.Segments.Count == 2)
+        {
+            var next = node.Segments[0] == from ? node.Segments[1] : node.Segments[0];
+            if (next.Leg || !next.Part.Curve || Of(next) is not (var cant and > 0.0))
+                return null;
+            var entered = node == next.From;
+            var signed = -Math.Sign(next.Part.Sweep) * cant * (entered == ahead ? 1.0 : -1.0);
+            if (Math.Abs(signed - own) > 1e-3)
+                return (walked, signed);
+            (walked, node, from) = (walked + next.Part.Length, TrackNetwork.Other(next, node), next);
+        }
+
+        return null;
+    }
+
     /// How much of a canted place's cant's kept (0 to 1) for a junction ahead or behind: a turnout's laid level, so the cant's run off
-    /// to none where its own track starts (its points, or past them where its long ties end), evenly over as long as it'd run off at the end of a curve (RunOff), inside the curve where it must be
-    /// (a curve leading straight into a turnout); all of it, with none in reach.
+    /// to none where its own track starts (its points, or past them where its long ties end): kept under a ramp rising from there as
+    /// steeply as cant's ramped in (Ramp, at the speed of the track that meets the junction), so it's one ramp, unbroken, whatever
+    /// the pieces of track it's over (inside a curve where it must be: a curve leading straight into a turnout); all of it, with none in reach.
     private static double Flattened(TrackSegment segment, double t, double cant)
     {
         var length = segment.Part.Length;
-        var reach = Reach(segment, Math.Abs(cant));
+        var most = Math.Abs(cant) / Ramp(FastestRamp);
         var kept = 1.0;
-        if (JunctionBeyond(segment, true, reach) is { } ahead)
-            kept = Math.Min(kept, (ahead + (1.0 - t) * length) / reach);
-        if (JunctionBeyond(segment, false, reach) is { } behind)
-            kept = Math.Min(kept, (behind + t * length) / reach);
+        if (JunctionBeyond(segment, true, most) is var (ahead, va))
+            kept = Math.Min(kept, (ahead + (1.0 - t) * length) * Ramp(va) / Math.Abs(cant));
+        if (JunctionBeyond(segment, false, most) is var (behind, vb))
+            kept = Math.Min(kept, (behind + t * length) * Ramp(vb) / Math.Abs(cant));
         return Math.Clamp(kept, 0.0, 1.0);
     }
 
-    /// How long the cant on a segment's run off over to a junction (metres): a canted curve's as at its end (RunOff); a spiral's at its
-    /// track's speed for the cant it has; on track that only has a canted curve's run-off on it (a straight, a curve with no cant of its
-    /// own), that curve's (the longer, with one each way), so it's the same ramp, unbroken, from the curve on over it.
-    private static double Reach(TrackSegment segment, double cant)
-    {
-        var part = segment.Part;
-        if (part.Curve && Of(segment) is var own && own > 0.0)
-            return Math.Max(RunOff(segment, own), 1.0);
-        if (part.Spiral)
-        {
-            var v = DesignSpeed(segment.TrackType, double.PositiveInfinity, segment.SpeedLimit);
-            return Math.Max(Math.Max(62.0 * cant, 1.63 * cant * v) / FeetPerMetre, 1.0);
-        }
+    /// How steeply cant's ramped at a speed (inches a metre): no steeper than 1" in 62 ft, and no faster than 1.25" a second (1.63 V ft
+    /// an inch).
+    private static double Ramp(double mph) => FeetPerMetre / Math.Max(62.0, 1.63 * mph);
 
-        var reach = 1.0;
-        if (CurveBeyond(segment, false) is var (_, _, lb))
-            reach = Math.Max(reach, lb);
-        if (CurveBeyond(segment, true) is var (_, _, la))
-            reach = Math.Max(reach, la);
-        return reach;
-    }
+    /// The fastest a ramp to a junction's worked out for (mph): how far to look for one.
+    private const double FastestRamp = 110.0;
 
     /// Whether a segment only has a canted curve's run-off on it, if any cant (RunOffAt): a straight, or a curve with no cant of its own.
     private static bool RunsOff(TrackSegment segment) => !segment.Part.Spiral && (!segment.Part.Curve || Of(segment) <= 0.0);
@@ -133,18 +189,20 @@ public static class TrackCant
     /// How far beyond an end of a segment (ahead: its To; or its From) a junction's level track starts (metres: its points, where more
     /// than two segments meet, or the end of one of its legs; less, or below nothing, inside the segment, as far as a turnout's own
     /// track reaches this way past that), walking on through plain joints over any track; none within so far, or the track ending first.
-    private static double? JunctionBeyond(TrackSegment segment, bool ahead, double reach)
+    private static (double Distance, double Speed)? JunctionBeyond(TrackSegment segment, bool ahead, double reach)
     {
         var (node, from, walked) = (ahead ? segment.To : segment.From, segment, 0.0);
         while (walked < reach + LevelMost)
         {
+            // (The speed of the track met at the junction: the same for every piece walked to it this way, so the ramp's one.)
+            var speed = DesignSpeed(from.TrackType, double.PositiveInfinity, from.SpeedLimit);
             if (node.Segments.Count > 2)
-                return walked - LevelPast(node, from);
+                return (walked - LevelPast(node, from), speed);
             if (node.Segments.Count < 2)
                 return null;
             var next = node.Segments[0] == from ? node.Segments[1] : node.Segments[0];
             if (next.Leg)
-                return walked - LevelPastLeg(node, next);
+                return (walked - LevelPastLeg(node, next), speed);
             (walked, node, from) = (walked + next.Part.Length, TrackNetwork.Other(next, node), next);
         }
 
@@ -226,14 +284,22 @@ public static class TrackCant
             if (CurveBeyond(segment, true) is var (da, _, la) && la - da > 0.0 && la - da < length)
                 shares.Add(1.0 - (la - da) / length);
         }
+        else if (segment.Part.Curve && Of(segment) is var own && own > 0.0)
+        {
+            // (Where its ramp to a canted curve it meets starts along it, MetCant.)
+            var signed = -Math.Sign(segment.Part.Sweep) * own;
+            foreach (var ahead in (ReadOnlySpan<bool>)[true, false])
+                if (CurveMet(segment, ahead, signed) is var (walked, other) && Math.Max(RunOff(segment, Math.Abs(other - signed)) * 0.5, 1.0) - walked is var inside &&
+                    inside > 0.0 && inside < length)
+                    shares.Add(ahead ? 1.0 - inside / length : inside / length);
+        }
 
         // (Where it's run off to a junction: from where that starts, in steps (on a straight its run-off's own ramp's over it too).)
         var most = shares.Select(t => Math.Abs(Unflattened(segment, t))).Max();
         if (most > 0.0)
         {
-            var reach = Reach(segment, most);
             foreach (var ahead in (ReadOnlySpan<bool>)[true, false])
-                if (JunctionBeyond(segment, ahead, reach) is { } beyond && reach - beyond > 0.0)
+                if (JunctionBeyond(segment, ahead, most / Ramp(FastestRamp)) is var (beyond, speed) && most / Ramp(speed) is var reach && reach - beyond > 0.0)
                 {
                     var from = Math.Clamp((reach - beyond) / length, 0.0, 1.0);
                     if (Math.Clamp(-beyond / length, 0.0, 1.0) is var level and > 0.0)
@@ -371,26 +437,6 @@ public static class TrackCant
                     _last = segment;
             return _last;
         }
-    }
-
-    /// Whether a curve has a spiral at either end (walking through the pieces of it cut at tiles' edges).
-    private static bool Spiralled(TrackSegment curve)
-    {
-        foreach (var start in (ReadOnlySpan<TrackNode>)[curve.From, curve.To])
-        {
-            var (node, from) = (start, curve);
-            for (var k = 0; k < 8 && node.Segments.Count == 2; k++)
-            {
-                var next = node.Segments[0] == from ? node.Segments[1] : node.Segments[0];
-                if (next.Part.Spiral)
-                    return true;
-                if (!next.Part.Curve || node.Kind != NodeKind.TileEdge)
-                    break;
-                (node, from) = (TrackNetwork.Other(next, node), next);
-            }
-        }
-
-        return false;
     }
 
     /// How long the spirals into and out of a curve of a radius should be (metres) on a kind of track at a speed: none under 25 mph or

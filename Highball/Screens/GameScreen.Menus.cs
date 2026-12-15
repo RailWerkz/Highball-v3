@@ -102,6 +102,11 @@ public sealed partial class GameScreen
             var horns = _hornsWindow.Shown;
             if (ImGui.MenuItem("Horn & bell", Bindings.Shortcut("Window.Horns"), ref horns))
                 _hornsWindow.Shown = horns;
+            var (coupling, air) = (_strips.Coupling, _strips.Air);
+            if (ImGui.MenuItem("Coupling", Bindings.Shortcut("Window.Coupling"), ref coupling))
+                _strips.Coupling = coupling;
+            if (ImGui.MenuItem("Air", Bindings.Shortcut("Window.Air"), ref air))
+                _strips.Air = air;
             var extra = _extraBoardWindow.Shown;
             if (ImGui.MenuItem("Extra Board", Bindings.Shortcut("Window.ExtraBoard"), ref extra))
                 _extraBoardWindow.Shown = extra;

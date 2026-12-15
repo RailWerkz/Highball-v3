@@ -28,41 +28,7 @@ public sealed partial class EditorScreen
         (o.Kind == ObjectKind.Structure && FootprintOf(o.Model) is var (x0, z0, x1, z1) ? Math.Max(Math.Max(-x0, x1), Math.Max(-z0, z1)) : 3.0) + 2.0;
 
     /// Whether the selected object's gizmo is up: the Objects tool, editing, with one selected.
-    private bool GizmoShown => ObjectTool && !_objectsPlace && _world3D && ObjectKept();
-
-    /// The gizmo card, at the viewport's bottom-left: Move, and Rotate (free objects only).
-    private void DrawGizmoCard()
-    {
-        if (!GizmoShown || _selectedObject is not { } selected)
-            return;
-        if (selected.ByTrack && _objectGizmo == ObjectGizmo.Rotate)
-            _objectGizmo = ObjectGizmo.Move;
-        var (button, gap, pad) = (new float2(S(64f), S(24f)), S(4f), S(4f));
-        ImGui.SetNextWindowPos(new float2(_viewport.Min.X + S(12f), _viewport.Max.Y - S(12f)), ImGuiCond.Always, new float2(0f, 1f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(pad, pad));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(6f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, 0f));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(8f), 0f));
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, Panel.Float4);
-        ImGui.PushStyleColor(ImGuiCol.Border, Edge.Float4);
-        PopOut.KeepNextIn();
-        ImGui.Begin("##gizmocard", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
-                                   ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav);
-        foreach (var gizmo in (ReadOnlySpan<ObjectGizmo>)[ObjectGizmo.Move, ObjectGizmo.Rotate])
-        {
-            if (gizmo != ObjectGizmo.Move)
-                ImGui.SameLine();
-            ImGui.BeginDisabled(gizmo == ObjectGizmo.Rotate && selected.ByTrack);
-            if (Segment($"{gizmo}##gizmo", _objectGizmo == gizmo, button, Accent))
-                _objectGizmo = gizmo;
-            ImGui.EndDisabled();
-        }
-
-        ImGui.End();
-        ImGui.PopStyleColor(2);
-        ImGui.PopStyleVar(5);
-    }
+    private bool GizmoShown => ObjectTool && !_objectsPlace && _world3D && ObjectKept() && !(_selectMode && _selectVerb == Verb.Select);
 
     /// The handles of the selected object's gizmo on screen: each one, from where to where (an arrow's middle to its tip; a knob's
     /// place twice).
@@ -70,7 +36,8 @@ public sealed partial class EditorScreen
     {
         var handles = new List<(GizmoHandle, float2, float2)>();
         var at = (o.X, o.Z);
-        switch (_objectGizmo)
+        // (A trackside object only moves along its track: it's turned with it.)
+        switch (o.ByTrack ? ObjectGizmo.Move : _objectGizmo)
         {
             case ObjectGizmo.Move when o.ByTrack:
                 if (_world.Track.TrackBeside(o) is { } track && Gizmo(source, at, track.Way, origin, size) is { } along)

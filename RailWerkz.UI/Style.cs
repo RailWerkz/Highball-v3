@@ -26,13 +26,14 @@ public static class Style
 
     /// The working screens' neutrals (the editor): flat greys, like any editor.
     private static readonly (Rgba Background, Rgba Surface, Rgba Raised, Rgba RaisedHover, Rgba Stroke, Rgba StrokeStrong, Rgba Text, Rgba TextDim, Rgba TextFaint) Work =
-        (Rgba.Hex(0x0E0F11), Rgba.Hex(0x1C1D21), Rgba.Hex(0x2A2C31), Rgba.Hex(0x363940), new(1f, 1f, 1f, 0.07f), new(1f, 1f, 1f, 0.13f),
-         Rgba.Hex(0xDEDEDE), Rgba.Hex(0x9C9C9F), Rgba.Hex(0x68686C));
+        (Rgba.Hex(0x191919), Rgba.Hex(0x333333), Rgba.Hex(0x474747), Rgba.Hex(0x555555), new(1f, 1f, 1f, 0.05f), new(1f, 1f, 1f, 0.10f),
+         Rgba.Hex(0xD2D2D2), Rgba.Hex(0x9A9A9A), Rgba.Hex(0x6E6E6E));
 
     /// The editor's chrome, set apart from its panels: the bars round the edge (menu, status, tools, panel tabs) a step darker,
-    /// panels the surface, the gaps between them darkest.
-    public static readonly Rgba Chrome = Rgba.Hex(0x141518);
-    public static readonly Rgba Sunken = Rgba.Hex(0x17181B);
+    /// panels the surface, the gaps between them darkest; fields sunk a step darker than the panel they're on.
+    public static readonly Rgba Chrome = Rgba.Hex(0x282828);
+    public static readonly Rgba Sunken = Rgba.Hex(0x2B2B2B);
+    public static readonly Rgba Field = Rgba.Hex(0x262626), FieldHover = Rgba.Hex(0x2E2E2E);
 
     /// Whether the working screens' look is on: their greys and a plain sans face, sentence case, no spaced capitals.
     public static bool Editor { get; private set; }
@@ -99,9 +100,12 @@ public static class Style
         style.WindowBorderSize = 1f;
         style.PopupRounding = 4f;
         style.PopupBorderSize = 1f;
-        style.FramePadding = editor ? new float2(8f, 6f) : new float2(8f, 5f);
-        style.FrameRounding = editor ? 3f : 4f;
-        style.ItemSpacing = new float2(6f, 6f);
+        style.FramePadding = editor ? new float2(6f, 3f) : new float2(8f, 5f);
+        style.FrameRounding = editor ? 2f : 4f;
+        style.ItemSpacing = editor ? new float2(5f, 4f) : new float2(6f, 6f);
+        style.FrameBorderSize = editor ? 1f : 0f;
+        style.TabRounding = editor ? 2f : 4f;
+        style.TabBarBorderSize = 1f;
         style.ItemInnerSpacing = new float2(6f, 4f);
         style.ScrollbarSize = 10f;
         style.ScrollbarRounding = 4f;
@@ -163,8 +167,13 @@ public static class Style
             Set(ImGuiCol.TitleBgActive, Chrome);
             Set(ImGuiCol.TitleBgCollapsed, Chrome);
             Set(ImGuiCol.ChildBg, Sunken);
-            Set(ImGuiCol.Border, Rgba.Hex(0x2C2E34));
-            Set(ImGuiCol.Separator, Rgba.Hex(0x2C2E34));
+            Set(ImGuiCol.Border, Rgba.Hex(0x232323));
+            Set(ImGuiCol.Separator, Rgba.Hex(0x232323));
+            Set(ImGuiCol.FrameBg, Field);
+            Set(ImGuiCol.FrameBgHovered, FieldHover);
+            Set(ImGuiCol.FrameBgActive, FieldHover);
+            Set(ImGuiCol.PopupBg, Rgba.Hex(0x2B2B2B));
+            Set(ImGuiCol.TableHeaderBg, Chrome);
             Set(ImGuiCol.DockingEmptyBg, Background);
             Set(ImGuiCol.Tab, Chrome);
             Set(ImGuiCol.TabHovered, RaisedHover);

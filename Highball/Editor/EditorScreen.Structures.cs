@@ -19,41 +19,33 @@ public sealed partial class EditorScreen
     /// it's got to.
     private (TrackBridge Run, double From, double To)? _bridgeMaking;
 
+    /// Turns Bridges & Tunnels to a page (from its buttons or the Roads menu), letting go of what's picked or half made.
+    private void SetStructuresPage(StructuresPage page)
+    {
+        if (_structuresPage == page)
+            return;
+        _structuresPage = page;
+        (_bridgePicked, _bridgeDragAt, _bridgeMaking, _roadBridgePicked, _roadBridgeDragTo) = (null, null, null, null, null);
+        ClearTunnel();
+    }
+
+    /// Bridges and tunnels have no options band: what's picked shows in the Inspector, and Bridge or Tunnel is the Track menu's.
     private void DrawStructuresWindow()
     {
-        var width = S(320f);
-        if (!BeginToolWindow("Bridges & Tunnels", width))
-            return;
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
-        foreach (var (page, name) in (ReadOnlySpan<(StructuresPage, string)>)[(StructuresPage.Bridges, "Bridges"), (StructuresPage.Tunnels, "Tunnels")])
-        {
-            if (page != StructuresPage.Bridges)
-                ImGui.SameLine();
-            if (Segment($"{name}##structurespage", _structuresPage == page, half, Accent) && _structuresPage != page)
-            {
-                _structuresPage = page;
-                (_bridgePicked, _bridgeDragAt, _bridgeMaking) = (null, null, null);
-                ClearTunnel();
-            }
-        }
-
-        if (_world.Terrain is { } terrain)
-        {
-            if (_structuresPage == StructuresPage.Bridges)
-                BridgeSection(terrain.Source, width);
-            else
-                TunnelSection(terrain.Source, width);
-        }
-
-        ImGui.PopStyleVar(2);
-        ImGui.End();
     }
+
+    /// Whether a bridge's or tunnel's part is moved by dragging it (the Move verb) or turned (Rotate): with Select, or placing, a click on
+    /// one only picks it.
+    private bool PartsMove => _selectMode && _selectVerb == Verb.Move;
+    private bool PartsTurn => _selectMode && _selectVerb == Verb.Rotate;
+
+    /// Whether this frame's click was taken by the tool (a part of a bridge or tunnel picked): not Select's then.
+    private bool _structureClicked;
 
     /// Once a frame with the tool open: its page's input.
     private void StructuresInput(bool over)
     {
+        _structureClicked = false;
         if (_tool != Tool.Structures || !_world3D || _world.Terrain is not { } terrain)
         {
             _bridgeMaking = null;
@@ -70,9 +62,20 @@ public sealed partial class EditorScreen
             return;
         }
 
-        if (MakeBridgeInput(over, terrain.Source, origin, size))
+        var clicked = ImGui.IsMouseClicked(ImGuiMouseButton.Left);
+        if (_bridgeMaking is null && _bridgeDragAt is null && RoadBridgeEditInput(over, terrain.Source, origin, size))
+        {
+            _structureClicked = clicked;
             return;
-        BridgeEditInput(over, terrain.Source, origin, size);
+        }
+
+        if (MakeBridgeInput(over, terrain.Source, origin, size))
+        {
+            _structureClicked = clicked;
+            return;
+        }
+
+        _structureClicked = BridgeEditInput(over, terrain.Source, origin, size) && clicked;
     }
 
     /// A drag along a track off any bridge's rings: a bridge made from where it was pressed to where it's let go (if it's long enough), as
@@ -124,14 +127,17 @@ public sealed partial class EditorScreen
             return true;
         }
 
+        // (Selecting, moving or turning, a drag along track makes nothing: the click's Select's.)
+        if (_selectMode)
+            return false;
         ClearSelection();
         _bridgePicked = null;
         _bridgeMaking = (run, s, s);
         return true;
     }
 
-    /// The Bridges page over the 3D view: the track (to drag a new bridge along), every bridge's rings, and a bridge being made from end to
-    /// end.
+    /// The Bridges page over the 3D view: the track (to drag a new bridge along), the road bridges (DrawRoadBridges), every bridge's rings
+    /// (the picked one's deck white), and a bridge being made from end to end.
     private void DrawStructures(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
         if (_structuresPage == StructuresPage.Tunnels)
@@ -142,6 +148,7 @@ public sealed partial class EditorScreen
 
         foreach (var segment in _visibleSegments)
             DrawPart(draw, source, segment.Part, origin, size, Accent.WithAlpha(0.6f), S(2f));
+        DrawRoadBridges(draw, source, origin, size);
         DrawBridgeRings(draw, source, origin, size);
         if (_bridgeMaking is not { } making)
             return;
@@ -155,26 +162,5 @@ public sealed partial class EditorScreen
                 draw.AddLine(l, q, Rgba.White.WithAlpha(0.8f), S(3f));
             last = p;
         }
-    }
-
-    /// Bridges & Tunnels: a truss span on two piers.
-    private static void StructuresIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var line = S(1.5f);
-        var (deck, top) = (min.Y + h * 0.62f, min.Y + h * 0.22f);
-        var (l, r) = (min.X, max.X);
-        list.AddLine(new float2(l, deck), new float2(r, deck), color, line);
-        list.AddLine(new float2(l + w * 0.2f, top), new float2(r - w * 0.2f, top), color, line);
-        list.AddLine(new float2(l, deck), new float2(l + w * 0.2f, top), color, line);
-        list.AddLine(new float2(r, deck), new float2(r - w * 0.2f, top), color, line);
-        for (var k = 0; k < 3; k++)
-        {
-            var (x0, x1) = (l + w * (0.2f + 0.2f * k), l + w * (0.4f + 0.2f * k));
-            list.AddLine(k % 2 == 0 ? new float2(x0, top) : new float2(x0, deck), k % 2 == 0 ? new float2(x1, deck) : new float2(x1, top), color, line);
-        }
-
-        foreach (var x in (ReadOnlySpan<float>)[l + w * 0.12f, r - w * 0.12f])
-            list.AddLine(new float2(x, deck), new float2(x, max.Y), color, line);
     }
 }

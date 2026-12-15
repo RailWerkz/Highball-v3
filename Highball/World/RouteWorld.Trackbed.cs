@@ -106,11 +106,14 @@ public sealed partial class RouteWorld
         if (Editing)
             RoadsOverTunnelsGraded(source);
         using var copying = MainSteps.TrackbedGettingReady.Begin();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        // (The nearest within the budget, this batch; the rest in the batches after.)
+        var due = TakeNearest(_trackbedDue, ref _trackbedPerTile);
         var batch = new List<(Tile Tile, List<(int Id, Trackbed.Piece Piece)> Pieces, List<Trackbed.Road> Roads, List<Trackbed.Area> Areas)>();
         // (Turnouts' reverse routes at their straights' heights, as the track's drawn: the junctions read now, their track worked out
         // in the background.)
-        var gathered = GatherJunctions(Round(_trackbedDue, 2));
-        foreach (var tile in _trackbedDue)
+        var gathered = GatherJunctions(Round(due, 2));
+        foreach (var tile in due)
         {
             if (!Directory.Exists(TileFiles.FolderOf(tile)))
                 continue;
@@ -123,7 +126,7 @@ public sealed partial class RouteWorld
             batch.Add((tile, pieces, RoadsNear(source, tile), AreasNear(tile)));
         }
 
-        _trackbedDue.Clear();
+        Took(ref _trackbedPerTile, clock, due.Count);
         if (batch.Count > 0)
             _trackbedWork = Task.Run(() =>
             {
@@ -162,8 +165,9 @@ public sealed partial class RouteWorld
     private readonly HashSet<RoadSegment> _gradedOffNodes = [];
 
     /// The roads in the tiles due graded again (once they and the crossings near them can be: ReadyToGrade): those over a tunnel the
-    /// first time they're seen this session and whenever the least heights the tunnels under them hold them at have changed since
-    /// (RoadBridges.TunnelLeast: a tunnel set, found, moved or graded again under them, or how they're held changed), and any whose ends
+    /// first time they're seen this session and whenever the least heights the tunnels and track under them hold them at have changed
+    /// since (RoadBridges.HeldLeast: a tunnel set, found, moved or graded again under them, track passed over, or how they're held
+    /// changed), and any whose ends
     /// are more than OffItsNodes from its nodes; their tiles due too.
     private void RoadsOverTunnelsGraded(TerrainSource source)
     {
@@ -181,7 +185,7 @@ public sealed partial class RouteWorld
                         continue;
                     }
 
-                    if (RoadBridges.TunnelLeast(road, heights.Length) is not { } least)
+                    if (RoadBridges.HeldLeast(road, heights.Length) is not { } least)
                         continue;
                     if (_gradedOverTunnels.TryGetValue(road, out var was) && was.Length == least.Length && was.Zip(least).All(p => Math.Abs(p.First - p.Second) < 0.01))
                         continue;

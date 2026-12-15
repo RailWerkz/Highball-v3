@@ -14,7 +14,8 @@ public struct TrackVertex(float3 position, float3 normal, float2 uv, float2 mate
     public float3 Normal = normal;
     /// Where on its texture, in metres (track.frag scales them for each category); a model's, its own.
     public float2 Uv = uv;
-    /// Its category (TrackTextures.Categories' index) and a number from 0 to 1 that picks its variant (a tie's from its instance). A
+    /// Its material code (MaterialLibrary.Code: track.frag's part, and its look, 0 for the part's own use) and a number from 0 to 1 that
+    /// picks among the look's materials (a tie's from its instance). A
     /// model's: whether it's a lit lens, and its lamp; or, below zero, its material's roughness negated (PlacedModels' ownRoughness).
     public float2 Material = material;
 
@@ -33,7 +34,10 @@ public struct TieInstance(float3 top, float seed, float2 direction, float stretc
     /// How much it's stretched across, and how far it's rolled (the sine of the angle; plus: its right end up, on canted track).
     public float2 Stretch = new(stretch, roll);
 
-    public static readonly VertexAttribute[] Layout = [new(4, 4, 0), new(5, 2, 16), new(6, 2, 24)];
+    /// Its tie's look and its plates' (MaterialLibrary: their segment's TrackMaterials), 0 for their uses' own.
+    public float2 Looks;
+
+    public static readonly VertexAttribute[] Layout = [new(4, 4, 0), new(5, 2, 16), new(6, 2, 24), new(7, 2, 32)];
 
     /// One at a place, turned a way, so stretched across: its variant picked by where it is.
     public static TieInstance At(float3 top, (double X, double Z) way, float stretch = 1f) =>
@@ -181,7 +185,7 @@ public static class TrackMesh
             var seed = Hash(p * 7919 + 17);
             // (Through a turnout its own bed is laid instead, as wide as both routes; a turnout's inner rail over its stretch is its own:
             // only what's outside them here.)
-            void Outside(IEnumerable<(double From, double To)> taken, float2[] profile, float offset, float lift, bool closed, bool flat, Func<int, Category> category,
+            void Outside(IEnumerable<(double From, double To)> taken, float2[] profile, float offset, float lift, bool closed, bool flat, Func<int, float> category,
                 float number)
             {
                 var gaps = Outsides(taken);
@@ -193,12 +197,20 @@ public static class TrackMesh
                             Extrude(vertices, indices, Frames(piece, t0, t1, x0, z0, length, scale), profile, offset, lift, closed, flat, category, number);
             }
 
-            Outside(piece.Ballast ?? [], BallastProfile, 0f, 0f, false, true, _ => Category.Ballast, ballastSeed);
+            // (What it's made of where it's been set (TrackMaterials): its looks; the ballast's number carries how much oil's on it, whole
+            // numbers (track.frag), as its pick's the rest.)
+            var look = piece.Look;
+            int LookOf(string? set, string use) => set is null ? 0 : MaterialLibrary.LookOf(set, use);
+            var ballastCode = MaterialLibrary.Code((int)Category.Ballast, LookOf(look?.Ballast, "Track.Ballast"));
+            var railBase = MaterialLibrary.Code((int)Category.RailBase, LookOf(look?.Rail, "Track.RailBase"));
+            var head = MaterialLibrary.Code((int)Category.RailHead, 0);
+            var tieLooks = new float2(LookOf(look?.Ties, "Track.Ties"), LookOf(look?.Plates, "Track.TiePlates"));
+            Outside(piece.Ballast ?? [], BallastProfile, 0f, 0f, false, true, _ => ballastCode, ballastSeed + (int)(look?.Oil ?? Grime.None));
             foreach (var side in (ReadOnlySpan<float>)[-RailCentre, RailCentre])
             {
                 var sign = MathF.Sign(side);
                 Outside(clips.Where(c => c.Rail != 0f && MathF.Sign(c.Rail) == sign).Select(c => (c.From, c.To)), RailProfile, side, RailFoot, true, false,
-                    k => HeadEdge(k) ? Category.RailHead : Category.RailBase, seed);
+                    k => HeadEdge(k) ? head : railBase, seed);
             }
 
             var (s0, s1) = (piece.Profile.S0, piece.Profile.S1);
@@ -210,7 +222,7 @@ public static class TrackMesh
                     continue;
                 var (centre, side, _) = Frame(piece, t, x0, z0, scale);
                 var (dx, dz) = part.DirectionAt(t);
-                ties.Add(new TieInstance(centre + Up(side) * TieTop, Hash(p * 104729 + k * 31 + 7), new float2((float)dx, (float)dz), roll: side.Y));
+                ties.Add(new TieInstance(centre + Up(side) * TieTop, Hash(p * 104729 + k * 31 + 7), new float2((float)dx, (float)dz), roll: side.Y) { Looks = tieLooks });
             }
         }
 
@@ -460,7 +472,7 @@ public static class TrackMesh
     /// stay sharp); a closed profile's last edge back to its first too, except its bottom (its first edge: what it stands on). Texture
     /// along in metres along the part, and across in metres round the profile (or, flat, how far to the side).
     private static void Extrude(List<TrackVertex> vertices, List<uint> indices, (float3 Centre, float3 Side, float Along)[] frames, float2[] profile,
-        float offset, float lift, bool closed, bool flat, Func<int, Category> category, float seed)
+        float offset, float lift, bool closed, bool flat, Func<int, float> code, float seed)
     {
         var edges = closed ? profile.Length : profile.Length - 1;
         var round = 0f;
@@ -484,7 +496,7 @@ public static class TrackMesh
 
             // (Counter-clockwise, its outside is to the right of each edge as it goes.)
             var (nx, ny) = (ey / edge, -ex / edge);
-            var material = new float2((float)category(k), seed);
+            var material = new float2(code(k), seed);
             var first = (uint)vertices.Count;
             var (acrossA, acrossB) = flat ? (offset + a.X, offset + b.X) : (round, round + edge);
             foreach (var (centre, tipped, along) in frames)

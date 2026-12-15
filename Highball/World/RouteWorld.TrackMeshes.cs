@@ -8,14 +8,17 @@ public sealed partial class RouteWorld
 {
     /// The route tiles whose track is to be built again; those read already looked at; the batch being built.
     private readonly HashSet<Tile> _meshDue = [];
+
+    /// The tiles whose bridges alone are due built again (what they're made of changed: nothing else of the tile).
+    private readonly HashSet<Tile> _bridgeMeshDue = [];
+
+    /// A tile's bridges built again, and nothing else of it (what one's made of changed).
+    public void BridgesDue(IEnumerable<Tile> tiles) => _bridgeMeshDue.UnionWith(tiles);
     private readonly HashSet<Tile> _meshLooked = [];
 
     /// The tiles the network's changes have touched since the track meshes last looked for tiles read and let go (Track.Changed).
     private readonly HashSet<Tile> _meshTileWatch;
     private Task<BuiltBatch>? _meshWork;
-
-    /// The ballast all track's laid on, for now.
-    private const string DefaultBallast = "GravelStones";
 
     /// The network's objects' version the renderer's lights, poles, signs and buildings were last set from; and its version, its
     /// grading's and its objects' the signals were (a signal's mast stands by its track); the tiles the network's changes have touched
@@ -34,6 +37,33 @@ public sealed partial class RouteWorld
     /// (JunctionTrack), the rest kept.
     private readonly Dictionary<(int Junction, int End), SwitchPlan> _switchPlans = [];
 
+    /// The tile under the camera, last frame: tiles due are taken nearest it first.
+    private Tile _centre;
+
+    /// How long a frame the main thread spends readying tiles due, for each kind (milliseconds): the rest wait for the frames after,
+    /// so flying into new track never stops the view.
+    private const double DueBudget = 4.0;
+
+    /// A kind of work's tiles due, as many of the nearest the camera as its budget takes (from how long a tile took it last: at least
+    /// one), taken out of those due.
+    private List<Tile> TakeNearest(HashSet<Tile> due, ref double perTile)
+    {
+        var most = Math.Clamp((int)(DueBudget / Math.Max(perTile, 0.05)), 1, 64);
+        var centre = _centre;
+        var taken = due.OrderBy(t => Math.Max(Math.Abs(t.I - centre.I), Math.Abs(t.J - centre.J))).Take(most).ToList();
+        due.ExceptWith(taken);
+        return taken;
+    }
+
+    /// How long a tile took to ready (milliseconds), kept as it goes (each batch's moving it a third of the way).
+    private static void Took(ref double perTile, System.Diagnostics.Stopwatch clock, int tiles)
+    {
+        if (tiles > 0)
+            perTile += (clock.Elapsed.TotalMilliseconds / tiles - perTile) / 3.0;
+    }
+
+    private double _meshPerTile = 5.0, _trackbedPerTile = 5.0, _bridgePerTile = 5.0;
+
     /// The tiles round some (so many tiles out from each).
     private static HashSet<Tile> Round(IEnumerable<Tile> tiles, int reach)
     {
@@ -48,7 +78,7 @@ public sealed partial class RouteWorld
     /// A segment as a piece of track: its shape and its grade, and the stretches of it bridges carry.
     private Trackbed.Piece PieceOf(TrackSegment segment) =>
         new(segment.Part, Track.ProfileOf(segment), Bridged: Terrain is { } terrain ? Track.BridgedOf(segment, terrain.Source.LoadedGroundAtRoute()) : null,
-            Cant: TrackCant.Along(segment), Tunnels: Track.TunnelsOf(segment));
+            Cant: TrackCant.Along(segment), Tunnels: Track.TunnelsOf(segment), Look: segment.Look);
 
     /// The bridges near a tile: those of the runs of the segments in it and the tiles round it, each once (BridgeMeshes builds those of
     /// them filed in it).
@@ -64,13 +94,21 @@ public sealed partial class RouteWorld
     /// How many tiles at once have their ground read at its full detail only to find the gaps under their track.
     private const int GapTilesAtOnce = 4;
 
+    /// The tiles whose roads' bridges over gaps are to be found again (their roads changed, or their ground's come in since), so many a
+    /// frame; what each's were last found as (one number: none, nothing kept); and those whose roads' ground wasn't all in then, to be
+    /// looked at again as it comes in.
+    private const int RoadGapTilesAtOnce = 8;
+    private readonly HashSet<Tile> _roadGapsDue = [], _roadGapsWaiting = [];
+    private readonly Dictionary<Tile, int> _roadGapsFound = [];
+
     /// Once a frame: the bridges looked for again where the ground's come in or been shaped or the roads have changed since, the tiles
     /// where they've changed built again; and, editing, the gaps found saved.
     private void LookAtBridges(TerrainSource source)
     {
         var groundAt = source.LoadedGroundAtRoute();
         var state = HashCode.Combine(source.GroundVersion, source.FullVersion);
-        if (Track.GroundState != state)
+        var groundCame = Track.GroundState != state;
+        if (groundCame)
         {
             Track.GroundState = state;
             _bridgeLook.UnionWith(Track.RecheckGaps(groundAt));
@@ -78,7 +116,9 @@ public sealed partial class RouteWorld
         }
 
         _bridgeLook.UnionWith(Round(_bridgeRoadWatch, 1));
+        _roadGapsDue.UnionWith(Round(_bridgeRoadWatch, 1));
         _bridgeRoadWatch.Clear();
+        RoadGaps(groundAt, groundCame);
         foreach (var tile in _bridgeLook)
             if (Track.TileSegments.ContainsKey(tile))
                 Track.BridgesRound(tile, groundAt);
@@ -87,6 +127,43 @@ public sealed partial class RouteWorld
         if (Editing)
             Track.SaveGaps();
         OpenMouths(source);
+    }
+
+    /// The roads' bridges over gaps found again in the tiles due (RoadGapsTilesAtOnce a frame; those waiting on their ground too where it's
+    /// come in since, groundCame), and the tiles where they've changed built again, and their ground shaped again.
+    private void RoadGaps(Func<double, double, double> groundAt, bool groundCame)
+    {
+        if (groundCame)
+            _roadGapsDue.UnionWith(_roadGapsWaiting);
+        foreach (var tile in _roadGapsDue.Take(RoadGapTilesAtOnce).ToList())
+        {
+            _roadGapsDue.Remove(tile);
+            if (!Roads.TileSegments.TryGetValue(tile, out var pieces))
+            {
+                if (_roadGapsFound.Remove(tile))
+                    TrackbedDue([tile]);
+                _roadGapsWaiting.Remove(tile);
+                continue;
+            }
+
+            // (Its roads' ground not all in: looked at again as it comes in.)
+            if (pieces.Any(p => Enumerable.Range(0, 5).Any(k => p.Part.At(k / 4.0) is var at && double.IsNaN(groundAt(at.X, at.Z)))))
+                _roadGapsWaiting.Add(tile);
+            else
+                _roadGapsWaiting.Remove(tile);
+            var found = new HashCode();
+            foreach (var deck in RoadBridges.RoadDecksIn(tile, groundAt).Where(d => d.Object is null))
+            {
+                found.Add(deck.Points.Count);
+                found.Add(deck.Points[0]);
+                found.Add(deck.Points[^1]);
+            }
+
+            var now = found.ToHashCode();
+            if (_roadGapsFound.TryGetValue(tile, out var was) ? was != now : now != new HashCode().ToHashCode())
+                TrackbedDue([tile]);
+            _roadGapsFound[tile] = now;
+        }
     }
 
     /// What the tunnels' mouths were last worked out from (OpenMouths).
@@ -131,7 +208,13 @@ public sealed partial class RouteWorld
                 var (at, way, height) = tunnel.Along.Point(Track, s);
                 var left = JunctionGeometry.LeftOf(way);
                 var (x, z) = source.FromRoute((at.X + left.X * tunnel.Middle, at.Z + left.Z * tunnel.Middle));
-                mouths.Add(new TerrainSource.Mouth(x, z, way.X * outward, way.Z * outward, tunnel.BoreHalf, (float)height));
+                // (Its headwall's line, turned, as the way out and to its left take it: so far along for each metre across.)
+                var skew = outward > 0.0 ? tunnel.SkewTo : tunnel.SkewFrom;
+                var (lineX, lineZ) = (left.X + way.X * skew, left.Z + way.Z * skew);
+                var (outX, outZ) = (way.X * outward, way.Z * outward);
+                var lineAcross = -lineX * outZ + lineZ * outX;
+                mouths.Add(new TerrainSource.Mouth(x, z, outX, outZ, tunnel.BoreHalf, (float)height,
+                    Math.Abs(lineAcross) > 1e-9 ? (lineX * outX + lineZ * outZ) / lineAcross : 0.0));
                 if (tunnel.Box)
                     foreach (var side in (ReadOnlySpan<double>)[-1.0, 1.0])
                         walls.Add(WallOf(Track, tunnel, s, outward, side, source.FromRoute));
@@ -144,7 +227,8 @@ public sealed partial class RouteWorld
     }
 
     /// A box tunnel's wing wall out from a portal (at s along it, outward the way out of it) on a side of it (1, its left), given to the
-    /// terrain: as BridgeMeshes lays it, a point every metre out to its end, past the track's end straight on.
+    /// terrain: as BridgeMeshes lays it, a point every metre out to its end, past the track's end straight on; slid along the track as its
+    /// portal's turned (TrackTunnel.PortalAt, so far across as its inner face is).
     public static TerrainSource.Wall WallOf(TrackNetwork track, TrackTunnel tunnel, double s, double outward, double side,
         Func<(double X, double Z), (double X, double Z)> toSamples)
     {
@@ -156,13 +240,13 @@ public sealed partial class RouteWorld
         for (var k = 0; k <= steps; k++)
         {
             var past = reach * k / steps;
-            var station = s + outward * past;
+            var wing = Trackbed.WingAt(past, tunnel.BoreHalf, tunnel.Head)!.Value;
+            var station = s + tunnel.PortalAt(outward > 0.0, tunnel.Middle + side * wing.Out) - (outward > 0.0 ? along.To : along.From) + outward * past;
             var (at, way, height) = along.Point(track, Math.Clamp(station, 0.0, length));
             var left = JunctionGeometry.LeftOf(way);
             var beyond = station < 0.0 ? station : station > length ? station - length : 0.0;
             points[k] = toSamples((at.X + left.X * tunnel.Middle + way.X * beyond, at.Z + left.Z * tunnel.Middle + way.Z * beyond));
             across[k] = (left.X * side, left.Z * side);
-            var wing = Trackbed.WingAt(past, tunnel.BoreHalf, tunnel.Head)!.Value;
             (outs[k], tops[k]) = ((float)wing.Out, (float)(height + wing.Top));
         }
 
@@ -659,27 +743,48 @@ public sealed partial class RouteWorld
 
         _meshTileWatch.Clear();
 
+        // (Those whose bridges alone are due: but those due whole, built with them below.)
+        if (_bridgeMeshDue.Count > 0)
+        {
+            _bridgeMeshDue.ExceptWith(_meshDue);
+            using (MainSteps.Bridges.Begin())
+            {
+                // (The nearest within the budget; the rest next frame.)
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var taken = TakeNearest(_bridgeMeshDue, ref _bridgePerTile);
+                foreach (var tile in taken)
+                    renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute(), RoadBridges.RoadDecksIn(tile, source.LoadedGroundAtRoute()));
+                Took(ref _bridgePerTile, clock, taken.Count);
+            }
+        }
+
         if (_meshWork is not null || _meshDue.Count == 0)
             return;
         // (The junctions two tiles round those due gathered: whole for the segments a tile round them, and for the junctions a tile round
         // them, whose points and stands are replaced.)
+        // (The nearest within the budget, this batch; the rest in the batches after.)
+        var meshClock = System.Diagnostics.Stopwatch.StartNew();
+        var due = TakeNearest(_meshDue, ref _meshPerTile);
         JunctionsGathered gathered;
         HashSet<Tile> redoing;
         using (MainSteps.Junctions.Begin())
-            (gathered, redoing) = (GatherJunctions(Round(_meshDue, 2)), Round(_meshDue, 1));
+            (gathered, redoing) = (GatherJunctions(Round(due, 2)), Round(due, 1));
         // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it.)
         using (MainSteps.Bridges.Begin())
-            foreach (var tile in _meshDue)
-                renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute(), RoadBridges.RoadDecksIn(tile));
+            foreach (var tile in due)
+            {
+                renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute(), RoadBridges.RoadDecksIn(tile, source.LoadedGroundAtRoute()));
+                _bridgeMeshDue.Remove(tile);
+            }
         using var copying = MainSteps.TrackMeshesGettingReady.Begin();
-        var batch = _meshDue.Select(tile => (Tile: tile,
+        var batch = due.Select(tile => (Tile: tile,
             Pieces: segments.TryGetValue(tile, out var set) ? set.Select(s => (s.Id, Piece: gathered.Pieces.TryGetValue(s.Id, out var p) ? p : PieceOf(s))).ToList() : [])).ToList();
-        _meshDue.Clear();
+        Took(ref _meshPerTile, meshClock, due.Count);
         _meshWork = Task.Run(() =>
         {
             using var working = Workers.Pool("Track meshes").Begin();
             var (turnouts, diamonds, clipped) = JunctionTrack(gathered);
-            var ballast = TrackTextures.SeedOf("Ballast", DefaultBallast);
+            var ballast = 0.5f;
             var tiles = batch.AsParallel().WithDegreeOfParallelism(Math.Max(1, Environment.ProcessorCount / 2)).Select(t => (t.Tile, TrackMesh.Build(t.Tile, [.. t.Pieces.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : s.Piece)],
                 [.. turnouts.Where(x => x.Tile == t.Tile).Select(x => x.Plan)], [.. diamonds.Where(d => d.Tile == t.Tile).Select(d => d.Plan)], ballast))).ToList();
             return new BuiltBatch(tiles, [.. turnouts.Select(x => (x.Tile, x.Switch))], redoing);

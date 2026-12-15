@@ -6,7 +6,7 @@ using static RailWerkz.UI.Style;
 namespace Highball.Editor;
 
 /// The Bridges & Tunnels tool's Bridges page (TrackNetwork.BridgesOf, Groups): a ring at the middle of each bridge's abutments (its ends)
-/// and of each pier, on its deck. A press on one picks it and drags it along the track: an end forward or back (no nearer the other than
+/// and of each pier, on its deck. A click on one picks it; with Move, a press drags it along the track: an end forward or back (no nearer the other than
 /// BridgeShortest), a pier between its neighbours; let go, the bridge is set so by hand (a Bridge object for each of its tracks, its ends,
 /// piers and what it's built as), as one change to undo. Picked, the window's Bridge section sets what it's built as (a girder bridge or
 /// a truss), adds a pier (in the middle of its longest span), takes the picked one away, or lets the bridge go back to being found and its
@@ -71,7 +71,7 @@ public sealed partial class EditorScreen
     }
 
     /// Once a frame on the Edit page, before the track's own: a picked part dragged along, set once let go; Delete with one picked takes
-    /// a pier away or lets the bridge be found again; a press on a ring picks it and starts dragging it. Whether it took the input.
+    /// a pier away or lets the bridge be found again; a click on a ring picks it (with Move, starts dragging it). Whether it took the input.
     private bool BridgeEditInput(bool over, TerrainSource source, float2 origin, float2 size)
     {
         var io = ImGui.GetIO();
@@ -125,9 +125,11 @@ public sealed partial class EditorScreen
             return false;
         }
 
+        // (Picked; dragged along only with Move.)
         ClearSelection();
-        _bridgeDragAt = AlongOf(ring.Item1, ring.Item2);
-        _bridgePicked = (ring.Item1.Along.Run[0].Segment, _bridgeDragAt.Value, ring.Item2);
+        var along = AlongOf(ring.Item1, ring.Item2);
+        _bridgePicked = (ring.Item1.Along.Run[0].Segment, along, ring.Item2);
+        _bridgeDragAt = PartsMove ? along : null;
         return true;
     }
 
@@ -146,10 +148,13 @@ public sealed partial class EditorScreen
     }
 
     /// A bridge set by hand, as one change to undo: for each of its tracks, its ends where the bridge's are (across from them on its own
-    /// run) and its piers (null: still set evenly), in a Bridge object (that track's, if it has one, changed).
-    private void SetBridge(BridgeGroup group, double from, double to, double[]? piers, BridgeType? type = null)
+    /// run) and its piers (null: still set evenly), in a Bridge object (that track's, if it has one, changed); what it's made of alone
+    /// changed (materials), its meshes alone built again.
+    private void SetBridge(BridgeGroup group, double from, double to, double[]? piers, BridgeType? type = null,
+        (string? Deck, string? Piers, string? Steel)? materials = null)
     {
         var built = type ?? group.Type;
+        var made = materials ?? group.Materials;
         BeginChange();
         foreach (var (member, offset) in group.Members.Zip(group.Offsets))
         {
@@ -163,7 +168,8 @@ public sealed partial class EditorScreen
             }
 
             var (a, b) = (EndOf(from), EndOf(to));
-            var set = new RouteObject { Kind = ObjectKind.Bridge, Model = "bridge", X = a.X, Y = a.Y, Z = a.Z, EndX = b.X, EndZ = b.Z, Piers = piers, Type = built };
+            var set = new RouteObject { Kind = ObjectKind.Bridge, Model = "bridge", X = a.X, Y = a.Y, Z = a.Z, EndX = b.X, EndZ = b.Z, Piers = piers, Type = built,
+                DeckMaterial = made.Deck, PierMaterial = made.Piers, SteelMaterial = made.Steel };
             if (_world.Track.BridgeObjectOf(member) is { } was)
                 _world.Track.Replace(was, set with { Id = was.Id, Tile = Tiles.Under((set.X, set.Z)) });
             else
@@ -171,7 +177,11 @@ public sealed partial class EditorScreen
         }
 
         EndChange();
-        _world.TrackbedDue(TilesOf(group));
+        // (What it's made of alone changed: only its meshes built again, the ground and track as they are.)
+        if (materials is not null && type is null)
+            _world.BridgesDue(TilesOf(group));
+        else
+            _world.TrackbedDue(TilesOf(group));
     }
 
     /// The tiles a bridge's tracks run through: its ground and its meshes built again with it.
@@ -212,13 +222,22 @@ public sealed partial class EditorScreen
             return;
         Section("Bridge");
         var half = new float2((width - S(8f)) * 0.5f, 0f);
-        foreach (var (type, name) in (ReadOnlySpan<(BridgeType, string)>)[(BridgeType.Girder, "Girder"), (BridgeType.ThroughTruss, "Truss")])
+        var third = new float2((width - S(16f)) / 3f, 0f);
+        foreach (var (type, name) in (ReadOnlySpan<(BridgeType, string)>)[(BridgeType.Girder, "Girder"), (BridgeType.PlateGirder, "Plate girder"), (BridgeType.ThroughTruss, "Truss")])
         {
             if (type != BridgeType.Girder)
                 ImGui.SameLine();
-            if (Segment($"{name}##bridgetype", group.Type == type, half, Accent) && group.Type != type)
+            if (Segment($"{name}##bridgetype", group.Type == type, third, Accent) && group.Type != type)
                 SetBridge(group, group.From, group.To, group.Along.Piers, type);
         }
+
+        var made = group.Materials;
+        if (MaterialRow("Deck", "bridgedeck", made.Deck, "Bridge.Deck", ["Concrete", "Masonry"], false, width, out var deck))
+            SetBridge(group, group.From, group.To, group.Along.Piers, materials: made with { Deck = deck });
+        if (MaterialRow("Piers", "bridgepiers", made.Piers, "Bridge.Piers", ["Concrete", "Masonry"], false, width, out var piers))
+            SetBridge(group, group.From, group.To, group.Along.Piers, materials: made with { Piers = piers });
+        if (MaterialRow("Steel", "bridgesteel", made.Steel, "Bridge.Steel", ["Metal", "Rust"], false, width, out var steel))
+            SetBridge(group, group.From, group.To, group.Along.Piers, materials: made with { Steel = steel });
 
         var spans = group.Piers.Length + 1;
         ImGui.TextWrapped($"{Distance(group.To - group.From)} · {(group.Members.Count == 1 ? "1 track" : $"{group.Members.Count} tracks")} · {spans} {(spans == 1 ? "span" : "spans")}");
@@ -235,11 +254,24 @@ public sealed partial class EditorScreen
         ImGui.EndDisabled();
     }
 
-    /// The bridges' rings on the Edit page (the picked one white); a part being dragged, where it's got to, and the bridge's deck from end
+    /// The bridges' rings on the Edit page (the picked one white, and the picked bridge's deck); a part being dragged, where it's got to, and the bridge's deck from end
     /// to end as it'd be.
     private void DrawBridgeRings(ImDrawListPtr draw, TerrainSource source, float2 origin, float2 size)
     {
         var groups = BridgesInView(source);
+        // (The picked one's deck from end to end, white, but while an end's dragged: that's drawn as it'd be, below.)
+        if (Picked(groups) is { } chosen && _bridgePicked is { } pick && !(pick.Part.End && _bridgeDragAt is not null))
+        {
+            float2? before = null;
+            for (var k = 0; k <= 32; k++)
+            {
+                var p = Project(RingOf(source, chosen, chosen.From + (chosen.To - chosen.From) * k / 32.0), origin, size);
+                if (p is { } q && before is { } l)
+                    draw.AddLine(l, q, Rgba.White.WithAlpha(0.9f), S(3f));
+                before = p;
+            }
+        }
+
         foreach (var (group, part, at) in BridgeRings(source, groups, origin, size))
         {
             var mine = _bridgePicked is { } held && group == Picked(groups) && held.Part == part;

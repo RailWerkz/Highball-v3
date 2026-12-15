@@ -68,6 +68,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private readonly ExhaustWindow _exhaustWindow = new();
     private readonly SoundsWindow _soundsWindow = new();
     private readonly HornsWindow _hornsWindow = new();
+    private readonly TrainStrips _strips = new();
     private readonly ExtraBoardWindow _extraBoardWindow = new();
 
     /// The route's Extra Board, once its ground's open.
@@ -263,6 +264,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _consist.Update();
         _drive.Update();
         _hornsWindow.Update();
+        _strips.Update();
         _extraBoardWindow.Update();
         _board.Update();
         _map.Update();
@@ -483,6 +485,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         using var windows = MainSteps.Windows.Begin();
         _consist.Draw(size, driven, _hardware.Bottom, MathF.Min(_drive.Top, _network.Top));
         _drive.Draw(size, driven, _controls, driven is null ? 0.0 : driven.GradeOf(Math.Max(driven.LeadUnit, 0), simulation.Railway));
+        _strips.Draw(size, driven, _drive.Top, dt);
         var c = _controls;
         // (The driving keys (Driving: as the player's bound them), worked as the cab's levers and the Drive panel work the same controls;
         // a unit's own switches on the cab ridden in, if it's this train's, else its lead unit. The horn blown while its key or the cab's

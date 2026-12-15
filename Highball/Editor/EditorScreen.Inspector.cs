@@ -135,23 +135,46 @@ public sealed partial class EditorScreen
     /// changed on it; where it is. With nothing selected, nothing.
     private void DrawInspector()
     {
+        // (What's selected: the kind picked last, EditorScreen.Selection; checked again here, as a tool drawn since may have changed it.)
         var width = ImGui.GetContentRegionAvail().X;
-        if (_selectedRoad is { } road && _world.Roads.Segments.ContainsKey(road.Id))
-            InspectRoad(road, width);
-        else if (ObjectKept() && _selectedObject is { } routeObject)
-            InspectObject(routeObject, width);
-        else if (SignalKept() && _selectedSignal is { } signal)
-            InspectSignal(signal, width);
-        else if (JunctionKept() && _selectedJunction is { } junction)
-            InspectJunction(junction, width);
-        else if (SelectedJoint is { } joint)
-            InspectJoint(joint, width);
-        else if (SelectedCircuit is { } circuit)
-            InspectCircuit(circuit, width);
-        else if (_selectedRun is { Count: > 0 } run && run.All(s => _world.Track.Segments.ContainsKey(s.Id)))
-            InspectRun(run, width);
-        else if (_selected is { } node && _world.Track.Nodes.ContainsKey(node.Id))
-            InspectNode(node, width);
+        // (A bridge's or a tunnel's part picked with the Bridge or Tunnel tool: what it's built as, its spans and piers.)
+        if (_tool == Tool.Structures && _world.Terrain is { } terrain)
+        {
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+            if (_structuresPage == StructuresPage.Bridges)
+            {
+                BridgeSection(terrain.Source, width);
+                RoadBridgeSection(terrain.Source, width);
+            }
+            else
+                TunnelSection(terrain.Source, width);
+            ImGui.PopStyleVar();
+        }
+
+        if (!Holds(Selected.Kind))
+            return;
+        switch (Selected.Kind)
+        {
+            case SelKind.Road when _selectedRoad is { } road:
+                InspectRoad(road, width);
+                Heading("Edit");
+                RoadEditRows(road, width);
+                break;
+            case SelKind.Area when _selectedArea is { } area:
+                Title($"Surface {area.Id}", area.Surface);
+                Heading("Edit");
+                AreaEditRows(area, width);
+                break;
+            case SelKind.Object when _selectedObject is { } routeObject: InspectObject(routeObject, width); break;
+            case SelKind.Signal when _selectedSignal is { } signal: InspectSignal(signal, width); break;
+            case SelKind.Junction when _selectedJunction is { } junction: InspectJunction(junction, width); break;
+            case SelKind.Joint when SelectedJoint is { } joint: InspectJoint(joint, width); break;
+            case SelKind.Circuit when SelectedCircuit is { } circuit: InspectCircuit(circuit, width); break;
+            case SelKind.Run when _selectedRun is { Count: > 0 } run: InspectRun(run, width); break;
+            case SelKind.Node when _selected is { } node: InspectNode(node, width); break;
+        }
+
+        StoredData(width);
     }
 
     /// The name, large, and what it is under it, smaller and dim.
@@ -280,6 +303,7 @@ public sealed partial class EditorScreen
         TrackNameRows(run, tags?.Name ?? tags?.TrackRef, width);
         RuleSetRows(run, RuleSets.ForOperator(tags?.Operator), width);
         RideRows(run, width);
+        LookRows(run, width);
         if (osm is { } found)
         {
             Heading("OpenStreetMap");
@@ -307,6 +331,8 @@ public sealed partial class EditorScreen
                 Rows("##osmrail", [.. rows], width);
         }
 
+        RunSpeedRows(run, width);
+        ShapeRows(run, width);
         Location(at, _world.Track.ProfileOf(middle).HeightAt(0.5), width);
     }
 
@@ -316,32 +342,39 @@ public sealed partial class EditorScreen
     /// The speed limit box a run's being typed in (its first segment's id), what it was filled from, and its text.
     private (int Id, string From, ImInputString Buffer)? _speedBox;
 
-    /// A run's speed limit (mph, blank for none) as a box: what's typed set on all of it as one change, once it's entered or clicked away
-    /// from; and, where OpenStreetMap has one for it, a button setting that.
+    /// A run's speed limit as a box, in the Units setting's mph or km/h (kept in mph; blank for none): what's typed set on all of it as
+    /// one change, once it's entered or clicked away from (what can't be read as a speed said so, and the limit left as it was); and,
+    /// where OpenStreetMap has one for it, a button setting that.
     private void SpeedLimitRows(List<TrackSegment> run, double? osm, float width)
     {
         var c = CultureInfo.InvariantCulture;
+        var (perMph, unit) = Units.Imperial ? (1.0, "mph") : (Units.MetresPerMile / 1000.0, "km/h");
         var limit = run[0].SpeedLimit;
-        var written = run.All(s => s.SpeedLimit == limit) && limit is { } l ? l.ToString("0.##", c) : "";
+        var written = run.All(s => s.SpeedLimit == limit) && limit is { } l ? (l * perMph).ToString("0.##", c) : "";
         if (_speedBox is not { } box || box.Id != run[0].Id || (box.From != written && box.Buffer.ToString() == box.From))
             _speedBox = box = (run[0].Id, written, new ImInputString(16, System.Text.Encoding.UTF8.GetBytes(written)));
         Heading("Speed limit");
-        ImGui.SetNextItemWidth(width - S(40f));
+        ImGui.SetNextItemWidth(width - S(48f));
         ImGui.InputText("##speedlimit", box.Buffer, ImGuiInputTextFlags.AutoSelectAll | ImGuiInputTextFlags.CharsDecimal, null, IntPtr.Zero);
         var entered = ImGui.IsItemDeactivatedAfterEdit();
         ImGui.SameLine();
-        ImGui.TextColored(TextDim.Float4, "mph");
+        ImGui.TextColored(TextDim.Float4, unit);
         if (entered)
         {
             var text = box.Buffer.ToString().Trim();
-            double? wanted = text.Length == 0 ? null
-                : double.TryParse(text, NumberStyles.Float, c, out var v) && v > 0.0 && v < 1000.0 ? Math.Round(v, 2) : limit;
+            var wanted = limit;
+            if (text.Length == 0)
+                wanted = null;
+            else if (double.TryParse(text, NumberStyles.Float, c, out var v) && v > 0.0 && v / perMph < 1000.0)
+                wanted = Math.Round(v / perMph, 2);
+            else
+                Say($"Speed limit not set: \"{text}\" isn't a speed in {unit}", RailWerkz.Core.Logging.Log.Level.Warn);
             SetSpeedLimit(run, wanted);
-            var now = wanted is { } w ? w.ToString("0.##", c) : "";
+            var now = wanted is { } w ? (w * perMph).ToString("0.##", c) : "";
             _speedBox = (run[0].Id, now, new ImInputString(16, System.Text.Encoding.UTF8.GetBytes(now)));
         }
 
-        if (osm is { } speed && ImGui.Button(string.Create(c, $"Use OpenStreetMap's ({speed:0.##} mph)##osmspeed"), new float2(width, 0f)))
+        if (osm is { } speed && ImGui.Button(string.Create(c, $"Use OpenStreetMap's ({speed * perMph:0.##} {unit})##osmspeed"), new float2(width, 0f)))
             SetSpeedLimit(run, speed);
     }
 
@@ -515,6 +548,11 @@ public sealed partial class EditorScreen
                 var curves = route.Where(r => r.Curve).ToList();
                 return (names[k], Units.Length(route.Sum(r => r.Length)) + (curves.Count > 0 ? $", {CurveLabel(curves.Min(r => r.Radius))}" : ", straight"));
             })], width);
+            // (The diverging route's speed by its frog number, as the interlocking and PTC take it.)
+            if (FoulingPoint(junction) is { } fouling)
+                Rows("##junctionfouling", [("Fouling point", $"{RailWerkz.Core.Settings.Units.Length(fouling)} from the points")], width);
+            if (junction.Number > 0)
+                Rows("##junctionspeed", [("Diverging", RailWerkz.Core.Settings.Units.Speed(Sim.Interlocking.TurnoutSpeed(junction.Number) / RailWerkz.Core.Settings.Units.MphPerMetrePerSecond))], width);
             DrawJunctionControls(junction, width);
         }
 
@@ -568,24 +606,75 @@ public sealed partial class EditorScreen
                 }
         }
 
+        // (Which kind is listed, and what its names have in them: both narrow the tree, a search opening every group with a match.)
+        ImGui.SetNextItemWidth(S(130f));
+        if (ImGui.BeginCombo("##outlinekind", _outlineKind < 0 ? "Everything" : OutlineGroups[_outlineKind]))
+        {
+            if (ImGui.Selectable("Everything", _outlineKind < 0))
+                _outlineKind = -1;
+            for (var g = 0; g < OutlineGroups.Length; g++)
+                if (ImGui.Selectable(OutlineGroups[g], _outlineKind == g))
+                    _outlineKind = g;
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(TextDim.Float4, "Find");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(MathF.Max(S(60f), ImGui.GetContentRegionAvail().X));
+        ImGui.InputText("##outlinesearch", _outlineSearch, ImGuiInputTextFlags.None, null, IntPtr.Zero);
+        var search = _outlineSearch.ToString().Trim();
+        ImGui.Separator();
+        if (!ImGui.BeginChild("##outlinetree", new float2(0f, 0f)))
+        {
+            ImGui.EndChild();
+            return;
+        }
+
         foreach (var (region, groups) in _outline)
         {
+            var any = false;
+            for (var g = 0; g < OutlineGroups.Length && !any; g++)
+                any = (_outlineKind < 0 || _outlineKind == g) && groups[g].Exists(i => Matches(i, search));
+            if (!any)
+                continue;
+            if (search.Length > 0)
+                ImGui.SetNextItemOpen(true);
             if (!ImGui.TreeNodeEx($"{region}###region{region}", ImGuiTreeNodeFlags.DefaultOpen | ImGuiTreeNodeFlags.SpanAvailWidth))
                 continue;
             for (var g = 0; g < OutlineGroups.Length; g++)
-                if (groups[g].Count > 0)
-                    Group($"{OutlineGroups[g]} ({groups[g].Count})###group{g}{region}", groups[g]);
+                if ((_outlineKind < 0 || _outlineKind == g) && groups[g].Count > 0)
+                    Group(OutlineGroups[g], $"###group{g}{region}", groups[g], search, _outlineKind == g);
             ImGui.TreePop();
         }
+
+        ImGui.EndChild();
     }
 
-    private void Group(string label, List<OutlineItem> items)
+    /// The Hierarchy's kind listed (-1 for every kind) and what's searched for.
+    private int _outlineKind = -1;
+    private readonly ImInputString _outlineSearch = new(64, ""u8);
+
+    private static bool Matches(OutlineItem item, string search) => search.Length == 0 || item.Label.Contains(search, StringComparison.OrdinalIgnoreCase);
+
+    /// A group of the Hierarchy: its name and how many (those matching the search, if there's one), opened by a search or when it's the
+    /// one kind listed; each line selects on a click, and a double click takes the view to it.
+    private void Group(string name, string id, List<OutlineItem> items, string search, bool only)
     {
+        var count = search.Length == 0 ? items.Count : items.Count(i => Matches(i, search));
+        if (count == 0)
+            return;
+        if (search.Length > 0 || only)
+            ImGui.SetNextItemOpen(true, search.Length > 0 ? ImGuiCond.Always : ImGuiCond.Appearing);
+        var label = $"{name} ({count}){id}";
         if (!ImGui.TreeNodeEx(label, ImGuiTreeNodeFlags.SpanAvailWidth))
             return;
         for (var k = 0; k < items.Count; k++)
         {
             var item = items[k];
+            if (!Matches(item, search))
+                continue;
             var selected = item switch
             {
                 { Signal: { } s } => ReferenceEquals(s, _selectedSignal) && SignalKept(),
@@ -600,15 +689,26 @@ public sealed partial class EditorScreen
             var flags = ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen | ImGuiTreeNodeFlags.SpanAvailWidth |
                         (selected ? ImGuiTreeNodeFlags.Selected : ImGuiTreeNodeFlags.None);
             ImGui.TreeNodeEx($"{item.Label}###{label}{k}", flags);
-            if (ImGui.IsItemClicked())
-                Choose(item);
+            if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+                GoTo(item.At);
+            else if (ImGui.IsItemClicked())
+                Choose(item, false);
+            // (Its right-click menu: select it and go there, as a click does.)
+            if (ImGui.BeginPopupContextItem())
+            {
+                ImGui.TextColored(TextDim.Float4, item.Label);
+                ImGui.Separator();
+                if (ImGui.MenuItem("Select and go to"))
+                    Choose(item);
+                ImGui.EndPopup();
+            }
         }
 
         ImGui.TreePop();
     }
 
-    /// An Outliner line chosen: what it's for selected, and the view taken to it.
-    private void Choose(OutlineItem item)
+    /// An Outliner line chosen: what it's for selected, and (unless not asked) the view taken to it.
+    private void Choose(OutlineItem item, bool go = true)
     {
         ClearSelection();
         if (item.Junction is { } junction)
@@ -623,7 +723,8 @@ public sealed partial class EditorScreen
             _selectedArea = area;
         else if (item.Bridge is { } bridge)
         {
-            (_tool, _structuresPage) = (Tool.Structures, StructuresPage.Bridges);
+            SetTool(Tool.Structures);
+            _structuresPage = StructuresPage.Bridges;
             (_bridgePicked, _bridgeDragAt) = ((bridge.Along.Run[0].Segment, (bridge.From + bridge.To) * 0.5, BridgePart.First), null);
         }
         else if (item.Circuit is { } circuit)
@@ -631,7 +732,10 @@ public sealed partial class EditorScreen
         else if (item.Run is { } run && _world.Track.Segments.ContainsKey(run[0].Id))
             _selectedRun = RunOf(run[0]).Segments;
 
-        GoTo(item.At);
+        if (go)
+            GoTo(item.At);
+        _focusInspector = true;
+        _editSelectedNext = true;
     }
 
     /// The view taken to a place in the route.
@@ -728,7 +832,7 @@ public sealed partial class EditorScreen
                 var at = group.Along.Point(_world.Track, (group.From + group.To) * 0.5).At;
                 var tracks = group.Members.Count == 1 ? "1 track" : $"{group.Members.Count} tracks";
                 var spans = group.Piers.Length + 1;
-                var kind = group.Type == BridgeType.ThroughTruss ? "Truss" : "Girder";
+                var kind = group.Type switch { BridgeType.ThroughTruss => "Truss", BridgeType.PlateGirder => "Plate girder", _ => "Girder" };
                 In(at, 4).Add(new OutlineItem($"{kind} · {Distance(group.To - group.From)} · {tracks} · {spans} {(spans == 1 ? "span" : "spans")}", null, null, null, at)
                     { Bridge = group });
             }

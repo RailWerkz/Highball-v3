@@ -28,6 +28,7 @@ public static class BridgesTunnels
         Tunnel(run, "two at 14 ft", [0.0, 4.2672]);
         RoadBridge(run);
         BoxTunnel(run);
+        TurnedBox(run);
         RoadOverBox(run);
         TwoInABox(run);
         BoxPastSegment(run);
@@ -312,6 +313,132 @@ public static class BridgesTunnels
         Write(run, "box-tunnel", network, ground, grid, tunnel.Along.Point(network, tunnel.Along.From).At);
     }
 
+    /// A box tunnel with its headwalls turned from square (30° at its first portal, -20° at its last): its mouth's hole along the turned
+    /// line, the ground behind its wing walls up to their tops from where they start on that line, no step round its portals, its wing
+    /// walls given to the terrain from there.
+    private static void TurnedBox(Run run)
+    {
+        Func<double, double, double> ground = (_, _) => 100.0;
+        var network = Laid(run, "turned-box", ground, 400.0);
+        var placed = network.PlaceObject(new RouteObject
+        {
+            Kind = ObjectKind.Tunnel, Model = "tunnel", X = MidX - 30.0, Y = 100.0, Z = MidZ, EndX = MidX + 30.0, EndZ = MidZ, Bore = TunnelType.Box,
+            Skew = 30.0, EndSkew = -20.0,
+        });
+        var tunnel = network.TunnelOf(placed);
+        run.Check(tunnel is { Box: true }, "turned box: set on flat ground");
+        if (tunnel is null)
+            return;
+        var (first, last) = tunnel.Turned ? (tunnel.SkewTo, tunnel.SkewFrom) : (tunnel.SkewFrom, tunnel.SkewTo);
+        run.Check(Math.Abs(first - Math.Tan(30.0 * Math.PI / 180.0)) < 1e-9 && Math.Abs(last - Math.Tan(-20.0 * Math.PI / 180.0)) < 1e-9,
+            $"turned box: its portals turned {Math.Atan(first) * 180.0 / Math.PI:0.0}° and {Math.Atan(last) * 180.0 / Math.PI:0.0}° (set 30° and -20°)");
+        var pieces = network.Segments.Values.Select(s => new Trackbed.Piece(s.Part, network.ProfileOf(s), Tunnels: network.TunnelsOf(s))).ToList();
+        var grid = Trackbed.Build(Home, pieces, [], []);
+        foreach (var far in (ReadOnlySpan<bool>)[false, true])
+        {
+            var end = far ? "last" : "first";
+            var outward = far ? 1.0 : -1.0;
+            var s = far ? tunnel.Along.To : tunnel.Along.From;
+            var skew = far ? tunnel.SkewTo : tunnel.SkewFrom;
+            (double X, double Z) On(double along, double x)
+            {
+                var (at, way, _) = tunnel.Along.Point(network, along);
+                var left = JunctionGeometry.LeftOf(way);
+                return (at.X + left.X * (tunnel.Middle + x), at.Z + left.Z * (tunnel.Middle + x));
+            }
+
+            // (Its mouth's hole along the turned line, 2.5 m either side of its middle; not where the line would be, turned the other way.)
+            var holes = true;
+            var squared = false;
+            foreach (var x in (ReadOnlySpan<double>)[-2.5, 2.5])
+            {
+                var on = On(s + x * skew, x);
+                var other = On(s - x * skew, x);
+                holes &= SampleAt(grid, on.X, on.Z).On == 6;
+                squared |= SampleAt(grid, other.X, other.Z).On == 6;
+            }
+
+            run.Check(holes && !squared, $"turned box: no ground along its {end} portal's turned line ({holes}), ground where it'd be turned the other way ({!squared})");
+            // (Behind each wing wall 6 m and 20 m out along it from where it starts on the turned line: up to its top.)
+            foreach (var past in (ReadOnlySpan<double>)[6.0, 20.0])
+            {
+                var wing = Trackbed.WingAt(past, tunnel.BoreHalf, tunnel.Head)!.Value;
+                foreach (var side in (ReadOnlySpan<double>)[-1.0, 1.0])
+                {
+                    var x = side * (wing.Out + Trackbed.Wing + 1.0);
+                    var at = On(tunnel.PortalAt(far, tunnel.Middle + x) + outward * past, x);
+                    var level = tunnel.Along.Point(network, tunnel.PortalAt(far, tunnel.Middle + x) + outward * past).Height;
+                    var back = Trackbed.Apply(SampleAt(grid, at.X, at.Z), 100f) - level;
+                    var front = On(tunnel.PortalAt(far, tunnel.Middle + side * (wing.Out - 1.0)) + outward * past, side * (wing.Out - 1.0));
+                    var between = Trackbed.Apply(SampleAt(grid, front.X, front.Z), 100f) - level;
+                    run.Check(Math.Abs(back - wing.Top) < 0.3 && Math.Abs(between) < 0.05,
+                        $"turned box: {past:0} m out of its {end} portal, behind its {(side > 0 ? "left" : "right")} wall {back:0.00} m up (its top {wing.Top:0.00}), in front of it {between:0.00} m");
+                }
+            }
+
+            // (Every sample missing at its mouth, and every one beside one (their squares of ground are left out with it), within its
+            // floor's and its headwall's top's reach along the track from the turned line.)
+            var (pat, pway, _) = tunnel.Along.Point(network, s);
+            var pleft = JunctionGeometry.LeftOf(pway);
+            var furthest = 0.0;
+            for (var dz = -15; dz <= 15; dz++)
+                for (var dx = -15; dx <= 15; dx++)
+                {
+                    var (x, z) = (Math.Round(pat.X) + dx, Math.Round(pat.Z) + dz);
+                    var near = false;
+                    for (var j = -1; j <= 1; j++)
+                        for (var i = -1; i <= 1; i++)
+                            near |= SampleAt(grid, x + i, z + j).On == 6;
+                    if (!near)
+                        continue;
+                    var (ex, ez) = (x - pat.X, z - pat.Z);
+                    var across = ex * pleft.X + ez * pleft.Z - tunnel.Middle;
+                    var along = ex * pway.X + ez * pway.Z;
+                    furthest = Math.Max(furthest, Math.Abs(along - (tunnel.PortalAt(far, tunnel.Middle + across) - s)));
+                }
+
+            run.Check(furthest <= Trackbed.MouthCover(skew),
+                $"turned box: no ground at its {end} portal's mouth as far as {furthest:0.00} m along the track from its line, its floor and headwall over {Trackbed.MouthCover(skew):0.00} m");
+
+            // (Its wing walls as given to the terrain start on the turned line.)
+            foreach (var side in (ReadOnlySpan<double>)[-1.0, 1.0])
+            {
+                var wall = RouteWorld.WallOf(network, tunnel, s, outward, side, q => q);
+                var start = On(tunnel.PortalAt(far, tunnel.Middle + side * tunnel.BoreHalf), 0.0);
+                var off = Math.Sqrt((wall.Points[0].X - start.X) * (wall.Points[0].X - start.X) + (wall.Points[0].Z - start.Z) * (wall.Points[0].Z - start.Z));
+                run.Check(off < 0.01, $"turned box: its {end} portal's {(side > 0 ? "left" : "right")} wall given to the terrain from {off:0.00} m off where it starts");
+            }
+        }
+
+        // (No step round either portal, walked along the track a metre at a time as for the square box.)
+        foreach (var (name, natural, most) in (ReadOnlySpan<(string, float, double)>)[("cut down", 1000f, Trackbed.CutSlope * 1.8), ("held up", -1000f, Trackbed.FillSlope * 1.8)])
+        {
+            var worst = (Step: 0.0, Past: 0.0, D: 0.0, End: "");
+            foreach (var far in (ReadOnlySpan<bool>)[false, true])
+                for (var d = 8.0; d <= 40.0; d += 2.0)
+                    foreach (var side in (ReadOnlySpan<double>)[-1.0, 1.0])
+                    {
+                        double? was = null;
+                        for (var past = -20.0; past <= Trackbed.WingAlong * tunnel.Head + 12.0; past += 1.0)
+                        {
+                            var along = tunnel.PortalAt(far, tunnel.Middle + side * d) + (far ? past : -past);
+                            var (at, way, _) = tunnel.Along.Point(network, along);
+                            var left = JunctionGeometry.LeftOf(way);
+                            var h = (double)Trackbed.Apply(SampleAt(grid, at.X + left.X * (tunnel.Middle + side * d), at.Z + left.Z * (tunnel.Middle + side * d)), natural);
+                            if (was is { } w && Math.Abs(h - w) > worst.Step)
+                                worst = (Math.Abs(h - w), past, side * d, far ? "last" : "first");
+                            was = h;
+                        }
+                    }
+
+            run.Check(worst.Step <= most + 0.05,
+                $"turned box: the ground {name} round its portals steps at most {worst.Step:0.00} m a metre along (at its {worst.End}, {worst.Past:0} m out, {worst.D:0} m across; a slope's {most:0.00})");
+        }
+
+        Write(run, "turned-box", network, ground, grid, tunnel.Along.Point(network, tunnel.Along.From).At);
+        Write(run, "turned-box-last", network, ground, grid, tunnel.Along.Point(network, tunnel.Along.To).At);
+    }
+
     private static void RoadOverBox(Run run)
     {
         Func<double, double, double> ground = (_, _) => 100.0;
@@ -531,11 +658,11 @@ public static class BridgesTunnels
         run.Check(least >= TrackTunnel.Clear - 0.01, $"road bridge: {least / 0.3048:0.00} ft clear over the rail under its girders (should be 23 ft or more)");
         var steepest = Enumerable.Range(1, heights.Length - 1).Max(k => Math.Abs(heights[k] - heights[k - 1]) / (road.Part.Length / (heights.Length - 1)));
         run.Check(steepest <= GradeRules.Roads.MaxGrade + 1e-6, $"road bridge: its road graded up to it no steeper than {steepest * 100.0:0.00}% (its steepest {GradeRules.Roads.MaxGrade * 100.0:0.0}%)");
-        var bridged = bridging.RoadBridged(road);
+        var bridged = bridging.RoadBridged(road, ground);
         var crossing = road.Part.NearestShare((MidX, MidZ));
         run.Check(bridged is { Length: 1 } && bridged[0].From < crossing && bridged[0].To > crossing,
             $"road bridge: the ground under it left as it is ({string.Join(", ", (bridged ?? []).Select(b => $"{b.From * road.Part.Length:0.0}-{b.To * road.Part.Length:0.0} m"))} along the road)");
-        var decks = bridging.RoadDecksIn(placed.Tile);
+        var decks = bridging.RoadDecksIn(placed.Tile, ground);
         run.Check(decks.Count == 1, $"road bridge: {decks.Count} deck(s) built");
         if (decks.Count == 1)
         {

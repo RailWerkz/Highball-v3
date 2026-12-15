@@ -120,6 +120,7 @@ public sealed partial class RouteWorld : IDisposable
 
         var reach = (int)Math.Ceiling(Math.Min(ViewLimit, 200000.0) / Tiles.Size) + 1;
         var centre = Tiles.Under(source.ToRoute(camera.X, camera.Z));
+        _centre = centre;
         using (MainSteps.Streaming.Begin())
         {
             Track.Stream(centre, reach, held ?? NoneHeld, trains);
@@ -189,5 +190,6 @@ public sealed partial class RouteWorld : IDisposable
         TerrainCover.Shutdown();
         TerrainImagery.Shutdown();
         LocalLights.Shutdown();
+        MaterialTextures.Shutdown();
     }
 }

@@ -188,6 +188,14 @@ public sealed partial class Ptc
         foreach (var s in ahead)
             if (s.Leg.Segment.SpeedLimit is { } mph && !Off((s.Start + s.End) * 0.5))
                 own.Add(new Keep(s.Start, s.End, mph, false, length));
+        // (The line's permanent speed ranges for the train's class and the way it's going.)
+        // (Each piece of the path with how far along its segment, the way it's gone, the piece starts: behind, its step run backwards.)
+        var pieces = behind.AsEnumerable().Reverse().Select(s => (s.Leg.Segment, !s.Leg.Forward, s.Leg.Length - s.To, -s.End, -s.Start))
+            .Concat(ahead.Select(s => (s.Leg.Segment, s.Leg.Forward, s.From, s.Start, s.End))).ToList();
+        var passenger = on?.Consist?.Type == "PASSENGER";
+        foreach (var (start, end, mph) in railway.Lines.RangesAlong(pieces, passenger))
+            if (!Off((start + end) * 0.5))
+                own.Add(new Keep(start, end, mph, false, length));
         foreach (var (start, end, order) in orders)
             if (order.Kind == OrderKind.Slow && !Off(start + 0.01))
                 own.Add(new Keep(start, end, order.Mph, false, length));
@@ -238,6 +246,7 @@ public sealed partial class Ptc
         var back = Walk(railway, backward, backAlong, Math.Max(PostsBehind, -x0));
         Gather(back, -1);
         Gather(ahead, 1);
+        posts.AddRange(railway.Lines.AnchorsAlong(pieces));
         posts = [.. posts.DistinctBy(p => Math.Round(p.Distance, 2)).OrderBy(p => p.Distance)];
         var numbered = Number(posts, ahead, back);
 
@@ -360,6 +369,18 @@ public sealed partial class Ptc
                         Name(at, o.Text);
                 }
         }
+
+        // (The line's named locations: each where it starts, on the stretch read.)
+        foreach (var location in railway.Lines.Locations)
+            foreach (var s in steps)
+            {
+                var part = s.Step.Leg.Segment.Part;
+                if (part.DistanceTo(location.From) < LineData.OnTrack && From(s, part.NearestShare(location.From) * part.Length) is { } at)
+                {
+                    Name(at, location.Name);
+                    break;
+                }
+            }
 
         foreach (var (s, way) in steps)
             if (s.To >= s.Leg.Length - 0.01 && network.JunctionAt(s.Leg.End) is { } junction && !string.IsNullOrWhiteSpace(junction.Name))

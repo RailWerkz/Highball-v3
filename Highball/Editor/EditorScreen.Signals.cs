@@ -142,49 +142,26 @@ public sealed partial class EditorScreen
     /// The Signalling window: Place or Edit across the top, Circuits or Signals under it, then the page chosen.
     private void DrawSignallingWindow()
     {
+        // (Editing's done on what's selected, in the Inspector; Signal, Joint and Signal bridge are the toolbar's and the menu's.)
+        if (!_signallingPlace || _signalPage == SignalPage.Signals && _placeBridges)
+            return;
         var width = S(340f);
-        if (!BeginToolWindow("Signalling", width))
+        if (!BeginToolWindow("Signalling", ref width))
             return;
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
-        if (Segment("Place##signalling", _signallingPlace, half, Accent))
-            _signallingPlace = true;
-        ImGui.SameLine();
-        if (Segment("Edit##signalling", !_signallingPlace, half, Accent))
-            _signallingPlace = false;
-        if (!_signallingPlace)
-        {
-            ImGui.PopStyleVar(2);
-            ImGui.End();
-            return;
-        }
-        Section("Object");
-        if (Segment("Circuits", _signalPage == SignalPage.Circuits, half, Accent))
-            _signalPage = SignalPage.Circuits;
-        ImGui.SameLine();
-        if (Segment("Signals", _signalPage == SignalPage.Signals, half, Accent))
-            _signalPage = SignalPage.Signals;
-
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
         if (_signalPage == SignalPage.Circuits)
             DrawCircuitsPage(width);
         else
             DrawSignalsPage(width);
         ImGui.PopStyleVar(2);
-        ImGui.End();
+        EndToolWindow();
     }
 
     /// The Signals page: whether signals or bridges are put down; for signals, the type (and a dwarf's kind) a signal placed
     /// has for its heads (a yard's, a siding's or an industry's is a dwarf whatever).
     private void DrawSignalsPage(float width)
     {
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
-        Section("Place");
-        if (Segment("Signal##signalplace", !_placeBridges, half, Accent))
-            _placeBridges = false;
-        ImGui.SameLine();
-        if (Segment("Bridge##signalplace", _placeBridges, half, Accent))
-            _placeBridges = true;
         if (_placeBridges)
             return;
         Section("Head type");
@@ -561,7 +538,7 @@ public sealed partial class EditorScreen
             ("Rules", shown.Rules.Name),
         };
         if (shown.Route is { } lined && Interlocking.RouteSpeed(lined) is var speed && double.IsFinite(speed))
-            showsRows.Add(("Route", string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Diverging, {speed:0} mph")));
+            showsRows.Add(("Route", string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Diverging, {RailWerkz.Core.Settings.Units.Speed(speed / RailWerkz.Core.Settings.Units.MphPerMetrePerSecond)}")));
         if (shown.Why.Length > 0)
             showsRows.Add(("At stop", shown.Why));
         // (What its routes call for that its heads can't show: set by hand, or styled, short of them.)

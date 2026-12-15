@@ -18,7 +18,7 @@ public sealed partial class EditorScreen
     private void DrawThreadsWindow()
     {
         var width = S(560f);
-        if (!BeginPanel("Thread Profiler", width, ref _showThreads, ImGuiWindowFlags.MenuBar))
+        if (!BeginPanel("Thread Profiler", ref width, ref _showThreads, ImGuiWindowFlags.MenuBar))
         {
             ImGui.End();
             return;

@@ -228,7 +228,7 @@ public sealed unsafe class SunShadows : IDisposable
     private bool _occlusionOn;
     private readonly Texture2D _noOcclusion = Texture2D.Solid(new byte4(255, 255, 255, 255));
 
-    /// The snow's own normal and height maps (Content/Materials/Weather/Snow: KSA's snow), compressed (and cached) in the background when
+    /// The snow's own normal and height maps (Content/Materials/Library/Special/Snow: KSA's snow), compressed (and cached) in the background when
     /// the game starts, read by every surface snow lies on (snow.glsl); flat until they're ready, bound the frame after they're made (their
     /// upload's at the top of the next frame).
     private (Texture2D Normal, Texture2D Height)? _snowMaps;
@@ -244,7 +244,7 @@ public sealed unsafe class SunShadows : IDisposable
     private static ((byte[], (int, int, int)[]) Normal, (byte[], (int, int, int)[]) Height) LoadSnowMaps()
     {
         using var working = Workers.Pool("Snow textures").Begin();
-        string Source(string map) => ContentPath.Get(Path.Combine("Materials", "Weather", "Snow", $"Snow_{map}.png"));
+        string Source(string map) => ContentPath.Get(Path.Combine("Materials", "Library", "Special", "Snow", $"Snow_{map}.png"));
         return (GroundTextures.Cached(Source("Normal"), SnowCache("Normal"), 0, BlockCompress.Kind.Normal),
             GroundTextures.Cached(Source("Displacement"), SnowCache("Displacement"), 0, BlockCompress.Kind.OneChannel));
     }

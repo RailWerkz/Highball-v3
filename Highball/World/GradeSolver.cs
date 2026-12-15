@@ -4,13 +4,14 @@ namespace Highball.World;
 /// a change (RoadNetwork.Regrade): every segment in the window's inner tiles, and those in its margin (within GradeSolver.Margin of them),
 /// each as its stations (a point every Rules.Spacing or less along its part, from its part's From; the first and last at its nodes), the ground under the trackbed at each, the
 /// heights it's graded at now (its solved ones, or its nodes' joined straight), and whether those are solved (the ground NaN where it's
-/// not in yet); the nodes at their ends;
+/// not in yet), and where the ground over it isn't to be followed (LetGo: through a tunnel set by hand, and under a road's embankment
+/// where a road crosses over it; none for a road); the nodes at their ends;
 /// the diamonds where two of them cross; and how it's graded (Rules).
 public sealed record GradeWindow(Tile Centre, int NetworkVersion, GradeWindow.Segment[] Segments, Dictionary<int, GradeWindow.Node> Nodes,
     GradeWindow.Diamond[] Diamonds, GradeRules Rules)
 {
     public sealed record Segment(int Id, TrackPart Part, bool Inner, bool Leg, int From, int To, (double X, double Z)[] Points, double[] Ground,
-        double[] Now, bool Solved, double[]? Fine = null);
+        double[] Now, bool Solved, double[]? Fine = null, bool[]? LetGo = null);
 
     /// How many samples of the ground a segment's Fine has to a station (Fine: the ground along it closer together than its stations, so
     /// a gap between two of them isn't missed; none for a road).
@@ -23,16 +24,18 @@ public sealed record GradeWindow(Tile Centre, int NetworkVersion, GradeWindow.Se
 
 /// How a kind of way's graded (GradeSolver): its stations' spacing at most (metres); how stiffly it bends (the fourth power of the length
 /// over which it follows the ground); the steepest it climbs (rising a metre in so many); how far below it the ground has to be for it to
-/// carry straight across (a gap; never, for a road); whether way beside way is kept level with it; and how far under the ground it has
+/// carry straight across (a gap); whether way beside way is kept level with it; and how far under the ground it has
 /// to be held, as steep as it can climb, for it to go on straight through (a hill, tunnelled; never, for a road).
 public sealed record GradeRules(double Spacing, double Bend, double MaxGrade, double GapDrop, bool Beside, double HillDepth)
 {
-    /// Track: long vertical curves (about 150 m), 1.5% at most, gaps bridged or banked, tracks side by side level, through hills it
-    /// can't climb more than 15 m under them (a single track's tunnel's portal wants 9.8 m over it; the deepest a cut's dug is ~27 m).
-    public static readonly GradeRules Track = new(20.0, 5e8, 0.015, 3.0, true, 10.0);
+    /// Track: long vertical curves (about 150 m), 3% at most (Cajon's south track, its steepest: so a mountain line keeps to the ground
+    /// rather than cutting under it), gaps bridged or banked, tracks side by side level, through hills it can't climb more than 15 m
+    /// under them (a single track's tunnel's portal wants 9.8 m over it; the deepest a cut's dug is ~27 m).
+    public static readonly GradeRules Track = new(20.0, 5e8, 0.03, 3.0, true, 10.0);
 
-    /// Roads: shorter vertical curves (about 60 m), 8% at most, following the ground over dips and hills, each road on its own.
-    public static readonly GradeRules Roads = new(10.0, 1.3e7, 0.08, double.PositiveInfinity, false, double.PositiveInfinity);
+    /// Roads: shorter vertical curves (about 60 m), 8% at most, following the ground over dips and hills, each road on its own; but over
+    /// a gap it can't follow down into as gently as that (the ground 3 m below it), carried across, bridged (RoadBridges.GapsOn).
+    public static readonly GradeRules Roads = new(10.0, 1.3e7, 0.08, 3.0, false, double.PositiveInfinity);
 
     /// How many stations a part of so long has between its ends (one at least).
     public int Intervals(double length) => Math.Max(1, (int)Math.Ceiling(length / Spacing - 1e-9));
@@ -148,7 +151,8 @@ public static class GradeSolver
                     var share = step * (k == 0 || k == n ? 0.5 : 1.0);
                     // (Ground not in yet (NaN) doesn't pull: what's round it holds it.)
                     if (!double.IsNaN(seg.Ground[k]))
-                        system.Fit(ix[k], seg.Ground[k], GroundWeight * share * (gaps[s][k] ? GapShare : 1.0) * (hills[s][k] ? 0.0 : 1.0) * (raised[s][k] ? RaisedWeight : 1.0));
+                        system.Fit(ix[k], seg.Ground[k], GroundWeight * share * (gaps[s][k] ? GapShare : 1.0) * (hills[s][k] || seg.LetGo is { } letGo && letGo[k] ? 0.0 : 1.0) *
+                            (raised[s][k] ? RaisedWeight : 1.0));
                     if (!seg.Inner && seg.Solved)
                         system.Fit(ix[k], seg.Now[k], MarginWeight * share);
                 }

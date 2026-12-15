@@ -11,7 +11,7 @@ namespace Highball.Editor;
 /// The viewport in 3D: the downloaded tiles' ground as the game draws it (World.Terrain under World.WorldRenderer's sky, sun,
 /// shadows and post): hold the right button over the viewport to look round, W, A, S and D to move, Q and E to sink and climb, Shift to
 /// go four times as fast, and the wheel sets the speed. Switching to 3D puts the camera where it was left (EditorScreen.View), or over
-/// the middle of the map; switching back puts the map's middle under the camera. The switch is over the viewport's top-left corner.
+/// the middle of the map; switching back puts the map's middle under the camera. The 2D | 3D switch is on the toolbar.
 public sealed partial class EditorScreen
 {
     private bool _world3D;
@@ -26,32 +26,6 @@ public sealed partial class EditorScreen
     private const double StartHeight = 300.0;
 
     public override bool CapturesMouse => _world3D && _fly.Looking;
-
-    /// The 2D | 3D switch, over the viewport's top-left corner: the two halves on a small panel of their own.
-    private void DrawViewSwitch()
-    {
-        KeepView();
-        var (button, gap, pad) = (new float2(S(52f), S(24f)), S(4f), S(4f));
-        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(12f)), ImGuiCond.Always);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(pad, pad));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(6f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, 0f));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(8f), 0f));
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, Panel.Float4);
-        ImGui.PushStyleColor(ImGuiCol.Border, Edge.Float4);
-        PopOut.KeepNextIn();
-        ImGui.Begin("##viewswitch", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
-                                    ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav);
-        if (Segment("2D", !_world3D, button, Accent) && _world3D)
-            SetWorld3D(false);
-        ImGui.SameLine();
-        if (Segment("3D", _world3D, button, Accent) && !_world3D)
-            SetWorld3D(true);
-        ImGui.End();
-        ImGui.PopStyleColor(2);
-        ImGui.PopStyleVar(5);
-    }
 
     private void SetWorld3D(bool on)
     {
@@ -118,6 +92,9 @@ public sealed partial class EditorScreen
         _world.Update(_camera, ImGui.GetIO().DeltaTime, HeldTiles, HeldRoadTiles);
         PruneRoadCaches(terrain.Source);
         CollectVisible(terrain.Source, origin, size);
+        // (A click on a problem's marker is the marker's: the tools see the pointer off the view for it.)
+        if (ProblemMarkerClicked(over))
+            over = false;
         using (MainSteps.Editing.Begin())
         {
             TrackInput(over);
@@ -127,7 +104,13 @@ public sealed partial class EditorScreen
             RoadsInput(over);
             StructuresInput(over);
             BrushInput(over);
+            MeasureInput(over);
+            LinesInput(over);
+            OccupancyInput(over);
+            SelectModeInput(over);
         }
+
+        _assetDropped = false;
 
         _world.UpdateTerrain(_camera);
     }

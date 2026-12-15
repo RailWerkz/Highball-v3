@@ -10,7 +10,7 @@ namespace Highball.World;
 /// each end an abutment, an end wall across the bridge with a wing wall each side running back into the embankment. Textured from the
 /// Bridges textures (Concrete024B its deck, parapets and abutments; Concrete041C its piers; Rust010Dark, a dark rust brown, its girders and bearings); drawn
 /// with the track's pipeline, a tile's bridges one mesh, and into the sun's shadows. A bridge set to be a truss is built as one instead
-/// (BridgeMeshes.Truss).
+/// (BridgeMeshes.Truss), and one set to be a through plate girder as one (BridgeMeshes.PlateGirder).
 public sealed partial class BridgeMeshes : IDisposable
 {
     /// How far from the camera they're drawn (metres).
@@ -56,16 +56,26 @@ public sealed partial class BridgeMeshes : IDisposable
     public static MeshBuilder Lay(Tile tile, List<TrackBridge> bridges, TrackNetwork network, Func<double, double, double> groundAt, List<RoadDeck>? roads = null)
     {
         var b = new MeshBuilder((tile.I * Tiles.Size, -tile.J * Tiles.Size));
-        float2 Of(string variant) => new(8f, TrackTextures.SeedOf("Bridges", variant));
-        var (deck, pier, steel) = (Of("Concrete024B"), Of("Concrete041C"), Of("Rust010Dark"));
+        static float2 Of(string? set, string use) => new(MaterialLibrary.Code(8, MaterialLibrary.LookOf(set, use)), 0.5f);
+        // (The tunnels and road bridges over gaps: the uses' own; road bridges set by hand: as set on them, else the uses'.)
+        var (usesDeck, usesPier) = (Of(null, "Bridge.Deck"), Of(null, "Bridge.Piers"));
         foreach (var group in TrackNetwork.Groups(bridges, network))
         {
+            // (What it's made of: as set on it, else the uses'.)
+            var made = group.Materials;
+            var (deck, pier, steel) = (Of(made.Deck, "Bridge.Deck"), Of(made.Piers, "Bridge.Piers"), Of(made.Steel, "Bridge.Steel"));
             var (bridge, from, to, offsets) = (group.Along, group.From, group.To, group.Offsets);
             if (bridge.Tile(network) != tile)
                 continue;
             if (group.Type == BridgeType.ThroughTruss)
             {
                 Truss(b, group, network, groundAt, deck, pier, steel);
+                continue;
+            }
+
+            if (group.Type == BridgeType.PlateGirder)
+            {
+                PlateGirder(b, group, network, groundAt, deck, pier, steel);
                 continue;
             }
 
@@ -174,9 +184,9 @@ public sealed partial class BridgeMeshes : IDisposable
             }
         }
 
-        Tunnels(b, tile, network, deck, pier);
+        Tunnels(b, tile, network, usesDeck, usesPier);
         foreach (var road in roads ?? [])
-            RoadDeck(b, road, groundAt, deck, pier, steel);
+            RoadDeck(b, road, groundAt, Of(road.Object?.DeckMaterial, "Bridge.Deck"), Of(road.Object?.PierMaterial, "Bridge.Piers"));
         return b;
     }
 

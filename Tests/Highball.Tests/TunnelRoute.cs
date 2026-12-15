@@ -226,7 +226,7 @@ public static class TunnelRoute
     private static readonly Dictionary<Tile, float[]?> Heights = [];
 
     /// The ground as downloaded (Heights.bin, rows north to south) at a place in the route's metres.
-    private static double Ground(string folder, (double X, double Z) at)
+    internal static double Ground(string folder, (double X, double Z) at)
     {
         var tile = Tiles.Under(at);
         if (!Heights.TryGetValue(tile, out var h))

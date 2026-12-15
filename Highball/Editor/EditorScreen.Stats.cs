@@ -36,7 +36,7 @@ public sealed partial class EditorScreen
     private void DrawFrameStatsWindow()
     {
         var width = S(300f);
-        if (!BeginPanel("Frame Statistics", width, ref _showFrameStats))
+        if (!BeginPanel("Frame Statistics", ref width, ref _showFrameStats))
         {
             ImGui.End();
             return;
@@ -94,7 +94,7 @@ public sealed partial class EditorScreen
     private void DrawGpuTimingsWindow()
     {
         var width = S(300f);
-        if (!BeginPanel("GPU Timings", width, ref _showGpuTimings))
+        if (!BeginPanel("GPU Timings", ref width, ref _showGpuTimings))
         {
             ImGui.End();
             return;

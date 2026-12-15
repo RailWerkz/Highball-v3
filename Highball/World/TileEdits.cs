@@ -5,7 +5,7 @@ using RailWerkz.Core.Logging;
 
 namespace Highball.World;
 
-/// A ground cell's paint: how much of it each of the ground's materials is (Content/Materials/Terrain's, GroundTextures.Materials'
+/// A ground cell's paint: how much of it each of the ground's materials is (Content/Materials/Library/Ground's, GroundTextures.Materials'
 /// order), 0 to 255. Added up they're how much of the cell is painted (no more than 255); the rest of it is the land cover's own mix.
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct GroundPaint

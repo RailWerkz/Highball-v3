@@ -26,7 +26,7 @@ public sealed class LocoScene
     /// the ground let load round it first). place: where on the track to put it instead (the railway, where the route opened: a place
     /// on the track, route metres, or none).
     public IEnumerable<Step> Enter(Run run, Action? before = null, bool farEnd = false, string? loco = null,
-        Func<Railway, (double X, double Z), (double X, double Y, double Z)?>? place = null)
+        Func<Railway, (double X, double Z), (double X, double Y, double Z)?>? place = null, int livery = 0)
     {
         yield return Step.Until(() => Game.Instance?.Top is MainMenuScreen, 60, "the main menu");
         run.Pass("Main menu up");
@@ -35,7 +35,7 @@ public sealed class LocoScene
         var def = loco is not null ? VehicleLibrary.Find(loco) : VehicleLibrary.All.FirstOrDefault(v => v.Kind == VehicleKind.Locomotive);
         if (!run.Check(def is not null, $"A locomotive to place ({def?.Id ?? loco})"))
             yield break;
-        var train = new SavedTrain("Test", DateTime.Now, "TEST", [new CarSpec(def!.Id, 0, false, 0.0, "", "")]);
+        var train = new SavedTrain("Test", DateTime.Now, "TEST", [new CarSpec(def!.Id, livery, false, 0.0, "", "")]);
         // (As Singleplayer, the route and the train picked, goes in: TrainScreen pushing the game.)
         Game.Instance.Push(new GameScreen(GameRole.Alone, TileFiles.Route, train: train));
         yield return Step.Until(() => Game.Instance.Top is GameScreen, 10, "the game screen");

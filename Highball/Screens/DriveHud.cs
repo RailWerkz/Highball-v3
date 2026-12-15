@@ -324,7 +324,7 @@ public sealed class DriveHud
     private const double HotWarning = 40.0, MotorWarning = 25.0;
 
     /// A force as the units set show it: thousands of pounds (klbs, as railroaders write it), or kilonewtons.
-    private static string Force(double newtons) => Units.Imperial
+    internal static string Force(double newtons) => Units.Imperial
         ? string.Create(CultureInfo.InvariantCulture, $"{newtons / 4448.2216:0} klbs")
         : string.Create(CultureInfo.InvariantCulture, $"{newtons / 1000.0:0} kN");
 }

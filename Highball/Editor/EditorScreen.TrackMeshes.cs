@@ -17,7 +17,7 @@ public sealed partial class EditorScreen
     private void DrawWireframeWindow()
     {
         var width = S(260f);
-        if (!BeginPanel("Wireframe", width, ref _showWireframe))
+        if (!BeginPanel("Wireframe", ref width, ref _showWireframe))
         {
             ImGui.End();
             return;

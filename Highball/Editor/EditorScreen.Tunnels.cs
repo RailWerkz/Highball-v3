@@ -9,8 +9,10 @@ namespace Highball.Editor;
 /// headwall stands (TunnelCandidates: a tunnel could be there), lit; where OpenStreetMap has a railway tunnel; each tunnel set from portal
 /// to portal, red where the ground over it is too thin to cover it (built up over it), with a ring on each portal. A click on a lit
 /// stretch makes a tunnel of it; a drag along any track makes one from where it was pressed to where it's let go, bored where its
-/// portals are deep enough for a headwall, else a box (cut and cover); a press on a portal's ring drags it along its track; a click on a
-/// tunnel picks it, its type switched in the Tunnel section. Each a change to undo.
+/// portals are deep enough for a headwall, else a box (cut and cover) (not with Select, Move or Rotate on); a click on a portal's ring
+/// picks it, a click on a tunnel's track the tunnel, its type switched in the Tunnel section. With Move, a press on a portal's ring drags
+/// it along its track; with Rotate, a box's, its headwall turned from square to the track towards the pointer (TrackTunnel.MostSkew either
+/// way), its line shown as it's turned; Line up with road turns each to the nearest road's way. Each a change to undo.
 public sealed partial class EditorScreen
 {
     /// The tunnel picked (its object); a portal of it being dragged (whether its far one) and how far along its track it's got; a tunnel
@@ -19,6 +21,15 @@ public sealed partial class EditorScreen
     private (bool Far, double At)? _tunnelDrag;
     private (TrackBridge Run, double From, double To)? _tunnelMaking;
 
+    /// A picked box's headwall being turned: which portal (whether its far one, Along's To) and how far from square (degrees).
+    private (bool Far, double Degrees)? _tunnelTurn;
+
+    /// The picked tunnel's portal picked (whether its far one, Along's To), if a portal's ring was clicked rather than its track.
+    private bool? _tunnelPortal;
+
+    /// How far from a portal's middle a road is looked for to line its headwall up with (metres).
+    private const double RoadReach = 40.0;
+
     /// How far apart along the track the ground over it's looked at (metres), and how short a tunnel can be.
     private const double CoverStep = 4.0, TunnelShortest = 20.0;
 
@@ -26,7 +37,7 @@ public sealed partial class EditorScreen
     /// changes.
     private readonly Dictionary<TrackSegment, (int Stamp, List<(double From, double To)> Deep)> _tunnelCandidates = [];
 
-    private void ClearTunnel() => (_tunnelPicked, _tunnelDrag, _tunnelMaking) = (null, null, null);
+    private void ClearTunnel() => (_tunnelPicked, _tunnelDrag, _tunnelMaking, _tunnelTurn, _tunnelPortal) = (null, null, null, null, null);
 
     /// How deep the track lies in the untouched ground at a place along a run (the ground over its formation, metres).
     private double CoverAt(TrackBridge run, double s, Func<double, double, double> groundAt)
@@ -69,6 +80,64 @@ public sealed partial class EditorScreen
         return (ground.X, height + tunnel.Crown, ground.Z);
     }
 
+    /// A place on a portal's headwall's line (its far one: Along's To), turned so far (how far along for each metre to the left), so far to
+    /// the left of its bore's middle, at its top: the route's metres, and its height.
+    private (double X, double Y, double Z) OnHeadwall(TerrainSource source, TrackTunnel tunnel, bool far, double skew, double x)
+    {
+        var (at, way, height) = tunnel.Along.Point(_world.Track, (far ? tunnel.Along.To : tunnel.Along.From) + x * skew);
+        var left = JunctionGeometry.LeftOf(way);
+        var ground = Ground(source, (at.X + left.X * (tunnel.Middle + x), at.Z + left.Z * (tunnel.Middle + x)));
+        return (ground.X, height + tunnel.Head, ground.Z);
+    }
+
+    /// How far a box's headwall reaches to either side of its bore's middle (its turning ring at its left end).
+    private static double HeadwallHalf(TrackTunnel tunnel) => tunnel.BoreHalf + Trackbed.Lining + Trackbed.Wing;
+
+    /// How far from square (degrees, TrackTunnel.MostSkew at most either way) a portal's headwall stands to run through a place (the
+    /// route's metres): so far along the track from its middle for so far across; null too near its middle across to tell.
+    private double? SkewThrough(TrackTunnel tunnel, bool far, (double X, double Z) p)
+    {
+        var (at, way, _) = tunnel.Along.Point(_world.Track, far ? tunnel.Along.To : tunnel.Along.From);
+        var left = JunctionGeometry.LeftOf(way);
+        var (dx, dz) = (p.X - at.X - left.X * tunnel.Middle, p.Z - at.Z - left.Z * tunnel.Middle);
+        var across = dx * left.X + dz * left.Z;
+        if (Math.Abs(across) < 1.0)
+            return null;
+        return Math.Clamp(Math.Atan((dx * way.X + dz * way.Z) / across) * 180.0 / Math.PI, -TrackTunnel.MostSkew, TrackTunnel.MostSkew);
+    }
+
+    /// How far from square (degrees) a portal's headwall stands to run the way the nearest road to its middle runs (within RoadReach);
+    /// null where there's none, or one running with the track.
+    private double? SkewToRoad(TrackTunnel tunnel, bool far)
+    {
+        var (at, way, _) = tunnel.Along.Point(_world.Track, far ? tunnel.Along.To : tunnel.Along.From);
+        var left = JunctionGeometry.LeftOf(way);
+        var middle = (at.X + left.X * tunnel.Middle, at.Z + left.Z * tunnel.Middle);
+        if (_world.Roads.SegmentsNear(middle, RoadReach).OrderBy(r => r.Part.DistanceTo(middle)).FirstOrDefault() is not { } road)
+            return null;
+        var runs = road.Part.DirectionAt(road.Part.NearestShare(middle));
+        var across = runs.X * left.X + runs.Z * left.Z;
+        if (Math.Abs(across) < 1e-6)
+            return null;
+        return Math.Clamp(Math.Atan((runs.X * way.X + runs.Z * way.Z) / across) * 180.0 / Math.PI, -TrackTunnel.MostSkew, TrackTunnel.MostSkew);
+    }
+
+    /// A tunnel's headwalls turned (degrees from square, at Along's From and at its To; null, left as it is), as one change to undo, the
+    /// roads over it graded again and its track's trackbed and meshes due again.
+    private void TurnTunnel(TrackTunnel tunnel, double? from, double? to)
+    {
+        var o = tunnel.Object;
+        var (first, end) = tunnel.Turned ? (to, from) : (from, to);
+        BeginChange();
+        if (o.Id > 0)
+            _world.Track.DeleteObject(o);
+        var roads = _world.RoadBridges.RoadsOver(tunnel.Along, tunnel.Along.From, tunnel.Along.To);
+        _tunnelPicked = _world.Track.PlaceObject(o with { Skew = first ?? o.Skew, EndSkew = end ?? o.EndSkew });
+        RegradeOver(roads);
+        EndChange();
+        TunnelDue(tunnel.Along);
+    }
+
     /// Whether a bored tunnel's portal can stand so far along a run: the ground over it's as deep as its headwall's high.
     private bool PortalCovered(TrackBridge run, double s, Func<double, double, double> groundAt) => CoverAt(run, s, groundAt) >= PortalCover;
 
@@ -83,6 +152,15 @@ public sealed partial class EditorScreen
         var bore = type ?? was?.Bore ?? (PortalCovered(run, from, groundAt) && PortalCovered(run, to, groundAt) ? TunnelType.Bored : TunnelType.Box);
         var (a, _, height) = run.Point(_world.Track, from);
         var (b, _, _) = run.Point(_world.Track, to);
+        // (Its headwalls' turns kept with the portals they were at.)
+        var (skew, endSkew) = (0.0, 0.0);
+        if (was is not null)
+        {
+            static double Apart((double X, double Z) p, double x, double z) => Math.Sqrt((p.X - x) * (p.X - x) + (p.Z - z) * (p.Z - z));
+            var kept = Apart(a, was.X, was.Z) + Apart(b, was.EndX, was.EndZ) <= Apart(a, was.EndX, was.EndZ) + Apart(b, was.X, was.Z);
+            (skew, endSkew) = kept ? (was.Skew, was.EndSkew) : (was.EndSkew, was.Skew);
+        }
+
         BeginChange();
         // (One found, not set, is left: the one set in its place is kept over it.)
         if (was is { Id: > 0 })
@@ -90,7 +168,10 @@ public sealed partial class EditorScreen
         var roads = _world.RoadBridges.RoadsOver(run, from, to);
         if (was is not null && _world.Track.TunnelOf(was) is { } before)
             roads.UnionWith(_world.RoadBridges.RoadsOver(before.Along, before.Along.From, before.Along.To));
-        var placed = _world.Track.PlaceObject(new RouteObject { Kind = ObjectKind.Tunnel, Model = "tunnel", X = a.X, Y = height, Z = a.Z, EndX = b.X, EndZ = b.Z, Bore = bore });
+        var placed = _world.Track.PlaceObject(new RouteObject
+        {
+            Kind = ObjectKind.Tunnel, Model = "tunnel", X = a.X, Y = height, Z = a.Z, EndX = b.X, EndZ = b.Z, Bore = bore, Skew = skew, EndSkew = endSkew,
+        });
         RegradeOver(roads);
         EndChange();
         TunnelDue(run);
@@ -118,7 +199,21 @@ public sealed partial class EditorScreen
         var tunnels = TunnelsInView();
         var picked = _tunnelPicked is { } p ? tunnels.Find(t => t.Object.Id == p.Id) : null;
         if (picked is null)
-            (_tunnelPicked, _tunnelDrag) = (null, null);
+            (_tunnelPicked, _tunnelDrag, _tunnelTurn, _tunnelPortal) = (null, null, null, null);
+
+        if (_tunnelTurn is { } turn && picked is { } turning)
+        {
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                if (Pick(io.MousePos, origin, size, source) is { } ground && SkewThrough(turning, turn.Far, source.ToRoute(ground.X, ground.Z)) is { } degrees)
+                    _tunnelTurn = turn with { Degrees = degrees };
+                return;
+            }
+
+            _tunnelTurn = null;
+            TurnTunnel(turning, turn.Far ? null : turn.Degrees, turn.Far ? turn.Degrees : null);
+            return;
+        }
 
         if (_tunnelDrag is { } drag && picked is { } dragged)
         {
@@ -163,25 +258,34 @@ public sealed partial class EditorScreen
             foreach (var far in (ReadOnlySpan<bool>)[false, true])
                 if (Project(PortalRing(source, tunnel, far ? tunnel.Along.To : tunnel.Along.From), origin, size) is { } ring && Distance(ring, io.MousePos) < S(SpotPixels))
                 {
+                    // (Picked; with Move dragged along its track, with Rotate a box's headwall turned towards the pointer.)
                     ClearSelection();
-                    _tunnelPicked = tunnel.Object;
-                    _tunnelDrag = (far, far ? tunnel.Along.To : tunnel.Along.From);
+                    (_tunnelPicked, _tunnelPortal, _structureClicked) = (tunnel.Object, far, true);
+                    if (PartsMove)
+                        _tunnelDrag = (far, far ? tunnel.Along.To : tunnel.Along.From);
+                    else if (PartsTurn && tunnel.Box)
+                        _tunnelTurn = (far, Math.Atan(far ? tunnel.SkewTo : tunnel.SkewFrom) * 180.0 / Math.PI);
                     return;
                 }
 
-        _tunnelPicked = null;
+        (_tunnelPicked, _tunnelPortal) = (null, null);
         if (SegmentUnderPointer(io.MousePos, source, origin, size) is not { } segment || Pick(io.MousePos, origin, size, source) is not { } pressed)
             return;
         var pieces = _world.Track.RunPieces(segment);
         var run = new TrackBridge(pieces, 0.0, pieces.Max(r => Math.Max(r.S0, r.S1)));
         var at = source.ToRoute(pressed.X, pressed.Z);
         var s = run.Nearest(at).S;
-        ClearSelection();
         if (tunnels.Find(t => t.Members.Exists(m => m.Run[0].Segment == pieces[0].Segment && s >= m.From && s <= m.To)) is { } on)
         {
-            _tunnelPicked = on.Object;
+            ClearSelection();
+            (_tunnelPicked, _structureClicked) = (on.Object, true);
             return;
         }
+
+        // (Selecting, moving or turning, track off a tunnel makes none: the click's Select's.)
+        if (_selectMode)
+            return;
+        ClearSelection();
 
         // (On a lit stretch: a tunnel of all of it, as far as it runs on along the run.)
         var t = segment.Part.NearestShare(at);
@@ -224,6 +328,16 @@ public sealed partial class EditorScreen
                 ImGui.SameLine();
             if (Segment($"{name}##tunneltype", tunnel.Object.Bore == type, half, Accent) && tunnel.Object.Bore != type)
                 _tunnelPicked = SetTunnel(tunnel.Along, tunnel.Along.From, tunnel.Along.To, source.LoadedGroundAtRoute(), tunnel.Object, type) ?? _tunnelPicked;
+        }
+
+        // (A box's headwalls each turned to the nearest road's way, where there's one.)
+        if (tunnel.Box)
+        {
+            var (from, to) = (SkewToRoad(tunnel, false), SkewToRoad(tunnel, true));
+            ImGui.BeginDisabled(from is null && to is null);
+            if (ImGui.Button("Line up with road##tunnel", new float2(width - S(16f), 0f)))
+                TurnTunnel(tunnel, from, to);
+            ImGui.EndDisabled();
         }
 
         var tracks = tunnel.Members.Count == 1 ? "1 track" : $"{tunnel.Members.Count} tracks";
@@ -282,9 +396,23 @@ public sealed partial class EditorScreen
                     draw.AddLine(pa, pb, color, S(picked ? 5f : 4f));
             }
 
-            foreach (var s in (ReadOnlySpan<double>)[from, to])
-                if (Project(PortalRing(source, tunnel, s), origin, size) is { } ring)
-                    RingDot(draw, ring, picked);
+            foreach (var far in (ReadOnlySpan<bool>)[false, true])
+                if (Project(PortalRing(source, tunnel, far ? to : from), origin, size) is { } ring)
+                    RingDot(draw, ring, picked && (_tunnelPortal is null || _tunnelPortal == far));
+
+            // (A picked box's headwalls along their tops, as turned (as being turned with Rotate).)
+            if (!picked || !tunnel.Box)
+                continue;
+            var reach = HeadwallHalf(tunnel);
+            foreach (var far in (ReadOnlySpan<bool>)[false, true])
+            {
+                var skew = _tunnelTurn is { } turn && turn.Far == far ? Math.Tan(turn.Degrees * Math.PI / 180.0) : far ? tunnel.SkewTo : tunnel.SkewFrom;
+                if (Project(OnHeadwall(source, tunnel, far, skew, -reach), origin, size) is { } a &&
+                    Project(OnHeadwall(source, tunnel, far, skew, reach), origin, size) is { } b)
+                {
+                    draw.AddLine(a, b, Rgba.White, S(3f));
+                }
+            }
         }
 
         if (_tunnelMaking is not { } making)

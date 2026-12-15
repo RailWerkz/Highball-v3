@@ -20,7 +20,7 @@ namespace Highball.Editor;
 public sealed partial class EditorScreen
 {
     /// The junctions worked out at the pointer this frame (a diamond with those going with it; DiamondGroup), whether they're too
-    /// close to place (TrackNetwork.TooClose), and whether they're turned round (F).
+    /// close to place (TrackNetwork.TooClose), and whether they're turned round (Junction.Flip).
     private List<JunctionPlan> _junctionPlans = [];
     private bool _tooClose;
     private bool _junctionFlipped;
@@ -114,8 +114,13 @@ public sealed partial class EditorScreen
         var plan = over && !_fly.Looking ? PlanAtPointer(source) : null;
         _junctionPlans = plan is null ? [] : plan.Kind == JunctionKind.Diamond ? _world.Track.DiamondGroup(plan) : [plan];
         _tooClose = plan is { Kind: JunctionKind.Diamond } && _world.Track.TooClose(_junctionPlans);
-        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _junctionPlans.Count == 0 || _tooClose)
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _junctionPlans.Count == 0)
             return;
+        if (_tooClose)
+        {
+            Say("Diamond not placed: too close to another junction", RailWerkz.Core.Logging.Log.Level.Warn);
+            return;
+        }
         BeginChange();
         PlaceFilled(() =>
         {

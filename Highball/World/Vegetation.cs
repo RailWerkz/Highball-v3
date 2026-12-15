@@ -116,6 +116,14 @@ public sealed class Vegetation : IDisposable
 
         // (Bushes: the same trees young, BushHeight tall about.)
         .. Trees.Select(t => t with { Name = $"young {t.Name}", Group = Group.Bush, Scale = BushHeight }),
+
+        // (Ours: the West's desert shrubs, where it's dry (and where the land round about is, its woods and grassland too: Arid), as tall
+        // as they're given.)
+        new("creosote_bush", Group.Bush, false, 9f, 1.8f) { Region = "West", Habitat = Habitat.Dry },
+        new("chamise", Group.Bush, false, 9f, 2.0f) { Region = "West", Habitat = Habitat.Dry },
+        new("scrub_oak", Group.Bush, false, 7f, 2.8f) { Region = "West", Habitat = Habitat.Dry },
+        new("rabbitbrush", Group.Bush, false, 6f, 1.2f) { Region = "West", Habitat = Habitat.Dry },
+        new("chaparral_yucca", Group.Bush, false, 5f, 0.9f) { Region = "West", Habitat = Habitat.Dry },
     ];
 
     /// How far each group's seen (metres): grass and bushes thin out to nothing by then, each its own way (plant_common.glsl); trees are
@@ -392,7 +400,7 @@ public sealed class Vegetation : IDisposable
     private int _frame;
 
     /// What each tile near the camera stood on when last looked at: its data, its full heights' version, its trackbed.
-    private readonly Dictionary<Tile, (TerrainSource.TileData Data, int Heights, object? Trackbed)> _seen = [];
+    private readonly Dictionary<Tile, (TerrainSource.TileData Data, int Heights, object? Trackbed, bool Splat)> _seen = [];
 
     /// Every cell's instances, in one pool on the GPU (its places Places; a place given back zeroed, its size 0, so the cull passes it
     /// over); how many it holds; how many of each species stand in it.
@@ -764,7 +772,7 @@ public sealed class Vegetation : IDisposable
                     continue;
                 }
 
-                var now = (data, data.HeightsVersion, (object?)data.Edits?.Trackbed);
+                var now = (data, data.HeightsVersion, (object?)data.Edits?.Trackbed, data.Splat is not null);
                 if (!_seen.TryGetValue(tile, out var was) || was != now)
                 {
                     if (_seen.ContainsKey(tile))
@@ -1297,7 +1305,7 @@ public sealed class Vegetation : IDisposable
                         extra = (int)further + (more.Next() < further - (int)further ? 1 : 0);
                     }
 
-                    var habitat = ground.HabitatAt(sx, sz);
+                    var habitat = ground.HabitatAt(sx, sz, rx, rz);
                     for (var n = 0; n < count + extra; n++)
                     {
                         ref var rng = ref n < count ? ref main : ref more;
@@ -1402,7 +1410,7 @@ public sealed class Vegetation : IDisposable
                     if (keep * most * Thickest >= ground.Growth(ox, oz).Tree * Clustered(orx, orz, 21))
                         continue;
                     var conifers = ground.PaintedConifers(ox, oz, out var painted) ? painted ? 1f : 0f : ConiferShare(orx, orz);
-                    var s = Pick(Group.Tree, rng.Next() < conifers, rng.Next(), present, px + tileX, pz + tileZ, region, ground.HabitatAt(ox, oz));
+                    var s = Pick(Group.Tree, rng.Next() < conifers, rng.Next(), present, px + tileX, pz + tileZ, region, ground.HabitatAt(ox, oz, orx, orz));
                     var size = 0.8f + 0.35f * rng.Next();
                     if (s < 0 || !ground.Clear(px, pz, Group.Tree))
                         continue;
@@ -1473,6 +1481,12 @@ public sealed class Vegetation : IDisposable
             return "";
         }
     });
+
+    /// How dry the ground's splat says the land round about is (0 to 1) as its open land and woods go from not arid at all to wholly
+    /// (a real forest's own cover keeps it humid, so only open country's dry), and how far the edge wanders either way (metres).
+    private const float AridFrom = 0.05f;
+    private const float AridTo = 0.35f;
+    private const double AridWander = 160.0;
 
     /// How far across a clump of one species of bush or tree is, about (metres).
     private const double Clump = 70.0;
@@ -1587,6 +1601,18 @@ public sealed class Vegetation : IDisposable
             var sample = bed.Get(Math.Clamp((int)Math.Round(x), 0, quads), Math.Clamp((int)Math.Round(z), 0, quads));
             if (sample.On == 0)
                 return true;
+            // (Ground held up over or beside a tunnel (5) in a square of samples with the track's formation or a mouth (6): a wall or a
+            // headwall stands across it, the ground drawn against it (TerrainSource.ToWalls), not sloping through it as its height's read.)
+            if (sample.On == 5)
+            {
+                var (x0, z0) = (Math.Clamp((int)Math.Floor(x), 0, quads - 1), Math.Clamp((int)Math.Floor(z), 0, quads - 1));
+                for (var dz = 0; dz <= 1; dz++)
+                    for (var dx = 0; dx <= 1; dx++)
+                        if (bed.Get(x0 + dx, z0 + dz) is { On: 6 } or { On: 1, Distance: <= (float)Trackbed.Formation })
+                            return false;
+                return true;
+            }
+
             var past = group switch { Group.Grass => 0.3, Group.Bush => 2.5, _ => 5.0 };
             return sample.Distance > Trackbed.Formation + past;
         }
@@ -1599,7 +1625,7 @@ public sealed class Vegetation : IDisposable
             var cover = _cover is { } c ? c[cz * TerrainSource.CoverCells + cx] : (byte)30;
             var paint = edits?.Vegetation is { Any: true } v ? v.Get(cx, cz) : default;
             var d = paint.Density / 255f;
-            var own = OwnGrowth(cover);
+            var own = OwnGrowth(cover, cover is 10 or 20 or 30 or 40 or 50 ? Arid(sx, sz) : 0f);
             return paint.Kind switch
             {
                 0 => own,
@@ -1611,21 +1637,36 @@ public sealed class Vegetation : IDisposable
             };
         }
 
-        /// Which trees the land cover here suits: shrubland and bare ground the dry ones, wetlands and mangroves the wet ones.
-        public Habitat HabitatAt(int sx, int sz)
+        /// Which plants the land cover here suits: shrubland and bare ground the dry ones, and woods, grassland, fields and towns too where the land
+        /// round about is arid (chaparral, desert grass: Arid, its edge wandering over about AridWander metres, (rx, rz) where it is on
+        /// the route); wetlands and mangroves the wet ones.
+        public Habitat HabitatAt(int sx, int sz, long rx, long rz)
         {
             var (cx, cz) = (Math.Clamp(sx / 8, 0, TerrainSource.CoverCells - 1), Math.Clamp(sz / 8, 0, TerrainSource.CoverCells - 1));
-            return (_cover is { } c ? c[cz * TerrainSource.CoverCells + cx] : (byte)30) switch { 20 or 60 => Habitat.Dry, 90 or 95 => Habitat.Wet, _ => Habitat.Any };
+            return (_cover is { } c ? c[cz * TerrainSource.CoverCells + cx] : (byte)30) switch
+            {
+                20 or 60 => Habitat.Dry,
+                10 or 30 or 40 or 50 when Arid(sx, sz) > 0.2f + 0.6f * ValueNoise(rx / AridWander, rz / AridWander, 31) => Habitat.Dry,
+                90 or 95 => Habitat.Wet,
+                _ => Habitat.Any,
+            };
         }
 
-        /// What a WorldCover class grows of itself.
-        private static (float Grass, float Bush, float Tree) OwnGrowth(byte cover) => cover switch
+        /// How arid the land round about is (0 to 1): the ground's dryness (its splat's, from the land cover out to some hundreds of
+        /// metres round), past AridFrom; none till its splat's worked out (its cells grown again then).
+        private float Arid(int sx, int sz) =>
+            _splat is { } splat ? Smooth(AridFrom, AridTo, ((splat[SplatIndex(sx, sz) + 1] >> 24) & 0xFF) / 255f) : 0f;
+
+        /// What a WorldCover class grows of itself, the land round about so arid (0 to 1): woods there chaparral, thick shrubs; scrub
+        /// thicker shrubs; grassland shrubs among it; and hardly a tree in any (a juniper or a Joshua tree here and there, a few more in
+        /// towns).
+        private static (float Grass, float Bush, float Tree) OwnGrowth(byte cover, float arid) => cover switch
         {
-            10 => (0.25f, 0.004f, 0.008f),
-            20 => (0.6f, 0.012f, 0.0015f),
-            30 => (1f, 0.0008f, 0.0004f),
-            40 => (0.7f, 0.0003f, 0.0002f),
-            50 => (0.35f, 0.001f, 0.001f),
+            10 => (0.25f + 0.1f * arid, 0.004f + 0.056f * arid, 0.008f - 0.0077f * arid),
+            30 => (1f, 0.0008f + 0.0112f * arid, 0.0004f - 0.00037f * arid),
+            20 => (0.6f, 0.012f + 0.038f * arid, 0.0015f - 0.00142f * arid),
+            40 => (0.7f, 0.0003f, 0.0002f - 0.00018f * arid),
+            50 => (0.35f, 0.001f + 0.002f * arid, 0.001f - 0.0007f * arid),
             90 => (0.9f, 0.002f, 0.0008f),
             95 => (0.2f, 0.006f, 0.006f),
             100 => (0.4f, 0.0005f, 0f),

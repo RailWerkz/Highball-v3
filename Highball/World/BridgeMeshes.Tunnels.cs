@@ -29,8 +29,10 @@ public sealed partial class BridgeMeshes
 
     /// A box tunnel (cut and cover, as the I-15 box at Cajon Summit): a rectangular concrete box, Trackbed.Lining thick, flat roofed, with
     /// a floor under the track; at each portal its end, a headwall up to the fill over its roof (Trackbed.Cover) reaching back
-    /// TrackTunnel.BoxHeadwall over it, and a wing wall each side flaring out along the cut, its top sloping down from the headwall's to
-    /// near the track (Trackbed.WingAt).
+    /// Trackbed.MouthCover over it, and a wing wall each side flaring out along the cut, its top sloping down from the headwall's to
+    /// near the track (Trackbed.WingAt). Each portal turned with its headwall (TrackTunnel.SkewFrom): all of it slid along the track for
+    /// how far across from the bore's middle it is (as far as Trackbed.SkewReach), the box's turn eased evenly from one portal's to the
+    /// other's along it.
     private static void BoxTunnel(MeshBuilder b, Tile tile, TrackNetwork network, TrackTunnel tunnel, float2 concrete)
     {
         var along = tunnel.Along;
@@ -47,11 +49,19 @@ public sealed partial class BridgeMeshes
             return new double3(at.X + left.X * (middle + x) + way.X * beyond, height + y, at.Z + left.Z * (middle + x) + way.Z * beyond);
         }
 
+        // (How far along a place so far across is slid, turned as a portal's headwall is: at From, at To, and evenly between along the box.)
+        var reach = Trackbed.SkewReach(half, head);
+        double Across(double x) => Math.Clamp(x, -reach, reach);
+        double SkewAt(double s) => along.To > along.From
+            ? tunnel.SkewFrom + (tunnel.SkewTo - tunnel.SkewFrom) * Math.Clamp((s - along.From) / (along.To - along.From), 0.0, 1.0)
+            : tunnel.SkewFrom;
+        double3 In(double s, double x, double y) => At(s + Across(x) * SkewAt(s), x, y);
+
         // (A quad from a to b along, across p to q, its normal toward hint, textured by its size.)
         void Face(double s0, double s1, (double X, double Y) p, (double X, double Y) q, double3 hint)
         {
             var width = Math.Sqrt((q.X - p.X) * (q.X - p.X) + (q.Y - p.Y) * (q.Y - p.Y));
-            b.Quad(At(s0, p.X, p.Y), At(s1, p.X, p.Y), At(s1, q.X, q.Y), At(s0, q.X, q.Y), hint,
+            b.Quad(In(s0, p.X, p.Y), In(s1, p.X, p.Y), In(s1, q.X, q.Y), In(s0, q.X, q.Y), hint,
                 new float2((float)s0, 0f), new float2((float)s1, 0f), new float2((float)s1, (float)width), new float2((float)s0, (float)width), concrete);
         }
 
@@ -64,11 +74,11 @@ public sealed partial class BridgeMeshes
             if (Tiles.Under(along.Point(network, sm).At) != tile)
                 continue;
             var c = At(sm, 0.0, crown * 0.5);
-            double3 In(double x, double y) => c - At(sm, x, y);
+            double3 Inward(double x, double y) => c - At(sm, x, y);
             double3 Out(double x, double y) => At(sm, x, y) - c;
-            Face(s0, s1, (-half, 0.0), (-half, crown), In(-half, crown * 0.5));
-            Face(s0, s1, (half, crown), (half, 0.0), In(half, crown * 0.5));
-            Face(s0, s1, (-half, crown), (half, crown), In(0.0, crown));
+            Face(s0, s1, (-half, 0.0), (-half, crown), Inward(-half, crown * 0.5));
+            Face(s0, s1, (half, crown), (half, 0.0), Inward(half, crown * 0.5));
+            Face(s0, s1, (-half, crown), (half, crown), Inward(0.0, crown));
             Face(s0, s1, (-half, 0.0), (half, 0.0), MeshBuilder.Up);
             Face(s0, s1, (-outer, -lining), (-outer, top), Out(-outer, crown * 0.5));
             Face(s0, s1, (outer, top), (outer, -lining), Out(outer, crown * 0.5));
@@ -82,7 +92,8 @@ public sealed partial class BridgeMeshes
             var s = far ? along.To : along.From;
             if (Tiles.Under(along.Point(network, s).At) != tile)
                 continue;
-            double3 P(double x, double y, double outward) => At(s + (far ? outward : -outward), x, y);
+            var skew = far ? tunnel.SkewTo : tunnel.SkewFrom;
+            double3 P(double x, double y, double outward) => At(s + (far ? outward : -outward) + Across(x) * skew, x, y);
             var o = P(0.0, 0.0, 1.0) - P(0.0, 0.0, 0.0);
             var back = new double3(-o.X, -o.Y, -o.Z);
             void Flat(double x0, double y0, double x1, double y1, double outward, double3 normal) =>
@@ -94,14 +105,18 @@ public sealed partial class BridgeMeshes
             Flat(-wide, crown, wide, head, 0.0, o);
             Flat(-outer, -lining, -half, crown, 0.0, o);
             Flat(half, -lining, outer, crown, 0.0, o);
-            // (Its floor run out past it under its mouth (Trackbed.Mouth: no ground there) and a sample of the ground beyond, a little under
-            // the formation so the ground meeting it there doesn't flicker through it.)
-            var floor = Trackbed.Mouth + 1.0;
-            b.Quad(P(-half, -FloorUnder, 0.0), P(half, -FloorUnder, 0.0), P(half, -FloorUnder, floor), P(-half, -FloorUnder, floor), MeshBuilder.Up,
-                new float2((float)-half, 0f), new float2((float)half, 0f), new float2((float)half, (float)floor), new float2((float)-half, (float)floor), concrete);
+            // (Its floor run out past it under its mouth, as far as the ground's missing there (Trackbed.MouthCover), a little under the
+            // formation so the ground meeting it there doesn't flicker through it; and out under its wing walls either side as far as the
+            // ground's missing past the bore's width (a sample's cell's diagonal and a little: its cells round a missing sample left out),
+            // so there's no gap between it and a wall flaring out from the portal.)
+            var floor = Trackbed.MouthCover(skew);
+            var wideFloor = half + Math.Sqrt(2.0) + 0.1;
+            b.Quad(P(-wideFloor, -FloorUnder, 0.0), P(wideFloor, -FloorUnder, 0.0), P(wideFloor, -FloorUnder, floor), P(-wideFloor, -FloorUnder, floor), MeshBuilder.Up,
+                new float2((float)-wideFloor, 0f), new float2((float)wideFloor, 0f), new float2((float)wideFloor, (float)floor), new float2((float)-wideFloor, (float)floor),
+                concrete);
 
             // (The headwall's back, over the roof, and its top, reaching back over the mouth's strip with no ground.)
-            var depth = TrackTunnel.BoxHeadwall;
+            var depth = Trackbed.MouthCover(skew);
             Flat(-wide, top, wide, head, -depth, back);
             b.Quad(P(-wide, head, -depth), P(wide, head, -depth), P(wide, head, 0.0), P(-wide, head, 0.0), MeshBuilder.Up,
                 new float2((float)-wide, 0f), new float2((float)wide, 0f), new float2((float)wide, (float)depth), new float2((float)-wide, (float)depth), concrete);

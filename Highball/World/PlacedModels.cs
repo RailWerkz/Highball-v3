@@ -12,7 +12,9 @@ namespace Highball.World;
 /// pipeline (model.frag: both sides, alpha cut at a half) and into the sun's shadows. The road signs' (SignMeshes) and the buildings'
 /// (BuildingMeshes). Each object can bring shapes of its own besides its model's (extrasOf: a railway sign's text, in its model's axes).
 /// With ownRoughness each material's roughness goes to the shader with its vertices (TrackVertex.Material's y, negated: model.frag),
-/// so a matte one (shingles, brick) has no sheen; without, every one's drawn as the models' shader has them by default.
+/// so a matte one (shingles, brick) has no sheen; without, every one's drawn as the models' shader has them by default. With it too, a
+/// material named as one in the material library (a building's siding, brick, shingles) has that one's look go with its vertices
+/// (TrackVertex.Material's x: -1 - the look), its normals, occlusion and roughness read from there under its own colour (model.frag).
 public sealed class PlacedModels(string name, float reach, Func<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?> looksOf,
     Func<RouteObject, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?>? extrasOf = null, bool ownRoughness = false) : IDisposable
 {
@@ -108,7 +110,9 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
                 if (!builders.TryGetValue(key, out var b))
                     builders[key] = b = ([], [], look);
                 var first = (uint)b.Vertices.Count;
-                var material = ownRoughness ? new float2(0f, -Math.Clamp(look.Roughness, 0.01f, 1f)) : default;
+                var material = ownRoughness
+                    ? new float2(MaterialLibrary.Find(look.Name) is null ? 0f : -1f - MaterialLibrary.LookOf(look.Name, "Building"), -Math.Clamp(look.Roughness, 0.01f, 1f))
+                    : default;
                 for (var k = 0; k < shape.Positions.Length; k++)
                 {
                     var (p, n) = (shape.Positions[k], shape.Normals[k]);

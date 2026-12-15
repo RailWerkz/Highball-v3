@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_nonuniform_qualifier : require
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
@@ -12,6 +13,8 @@
 // while its lamp's lit (texOrigin.w: a mask of the lamps lit, pushed for a crossing's lenses as its flashers flash: CrossingMeshes).
 // A part whose material gives its own roughness (vMaterial.y below zero: the roughness, negated; a building's) is that rough, its
 // highlights fading out as it goes from 0.6 to fully rough (tar shingles, brick: no sheen at all); any other is 0.6 rough.
+// A part whose material's in the material library (vMaterial.x below zero: -1 - its look; a building's siding, brick, shingles) has its
+// relief, occlusion and roughness from there (set 4, as track.frag has it) under its own colour, once that's loaded.
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
@@ -20,6 +23,16 @@ layout(location = 3) flat in vec2 vMaterial;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0) uniform sampler2D albedoMap;
+
+layout(set = 4, binding = 0) uniform sampler2D maps[];
+layout(set = 4, binding = 1, std430) readonly buffer Looks { uvec2 looks[]; };
+layout(set = 4, binding = 2, std430) readonly buffer Lists { uint lists[]; };
+struct MaterialInfo
+{
+    vec4 tintLoaded;
+    vec4 metresMetal;
+};
+layout(set = 4, binding = 3, std430) readonly buffer Infos { MaterialInfo infos[]; };
 
 layout(push_constant) uniform Push
 {
@@ -58,14 +71,45 @@ void main()
     if (dot(n, view) > 0.0)
         n = -n;
 
+    // The surface's frame from how its place and texture change across the pixel (no tangents stored), as track.frag works it out,
+    // before any branch.
+    vec3 dp1 = dFdx(vRelative);
+    vec3 dp2 = dFdy(vRelative);
+    vec2 duv1 = dFdx(vUv);
+    vec2 duv2 = dFdy(vUv);
+    vec3 dp2perp = cross(dp2, n);
+    vec3 dp1perp = cross(n, dp1);
+    vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
+    float scale = inversesqrt(max(max(dot(t, t), dot(b, b)), 1e-12)) * (dot(cross(dp1, dp2), n) < 0.0 ? -1.0 : 1.0);
+    t *= scale;
+    b *= scale;
+
+    // (A library material's: its normal map turned into that frame, green up its image against the way v runs; its occlusion and
+    // roughness.)
+    bool library = false;
+    vec2 surface = vec2(1.0);
+    if (vMaterial.x < -0.5)
+    {
+        uvec2 l = looks[int(-vMaterial.x + 0.5) - 1];
+        int material = int(lists[l.x]);
+        if (infos[material].tintLoaded.w > 0.5)
+        {
+            library = true;
+            vec2 xy = textureGrad(maps[nonuniformEXT(material * 3 + 1)], vUv, duv1, duv2).rg * 2.0 - 1.0;
+            surface = textureGrad(maps[nonuniformEXT(material * 3 + 2)], vUv, duv1, duv2).rg;
+            n = normalize(mat3(t, b, n) * vec3(xy.x, -xy.y, sqrt(max(1.0 - dot(xy, xy), 0.0))));
+        }
+    }
+
     Surface s;
     s.albedo = texel.rgb;
     s.metallic = 0.0;
     bool own = vMaterial.y < 0.0;
-    s.roughness = own ? -vMaterial.y : 0.6;
+    s.roughness = library ? clamp(surface.y, 0.01, 1.0) : own ? -vMaterial.y : 0.6;
     s.normal = n;
     s.view = -view;
-    s.occlusion = screenOcclusion(vRelative);
+    s.occlusion = surface.x * screenOcclusion(vRelative);
     s.specular = own ? 0.6 * clamp((1.0 - s.roughness) / 0.4, 0.0, 1.0) : 0.6;
 
     weatherSurface(s, vRelative, vRelative + pc.camera.xyz, ModelKind, s.normal);

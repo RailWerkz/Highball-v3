@@ -34,6 +34,15 @@ public sealed partial class TrackNetwork
 
     public bool IsLeg(TrackSegment segment) => JunctionOfLeg(segment) is not null;
 
+    /// Where a junction is: its first points' node (a turnout's files keep no place of their own, and its points can be moved), else
+    /// where it's saved as (a diamond's crossing).
+    public (double X, double Z) WhereIs(TrackJunction junction) =>
+        junction.Points.Length > 0 && _nodes.TryGetValue(junction.Points[0], out var points) ? (points.X, points.Z) : junction.At;
+
+    /// Whether a diamond crosses a segment (it's in a junction's Crossing).
+    public bool IsCrossed(TrackSegment segment) =>
+        _dependents.TryGetValue(segment.Id, out var list) && list.Exists(j => j.Crossing.Contains(segment.Id));
+
     /// Whether two segments already have a diamond where they cross.
     public bool Crossed(TrackSegment a, TrackSegment b) =>
         _dependents.TryGetValue(a.Id, out var list) && list.Exists(j => j.Crossing.Contains(a.Id) && j.Crossing.Contains(b.Id));
@@ -762,6 +771,21 @@ public sealed partial class TrackNetwork
         return best;
     }
 
+    /// A segment split in two at a place on it (the editor's Split): a new placed node there, as Split; or null, with why, where it
+    /// can't be: a junction's leg (its geometry is the junction's), or too near either end.
+    public (TrackNode? Node, string? Why) SplitHere(TrackSegment segment, (double X, double Z) at)
+    {
+        if (IsLeg(segment))
+            return (null, "it's a junction's leg");
+        var t = Math.Clamp(segment.Part.ShareOf(at), 0.0, 1.0);
+        if (t * segment.Part.Length < MinSplit || (1.0 - t) * segment.Part.Length < MinSplit)
+            return (null, "too near its end");
+        return (Split(segment, segment.Part.At(t)).Node, null);
+    }
+
+    /// The nearest to a segment's end it's split (metres).
+    private const double MinSplit = 0.5;
+
     /// A segment split in two at a place on it: a new placed node there (at the height between its ends), and its two halves.
     /// A junction made of it (a leg, or a segment it crosses) is made of the halves after: both legs, in order, or the one it crosses.
     private (TrackNode Node, TrackSegment First, TrackSegment Second) Split(TrackSegment segment, (double X, double Z) at)
@@ -779,6 +803,7 @@ public sealed partial class TrackNetwork
             {
                 Id = _nextSegmentId++, From = from, To = to, Part = part, TrackType = segment.TrackType, Tile = Tiles.Under(part.At(0.5)),
                 SpeedLimit = segment.SpeedLimit, Name = segment.Name, RuleSet = segment.RuleSet,
+                Cant = segment.Cant, Rail = segment.Rail, Ties = segment.Ties, Look = segment.Look,
             };
             AddSegment(half);
             return half;

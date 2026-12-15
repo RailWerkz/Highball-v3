@@ -1403,6 +1403,20 @@ public sealed class BoardLayout
             }
         }
 
+        // (The line data's named locations (but control points, labelled from their switches) and milepost anchors, as signs are.)
+        var lines = LineData.Load(network.RouteFolder);
+        foreach (var location in lines.Locations)
+            if (location.Kind != LocationKind.ControlPoint && NearestAlong(network, routeOfSegment, location.From, 30.0) is { } at &&
+                !places.Exists(p => string.Equals(p.Name, location.Name, StringComparison.OrdinalIgnoreCase)))
+                places.Add((at.Route, at.Raw, location.Name));
+        foreach (var anchor in lines.Anchors)
+            if (NearestAlong(network, routeOfSegment, (anchor.X, anchor.Z), 30.0) is { } at)
+            {
+                if (!signs.TryGetValue(at.Route, out var list))
+                    signs[at.Route] = list = [];
+                list.Add((at.Raw, anchor.Mile));
+            }
+
         // (Only those that run in order, a mile to the mile: another line's, seen across a junction, left out.)
         foreach (var (route, list) in signs.ToList())
         {

@@ -25,10 +25,13 @@ public sealed partial class EditorScreen
 
     /// The gizmo's arrow being dragged, the way it points (a unit vector, the route's metres), where the node started and has got to,
     /// how far along the arrow it was taken, the runs that follow the node, and the segments they had (not drawn while it's dragged).
-    private enum Axis { None, Forward, Across }
+    private enum Axis { None, Forward, Across, Free }
     private Axis _dragAxis;
     private (double X, double Z) _dragWay, _dragStart, _dragAt;
     private double _dragGrab;
+
+    /// Moving freely: where the node was taken from, from the node.
+    private (double X, double Z) _dragOffset;
     private List<Run>? _dragRuns;
     private readonly HashSet<TrackSegment> _dragHidden = [];
 
@@ -89,9 +92,15 @@ public sealed partial class EditorScreen
                 return;
             }
 
-            if (Pick(io.MousePos, origin, size, source) is { } ground)
+            if (Pick(io.MousePos, origin, size, source) is { } ground && _dragAxis == Axis.Free)
             {
+                // (Free: anywhere in plan, where the pointer is less where the node was taken from.)
                 var p = source.ToRoute(ground.X, ground.Z);
+                _dragAt = (p.X - _dragOffset.X, p.Z - _dragOffset.Z);
+            }
+            else if (Pick(io.MousePos, origin, size, source) is { } ground2)
+            {
+                var p = source.ToRoute(ground2.X, ground2.Z);
                 var along = (p.X - _dragStart.X) * _dragWay.X + (p.Z - _dragStart.Z) * _dragWay.Z - _dragGrab;
                 _dragAt = (_dragStart.X + _dragWay.X * along, _dragStart.Z + _dragWay.Z * along);
             }
@@ -113,9 +122,17 @@ public sealed partial class EditorScreen
 
         if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
+        if (_editSplit)
+        {
+            SplitAtPointer(io.MousePos, source, origin, size);
+            return;
+        }
+
         if (TakeJunctionArrow(io.MousePos, source, origin, size))
             return;
-        if (_selected is { } node && AxisUnderPointer(io.MousePos, source, node, origin, size) is not Axis.None and var axis)
+        // (The selected node itself taken: it's moved freely in plan, both ways at once.)
+        var free = _selected is { } taken && AxisUnderPointer(io.MousePos, source, taken, origin, size) == Axis.None && NearestNode(io.MousePos, Editable) == taken;
+        if (_selected is { } node && (free ? Axis.Free : AxisUnderPointer(io.MousePos, source, node, origin, size)) is not Axis.None and var axis)
         {
             // (Not if track runs from it round to itself: that couldn't follow it; nor track a junction laid.)
             var runs = Runs(node);
@@ -129,11 +146,12 @@ public sealed partial class EditorScreen
                 _dragHidden.UnionWith(r.Segments);
 
             // (Where along the arrow it was taken, so the node doesn't jump to the pointer.)
-            _dragGrab = 0.0;
+            (_dragGrab, _dragOffset) = (0.0, (0.0, 0.0));
             if (Pick(io.MousePos, origin, size, source) is { } grabbed)
             {
                 var p = source.ToRoute(grabbed.X, grabbed.Z);
                 _dragGrab = (p.X - node.X) * _dragWay.X + (p.Z - node.Z) * _dragWay.Z;
+                _dragOffset = (p.X - node.X, p.Z - node.Z);
             }
 
             return;
@@ -150,6 +168,28 @@ public sealed partial class EditorScreen
         _selectedJunction = _world.Track.JunctionOfLeg(segment);
         if (_selectedJunction is null)
             _selectedRun = RunOf(segment).Segments;
+    }
+
+    /// Whether a click on the Edit page splits the track (Split track) rather than selecting.
+    private bool _editSplit;
+
+    /// The track under the pointer split there, as one change; the new node selected. Where it can't be, said why.
+    private void SplitAtPointer(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    {
+        if (SegmentUnderPointer(mouse, source, origin, size) is not { } segment || Pick(mouse, origin, size, source) is not { } hit)
+            return;
+        var at = source.ToRoute(hit.X, hit.Z);
+        BeginChange();
+        var (node, why) = _world.Track.SplitHere(segment, at);
+        EndChange();
+        if (node is null)
+        {
+            Say($"Track not split: {why}", RailWerkz.Core.Logging.Log.Level.Warn);
+            return;
+        }
+
+        ClearSelection();
+        _selected = node;
     }
 
     /// Whether a node's one to edit: placed, and not a junction's (its points, or on track it laid).
@@ -172,8 +212,11 @@ public sealed partial class EditorScreen
         var (x, z) = source.FromRoute(at);
         _world.Track.MoveNode(node, at.X, node.Held ? node.Y : _world.Track.TrackHeightNear(at, node) ?? source.GroundAt(x, z), at.Z);
         foreach (var (run, parts, inner) in reshaped)
-            LayChain(source, parts, node, run.End, run.Segments[0].TrackType, inner, run.Segments[0].SpeedLimit, run.Segments[0].Name, osmSpeed: false,
-                ruleSet: run.Segments[0].RuleSet);
+        {
+            var first = run.Segments[0];
+            LayChain(source, parts, node, run.End, first.TrackType, inner, first.SpeedLimit, first.Name, osmSpeed: false,
+                ruleSet: first.RuleSet, ride: new SegmentRide(first.Cant, first.Rail, first.Ties, first.Look));
+        }
         EndChange();
     }
 
@@ -310,11 +353,11 @@ public sealed partial class EditorScreen
         if (_selected is not { } selected || selected.Segments.Count == 0)
             return;
         var place = _dragAxis != Axis.None ? _dragAt : (selected.X, selected.Z);
-        var forward = _dragAxis != Axis.None ? (_dragAxis == Axis.Forward ? _dragWay : (_dragWay.Z, -_dragWay.X)) : Forward(selected);
+        var forward = _dragAxis is Axis.Forward or Axis.Across ? (_dragAxis == Axis.Forward ? _dragWay : (_dragWay.Z, -_dragWay.X)) : Forward(selected);
         if (Gizmo(source, place, forward, origin, size) is not { } gizmo)
             return;
         var taken = _dragAxis != Axis.None ? _dragAxis : AxisUnderPointer(mouse, source, selected, origin, size);
-        if (_dragAxis != Axis.None)
+        if (_dragAxis is Axis.Forward or Axis.Across)
         {
             // (The line it's moving along, faint, either way.)
             var tip = _dragAxis == Axis.Forward ? gizmo.Forward : gizmo.Across;

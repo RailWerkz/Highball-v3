@@ -30,6 +30,8 @@ public static class Bindings
         new("Window.Map", "Map", "Windows", Context.Global, Press.Once),
         new("Window.Horns", "Horn & bell", "Windows", Context.Global, Press.Once, K(ImGuiKey.F6)),
         new("Window.Weather", "Time & Weather", "Windows", Context.Global, Press.Once),
+        new("Window.Coupling", "Coupling", "Windows", Context.Global, Press.Once, K(ImGuiKey.F7)),
+        new("Window.Air", "Air", "Windows", Context.Global, Press.Once, K(ImGuiKey.F9)),
 
         // The dispatch board's.
         new("Board.FastTravel", "Fast Travel", "TMDS", Context.Global, Press.Once, K(ImGuiKey.G)),
@@ -112,10 +114,25 @@ public static class Bindings
         new("Brush.Larger", "Brush larger", "Brushes", Context.Editor, Press.Repeat, K(ImGuiKey.RightBracket)),
         new("Brush.Weaker", "Brush weaker", "Brushes", Context.Editor, Press.Repeat, K(ImGuiKey.Minus)),
         new("Brush.Stronger", "Brush stronger", "Brushes", Context.Editor, Press.Repeat, K(ImGuiKey.Equal)),
-        new("Junction.Flip", "Flip junction", "Track", Context.Editor, Press.Once, K(ImGuiKey.F)),
+        new("Junction.Flip", "Flip junction", "Track", Context.Editor, Press.Once, K(ImGuiKey.X)),
         new("Node.Raise", "Raise node", "Track", Context.Editor, Press.Repeat, K(ImGuiKey.PageUp)),
         new("Node.Lower", "Lower node", "Track", Context.Editor, Press.Repeat, K(ImGuiKey.PageDown)),
         new("Node.Release", "Release node height", "Track", Context.Editor, Press.Once, K(ImGuiKey.Home)),
+        new("Problems.Next", "Next problem", "Problems", Context.Editor, Press.Repeat, K(ImGuiKey.F8)),
+        new("Problems.Previous", "Previous problem", "Problems", Context.Editor, Press.Repeat, K(ImGuiKey.F8, Shift: true)),
+        new("Editor.GoTo", "Go to", "View", Context.Editor, Press.Once, K(ImGuiKey.G, Ctrl: true)),
+        new("Editor.Select", "Select", "Tools", Context.Editor, Press.Once, K(ImGuiKey._1)),
+        new("Editor.Move", "Move", "Tools", Context.Editor, Press.Once, K(ImGuiKey._2)),
+        new("Editor.Rotate", "Rotate", "Tools", Context.Editor, Press.Once, K(ImGuiKey._3)),
+        new("Editor.LayTrack", "Lay track", "Tools", Context.Editor, Press.Once, K(ImGuiKey.T)),
+        new("Editor.Junction", "Junction", "Tools", Context.Editor, Press.Once, K(ImGuiKey.J)),
+        new("Editor.MoveNode", "Move node", "Tools", Context.Editor, Press.Once, K(ImGuiKey.N)),
+        new("Editor.Measure", "Measure", "Tools", Context.Editor, Press.Once, K(ImGuiKey.M)),
+        new("Editor.Road", "Road", "Tools", Context.Editor, Press.Once, K(ImGuiKey.R)),
+        new("Editor.Focus", "Focus on the selection", "View", Context.Editor, Press.Once, K(ImGuiKey.F)),
+        new("Editor.SelectionMenu", "Tools for the selection", "Edit", Context.Editor, Press.Once, K(ImGuiKey.F10, Shift: true)),
+        new("Editor.NextColour", "Next colour view", "View", Context.Editor, Press.Once, K(ImGuiKey.V)),
+        new("Track.CurveToggle", "Straight or curve", "Track", Context.Editor, Press.Once, K(ImGuiKey.C)),
     ];
 
     private static KeyChord K(ImGuiKey key, bool Ctrl = false, bool Shift = false) => new(key, Ctrl, Shift);

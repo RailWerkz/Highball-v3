@@ -54,7 +54,7 @@ public sealed partial class EditorScreen
     private void DrawLegend()
     {
         var right = _viewport.Max.X - S(12f);
-        LegendCard("##legend", new float2(right, _viewport.Min.Y + S(12f)), new float2(1f, 0f), TrackKinds,
+        LegendCard("##legend", new float2(right, _viewport.Min.Y + _bandHeight + S(12f)), new float2(1f, 0f), TrackKinds,
             (list, from, to, i) => TrackSample(list, from, to, TrackLooks[i]));
         LegendCard("##roadlegend", new float2(right, (_viewport.Min.Y + _viewport.Max.Y) * 0.5f), new float2(1f, 0.5f), RoadKinds,
             (list, from, to, i) => RoadSample(list, from, to, RoadLooks[i]));

@@ -95,6 +95,6 @@ public sealed partial class TrackNetwork
         var first = plan.Segments[0];
         TakeUp(plan.Segments, plan.Between);
         foreach (var segment in LayChain(heightAt, plan.Parts, a, b, first.TrackType, plan.Inner, first.SpeedLimit, first.Name, first.RuleSet))
-            SetRide(segment, new SegmentRide(first.Cant, first.Rail, first.Ties));
+            SetRide(segment, new SegmentRide(first.Cant, first.Rail, first.Ties, first.Look));
     }
 }

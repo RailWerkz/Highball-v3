@@ -9,7 +9,7 @@ using static RailWerkz.UI.Style;
 namespace Highball.Editor;
 
 /// The brush tools, laid out as the other windows, painting and shaping the tiles' edits (World.TileEdits). Cover paints the ground
-/// (Ground: one of Content/Materials/Terrain's materials, over the land cover's own, every 2 m) or what grows (Vegetation: a kind, every
+/// (Ground: one of Content/Materials/Library/Ground's materials, over the land cover's own, every 2 m) or what grows (Vegetation: a kind, every
 /// 8 m; shown as a heatmap over the ground while it's being painted), Paint, or Erase (what's been painted taken back off, to the land
 /// cover's own). Terrain shapes the heights, every metre: Flatten
 /// (to the height sampled, Alt and a click; or, none sampled, where the button went down), Smooth, Slope (an even grade from where the
@@ -23,7 +23,7 @@ public sealed partial class EditorScreen
     private enum TerrainBrush { Flatten, Smooth, Slope, Erase }
     private enum CoverLayer { Ground, Vegetation }
 
-    /// Cover: painting (or erasing), which map, the ground's materials (Content/Materials/Terrain's folders, read the first time the
+    /// Cover: painting (or erasing), which map, the ground's materials (Content/Materials/Library/Ground's folders, read the first time the
     /// window's open) and the one picked, the vegetation's kind picked.
     private bool _coverPaint = true;
     private CoverLayer _coverLayer = CoverLayer.Ground;
@@ -31,7 +31,7 @@ public sealed partial class EditorScreen
     private string? _groundMaterial;
     private bool _groundMaterialsRead;
     private string? _vegetationKind = TileEdits.VegetationKinds[0];
-    private const string GroundFolder = "Materials/Terrain";
+    private const string GroundFolder = "Materials/Library/Ground";
 
     private TerrainBrush _terrainBrush = TerrainBrush.Flatten;
 
@@ -65,7 +65,7 @@ public sealed partial class EditorScreen
     private void DrawCoverWindow()
     {
         var width = S(340f);
-        if (!BeginToolWindow("Cover", width))
+        if (!BeginToolWindow("Cover", ref width))
             return;
         if (!_groundMaterialsRead)
         {
@@ -77,8 +77,8 @@ public sealed partial class EditorScreen
             _groundMaterial ??= _groundMaterials.FirstOrDefault();
         }
 
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
         var half = new float2((width - S(8f)) * 0.5f, 0f);
         if (Segment("Paint##cover", _coverPaint, half, Accent))
             _coverPaint = true;
@@ -103,17 +103,17 @@ public sealed partial class EditorScreen
 
         BrushRows("cover", ref _coverSize, ref _coverStrength, width);
         ImGui.PopStyleVar(2);
-        ImGui.End();
+        EndToolWindow();
     }
 
     /// The Terrain window: Flatten, Smooth, Slope or Erase; the brush.
     private void DrawTerrainWindow()
     {
         var width = S(340f);
-        if (!BeginToolWindow("Terrain", width))
+        if (!BeginToolWindow("Terrain", ref width))
             return;
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
         var quarter = new float2((width - S(24f)) / 4f, 0f);
         foreach (var brush in (ReadOnlySpan<TerrainBrush>)[TerrainBrush.Flatten, TerrainBrush.Smooth, TerrainBrush.Slope, TerrainBrush.Erase])
         {
@@ -134,7 +134,7 @@ public sealed partial class EditorScreen
 
         BrushRows("terrain", ref _terrainSize, ref _terrainStrength, width);
         ImGui.PopStyleVar(2);
-        ImGui.End();
+        EndToolWindow();
     }
 
     /// A brush's size and strength, under its heading.

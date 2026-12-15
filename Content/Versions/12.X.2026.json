@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.7.618",
+        "build": "v3.8.644",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -687,6 +687,39 @@
                     "Buildings: matte materials (shingles, brick) without sheen",
                     "Tile downloads keep whether a railway's in a tunnel",
                     "Isolated tests: bridges and tunnels, truss bridges, one-way roads, lunar dwarfs, PTC cab and map, the tunnels on the route"
+                ]
+            },
+            {
+                "build": "v3.8.644",
+                "patch": "644",
+                "date": "2026-12-14",
+                "author": "Wizxrd",
+                "changes": [
+                    "Editor: laid out afresh (menu bar, tool strip, Inspector and Project docks, bottom Console); Select, Move and Rotate on what's picked; right-click menu; Go to a place, milepost or junction",
+                    "Editor: tool options kept between sessions; Lay exact (lengths, radii, degrees typed); free curves, Join with a balanced biarc, the straight carried on after a curve",
+                    "Editor: Problems window (each problem clicked flies to it, junctions included) with fixes: tidy short pieces (never a piece a diamond crosses), fix curve speeds, fix diverging speeds; more route checks",
+                    "Editor: Inspector rows for cant (Auto or Set, what speed it's good for), rail, ties, speeds by class and direction, and the stored data read only",
+                    "Cant: any curve canted automatically, spiral or not, run off along the straight beyond",
+                    "Editor: Lines window (speed ranges, milepost anchors, locations, detectors), the track chart under the grade profile, the grade profile's nodes dragged to hold a height",
+                    "Editor: track coloured by type, speed, grade, curvature, cant, circuit, name or rules, with a legend",
+                    "Editor: occupancy preview (circuits occupied, turnouts thrown by a click, signals showing what they would)",
+                    "Editor: Measure tool, Route Statistics window, Project tab of assets dragged into the view",
+                    "Editor: dispatching board window stays open until its own close; a track not on a page clicked flies to it, lit white",
+                    "Editor: bridge and tunnel rings and piers selected on a click, Move drags them, Rotate turns a box tunnel's headwall",
+                    "Editor: flying no longer stalls: track meshes, trackbed and bridges built nearest first within a few milliseconds a frame",
+                    "Material library: every surface's materials kept once, picked per run of track or bridge in the Inspector; oil and grime between the rails",
+                    "Plate girder bridges (through girders, deck plate, floor beams), built to fit",
+                    "Truss bridges: gusset plates and rivets",
+                    "Road bridges found over gaps as the track's are; roads narrowing smoothly; guard rails carried on between pieces",
+                    "Clouds: a weather map (flat, heaped and towering cloud, broad storms tens of kilometres across)",
+                    "Vegetation: desert shrubs where the land's dry",
+                    "Ground textures: maps of any size fitted",
+                    "Couplers: run-in solid on hard buffs between mismatched couplers",
+                    "Train menu: Coupling strip (F7) along the bottom, each coupler coloured buff to draft with the hardest marked and the figure as on F1",
+                    "Train menu: Air strip (F9), each car's brake pipe and cylinder, with the equalizing, pipe and rear pressures",
+                    "PTC: the line's speed ranges for the train's class and direction, and its named locations",
+                    "The game logs the first error it stops on, closing down without the graphics card",
+                    "Isolated tests: dynamic brake buffs, route checks, joins, grading at Cajon, plate girders, road gaps, tunnel ground, materials, clouds, cab interior, route round trip"
                 ]
             }
         ]

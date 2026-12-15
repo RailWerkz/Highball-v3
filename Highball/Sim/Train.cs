@@ -695,9 +695,10 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// What puts a car off the rails (Derailment), per step: a wheel's flange climbing the rail once its sideways push on it is past
     /// what Nadal's limit lets it hold (a 72° flange on dry steel: about as hard as it presses down), for long enough; the car rolling
     /// over once the push on its middle (as high as its centre of gravity, as loaded as it is: its Ride's) is past what its weight holds
-    /// it down with; buffed hard with mismatched couplers (loaded against empty), one overriding the other; and running off the end of
+    /// it down with; run in hard with mismatched couplers (loaded against empty: their heights apart), one overriding the other, once
+    /// the run-in drives their draft gears solid (a steady buff, even a heavy dynamic brake's, never does); and running off the end of
     /// the track faster than a walk. Gentle wrecks: far harder to do.
-    private const double ClimbFor = 0.05, HalfGauge = 0.75, Override = 0.9e6;
+    private const double ClimbFor = 0.05, HalfGauge = 0.75;
     private static double NadalLimit => Tuning.Now.NadalLimit;
     private static double OffEndSpeed => Tuning.Now.OffEndSpeed;
 
@@ -957,7 +958,9 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                     car.Shocked = Math.Max(car.Shocked - h, 0.0);
                     (aheadForce, behindForce) = (0.0, 0.0);
                 }
-                var angle = def.Length * curve;
+                // (Each end's coupler lies across the car by half the angle the whole car turns through: its end's half a length from
+                // its middle.)
+                var angle = def.Length * 0.5 * curve;
                 static double Across(double force, double angle) => force >= 0.0 ? force * angle : -force * angle * 2.0;
                 var coupled = Across(aheadForce, angle) + Across(behindForce, angle);
                 var rough = weight * 0.04 * Math.Clamp(Math.Abs(v) / 30.0, 0.0, 1.5);
@@ -974,7 +977,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                     car.Derailed = Derailment.Rolled;
                 else if (car.Climbing > ClimbFor * margin)
                     car.Derailed = coupled > Math.Abs(unbalanced) ? (aheadForce + behindForce > 0.0 ? Derailment.StringLined : Derailment.Jackknifed) : Derailment.Climbed;
-                else if (buffed > Override * margin && Math.Abs(car.Lading - neighbourLading) > 0.5)
+                else if (buffed > 0.0 && Math.Abs(car.Lading - neighbourLading) > 0.5 && RunInSolid(aheadForce < behindForce ? i - 1 : i, buffed, margin))
                     car.Derailed = Derailment.Overrode;
                 else if (railway.Damage.At(leg.Segment, leg.Forward ? along : leg.Length - along))
                     car.Derailed = Derailment.DamagedTrack;
@@ -1286,6 +1289,14 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     {
         var lightest = _inertia.Length > 0 ? _inertia.Min() : 1.0;
         return Math.Max(FewestSubsteps, (int)Math.Ceiling(h * Math.Sqrt(2.0 * stiffest / lightest) / MostSwing));
+    }
+
+    /// Whether a buffed coupling (pushed together this hard, newtons) has been run in past its draft gears' travel, solid, and as hard
+    /// as they take to get there (by margin more with Gentle wrecks).
+    private bool RunInSolid(int k, double buffed, double margin)
+    {
+        var gear = DraftGear.Coupled(Cars[k].Def.Gear, Cars[k + 1].Def.Gear);
+        return -Extension[k] - FreeSlack > gear.Travel && buffed > gear.Stiffness * gear.Travel * margin;
     }
 
     /// A coupling's pull (newtons, + stretched, - bunched) at how far it's stretched from centred and how fast (metres a second, +

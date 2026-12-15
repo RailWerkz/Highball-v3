@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_nonuniform_qualifier : require
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
@@ -12,41 +13,18 @@ layout(location = 2) in vec2 vUv;       // along the track, and across it (metre
 layout(location = 3) flat in vec2 vMaterial;
 layout(location = 0) out vec4 outColor;
 
-// TrackTextures, a category at a time (Ballast, Sleepers, BasePlate, RailBase, RailHead, Road, Crossing, Bridges, Lines), three arrays each:
-// albedo, normals, and ambient occlusion and roughness (the road paint's: its grime, normals and opacity); a layer for each of its variants.
-layout(set = 0, binding = 0) uniform sampler2DArray ballastAlbedo;
-layout(set = 0, binding = 1) uniform sampler2DArray ballastNormal;
-layout(set = 0, binding = 2) uniform sampler2DArray ballastSurface;
-layout(set = 0, binding = 3) uniform sampler2DArray sleeperAlbedo;
-layout(set = 0, binding = 4) uniform sampler2DArray sleeperNormal;
-layout(set = 0, binding = 5) uniform sampler2DArray sleeperSurface;
-layout(set = 0, binding = 6) uniform sampler2DArray plateAlbedo;
-layout(set = 0, binding = 7) uniform sampler2DArray plateNormal;
-layout(set = 0, binding = 8) uniform sampler2DArray plateSurface;
-layout(set = 0, binding = 9) uniform sampler2DArray railBaseAlbedo;
-layout(set = 0, binding = 10) uniform sampler2DArray railBaseNormal;
-layout(set = 0, binding = 11) uniform sampler2DArray railBaseSurface;
-layout(set = 0, binding = 12) uniform sampler2DArray railHeadAlbedo;
-layout(set = 0, binding = 13) uniform sampler2DArray railHeadNormal;
-layout(set = 0, binding = 14) uniform sampler2DArray railHeadSurface;
-layout(set = 0, binding = 15) uniform sampler2DArray roadAlbedo;
-layout(set = 0, binding = 16) uniform sampler2DArray roadNormal;
-layout(set = 0, binding = 17) uniform sampler2DArray roadSurface;
-layout(set = 0, binding = 18) uniform sampler2DArray crossingAlbedo;
-layout(set = 0, binding = 19) uniform sampler2DArray crossingNormal;
-layout(set = 0, binding = 20) uniform sampler2DArray crossingSurface;
-layout(set = 0, binding = 21) uniform sampler2DArray bridgeAlbedo;
-layout(set = 0, binding = 22) uniform sampler2DArray bridgeNormal;
-layout(set = 0, binding = 23) uniform sampler2DArray bridgeSurface;
-layout(set = 0, binding = 24) uniform sampler2DArray linesAlbedo;
-layout(set = 0, binding = 25) uniform sampler2DArray linesNormal;
-layout(set = 0, binding = 26) uniform sampler2DArray linesSurface;
-layout(set = 0, binding = 27) uniform sampler2DArray utilityAlbedo;
-layout(set = 0, binding = 28) uniform sampler2DArray utilityNormal;
-layout(set = 0, binding = 29) uniform sampler2DArray utilitySurface;
-layout(set = 0, binding = 30) uniform sampler2DArray utilityMetalAlbedo;
-layout(set = 0, binding = 31) uniform sampler2DArray utilityMetalNormal;
-layout(set = 0, binding = 32) uniform sampler2DArray utilityMetalSurface;
+// The material library (MaterialTextures): every loaded material's maps, three each (albedo, normals, and ambient occlusion and
+// roughness: a road line's grime, normals and opacity), at 3 x its id; each look's materials (where in the list, how many: the parts' own
+// looks first, at their numbers); the list; and each material's tint, whether it's loaded, how far a repeat covers and whether it's metal.
+layout(set = 0, binding = 0) uniform sampler2D maps[];
+layout(set = 0, binding = 1, std430) readonly buffer Looks { uvec2 looks[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Lists { uint lists[]; };
+struct MaterialInfo
+{
+    vec4 tintLoaded;
+    vec4 metresMetal;
+};
+layout(set = 0, binding = 3, std430) readonly buffer Infos { MaterialInfo infos[]; };
 
 layout(push_constant) uniform Push
 {
@@ -85,6 +63,11 @@ const float CableLay = 0.12;
 // (a yard mast's bollards, its plate), the texture's light and dark kept, and lit as paint (not metal).
 const int Utility = 11;
 const int UtilityMetal = 12;
+// The oil and grime dropped between the rails (the Track.Oil use: no mesh of its own, drawn over the ballast where a track's Oil is set:
+// TrackLook): its number in the ballast's whole numbers, 1 light, 2 heavy. Down the middle and over the ties' ends inside the rails,
+// in blotches (the oil's own colour, read very large), heaviest in the middle.
+const int Oil = 13;
+const float OilBand = 0.80;
 
 #include "paints.glsl"
 
@@ -115,107 +98,55 @@ const float Metallic[13] = float[](0.0, 0.0, 0.3, 0.3, 1.0, 0.0, 0.0, 0.0, 0.0, 
 const float GroundSpecular = 0.25;
 const float Specular[13] = float[](GroundSpecular, GroundSpecular, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.35, 0.5, 1.0);
 
-// A variant (a layer of an array of n) from the piece's number.
-float layerOf(float seed, int n)
+// A material code's part and look (MaterialLibrary.Code): look 0 the part's own.
+const int Parts = 32;
+
+// The material of a look a piece picks by its number (from 0 to 1) among the look's.
+int materialOf(int part, int look, float seed)
 {
-    return float(min(int(seed * float(n)), n - 1));
+    uvec2 l = looks[look == 0 ? part : look];
+    int pick = min(int(seed * float(l.y)), int(l.y) - 1);
+    return int(lists[l.x + uint(max(pick, 0))]);
 }
 
-int layers(int category)
+void readMaps(int part, int material, vec2 uv, vec2 dx, vec2 dy, out vec3 albedo, out vec2 normal, out vec2 surface)
 {
-    return category == Ballast ? textureSize(ballastAlbedo, 0).z : category == Sleepers ? textureSize(sleeperAlbedo, 0).z
-        : category == BasePlate ? textureSize(plateAlbedo, 0).z : category == RailBase ? textureSize(railBaseAlbedo, 0).z
-        : category == RailHead ? textureSize(railHeadAlbedo, 0).z : category == Road ? textureSize(roadAlbedo, 0).z
-        : category == Crossing ? textureSize(crossingAlbedo, 0).z : category == Bridge ? textureSize(bridgeAlbedo, 0).z
-        : category == Line ? textureSize(linesAlbedo, 0).z : category == Utility ? textureSize(utilityAlbedo, 0).z
-        : category == UtilityMetal ? textureSize(utilityMetalAlbedo, 0).z : 1;
-}
-
-void readMaps(int category, vec3 uv, vec2 dx, vec2 dy, out vec3 albedo, out vec2 normal, out vec2 surface)
-{
-    if (category == Ballast)
-    {
-        albedo = textureGrad(ballastAlbedo, uv, dx, dy).rgb;
-        normal = textureGrad(ballastNormal, uv, dx, dy).rg;
-        surface = textureGrad(ballastSurface, uv, dx, dy).rg;
-    }
-    else if (category == Sleepers)
-    {
-        albedo = textureGrad(sleeperAlbedo, uv, dx, dy).rgb;
-        normal = textureGrad(sleeperNormal, uv, dx, dy).rg;
-        surface = textureGrad(sleeperSurface, uv, dx, dy).rg;
-    }
-    else if (category == BasePlate)
-    {
-        albedo = textureGrad(plateAlbedo, uv, dx, dy).rgb;
-        normal = textureGrad(plateNormal, uv, dx, dy).rg;
-        surface = textureGrad(plateSurface, uv, dx, dy).rg;
-    }
-    else if (category == RailBase)
-    {
-        albedo = textureGrad(railBaseAlbedo, uv, dx, dy).rgb;
-        normal = textureGrad(railBaseNormal, uv, dx, dy).rg;
-        surface = textureGrad(railBaseSurface, uv, dx, dy).rg;
-    }
-    else if (category == RailHead)
-    {
-        albedo = textureGrad(railHeadAlbedo, uv, dx, dy).rgb;
-        normal = textureGrad(railHeadNormal, uv, dx, dy).rg;
-        surface = textureGrad(railHeadSurface, uv, dx, dy).rg;
-    }
-    else if (category == Road)
-    {
-        albedo = textureGrad(roadAlbedo, uv, dx, dy).rgb;
-        normal = textureGrad(roadNormal, uv, dx, dy).rg;
-        surface = textureGrad(roadSurface, uv, dx, dy).rg;
-    }
-    else if (category == Crossing)
-    {
-        albedo = textureGrad(crossingAlbedo, uv, dx, dy).rgb;
-        normal = textureGrad(crossingNormal, uv, dx, dy).rg;
-        surface = textureGrad(crossingSurface, uv, dx, dy).rg;
-    }
-    else if (category == Bridge)
-    {
-        albedo = textureGrad(bridgeAlbedo, uv, dx, dy).rgb;
-        normal = textureGrad(bridgeNormal, uv, dx, dy).rg;
-        surface = textureGrad(bridgeSurface, uv, dx, dy).rg;
-    }
-    else if (category == Line)
-    {
-        // (Across, never blurred past an eighth of its stripe, so a line a pixel or two wide far off keeps its paint rather than
-        // fading into the dark rows either side and being dropped.)
-        vec2 lineDx = vec2(dx.x, clamp(dx.y, -LineBand / 64.0, LineBand / 64.0));
-        vec2 lineDy = vec2(dy.x, clamp(dy.y, -LineBand / 64.0, LineBand / 64.0));
-        albedo = textureGrad(linesAlbedo, uv, lineDx, lineDy).rgb;
-        normal = textureGrad(linesNormal, uv, lineDx, lineDy).rg;
-        surface = textureGrad(linesSurface, uv, lineDx, lineDy).rg;
-    }
-    else if (category == Utility)
-    {
-        albedo = textureGrad(utilityAlbedo, uv, dx, dy).rgb;
-        normal = textureGrad(utilityNormal, uv, dx, dy).rg;
-        surface = textureGrad(utilitySurface, uv, dx, dy).rg;
-    }
-    else if (category == UtilityMetal)
-    {
-        albedo = textureGrad(utilityMetalAlbedo, uv, dx, dy).rgb;
-        normal = textureGrad(utilityMetalNormal, uv, dx, dy).rg;
-        surface = textureGrad(utilityMetalSurface, uv, dx, dy).rg;
-    }
-    else
+    if (part == Painted)
     {
         // (A paint: flat, its colour and roughness its own.)
-        int paint = paintOf(uv.z);
+        int paint = paintOf(uv.x);
         albedo = PaintColour[paint];
         normal = vec2(0.5);
         surface = vec2(1.0, PaintRough[paint]);
+        return;
     }
+    MaterialInfo info = infos[material];
+    if (info.tintLoaded.w < 0.5)
+    {
+        // (Not loaded yet.)
+        albedo = vec3(0.25);
+        normal = vec2(0.5);
+        surface = vec2(1.0, 0.8);
+        return;
+    }
+    if (part == Line)
+    {
+        // (Across, never blurred past an eighth of its stripe, so a line a pixel or two wide far off keeps its paint rather than
+        // fading into the dark rows either side and being dropped.)
+        dx = vec2(dx.x, clamp(dx.y, -LineBand / 64.0, LineBand / 64.0));
+        dy = vec2(dy.x, clamp(dy.y, -LineBand / 64.0, LineBand / 64.0));
+    }
+    int at = material * 3;
+    albedo = textureGrad(maps[nonuniformEXT(at)], uv, dx, dy).rgb * info.tintLoaded.rgb;
+    normal = textureGrad(maps[nonuniformEXT(at + 1)], uv, dx, dy).rg;
+    surface = textureGrad(maps[nonuniformEXT(at + 2)], uv, dx, dy).rg;
 }
 
 void main()
 {
-    int category = int(vMaterial.x + 0.5);
+    int code = int(vMaterial.x + 0.5);
+    int category = code % Parts;
+    int look = code / Parts;
     float seed = vMaterial.y;
     bool yellow = (category == Utility || category == UtilityMetal) && seed >= 2.0;
     if (yellow)
@@ -224,6 +155,12 @@ void main()
     // number too, so ties of the same wood don't all show the same grain.
     // A line's along it, and across its stripe (that row of the texture's eight, a little either side of its ragged edges).
     int line = int(seed * 16.0);
+    float oil = 0.0;
+    if (category == Ballast)
+    {
+        oil = floor(seed);
+        seed = fract(seed);
+    }
     vec2 uv = category == Ballast ? vec2(0.5 + vUv.y / BallastWidth, vUv.x / BallastWidth)
         : category == Line ? vec2(vUv.x / LineRepeat, (float(line % 8) + 0.5 + (vUv.y - 0.5) * LineBand) / 8.0)
         : category == Utility || category == UtilityMetal ? vUv.yx / Tile[category] + seed * 17.0
@@ -251,7 +188,8 @@ void main()
 
     float alongPixel = max(fwidth(vUv.x), 1e-4);
     float acrossPixel = max(fwidth(vUv.y), 1e-4);
-    vec3 at = vec3(uv, category == Painted ? seed : layerOf(seed, layers(category)));
+    int material = category == Painted || category == Cable ? 0 : materialOf(category, look, seed);
+    vec2 at = category == Painted ? vec2(seed, 0.0) : uv;
     vec3 albedo;
     vec2 normal;
     vec2 surface;
@@ -266,11 +204,34 @@ void main()
         surface = vec2(1.0, mix(0.6, 0.75, groove * near));
     }
     else
-        readMaps(category, at, duv1, duv2, albedo, normal, surface);
+        readMaps(category, material, at, duv1, duv2, albedo, normal, surface);
+    // (Each tie a little lighter or darker and warmer or greyer than the next, by its number, so no two neighbours match.)
     if (category == Sleepers)
-        albedo *= TieShade;
+        albedo *= TieShade * mix(vec3(0.86, 0.88, 0.92), vec3(1.10, 1.06, 1.0), fract(seed * 53.17));
     else if (category == RailBase)
         albedo *= RailBaseShade;
+    if (oil > 0.0)
+    {
+        int stain = materialOf(Oil, 0, 0.0);
+        if (infos[stain].tintLoaded.w > 0.5)
+        {
+            float metres = infos[stain].metresMetal.x;
+            vec2 oilUv = vUv / metres;
+            vec2 odx = dFdx(oilUv), ody = dFdy(oilUv);
+            vec3 oilAlbedo = textureGrad(maps[nonuniformEXT(stain * 3)], oilUv, odx, ody).rgb * infos[stain].tintLoaded.rgb;
+            vec2 oilNormal = textureGrad(maps[nonuniformEXT(stain * 3 + 1)], oilUv, odx, ody).rg;
+            vec2 oilSurface = textureGrad(maps[nonuniformEXT(stain * 3 + 2)], oilUv, odx, ody).rg;
+            // (Blotches: the oil's colour read eight times as large, its mid tones spread to all or none.)
+            float blotch = dot(textureGrad(maps[nonuniformEXT(stain * 3)], oilUv * 0.125 + 0.37, odx * 0.125, ody * 0.125).rgb, vec3(0.333));
+            float across = abs(vUv.y);
+            float band = 1.0 - smoothstep(OilBand * 0.55, OilBand, across);
+            float amount = oil >= 2.0 ? 0.95 : 0.55;
+            float k = band * amount * smoothstep(0.08, 0.2, blotch + 0.18 * (1.0 - across / OilBand));
+            albedo = mix(albedo, oilAlbedo, k);
+            normal = mix(normal, oilNormal, k * 0.6);
+            surface = mix(surface, oilSurface, k);
+        }
+    }
     if (yellow)
         albedo = PaintColour[1] * clamp(dot(albedo, vec3(0.2126, 0.7152, 0.0722)) / 0.3, 0.55, 1.25);
     if (category == Line)
@@ -289,7 +250,9 @@ void main()
         float ties = mix(oneByOne, TieHalfWidth * 2.0 / TieSpacing, smoothstep(0.25, 0.5, alongPixel / TieSpacing));
         float band = clamp((TieHalfLength - abs(vUv.y)) / acrossPixel + 0.5, 0.0, 1.0);
         float k = ties * band * painted;
-        albedo = mix(albedo, textureLod(sleeperAlbedo, vec3(0.5, 0.5, 0.0), 16.0).rgb * TieShade, k);
+        int tie = materialOf(Sleepers, 0, 0.0);
+        vec3 tieColour = infos[tie].tintLoaded.w > 0.5 ? textureLod(maps[nonuniformEXT(tie * 3)], vec2(0.5), 16.0).rgb * infos[tie].tintLoaded.rgb : vec3(0.25);
+        albedo = mix(albedo, tieColour * TieShade, k);
         normal = mix(normal, vec2(0.5), k);
     }
     // (The normal maps' green points up their images, against the way v runs here.)

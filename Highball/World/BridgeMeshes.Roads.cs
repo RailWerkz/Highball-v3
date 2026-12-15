@@ -1,16 +1,22 @@
 namespace Highball.World;
 
 /// A road bridge (RouteWorld.RoadDecksIn), built as the girder bridge is with a road deck in place of the ballast's: under the road
-/// (RoadMeshes draws its surface over it) a concrete deck slab as wide as the road with a curb and a parapet each side, on steel
-/// I-girders RoadGirdersApart at most apart across it; piers of a cap beam on columns; and an abutment wall at each end.
+/// (RoadMeshes draws its surface over it) a concrete deck slab as wide as the road with a curb and a parapet each side, on precast
+/// concrete I-girders RoadGirdersApart at most apart across it; piers of a cap beam on columns; and an abutment wall at each end.
 public sealed partial class BridgeMeshes
 {
     /// Its parts' sizes (metres): how far under the road's surface its deck's top is; its curbs' width and height over the road; its
     /// parapets' thickness; how far apart its girders are at most; how far along the road its girders' pieces run.
     private const double RoadDeckUnder = 0.1, CurbWide = 0.5, CurbHigh = 0.2, RoadParapet = 0.25, RoadGirdersApart = 2.5;
+
+    /// A precast girder's section, an AASHTO Type IV's (metres; as deep as the girder bridge's, GirderDepth): its top flange's half width
+    /// and depth, its web's half width, its bottom flange's half width and depth, and the taper up from it to the web, its half width
+    /// and depth.
+    private const double PrecastTopHalf = 0.254, PrecastTop = 0.2, PrecastWebHalf = 0.1015, PrecastFootHalf = 0.33, PrecastFoot = 0.2,
+        PrecastTaperHalf = 0.2, PrecastTaper = 0.15;
     private const int GirderStride = 4;
 
-    private static void RoadDeck(MeshBuilder b, RoadDeck road, Func<double, double, double> groundAt, float2 deck, float2 pier, float2 steel)
+    private static void RoadDeck(MeshBuilder b, RoadDeck road, Func<double, double, double> groundAt, float2 deck, float2 pier)
     {
         var points = road.Points;
         var count = points.Count;
@@ -62,7 +68,7 @@ public sealed partial class BridgeMeshes
             }
         }
 
-        // (The girders under it, a few metres a piece: a web and a bottom flange each.)
+        // (The girders under it, a few metres a piece: each a top flange, a web, a bottom flange and the taper up from it to the web.)
         var girders = Math.Max(2, (int)Math.Ceiling(2.0 * road.Half / RoadGirdersApart) + 1);
         for (var k = 0; k + 1 < count; k += GirderStride)
         {
@@ -70,10 +76,13 @@ public sealed partial class BridgeMeshes
             for (var g = 0; g < girders; g++)
             {
                 var l = -road.Half + 2.0 * road.Half * g / (girders - 1);
-                var (webTop, foot) = (bottom, bottom - GirderDepth);
-                var webMiddle = (webTop + foot + FlangeDepth) * 0.5;
-                b.Beam(Off(k, l, webMiddle), Off(next, l, webMiddle), MeshBuilder.Up, WebHalf, (webTop - foot - FlangeDepth) * 0.5, steel);
-                b.Beam(Off(k, l, foot + FlangeDepth * 0.5), Off(next, l, foot + FlangeDepth * 0.5), MeshBuilder.Up, FlangeHalf, FlangeDepth * 0.5, steel);
+                var (head, foot) = (bottom, bottom - GirderDepth);
+                void Part(double y0, double y1, double halfWidth) =>
+                    b.Beam(Off(k, l, (y0 + y1) * 0.5), Off(next, l, (y0 + y1) * 0.5), MeshBuilder.Up, halfWidth, (y1 - y0) * 0.5, deck);
+                Part(head - PrecastTop, head, PrecastTopHalf);
+                Part(foot + PrecastFoot, head - PrecastTop, PrecastWebHalf);
+                Part(foot, foot + PrecastFoot, PrecastFootHalf);
+                Part(foot + PrecastFoot, foot + PrecastFoot + PrecastTaper, PrecastTaperHalf);
             }
         }
 

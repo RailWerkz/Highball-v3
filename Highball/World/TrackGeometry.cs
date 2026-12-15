@@ -285,7 +285,7 @@ public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X,
     }
 }
 
-/// The shapes track's laid in: curves at whole degrees, the smooth join between two places and ways (a biarc), an arc through a point,
+/// The shapes track's laid in: the smooth join between two places and ways (a biarc), an arc through a point,
 /// and cutting a part where it crosses a tile's edge. The route's metres: x east, z south (minus north).
 public static class TrackGeometry
 {
@@ -302,36 +302,10 @@ public static class TrackGeometry
     public static string CurveLabel(double radius) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{DegreesOf(radius):0.#}°  R ") + RailWerkz.Core.Settings.Units.Radius(radius);
 
-    public const int MinDegrees = 1, MaxDegrees = 12;
+    public const int MaxDegrees = 12;
 
-    /// The curve leaving a place along a way (a unit vector) and bending round towards a point: the circle through both at the
-    /// nearest whole degree of curvature, ending where the point is seen from its centre.
-    public static TrackPart CurveTo((double X, double Z) from, (double X, double Z) t, (double X, double Z) to)
-    {
-        var (dx, dz) = (to.X - from.X, to.Z - from.Z);
-        var (nx, nz) = (-t.Z, t.X);
-        var h = dx * nx + dz * nz;
-        // (Straight ahead it'd be a radius past any degree: the gentlest, bending towards whichever side it's on.)
-        var radius = Math.Abs(h) < 1e-6 ? double.MaxValue : (dx * dx + dz * dz) / (2.0 * Math.Abs(h));
-        var degrees = Math.Clamp((int)Math.Round(DegreesOf(radius)), MinDegrees, MaxDegrees);
-        radius = RadiusOf(degrees);
-        var side = h >= 0 ? 1.0 : -1.0;
-        var centre = (X: from.X + nx * side * radius, Z: from.Z + nz * side * radius);
-        var start = Math.Atan2(from.Z - centre.Z, from.X - centre.X);
-        var end = Math.Atan2(to.Z - centre.Z, to.X - centre.X);
-        // (The way round it turns: the way the line was going.)
-        var turn = Math.Sign(t.X * -Math.Sin(start) + t.Z * Math.Cos(start));
-        var sweep = end - start;
-        if (turn >= 0)
-            while (sweep <= 0) sweep += Math.Tau;
-        else
-            while (sweep >= 0) sweep -= Math.Tau;
-        sweep = Math.Clamp(sweep, -Math.Tau * 0.98, Math.Tau * 0.98);
-        var part = new TrackPart(true, from, default, centre, radius, start, sweep, degrees);
-        return part with { To = part.At(1.0) };
-    }
-
-    /// Two arcs from one place and way to another place and way, meeting smoothly half way (equal tangent lengths); either is a straight
+    /// Two arcs from one place and way to another place and way, meeting smoothly where the sharper of them is gentlest (the turn shared
+    /// out between them, never sharper than meeting half way, equal tangent lengths, would make them); either is a straight
     /// where it would be too gentle to tell. Where both are gentler than a twentieth of a degree (shown as 0°), one straight from place
     /// to place instead (not with flatten off: then the ways are kept exactly, however gentle).
     public static List<TrackPart> Biarc((double X, double Z) p1, (double X, double Z) t1, (double X, double Z) p2, (double X, double Z) t2, bool flatten = true)
@@ -351,10 +325,60 @@ public static class TrackGeometry
             d = (-vt + Math.Sqrt(vt * vt + a * vv)) / a;
 
         var middle = ((p1.X + d * t1.X + p2.X - d * t2.X) * 0.5, (p1.Z + d * t1.Z + p2.Z - d * t2.Z) * 0.5);
-        var first = ArcTo(p1, t1, middle);
-        var second = ArcTo(p2, (-t2.X, -t2.Z), middle).Reversed();
+        var (first, second) = (ArcTo(p1, t1, middle), ArcTo(p2, (-t2.X, -t2.Z), middle).Reversed());
+
+        // (The two equally far along their ways, above, is one of many pairs that join them; the one whose sharper is gentlest's
+        // laid, so the turn's shared out between them, not one sharp and one gentle. Looked for over how far along the first way
+        // they part, from a fiftieth of the way between them to five times it, then closer round the best.)
+        var best = Sharper(first, second);
+        var span = Math.Sqrt(vv);
+        // (Bending the way that pair does: a C stays a C, both one way, never made an S; an S keeps each arc's way.)
+        static int Way(TrackPart part) => part.Curve ? Math.Sign(part.Sweep) : 0;
+        var (s1, s2) = (Way(first), Way(second));
+        var oneWay = !(s1 != 0 && s2 != 0 && s1 != s2);
+        var (w1, w2) = oneWay ? (s1 != 0 ? s1 : s2, s1 != 0 ? s1 : s2) : (s1, s2);
+        if (span > 1e-6)
+        {
+            var (low, high) = (Math.Log(span * 0.02), Math.Log(span * 5.0));
+            var bestLog = double.NaN;
+            for (var pass = 0; pass < 3; pass++)
+            {
+                const int Steps = 24;
+                for (var k = 0; k <= Steps; k++)
+                {
+                    var log = low + (high - low) * k / Steps;
+                    if (Pair(Math.Exp(log)) is not var (a1, a2) || Sharper(a1, a2) is var sharp && sharp >= best - 1e-12)
+                        continue;
+                    (best, first, second, bestLog) = (sharp, a1, a2, log);
+                }
+
+                if (double.IsNaN(bestLog))
+                    break;
+                var step = (high - low) / Steps;
+                (low, high) = (bestLog - step, bestLog + step);
+            }
+        }
+
         static bool Flat(TrackPart part) => !part.Curve || DegreesOf(part.Radius) < 0.05;
         return flatten && Flat(first) && Flat(second) ? [TrackPart.Straight(p1, p2)] : [first, second];
+
+        // (The pair that parts d1 along the first way: the second's distance along its way so they meet smoothly, and where they meet.
+        // None where there's no such pair, or either turns round on itself.)
+        (TrackPart, TrackPart)? Pair(double d1)
+        {
+            var below = 2.0 * (vx * t2.X + vz * t2.Z) + d1 * a;
+            if (Math.Abs(below) < 1e-12)
+                return null;
+            var d2 = (vv - 2.0 * d1 * (vx * t1.X + vz * t1.Z)) / below;
+            if (!(d2 > 1e-6) || double.IsInfinity(d2))
+                return null;
+            var joint = ((d2 * (p1.X + d1 * t1.X) + d1 * (p2.X - d2 * t2.X)) / (d1 + d2), (d2 * (p1.Z + d1 * t1.Z) + d1 * (p2.Z - d2 * t2.Z)) / (d1 + d2));
+            var (one, two) = (ArcTo(p1, t1, joint), ArcTo(p2, (-t2.X, -t2.Z), joint).Reversed());
+            static bool Bends(TrackPart part, int way) => way == 0 || Way(part) is var w && (w == 0 || w == way);
+            return Math.Abs(one.Sweep) > Math.PI || Math.Abs(two.Sweep) > Math.PI || !Bends(one, w1) || !Bends(two, w2) ? null : (one, two);
+        }
+
+        static double Sharper(TrackPart one, TrackPart two) => Math.Max(one.Curve ? 1.0 / one.Radius : 0.0, two.Curve ? 1.0 / two.Radius : 0.0);
     }
 
     /// The arc leaving a place along a way and passing through a point (or the straight to it, if it's straight ahead), any radius.
@@ -466,6 +490,42 @@ public static class TrackGeometry
         return null;
     }
 
+    /// Parts as a line of points: a straight's ends, and every 2 m along a curve or spiral.
+    private static List<(double X, double Z)> Outline(IEnumerable<TrackPart> parts)
+    {
+        var points = new List<(double X, double Z)>();
+        foreach (var part in parts)
+        {
+            var steps = part.IsStraight ? 1 : Math.Max(2, (int)Math.Ceiling(part.Length / 2.0));
+            for (var k = points.Count > 0 ? 1 : 0; k <= steps; k++)
+                points.Add(part.At(k / (double)steps));
+        }
+
+        return points;
+    }
+
+    /// How far the furthest of some points is from a line of points (from the nearest piece of it), metres.
+    private static double Farthest(List<(double X, double Z)> points, List<(double X, double Z)> line)
+    {
+        var most = 0.0;
+        foreach (var (px, pz) in points)
+        {
+            var nearest = double.PositiveInfinity;
+            for (var k = 0; k + 1 < line.Count; k++)
+            {
+                var (ax, az) = line[k];
+                var (ux, uz) = (line[k + 1].X - ax, line[k + 1].Z - az);
+                var t = Math.Clamp(((px - ax) * ux + (pz - az) * uz) / Math.Max(ux * ux + uz * uz, 1e-12), 0.0, 1.0);
+                var (dx, dz) = (px - ax - ux * t, pz - az - uz * t);
+                nearest = Math.Min(nearest, dx * dx + dz * dz);
+            }
+
+            most = Math.Max(most, nearest);
+        }
+
+        return Math.Sqrt(most);
+    }
+
     /// How far two lines of parts are apart at most, metres: every 2 m along either, to the nearest of the other.
     private static double Apart(List<TrackPart> a, List<TrackPart> b)
     {
@@ -574,29 +634,94 @@ public static class TrackGeometry
         length = Math.Min(length, 0.9 * delta * r);
         for (; length >= SpiralShortest; length *= 0.8)
         {
-            // (The spiral's end from its start, along the straight's line (x) and across it (y); the curve's shift in (p) and how far
-            // back of the old tangent point the spiral starts (k), for the tangent length from the PI to the TS.)
-            var (x, y) = TrackPart.Integrate(0.0, 0.0, 1.0 / r, length, length);
-            var thetaS = length / (2.0 * r);
-            var (shift, back) = (y - r * (1.0 - Math.Cos(thetaS)), x - r * Math.Sin(thetaS));
-            var ts = (r + shift) * Math.Tan(delta * 0.5) + back;
+            var ts = SpiralTangent(r, delta, length);
             if (ts > roomBefore - 1.0 || ts > roomAfter - 1.0)
                 continue;
-            var start = (X: pi.X - t1.X * ts, Z: pi.Z - t1.Z * ts);
-            var end = (X: pi.X + t2.X * ts, Z: pi.Z + t2.Z * ts);
-            var heading = Math.Atan2(t1.Z, t1.X);
-            var spiralIn = TrackPart.Clothoid(start, heading, 0.0, sign / r, length);
-            var (cx, cz) = spiralIn.EndDirection()!.Value;
-            var centre = (X: spiralIn.To.X + sign * r * -cz, Z: spiralIn.To.Z + sign * r * cx);
-            var arc = new TrackPart(true, spiralIn.To, default, centre, r, Math.Atan2(spiralIn.To.Z - centre.Z, spiralIn.To.X - centre.X),
-                sign * (delta - 2.0 * thetaS), curve.Degrees);
-            arc = arc with { To = arc.At(1.0) };
-            var (ox, oz) = arc.EndDirection()!.Value;
-            var spiralOut = TrackPart.Clothoid(arc.To, Math.Atan2(oz, ox), sign / r, 0.0, length) with { To = end };
-            return [TrackPart.Straight(before.From, start), spiralIn, arc, spiralOut, TrackPart.Straight(end, after.To)];
+            var (start, end, middle) = SpiralCurve(pi, t1, t2, r, delta, sign, length, curve.Degrees);
+            return [TrackPart.Straight(before.From, start), .. middle, TrackPart.Straight(end, after.To)];
         }
 
         return null;
+    }
+
+    /// How far back from the PI a curve of a radius turning so far (radians) with spirals of a length each end starts its spiral in
+    /// (the TS; the ST as far on). The spiral's end from its start, along the straight's line (x) and across it (y); the curve's shift
+    /// in (p) and how far back of the old tangent point the spiral starts (k), for the tangent length from the PI to the TS.
+    private static double SpiralTangent(double r, double delta, double length)
+    {
+        var (x, y) = TrackPart.Integrate(0.0, 0.0, 1.0 / r, length, length);
+        var thetaS = length / (2.0 * r);
+        var (shift, back) = (y - r * (1.0 - Math.Cos(thetaS)), x - r * Math.Sin(thetaS));
+        return (r + shift) * Math.Tan(delta * 0.5) + back;
+    }
+
+    /// A spiralled curve laid round a PI from one way to another (sign: plus turning to the left of the first): where its spiral in
+    /// starts (TS) and its spiral out ends (ST), and its spiral in, curve and spiral out.
+    private static ((double X, double Z) Start, (double X, double Z) End, TrackPart[] Middle) SpiralCurve((double X, double Z) pi,
+        (double X, double Z) t1, (double X, double Z) t2, double r, double delta, double sign, double length, int degrees)
+    {
+        var ts = SpiralTangent(r, delta, length);
+        var thetaS = length / (2.0 * r);
+        var start = (X: pi.X - t1.X * ts, Z: pi.Z - t1.Z * ts);
+        var end = (X: pi.X + t2.X * ts, Z: pi.Z + t2.Z * ts);
+        var heading = Math.Atan2(t1.Z, t1.X);
+        var spiralIn = TrackPart.Clothoid(start, heading, 0.0, sign / r, length);
+        var (cx, cz) = spiralIn.EndDirection()!.Value;
+        var centre = (X: spiralIn.To.X + sign * r * -cz, Z: spiralIn.To.Z + sign * r * cx);
+        var arc = new TrackPart(true, spiralIn.To, default, centre, r, Math.Atan2(spiralIn.To.Z - centre.Z, spiralIn.To.X - centre.X),
+            sign * (delta - 2.0 * thetaS), degrees);
+        arc = arc with { To = arc.At(1.0) };
+        var (ox, oz) = arc.EndDirection()!.Value;
+        var spiralOut = TrackPart.Clothoid(arc.To, Math.Atan2(oz, ox), sign / r, 0.0, length) with { To = end };
+        return (start, end, [spiralIn, arc, spiralOut]);
+    }
+
+    /// Where the line on from one place along a way meets the line back from another along the way it's come in on, ahead of the first
+    /// and behind the second: that point (the PI), how far it is from each, how far the way turns there (radians) and which way (plus to
+    /// the left of the first). Null where they're in line, turn back on themselves, or meet behind either.
+    private static ((double X, double Z) Pi, double A, double B, double Delta, double Sign)? Meeting((double X, double Z) p1, (double X, double Z) t1,
+        (double X, double Z) p2, (double X, double Z) t2)
+    {
+        var cross = t1.X * t2.Z - t1.Z * t2.X;
+        var delta = Math.Abs(Math.Atan2(cross, t1.X * t2.X + t1.Z * t2.Z));
+        if (delta < 1e-3 || delta >= Math.PI * 0.95)
+            return null;
+        var (dx, dz) = (p2.X - p1.X, p2.Z - p1.Z);
+        var (a, b) = ((dx * t2.Z - dz * t2.X) / cross, (t1.X * dz - t1.Z * dx) / cross);
+        return a <= 0.0 || b <= 0.0 ? null : ((p1.X + t1.X * a, p1.Z + t1.Z * a), a, b, delta, Math.Sign(cross));
+    }
+
+    /// Two curves turning the same way between two straights (as a join lays them) made one, to be spiralled: the straights kept on
+    /// their lines and the point they meet at, the curve the one round it that, spiralled (WithSpirals, spiralLength), keeps nearest
+    /// the old line (tried every 2% of the way between the two's tangent lengths), no sharper than the sharper of them. The straight
+    /// before, the curve and the straight after; null where it won't do.
+    public static TrackPart[]? OneCurve(TrackPart before, TrackPart first, TrackPart last, TrackPart after, Func<TrackPart, double> spiralLength)
+    {
+        if (before.EndDirection() is not { } t1 || after.StartDirection() is not { } t2 || Math.Sign(first.Sweep) != Math.Sign(last.Sweep) ||
+            Meeting(before.From, t1, after.To, t2) is not var (pi, a, b, delta, _))
+            return null;
+        var d1 = (pi.X - first.From.X) * t1.X + (pi.Z - first.From.Z) * t1.Z;
+        var d2 = (last.To.X - pi.X) * t2.X + (last.To.Z - pi.Z) * t2.Z;
+        if (d1 <= 0.0 || d2 <= 0.0)
+            return null;
+        var (tan, sharpest) = (Math.Tan(delta * 0.5), Math.Min(first.Radius, last.Radius) - 1e-6);
+        var (old, oldLine) = (Outline([first, last]), Outline([before, first, last, after]));
+        TrackPart[]? best = null;
+        var least = double.PositiveInfinity;
+        for (var k = 0; k <= 50; k++)
+        {
+            var tangent = Math.Min(d1, d2) + Math.Abs(d1 - d2) * k / 50.0;
+            if (tangent >= a - 1.0 || tangent >= b - 1.0 || tangent / tan < sharpest)
+                continue;
+            var (s, e) = ((pi.X - t1.X * tangent, pi.Z - t1.Z * tangent), (pi.X + t2.X * tangent, pi.Z + t2.Z * tangent));
+            TrackPart[] tried = [TrackPart.Straight(before.From, s), ArcTo(s, t1, e), TrackPart.Straight(e, after.To)];
+            var made = WithSpirals([.. tried], spiralLength).Parts;
+            var off = Math.Max(Farthest(old, Outline(made)), Farthest(Outline(made.Where(p => !p.IsStraight)), oldLine));
+            if (off < least)
+                (best, least) = (tried, off);
+        }
+
+        return best;
     }
 
     private static bool Close((double X, double Z) a, (double X, double Z) b) => Math.Abs(a.X - b.X) + Math.Abs(a.Z - b.Z) < 1e-3;

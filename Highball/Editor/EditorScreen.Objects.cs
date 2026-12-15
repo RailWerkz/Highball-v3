@@ -126,10 +126,6 @@ public sealed partial class EditorScreen
     private readonly List<RouteObject> _signGhosts = [];
     private readonly PreviewTextures _signPictures = new(() => SignMeshes.PreviewImages, "signage.preview");
 
-    /// How many models' pictures a row of a window's list holds, and how tall the list is.
-    private const int PicturesPerRow = 6;
-    private const float PictureListHeight = 420f;
-
     /// The textures a window's pictures are drawn with (the images its models' pictures name, by number), each made the first time
     /// it's wanted (shrunk to PictureSize across at most, a couple a frame so a list scrolled into view doesn't stall), and plain white
     /// (for what has no image, or whose image isn't made yet).
@@ -206,14 +202,16 @@ public sealed partial class EditorScreen
     /// The Signage window: Place or Edit; placing, where they go (and how far past the road's edge), the sign, and its face.
     private void DrawSignageWindow()
     {
-        var width = S(340f);
-        if (!BeginToolWindow("Signage", width))
+        // (Editing's done on what's selected, in the Inspector: a band only to place.)
+        if (!_objectsPlace)
             return;
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        var width = S(340f);
+        if (!BeginToolWindow("Signage", ref width))
+            return;
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
         var names = SignMeshes.Names;
         _signModel ??= names.FirstOrDefault();
-        _objectsPlace = PlaceEditRow("signage", _objectsPlace, width);
         if (_objectsPlace)
         {
             Section("Placement");
@@ -232,12 +230,12 @@ public sealed partial class EditorScreen
                 Slider("##signtrackoffset", "Off the track", ref _signTrackOffset, 1.5f, 15f, width, "", true, v => Units.Length(v));
             if (_signAt == SignAt.Trackside && _signModel == SignMeshes.Milepost)
                 MilepostRows(width);
-            ModelGrid("Sign", "sign", names, ref _signModel, width,
-                (draw, name, min, max) => SignMeshes.PreviewOf(name) is { } preview && DrawPicture(draw, preview, _signPictures, min, max));
+            // (Picked here or from the Project's tiles.)
+            ModelList("Sign", "##signmodel", names, ref _signModel, width);
         }
 
         ImGui.PopStyleVar(2);
-        ImGui.End();
+        EndToolWindow();
     }
 
     /// The Signage window's mileposts: their prefix and the next one's number, and whether one goes every mile on, and how many.
@@ -319,49 +317,6 @@ public sealed partial class EditorScreen
             _selectedObject = null;
         if (model == SignMeshes.Milepost)
             _milepostNumber = number + _signGhosts.Count;
-    }
-
-    /// Models to pick from, each a small picture of it (drawn into its box by picture: whether it had one to draw; its name where it
-    /// hadn't), PicturesPerRow to a row in a list that scrolls, under a heading and the name of the one picked (outlined); a click
-    /// picks one, and each shows its name when the pointer's on it.
-    private static void ModelGrid(string title, string id, string[] names, ref string? picked, float width,
-        Func<ImDrawListPtr, string, float2, float2, bool> picture)
-    {
-        Section(title);
-        ImGui.TextColored(TextDim.Float4, picked is { } shown ? ModelName(shown) : "");
-        var gap = S(4f);
-        ImGui.BeginChild($"##{id}grid", new float2(width, S(PictureListHeight)), ImGuiChildFlags.None, ImGuiWindowFlags.None);
-        var cell = MathF.Floor((ImGui.GetContentRegionAvail().X - gap * (PicturesPerRow - 1)) / PicturesPerRow);
-        var draw = ImGui.GetWindowDrawList();
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, gap));
-        for (var k = 0; k < names.Length; k++)
-        {
-            if (k % PicturesPerRow != 0)
-                ImGui.SameLine();
-            var min = ImGui.GetCursorScreenPos();
-            var max = min + new float2(cell, cell);
-            if (ImGui.InvisibleButton($"##{id}{k}", new float2(cell, cell), ImGuiButtonFlags.None))
-                picked = names[k];
-            var hovered = ImGui.IsItemHovered();
-            if (hovered)
-                ImGui.SetTooltip(ModelName(names[k]));
-            if (!ImGui.IsRectVisible(min, max))
-                continue;
-            draw.AddRectFilled(min, max, hovered ? RaisedHover : Raised, S(3f), ImDrawFlags.None);
-            var inner = (min + new float2(S(3f), S(3f)), max - new float2(S(3f), S(3f)));
-            if (!picture(draw, names[k], inner.Item1, inner.Item2))
-            {
-                draw.PushClipRect(inner.Item1, inner.Item2, true);
-                draw.AddText(inner.Item1, TextDim, ModelName(names[k]));
-                draw.PopClipRect();
-            }
-
-            if (names[k] == picked)
-                draw.AddRect(min, max, Accent, S(3f), ImDrawFlags.None, S(2f));
-        }
-
-        ImGui.PopStyleVar();
-        ImGui.EndChild();
     }
 
     /// A model's picture drawn into a box: what it's framed on as big as fits (a little round it), what's past the box cut off; each
@@ -581,14 +536,16 @@ public sealed partial class EditorScreen
     /// building (a picture of each); editing, the building selected and turning it.
     private void DrawBuildingsWindow()
     {
-        var width = S(340f);
-        if (!BeginToolWindow("Buildings", width))
+        // (Editing's done on what's selected, in the Inspector: a band only to place.)
+        if (!_objectsPlace)
             return;
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        var width = S(340f);
+        if (!BeginToolWindow("Buildings", ref width))
+            return;
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
         if (!_buildingModelsRead)
             ReadBuildingModels();
-        _objectsPlace = PlaceEditRow("buildings", _objectsPlace, width);
         if (_objectsPlace)
         {
             Section("Placement");
@@ -601,30 +558,31 @@ public sealed partial class EditorScreen
             if (_buildingAt == BuildingAt.Roadside)
                 Slider("##buildingoffset", "Past the road's edge", ref _buildingOffset, 0f, 30f, width, "", true, v => Units.Length(v));
             Choice(_buildingAt == BuildingAt.Roadside ? "Turned from the road" : "Facing", "##buildingturn", BuildingTurns, ref _buildingTurn, width);
-            ModelGrid("Building", "building", _structureModels, ref _structureModel, width, _buildingPictures.Draw);
+            ModelList("Building", "##buildingmodel", _structureModels, ref _structureModel, width);
         }
-        else if (ObjectKept() && _selectedObject is { Kind: ObjectKind.Structure } building)
+        ImGui.PopStyleVar(2);
+        EndToolWindow();
+    }
+
+    /// A building turned a quarter left or right, in the Inspector.
+    private void BuildingTurnRows(RouteObject building, float width)
+    {
+        Heading("Turn");
+        var half = new float2((width - S(8f)) * 0.5f, 0f);
+        foreach (var (label, by) in (ReadOnlySpan<(string, double)>)[("Turn left##buildingleft", -90.0), ("Turn right##buildingright", 90.0)])
         {
-            Section("Selected");
-            ImGui.TextColored(TextDim.Float4, ModelName(building.Model));
-            var half = new float2((width - S(8f)) * 0.5f, 0f);
-            foreach (var (label, by) in (ReadOnlySpan<(string, double)>)[("Turn left##buildingleft", -90.0), ("Turn right##buildingright", 90.0)])
+            if (by > 0.0)
+                ImGui.SameLine();
+            if (Segment(label, false, half, Accent))
             {
-                if (by > 0.0)
-                    ImGui.SameLine();
-                if (Segment(label, false, half, Accent))
-                {
-                    var turned = building with { Heading = ((building.Heading + by) % 360.0 + 360.0) % 360.0 };
-                    BeginChange();
-                    _world.Track.Replace(building, turned);
-                    EndChange();
-                    _selectedObject = turned;
-                }
+                var turned = building with { Heading = ((building.Heading + by) % 360.0 + 360.0) % 360.0 };
+                BeginChange();
+                _world.Track.Replace(building, turned);
+                EndChange();
+                _selectedObject = turned;
+                return;
             }
         }
-
-        ImGui.PopStyleVar(2);
-        ImGui.End();
     }
 
     /// Placing a building: where it'd go (Free: at the pointer, facing as set; Roadside: beside the road nearest, its front toward it
@@ -666,19 +624,21 @@ public sealed partial class EditorScreen
     /// and how far off the track (trackside) or past the road's edge (roadside), and a fence's spacing.
     private void DrawLinesideWindow()
     {
+        // (Editing's done on what's selected, in the Inspector: a band only to place.)
+        if (!_objectsPlace)
+            return;
         var width = S(340f);
-        if (!BeginToolWindow("Lights & Utility", width))
+        if (!BeginToolWindow("Lights & Utility", ref width))
             return;
         if (!_linesideModelsRead)
             ReadLinesideModels();
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
         var third = new float2((width - S(16f)) / 3f, 0f);
-        _objectsPlace = PlaceEditRow("lineside", _objectsPlace, width);
         if (_objectsPlace)
             LinesideSettings(width, third);
         ImGui.PopStyleVar(2);
-        ImGui.End();
+        EndToolWindow();
     }
 
     /// The Lights & Utility window's settings, placing.
@@ -801,7 +761,7 @@ public sealed partial class EditorScreen
             return;
         var source = _world.Terrain!.Source;
         var p = source.ToRoute(ground.X, ground.Z);
-        var clicked = ImGui.IsMouseClicked(ImGuiMouseButton.Left);
+        var clicked = PlaceClicked();
         if (OnSignage && _signAt == SignAt.Trackside)
         {
             SignTracksideInput(p, ground, source, clicked);
@@ -1353,6 +1313,14 @@ public sealed partial class EditorScreen
                 _selectedObject = turned;
             }
         }
+        if (routeObject.Kind == ObjectKind.Crossing && CrossingKept())
+        {
+            Heading("Edit");
+            CrossingSettings(routeObject, width);
+        }
+
+        if (routeObject.Kind == ObjectKind.Structure)
+            BuildingTurnRows(routeObject, width);
         Location((routeObject.X, routeObject.Z), routeObject.Y, width);
     }
 }

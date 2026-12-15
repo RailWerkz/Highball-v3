@@ -11,6 +11,7 @@ layout(location = 3) in vec2 inMaterial;
 layout(location = 4) in vec4 inTopSeed;  // the instance's: where its top's middle is, and the number that picks its variant
 layout(location = 5) in vec2 inDirection; // the way it's turned to (x east, z south)
 layout(location = 6) in vec2 inStretch;   // how much it's stretched across, and how far it's rolled (the sine; plus: its right end up)
+layout(location = 7) in vec2 inLooks;     // its tie's look and its plates' (MaterialLibrary), 0 for their own
 
 layout(location = 0) out vec3 vRelative;
 layout(location = 1) out vec3 vNormal;
@@ -40,6 +41,9 @@ void main()
     vNormal = across * inNormal.x + up * inNormal.y + along * inNormal.z;
     // (Its texture in metres along its length (TrackMesh.BoxUv: u is across on every face but its ends), stretched as it is.)
     vUv = abs(inNormal.x) < 0.5 ? vec2(inUv.x * inStretch.x, inUv.y) : inUv;
-    vMaterial = vec2(inMaterial.x, inMaterial.y > 0.0 ? inMaterial.y : inTopSeed.w);
+    // (A tie's and a plate's look the instance's, where the model's part has none of its own: track.frag's Sleepers and BasePlate.)
+    int code = int(inMaterial.x + 0.5);
+    float look = code == 1 ? inLooks.x : code == 2 ? inLooks.y : 0.0;
+    vMaterial = vec2(inMaterial.x + 32.0 * look, inMaterial.y > 0.0 ? inMaterial.y : inTopSeed.w);
     gl_Position = pc.viewProjection * vec4(relative, 1.0);
 }

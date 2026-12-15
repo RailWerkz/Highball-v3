@@ -140,6 +140,45 @@ public sealed class MeshBuilder((double X, double Z) corner)
         }
     }
 
+    /// A rivet's or bolt's head on a face (route metres): its foot's middle on the face, the face's normal (a unit vector, out of it),
+    /// its radius at the face and its height, how many sides round it, and its top's radius as a share of its foot's (a button head's
+    /// dome, 1 for a nut, none for a low pyramid); its sides and top, of a material.
+    public void Stud(double3 at, double3 normal, double radius, double height, int sides, double topShare, float2 material)
+    {
+        static double3 Cross(double3 p, double3 q) => new(p.Y * q.Z - p.Z * q.Y, p.Z * q.X - p.X * q.Z, p.X * q.Y - p.Y * q.X);
+        static double3 Unit(double3 p) => p * (1.0 / Math.Max(Math.Sqrt(p.X * p.X + p.Y * p.Y + p.Z * p.Z), 1e-12));
+        var u = Unit(Cross(normal, Math.Abs(normal.Y) < 0.9 ? Up : new double3(1.0, 0.0, 0.0)));
+        var v = Cross(normal, u);
+        var top = at + normal * height;
+        double3 Ring(double3 middle, double r, int k)
+        {
+            var angle = Math.PI * 2.0 * k / sides;
+            return middle + u * (Math.Cos(angle) * r) + v * (Math.Sin(angle) * r);
+        }
+
+        var (rt, size) = (radius * topShare, (float)(radius * 2.0));
+        // (No top: a low pyramid, its sides meeting at a point; the cheapest head.)
+        if (topShare <= 0.0)
+        {
+            for (var k = 0; k < sides; k++)
+            {
+                var (p0, p1) = (Ring(at, radius, k), Ring(at, radius, k + 1));
+                Triangle(p0, p1, top, (p0 + p1) * 0.5 - at + normal * radius, new float2(0f, 0f), new float2(size, 0f), new float2(size * 0.5f, size), material);
+            }
+
+            return;
+        }
+
+        for (var k = 0; k < sides; k++)
+        {
+            var (p0, p1, q1, q0) = (Ring(at, radius, k), Ring(at, radius, k + 1), Ring(top, rt, k + 1), Ring(top, rt, k));
+            Quad(p0, p1, q1, q0, (p0 + p1 + q0 + q1) * 0.25 - (at + top) * 0.5, new float2(0f, 0f), new float2(size, 0f), new float2(size, size), new float2(0f, size), material);
+        }
+
+        for (var k = 1; k + 1 < sides; k++)
+            Triangle(Ring(top, rt, 0), Ring(top, rt, k), Ring(top, rt, k + 1), normal, new float2(0f, 0f), new float2(size, 0f), new float2(size, size), material);
+    }
+
     /// A model's part placed (in the tile's metres): its origin at foot, its x along xAxis, y up, z along zAxis (a right-handed
     /// frame, so it keeps its own faces and normals); material its paint (nothing for a textured model's).
     public void Place(ModelFile.Shape shape, float3 foot, float3 xAxis, float3 zAxis, float2 material)

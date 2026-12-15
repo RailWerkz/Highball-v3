@@ -297,7 +297,7 @@ public sealed class CrossingMeshes : IDisposable
     /// edge to edge, and its skirts sloping down from its edges; an island's ends sloping down too.
     private static void Road(CrossingLayout layout, MeshBuilder b)
     {
-        var material = new float2(6f, TrackTextures.SeedOf("Road", Crossings.RoadVariant(layout.Crossing.RoadSurface)));
+        var material = new float2(Crossings.RoadCode(layout.Crossing.RoadSurface), 0.5f);
         var half = layout.HalfWidth;
         // (A row every metre; over the tracks and a little either side, where a slanting track's panels cross the rows, every quarter
         // metre, so the road keeps under them between its rows.)
@@ -456,7 +456,7 @@ public sealed class CrossingMeshes : IDisposable
     {
         var inStrips = layout.Crossing.Surface == "Strips";
         var timber = inStrips || layout.Crossing.Surface == "Timber";
-        var material = new float2(7f, TrackTextures.SeedOf("Crossing", timber ? "Planks025B" : "Concrete015"));
+        var material = new float2(MaterialLibrary.Code(7, MaterialLibrary.Look(timber ? "Crossing.Timber" : "Crossing.Concrete")), 0.5f);
         var centre = layout.Point(track.S, 0.0);
         var along = track.Way;
         var side = JunctionGeometry.LeftOf(along);

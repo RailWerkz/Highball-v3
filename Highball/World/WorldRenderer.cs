@@ -85,11 +85,11 @@ public sealed class WorldRenderer : IDisposable
     /// The heatmap drawn over the ground (TerrainCover.Overlay).
     public GroundOverlay Overlay { get => _cover.Overlay; set => _cover.Overlay = value; }
     private readonly TrackGuides _guides = new(), _roadGuides = new("RoadGuides.bin");
-    private readonly TrackTextures _trackTextures = new();
+    private readonly MaterialTextures _materials = new();
     private VkPipelineLayout _trackLayout;
 
     /// Textured models' (the signals and their bridges: model.frag): each part's texture at set 0, the sky, shadows and lamps as the
-    /// track's.
+    /// track's, and the material library at set 4 (a building's normals, occlusion and roughness).
     private readonly VkPipelineLayout _modelLayout;
 
     /// The rail vehicles' (vehicle.frag, vehicle_glass.frag): each material's three maps at set 0, the sky, shadows and lamps as the
@@ -271,8 +271,8 @@ public sealed class WorldRenderer : IDisposable
         _layout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout);
         _terrainLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(GroundTextures.Count), Sky.SetLayout, SunShadows.SetLayout, TerrainCover.SetLayout,
             LocalLights.SetLayout, TerrainImagery.SetLayout);
-        _trackLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(TrackTextures.Count), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
-        _modelLayout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        _trackLayout = Pipelines.Layout(128, MaterialTextures.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
+        _modelLayout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, MaterialTextures.SetLayout);
         _vehicleLayout = Pipelines.Layout(Marshal.SizeOf<VehiclePush>(), TextureBinding.SetLayoutFor(3), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout,
             MotionVectors.SetLayout, TextureBinding.SetLayout);
         _exposure = new TextureBinding((_post.Measured.Sampler, _post.Measured.View, VkImageLayout.General));
@@ -644,12 +644,12 @@ public sealed class WorldRenderer : IDisposable
             }
 
             // (The track, once its textures are ready: the sky and shadows bound for it as for the ground.)
-            _trackTextures.Update();
+            _materials.Update();
             Signage.Update();
-            if (_trackTextures.Binding is { } trackTextures)
+            if (_materials.Ready)
             {
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _track);
-                trackTextures.Bind(cmd, _trackLayout);
+                _materials.Bind(cmd, _trackLayout);
                 Sky.Bind(cmd, _trackLayout);
                 _shadows.Bind(cmd, _trackLayout);
                 _lights.Bind(cmd, _trackLayout, 3);
@@ -679,6 +679,7 @@ public sealed class WorldRenderer : IDisposable
                 Sky.Bind(cmd, _modelLayout);
                 _shadows.Bind(cmd, _modelLayout);
                 _lights.Bind(cmd, _modelLayout, 3);
+                _materials.Bind(cmd, _modelLayout, 4);
                 Signals.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, (offset, flash) =>
                 {
                     push.Offset = new float4(offset, 0f);
@@ -816,12 +817,12 @@ public sealed class WorldRenderer : IDisposable
 
         // (The wires between poles after the sky and all else, writing no depth: a far one, faded to what of its pixel it covers, is
         // then over what's really behind it, not over the black the sky's not yet drawn on, which the sky then can't draw past.)
-        if (_ground.Binding is not null && _trackTextures.Binding is { } wireTextures)
+        if (_ground.Binding is not null && _materials.Ready)
         {
             var wires = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun, TexOrigin = TexOriginOf(camera) };
             wires.Camera.W = 2f * tanY / size.Y; // (cable.vert: a pixel, as an angle)
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, _cables);
-            wireTextures.Bind(cmd, _trackLayout);
+            _materials.Bind(cmd, _trackLayout);
             Sky.Bind(cmd, _trackLayout);
             _shadows.Bind(cmd, _trackLayout);
             _lights.Bind(cmd, _trackLayout, 3);
@@ -1091,7 +1092,7 @@ public sealed class WorldRenderer : IDisposable
         Roads.Dispose();
         Bridges.Dispose();
         _lights.Dispose();
-        _trackTextures.Dispose();
+        _materials.Dispose();
         _ground.Dispose();
         _shadows.Dispose();
         _exposure.Dispose();

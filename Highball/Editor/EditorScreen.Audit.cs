@@ -228,7 +228,7 @@ public sealed partial class EditorScreen
     private void DrawAuditWindow()
     {
         var width = S(860f);
-        if (!BeginPanel("Segment Audit", width, ref _showAudit))
+        if (!BeginPanel("Segment Audit", ref width, ref _showAudit))
         {
             ImGui.End();
             return;

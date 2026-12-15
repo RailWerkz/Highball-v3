@@ -665,8 +665,13 @@ public sealed class TerrainSource : IDisposable
     public bool TryHeight(int gx, int gz, out float height) => TryHeight(gx, gz, out height, true);
 
     /// A tunnel's mouth as the coarser patches keep it open (Opened): its portal's middle (samples), the way along the track out of it,
-    /// how far across either side of its middle its inside reaches, and the track's height there.
-    public readonly record struct Mouth(double X, double Z, double WayX, double WayZ, double Half, float Level);
+    /// how far across either side of its middle its inside reaches, and the track's height there; how far along the way out its portal's
+    /// line runs for each metre across (to the way's left: -WayZ, WayX), its headwall turned from square (TrackTunnel.SkewFrom).
+    public readonly record struct Mouth(double X, double Z, double WayX, double WayZ, double Half, float Level, double Skew = 0.0)
+    {
+        /// How far either side of its middle, along or across, it reaches with a reach round it.
+        public double Extent(double reach) => (Half + reach) * (1.0 + Math.Abs(Skew));
+    }
 
     /// The tunnels' mouths round the route held (set by the world, RouteWorld.OpenMouths), read by the patches being built.
     private volatile Mouth[] _mouths = [];
@@ -699,6 +704,9 @@ public sealed class TerrainSource : IDisposable
     /// flicker through them).
     public const double WallBand = 1.5, WallTuck = 0.01;
 
+    /// How far past a step of a wing wall's line, at a joint with the next, a sample's still taken as square to it (shares of the step).
+    private const double JointSlack = 0.25;
+
     /// The box tunnels' wing walls round the route held (set with their mouths).
     private volatile Wall[] _walls = [];
 
@@ -725,7 +733,7 @@ public sealed class TerrainSource : IDisposable
     {
         var reach = Trackbed.Lining + Trackbed.Mouth + step * 2;
         foreach (var m in _mouths)
-            if (m.X + m.Half + reach >= gx0 && m.X - m.Half - reach <= gx1 && m.Z + m.Half + reach >= gz0 && m.Z - m.Half - reach <= gz1)
+            if (m.Extent(reach) is var e && m.X + e >= gx0 && m.X - e <= gx1 && m.Z + e >= gz0 && m.Z - e <= gz1)
                 return true;
         foreach (var w in _walls)
             if (w.Bounds is var b && b.X1 >= gx0 && b.X0 <= gx1 && b.Z1 >= gz0 && b.Z0 <= gz1)
@@ -736,6 +744,8 @@ public sealed class TerrainSource : IDisposable
     /// Where a finest patch's sample beside a wing wall is drawn (samples, from where it is): one within WallBand in front of it against
     /// its inner face, at its height (the track's: Trackbed); one within WallBand behind its inner face against its back, at its top. So
     /// the ground runs flat to the wall's foot in front and from its top behind, never across it, whatever the samples' spacing.
+    /// (Each found square to a step of its line; where the track curves those fan out, leaving a sliver between two square to neither,
+    /// so at a joint between two a little past either's end is taken as the nearer's: none beside it left to reach across it.)
     public static (float X, float Z, float? Height) ToWalls(int gx, int gz, Wall[] near)
     {
         foreach (var wall in near)
@@ -749,8 +759,9 @@ public sealed class TerrainSource : IDisposable
                 if (length2 < 1e-9)
                     continue;
                 var t = ((gx - ax) * wx + (gz - az) * wz) / length2;
-                if (t < 0.0 || t > 1.0)
+                if (t < (k > 0 ? -JointSlack : 0.0) || t > (k + 2 < points.Length ? 1.0 + JointSlack : 1.0))
                     continue;
+                t = Math.Clamp(t, 0.0, 1.0);
                 var (cx, cz) = (wall.Across[k].X + (wall.Across[k + 1].X - wall.Across[k].X) * t, wall.Across[k].Z + (wall.Across[k + 1].Z - wall.Across[k].Z) * t);
                 var c = Math.Sqrt(cx * cx + cz * cz);
                 (cx, cz) = (cx / c, cz / c);
@@ -813,7 +824,7 @@ public sealed class TerrainSource : IDisposable
         _mouths = mouths;
         foreach (var m in was.Except(mouths).Concat(mouths.Except(was)))
         {
-            var reach = (int)Math.Ceiling(m.Half + Trackbed.Lining + Trackbed.Mouth + OpenedSteps * 2 + 2);
+            var reach = (int)Math.Ceiling(m.Extent(Trackbed.Lining + Trackbed.Mouth + OpenedSteps * 2 + 2));
             HeightsEdited((int)m.X - reach, (int)m.Z - reach, (int)m.X + reach, (int)m.Z + reach);
         }
     }
@@ -834,8 +845,8 @@ public sealed class TerrainSource : IDisposable
         foreach (var m in near)
         {
             var (dx, dz) = (gx - m.X, gz - m.Z);
-            var along = dx * m.WayX + dz * m.WayZ;
             var across = -dx * m.WayZ + dz * m.WayX;
+            var along = dx * m.WayX + dz * m.WayZ - across * m.Skew;
             if (Math.Abs(along) <= Trackbed.Mouth + step && Math.Abs(across) <= m.Half + Trackbed.Lining + step)
                 height = MathF.Min(height, m.Level - OpenedUnder);
         }
@@ -850,7 +861,7 @@ public sealed class TerrainSource : IDisposable
         if (mouths.Length == 0 || step > OpenedSteps)
             return [];
         var reach = Trackbed.Lining + Trackbed.Mouth + step * 2;
-        return [.. mouths.Where(m => m.X + m.Half + reach >= gx0 && m.X - m.Half - reach <= gx1 && m.Z + m.Half + reach >= gz0 && m.Z - m.Half - reach <= gz1)];
+        return [.. mouths.Where(m => m.Extent(reach) is var e && m.X + e >= gx0 && m.X - e <= gx1 && m.Z + e >= gz0 && m.Z - e <= gz1)];
     }
 
     /// Whether there's no ground at a sample: a tunnel's mouth (Trackbed: its portal's headwall and lining stand over it).

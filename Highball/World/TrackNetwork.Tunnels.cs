@@ -20,14 +20,25 @@ public sealed record TrackTunnel(RouteObject Object, TrackBridge Along, List<Tra
     /// Whether it's a box (cut and cover) rather than bored.
     public bool Box => Object.Bore == TunnelType.Box;
 
-    /// How far back over its roof a box's headwall reaches from its face: over the strip at its mouth with no ground (Trackbed.Mouth)
-    /// and the ground's samples past it, so no gap shows between it and the fill.
-    public const double BoxHeadwall = Trackbed.Mouth + 1.0;
 
     /// How high over the formation its lining's top is, and its portals' headwalls (a box's level with the fill over it, as at the
     /// I-15 box).
     public double Top => Crown + Trackbed.Lining;
     public double Head => Box ? Top + Trackbed.Cover : Trackbed.HeadOver(Crown);
+
+    /// A box's portals each turned from square to the track (RouteObject.Skew): how far along Along its headwall's line runs for each
+    /// metre to Along's left from its bore's middle, at Along's From and at its To (the same whichever way the track's taken: the way
+    /// along and the left both turn round). None for a bored one. Whether its object's first portal (X, Z) is at Along's To.
+    public double SkewFrom { get; init; }
+    public double SkewTo { get; init; }
+    public bool Turned { get; init; }
+
+    /// How far a portal's headwall can be turned from square to the track (degrees).
+    public const double MostSkew = 45.0;
+
+    /// How far along Along its portal at From (or To, far) is so far to Along's left (metres; turned with its headwall, Trackbed.SkewReach).
+    public double PortalAt(bool far, double left) =>
+        (far ? Along.To : Along.From) + Math.Clamp(left - Middle, -Trackbed.SkewReach(BoreHalf, Head), Trackbed.SkewReach(BoreHalf, Head)) * (far ? SkewTo : SkewFrom);
 
     /// Its middle, where it's filed (the tile its portals and lining are built in are those they stand in).
     public (double X, double Z) At(TrackNetwork network) => Along.Point(network, (Along.From + Along.To) * 0.5).At;
@@ -59,7 +70,7 @@ public sealed partial class TrackNetwork
         foreach (var tunnel in TunnelsNear(tile))
         {
             var (s, _, left) = tunnel.Along.Nearest(p);
-            if (s >= tunnel.Along.From && s <= tunnel.Along.To && Math.Abs(left - tunnel.Middle) <= tunnel.BoreHalf + Trackbed.Lining + 1.0)
+            if (s >= tunnel.PortalAt(false, left) && s <= tunnel.PortalAt(true, left) && Math.Abs(left - tunnel.Middle) <= tunnel.BoreHalf + Trackbed.Lining + 1.0)
                 return true;
         }
 
@@ -224,7 +235,11 @@ public sealed partial class TrackNetwork
         }
 
         var offsets = members.Select(m => m == first ? 0.0 : first.Nearest(m.Point(this, (m.From + m.To) * 0.5).At).Left).ToArray();
-        return new TrackTunnel(o, first, members, offsets);
+        var turned = first.Nearest(a).S > first.Nearest(b).S;
+        double SkewOf(double degrees) =>
+            o.Bore == TunnelType.Box ? Math.Tan(Math.Clamp(degrees, -TrackTunnel.MostSkew, TrackTunnel.MostSkew) * Math.PI / 180.0) : 0.0;
+        var (skewA, skewB) = (SkewOf(o.Skew), SkewOf(o.EndSkew));
+        return new TrackTunnel(o, first, members, offsets) { SkewFrom = turned ? skewB : skewA, SkewTo = turned ? skewA : skewB, Turned = turned };
     }
 
     /// The tunnels through a segment's part, as the trackbed takes them (Trackbed.Bore): where along it each one's portals are (shares
@@ -257,16 +272,20 @@ public sealed partial class TrackNetwork
             var (at, way, _) = member.Point(this, (member.From + member.To) * 0.5);
             var along = tunnel.Along.Point(this, tunnel.Along.Nearest(at).S).Way;
             var same = (way.X * along.X + way.Z * along.Z >= 0.0) == (s1 >= s0);
-            (bores ??= []).Add(new Trackbed.Bore(from, to, same ? toLeft : toRight, same ? toRight : toLeft, tunnel.Head, tunnel.Top, tunnel.Box));
+            (bores ??= []).Add(new Trackbed.Bore(from, to, same ? toLeft : toRight, same ? toRight : toLeft, tunnel.Head, tunnel.Top, tunnel.Box,
+                same ? tunnel.SkewFrom : tunnel.SkewTo, same ? tunnel.SkewTo : tunnel.SkewFrom));
         }
 
         return bores?.ToArray();
     }
 
     /// How far out from its portals a tunnel shapes the ground (metres): a box's wing walls and the ground eased past their ends, a
-    /// bored one's mouth.
+    /// bored one's mouth; and as far again as its portals are turned.
     private static double PortalReach(TrackTunnel tunnel) =>
-        tunnel.Box ? Trackbed.WingAlong * tunnel.Head + Trackbed.WingEndEase + 1.0 : Trackbed.Mouth + 1.0;
+        tunnel.Box
+            ? Trackbed.WingAlong * tunnel.Head + Trackbed.WingEndEase(tunnel.BoreHalf * 2.0, tunnel.Head) + 1.0 +
+              Trackbed.SkewReach(tunnel.BoreHalf, tunnel.Head) * Math.Max(Math.Abs(tunnel.SkewFrom), Math.Abs(tunnel.SkewTo))
+            : Trackbed.Mouth + 1.0;
 
     /// A segment on from an end of one of a tunnel's tracks' runs (meeting it at the node the run ends at) whose portal there is within
     /// PortalReach of that node: which track, and where the segment's ends would be along its run, carried on past it.

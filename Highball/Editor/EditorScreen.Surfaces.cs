@@ -32,18 +32,16 @@ public sealed partial class EditorScreen
     private void DrawSurfacesPage(float width)
     {
         var surfaces = Crossings.Roads.Select(r => r.Name).ToArray();
-        if (_surfaceLay)
-        {
-            Choice("Surface", "##surfacekind", surfaces, ref _surfaceKind, width);
-            return;
-        }
+        Choice("Surface", "##surfacekind", surfaces, ref _surfaceKind, width);
+    }
 
-        if (_selectedArea is not { } area || !_world.Roads.Areas.ContainsKey(area.Id))
-            return;
+    /// The selected surface's size, its surface and its parking bays, in the Inspector.
+    private void AreaEditRows(RoadArea area, float width)
+    {
+        var surfaces = Crossings.Roads.Select(r => r.Name).ToArray();
         var size = 0.0;
         for (int i = 0, j = area.Corners.Length - 1; i < area.Corners.Length; j = i++)
             size += area.Corners[j].X * area.Corners[i].Z - area.Corners[i].X * area.Corners[j].Z;
-        Section("Selected");
         ImGui.TextColored(TextDim.Float4, $"{area.Corners.Length} corners · {RailWerkz.Core.Settings.Units.Area(Math.Abs(size) * 0.5)}");
         var surface = area.Surface;
         if (Choice("Surface", "##surfaceedit", surfaces, ref surface, width) && surface != area.Surface)

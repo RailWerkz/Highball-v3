@@ -1,0 +1,89 @@
+#version 450
+// The clouds' weather map (Clouds.cs): what the sky's doing over each 140 m square round the camera, 2,048 of them a side (287 km).
+// Red, where low cloud is (its single clouds, and broad stretches of more and of clear sky); green, what kind (flat, heaped or
+// towering); blue, where mid-level cloud is; alpha, each cloud's own lumps (how its base and top sit). Made from hashed lattice noise,
+// not the clouds' small tiled noise, so it never repeats inside the noise's period (18,000 squares, Clouds.NoisePeriod), which every
+// lattice here divides. The map wraps: a square's kept at its place in the world modulo the map's side, and only the squares the
+// camera and wind bring into reach are made, a strip at a time.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D weatherOut;
+
+// x, y: the first square (the world's grid of squares, x and z); z, w: how many across and down.
+layout(push_constant) uniform Push
+{
+    vec4 rect;
+} push;
+
+const int Period = 18000;
+const int Side = 2048;
+
+int Wrap(int value, int period)
+{
+    int m = value % period;
+    return m < 0 ? m + period : m;
+}
+
+float Hash(ivec2 cell, int seed)
+{
+    uvec3 v = uvec3(uint(cell.x), uint(cell.y), uint(seed));
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return float(v.x & 0xFFFFFFu) / 16777216.0;
+}
+
+// Smooth value noise, 0 to 1, on a lattice of cells this many squares a side, repeating with the noise's period.
+float Value(vec2 p, int cell, int seed)
+{
+    int n = Period / cell;
+    vec2 q = p / float(cell);
+    vec2 f = fract(q);
+    ivec2 c0 = ivec2(floor(q));
+    ivec2 a = ivec2(Wrap(c0.x, n), Wrap(c0.y, n));
+    ivec2 b = ivec2(Wrap(c0.x + 1, n), Wrap(c0.y + 1, n));
+    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return mix(mix(Hash(a, seed), Hash(ivec2(b.x, a.y), seed), f.x), mix(Hash(ivec2(a.x, b.y), seed), Hash(b, seed), f.x), f.y);
+}
+
+float Stretch(float value, float by)
+{
+    return clamp((value - 0.5) * by + 0.5, 0.0, 1.0);
+}
+
+void main()
+{
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (at.x >= int(push.rect.z) || at.y >= int(push.rect.w))
+        return;
+    ivec2 square = ivec2(push.rect.xy) + at;
+
+    // Pushed about by broad noise, so nothing lines up with the lattices.
+    vec2 p = vec2(Wrap(square.x, Period), Wrap(square.y, Period)) + 0.5;
+    p += (vec2(Value(p, 40, 1), Value(p, 40, 2)) - 0.5) * 30.0;
+    p += (vec2(Value(p, 8, 3), Value(p, 8, 4)) - 0.5) * 5.0;
+    p = mod(p, float(Period));
+
+    // Low cloud: single clouds a few kilometres across, over stretches of tens of kilometres with more or fewer of them.
+    float regional = Value(p, 225, 10) * 0.65 + Value(p, 72, 11) * 0.35;
+    float cells = Value(p, 24, 12) * 0.5 + Value(p, 12, 13) * 0.3 + Value(p, 6, 14) * 0.2;
+    float low = clamp(Stretch(cells, 1.9) + (Stretch(regional, 1.8) - 0.5) * 0.9, 0.0, 1.0);
+
+    // What kind: broad regions of flat, heaped or towering cloud, each cloud a little unlike its neighbours.
+    float kind = Stretch((Value(p, 150, 20) * 0.65 + Value(p, 50, 21) * 0.35) * 0.7 + Value(p, 15, 22) * 0.3, 2.2);
+
+    // Mid-level cloud: patches, mostly gone.
+    float midRegional = Value(p, 180, 30) * 0.65 + Value(p, 60, 31) * 0.35;
+    float midCells = Value(p, 20, 32) * 0.5 + Value(p, 10, 33) * 0.3 + Value(p, 5, 34) * 0.2;
+    float mid = clamp(Stretch(midCells, 1.9) + (Stretch(midRegional, 1.8) - 0.5) * 1.2, 0.0, 1.0);
+
+    // Each cloud's lumps.
+    float lumps = Stretch(Value(p, 18, 40) * 0.6 + Value(p, 9, 41) * 0.4, 1.8);
+
+    imageStore(weatherOut, ivec2(Wrap(square.x, Side), Wrap(square.y, Side)), vec4(low, kind, mid, lumps));
+}

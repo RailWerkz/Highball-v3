@@ -78,6 +78,9 @@ public sealed partial class EditorScreen
     /// How near the pointer has to be to a free end on screen to pick it, pixels.
     private const float EndPickPixels = 16f;
 
+    /// How far the straight on from a curve's end is drawn while laying, metres.
+    private const double StraightOnGhost = 1000.0;
+
     /// Where the pointer is on the ground (snapped to a guide, if it is), in 3D: the world's metres.
     private (double X, double Y, double Z)? _pointerGround;
 
@@ -87,65 +90,40 @@ public sealed partial class EditorScreen
     /// placed, Track or Junctions (Object); then that's own settings.
     private void DrawTrackWindow()
     {
-        var width = S(340f);
-        if (!BeginToolWindow("Track", width))
-            return;
-
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
-        var third = new float2((width - S(16f)) / 3f, 0f);
-        ImGui.BeginDisabled(Laying);
-        // (Place or Edit; placing, Track or Junctions: together, the page.)
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
-        var placing = _trackPage != TrackPage.Edit;
-        if (Segment("Place##track", placing, half, Accent))
-            _trackPage = _trackObject;
-        ImGui.SameLine();
-        if (Segment("Edit##track", !placing, half, Accent))
-            _trackPage = TrackPage.Edit;
-        ImGui.EndDisabled();
-
-        // (Editing's done on what's selected: nothing more.)
+        // (Editing's done on what's selected, its options in the Inspector: no band.)
         if (_trackPage == TrackPage.Edit)
-        {
-            ImGui.PopStyleVar(2);
-            ImGui.End();
             return;
-        }
+        var width = S(340f);
+        if (!BeginToolWindow("Track", ref width))
+            return;
 
-        // (How track's laid: off but for laying track.)
-        Section("Mode");
-        ImGui.BeginDisabled(_trackPage != TrackPage.Lay);
-        var lay = _trackPage == TrackPage.Lay;
-        var quarter = new float2((width - S(24f)) / 4f, 0f);
-        if (Segment("Straight", lay && _trackMode == TrackMode.Straight, quarter, Accent))
-            _trackMode = TrackMode.Straight;
-        ImGui.SameLine();
-        if (Segment("Curve", lay && _trackMode == TrackMode.Curve, quarter, Accent))
-            _trackMode = TrackMode.Curve;
-        ImGui.SameLine();
-        ImGui.BeginDisabled(Laying);
-        if (Segment("Parallel", lay && _trackMode == TrackMode.Parallel, quarter, Accent))
-            _trackMode = TrackMode.Parallel;
-        ImGui.EndDisabled();
-        ImGui.SameLine();
-        ImGui.BeginDisabled(Laying && _trackCount > 1);
-        if (Segment("Join", lay && _trackMode == TrackMode.Join, quarter, Accent) && _trackMode != TrackMode.Join)
-            (_modeBeforeJoin, _trackMode) = (_trackMode, TrackMode.Join);
-        ImGui.EndDisabled();
-        ImGui.EndDisabled();
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
+        var third = new float2((width - S(10f)) / 3f, 0f);
 
-        Section("Object");
-        ImGui.BeginDisabled(Laying || _trackPage == TrackPage.Edit);
-        foreach (var (page, name) in (ReadOnlySpan<(TrackPage, string)>)[(TrackPage.Lay, "Track"), (TrackPage.Junctions, "Junctions")])
+        // (Straight or curve, as the line goes: C switches; or Join, ends to ends. Parallel, from the Track menu, has no choice here.)
+        if (_trackPage == TrackPage.Lay && _trackMode is TrackMode.Straight or TrackMode.Curve or TrackMode.Join)
         {
-            if (page == TrackPage.Junctions)
-                ImGui.SameLine();
-            if (Segment($"{name}##trackobject", _trackPage == page, half, Accent))
-                _trackPage = _trackObject = page;
+            Section("Lay");
+            var key = Highball.Input.Bindings.Shortcut("Track.CurveToggle");
+            if (Segment("Straight##laymode", _trackMode == TrackMode.Straight, third, Accent))
+                _trackMode = TrackMode.Straight;
+            ImGui.SameLine();
+            if (Segment("Curve##laymode", _trackMode == TrackMode.Curve, third, Accent))
+                _trackMode = TrackMode.Curve;
+            if (ImGui.IsItemHovered() && key.Length > 0)
+                ImGui.SetTooltip($"{key} switches straight and curve");
+            ImGui.SameLine();
+            // (As the Track menu's Join: mid-line, back to straight or curve once the join's laid. Not with several tracks mid-line.)
+            ImGui.BeginDisabled(Laying && _trackCount > 1 && _trackMode != TrackMode.Join);
+            if (Segment("Join##laymode", _trackMode == TrackMode.Join, third, Accent) && _trackMode != TrackMode.Join)
+            {
+                if (Laying)
+                    _modeBeforeJoin = _trackMode;
+                _trackMode = TrackMode.Join;
+            }
+            ImGui.EndDisabled();
         }
-
-        ImGui.EndDisabled();
 
         switch (_trackPage)
         {
@@ -190,6 +168,10 @@ public sealed partial class EditorScreen
                     ImGui.EndCombo();
                 }
 
+                ExactRows(width);
+                if (_trackMode is TrackMode.Straight or TrackMode.Curve)
+                    GradeRows(width);
+
                 // (While a curve's being drawn to the pointer: its degrees and radius.)
                 if (_trackMode == TrackMode.Curve && Laying && _preview is { Curve: true } curve)
                 {
@@ -206,7 +188,7 @@ public sealed partial class EditorScreen
         }
 
         ImGui.PopStyleVar(2);
-        ImGui.End();
+        EndToolWindow();
     }
 
     /// Once a frame in 3D with the Track tool: a click (over the viewport, not looking round) starts or adds to the line, Enter finishes
@@ -255,6 +237,9 @@ public sealed partial class EditorScreen
         }
 
         ClearJoin();
+        // (C switches straight and curve, mid-line too.)
+        if (Highball.Input.Bindings.Pressed("Track.CurveToggle"))
+            _trackMode = _trackMode == TrackMode.Curve ? TrackMode.Straight : TrackMode.Curve;
         if (!io.WantTextInput && (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
         {
             if (Laying)
@@ -403,7 +388,7 @@ public sealed partial class EditorScreen
         if (direction is not { } t)
             return Part.Straight(from, to);
         if (_trackMode == TrackMode.Curve)
-            return CurveTo(from, t, to);
+            return CurveToPointer(from, t, to);
 
         // (Straight on along the way it's going: as far as the pointer is ahead.)
         var ahead = (to.X - from.X) * t.X + (to.Z - from.Z) * t.Z;
@@ -415,6 +400,7 @@ public sealed partial class EditorScreen
     /// Several tracks side by side: each its own, from and to any free end exactly where it starts and finishes.
     private void FinishLine(TerrainSource source)
     {
+        List<TrackSegment>? first = null;
         if (_laying.Count > 0)
         {
             BeginChange();
@@ -423,7 +409,8 @@ public sealed partial class EditorScreen
                 var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
                 var to = _layingTo[^1] is { } t && IsFreeEnd(t) ? t : null;
                 var (parts, inner) = Spiralled([.. _laying]);
-                LayChain(source, parts, from, to, LayType(parts), inner);
+                first = LayChain(source, parts, from, to, LayType(parts), inner);
+                HoldGrade(first);
             }
             else
             {
@@ -431,12 +418,60 @@ public sealed partial class EditorScreen
                 var (line, inner) = Spiralled([.. _laying]);
                 foreach (var off in TrackOffsets())
                     if (Beside(line, off) is { Count: > 0 } track)
-                        LayChain(source, track, FreeEndAt(track[0].From), FreeEndAt(track[^1].To), LayType(track), inner);
+                    {
+                        var laid = LayChain(source, track, FreeEndAt(track[0].From), FreeEndAt(track[^1].To), LayType(track), inner);
+                        HoldGrade(laid);
+                        first ??= laid;
+                    }
             }
             EndChange();
         }
 
         ClearLine();
+        // (The track just laid selected, so what it is shows at once.)
+        if (first is { Count: > 0 } && _world.Track.Segments.ContainsKey(first[0].Id))
+        {
+            ClearSelection();
+            _selectedRun = RunOf(first[0]).Segments;
+        }
+    }
+
+    /// The grade new track's laid at (percent, rising the way it's laid), or null to follow the ground as the solver grades it.
+    private float? _layGrade;
+
+    private float _layGradeTyped = 1f;
+
+    /// Track just laid at the grade typed: each node along it held at the height the grade puts it at from its first, as Page Up and
+    /// Page Down hold one (the solver keeps held heights); part of the change being made.
+    private void HoldGrade(List<TrackSegment> laid)
+    {
+        if (_layGrade is not { } grade || laid.Count == 0)
+            return;
+        var start = laid[0].From;
+        var (y, along) = (start.Y, 0.0);
+        _world.Track.HoldNode(start, true, y);
+        foreach (var segment in laid)
+        {
+            along += segment.Part.Length;
+            _world.Track.HoldNode(segment.To, true, y + along * grade / 100.0);
+        }
+    }
+
+    /// The Lay band's grade: following the ground, or a grade typed.
+    private void GradeRows(float width)
+    {
+        Section("Grade");
+        var half = new float2((width - S(5f)) * 0.5f, 0f);
+        if (Segment("Follow ground##laygrade", _layGrade is null, half, Accent))
+            _layGrade = null;
+        ImGui.SameLine();
+        if (Segment("Set grade##laygrade", _layGrade is not null, half, Accent))
+            _layGrade = _layGradeTyped;
+        if (_layGrade is null)
+            return;
+        ImGui.SetNextItemWidth(width * 0.45f);
+        if (ImGui.InputFloat("##laygradeper", ref _layGradeTyped, 0.1f, 0.5f, "%.2f %%"))
+            _layGrade = _layGradeTyped = Math.Clamp(_layGradeTyped, -6f, 6f);
     }
 
     /// A line's parts with spirals put in where its curves call for them at the speed the kind of track being laid is run at
@@ -556,8 +591,11 @@ public sealed partial class EditorScreen
             // (Signalling shows only the circuits, not the plain track's line.)
             if (_tool == Tool.Signalling && !isLit && circuit is null)
                 continue;
-            DrawPart(draw, source, segment.Part, origin, size, isLit ? Rgba.White : circuit is not null ? CircuitColor(circuit) : Accent, S(isLit ? 4f : 3f));
+            var plain = _colourBy != TrackColouring.Off && ColourOf(segment) is { } coloured ? coloured : Accent;
+            DrawPart(draw, source, segment.Part, origin, size, isLit ? Rgba.White : circuit is not null ? CircuitColor(circuit) : plain, S(isLit ? 4f : 3f));
         }
+
+        DrawTrackColours(draw, source, origin, size);
 
         if (circuits && trackTools)
             DrawJoints(draw, source, origin, size);
@@ -651,8 +689,18 @@ public sealed partial class EditorScreen
         if (_pointerGround is not { } pointer || _trackMode == TrackMode.Join || Next(source.ToRoute(pointer.X, pointer.Z)) is not { } next)
             return;
         _preview = next;
-        DrawPart(draw, source, next, origin, size, Rgba.White.WithAlpha(0.55f), S(2f));
+        // (A curve sharper than its kind of track is laid to, in the Problems' warning colour.)
+        var sharp = next.Curve && TrackGeometry.DegreesOf(next.Radius) is var degrees && degrees > 8.0 && MostDegreesFor(LayType([next])) is { } most &&
+                    degrees > most + 0.05;
+        var ghost = sharp ? ProblemColor(Severity.Warning) : Rgba.White;
+        DrawPart(draw, source, next, origin, size, ghost.WithAlpha(sharp ? 0.85f : 0.55f), S(2f));
         DrawBeside(draw, source, [next], origin, size);
+        // (A curve's straight on from its end, fainter: to line it up with a straight further along.)
+        if (next.Curve && next.EndDirection() is { } way)
+        {
+            var on = Part.Straight(next.To, (next.To.X + way.X * StraightOnGhost, next.To.Z + way.Z * StraightOnGhost));
+            DrawPart(draw, source, on, origin, size, Rgba.White.WithAlpha(0.3f), S(1.5f));
+        }
         if (next.Curve && Project(Ground(source, next.To), origin, size) is { } label)
         {
             var at = label + new float2(S(16f), -S(22f));
@@ -662,7 +710,7 @@ public sealed partial class EditorScreen
                 if (text is null)
                     continue;
                 Canvas.Text(draw, Mono, S(12f), at + new float2(1f, 1f), Rgba.Hex(0x000000, 0.6f), text);
-                Canvas.Text(draw, Mono, S(12f), at, Rgba.White, text);
+                Canvas.Text(draw, Mono, S(12f), at, ghost, text);
                 at += new float2(0f, S(16f));
             }
         }
@@ -679,13 +727,11 @@ public sealed partial class EditorScreen
                     DrawPart(draw, source, part, origin, size, Rgba.White.WithAlpha(0.55f), S(2f));
     }
 
-    /// The Junctions page: a card with the junction chosen drawn as it'll be (its hand, and the angle its number or crossing makes,
-    /// opened out to be seen), the five kinds as tiles in a row, its frog number as a row of choices, and a turnout's branch: Angled
+    /// The Junctions page: the kind, by name, with what it's laid as; its frog number as a row of choices, and a turnout's branch: Angled
     /// (keeping the frog's angle) or Parallel (brought alongside), and how far alongside (off but for a parallel turnout). A diamond's
     /// angle is the one the tracks by the pointer cross at (its number row there, off).
     private void DrawJunctionsPage(float width)
     {
-        var list = ImGui.GetWindowDrawList();
         var name = Junctions.First(j => j.Kind == _junction && j.Connection == _connection).Name;
         var angle = _junctionPlans is [{ Kind: JunctionKind.Diamond } crossing, ..] ? crossing.Angle : (double?)null;
         var size = _junction == JunctionKind.Diamond
@@ -696,43 +742,22 @@ public sealed partial class EditorScreen
                     ? double.IsPositiveInfinity(t.Radius) ? $"No. {t.Turnout.Number} · straight" : $"No. {t.Turnout.Number} · {RailWerkz.Core.Settings.Units.Length(t.Radius)} radius"
                     : ToTracking ? "" : $"No. {_turnoutNumber}";
 
-        // (The card.)
-        ImGui.Dummy(new float2(0f, S(2f)));
-        var card = ImGui.GetCursorScreenPos();
-        var cardSize = new float2(width, S(104f));
-        ImGui.Dummy(cardSize);
-        list.AddRectFilled(card, card + cardSize, Rgba.Hex(0x15171B), S(8f));
-        list.AddRect(card, card + cardSize, Edge, S(8f), ImDrawFlags.None, 1f);
-        list.AddText(card + new float2(S(12f), S(10f)), Text, name);
-        var sizeWidth = ImGui.CalcTextSize(size).X;
-        list.AddText(card + new float2(width - S(12f) - sizeWidth, S(10f)), TextDim, size);
-        DrawJunctionPlan(list, _junction, card + new float2(S(24f), S(36f)), card + cardSize - new float2(S(24f), S(14f)), _turnoutParallel && !_connection,
-            _turnoutNumber, (int)Math.Round(angle ?? 90.0), Text, S(2.5f), _connection);
-
-        // (The kinds, as tiles.)
+        // (The kind, by name; what it's laid as beside it, dim: its number, or the pair a connection takes, or a diamond's angle.)
         Section("Type");
-        var gap = S(6f);
-        var tile = new float2((width - gap * (Junctions.Length - 1)) / Junctions.Length, S(62f));
-        var row = ImGui.GetCursorScreenPos();
-        for (var k = 0; k < Junctions.Length; k++)
+        ImGui.SetNextItemWidth(width * 0.55f);
+        if (ImGui.BeginCombo("##junctiontype", name))
         {
-            var (kind, label, connection) = Junctions[k];
-            var min = row + new float2((tile.X + gap) * k, 0f);
-            ImGui.SetCursorScreenPos(min);
-            if (ImGui.InvisibleButton($"##junction{k}", tile))
-                (_junction, _connection) = (kind, connection);
-            var (on, hovered) = (_junction == kind && _connection == connection, ImGui.IsItemHovered());
-            list.AddRectFilled(min, min + tile, on ? Accent.WithAlpha(0.16f) : hovered ? Rgba.Hex(0xFFFFFF, 0.05f) : Rgba.Hex(0x15171B), S(6f));
-            list.AddRect(min, min + tile, on ? Accent : Edge, S(6f), ImDrawFlags.None, on ? S(1.5f) : 1f);
-            DrawJunctionPlan(list, kind, min + new float2(S(9f), S(10f)), min + new float2(tile.X - S(9f), S(36f)), false, 8, 45,
-                on ? Text : TextDim, S(1.75f), connection);
-            var short_ = connection ? "Connect" : label;
-            var labelSize = ImGui.CalcTextSize(short_);
-            list.AddText(new float2(min.X + (tile.X - labelSize.X) * 0.5f, min.Y + tile.Y - labelSize.Y - S(7f)), on ? Text : TextDim, short_);
+            foreach (var (kind, label, connection) in Junctions)
+                if (ImGui.Selectable(label, _junction == kind && _connection == connection))
+                    (_junction, _connection) = (kind, connection);
+            ImGui.EndCombo();
         }
 
-        ImGui.SetCursorScreenPos(row + new float2(0f, tile.Y));
-        ImGui.Dummy(new float2(width, 0f));
+        if (size.Length > 0)
+        {
+            ImGui.SameLine();
+            ImGui.TextColored(TextDim.Float4, size);
+        }
 
         // (Its size: every number in a row.)
         Section("Number");
@@ -832,94 +857,6 @@ public sealed partial class EditorScreen
             enabled, v => RailWerkz.Core.Settings.Units.Length(v));
         var step = RailWerkz.Core.Settings.Units.Imperial ? RailWerkz.Core.Settings.Units.MetresPerFoot : 0.1;
         spacing = (float)Math.Clamp(Math.Round(spacing / step) * step, JunctionGeometry.MinSpacing, JunctionGeometry.MaxSpacing);
-    }
-
-    /// A junction drawn as a plan of its track in a box (screen pixels, so angles come out true): a turnout's straight with its branch
-    /// curving off; a wye's stem splitting both ways; a crossover's two tracks and the track across (both ways for a double); a
-    /// diamond's two tracks crossing at its angle; a parallel turnout's branch bending back alongside. A frog number's angle is opened
-    /// out (four times) to be seen.
-    private static void DrawJunctionPlan(ImDrawListPtr list, JunctionKind kind, float2 min, float2 max, bool parallel, int number, int angle, Rgba color, float thickness,
-        bool connection = false)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        float2 P(float x, float y) => new(min.X + x, min.Y + y);
-        void Line(float x0, float y0, float x1, float y1) => list.AddLine(P(x0, y0), P(x1, y1), color, thickness);
-        void Bend(float x0, float y0, float cx, float cy, float x1, float y1)
-        {
-            var last = P(x0, y0);
-            for (var k = 1; k <= 16; k++)
-            {
-                var t = k / 16f;
-                var (a, b) = ((1 - t) * (1 - t), 2 * (1 - t) * t);
-                var next = P(a * x0 + b * cx + t * t * x1, a * y0 + b * cy + t * t * y1);
-                list.AddLine(last, next, color, thickness);
-                last = next;
-            }
-        }
-
-        var slope = MathF.Min(4f / number, 1.2f);
-        if (connection)
-        {
-            // (Two tracks crossing, the curve joining their near arms.)
-            Line(0f, h, w, 0f);
-            Line(0f, 0f, w, h);
-            Bend(w * 0.2f, h * 0.8f, w * 0.5f, h * 0.35f, w * 0.8f, h * 0.8f);
-            return;
-        }
-
-        switch (kind)
-        {
-            case JunctionKind.Turnout:
-            {
-                var y = h * 0.85f;
-                Line(0f, y, w, y);
-                var (start, bend) = (w * 0.15f, w * 0.45f);
-                if (parallel)
-                {
-                    // (Off, then back alongside.)
-                    var top = h * 0.15f;
-                    var across = MathF.Min((y - top) / slope, w * 0.5f);
-                    Bend(start, y, start + across * 0.25f, y, start + across * 0.5f, (y + top) * 0.5f);
-                    Bend(start + across * 0.5f, (y + top) * 0.5f, start + across * 0.75f, top, start + across, top);
-                    Line(start + across, top, w, top);
-                    break;
-                }
-
-                var rise = MathF.Min((w - bend) * slope, h * 0.8f);
-                Bend(start, y, bend, y, w, y - rise);
-                break;
-            }
-            case JunctionKind.Wye:
-            {
-                var y = h * 0.5f;
-                var stem = w * 0.3f;
-                Line(0f, y, stem, y);
-                var rise = MathF.Min((w - stem) * slope * 0.5f, h * 0.48f);
-                Bend(stem, y, stem + w * 0.25f, y, w, y - rise);
-                Bend(stem, y, stem + w * 0.25f, y, w, y + rise);
-                break;
-            }
-            case JunctionKind.Crossover:
-            {
-                var (top, bottom) = (h * 0.15f, h * 0.85f);
-                Line(0f, top, w, top);
-                Line(0f, bottom, w, bottom);
-                var run = MathF.Min((bottom - top) / slope, w * 0.8f);
-                var (left, right) = ((w - run) * 0.5f, (w + run) * 0.5f);
-                Line(left, bottom, right, top);
-                break;
-            }
-            case JunctionKind.Diamond:
-            {
-                var (cx, cy) = (w * 0.5f, h * 0.5f);
-                var half = angle * MathF.PI / 360f;
-                var (dx, dy) = (MathF.Cos(half), MathF.Sin(half));
-                var reach = MathF.Min(w * 0.5f / dx, h * 0.5f / dy);
-                Line(cx - dx * reach, cy + dy * reach, cx + dx * reach, cy - dy * reach);
-                Line(cx - dx * reach, cy - dy * reach, cx + dx * reach, cy + dy * reach);
-                break;
-            }
-        }
     }
 
     /// A place in the route's metres on the ground in the world, a little above it.

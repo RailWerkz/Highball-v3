@@ -450,6 +450,7 @@ public sealed partial class RouteWorld
     {
         var roads = CrossingRoadsNear(source, tile);
         var crossingEnd = CrossingEndAt(source);
+        var gapGround = source.LoadedGroundAtRoute();
         var junctions = new HashSet<RoadNode>();
         var ends = new HashSet<RoadNode>();
         var areas = new List<RoadArea>();
@@ -460,7 +461,7 @@ public sealed partial class RouteWorld
                 Roads.EnsureLoaded(round);
                 if (!Roads.TileSegments.TryGetValue(round, out var segments))
                     continue;
-                roads.AddRange(segments.Select(s => RoadMeshes.BedOf(s, crossingEnd) with { Bridged = RoadBridges.RoadBridged(s) }));
+                roads.AddRange(segments.Select(s => RoadMeshes.BedOf(s, crossingEnd) with { Bridged = RoadBridges.RoadBridged(s, gapGround) }));
                 junctions.UnionWith(segments.SelectMany(s => (RoadNode[])[s.From, s.To]).Where(n => n.Segments.Count >= 3));
                 ends.UnionWith(segments.SelectMany(s => (RoadNode[])[s.From, s.To]).Where(n => n.Segments.Count == 1));
                 if (Roads.TileAreas.TryGetValue(round, out var filed))

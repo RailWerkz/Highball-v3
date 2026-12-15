@@ -147,11 +147,12 @@ public static class Crossings
     /// each side of each rail, the road between; Asphalt, the road laid on over the track.
     public static readonly string[] Surfaces = ["Concrete", "Timber", "Strips", "Asphalt"];
 
-    /// What a road's made of, and its Road textures' variant: asphalt (the first, where none's given), concrete, dirt.
-    public static readonly (string Name, string Variant)[] Roads = [("Asphalt", "Road013C"), ("Concrete", "Concrete030"), ("Dirt", "RockyTrail02")];
+    /// What a road's made of: asphalt (the first, where none's given), concrete, dirt; each its material library use, Road.{Name}.
+    public static readonly (string Name, string Use)[] Roads = [("Asphalt", "Road.Asphalt"), ("Concrete", "Road.Concrete"), ("Dirt", "Road.Dirt")];
 
-    /// A road's Road textures' variant (asphalt's where it's none of Roads).
-    public static string RoadVariant(string road) => Array.Find(Roads, r => r.Name == road) is { Variant: { } v } ? v : Roads[0].Variant;
+    /// A road surface's material code (track.frag's Road, its look: asphalt's where it's none of Roads).
+    public static float RoadCode(string road) =>
+        MaterialLibrary.Code(6, MaterialLibrary.Look(Array.Find(Roads, r => r.Name == road) is { Use: { } u } ? u : Roads[0].Use));
 
     /// Which way a set of flashers faces (a mast's; a cantilever's on its pole, or on its arm): none there; the traffic coming; both
     /// ways (a second set back to back); away from it (a one-way road's far side). Each as saved, and as the window names it.

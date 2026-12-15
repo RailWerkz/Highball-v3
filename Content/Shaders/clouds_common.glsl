@@ -1,8 +1,8 @@
 // What the clouds' compute passes share (Clouds.cs): their uniforms, and where cloud is, how thick, and how it scatters, as v2's clouds
-// had it. Each layer's a shell round the Earth between two heights. Where it has clouds comes from the noise itself at a large scale
-// (smooth noise thresholded by the layer's coverage, banks over it, the map pushed about and leant over with height), each place its own
-// base and top, each cloud's shape with height from a curve set for its type, carved by billowing noise. A thin ice sheet over them:
-// cirrus, cirrostratus or cirrocumulus.
+// had it. Each layer's a shell round the Earth between two heights. Where it has clouds comes from the weather map (clouds_weather.comp:
+// the lower layer its red, the upper its blue, thresholded by the layer's coverage, the map pushed about and leant over with height);
+// each place its own base and top, as tall as the map's kind of cloud there says, each cloud's shape with height from a curve set for its
+// type, carved by billowing noise. A thin ice sheet over them: cirrus, cirrostratus or cirrocumulus.
 
 #define PI 3.14159265
 #define saturate(x) clamp(x, 0.0, 1.0)
@@ -15,8 +15,9 @@ struct CloudLayer
     vec4 tiles;   // the noise's size in metres: where clouds are in x and z, their shape, their detail
     vec4 profile; // base fade, top start, top reach, anvil
     vec4 look;    // cells, ramp, erosion, sharpness
-    vec4 look2;   // skylight, banks, shear, sun
-    vec4 relief;  // how far the base rises and the top falls from place to place, as parts of the layer's height
+    vec4 look2;   // skylight, broad, shear, sun
+    vec4 relief;  // how far the base rises and the top falls from place to place, as parts of the layer's height; variety; lowest top
+    vec4 flow;    // how far broad noise pushes the map (a part of the shape's tile), how fast that changes with height; dome; bulge
 };
 
 layout(set = 0, binding = 0) uniform CloudUniforms
@@ -37,9 +38,11 @@ layout(set = 0, binding = 0) uniform CloudUniforms
     vec4 quality;  // x: the most steps through a layer; y: steps toward the sun; z: how far rays go (metres)
     vec4 lowSize;  // xy: the clouds' pictures' size
     CloudLayer layers[2];
+    vec4 weather;  // x: one over the weather map's width (metres)
 } clouds;
 
 layout(set = 0, binding = 1) uniform sampler3D noiseTexture;
+layout(set = 0, binding = 2) uniform sampler2D weatherMap;
 
 const float EarthRadius = 6371000.0;
 
@@ -145,48 +148,52 @@ float CloudDensity(int index, vec3 relative, float lod, out float dimensional, o
     // will do for this: anything sharper, pulled this far, folds the map over itself.
     float anvil = profile.w * smoothstep(0.6, 0.85, shell);
     float shear = look2.z * h + anvil * 5000.0;
-    float push = textureLod(noiseTexture, p / tiles.z, 2.0).b;
-    float pushOther = textureLod(noiseTexture, p / tiles.z + vec3(0.37, 0.11, 0.73), 2.0).b;
-    vec2 map = p.xz + vec2(shear, shear * 0.35) + (vec2(push, pushOther) - 0.5) * tiles.z * 0.5;
+    vec4 flow = clouds.layers[index].flow;
+    vec3 pushAt = vec3(p.x, p.y * flow.y, p.z) / tiles.z;
+    float push = textureLod(noiseTexture, pushAt, 2.0).b;
+    float pushOther = textureLod(noiseTexture, pushAt + vec3(0.37, 0.11, 0.73), 2.0).b;
+    vec2 map = p.xz + vec2(shear, shear * 0.35) + (vec2(push, pushOther) - 0.5) * tiles.z * flow.x;
 
-    // The layer's height is only how far clouds can reach: each place its own base and top, rising and falling in broad swells and
-    // smaller rolls, so a deck has no flat top or underside.
-    float swell = textureLod(noiseTexture, vec3(map.x / (tiles.x * 2.0), 0.59, map.y / (tiles.y * 2.0)), 1.0).b;
-    float roll = textureLod(noiseTexture, vec3(map.x / (tiles.x * 0.5), 0.77, map.y / (tiles.y * 0.5)), 1.0).b;
-    float swellLow = textureLod(noiseTexture, vec3(map.y / (tiles.y * 2.0), 0.23, map.x / (tiles.x * 2.0)), 1.0).b;
-    float rollLow = textureLod(noiseTexture, vec3(map.y / (tiles.y * 0.5), 0.91, map.x / (tiles.x * 0.5)), 1.0).b;
-    float raised = clamp(((swell * 0.6 + roll * 0.4) - 0.5) * 2.2 + 0.5, 0.0, 1.0);
-    float lowered = clamp(((swellLow * 0.6 + rollLow * 0.4) - 0.5) * 2.2 + 0.5, 0.0, 1.0);
-    float localBase = clouds.layers[index].relief.x * lowered;
-    float localTop = 1.0 - clouds.layers[index].relief.y * (1.0 - raised);
+    // What the sky's doing here: how much cloud, what kind, and this cloud's own lumps.
+    vec4 weather = textureLod(weatherMap, map * clouds.weather.x, 0.0);
+    float spread = index == 0 ? weather.r : weather.b;
+    float kind = weather.g;
+    float lumps = weather.a;
+    spread = mix(spread, clamp((kind - 0.5) * 1.1 + 0.5 + (lumps - 0.5) * 0.3, 0.0, 1.0), look2.y);
+
+    // The layer's height is only how far clouds can reach: each place its own base and top, so a deck has no flat top or underside.
+    // With variety, the kind of cloud sets the top: low and flat, heaped, or towering to the layer's top.
+    vec4 relief = clouds.layers[index].relief;
+    float tall = clamp(kind * 0.85 + (lumps - 0.5) * 0.4, 0.0, 1.0);
+    float localBase = relief.x * lumps;
+    float localTop = mix(1.0 - relief.y * (1.0 - lumps), mix(relief.w, 1.0, tall * tall), relief.z);
     h = (shell - localBase) / max(localTop - localBase, 0.02);
     if (h <= 0.0 || h >= 1.0)
         return 0.0;
 
-    // Where clouds are: smooth blobs, or a honeycomb of cells, thresholded by how much of the sky's covered.
+    // Honeycomb cells for the types that have them, inside the map's patches.
     vec3 uv = vec3(map.x / tiles.x, 0.17, map.y / tiles.y);
-    float spread = textureLod(noiseTexture, uv, 1.0).b;
     if (look.x > 0.0)
-        spread = mix(spread, textureLod(noiseTexture, uv, 0.5).r, look.x);
+        spread = mix(spread, spread * (0.4 + 1.2 * textureLod(noiseTexture, uv, 0.5).r), look.x);
 
-    float banks = textureLod(noiseTexture, vec3(map.y / (tiles.y * 5.0), 0.37, map.x / (tiles.x * 5.0)), 1.0).b;
-    spread = clamp((mix(spread, banks, look2.y) - 0.5) * 1.7 + 0.5 + (pushOther - 0.5) * 0.35, 0.0, 1.0);
+    // Turrets: the edge moved in and out by broad noise, up a tower's sides as well as across.
+    if (flow.w > 0.0)
+        spread += (textureLod(noiseTexture, p / tiles.z + vec3(0.61, 0.29, 0.47), 1.0).b - 0.5) * flow.w;
 
-    // A storm's top spreads out only round the storm: a broad blurred version of where clouds are says how far.
+    // A storm's top spreads out only round the tallest towers.
     if (anvil > 0.0)
-    {
-        float round = textureLod(noiseTexture, uv, 3.5).b;
-        spread = max(spread, ((round - 0.5) * 5.0 + 0.5) * anvil * (1.0 - smoothstep(0.92, 1.0, shell)));
-    }
+        spread = max(spread, smoothstep(0.7, 0.95, tall) * anvil * (1.0 - smoothstep(0.92, 1.0, shell)));
 
     float threshold = 1.0 - heights.z;
     float coverage = smoothstep(threshold - 0.04, threshold + look.y, spread);
     if (coverage < 0.01)
         return 0.0;
 
-    // Bases and rounded tops, reaching higher where there's more cloud.
-    float topFalls = profile.y + profile.z * coverage;
-    float shapeGradient = smoothstep(0.0, profile.x, h) * (1.0 - smoothstep(min(topFalls, 0.8), min(topFalls + 0.15 + 0.3 * coverage, 1.0), h));
+    // Bases and rounded tops, reaching higher where there's more cloud (further in, for a dome).
+    float core = smoothstep(threshold - 0.04, threshold + max(look.y, flow.z), spread);
+    float topStart = mix(profile.y, max(profile.y, 0.5), (1.0 - smoothstep(0.15, 0.45, kind)) * relief.z);
+    float topFalls = topStart + profile.z * core;
+    float shapeGradient = smoothstep(0.0, profile.x, h) * (1.0 - smoothstep(min(topFalls, 0.8), min(topFalls + 0.15 + 0.3 * core, 1.0), h));
     float densityGradient = mix(0.55, 1.0, smoothstep(0.0, 0.5, h));
 
     dimensional = coverage + shapeGradient - 1.0;

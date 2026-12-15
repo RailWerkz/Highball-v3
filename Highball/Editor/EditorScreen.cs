@@ -12,12 +12,13 @@ using RailWerkz.Core.Settings;
 
 namespace Highball.Editor;
 
-/// The route editor (the route chosen last: TileFiles.Route): the menu bar across the top, the tools down the left, the panels docked round the
-/// viewport (rearranged by dragging their tabs), and the status bar along the bottom. The viewport shows the 2D map (the layers that
+/// The route editor (the route chosen last: TileFiles.Route): the menu bar and the toolbar across the top (EditorScreen.Frame), the
+/// panels docked round the viewport (the Hierarchy left, the Inspector and the tool's panel right, the Project and the Console along the
+/// bottom; rearranged by dragging their tabs), and the status bar along the bottom. The viewport shows the 2D map (the layers that
 /// are on, the tiles, opening on the contiguous United States with all of it in view) or the 3D world (EditorScreen.World).
 public sealed partial class EditorScreen : Screen
 {
-    private const string OutlinerWindow = "Outliner", InspectorWindow = "Inspector", ContentWindow = "Content Browser";
+    private const string OutlinerWindow = "Hierarchy", InspectorWindow = "Inspector", ContentWindow = "Project";
 
     /// The private ImGuiDockNodeFlags_DockSpace, which a node made with DockBuilderAddNode needs to be a dockspace.
     private const ImGuiDockNodeFlags DockSpaceNode = (ImGuiDockNodeFlags)(1 << 10);
@@ -40,11 +41,11 @@ public sealed partial class EditorScreen : Screen
     private readonly Screens.RouteMap _map = new();
     private readonly KeybindsWindow _keybinds = new(Context.Editor, Context.Camera);
 
-    private bool _showOutliner = true, _showInspector = true, _showContent = true, _resetLayout;
+    private bool _showOutliner = true, _showInspector = true, _showContent = true, _showObject = true, _showOperations = true, _resetLayout;
     private bool _osmLayer = true, _showLayers;
 
     /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
-    private enum Tool { Look, Track, Signalling, Board, Roads, Structures, Signage, Lineside, Buildings, Cover, Terrain, Tiles }
+    private enum Tool { Look, Track, Signalling, Board, Roads, Structures, Signage, Lineside, Buildings, Cover, Terrain, Tiles, Measure }
     private Tool _tool = Tool.Look;
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
@@ -86,21 +87,25 @@ public sealed partial class EditorScreen : Screen
 
     /// The frame in two tones, so its parts don't run together: the chrome (menu bar, tools, status bar) darkest, the toolbar and the
     /// panels a step lighter; a hairline along every edge between them, and a gap of the background between docked panels.
-    private static readonly Rgba Panel = Rgba.Hex(0x1C1E23);
-    private static readonly Rgba Edge = Rgba.Hex(0x2E3138);
+    private static readonly Rgba Panel = Rgba.Hex(0x333333);
+    private static readonly Rgba Edge = Rgba.Hex(0x232323);
 
-    private float RailWidth => S(48f);
+    /// The strips across a panel's top and the viewport's (its options), a step lighter than the panel.
+    private static readonly Rgba Strip = Rgba.Hex(0x3A3A3A);
+
     private float StatusHeight => S(28f);
 
     public override void Enter()
     {
         UseEditor(true);
         _world = new RouteWorld(TileFiles.RouteFolder, editing: true);
-        _interlocking = new Interlocking(new Railway(_world.Track)) { Unset = SignalControl.Fleet };
+        _previewRailway = new Railway(_world.Track);
+        _interlocking = new Interlocking(_previewRailway) { Unset = SignalControl.Fleet };
         (_world.ShowOf, _world.ShowsVersion) = (_interlocking.Show, () => _interlocking.Version);
         _fly = new FlyCamera(_camera);
         _downloaded = TileFiles.Downloaded();
         _drawOrder = null;
+        RestoreToolOptions();
         (_x, _y) = (MapX(CentreLon), MapY(CentreLat));
         if (LoadView())
             SetWorld3D(true);
@@ -126,11 +131,13 @@ public sealed partial class EditorScreen : Screen
             map.Dispose();
         _content.Dispose();
         _weather.Dispose();
+        DisposeMaterialThumbs();
     }
 
     public override void Update(float dt)
     {
-        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !ImGui.GetIO().WantTextInput && !_keybinds.Capturing)
+        // (Esc backs out a step at a time: what's half made, the selection, the tool; with nothing left, the exit question.)
+        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !ImGui.GetIO().WantTextInput && !_keybinds.Capturing && (_confirm.Open || !EscapeBacksOut()))
             _confirm.Toggle();
         _confirm.Update();
     }
@@ -158,13 +165,38 @@ public sealed partial class EditorScreen : Screen
         else if (_keybinds.WantsKeys)
             Keyboard.KeysBlocked = true;
         DrawBackground(draw, size);
+        KeepView();
         var top = DrawMenuBar();
-        DrawRail(top, size.Y - top - StatusHeight);
-        DrawDockSpace(new float2(RailWidth, top), new float2(size.X - RailWidth, size.Y - top - StatusHeight));
+        top += DrawToolbar(top, size.X);
+        DrawDockSpace(new float2(0f, top), new float2(size.X, size.Y - top - StatusHeight));
+        DrawViewportStrip();
         DrawViewport(draw);
-        DrawViewSwitch();
-        DrawGizmoCard();
         DrawOverlays(draw);
+        DrawColourLegend(draw);
+        DrawMeasured(draw);
+        DrawLineMarks(draw);
+        DrawOccupancy(draw);
+        UpdateProblems();
+        if (_showProblems && _problemMarkers)
+            DrawProblemMarkers(draw);
+        VerbKeys();
+        if (_openSelectionMenu)
+        {
+            _openSelectionMenu = false;
+            OpenSelectionMenu();
+        }
+
+        ContextMenuInput();
+        TrackSelection();
+        if (_editSelectedNext)
+        {
+            _editSelectedNext = false;
+            if (_selectMode)
+                EditSelected();
+        }
+
+        GoToInput();
+        DrawGoTo();
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
@@ -179,15 +211,84 @@ public sealed partial class EditorScreen : Screen
 
         if (_showInspector)
         {
+            if (_focusInspector)
+            {
+                ImGui.SetNextWindowFocus();
+                _focusInspector = false;
+            }
             if (ImGui.Begin(InspectorWindow, ref _showInspector))
+            {
+                _inspectorDock = ImGui.GetWindowDockID();
                 DrawInspector();
+            }
+
+            ImGui.End();
+        }
+
+        if (_showObject)
+        {
+            if (_inspectorDock != 0)
+                ImGui.SetNextWindowDockID(_inspectorDock, ImGuiCond.FirstUseEver);
+            if (ImGui.Begin(ObjectWindow, ref _showObject))
+                DrawObjectTab();
+            ImGui.End();
+        }
+
+        if (_showOperations)
+        {
+            if (_inspectorDock != 0)
+                ImGui.SetNextWindowDockID(_inspectorDock, ImGuiCond.FirstUseEver);
+            if (ImGui.Begin(OperationsWindow, ref _showOperations))
+                DrawOperationsTab();
             ImGui.End();
         }
 
         if (_showContent)
         {
+            if (_focusContent)
+            {
+                ImGui.SetNextWindowFocus();
+                _focusContent = false;
+            }
+
             if (ImGui.Begin(ContentWindow, ref _showContent))
-                _content.Draw();
+                DrawAssetLibrary();
+            ImGui.End();
+        }
+
+        if (_showConsole)
+        {
+            if (ImGui.Begin(ConsoleWindow, ref _showConsole))
+                DrawConsole();
+            ImGui.End();
+        }
+
+        if (_showProblems)
+        {
+            if (_focusProblems)
+            {
+                ImGui.SetNextWindowFocus();
+                _focusProblems = false;
+            }
+
+            if (ImGui.Begin(ProblemsWindow, ref _showProblems))
+                DrawProblems();
+            ImGui.End();
+        }
+
+        if (_showLines)
+        {
+            if (ImGui.Begin(LinesWindow, ref _showLines))
+                DrawLines();
+            ImGui.End();
+        }
+        else
+            _linePick = LinePick.None;
+
+        if (_showStats)
+        {
+            if (ImGui.Begin(StatsWindow, ref _showStats))
+                DrawRouteStats();
             ImGui.End();
         }
 
@@ -215,6 +316,7 @@ public sealed partial class EditorScreen : Screen
         _map.Draw(size, _world, MapCentre());
         SettingMenus.Update();
         SaveSettingsOnceLetGo();
+        SaveToolOptions();
         PollDownload();
         if (_tool == Tool.Tiles)
             DrawTilesWindow();
@@ -223,8 +325,10 @@ public sealed partial class EditorScreen : Screen
             DrawTrackWindow();
         if (_tool == Tool.Signalling)
             DrawSignallingWindow();
-        if (_tool == Tool.Board)
+        if (_boardOpen)
             DrawBoardWindow();
+        if (_tool == Tool.Measure)
+            DrawMeasureWindow();
         switch (_tool)
         {
             case Tool.Roads: DrawRoadsWindow(); break;
@@ -238,348 +342,10 @@ public sealed partial class EditorScreen : Screen
 
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar(2);
+        KeepBandHeight();
         DrawStatus(size);
         _loading.Draw(size, _routeName ??= TileFiles.RouteName(TileFiles.Route), null, _world3D ? _world : null, wanted: _world3D);
         _confirm.Draw(size, () => Game.Instance.Pop());
-    }
-
-    // --- The frame. ---
-
-    /// ImGui's own menu bar, with room round its items and in its menus; returns its height.
-    private float DrawMenuBar()
-    {
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(12f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.PopupBorderSize, 1f);
-        if (!ImGui.BeginMainMenuBar())
-        {
-            ImGui.PopStyleVar(4);
-            return 0f;
-        }
-
-        var height = ImGui.GetWindowSize().Y;
-        if (ImGui.BeginMenu("File"))
-        {
-            // (Asked first, as Escape asks.)
-            if (ImGui.MenuItem("Exit editor", "Esc") && !_confirm.Open)
-                _confirm.Toggle();
-            ImGui.EndMenu();
-        }
-
-        if (ImGui.BeginMenu("Edit"))
-        {
-            if (ImGui.MenuItem("Undo", Bindings.Shortcut("Edit.Undo"), false, CanUndo))
-                Undo();
-            if (ImGui.MenuItem("Redo", Bindings.Shortcut("Edit.Redo"), false, CanRedo))
-                Redo();
-            ImGui.EndMenu();
-        }
-
-        SettingMenus.Menu(Page.General, Where.Editor);
-        SettingMenus.Menu(Page.Display, Where.Editor);
-        SettingMenus.Menu(Page.Graphics, Where.Editor);
-        SettingMenus.Menu(Page.Audio, Where.Editor);
-
-        if (ImGui.BeginMenu("Weather"))
-        {
-            var shown = _weather.Shown;
-            if (ImGui.MenuItem("Time & Weather", "", ref shown))
-                _weather.Shown = shown;
-            ImGui.EndMenu();
-        }
-
-        if (ImGui.BeginMenu("View"))
-        {
-            ImGui.MenuItem("Track guides", "", ref _trackGuides);
-            ImGui.MenuItem("Road guides", "", ref _roadGuides);
-            ImGui.MenuItem("Satellite imagery", "", ref _satellite);
-            ImGui.MenuItem("Track circuits", "", ref _showCircuits);
-            ImGui.MenuItem("Legend", "", ref _showLegend);
-            ImGui.MenuItem("Compass", "", ref _showCompass);
-            ImGui.MenuItem("Grade Profile", "", ref _showProfile);
-            var map = _map.Shown;
-            if (ImGui.MenuItem("Map", Bindings.Shortcut("Window.Map"), ref map))
-                _map.Shown = map;
-            ImGui.EndMenu();
-        }
-
-        if (ImGui.BeginMenu("Window"))
-        {
-            ImGui.MenuItem(OutlinerWindow, "", ref _showOutliner);
-            ImGui.MenuItem(InspectorWindow, "", ref _showInspector);
-            ImGui.MenuItem(ContentWindow, "", ref _showContent);
-            ImGui.Separator();
-            if (ImGui.MenuItem("Reset layout"))
-                (_resetLayout, _showOutliner, _showInspector, _showContent) = (true, true, true, true);
-            ImGui.EndMenu();
-        }
-
-        if (ImGui.BeginMenu("Controls"))
-        {
-            var keys = _keybinds.Shown;
-            if (ImGui.MenuItem("Keybinds", "", ref keys))
-                _keybinds.Shown = keys;
-            ImGui.EndMenu();
-        }
-
-        if (ImGui.BeginMenu("Developer"))
-        {
-            ImGui.MenuItem("Lighting", "", ref _showLighting);
-            ImGui.MenuItem("Segment Audit", "", ref _showAudit);
-            ImGui.Separator();
-            ImGui.MenuItem("Wireframe", "", ref _showWireframe);
-            ImGui.MenuItem("Frame Statistics", "", ref _showFrameStats);
-            ImGui.MenuItem("GPU Timings", "", ref _showGpuTimings);
-            ImGui.MenuItem("Threads", "", ref _showThreads);
-            ImGui.EndMenu();
-        }
-
-        // (A hairline along its bottom, so it doesn't run into the tools and panels under it.)
-        var list = ImGui.GetWindowDrawList();
-        list.PushClipRect(new float2(0f, 0f), ImGui.GetIO().DisplaySize, false);
-        list.AddLine(new float2(0f, height - 0.5f), new float2(ImGui.GetIO().DisplaySize.X, height - 0.5f), Edge, 1f);
-        list.PopClipRect();
-        ImGui.EndMainMenuBar();
-        ImGui.PopStyleVar(4);
-        return height;
-    }
-
-    /// The tools, down the left edge.
-    private void DrawRail(float top, float height)
-    {
-        ImGui.SetNextWindowPos(new float2(0f, top));
-        ImGui.SetNextWindowSize(new float2(RailWidth, height));
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, Chrome.Float4);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(6f), S(6f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
-        PopOut.KeepNextIn();
-        ImGui.Begin("##rail", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
-                              ImGuiWindowFlags.NoBringToFrontOnFocus);
-        ImGui.GetWindowDrawList().AddLine(new float2(RailWidth - 1f, top), new float2(RailWidth - 1f, top + height), Edge, 1f);
-        if (RailButton("##look", _tool == Tool.Look, LookIcon))
-            _tool = Tool.Look;
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Look");
-        RailSeparator();
-        if (RailButton("##track", _tool == Tool.Track, TrackIcon))
-            _tool = _tool == Tool.Track ? Tool.Look : Tool.Track;
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Track");
-        if (RailButton("##signalling", _tool == Tool.Signalling, SignalIcon))
-            _tool = _tool == Tool.Signalling ? Tool.Look : Tool.Signalling;
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Signalling");
-        if (RailButton("##board", _tool == Tool.Board, BoardIcon))
-            _tool = _tool == Tool.Board ? Tool.Look : Tool.Board;
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Dispatching");
-        if (RailButton("##roads", _tool == Tool.Roads, RoadsIcon))
-            _tool = _tool == Tool.Roads ? Tool.Look : Tool.Roads;
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Roads");
-        if (RailButton("##structures", _tool == Tool.Structures, StructuresIcon))
-            _tool = _tool == Tool.Structures ? Tool.Look : Tool.Structures;
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Bridges & Tunnels");
-        foreach (var (tool, name, icon) in (ReadOnlySpan<(Tool, string, Action<ImDrawListPtr, float2, float2, Rgba>)>)
-                 [(Tool.Signage, "Signage", SignageIcon), (Tool.Lineside, "Lights & Utility", LinesideIcon), (Tool.Buildings, "Buildings", BuildingsIcon), (Tool.Cover, "Cover", CoverIcon),
-                  (Tool.Terrain, "Terrain", TerrainIcon)])
-        {
-            if (RailButton($"##{name}", _tool == tool, icon))
-                _tool = _tool == tool ? Tool.Look : tool;
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(name);
-        }
-
-        // (Layers and Tiles at the foot of the rail, apart from the tools.)
-        var (side, spacing) = (RailWidth - S(12f), ImGui.GetStyle().ItemSpacing.Y);
-        var foot = height - S(6f) - side * 2f - spacing * 3f - S(5f);
-        if (foot > ImGui.GetCursorPosY())
-            ImGui.SetCursorPosY(foot);
-        RailSeparator();
-        if (RailButton("##layers", _showLayers, LayersIcon))
-            _showLayers = !_showLayers;
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Layers");
-        if (RailButton("##tiles", _tool == Tool.Tiles, TilesIcon))
-            _tool = _tool == Tool.Tiles ? Tool.Look : Tool.Tiles;
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Tiles");
-        ImGui.End();
-        ImGui.PopStyleVar();
-        ImGui.PopStyleVar();
-        ImGui.PopStyleColor();
-    }
-
-    /// A square button on the rail, lit while what it opens is open; icon draws its picture in the box given.
-    private bool RailButton(string id, bool on, Action<ImDrawListPtr, float2, float2, Rgba> icon)
-    {
-        var side = RailWidth - S(12f);
-        var clicked = ImGui.InvisibleButton(id, new float2(side, side));
-        var (min, max) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
-        var list = ImGui.GetWindowDrawList();
-        var hovered = ImGui.IsItemHovered();
-        if (on || hovered)
-            list.AddRectFilled(min, max, on ? Accent.WithAlpha(0.22f) : RaisedHover, S(4f));
-        var inset = S(9f);
-        icon(list, min + new float2(inset, inset), max - new float2(inset, inset), on ? Accent : hovered ? Text : TextDim);
-        return clicked;
-    }
-
-    /// A hairline across the rail between groups of tools, with room either side.
-    private void RailSeparator()
-    {
-        ImGui.Dummy(new float2(0f, S(2f)));
-        var at = ImGui.GetCursorScreenPos();
-        ImGui.GetWindowDrawList().AddLine(new float2(at.X + S(4f), at.Y), new float2(at.X + RailWidth - S(16f), at.Y), Edge, 1f);
-        ImGui.Dummy(new float2(0f, S(3f)));
-    }
-
-    /// Look: a mouse, its buttons split from its body, and its wheel.
-    private static void LookIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var (bodyMin, bodyMax) = (new float2(min.X + w * 0.2f, min.Y), new float2(max.X - w * 0.2f, max.Y));
-        list.AddRect(bodyMin, bodyMax, color, w * 0.3f, ImDrawFlags.None, S(1.5f));
-        var split = min.Y + h * 0.42f;
-        list.AddLine(new float2(bodyMin.X, split), new float2(bodyMax.X, split), color, S(1.5f));
-        var middle = min.X + w * 0.5f;
-        list.AddLine(new float2(middle, min.Y), new float2(middle, split), color, S(1.5f));
-        list.AddLine(new float2(middle, min.Y + h * 0.16f), new float2(middle, min.Y + h * 0.3f), color, S(2.5f));
-    }
-
-    /// Track: two rails up the box, three ties across them.
-    private static void TrackIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var (left, right) = (min.X + w * 0.25f, max.X - w * 0.25f);
-        list.AddLine(new float2(left, min.Y), new float2(left, max.Y), color, S(1.5f));
-        list.AddLine(new float2(right, min.Y), new float2(right, max.Y), color, S(1.5f));
-        for (var k = 0; k < 3; k++)
-        {
-            var y = min.Y + h * (0.2f + 0.3f * k);
-            list.AddLine(new float2(min.X, y), new float2(max.X, y), color, S(1.5f));
-        }
-    }
-
-    /// Signalling: a signal's mast, and its head with two lamps.
-    private static void SignalIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var x = min.X + w * 0.5f;
-        list.AddLine(new float2(x, min.Y + h * 0.55f), new float2(x, max.Y), color, S(1.5f));
-        list.AddLine(new float2(x - w * 0.3f, max.Y), new float2(x + w * 0.3f, max.Y), color, S(1.5f));
-        list.AddRect(new float2(x - w * 0.22f, min.Y), new float2(x + w * 0.22f, min.Y + h * 0.55f), color, S(2f), ImDrawFlags.None, S(1.5f));
-        list.AddCircleFilled(new float2(x, min.Y + h * 0.15f), w * 0.09f, color);
-        list.AddCircleFilled(new float2(x, min.Y + h * 0.38f), w * 0.09f, color);
-    }
-
-    /// Board: a panel's track, a main with a siding off it up at 45°, and a signal's dot.
-    private static void BoardIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        list.AddRect(min, max, color, S(2f), ImDrawFlags.None, S(1.5f));
-        var y = min.Y + h * 0.68f;
-        list.AddLine(new float2(min.X + w * 0.12f, y), new float2(max.X - w * 0.12f, y), color, S(2f));
-        list.AddLine(new float2(min.X + w * 0.3f, y), new float2(min.X + w * 0.52f, min.Y + h * 0.4f), color, S(2f));
-        list.AddLine(new float2(min.X + w * 0.52f, min.Y + h * 0.4f), new float2(max.X - w * 0.12f, min.Y + h * 0.4f), color, S(2f));
-        list.AddCircleFilled(new float2(min.X + w * 0.22f, min.Y + h * 0.3f), w * 0.08f, color);
-    }
-
-    /// Lights & Utility: a utility pole, its crossarm near the top with an insulator at each end and one either side of the pole, and a
-    /// wire running off each end.
-    private static void LinesideIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var cx = min.X + w * 0.5f;
-        var line = S(1.5f);
-        var arm = min.Y + h * 0.24f;
-        list.AddLine(new float2(cx, min.Y + h * 0.04f), new float2(cx, max.Y), color, line);
-        list.AddLine(new float2(min.X + w * 0.12f, arm), new float2(max.X - w * 0.12f, arm), color, line);
-        foreach (var x in (ReadOnlySpan<float>)[min.X + w * 0.17f, cx - w * 0.16f, cx + w * 0.16f, max.X - w * 0.17f])
-            list.AddCircleFilled(new float2(x, arm - h * 0.06f), w * 0.055f, color);
-        list.AddLine(new float2(cx - w * 0.1f, max.Y), new float2(cx + w * 0.1f, max.Y), color, line);
-    }
-
-    /// Signage: a road sign, a diamond on a post.
-    private static void SignageIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var cx = min.X + w * 0.5f;
-        var line = S(1.5f);
-        var (top, middle, low) = (min.Y + h * 0.04f, min.Y + h * 0.3f, min.Y + h * 0.56f);
-        var half = w * 0.3f;
-        list.AddQuad(new float2(cx, top), new float2(cx + half, middle), new float2(cx, low), new float2(cx - half, middle), color, line);
-        list.AddLine(new float2(cx, low), new float2(cx, max.Y), color, line);
-        list.AddLine(new float2(cx - w * 0.12f, max.Y), new float2(cx + w * 0.12f, max.Y), color, line);
-    }
-
-    /// Buildings: a house front, its roof a gable over its walls, a door in the middle.
-    private static void BuildingsIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var (left, right, cx) = (min.X + w * 0.14f, max.X - w * 0.14f, min.X + w * 0.5f);
-        var (peak, eaves, bottom) = (min.Y + h * 0.06f, min.Y + h * 0.42f, max.Y - h * 0.04f);
-        var line = S(1.5f);
-        var (p, l, r) = (new float2(cx, peak), new float2(min.X + w * 0.04f, eaves + h * 0.04f), new float2(max.X - w * 0.04f, eaves + h * 0.04f));
-        list.AddLine(l, p, color, line);
-        list.AddLine(p, r, color, line);
-        list.AddCircleFilled(p, S(0.75f), color);
-        list.AddRect(new float2(left, eaves), new float2(right, bottom), color, 0f, ImDrawFlags.None, line);
-        list.AddRect(new float2(cx - w * 0.11f, bottom - h * 0.3f), new float2(cx + w * 0.11f, bottom), color, 0f, ImDrawFlags.None, line);
-    }
-
-    /// Cover: a flat paintbrush, upright, drawn in outline as the other icons are: its head (rounded at the top, two lines of bristle in
-    /// it), its ferrule, narrowing into a straight handle with a rounded end.
-    private static void CoverIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var cx = min.X + w * 0.5f;
-        var (head, handle) = (w * 0.27f, w * 0.1f);
-        var (top, ferrule, neck, collar, bottom) = (min.Y + h * 0.04f, min.Y + h * 0.42f, min.Y + h * 0.54f, min.Y + h * 0.64f, max.Y - h * 0.02f);
-        var line = S(1.5f);
-        list.AddRect(new float2(cx - head, top), new float2(cx + head, ferrule), color, w * 0.14f, ImDrawFlags.RoundCornersTop, line);
-        foreach (var x in (ReadOnlySpan<float>)[cx - w * 0.09f, cx + w * 0.09f])
-            list.AddLine(new float2(x, top + h * 0.13f), new float2(x, ferrule), color, line);
-        list.AddRect(new float2(cx - head, ferrule), new float2(cx + head, neck), color, 0f, ImDrawFlags.None, line);
-        list.AddLine(new float2(cx - head, neck), new float2(cx - handle, collar), color, line);
-        list.AddLine(new float2(cx + head, neck), new float2(cx + handle, collar), color, line);
-        list.AddRect(new float2(cx - handle, collar), new float2(cx + handle, bottom), color, handle, ImDrawFlags.RoundCornersBottom, line);
-    }
-
-    /// Terrain: two hills, the nearer one in front.
-    private static void TerrainIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        list.AddLine(new float2(min.X, max.Y), new float2(min.X + w * 0.38f, min.Y + h * 0.2f), color, S(1.5f));
-        list.AddLine(new float2(min.X + w * 0.38f, min.Y + h * 0.2f), new float2(min.X + w * 0.62f, min.Y + h * 0.55f), color, S(1.5f));
-        list.AddLine(new float2(min.X + w * 0.5f, min.Y + h * 0.72f), new float2(min.X + w * 0.75f, min.Y + h * 0.42f), color, S(1.5f));
-        list.AddLine(new float2(min.X + w * 0.75f, min.Y + h * 0.42f), new float2(max.X, max.Y), color, S(1.5f));
-        list.AddLine(new float2(min.X, max.Y), new float2(max.X, max.Y), color, S(1.5f));
-    }
-
-    /// Layers: three sheets stacked, seen edge on.
-    private static void LayersIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        for (var k = 0; k < 3; k++)
-        {
-            var y = min.Y + h * (0.25f + 0.25f * k);
-            var (left, middle, right) = (new float2(min.X, y), new float2(min.X + w * 0.5f, y), new float2(max.X, y));
-            list.AddQuad(left, middle - new float2(0f, h * 0.22f), right, middle + new float2(0f, h * 0.22f), color, S(1.5f));
-        }
-    }
-
-    /// Tiles: a grid of three by three.
-    private static void TilesIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = ((max.X - min.X) / 3f, (max.Y - min.Y) / 3f);
-        for (var i = 0; i <= 3; i++)
-        {
-            list.AddLine(new float2(min.X + w * i, min.Y), new float2(min.X + w * i, max.Y), color, S(1.5f));
-            list.AddLine(new float2(min.X, min.Y + h * i), new float2(max.X, min.Y + h * i), color, S(1.5f));
-        }
     }
 
     /// The Tiles window: selecting tiles or deselecting them (a left click takes one, a left drag a block; deselecting waits for Delete),
@@ -587,11 +353,11 @@ public sealed partial class EditorScreen : Screen
     private void DrawTilesWindow()
     {
         var width = S(340f);
-        if (!BeginToolWindow("Tiles", width))
+        if (!BeginToolWindow("Tiles", ref width))
             return;
 
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
         var half = new float2((width - S(8f)) * 0.5f, 0f);
         ImGui.BeginDisabled(_download is not null);
         if (Segment("Select", !_removeMode, half, FineEdge))
@@ -662,7 +428,7 @@ public sealed partial class EditorScreen : Screen
         ImGui.EndDisabled();
 
         ImGui.PopStyleVar(2);
-        ImGui.End();
+        EndToolWindow();
     }
 
     /// A rough guess at what a tile takes to download, for the size on Download selected: its terrain (32-bit heights; at 8 m, 257 samples
@@ -729,9 +495,23 @@ public sealed partial class EditorScreen : Screen
         _ => $"{bytes / (1024.0 * 1024.0 * 1024.0):0.00} GB",
     };
 
-    /// A section's heading, with room above it.
+    /// A section's heading, with room above it; in the options band, a new column (if the one before has anything in it) headed by it.
     private static void Section(string title)
     {
+        if (_band)
+        {
+            if (ImGui.GetCursorPosY() > _bandColumnStart + 0.5f)
+            {
+                ImGui.EndGroup();
+                ImGui.SameLine(0f, S(20f));
+                ImGui.BeginGroup();
+                _bandColumnStart = ImGui.GetCursorPosY();
+            }
+
+            ImGui.TextColored(TextDim.Float4, title);
+            return;
+        }
+
         ImGui.Dummy(new float2(0f, S(4f)));
         ImGui.SeparatorText(title);
     }
@@ -832,36 +612,81 @@ public sealed partial class EditorScreen : Screen
             _removing.Clear();
     }
 
-    /// A floating panel over the viewport's top-left, a width wide (its height fitting what's in it), closable; whether it's open
-    /// (End it either way).
-    private bool BeginPanel(string name, float width, ref bool shown, ImGuiWindowFlags flags = ImGuiWindowFlags.None)
+    /// A panel, closable: floating over the viewport's top-left, width wide (its height fitting what's in it); or docked, as wide as
+    /// its dock (width set to that, for what's drawn in it). Whether it's open (End it either way).
+    private bool BeginPanel(string name, ref float width, ref bool shown, ImGuiWindowFlags flags = ImGuiWindowFlags.None)
     {
-        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(56f)), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(12f)), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
         var open = ImGui.Begin(name, ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize | flags);
         ImGui.PopStyleVar();
+        if (open && ImGui.IsWindowDocked())
+            width = MathF.Max(ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ScrollbarSize, S(200f));
         return open;
     }
 
-    /// A tool's panel (BeginPanel): closing it goes back to Look. True if it's open, to be drawn into and Ended; false if it's
-    /// collapsed (already Ended).
-    private bool BeginToolWindow(string name, float width)
+    /// The tool's options band: a strip across the viewport's top, under its first (fly speed, colour, what's shown), each of the tool's
+    /// sections a column of its own side by side, so a tool never opens a panel over the Inspector. It lies over the view (which keeps
+    /// its size); its height is last frame's, for what's laid out under it (the legend).
+    private float _bandHeight, _bandHeightNow;
+    private float2 _bandAt;
+    private bool _bandShown;
+    private static bool _band;
+    private static float _bandColumnStart;
+
+    /// How wide each of the band's columns is.
+    private static float BandColumn => S(250f);
+
+    /// The tool's options band begun (BeginToolWindow's name kept for the tool's own code): width is a column's. True, always: end it
+    /// with EndToolWindow.
+    private bool BeginToolWindow(string name, ref float width)
     {
-        var shown = true;
-        var open = BeginPanel(name, width, ref shown);
-        if (!shown)
-            _tool = Tool.Look;
-        if (!open)
-            ImGui.End();
-        return open;
+        width = BandColumn;
+        var (min, max) = (_bandAt, _viewport.Max);
+        ImGui.SetNextWindowPos(min, ImGuiCond.Always);
+        // (Right across the view; its height fitted to its columns, a 0 asking ImGui to.)
+        ImGui.SetNextWindowSize(new float2(MathF.Max(max.X - min.X, S(100f)), 0f), ImGuiCond.Always);
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, Strip.Float4);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        PopOut.KeepNextIn();
+        ImGui.Begin($"{name}{ToolWindowId}", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
+                                            ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoScrollbar |
+                                            ImGuiWindowFlags.NoScrollWithMouse);
+        ImGui.PopStyleVar(2);
+        ImGui.PopStyleColor();
+        _band = true;
+        ImGui.BeginGroup();
+        _bandColumnStart = ImGui.GetCursorPosY();
+        return true;
+    }
+
+    /// The options band ended: its height kept for the viewport next frame.
+    private void EndToolWindow()
+    {
+        ImGui.EndGroup();
+        _band = false;
+        var list = ImGui.GetWindowDrawList();
+        var (pos, size) = (ImGui.GetWindowPos(), ImGui.GetWindowSize());
+        list.AddLine(new float2(pos.X, pos.Y + size.Y - 0.5f), new float2(pos.X + size.X, pos.Y + size.Y - 0.5f), Edge, 1f);
+        _bandHeightNow = size.Y;
+        _bandShown = true;
+        ImGui.End();
+    }
+
+    /// Once a frame, after the tools: the band's height for next frame (none if no tool drew one).
+    private void KeepBandHeight()
+    {
+        _bandHeight = _bandShown ? _bandHeightNow : 0f;
+        _bandShown = false;
     }
 
     /// The Layers window: what the viewport shows, and how.
     private void DrawLayers()
     {
         var width = S(350f);
-        var open = BeginPanel("Layers", width, ref _showLayers);
+        var open = BeginPanel("Layers", ref width, ref _showLayers);
         if (open)
         {
             ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
@@ -1101,11 +926,22 @@ public sealed partial class EditorScreen : Screen
             ImGui.Internal.DockBuilderRemoveNode(dock);
             ImGui.Internal.DockBuilderAddNode(dock, DockSpaceNode);
             ImGui.Internal.DockBuilderSetNodeSize(dock, size);
-            ImGui.Internal.DockBuilderSplitNode(dock, ImGuiDir.Right, 0.2f, out var right, out var middle);
-            ImGui.Internal.DockBuilderSplitNode(right, ImGuiDir.Up, 0.45f, out var outliner, out var inspector);
-            ImGui.Internal.DockBuilderSplitNode(middle, ImGuiDir.Down, 0.25f, out var bottom, out _);
-            ImGui.Internal.DockBuilderDockWindow(OutlinerWindow, outliner);
-            ImGui.Internal.DockBuilderDockWindow(InspectorWindow, inspector);
+            // (The right column the whole height; the bottom under the left column and the viewport; then the left column.)
+            var rightShare = Math.Clamp(S(400f) / size.X, 0.15f, 0.4f);
+            var bottomShare = Math.Clamp(S(280f) / size.Y, 0.15f, 0.45f);
+            var leftShare = Math.Clamp(S(300f) / (size.X * (1f - rightShare)), 0.1f, 0.4f);
+            ImGui.Internal.DockBuilderSplitNode(dock, ImGuiDir.Right, rightShare, out var right, out var rest);
+            ImGui.Internal.DockBuilderSplitNode(rest, ImGuiDir.Down, bottomShare, out var bottom, out var upper);
+            ImGui.Internal.DockBuilderSplitNode(upper, ImGuiDir.Left, leftShare, out var left, out _);
+            ImGui.Internal.DockBuilderDockWindow(LayersWindow, left);
+            ImGui.Internal.DockBuilderDockWindow(OutlinerWindow, left);
+            ImGui.Internal.DockBuilderDockWindow(OperationsWindow, right);
+            ImGui.Internal.DockBuilderDockWindow(ObjectWindow, right);
+            ImGui.Internal.DockBuilderDockWindow(InspectorWindow, right);
+            ImGui.Internal.DockBuilderDockWindow(ProblemsWindow, bottom);
+            ImGui.Internal.DockBuilderDockWindow(LinesWindow, bottom);
+            ImGui.Internal.DockBuilderDockWindow(StatsWindow, bottom);
+            ImGui.Internal.DockBuilderDockWindow(ConsoleWindow, bottom);
             ImGui.Internal.DockBuilderDockWindow(ContentWindow, bottom);
             ImGui.Internal.DockBuilderFinish(dock);
             _resetLayout = false;
@@ -1192,6 +1028,16 @@ public sealed partial class EditorScreen : Screen
             x -= gap;
             Divider(x);
             x -= gap;
+        }
+
+        // (The editor's latest message, between the two, cut to the room there is.)
+        if (StatusMessage is { } message && x - left > S(40f))
+        {
+            var color = message.Level switch { RailWerkz.Core.Logging.Log.Level.Warn => Rgba.Hex(0xE8B04A), RailWerkz.Core.Logging.Log.Level.Error => Stop, _ => Text };
+            var text = message.Count > 1 ? string.Create(c, $"{message.Text}  (x{message.Count})") : message.Text;
+            list.PushClipRect(new float2(left, top), new float2(x, top + StatusHeight), true);
+            Canvas.Text(list, Mono, fontSize, new float2(left, textY), color, text);
+            list.PopClipRect();
         }
 
         ImGui.End();

@@ -287,6 +287,9 @@ public sealed class Settings
     /// unbound. A bind not here has its own defaults.
     public Dictionary<string, string[]> Keybinds { get; set; } = [];
 
+    /// The route editor's tool options as last left (name to value: EditorScreen.ToolOptions), read back when it opens.
+    public Dictionary<string, string> EditorTools { get; set; } = [];
+
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 
     private static string FilePath => Path.Combine(ContentPath.UserData, "Settings.json");

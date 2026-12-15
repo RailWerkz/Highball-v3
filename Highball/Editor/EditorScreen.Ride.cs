@@ -9,8 +9,8 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The Inspector's rows for how a run of track's built: its cant (typed in inches, blank for automatic: worked out from its speed,
-/// TrackCant), the speed its curve balances at, its rail (welded or jointed) and its ties (wood or concrete), each set on all of it as
+/// The Inspector's rows for how a run of track's built: its cant (Auto: worked out from its speed, TrackCant; or Set, typed in inches),
+/// the fastest its curve can be run at, its rail (welded or jointed) and its ties (wood or concrete), each set on all of it as
 /// one change; and, on a curve between two straights that has none, Add spirals: the curve laid again with a spiral at each end
 /// (TrackGeometry.WithSpirals), the straights either side cut back to them.
 public sealed partial class EditorScreen
@@ -20,36 +20,47 @@ public sealed partial class EditorScreen
         var c = CultureInfo.InvariantCulture;
         var first = run[0];
         var curve = run.FirstOrDefault(s => s.Part.Curve);
+        // (Auto: worked out from its speed, TrackCant; Set: the inches typed, on all of it.)
         Heading("Cant");
         var cant = first.Cant;
-        var written = run.All(s => s.Cant == cant) && cant is { } set ? set.ToString("0.##", c) : "";
-        if (TextBox($"cant{first.Id}", written, width - S(40f), 8) is { } typed)
+        var set = run.Any(s => s.Cant is not null);
+        var half = new float2((width - S(8f)) * 0.5f, 0f);
+        if (Segment("Auto##cantmode", !set, half, Accent) && set)
+            SetRide(run, s => new SegmentRide(null, s.Rail, s.Ties, s.Look));
+        ImGui.SameLine();
+        if (Segment("Set##cantmode", set, half, Accent) && !set)
         {
-            double? wanted = typed.Length == 0 ? null
-                : double.TryParse(typed, NumberStyles.Float, c, out var v) && v >= 0.0 && v <= TrackCant.MaxCant ? Math.Round(v, 2) : cant;
-            SetRide(run, s => new SegmentRide(wanted, s.Rail, s.Ties));
+            // (Set starts from what it's laid with now.)
+            var now = curve is not null ? Math.Round(TrackCant.Of(curve), 2) : 0.0;
+            SetRide(run, s => new SegmentRide(now, s.Rail, s.Ties, s.Look));
         }
 
-        ImGui.SameLine();
-        ImGui.TextColored(TextDim.Float4, "in"u8);
+        if (set)
+        {
+            var written = run.All(s => s.Cant == cant) && cant is { } typedCant ? typedCant.ToString("0.##", c) : "";
+            if (TextBox($"cant{first.Id}", written, width - S(40f), 8) is { } typed &&
+                double.TryParse(typed, NumberStyles.Float, c, out var v) && v >= 0.0 && v <= TrackCant.MaxCant)
+                SetRide(run, s => new SegmentRide(Math.Round(v, 2), s.Rail, s.Ties, s.Look));
+            ImGui.SameLine();
+            ImGui.TextColored(TextDim.Float4, "in"u8);
+        }
+
+        // (What it's laid with, and the fastest its curve can be run at with it (its cant and the unbalance allowed): in the Problems'
+        // warning colour where its speed limit's above that.)
         if (curve is not null)
         {
             var now = TrackCant.Of(curve);
-            var speed = TrackCant.DesignSpeed(curve.TrackType, curve.Part.Radius, curve.SpeedLimit);
-            Rows("##cant",
-            [
-                ("Laid", string.Create(c, $"{now:0.##} in{(curve.Cant is null ? " (auto)" : "")}")),
-                ("Balances at", Units.Speed(TrackCant.BalanceSpeed(curve.Part.Radius, now) / Units.MphPerMetrePerSecond)),
-                ("Unbalance", string.Create(c, $"{TrackCant.Equilibrium(curve.Part.Radius, speed) - now:0.#} in at {speed:0} mph")),
-            ], width);
+            var most = TrackCant.BalanceSpeed(curve.Part.Radius, now + TrackCant.Unbalance);
+            var tooFast = curve.SpeedLimit is { } limit && limit > most + 0.5;
+            var line = string.Create(c, $"Laid {now:0.#} in · good for ") + Units.Speed(Math.Floor(most) / Units.MphPerMetrePerSecond);
+            ImGui.TextColored((tooFast ? ProblemColor(Severity.Warning) : TextDim).Float4, line);
         }
 
         Heading("Rail");
-        var half = new float2((width - S(8f)) * 0.5f, 0f);
         foreach (var (kind, name) in (ReadOnlySpan<(RailKind, string)>)[(RailKind.Welded, "Welded"), (RailKind.Jointed, "Jointed")])
         {
             if (Segment($"{name}##rail", run.All(s => s.RailIs == kind), half, Accent) && run.Any(s => s.RailIs != kind))
-                SetRide(run, s => new SegmentRide(s.Cant, kind, s.Ties));
+                SetRide(run, s => new SegmentRide(s.Cant, kind, s.Ties, s.Look));
             if (kind == RailKind.Welded)
                 ImGui.SameLine();
         }
@@ -58,7 +69,7 @@ public sealed partial class EditorScreen
         foreach (var (kind, name) in (ReadOnlySpan<(TieKind, string)>)[(TieKind.Wood, "Wood"), (TieKind.Concrete, "Concrete")])
         {
             if (Segment($"{name}##ties", run.All(s => s.TiesAre == kind), half, Accent) && run.Any(s => s.TiesAre != kind))
-                SetRide(run, s => new SegmentRide(s.Cant, s.Rail, kind));
+                SetRide(run, s => new SegmentRide(s.Cant, s.Rail, kind, s.Look));
             if (kind == TieKind.Wood)
                 ImGui.SameLine();
         }
@@ -95,12 +106,27 @@ public sealed partial class EditorScreen
 
     /// A curve run with spirals put in at both ends: the straight runs either side, its far ends, and the parts laid between them;
     /// null where the run isn't a curve between two straights with no spirals yet, where a junction's on any of them, or where no spiral
-    /// fits (too slow, or too short a straight either side).
+    /// fits (too slow, or too short a straight either side). Two curves turning the same way (as a join lays them) are made one first
+    /// (TrackGeometry.OneCurve), round the same point their straights meet at.
     private (List<TrackSegment> Taken, TrackNode From, TrackNode To, TrackNode[] Ends, List<Part> Parts, bool[] Inner)? SpiralsFor(List<TrackSegment> run)
+    {
+        // (Worked out once for the run as the track is, not every frame it's shown.)
+        var key = (run[0].Id, _world.Track.Version, run[0].TrackType, run[0].SpeedLimit);
+        if (_spiralsFor is { } known && known.Key == key)
+            return known.Spirals;
+        var spirals = SpiralsWorkedOut(run);
+        _spiralsFor = (key, spirals);
+        return spirals;
+    }
+
+    /// The spirals a run could have put in, and the run they were worked out for, as the track was then.
+    private ((int Id, int Version, string Type, double? Speed) Key, (List<TrackSegment> Taken, TrackNode From, TrackNode To, TrackNode[] Ends, List<Part> Parts, bool[] Inner)? Spirals)? _spiralsFor;
+
+    private (List<TrackSegment> Taken, TrackNode From, TrackNode To, TrackNode[] Ends, List<Part> Parts, bool[] Inner)? SpiralsWorkedOut(List<TrackSegment> run)
     {
         var (ordered, a, b) = RunOf(run[0]);
         var merged = TrackGeometry.Merged(Walked(ordered, a));
-        if (merged is not [{ Curve: true } curve] || a.Segments.Count != 2 || b.Segments.Count != 2 || _world.Track.JunctionAt(a) is not null ||
+        if (merged is not ([{ Curve: true }] or [{ Curve: true }, { Curve: true }]) || a.Segments.Count != 2 || b.Segments.Count != 2 || _world.Track.JunctionAt(a) is not null ||
             _world.Track.JunctionAt(b) is not null)
             return null;
         // (Each straight's far end: the end not at the curve.)
@@ -116,6 +142,15 @@ public sealed partial class EditorScreen
         var taken = beforeRun.Concat(ordered).Concat(afterRun).ToList();
         if (taken.Any(s => _world.Track.IsLeg(s)))
             return null;
+        var curve = merged[0];
+        if (merged is [var first, var last])
+        {
+            if (TrackGeometry.OneCurve(straightIn, first, last, straightOut, c => TrackCant.SpiralLength(run[0].TrackType, c.Radius, run[0].SpeedLimit))
+                is not [var shortIn, var one, var shortOut])
+                return null;
+            (straightIn, curve, straightOut) = (shortIn, one, shortOut);
+        }
+
         var (parts, inner) = TrackGeometry.WithSpirals([straightIn, curve, straightOut],
             c => TrackCant.SpiralLength(run[0].TrackType, c.Radius, run[0].SpeedLimit));
         return parts.Count == 3 ? null : (taken, farA, farB, [a, b], parts, inner);
@@ -150,11 +185,19 @@ public sealed partial class EditorScreen
     {
         if (_world.Terrain is not { } terrain)
             return;
-        var curve = run[0];
-        var (straightIn, straightOut) = (spirals.Taken[0], spirals.Taken[^1]);
         BeginChange();
+        LaySpirals(run[0], spirals, terrain.Source);
+        EndChange();
+        _selectedRun = null;
+    }
+
+    /// AddSpirals' laying, inside a change already begun: the segments laid.
+    private List<TrackSegment> LaySpirals(TrackSegment curve, (List<TrackSegment> Taken, TrackNode From, TrackNode To, TrackNode[] Ends, List<Part> Parts, bool[] Inner) spirals,
+        TerrainSource source)
+    {
+        var (straightIn, straightOut) = (spirals.Taken[0], spirals.Taken[^1]);
         _world.Track.TakeUp(spirals.Taken, spirals.Ends);
-        var laid = _world.Track.LayChain(HeightAt(terrain.Source), spirals.Parts, spirals.From, spirals.To, curve.TrackType, spirals.Inner, curve.SpeedLimit,
+        var laid = _world.Track.LayChain(HeightAt(source), spirals.Parts, spirals.From, spirals.To, curve.TrackType, spirals.Inner, curve.SpeedLimit,
             curve.Name, curve.RuleSet);
         // (The straights are the first and last parts laid: their pieces up to the first spiral, and from the last.)
         var firstSpiral = laid.FindIndex(s => s.Part.Spiral);
@@ -170,10 +213,9 @@ public sealed partial class EditorScreen
                 _world.Track.SetRuleSet(segment, like.RuleSet);
             }
 
-            _world.Track.SetRide(segment, new SegmentRide(like.Cant, like.Rail, like.Ties));
+            _world.Track.SetRide(segment, new SegmentRide(like.Cant, like.Rail, like.Ties, like.Look));
         }
 
-        EndChange();
-        _selectedRun = null;
+        return laid;
     }
 }

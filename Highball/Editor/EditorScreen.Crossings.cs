@@ -103,63 +103,52 @@ public sealed partial class EditorScreen
 
     // --- The window. ---
 
+    /// Turns the Roads tool to a page (from its buttons or the Roads menu), letting go of a road or a surface half made.
+    private void SetRoadsPage(RoadsPage page)
+    {
+        if (_roadsPage == page)
+            return;
+        _roadsPage = page;
+        ClearRoad();
+        _surfaceCorners.Clear();
+    }
+
     /// The Roads window: Crossings, Place or Edit; placing, a new crossing's parts (CrossingParts) and its road's approach; editing,
     /// the selected one's parts, its picked mast's or cantilever's position, its road's width, approach and the way it runs.
     private void DrawRoadsWindow()
     {
-        var width = S(340f);
-        if (!BeginToolWindow("Roads", width))
+        // (Editing's done on what's selected, in the Inspector: a band only to lay or place. Road, Surface and Crossing are the toolbar's
+        // and the menu's.)
+        var placing = _roadsPage switch { RoadsPage.Roads => _roadLay, RoadsPage.Surfaces => _surfaceLay, _ => _roadsPlace };
+        if (!placing)
             return;
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
-        // (Its pages across the top, then each page's Lay or Place, or Edit; what's being laid or what's selected under them.)
-        var third = new float2((width - S(16f)) / 3f, 0f);
-        foreach (var (page, name) in (ReadOnlySpan<(RoadsPage, string)>)[(RoadsPage.Roads, "Roads"), (RoadsPage.Surfaces, "Surfaces"), (RoadsPage.Crossings, "Crossings")])
-        {
-            if (page != RoadsPage.Roads)
-                ImGui.SameLine();
-            if (Segment($"{name}##roadspage", _roadsPage == page, third, Accent) && _roadsPage != page)
-            {
-                _roadsPage = page;
-                ClearRoad();
-                _surfaceCorners.Clear();
-            }
-        }
-
-        ImGui.Dummy(new float2(0f, S(2f)));
+        var width = S(340f);
+        if (!BeginToolWindow("Roads", ref width))
+            return;
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
         switch (_roadsPage)
         {
             case RoadsPage.Roads:
-                if (PlaceEditRow("roadlay", _roadLay, width, "Lay") is var lay && lay != _roadLay)
-                {
-                    _roadLay = lay;
-                    ClearRoad();
-                }
                 DrawRoadsPage(width);
                 break;
             case RoadsPage.Surfaces:
-                _surfaceLay = PlaceEditRow("surfacelay", _surfaceLay, width, "Lay");
                 DrawSurfacesPage(width);
                 break;
             default:
-                _roadsPlace = PlaceEditRow("roads", _roadsPlace, width);
-                if (_roadsPlace)
+                CrossingParts(_crossingKind, width, "place", changed => _crossingKind = changed);
+                if (!_crossingKind.Island)
                 {
-                    CrossingParts(_crossingKind, width, "place", changed => _crossingKind = changed);
-                    if (!_crossingKind.Island)
-                    {
-                        Section("Placement");
-                        Slider("##crossingapproach", "Past the tracks", ref _crossingApproach, (float)Crossings.MinApproach, (float)Crossings.MaxApproach, width, "",
-                            true, v => Units.Length(v));
-                    }
+                    Section("Placement");
+                    Slider("##crossingapproach", "Past the tracks", ref _crossingApproach, (float)Crossings.MinApproach, (float)Crossings.MaxApproach, width, "",
+                        true, v => Units.Length(v));
                 }
-                else if (CrossingKept() && _selectedObject is { } crossing)
-                    CrossingSettings(crossing, width);
+
                 break;
         }
 
         ImGui.PopStyleVar(2);
-        ImGui.End();
+        EndToolWindow();
     }
 
     /// A choice of a few, a row of buttons under a heading; whether it changed.
@@ -836,18 +825,5 @@ public sealed partial class EditorScreen
             _deviceHandle == DeviceHandle.Along || idle && DistanceToLine(mouse, g.Middle, g.Along) <= S(GizmoPickPixels));
         Arrow(draw, g.Middle, g.Across, AcrossColor,
             _deviceHandle == DeviceHandle.Across || idle && DistanceToLine(mouse, g.Middle, g.Across) <= S(GizmoPickPixels));
-    }
-
-    /// Roads: a road running away into the distance, its edges closing in, its middle dashed.
-    private static void RoadsIcon(ImDrawListPtr list, float2 min, float2 max, Rgba color)
-    {
-        var (w, h) = (max.X - min.X, max.Y - min.Y);
-        var line = S(1.5f);
-        list.AddLine(new float2(min.X + w * 0.38f, min.Y), new float2(min.X, max.Y), color, line);
-        list.AddLine(new float2(max.X - w * 0.38f, min.Y), new float2(max.X, max.Y), color, line);
-        var cx = min.X + w * 0.5f;
-        list.AddLine(new float2(cx, min.Y + h * 0.04f), new float2(cx, min.Y + h * 0.22f), color, line);
-        list.AddLine(new float2(cx, min.Y + h * 0.4f), new float2(cx, min.Y + h * 0.62f), color, line);
-        list.AddLine(new float2(cx, min.Y + h * 0.8f), new float2(cx, max.Y), color, line);
     }
 }

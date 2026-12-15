@@ -33,6 +33,14 @@ public sealed partial class BridgeMeshes
         DeckPlate = 0.2, FloorBeam = 0.6, FloorFlange = 0.3, FloorStep = 0.55, Stool = 1.2, StoolAlong = 0.6, StoolAcross = 0.5,
         PierThick = 1.5, PierPast = 1.0, KneeUp = 1.5, KneeAcross = 1.0;
 
+    /// Its joints (metres): each a gusset plate on both faces of the side, 5/8 in. thick, reaching so far either side of the panel point
+    /// and so far past the chord, its corners cut back; riveted, 7/8 in. rivets (their button heads 1 3/8 in. across, drawn as low points) in blocks
+    /// of rows along each member where it meets the plate, so far apart (the AREA's 3 in. pitch, and a little), so far in from the plate's
+    /// edge, from so far out from the joint's middle (where the members cross);
+    /// how far the top chord runs on past the hip over the end post, and the bottom chord past the end post's foot.
+    private const double Gusset = 0.016, GussetHalf = 1.0, GussetPast = 0.9, GussetCut = 0.35, RivetRadius = 0.0175, RivetHigh = 0.012,
+        RivetPitch = 0.12, RivetEdge = 0.06, RivetFrom = 0.45, HipOver = 0.45, ShoePast = 0.8;
+
     /// How far ends are skewed at most (the tangent of the angle: 45 degrees).
     private const double SkewMost = 1.0;
 
@@ -99,17 +107,161 @@ public sealed partial class BridgeMeshes
         var panel = (to - from) / n;
         double S(int k) => from + panel * k;
 
+        // (Whether the diagonal across panel k (1 to n - 2) runs down from the top at its start, as the sides are built.)
+        bool Down(int k) => (k - 1) % 2 == 0;
+        var kk = (head - foot) / panel;
+        var unit = Math.Sqrt(1.0 + kk * kk);
+        (double S, double Y) Diagonal(int way, bool fromTop) => (way / unit, (fromTop ? -kk : kk) / unit);
+
+        // A side's joints: at each a gusset plate on both its faces, riveted along each member meeting it. Each plate's outline in (u, y):
+        // u along the run from the panel point, toward the bridge's nearer end at an end (e: the way that is), and its members' ways.
+        void Joints(double l)
+        {
+            var hv = PostDepth * 0.5 * unit;
+            var top = chordTop - 0.03;
+            var below = chordUnder - GussetPast;
+            // (Members' ways in (s, y): u's the way e, so turned by it.)
+            static List<((double S, double Y) Way, double Depth)> Turned(List<((double S, double Y) Way, double Depth)> members, double e) =>
+                [.. members.Select(m => ((m.Way.S * e, m.Way.Y), m.Depth))];
+            for (var k = 0; k <= n; k++)
+            {
+                var e = k < n * 0.5 ? -1.0 : 1.0;
+                if (k == 0 || k == n)
+                {
+                    // (A shoe: the end post's foot on the bottom chord.)
+                    double ShoePost(double u) => foot - kk * u;
+                    Plate(l, k, e, [(0.9, girderBottom + 0.15), (0.9, girderTop + 0.05), (-1.1, ShoePost(-1.1) + hv + 0.08), (-1.7, ShoePost(-1.7) - hv - 0.08), (-1.7, girderBottom + 0.15)],
+                        (-0.4, girderTop + 0.2), foot, Turned([((-e, 0.0), Girder), ((-e / unit, kk / unit), PostDepth)], e));
+                    continue;
+                }
+
+                // (Top: the chord, the vertical, the diagonals from it, and at a hip the end post (the chord only inward of it).)
+                var hip = k == 1 || k == n - 1;
+                var members = new List<((double S, double Y) Way, double Depth)> { ((0.0, -1.0), VerticalDepth) };
+                if (k <= n - 2 && Down(k))
+                    members.Add((Diagonal(1, true), DiagonalDepth));
+                if (k >= 2 && Down(k - 1) == false)
+                    members.Add((Diagonal(-1, true), DiagonalDepth));
+                if (hip)
+                {
+                    double HipPost(double u) => head - kk * u;
+                    var u2 = Math.Max(0.0, (head + hv + 0.08 - top) / kk);
+                    var u5 = Math.Clamp((head - hv - 0.08 - below) / kk, -GussetHalf + GussetCut + 0.05, 1.5);
+                    members.Add(((-e, 0.0), TopChord));
+                    members.Add(((e / unit, -kk / unit), PostDepth));
+                    Plate(l, k, e, [(-GussetHalf, top), (u2, top), (1.6, HipPost(1.6) + hv + 0.08), (1.6, HipPost(1.6) - hv - 0.08), (u5, below),
+                        (-GussetHalf + GussetCut, below), (-GussetHalf, below + GussetCut)], (0.2, chordMiddle - 0.4), head, Turned(members, e));
+                }
+                else
+                {
+                    members.Add(((1.0, 0.0), TopChord));
+                    members.Add(((-1.0, 0.0), TopChord));
+                    Plate(l, k, 1.0, [(-GussetHalf, top), (GussetHalf, top), (GussetHalf, below + GussetCut), (GussetHalf - GussetCut, below),
+                        (-GussetHalf + GussetCut, below), (-GussetHalf, below + GussetCut)], (0.0, chordMiddle - 0.4), head, members);
+                }
+
+                // (Bottom: on the girder, the vertical's foot and the diagonals up from it.)
+                var low = new List<((double S, double Y) Way, double Depth)> { ((1.0, 0.0), Girder), ((-1.0, 0.0), Girder), ((0.0, 1.0), VerticalDepth) };
+                if (k <= n - 2 && !Down(k))
+                    low.Add(((1.0 / unit, kk / unit), DiagonalDepth));
+                if (k >= 2 && Down(k - 1))
+                    low.Add(((-1.0 / unit, kk / unit), DiagonalDepth));
+                Plate(l, k, 1.0, [(-GussetHalf, girderMiddle), (GussetHalf, girderMiddle), (GussetHalf, girderTop + GussetPast - GussetCut),
+                    (GussetHalf - GussetCut, girderTop + GussetPast), (-GussetHalf + GussetCut, girderTop + GussetPast), (-GussetHalf, girderTop + GussetPast - GussetCut)],
+                    (0.0, girderTop + 0.1), foot, low);
+            }
+        }
+
+        // A gusset plate over a joint on both faces of a side (l), its outline and members in (u, y) about panel point k (u along the run
+        // the way e from it), its rivets in rows along each member: two rows, three on a deep one, from clear of the joint to the plate's
+        // edge.
+        void Plate(double l, int k, double e, (double U, double Y)[] outline, (double U, double Y) centre, double jointY,
+            List<((double S, double Y) Way, double Depth)> members)
+        {
+            double Su(double u) => S(k) + e * u;
+            var rivets = new List<(double U, double Y)>();
+            foreach (var ((wu, wy), depth) in members)
+            {
+                // (A block of rows across the member, a pitch apart, filling most of its depth; each row on from clear of the joint's
+                // middle to the plate's edge.)
+                var rows = Math.Max(2, (int)Math.Floor(depth * 0.6 / RivetPitch) + 1);
+                for (var row = 0; row < rows; row++)
+                {
+                    var across = (row - (rows - 1) * 0.5) * RivetPitch;
+                    for (var r = RivetFrom; r < 3.0; r += RivetPitch)
+                    {
+                        var p = (U: wu * r - wy * across, Y: jointY + wy * r + wu * across);
+                        if (!Inside(outline, p, RivetEdge))
+                        {
+                            if (r > 1.0)
+                                break;
+                            continue;
+                        }
+
+                        if (!rivets.Exists(q => Math.Abs(q.U - p.U) < RivetPitch * 0.7 && Math.Abs(q.Y - p.Y) < RivetPitch * 0.7))
+                            rivets.Add(p);
+                    }
+                }
+            }
+
+            foreach (var face in (ReadOnlySpan<double>)[-1.0, 1.0])
+            {
+                var (inner, outer) = (l + face * Member * 0.5, l + face * (Member * 0.5 + Gusset));
+                var left = JunctionGeometry.LeftOf(bridge.Point(network, Su(centre.U)).Way);
+                var side = new double3(left.X * face, 0.0, left.Z * face);
+                var (fc, bc) = (At(Su(centre.U), outer, centre.Y), At(Su(centre.U), inner, centre.Y));
+                for (var i = 0; i < outline.Length; i++)
+                {
+                    var (a, c) = (outline[i], outline[(i + 1) % outline.Length]);
+                    var (fa, fb) = (At(Su(a.U), outer, a.Y), At(Su(c.U), outer, c.Y));
+                    var (ba, bb) = (At(Su(a.U), inner, a.Y), At(Su(c.U), inner, c.Y));
+                    var (ta, tb, tc) = (new float2((float)Su(a.U), (float)a.Y), new float2((float)Su(c.U), (float)c.Y), new float2((float)Su(centre.U), (float)centre.Y));
+                    b.Triangle(fc, fa, fb, side, tc, ta, tb, steel);
+                    b.Triangle(bc, ba, bb, side * -1.0, tc, ta, tb, steel);
+                    b.Quad(ba, bb, fb, fa, (fa + fb) * 0.5 - fc, new float2(0f, 0f), new float2(1f, 0f), new float2(1f, (float)Gusset), new float2(0f, (float)Gusset), steel);
+                }
+
+                foreach (var (u, y) in rivets)
+                    b.Stud(At(Su(u), outer, y), side, RivetRadius, RivetHigh, 4, 0.0, steel);
+            }
+        }
+
+        // (Whether a place is inside an outline, at least so far in from its edges.)
+        static bool Inside((double U, double Y)[] outline, (double U, double Y) p, double margin)
+        {
+            var inside = false;
+            for (int i = 0, j = outline.Length - 1; i < outline.Length; j = i++)
+            {
+                var (a, c) = (outline[i], outline[j]);
+                if ((a.Y > p.Y) != (c.Y > p.Y) && p.U < (c.U - a.U) * (p.Y - a.Y) / (c.Y - a.Y) + a.U)
+                    inside = !inside;
+                var (du, dy) = (c.U - a.U, c.Y - a.Y);
+                var t = Math.Clamp(((p.U - a.U) * du + (p.Y - a.Y) * dy) / Math.Max(du * du + dy * dy, 1e-12), 0.0, 1.0);
+                var (qu, qy) = (a.U + du * t - p.U, a.Y + dy * t - p.Y);
+                if (qu * qu + qy * qy < margin * margin)
+                    return false;
+            }
+
+            return inside;
+        }
+
         foreach (var (right, left) in trusses)
         {
             // Each side: its bottom chord (the girder), end posts, top chord, verticals and diagonals.
             foreach (var l in (ReadOnlySpan<double>)[right, left])
             {
+                // (The bottom chord run on past each end post's foot, the end posts' feet sunk into it so their square ends are inside it,
+                // and the top chord run on over the hips, so neither end of an end post stands out of what it meets.)
                 for (var k = 0; k < n; k++)
-                    b.Beam(At(S(k), l, girderMiddle), At(S(k + 1), l, girderMiddle), up, Member * 0.5, Girder * 0.5, steel);
-                b.Beam(At(S(0), l, foot), At(S(1), l, head), up, Member * 0.5, PostDepth * 0.5, steel);
-                b.Beam(At(S(n), l, foot), At(S(n - 1), l, head), up, Member * 0.5, PostDepth * 0.5, steel);
+                    b.Beam(At(S(k) - (k == 0 ? ShoePast : 0.0), l, girderMiddle), At(S(k + 1) + (k == n - 1 ? ShoePast : 0.0), l, girderMiddle), up, Member * 0.5, Girder * 0.5, steel);
+                var slope = Math.Sqrt(panel * panel + (head - foot) * (head - foot));
+                var (postAlong, postUp) = (panel / slope, (head - foot) / slope);
+                var sunk = (PostDepth * 0.5 * postAlong + 0.02) / postUp;
+                b.Beam(At(S(0) - postAlong * sunk, l, foot - postUp * sunk), At(S(1), l, head), up, Member * 0.5, PostDepth * 0.5, steel);
+                b.Beam(At(S(n) + postAlong * sunk, l, foot - postUp * sunk), At(S(n - 1), l, head), up, Member * 0.5, PostDepth * 0.5, steel);
                 for (var k = 1; k < n - 1; k++)
-                    b.Beam(At(S(k), l, chordMiddle), At(S(k + 1), l, chordMiddle), up, Member * 0.5, TopChord * 0.5, steel);
+                    b.Beam(At(S(k) - (k == 1 ? HipOver : 0.0), l, chordMiddle), At(S(k + 1) + (k == n - 2 ? HipOver : 0.0), l, chordMiddle), up, Member * 0.5, TopChord * 0.5, steel);
+                Joints(l);
                 for (var k = 1; k < n; k++)
                     b.Beam(At(S(k), l, foot), At(S(k), l, chordUnder), Along(S(k)), Member * 0.5, VerticalDepth * 0.5, steel);
                 for (var k = 1; k < n - 1; k++)

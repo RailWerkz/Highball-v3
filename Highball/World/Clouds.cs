@@ -21,8 +21,6 @@ public sealed record CloudShape(float Base, float Top, float Coverage, float Den
     public float Sharpness { get; init; } = 0.35f;
     /// How much skylight reaches it: low for a thick layer with more cloud above.
     public float Ambient { get; init; } = 0.8f;
-    /// How much broad patches of cloud and clear sky show over the single clouds, 0 to 1.
-    public float Banks { get; init; } = 0.3f;
     /// How far the top leans over the bottom, in metres.
     public float Shear { get; init; } = 300f;
     /// Where a cloud's top falls away, as parts of the layer's height: at the edge of a cloud, and how much higher in its middle.
@@ -35,42 +33,62 @@ public sealed record CloudShape(float Base, float Top, float Coverage, float Den
     /// How far a place's base can rise above the layer's bottom and its top fall below the layer's top, as parts of the layer's height.
     public float BaseWobble { get; init; } = 0.1f;
     public float TopWobble { get; init; } = 0.3f;
+    /// How much the weather map's kind of cloud sets each place's top (0: only the top wobble does): flat where it's low, heaped, and
+    /// reaching the layer's top where it's towering.
+    public float Variety { get; init; }
+    /// Where the lowest tops are, the flat clouds', as a part of the layer's height (with Variety).
+    public float LowTop { get; init; } = 1f;
+    /// How much where clouds are comes from the weather map's broad regions rather than its single clouds, 0 to 1: for storms tens of
+    /// kilometres across.
+    public float Broad { get; init; }
+    /// How far broad noise pushes where clouds are about, as a part of the shape's tile, and how slowly that push changes with height
+    /// (1 as fast as across; less, and a tall cloud leans smoothly rather than folding over itself).
+    public float Push { get; init; } = 0.5f;
+    public float PushRise { get; init; } = 1f;
+    /// How far in from a cloud's edge its top keeps rising, as Ramp is (0: as far as Ramp): large makes towers that narrow to a dome
+    /// rather than straight-sided columns.
+    public float Dome { get; init; }
+    /// How far broad 3D noise moves a cloud's edge in and out, 0 to 1: turrets up a tower's sides, where without it the edge runs
+    /// straight up.
+    public float Bulge { get; init; }
     /// How far the top spreads into an anvil, 0 to 1.
     public float Anvil { get; init; }
 
-    public static readonly CloudShape Cumulus = new(1100f, 3000f, 0.42f, 0.025f, 9000f, 9000f, 3000f, 700f)
+    public static readonly CloudShape Cumulus = new(1100f, 4500f, 0.42f, 0.025f, 9000f, 9000f, 3000f, 700f)
     {
-        Cells = 0.25f, Ramp = 0.3f, Banks = 0.4f, Ambient = 0.85f, Shear = 250f, TopStart = 0.04f, TopReach = 0.55f, BottomFade = 0.04f, BaseWobble = 0.06f, TopWobble = 0.25f,
+        Cells = 0.25f, Ramp = 0.3f, Ambient = 0.85f, Shear = 250f, TopStart = 0.04f, TopReach = 0.55f, BottomFade = 0.03f, BaseWobble = 0.03f, TopWobble = 0.25f,
+        Variety = 0.85f, LowTop = 0.3f,
     };
 
-    public static readonly CloudShape Cumulonimbus = new(900f, 11000f, 0.28f, 0.02f, 60000f, 60000f, 8000f, 1800f)
+    public static readonly CloudShape Cumulonimbus = new(900f, 11000f, 0.28f, 0.03f, 60000f, 60000f, 4000f, 900f)
     {
-        Cells = 0.1f, Ramp = 0.45f, Banks = 0.2f, Ambient = 0.55f, Shear = 1200f, TopStart = 0.15f, TopReach = 0.85f, BottomFade = 0.015f, Anvil = 1f, BaseWobble = 0.02f, TopWobble = 0.15f,
+        Cells = 0.1f, Ramp = 0.2f, Dome = 0.55f, Bulge = 0.35f, Push = 0.3f, PushRise = 0.6f, Ambient = 0.55f, Shear = 1200f, TopStart = 0.15f, TopReach = 0.85f, BottomFade = 0.015f, Anvil = 1f, BaseWobble = 0.02f, TopWobble = 0.15f,
+        Variety = 0.6f, LowTop = 0.45f, Broad = 0.85f,
     };
 
     public static readonly CloudShape Stratocumulus = new(650f, 1700f, 0.75f, 0.02f, 4000f, 6000f, 1600f, 500f)
     {
-        Cells = 0.75f, Ramp = 0.25f, Banks = 0.25f, Ambient = 0.6f, Shear = 100f, TopStart = 0.45f, TopReach = 0.5f, BottomFade = 0.1f, BaseWobble = 0.15f, TopWobble = 0.35f,
+        Cells = 0.75f, Ramp = 0.25f, Ambient = 0.6f, Shear = 100f, TopStart = 0.45f, TopReach = 0.5f, BottomFade = 0.1f, BaseWobble = 0.15f, TopWobble = 0.35f,
     };
 
     public static readonly CloudShape Stratus = new(200f, 850f, 1.15f, 0.006f, 12000f, 12000f, 6000f, 1500f)
     {
-        SunGain = 0.3f, Ramp = 0.5f, Banks = 0.2f, Ambient = 0.5f, Erosion = 0.5f, Sharpness = 0.15f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.25f, BaseWobble = 0.3f, TopWobble = 0.4f,
+        SunGain = 0.3f, Ramp = 0.5f, Ambient = 0.5f, Erosion = 0.5f, Sharpness = 0.15f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.25f, BaseWobble = 0.3f, TopWobble = 0.4f,
     };
 
     public static readonly CloudShape Nimbostratus = new(500f, 4300f, 1.2f, 0.012f, 20000f, 20000f, 5000f, 1200f)
     {
-        SunGain = 0.5f, Ramp = 0.5f, Banks = 0.25f, Ambient = 0.42f, Erosion = 0.6f, Sharpness = 0.2f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.12f, BaseWobble = 0.2f, TopWobble = 0.45f,
+        SunGain = 0.5f, Ramp = 0.5f, Ambient = 0.42f, Erosion = 0.6f, Sharpness = 0.2f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.12f, BaseWobble = 0.2f, TopWobble = 0.45f,
     };
 
     public static readonly CloudShape Altostratus = new(2900f, 4600f, 1.2f, 0.0016f, 21000f, 21000f, 8000f, 1800f)
     {
-        SunGain = 0.35f, Ramp = 0.5f, Banks = 0.3f, Ambient = 0.6f, Erosion = 0.4f, Sharpness = 0.1f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.2f, BaseWobble = 0.25f, TopWobble = 0.4f,
+        SunGain = 0.35f, Ramp = 0.5f, Ambient = 0.6f, Erosion = 0.4f, Sharpness = 0.1f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.2f, BaseWobble = 0.25f, TopWobble = 0.4f,
     };
 
-    public static readonly CloudShape Altocumulus = new(3400f, 4000f, 0.62f, 0.012f, 2400f, 3600f, 1000f, 300f)
+    public static readonly CloudShape Altocumulus = new(4900f, 5500f, 0.62f, 0.012f, 2400f, 3600f, 1000f, 300f)
     {
-        Cells = 0.85f, Ramp = 0.2f, Banks = 0.45f, Ambient = 0.85f, Shear = 60f, TopStart = 0.3f, TopReach = 0.6f, BottomFade = 0.12f, BaseWobble = 0.2f, TopWobble = 0.35f,
+        Cells = 0.85f, Ramp = 0.2f, Ambient = 0.85f, Shear = 60f, TopStart = 0.3f, TopReach = 0.6f, BottomFade = 0.12f, BaseWobble = 0.2f, TopWobble = 0.35f,
     };
 }
 
@@ -92,13 +110,13 @@ public sealed record CloudPreset(string Id, string Label, CloudShape? Lower = nu
     public float HighOpacity { get; init; } = 0.6f;
     public float Overcast { get; init; }
 
-    /// Ten skies: clear; fair weather (cumulus, cirrus over them); layered (stratocumulus under altostratus); storm (cumulonimbus under
-    /// a cirrostratus veil); and the types alone: cumulus, stratocumulus, altocumulus, nimbostratus (overcast), cumulonimbus (towers to
-    /// 11 km, 36,000 ft) and cirrus.
+    /// Ten skies: clear; fair weather (cumulus of every size, patches of altocumulus, cirrus over them); layered (stratocumulus under
+    /// altostratus); storm (cumulonimbus under a cirrostratus veil); and the types alone: cumulus, stratocumulus, altocumulus,
+    /// nimbostratus (overcast), cumulonimbus (towers to 11 km, 36,000 ft) and cirrus. Where each is, and how big, the weather map says.
     public static readonly CloudPreset[] All =
     [
         new("Clear", "Clear"),
-        new("FairWeather", "Fair weather", CloudShape.Cumulus, High: HighCloud.Cirrus) { HighOpacity = 0.45f },
+        new("FairWeather", "Fair weather", CloudShape.Cumulus, CloudShape.Altocumulus with { Coverage = 0.25f }, HighCloud.Cirrus) { HighOpacity = 0.45f },
         new("Layered", "Layered", CloudShape.Stratocumulus, CloudShape.Altostratus) { Overcast = 0.7f },
         new("Storm", "Storm", CloudShape.Cumulonimbus, High: HighCloud.Cirrostratus) { Overcast = 0.25f, HighOpacity = 0.3f },
         new("Cumulus", "Cumulus", CloudShape.Cumulus),
@@ -137,13 +155,17 @@ public sealed unsafe class Clouds : IDisposable
     private const int NoiseSize = 128, ShadowSide = 256;
     private const float ShadowHalfWidth = 20000f;
 
+    /// The weather map's side (squares) and a square's side (metres, dividing NoisePeriod), and NoisePeriod in squares.
+    private const int WeatherSide = 2048, WeatherPeriod = 18000;
+    private const double WeatherSquare = NoisePeriod / WeatherPeriod;
+
     /// The wind the clouds drift on (metres a second, east; a third as much south).
     private const double Wind = 7.0;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Layer
     {
-        public float4 Heights, Tiles, Profile, Look, Look2, Relief;
+        public float4 Heights, Tiles, Profile, Look, Look2, Relief, Flow;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -152,6 +174,7 @@ public sealed unsafe class Clouds : IDisposable
         public float4x4 PreviousViewProjection;
         public float4 Right, Up, Forward, Sun, SunColor, Zenith, Horizon, Offset, Frame, Ground, Motion, High, Quality, LowSize;
         public Layer Layer0, Layer1;
+        public float4 Weather;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -163,11 +186,18 @@ public sealed unsafe class Clouds : IDisposable
     private const VkShaderStageFlags Stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit;
 
     private readonly VkDescriptorSetLayout _setLayout, _noiseSetLayout, _compositeSetLayout;
-    private readonly VkPipelineLayout _layout, _noiseLayout, _compositeLayout;
-    private readonly VkPipeline _march, _resolve, _shadow;
+    private readonly VkPipelineLayout _layout, _noiseLayout, _compositeLayout, _weatherLayout;
+    private readonly VkPipeline _march, _resolve, _shadow, _weatherFill;
     private readonly VkPipeline _composite;
     private readonly BufferEx _uniforms;
     private readonly StorageImage _noise;
+
+    /// What the sky's doing round the camera (clouds_weather.comp), and the first square it holds (the world's grid of squares, x and
+    /// z), none before it's first made.
+    private readonly StorageImage _weather;
+    private readonly VkDescriptorPool _weatherPool;
+    private readonly VkDescriptorSet _weatherSet;
+    private (long X, long Z)? _weatherAt;
 
     /// The clouds' shadow on the ground (r: how much light gets through), and where it lies: xy its middle relative to the camera, z
     /// one over its width, w 1 (shadows.glsl's clouds).
@@ -189,6 +219,8 @@ public sealed unsafe class Clouds : IDisposable
     private CloudPreset _preset = CloudPreset.All[0];
     private (double X, double Z) _drift, _step;
     private double? _ground;
+    private double _groundTarget;
+    private (double X, double Z)? _groundMeasured;
     private float4x4 _previousViewProjection;
     private (double X, double Y, double Z) _previousCamera;
     private Uniforms _values;
@@ -206,9 +238,9 @@ public sealed unsafe class Clouds : IDisposable
         const VkDescriptorType sampled = VkDescriptorType.CombinedImageSampler, storage = VkDescriptorType.StorageImage;
         const VkShaderStageFlags compute = VkShaderStageFlags.ComputeBit;
 
-        // (0 the uniforms; 1 the noise; 3 the world's depth; 4, 5 what's marched; 6, 7 last frame's settled; 8, 9 this frame's; 10 the
-        // shadow map.)
-        var bindings = stackalloc VkDescriptorSetLayoutBinding[10];
+        // (0 the uniforms; 1 the noise; 2 the weather map; 3 the world's depth; 4, 5 what's marched; 6, 7 last frame's settled; 8, 9
+        // this frame's; 10 the shadow map.)
+        var bindings = stackalloc VkDescriptorSetLayoutBinding[11];
         bindings[0] = Binding(0, VkDescriptorType.UniformBuffer, compute);
         bindings[1] = Binding(1, sampled, compute);
         bindings[2] = Binding(3, sampled, compute);
@@ -219,7 +251,8 @@ public sealed unsafe class Clouds : IDisposable
         bindings[7] = Binding(8, storage, compute);
         bindings[8] = Binding(9, storage, compute);
         bindings[9] = Binding(10, storage, compute);
-        var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 10, Bindings = bindings };
+        bindings[10] = Binding(2, sampled, compute);
+        var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 11, Bindings = bindings };
         _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
 
         var noiseBinding = Binding(0, storage, compute);
@@ -234,6 +267,7 @@ public sealed unsafe class Clouds : IDisposable
 
         _layout = Pipelines.Layout(0, _setLayout);
         _noiseLayout = Pipelines.Layout(0, _noiseSetLayout);
+        _weatherLayout = Pipelines.ComputeLayout(sizeof(float4), _noiseSetLayout);
         _compositeLayout = Pipelines.Layout(Marshal.SizeOf<CompositePush>(), _compositeSetLayout, Sky.SetLayout, SunShadows.SetLayout);
 
         using var march = Shader.Load("clouds_march.comp");
@@ -242,6 +276,8 @@ public sealed unsafe class Clouds : IDisposable
         _march = Pipelines.CreateCompute(march, _layout);
         _resolve = Pipelines.CreateCompute(resolve, _layout);
         _shadow = Pipelines.CreateCompute(shadow, _layout);
+        using var weather = Shader.Load("clouds_weather.comp");
+        _weatherFill = Pipelines.CreateCompute(weather, _weatherLayout);
         using var fullscreen = Shader.Load("fullscreen.vert");
         using var frag = Shader.Load("cloud_composite.frag");
         _composite = Pipelines.Create(new PipelineDesc
@@ -253,7 +289,59 @@ public sealed unsafe class Clouds : IDisposable
         _uniforms = Buffers.Create(sizeof(Uniforms), VkBufferUsageFlags.UniformBufferBit | VkBufferUsageFlags.TransferDstBit, MemoryPreference.PreferGpu, "clouds.uniforms");
         _noise = new StorageImage(NoiseSize, NoiseSize, NoiseSize, VkFormat.R8G8B8A8UNorm, true, true, "clouds.noise");
         ShadowMap = new StorageImage(ShadowSide, ShadowSide, 1, VkFormat.R16SFloat, false, false, "clouds.shadow");
+        _weather = new StorageImage(WeatherSide, WeatherSide, 1, VkFormat.R8G8B8A8UNorm, false, true, "clouds.weather");
         MakeNoise();
+
+        var weatherSize = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 1 };
+        var weatherPoolInfo = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 1, PoolSizes = &weatherSize };
+        _weatherPool = Gpu.Device.CreateDescriptorPool(in weatherPoolInfo, Gpu.Device.VkAllocator);
+        var weatherSetLayout = _noiseSetLayout;
+        var weatherAllocate = new VkDescriptorSetAllocateInfo { DescriptorPool = _weatherPool, DescriptorSetCount = 1, SetLayouts = &weatherSetLayout };
+        var weatherSets = new VkDescriptorSet[1];
+        Gpu.Device.AllocateDescriptorSets(in weatherAllocate, weatherSets);
+        _weatherSet = weatherSets[0];
+        var weatherWritten = new VkDescriptorImageInfo { ImageView = _weather.View, ImageLayout = VkImageLayout.General };
+        Gpu.Device.UpdateDescriptorSets([new VkWriteDescriptorSet { DstSet = _weatherSet, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageImage, ImageInfo = &weatherWritten }], []);
+    }
+
+    /// The weather map brought round the camera's place in the noise (its x and z, metres): the squares that have come into it made, a
+    /// strip at a time, or all of it when it's moved further than its side (the first time, or when the camera's place wraps).
+    private void FollowWeather(CommandBuffer cmd, double x, double z)
+    {
+        var at = ((long)Math.Floor(x / WeatherSquare) - WeatherSide / 2, (long)Math.Floor(z / WeatherSquare) - WeatherSide / 2);
+        if (_weatherAt == at)
+            return;
+
+        var strips = new List<(long X, long Z, long W, long H)>(2);
+        if (_weatherAt is not { } was || Math.Abs(at.Item1 - was.X) >= WeatherSide || Math.Abs(at.Item2 - was.Z) >= WeatherSide)
+            strips.Add((at.Item1, at.Item2, WeatherSide, WeatherSide));
+        else
+        {
+            var dx = at.Item1 - was.X;
+            var dz = at.Item2 - was.Z;
+            if (dx > 0)
+                strips.Add((was.X + WeatherSide, at.Item2, dx, WeatherSide));
+            else if (dx < 0)
+                strips.Add((at.Item1, at.Item2, -dx, WeatherSide));
+            if (dz > 0)
+                strips.Add((at.Item1, was.Z + WeatherSide, WeatherSide, dz));
+            else if (dz < 0)
+                strips.Add((at.Item1, at.Item2, WeatherSide, -dz));
+        }
+        _weatherAt = at;
+
+        // (Whatever read the squares being made, last frame, done first.)
+        var read = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderReadBit, DstAccessMask = VkAccessFlags.ShaderWriteBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [read], [], []);
+        cmd.BindPipeline(VkPipelineBindPoint.Compute, _weatherFill);
+        cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _weatherLayout, 0, [_weatherSet], []);
+        foreach (var (sx, sz, w, h) in strips)
+        {
+            cmd.PushConstants(_weatherLayout, VkShaderStageFlags.ComputeBit, ByteSize.Zero, new float4(sx, sz, w, h));
+            cmd.Dispatch((int)((w + 7) / 8), (int)((h + 7) / 8), 1);
+        }
+        var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [written], [], []);
     }
 
     /// The noise made, and its mips, once (and the shadow map cleared to full light).
@@ -308,7 +396,7 @@ public sealed unsafe class Clouds : IDisposable
 
         var poolSizes = stackalloc VkDescriptorPoolSize[3];
         poolSizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 2 };
-        poolSizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 14 };
+        poolSizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 16 };
         poolSizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageImage, DescriptorCount = 10 };
         var poolInfo = new VkDescriptorPoolCreateInfo { MaxSets = 4, PoolSizeCount = 3, PoolSizes = poolSizes };
         _pool = Gpu.Device.CreateDescriptorPool(in poolInfo, Gpu.Device.VkAllocator);
@@ -330,7 +418,7 @@ public sealed unsafe class Clouds : IDisposable
         {
             // (Set k reads history k, last frame's, and writes the other.)
             var set = _sets[k] = Allocate(_setLayout);
-            var images = stackalloc VkDescriptorImageInfo[9];
+            var images = stackalloc VkDescriptorImageInfo[10];
             images[0] = Read(_noise);
             images[1] = depth;
             images[2] = Write(_freshColor);
@@ -340,11 +428,12 @@ public sealed unsafe class Clouds : IDisposable
             images[6] = Write(_historyColor[1 - k]!);
             images[7] = Write(_historyDistance[1 - k]!);
             images[8] = Write(ShadowMap);
-            int[] at = [1, 3, 4, 5, 6, 7, 8, 9, 10];
-            VkDescriptorType[] types = [sampled, sampled, storage, storage, sampled, sampled, storage, storage, storage];
-            var writes = new VkWriteDescriptorSet[10];
+            images[9] = Read(_weather);
+            int[] at = [1, 3, 4, 5, 6, 7, 8, 9, 10, 2];
+            VkDescriptorType[] types = [sampled, sampled, storage, storage, sampled, sampled, storage, storage, storage, sampled];
+            var writes = new VkWriteDescriptorSet[11];
             writes[0] = new VkWriteDescriptorSet { DstSet = set, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.UniformBuffer, BufferInfo = &buffer };
-            for (var b = 0; b < 9; b++)
+            for (var b = 0; b < 10; b++)
                 writes[b + 1] = new VkWriteDescriptorSet { DstSet = set, DstBinding = at[b], DescriptorCount = 1, DescriptorType = types[b], ImageInfo = images + b };
             Gpu.Device.UpdateDescriptorSets(writes, []);
 
@@ -372,8 +461,9 @@ public sealed unsafe class Clouds : IDisposable
             Tiles = new float4(shape.TileX, shape.TileZ, shape.ShapeTile, shape.DetailTile),
             Profile = new float4(shape.BottomFade, shape.TopStart, shape.TopReach, shape.Anvil),
             Look = new float4(shape.Cells, shape.Ramp, shape.Erosion, shape.Sharpness),
-            Look2 = new float4(shape.Ambient, shape.Banks, shape.Shear, shape.SunGain),
-            Relief = new float4(shape.BaseWobble, shape.TopWobble, 0f, 0f),
+            Look2 = new float4(shape.Ambient, shape.Broad, shape.Shear, shape.SunGain),
+            Relief = new float4(shape.BaseWobble, shape.TopWobble, shape.Variety, shape.LowTop),
+            Flow = new float4(shape.Push, shape.PushRise, shape.Dome, shape.Bulge),
         };
 
     /// The clouds' uniforms brought up to date and their shadow on the ground mapped. Before the world's drawn (outside any pass).
@@ -383,10 +473,14 @@ public sealed unsafe class Clouds : IDisposable
         _preset = sky.Name == Sky.Procedural ? CloudPreset.Find(Highball.Sim.Weather.Now.Clouds) : CloudPreset.All[0];
         var level = Levels[Math.Clamp(s.CloudQuality, 0, Levels.Length - 1)];
 
-        // (The ground they're over: the ground under the camera, followed slowly, so they don't bob as it crosses a hill.)
-        var under = source.HeightAt(camera.X, camera.Z);
-        _ground = _ground is { } was ? was + (under - was) * Math.Min(Time.RealDelta * 0.2, 1.0) : under;
-        var ground = (float)_ground.Value;
+        // (The ground they're over: the region's, as a cloud base is, not the ground under the camera, or every cloud in the sky rises
+        // and sinks as the camera crosses a ridge or a valley. The middle height of the ground over 30 km round the camera, measured
+        // again only when it's moved 2 km, and eased to over a minute or so.)
+        if (_groundMeasured is not { } measured || Math.Abs(camera.X - measured.X) > 2000.0 || Math.Abs(camera.Z - measured.Z) > 2000.0)
+            MeasureGround(source, camera.X, camera.Z);
+        if (_groundMeasured is not null)
+            _ground = _ground is { } was ? was + (_groundTarget - was) * Math.Min(Time.RealDelta / 40.0, 1.0) : _groundTarget;
+        var ground = _ground is { } settled ? (float)settled : source.HeightAt(camera.X, camera.Z);
 
         // (The weather's wind pushes the noise, stronger aloft (twice the ground's, never less than a light drift east), so the clouds
         // move the same whichever way the camera goes.)
@@ -395,7 +489,9 @@ public sealed unsafe class Clouds : IDisposable
         var (driftX, driftZ) = aloft < 0.1 ? (Wind, Wind * 0.35) : (windX / aloft * Math.Max(aloft * 2.0, Wind), windZ / aloft * Math.Max(aloft * 2.0, Wind));
         _step = (driftX * Time.RealDelta, driftZ * Time.RealDelta);
         _drift = (_drift.X + _step.X, _drift.Z + _step.Z);
-        static float Wrap(double value) => (float)(value - Math.Floor(value / NoisePeriod) * NoisePeriod);
+        static double Wrap(double value) => value - Math.Floor(value / NoisePeriod) * NoisePeriod;
+        var (noiseX, noiseZ) = (Wrap(camera.X - _drift.X), Wrap(camera.Z - _drift.Z));
+        FollowWeather(cmd, noiseX, noiseZ);
 
         // (The shadow map's middle on its grid as the camera moves, or its texels crawl over the ground.)
         var texel = ShadowHalfWidth * 2.0 / ShadowSide;
@@ -416,7 +512,7 @@ public sealed unsafe class Clouds : IDisposable
             SunColor = new float4(sky.SunColor, 0f),
             Zenith = new float4(sky.Zenith, 0f),
             Horizon = new float4(sky.Horizon, 0f),
-            Offset = new float4(Wrap(camera.X - _drift.X), (float)camera.Y, Wrap(camera.Z - _drift.Z), (float)camera.Y),
+            Offset = new float4((float)noiseX, (float)camera.Y, (float)noiseZ, (float)camera.Y),
             Frame = new float4(_frame % 1024, level.Grid, _frame > 0 ? 1f : 0f, ShadowHalfWidth),
             Ground = new float4(ground - (float)camera.Y, volumes, middle.X, middle.Y),
             Motion = new float4((float)(camera.X - _previousCamera.X - _step.X), (float)(camera.Y - _previousCamera.Y), (float)(camera.Z - _previousCamera.Z - _step.Z), 0f),
@@ -425,6 +521,7 @@ public sealed unsafe class Clouds : IDisposable
             LowSize = new float4(low.X, low.Y, 0f, 0f),
             Layer0 = Describe(_preset.Lower, ground),
             Layer1 = Describe(_preset.Upper, ground),
+            Weather = new float4((float)(1.0 / (WeatherSide * WeatherSquare)), 0f, 0f, 0f),
         };
         Upload(cmd);
 
@@ -436,6 +533,30 @@ public sealed unsafe class Clouds : IDisposable
         cmd.Dispatch((ShadowSide + 7) / 8, (ShadowSide + 7) / 8, 1);
         var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
         cmd.PipelineBarrier(VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ComputeShaderBit, VkDependencyFlags.None, [written], [], []);
+    }
+
+    /// The middle (median) height of the ground on a 7 x 7 grid over 30 km round a point, leaving out places off the route's tiles
+    /// (read as 0); none taken while nothing round it is known yet.
+    private void MeasureGround(TerrainSource source, double x, double z)
+    {
+        Span<float> heights = stackalloc float[49];
+        var count = 0;
+        for (var i = -3; i <= 3; i++)
+            for (var k = -3; k <= 3; k++)
+            {
+                var height = source.HeightAt(x + i * 5000.0, z + k * 5000.0);
+                if (height != 0f)
+                    heights[count++] = height;
+            }
+
+        if (count == 0)
+        {
+            _groundMeasured = null;
+            return;
+        }
+        heights[..count].Sort();
+        _groundTarget = heights[count / 2];
+        _groundMeasured = (x, z);
     }
 
     private void Upload(CommandBuffer cmd)
@@ -531,17 +652,20 @@ public sealed unsafe class Clouds : IDisposable
     {
         Release();
         _noise.Dispose();
+        _weather.Dispose();
         ShadowMap.Dispose();
         var uniforms = _uniforms;
         Gpu.Defer(uniforms.Dispose);
         Pipelines.Destroy(_march, default);
         Pipelines.Destroy(_resolve, default);
         Pipelines.Destroy(_shadow, _layout);
+        Pipelines.Destroy(_weatherFill, _weatherLayout);
         Pipelines.Destroy(_composite, _compositeLayout);
         Pipelines.Destroy(default, _noiseLayout);
-        var (set, noiseSet, compositeSet) = (_setLayout, _noiseSetLayout, _compositeSetLayout);
+        var (set, noiseSet, compositeSet, weatherPool) = (_setLayout, _noiseSetLayout, _compositeSetLayout, _weatherPool);
         Gpu.Defer(() =>
         {
+            Gpu.Device.DestroyDescriptorPool(weatherPool, Gpu.Device.VkAllocator);
             Gpu.Device.DestroyDescriptorSetLayout(set, Gpu.Device.VkAllocator);
             Gpu.Device.DestroyDescriptorSetLayout(noiseSet, Gpu.Device.VkAllocator);
             Gpu.Device.DestroyDescriptorSetLayout(compositeSet, Gpu.Device.VkAllocator);

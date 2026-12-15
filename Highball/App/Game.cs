@@ -50,9 +50,22 @@ public sealed class Game : IDisposable
         Launched.Start();
         using var game = new Game();
         Instance = game;
-        game.Init();
-        game.Loop();
+        try
+        {
+            game.Init();
+            game.Loop();
+        }
+        catch
+        {
+            // (Its error's Program's to log: closed down without the graphics card (it may be what failed: a device lost), so nothing
+            // thrown closing down takes its place.)
+            game._failed = true;
+            throw;
+        }
     }
+
+    /// Whether it stopped on an error: closed down without touching the graphics card.
+    private bool _failed;
 
     /// Time since the game was started (seconds), which the splash and the BRUTAL screen are both timed from.
     private static readonly System.Diagnostics.Stopwatch Launched = new();
@@ -545,6 +558,14 @@ public sealed class Game : IDisposable
 
     public void Dispose()
     {
+        if (_failed)
+        {
+            // (What's kept saved, each step on its own; the card, the window and the rest left to the process's end.)
+            foreach (var step in (Action[])[SaveWindow, () => _screens.ForEach(s => s.Exit()), AudioEngine.Shutdown, Settings.Save])
+                try { step(); } catch (Exception e) { Log.Error($"Closing down after the error: {e.Message}"); }
+            return;
+        }
+
         SaveWindow();
         foreach (var screen in _screens)
             screen.Exit();

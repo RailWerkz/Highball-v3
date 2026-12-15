@@ -129,24 +129,24 @@ public sealed class ObjectMeshes : IDisposable
     /// wood, concrete, galvanized steel, black metal (and a telegraph pole's glass insulators), stainless steel. The rest (porcelain
     /// insulators, lenses, a guy's guard) painted; but a light's Yellow painted over a texture: its pieces on the ground (a yard mast's
     /// bollards) concrete, the rest (its plate) metal (YellowOn).
-    private static readonly Dictionary<string, (float Category, string Texture)> Textured = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Dictionary<string, (int Part, string Use)> Textured = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Wood"] = (11f, "Wood035"),
-        ["Concrete"] = (11f, "Concrete012"),
-        ["Galv"] = (12f, "Metal038"),
-        ["Black"] = (12f, "Metal027"),
-        ["Green"] = (12f, "Metal027"),
-        ["Grey"] = (12f, "Metal009"),
-        ["Iron"] = (12f, "Metal009"),
-        ["Steel"] = (12f, "Metal009"),
-        ["Stainless"] = (12f, "Metal009"),
+        ["Wood"] = (11, "Pole.Wood"),
+        ["Concrete"] = (11, "Pole.Concrete"),
+        ["Galv"] = (12, "Pole.Galvanized"),
+        ["Black"] = (12, "Pole.Black"),
+        ["Green"] = (12, "Pole.Black"),
+        ["Grey"] = (12, "Pole.Steel"),
+        ["Iron"] = (12, "Pole.Steel"),
+        ["Steel"] = (12, "Pole.Steel"),
+        ["Stainless"] = (12, "Pole.Steel"),
     };
 
     /// A light's yellow paint over concrete (a piece standing on the ground) or metal: its texture, its number past 2 (track.frag's
     /// yellow).
     private static float2 YellowOn(bool grounded) => grounded
-        ? new float2(11f, TrackTextures.SeedOf("Utility", "Concrete012") + 2f)
-        : new float2(12f, TrackTextures.SeedOf("UtilityMetal", "Metal038") + 2f);
+        ? new float2(MaterialLibrary.Code(11, MaterialLibrary.Look("Pole.Concrete")), 2.5f)
+        : new float2(MaterialLibrary.Code(12, MaterialLibrary.Look("Pole.Galvanized")), 2.5f);
 
     /// How near the foot a piece has to reach to stand on the ground (metres).
     private const float Grounded = 0.15f;
@@ -167,7 +167,7 @@ public sealed class ObjectMeshes : IDisposable
             var paint = Array.FindIndex(TrackMesh.Paints, p => p.Equals(lens ? "Lens" : paintName, StringComparison.OrdinalIgnoreCase));
             var yellow = light && paintName.Equals("Yellow", StringComparison.OrdinalIgnoreCase);
             var material = !lens && Textured.TryGetValue(paintName, out var textured)
-                ? new float2(textured.Category, TrackTextures.SeedOf(textured.Category == 11f ? "Utility" : "UtilityMetal", textured.Texture))
+                ? new float2(MaterialLibrary.Code(textured.Part, MaterialLibrary.Look(textured.Use)), 0.5f)
                 : new float2(5f, TrackMesh.PaintNumber(Math.Max(paint, 0)));
             // (A light's yellow, piece by piece: concrete where it stands on the ground, metal where it doesn't.)
             var lowest = new Dictionary<int, float>();

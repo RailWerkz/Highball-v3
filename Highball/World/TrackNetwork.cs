@@ -56,6 +56,9 @@ public sealed class TrackSegment
     public RailKind? Rail;
     public TieKind? Ties;
 
+    /// What it's made of, as set in the editor's Inspector (TrackMaterials); none where nothing's been set.
+    public TrackMaterials? Look;
+
     /// How it's built, as it is: what's set, or the default for its kind of track (welded main line, jointed elsewhere; wood ties).
     public RailKind RailIs => Rail ?? (TrackType == "Main" ? RailKind.Welded : RailKind.Jointed);
 
@@ -69,8 +72,24 @@ public enum RailKind { Welded, Jointed }
 
 public enum TieKind { Wood, Concrete }
 
-/// What's set on a segment of how it's built (TrackSegment.Cant, Rail, Ties).
-public readonly record struct SegmentRide(double? Cant, RailKind? Rail, TieKind? Ties);
+/// What's set on a segment of how it's built (TrackSegment.Cant, Rail, Ties) and what it's made of (Look).
+public readonly record struct SegmentRide(double? Cant, RailKind? Rail, TieKind? Ties, TrackMaterials? Look);
+
+/// What a segment's track is made of where it's been set: material library names (MaterialLibrary), each one material or a set (space
+/// between) that each piece picks one from (each tie its own); none for its use's own (Uses.xml: Track.Ballast, Track.Ties,
+/// Track.TiePlates, Track.RailBase). Its ballast, its ties, its tie plates, its rail's web and base (how rusted: the head's kept bright where
+/// the wheels run), and how much oil and grime's dropped on the ballast between its rails.
+public sealed record TrackMaterials(string? Ballast = null, string? Ties = null, string? Plates = null, string? Rail = null, Grime? Oil = null)
+{
+    /// Whether nothing's set (kept as none).
+    public bool Empty => Ballast is null && Ties is null && Plates is null && Rail is null && Oil is null;
+
+    /// It, or none where nothing's set.
+    public TrackMaterials? OrNone => Empty ? null : this;
+}
+
+/// How much oil and grime's dropped between a track's rails.
+public enum Grime { None, Light, Heavy }
 
 /// A change made to the track, as one step to undo or redo: the segments, nodes, junctions and signals it added and took away, the nodes it
 /// moved (from where, to where), and the joints it set or took off.
@@ -124,7 +143,8 @@ public sealed class TrackChange
         // (Cant and ties change how its track's built; and a curve's cant, or the track either side of a curve, how far the straights
         // beyond it are canted, as its cant's run off along them: TrackCant.RunOffTiles.)
         // (A track type's change does too: its rail (Main's welded, the rest jointed) and its curves' cant.)
-        var canted = Rides.Where(r => r.Value.Before.Cant != r.Value.After.Cant || r.Value.Before.Ties != r.Value.After.Ties).Select(r => r.Key)
+        var canted = Rides.Where(r => r.Value.Before.Cant != r.Value.After.Cant || r.Value.Before.Ties != r.Value.After.Ties
+                || r.Value.Before.Look != r.Value.After.Look).Select(r => r.Key)
             .Concat(Types.Keys).ToList();
         tiles.UnionWith(canted.Select(s => s.Tile));
         foreach (var segment in canted.Concat(Added).Concat(Removed).Concat(Moved.Keys.Concat(Holds.Keys).SelectMany(n => n.Segments)))
@@ -160,6 +180,8 @@ public sealed class TrackChange
 ///       <Segment Id="5" From="5" To="6" TrackType="Main" Spiral="1.000000 0.000000 0.00000000 -0.00114500 120.000" />
 ///                     (a spiral: the way it leaves From (east, north), its curvature at each end (1 / metres, plus to the left), its length)
 ///       <Segment Id="6" From="6" To="7" TrackType="Main" Cant="4.5" Rail="Jointed" Ties="Concrete" />   (how it's built, where set)
+///       <Segment Id="7" From="7" To="8" TrackType="Yard" Ballast="GravelStones" TieMaterials="Wood062 Wood035" PlateMaterials="Metal054C"
+///                RailMaterials="Rust010" Oil="Heavy" />   (what it's made of, where set: TrackMaterials)
 ///     </TrackDatabase.Segments>
 ///   </TrackDatabase>
 ///
@@ -411,7 +433,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 (string?)e.Attribute("SpeedLimit") is { } limit ? double.Parse(limit, c) : null, (string?)e.Attribute("Name"), (string?)e.Attribute("RuleSet"),
                 (string?)e.Attribute("Spiral") is { } spiral ? spiral.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray() : null,
                 new SegmentRide((string?)e.Attribute("Cant") is { } cant ? double.Parse(cant, c) : null,
-                    Enum.TryParse<RailKind>((string?)e.Attribute("Rail"), out var rail) ? rail : null, Enum.TryParse<TieKind>((string?)e.Attribute("Ties"), out var ties) ? ties : null)));
+                    Enum.TryParse<RailKind>((string?)e.Attribute("Rail"), out var rail) ? rail : null, Enum.TryParse<TieKind>((string?)e.Attribute("Ties"), out var ties) ? ties : null,
+                    new TrackMaterials((string?)e.Attribute("Ballast"), (string?)e.Attribute("TieMaterials"), (string?)e.Attribute("PlateMaterials"),
+                        (string?)e.Attribute("RailMaterials"), Enum.TryParse<Grime>((string?)e.Attribute("Oil"), out var oil) ? oil : null).OrNone)));
         }
 
         return new TileTrack(nodes, segments, junctionFile is null ? [] : ReadJunctions(tile, junctionFile), signalFile is null ? [] : ReadSignals(tile, signalFile),
@@ -440,7 +464,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 Attach(new TrackSegment
                 {
                     Id = s.Id, From = from, To = to, Part = part, TrackType = s.Type, Tile = tile, SpeedLimit = s.Speed, Name = s.Name, RuleSet = s.RuleSet,
-                    Cant = s.Ride.Cant, Rail = s.Ride.Rail, Ties = s.Ride.Ties,
+                    Cant = s.Ride.Cant, Rail = s.Ride.Rail, Ties = s.Ride.Ties, Look = s.Ride.Look,
                 });
             }
         foreach (var junction in read.Junctions)
@@ -560,7 +584,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         var nodes = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Distinct().OrderBy(n => n.Id)
             .Select(n => (n.Id, n.X, n.Y, n.Z, n.Made, n.Kind, n.CircuitJoint, n.Held)).ToList();
         var pieces = segments.Select(s => (s.Id, From: s.From.Id, To: s.To.Id, s.TrackType, s.SpeedLimit, s.Name, s.RuleSet, Middle: s.Part.Curve ? s.Part.At(0.5) : ((double X, double Z)?)null,
-                Spiral: s.Part.Spiral ? s.Part : null, Ride: new SegmentRide(s.Cant, s.Rail, s.Ties)))
+                Spiral: s.Part.Spiral ? s.Part : null, Ride: new SegmentRide(s.Cant, s.Rail, s.Ties, s.Look)))
             .ToList();
         var region = RegionOf(tile);
         string Text()
@@ -592,6 +616,13 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                     text.Append($" Rail=\"{rail}\"");
                 if (s.Ride.Ties is { } ties)
                     text.Append($" Ties=\"{ties}\"");
+                if (s.Ride.Look is { } look)
+                {
+                    foreach (var (attribute, value) in (ReadOnlySpan<(string, string?)>)[("Ballast", look.Ballast), ("TieMaterials", look.Ties),
+                        ("PlateMaterials", look.Plates), ("RailMaterials", look.Rail), ("Oil", look.Oil?.ToString())])
+                        if (value is not null)
+                            text.Append($" {attribute}=\"{System.Security.SecurityElement.Escape(value)}\"");
+                }
                 text.Append(" />\r\n");
             }
 
@@ -782,16 +813,16 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         Version++;
     }
 
-    /// How a segment's built set (its cant, rail and ties; each none for its default), as part of the change being made. Its cant and
+    /// How a segment's built set (its cant, rail and ties, and what it's made of; each none for its default), as part of the change being made. Its cant and
     /// ties change its track's mesh: only its own tile's made again.
     public void SetRide(TrackSegment segment, SegmentRide ride)
     {
-        var was = new SegmentRide(segment.Cant, segment.Rail, segment.Ties);
+        var was = new SegmentRide(segment.Cant, segment.Rail, segment.Ties, segment.Look);
         if (was == ride)
             return;
         if (_change is { } change)
             change.Rides[segment] = (change.Rides.TryGetValue(segment, out var known) ? known.Before : was, ride);
-        (segment.Cant, segment.Rail, segment.Ties) = (ride.Cant, ride.Rail, ride.Ties);
+        (segment.Cant, segment.Rail, segment.Ties, segment.Look) = (ride.Cant, ride.Rail, ride.Ties, ride.Look?.OrNone);
         Changed.Touch(segment.Tile);
         Version++;
     }
@@ -833,7 +864,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         foreach (var (segment, (before, _)) in change.RuleSets)
             segment.RuleSet = before;
         foreach (var (segment, (before, _)) in change.Rides)
-            (segment.Cant, segment.Rail, segment.Ties) = (before.Cant, before.Rail, before.Ties);
+            (segment.Cant, segment.Rail, segment.Ties, segment.Look) = (before.Cant, before.Rail, before.Ties, before.Look);
         foreach (var (segment, (before, _)) in change.Types)
         {
             segment.TrackType = before;
@@ -900,7 +931,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         foreach (var (segment, (_, after)) in change.RuleSets)
             segment.RuleSet = after;
         foreach (var (segment, (_, after)) in change.Rides)
-            (segment.Cant, segment.Rail, segment.Ties) = (after.Cant, after.Rail, after.Ties);
+            (segment.Cant, segment.Rail, segment.Ties, segment.Look) = (after.Cant, after.Rail, after.Ties, after.Look?.OrNone);
         foreach (var (segment, (_, after)) in change.Types)
         {
             segment.TrackType = after;

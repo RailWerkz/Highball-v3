@@ -7,7 +7,7 @@ namespace Highball.World;
 public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, Bridge, Tunnel }
 
 /// What a bridge is built as: a concrete deck on steel girders, or a Warren through truss with verticals (BridgeMeshes).
-public enum BridgeType { Girder, ThroughTruss }
+public enum BridgeType { Girder, ThroughTruss, PlateGirder }
 
 /// What a tunnel's built as: bored through a hill (a horseshoe), or a box laid in a cut and covered (cut and cover).
 public enum TunnelType { Bored, Box }
@@ -55,8 +55,18 @@ public sealed record RouteObject
     /// What a track bridge is built as.
     public BridgeType Type { get; init; }
 
+    /// What a track bridge is made of, where it's been set (material library names; none for its use's own: Bridge.Deck, Bridge.Piers,
+    /// Bridge.Steel).
+    public string? DeckMaterial { get; init; }
+    public string? PierMaterial { get; init; }
+    public string? SteelMaterial { get; init; }
+
     /// A tunnel's: what it's built as.
     public TunnelType Bore { get; init; }
+
+    /// A box tunnel's headwall at each portal turned from square to the track (degrees; Skew at X, Z, EndSkew at End; TrackTunnel.SkewFrom).
+    public double Skew { get; init; }
+    public double EndSkew { get; init; }
 
     /// A grade crossing's road: its preset (RoadSection: how wide it is, its lanes and paint), how far it runs on past the tracks each
     /// side (metres), whether it's only its surface over the tracks (an island: no road on either side), what its road's made of
@@ -104,6 +114,7 @@ public sealed record RouteObject
 ///     <Object Id="7" Kind="Sign" Model="Milepost" Position="…" Heading="74.0" Offset="3.50" Text="QA&#xA;349" />   (a railway sign by the
 ///                                                                             track: its text, a line to each line of it)
 ///     <Object Id="6" Kind="Bridge" Model="bridge" Position="…" Heading="0.0" End="1834600.000 512400.000" Piers="0.3300 0.6700" />
+///         (DeckMaterial, PierMaterial, SteelMaterial: what it's made of, where set)
 ///                                                                             (a bridge's ends and piers, set by hand)
 ///     <Object Id="3" Kind="SignalBridge" Model="bridge" Position="…" Heading="74.0" Span="18.40" />
 ///     <Object Id="4" Kind="Crossing" Model="crossing" Position="…" Heading="12.0" Approach="30.48" Preset="Collector" Surface="Concrete" MastCrossbuck="true" MastGate="true" Flashers="Facing" Cantilever="false"
@@ -366,7 +377,12 @@ public sealed partial class TrackNetwork
                 EndZ = end is null ? 0.0 : -end[1],
                 Piers = (string?)e.Attribute("Piers") is { } piers ? [.. piers.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))] : null,
                 Type = Enum.TryParse<BridgeType>((string?)e.Attribute("Type"), out var type) ? type : BridgeType.Girder,
+                DeckMaterial = (string?)e.Attribute("DeckMaterial"), PierMaterial = (string?)e.Attribute("PierMaterial"),
+                SteelMaterial = (string?)e.Attribute("SteelMaterial"),
                 Bore = Enum.TryParse<TunnelType>((string?)e.Attribute("Bore"), out var bore) ? bore : TunnelType.Bored,
+                Skew = (string?)e.Attribute("Skew") is { } skew ? double.Parse(skew.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0], c) : 0.0,
+                EndSkew = (string?)e.Attribute("Skew") is { } endSkew && endSkew.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 1 } both
+                    ? double.Parse(both[1], c) : 0.0,
                 Approach = (double?)e.Attribute("Approach") ?? 0.0,
                 Island = (bool?)e.Attribute("Island") ?? false,
                 RoadSurface = (string?)e.Attribute("Road") ?? "",
@@ -460,9 +476,15 @@ public sealed partial class TrackNetwork
                         text.Append(c, $" Piers=\"{string.Join(' ', piers.Select(p => p.ToString("0.0000", c)))}\"");
                     if (o.Type != BridgeType.Girder)
                         text.Append($" Type=\"{o.Type}\"");
+                    foreach (var (attribute, value) in (ReadOnlySpan<(string, string?)>)[("DeckMaterial", o.DeckMaterial), ("PierMaterial", o.PierMaterial),
+                        ("SteelMaterial", o.SteelMaterial)])
+                        if (value is not null)
+                            text.Append($" {attribute}=\"{System.Security.SecurityElement.Escape(value)}\"");
                 }
                 if (o.Kind == ObjectKind.Tunnel && o.Bore != TunnelType.Bored)
                     text.Append($" Bore=\"{o.Bore}\"");
+                if (o.Kind == ObjectKind.Tunnel && (o.Skew != 0.0 || o.EndSkew != 0.0))
+                    text.Append(c, $" Skew=\"{o.Skew:0.00} {o.EndSkew:0.00}\"");
                 if (o.Kind == ObjectKind.Crossing)
                 {
                     text.Append(c, $" Approach=\"{o.Approach:0.00}\"");

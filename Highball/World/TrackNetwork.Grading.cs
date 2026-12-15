@@ -84,7 +84,7 @@ public sealed partial class TrackNetwork
                     var now = solved ? (double[])known!.Clone() : [.. Enumerable.Range(0, n + 1).Select(k => NodeHeight(first) + (NodeHeight(last) - NodeHeight(first)) * k / n)];
                     nodes[first.Id] = new GradeWindow.Node(first.Y, first.Kind == NodeKind.Placed, first.Held);
                     nodes[last.Id] = new GradeWindow.Node(last.Y, last.Kind == NodeKind.Placed, last.Held);
-                    segments.Add(new GradeWindow.Segment(segment.Id, part, inner, IsLeg(segment), first.Id, last.Id, points, ground, now, solved, fine));
+                    segments.Add(new GradeWindow.Segment(segment.Id, part, inner, IsLeg(segment), first.Id, last.Id, points, ground, now, solved, fine, GroundLetGo(segment, n)));
                     ids.Add(segment.Id);
                 }
             }
@@ -92,6 +92,34 @@ public sealed partial class TrackNetwork
         var diamonds = _junctions.Values.Where(j => j.Kind == JunctionKind.Diamond && j.Crossing.Length == 2 && ids.Contains(j.Crossing[0]) && ids.Contains(j.Crossing[1]))
             .Select(j => new GradeWindow.Diamond(j.Crossing[0], j.Crossing[1], j.At)).ToArray();
         return new GradeWindow(centre, Version, [.. segments], nodes, diamonds, GradeRules.Track);
+    }
+
+    /// How far past a road's edge, along the track, the ground under a road crossing over it is let go: its embankment's slopes (metres).
+    private const double EmbankmentReach = 30.0;
+
+    /// Where along a segment (at each of its n + 1 stations) the ground over it isn't to be followed: through a tunnel set by hand, and
+    /// under a road crossing over it, its embankment's slopes too (a road's fill isn't ground the track climbs onto; at a grade crossing
+    /// it's at the track's height anyway). Null where it's all followed.
+    private bool[]? GroundLetGo(TrackSegment segment, int n)
+    {
+        bool[]? letGo = null;
+        void Let(double from, double to)
+        {
+            for (var k = Math.Max(0, (int)Math.Ceiling(from * n)); k <= Math.Min(n, (int)Math.Floor(to * n)); k++)
+                (letGo ??= new bool[n + 1])[k] = true;
+        }
+
+        foreach (var bore in TunnelsOf(segment) ?? [])
+            Let(Math.Min(bore.From, bore.To), Math.Max(bore.From, bore.To));
+        var length = Math.Max(segment.Part.Length, 1e-6);
+        foreach (var crossed in CrossedBy(segment))
+            if (crossed.Road is not null)
+            {
+                var half = (crossed.Half + EmbankmentReach) / length;
+                Let(crossed.T - half, crossed.T + half);
+            }
+
+        return letGo;
     }
 
     /// A window's grading taken in: each segment still there (the same part) given its heights where they've changed; the tiles whose

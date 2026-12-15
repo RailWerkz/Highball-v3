@@ -6,7 +6,7 @@ using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// The terrain's detail textures: its materials' maps from Content/Materials/Terrain/{Material}/{Size}/{Material}_{Map}.png, each map
+/// The terrain's detail textures: its materials' maps from Content/Materials/Library/Ground/{Material}/{Size}/{Material}_{Map}.png, each map
 /// one texture array with a layer for each material (Materials' order), so terrain.frag binds four arrays and picks the material by
 /// layer: albedo (BC1, sRGB), normals (BC5: x and y), the packed ambient occlusion and roughness (BC5) and displacement (BC4), each with
 /// its whole mip chain; then the broad noise (BroadNoise). Bound in that order.
@@ -111,7 +111,7 @@ public sealed class GroundTextures : IDisposable
         {
             var (m, l) = (n / Materials.Length, n % Materials.Length);
             var material = Materials[l];
-            var source = ContentPath.Get(Path.Combine("Materials", "Terrain", material, name, $"{material}_{Maps[m].Map}.png"));
+            var source = ContentPath.Get(Path.Combine("Materials", "Library", "Ground", material, name, $"{material}_{Maps[m].Map}.png"));
             var cache = Path.Combine(CacheFolder, name, $"{material}_{Maps[m].Map}.bc");
             layers[m, l] = Cached(source, cache, size, Maps[m].Kind);
         });
@@ -130,9 +130,11 @@ public sealed class GroundTextures : IDisposable
     }
 
     /// One map's compressed mip chain: read from its cache file when that was made from this PNG (its length and time) by this
-    /// compressor; otherwise compressed and written there. size: how big a side it has to be (0: any size). (The track's textures and
-    /// the vehicles' are kept the same way.)
-    internal static (byte[] Data, (int Offset, int Width, int Height)[] Levels) Cached(string source, string cache, int size, BlockCompress.Kind kind)
+    /// compressor; otherwise compressed and written there. size: how big a side it has to be (0: any size); fit: a bigger image halved
+    /// (each pixel the mean of four) until it's no bigger, and a smaller one taken as it is, rather than refused. (The material library's
+    /// textures and the vehicles' are kept the same way.)
+    internal static (byte[] Data, (int Offset, int Width, int Height)[] Levels) Cached(string source, string cache, int size, BlockCompress.Kind kind,
+        bool fit = false)
     {
         var info = new FileInfo(source);
         if (!info.Exists)
@@ -162,11 +164,14 @@ public sealed class GroundTextures : IDisposable
         int imageWidth, imageHeight;
         using (var image = Stb.Load(source, 4))
         {
-            if (size != 0 && (image.Width != size || image.Height != size))
+            if (size != 0 && !fit && (image.Width != size || image.Height != size))
                 throw new InvalidDataException($"{source} is {image.Width} x {image.Height}, not {size} x {size}");
             (imageWidth, imageHeight) = (image.Width, image.Height);
             pixels = MemoryMarshal.AsBytes(image.AsSpan<byte4>()).ToArray();
         }
+
+        while (fit && size != 0 && Math.Max(imageWidth, imageHeight) > size && imageWidth % 2 == 0 && imageHeight % 2 == 0)
+            (pixels, imageWidth, imageHeight) = Halved(pixels, imageWidth, imageHeight);
 
         var made = BlockCompress.Chain(pixels, imageWidth, imageHeight, kind);
         // (Kept for next time as best it can be: another game on this machine may be writing it too, so each writes its own part and
@@ -203,6 +208,24 @@ public sealed class GroundTextures : IDisposable
         }
 
         return made;
+    }
+
+    /// An RGBA image half the size each way, each pixel the mean of the four it covers.
+    private static (byte[] Pixels, int Width, int Height) Halved(byte[] pixels, int width, int height)
+    {
+        var (w, h) = (width / 2, height / 2);
+        var half = new byte[w * h * 4];
+        Parallel.For(0, h, y =>
+        {
+            for (var x = 0; x < w; x++)
+                for (var c = 0; c < 4; c++)
+                {
+                    var a = ((2 * y) * width + 2 * x) * 4 + c;
+                    var b = a + width * 4;
+                    half[(y * w + x) * 4 + c] = (byte)((pixels[a] + pixels[a + 4] + pixels[b] + pixels[b + 4] + 2) / 4);
+                }
+        });
+        return (half, w, h);
     }
 
     /// fbm of value noise (noise.glsl's, five octaves, each half the size and half the weight of the last) that repeats every

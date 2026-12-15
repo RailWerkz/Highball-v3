@@ -26,15 +26,15 @@ public sealed partial class EditorScreen
     private void DrawLightingWindow()
     {
         var width = S(320f);
-        if (!BeginPanel("Lighting", width, ref _showLighting))
+        if (!BeginPanel("Lighting", ref width, ref _showLighting))
         {
             ImGui.End();
             return;
         }
 
         var s = Settings.Current;
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
 
         var half = new float2((width - S(8f)) * 0.5f, 0f);
         if (Segment("Night##lightingpage", !_lightingLamps, half, Accent))

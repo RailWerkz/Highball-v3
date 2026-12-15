@@ -28,6 +28,30 @@ public sealed class Railway(TrackNetwork network)
     /// Where the mileposts are along its track.
     public Mileposts Mileposts { get; } = new(network);
 
+    /// The route's line data (World.LineData: speed ranges, milepost anchors, locations, detectors), read again when its file changes
+    /// (looked at every few seconds at most).
+    public LineData Lines
+    {
+        get
+        {
+            var now = Environment.TickCount64;
+            if (_lines is null || now - _linesLooked > 3000)
+            {
+                _linesLooked = now;
+                var file = LineData.FileOf(Network.RouteFolder);
+                var written = File.Exists(file) ? File.GetLastWriteTimeUtc(file) : DateTime.MinValue;
+                if (_lines is null || written != _linesWritten)
+                    (_lines, _linesWritten) = (LineData.Load(Network.RouteFolder), written);
+            }
+
+            return _lines;
+        }
+    }
+
+    private LineData? _lines;
+    private long _linesLooked;
+    private DateTime _linesWritten;
+
     /// How far its track is from perfect at any place (TrackIrregularity).
     public TrackIrregularity Irregularity { get; } = new(network);
 

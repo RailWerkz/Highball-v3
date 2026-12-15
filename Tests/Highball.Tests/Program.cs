@@ -2,7 +2,9 @@
 
 // The test named runs inside the game as it's played: the game started as Highball.exe starts it, the test stepped once a frame on its
 // thread (Runner), till it's done or out of time; what it found in Tests/Results/<test>/.
-var tests = new ITest[] { new LocoViews(), new CabGpu(), new SnowChase(), new DriveAway(), new DriveAway("plow-spray", 0.5f, 8, 30.0), new WaterSpray(), new WeatherCheck(), new CabPlow(), new BareGround(), new CarView("well-car", "wellcar_nsc_53"), new SignalCab(), new PtcCab(), new PtcCab("ptc-cab-curve", 1025035.0, -444457.0), new PoleWires(), new TurnoutPair(), new TurnoutCant(), new TurnoutCant(41), new WyeLook(), new RouteSignals(), new Stage3(), new Board(), new BoardPagesTest(), new SimplifyTest(), new AuditTest(), new MilepostsTest(), new EditingTest(), new MapTest(), new PopOutTest(), new PopOutDriving(), new SystemWindowsTest(), new Hoses(), new FreightCars(), new BoardTop() };
+var tests = new ITest[] { new LocoViews(), new CabGpu(), new SnowChase(), new DriveAway(), new DriveAway("plow-spray", 0.5f, 8, 30.0), new WaterSpray(), new WeatherCheck(), new CabPlow(), new BareGround(), new CarView("well-car", "wellcar_nsc_53"), new SignalCab(), new PtcCab(), new PtcCab("ptc-cab-curve", 1025035.0, -444457.0), new PoleWires(), new TurnoutPair(), new TurnoutCant(), new TurnoutCant(41), new WyeLook(), new RouteSignals(), new Stage3(), new Board(), new BoardPagesTest(), new SimplifyTest(), new AuditTest(), new MilepostsTest(), new EditingTest(), new MapTest(), new PopOutTest(), new PopOutDriving(), new SystemWindowsTest(), new Hoses(), new FreightCars(), new BoardTop(), new MaterialsLook(), new GradingCajon(), new JoinCajon(), new CloudSky(), new CloudSky("cloud-storm", true), new CabInterior("cab-interior", 0), new CabInterior("cab-interior-early", 1), new CabInterior("cab-interior-csx", 2), new CabInterior("cab-interior-csx-early", 3) };
+if (args is [RouteRoundTrip.Name])
+    return RouteRoundTrip.Check();
 if (args is [Gantry.Name])
     return Gantry.Check();
 if (args is [LevelSwitches.Name])
@@ -11,6 +13,17 @@ if (args is [BridgeSpans.Name])
     return BridgeSpans.Check();
 if (args is [BridgeTruss.Name])
     return BridgeTruss.Check();
+if (args is [BridgePlate.Name])
+    return BridgePlate.Check();
+if (args is [RoadGaps.Name])
+    return RoadGaps.Check();
+if (args is [RoadGaps.Name, "route"])
+    return RoadGaps.Route();
+if (args is [RoadGaps.Name, "route", _, _, _, _])
+{
+    RoadGaps.Line = [.. args[2..].Select(a => double.Parse(a, System.Globalization.CultureInfo.InvariantCulture))];
+    return RoadGaps.Route();
+}
 if (args is [BridgesTunnels.Name])
     return BridgesTunnels.Check();
 if (args is [Precision.Name])
@@ -27,8 +40,12 @@ if (args is [VehicleSpecs.Name])
     return VehicleSpecs.Check();
 if (args is [BoardData.Name])
     return BoardData.Check();
+if (args is [TrackWarnings.Name])
+    return TrackWarnings.Check();
 if (args is [PtcStart.Name])
     return PtcStart.Check();
+if (args is [DynamicBuff.Name])
+    return DynamicBuff.Check();
 if (args is [PtcBrakes.Name])
     return PtcBrakes.Check();
 if (args is [PtcMap.Name])
@@ -37,6 +54,10 @@ if (args is [OneWayRoads.Name])
     return OneWayRoads.Check();
 if (args is [TunnelRoute.Name])
     return TunnelRoute.Check();
+if (args is [TunnelGround.Name])
+    return TunnelGround.Check();
+if (args is [JoinCurves.Name])
+    return JoinCurves.Check();
 if (args is [PtcMapRoute.Name])
     return PtcMapRoute.Check();
 if (args is [PtcSignals.Name])

@@ -25,6 +25,9 @@ public sealed partial class EditorScreen
     {
         /// The cant along it (inches, whichever rail's raised), read where its heights are.
         public List<(double Along, double Cant)> Cants { get; init; } = [];
+
+        /// The track it follows, in order, each with whether it's walked from its part's From.
+        public List<(TrackSegment Segment, bool Forward)> Path { get; init; } = [];
     }
 
     /// The profile as traced (Trace), and what it was traced from: the segment, the track's version and its grading's.
@@ -36,7 +39,7 @@ public sealed partial class EditorScreen
     private void DrawProfileWindow()
     {
         var width = S(760f);
-        if (!BeginPanel("Grade Profile", width, ref _showProfile))
+        if (!BeginPanel("Grade Profile", ref width, ref _showProfile))
         {
             ImGui.End();
             return;
@@ -60,13 +63,22 @@ public sealed partial class EditorScreen
         draw.AddRectFilled(min, max, Sunken);
         draw.AddRect(min, max, Stroke);
         if (_profile is { Samples.Count: > 1 } profile)
+        {
             DrawProfile(draw, profile, min, max);
+            ProfileHandles(draw, profile, min, max);
+        }
         var strip = ImGui.GetCursorScreenPos();
         ImGui.Dummy(new float2(width, S(44f)));
         draw.AddRectFilled(strip, strip + new float2(width, S(44f)), Sunken);
         draw.AddRect(strip, strip + new float2(width, S(44f)), Stroke);
         if (_profile is { Samples.Count: > 1 } traced)
             DrawCant(draw, traced, strip, strip + new float2(width, S(44f)));
+        var chart = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(new float2(width, S(ChartHeight)));
+        draw.AddRectFilled(chart, chart + new float2(width, S(ChartHeight)), Sunken);
+        draw.AddRect(chart, chart + new float2(width, S(ChartHeight)), Stroke);
+        if (_profile is { Samples.Count: > 1 } charted)
+            DrawChart(draw, charted, chart, chart + new float2(width, S(ChartHeight)));
         ProfileLegend(width);
         ImGui.End();
     }
@@ -192,7 +204,7 @@ public sealed partial class EditorScreen
                         marks.Add((from + (forward ? t : 1.0 - t) * crossing.Part.Length, MarkDiamond));
                     }
 
-        return new ProfileTrace(samples, [.. beside.Values.Where(l => l.Count > 1)], marks, selected) { Cants = cants };
+        return new ProfileTrace(samples, [.. beside.Values.Where(l => l.Count > 1)], marks, selected) { Cants = cants, Path = path };
     }
 
     /// The track on from a segment through one of its nodes, so far: at each node the segment most nearly straight on, till there's

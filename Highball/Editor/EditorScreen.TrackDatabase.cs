@@ -13,7 +13,8 @@ public sealed partial class EditorScreen
     /// nodes it started and finished at), or a brush stroke.
     private sealed record EditStep(TrackChange? Change, ((double X, double Z) Start, List<Part> Parts, TrackNode? From, List<TrackNode?> To)? Discarded,
         BrushStroke? Stroke = null, RoadChange? Roads = null, (List<BoardPage> Before, List<BoardPage> After)? Board = null,
-        (Dictionary<string, SubdivisionInfo> Before, Dictionary<string, SubdivisionInfo> After)? Subdivisions = null);
+        (Dictionary<string, SubdivisionInfo> Before, Dictionary<string, SubdivisionInfo> After)? Subdivisions = null,
+        (LineData Before, LineData After)? Lines = null);
 
     private const int UndoSteps = 200;
     private readonly List<EditStep> _undo = [], _redo = [];
@@ -59,6 +60,7 @@ public sealed partial class EditorScreen
     /// A step kept to undo; what could be redone gone.
     private void Keep(EditStep step)
     {
+        Say(Capital(Summary(step)));
         _undo.Add(step);
         if (_undo.Count > UndoSteps)
             _undo.RemoveAt(0);
@@ -68,12 +70,16 @@ public sealed partial class EditorScreen
     /// Parts laid as segments (TrackNetwork.LayChain), new nodes at the height of track beside them, or the ground (HeightAt). Track
     /// laid new (osmSpeed) with no speed limit given takes OpenStreetMap's for the railway each segment's over, where it has one, and
     /// with no signal rules given its operator's (RuleSets.ForOperator); track laid again keeps what it had.
-    private void LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null,
-        double? speedLimit = null, string? name = null, bool osmSpeed = true, string? ruleSet = null)
+    private List<TrackSegment> LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null,
+        double? speedLimit = null, string? name = null, bool osmSpeed = true, string? ruleSet = null, SegmentRide? ride = null)
     {
         var laid = _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner, speedLimit, name, ruleSet);
+        // (Track laid again keeps how it was built: its cant, rail, ties and look.)
+        if (ride is { } built && built != default)
+            foreach (var segment in laid)
+                _world.Track.SetRide(segment, built);
         if (!osmSpeed)
-            return;
+            return laid;
         foreach (var segment in laid)
         {
             if (OsmRailNear(segment.Part.At(0.5), OsmRailReach)?.Way.Rail is not { } tags)
@@ -85,6 +91,7 @@ public sealed partial class EditorScreen
         }
 
         FillLaid(laid);
+        return laid;
     }
 
     /// The last step undone (with a line being laid, its last point taken off instead).
@@ -112,6 +119,8 @@ public sealed partial class EditorScreen
             PutBoard(board.Before);
         if (step.Subdivisions is { } table)
             PutSubdivisions(table.Before);
+        if (step.Lines is { } lines)
+            PutLines(lines.Before);
         if (step.Roads is { } roads)
         {
             _world.Roads.Undo(roads);
@@ -125,6 +134,7 @@ public sealed partial class EditorScreen
         }
 
         _redo.Add(step);
+        Say("Undid: " + Summary(step));
         AfterUndo();
     }
 
@@ -147,6 +157,8 @@ public sealed partial class EditorScreen
             PutBoard(board.After);
         if (step.Subdivisions is { } table)
             PutSubdivisions(table.After);
+        if (step.Lines is { } lines)
+            PutLines(lines.After);
         if (step.Roads is { } roads)
         {
             _world.Roads.Redo(roads);
@@ -155,6 +167,7 @@ public sealed partial class EditorScreen
         if (step.Discarded is not null)
             ClearLine();
         _undo.Add(step);
+        Say("Redid: " + Summary(step));
         AfterUndo();
     }
 

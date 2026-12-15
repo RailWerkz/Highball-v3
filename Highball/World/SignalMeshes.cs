@@ -385,6 +385,7 @@ public sealed class SignalMeshes : IDisposable
         'Y' => "#ffff32", //FFB020
         'R' => "#ff0505",//"#FF2010",
         'L' => "#C8DCFF",
+        
         'W' => "#FFF0D8",
         _ => "#FFFFFF",
     };

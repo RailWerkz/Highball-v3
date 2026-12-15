@@ -32,6 +32,9 @@ public sealed partial class EditorScreen
     private float _drivewayWidth;
     private string _roadSurface = "Asphalt";
 
+    /// Whether a road being laid across track is carried over it on a bridge, not across it on a crossing.
+    private bool _roadBridgesTrack;
+
     /// The road being laid: where it starts (and the node, if it's one), its parts, the way its last part ends; and the piece selected.
     private (double X, double Z)? _roadStart;
     private RoadNode? _roadFrom;
@@ -91,10 +94,23 @@ public sealed partial class EditorScreen
 
             Section("Road");
             (_roadType, _roadSurface) = RoadLook(_roadType, _roadSurface, width, "lay");
+
+            Section("Over track");
+            var half = new float2((width - S(8f)) * 0.5f, 0f);
+            foreach (var (bridged, name) in (ReadOnlySpan<(bool, string)>)[(false, "Crossing"), (true, "Bridge")])
+            {
+                if (bridged)
+                    ImGui.SameLine();
+                if (Segment($"{name}##roadovertrack", _roadBridgesTrack == bridged, half, Accent))
+                    _roadBridgesTrack = bridged;
+            }
         }
-        else if (_selectedRoad is { } road && _world.Roads.Segments.ContainsKey(road.Id))
+    }
+
+    /// The selected piece of road's look, lanes, guard rails and bridge, in the Inspector.
+    private void RoadEditRows(RoadSegment road, float width)
+    {
         {
-            Section("Selected");
             ImGui.TextColored(TextDim.Float4, $"{road.Section.Name} · {Units.Length(road.Part.Length)}");
             var (type, surface) = RoadLook(road.Type, road.Surface, width, "edit");
             // (A new preset brings its own centre line; a divided road's carriageways and a one-way road have none.)
@@ -144,6 +160,22 @@ public sealed partial class EditorScreen
                 EndChange();
             }
 
+            // (Its guard rails: along neither side, its left, its right (as it was laid) or both.)
+            Section("Guard rail");
+            var quarter = new float2((width - S(16f) - ImGui.GetStyle().ItemSpacing.X * 3f) / 4f, 0f);
+            foreach (var (rails, name) in (ReadOnlySpan<(GuardRails, string)>)[(GuardRails.None, "None"), (GuardRails.Left, "Left"), (GuardRails.Right, "Right"),
+                (GuardRails.Both, "Both")])
+            {
+                if (rails != GuardRails.None)
+                    ImGui.SameLine();
+                if (Segment($"{name}##roadrails", road.Rails == rails, quarter, Accent) && road.Rails != rails)
+                {
+                    BeginChange();
+                    _world.Roads.SetRails(road, rails);
+                    EndChange();
+                }
+            }
+
             // (Carried over what it crosses on a bridge, or not.)
             if (_world.Terrain is { } terrain)
             {
@@ -161,14 +193,7 @@ public sealed partial class EditorScreen
         BeginChange();
         HashSet<RoadSegment> graded;
         if (bridge is null)
-        {
-            var (from, to, height) = _world.RoadBridges.RoadBridgeOn(road);
-            var placed = _world.Track.PlaceObject(new RouteObject
-            {
-                Kind = ObjectKind.Bridge, Model = RoadBridges.RoadBridgeModel, X = from.X, Y = height, Z = from.Z, EndX = to.X, EndZ = to.Z,
-            });
-            graded = _world.RoadBridges.RoadOf(placed);
-        }
+            graded = MakeRoadBridge(road);
         else
         {
             graded = _world.RoadBridges.RoadOf(bridge);
@@ -178,6 +203,18 @@ public sealed partial class EditorScreen
         _world.Roads.Regrade(graded, source.LoadedGroundAtRoute(), _world.CrossingHeightAt(source), _world.RoadBridges.RoadLeast());
         EndChange();
         _world.TrackbedDue(graded.Select(s => s.Tile).Distinct());
+    }
+
+    /// A road bridge made on a piece of road (over the track it crosses, or all of it), as part of the change being made; the road it's
+    /// on (to be graded up to it).
+    private HashSet<RoadSegment> MakeRoadBridge(RoadSegment road)
+    {
+        var (from, to, height) = _world.RoadBridges.RoadBridgeOn(road);
+        var placed = _world.Track.PlaceObject(new RouteObject
+        {
+            Kind = ObjectKind.Bridge, Model = RoadBridges.RoadBridgeModel, X = from.X, Y = height, Z = from.Z, EndX = to.X, EndZ = to.Z,
+        });
+        return _world.RoadBridges.RoadOf(placed);
     }
 
     /// A road's preset (a list of them, by name) and surface, chosen; what's chosen now.
@@ -443,7 +480,9 @@ public sealed partial class EditorScreen
     /// The road being laid laid (to a node, if it ends on one; onto a laid road's middle, toOnRoad, a junction made there), as one change
     /// to undo; then let go. Where it starts or ends on a laid road's middle, that piece cut in two there (JunctionAt). Where it crosses
     /// track (but where a crossing already is), a crossing's put down there in its preset and surface (CrossingsOver), the road laid up
-    /// to its road's ends and on from them.
+    /// to its road's ends and on from them; where it comes to the track high on both sides, no crossing: graded up to clear it, and
+    /// bridged over it (RoadBridges.TrackLeast, GapsOn). Laid to bridge the track (_roadBridgesTrack), no crossing anywhere: a road bridge
+    /// made over each track it crosses instead, the road graded up to it.
     private void LayRoad(TerrainSource source, RoadNode? to, bool toOnRoad = false)
     {
         if (_roadParts.Count == 0)
@@ -452,14 +491,31 @@ public sealed partial class EditorScreen
         var from = _roadFrom ?? (_roadStartOnRoad && _roadStart is { } start ? JunctionAt(start) : null);
         to ??= toOnRoad ? JunctionAt(_roadParts[^1].To) : null;
         var ends = _world.CrossingEnds(source);
-        var pieces = CrossingsOver(source, [.. _roadParts], ends);
+        var over = new List<(double X, double Z)>();
+        var pieces = CrossingsOver(source, [.. _roadParts], ends, over, _roadBridgesTrack);
         var heightAt = WithCrossingEnds(source.GroundAtRoute(), ends);
+        var laid = new List<RoadSegment>();
         foreach (var (parts, fromStart, toEnd) in pieces)
-            _world.Roads.LayChain(heightAt, parts, fromStart ? from : null, toEnd ? to : null, _roadType, _roadSurface);
+            laid.AddRange(_world.Roads.LayChain(heightAt, parts, fromStart ? from : null, toEnd ? to : null, _roadType, _roadSurface));
+        // (Where it passes over track: a bridge made there, the road graded up to it (as Make bridge does), where it's to bridge the
+        // track; else graded up to clear it, and bridged there as it's found, RoadBridges.GapsOn.)
+        var graded = new HashSet<RoadSegment>();
+        foreach (var p in over)
+            if (laid.MinBy(s => s.Part.DistanceTo(p)) is { } road)
+            {
+                if (!_roadBridgesTrack)
+                    graded.Add(road);
+                else if (_world.RoadBridges.RoadBridgeOver(road) is null)
+                    graded.UnionWith(MakeRoadBridge(road));
+            }
+        if (graded.Count > 0)
+            _world.Roads.Regrade(graded, source.LoadedGroundAtRoute(), _world.CrossingHeightAt(source), _world.RoadBridges.RoadLeast());
         foreach (var node in (ReadOnlySpan<RoadNode?>)[from, to])
             if (node is { Segments.Count: >= 3 })
                 SignStops(source, node);
         EndChange();
+        if (graded.Count > 0)
+            _world.TrackbedDue(graded.Select(s => s.Tile).Distinct());
         _roadParts.Clear();
         ClearRoad();
     }
@@ -517,8 +573,10 @@ public sealed partial class EditorScreen
     }
 
     /// How far apart along a road its crossings of track can be to be one crossing (tracks side by side: metres); how high over the ground
-    /// track has to be where a road passes under it for no crossing to go there (on a bridge, or banked well up: metres).
-    private const double CrossingTogether = 30.0, PassesUnder = 3.0;
+    /// track has to be where a road passes under it for no crossing to go there (on a bridge, or banked well up: metres); how high over
+    /// the rail the ground along the road has to be on both sides of the track, so far from where it crosses, for it to pass over on a
+    /// bridge (the track in a cut, or a valley: metres).
+    private const double CrossingTogether = 30.0, PassesUnder = 3.0, PassesOver = 4.5, OverReach = 25.0;
 
     /// The crossings of track along a road being laid put down, as part of the change being made: where its parts cross track (but under a
     /// crossing already there, where the track's more than PassesUnder over the ground: the road goes under it, or where the track's in a
@@ -526,9 +584,10 @@ public sealed partial class EditorScreen
     /// CrossingTogether of each other one crossing at their middle, its road running the road's way
     /// there, as short past the tracks as a crossing goes. The road's parts as they're laid round them: up to each crossing's road's near
     /// end, and on from its far end (none shorter than a metre), each with whether it starts where the road does and ends where it does;
-    /// each crossing's road's ends added to ends.
+    /// each crossing's road's ends added to ends. Where it comes to the track with the ground along it PassesOver over the rail on both
+    /// sides (OverReach from where it crosses), or anywhere it's bridged, no crossing: where it crosses added to over (to be bridged).
     private List<(List<TrackPart> Parts, bool FromStart, bool ToEnd)> CrossingsOver(TerrainSource source, List<TrackPart> parts,
-        List<((double X, double Z) At, (double X, double Z) Across, double Height)> ends)
+        List<((double X, double Z) At, (double X, double Z) Across, double Height)> ends, List<(double X, double Z)> over, bool bridged = false)
     {
         var lengths = parts.Select(p => p.Length).ToArray();
         var total = lengths.Sum();
@@ -560,8 +619,23 @@ public sealed partial class EditorScreen
         bool Overhead((double X, double Z) p) =>
             segments.MinBy(s => s.Part.DistanceTo(p)) is { } track && source.GroundAtRoute() is var groundAt &&
             _world.Track.ProfileOf(track).HeightAt(track.Part.NearestShare(p)) - groundAt(p.X, p.Z) > PassesUnder;
+        bool PassesAbove(double s)
+        {
+            var p = At(s);
+            if (segments.MinBy(t => t.Part.DistanceTo(p)) is not { } track)
+                return false;
+            var rail = _world.Track.ProfileOf(track).HeightAt(track.Part.NearestShare(p)) + TrackMesh.RailTop;
+            var groundAt = source.GroundAtRoute();
+            // (As far out as the road goes, where it's laid shorter than that past the track.)
+            var (back, ahead) = (At(Math.Max(s - OverReach, 0.0)), At(Math.Min(s + OverReach, total)));
+            return groundAt(back.X, back.Z) - rail > PassesOver && groundAt(ahead.X, ahead.Z) - rail > PassesOver;
+        }
+
         var crossed = TrackCrossings(u => At(u * total), total, segments).Select(u => u * total)
             .Where(s => !Covered(At(s)) && !Overhead(At(s)) && !_world.Track.InTunnel(At(s))).Order().ToList();
+        foreach (var s in crossed.Where(s => bridged || PassesAbove(s)))
+            over.Add(At(s));
+        crossed.RemoveAll(s => bridged || PassesAbove(s));
         if (crossed.Count == 0)
             return [(parts, true, true)];
 

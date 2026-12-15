@@ -413,10 +413,17 @@ public sealed partial class EditorScreen
     private void Take((int I0, int I1, int J0, int J1) block)
     {
         if (!_removeMode && !Fits(block))
+        {
+            Say(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Tiles not selected: no more than {MostSelected:N0} at once"), RailWerkz.Core.Logging.Log.Level.Warn);
             return;
+        }
+
         var (width, height) = ((long)block.I1 - block.I0 + 1, (long)block.J1 - block.J0 + 1);
         if (width * height > 1_000_000)
+        {
+            Say("Tiles not marked: the block's too big", RailWerkz.Core.Logging.Log.Level.Warn);
             return;
+        }
         for (var i = block.I0; i <= block.I1; i++)
             for (var j = block.J0; j <= block.J1; j++)
             {

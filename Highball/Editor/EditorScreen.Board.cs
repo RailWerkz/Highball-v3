@@ -102,6 +102,10 @@ public sealed partial class EditorScreen
 
     // --- The tool's window. ---
 
+    /// Whether the board's window is open: from when it's asked for till its own close button's clicked (another tool taken up leaves it
+    /// open; working in it takes the Board tool up again).
+    private bool _boardOpen;
+
     private void DrawBoardWindow()
     {
         var (min, max) = _viewport;
@@ -114,7 +118,13 @@ public sealed partial class EditorScreen
         var shown = true;
         var open = ImGui.Begin("Dispatching###boardwindow", ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         if (!shown)
-            _tool = Tool.Look;
+        {
+            _boardOpen = false;
+            if (_tool == Tool.Board)
+                SetTool(Tool.Look);
+        }
+        else if (_tool != Tool.Board && ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows) && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            SetTool(Tool.Board);
         if (open)
         {
             ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(6f)));
@@ -232,7 +242,11 @@ public sealed partial class EditorScreen
                     var carried = _boardCarried is { } held && held.Kind == entry.Kind && held.Id == entry.Id;
                     ImGui.TreeNodeEx($"{entry.Text}###boardentry{entry.Kind}{entry.Id}", BoardLeaf | (carried ? ImGuiTreeNodeFlags.Selected : ImGuiTreeNodeFlags.None));
                     if (ImGui.IsItemClicked())
+                    {
                         (_boardCarried, _boardCarryDragged) = (carried ? null : entry, false);
+                        if (!carried)
+                            GoTo(entry.At);
+                    }
                     if (ImGui.IsItemHovered())
                         _boardHoverEntry = entry;
                     if (ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left))
@@ -522,9 +536,9 @@ public sealed partial class EditorScreen
             if (signal.Kind == SignalKind.Controlled && !signals.Contains(signal.Id) && track.Nodes.TryGetValue(signal.Joint, out var joint) && Far((joint.X, joint.Z)) < 6000.0 * 6000.0)
                 entries.Add((Far((joint.X, joint.Z)), new BoardEntry(BoardEntryKind.Signal, signal.Id, $"Signal {signal.Id}", [], (joint.X, joint.Z))));
         foreach (var junction in track.Junctions.Values)
-            if (junction.Controlled && junction.Kind != JunctionKind.Diamond && !junctions.Contains(junction.Id) && Far(junction.At) < 6000.0 * 6000.0)
-                entries.Add((Far(junction.At), new BoardEntry(BoardEntryKind.Switch, junction.Id,
-                    $"Switch {junction.Id}{(junction.Name is { Length: > 0 } n ? $"  {n}" : "")}", [.. junction.Legs], junction.At)));
+            if (junction.Controlled && junction.Kind != JunctionKind.Diamond && !junctions.Contains(junction.Id) && Far(_world.Track.WhereIs(junction)) < 6000.0 * 6000.0)
+                entries.Add((Far(_world.Track.WhereIs(junction)), new BoardEntry(BoardEntryKind.Switch, junction.Id,
+                    $"Switch {junction.Id}{(junction.Name is { Length: > 0 } n ? $"  {n}" : "")}", [.. junction.Legs], _world.Track.WhereIs(junction))));
         _boardEntries = [.. entries.OrderBy(e => e.Far).Select(e => e.Entry)];
     }
 
@@ -977,7 +991,7 @@ public sealed partial class EditorScreen
             if (BoardLayout.IsOff(segment))
                 continue;
             var on = placedCircuits.Contains(track.CircuitOf(segment).Key);
-            DrawPart(draw, source, segment.Part, origin, size, lit.Contains(segment.Id) ? Accent : on ? Rgba.White.WithAlpha(0.55f) : Accent.WithAlpha(0.55f),
+            DrawPart(draw, source, segment.Part, origin, size, lit.Contains(segment.Id) ? Rgba.White : on ? Rgba.White.WithAlpha(0.55f) : Accent.WithAlpha(0.55f),
                 S(lit.Contains(segment.Id) ? 6f : 3f));
         }
 

@@ -50,6 +50,9 @@ public sealed class FlyCamera(Camera camera)
         Stop();
     }
 
+    /// Flying so fast from now on (the editor's Fly speed).
+    public void SetSpeed(float speed) => Speed = Math.Clamp(speed, MinSpeed, MaxSpeed);
+
     /// Stopped where it is.
     public void Stop() => _velocity = default;
 

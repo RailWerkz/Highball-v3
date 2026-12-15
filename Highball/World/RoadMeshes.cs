@@ -96,13 +96,22 @@ public sealed class RoadMeshes : IDisposable
         : Crossings.Crossfall * (section.Divided ? Math.Max(Math.Abs(left) - section.Inner, 0.0) : Math.Abs(left));
 
     /// A piece as the trackbed shapes the ground under it: its middle, the ground Crossings.Pavement under its edges' surface, flat as
-    /// far as Crossings.Shoulder past its outer edges (as a crossing's road's is).
+    /// far as Crossings.Shoulder past its outer edges (as a crossing's road's is), eased in with them where it narrows (Narrowing).
     public static Trackbed.Road BedOf(RoadSegment segment, Func<RoadNode, CrossingEnd?> crossingEnd)
     {
         var section = segment.Section;
         var heights = Met(segment, crossingEnd);
         var edge = Math.Max(Fall(section, section.Outer), Fall(section, -section.Outer)) + Crossings.Pavement;
-        return new Trackbed.Road(segment.Part, [.. heights.Select(h => (float)(h - edge))], section.Outer + Crossings.Shoulder);
+        // (Where it narrows, its edge eased in with it: each height's place its own half width.)
+        float[]? halves = null;
+        if (Narrowing.Of(segment) is { } narrows && heights.Length > 1)
+        {
+            var length = Math.Max(segment.Part.Length, 1e-6);
+            halves = [.. Enumerable.Range(0, heights.Length).Select(k =>
+                (float)(narrows.Across(length * k / (heights.Length - 1), length, section.Outer) + Crossings.Shoulder))];
+        }
+
+        return new Trackbed.Road(segment.Part, [.. heights.Select(h => (float)(h - edge))], section.Outer + Crossings.Shoulder, Halves: halves);
     }
 
     /// The presets whose arms get a stop sign where they stop at a junction (StopsOf): the local streets, service roads and dirt roads.
@@ -220,9 +229,9 @@ public sealed class RoadMeshes : IDisposable
             var lots = areasByTile.TryGetValue(tile, out var filedAreas) ? filedAreas.OrderBy(a => a.Id).ToList() : [];
             var joins = flares.TryGetValue(tile, out var flared) ? flared : [];
             var signature = segments.Aggregate(segments.Count, (h, s) => HashCode.Combine(
-                HashCode.Combine(h, s.Id, s.Look, s.From.Y, s.To.Y, s.Heights),
+                HashCode.Combine(h, s.Id, s.Look, s.From.Y, s.To.Y, s.Heights, RailsAround(s)),
                 Joint(s, s.From, crossingEnd), Joint(s, s.To, crossingEnd), crossingEnd(s.From)?.Height, crossingEnd(s.To)?.Height,
-                SetbackOf(junctions, mouths, s, s.From), SetbackOf(junctions, mouths, s, s.To)));
+                SetbackOf(junctions, mouths, s, s.From), SetbackOf(junctions, mouths, s, s.To), Narrowing.Of(s)));
             signature = here.Aggregate(signature, (h, j) => HashCode.Combine(h, j.Node.Id, j.Node.Y,
                 j.Arms.Aggregate(0, (g, a) => HashCode.Combine(g, a.Shape.Segment.Id, a.Shape.Segment.Look,
                     a.Shape.Segment.Heights, a.Setback)),
@@ -245,6 +254,24 @@ public sealed class RoadMeshes : IDisposable
                 using var working = Workers.Pool("Road meshes").Begin();
                 return batch.Select(t => Build(t.Tile, t.Signature, t.Pieces, t.Pads, t.Areas, t.Joins)).ToList();
             });
+    }
+
+    /// What a piece's guard rails meet, for its signature: its own, and those of the pieces at its nodes.
+    private static int RailsAround(RoadSegment segment) =>
+        HashCode.Combine(segment.Rails, segment.From.Segments.Aggregate(0, (h, o) => HashCode.Combine(h, o.Id, o.Rails)),
+            segment.To.Segments.Aggregate(0, (h, o) => HashCode.Combine(h, o.Id, o.Rails)));
+
+    /// Whether a piece's guard rail on a side (as its part runs) carries on into the piece beyond a node: two pieces meet there and that
+    /// one has a rail on the same side of the road (its own left or right as its part runs, turned where it runs the other way).
+    private static bool RailGoesOn(RoadSegment segment, RoadNode node, GuardRails side)
+    {
+        if (node.Segments.Count != 2 || node.Segments.FirstOrDefault(o => o != segment) is not { } other)
+            return false;
+        var (first, _) = RoadNetwork.EndsOf(segment);
+        var (otherFirst, _) = RoadNetwork.EndsOf(other);
+        var same = (first == node) != (otherFirst == node);
+        var theirs = same ? side : side == GuardRails.Left ? GuardRails.Right : GuardRails.Left;
+        return (other.Rails & theirs) != 0;
     }
 
     /// The way across a piece's end at one of its nodes, as it's cut (its left, as the piece's part runs, to go so far out from its
@@ -275,6 +302,74 @@ public sealed class RoadMeshes : IDisposable
 
     // --- A piece's shape. ---
 
+    /// How a piece narrows to a narrower one it meets where only the two meet (both one carriageway both ways): over a taper at that
+    /// end, the MUTCD's lane-drop taper at its design speed (RoadSection.Mph: W·S at 45 mph and over, W·S²/60 under, W the width it
+    /// narrows by on each side), no longer than TaperShare of it (half where it narrows at both ends), its edges eased in on a cosine
+    /// (no kink where the taper starts or where it meets the other) to the other's. Its lanes it has more of than the other drop off the
+    /// outside of each way, its through lanes and shoulders eased to the other's; the lane lines of those dropped left out over it.
+    /// Null at an end where it doesn't narrow.
+    private sealed record Narrowing(RoadSection Wide, RoadSection? StartTo, double StartLength, RoadSection? EndTo, double EndLength)
+    {
+        private const double TaperShare = 0.9;
+
+        public static Narrowing? Of(RoadSegment segment)
+        {
+            var wide = segment.Section;
+            if (wide.Divided || wide.OneWay)
+                return null;
+            var (first, last) = RoadNetwork.EndsOf(segment);
+            RoadSection? To(RoadNode node) =>
+                node.Segments.Count == 2 && node.Segments.Find(s => s != segment) is { } other && other.Section is { Divided: false, OneWay: false } narrow &&
+                narrow.Outer < wide.Outer - 0.05
+                    ? narrow
+                    : null;
+            var (start, end) = (To(first), To(last));
+            if (start is null && end is null)
+                return null;
+            var share = start is not null && end is not null ? 0.5 : TaperShare;
+            double Taper(RoadSection narrow)
+            {
+                var shift = wide.Outer - narrow.Outer;
+                var length = wide.Mph >= 45.0 ? shift * wide.Mph : shift * wide.Mph * wide.Mph / 60.0;
+                return Math.Min(length, segment.Part.Length * share);
+            }
+
+            return new Narrowing(wide, start, start is { } s ? Taper(s) : 0.0, end, end is { } e ? Taper(e) : 0.0);
+        }
+
+        /// How far into its taper a place so far along the piece (of so long) is (1 at its end, 0 where it starts: eased), and the
+        /// section it narrows to there; none past its tapers.
+        public (double Weight, RoadSection To)? At(double s, double length)
+        {
+            if (StartTo is { } a && s < StartLength)
+                return (0.5 * (1.0 + Math.Cos(Math.PI * Math.Max(s, 0.0) / StartLength)), a);
+            if (EndTo is { } b && length - s < EndLength)
+                return (0.5 * (1.0 + Math.Cos(Math.PI * Math.Max(length - s, 0.0) / EndLength)), b);
+            return null;
+        }
+
+        /// Whether a place so far along is in a taper.
+        public bool Tapering(double s, double length) => StartTo is not null && s < StartLength || EndTo is not null && length - s < EndLength;
+
+        /// How many of its lanes each way go on into the narrower road (the rest dropped).
+        public static int Through(RoadSection wide, RoadSection narrow) => Math.Min(wide.LanesEach, narrow.LanesEach);
+
+        /// Where a place so far left of its middle is, so far along it: its through lanes, dropped lanes and shoulder each eased from its
+        /// own widths to the other's (the dropped lanes to nothing), anything past its edge moved out with it.
+        public double Across(double s, double length, double left)
+        {
+            if (At(s, length) is not var (weight, narrow))
+                return left;
+            var n = Through(Wide, narrow);
+            var (a1, a2, a3) = (Wide.InnerShoulder + n * Wide.Lane, Wide.EdgeLine, Wide.Outer);
+            var (b1, b2, b3) = (narrow.InnerShoulder + n * narrow.Lane, narrow.EdgeLine, narrow.Outer);
+            var x = Math.Abs(left);
+            static double Span(double x, double a0, double a1, double b0, double b1) => a1 - a0 < 1e-9 ? b1 : b0 + (x - a0) * (b1 - b0) / (a1 - a0);
+            var to = x <= a1 ? Span(x, 0.0, a1, 0.0, b1) : x <= a2 ? Span(x, a1, a2, b1, b2) : x <= a3 ? Span(x, a2, a3, b2, b3) : b3 + (x - a3);
+            return Math.Sign(left) * (x + (to - x) * weight);
+        }
+    }
+
     /// A piece as it's laid: its preset, its part, its heights (Met) and how its ends are cut (Joint); the surface at any place on it.
     private sealed class Shape
     {
@@ -285,6 +380,12 @@ public sealed class RoadMeshes : IDisposable
         private readonly double[] _heights;
         private readonly (double X, double Z)? _startCut, _endCut;
 
+        /// How it narrows to a narrower piece it meets (none if it doesn't).
+        public readonly Narrowing? Narrows;
+
+        /// Whether its guard rail on each side (left, right) carries on past its start and its end (RailGoesOn).
+        public readonly (bool Start, bool End) LeftRailGoesOn, RightRailGoesOn;
+
         public Shape(RoadSegment segment, Func<RoadNode, CrossingEnd?> crossingEnd)
         {
             Segment = segment;
@@ -294,12 +395,19 @@ public sealed class RoadMeshes : IDisposable
             _heights = Met(segment, crossingEnd);
             var (first, last) = RoadNetwork.EndsOf(segment);
             (_startCut, _endCut) = (Joint(segment, first, crossingEnd), Joint(segment, last, crossingEnd));
+            LeftRailGoesOn = (RailGoesOn(segment, first, GuardRails.Left), RailGoesOn(segment, last, GuardRails.Left));
+            RightRailGoesOn = (RailGoesOn(segment, first, GuardRails.Right), RailGoesOn(segment, last, GuardRails.Right));
+            Narrows = Narrowing.Of(segment);
         }
 
         /// Its surface so far along its part and so far left of its middle (and so far under it): over its first and last RowStep (or
-        /// half its length) its way across turned from its own to the line its end's cut along.
+        /// half its length) its way across turned from its own to the line its end's cut along; where it narrows (Narrows), so far left
+        /// of its middle as it would be eased in there.
         public double3 At(double s, double left, double down = 0.0)
         {
+            var outer = Section.Outer;
+            if (Narrows is { } narrows)
+                (left, outer) = (narrows.Across(s, Length, left), narrows.Across(s, Length, outer));
             var t = s / Length;
             var (x, z) = Part.At(t);
             var side = JunctionGeometry.LeftOf(Part.DirectionAt(t));
@@ -308,7 +416,7 @@ public sealed class RoadMeshes : IDisposable
                 side = (a.X + (side.X - a.X) * (s / turn), a.Z + (side.Z - a.Z) * (s / turn));
             else if (_endCut is { } e && s > Length - turn)
                 side = (e.X + (side.X - e.X) * ((Length - s) / turn), e.Z + (side.Z - e.Z) * ((Length - s) / turn));
-            var paved = Math.Clamp(Math.Abs(left), Section.Inner, Section.Outer) * Math.Sign(left);
+            var paved = Math.Clamp(Math.Abs(left), Section.Inner, outer) * Math.Sign(left);
             return new double3(x + side.X * left, HeightAt(_heights, t) - Fall(Section, paved, Way) - down, z + side.Z * left);
         }
 
@@ -594,7 +702,7 @@ public sealed class RoadMeshes : IDisposable
     {
         var node = junction.Node;
         var major = junction.Arms.MinBy(a => (int)a.Shape.Segment.Type)!.Shape.Segment;
-        var material = new float2(6f, TrackTextures.SeedOf("Road", Crossings.RoadVariant(major.Surface)));
+        var material = new float2(Crossings.RoadCode(major.Surface), 0.5f);
         var (ring, middle) = RingOf(junction);
         float2 Uv(double3 p) => new((float)(p.X - node.X), (float)(p.Z - node.Z));
         for (var k = 0; k < ring.Count; k++)
@@ -792,7 +900,7 @@ public sealed class RoadMeshes : IDisposable
         var ring = area.Corners;
         if (ring.Length < 3)
             return;
-        var material = new float2(6f, TrackTextures.SeedOf("Road", Crossings.RoadVariant(area.Surface)));
+        var material = new float2(Crossings.RoadCode(area.Surface), 0.5f);
         var origin = ring[0];
         float2 Uv(double3 p) => new((float)(p.X - origin.X), (float)(p.Z - origin.Z));
         double3 At(int k) => new(ring[k].X, ring[k].Y, ring[k].Z);
@@ -845,7 +953,7 @@ public sealed class RoadMeshes : IDisposable
     /// A road's flare into a surface drawn: fanned from the middle of the road's end to its rim, its kerbs' skirts, in the road's surface.
     private static void Flare(MeshBuilder b, Mouth mouth)
     {
-        var material = new float2(6f, TrackTextures.SeedOf("Road", Crossings.RoadVariant(mouth.Shape.Segment.Surface)));
+        var material = new float2(Crossings.RoadCode(mouth.Shape.Segment.Surface), 0.5f);
         var node = mouth.Node;
         float2 Uv(double3 p) => new((float)(p.X - node.X), (float)(p.Z - node.Z));
         for (var k = 0; k + 1 < mouth.Rim.Count; k++)
@@ -897,6 +1005,183 @@ public sealed class RoadMeshes : IDisposable
 
     /// A tile's pieces and junctions built (metres from its corner), off the main thread from what Set worked out: each piece from where
     /// a junction or a surface at either end has it start to where one at the other has it end.
+    /// The Midwest Guardrail System (MwRSF; MASH TL-3), metres: its W-beam's top 31 in. above the ground, 12.25 in. tall and 3.25 in.
+    /// deep, 12 gauge; W6x8.5 steel posts (5.83 in. deep across the rail, 3.94 in. flange along it) every 75 in., standing 32 in. out of
+    /// the ground; 6 x 12 in. wood blockouts 14.25 in. tall holding the rail 12 in. off them; the rail's face so far out from the paved
+    /// edge (2 ft, the usual offset to the face of rail).
+    private const double RailTop = 0.787, RailTall = 0.311, RailDeep = 0.083, RailThick = 0.00266, PostSpacing = 1.905, PostTop = 0.813,
+        PostDeep = 0.148, PostWide = 0.100, PostWeb = 0.006, BlockDeep = 0.305, BlockWide = 0.152, BlockTall = 0.362, RailOffset = 0.61,
+        PostSunk = 0.3, RailStep = 1.0, EndRadius = 0.3;
+
+    /// The W-beam's section, from its foot up: (how far back from its face toward the posts, how far up from its foot); its two ridges
+    /// to the traffic, its valley bolted to the blockouts.
+    private static readonly (double Back, double Up)[] WBeam =
+    [
+        (0.050, 0.000), (0.012, 0.030), (0.0, 0.075), (0.012, 0.118), (RailDeep, 0.145), (RailDeep, 0.166), (0.012, 0.193), (0.0, 0.236),
+        (0.012, 0.281), (0.050, RailTall),
+    ];
+
+    /// A guard rail along one side of a piece (side: 1 its left, -1 its right, as its part runs), from so far along it to so far, standing
+    /// on the ground shaped beside it (Crossings.Pavement under its edge, flat past it): the W-beam along it at its height (both its
+    /// faces), on blockouts on posts every PostSpacing; where it doesn't carry on into the next piece (goesOn), the rail curved back to
+    /// the post line (a rounded end section) past an end post.
+    private static void GuardRail(MeshBuilder b, Shape shape, double from, double to, double side, (bool Start, bool End) goesOn)
+    {
+        var length = to - from;
+        if (length < PostSpacing)
+            return;
+        var rail = new float2(MaterialLibrary.Code(8, MaterialLibrary.Look("GuardRail.Rail")), 0.5f);
+        var posts = new float2(MaterialLibrary.Code(8, MaterialLibrary.Look("GuardRail.Posts")), 0.5f);
+        var blocks = new float2(MaterialLibrary.Code(8, MaterialLibrary.Look("GuardRail.Blockouts")), 0.5f);
+        var face = side * (shape.Section.Outer + RailOffset);
+        double Ground(double s) => shape.At(s, face).Y - Crossings.Pavement;
+        (double X, double Z) Out(double s)
+        {
+            var (a, c) = (shape.At(s, face), shape.At(s, face + side));
+            return (c.X - a.X, c.Z - a.Z);
+        }
+
+        // (The rail's line, its face's foot: so far along, so far back from its face; past an end that stops, the rounded end section,
+        // an arc EndRadius round from the rail's run to back across it.)
+        var points = new List<(double3 At, float Along)>();
+        void Add(double s, double back, double along)
+        {
+            var a = shape.At(s, face + side * back);
+            points.Add((new double3(a.X, Ground(s), a.Z), (float)along));
+        }
+
+        var (s0, s1) = (from + (goesOn.Start ? 0.0 : EndRadius), to - (goesOn.End ? 0.0 : EndRadius));
+        const int Arc = 4;
+        if (!goesOn.Start)
+            for (var k = Arc; k >= 1; k--)
+            {
+                var angle = Math.PI * 0.5 * k / Arc;
+                Add(s0 - Math.Sin(angle) * EndRadius, (1.0 - Math.Cos(angle)) * EndRadius, s0 - angle * EndRadius);
+            }
+
+        var steps = Math.Max(1, (int)Math.Ceiling((s1 - s0) / RailStep));
+        for (var k = 0; k <= steps; k++)
+            Add(s0 + (s1 - s0) * k / steps, 0.0, s0 + (s1 - s0) * k / steps);
+        if (!goesOn.End)
+            for (var k = 1; k <= Arc; k++)
+            {
+                var angle = Math.PI * 0.5 * k / Arc;
+                Add(s1 + Math.Sin(angle) * EndRadius, (1.0 - Math.Cos(angle)) * EndRadius, s1 + angle * EndRadius);
+            }
+
+        // (Each point's way back from the rail's face: square to the line there, away from the road.)
+        var outward = Out((s0 + s1) * 0.5);
+        var line = new List<(double3 At, (double X, double Z) Back, double Ground, float Along)>();
+        for (var k = 0; k < points.Count; k++)
+        {
+            var (before, after) = (points[Math.Max(k - 1, 0)].At, points[Math.Min(k + 1, points.Count - 1)].At);
+            var (tx, tz) = (after.X - before.X, after.Z - before.Z);
+            var n = Math.Sqrt(tx * tx + tz * tz);
+            var back = n < 1e-9 ? outward : (tz / n, -tx / n);
+            line.Add((points[k].At, back, points[k].At.Y, points[k].Along));
+        }
+
+        // (The same way round all along: whichever turn of the line's way points away from the road at its middle.)
+        var m = line.Count / 2;
+        if (line[m].Back.X * outward.X + line[m].Back.Z * outward.Z < 0.0)
+            for (var k = 0; k < line.Count; k++)
+                line[k] = line[k] with { Back = (-line[k].Back.X, -line[k].Back.Z) };
+
+        // (The W-beam: each piece of its section along the line, its front facing the road and its back the posts.)
+        var bottom = RailTop - RailTall;
+        for (var k = 0; k + 1 < line.Count; k++)
+        {
+            var (p, q) = (line[k], line[k + 1]);
+            for (var w = 0; w + 1 < WBeam.Length; w++)
+            {
+                var (c0, c1) = (WBeam[w], WBeam[w + 1]);
+                double3 At((double3 At, (double X, double Z) Back, double Ground, float Along) l, (double Back, double Up) c, double inset) =>
+                    new(l.At.X + l.Back.X * (c.Back + inset), l.Ground + bottom + c.Up, l.At.Z + l.Back.Z * (c.Back + inset));
+                var (dBack, dUp) = (c1.Back - c0.Back, c1.Up - c0.Up);
+                var mid = ((p.Back.X + q.Back.X) * 0.5, (p.Back.Z + q.Back.Z) * 0.5);
+                // (Its face's normal, toward the road: back from the rail's run, tipped as the section's piece is.)
+                var toRoad = new double3(-mid.Item1 * dUp, dBack, -mid.Item2 * dUp);
+                var (v0, v1) = ((float)(bottom + c0.Up), (float)(bottom + c1.Up));
+                b.Quad(At(p, c0, 0.0), At(q, c0, 0.0), At(q, c1, 0.0), At(p, c1, 0.0), toRoad,
+                    new float2(p.Along, v0), new float2(q.Along, v0), new float2(q.Along, v1), new float2(p.Along, v1), rail);
+                b.Quad(At(p, c0, RailThick), At(q, c0, RailThick), At(q, c1, RailThick), At(p, c1, RailThick), new double3(-toRoad.X, -toRoad.Y, -toRoad.Z),
+                    new float2(p.Along, v0), new float2(q.Along, v0), new float2(q.Along, v1), new float2(p.Along, v1), rail);
+            }
+        }
+
+        // (The posts and their blockouts: evenly along it, no more than PostSpacing apart, one at each end the rail stops at.)
+        var count = Math.Max(1, (int)Math.Round((s1 - s0) / PostSpacing));
+        for (var k = goesOn.Start ? 1 : 0; k <= (goesOn.End ? count - 1 : count); k++)
+        {
+            var s = s0 + (s1 - s0) * k / count;
+            var ground = Ground(s);
+            var back = Out(s);
+            var along = shape.Part.DirectionAt(Math.Clamp(s / shape.Length, 0.0, 1.0));
+            var face0 = shape.At(s, face);
+            (double X, double Z) Back(double d) => (face0.X + back.X * d, face0.Z + back.Z * d);
+            b.Box(Back(RailDeep + RailThick + BlockDeep * 0.5), along, BlockWide * 0.5, BlockDeep * 0.5, ground + RailTop - RailTall * 0.5 - BlockTall * 0.5,
+                ground + RailTop - RailTall * 0.5 + BlockTall * 0.5, blocks);
+            // (The post's W section: its two flanges across the rail and its web between.)
+            var post = RailDeep + RailThick + BlockDeep;
+            b.Box(Back(post + PostWeb * 0.5), along, PostWide * 0.5, PostWeb * 0.5, ground - PostSunk, ground + PostTop, posts);
+            b.Box(Back(post + PostDeep - PostWeb * 0.5), along, PostWide * 0.5, PostWeb * 0.5, ground - PostSunk, ground + PostTop, posts);
+            b.Box(Back(post + PostDeep * 0.5), along, PostWeb * 0.5, PostDeep * 0.5 - PostWeb, ground - PostSunk, ground + PostTop, posts);
+
+            // (Its bolt: a button head in the rail's valley, through the blockout and the post's flange, its nut behind the flange beside
+            // the web.)
+            var bolt = ground + bottom + PostBoltUp;
+            var toRoad = new double3(-back.X, 0.0, -back.Z);
+            var head = Back(RailDeep);
+            b.Stud(new double3(head.X, bolt, head.Z), toRoad, BoltHead, BoltHigh, 8, 0.6, rail);
+            var nut = Back(post + PostWeb);
+            b.Stud(new double3(nut.X + along.X * NutAside, bolt, nut.Z + along.Z * NutAside), new double3(back.X, 0.0, back.Z), NutHalf, NutHigh, 6, 1.0, posts);
+        }
+
+        // (The rail's splices: its 12 ft 6 in. lengths lapped mid-span between every other pair of posts, each held by eight button-head
+        // bolts, two rows of four.)
+        for (var k = goesOn.Start ? 1 : 0; k < count; k += 2)
+        {
+            var s = s0 + (s1 - s0) * (k + 0.5) / count;
+            var back = Out(s);
+            var along = shape.Part.DirectionAt(Math.Clamp(s / shape.Length, 0.0, 1.0));
+            var face0 = shape.At(s, face);
+            var ground = Ground(s);
+            foreach (var up in (ReadOnlySpan<double>)[PostBoltUp - SpliceRows, PostBoltUp + SpliceRows])
+            {
+                var (inset, dBack, dUp) = SectionAt(up);
+                var normal = new double3(-back.X * dUp, dBack, -back.Z * dUp);
+                var size = Math.Sqrt(normal.X * normal.X + normal.Y * normal.Y + normal.Z * normal.Z);
+                normal = normal * (1.0 / size);
+                foreach (var a in (ReadOnlySpan<double>)[-1.5, -0.5, 0.5, 1.5])
+                {
+                    var (x, z) = (face0.X + back.X * inset + along.X * a * SplicePitch, face0.Z + back.Z * inset + along.Z * a * SplicePitch);
+                    b.Stud(new double3(x, ground + bottom + up, z), normal, BoltHead, BoltHigh, 8, 0.6, rail);
+                }
+            }
+        }
+    }
+
+    /// The guard rail's bolts (AASHTO M180's, 5/8 in.: button heads 1 1/8 in. across, 5/16 in. high; nuts 1 1/16 in. across the flats,
+    /// 9/16 in. thick), metres: the post bolt's height up the rail (its valley's middle), the splice rows either side of it (2 1/4 in.) and
+    /// their bolts' pitch along it (3 3/4 in.); how far beside the post's web its nut sits.
+    private const double BoltHead = 0.0143, BoltHigh = 0.008, NutHalf = 0.0155, NutHigh = 0.014, PostBoltUp = 0.1555, SpliceRows = 0.057,
+        SplicePitch = 0.095, NutAside = 0.03;
+
+    /// The W-beam's section at a height up it: how far back its face is there, and which way its piece there runs (back, up).
+    private static (double Back, double DBack, double DUp) SectionAt(double up)
+    {
+        for (var w = 0; w + 1 < WBeam.Length; w++)
+        {
+            var (c0, c1) = (WBeam[w], WBeam[w + 1]);
+            if (up < c0.Up || up > c1.Up)
+                continue;
+            var t = (up - c0.Up) / Math.Max(c1.Up - c0.Up, 1e-9);
+            return (c0.Back + (c1.Back - c0.Back) * t, c1.Back - c0.Back, c1.Up - c0.Up);
+        }
+
+        return (0.0, 0.0, 1.0);
+    }
+
     private static (Tile Tile, int Signature, TrackVertex[] Vertices, uint[] Indices) Build(Tile tile, int signature,
         List<(Shape Shape, double From, double To)> pieces, List<(Junction Junction, bool[] Lined)> pads, List<RoadArea> areas, List<Mouth> joins)
     {
@@ -908,7 +1193,7 @@ public sealed class RoadMeshes : IDisposable
             if (to - from < 0.25)
                 continue;
             var rows = Math.Max(1, (int)Math.Ceiling((to - from) / RowStep));
-            var material = new float2(6f, TrackTextures.SeedOf("Road", Crossings.RoadVariant(segment.Surface)));
+            var material = new float2(Crossings.RoadCode(segment.Surface), 0.5f);
             double S(int k) => from + (to - from) * k / rows;
 
             // (Across each carriageway: its edges, and a crown or its lanes between.)
@@ -935,6 +1220,11 @@ public sealed class RoadMeshes : IDisposable
                 }
             }
 
+            if (segment.Rails.HasFlag(GuardRails.Left))
+                GuardRail(b, shape, from, to, 1.0, shape.LeftRailGoesOn);
+            if (segment.Rails.HasFlag(GuardRails.Right))
+                GuardRail(b, shape, from, to, -1.0, shape.RightRailGoesOn);
+
             // (A dirt road's not painted, as a crossing's isn't.)
             if (segment.Surface == "Dirt")
                 continue;
@@ -942,12 +1232,14 @@ public sealed class RoadMeshes : IDisposable
             // (A line of paint so far from the middle, yellow or white, solid or dashed: each line its own worn stripe of the paint's
             // texture, along it in metres and across it from its left edge to its right.)
             var lines = 0;
-            void Line(double left, bool yellow, bool dashed)
+            void Line(double left, bool yellow, bool dashed, bool dropped = false)
             {
                 var paint = RoadSection.LineMaterial(yellow, segment.Id * 7 + lines++);
                 for (var k = 0; k < rows; k++)
                 {
                     var (s0, s1) = (S(k), S(k + 1));
+                    if (dropped && shape.Narrows is { } narrows && (narrows.Tapering(s0, shape.Length) || narrows.Tapering(s1, shape.Length)))
+                        continue;
                     if (dashed)
                     {
                         var period = RoadSection.Dash + RoadSection.Gap;
@@ -983,8 +1275,10 @@ public sealed class RoadMeshes : IDisposable
                         Line(sign * shape.LaneFrom, true, false);
                 }
 
+                // (A lane line beside a lane dropped where it narrows left out over its taper.)
                 for (var lane = 1; lane < section.LanesEach; lane++)
-                    Line(sign * (shape.LaneFrom + lane * section.Lane), false, true);
+                    Line(sign * (shape.LaneFrom + lane * section.Lane), false, true, shape.Narrows is { } n &&
+                        lane >= Math.Min(n.StartTo is { } fromTo ? Narrowing.Through(section, fromTo) : section.LanesEach, n.EndTo is { } endTo ? Narrowing.Through(section, endTo) : section.LanesEach));
             }
 
             if (!section.Divided)
