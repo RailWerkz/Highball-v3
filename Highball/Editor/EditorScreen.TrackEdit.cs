@@ -215,7 +215,7 @@ public sealed partial class EditorScreen
         {
             var first = run.Segments[0];
             LayChain(source, parts, node, run.End, first.TrackType, inner, first.SpeedLimit, first.Name, osmSpeed: false,
-                ruleSet: first.RuleSet, ride: new SegmentRide(first.Cant, first.Rail, first.Ties, first.Look));
+                ruleSet: first.RuleSet, ride: new SegmentRide(first.Cant, first.Rail, first.Ties, first.Look), number: first.Number);
         }
         EndChange();
     }

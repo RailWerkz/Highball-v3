@@ -71,9 +71,9 @@ public sealed partial class EditorScreen
     /// laid new (osmSpeed) with no speed limit given takes OpenStreetMap's for the railway each segment's over, where it has one, and
     /// with no signal rules given its operator's (RuleSets.ForOperator); track laid again keeps what it had.
     private List<TrackSegment> LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null,
-        double? speedLimit = null, string? name = null, bool osmSpeed = true, string? ruleSet = null, SegmentRide? ride = null)
+        double? speedLimit = null, string? name = null, bool osmSpeed = true, string? ruleSet = null, SegmentRide? ride = null, string? number = null)
     {
-        var laid = _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner, speedLimit, name, ruleSet);
+        var laid = _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner, speedLimit, name, ruleSet, number);
         // (Track laid again keeps how it was built: its cant, rail, ties and look.)
         if (ride is { } built && built != default)
             foreach (var segment in laid)
@@ -88,6 +88,8 @@ public sealed partial class EditorScreen
                 _world.Track.SetSpeedLimit(segment, mph);
             if (ruleSet is null && RuleSets.ForOperator(tags.Operator) is { } rules)
                 _world.Track.SetRuleSet(segment, rules.Id);
+            if (number is null && tags.TrackRef is { Length: > 0 } trackRef)
+                _world.Track.SetNumber(segment, trackRef);
         }
 
         FillLaid(laid);

@@ -300,7 +300,8 @@ public sealed partial class EditorScreen
         var osmLimit = tags is null ? null : MphOf(tags.MaxSpeed) ?? Lowest(MphOf(tags.Forward), MphOf(tags.Backward));
         TrackTypeRows(run, width);
         SpeedLimitRows(run, osmLimit, width);
-        TrackNameRows(run, tags?.Name ?? tags?.TrackRef, width);
+        TrackNameRows(run, tags?.Name, width);
+        TrackNumberRows(run, tags?.TrackRef, width);
         RuleSetRows(run, RuleSets.ForOperator(tags?.Operator), width);
         RideRows(run, width);
         LookRows(run, width);
@@ -379,7 +380,7 @@ public sealed partial class EditorScreen
     }
 
     /// A run's name as a box: what's typed set on all of it as one change (blank, none), once it's entered or clicked away from; and,
-    /// where OpenStreetMap names it (its name, or its track's number), a button setting that.
+    /// where OpenStreetMap names it, a button setting that.
     private void TrackNameRows(List<TrackSegment> run, string? osm, float width)
     {
         var name = run[0].Name;
@@ -388,6 +389,29 @@ public sealed partial class EditorScreen
             SetTrackName(run, typed.Length == 0 ? null : typed);
         if (osm is { } named && ImGui.Button($"Use OpenStreetMap's ({named})##osmname", new float2(width, 0f)))
             SetTrackName(run, named);
+    }
+
+    /// A run's track number as a box (1, 2: what PTC lists it as with its type, MAIN 2), set on all of it as one change (blank, none)
+    /// once it's entered or clicked away from; and, where OpenStreetMap numbers its track, a button setting that.
+    private void TrackNumberRows(List<TrackSegment> run, string? osm, float width)
+    {
+        var number = run[0].Number;
+        Heading("Track number");
+        if (TextBox($"tracknumber{run[0].Id}", run.All(s => s.Number == number) ? number ?? "" : "", width) is { } typed)
+            SetTrackNumber(run, typed.Length == 0 ? null : typed);
+        if (osm is { } numbered && numbered != number && ImGui.Button($"Use OpenStreetMap's ({numbered})##osmnumber", new float2(width, 0f)))
+            SetTrackNumber(run, numbered);
+    }
+
+    /// A run's track number set (or taken off) on all of it, as one change.
+    private void SetTrackNumber(List<TrackSegment> run, string? number)
+    {
+        if (run.All(s => s.Number == number))
+            return;
+        BeginChange();
+        foreach (var segment in run)
+            _world.Track.SetNumber(segment, number);
+        EndChange();
     }
 
     /// The signal rules a run's under, as a list to choose from (what's chosen set on all of it as one change); what they are (the

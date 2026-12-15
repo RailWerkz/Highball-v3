@@ -254,7 +254,7 @@ public sealed partial class Ptc
         foreach (var s in ahead)
             if (s.Start <= x1 && x1 <= s.End)
             {
-                track = s.Leg.Segment.TrackType;
+                track = s.Leg.Segment.Label;
                 break;
             }
 

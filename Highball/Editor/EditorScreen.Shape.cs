@@ -60,7 +60,7 @@ public sealed partial class EditorScreen
         var ride = new SegmentRide(first.Cant, first.Rail, first.Ties, first.Look);
         BeginChange();
         _world.Track.TakeUp(run);
-        LayChain(terrain.Source, parts, from, to, first.TrackType, inner, first.SpeedLimit, first.Name, osmSpeed: false, ruleSet: first.RuleSet, ride: ride);
+        LayChain(terrain.Source, parts, from, to, first.TrackType, inner, first.SpeedLimit, first.Name, osmSpeed: false, ruleSet: first.RuleSet, ride: ride, number: first.Number);
         EndChange();
         _selectedRun = to.Segments.Count > 0 && from.Segments.Count > 0
             ? from.Segments.Select(s => RunOf(s)).FirstOrDefault(r => r.A == to || r.B == to).Segments
@@ -204,7 +204,7 @@ public sealed partial class EditorScreen
                     continue;
                 track.TakeUp([piece, straight], [between]);
                 var laid = track.LayChain(HeightAt(terrain.Source), [Part.Straight((from.X, from.Z), (to.X, to.Z))], from, to, straight.TrackType, null,
-                    straight.SpeedLimit, straight.Name, straight.RuleSet);
+                    straight.SpeedLimit, straight.Name, straight.RuleSet, straight.Number);
                 foreach (var segment in laid)
                     track.SetRide(segment, new SegmentRide(straight.Cant, straight.Rail, straight.Ties, straight.Look));
                 tidied++;
@@ -237,7 +237,7 @@ public sealed partial class EditorScreen
             var (p2, out2) = EndOf(other);
             var join = Biarc(p1, t1, p2, (-out2.X, -out2.Z));
             LayChain(terrain.Source, join, end, other, end.Segments[0].TrackType, join.Count == 2 ? [true, false] : null, end.Segments[0].SpeedLimit,
-                end.Segments[0].Name, osmSpeed: false, ruleSet: end.Segments[0].RuleSet);
+                end.Segments[0].Name, osmSpeed: false, ruleSet: end.Segments[0].RuleSet, number: end.Segments[0].Number);
             joined++;
         }
 

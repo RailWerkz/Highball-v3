@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.8.644",
+        "build": "v3.8.646",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -720,6 +720,17 @@
                     "PTC: the line's speed ranges for the train's class and direction, and its named locations",
                     "The game logs the first error it stops on, closing down without the graphics card",
                     "Isolated tests: dynamic brake buffs, route checks, joins, grading at Cajon, plate girders, road gaps, tunnel ground, materials, clouds, cab interior, route round trip"
+                ]
+            },
+            {
+                "build": "v3.8.646",
+                "patch": "646",
+                "date": "2026-12-14",
+                "author": "Wizxrd",
+                "changes": [
+                    "A car's sideways pushes on a curve each go their own way, so they cancel as much as add: buff and overspeed push it out, draft and underspeed pull it in, the crosswind as it blows; the flange tested is the one pushed against, its wheel loaded or unloaded as the body leans",
+                    "Buff pushes a car outwards as hard as draft pulls it in at the same coupler angle, no longer twice as hard, as VAMPIRE has it (an empty car's L/V 0.6 under 200 kips of buff on a 10° curve)",
+                    "Track numbers: each run of track numbered in the Inspector (or from OpenStreetMap's track ref), kept through splits, merges and re-laying; PTC lists and names it with its type (MAIN 1, MAIN 2), so two mains on one subdivision are told apart"
                 ]
             }
         ]

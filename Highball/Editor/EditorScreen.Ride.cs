@@ -198,7 +198,7 @@ public sealed partial class EditorScreen
         var (straightIn, straightOut) = (spirals.Taken[0], spirals.Taken[^1]);
         _world.Track.TakeUp(spirals.Taken, spirals.Ends);
         var laid = _world.Track.LayChain(HeightAt(source), spirals.Parts, spirals.From, spirals.To, curve.TrackType, spirals.Inner, curve.SpeedLimit,
-            curve.Name, curve.RuleSet);
+            curve.Name, curve.RuleSet, curve.Number);
         // (The straights are the first and last parts laid: their pieces up to the first spiral, and from the last.)
         var firstSpiral = laid.FindIndex(s => s.Part.Spiral);
         var lastSpiral = laid.FindLastIndex(s => s.Part.Spiral);

@@ -818,7 +818,7 @@ public sealed partial class Ptc
             var (x, _, z) = railway.Place(own, look.Ahead[0].From).At;
             rows = [.. railway.Network.SegmentsNear((x, z), Beside).Where(s => s.Part.DistanceTo((x, z)) <= Beside)
                 .OrderBy(s => s != own.Segment).ThenBy(s => s.Part.DistanceTo((x, z)))
-                .Select(s => $"{s.TrackType.ToUpperInvariant()}\t{s.Name}\t{(RuleSets.Of(s.RuleSet) ?? RuleSets.Default).Railroad}").Distinct()];
+                .Select(s => $"{s.Label}\t{s.Name}\t{(RuleSets.Of(s.RuleSet) ?? RuleSets.Default).Railroad}").Distinct()];
         }
 
         return rows;

@@ -456,8 +456,10 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// How far back from its path's front a car's middle is, its couplings closed up.
     /// How sharply the track curves under a car (1 / radius, metres), as the car feels it: its heading's turn from its rear truck's
     /// pin to its front's over how far apart they are, so a kink or a scrap of tight curve shorter than the car (a joint left a little
-    /// out of line) is felt as the turn it makes across the car, not as a curve as tight as the scrap's own.
-    private double CurvatureUnder(Railway railway, double centre, VehicleDef def)
+    /// out of line) is felt as the turn it makes across the car, not as a curve as tight as the scrap's own. And which way's in towards
+    /// the curve's middle (a level unit vector; none on the straight): the way its heading turns from its rear truck to its front (the
+    /// track's way being towards the train's front), whichever way the curve goes.
+    private (double Curve, double InX, double InZ) CurvatureUnder(Railway railway, double centre, VehicleDef def)
     {
         var apart = def.TruckCentres > 0.5 ? def.TruckCentres : def.Length * 0.7;
         var (frontLeg, frontAlong) = Path.At(Math.Max(centre - apart * 0.5, 0.0));
@@ -465,9 +467,11 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         var (front, rear) = (railway.Place(frontLeg, frontAlong).Way, railway.Place(rearLeg, rearAlong).Way);
         var (fl, rl) = (Math.Sqrt(front.X * front.X + front.Z * front.Z), Math.Sqrt(rear.X * rear.X + rear.Z * rear.Z));
         if (fl < 1e-9 || rl < 1e-9)
-            return Railway.Curvature(Path.At(centre).Leg, Path.At(centre).Along);
+            return (Railway.Curvature(Path.At(centre).Leg, Path.At(centre).Along), 0.0, 0.0);
         var dot = Math.Clamp((front.X * rear.X + front.Z * rear.Z) / (fl * rl), -1.0, 1.0);
-        return Math.Acos(dot) / apart;
+        var (inX, inZ) = (front.X / fl - rear.X / rl, front.Z / fl - rear.Z / rl);
+        var turn = Math.Sqrt(inX * inX + inZ * inZ);
+        return turn < 1e-9 ? (Math.Acos(dot) / apart, 0.0, 0.0) : (Math.Acos(dot) / apart, inX / turn, inZ / turn);
     }
 
     public double CentreOf(int index)
@@ -942,14 +946,15 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             car.SideForce = 0.5 * VehicleAir.Density * airOf.SideDrag * airOf.SideAt(car.Lading) * cross * Math.Abs(cross);
             holding += FlangeFriction * Math.Abs(car.SideForce);
 
-            // (Off the rails? What pushes it sideways: the curve's unbalanced pull (its speed's against the cant), its couplers drawn
-            // across the curve (pulled: string-lined inwards; pushed: buckled outwards, worse), the crosswind, and the track's roughness
-            // knocking it about at speed; what holds it down: its weight, taken off its outer wheels as it leans.)
+            // (Off the rails? What pushes it sideways, each its own way across the curve (out: over speed for the cant, its couplers
+            // pushed; in: under speed, its couplers pulled; the crosswind as it blows), so they cancel as much as they add; then the
+            // track's roughness knocking it about at speed, the worse way. What holds the wheel it's pushed against down: its weight,
+            // more or less as the body leans towards that wheel or away.)
             if (car.Derailed == Derailment.None)
             {
                 var margin = Tuning.Gentle ? GentleMargin : 1.0;
                 var weight = mass * Gravity;
-                var curve = CurvatureUnder(railway, centre, def);
+                var (curve, inX, inZ) = CurvatureUnder(railway, centre, def);
                 var unbalanced = mass * (v * v * curve - Gravity * Math.Sin(Math.Abs(Railway.Roll(leg, along))));
                 var (aheadForce, behindForce) = (i > 0 ? CouplerForce[i - 1] : 0.0, i < CouplerForce.Length ? CouplerForce[i] : 0.0);
                 // (Taking a coupling's shock: its couplers' push and pull leave it on the rails.)
@@ -959,24 +964,28 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                     (aheadForce, behindForce) = (0.0, 0.0);
                 }
                 // (Each end's coupler lies across the car by half the angle the whole car turns through: its end's half a length from
-                // its middle.)
+                // its middle. Pulled, it draws the car inwards; pushed, outwards, as hard at the same angle (the couplers kept in line,
+                // as aligning couplers keep them: VAMPIRE puts an empty car's L/V at 0.6 under 200 kips of buff on a 10° curve).)
                 var angle = def.Length * 0.5 * curve;
-                static double Across(double force, double angle) => force >= 0.0 ? force * angle : -force * angle * 2.0;
-                var coupled = Across(aheadForce, angle) + Across(behindForce, angle);
+                var coupled = -(aheadForce + behindForce) * angle;
                 var rough = weight * 0.04 * Math.Clamp(Math.Abs(v) / 30.0, 0.0, 1.5);
-                // (What leans the body (on its middle, high up: the curve's pull and the wind) loads its outer wheels as it leans; what its
+                // (The wind's push outwards: on the straight, whichever way it blows, there being no in or out.)
+                var windOut = inX == 0.0 && inZ == 0.0 ? Math.Abs(car.SideForce) : -car.SideForce * (-aheadZ * inX + aheadX * inZ);
+                // (What leans the body (on its middle, high up: the curve's pull and the wind) loads the wheels it leans towards; what its
                 // couplers pull across it, low down, doesn't. Its leading axles take most of the push on the rail.)
-                var onBody = Math.Abs(unbalanced) + Math.Abs(car.SideForce);
+                var onBody = unbalanced + windOut;
                 var leaning = onBody * def.Ride.CgAt(car.Lading) / (weight * HalfGauge);
-                var lateral = onBody + coupled + rough;
-                var climbing = lateral * 0.5 * 0.75 / (weight / 8.0 * (1.0 + Math.Min(leaning, 1.0)));
+                var net = onBody + coupled;
+                var lateral = Math.Abs(net) + rough;
+                var towards = Math.Clamp(net >= 0.0 ? leaning : -leaning, -0.95, 1.0);
+                var climbing = lateral * 0.5 * 0.75 / (weight / 8.0 * (1.0 + towards));
                 car.Climbing = climbing > NadalLimit * margin ? car.Climbing + h : Math.Max(car.Climbing - h, 0.0);
                 var buffed = -Math.Min(aheadForce, behindForce);
                 var neighbourLading = i > 0 && aheadForce < behindForce ? Cars[i - 1].Lading : i + 1 < Cars.Count ? Cars[i + 1].Lading : car.Lading;
-                if (leaning > margin)
+                if (Math.Abs(leaning) > margin)
                     car.Derailed = Derailment.Rolled;
                 else if (car.Climbing > ClimbFor * margin)
-                    car.Derailed = coupled > Math.Abs(unbalanced) ? (aheadForce + behindForce > 0.0 ? Derailment.StringLined : Derailment.Jackknifed) : Derailment.Climbed;
+                    car.Derailed = Math.Abs(coupled) > Math.Abs(onBody) ? (aheadForce + behindForce > 0.0 ? Derailment.StringLined : Derailment.Jackknifed) : Derailment.Climbed;
                 else if (buffed > 0.0 && Math.Abs(car.Lading - neighbourLading) > 0.5 && RunInSolid(aheadForce < behindForce ? i - 1 : i, buffed, margin))
                     car.Derailed = Derailment.Overrode;
                 else if (railway.Damage.At(leg.Segment, leg.Forward ? along : leg.Length - along))

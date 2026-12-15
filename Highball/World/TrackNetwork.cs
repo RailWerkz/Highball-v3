@@ -45,6 +45,15 @@ public sealed class TrackSegment
     /// The track's name (MAIN, MAIN 2, a siding's), as set in the editor; none where it's not been set.
     public string? Name;
 
+    /// Its track's number (1, 2: MAIN 1, MAIN 2 beside each other on one line), as set in the editor or taken from OpenStreetMap's
+    /// track ref when it was laid; none where it's not been set. What PTC lists it as with its type (Label).
+    public string? Number;
+
+    /// What it's called on its line: its type and its number (MAIN 2), or the number as it's written where it's more than a number
+    /// (MT 2), or its type alone where it has none.
+    public string Label => Number is not { Length: > 0 } number ? TrackType.ToUpperInvariant()
+        : char.IsDigit(number[0]) ? $"{TrackType.ToUpperInvariant()} {number}" : number.ToUpperInvariant();
+
     /// The signal rules it's under (a rule set's id, Content/Signalling/RuleSets: CSX-Standard, NS-Standard, UP, BNSF...), as set in the
     /// editor or taken from OpenStreetMap's operator when it was laid; none where it's not been set (RuleSets.Default then).
     public string? RuleSet;
@@ -103,7 +112,7 @@ public sealed class TrackChange
     public readonly Dictionary<TrackNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
     public readonly Dictionary<TrackNode, (bool Before, bool After)> Joints = [], Holds = [];
     public readonly Dictionary<TrackSegment, (double? Before, double? After)> Speeds = [];
-    public readonly Dictionary<TrackSegment, (string? Before, string? After)> Names = [];
+    public readonly Dictionary<TrackSegment, (string? Before, string? After)> Names = [], Numbers = [];
     public readonly Dictionary<TrackSegment, (string? Before, string? After)> RuleSets = [];
     public readonly Dictionary<TrackSegment, (SegmentRide Before, SegmentRide After)> Rides = [];
     public readonly Dictionary<TrackSegment, (string Before, string After)> Types = [];
@@ -111,7 +120,7 @@ public sealed class TrackChange
     public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Moved.Count == 0 &&
                          AddedJunctions.Count == 0 && RemovedJunctions.Count == 0 && Joints.Count == 0 && Holds.Count == 0 &&
                          AddedSignals.Count == 0 && RemovedSignals.Count == 0 && AddedObjects.Count == 0 && RemovedObjects.Count == 0 && Speeds.Count == 0 &&
-                         Names.Count == 0 && RuleSets.Count == 0 && Rides.Count == 0 && Types.Count == 0;
+                         Names.Count == 0 && Numbers.Count == 0 && RuleSets.Count == 0 && Rides.Count == 0 && Types.Count == 0;
 
     /// The tiles whose files it touches: where its segments and junctions are, and where the segments of the nodes it moved are.
     public HashSet<Tile> Tiles()
@@ -122,6 +131,7 @@ public sealed class TrackChange
         tiles.UnionWith(AddedObjects.Concat(RemovedObjects).Select(o => o.Tile));
         tiles.UnionWith(Speeds.Keys.Select(s => s.Tile));
         tiles.UnionWith(Names.Keys.Select(s => s.Tile));
+        tiles.UnionWith(Numbers.Keys.Select(s => s.Tile));
         tiles.UnionWith(RuleSets.Keys.Select(s => s.Tile));
         tiles.UnionWith(Rides.Keys.Select(s => s.Tile));
         tiles.UnionWith(Types.Keys.Select(s => s.Tile));
@@ -201,7 +211,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 
     /// What a tile's file holds, read.
     private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind, bool CircuitJoint, bool Held)> Nodes,
-        List<(int Id, int From, int To, (double X, double Z)? Mid, string Type, double? Speed, string? Name, string? RuleSet, double[]? Spiral, SegmentRide Ride)> Segments, List<TrackJunction> Junctions, List<TrackSignal> Signals,
+        List<(int Id, int From, int To, (double X, double Z)? Mid, string Type, double? Speed, string? Name, string? RuleSet, double[]? Spiral, SegmentRide Ride, string? Number)> Segments, List<TrackJunction> Junctions, List<TrackSignal> Signals,
         List<RouteObject> Objects, Dictionary<int, (double[] Heights, Gap[]? Gaps)> Grades);
 
     private readonly Dictionary<int, TrackNode> _nodes = [];
@@ -419,7 +429,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             nodes.Add(((int)e.Attribute("Id")!, p[0], p[1], -p[2], kind, (bool?)e.Attribute("CircuitJoint") ?? false, (bool?)e.Attribute("Held") ?? false));
         }
 
-        var segments = new List<(int, int, int, (double, double)?, string, double?, string?, string?, double[]?, SegmentRide)>();
+        var segments = new List<(int, int, int, (double, double)?, string, double?, string?, string?, double[]?, SegmentRide, string?)>();
         foreach (var e in root.Element("TrackDatabase.Segments")?.Elements("Segment") ?? [])
         {
             (double, double)? mid = null;
@@ -435,7 +445,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 new SegmentRide((string?)e.Attribute("Cant") is { } cant ? double.Parse(cant, c) : null,
                     Enum.TryParse<RailKind>((string?)e.Attribute("Rail"), out var rail) ? rail : null, Enum.TryParse<TieKind>((string?)e.Attribute("Ties"), out var ties) ? ties : null,
                     new TrackMaterials((string?)e.Attribute("Ballast"), (string?)e.Attribute("TieMaterials"), (string?)e.Attribute("PlateMaterials"),
-                        (string?)e.Attribute("RailMaterials"), Enum.TryParse<Grime>((string?)e.Attribute("Oil"), out var oil) ? oil : null).OrNone)));
+                        (string?)e.Attribute("RailMaterials"), Enum.TryParse<Grime>((string?)e.Attribute("Oil"), out var oil) ? oil : null).OrNone),
+                (string?)e.Attribute("Number")));
         }
 
         return new TileTrack(nodes, segments, junctionFile is null ? [] : ReadJunctions(tile, junctionFile), signalFile is null ? [] : ReadSignals(tile, signalFile),
@@ -463,7 +474,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                         ? TrackPart.Through((from.X, from.Z), m, (to.X, to.Z)) : TrackPart.Straight((from.X, from.Z), (to.X, to.Z));
                 Attach(new TrackSegment
                 {
-                    Id = s.Id, From = from, To = to, Part = part, TrackType = s.Type, Tile = tile, SpeedLimit = s.Speed, Name = s.Name, RuleSet = s.RuleSet,
+                    Id = s.Id, From = from, To = to, Part = part, TrackType = s.Type, Tile = tile, SpeedLimit = s.Speed, Name = s.Name, RuleSet = s.RuleSet, Number = s.Number,
                     Cant = s.Ride.Cant, Rail = s.Ride.Rail, Ties = s.Ride.Ties, Look = s.Ride.Look,
                 });
             }
@@ -583,7 +594,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             return;
         var nodes = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Distinct().OrderBy(n => n.Id)
             .Select(n => (n.Id, n.X, n.Y, n.Z, n.Made, n.Kind, n.CircuitJoint, n.Held)).ToList();
-        var pieces = segments.Select(s => (s.Id, From: s.From.Id, To: s.To.Id, s.TrackType, s.SpeedLimit, s.Name, s.RuleSet, Middle: s.Part.Curve ? s.Part.At(0.5) : ((double X, double Z)?)null,
+        var pieces = segments.Select(s => (s.Id, From: s.From.Id, To: s.To.Id, s.TrackType, s.SpeedLimit, s.Name, s.Number, s.RuleSet, Middle: s.Part.Curve ? s.Part.At(0.5) : ((double X, double Z)?)null,
                 Spiral: s.Part.Spiral ? s.Part : null, Ride: new SegmentRide(s.Cant, s.Rail, s.Ties, s.Look)))
             .ToList();
         var region = RegionOf(tile);
@@ -606,6 +617,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                     text.Append(c, $" SpeedLimit=\"{limit:0.##}\"");
                 if (s.Name is { } name)
                     text.Append($" Name=\"{System.Security.SecurityElement.Escape(name)}\"");
+                if (s.Number is { } number)
+                    text.Append($" Number=\"{System.Security.SecurityElement.Escape(number)}\"");
                 if (s.RuleSet is { } rules)
                     text.Append($" RuleSet=\"{System.Security.SecurityElement.Escape(rules)}\"");
                 if (s.Spiral is { } spiral && spiral.StartDirection() is var (wx, wz))
@@ -744,7 +757,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// last ends), new nodes at the height given, with a speed limit, a name and signal rules (or none). Where a part's marked inner, the node after it is a joint.
     /// The segments laid, in order.
     public List<TrackSegment> LayChain(Func<double, double, double> heightAt, List<TrackPart> parts, TrackNode? from, TrackNode? to, string trackType,
-        bool[]? inner = null, double? speedLimit = null, string? name = null, string? ruleSet = null)
+        bool[]? inner = null, double? speedLimit = null, string? name = null, string? ruleSet = null, string? number = null)
     {
         var laid = new List<TrackSegment>();
         var pieces = new List<(TrackPart Part, NodeKind After)>();
@@ -771,7 +784,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             var segment = new TrackSegment
             {
                 Id = _nextSegmentId++, From = at, To = next, Part = part, TrackType = trackType, Tile = Tiles.Under(part.At(0.5)),
-                SpeedLimit = speedLimit, Name = name, RuleSet = ruleSet,
+                SpeedLimit = speedLimit, Name = name, RuleSet = ruleSet, Number = number,
             };
             AddSegment(segment);
             laid.Add(segment);
@@ -799,6 +812,17 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         if (_change is { } change)
             change.Names[segment] = (change.Names.TryGetValue(segment, out var known) ? known.Before : segment.Name, name);
         segment.Name = name;
+        NameVersion++;
+    }
+
+    /// A segment's track number set (or taken off), as part of the change being made. Nothing's shaped by it: only its file's saved.
+    public void SetNumber(TrackSegment segment, string? number)
+    {
+        if (segment.Number == number)
+            return;
+        if (_change is { } change)
+            change.Numbers[segment] = (change.Numbers.TryGetValue(segment, out var known) ? known.Before : segment.Number, number);
+        segment.Number = number;
         NameVersion++;
     }
 
@@ -861,6 +885,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             segment.SpeedLimit = before;
         foreach (var (segment, (before, _)) in change.Names)
             segment.Name = before;
+        foreach (var (segment, (before, _)) in change.Numbers)
+            segment.Number = before;
         foreach (var (segment, (before, _)) in change.RuleSets)
             segment.RuleSet = before;
         foreach (var (segment, (before, _)) in change.Rides)
@@ -928,6 +954,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             segment.SpeedLimit = after;
         foreach (var (segment, (_, after)) in change.Names)
             segment.Name = after;
+        foreach (var (segment, (_, after)) in change.Numbers)
+            segment.Number = after;
         foreach (var (segment, (_, after)) in change.RuleSets)
             segment.RuleSet = after;
         foreach (var (segment, (_, after)) in change.Rides)
