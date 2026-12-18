@@ -76,6 +76,15 @@ public sealed class Weather
     /// The front an evolving weather's heading for, how long till the next comes (seconds), and its dice.
     private WeatherState _front;
     private double _nextFront;
+
+    /// How much warmer or colder than the season's usual the front is (°C): kept apart from its temperature, so when the date moves on
+    /// (or's set to another month) the temperature follows the new season, the front's warmth on top. And the day of the year the
+    /// weather last ran on, to tell a jump in the calendar (set, not run to) from a day going by.
+    private float _frontWarmth;
+    private int _lastDay = -1;
+
+    /// How many days the calendar has to move at once to be a jump, the weather started again from the new season.
+    private const int CalendarJump = 2;
     private readonly Random _dice = new();
 
     /// The settings it last took up: changed in Settings, the weather starts again from them.
@@ -215,11 +224,29 @@ public sealed class Weather
             };
             _taken = taken;
             _front = State;
+            _frontWarmth = State.Temperature - SeasonTemperature(Calendar().Day, 12f);
             _nextFront = 0.0;
         }
 
         var state = State;
         var evolving = s.WeatherMode == "Evolving";
+        var (today, hourNow) = Calendar();
+        var moved = _lastDay < 0 ? 0 : Math.Min(Math.Abs(today - _lastDay), 365 - Math.Abs(today - _lastDay));
+        _lastDay = today;
+        if (evolving && moved >= CalendarJump)
+        {
+            // (The date set to another time of year: the air, the snow and the ice as that season has them, a front of its own coming.)
+            var temperature = SeasonTemperature(today, hourNow) + _frontWarmth;
+            state = state with
+            {
+                Temperature = temperature,
+                DewPoint = temperature - Math.Max(state.Temperature - state.DewPoint, 0f),
+                SnowDepth = SeasonSnow(temperature),
+                Ice = SeasonIce(temperature),
+                Falling = Fits(state.Falling, temperature) ? state.Falling : Precipitation.None,
+            };
+            _nextFront = 0.0;
+        }
         if (evolving)
             state = Evolve(state, dt);
         State = Ground(state, dt, evolving);
@@ -241,8 +268,7 @@ public sealed class Weather
         var k = (float)(1.0 - Math.Exp(-Easing * dt));
         var (day, hour) = Calendar();
         // (The temperature follows the season and the hour, the front's own warmth or chill on top.)
-        var warmth = _front.Temperature - SeasonTemperature(day, 12f);
-        var temperature = Lerp(now.Temperature, SeasonTemperature(day, hour) + warmth, k);
+        var temperature = Lerp(now.Temperature, SeasonTemperature(day, hour) + _frontWarmth, k);
         var spread = Lerp(now.Temperature - now.DewPoint, _front.Temperature - _front.DewPoint, k);
         var falling = k > 0f && _dice.NextDouble() < k * 4.0 ? _front.Falling : now.Falling;
         // (Snow or rain as the air has it, whatever the front brought.)
@@ -273,7 +299,8 @@ public sealed class Weather
     {
         var (day, _) = Calendar();
         var roll = _dice.NextDouble();
-        var temperature = SeasonTemperature(day, 12f) + (float)(_dice.NextDouble() * 10.0 - 5.0);
+        _frontWarmth = (float)(_dice.NextDouble() * 10.0 - 5.0);
+        var temperature = SeasonTemperature(day, 12f) + _frontWarmth;
         var wind = (float)(1.0 + _dice.NextDouble() * (roll > 0.7 ? 14.0 : 7.0));
         var from = (now.WindFrom + (float)(_dice.NextDouble() * 120.0 - 40.0) + 360f) % 360f;
         if (roll < 0.4)

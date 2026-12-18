@@ -12,6 +12,9 @@ layout(location = 0) out vec3 vRelative;
 layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec2 vUv;
 layout(location = 3) flat out vec2 vMaterial;
+// Where a ground bed's ballast is across from its nearer toe (TrackMesh.ToeCode: on its code, under half), 0 its spill's outer edge to 1
+// ToeReach up its side; track.frag reads it only there.
+layout(location = 4) out float vToe;
 
 layout(push_constant) uniform Push
 {
@@ -29,5 +32,6 @@ void main()
     vNormal = inNormal;
     vUv = inUv;
     vMaterial = inMaterial;
+    vToe = clamp(fract(inMaterial.x) / 0.45, 0.0, 1.0);
     gl_Position = pc.viewProjection * vec4(relative, 1.0);
 }

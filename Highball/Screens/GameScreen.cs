@@ -48,6 +48,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private readonly Alerter _alerter = new();
     private readonly DistanceCounter _counter = new();
     private readonly Ptc _ptc = new();
+    private readonly CabScreens _screens = new();
 
     /// The train this player drives, and its PTC as the dispatcher was last told of it.
     private (int Train, TrainPtc Ptc)? _ptcTold;
@@ -68,8 +69,11 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private readonly ExhaustWindow _exhaustWindow = new();
     private readonly SoundsWindow _soundsWindow = new();
     private readonly HornsWindow _hornsWindow = new();
+    private readonly WarrantWindow _warrantWindow = new();
+    private readonly LineupWindow _lineupWindow = new();
     private readonly TrainStrips _strips = new();
     private readonly ExtraBoardWindow _extraBoardWindow = new();
+    private readonly SavesWindow _saves = new();
 
     /// The route's Extra Board, once its ground's open.
     private ExtraBoard? _extraBoard;
@@ -114,7 +118,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
     /// Whether this player lets others work their trains, as last told (Settings.LetOthersWork; none, not yet).
     private bool? _permitSent;
-    private (int, int, double, double, bool, double, bool, Headlight, Headlight, bool, bool, bool, bool, bool) _sent;
+    private (int, int, double, double, bool, double, bool, Headlight, Headlight, bool, bool, bool, bool, bool, bool, bool) _sent;
 
     /// How high over the ground the camera starts, and how far from where the track's clicked a train's put on it (metres).
     private const double StartHeight = 300.0, PlaceReach = 15.0;
@@ -197,6 +201,8 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
     public override void Exit()
     {
+        if (role != GameRole.Join)
+            RailWerkz.Core.Settings.Settings.Save();
         if (_paused)
         {
             _paused = false;
@@ -222,7 +228,9 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _truckSounds.Dispose();
         _ambience.Dispose();
         _alerter.Dispose();
+        _screens.Dispose();
         _weather.Dispose();
+        _saves.Dispose();
         foreach (var click in _clicks)
             click.Dispose();
         _clicks.Clear();
@@ -288,8 +296,16 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         // (The trains run on to now before the link's updated: a host's snapshots stamped with now, and those that came to a joined player
         // run on to the same now: HostClock.)
         if (_simulation is { } running && _world?.Terrain is not null && link.Status is null && !_paused)
+        {
             using (MainSteps.Simulation.Begin())
                 running.Advance(dt);
+            if (role != GameRole.Join)
+            {
+                GameClock.Run(dt);
+                _saves.Update(dt, running, route);
+            }
+        }
+
         using (MainSteps.Network.Begin())
             link.Update(dt, Highball.App.Game.FrameStamp);
         if (link is ClientLink client)
@@ -379,6 +395,17 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                 PtcScreen.Draw(world.Renderer!.Vehicles.Ptc.Draw(), simulation.Railway, riddenTrain, (int)(ridden % TrainPoses.KeysPerTrain), _ptc);
                 (_ptcFor, _ptcIn) = (ridden, PtcScreen.Redraw);
             }
+
+            // (The stock screens of the cab ridden in (CabScreens), drawn afresh every CabScreens.Redraw and at once as it's ridden in.)
+            (_screensIn, _screensDt) = (_screensIn - dt, _screensDt + dt);
+            if (_cabModel is var (inCab, _) && (inCab != _screensFor || _screensIn <= 0f)
+                && simulation.Trains.FirstOrDefault(t => t.Id == inCab / TrainPoses.KeysPerTrain) is { } cabTrain
+                && inCab % TrainPoses.KeysPerTrain < cabTrain.Cars.Count)
+            {
+                _screens.Draw(world.Renderer!.Vehicles, cabTrain, (int)(inCab % TrainPoses.KeysPerTrain), readings.TryGetValue(inCab, out var cabReadings) ? cabReadings : null,
+                    _paused ? 0.0 : _screensDt, _counter, _ptc.TrainId == cabTrain.Id ? _ptc.Last?.Current : null);
+                (_screensFor, _screensIn, _screensDt) = (inCab, CabScreens.Redraw, 0f);
+            }
             // (The track read in round the trains, and, hosting, round every player; joined, where this player's looking told.)
             var tiles = simulation.Tiles();
             if (link is HostLink host)
@@ -398,6 +425,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             var pointing = !Keyboard.PointerBlocked && !Looking;
             // (In the cab, its controls worked by hand first: one under the pointer taken over anything else a click would do.)
             var handled = CabHand(world, terrain.Source, simulation, size, driven, pointing && !_consist.Placing && _rerailing is null, dt, command => link.Send(command));
+            EaseOpens(world.Renderer!.Vehicles, simulation, dt);
             var hovered = pointing && !handled && !_consist.Placing && _rerailing is null ? StandUnderPointer(world, terrain.Source, size) : null;
             world.Renderer!.HoveredSwitch = hovered;
             // (Else the control point's signal under the pointer outlined, as a stand is.)
@@ -497,6 +525,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                 : (CabUnit?)null;
             var hornKey = Driving.Keys(Drive(unit), _paused ? 0.0 : dt);
             c.Horn = _hornHeld || hornKey;
+            c.Crossing = _crossingHeld;
             var bailKey = Driving.Bailing;
             if (bailKey || _bailKey)
                 c.Bail = bailKey;
@@ -528,11 +557,11 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             Click("event:/Cab/CounterBeep");
         var (notch, automatic) = _alerter.Sent(c);
         (notch, automatic) = _ptc.Sent(notch, automatic);
-        var now = (c.Reverser, notch, c.Dynamic, automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell, c.LeadSand);
+        var now = (c.Reverser, notch, c.Dynamic, automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell, c.LeadSand, c.DitchFlash, c.Crossing);
         if (driven is not null && now != _sent)
         {
             _sent = now;
-            link.Send(new ControlsCommand(driven.Id, c.Reverser, notch, c.Dynamic, automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell, c.LeadSand));
+            link.Send(new ControlsCommand(driven.Id, c.Reverser, notch, c.Dynamic, automatic, c.Emergency, c.Independent, c.Sand, c.Front, c.Rear, c.Ditch, c.Bail, c.Horn, c.Bell, c.LeadSand, c.DitchFlash, c.Crossing));
         }
 
         // (The messages at the top right, under the menu bar and any card there; the windows on the right under them. A command sent
@@ -546,8 +575,8 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
         var selected = _selected is var (id, _) ? simulation.Trains.FirstOrDefault(t => t.Id == id) : null;
         _vehicle.Draw(size, selected, _selected?.Car ?? -1, selected is not null && simulation.May(selected, link.Player), selected?.Driver == link.Player,
-            selected is not null && selected.Owner == link.Player || selected is not null && simulation.Gone.Contains(selected.Owner),
-            Sent, () => _selected = null, top, _drive.Top);
+            selected is not null && simulation.Removable(selected, link.Player),
+            simulation.Railway.Lines, Sent, () => _selected = null, top, _drive.Top);
         var (couplingTrain, couplingAt) = CouplingOf(simulation) is var (ct, cat) ? (ct, cat) : ((Train?)null, -2);
         _couplingWindow.Draw(size, couplingTrain, couplingAt, couplingTrain is not null && simulation.May(couplingTrain, link.Player),
             Sent, () => _coupling = null, top, _drive.Top);
@@ -571,8 +600,16 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _exhaustWindow.Draw(size);
         _soundsWindow.Draw(size);
         _hornsWindow.Draw(size, driven, command => link.Send(command));
+        _warrantWindow.Draw(size, driven, simulation.Signals, command =>
+        {
+            if (link.Send(command) is { } why)
+                _messages.Refused(why);
+        });
+        _lineupWindow.Draw(size, simulation, role != GameRole.Join);
         var here = world.Terrain?.Source;
         _extraBoardWindow.Draw(size, _extraBoard, here is null ? null : name => Here(here, name), place => Travel(here!, place));
+        if (role != GameRole.Join)
+            _saves.Draw(size, simulation, route);
         _board.Draw(size, world, simulation, command =>
         {
             var why = link.Send(command);
@@ -970,8 +1007,9 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         var ease = dt > 0f ? 1f - MathF.Exp(-dt / HeardEase) : 0f;
         _hearing = new float3(_hearing.X + (moved.X - _hearing.X) * ease, _hearing.Y + (moved.Y - _hearing.Y) * ease, _hearing.Z + (moved.Z - _hearing.Z) * ease);
         AudioEngine.Listen(_hearing, _camera.Forward, _camera.Up);
-        // (Heard from inside the cab while it's ridden in, as Run8's InsideCab has it.)
-        Emitter.Cab = _shown == View.Cab;
+        // (Heard from inside the cab while it's ridden in, as Run8's InsideCab has it; less so as its windows or door open, and not at all
+        // with one wide open.)
+        Emitter.Cab = _shown == View.Cab ? 1f - _cabOpened : 0f;
     }
 
     /// The engine ridden in, in the cab view: its kind, and which way its X goes on the screen looking ahead along it (+1 to the right).
@@ -1007,7 +1045,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         if (_cabModel is not var (cabKey, _) || vehicles.CabControls is not { } controls || _poses.FirstOrDefault(p => p.Key == cabKey) is not { } pose
             || simulation.Trains.FirstOrDefault(t => t.Id == cabKey / TrainPoses.KeysPerTrain) is not { } train)
         {
-            (_handling, _hornHeld) = (null, false);
+            (_handling, _hornHeld, _crossingHeld) = (null, false, false);
             _leversShown.Clear();
             _leversRest.Clear();
             _worked.Clear();
@@ -1037,7 +1075,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             {
                 if (lever is { Pull: false })
                     _leversRest[lever.Name] = Highball.World.Controls.Nearest(lever, held.Value);
-                _hornHeld = false;
+                (_hornHeld, _crossingHeld) = (false, false);
                 _handling = null;
             }
             else
@@ -1057,16 +1095,35 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                 taken = true;
             }
         }
-        else if (pointing && mine && vehicles.ControlUnder(from, way) is var (under, along))
+        else if (pointing && (mine ? vehicles.ControlUnder(from, way) : null) is var pointed
+            && vehicles.OpenUnder(from, way) is var opening && (pointed is not null || opening is not null))
         {
-            _hinted = under.Name;
-            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            // (Whichever's nearer: a control, or a part that opens (anyone in the cab may open it), opened or shut as it's clicked.)
+            if (opening is var (part, at) && (pointed is not var (_, leverAt) || at < leverAt))
             {
-                var now = _leversShown.TryGetValue(under.Name, out var shown) ? shown : SetOf(under, set);
-                _handling = (under.Name, from + way * along, now, under.Pull ? under.High : now);
-                _worked[under.Name] = now;
-                if (under.Pull)
-                    Pulled(under);
+                _hinted = part.Name;
+                if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                {
+                    if (!_opensWanted.TryGetValue(cabKey, out var wanted))
+                        _opensWanted[cabKey] = wanted = [];
+                    if (vehicles.CabOpens is { } opens)
+                    {
+                        _opensOf[cabKey] = opens;
+                        opens.Want(wanted, part.Name, !wanted.GetValueOrDefault(part.Name));
+                    }
+                }
+            }
+            else if (pointed is var (under, along))
+            {
+                _hinted = under.Name;
+                if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                {
+                    var now = _leversShown.TryGetValue(under.Name, out var shown) ? shown : SetOf(under, set);
+                    _handling = (under.Name, from + way * along, now, under.Pull ? under.High : now);
+                    _worked[under.Name] = now;
+                    if (under.Pull)
+                        Pulled(under);
+                }
             }
 
             taken = true;
@@ -1121,6 +1178,51 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
     /// The cab control under the pointer this frame (or held), by its name.
     private string? _hinted;
+
+    /// Whether each locomotive's parts that open are wanted open (by its key, then the part's name: Opens.Part.Name), as they've been
+    /// clicked; each eased there over OpenTime seconds (VehicleMeshes.Opened).
+    private readonly Dictionary<long, Dictionary<string, bool>> _opensWanted = [];
+
+    /// Each of those locomotives' parts that open (what each needs open first).
+    private readonly Dictionary<long, Opens> _opensOf = [];
+
+    private const float OpenTime = 1.2f;
+
+    /// How far open the cab ridden in's widest open window or door is (0 all shut to 1).
+    private float _cabOpened;
+
+    /// The parts that open eased towards where they're wanted, a locomotive's let go once all its are shut (and one gone, gone).
+    private void EaseOpens(VehicleMeshes vehicles, Simulation simulation, float dt)
+    {
+        foreach (var key in _opensWanted.Keys.ToArray())
+        {
+            var wanted = _opensWanted[key];
+            if (!simulation.Trains.Any(t => t.Id == key / TrainPoses.KeysPerTrain))
+            {
+                _opensWanted.Remove(key);
+                _opensOf.Remove(key);
+                vehicles.Opened.Remove(key);
+                continue;
+            }
+
+            if (!vehicles.Opened.TryGetValue(key, out var shown))
+                vehicles.Opened[key] = shown = [];
+            var opens = _opensOf.GetValueOrDefault(key);
+            foreach (var (name, open) in wanted)
+                if (opens is null || opens.Free(name, open, shown))
+                    shown[name] = Math.Clamp(shown.GetValueOrDefault(name) + (open ? dt : -dt) / OpenTime, 0f, 1f);
+            if (wanted.Values.All(open => !open) && shown.Values.All(v => v <= 0f))
+            {
+                _opensWanted.Remove(key);
+                _opensOf.Remove(key);
+                vehicles.Opened.Remove(key);
+            }
+        }
+
+        _cabOpened = _cabModel is { } cab && vehicles.Opened.TryGetValue(cab.Key, out var opened)
+            ? opened.Where(o => o.Key.StartsWith("Window", StringComparison.Ordinal) || o.Key == "CabDoor").Select(o => o.Value).DefaultIfEmpty(0f).Max()
+            : 0f;
+    }
 
     /// The throttle, dynamic brake and reverser moved by hand a notch at a time, NotchGap seconds at least apart, however fast they're
     /// swung (each notch's click heard, not all at once): where a lever's put on its way to where it's wanted (a notch nearest it).
@@ -1194,7 +1296,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     }
 
     /// The cab's horn lever held (blowing the horn, as its key does).
-    private bool _hornHeld;
+    private bool _hornHeld, _crossingHeld;
 
     /// Bail-off's key held last frame (so letting it go lets bail-off go).
     private bool _bailKey;
@@ -1223,6 +1325,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             "LeadSand" => set.LeadSand ? lever.High : lever.Low,
             "Front" => LampSwitch(lever, set.Front),
             "Rear" => LampSwitch(lever, set.Rear),
+            "Ditch" when lever.Notches.Length == 3 => set.DitchFlash ? lever.Low : set.Ditch ? lever.High : lever.Notches[1],
             "Ditch" => set.Ditch ? lever.High : lever.Low,
             _ => Drawn(lever),
         };
@@ -1345,6 +1448,10 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             case "Rear":
                 c.Rear = LampSwitched(lever, value);
                 break;
+            case "Ditch" when lever.Notches.Length == 3:
+                // (A three-way ditch switch: flashing, off, on.)
+                (c.DitchFlash, c.Ditch) = (value < (lever.Notches[0] + lever.Notches[1]) * 0.5f, value > (lever.Notches[1] + lever.Notches[2]) * 0.5f);
+                break;
             case "Ditch":
                 c.Ditch = value >= (lever.Low + lever.High) * 0.5f;
                 break;
@@ -1363,7 +1470,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         "LeadSand" => (c.LeadSand ? 1.0 : 0.0, false),
         "Front" => ((double)c.Front, false),
         "Rear" => ((double)c.Rear, false),
-        "Ditch" => (c.Ditch ? 1.0 : 0.0, false),
+        "Ditch" => (c.Ditch ? 1.0 : 0.0, c.DitchFlash),
         _ => (0.0, false),
     };
 
@@ -1476,6 +1583,15 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         PtcPress = PtcPressed,
     };
 
+    /// Whether the cab ridden in has stock screens (CabScreens), and if so, whether its desk screens are GE's Evolution ones; none, none.
+    private bool? RiddenScreens()
+    {
+        if (_cabModel is not var (key, _) || _simulation?.Trains.FirstOrDefault(t => t.Id == key / TrainPoses.KeysPerTrain) is not { } train
+            || key % TrainPoses.KeysPerTrain >= train.Cars.Count || train.Cars[(int)(key % TrainPoses.KeysPerTrain)] is not { Def.Screens: { } files } car)
+            return null;
+        return files.IfdOf(car.RoadNumber) is { } file && Path.GetFileNameWithoutExtension(file).Contains("Evo", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// A key of the PTC's pressed (Ptc.Press), its screen drawn afresh at once.
     private void PtcPressed(int key)
     {
@@ -1493,12 +1609,19 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             case "Horn":
                 (_hornHeld, _hornWas) = (true, true);
                 break;
+            case "CrossingLight":
+                _crossingHeld = true;
+                break;
             case "Bell":
                 Driving.Do("Bell", Drive(_cabUnit));
                 _bellWas = _controls.Bell;
                 break;
             case "CabSignalAck":
                 Driving.Do("Alerter.Acknowledge", Drive(_cabUnit));
+                break;
+            case ['I', 'f', 'd', '1' or '2', '_', .. var key] when RiddenScreens() is { } evo:
+                _screens.Press(lever.Name[3] - '0', key, evo, _counter);
+                _screensIn = 0f;
                 break;
             case "Ifd1_F1" or "Ifd2_F1":
                 Driving.Do("Ifd.F1", Drive(_cabUnit));
@@ -1583,6 +1706,8 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
     /// The engine whose PTC was drawn last (its key), and how long till it's drawn again (seconds).
     private long _ptcFor = -1;
+    private long _screensFor = -1;
+    private float _screensIn, _screensDt;
     private float _ptcIn;
 
     private void Fly(TerrainSource source, Simulation simulation, Train? driven)
@@ -1805,7 +1930,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             return;
         }
 
-        if (link.Send(new PlaceCommand([.. _consist.Cars.Select(CarSpec.Of)], leg.Segment.Id, leg.Forward, along, _consist.Symbol)) is { } refused)
+        if (link.Send(new PlaceCommand([.. _consist.Cars.Select(CarSpec.Of)], leg.Segment.Id, leg.Forward, along, _consist.Symbol, _consist.Hot)) is { } refused)
             _messages.Refused(refused);
         else
             _consist.Placed();

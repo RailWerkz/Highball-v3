@@ -24,10 +24,23 @@ public static class ControlHints
         ["AttendantCall"] = "Attendant Call",
         ["EmergencyLightsOff"] = "Emergency Lights Off",
         ["Ditch"] = "Ditch Lights",
+        ["CrossingLight"] = "Crossing Light",
         ["EngineRun"] = "Engine Run Breaker",
         ["GenField"] = "Generator Field Breaker",
         ["Control"] = "Control Breaker",
         ["DynamicBrake"] = "Dynamic Brake Breaker",
+        ["CabDoor"] = "Cab Door",
+        ["WindowLeftFront"] = "Left Window, Front",
+        ["WindowLeftRear"] = "Left Window, Rear",
+        ["WindowRightFront"] = "Right Window, Front",
+        ["WindowRightRear"] = "Right Window, Rear",
+        ["MirrorLeft"] = "Left Mirror",
+        ["MirrorRight"] = "Right Mirror",
+        ["MirrorLeftRear"] = "Left Rear Mirror",
+        ["MirrorRightRear"] = "Right Rear Mirror",
+        ["MirrorRightSmall"] = "Right Small Mirror",
+        ["SunVisorLeft"] = "Left Sun Visor",
+        ["SunVisorRight"] = "Right Sun Visor",
         ["WindowHeaterBreaker"] = "Window Heater Breaker",
         ["RoadCrossingLights"] = "Road Crossing Lights Breaker",
         ["Radio"] = "Radio Breaker",
@@ -62,12 +75,7 @@ public static class ControlHints
         {
             var (screen, key) = (name[..under], name[(under + 1)..]);
             if (screen.StartsWith("Ifd", StringComparison.Ordinal))
-                return key switch
-                {
-                    "F1" => "F1 Distance Counter: Start / Reset",
-                    "1" => "1 Distance Counter: Up / Down",
-                    _ => "IFD " + key.ToUpperInvariant(),
-                };
+                return "IFD " + key.ToUpperInvariant();
             if (screen.StartsWith("Ptc", StringComparison.Ordinal))
                 return key == "Dim" ? "PTC Dimmer" : "PTC " + key;
         }

@@ -11,6 +11,7 @@ layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
 layout(location = 2) in vec2 vUv;       // along the track, and across it (metres)
 layout(location = 3) flat in vec2 vMaterial;
+layout(location = 4) in float vToe;     // a ground bed's: where across from its nearer toe (track.vert)
 layout(location = 0) out vec4 outColor;
 
 // The material library (MaterialTextures): every loaded material's maps, three each (albedo, normals, and ambient occlusion and
@@ -73,6 +74,34 @@ const float OilBand = 0.80;
 
 // A lit lens's colour (how bright: atmosphere.glsl's LensGlow).
 const vec3 LensColour = vec3(1.0, 0.92, 0.80);
+
+// A bed on the ground (TrackMesh.GroundBed: its number past its oil's) runs into the ground's own dirt at its toes, the way height-blended
+// terrain splats do (Mishkinis 2013): no fade, but each of its stones kept while it stands taller than the dirt's coming up round it, so
+// low down the dirt fills between them and only their tops show, and past its toe, over its spill (TrackMesh.Spill: kept the same), a
+// thinning scatter of loose stones over the formation. Where it's dropped, the ground drawn under it shows: its dirt, its light, its
+// snow, exactly. ToeReach (TrackMesh's, kept the same) is how far up its side vToe runs; ToeBand how far up the dirt reaches between its
+// stones; the edge made ragged by the world's own noise (0.9 m and 0.27 m across), so it never runs straight. The lowest stones dusty.
+const float GroundBed = 4.0;
+const float Spill = 0.75;
+const float ToeReach = 0.95;
+const float ToeBand = 0.3;
+const vec3 FoulTint = vec3(0.74, 0.66, 0.56);
+const vec3 StoneLuma = vec3(0.2126, 0.7152, 0.0722);
+
+float hash12(vec2 p)
+{
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+float valueNoise(vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x), mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
 
 // How many metres one repeat of each category's textures covers. The ballast's is a trackbed's, one repeat across it: its rusted
 // bands, under the rails, lie a quarter of its width apart (25.4%), and the rails' middles 1.51 m.
@@ -156,10 +185,14 @@ void main()
     // A line's along it, and across its stripe (that row of the texture's eight, a little either side of its ragged edges).
     int line = int(seed * 16.0);
     float oil = 0.0;
+    bool ground = false;
     if (category == Ballast)
     {
         oil = floor(seed);
         seed = fract(seed);
+        ground = oil >= GroundBed - 0.5;
+        if (ground)
+            oil -= GroundBed;
     }
     vec2 uv = category == Ballast ? vec2(0.5 + vUv.y / BallastWidth, vUv.x / BallastWidth)
         : category == Line ? vec2(vUv.x / LineRepeat, (float(line % 8) + 0.5 + (vUv.y - 0.5) * LineBand) / 8.0)
@@ -231,6 +264,23 @@ void main()
             normal = mix(normal, oilNormal, k * 0.6);
             surface = mix(surface, oilSurface, k);
         }
+    }
+    // (A ground bed's toe: its stones kept as tall as the dirt rising round them, the rest left to the ground under it; Mishkinis above.)
+    float toeIn = mix(-Spill, ToeReach, vToe);
+    if (ground && toeIn < ToeBand + 0.3)
+    {
+        vec2 world = vRelative.xz + pc.camera.xz;
+        float ragged = (valueNoise(world / 0.9) - 0.5) * 0.35 + (valueNoise(world / 0.27 + 17.0) - 0.5) * 0.15;
+        float kept = smoothstep(-Spill * 0.95, ToeBand, toeIn + ragged);
+        // (Each stone's height from its texture: its tops open and light, its gaps occluded and dark. Far off, read from small mips, every
+        // place near the average, so the edge settles to a ragged line.)
+        float average = infos[material].tintLoaded.w > 0.5
+            ? dot(textureLod(maps[nonuniformEXT(material * 3)], vec2(0.5), 16.0).rgb * infos[material].tintLoaded.rgb, StoneLuma) : 0.25;
+        float stone = clamp((0.5 * surface.x + 0.5 * dot(albedo, StoneLuma) / max(average, 1e-3) - 0.45) / 0.85, 0.0, 1.0);
+        if (stone + kept < 1.0)
+            discard;
+        float dusty = (1.0 - smoothstep(-0.3, ToeBand + 0.15, toeIn)) * (1.0 - 0.6 * stone);
+        albedo = mix(albedo, albedo * FoulTint, dusty);
     }
     if (yellow)
         albedo = PaintColour[1] * clamp(dot(albedo, vec3(0.2126, 0.7152, 0.0722)) / 0.3, 0.55, 1.25);

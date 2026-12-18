@@ -92,7 +92,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
     /// Whether a player may work a train's cars (its handbrakes, retainers, loads and tags) and take control of it: its owner, its driver,
     /// or anyone where its owner lets others (or has left).
-    public bool May(Train train, int player) => train.Owner == player || train.Driver == player || Permits.Contains(train.Owner) || Gone.Contains(train.Owner);
+    public bool May(Train train, int player) => train.Owner < 0 || train.Owner == player || train.Driver == player || Permits.Contains(train.Owner) || Gone.Contains(train.Owner);
 
     /// Who's dispatching each subdivision.
     public Dispatchers Dispatchers { get; } = new();
@@ -159,30 +159,44 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         switch (command)
         {
             case ControlCommand k when Trains.FirstOrDefault(t => t.Id == k.Train) is { } train:
+                // (Let go of, an AI crew takes it; taken, from nobody or its AI crew: either only standing.)
                 if (!k.Take)
-                {
-                    if (train.Driver == player)
-                        Drive(train, Train.NoDriver);
-                    return null;
-                }
-
+                    return train.Driver == player ? Crew(train, null) : null;
                 if (train.Driver == player)
                     return null;
-                if (train.Driver != Train.NoDriver)
+                if (train.Driver is not (Train.NoDriver or Train.AiCrew))
                     return "Someone else is driving that train";
+                if (!Stopped(train))
+                    return "Stop the train first";
                 if (!May(train, player))
                     return "Its owner doesn't let others work their trains";
                 if (TrainOf(player) is { } driving)
                     Drive(driving, Train.NoDriver);
                 Drive(train, player);
                 return null;
+            case OutboundCommand o when Trains.FirstOrDefault(t => t.Id == o.Train) is { } train:
+                if (!train.Ai)
+                    return "No AI crew's on that train";
+                if (!May(train, player))
+                    return "Its owner doesn't let others work their trains";
+                return Remote ? "Only the host's crews take orders" : !Stopped(train) ? "Stop the train first" : Scheduler.Depart(this, train, o.Entry);
+            case CrewOrderCommand o when Trains.FirstOrDefault(t => t.Id == o.Train) is { } train:
+                if (!train.Ai)
+                    return "No AI crew's on that train";
+                if (!May(train, player))
+                    return "Its owner doesn't let others work their trains";
+                if (o.Order.How != CrewHow.Stop)
+                    return Crew(train, o.Order);
+                if (_crews.TryGetValue(train.Id, out var stopping))
+                    stopping.Stop();
+                return null;
             case PermitCommand m:
                 if (m.Allow ? Permits.Add(player) : Permits.Remove(player))
                     PermitsChanged?.Invoke();
                 return null;
             case RemoveCommand r when Trains.FirstOrDefault(t => t.Id == r.Train) is { } train:
-                if (train.Owner != player && !Gone.Contains(train.Owner))
-                    return "Only its owner can take that train off";
+                if (!Removable(train, player))
+                    return "Only its owner can take that train off while it's moving or someone else drives it";
                 Remove(train);
                 return null;
             case CockCommand k when Worked(k.Train, player) is { } train && k.Car >= 0 && k.Car < train.Cars.Count && Enum.IsDefined(k.Cock):
@@ -225,6 +239,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     c.Emergency, Math.Clamp(c.Independent, 0.0, 1.0), c.Sand);
                 (train.Controls.Bail, train.Controls.Horn, train.Controls.Bell, train.Controls.LeadSand) = (c.Bail, c.Horn, c.Bell, c.LeadSand);
                 (train.Controls.Front, train.Controls.Rear, train.Controls.Ditch) = (Lit(c.Front), Lit(c.Rear), c.Ditch);
+                (train.Controls.DitchFlash, train.Controls.Crossing) = (c.DitchFlash, c.Crossing);
                 return null;
             case RetainersCommand t when Worked(t.Train, player) is { } train:
                 for (var k = 0; k < train.Cars.Count; k++)
@@ -271,11 +286,16 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 if (l.Car == LocoCommand.AllEngines)
                 {
                     var engines = train.Cars.Select(c => c.Systems).OfType<LocoSystems>().ToList();
-                    for (var k = 0; k < engines.Count; k++)
-                        if (l.Action == LocoAction.StartUp)
-                            engines[k].StartUp(k * LocoSystems.StartApart);
-                        else
-                            engines[k].Do(l.Action);
+                    if (l.Action == LocoAction.ChargeAir)
+                        Charge(train);
+                    else
+                    {
+                        for (var k = 0; k < engines.Count; k++)
+                            if (l.Action == LocoAction.StartUp)
+                                engines[k].StartUp(k * LocoSystems.StartApart);
+                            else
+                                engines[k].Do(l.Action);
+                    }
                 }
                 else if (l.Car >= 0 && l.Car < train.Cars.Count && train.Cars[l.Car].Systems is { } systems)
                     systems.Do(l.Action);
@@ -295,7 +315,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 var cars = p.Cars.Select(c => c.Make()).OfType<TrainCar>().ToList();
                 if (cars.Count == 0)
                     return "No such vehicles";
-                if (Place(cars, Clean(p.Symbol), new Leg(segment, p.Forward), p.Along, player) is null)
+                if (Place(cars, Clean(p.Symbol), new Leg(segment, p.Forward), p.Along, player, p.Hot) is null)
                     return "The track there isn't long enough for the train";
                 return null;
             case ThrowCommand t:
@@ -309,6 +329,12 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             case TrackTimeCommand t:
                 return t.Segments.Length == 0 ? Signals.EndTime(t.Id, Trains)
                     : Signals.GiveTime(t.Id, t.Train, Clean(t.Name, LongestLimits), Clean(t.Limits, LongestLimits), t.Segments, t.Seconds, Trains);
+            case WarrantCommand w when Enum.IsDefined(w.Work):
+                return Signals.GiveWarrant(w.Train, w.From, w.To, Clean(w.Track, 8), w.Work, w.Joint, Trains);
+            case WarrantClearCommand c when Signals.Warrants.TryGetValue(c.Id, out var warrant):
+                if (Trains.FirstOrDefault(t => t.Id == warrant.Train) is { } held && !May(held, player))
+                    return "Its owner doesn't let others work their trains";
+                return Signals.ClearWarrant(c.Id, Trains);
             case OrderCommand o:
                 return o.Segments.Length == 0 ? Signals.EndOrder(o.Id)
                     : Signals.GiveOrder(o.Kind, o.Mph, Clean(o.Name), Clean(o.Limits, LongestLimits), o.Segments, Trains);
@@ -359,6 +385,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                         break;
                     case TrainOrder.Relinquish when !May(train, player):
                         return "Its owner doesn't let others work their trains";
+                    case TrainOrder.Relinquish when train.Ai && !Stopped(train):
+                        return "Stop the train first";
                     case TrainOrder.Relinquish:
                         Drive(train, Train.NoDriver);
                         break;
@@ -393,6 +421,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     private Train? Driving(int id, int player) => Trains.FirstOrDefault(t => t.Id == id && t.Driver == player);
 
     private Train? Worked(int id, int player) => Trains.FirstOrDefault(t => t.Id == id && May(t, player));
+
+    /// A train's AI crew taken off it (its train left standing as it is, for anyone to take).
+    internal void CrewOff(Train train) => Drive(train, Train.NoDriver);
 
     /// A train driven by a player (or none), told.
     private void Drive(Train train, int player)
@@ -429,9 +460,10 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     private static string Clean(string? text, int longest = TagCommand.Longest) => new string([.. (text ?? "").Where(ch => ch is >= ' ' and <= '~').Take(longest)]).Trim();
 
     /// A train made up of cars put on the track for a player with its front at a place (its leg run the way it's to face), driven by
-    /// them if they drive nothing else, its engines ready to go (LocoSystems.Ready), its symbol and each car's writing as asked (an engine's road number
+    /// them if they drive nothing else: hot, its engines ready to go (LocoSystems.Ready) and its air charged (Secure), or cold and dark
+    /// (its engines shut down, every switch off) with no air (Drained); its handbrakes on either way; its symbol and each car's writing as asked (an engine's road number
     /// its livery's own unless it's asked for one its railroad gives it); none if the track there isn't long enough for it.
-    private Train? Place(List<TrainCar> cars, string symbol, Leg leg, double along, int player)
+    private Train? Place(List<TrainCar> cars, string symbol, Leg leg, double along, int player, bool hot)
     {
         var length = Train.LengthOf(cars) + 2.0 * Train.Margin;
         if (TrackPath.Lay(Railway, leg, along, length) is not { } path)
@@ -439,15 +471,19 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         var passenger = cars.Any(c => c.Def.Group == VehicleLibrary.Passenger);
         foreach (var car in cars)
         {
-            car.Systems?.Ready(hep: passenger);
+            if (hot)
+                car.Systems?.Ready(hep: passenger);
             car.Settle();
-            car.RoadNumber = car.Livery.Carried(car.RoadNumber) ?? car.Livery.Number;
             car.Mix = Random.Shared.Next(16);
             car.Destination = Clean(car.Destination) is { Length: > 0 } destination ? destination : TrainCar.NoDestination;
         }
 
+        Number(cars);
         var train = new Train(_nextId++, player, cars, path) { Symbol = symbol, Driver = TrainOf(player) is null ? player : Train.NoDriver };
-        Secure(train);
+        if (hot)
+            Secure(train);
+        else
+            Drained(train);
         train.ClearDevices();
         train.SetUpMuLights();
         train.LinkDp();
@@ -457,29 +493,250 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         return train;
     }
 
-    /// A train just put on the track left so it can't roll away: its air charged and a full service set (the automatic brake handle at
-    /// full service, the pipe and the equalizing reservoir that far down, each car's auxiliary reservoir shared with its cylinder and its
-    /// valve lapped), its independent brake full on, and every handbrake wound on.
+    /// The schedule kept: trains due put on the route and taken off as they leave it (the host's).
+    public Scheduler Scheduler { get; } = new();
+
+    /// The route's industries at work (the host's).
+    public Industries Industries { get; } = new();
+
+    /// The AI dispatcher (the host's): lines routes for the AI crews' trains on the subdivisions no player has.
+    public AiDispatcher AiDispatcher { get; } = new();
+
+    /// A train's tags told again (its cars' commodities, as it's made: Scheduler).
+    internal void Retell(Train train) => Tagged?.Invoke(train);
+
+    /// A scheduled train put on the route (Scheduler): nobody's (anyone may work it), standing, cold and dark (its crew starts it up:
+    /// AiEngineer), its air charged and left so it can't roll away (Secure).
+    internal Train PutScheduled(List<TrainCar> cars, string symbol, TrackPath path)
+    {
+        foreach (var car in cars)
+        {
+            car.Settle();
+            car.Mix = Random.Shared.Next(16);
+            car.Destination = Clean(car.Destination) is { Length: > 0 } destination ? destination : TrainCar.NoDestination;
+        }
+
+        Number(cars);
+        var train = new Train(_nextId++, Train.NoDriver, cars, path) { Symbol = Clean(symbol), Driver = Train.NoDriver };
+        Secure(train);
+
+        train.ClearDevices();
+        train.SetUpMuLights();
+        train.LinkDp();
+        train.CloseEnds();
+        Trains.Add(train);
+        Placed?.Invoke(train);
+        return train;
+    }
+
+    /// Helpers (engines) put on behind a standing train (Scheduler): laid on the track just behind its rear, coupled on, the air laced up
+    /// across the joint, and run with it (its DP); the train as it is then (the same id), or none if there's no track behind it for them.
+    internal Train? AddHelpers(Train train, List<TrainCar> helpers)
+    {
+        var (leg, along) = train.Path.At(train.Path.Length - 2.0 * Train.Margin);
+        var length = Train.LengthOf(helpers) + 2.0 * Train.Margin;
+        if (TrackPath.Lay(Railway, leg, along, length) is not { } path || path.FrontLeg != leg || Math.Abs(path.Front - along) > 1e-6)
+            return null;
+        var helper = PutScheduled(helpers, train.Symbol, path);
+        var joint = train.Cars.Count - 1;
+        if (JoinAt(train, false, helper, false, train.Id) is not { } made)
+        {
+            Remove(helper);
+            return null;
+        }
+
+        Joined?.Invoke(train, false, helper, false, made);
+        made.Hose[joint] = true;
+        made.Cars[joint].SetCock(rear: true, AngleCock.Open);
+        made.Cars[joint + 1].SetCock(rear: false, AngleCock.Open);
+        made.SetUpMuLights();
+        made.LinkDp();
+        return made;
+    }
+
+    /// A train's helpers (the engines at its rear, behind its cars) cut off and taken away (Scheduler), both angle cocks at the joint
+    /// closed and the hose parted first; whether it had any.
+    internal bool CutHelpers(Train train)
+    {
+        var n = 0;
+        while (n < train.Cars.Count && train.Cars[^(n + 1)].Def.Kind == VehicleKind.Locomotive)
+            n++;
+        var first = train.Cars.Count - n;
+        if (n == 0 || first == 0 || train.LeadUnit >= first || train.Cars.Take(first).All(c => c.Def.Kind == VehicleKind.Locomotive))
+            return false;
+        train.Cars[first - 1].SetCock(rear: true, AngleCock.Closed);
+        train.Cars[first].SetCock(rear: false, AngleCock.Closed);
+        train.Hose[first - 1] = false;
+        var (_, rear) = Cut(train, first - 1);
+        Remove(rear);
+        return true;
+    }
+
+    /// The road numbers of cars put on the route: each its own where its livery may carry it, else its livery's; and where another on the
+    /// route (or before it in these) has that already, a free one its livery may carry, picked at random (Freight.NumberFor), where
+    /// there is one.
+    private void Number(List<TrainCar> cars)
+    {
+        var taken = Trains.SelectMany(t => t.Cars).Select(Freight.NameOf).ToHashSet();
+        foreach (var car in cars)
+        {
+            car.RoadNumber = car.Livery.Carried(car.RoadNumber) ?? car.Livery.Number;
+            if (taken.Contains(Freight.NameOf(car)) && Freight.NumberFor(car.Def, car.LiveryIndex, taken) is { Length: > 0 } free)
+                car.RoadNumber = free;
+            taken.Add(Freight.NameOf(car));
+        }
+    }
+
+    /// A train just put on the track left so it can't roll away: its air charged (Charge) and every handbrake wound on.
     private static void Secure(Train train)
+    {
+        Charge(train);
+        foreach (var car in train.Cars)
+            (car.Handbrake, car.HandbrakeTaken) = (true, 1.0);
+    }
+
+    /// A train's air charged at once (Auto AB): its engines' main reservoirs pumped up, each car's emergency reservoir full, and a full
+    /// service set (the automatic brake handle at full service, the pipe and the equalizing reservoir that far down, each car's auxiliary
+    /// reservoir shared with its cylinder and its valve lapped), its independent brake full on. Its handbrakes as they are.
+    public static void Charge(Train train)
     {
         (train.Controls.Automatic, train.Controls.Independent) = (1.0, 1.0);
         var pipe = AirBrake.Charged - AirBrake.FullService;
         foreach (var car in train.Cars)
         {
             (car.BrakePipe, car.Auxiliary, car.Cylinder, car.Valve) = (pipe, pipe, pipe, BrakeValve.Lap);
-            (car.Equalizing, car.LastPipe, car.Sensed) = (pipe, pipe, 0.0);
+            (car.Equalizing, car.LastPipe, car.Sensed, car.EmergencyReservoir) = (pipe, pipe, 0.0, AirBrake.Charged);
+            car.MainReservoir = car.Def.Kind == VehicleKind.Locomotive ? car.Def.Compressor.CutOut : AirBrake.MainCharged;
             if (car.Systems is not null)
                 car.Pilot = pipe;
+        }
+    }
+
+    /// A train with no air at all (a player's put on cold): its pipe, every reservoir and cylinder empty, its brake valves released, the
+    /// automatic brake handle at full service and the independent full on (as they'd be left), every handbrake wound on.
+    private static void Drained(Train train)
+    {
+        (train.Controls.Automatic, train.Controls.Independent) = (1.0, 1.0);
+        foreach (var car in train.Cars)
+        {
+            (car.BrakePipe, car.Auxiliary, car.Cylinder, car.Valve) = (0.0, 0.0, 0.0, BrakeValve.Release);
+            (car.Equalizing, car.LastPipe, car.Sensed, car.EmergencyReservoir, car.MainReservoir) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            if (car.Systems is not null)
+                car.Pilot = 0.0;
             (car.Handbrake, car.HandbrakeTaken) = (true, 1.0);
         }
     }
 
     /// A train taken off the track.
+    /// Whether a player may take a train off: theirs (or its owner's gone), or standing with nobody else driving it.
+    public bool Removable(Train train, int player) => train.Owner == player || Gone.Contains(train.Owner)
+        || train.Velocity.All(v => Math.Abs(v) <= CrewStopped) && (train.Driver == player || train.Driver is Train.NoDriver or Train.AiCrew);
+
     public void Remove(Train train)
     {
         if (Trains.Remove(train))
             Removed?.Invoke(train);
     }
+
+    /// A saved train put back on the track (WorldSaves.Put: the host's), told as one put on.
+    internal void PutBack(Train train)
+    {
+        Add(train);
+        Placed?.Invoke(train);
+    }
+
+    /// The next train's id made past one (a save's trains put back with theirs).
+    internal void NextIdPast(int id) => _nextId = Math.Max(_nextId, id + 1);
+
+    /// The AI crews on the host's trains (by train id: Train.Ai), each with its order.
+    public IReadOnlyDictionary<int, AiEngineer> Crews => _crews;
+
+    /// An AI crew's train whose crew's doing something else now (Train.Crew), or every CrewRetell steps: the host tells its players.
+    public event Action<Train>? CrewTold;
+    private const int CrewRetell = 240;
+
+    /// Below this it's stopped, for a crew to be put on it (metres a second: 0.1 mph).
+    public const double CrewStopped = 0.05;
+
+    /// How far apart a crew's cut leaves the knuckles (metres).
+    private const double CutClear = 0.05;
+    private readonly Dictionary<int, AiEngineer> _crews = [];
+
+    /// An AI crew put on a train, the train stopped (one there already: kept), and given an order (none: it waits for one); it drives
+    /// the train then (Train.AiCrew). Why not, if not.
+    public string? Crew(Train train, CrewOrder? order)
+    {
+        if (Remote)
+            return "Only the host's crews take orders";
+        if (!Stopped(train))
+            return "Stop the train first";
+        PutCrew(train, order);
+        return null;
+    }
+
+    /// An AI crew put on a train as it is (a saved one put back: moving or not), given an order (none: it waits for one).
+    internal void PutCrew(Train train, CrewOrder? order)
+    {
+        if (!_crews.TryGetValue(train.Id, out var crew))
+            _crews[train.Id] = crew = new AiEngineer();
+        if (train.Driver != Train.AiCrew)
+            Drive(train, Train.AiCrew);
+        if (order is not null)
+            crew.Give(order, train, Railway);
+    }
+
+    /// Standing (none of its cars moving faster than CrewStopped): control of it may change hands.
+    private static bool Stopped(Train train) => train.Velocity.All(v => Math.Abs(v) <= CrewStopped);
+
+    /// Each crewed train's controls set by its crew for the step; any uncoupling its crew's asked for, made once it's standing (its lead unit's part keeps
+    /// its id and crew; the rest's nobody's). Crews whose trains are gone, let go.
+    private void Crewing()
+    {
+        if (_crews.Count == 0)
+            return;
+        foreach (var train in Trains)
+            if (train.Ai && _crews.TryGetValue(train.Id, out var crew))
+            {
+                crew.Drive(this, train, Step);
+                // (What it's doing told as it changes, and every couple of seconds besides (for players just joined).)
+                var status = new CrewStatus(crew.State, crew.HeldBy, AiDispatcher.WhyOf(train.Id));
+                if (status != train.Crew || Tick % CrewRetell == 0)
+                {
+                    train.Crew = status;
+                    CrewTold?.Invoke(train);
+                }
+            }
+
+        for (var t = 0; t < Trains.Count; t++)
+            // (Cut once it's standing dead still, else the two parts couple again as they touch.)
+            if (_crews.TryGetValue(Trains[t].Id, out var crew) && crew.Uncoupling is var k and >= 0 && !Moving(Trains[t]))
+            {
+                crew.Uncoupling = -1;
+                var train = Trains[t];
+                if (k >= train.Coupled.Length)
+                    continue;
+                // (As a crew cuts cars off: both angle cocks closed, the hose parted, the knuckle opened; the cars it leaves tied down.)
+                train.Cars[k].SetCock(rear: true, AngleCock.Closed);
+                train.Cars[k + 1].SetCock(rear: false, AngleCock.Closed);
+                (train.Coupled[k], train.Apart[k], train.Hose[k]) = (false, false, false);
+                // (The knuckles drawn just clear of each other (a run as one train's couplings lie as they met), so they don't couple
+                // again as it pulls away.)
+                train.Extension[k] = Math.Max(train.Extension[k], CutClear);
+                var leadBehind = train.LeadUnit > k;
+                var (from, to) = leadBehind ? (0, k + 1) : (k + 1, train.Cars.Count);
+                for (var i = from; i < to; i++)
+                    train.Cars[i].Handbrake = true;
+                var (front, rear) = SplitAt(train, k, leadBehind ? _nextId++ : train.Id, leadBehind ? train.Id : _nextId++);
+                Split?.Invoke(train, k, front, rear);
+            }
+
+        // (Let go: crews whose trains are gone, or driven by someone else now.)
+        foreach (var id in _crews.Keys.Where(id => Trains.Find(t => t.Id == id) is not { Ai: true }).ToList())
+            _crews.Remove(id);
+    }
+
+    /// Whether a train's AI crew's done with its order (or has none).
+    private bool CrewDone(Train train) => !_crews.TryGetValue(train.Id, out var crew) || crew.State is CrewState.Done or CrewState.TiedDown or CrewState.Waiting;
 
     /// A train put on the track as the host has it (a joined player's copy: its id and owner as the host's).
     public void Add(Train train)
@@ -595,8 +852,11 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                         }
 
                         var (ahead, aheadTurned, behind, behindTurned) = aRear ? (a, false, b, bRear) : (b, !bRear, a, false);
+                        // (The one driven keeps its id; both driven, the one that ran into the other.)
                         var keeps = a.Driver != Train.NoDriver && b.Driver == Train.NoDriver ? a
-                            : b.Driver != Train.NoDriver && a.Driver == Train.NoDriver ? b : a.Id < b.Id ? a : b;
+                            : b.Driver != Train.NoDriver && a.Driver == Train.NoDriver ? b
+                            : Math.Abs(a.Speed) > Math.Abs(b.Speed) + CrewStopped ? a : Math.Abs(b.Speed) > Math.Abs(a.Speed) + CrewStopped ? b
+                            : a.Id < b.Id ? a : b;
                         if (JoinAt(ahead, aheadTurned, behind, behindTurned, keeps.Id) is { } made)
                         {
                             // (Met too hard to couple: the weaker knuckle breaks. A broken knuckle where they've met: they're together,
@@ -729,7 +989,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 // (Laid just as it was found to fit: placing it can't fail now.)
                 Wrecks.Take(w.Wreck);
                 (pose.Car.Reversed, pose.Car.Derailed, pose.Car.Devices) = (false, Derailment.None, 0);
-                Place([pose.Car], "", leg, w.Along, player);
+                Place([pose.Car], "", leg, w.Along, player, hot: true);
                 return null;
             case WreckAction.Clear:
                 // (The road vehicles thrown about it cleared with it: those lying near any of its cars.)
@@ -824,6 +1084,11 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         for (var s = 0; s < run; s++)
         {
             Tick++;
+            if (!Remote)
+            {
+                Crewing();
+                Signals.KeepWarrants(Trains, CrewDone);
+            }
             foreach (var train in Trains)
             {
                 if (!Remote)
@@ -845,6 +1110,13 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 Wrecks.Step(Step, Railway);
                 Couplings();
             }
+        }
+
+        if (!Remote && run > 0)
+        {
+            Scheduler.Step(this, run * Step);
+            AiDispatcher.Step(this, run * Step);
+            Industries.Step(this, run * Step);
         }
 
         if (Remote)

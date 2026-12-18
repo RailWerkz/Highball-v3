@@ -837,12 +837,13 @@ public sealed partial class Interlocking(Railway railway)
 
     /// The controlled signal holding the traffic on track a signal's route runs into, facing against it, if one is. (Not in its own
     /// switches' circuits: route locking keeps those, and a route out of the control point crosses the stretch another took the traffic
-    /// on from it.)
+    /// on from it. One leading on to the stretch's own signals is going its way, as a train following out of a siding: not against it.)
     private int? TrafficAgainst(TrackSignal signal, SignalRoute route)
     {
         foreach (var holder in _traffic)
             if (holder != signal.Id && Network.Signals.TryGetValue(holder, out var other) && TrafficOf(other) is var held
-                && !held.Signals.Contains(signal.Id) && route.Path.Any(s => !OnSwitch(route, s) && held.Circuits.Contains(Network.CircuitOf(s).Key)))
+                && !held.Signals.Contains(signal.Id) && !(route.Next is { } next && held.Signals.Contains(next.Id))
+                && route.Path.Any(s => !OnSwitch(route, s) && held.Circuits.Contains(Network.CircuitOf(s).Key)))
                 return holder;
         return null;
     }

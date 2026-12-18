@@ -66,7 +66,7 @@ public sealed partial class EditorScreen
         var junction = _world.Track.Junctions.Values.Where(j => j.Kind != JunctionKind.Diamond)
             .Select(j => (Junction: j, Where: _world.Track.WhereIs(j)))
             .Select(j => (j.Junction, Far: Math.Sqrt((j.Where.X - at.X) * (j.Where.X - at.X) + (j.Where.Z - at.Z) * (j.Where.Z - at.Z))))
-            .Where(j => j.Far < ThrowReach).MinBy(j => j.Far).Junction;
+            .Where(j => j.Far < ThrowReach).OrderBy(j => j.Far).Select(j => j.Junction).FirstOrDefault();
         if (junction is not null)
         {
             var routes = Math.Max(_world.Track.RoutesOf(junction).Count, 1);

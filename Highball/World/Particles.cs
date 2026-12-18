@@ -12,7 +12,9 @@ namespace Highball.World;
 /// raindrops (streaks) or both for sleet, as many as Snow and rain says and the weather's rate. None is made or kept: each is placed by
 /// its number in a box round the camera that wraps as it moves, carried by the weather's wind and falling at its own pace. Drawn over the
 /// world's picture after it's drawn, each a soft capsule against its depth; its cost is the particles', whatever the map. And the chunks of
-/// snow the plows fling (Exhaust.Chunks), each a lumpy ball of snow where it is, copied up each frame (UploadChunks).
+/// snow the plows fling (Exhaust.Chunks), each a lumpy ball of snow where it is, copied up each frame (UploadChunks); and after them the
+/// leaves the trains lift (TrainLeaves), each a leaf tumbling where it is, or lying flat; and then the sparks and sand at locomotives'
+/// wheels (RailEffects), each two vectors (where it is, and where it was a frame ago: drawn streaked between), a spark glowing.
 public sealed unsafe class Particles : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -38,8 +40,11 @@ public sealed unsafe class Particles : IDisposable
     /// What's read for the exhaust before there's ever been any (Smoke.Over): never looked at, its patch none.
     private readonly StorageImage _noSmoke = new(1, 1, 1, VkFormat.R16G16SFloat, false, false, "particles.nosmoke");
     private readonly BufferEx _chunks;
-    private readonly float4[] _chunkData = new float4[Exhaust.MaxChunks];
-    private int _chunkCount;
+    private readonly float4[] _chunkData = new float4[Carried];
+    private int _chunkCount, _leafCount, _sparkCount, _grainCount;
+
+    /// The most chunks, leaves, sparks and grains together (the last two two vectors each).
+    private const int Carried = Exhaust.MaxChunks + TrainLeaves.MostLeaves + 2 * (RailEffects.MostSparks + RailEffects.MostGrains);
     private (double X, double Y, double Z)? _lastCamera;
     private float3 _eyeVelocity;
 
@@ -52,7 +57,7 @@ public sealed unsafe class Particles : IDisposable
         var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 3, Bindings = bindings };
         _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
         _layout = Pipelines.Layout(sizeof(Push), _setLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
-        _chunks = Buffers.Create(Exhaust.MaxChunks * sizeof(float4), VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.TransferDstBit, MemoryPreference.PreferGpu,
+        _chunks = Buffers.Create(Carried * sizeof(float4), VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.TransferDstBit, MemoryPreference.PreferGpu,
             "particles.chunks");
         using var vert = Shader.Load("particles.vert");
         using var frag = Shader.Load("particles.frag");
@@ -84,7 +89,7 @@ public sealed unsafe class Particles : IDisposable
         _set = sets[0];
         var depth = new VkDescriptorImageInfo { Sampler = target.DepthSampler, ImageView = target.DepthView, ImageLayout = VkImageLayout.DepthStencilReadOnlyOptimal };
         var smoke = new VkDescriptorImageInfo { Sampler = over.Sampler, ImageView = over.View, ImageLayout = VkImageLayout.General };
-        var chunks = new VkDescriptorBufferInfo { Buffer = _chunks.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(Exhaust.MaxChunks * sizeof(float4)) };
+        var chunks = new VkDescriptorBufferInfo { Buffer = _chunks.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(Carried * sizeof(float4)) };
         Gpu.Device.UpdateDescriptorSets(
         [
             new VkWriteDescriptorSet { DstSet = _set, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &depth },
@@ -99,21 +104,38 @@ public sealed unsafe class Particles : IDisposable
     /// The plows' chunks of thrown snow copied up for this frame (the route's metres, its origin tile given), each where it is relative to
     /// the camera, and its number and how big together (the number whole, with how faded in FadeSteps over it; the radius, always under
     /// a metre, its fraction). Outside any render pass, before Draw.
-    public void UploadChunks(CommandBuffer cmd, Camera camera, Tile origin, IReadOnlyList<SnowChunk> chunks)
+    public void UploadChunks(CommandBuffer cmd, Camera camera, Tile origin, IReadOnlyList<SnowChunk> chunks, IReadOnlyList<SnowChunk> leaves,
+        IReadOnlyList<(SnowChunk Now, (double X, double Y, double Z) Was)> sparks, IReadOnlyList<(SnowChunk Now, (double X, double Y, double Z) Was)> grains)
     {
         _chunkCount = Math.Min(chunks.Count, Exhaust.MaxChunks);
-        if (_chunkCount == 0)
+        _leafCount = Math.Min(leaves.Count, TrainLeaves.MostLeaves);
+        _sparkCount = Math.Min(sparks.Count, RailEffects.MostSparks);
+        _grainCount = Math.Min(grains.Count, RailEffects.MostGrains);
+        var all = _chunkCount + _leafCount + 2 * (_sparkCount + _grainCount);
+        if (all == 0)
             return;
         var (ox, oz) = (origin.I * (double)Tiles.Size, -origin.J * (double)Tiles.Size);
-        for (var i = 0; i < _chunkCount; i++)
+        float4 Packed(SnowChunk c)
         {
-            var c = chunks[i];
             var faded = (int)MathF.Round((1f - Math.Clamp(c.Shows, 0f, 1f)) * 15f);
-            _chunkData[i] = new float4((float)(c.X - ox - camera.X), (float)(c.Y - camera.Y), (float)(c.Z - oz - camera.Z),
+            return new float4((float)(c.X - ox - camera.X), (float)(c.Y - camera.Y), (float)(c.Z - oz - camera.Z),
                 c.Seed + FadeStep * faded + Math.Min(c.Radius, 0.999f));
         }
 
-        var bytes = MemoryMarshal.AsBytes(_chunkData.AsSpan(0, _chunkCount));
+        var at = 0;
+        for (var i = 0; i < _chunkCount; i++)
+            _chunkData[at++] = Packed(chunks[i]);
+        for (var i = 0; i < _leafCount; i++)
+            _chunkData[at++] = Packed(leaves[i]);
+        foreach (var (list, count) in new[] { (sparks, _sparkCount), (grains, _grainCount) })
+            for (var i = 0; i < count; i++)
+            {
+                var (now, was) = list[i];
+                _chunkData[at++] = Packed(now);
+                _chunkData[at++] = new float4((float)(was.X - ox - camera.X), (float)(was.Y - camera.Y), (float)(was.Z - oz - camera.Z), 0f);
+            }
+
+        var bytes = MemoryMarshal.AsBytes(_chunkData.AsSpan(0, all));
         for (var start = 0; start < bytes.Length; start += 65536)
             cmd.UpdateBuffer(_chunks.VkBuffer, ByteSize.Of(start), bytes.Slice(start, Math.Min(65536, bytes.Length - start)));
         var written = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.ShaderReadBit };
@@ -138,7 +160,7 @@ public sealed unsafe class Particles : IDisposable
         var motes = Motes[Math.Clamp(s.Particles, 0, Motes.Length - 1)];
         var falling = weather.Falling == Precipitation.None || s.Particles <= 0 ? 0
             : (int)(Falling[Math.Clamp(s.WeatherQuality, 0, Falling.Length - 1)] * Math.Clamp(weather.Rate, 0.1f, 1f));
-        if (motes == 0 && falling == 0 && _chunkCount == 0)
+        if (motes == 0 && falling == 0 && _chunkCount == 0 && _leafCount == 0 && _sparkCount == 0 && _grainCount == 0)
             return;
 
         Build(target, smoke.Over ?? _noSmoke);
@@ -152,7 +174,7 @@ public sealed unsafe class Particles : IDisposable
         var (windX, windZ) = weather.Wind;
         var wind = new float3((float)windX, 0f, (float)windZ);
         var clock = (float)(RailWerkz.Core.Time.Time.Now % 3600.0);
-        void Kind(int count, float kind, float box, float3 drift, float radius, float streak, float flutter)
+        void Kind(int count, float kind, float box, float3 drift, float radius, float streak, float flutter, int first = 0)
         {
             if (count <= 0)
                 return;
@@ -171,7 +193,7 @@ public sealed unsafe class Particles : IDisposable
                 CabHalf = cabHalf,
             };
             cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
-            cmd.Draw(6, count, 0, 0);
+            cmd.Draw(6, count, 0, first);
         }
 
         // (Motes drift on the breeze, barely falling; pollen in summer's the same, more of it. Specks under a millimetre (drawn a pixel
@@ -180,13 +202,19 @@ public sealed unsafe class Particles : IDisposable
         if (falling > 0)
         {
             if (weather.Snowing)
-                Kind(weather.Falling == Precipitation.Sleet ? falling / 2 : falling, 1f, 36f, wind + new float3(0f, -1.1f, 0f), 0.012f, 1f / 90f, 0.35f);
+                Kind(weather.Falling == Precipitation.Sleet ? falling / 2 : falling, 1f, 36f, wind + new float3(0f, -1.1f, 0f), 0.008f, 1f / 90f, 0.35f);
             if (weather.Raining)
                 Kind(weather.Falling == Precipitation.Sleet ? falling / 2 : falling, 2f, 30f, wind + new float3(0f, -7.5f, 0f), 0.0035f, 1f / 45f, 0f);
         }
 
         // (The chunks: each where it is (radius its own), streaked as the eye moves past them.)
         Kind(_chunkCount, 3f, 1f, default, 0f, 1f / 120f, 0f);
+        // (The leaves after them, each where it is; its radius's place the leaf season (0 to 1), for their colours.)
+        Kind(_leafCount, 4f, 1f, default, Highball.Sim.Weather.LeafSeason(Highball.Sim.Weather.Calendar().Day), 1f / 120f, 0f, _chunkCount);
+        // (The sparks and grains, each two vectors from where they start (flutter's place): streaked along their own travel.)
+        var pairs = _chunkCount + _leafCount;
+        Kind(_sparkCount, 5f, 1f, default, 0f, 0f, pairs);
+        Kind(_grainCount, 6f, 1f, default, 0f, 0f, pairs + 2 * _sparkCount);
     }
 
     public void Dispose()

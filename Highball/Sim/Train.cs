@@ -33,6 +33,12 @@ public sealed class TrainCar(VehicleDef def)
 
     public const string NoDestination = "None";
 
+    /// What it carries (a commodity: Commodities), as the block it came in with had it; none, empty.
+    public string Commodity { get; set; } = "";
+
+    /// How long it's stood at an industry's spot being loaded or emptied (hours on the route's clock: Industries).
+    public double Worked { get; set; }
+
     /// Its horn and bell (their recordings' names, as the Horns and Bells banks have them) chosen in place of its kind's (Vehicle.xml
     /// Sounds Horn, Bell); none, empty: its kind's. Its horn and bell, either way.
     public string Horn { get; set; } = "";
@@ -245,7 +251,7 @@ public sealed class TrainCar(VehicleDef def)
     public LocoSystems? Systems { get; } = def.Kind == VehicleKind.Locomotive && def.Power > 0.0 ? new LocoSystems(def) : null;
 
     /// A copy of it, as made up (its state fresh).
-    public TrainCar Copy() => new(Def) { LiveryIndex = LiveryIndex, Reversed = Reversed, Lading = Lading, Handbrake = Handbrake, Destination = Destination };
+    public TrainCar Copy() => new(Def) { LiveryIndex = LiveryIndex, Reversed = Reversed, Lading = Lading, Handbrake = Handbrake, Destination = Destination, Commodity = Commodity, Worked = Worked };
 }
 
 /// What the lead engine's driver has set, sent down the train to every engine in it (multiple unit): the reverser (+1 forward, the
@@ -267,6 +273,11 @@ public sealed class TrainControls
     public Headlight Rear { get; set; }
     public bool Ditch { get; set; }
     public bool LeadSand { get; set; }
+
+    /// Its ditch lights switched to flashing (a three-way ditch switch up), and its crossing light pushed (held: they flash for
+    /// CrossingFlash seconds after).
+    public bool DitchFlash { get; set; }
+    public bool Crossing { get; set; }
 
     /// Its lead unit's horn blown (held), and its bell ringing.
     public bool Horn { get; set; }
@@ -293,8 +304,8 @@ public sealed class TrainControls
 
     /// Every control set as another's are.
     public void Set(TrainControls c) =>
-        (Reverser, Notch, Dynamic, Automatic, Emergency, Independent, Bail, Sand, Front, Rear, Ditch, Horn, Bell, LeadSand) =
-        (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Bail, c.Sand, c.Front, c.Rear, c.Ditch, c.Horn, c.Bell, c.LeadSand);
+        (Reverser, Notch, Dynamic, Automatic, Emergency, Independent, Bail, Sand, Front, Rear, Ditch, Horn, Bell, LeadSand, DitchFlash, Crossing) =
+        (c.Reverser, c.Notch, c.Dynamic, c.Automatic, c.Emergency, c.Independent, c.Bail, c.Sand, c.Front, c.Rear, c.Ditch, c.Horn, c.Bell, c.LeadSand, c.DitchFlash, c.Crossing);
 }
 
 /// What's hung on a train's last coupler to mark its end: an end-of-train device (it tells the engine the brake pipe's pressure there,
@@ -302,7 +313,7 @@ public sealed class TrainControls
 public enum EndDevice : byte { None, Eot, Flag }
 
 /// A train's symbol, and its cars' road numbers, destinations, horns, bells and end devices (Train.Tags).
-public sealed record TrainTags(string Symbol, string[] Numbers, string[] Destinations, string[] Horns, string[] Bells, byte[] Devices);
+public sealed record TrainTags(string Symbol, string[] Numbers, string[] Destinations, string[] Horns, string[] Bells, byte[] Devices, string[]? Commodities = null);
 
 /// A train as a host's snapshot has it (Net.Protocol), for a joined player's copy to take in (Train.Take): the track it covers, how far
 /// its front's gone, its controls, the engine it's driven from, each car's speed, each coupling's stretch, and, in some snapshots, its
@@ -342,7 +353,13 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     public int Owner { get; } = owner;
     public int Driver { get; set; } = NoDriver;
 
+    /// What its AI crew's doing (AiEngineer: the host's, told its players), and what it's stopped short of.
+    public CrewStatus Crew { get; set; }
+
     public const int NoDriver = -1;
+
+    /// Driven by an AI crew (Simulation.Crews: the host's), not a player.
+    public const int AiCrew = -2;
 
     public List<TrainCar> Cars { get; } = cars;
     public TrackPath Path { get; internal set; } = path;
@@ -369,7 +386,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 
     /// Its symbol, and each car's road number and destination, as a host tells its players (Net.Protocol), and taken back in.
     public TrainTags Tags => new(Symbol, [.. Cars.Select(c => c.RoadNumber)], [.. Cars.Select(c => c.Destination)], [.. Cars.Select(c => c.Horn)],
-        [.. Cars.Select(c => c.Bell)], [.. Cars.Select(c => c.Devices)]);
+        [.. Cars.Select(c => c.Bell)], [.. Cars.Select(c => c.Devices)], [.. Cars.Select(c => c.Commodity)]);
 
     public void Take(TrainTags tags)
     {
@@ -377,11 +394,18 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         for (var i = 0; i < Math.Min(Cars.Count, tags.Numbers.Length); i++)
             (Cars[i].RoadNumber, Cars[i].Destination, Cars[i].Horn, Cars[i].Bell, Cars[i].Devices) =
                 (tags.Numbers[i], tags.Destinations[i], tags.Horns[i], tags.Bells[i], tags.Devices[i]);
+        for (var i = 0; i < Math.Min(Cars.Count, tags.Commodities?.Length ?? 0); i++)
+            Cars[i].Commodity = tags.Commodities![i];
     }
 
     /// Its front car's speed (metres a second along the rails, + towards its front); how far its front went in its last step (a joined
     /// player's: since the last snapshot).
     public double Speed => Velocity.Length > 0 ? Velocity[0] : 0.0;
+
+    /// Run by an AI crew (Driver AiCrew): the train moves as one, every car at one speed, its couplings as they lie (no slack running in or out, no
+    /// coupler forces), so it can't break a knuckle, come off the rails or stall in snow; all else (its engines, dynamic brake, air
+    /// brake, grade, curves, the air's drag, its brakes' grip) as for any train, so it takes as long up a grade and to stop as it would.
+    public bool Ai => Driver == AiCrew;
     public double LastMoved { get; internal set; }
 
     /// How far its front's gone along the rails since it was put on the track (metres, + towards its front): where a joined player's
@@ -774,14 +798,23 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             car.Systems?.Wear(h, random);
     }
 
-    /// How long since its horn was last blown (seconds; held, none), and how long its ditch lights have been flashing since (their beat).
-    private double _sinceHorn = double.PositiveInfinity, _flashing;
+    /// How long since its horn was last blown and its crossing light last pushed (seconds; held, none), and how long its ditch lights have
+    /// been flashing since (their beat).
+    private double _sinceHorn = double.PositiveInfinity, _sinceCrossing = double.PositiveInfinity, _flashing;
+
+    /// How long a crossing light's push flashes the ditch lights (seconds: its plate's 30).
+    public const double CrossingFlash = 30.0;
+
+    /// Whether its ditch lights were switched to flashing at its last step.
+    private bool _flashed;
 
     /// Which of a car's ditch lights is lit while they flash (DitchSide: -1 its left, its model's -x; 1 its right): while its horn's blown
-    /// and for its kind's DitchFlash seconds after (VehicleDef.DitchFlash), taking turns at its FlashRate; 0, both, steady, otherwise.
+    /// and for its kind's DitchFlash seconds after (VehicleDef.DitchFlash), while they're switched to flashing, and for CrossingFlash
+    /// seconds after its crossing light's pushed, taking turns at its FlashRate; 0, both, steady, otherwise.
     public int DitchSide(int car)
     {
-        if (car < 0 || car >= Cars.Count || Cars[car].Def is not { DitchFlash: > 0.0 } def || _sinceHorn > def.DitchFlash)
+        if (car < 0 || car >= Cars.Count || Cars[car].Def is not { DitchFlash: > 0.0 } def
+            || _sinceHorn > def.DitchFlash && !Controls.DitchFlash && _sinceCrossing > CrossingFlash)
             return 0;
         return (long)Math.Floor(_flashing * def.FlashRate / 30.0) % 2 == 0 ? -1 : 1;
     }
@@ -791,14 +824,12 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     {
         var c = Controls;
         // (Its ditch lights' flashing timed from its horn: their beat starting over as it's blown again after they'd stopped.)
-        if (c.Horn)
-        {
-            if (_sinceHorn > 120.0)
-                _flashing = 0.0;
-            _sinceHorn = 0.0;
-        }
-        else
-            _sinceHorn += h;
+        // (Its beat starting over as it's flashed again after a while dark: its horn blown, its crossing light pushed or switched to flash.)
+        if ((c.Horn || c.Crossing || c.DitchFlash) && Math.Min(_sinceHorn, _sinceCrossing) > 120.0 && !_flashed)
+            _flashing = 0.0;
+        _flashed = c.DitchFlash;
+        _sinceHorn = c.Horn ? 0.0 : _sinceHorn + h;
+        _sinceCrossing = c.Crossing ? 0.0 : _sinceCrossing + h;
         _flashing += h;
         var leadFacing = LeadFacing;
         var lead = LeadUnit;
@@ -870,12 +901,16 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         }
 
         var slack = 0.0;
+        var (carStart, overlap) = (Margin, Overlap);
+        var refresh = _aiStep++ % AiRefresh == 0;
         for (var i = 0; i < Cars.Count; i++)
         {
             var car = Cars[i];
             var def = car.Def;
             var railGrip = RailCondition.Axle(headGrip, backwards ? Cars.Count - 1 - i : i, _sandedAhead[i]);
-            var centre = CentreOf(i) + slack;
+            // (Its middle as CentreOf has it, counted on from the car ahead's.)
+            var centre = carStart + def.Length * 0.5 + slack;
+            carStart += def.Length - overlap;
             if (i < Extension.Length)
                 slack += Extension[i];
             var mass = car.Mass;
@@ -912,45 +947,30 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             var cooling = (StillCooling + MovingCooling * Math.Abs(v)) * def.Truck.WheelSurface * wheels * (car.WheelTemperature - Ambient);
             car.WheelTemperature += (shoeBraking * Math.Abs(v) - cooling) * h / (wheels * def.Truck.WheelMass * SteelHeat);
 
-            // (Gravity on its grade, and how sharply the track curves under it.)
-            var (leg, along) = Path.At(centre);
-            var (place, way) = railway.Place(leg, along);
-            pushing -= mass * Gravity * way.Y;
-
-            // (Davis: rolling and journal resistance, pounds a ton; the curve's 0.8 lb a ton a degree.)
-            var tons = mass / KgPerTon;
-            var perAxle = tons / Math.Max(def.Axles, 1);
-            var b = car.IsLocomotive ? 0.03 : 0.045;
-            var poundsPerTon = 1.3 + 29.0 / perAxle + b * mph;
-            var degrees = 1746.4 * Railway.Curvature(leg, along);
-            holding += (poundsPerTon + 0.8 * degrees) * tons * NewtonsPerPound;
-
-            // (The air: the train's speed less the wind's along the track (gusts and all, where the car is), on its face: clean air's drag
-            // at the head, the slipstream's behind it, and clean air's again on as much of it as stands taller than the car ahead; open
-            // cars running empty catch it in their bodies. The crosswind on its side pushes its flanges against the rail (more
-            // resistance) and leans on it.)
-            var (windX, windZ) = railway.Condition.Weather?.GustAt(place.X, place.Z) ?? (0.0, 0.0);
-            var flat = Math.Sqrt(way.X * way.X + way.Z * way.Z);
-            var (aheadX, aheadZ) = flat > 1e-6 ? (way.X / flat, way.Z / flat) : (1.0, 0.0);
-            var airOf = def.Air;
-            var face = airOf.FrontAt(car.Lading);
             var leading = i == headCar;
-            var neighbour = backwards ? i + 1 : i - 1;
-            var shielded = neighbour >= 0 && neighbour < Cars.Count ? Cars[neighbour].Def.Air.FrontAt(Cars[neighbour].Lading) : 0.0;
-            var dragArea = leading ? airOf.Drag * face : airOf.Slipstream * face + airOf.Drag * Math.Max(face - shielded, 0.0);
-            if (airOf.Scoops && car.Lading < 0.5)
-                dragArea *= 1.0 + 1.5 * (1.0 - car.Lading * 2.0);
-            var relative = v - (windX * aheadX + windZ * aheadZ);
-            pushing -= 0.5 * VehicleAir.Density * dragArea * relative * Math.Abs(relative);
-            var cross = windX * -aheadZ + windZ * aheadX;
-            car.SideForce = 0.5 * VehicleAir.Density * airOf.SideDrag * airOf.SideAt(car.Lading) * cross * Math.Abs(cross);
-            holding += FlangeFriction * Math.Abs(car.SideForce);
+            // (Run as one (Ai): what's along the track worked out every AiRefresh steps, kept between.)
+            Leg leg;
+            double along, aheadX, aheadZ;
+            if (!Ai || refresh || _aiRunning.Length != Cars.Count)
+            {
+                if (_aiRunning.Length != Cars.Count)
+                    _aiRunning = new (double, double)[Cars.Count];
+                double push, hold;
+                (push, hold, leg, along, aheadX, aheadZ) = Running(railway, i, centre, leading, backwards, v, mph, mass);
+                _aiRunning[i] = (push, hold);
+                (pushing, holding) = (pushing + push, holding + hold);
+            }
+            else
+            {
+                (pushing, holding) = (pushing + _aiRunning[i].Push, holding + _aiRunning[i].Hold);
+                (leg, along, aheadX, aheadZ) = (default, 0.0, 1.0, 0.0);
+            }
 
             // (Off the rails? What pushes it sideways, each its own way across the curve (out: over speed for the cant, its couplers
             // pushed; in: under speed, its couplers pulled; the crosswind as it blows), so they cancel as much as they add; then the
             // track's roughness knocking it about at speed, the worse way. What holds the wheel it's pushed against down: its weight,
             // more or less as the body leans towards that wheel or away.)
-            if (car.Derailed == Derailment.None)
+            if (car.Derailed == Derailment.None && !Ai)
             {
                 var margin = Tuning.Gentle ? GentleMargin : 1.0;
                 var weight = mass * Gravity;
@@ -995,7 +1015,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             // (Snow on the track, at the leading car: cutting it free and throwing it aside, its share of what's ahead as its plow does,
             // worse with speed (the snow's flung faster) and as it packs harder in a deep drift in front of it, till it stalls. Backing off
             // breaks the packing: a run at it again goes further.)
-            if (leading)
+            if (leading && !Ai)
             {
                 car.SnowAhead = snowDepth;
                 if (snowDepth > 0.02)
@@ -1110,63 +1130,68 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         }
 
 
-        // (Each substep: every coupling's pull from how it's stretched now; every car's new speed from all that's on it; then every
-        // coupling stretched by how its two cars moved (semi-implicit Euler).)
-        if (_knuckleHolds.Length != _pull.Length)
-            (_knuckleHolds, _gears) = (new double[_pull.Length], new DraftGear[_pull.Length]);
-        var gentle = Tuning.Gentle ? 1.5 : 1.0;
-        var stiffest = DraftGear.Coupled(DraftGear.Usual, DraftGear.Usual).SolidStiffness;
-        for (var k = 0; k < _knuckleHolds.Length; k++)
-        {
-            _knuckleHolds[k] = gentle * Math.Min(Cars[k].KnuckleStrength(rear: true), Cars[k + 1].KnuckleStrength(rear: false));
-            _gears[k] = DraftGear.Coupled(Cars[k].Def.Gear, Cars[k + 1].Def.Gear);
-            stiffest = Math.Max(stiffest, _gears[k].SolidStiffness);
-        }
-        var substeps = Substeps(h, stiffest);
-        var hs = h / substeps;
         var front = 0.0;
-        for (var s = 0; s < substeps; s++)
+        if (Ai)
+            front = StepAsOne(h);
+        else
         {
-            for (var k = 0; k < _pull.Length; k++)
+            // (Each substep: every coupling's pull from how it's stretched now; every car's new speed from all that's on it; then every
+            // coupling stretched by how its two cars moved (semi-implicit Euler).)
+            if (_knuckleHolds.Length != _pull.Length)
+                (_knuckleHolds, _gears) = (new double[_pull.Length], new DraftGear[_pull.Length]);
+            var gentle = Tuning.Gentle ? 1.5 : 1.0;
+            var stiffest = DraftGear.Coupled(DraftGear.Usual, DraftGear.Usual).SolidStiffness;
+            for (var k = 0; k < _knuckleHolds.Length; k++)
             {
-                var pull = Coupler(Extension[k], Velocity[k] - Velocity[k + 1], _gears[k]);
-                // (Pulled past what its knuckles hold, the weaker breaks: the coupling's let go, never to couple till it's replaced; its
-                // cars draw apart, the hose is pulled apart and the brakes go on in emergency, and the host splits the train there.)
-                if (Coupled[k] && pull > _knuckleHolds[k])
+                _knuckleHolds[k] = gentle * Math.Min(Cars[k].KnuckleStrength(rear: true), Cars[k + 1].KnuckleStrength(rear: false));
+                _gears[k] = DraftGear.Coupled(Cars[k].Def.Gear, Cars[k + 1].Def.Gear);
+                stiffest = Math.Max(stiffest, _gears[k].SolidStiffness);
+            }
+            var substeps = Substeps(h, stiffest);
+            var hs = h / substeps;
+            for (var s = 0; s < substeps; s++)
+            {
+                for (var k = 0; k < _pull.Length; k++)
                 {
-                    if (Cars[k].KnuckleStrength(rear: true) <= Cars[k + 1].KnuckleStrength(rear: false))
-                        Cars[k].SetKnuckleBroken(rear: true, true);
+                    var pull = Coupler(Extension[k], Velocity[k] - Velocity[k + 1], _gears[k]);
+                    // (Pulled past what its knuckles hold, the weaker breaks: the coupling's let go, never to couple till it's replaced; its
+                    // cars draw apart, the hose is pulled apart and the brakes go on in emergency, and the host splits the train there.)
+                    if (Coupled[k] && pull > _knuckleHolds[k])
+                    {
+                        if (Cars[k].KnuckleStrength(rear: true) <= Cars[k + 1].KnuckleStrength(rear: false))
+                            Cars[k].SetKnuckleBroken(rear: true, true);
+                        else
+                            Cars[k + 1].SetKnuckleBroken(rear: false, true);
+                        (Coupled[k], Apart[k]) = (false, true);
+                    }
+
+                    _pull[k] = Coupled[k] ? pull : Math.Min(pull, 0.0);
+                }
+                for (var i = 0; i < Velocity.Length; i++)
+                {
+                    var active = _pushing[i] + (i > 0 ? _pull[i - 1] : 0.0) - (i < _pull.Length ? _pull[i] : 0.0);
+                    var (v, passive) = (Velocity[i], _holding[i]);
+                    double next;
+                    if (Math.Abs(v) < Still)
+                        next = Math.Abs(active) <= passive ? 0.0 : v + (active - Math.Sign(active) * passive) / _inertia[i] * hs;
                     else
-                        Cars[k + 1].SetKnuckleBroken(rear: false, true);
-                    (Coupled[k], Apart[k]) = (false, true);
+                    {
+                        next = v + (active - Math.Sign(v) * passive) / _inertia[i] * hs;
+                        if (Math.Sign(next) != Math.Sign(v))
+                            next = 0.0;
+                    }
+
+                    Velocity[i] = next;
+                    Cars[i].Rolled += next * hs;
                 }
 
-                _pull[k] = Coupled[k] ? pull : Math.Min(pull, 0.0);
-            }
-            for (var i = 0; i < Velocity.Length; i++)
-            {
-                var active = _pushing[i] + (i > 0 ? _pull[i - 1] : 0.0) - (i < _pull.Length ? _pull[i] : 0.0);
-                var (v, passive) = (Velocity[i], _holding[i]);
-                double next;
-                if (Math.Abs(v) < Still)
-                    next = Math.Abs(active) <= passive ? 0.0 : v + (active - Math.Sign(active) * passive) / _inertia[i] * hs;
-                else
-                {
-                    next = v + (active - Math.Sign(v) * passive) / _inertia[i] * hs;
-                    if (Math.Sign(next) != Math.Sign(v))
-                        next = 0.0;
-                }
-
-                Velocity[i] = next;
-                Cars[i].Rolled += next * hs;
+                for (var k = 0; k < Extension.Length; k++)
+                    Extension[k] += (Velocity[k] - Velocity[k + 1]) * hs;
+                front += Velocity[0] * hs;
             }
 
-            for (var k = 0; k < Extension.Length; k++)
-                Extension[k] += (Velocity[k] - Velocity[k + 1]) * hs;
-            front += Velocity[0] * hs;
+            Array.Copy(_pull, CouplerForce, _pull.Length);
         }
-
-        Array.Copy(_pull, CouplerForce, _pull.Length);
 
         // (Each uncoupled coupling: drawn apart far enough, its knuckles couple again as they meet; its hose, still joined, pulled apart
         // once its cars have drawn past its reach.)
@@ -1285,6 +1310,81 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     }
 
     /// Every car going one way (+1 towards the front, -1 the rear) stopped: the train's come up against the end of the track.
+    /// What holds a car back and pushes it along as it runs, apart from its brakes and engines (newtons, its push + towards the train's
+    /// front): gravity on its grade, Davis's rolling and journal resistance and the curve's, the air's drag on it (and the crosswind on
+    /// its side, SideForce, its flanges pressed by it); and where it is (its leg, how far along it), and the way ahead there (flat).
+    private (double Pushing, double Holding, Leg Leg, double Along, double AheadX, double AheadZ) Running(Railway railway, int i, double centre, bool leading,
+        bool backwards, double v, double mph, double mass)
+    {
+        var (pushing, holding) = (0.0, 0.0);
+        var car = Cars[i];
+        var def = car.Def;
+        // (Gravity on its grade, and how sharply the track curves under it.)
+        var (leg, along) = Path.At(centre);
+        var (place, way) = railway.Place(leg, along);
+        pushing -= mass * Gravity * way.Y;
+
+        // (Davis: rolling and journal resistance, pounds a ton; the curve's 0.8 lb a ton a degree.)
+        var tons = mass / KgPerTon;
+        var perAxle = tons / Math.Max(def.Axles, 1);
+        var b = car.IsLocomotive ? 0.03 : 0.045;
+        var poundsPerTon = 1.3 + 29.0 / perAxle + b * mph;
+        var degrees = 1746.4 * Railway.Curvature(leg, along);
+        holding += (poundsPerTon + 0.8 * degrees) * tons * NewtonsPerPound;
+
+        // (The air: the train's speed less the wind's along the track (gusts and all, where the car is), on its face: clean air's drag
+        // at the head, the slipstream's behind it, and clean air's again on as much of it as stands taller than the car ahead; open
+        // cars running empty catch it in their bodies. The crosswind on its side pushes its flanges against the rail (more
+        // resistance) and leans on it.)
+        var (windX, windZ) = railway.Condition.Weather?.GustAt(place.X, place.Z) ?? (0.0, 0.0);
+        var flat = Math.Sqrt(way.X * way.X + way.Z * way.Z);
+        var (aheadX, aheadZ) = flat > 1e-6 ? (way.X / flat, way.Z / flat) : (1.0, 0.0);
+        var airOf = def.Air;
+        var face = airOf.FrontAt(car.Lading);
+        var neighbour = backwards ? i + 1 : i - 1;
+        var shielded = neighbour >= 0 && neighbour < Cars.Count ? Cars[neighbour].Def.Air.FrontAt(Cars[neighbour].Lading) : 0.0;
+        var dragArea = leading ? airOf.Drag * face : airOf.Slipstream * face + airOf.Drag * Math.Max(face - shielded, 0.0);
+        if (airOf.Scoops && car.Lading < 0.5)
+            dragArea *= 1.0 + 1.5 * (1.0 - car.Lading * 2.0);
+        var relative = v - (windX * aheadX + windZ * aheadZ);
+        pushing -= 0.5 * VehicleAir.Density * dragArea * relative * Math.Abs(relative);
+        var cross = windX * -aheadZ + windZ * aheadX;
+        car.SideForce = 0.5 * VehicleAir.Density * airOf.SideDrag * airOf.SideAt(car.Lading) * cross * Math.Abs(cross);
+        holding += FlangeFriction * Math.Abs(car.SideForce);
+        return (pushing, holding, leg, along, aheadX, aheadZ);
+    }
+
+    /// Run as one (Ai), how often what's along the track under each car's worked out again (steps: a tenth of a second), and what it
+    /// came to for each car (its push and hold, as Running has them); the steps counted.
+    private const int AiRefresh = 12;
+    private (double Push, double Hold)[] _aiRunning = [];
+    private int _aiStep;
+
+    /// A step of h seconds for a train run as one (Ai): every car's pushes and holds summed, the whole train's one new speed from them,
+    /// every car at it; no coupler forces. How far its front's moved.
+    private double StepAsOne(double h)
+    {
+        var (active, passive, inertia) = (0.0, 0.0, 0.0);
+        for (var i = 0; i < Velocity.Length; i++)
+            (active, passive, inertia) = (active + _pushing[i], passive + _holding[i], inertia + _inertia[i]);
+        var v = Velocity.Length > 0 ? Velocity[0] : 0.0;
+        double next;
+        if (Math.Abs(v) < Still)
+            next = Math.Abs(active) <= passive ? 0.0 : v + (active - Math.Sign(active) * passive) / inertia * h;
+        else
+        {
+            next = v + (active - Math.Sign(v) * passive) / inertia * h;
+            if (Math.Sign(next) != Math.Sign(v))
+                next = 0.0;
+        }
+
+        Array.Fill(Velocity, next);
+        foreach (var car in Cars)
+            car.Rolled += next * h;
+        Array.Clear(CouplerForce);
+        return next * h;
+    }
+
     private void Stop(int way)
     {
         for (var i = 0; i < Velocity.Length; i++)
@@ -1389,8 +1489,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         var c = Controls;
         return systems.MuLights switch
         {
-            MuLights.SingleOrMiddle when lead => (c.Front, c.Rear, c.Ditch && c.Front != Headlight.Off),
-            MuLights.LeadShortHood when lead => (c.Front, Headlight.Off, c.Ditch && c.Front != Headlight.Off),
+            MuLights.SingleOrMiddle when lead => (c.Front, c.Rear, (c.Ditch || c.DitchFlash) && c.Front != Headlight.Off),
+            MuLights.LeadShortHood when lead => (c.Front, Headlight.Off, (c.Ditch || c.DitchFlash) && c.Front != Headlight.Off),
             MuLights.LeadLongHood when lead => (Headlight.Off, c.Front, false),
             MuLights.TrailShortHood => (c.Rear, Headlight.Off, false),
             MuLights.TrailLongHood => (Headlight.Off, c.Rear, false),

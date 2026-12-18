@@ -21,6 +21,7 @@ public sealed record Placed(int Owner, int Driver, List<CarSpec> Cars);
 ///   Tags         host -> players   a train's symbol and its cars' road numbers and destinations, when they change (and to a player let in)
 ///   Looking      player -> host    the tile under the player's camera, when it changes: the host reads the track in round it
 ///   Driver       host -> players   who's driving a train now (taken or let go of)
+///   Crew         host -> players   what a train's AI crew's doing and what it's stopped short of, when it changes (and every few seconds)
 ///   Permits      host -> players   the players who let others work their trains, and those who've left (and to a player let in)
 ///   Split        host -> players   a train split in two at a coupling: its id, the coupling, its parts' ids, and each part (as placed)
 ///   Joined       host -> players   two trains coupled: the one ahead's id and whether it was turned, the one behind's, the id kept,
@@ -29,14 +30,16 @@ public sealed record Placed(int Owner, int Driver, List<CarSpec> Cars);
 ///   Sheet        host -> players   a train's sheet and the times it's passed control points, when they change (and to a player let in)
 ///   Blocks       host -> players   who blocked what, and when track and time was given, when they change (and to a player let in)
 ///   Dispatchers  host -> players   who's dispatching each subdivision, when it changes (and to a player let in)
+///   Warrants     host -> players   the track warrants out, when they change (and to a player let in)
+///   Schedule     host -> players   the schedule's runs: those made, waiting and on the route, when they change (and to a player let in)
 ///   Struck       host -> players   a train hit a road vehicle: the train's id and how heavy the vehicle was (kg), to jolt its cab
-public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined, Struck, Orders, Ptc, Sheet, Blocks, Dispatchers }
+public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, TrainRemoved, Snapshot, Ping, Tags, Looking, Driver, Permits, Split, Joined, Struck, Orders, Ptc, Sheet, Blocks, Dispatchers, Crew, Warrants, Schedule }
 
 /// The game's messages: commands, trains put on and taken off the track, and the host's snapshots written and read.
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 40;
+    public const int Version = 45;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -57,7 +60,7 @@ public static class Protocol
     /// How many players a host takes, itself apart.
     public const int Players = 16;
 
-    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit, EndDevice, TrainSheet, TrainOrder, BlockNotes, Subdivision }
+    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit, EndDevice, TrainSheet, TrainOrder, BlockNotes, Subdivision, CrewOrder, Warrant, WarrantClear, Outbound }
 
     public static void Write(MessageWriter w, Command command)
     {
@@ -66,7 +69,8 @@ public static class Protocol
         {
             case ControlsCommand c:
                 w.U8((byte)CommandKind.Controls).I32(c.Train).I32(c.Reverser).I32(c.Notch).F32((float)c.Dynamic).F32((float)c.Automatic).Bool(c.Emergency)
-                    .F32((float)c.Independent).Bool(c.Sand).U8((byte)c.Front).U8((byte)c.Rear).Bool(c.Ditch).Bool(c.Bail).Bool(c.Horn).Bool(c.Bell).Bool(c.LeadSand);
+                    .F32((float)c.Independent).Bool(c.Sand).U8((byte)c.Front).U8((byte)c.Rear).Bool(c.Ditch).Bool(c.Bail).Bool(c.Horn).Bool(c.Bell).Bool(c.LeadSand)
+                    .Bool(c.DitchFlash).Bool(c.Crossing);
                 break;
             case RetainersCommand t:
                 w.U8((byte)CommandKind.Retainers).I32(t.Train).I32(t.Car).U8((byte)t.Retainer);
@@ -93,7 +97,7 @@ public static class Protocol
                 w.U8((byte)CommandKind.Dp).I32(d.Train).U8((byte)d.Action).I32(d.Remote).I32(d.Value);
                 break;
             case PlaceCommand p:
-                w.U8((byte)CommandKind.Place).I32(p.Segment).Bool(p.Forward).F64(p.Along).Str(p.Symbol);
+                w.U8((byte)CommandKind.Place).I32(p.Segment).Bool(p.Forward).F64(p.Along).Str(p.Symbol).Bool(p.Hot);
                 WriteCars(w, p.Cars);
                 break;
             case ThrowCommand t:
@@ -165,6 +169,21 @@ public static class Protocol
             case SubdivisionCommand s:
                 w.U8((byte)CommandKind.Subdivision).Str(s.Subdivision).Bool(s.On).Str(s.Name);
                 break;
+            case OutboundCommand o:
+                w.U8((byte)CommandKind.Outbound).I32(o.Train).I32(o.Entry);
+                break;
+            case CrewOrderCommand o:
+                var order = o.Order;
+                w.U8((byte)CommandKind.CrewOrder).I32(o.Train).Bool(order.Forward).U8((byte)order.How).U8((byte)order.Then).F64(order.Distance).I32(order.Leave)
+                    .Bool(order.Place is not null).F64(order.Place?.From.X ?? 0.0).F64(order.Place?.From.Z ?? 0.0).F64(order.Place?.To.X ?? 0.0).F64(order.Place?.To.Z ?? 0.0)
+                    .F64(order.Mph ?? -1.0);
+                break;
+            case WarrantCommand t:
+                w.U8((byte)CommandKind.Warrant).I32(t.Train).I32(t.From).I32(t.To).Str(t.Track).U8((byte)t.Work).I32(t.Joint);
+                break;
+            case WarrantClearCommand c:
+                w.U8((byte)CommandKind.WarrantClear).I32(c.Id);
+                break;
             case PtcPermitCommand p:
                 w.U8((byte)CommandKind.PtcPermit).I32(p.Train).U8((byte)p.Permit);
                 break;
@@ -203,10 +222,19 @@ public static class Protocol
 
     private static Tile? ReadNear(ref MessageReader r) => r.Bool() ? new Tile(r.I32(), r.I32()) : null;
 
+    private static CrewOrderCommand ReadCrewOrder(ref MessageReader r)
+    {
+        var (train, forward, how, then, distance, leave) = (r.I32(), r.Bool(), (CrewHow)r.U8(), (CrewThen)r.U8(), r.F64(), r.I32());
+        var (placed, fromX, fromZ, toX, toZ, mph) = (r.Bool(), r.F64(), r.F64(), r.F64(), r.F64(), r.F64());
+        ((double, double), (double, double))? place = placed ? ((fromX, fromZ), (toX, toZ)) : null;
+        return new CrewOrderCommand(train, new CrewOrder(forward, Enum.IsDefined(how) ? how : CrewHow.ToLimit, Enum.IsDefined(then) ? then : CrewThen.Wait,
+            double.IsFinite(distance) ? distance : 0.0, place, leave, mph > 0.0 && double.IsFinite(mph) ? mph : null));
+    }
+
     public static Command? ReadCommand(ref MessageReader r) => (CommandKind)r.U8() switch
     {
         CommandKind.Controls => new ControlsCommand(r.I32(), r.I32(), r.I32(), r.F32(), r.F32(), r.Bool(), r.F32(), r.Bool(), (Headlight)r.U8(), (Headlight)r.U8(),
-            r.Bool(), r.Bool(), r.Bool(), r.Bool(), r.Bool()),
+            r.Bool(), r.Bool(), r.Bool(), r.Bool(), r.Bool(), r.Bool(), r.Bool()),
         CommandKind.Retainers => new RetainersCommand(r.I32(), r.I32(), (Retainer)Math.Min(r.U8(), (byte)Retainer.HighPressure)),
         CommandKind.Handbrakes => new HandbrakesCommand(r.I32(), r.I32(), r.Bool()),
         CommandKind.Lading => new LadingCommand(r.I32(), r.I32(), r.F32()),
@@ -236,6 +264,10 @@ public static class Protocol
         CommandKind.TrainOrder => new TrainOrderCommand(r.I32(), (TrainOrder)r.U8()),
         CommandKind.BlockNotes => new BlockNotesCommand((BlockedKind)r.U8(), r.I32(), r.Str()),
         CommandKind.Subdivision => new SubdivisionCommand(r.Str(), r.Bool(), r.Str()),
+        CommandKind.CrewOrder => ReadCrewOrder(ref r),
+        CommandKind.Outbound => new OutboundCommand(r.I32(), r.I32()),
+        CommandKind.Warrant => new WarrantCommand(r.I32(), r.I32(), r.I32(), r.Str(), (WarrantWork)r.U8(), r.I32()),
+        CommandKind.WarrantClear => new WarrantClearCommand(r.I32()),
         CommandKind.Knuckle => new KnuckleCommand(r.I32(), r.I32()),
         CommandKind.Wreck => new WreckCommand(r.I32(), r.I32(), (WreckAction)Math.Min(r.U8(), (byte)WreckAction.Repair), r.I32(), r.Bool(), r.F64()),
         _ => null,
@@ -378,8 +410,8 @@ public static class Protocol
 
     private static PlaceCommand ReadPlace(ref MessageReader r)
     {
-        var (segment, forward, along, symbol) = (r.I32(), r.Bool(), r.F64(), r.Str());
-        return new PlaceCommand(ReadCars(ref r), segment, forward, along, symbol);
+        var (segment, forward, along, symbol, hot) = (r.I32(), r.Bool(), r.F64(), r.Str(), r.Bool());
+        return new PlaceCommand(ReadCars(ref r), segment, forward, along, symbol, hot);
     }
 
     private static void WriteCars(MessageWriter w, IReadOnlyList<CarSpec> cars)
@@ -442,8 +474,156 @@ public static class Protocol
         return (ahead, aheadTurned, behind, behindTurned, id, ReadMade(ref r));
     }
 
+    /// The schedule (Scheduler.Entries) and its runs (Scheduler.Save), a time as seconds from DateTime's first.
+    public static void WriteSchedule(MessageWriter w, Simulation simulation)
+    {
+        static double T(DateTime t) => (t - DateTime.MinValue).TotalSeconds;
+        var s = simulation.Scheduler.Save();
+        var entries = simulation.Scheduler.Entries(simulation);
+        w.Begin(Message.Schedule).I32(entries.Count);
+        foreach (var e in entries)
+        {
+            w.I32(e.Id).Str(e.Symbol).F64(e.Hour).U8((byte)e.Days).Str(e.Dates).Str(e.PowerTrain).I32(e.Units.Length);
+            foreach (var u in e.Units)
+                w.Str(u.Model).I32(u.Count);
+            w.Str(e.CarsTrain).I32(e.Blocks.Length);
+            foreach (var b in e.Blocks)
+                w.I32(b.Cars).Str(b.Kind).Bool(b.Loaded).Str(b.To);
+            w.I32(e.From).I32(e.To).I32(e.Appear).I32(e.Stopping.Length);
+            foreach (var stop in e.Stopping)
+            {
+                w.I32(stop.Place).U8((byte)stop.Work).I32(stop.Minutes).I32(stop.Helpers.Length);
+                foreach (var u in stop.Helpers)
+                    w.Str(u.Model).I32(u.Count);
+            }
+
+            w.Bool(e.Made is not null);
+            if (e.Made is { } m)
+            {
+                w.U8((byte)m.Type).Bool(m.Loaded).Bool(m.ForIndustries).Str(m.Tags).Bool(m.RearDp).Bool(m.MidDp).F64(m.Least).F64(m.Most).I32(m.Cars.Length);
+                foreach (var car in m.Cars)
+                    w.Str(car);
+                w.I32(m.Off.Length);
+                foreach (var road in m.Off)
+                    w.Str(road);
+            }
+        }
+
+        w.Bool(s.Checked is not null).F64(s.Checked is { } c ? T(c) : 0.0).I32(s.Ran.Length);
+        foreach (var (entry, day) in s.Ran)
+            w.I32(entry).F64(T(day));
+        w.I32(s.Waiting.Length);
+        foreach (var run in s.Waiting)
+            w.I32(run.Entry).F64(T(run.Day)).F64(T(run.Due));
+        w.I32(s.Running.Length);
+        foreach (var r in s.Running)
+            w.I32(r.Train).I32(r.Run.Entry).F64(T(r.Run.Day)).F64(T(r.Run.Due)).F64(T(r.Appeared)).Bool(r.Off is not null)
+                .F64(r.Off?.X ?? 0.0).F64(r.Off?.Z ?? 0.0).Bool(r.Reached);
+    }
+
+    public static void ReadSchedule(ref MessageReader r, Scheduler scheduler)
+    {
+        static DateTime T(double seconds) => double.IsFinite(seconds) && seconds is >= 0.0 and < 3.1e11 ? DateTime.MinValue.AddSeconds(seconds) : DateTime.MinValue;
+        var entries = new List<ScheduledTrain>();
+        for (var k = Math.Clamp(r.I32(), 0, 10000); k > 0; k--)
+        {
+            var (id, symbol, hour, days, dates, power) = (r.I32(), r.Str(), r.F64(), (RunDays)r.U8(), r.Str(), r.Str());
+            var units = new ScheduledUnits[Math.Clamp(r.I32(), 0, 1000)];
+            for (var u = 0; u < units.Length; u++)
+                units[u] = new ScheduledUnits(r.Str(), r.I32());
+            var cars = r.Str();
+            var blocks = new ScheduledBlock[Math.Clamp(r.I32(), 0, 1000)];
+            for (var b = 0; b < blocks.Length; b++)
+                blocks[b] = new ScheduledBlock(r.I32(), r.Str(), r.Bool(), r.Str());
+            var (from, to, appear) = (r.I32(), r.I32(), r.I32());
+            var stops = new ScheduledStop[Math.Clamp(r.I32(), 0, 1000)];
+            for (var s = 0; s < stops.Length; s++)
+            {
+                var (place, work, minutes) = (r.I32(), (StopWork)r.U8(), r.I32());
+                var helpers = new ScheduledUnits[Math.Clamp(r.I32(), 0, 1000)];
+                for (var u = 0; u < helpers.Length; u++)
+                    helpers[u] = new ScheduledUnits(r.Str(), r.I32());
+                stops[s] = new ScheduledStop(place, Enum.IsDefined(work) ? work : StopWork.CrewChange, minutes, helpers);
+            }
+
+            ScheduledMade? made = null;
+            if (r.Bool())
+            {
+                var (type, loaded, industries, tags, rear, mid) = ((ScheduledType)r.U8(), r.Bool(), r.Bool(), r.Str(), r.Bool(), r.Bool());
+                var (least, most) = (r.F64(), r.F64());
+                var included = new string[Math.Clamp(r.I32(), 0, 4096)];
+                for (var j = 0; j < included.Length; j++)
+                    included[j] = r.Str();
+                var off = new string[Math.Clamp(r.I32(), 0, 64)];
+                for (var j = 0; j < off.Length; j++)
+                    off[j] = r.Str();
+                made = new ScheduledMade(Enum.IsDefined(type) ? type : ScheduledType.MixedFreight, included, loaded, industries, tags, rear, mid,
+                    double.IsFinite(least) ? least : 0.0, double.IsFinite(most) ? most : 0.0, off);
+            }
+
+            entries.Add(new ScheduledTrain(id, symbol, double.IsFinite(hour) ? Math.Clamp(hour, 0.0, 24.0) : 0.0, Enum.IsDefined(days) ? days : RunDays.Daily, dates, power,
+                units, cars, blocks, from, to, appear, stops, made));
+        }
+
+        var (has, checkedAt) = (r.Bool(), r.F64());
+        var ran = new (int, DateTime)[Math.Clamp(r.I32(), 0, 100000)];
+        for (var k = 0; k < ran.Length; k++)
+            ran[k] = (r.I32(), T(r.F64()));
+        var waiting = new ScheduleRun[Math.Clamp(r.I32(), 0, 100000)];
+        for (var k = 0; k < waiting.Length; k++)
+            waiting[k] = new ScheduleRun(r.I32(), T(r.F64()), T(r.F64()));
+        var running = new ScheduledRunning[Math.Clamp(r.I32(), 0, 100000)];
+        for (var k = 0; k < running.Length; k++)
+        {
+            var (train, entry, day, due, appeared, off, x, z, reached) = (r.I32(), r.I32(), T(r.F64()), T(r.F64()), T(r.F64()), r.Bool(), r.F64(), r.F64(), r.Bool());
+            running[k] = new ScheduledRunning(train, new ScheduleRun(entry, day, due), appeared, off ? (x, z) : null, reached);
+        }
+
+        scheduler.Take(new ScheduleState(ran, waiting, running, has ? T(checkedAt) : null));
+        scheduler.Told(entries);
+    }
+
+    /// The track warrants out (Interlocking.Warrants).
+    public static void WriteWarrants(MessageWriter w, Interlocking signals)
+    {
+        w.Begin(Message.Warrants).I32(signals.Warrants.Count);
+        foreach (var t in signals.Warrants.Values)
+        {
+            w.I32(t.Id).I32(t.Train).I32(t.From).I32(t.To).Str(t.FromName).Str(t.ToName).Str(t.Line).Str(t.Track).U8((byte)t.Work).I32(t.Joint).Str(t.Issued)
+                .Bool(t.Entered).I32(t.Spans.Length);
+            foreach (var s in t.Spans)
+                w.I32(s.Segment).F64(s.Lo).F64(s.Hi);
+        }
+    }
+
+    public static void ReadWarrants(ref MessageReader r, Interlocking signals)
+    {
+        var warrants = new List<TrackWarrant>();
+        for (var k = Math.Clamp(r.I32(), 0, 10000); k > 0; k--)
+        {
+            var (id, train, from, to, fromName, toName, line, track, work, joint, issued, entered) =
+                (r.I32(), r.I32(), r.I32(), r.I32(), r.Str(), r.Str(), r.Str(), r.Str(), (WarrantWork)r.U8(), r.I32(), r.Str(), r.Bool());
+            var spans = new TrackSpan[Math.Clamp(r.I32(), 0, 100000)];
+            for (var s = 0; s < spans.Length; s++)
+                spans[s] = new TrackSpan(r.I32(), r.F64(), r.F64());
+            warrants.Add(new TrackWarrant(id, train, from, to, fromName, toName, line, track, Enum.IsDefined(work) ? work : WarrantWork.Proceed, joint, issued, spans, entered));
+        }
+
+        signals.TakeWarrants(warrants);
+    }
+
     /// Who's driving a train, as its players are told.
     public static void WriteDriver(MessageWriter w, Train train) => w.Begin(Message.Driver).I32(train.Id).I32(train.Driver);
+
+    /// What a train's AI crew's doing (Train.Crew), what it's stopped short of (255: nothing), and why the AI dispatcher's holding it.
+    public static void WriteCrew(MessageWriter w, Train train) =>
+        w.Begin(Message.Crew).I32(train.Id).U8((byte)train.Crew.State).U8(train.Crew.HeldBy is { } held ? (byte)held : (byte)255).Str(train.Crew.Why);
+
+    public static (int Train, CrewStatus Status) ReadCrew(ref MessageReader r)
+    {
+        var (train, state, held, why) = (r.I32(), (CrewState)r.U8(), r.U8(), r.Str());
+        return (train, new CrewStatus(Enum.IsDefined(state) ? state : CrewState.Waiting, Enum.IsDefined((StopKind)held) ? (StopKind)held : null, why));
+    }
 
     /// The players who let others work their trains, and those who've left.
     public static void WritePermits(MessageWriter w, Simulation simulation)
@@ -466,22 +646,31 @@ public static class Protocol
             simulation.Gone.Add(r.I32());
     }
 
-    /// A train's tags, as its players are told: its id, its symbol, and each car's road number, destination, horn and bell.
+    /// A train's tags, as its players are told: its id, its symbol, and each car's road number, destination, horn and bell, what's on its
+    /// couplers, and what it carries.
     public static void WriteTags(MessageWriter w, Train train)
     {
         var tags = train.Tags;
         w.Begin(Message.Tags).I32(train.Id).Str(tags.Symbol).I32(tags.Numbers.Length);
         for (var k = 0; k < tags.Numbers.Length; k++)
+        {
             w.Str(tags.Numbers[k]).Str(tags.Destinations[k]).Str(tags.Horns[k]).Str(tags.Bells[k]).U8(tags.Devices[k]);
+            w.Str(tags.Commodities?[k] ?? "");
+        }
     }
 
     public static (int Id, TrainTags Tags) ReadTags(ref MessageReader r)
     {
         var (id, symbol, count) = (r.I32(), r.Str(), Math.Clamp(r.I32(), 0, 1000));
         var (numbers, destinations, horns, bells, devices) = (new string[count], new string[count], new string[count], new string[count], new byte[count]);
+        var commodities = new string[count];
         for (var k = 0; k < count; k++)
+        {
             (numbers[k], destinations[k], horns[k], bells[k], devices[k]) = (r.Str(), r.Str(), r.Str(), r.Str(), r.U8());
-        return (id, new TrainTags(symbol, numbers, destinations, horns, bells, devices));
+            commodities[k] = r.Str();
+        }
+
+        return (id, new TrainTags(symbol, numbers, destinations, horns, bells, devices, commodities));
     }
 
     /// The host's snapshot for one player, as it was at its step (Simulation.Tick, and how far its clock's gone into the next: Alpha, in a
@@ -512,7 +701,8 @@ public static class Protocol
             w.F64(train.Path.Rear).F64(train.Path.Front).F64(train.Odometer);
             var c = train.Controls;
             w.U8((byte)(c.Reverser + 1)).U8((byte)c.Notch).U8(Share(c.Dynamic)).U8(Share(c.Automatic)).U8(Share(c.Independent)).U8((byte)c.Front)
-                .U8((byte)c.Rear).U8((byte)((c.Emergency ? 1 : 0) | (c.Sand ? 2 : 0) | (c.Ditch ? 4 : 0) | (c.Bail ? 8 : 0) | (c.Horn ? 16 : 0) | (c.Bell ? 32 : 0) | (c.LeadSand ? 64 : 0)));
+                .U8((byte)c.Rear).U8((byte)((c.Emergency ? 1 : 0) | (c.Sand ? 2 : 0) | (c.Ditch ? 4 : 0) | (c.Bail ? 8 : 0) | (c.Horn ? 16 : 0) | (c.Bell ? 32 : 0) | (c.LeadSand ? 64 : 0) | (c.DitchFlash ? 128 : 0)))
+                .Bool(c.Crossing);
             w.I16((short)train.LeadUnit).U16((ushort)train.Cars.Count).F32((float)train.Speed);
             for (var i = 1; i < train.Cars.Count; i++)
                 w.I16(Relative(train.Velocity[i] - train.Speed));
@@ -818,6 +1008,7 @@ public static class Protocol
             var switches = r.U8();
             (controls.Emergency, controls.Sand, controls.Ditch, controls.Bail) = ((switches & 1) != 0, (switches & 2) != 0, (switches & 4) != 0, (switches & 8) != 0);
             (controls.Horn, controls.Bell, controls.LeadSand) = ((switches & 16) != 0, (switches & 32) != 0, (switches & 64) != 0);
+            (controls.DitchFlash, controls.Crossing) = ((switches & 128) != 0, r.Bool());
 
             // (Read whether or not there's a train to take it in, so the next train's read from its own place.)
             var (lead, carCount) = ((int)r.I16(), Math.Min((int)r.U16(), Train.MostCars));

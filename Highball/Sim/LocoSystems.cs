@@ -5,8 +5,9 @@ public enum EngineState : byte { Stopped, Priming, Cranking, Running, Stopping }
 
 /// What a locomotive's switches are asked to do (LocoCommand): its battery switch, its control, fuel pump and lights breakers and its
 /// isolation switch thrown over; its engine started or shut down; or the whole of it started up (every switch on, its engine started
-/// once its computer's up, put on line once it runs) or shut down (its engine stopped, then every switch off).
-public enum LocoAction : byte { Battery, Control, FuelPump, Lights, Isolation, Start, Stop, StartUp, ShutDown, Hep }
+/// once its computer's up, put on line once it runs) or shut down (its engine stopped, then every switch off); or, for the whole train
+/// (LocoCommand.AllEngines), its air charged at once (ChargeAir: Auto AB, Simulation.Charge).
+public enum LocoAction : byte { Battery, Control, FuelPump, Lights, Isolation, Start, Stop, StartUp, ShutDown, Hep, ChargeAir }
 
 /// A locomotive's own switches set by hand in its cab, beyond its breakers (LocoAction), each at a position (LocoSystems.SwitchAt):
 /// MuLights its MU headlight setup switch (MuLights); EngineControl its engine control switch (EngineControl: at run it's on line, as
@@ -130,8 +131,9 @@ public sealed class LocoSystems(VehicleDef def)
     /// A headlight's draw, bright, medium (halfway) and dim, and a ditch light pair's (amps).
     public const double BrightAmps = 9.0, MediumAmps = (BrightAmps + DimAmps) * 0.5, DimAmps = 4.0, DitchAmps = 8.0;
 
-    /// The least volts its control circuits work on.
-    private const double ControlVolts = 40.0;
+    /// The least volts its control circuits work on; and while its engine's cranking, the battery dragged down by the starter, the least
+    /// they ride through.
+    private const double ControlVolts = 40.0, CrankingVolts = 30.0;
 
     /// How long its computer takes to boot, its fuel to prime, and its engine to run down (seconds: its own, ElectricalDef and EngineDef;
     /// its boot a tenth as long, ArcadeBoot, with the Computer boot setting Arcade); the wait between engines started up together.
@@ -212,7 +214,7 @@ public sealed class LocoSystems(VehicleDef def)
     private double TurboPower => def.Engine.TurboPower;
     private static double FaultEvery => Tuning.Now.FaultHours * 3600.0;
 
-    public bool ControlPowered => Battery && ControlBreaker && Volts >= ControlVolts;
+    public bool ControlPowered => Battery && ControlBreaker && Volts >= (State == EngineState.Cranking ? CrankingVolts : ControlVolts);
 
     public bool ComputerReady => ControlPowered && Booted >= BootSeconds;
 

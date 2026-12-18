@@ -184,6 +184,11 @@ public sealed partial class BridgeMeshes : IDisposable
             }
         }
 
+        // (The bridge spans filed in it, each built to fit the tracks on it.)
+        foreach (var span in SpansIn(tile, network))
+            Span(b, span, bridges.FindAll(x => x.Span is { } on && on.Id == span.Id && on.Tile == span.Tile), network, groundAt, Of(span.DeckMaterial, "Bridge.Deck"),
+                Of(span.PierMaterial, "Bridge.Piers"), Of(span.SteelMaterial, "Bridge.Steel"));
+
         Tunnels(b, tile, network, usesDeck, usesPier);
         foreach (var road in roads ?? [])
             RoadDeck(b, road, groundAt, Of(road.Object?.DeckMaterial, "Bridge.Deck"), Of(road.Object?.PierMaterial, "Bridge.Piers"));

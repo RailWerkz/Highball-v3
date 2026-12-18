@@ -7,7 +7,7 @@
 #include "lights.glsl"
 
 // Rail vehicles' glass (VehicleMeshes, vehicle.vert, drawn after the rest, over it): its colour (its map's times its material's) seen
-// through as much as its material's alpha lets it, and the sky and sun mirrored off it, more at a glancing look (Fresnel), lit as the
+// through as much as its material's alpha lets it, and the sky (smooth: glassSky) and sun mirrored off it, more at a glancing look (Fresnel), lit as the
 // world is, in the haze. Written premultiplied (its colour times how much of it there is, and how much of what's behind shows: the
 // blend's over), so what's behind it shows through. Its pixels marked as ones whose history can't be trusted (MotionVectors.Reactive):
 // what's seen through it and in it doesn't move with it.
@@ -35,6 +35,20 @@ layout(push_constant) uniform Push
 // Glass's reflectance looking square on to it.
 const float GlassF0 = 0.04;
 
+// The sky and ground mirrored off it: the sky's light by the way the mirror looks, the ground's below the horizon, smooth (not the
+// skybox's picture: glass is so sharp a mirror its low horizon smears into a dark band across a window and its cross's seams show).
+vec3 glassSky(Surface s)
+{
+    float nv = max(dot(s.normal, s.view), 0.0);
+    vec3 f0 = surfaceF0(s);
+    vec2 brdf = environmentBrdf(s.roughness, nv);
+    vec3 mirror = reflect(-s.view, s.normal);
+    vec3 seen = skyIrradiance(mirror) * (1.0 - clamp(sky.groundLit.w * 9000.0, 0.0, 1.0) * 0.5);
+    vec3 specular = seen * (f0 * brdf.x + brdf.y) * s.specular;
+    vec3 diffuse = skyIrradiance(s.normal) * s.albedo * (1.0 - (f0 * brdf.x + brdf.y));
+    return (diffuse + specular) * s.occlusion;
+}
+
 void main()
 {
     vec4 texel = texture(albedoMap, vUv);
@@ -59,7 +73,7 @@ void main()
     float facing = clamp(dot(n, -view), 0.0, 1.0);
     float fresnel = GlassF0 + (1.0 - GlassF0) * pow(1.0 - facing, 5.0);
     float opacity = clamp(mix(texel.a, 1.0, fresnel), 0.0, 1.0);
-    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
+    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + glassSky(s) + shadeLocalLights(s, vRelative);
     outColor = vec4(applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative) * opacity, 1.0 - opacity);
     imageStore(reactiveOut, ivec2(gl_FragCoord.xy), vec4(1.0));
 }

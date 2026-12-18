@@ -15,7 +15,8 @@ namespace Highball.Screens;
 /// or let off, its distributed power set up, the engine made the lead unit), its engine (started or stopped; its isolation switch), its
 /// electrics (battery and breakers, its supply, its computer), its handbrake, its air brake and sand, and its train's distributed power.
 /// Each is a command (its engines, DP and lead unit its driver's; its cars' handbrakes, loads and tags whoever may work them: Simulation.May;
-/// what the player can't do shown but can't be worked), under who's driving it (control taken or let go of, the train taken off). It slides in from
+/// what the player can't do shown but can't be worked), under who's driving it (control taken, or let go of to an AI crew, either only
+/// standing; the train taken off) and, with an AI crew on it, the orders given it (CrewOrder: which way, how far, then what). It slides in from
 /// the right edge as a vehicle's selected: in the top right corner, or with the performance card there, in the middle of the room under it (above
 /// F1's panel in the bottom right corner), moving smoothly as that changes; and out again
 /// (still showing the vehicle it showed) as it's let go, as the F keys' windows do.
@@ -32,9 +33,10 @@ public sealed class VehicleWindow
     private float _y;
 
     /// Drawn for a car of a train (none: slid out), whether the player may work its cars (Simulation.May), drives it, and may take it
-    /// off the track; what's done with a command, what's done when it's closed, and the room down the screen it's kept within (top and
-    /// bottom).
-    public void Draw(float2 size, Train? train, int car, bool worked, bool driving, bool removable, Action<Command> send, Action close, float top, float bottom)
+    /// off the track; the route's places (for an AI crew's orders); what's done with a command, what's done when it's closed, and the
+    /// room down the screen it's kept within (top and bottom).
+    public void Draw(float2 size, Train? train, int car, bool worked, bool driving, bool removable, World.LineData lines, Action<Command> send, Action close,
+        float top, float bottom)
     {
         var showing = train is not null && car >= 0 && car < train.Cars.Count;
         if (showing)
@@ -75,6 +77,8 @@ public sealed class VehicleWindow
             if (Header(vehicle) && showing)
                 close();
             Control(train, worked, driving, removable, send);
+            if (train.Ai && worked)
+                Orders(train, lines, send);
             ImGui.BeginDisabled(!worked);
             About(train, car, vehicle, send);
             if (vehicle.Systems is { } systems)
@@ -90,22 +94,179 @@ public sealed class VehicleWindow
         ImGui.PopStyleVar(5);
     }
 
-    /// Who's driving its train, control of it taken or let go of (taken only where nobody is and the player may work it), and the train
-    /// taken off the track (its owner's); why the last of those couldn't be done.
+    /// Who's driving its train, control of it taken (where nobody is, or an AI crew, and the player may work it) or let go of to an AI
+    /// crew (AI RECREW), either only while it's standing (greyed, and why, while it moves), and the train taken off the track (its
+    /// owner's); why the last of those couldn't be done.
     private void Control(Train train, bool worked, bool driving, bool removable, Action<Command> send)
     {
         Section("CONTROL");
-        Reading("DRIVER", driving ? "YOU" : train.Driver == Sim.Train.NoDriver ? "NOBODY" : string.Create(CultureInfo.InvariantCulture, $"PLAYER {train.Driver}"), Inner);
+        Reading("DRIVER", driving ? "YOU" : train.Driver == Sim.Train.NoDriver ? "NOBODY" : train.Ai ? "AI CREW"
+            : string.Create(CultureInfo.InvariantCulture, $"PLAYER {train.Driver}"), Inner);
         var half = new float2((Inner - S(4f)) * 0.5f, 0f);
-        ImGui.BeginDisabled(!driving && (train.Driver != Sim.Train.NoDriver || !worked));
-        if (ImGui.Button(driving ? "RELEASE CONTROL" : "TAKE CONTROL", half))
+        var moving = !Standing(train);
+        ImGui.BeginDisabled(moving || !driving && (train.Driver is not (Sim.Train.NoDriver or Sim.Train.AiCrew) || !worked));
+        if (ImGui.Button(driving ? "AI RECREW" : "TAKE CONTROL", half))
             send(new ControlCommand(train.Id, !driving));
         ImGui.EndDisabled();
+        if (moving && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("STOP THE TRAIN FIRST");
         ImGui.SameLine();
         ImGui.BeginDisabled(!removable);
         if (ImGui.Button("REMOVE TRAIN", half))
             send(new RemoveCommand(train.Id));
         ImGui.EndDisabled();
+    }
+
+    /// Standing: control of it may change hands, and its AI crew be given an order (Simulation.CrewStopped).
+    private static bool Standing(Train train) => train.Velocity.All(v => Math.Abs(v) <= Simulation.CrewStopped);
+
+    /// The order being made up for its AI crew: which way, how far (car lengths for so far; the place picked for to a place), then what
+    /// (the cars to leave), for the train (its id: begun again for another).
+    private (int Train, bool Forward, CrewHow How, int Lengths, int Place, CrewThen Then, int Leave) _order = (-1, true, CrewHow.ToLimit, 10, -1, CrewThen.Wait, 1);
+
+    /// The outbound schedule entry picked to send a train out as (its id; -1, none), for the train it's picked for.
+    private (int Train, int Entry) _depart = (-1, -1);
+
+    /// A car length, for so far (metres: 50 feet).
+    private const double CarLength = 15.24;
+
+    /// Its AI crew's orders, made up and given (only while it's standing): which way (forward: the way its lead unit faces; and which car
+    /// leads that way), how far (to the limit, so many car lengths, to a place on the route, or onto the cars ahead to couple), and then
+    /// (wait, leave so many cars from the leading end, or tie it down).
+    private void Orders(Train train, World.LineData lines, Action<Command> send)
+    {
+        if (_order.Train != train.Id)
+            _order = (train.Id, true, CrewHow.ToLimit, 10, -1, CrewThen.Wait, 1);
+        var (half, quarter) = (new float2((Inner - S(4f)) * 0.5f, 0f), new float2((Inner - S(12f)) * 0.25f, 0f));
+        Section("CREW ORDERS");
+        var underWay = train.Crew.State is CrewState.Running or CrewState.Coupling or CrewState.Stretching;
+        Reading("CREW", Doing(train.Crew, Standing(train)), Inner, underWay || train.Crew.State == CrewState.Stopping ? Accent : null);
+        ImGui.BeginDisabled(!underWay);
+        if (ImGui.Button("STOP##crewstop", new float2(Inner, 0f)))
+            send(new CrewOrderCommand(train.Id, new CrewOrder(true, CrewHow.Stop)));
+        ImGui.EndDisabled();
+        if (Segment("FORWARD##crewway", _order.Forward, half, Accent))
+            _order.Forward = true;
+        ImGui.SameLine();
+        if (Segment("REVERSE##crewway", !_order.Forward, half, Accent))
+            _order.Forward = false;
+        var leading = (_order.Forward ? 1 : -1) * train.LeadFacing > 0 ? 0 : train.Cars.Count - 1;
+        Reading("LEADING", string.Create(CultureInfo.InvariantCulture, $"CAR {leading + 1} OF {train.Cars.Count}{(leading == train.LeadUnit ? "  LEAD UNIT" : "")}"), Inner);
+
+        foreach (var (how, words) in new[] { (CrewHow.ToLimit, "LIMIT"), (CrewHow.Distance, "SO FAR"), (CrewHow.ToPlace, "PLACE"), (CrewHow.Couple, "COUPLE") })
+        {
+            if (how != CrewHow.ToLimit)
+                ImGui.SameLine();
+            if (Segment($"{words}##crewhow", _order.How == how, quarter, Accent))
+                _order.How = how;
+        }
+
+        var places = Places(lines);
+        if (_order.How == CrewHow.Distance)
+            _order.Lengths = Math.Clamp(_order.Lengths + Stepper("crewlengths", string.Create(CultureInfo.InvariantCulture,
+                $"{_order.Lengths} CAR LENGTH{(_order.Lengths == 1 ? "" : "S")}  {Units.Length(_order.Lengths * CarLength).ToUpperInvariant()}"), Inner), 1, 200);
+        else if (_order.How == CrewHow.ToPlace)
+        {
+            ImGui.SetNextItemWidth(Inner);
+            if (ImGui.BeginCombo("##crewplace", _order.Place >= 0 && _order.Place < places.Count ? places[_order.Place].Name : "PICK A PLACE"))
+            {
+                for (var k = 0; k < places.Count; k++)
+                    if (ImGui.Selectable($"{places[k].Name}##crewplace{k}", k == _order.Place))
+                        _order.Place = k;
+                ImGui.EndCombo();
+            }
+        }
+
+        foreach (var (then, words) in new[] { (CrewThen.Wait, "WAIT"), (CrewThen.Uncouple, "LEAVE CARS"), (CrewThen.TieDown, "TIE DOWN") })
+        {
+            if (then != CrewThen.Wait)
+                ImGui.SameLine();
+            if (Segment($"{words}##crewthen", _order.Then == then, new float2((Inner - S(8f)) / 3f, 0f), Accent))
+                _order.Then = then;
+        }
+
+        if (_order.Then == CrewThen.Uncouple)
+            _order.Leave = Math.Clamp(_order.Leave + Stepper("crewleave", string.Create(CultureInfo.InvariantCulture,
+                $"LEAVE {_order.Leave} CAR{(_order.Leave == 1 ? "" : "S")}"), Inner), 1, Math.Max(train.Cars.Count - 1, 1));
+
+        var picked = _order.How != CrewHow.ToPlace || _order.Place >= 0 && _order.Place < places.Count;
+        var moving = !Standing(train);
+        ImGui.BeginDisabled(moving || !picked);
+        if (ImGui.Button("GIVE ORDER##crew", new float2(Inner, 0f)))
+            send(new CrewOrderCommand(train.Id, new CrewOrder(_order.Forward, _order.How, _order.Then, _order.Lengths * CarLength,
+                _order.How == CrewHow.ToPlace ? (places[_order.Place].From, places[_order.Place].To) : null, _order.Leave)));
+        ImGui.EndDisabled();
+        if (moving && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("STOP THE TRAIN FIRST");
+
+        // (Sent out as an outbound train on the schedule: its symbol, and its way off the route, the entry's.)
+        var outbound = lines.Schedule.Where(e => e.Outbound).OrderBy(e => e.Hour).ToList();
+        if (outbound.Count == 0)
+            return;
+        if (_depart.Train != train.Id)
+            _depart = (train.Id, -1);
+        Section("DEPART");
+        var chosen = outbound.Find(e => e.Id == _depart.Entry);
+        ImGui.SetNextItemWidth(Inner);
+        if (ImGui.BeginCombo("##crewdepart", chosen?.Symbol ?? "PICK A SYMBOL"))
+        {
+            foreach (var e in outbound)
+                if (ImGui.Selectable(string.Create(CultureInfo.InvariantCulture, $"{e.Symbol}  {(int)e.Hour:00}:{(int)Math.Round(e.Hour % 1.0 * 60.0):00}##crewdepart{e.Id}"),
+                        e.Id == _depart.Entry))
+                    _depart.Entry = e.Id;
+            ImGui.EndCombo();
+        }
+
+        ImGui.BeginDisabled(moving || chosen is null);
+        if (ImGui.Button("DEPART##crewdepart", new float2(Inner, 0f)) && chosen is not null)
+            send(new OutboundCommand(train.Id, chosen.Id));
+        ImGui.EndDisabled();
+    }
+
+    /// What an AI crew's doing, in words; standing under way, what's holding it.
+    private static string Doing(CrewStatus crew, bool standing) => crew.State switch
+    {
+        CrewState.Waiting => "WAITING FOR ORDERS",
+        CrewState.Running when standing && crew.HeldBy is { } held => "HELD: " + HeldText(held),
+        CrewState.Running => "RUNNING",
+        CrewState.Coupling => "COUPLING",
+        CrewState.Stretching => "STRETCHING",
+        CrewState.Stopping => "STOPPING",
+        CrewState.TiedDown => "TIED DOWN",
+        _ => "DONE, WAITING",
+    };
+
+    /// What an AI crew's stopped short of, in words.
+    internal static string HeldText(StopKind held) => held switch
+    {
+        StopKind.Signal => "SIGNAL AT STOP",
+        StopKind.Switch => "SWITCH AGAINST IT",
+        StopKind.Blocked => "BLOCKED",
+        StopKind.Fouled => "TRACK FOULED",
+        StopKind.Cars => "CARS AHEAD",
+        StopKind.EndOfTrack => "END OF TRACK",
+        StopKind.Authority => "END OF AUTHORITY",
+        StopKind.WorkZone => "WORK ZONE",
+        _ => "TRACK NOT READ IN",
+    };
+
+    /// The route's places a crew can be sent to: its stations, sidings, yards and industries, its yard tracks (by yard) and its
+    /// industries' spots (by industry), each by name, from one end to the other.
+    private static List<(string Name, (double X, double Z) From, (double X, double Z) To)> Places(World.LineData lines)
+    {
+        var places = new List<(string Name, (double X, double Z) From, (double X, double Z) To)>();
+        foreach (var l in lines.Locations)
+            if (l.Kind is World.LocationKind.Station or World.LocationKind.Siding or World.LocationKind.Yard)
+                places.Add((l.Name.ToUpperInvariant(), l.At, l.At));
+        foreach (var t in lines.YardTracks)
+            places.Add(($"{lines.Locations.Find(l => l.Id == t.Yard)?.Name.ToUpperInvariant() ?? "YARD"} {t.Name.ToUpperInvariant()}", t.From, t.To));
+        foreach (var industry in lines.Industries)
+        {
+            var tracks = lines.IndustryTracks.Where(t => t.Industry == industry.Id).ToList();
+            for (var k = 0; k < tracks.Count; k++)
+                places.Add((tracks.Count > 1 ? $"{industry.Name.ToUpperInvariant()} {k + 1}" : industry.Name.ToUpperInvariant(), tracks[k].From, tracks[k].To));
+        }
+        return places;
     }
 
     /// Its name (its road number before it, where it has one), and a close button at the right. Whether it's closed.
@@ -127,7 +288,11 @@ public sealed class VehicleWindow
         if (car == train.LeadUnit)
             Box($"symbol{train.Id}", "TRAIN SYMBOL", train.Symbol, text => Write(Tag.Symbol, text));
         else
+        {
+            if (vehicle.Commodity.Length > 0)
+                Reading("LADING", $"{vehicle.Commodity.ToUpperInvariant()}, {(vehicle.Lading > 0.5 ? "LOADED" : "EMPTY")}", Inner);
             Box($"destination{train.Id}.{car}", "DESTINATION", vehicle.Destination, text => Write(Tag.Destination, text));
+        }
     }
 
     /// Each text box's buffer, by the box (and what it was filled from: what it's written on, as it last was), for the vehicle they're
@@ -193,6 +358,8 @@ public sealed class VehicleWindow
         ImGui.SameLine();
         if (ImGui.Button("SHUT DOWN ALL", half))
             send(new LocoCommand(train.Id, LocoCommand.AllEngines, LocoAction.ShutDown));
+        if (ImGui.Button("AUTO AB", new float2(Inner, 0f)))
+            send(new LocoCommand(train.Id, LocoCommand.AllEngines, LocoAction.ChargeAir));
         ImGui.EndDisabled();
         if (ImGui.Button("SET HANDBRAKES", half))
             send(new HandbrakesCommand(train.Id, HandbrakesCommand.AllCars, true));

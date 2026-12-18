@@ -13,7 +13,7 @@ using static RailWerkz.UI.Style;
 namespace Highball.Screens;
 
 /// The board's System windows, as TMDS's own look (light grey, bold, black lines between white rows): the System Summary (its trains, the
-/// track and time out, and what's blocked), a train's sheet, opened from its menu, and the System Logs. Shown with the board, over it.
+/// track and time out, track warrants issued from it and out, and what's blocked), a train's sheet, opened from its menu, and the System Logs. Shown with the board, over it.
 public sealed partial class DispatchBoard
 {
     private string SummaryWindow => $"SYSTEM SUMMARY###systemsummary{_id}";
@@ -228,6 +228,24 @@ public sealed partial class DispatchBoard
                     ImGui.EndTabItem();
                 }
 
+                if (ImGui.BeginTabItem("LINEUP"))
+                {
+                    LineupRows(simulation);
+                    ImGui.EndTabItem();
+                }
+
+                if (ImGui.BeginTabItem("HELD"))
+                {
+                    HeldRows(simulation);
+                    ImGui.EndTabItem();
+                }
+
+                if (ImGui.BeginTabItem("WARRANTS"))
+                {
+                    WarrantRows(simulation, send);
+                    ImGui.EndTabItem();
+                }
+
                 if (ImGui.BeginTabItem("DEVICE BLOCKS"))
                 {
                     BlockRows(simulation.Signals, send);
@@ -375,7 +393,7 @@ public sealed partial class DispatchBoard
     private static string IdUnit(Train train, TrainSheet sheet) =>
         sheet.Engine.Length > 0 && train.Cars.Any(c => c.IsLocomotive && NameOf(c) == sheet.Engine) ? sheet.Engine : NameOf(train.Cars[Math.Max(train.LeadUnit, 0)]);
 
-    private static string EngineerOf(Train train, TrainSheet sheet) => sheet.Engineer.Length > 0 ? sheet.Engineer : train.Driver != Train.NoDriver ? $"PLAYER {train.Driver}" : "NO CREW";
+    private static string EngineerOf(Train train, TrainSheet sheet) => sheet.Engineer.Length > 0 ? sheet.Engineer : train.Ai ? "AI CREW" : train.Driver != Train.NoDriver ? $"PLAYER {train.Driver}" : "NO CREW";
 
     private static int HpOf(Train train) => (int)Math.Round(train.Cars.Where(c => c.IsLocomotive).Sum(c => c.Def.Power) / 745.69987);
 
@@ -455,7 +473,7 @@ public sealed partial class DispatchBoard
             {
                 if (ImGui.BeginChild("##sheet", room) && ImGui.BeginTabBar("##sheettabs"))
                 {
-                    Tab("Train", () => TrainTab(draft, train));
+                    Tab("Train", () => TrainTab(draft, train, simulation.Railway.Lines));
                     Tab("OS Times", () => OsTab(simulation.Signals.OsOf(train.Id)), draft.OsTimes);
                     Tab("Composition", () => Box("COMPOSITION", default, () =>
                     {
@@ -507,7 +525,7 @@ public sealed partial class DispatchBoard
         }
     }
 
-    private static void TrainTab(SheetDraft draft, Train train)
+    private static void TrainTab(SheetDraft draft, Train train, LineData lines)
     {
         var left = ImGui.GetContentRegionAvail().X * 0.5f;
         ImGui.BeginGroup();
@@ -520,6 +538,24 @@ public sealed partial class DispatchBoard
             Typed("HOTD:", draft.Hotd, label);
             Said("EOT:", train.Cars[^1].DeviceAt(rear: true) switch { EndDevice.Eot => "EOT", EndDevice.Flag => "FLAG", _ => "NONE" }, label);
         });
+        // (What its symbol reads as, as it's typed: by the rules of the railroad whose track it's on first; what of it couldn't be read.)
+        var railroad = RuleSets.Of(train.Path.FrontLeg.Segment.RuleSet)?.Railroad;
+        if (Symbols.Read(draft.Symbol.ToString(), lines, railroad) is { } reading)
+        {
+            var style = ImGui.GetStyle();
+            var high = ImGui.GetFrameHeightWithSpacing() * 4f + ImGui.GetTextLineHeightWithSpacing() * (1 + reading.Problems.Count) + style.WindowPadding.Y * 2f;
+            Box("SYMBOL", new float2(left, high), () =>
+            {
+                var label = S(90f);
+                Said("CLASS:", reading.Class is { } cls ? $"{cls.ToUpperInvariant()} ({reading.Railroad})" : "", label);
+                Said("PRIORITY:", Symbols.PriorityOf(reading, draft.Priority)?.ToString(C) ?? "", label);
+                Said("FROM:", reading.From is { } from ? $"{from} {reading.FromName?.ToUpperInvariant()}".Trim() : "", label);
+                Said("TO:", reading.To is { } to ? $"{to} {reading.ToName?.ToUpperInvariant()}".Trim() : "", label);
+                foreach (var problem in reading.Problems)
+                    ImGui.TextColored(Rgba.Hex(0xB02020).Float4, $"Not read: {problem}");
+            });
+        }
+
         Box("OTHER INFO", new float2(left, 0f), () =>
         {
             var (label, box) = (S(80f), S(110f));

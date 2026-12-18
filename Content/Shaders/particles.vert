@@ -4,7 +4,9 @@
 // round the camera, carried by the wind and falling, and wrapped round the box as the camera moves, so none is ever made or kept: the
 // same number's the same particle wherever the camera goes. Each is drawn as a soft capsule (particles.frag): a sphere, drawn out along
 // the way it moves past the eye for as long as a frame shows it (a raindrop's streak, snow streaming by at speed). And the chunks of snow
-// the plows fling (kind 3), each where Exhaust has it, copied up each frame.
+// the plows fling (kind 3) and the leaves trains lift (kind 4), each where Exhaust and TrainLeaves have it, copied up each frame; and the
+// sparks (kind 5) and sand grains (kind 6) at locomotives' wheels (RailEffects), two vectors each from look.w on (where it is, where it
+// was a frame ago), streaked between the two.
 
 layout(push_constant) uniform Push
 {
@@ -53,12 +55,14 @@ void main()
     // (Its streak: how it moves past the eye in the time a frame shows it.)
     vec3 past = (pc.motion.xyz * pace - pc.eye.xyz) * pc.look.z;
     float radius = pc.look.y * (0.6 + r.y * 0.8);
+    bool pair = pc.look.x > 4.5;
     bool chunk = pc.look.x > 2.5;
+    uint slot = pair ? uint(pc.look.w + 0.5) + index * 2u : index;
     if (chunk)
     {
-        p = chunks[index].xyz;
-        radius = fract(chunks[index].w);
-        past = -pc.eye.xyz * pc.look.z;
+        p = chunks[slot].xyz;
+        radius = fract(chunks[slot].w);
+        past = pair ? p - chunks[slot + 1u].xyz : -pc.eye.xyz * pc.look.z;
     }
     // (A chunk or a mote too small to cover a pixel or so (the fine spindrift far off; a mote's a speck), drawn that big but as much
     // fainter, so it glints rather than flickering in and out.)
@@ -84,7 +88,7 @@ void main()
     // (Faded out towards the box's edge and very near the eye.)
     vFade = (chunk ? faint : smoothstep(box * 0.5, box * 0.35, length(p)) * (mote ? faint : 1.0)) * smoothstep(0.15, 0.6, length(p));
     // (A chunk's number carries how faded it is too (Particles.FadeStep): sixteenths gone, in 4096s over its own number.)
-    uint whole = chunk ? uint(chunks[index].w) : index;
+    uint whole = chunk ? uint(chunks[slot].w) : index;
     if (chunk)
         vFade *= 1.0 - float(whole >> 12u) / 16.0;
     vSeed = chunk ? whole & 4095u : index;

@@ -136,6 +136,18 @@ public sealed class Railway(TrackNetwork network)
         ThrownHash = unchecked(ThrownHash + HashCode.Combine(junction.Id, route));
     }
 
+    /// How turnouts are thrown, put as a save has them (each its junction's id and route), in place of how they were.
+    public void TakeThrown(IReadOnlyDictionary<int, int> thrown)
+    {
+        _set.Clear();
+        ThrownHash = 0;
+        foreach (var (junction, route) in thrown)
+        {
+            _set[junction] = route;
+            ThrownHash = unchecked(ThrownHash + HashCode.Combine(junction, route));
+        }
+    }
+
     /// Every turnout thrown since the route was opened (its junction's id, its route), for the host to tell its players.
     public IEnumerable<(int Junction, int Route)> Thrown => _set.Select(kv => (kv.Key, kv.Value));
 

@@ -80,7 +80,7 @@ public static class TurnoutMesh
 
     /// How far out from the near rail each stand's rod meets it (the hand throw's spindle, the machine's rod housing), and how far past
     /// that it reaches out (its plate, its feet): the two head-block ties at the points run on out under it to there.
-    private const float HandThrowOut = 0.75f, HandThrowReach = 0.5f, MachineOut = 0.85f, MachineReach = 0.58f;
+    private const float HandThrowOut = 1.0548f, HandThrowReach = 0.5f, MachineOut = 1.1548f, MachineReach = 0.58f;
 
     /// The hand throw's lever hub, out from its spindle and up (switch_stands.py's HUB): the lever lies along the track from it, one
     /// way normal and turned half round about it to lie the other way, set reverse.
@@ -445,7 +445,8 @@ public static class TurnoutMesh
                     var far = Far(out_, wide);
                     var near = nearOut - shoulder;
                     return TrackMesh.RoundBallast(
-                        [new(near - crib * 2f, 0f), new(near, crib), new(far * 0.5f, crib), new(far + shoulder, crib), new(far + shoulder + crib * 2f, 0f)]);
+                        [new(near - crib * 2f, 0f), new(near, crib), new(far * 0.5f, crib), new(far + shoulder, crib), new(far + shoulder + crib * 2f, 0f)],
+                        TrackMesh.Spill);
                 }
                 static float2 EdgeNormal(float2 a, float2 b)
                 {
@@ -454,7 +455,8 @@ public static class TurnoutMesh
                     return new float2(-dy / length, dl / length);
                 }
 
-                var material = new float2(0f, ballastSeed);
+                // (On the ground: its toes and spill blending into it, as plain track's do: TrackMesh.GroundBed, ToeCode.)
+                var seed = ballastSeed + TrackMesh.GroundBed;
                 var sections = rings.Select(r => Profile(r.Out, r.Wide, r.Near)).ToList();
                 var normals = sections.Select(p => TrackMesh.PointNormals(p, EdgeNormal)).ToList();
                 for (var e = 0; e + 1 < sections[0].Length; e++)
@@ -469,9 +471,9 @@ public static class TurnoutMesh
                         var far = Far(out_, wide);
                         var from = a.X + b.X > far ? far : 0f;
                         vertices.Add(new TrackVertex(centre + right * (h * a.X) + new float3(0f, a.Y, 0f), right * (h * normal[e].X) + new float3(0f, normal[e].Y, 0f),
-                            new float2(along, h * (a.X - from)), material));
+                            new float2(along, h * (a.X - from)), new float2(TrackMesh.ToeCode(profile, a.X), seed)));
                         vertices.Add(new TrackVertex(centre + right * (h * b.X) + new float3(0f, b.Y, 0f), right * (h * normal[e + 1].X) + new float3(0f, normal[e + 1].Y, 0f),
-                            new float2(along, h * (b.X - from)), material));
+                            new float2(along, h * (b.X - from)), new float2(TrackMesh.ToeCode(profile, b.X), seed)));
                     }
 
                     for (var r = 0; r + 1 < rings.Count; r++)

@@ -111,6 +111,8 @@ public sealed class WorldRenderer : IDisposable
     /// The engines' exhaust: put out from their stacks as they're drawn, then its smoke and heat marched and laid over the world after
     /// the clouds.
     private readonly Exhaust _exhaust = new();
+    private readonly TrainLeaves _leaves = new();
+    private readonly RailEffects _railEffects = new();
     private readonly Smoke _smoke = new();
 
     /// The ambient occlusion: worked out from the world's depth once it's drawn, read by the next frame's world (through the shadows'
@@ -276,9 +278,10 @@ public sealed class WorldRenderer : IDisposable
         _vehicleLayout = Pipelines.Layout(Marshal.SizeOf<VehiclePush>(), TextureBinding.SetLayoutFor(3), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout,
             MotionVectors.SetLayout, TextureBinding.SetLayout);
         _exposure = new TextureBinding((_post.Measured.Sampler, _post.Measured.View, VkImageLayout.General));
-        _plantLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
-        _impostorLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(2), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
-        _plantShadowLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4));
+        _plantLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, PlantWind.SetLayout);
+        _impostorLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, PlantWind.SetLayout);
+        // (Sets 1 to 3 unused by the shadows' shaders, there so the wind's at set 4 in both.)
+        _plantShadowLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, PlantWind.SetLayout);
         using (var plantVert = Shader.Load("plant.vert"))
         using (var shadowFrag = Shader.Load("shadow_plant.frag"))
             _plantShadows = Pipelines.Create(new PipelineDesc
@@ -299,6 +302,9 @@ public sealed class WorldRenderer : IDisposable
             Buildings.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
             Bridges.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
         };
+        _shadows.TrackBeds = (snowCmd, within, push) =>
+            Track.DrawCasters(snowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, within, push);
+        _shadows.TrackVersion = () => Track.Version;
         _shadows.MovingModels = (shadowCmd, inCascade, push) =>
             Crossings.DrawSwinging(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, inCascade, push);
         _shadows.Vehicles = (shadowCmd, inCascade, push) =>
@@ -506,6 +512,7 @@ public sealed class WorldRenderer : IDisposable
     /// Outside any render pass. guides: the tiles' OpenStreetMap track drawn on the ground (TrackGuides).
     public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain, bool guides, bool roadGuides = false)
     {
+        Vehicles.PixelAngle = 2f * MathF.Tan(camera.FieldOfView * 0.5f) / Math.Max(1, output.Y);
         output = Settled(output);
         (_frameCamera, _frameTerrain) = (camera, terrain);
         AntiAliasing.Apply();
@@ -535,7 +542,9 @@ public sealed class WorldRenderer : IDisposable
         // (The plants round the camera kept, and those in view (and near) gathered for drawing and for the shadows: copies, so before
         // anything's drawn.)
         var span = GpuTimers.Begin(cmd, "Vegetation culling");
-        _vegetation.Update(cmd, terrain.Source, camera, aspect, size.Y, Sun);
+        // (The trains near the camera stirring the air: the plants they push, the leaves they lift.)
+        var wakes = Vehicles.Wakes(terrain.Source.Origin, camera.X, camera.Z);
+        _vegetation.Update(cmd, terrain.Source, camera, aspect, size.Y, Sun, wakes);
         _water.Update(terrain.Source, camera, Time.RealDelta);
         GpuTimers.End(cmd, span);
 
@@ -546,6 +555,8 @@ public sealed class WorldRenderer : IDisposable
         Crossings.Update(terrain.Source.Origin, camera.X, camera.Z);
         _exhaust.Update(Vehicles.Stacks(), Vehicles.Sprays(), Vehicles.Dusts(terrain.Source.Origin, camera.X, camera.Z), Plumes, Time.RealDelta);
         Vehicles.Snowfall(Time.RealDelta);
+        _leaves.Update(wakes, terrain.Source, terrain.Source.Origin, camera.X, camera.Z, Time.RealDelta);
+        _railEffects.Update(Vehicles.Contacts(terrain.Source.Origin, camera.X, camera.Z), Time.RealDelta);
         var (seen, from, made) = _occlusionFrom;
         _shadows.UseOcclusion(_gtao.Image, seen, new float3((float)(camera.X - from.X), (float)(camera.Y - from.Y), (float)(camera.Z - from.Z)),
             made && Gtao.Enabled);
@@ -596,7 +607,7 @@ public sealed class WorldRenderer : IDisposable
 
         // (The exhaust's capsules sorted to the screen's tiles and copied up: before the frame's drawing starts.)
         _smoke.Upload(cmd, camera, aspect, _target, _clouds, terrain.Source.Origin, _exhaust.Segments, Sky, _cabInside);
-        _particles.UploadChunks(cmd, camera, terrain.Source.Origin, _exhaust.Chunks);
+        _particles.UploadChunks(cmd, camera, terrain.Source.Origin, _exhaust.Chunks, _leaves.Leaves, _railEffects.Sparks, _railEffects.Grains);
 
         _motion.BeginFrame(cmd, _target);
         _target.Begin(cmd, new float4(0f, 0f, 0f, 1f));

@@ -9,9 +9,16 @@ namespace Highball.World;
 /// copied evenly along, and (the three head gantry's) its platform copied for each track between the two.
 public static class SignalGantry
 {
-    /// How long the truss's bay is (metres), and how many its arm can be let out by: enough for four tracks.
+    /// How long the truss's bay is (metres), and how many its arm can be let out by: enough for eight tracks.
     public const double Bay = 1.475;
-    public const int MostBays = 7;
+    public const int MostBays = 22;
+
+    /// How many tracks a bridge has signals over for it to be a span, a leg at each end (WithSecondLeg), not an L.
+    public const int SpanFrom = 4;
+
+    /// Where the gantry's leg starts (the model's x): every piece wholly past it is the leg (its footing, its tower, its ladder and where
+    /// the truss meets it).
+    private const float LegFrom = 6.2f;
 
     /// Where the arm's cut, and where what's on top of it is; how high what's on top starts and stands over, how far along it's all
     /// within; the railing's post that's copied, and how far it is to the next; the platform that's copied, and how far it is to the one
@@ -86,6 +93,40 @@ public static class SignalGantry
                 for (var k = 1; k <= between; k++)
                     Copy(k * (by + PlatformGap) / (between + 1));
             }
+        }
+
+        return shape with { Positions = [.. positions], Normals = [.. normals], Uvs = [.. uvs], Indices = [.. indices], Open = null };
+    }
+
+    /// A part of the gantry (its arm let out by so many bays: Lengthened) with its leg copied to its arm's end, turned to face back
+    /// along the arm (mirrored end for end), so the bridge stands on a leg at each end.
+    public static ModelFile.Shape WithSecondLeg(ModelFile.Shape shape, int bays)
+    {
+        // (The leg's pieces, x' = the arm's end + (the gantry's end - x): its outside at the arm's end, as the first's is at its own.)
+        var mirror = (float)(SignalMeshes.GantryStart - bays * Bay + SignalMeshes.GantryEnd);
+        var positions = shape.Positions.ToList();
+        var normals = shape.Normals.ToList();
+        var uvs = shape.Uvs.ToList();
+        var indices = shape.Indices.ToList();
+        foreach (var piece in PiecesOf(shape))
+        {
+            var vertices = piece.Distinct().ToArray();
+            if (vertices.Min(v => shape.Positions[v].X) < LegFrom)
+                continue;
+            var at = new Dictionary<uint, uint>();
+            foreach (var v in vertices)
+            {
+                at[v] = (uint)positions.Count;
+                var p = shape.Positions[v];
+                var n = shape.Normals[v];
+                positions.Add(new float3(mirror - p.X, p.Y, p.Z));
+                normals.Add(new float3(-n.X, n.Y, n.Z));
+                uvs.Add(shape.Uvs[v]);
+            }
+
+            // (Mirrored, so each triangle's corners the other way round, to face out still.)
+            for (var t = 0; t + 2 < piece.Count; t += 3)
+                indices.AddRange([at[piece[t]], at[piece[t + 2]], at[piece[t + 1]]]);
         }
 
         return shape with { Positions = [.. positions], Normals = [.. normals], Uvs = [.. uvs], Indices = [.. indices], Open = null };

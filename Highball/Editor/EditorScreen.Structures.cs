@@ -11,7 +11,7 @@ namespace Highball.Editor;
 /// Tunnels page: EditorScreen.Tunnels.
 public sealed partial class EditorScreen
 {
-    private enum StructuresPage { Bridges, Tunnels }
+    private enum StructuresPage { Bridges, Spans, Tunnels }
 
     private StructuresPage _structuresPage = StructuresPage.Bridges;
 
@@ -26,13 +26,13 @@ public sealed partial class EditorScreen
             return;
         _structuresPage = page;
         (_bridgePicked, _bridgeDragAt, _bridgeMaking, _roadBridgePicked, _roadBridgeDragTo) = (null, null, null, null, null);
+        (_spanStart, _spanPicked, _spanDragTo, _spanSpacingHeld) = (null, null, null, null);
         ClearTunnel();
     }
 
-    /// Bridges and tunnels have no options band: what's picked shows in the Inspector, and Bridge or Tunnel is the Track menu's.
-    private void DrawStructuresWindow()
-    {
-    }
+    /// Bridges and tunnels have no options band (what's picked shows in the Inspector, and Bridge or Tunnel is the Track menu's); a bridge
+    /// span being placed has (DrawSpanWindow).
+    private void DrawStructuresWindow() => DrawSpanWindow();
 
     /// Whether a bridge's or tunnel's part is moved by dragging it (the Move verb) or turned (Rotate): with Select, or placing, a click on
     /// one only picks it.
@@ -48,7 +48,7 @@ public sealed partial class EditorScreen
         _structureClicked = false;
         if (_tool != Tool.Structures || !_world3D || _world.Terrain is not { } terrain)
         {
-            _bridgeMaking = null;
+            (_bridgeMaking, _spanStart, _spanDragTo) = (null, null, null);
             if (_tool != Tool.Structures)
                 ClearTunnel();
             return;
@@ -59,6 +59,12 @@ public sealed partial class EditorScreen
         if (_structuresPage == StructuresPage.Tunnels)
         {
             TunnelInput(over, terrain.Source, origin, size);
+            return;
+        }
+
+        if (_structuresPage == StructuresPage.Spans)
+        {
+            SpanInput(over, terrain.Source, origin, size);
             return;
         }
 
@@ -143,6 +149,14 @@ public sealed partial class EditorScreen
         if (_structuresPage == StructuresPage.Tunnels)
         {
             DrawTunnels(draw, source, origin, size);
+            return;
+        }
+
+        if (_structuresPage == StructuresPage.Spans)
+        {
+            foreach (var segment in _visibleSegments)
+                DrawPart(draw, source, segment.Part, origin, size, Accent.WithAlpha(0.6f), S(2f));
+            DrawSpans(draw, source, origin, size);
             return;
         }
 

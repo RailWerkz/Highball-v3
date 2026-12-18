@@ -332,6 +332,11 @@ public sealed unsafe class SunShadows : IDisposable
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? Models;
     public Func<int>? ModelsVersion;
 
+    /// The track's ballast drawn into the snow field's ground (RenderSnowMaps), so the snow lies on the beds rather than rising up through
+    /// them (push each tile's corner); and how often the track's changed.
+    public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? TrackBeds;
+    public Func<int>? TrackVersion;
+
     /// What of those moves (grade crossings' gates' arms): drawn with what moves, every frame, with the models' casters' pipeline bound,
     /// pushing each tile's offset.
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? MovingModels;
@@ -360,13 +365,22 @@ public sealed unsafe class SunShadows : IDisposable
     private readonly VkPipelineLayout _layout;
     private readonly VkPipeline _terrain;
     /// The ground drawn into the snow field's maps (RenderSnowMaps): with no bias, as its depth is read back as the ground's height.
-    private readonly VkPipeline _ground;
+    private readonly VkPipeline _ground, _groundBeds;
     private readonly float4x4[] _matrices = new float4x4[Cascades];
+
+    /// The sun the shadows are drawn with, moved on only once the real one's gone ShadowSunStep (its cosine: a tenth of a degree) from
+    /// it. Drawn with a sun that turned every frame, the map's grid turned with it and leaves, finer than its texels, fell in different
+    /// texels each frame, so their own shadows on them shimmered; and a kept layer drawn with one sun and read with the next slid, then
+    /// snapped back when it was drawn again. A tenth of a degree moves a 20 m tree's shadow under 4 cm.
+    private float3 _shadowSun;
+    private const float ShadowSunStep = 0.9999985f;
+
+    private static bool Same(float3 a, float3 b) => a.X == b.X && a.Y == b.Y && a.Z == b.Z;
 
     /// The cascades from this one on are far: their kept layers (their plants in them) drawn again every other frame (taking turns),
     /// and in between read as they were drawn, through their matrix moved to where the camera's gone. Far off, nothing moves enough in
     /// a frame to show it, and they're half the casters. What moves (trains, crossing arms) is drawn into their moving layers every frame.
-    private const int CachedFrom = 2;
+    public const int CachedFrom = 2;
 
     /// How far a cached cascade's centre may lag where it would be drawn now, as a share of its radius, before it's drawn
     /// again whatever the turn. Cached cascades are drawn this much wider, so the view they're read for stays inside them.
@@ -449,6 +463,12 @@ public sealed unsafe class SunShadows : IDisposable
         {
             Vertex = terrainVert, Layout = _layout, Attributes = position, Stride = Marshal.SizeOf<TerrainVertex>(), Cull = VkCullModeFlags.None, DepthOnly = true,
         });
+        using (var bedsVert = Shader.Load("snow_beds.vert"))
+            _groundBeds = Pipelines.Create(new PipelineDesc
+            {
+                Vertex = bedsVert, Layout = _layout, Attributes = [new(0, 3, 0), new(3, 2, 32)], Stride = Marshal.SizeOf<TrackVertex>(),
+                Cull = VkCullModeFlags.None, DepthOnly = true,
+            });
         _models = Pipelines.Create(new PipelineDesc
         {
             Vertex = terrainVert, Layout = _layout, Attributes = position, Stride = Marshal.SizeOf<TrackVertex>(), Cull = VkCullModeFlags.None, DepthOnly = true,
@@ -548,6 +568,10 @@ public sealed unsafe class SunShadows : IDisposable
     public void Render(CommandBuffer cmd, Camera camera, float aspect, float3 sun, Terrain? terrain)
     {
         SetReach();
+        // (Drawn with the sun as it was at its last step: see ShadowSunStep.)
+        if (MathEx.Dot(_shadowSun, sun) < ShadowSunStep)
+            _shadowSun = sun;
+        sun = _shadowSun;
         // The Quality setting's changed: the old map's freed once the frames using it are done.
         if (_map.Size != Quality.ShadowSize)
         {
@@ -804,7 +828,7 @@ public sealed unsafe class SunShadows : IDisposable
     /// moved, the view's left the room it was drawn with, the map's new, shadows came back).
     private bool Redraw(int c, Camera camera, float3 centre, float radius, float3 sun)
     {
-        if (_drawnInto[c] != _map || MathEx.Dot(_drawnSun[c], sun) < 0.99999f)
+        if (_drawnInto[c] != _map || !Same(_drawnSun[c], sun))
             return true;
         var (x, y, z) = _drawnCentre[c];
         var (dx, dy, dz) = (camera.X + centre.X - x, camera.Y + centre.Y - y, camera.Z + centre.Z - z);
@@ -948,6 +972,15 @@ public sealed unsafe class SunShadows : IDisposable
             var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
             cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
         });
+        if (TrackBeds is { } beds)
+        {
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _groundBeds);
+            beds(cmd, within, offset =>
+            {
+                var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
+                cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
+            });
+        }
         map.EndLayer(cmd);
         map.BeginLayer(cmd, 1);
         DrawCasters(cmd, camera, within, light, Casters.Models);
@@ -1000,7 +1033,7 @@ public sealed unsafe class SunShadows : IDisposable
         var cache = _still[c];
         var fits = false;
         var drawn = default(float3);
-        if (cache.Map == _map && MathEx.Dot(cache.Sun, sun) >= 0.99999f)
+        if (cache.Map == _map && Same(cache.Sun, sun))
         {
             var (x, y, z) = cache.Centre;
             drawn = new float3((float)(x - camera.X), (float)(y - camera.Y), (float)(z - camera.Z));
@@ -1108,6 +1141,7 @@ public sealed unsafe class SunShadows : IDisposable
         var (uniforms, pool, layout) = (_uniforms, _pool, _layout);
         Pipelines.Destroy(_terrain, default);
         Pipelines.Destroy(_ground, default);
+        Pipelines.Destroy(_groundBeds, default);
         Pipelines.Destroy(_models, default);
         Pipelines.Destroy(_vehicles, default);
         Gpu.Defer(() =>

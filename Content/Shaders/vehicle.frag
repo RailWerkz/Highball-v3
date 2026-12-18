@@ -15,7 +15,7 @@
 // pushed in the camera's and the sun's spare w (VehicleMeshes.Glow) for a lens, nothing for anything else: its front headlight's,
 // and its rear's plus 2 where its left ditch light's lit and 4 where its right's is (apart while they flash); which a lens is, by where it is on its model (its front's +z; low at the front,
 // a ditch light). A number face shows only its locomotive's road number's digits (vehicle_number.glsl). A cab display's screen
-// (pushed its number's z, 1) lit from within, as bright as ScreenGlow over its colour, its glass dark and matt over it. Drawn over their depth
+// (pushed its number's z, 1) lit from within, as bright as ScreenGlow over its colour (and glowing round it: ScreenBloom), its glass dark and matt over it. Drawn over their depth
 // (vehicle_depth.frag), its tests made before it runs, so it runs only for what's seen there and only that writes the motion.
 
 layout(early_fragment_tests) in;
@@ -60,6 +60,12 @@ const float LensBright = 2.5;
 // what its glass gives back of the light on it (dark, matt: the cab's light
 // and the sky's don't wash its picture out), how much it reflects, and how rough it is.
 const float ScreenGlow = 1.0;
+// A screen's bloom: its picture blurred (its image's smaller levels, so many below the one it's seen at) spread round what's bright on
+// it, each so strong.
+const vec3 ScreenBloomLevels = vec3(2.0, 3.5, 5.0);
+const vec3 ScreenBloom = vec3(0.05, 0.03, 0.02);
+// A screen's picture read sharper than its size on screen asks (its gradients so scaled: 0.5 is a level finer), so its text reads from the seat.
+const float ScreenSharpen = 0.5;
 const vec3 ScreenGlass = vec3(0.02);
 const float ScreenReflect = 0.25, ScreenRough = 0.6;
 
@@ -68,7 +74,9 @@ void main()
     // (The maps read before anything's discarded, so their mips are taken in uniform control flow.)
     vec2 strip, dx, dy;
     bool digit = numberUv(vUv, pc.number, strip, dx, dy);
-    vec4 texel = textureGrad(albedoMap, strip, dx, dy);
+    float sharpen = pc.number.z > 0.5 ? ScreenSharpen : 1.0;
+    vec4 texel = textureGrad(albedoMap, strip, dx * sharpen, dy * sharpen);
+    float seenLevel = textureQueryLod(albedoMap, strip).y;
     // (Its normal map's x and y; z made up from them, as a compressed one keeps only those.)
     vec2 tilt = textureGrad(normalMap, strip, dx, dy).xy * 2.0 - 1.0;
     vec3 bump = vec3(tilt, sqrt(max(1.0 - dot(tilt, tilt), 0.0)));
@@ -142,6 +150,10 @@ void main()
     float lit = vModel.z > 0.0 ? (vModel.y < DitchHeight ? (vModel.x < 0.0 ? left : right) : pc.camera.w) : pc.sun.w - 4.0 * right - 2.0 * left;
     color += texel.rgb * SignalGlow * LensBright * lit;
     float exposure = texelFetch(measured, ivec2(0), 0).a;
-    color += texel.rgb * ScreenGlow / (exposure > 1e-3 ? exposure : 1.0) * pc.number.z;
+    vec3 picture = texel.rgb;
+    if (pc.number.z > 0.5)
+        for (int i = 0; i < 3; i++)
+            picture += textureLod(albedoMap, strip, seenLevel + ScreenBloomLevels[i]).rgb * ScreenBloom[i];
+    color += picture * ScreenGlow / (exposure > 1e-3 ? exposure : 1.0) * pc.number.z;
     outColor = vec4(applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative), 1.0);
 }

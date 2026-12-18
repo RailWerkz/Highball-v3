@@ -112,6 +112,8 @@ public sealed class Settings
     /// Whether other players may work this player's trains in a game: their cars' handbrakes, loads and tags, taking control of them, and
     /// uncoupling them (told to the host).
     public bool LetOthersWork { get; set; }
+    /// Whether the AI dispatcher runs the subdivisions no player has, in a game this player's alone in or hosts (Highball's AiDispatcher).
+    public bool AiDispatcher { get; set; } = true;
     /// The alerter on the engines this player drives (Highball's Alerter): off, realistic or simple.
     public AlerterMode Alerter { get; set; }
 
@@ -129,6 +131,8 @@ public sealed class Settings
     public float SkyHour { get; set; } = 10f;
     /// The region whose clock the time's set on (a time zone's id; the computer's own when empty), for its daylight saving.
     public string SkyRegion { get; set; } = "";
+    /// Whether the date and time are the computer's own moment, on the region's clock (World.GameClock), not run on from where they're set.
+    public bool SkyMatchComputer { get; set; }
     public float Exposure { get; set; } = 0.62f;
 
     /// How the night's seen: how far the exposure may open up in the dark (0 to 1; PostProcess.MostOpen), how bright the stars and the

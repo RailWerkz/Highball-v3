@@ -55,6 +55,10 @@ public sealed record RouteObject
     /// What a track bridge is built as.
     public BridgeType Type { get; init; }
 
+    /// A bridge span's tracks (none: as wide as what's laid on it) and how far apart (metres): it's built at least as wide as so many.
+    public int Tracks { get; init; }
+    public double Spacing { get; init; }
+
     /// What a track bridge is made of, where it's been set (material library names; none for its use's own: Bridge.Deck, Bridge.Piers,
     /// Bridge.Steel).
     public string? DeckMaterial { get; init; }
@@ -377,6 +381,8 @@ public sealed partial class TrackNetwork
                 EndZ = end is null ? 0.0 : -end[1],
                 Piers = (string?)e.Attribute("Piers") is { } piers ? [.. piers.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))] : null,
                 Type = Enum.TryParse<BridgeType>((string?)e.Attribute("Type"), out var type) ? type : BridgeType.Girder,
+                Tracks = (int?)e.Attribute("Tracks") ?? 0,
+                Spacing = (double?)e.Attribute("Spacing") ?? 0.0,
                 DeckMaterial = (string?)e.Attribute("DeckMaterial"), PierMaterial = (string?)e.Attribute("PierMaterial"),
                 SteelMaterial = (string?)e.Attribute("SteelMaterial"),
                 Bore = Enum.TryParse<TunnelType>((string?)e.Attribute("Bore"), out var bore) ? bore : TunnelType.Bored,
@@ -476,6 +482,8 @@ public sealed partial class TrackNetwork
                         text.Append(c, $" Piers=\"{string.Join(' ', piers.Select(p => p.ToString("0.0000", c)))}\"");
                     if (o.Type != BridgeType.Girder)
                         text.Append($" Type=\"{o.Type}\"");
+                    if (o.Tracks > 0)
+                        text.Append(c, $" Tracks=\"{o.Tracks}\" Spacing=\"{o.Spacing:0.000}\"");
                     foreach (var (attribute, value) in (ReadOnlySpan<(string, string?)>)[("DeckMaterial", o.DeckMaterial), ("PierMaterial", o.PierMaterial),
                         ("SteelMaterial", o.SteelMaterial)])
                         if (value is not null)

@@ -49,6 +49,13 @@ public sealed partial class GameScreen
         {
             if (role == GameRole.Alone && ImGui.MenuItem(_paused ? "Resume" : "Pause", Bindings.Shortcut("Game.Pause")))
                 TogglePause();
+            if (!joined)
+            {
+                var saves = _saves.Shown;
+                if (ImGui.MenuItem("Save & Load", "", ref saves))
+                    _saves.Shown = saves;
+            }
+
             if (ImGui.MenuItem("Main menu", "Esc"))
                 _confirm.Toggle();
             ImGui.EndMenu();
@@ -107,6 +114,12 @@ public sealed partial class GameScreen
                 _strips.Coupling = coupling;
             if (ImGui.MenuItem("Air", Bindings.Shortcut("Window.Air"), ref air))
                 _strips.Air = air;
+            var warrants = _warrantWindow.Shown;
+            if (ImGui.MenuItem("Track warrants", "", ref warrants))
+                _warrantWindow.Shown = warrants;
+            var lineup = _lineupWindow.Shown;
+            if (ImGui.MenuItem("Lineup", "", ref lineup))
+                _lineupWindow.Shown = lineup;
             var extra = _extraBoardWindow.Shown;
             if (ImGui.MenuItem("Extra Board", Bindings.Shortcut("Window.ExtraBoard"), ref extra))
                 _extraBoardWindow.Shown = extra;

@@ -13,7 +13,8 @@ namespace Highball.Screens;
 /// Time & Weather, in a game and in the editor alike (the menu bar's Weather menu): the one place the world's date, time of day and
 /// weather are set. A map of the Earth with the night across it as it is at that moment, the sun where it's overhead and the route
 /// marked; the moment itself, on its region's clock; the region; the date, the time and the day's presets; the route's sunrise, sunset
-/// and daylight; then the weather. Fixed, the weather's as it's set here, its clouds picked; evolving, it drifts from what's set here, so
+/// and daylight; then the weather. The date and time run on in a game from where they're set (World.GameClock), or are the computer's
+/// own moment, matched to its clock. Fixed, the weather's as it's set here, its clouds picked; evolving, it drifts from what's set here, so
 /// what it's doing now is shown, not set. Each applies at once, and is saved once a change is let go of. In a joined game it's all
 /// the host's (World.SkyClock, Sim.Weather), shown and not changed.
 public sealed class TimeWeatherWindow
@@ -87,6 +88,17 @@ public sealed class TimeWeatherWindow
         Section("Region");
         RegionPick(width, s);
 
+        // (Matched to the computer's clock: the date and time its own, not set here.)
+        var half = new float2((width - S(8f)) * 0.5f, 0f);
+        if (Segment("Set here##clockmode", !s.SkyMatchComputer, half, Accent) && !locked && s.SkyMatchComputer)
+            (s.SkyMatchComputer, _changed) = (false, true);
+        ImGui.SameLine();
+        if (Segment("Match computer clock##clockmode", s.SkyMatchComputer, half, Accent) && !locked && !s.SkyMatchComputer)
+            (s.SkyMatchComputer, _changed) = (true, true);
+        if (s.SkyMatchComputer && !locked)
+            GameClock.Run(0.0);
+        ImGui.BeginDisabled(s.SkyMatchComputer);
+
         Section("Date");
         var (year, month, day) = ((float)now.SkyYear, (float)now.SkyMonth, (float)now.SkyDay);
         Slider("##weatheryear", "Year", ref year, 1900f, 2100f, width, "", !locked, v => $"{v:0}");
@@ -100,9 +112,9 @@ public sealed class TimeWeatherWindow
         Section("Time");
         var hour = now.SkyHour;
         Slider("##weatherhour", "Time", ref hour, 0f, 24f, width, "", !locked, v => LocalTime.Clock(v));
-        hour = MathF.Round(hour * 60f) / 60f % 24f;
-        if (!locked && hour != s.SkyHour)
-            (s.SkyHour, _changed) = (hour, true);
+        // (Only where it's moved: the clock runs on by the second, not to be held to the minute.)
+        if (!locked && hour != now.SkyHour)
+            (s.SkyHour, _changed) = (MathF.Round(hour * 60f) / 60f % 24f, true);
         var presets = Lighting.Presets;
         var each = new float2((width - S(8f) * (presets.Length - 1)) / presets.Length, 0f);
         for (var k = 0; k < presets.Length; k++)
@@ -113,6 +125,7 @@ public sealed class TimeWeatherWindow
                 (s.SkyHour, _changed) = ((float)presetHour, true);
         }
 
+        ImGui.EndDisabled();
         ImGui.EndDisabled();
         Section("Sun");
         SunFacts(width, latitude, longitude, zone, now);

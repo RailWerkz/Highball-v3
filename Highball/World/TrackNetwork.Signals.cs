@@ -35,9 +35,20 @@ public sealed record TrackSignal
     public int Bridge { get; init; }
     public int Aspects { get; init; } = 3;
 
+    /// Where its mast's been moved to by hand (on the ground, not a bridge): how far out from the track's middle (none: the usual, MastOffset
+    /// or a dwarf's), and how far along the track from its joint (plus: the way it governs).
+    public double Out { get; init; }
+    public double Along { get; init; }
+
     /// Whether its number of heads was set by hand (the Inspector's), kept as it is; else worked out from its routes again whenever the
     /// track or signals round it change (HeadsAround).
     public bool HeadsSet { get; init; }
+
+    /// How the AI dispatcher may use its routes (none set: as any other), each by where it goes (RouteRule.KeyOf).
+    public RouteRule[] Rules { get; init; } = [];
+
+    /// The rule set for a route of it (none: Normal, for every symbol).
+    public RouteRule? RuleOf(SignalRoute route) => Rules.FirstOrDefault(r => r.To == RouteRule.KeyOf(route));
 
     /// Whether a head's a dwarf (of any number of lights).
     public static bool IsDwarf(SignalType type) => type is SignalType.Dwarf or SignalType.DwarfTwo or SignalType.DwarfThree or SignalType.DwarfFour or SignalType.DwarfTwoLunar;
@@ -53,6 +64,21 @@ public sealed record TrackSignal
 
     /// Whether it's a dwarf.
     public bool Dwarf => Heads.Length > 0 && IsDwarf(Heads[0]);
+}
+
+/// How the AI dispatcher uses a route: as any other, before others, only when no other will do, or never.
+public enum RouteUse : byte { Normal, Preferred, LastResort, Never }
+
+/// How the AI dispatcher uses one of a signal's routes, by where it goes (To: the next signal's id; a route to no signal, minus one
+/// less its last segment's id): its use, and the symbols it's for (each a symbol or the start of one, Q1 for Q1xx: Only, no other
+/// symbol takes it; else they take it before others).
+public sealed record RouteRule(int To, RouteUse Use, string[] Symbols, bool Only)
+{
+    /// Where a route goes, as a rule keys it.
+    public static int KeyOf(SignalRoute route) => route.Next?.Id ?? -1 - route.Path[^1].Id;
+
+    /// Whether a symbol's one of its symbols.
+    public bool For(string symbol) => symbol.Length > 0 && Symbols.Any(s => symbol.StartsWith(s, StringComparison.OrdinalIgnoreCase));
 }
 
 /// A route a signal can clear, worked out from the track: the segments from the signal on to the next signal facing the same way
@@ -188,9 +214,9 @@ public sealed partial class TrackNetwork
     /// be: track centres of about 3 to 8 m.
     private const double BesideAt = 5.5, BesideReach = 2.5;
 
-    public TrackSignal PlaceSignal(TrackNode joint, TrackSegment onto, Hand side, SignalType type)
+    public TrackSignal PlaceSignal(TrackNode joint, TrackSegment onto, Hand side, SignalType type, bool shareMast = true)
     {
-        var signal = SignalFor(joint, onto, side, type) with { Id = _nextSignalId++ };
+        var signal = SignalFor(joint, onto, side, type, shareMast) with { Id = _nextSignalId++ };
         AddSignal(signal);
         return signal;
     }
@@ -201,10 +227,11 @@ public sealed partial class TrackNetwork
     /// HeadsOf), all of the type given (a dwarf or a colour position light, one head); a control point's a single dwarf where the track it
     /// governs is a yard's, a siding's or an industry's (an automatic block signal's never a dwarf: a single dwarf can't show Approach or
     /// Stop and Proceed).
-    public TrackSignal SignalFor(TrackNode joint, TrackSegment onto, Hand side, SignalType type)
+    public TrackSignal SignalFor(TrackNode joint, TrackSegment onto, Hand side, SignalType type, bool shareMast = true)
     {
-        // (One facing the other way at the joint already, on the ground: on its side, so the two share its mast, heads back to back.)
-        if (SignalsAt(joint).FirstOrDefault(s => FacingSegment(s) is { } other && other != onto && !s.Dwarf && s.Bridge == 0) is { } opposite)
+        // (One facing the other way at the joint already, on the ground: on its side, so the two share its mast, heads back to back; but
+        // where it's put by hand, on the side it's put.)
+        if (shareMast && SignalsAt(joint).FirstOrDefault(s => FacingSegment(s) is { } other && other != onto && !s.Dwarf && s.Bridge == 0) is { } opposite)
             side = opposite.Side == Hand.Right ? Hand.Left : Hand.Right;
         var junction = CircuitOf(onto).Segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Any(n => _atPoints.ContainsKey(n.Id));
         var signal = new TrackSignal
@@ -469,6 +496,11 @@ public sealed partial class TrackNetwork
                 Bridge = (int?)e.Attribute("Bridge") ?? 0,
                 Aspects = (int?)e.Attribute("Aspects") == 4 ? 4 : 3,
                 HeadsSet = (bool?)e.Attribute("HeadsSet") ?? false,
+                Out = (double?)e.Attribute("Out") ?? 0.0,
+                Along = (double?)e.Attribute("Along") ?? 0.0,
+                Rules = [.. e.Elements("Rule").Select(r => new RouteRule((int?)r.Attribute("To") ?? 0,
+                    Enum.TryParse<RouteUse>((string?)r.Attribute("Use"), out var use) ? use : RouteUse.Normal,
+                    ((string?)r.Attribute("Symbols") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries), (bool?)r.Attribute("Only") ?? false))],
             });
         // (Heads of more than one kind were styled by hand, before that was kept: kept as set.)
         for (var k = 0; k < signals.Count; k++)
@@ -500,7 +532,21 @@ public sealed partial class TrackNetwork
                     text.Append(" Aspects=\"4\"");
                 if (s.HeadsSet)
                     text.Append(" HeadsSet=\"true\"");
-                text.Append(" />\r\n");
+                if (s.Out > 0.0)
+                    text.Append(c, $" Out=\"{s.Out:0.###}\"");
+                if (s.Along != 0.0)
+                    text.Append(c, $" Along=\"{s.Along:0.###}\"");
+                var rules = s.Rules.Where(r => r.Use != RouteUse.Normal || r.Symbols.Length > 0).ToList();
+                if (rules.Count == 0)
+                {
+                    text.Append(" />\r\n");
+                    continue;
+                }
+
+                text.Append(">\r\n");
+                foreach (var r in rules)
+                    text.Append(c, $"    <Rule To=\"{r.To}\" Use=\"{r.Use}\" Symbols=\"{System.Security.SecurityElement.Escape(string.Join(' ', r.Symbols))}\" Only=\"{(r.Only ? "true" : "false")}\" />\r\n");
+                text.Append("  </Signal>\r\n");
             }
 
             text.Append("</Signals>\r\n");
@@ -516,13 +562,19 @@ public sealed partial class TrackNetwork
 
     // --- Where signals stand. ---
 
-    /// How far beside the track a signal's mast stands, metres.
-    public const double MastOffset = 3.0;
+    /// How far beside the track's middle a signal's mast stands unless it's moved, metres: 12 ft, about where Run8's routes put theirs
+    /// (their colour lights' heads most often 3.75 to 4 m out, their searchlights' 3.25 to 3.5 m), its heads well clear of the 8 ft 6 in
+    /// the clearance rules ask of anything beside a main track.
+    public const double MastOffset = 3.6576;
 
-    /// Where a dwarf stands: on the ballast's shoulder just past the ties' ends (from the track's middle), its foot on the ballast there
-    /// (over the formation: the crib's top, down the shoulder's slope of 1 in 2 past its flat).
-    private const double DwarfOffset = 1.75;
-    private static readonly double DwarfRise = TrackMesh.Crib - Math.Max(DwarfOffset - TrackMesh.Shoulder, 0.0) * 0.5;
+    /// Where a dwarf stands unless it's moved: 7 ft from the track's middle (Run8's routes' most often 2 to 2.25 m), on the ballast's shoulder
+    /// past the ties' ends; its foot on the ballast there (over the formation: the crib's top, down the shoulder's slope of 1 in 2 past
+    /// its flat).
+    public const double DwarfOffset = 2.1336;
+    private static double DwarfRise(double offset) => Math.Max(TrackMesh.Crib - Math.Max(offset - TrackMesh.Shoulder, 0.0) * 0.5, 0.0);
+
+    /// How near the track's middle and how far out a mast can be moved, and how far along from its joint either way (metres).
+    public const double LeastOut = 1.5, MostOut = 15.0, MostAlong = 30.0;
 
     /// Where a signal's mast stands (the route's metres), the way it governs, the height its foot's at (the ground by the track, or a
     /// bridge's deck) and whether it's on a bridge, if its joint's in.
@@ -547,8 +599,9 @@ public sealed partial class TrackNetwork
         }
         // (A dwarf stands nearer the track than a mast, in the ballast.)
         var side = JunctionGeometry.SideOf(way, signal.Side);
-        var (offset, rise) = signal.Dwarf ? (DwarfOffset, DwarfRise) : (MastOffset, 0.0);
-        return ((joint.X + side.X * offset, joint.Z + side.Z * offset), way, joint.Y + rise, false);
+        var offset = signal.Out > 0.0 ? signal.Out : signal.Dwarf ? DwarfOffset : MastOffset;
+        var rise = signal.Dwarf ? DwarfRise(offset) : 0.0;
+        return ((joint.X + side.X * offset + way.X * signal.Along, joint.Z + side.Z * offset + way.Z * signal.Along), way, joint.Y + rise, false);
     }
 
     /// Where a place is on a signal bridge: over it, on the line along its middle.
@@ -585,14 +638,17 @@ public sealed partial class TrackNetwork
             at.OnBridge, show.Lamps, show.Orbit);
     }
 
-    /// The signal bridges filed in some tiles as they're drawn (SignalMeshes), each as tall as the most heads a signal on it has need
-    /// (of those filed in the tiles given: a bridge's signals stand by it).
+    /// The signal bridges filed in some tiles as they're drawn (SignalMeshes), each as tall as the most heads a signal on it has need,
+    /// and how many tracks it has signals over (their joints: one each way on a track share it) (of those filed in the tiles given: a
+    /// bridge's signals stand by it).
     public IEnumerable<BridgePlacement> BridgePlacements(IReadOnlyCollection<Tile> tiles)
     {
-        var heads = tiles.SelectMany(t => _tileSignals.TryGetValue(t, out var filed) ? filed.Values : Enumerable.Empty<TrackSignal>())
-            .Where(s => s.Bridge != 0).GroupBy(s => s.Bridge).ToDictionary(g => g.Key, g => g.Max(s => s.Heads.Length));
+        var on = tiles.SelectMany(t => _tileSignals.TryGetValue(t, out var filed) ? filed.Values : Enumerable.Empty<TrackSignal>())
+            .Where(s => s.Bridge != 0).GroupBy(s => s.Bridge).ToDictionary(g => g.Key, g => (Heads: g.Max(s => s.Heads.Length), Tracks: g.Select(s => s.Joint).Distinct().Count()));
         return tiles.SelectMany(t => _tileObjects.TryGetValue(t, out var filed) ? filed.Values : Enumerable.Empty<RouteObject>())
             .Where(o => o.Kind == ObjectKind.SignalBridge)
-            .Select(o => new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, heads.GetValueOrDefault(o.Id, 1), SignalGantry.BaysOf(o.Span)));
+            .Select(o => on.TryGetValue(o.Id, out var its)
+                ? new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, its.Heads, SignalGantry.BaysOf(o.Span), its.Tracks)
+                : new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, 1, SignalGantry.BaysOf(o.Span), 0));
     }
 }

@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.8.646",
+        "build": "v3.9.687",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -731,6 +731,55 @@
                     "A car's sideways pushes on a curve each go their own way, so they cancel as much as add: buff and overspeed push it out, draft and underspeed pull it in, the crosswind as it blows; the flange tested is the one pushed against, its wheel loaded or unloaded as the body leans",
                     "Buff pushes a car outwards as hard as draft pulls it in at the same coupler angle, no longer twice as hard, as VAMPIRE has it (an empty car's L/V 0.6 under 200 kips of buff on a 10° curve)",
                     "Track numbers: each run of track numbered in the Inspector (or from OpenStreetMap's track ref), kept through splits, merges and re-laying; PTC lists and names it with its type (MAIN 1, MAIN 2), so two mains on one subdivision are told apart"
+                ]
+            },
+            {
+                "build": "v3.9.687",
+                "patch": "687",
+                "date": "2026-12-18",
+                "author": "Wizxrd",
+                "changes": [
+                    "AI dispatcher: runs every subdivision no player has; routes each AI crew's train over the signals, plans meets at passing places on a background job, holds trains short of full yards and gives them a yard track that fits",
+                    "AI dispatcher: dark territory worked by track warrants, issued from place to place where trains can meet",
+                    "AI crews: trains driven to a signal, a distance, a place or onto cars ahead, then stop, uncouple or tie down; they stop short of signals, switches lined against them, blocked track, fouled track, work zones and the end of their authority",
+                    "Vehicle window: control taken or handed to an AI crew, and orders given to the crew",
+                    "Track warrants: issued from the System Summary's WARRANTS page (proceed or work between, on a track, joint with another train); the driven train's warrants in their own window with REPORT CLEAR",
+                    "System Summary: HELD page (AI trains held and why) and LINEUP page",
+                    "Schedule: trains written by symbol, due time and days, with their power and blocks of cars; edited in the editor's Lines window and by the host in the lineup window",
+                    "Lineup: the scheduled trains waiting and due in the next few hours, how late they are and where they are",
+                    "Scheduled trains made up as they come on: length to fit the yard and sidings, blocks in setout order, loads ahead of empties, hazardous cars kept from the engines and EOT",
+                    "Train symbols read for their class and priority",
+                    "Industries and yards: written in the Lines window (tracks, doors, car types); industries load and empty the cars spotted at them on the route's clock and tag them on",
+                    "Commodities and freight: what each car kind carries, hazardous materials, lading and destination tags",
+                    "Line data marks dragged along the track in 3D",
+                    "Save & Load: worlds saved and loaded by name, deleted to the Recycle Bin, autosaved in the background",
+                    "Game clock: the date and time run on from where they're set, or match the computer's clock on the route's region",
+                    "Weather: the front's warmth kept apart from the season, so setting the date moves the temperature with it",
+                    "Cab screens: the GE SDIS and Evolution desk screens and the LED speedometers drawn live from their layouts, worked by their own keys",
+                    "Locomotive opening parts: cab windows, door, mirrors and sun visors open about their hinges or slides, grabbed and dragged",
+                    "Cab sound: less muffled as windows and the door are opened",
+                    "Cab controls: run on each model's own parts, seated square in their sockets; pressed buttons stop short of the panel",
+                    "NS ES44AC: switches placed as the real column (lead truck sand, emergency lights, crossing light, three-way ditch lights), reverser covers follow the reverser, window tops mended",
+                    "Ditch lights: switched to flash, and the crossing light flashes them for 30 seconds",
+                    "Reversers on the NS and CN run the same way",
+                    "Mirrors and sun visors open and close to where the real ones sit",
+                    "Number boards: digits fitted to their cells; CN rear numbers on the cab face",
+                    "Levers dragged the way they're seen, toggles seen edge-on included",
+                    "Model detail chosen by the nearest part of each piece, not its middle",
+                    "Trees: octahedral impostors baked at load, sharp and lit right from every direction; tree shadows match their leaves",
+                    "Plants sway in the wind and its gusts, and passing trains push them",
+                    "Trains lift leaves; wheels throw sparks and sand where they meet the rail",
+                    "Snow lies on the ballast instead of rising through it",
+                    "Ballast beds blend into the ground at their toes, with loose stones spilled past them",
+                    "Shadows no longer shimmer as the sun moves",
+                    "Bridge spans placed across gaps by hand, built as concrete, plate girder or truss bridges",
+                    "Signals: dwarf signals, signal bridges with legs at both ends or as an L, arms let out for up to eight tracks; signal gizmo dragged along or across the track in the editor",
+                    "Curved turnouts",
+                    "Road traffic stops clear of the tracks and its gate at slanted crossings",
+                    "Place on track hot (engines running, air charged) or cold and dark",
+                    "Engines: control circuits ride through the starter's drag; air charged for the whole train at once",
+                    "Multiplayer: all of the above told to joined players",
+                    "Isolated tests: AI dispatch, crews, meets, yards, warrants, schedule, route day, clock, industry demand, operations windows, curved turnouts, cab screens"
                 ]
             }
         ]

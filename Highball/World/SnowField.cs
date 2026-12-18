@@ -235,7 +235,7 @@ public sealed unsafe class SnowField : IDisposable
         bool Within(float3 relative, float size) =>
             MathF.Abs(relative.X - centre.X) <= Radius + size && MathF.Abs(relative.Z - centre.Z) <= Radius + size;
         var ground = terrain.CasterSignature(camera.X, camera.Y, camera.Z, Within);
-        var models = shadows.ModelsVersion?.Invoke() ?? 0;
+        var models = HashCode.Combine(shadows.ModelsVersion?.Invoke() ?? 0, shadows.TrackVersion?.Invoke() ?? 0);
         var changedWeather = MathF.Abs(weather.X - _weather.X) > Math.Max(0.01f, _weather.X * 0.02f)
             || MathF.Abs(weather.Z - _weather.Z) + MathF.Abs(weather.W - _weather.W) > 0.5f;
         var due = now - _doneWhen >= RedoEvery;

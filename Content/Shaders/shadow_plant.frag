@@ -8,6 +8,8 @@
 
 layout(location = 2) in vec2 vUv;
 layout(location = 5) flat in vec2 vFade;
+layout(location = 7) flat in vec2 vLeaves;
+
 
 void main()
 {
@@ -15,6 +17,6 @@ void main()
     float cutout = texture(cutoutMap, vUv).r;
     float alpha = holdCoverage(pc.sun.w > 0.5 ? cutout : colour.a, vUv);
     float h = pixelRandom(floor(vUv * 32.0), 0.0);
-    if (h >= vFade.x || h < vFade.y || alpha < PlantCutoff)
+    if (h >= vFade.x || h < vFade.y || alpha < PlantCutoff || leafFallen(vUv, vLeaves.x))
         discard;
 }

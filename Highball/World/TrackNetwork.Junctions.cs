@@ -265,17 +265,42 @@ public sealed partial class TrackNetwork
         return share * length >= MinPiece && (1.0 - share) * length >= MinPiece;
     }
 
-    /// A turnout on a straight: its points where the straight's nearest a place, facing a way along it (whichever is nearer the way
-    /// given), its reverse route to a hand. Null on a junction's own track, or too near the straight's ends.
+    /// A turnout on a straight or a curve: its points where the track's nearest a place, facing a way along it (whichever is nearer the
+    /// way given), its reverse route to a hand. Null on a junction's own track, on a spiral, toward the inside of a curve sharper than the
+    /// turnout's own (TurnoutOnCurve says why), or too near the track's ends.
     public JunctionPlan? PlanTurnout(TrackSegment segment, (double X, double Z) near, (double X, double Z) way, int number, Hand hand, Hand stand,
         double spacing)
     {
-        if (!segment.Part.IsStraight || IsLeg(segment))
+        if (TurnoutOnCurve(segment, number, near, way, hand) is not null || IsLeg(segment))
             return null;
         var at = segment.Part.At(segment.Part.ShareOf(near));
         if (!Fits(segment, at))
             return null;
-        return TurnoutOn(segment, at, TurnoutLeg(at, WayAlong(segment.Part, way), number, hand, spacing), number, hand, stand, spacing);
+        var d = WayOn(segment.Part, at, way);
+        var leg = TurnoutLegOn(at, d, number, hand, spacing, BendToward(segment.Part, at, d, hand));
+        return leg is null ? null : TurnoutOn(segment, at, leg, number, hand, stand, spacing);
+    }
+
+    /// Why a turnout can't have its points on a track there, if it can't for its shape: a spiral, or toward the inside of a curve
+    /// sharper than the turnout's own.
+    public static string? TurnoutOnCurve(TrackSegment segment, int number, (double X, double Z) near, (double X, double Z) way, Hand hand)
+    {
+        if (segment.Part.Spiral)
+            return "a turnout can't go on a spiral";
+        var at = segment.Part.At(segment.Part.ShareOf(near));
+        var d = WayOn(segment.Part, at, way);
+        return BendToward(segment.Part, at, d, hand) is > 0.0 and var bend && 1.0 / bend < RadiusOf(number)
+            ? $"the curve's sharper than a No. {number} turnout's own on its inside"
+            : null;
+    }
+
+    /// A track's way at a place on it (a unit vector): whichever of its two ways is nearer one given.
+    public static (double X, double Z) WayOn(TrackPart part, (double X, double Z) at, (double X, double Z) way)
+    {
+        if (part.IsStraight)
+            return WayAlong(part, way);
+        var d = part.DirectionAt(part.ShareOf(at));
+        return d.X * way.X + d.Z * way.Z >= 0.0 ? d : (-d.X, -d.Z);
     }
 
     /// A turnout with its points on a straight at a place, its leg given.
@@ -449,17 +474,18 @@ public sealed partial class TrackNetwork
     /// where the yard track doesn't head away from the lead, or where no number fits anywhere within reach.
     public ToTrackPlan? PlanToTrack(TrackSegment lead, (double X, double Z) near, TrackNode end, bool standOpposite, bool controlled)
     {
-        if (!lead.Part.IsStraight || IsLeg(lead) || !_nodes.ContainsKey(end.Id) || !IsFreeEnd(end) || _atPoints.ContainsKey(end.Id) || end.Segments[0] == lead)
+        if (lead.Part.Spiral || IsLeg(lead) || !_nodes.ContainsKey(end.Id) || !IsFreeEnd(end) || _atPoints.ContainsKey(end.Id) || end.Segments[0] == lead)
             return null;
-        var clicked = lead.Part.At(lead.Part.ShareOf(near));
-        var (dx, dz) = (lead.Part.To.X - lead.Part.From.X, lead.Part.To.Z - lead.Part.From.Z);
-        var length = Math.Sqrt(dx * dx + dz * dz);
+        var clicked = lead.Part.ShareOf(near);
+        var length = Math.Max(lead.Part.Length, 1e-9);
         for (var k = 0; k <= SlideReach / SlideStep * 2.0; k++)
         {
-            // (0, then a step either way, then two, ...)
+            // (0, then a step either way, then two, ...: along the track, round it where it curves.)
             var slide = (k + 1) / 2 * SlideStep * (k % 2 == 1 ? 1.0 : -1.0);
-            var at = (X: clicked.X + dx / length * slide, Z: clicked.Z + dz / length * slide);
-            var share = lead.Part.ShareOf(at);
+            var share = clicked + slide / length;
+            if (share <= 0.0 || share >= 1.0)
+                continue;
+            var at = lead.Part.At(share);
             if (share <= 0.0 || share >= 1.0 || !Fits(lead, at))
                 continue;
             if (PlanToTrackAt(lead, at, end, standOpposite, controlled) is { } plan)
@@ -477,9 +503,10 @@ public sealed partial class TrackNetwork
     {
         var (to, out_) = EndOf(end);
         var into = (X: -out_.X, Z: -out_.Z);
-        var d = WayAlong(lead.Part, into);
+        var d = WayOn(lead.Part, at, into);
         var left = LeftOf(d);
         var hand = (to.X - at.X) * left.X + (to.Z - at.Z) * left.Z >= 0.0 ? Hand.Left : Hand.Right;
+        var bend = BendToward(lead.Part, at, d, hand);
         var side = JunctionGeometry.SideOf(d, hand);
         if (into.X * side.X + into.Z * side.Z <= 0.0)
             return null;
@@ -487,7 +514,7 @@ public sealed partial class TrackNetwork
         ((TrackPart Leg, List<TrackPart> Closure, double Radius) Fit, int Number)? best = null;
         foreach (var number in Numbers)
         {
-            if (JunctionGeometry.ToTrack(at, d, number, hand, to, into) is not { } fit)
+            if (bend > 0.0 && 1.0 / bend < RadiusOf(number) || JunctionGeometry.ToTrack(at, d, number, hand, to, into, bend) is not { } fit)
                 continue;
             if (best is not { } held)
             {
@@ -712,7 +739,7 @@ public sealed partial class TrackNetwork
         var plan = junction.Kind switch
         {
             JunctionKind.Turnout when atEnd => free() ? PlanTurnoutAt(end!, number, hand, junction.Stand, spacing) : null,
-            JunctionKind.Turnout => first is not null ? PlanTurnout(first, at, frame.Way, number, hand, junction.Stand, spacing) : null,
+            JunctionKind.Turnout => (first ?? CurveThrough(at)) is { } on ? PlanTurnout(on, at, frame.Way, number, hand, junction.Stand, spacing) : null,
             JunctionKind.Wye => free() ? PlanWye(end!, number, junction.Stand) : null,
             _ when first is null || second is null => null,
             // (The other hand: from the second track to the first.)
@@ -746,6 +773,12 @@ public sealed partial class TrackNetwork
         var spacing = Math.Max(Math.Sqrt(lx * lx + lz * lz), 1e-9);
         return ((p.X + way.X * along * 0.5, p.Z + way.Z * along * 0.5), way, (lx / spacing, lz / spacing), spacing);
     }
+
+    /// The curve (not a spiral) nearest a place, within a couple of metres of it (a turnout's points slid along one), that isn't a
+    /// junction's own, if one is.
+    private TrackSegment? CurveThrough((double X, double Z) at) =>
+        SegmentsNear(at, 2.0).Where(s => s.Part.Curve && !IsLeg(s) && s.Part.ShareOf(at) is > 0.0 and < 1.0)
+            .MinBy(s => s.Part.DistanceTo(at)) is { } curve && curve.Part.DistanceTo(at) <= 2.0 ? curve : null;
 
     /// The straight through a place (within a few centimetres of it, between its ends) that isn't a junction's own, if one is.
     public TrackSegment? SegmentThrough((double X, double Z) at)

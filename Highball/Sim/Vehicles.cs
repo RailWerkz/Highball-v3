@@ -89,6 +89,9 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     /// Whether its cab has PTC (its file's Cab Ptc="true"): driving it, PTC enforces the track's speed limits (Screens.Ptc).
     public bool Ptc { get; init; }
 
+    /// Its cab's stock screens (its file's Screens: layouts beside it, Screens.CabScreens draws them), none for none.
+    public CabScreenFiles? Screens { get; init; }
+
     /// Whether its cab eye window (Screens.CabEyeWindow) shows in its cab view though its file has its Cab At (its file's Cab
     /// Eye="true"), so its eye can be moved again.
     public bool CabEyeWindow { get; init; }
@@ -396,6 +399,7 @@ public static class VehicleLibrary
                 : null,
             Ptc = (string?)root.Element("Cab")?.Attribute("Ptc") == "true",
             CabEyeWindow = (string?)root.Element("Cab")?.Attribute("Eye") == "true",
+            Screens = CabScreenFiles.Read(root.Element("Screens"), folder),
             CabIsolated = (string?)root.Element("Cab")?.Attribute("Isolated") == "true",
             DitchFlash = Math.Clamp(Number(root.Element("Lights"), "DitchFlash"), 0.0, 120.0),
             FlashRate = Math.Clamp(Number(root.Element("Lights"), "FlashRate", 60.0), 20.0, 200.0),
@@ -461,4 +465,27 @@ public enum SnowPlow
     Pilot,
     Flanger,
     Wedge,
+}
+
+/// A cab's stock screens' layouts (its file's Screens: Ifd, the desk screens'; IfdFor "first-last file", another for those road
+/// numbers; Speedo, the LED speedometers', SpeedoFace the face under it), full paths.
+public sealed record CabScreenFiles(string? Ifd, (int First, int Last, string File)[] IfdFor, string? Speedo, string? SpeedoFace)
+{
+    public static CabScreenFiles? Read(XElement? e, string folder)
+    {
+        if (e is null)
+            return null;
+        string? At(string? name) => name is null ? null : Path.GetFullPath(Path.Combine(folder, name));
+        var ifdFor = ((string?)e.Attribute("IfdFor") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(p => p.Split(' ', 2) is [var range, var file] && range.Split('-') is [var a, var b]
+                && int.TryParse(a, CultureInfo.InvariantCulture, out var first) && int.TryParse(b, CultureInfo.InvariantCulture, out var last)
+                ? (first, last, At(file.Trim())!) : throw new InvalidDataException("Screens IfdFor wants \"first-last file\""))
+            .ToArray();
+        return new CabScreenFiles(At((string?)e.Attribute("Ifd")), ifdFor, At((string?)e.Attribute("Speedo")), At((string?)e.Attribute("SpeedoFace")));
+    }
+
+    /// The desk screens' layout for a road number.
+    public string? IfdOf(string number) =>
+        int.TryParse(new string(number.Where(char.IsDigit).ToArray()), CultureInfo.InvariantCulture, out var n) && IfdFor.FirstOrDefault(f => n >= f.First && n <= f.Last) is { File: { } file }
+            ? file : Ifd;
 }

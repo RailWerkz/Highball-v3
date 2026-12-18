@@ -17,6 +17,13 @@ public sealed class TrackPath
         (_rear, _front) = (along, along);
     }
 
+    /// A path so long with its rear at a place and its front on ahead along the leg as the track's lined; none if it ends first.
+    public static TrackPath? LayAhead(Railway railway, Leg leg, double along, double length)
+    {
+        var path = new TrackPath(railway, leg, along);
+        return path.ExtendFront(length) < length - 1e-6 ? null : path;
+    }
+
     /// A path so long with its front at a place (its leg run the way the train faces), backing as far as the track behind goes and
     /// running on ahead for what's left; none if the track there isn't so long.
     public static TrackPath? Lay(Railway railway, Leg leg, double along, double length)

@@ -3,10 +3,12 @@ using Highball.World;
 namespace Highball.Sim;
 
 /// A car as it's asked for: its vehicle's id, its livery, whether it's turned round, how full it is (0 to 1), and what's written on
-/// it (an engine's road number, empty for its livery's own; its destination), and what's hung on its couplers (TrainCar.Devices).
-public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed, double Lading, string RoadNumber, string Destination, byte Devices = 0)
+/// it (an engine's road number, empty for its livery's own; its destination), what's hung on its couplers (TrainCar.Devices), and what
+/// it carries (TrainCar.Commodity).
+public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed, double Lading, string RoadNumber, string Destination, byte Devices = 0,
+    string Commodity = "")
 {
-    public static CarSpec Of(TrainCar car) => new(car.Def.Id, car.LiveryIndex, car.Reversed, car.Lading, car.RoadNumber, car.Destination, car.Devices);
+    public static CarSpec Of(TrainCar car) => new(car.Def.Id, car.LiveryIndex, car.Reversed, car.Lading, car.RoadNumber, car.Destination, car.Devices, car.Commodity);
 
     /// The car it asks for, if there's such a vehicle.
     public TrainCar? Make() => VehicleLibrary.Find(Vehicle) is { } def
@@ -14,6 +16,7 @@ public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed,
         {
             LiveryIndex = Math.Clamp(Livery, 0, def.Liveries.Count - 1), Reversed = Reversed,
             Lading = def.Loads && double.IsFinite(Lading) ? Math.Clamp(Lading, 0.0, 1.0) : 0.0, RoadNumber = RoadNumber, Destination = Destination, Devices = Devices,
+            Commodity = Commodity ?? "",
         }
         : null;
 }
@@ -27,7 +30,8 @@ public readonly record struct CarSpec(string Vehicle, int Livery, bool Reversed,
 public abstract record Command;
 
 public sealed record ControlsCommand(int Train, int Reverser, int Notch, double Dynamic, double Automatic, bool Emergency, double Independent,
-    bool Sand, Headlight Front, Headlight Rear, bool Ditch, bool Bail, bool Horn, bool Bell, bool LeadSand) : Command;
+    bool Sand, Headlight Front, Headlight Rear, bool Ditch, bool Bail, bool Horn, bool Bell, bool LeadSand,
+    bool DitchFlash = false, bool Crossing = false) : Command;
 
 /// A car's handbrake set or let off (Car AllCars: every car's).
 public sealed record HandbrakesCommand(int Train, int Car, bool On) : Command
@@ -68,7 +72,9 @@ public sealed record SwitchCommand(int Train, int Car, LocoSwitch Switch, int Po
 /// the mode, the remotes' own notch (DistributedPower.Do).
 public sealed record DpCommand(int Train, DpAction Action, int Remote, int Value) : Command;
 
-public sealed record PlaceCommand(IReadOnlyList<CarSpec> Cars, int Segment, bool Forward, double Along, string Symbol = "") : Command;
+/// A train made up put on the track (its cars, where its front goes and the way it faces, its symbol): hot (its engines running, its air
+/// charged) or cold (cold and dark, no air).
+public sealed record PlaceCommand(IReadOnlyList<CarSpec> Cars, int Segment, bool Forward, double Along, string Symbol = "", bool Hot = false) : Command;
 
 /// A turnout thrown: by the dispatcher, or on the spot by a crew (Crew: Interlocking.CrewLocked). Near: as RouteCommand's.
 public sealed record ThrowCommand(int Junction, Tile? Near = null, bool Crew = false) : Command;
@@ -78,6 +84,16 @@ public sealed record LocalCommand(int Junction, bool On, Tile? Near = null) : Co
 
 /// Track and time (Interlocking.GiveTime, EndTime): given to a train (Id -1), changed (its Id), or, no Segments, reported clear.
 public sealed record TrackTimeCommand(int Id, int Train, string Name, string Limits, int[] Segments, double Seconds) : Command;
+
+/// A track warrant issued (Interlocking.GiveWarrant): to a train, from a location to a location (the line data's), on a track (its
+/// number; empty, the main's own), to proceed or work between, joint with a train (-1: none).
+public sealed record WarrantCommand(int Train, int From, int To, string Track, WarrantWork Work, int Joint) : Command;
+
+/// A train sent out as an outbound schedule entry (its id: Scheduler.Depart): its symbol written, its AI crew ordered on its way.
+public sealed record OutboundCommand(int Train, int Entry) : Command;
+
+/// A track warrant reported clear by its train's crew (Interlocking.ClearWarrant).
+public sealed record WarrantClearCommand(int Id) : Command;
 
 /// The dispatcher's order over a stretch of track (Interlocking.GiveOrder, EndOrder): made, or, no Segments, the one with its Id taken off.
 public sealed record OrderCommand(int Id, OrderKind Kind, int Mph, string Name, string Limits, int[] Segments) : Command;
@@ -90,6 +106,9 @@ public sealed record PtcPermitCommand(int Train, PtcPermit Permit) : Command;
 
 /// Control of a train taken (Take: one nobody's driving, that the player may work, letting go of any they drive) or let go of.
 public sealed record ControlCommand(int Train, bool Take) : Command;
+
+/// An order to a train's AI crew (CrewOrder), the train standing.
+public sealed record CrewOrderCommand(int Train, CrewOrder Order) : Command;
 
 /// Whether the player lets others work their trains (their setting).
 public sealed record PermitCommand(bool Allow) : Command;

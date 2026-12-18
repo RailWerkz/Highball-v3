@@ -177,11 +177,11 @@ public sealed class Vegetation : IDisposable
 
     /// Where a plant's detail changes (metres from the camera, each instance's own up to a tenth either way): a grass's every blade to
     /// half of them, then a quarter; a tree's full bark and leaves to its reduced, then its clump, then its far model, then its
-    /// impostor (only that far off: up close an impostor's blurred).
-    private const float GrassHalf = 10f, GrassQuarter = 35f, BarkReduced = 55f, ClumpFrom = 150f, FarFrom = 400f, TreeImpostor = 3000f;
+    /// impostor (baked from its far model at 8 x 8 frames of 192 texels: as sharp as the far model from where it takes over).
+    private const float GrassHalf = 10f, GrassQuarter = 35f, BarkReduced = 220f, ClumpFrom = 350f, FarFrom = 520f, TreeImpostor = 700f;
 
     /// Where a bush's (a young tree's) detail changes: its tree's models, each nearer, its far one as far as bushes are seen (no impostor).
-    private static readonly float[] BushFrom = [0f, 30f, 70f, 160f];
+    private static readonly float[] BushFrom = [0f, 120f, 250f, 380f];
 
     /// How near the camera plants are gathered whether or not they're in view, for the shadows they cast into it (metres); and, further
     /// out, the longest a plant's shadow's taken to be (metres, the sun low) for whether it reaches into view, so one out of view whose
@@ -209,8 +209,10 @@ public sealed class Vegetation : IDisposable
     /// nearest, bushes the near two, trees all of them. Past those a blade's or a sapling's a fraction of a cascade's texel.
     private static int LastCascadeOf(Group group) => group switch { Group.Grass => 1, Group.Bush => 1, _ => int.MaxValue };
 
-    /// The first cascade trees cast into as their plainest model (texels a fifth of a metre and more: finer than it).
-    private const int CoarseFrom = 2;
+    /// The first cascade trees cast into as their plainest model (its texels half a metre and more: finer than it). Before it, each
+    /// tree casts as the model it's seen as, so the shadows on its leaves are its own leaves' (cast as another model's, they didn't line
+    /// up with the leaves, and shifted as the tree changed model).
+    private const int CoarseFrom = 3;
 
     /// How much a plant's normals lean up: a grass's nearly all the way (lit as the ground it grows from); its leaves' a third of the
     /// way (their cards face out of the crown, so unleaned its far side and its underside go dark against the sun, where light through
@@ -251,9 +253,10 @@ public sealed class Vegetation : IDisposable
         public bool Plainest { get; init; }
         /// Whether its maps are our trees' (Textures/<size>/Highball: a cut-out of their own, and the rest: plant_maps.glsl).
         public bool Ours { get; init; }
-        /// An impostor's sphere's centre's height and radius, at a size of 1.
+        /// An impostor's cylinder's centre's height, its radius and half its height, at a size of 1.
         public float Centre { get; init; }
         public float Radius { get; init; }
+        public float HalfHeight { get; init; }
         public int First, Capacity;
     }
 
@@ -354,6 +357,60 @@ public sealed class Vegetation : IDisposable
     /// Each species' size at its model's own (a bush's: BushHeight over its model's height).
     private readonly float[] _sizes = new float[All.Length];
     private readonly float[] _heights = new float[All.Length];
+
+    /// The wind on them (PlantWind: set 4 of their layouts), made with the first frame.
+    private PlantWind? _wind;
+
+    /// How a species' leaves go through the year (PlantWind.Turns), a young tree's as its grown one's: the broadleaves turn and drop
+    /// theirs, each its own autumn colour (maple orange to red, sweetgum crimson, the birches, aspen, cottonwood, elm and hickory gold,
+    /// beech bronze, the oaks russet; bald cypress, a conifer that drops its needles, rust); the evergreens (the other conifers, the live
+    /// oak, magnolia, the desert's trees and shrubs) keep theirs, as does grass.
+    private static PlantWind.Turns TurnsOf(Species species)
+    {
+        var name = species.Name.StartsWith("young ") ? species.Name[6..] : species.Name;
+        if (species.Group == Group.Grass)
+            return default;
+        float3? colour = name switch
+        {
+            "sugar_maple" => new float3(0.90f, 0.22f, 0.04f),
+            "sweetgum" => new float3(0.70f, 0.10f, 0.12f),
+            "paper_birch" or "aspen" or "cottonwood" or "elm" or "shagbark_hickory" => new float3(0.95f, 0.68f, 0.08f),
+            "beech" => new float3(0.80f, 0.45f, 0.12f),
+            "bur_oak" => new float3(0.55f, 0.28f, 0.08f),
+            "bald_cypress" => new float3(0.75f, 0.32f, 0.10f),
+            "live_oak" or "magnolia" or "joshua_tree" or "scrub_oak" or "creosote_bush" or "chamise" or "rabbitbrush" or "chaparral_yucca" => null,
+            _ when species.Conifer => null,
+            _ => new float3(0.90f, 0.50f, 0.10f),
+        };
+        return colour is { } c ? new PlantWind.Turns(true, c) : default;
+    }
+
+    /// How a species gives to the wind (PlantWind.Give). Conifers stiff and slow, their needles barely fluttering; broadleaves bending
+    /// more; aspen's and cottonwood's flat-stalked leaves shimmering in any breeze; birch bending most of the trees; the big oaks barely
+    /// at all; a Joshua tree or a juniper hardly; a young tree bending further than it will grown, and the desert shrubs as bushes do.
+    private static PlantWind.Give GiveOf(Species species)
+    {
+        if (species.Group == Group.Grass)
+            return new(species.Name switch { "bunchgrass" => 0.5f, "grass_tussocks" or "grass_short" => 0.7f, _ when species.Flower => 0.8f, _ => 1f }, 1f, 0.6f, Grass: true);
+        var name = species.Name.StartsWith("young ", StringComparison.Ordinal) ? species.Name[6..] : species.Name;
+        var give = name switch
+        {
+            "aspen" => new PlantWind.Give(0.05f, 1.8f, 0.3f),
+            "cottonwood" => new(0.04f, 1.3f, 0.28f),
+            "paper_birch" => new(0.07f, 1.0f, 0.35f),
+            "bur_oak" or "live_oak" => new(0.015f, 0.5f, 0.25f),
+            "magnolia" => new(0.025f, 0.35f, 0.3f),
+            "joshua_tree" => new(0.004f, 0f, 0.5f),
+            "utah_juniper" => new(0.01f, 0.1f, 0.4f),
+            "bald_cypress" => new(0.03f, 0.3f, 0.28f),
+            "chaparral_yucca" => new(0.01f, 0.2f, 0.5f),
+            "creosote_bush" or "chamise" or "rabbitbrush" => new(0.06f, 0.6f, 0.45f),
+            "scrub_oak" => new(0.03f, 0.5f, 0.4f),
+            _ when species.Conifer => new(0.025f, 0.15f, 0.25f),
+            _ => new(0.035f, 0.7f, 0.3f),
+        };
+        return name != species.Name ? give with { Bend = give.Bend * 1.8f } : give;
+    }
     private bool _loaded;
 
     // (While loading: the workers reading the models, what they've read (each model's parts, null where it's missing; our maps
@@ -536,6 +593,10 @@ public sealed class Vegetation : IDisposable
         var tallest = parts.Where(p => p.Key is "Bark" or "Leaves" or "Lod0").ToList();
         _heights[s] = (tallest.Count > 0 ? tallest : [.. parts]).SelectMany(p => p.Value.Shape.Positions).Select(p => p.Y).DefaultIfEmpty(1f).Max();
         _sizes[s] = species.Group == Group.Bush ? species.Scale / MathF.Max(_heights[s], 0.1f) : 1f;
+        // (How it gives to the wind, by its shape: its crown's reach from its trunk from all of its models.)
+        var reach = parts.Values.SelectMany(p => p.Shape.Positions).Select(p => MathF.Sqrt(p.X * p.X + p.Z * p.Z)).DefaultIfEmpty(1f).Max();
+        var tall = species.Group switch { Group.Bush => species.Scale, Group.Grass => _heights[s] * species.Scale, _ => _heights[s] };
+        _wind?.SetSpecies(s, _heights[s], reach, tall, GiveOf(species), TurnsOf(species));
         if (species.Group == Group.Grass)
         {
             foreach (var (name, from, to) in new[] { ("Lod0", 0f, GrassHalf), ("Lod1", GrassHalf, GrassQuarter), ("Lod2", GrassQuarter, float.PositiveInfinity) })
@@ -561,9 +622,14 @@ public sealed class Vegetation : IDisposable
         var tree = species.Group == Group.Tree;
         var far = tree ? TreeImpostor : float.PositiveInfinity;
         float[] starts = tree ? [0f, BarkReduced, ClumpFrom, FarFrom] : BushFrom;
-        void Stages(Mesh full, PlantTexture texture, string part, float lean)
+        // (Each returns its plainest model and which of its parts that is: the impostor's baked from it, so the two hand over smoothly.)
+        (Mesh Mesh, string Name) Stages(Mesh full, PlantTexture texture, string part, float lean)
         {
-            var stages = new (Mesh? Mesh, float From)[] { (full, starts[0]), (Part($"{part}Reduced")?.Mesh, starts[1]), (Part($"{part}Clump")?.Mesh, starts[2]), (Part($"{part}Far")?.Mesh, starts[3]) }
+            var stages = new (Mesh? Mesh, float From, string Name)[]
+                {
+                    (full, starts[0], part), (Part($"{part}Reduced")?.Mesh, starts[1], $"{part}Reduced"), (Part($"{part}Clump")?.Mesh, starts[2], $"{part}Clump"),
+                    (Part($"{part}Far")?.Mesh, starts[3], $"{part}Far"),
+                }
                 .Where(m => m.Mesh is not null).ToArray();
             for (var k = 0; k < stages.Length; k++)
                 _levels.Add(new Level
@@ -571,28 +637,30 @@ public sealed class Vegetation : IDisposable
                     Species = s, Mesh = stages[k].Mesh!, Texture = texture.Binding, Ours = texture.Ours, From = stages[k].From, To = k + 1 < stages.Length ? stages[k + 1].From : far,
                     Lean = lean, Plainest = tree && k == stages.Length - 1,
                 });
+            return (stages[^1].Mesh!, stages[^1].Name);
         }
 
-        Stages(bark, barkTexture, "Bark", 0f);
-        Stages(leaves, leafTexture, "Leaves", LeafLean);
+        var plainBark = Stages(bark, barkTexture, "Bark", 0f);
+        var plainLeaves = Stages(leaves, leafTexture, "Leaves", LeafLean);
         _present[s] = true;
         if (!tree)
             return;
 
-        // (Its impostor, baked from its full bark and leaves, framed on the sphere round them.)
-        var corners = parts["Bark"].Shape.Positions.Concat(parts["Leaves"].Shape.Positions).ToArray();
+        // (Its impostor, baked from its plainest bark and leaves, framed on the upright cylinder round them.)
+        var corners = parts[plainBark.Name].Shape.Positions.Concat(parts[plainLeaves.Name].Shape.Positions).ToArray();
         var (low, high) = (corners.Min(p => p.Y), corners.Max(p => p.Y));
         var centre = (low + high) * 0.5f;
-        var radius = corners.Max(p => MathF.Sqrt(p.X * p.X + (p.Y - centre) * (p.Y - centre) + p.Z * p.Z)) * 1.02f;
-        var (color, normal) = _baker!.Bake([new(bark, barkTexture.Binding, false, barkTexture.Ours), new(leaves, leafTexture.Binding, true, leafTexture.Ours)],
-            new float3(0f, centre, 0f), radius, species.Model);
-        _images.Add(color);
-        _images.Add(normal);
-        var atlases = new TextureBinding(color, normal);
-        _bindings.Add(atlases);
+        var radius = corners.Max(p => MathF.Sqrt(p.X * p.X + p.Z * p.Z)) * 1.02f;
+        var halfHeight = (high - low) * 0.5f * 1.02f;
+        var atlases = _baker!.Bake([new(plainBark.Mesh, barkTexture.Binding, false, barkTexture.Ours), new(plainLeaves.Mesh, leafTexture.Binding, true, leafTexture.Ours)],
+            new float3(0f, centre, 0f), radius, halfHeight, species.Model);
+        _images.AddRange([atlases.Color, atlases.Coverage, atlases.Normal, atlases.Depth]);
+        var binding = new TextureBinding(atlases.Color, atlases.Coverage, atlases.Normal, atlases.Depth);
+        _bindings.Add(binding);
         _levels.Add(new Level
         {
-            Species = s, Mesh = _quad!, Texture = atlases, From = far, To = float.PositiveInfinity, Lean = LeafLean, Impostor = true, Centre = centre, Radius = radius,
+            Species = s, Mesh = _quad!, Texture = binding, From = far, To = float.PositiveInfinity, Lean = LeafLean, Impostor = true, Centre = centre, Radius = radius,
+            HalfHeight = halfHeight,
         });
     }
 
@@ -680,10 +748,12 @@ public sealed class Vegetation : IDisposable
 
     /// Brings the cells round the camera up to date and gathers those in view for this frame's draws. Before the frame's drawing
     /// starts (it records copies).
-    public void Update(CommandBuffer cmd, TerrainSource source, Camera camera, float aspect, int height, float3 sun)
+    /// wakes: the trains near the camera stirring the air (VehicleMeshes.Wakes), for the plants they push.
+    public void Update(CommandBuffer cmd, TerrainSource source, Camera camera, float aspect, int height, float3 sun, IReadOnlyList<TrainWake> wakes)
     {
         _culledAny = false;
         _frame++;
+        _wind ??= new PlantWind();
         if (_loaded && WantedSize != _textureSize)
             Unload();
         if (!_loaded)
@@ -691,6 +761,8 @@ public sealed class Vegetation : IDisposable
         if (!_loaded || _levels.Count == 0)
             return;
 
+        var (windX, windZ) = Sim.Weather.Now.Wind;
+        _wind.Update(cmd, windX, windZ, wakes, source.Origin, camera);
         TakeGrown();
         // (The Tree or Grass density setting changed: every cell of it grown again, drawn as it was till it is.)
         if (WantedTreeShare != _treeShare || WantedGrassShare != _grassShare)
@@ -918,7 +990,10 @@ public sealed class Vegetation : IDisposable
     /// a stretch either side (plant_common.glsl). A tree's plainest level from its foot (DrawShadows' far cascades draw every tree as it).
     private static float LowerOf(Level level) => level.Plainest ? 0f : level.From * 0.9f * 0.94f;
 
-    private static float UpperOf(Level level) => float.IsPositiveInfinity(level.To) ? 1e30f : level.To * 1.1f * 1.06f;
+    /// (A tree's plainest level as far as any shadows reach, too: the far cascades draw the trees as it out to there, impostors
+    /// casting none.)
+    private static float UpperOf(Level level) =>
+        float.IsPositiveInfinity(level.To) ? 1e30f : (level.Plainest ? MathF.Max(level.To, SunShadows.MaxDistance) : level.To) * 1.1f * 1.06f;
 
     /// The pool brought up to date (places zeroed, cells' instances copied in) and culled on the GPU (vegetation_cull.comp): each
     /// level's instances this frame into its place in _culled, its indirect draw counting them. Outside any render pass. Nothing here
@@ -1209,12 +1284,14 @@ public sealed class Vegetation : IDisposable
                 {
                     cmd.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
                     bindShared(layout);
+                    _wind?.Bind(cmd, layout);
                     bound = true;
                 }
 
                 level.Texture.Bind(cmd, layout);
-                push.Band = new float4(level.From, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, BandReach(All[level.Species].Group), level.Lean);
-                // (An impostor's sphere in CameraLow.w and Sun.w; a model's maps' kind in Sun.w: plant_maps.glsl.)
+                // (An impostor's cylinder in CameraLow.w, Sun.w and Band.w; a model's maps' kind in Sun.w: plant_maps.glsl.)
+                push.Band = new float4(level.From, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, BandReach(All[level.Species].Group),
+                    level.Impostor ? level.HalfHeight : level.Lean);
                 push.CameraLow.W = level.Centre;
                 push.Sun.W = level.Impostor ? level.Radius : level.Ours ? 1f : 0f;
                 cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
@@ -1242,6 +1319,10 @@ public sealed class Vegetation : IDisposable
         };
         var stride = Marshal.SizeOf<PlantInstance>();
         cmd.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
+        _wind?.Bind(cmd, layout);
+        // (The far cascades' plants are kept for frames at a time: drawn still, plant.vert told so by a sun.y of 2, else they'd jump
+        // from one sway to the next each time they're drawn again.)
+        var still = cascade >= SunShadows.CachedFrom;
         for (var k = 0; k < _levels.Count; k++)
         {
             var level = _levels[k];
@@ -1253,9 +1334,10 @@ public sealed class Vegetation : IDisposable
             if (level.Impostor || level.Capacity == 0 || level.From > casts || cascade > LastCascadeOf(group) || coarse && !level.Plainest)
                 continue;
             level.Texture.Bind(cmd, layout);
-            var from = coarse ? 0f : level.From;
-            push.Band = new float4(from, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, BandReach(group), level.Lean);
-            push.Sun = new float4(0f, 1f, 0f, level.Ours ? 1f : 0f);
+            // (Coarse: from its foot to as far as the cull keeps it, past where its impostor takes over.)
+            var (from, to) = coarse ? (0f, 1e9f) : (level.From, float.IsPositiveInfinity(level.To) ? 1e9f : level.To);
+            push.Band = new float4(from, to, BandReach(group), level.Lean);
+            push.Sun = new float4(0f, still ? 2f : 1f, 0f, level.Ours ? 1f : 0f);
             cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
             level.Mesh.DrawIndirect(cmd, _culled, (long)level.First * stride, _draws, k * 20L);
         }
@@ -1743,6 +1825,8 @@ public sealed class Vegetation : IDisposable
 
     public void Dispose()
     {
+        _wind?.Dispose();
+        _wind = null;
         foreach (var cell in _cells.Values)
             cell.Dropped = true;
         _cells.Clear();

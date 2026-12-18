@@ -1,6 +1,6 @@
 #version 450
 // One frame of a tree's impostor (ImpostorBaker): its colour where it's there (cut out by its map's alpha, as plant.frag cuts it), or
-// its normal (model space) and depth (-1 to 1 over the sphere, towards the viewer). Unlit: impostor.frag lights it.
+// its normal (model space) and depth (-1 to 1 over the cylinder's reach along the view, towards the viewer). Unlit: impostor.frag lights it.
 
 layout(location = 0) in vec3 vNormal;
 layout(location = 1) in vec2 vUv;

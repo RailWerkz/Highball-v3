@@ -38,12 +38,13 @@ public sealed class Emitter : IDisposable
         }
     }
 
-    /// Whether the camera's inside a cab (every emitter heard from in there, as Run8's InsideCab has them).
-    public static bool Cab
+    /// How far the camera's inside a shut cab (0 out, or its windows and door open; 1 in, all shut: every emitter heard from in there
+    /// that far, as Run8's InsideCab has them).
+    public static float Cab
     {
         set
         {
-            var cab = value ? 1f : 0f;
+            var cab = Math.Clamp(value, 0f, 1f);
             if (cab == _cab)
                 return;
             _cab = cab;

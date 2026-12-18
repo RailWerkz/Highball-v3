@@ -200,6 +200,9 @@ public sealed partial class Ptc
             if (order.Kind == OrderKind.Slow && !Off(start + 0.01))
                 own.Add(new Keep(start, end, order.Mph, false, length));
         var stops = seen?.Stops ?? [];
+        // (Dark territory it holds no track warrant over, ahead: where it starts.)
+        if (signals is not null && signals.Unwarranted(pieces, train.Id).Find(u => u.Start > x1) is { End: > 0.0 } dark)
+            stops.Add(new StopAt(dark.Start - StopShort, TargetKind.Authority, -1));
         if (on is not null)
             stops.AddRange(on.OrderStops(orders, x1));
         stops.RemoveAll(s => Off(s.Distance + StopShort + 0.1));
@@ -370,12 +373,12 @@ public sealed partial class Ptc
                 }
         }
 
-        // (The line's named locations: each where it starts, on the stretch read.)
-        foreach (var location in railway.Lines.Locations)
+        // (The line's named locations: each where it is, on the stretch read.)
+        foreach (var location in railway.Lines.Locations.Where(l => l.Kind != LocationKind.Beyond))
             foreach (var s in steps)
             {
                 var part = s.Step.Leg.Segment.Part;
-                if (part.DistanceTo(location.From) < LineData.OnTrack && From(s, part.NearestShare(location.From) * part.Length) is { } at)
+                if (part.DistanceTo(location.At) < LineData.OnTrack && From(s, part.NearestShare(location.At) * part.Length) is { } at)
                 {
                     Name(at, location.Name);
                     break;

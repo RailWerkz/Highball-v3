@@ -23,6 +23,9 @@ public sealed partial class EditorScreen
     /// close to place (TrackNetwork.TooClose), and whether they're turned round (Junction.Flip).
     private List<JunctionPlan> _junctionPlans = [];
     private bool _tooClose;
+
+    /// Why the turnout at the pointer can't go there, where it's the track's shape (a spiral, too sharp a curve): said on a click.
+    private string? _junctionWhy;
     private bool _junctionFlipped;
 
     /// Laying a connection (turnouts on two crossing tracks, a curve between): whether it's what's chosen; the first track picked and
@@ -111,11 +114,19 @@ public sealed partial class EditorScreen
         var io = ImGui.GetIO();
         if (!io.WantTextInput && Bindings.Pressed("Junction.Flip"))
             _junctionFlipped = !_junctionFlipped;
+        _junctionWhy = null;
         var plan = over && !_fly.Looking ? PlanAtPointer(source) : null;
         _junctionPlans = plan is null ? [] : plan.Kind == JunctionKind.Diamond ? _world.Track.DiamondGroup(plan) : [plan];
         _tooClose = plan is { Kind: JunctionKind.Diamond } && _world.Track.TooClose(_junctionPlans);
-        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _junctionPlans.Count == 0)
+        if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
+        if (_junctionPlans.Count == 0)
+        {
+            if (_junctionWhy is { } why)
+                Say($"Turnout not placed: {why}", RailWerkz.Core.Logging.Log.Level.Warn);
+            return;
+        }
+
         if (_tooClose)
         {
             Say("Diamond not placed: too close to another junction", RailWerkz.Core.Logging.Log.Level.Warn);
@@ -193,7 +204,7 @@ public sealed partial class EditorScreen
             if (_toTrackEnd is null)
                 end = NearestNode(io.MousePos, IsFreeEnd);
             if (end is null && _toTrackSpot is null)
-                spot = StraightAtPointer(source);
+                spot = StraightAtPointer(source, curves: true);
         }
 
         _toTrackPlan = (_toTrackSpot ?? spot) is { } lead && (_toTrackEnd ?? end) is { } yard
@@ -217,13 +228,13 @@ public sealed partial class EditorScreen
             _toTrackSpot = spot;
     }
 
-    /// The straight nearest the pointer, and the place on it there.
-    private (TrackSegment Segment, (double X, double Z) At)? StraightAtPointer(TerrainSource source)
+    /// The straight nearest the pointer (or with curves, the track), and the place on it there.
+    private (TrackSegment Segment, (double X, double Z) At)? StraightAtPointer(TerrainSource source, bool curves = false)
     {
         if (_pointerGround is not { } ground)
             return null;
         var p = source.ToRoute(ground.X, ground.Z);
-        return NearestStraight(p, PickReach(ground), null) is { } segment ? (segment, segment.Part.At(segment.Part.ShareOf(p))) : null;
+        return NearestStraight(p, PickReach(ground), null, curves) is { } segment ? (segment, segment.Part.At(segment.Part.ShareOf(p))) : null;
     }
 
     /// How far from the pointer a junction's picked (metres on the ground there): so many pixels.
@@ -259,10 +270,12 @@ public sealed partial class EditorScreen
                     return _world.Track.PlanTurnoutAt(free, _turnoutNumber, side, _standOpposite ? Opposite(side) : side, LaySpacing);
                 }
 
-                if (NearestStraight(p, reach, null) is not { } segment)
+                if (NearestStraight(p, reach, null, curves: true) is not { } segment)
                     return null;
-                var d = WayAlong(segment.Part, facing);
-                var hand = Side(segment.Part.At(segment.Part.ShareOf(p)), d);
+                var foot = segment.Part.At(segment.Part.ShareOf(p));
+                var d = TrackNetwork.WayOn(segment.Part, foot, facing);
+                var hand = Side(foot, d);
+                _junctionWhy = TrackNetwork.TurnoutOnCurve(segment, _turnoutNumber, p, d, hand);
                 return _world.Track.PlanTurnout(segment, p, d, _turnoutNumber, hand, _standOpposite ? Opposite(hand) : hand, LaySpacing);
             }
             case JunctionKind.Wye:
@@ -315,16 +328,17 @@ public sealed partial class EditorScreen
         return null;
     }
 
-    /// The visible straight nearest a place (within so far of it, between its ends) that isn't a junction's own, but for one.
-    private TrackSegment? NearestStraight((double X, double Z) p, double reach, TrackSegment? but)
+    /// The visible straight nearest a place (within so far of it, between its ends) that isn't a junction's own, but for one; or, with
+    /// curves, the nearest track of any shape (a turnout's points go on curves too: PlanTurnout says where they can't).
+    private TrackSegment? NearestStraight((double X, double Z) p, double reach, TrackSegment? but, bool curves = false)
     {
         TrackSegment? best = null;
         var nearest = reach;
         foreach (var segment in _visibleSegments)
         {
-            if (segment == but || !segment.Part.IsStraight || _world.Track.IsLeg(segment) || segment.Part.ShareOf(p) is <= 0.0 or >= 1.0)
+            if (segment == but || !curves && !segment.Part.IsStraight || _world.Track.IsLeg(segment) || segment.Part.ShareOf(p) is <= 0.0 or >= 1.0)
                 continue;
-            var off = OffLine(segment.Part, p);
+            var off = segment.Part.IsStraight ? OffLine(segment.Part, p) : segment.Part.DistanceTo(p);
             if (off < nearest)
                 (best, nearest) = (segment, off);
         }

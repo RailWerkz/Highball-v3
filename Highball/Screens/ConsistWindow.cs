@@ -32,6 +32,9 @@ public sealed class ConsistWindow
     /// Waiting for a click on the track to put the train there (until it's put on, or Delete's pressed).
     public bool Placing { get; set; }
 
+    /// Whether the train being placed goes on hot (its engines running, its air charged), else cold and dark.
+    public bool Hot { get; private set; }
+
     /// The train's been put on the track: placing done, and the window left put away.
     public void Placed() => (Placing, Shown) = (false, false);
 
@@ -271,11 +274,14 @@ public sealed class ConsistWindow
             ImGui.TextColored(TextDim.Float4, Cars.Count == 0 ? "" : Summary());
             ImGui.SetCursorPosY(ImGui.GetWindowHeight() - ImGui.GetStyle().WindowPadding.Y - ImGui.GetFrameHeight());
             Files(yours);
-            var place = S(200f);
+            var place = S(180f);
             ImGui.SameLine();
-            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, ImGui.GetContentRegionAvail().X - place));
-            if (Placer(place) && Cars.Count > 0)
-                Placing = true;
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, ImGui.GetContentRegionAvail().X - place * 2f - ImGui.GetStyle().ItemSpacing.X));
+            if (Placer("Place on track hot", Clear, place) && Cars.Count > 0)
+                (Placing, Hot) = (true, true);
+            ImGui.SameLine();
+            if (Placer("Place on track cold", Cold, place) && Cars.Count > 0)
+                (Placing, Hot) = (true, false);
         }
 
         ImGui.End();
@@ -302,14 +308,18 @@ public sealed class ConsistWindow
         (_car, _reveal) = (_car + way, true);
     }
 
-    /// Place on the track: green when there's a train to place, red (and doing nothing) when there isn't.
-    private bool Placer(float width)
+    /// Place on track cold's colour.
+    private static readonly Rgba Cold = Rgba.Hex(0x5FB0FF);
+
+    /// A place-on-the-track button (hot green, cold blue) in its colour when there's a train to place, red (and doing nothing) when
+    /// there isn't.
+    private bool Placer(string words, Rgba on, float width)
     {
-        var (colour, strength) = Cars.Count > 0 ? (Clear, 1f) : (Stop, 0f);
+        var (colour, strength) = Cars.Count > 0 ? (on, 1f) : (Stop, 0f);
         ImGui.PushStyleColor(ImGuiCol.Button, colour.WithAlpha(0.2f + 0.15f * strength).Float4);
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, colour.WithAlpha(0.2f + 0.3f * strength).Float4);
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, colour.WithAlpha(0.2f + 0.45f * strength).Float4);
-        var clicked = ImGui.Button("Place on the track", new float2(width, 0f));
+        var clicked = ImGui.Button(words, new float2(width, 0f));
         ImGui.PopStyleColor(3);
         return clicked;
     }

@@ -208,6 +208,10 @@ public static class Style
     /// The same, not bold: the TMDS window's top.
     public static ImFontPtr SystemPlain { get; private set; }
 
+    /// The stock cab screens' other faces (their layouts name them): Arial, and Segoe UI Semibold; without them, Screen and SystemBold.
+    public static ImFontPtr ScreenPlain { get; private set; }
+    public static ImFontPtr SystemSemibold { get; private set; }
+
     /// After the ImGui context exists, before the first frame.
     public static void LoadFonts()
     {
@@ -255,6 +259,10 @@ public static class Style
         SystemBold = File.Exists(segoe) && io.Fonts.AddFontFromFileTTF(segoe, 18f) is var bold && !bold.IsNull() ? bold : MonoBold;
         var segoePlain = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "segoeui.ttf");
         SystemPlain = File.Exists(segoePlain) && io.Fonts.AddFontFromFileTTF(segoePlain, 18f) is var plain && !plain.IsNull() ? plain : SystemBold;
+        var arialPlain = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arial.ttf");
+        ScreenPlain = File.Exists(arialPlain) && io.Fonts.AddFontFromFileTTF(arialPlain, 18f) is var ap && !ap.IsNull() ? ap : Screen;
+        var segoeSemi = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "seguisb.ttf");
+        SystemSemibold = File.Exists(segoeSemi) && io.Fonts.AddFontFromFileTTF(segoeSemi, 18f) is var semi && !semi.IsNull() ? semi : SystemBold;
 
         // The editor's face: JetBrains Mono, at its regular weight for text (the deck's light is too thin at panel sizes).
         _editorFonts = Mono.IsNull() ? _deckFonts : (Mono, Mono, MonoBold, monoHeavy);

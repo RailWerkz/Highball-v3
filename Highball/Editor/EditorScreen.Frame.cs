@@ -231,6 +231,11 @@ public sealed partial class EditorScreen
             SetTool(Tool.Structures);
             SetStructuresPage(StructuresPage.Bridges);
         });
+        ModeItem("Bridge span", _tool == Tool.Structures && _structuresPage == StructuresPage.Spans, () =>
+        {
+            SetTool(Tool.Structures);
+            SetStructuresPage(StructuresPage.Spans);
+        });
         ModeItem("Tunnel on track", _tool == Tool.Structures && _structuresPage == StructuresPage.Tunnels, () =>
         {
             SetTool(Tool.Structures);

@@ -81,6 +81,7 @@ public sealed partial class Interlocking
         _orders.Clear();
         foreach (var order in orders)
             _orders[order.Id] = order;
+        _nextOrder = Math.Max(_nextOrder, _orders.Keys.DefaultIfEmpty(0).Max() + 1);
         OrdersChanged();
     }
 

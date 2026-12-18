@@ -29,20 +29,20 @@ public readonly record struct SignalShow(string Lamps, string Orbit)
 }
 
 /// Where a signal bridge stands, as it's drawn: the middle of it (y the track's height there), the way the tracks under it run (degrees
-/// clockwise from north: its front, the catwalk behind), the end its leg's at (-1, +1), the most heads a signal on it has, and how many bays its arm's let
-/// out by (SignalGantry).
-public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, double Heading, int Leg, int Heads, int Bays);
+/// clockwise from north: its front, the catwalk behind), the end its leg's at (-1, +1), the most heads a signal on it has, how many bays its arm's let
+/// out by (SignalGantry), and how many tracks it has signals over.
+public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, double Heading, int Leg, int Heads, int Bays, int Tracks);
 
-/// The route's signals and signal bridges, drawn from the Trainz packs' models (Content/Meshes/Signals, their textures in its Textures; made by
-/// Tools/Trainz/import_signals.py): a colour light's (cl_1h, cl_2h, cl_3h: Safetran's), a searchlight's (sl_1h..3: the H-style pack's),
-/// a dwarf's (dwarf_sl, a searchlight; dwarf_sl2, two; dwarf_cl, three colour lights; dwarf_cl4 and dwarf_sl2l, those with a lunar:
-/// Tools/Trainz/make_dwarf_lunar.py), each standing on its own footing beside the
-/// track, a model a signal by its kind and its heads; on a bridge, its gantry heads over its track (cl_1h_gantry..., or a
-/// searchlight's: sl_1h_gantry..., its heads on a mast cut to stand on the catwalk). A signal whose heads aren't all of one kind, or
-/// that has a two-light colour light, is stacked a head at a time (head_cl, head_cl2, head_sl) on the kit's mast (mast), stretched to
-/// them, or on its pole on a gantry's catwalk. A
-/// bridge is one of the signal kit's two gantries as it is (an L over two tracks, its leg at one end: gantry_2h, or gantry_3h for three
-/// heads), its arm let out as far as the bridge is long (SignalGantry), mirrored if its leg's at its other end. Each part drawn with its own texture (model.frag: lit by the sun, the sky and the lamps, shadowed, in the
+/// The route's signals and signal bridges, drawn from models in Content/Meshes/Signals (their textures in its Textures). A dwarf is its
+/// own model (Tools/Trainz/import_signals.py: dwarf_sl, a searchlight; dwarf_sl2, two; dwarf_cl, three colour lights; dwarf_cl4 and
+/// dwarf_sl2l, those with a lunar: Tools/Trainz/make_dwarf_lunar.py). Every other signal is built a head at a time, the same way
+/// whatever its heads (Plans/SignalMasts.md: Stack): its heads (head_cl, head_cl2, head_cl4, head_sl; a position light's target made
+/// here) up a pole from the same place, the bottom head's foot at LowestHead; beside the track on the masts' kit (Tools/Models/
+/// signal_masts.py: its footing, its pole stretched to the top head, a ladder and a platform under each head: the colour-light kit's
+/// if any head's a colour light, else the searchlight kit's), on a bridge on a pole from the catwalk. A
+/// bridge is one of the signal kit's two gantries (an L over two tracks, its leg at one end: gantry_2h, or gantry_3h for three
+/// heads), its arm let out as far as the bridge is long (SignalGantry), mirrored if its leg's at its other end; a bridge over
+/// SignalGantry.SpanFrom tracks or more has a second leg at its arm's end. Each part drawn with its own texture (model.frag: lit by the sun, the sky and the lamps, shadowed, in the
 /// haze); a head's lenses lit as its aspect has it (a model's Light parts: glowing in their colour; one flashing, on and off together
 /// with every other flashing lens, FlashesAMinute), and each lens lit a lamp too (Lamps). A position light's or colour position light's
 /// head is made here, not read: a black round target, a lamp at each place on it (a keypad's: a colour position light's has no middle
@@ -56,7 +56,7 @@ public sealed class SignalMeshes : IDisposable
     /// The gantry (the kit's): its catwalk over the track (where a bridge's heads stand), its top, its length (its model's x, from its
     /// arm's end to its own: a bridge's, its arm not let out), its front and back (out from its middle), and where its leg stands along it.
     public const double Floor = 8.74, DeckHeight = 10.61, GantryLength = GantryEnd - GantryStart;
-    private const double GantryStart = -2.96, GantryEnd = 8.85;
+    internal const double GantryStart = -2.96, GantryEnd = 8.85;
     public const double GantryFront = 0.2, GantryBack = 1.32, GantryLeg = 7.215 - GantryStart;
 
     /// How far a lit lens stands out before the dark one it's drawn over (metres), so the two don't fight; and how far a bridge's heads
@@ -88,10 +88,11 @@ public sealed class SignalMeshes : IDisposable
 
     public static bool FlashLit => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency * FlashesAMinute / 60.0 % 1.0 < 0.5;
 
-    /// The lamps each head of a signal can light (top first): a colour light's or searchlight's lens letters (G Y R, and L where its model
-    /// has a lunar lens: a head of a colour light mast of two or three alike, or a searchlight mast of three; not a mast of two
-    /// searchlights, sl_2h), or PL (a position light's target, any of its lamps) or CPL (a colour
-    /// position light's). As it's drawn (ModelOf, Stack): what a rule set's display may ask of it.
+    /// The lamps each head of a signal can light (top first): a colour light's or searchlight's lens letters (G Y R, and L: a head of a
+    /// mast of two or three three-light colour lights alike, or of three searchlights alike; not of two searchlights), or PL (a position
+    /// light's target, any of its lamps) or CPL (a colour position light's). What a rule set's display may ask of it. (Every head_cl and
+    /// head_sl has a lunar lens at its red lamp's place (Tools/Trainz/make_head_lunar.py); only these masts may light it, as when they
+    /// were whole models of their own.)
     public static string[] LensesOf(SignalType[] heads)
     {
         if (heads.Length == 0)
@@ -104,7 +105,7 @@ public sealed class SignalMeshes : IDisposable
                 SignalType.DwarfFour => ["GYRL"],
                 _ => ["GYR"],
             };
-        if (Stacked(heads))
+        if (!Alike(heads))
             return [.. heads.Select(h => h switch
             {
                 SignalType.PositionLight => "PL",
@@ -118,10 +119,9 @@ public sealed class SignalMeshes : IDisposable
         return [.. Enumerable.Repeat(lunar ? "GYRL" : "GYR", count)];
     }
 
-    /// Whether a mast's heads are stacked a head at a time (not one of the kits' models): of more than one kind, or a two-light colour
-    /// light, or a position light's.
-    private static bool Stacked(SignalType[] heads) =>
-        !TrackSignal.IsDwarf(heads[0]) && (heads.Any(h => h != heads[0]) || heads.Any(h => h is SignalType.ColorLightTwo or SignalType.ColorLightFour or SignalType.PositionLight or SignalType.ColorPositionLight));
+    /// Whether a mast's heads are all three-light colour lights or all searchlights (what LensesOf gives a lunar).
+    private static bool Alike(SignalType[] heads) =>
+        heads.All(h => h == heads[0]) && heads[0] is SignalType.ColorLight or SignalType.Searchlight;
 
     /// A model's part: the texture it's drawn with (a file in Textures; empty for none), which lens it is if it's one (shown lit only
     /// when the aspect lights it), its shape.
@@ -172,12 +172,17 @@ public sealed class SignalMeshes : IDisposable
         return parts;
     }
 
-    /// The gantry's parts (the three head one's, or the two's), its arm let out by so many bays, made once.
-    private List<Part>? Gantry(bool three, int bays)
+    /// The gantry's parts (the three head one's, or the two's), its arm let out by so many bays, and (span) a second leg at its arm's
+    /// end, made once.
+    private List<Part>? Gantry(bool three, int bays, bool span)
     {
         var name = three ? "gantry_3h" : "gantry_2h";
-        return bays <= 0 ? Model(name) : _models.GetOrAdd($"{name}+{bays}", _ => new Lazy<List<Part>?>(() => Model(name) is { } parts
-            ? [.. parts.Select(p => p with { Shape = SignalGantry.Lengthened(p.Shape, bays, p.Texture.Contains("grate", StringComparison.OrdinalIgnoreCase), three) })]
+        return bays <= 0 && !span ? Model(name) : _models.GetOrAdd($"{name}+{bays}{(span ? "+span" : "")}", _ => new Lazy<List<Part>?>(() => Model(name) is { } parts
+            ? [.. parts.Select(p =>
+            {
+                var shape = SignalGantry.Lengthened(p.Shape, bays, p.Texture.Contains("grate", StringComparison.OrdinalIgnoreCase), three);
+                return p with { Shape = span ? SignalGantry.WithSecondLeg(shape, bays) : shape };
+            })]
             : null)).Value;
     }
 
@@ -203,20 +208,12 @@ public sealed class SignalMeshes : IDisposable
         return _textures[name] = new TextureBinding(image);
     }
 
-    /// The model a signal's drawn with: a dwarf's (three colour lights, else a searchlight's, of one head or two); else a colour light's
-    /// or (its top head one) a searchlight's, of as many heads as it has (three at most), its gantry heads on a bridge.
-    private static string ModelOf(SignalType[] heads, bool onBridge)
+    /// A dwarf's model: three colour lights (four with a lunar), else a searchlight's, of one head or two.
+    private static string DwarfModel(SignalType head) => head switch
     {
-        var count = Math.Clamp(heads.Length, 1, 3);
-        if (heads.Length > 0 && TrackSignal.IsDwarf(heads[0]))
-            return heads[0] switch
-            {
-                SignalType.DwarfThree => "dwarf_cl", SignalType.DwarfFour => "dwarf_cl4", SignalType.DwarfTwo => "dwarf_sl2", SignalType.DwarfTwoLunar => "dwarf_sl2l",
-                _ => "dwarf_sl",
-            };
-        var kind = heads.Length > 0 && heads[0] == SignalType.Searchlight ? "sl" : "cl";
-        return onBridge ? $"{kind}_{count}h_gantry" : $"{kind}_{count}h";
-    }
+        SignalType.DwarfThree => "dwarf_cl", SignalType.DwarfFour => "dwarf_cl4", SignalType.DwarfTwo => "dwarf_sl2", SignalType.DwarfTwoLunar => "dwarf_sl2l",
+        _ => "dwarf_sl",
+    };
 
     /// The lenses a model's heads' lamps light (a second head's l..., a third's b...), each 1 lit or 2 flashing.
     private static Dictionary<string, int> LitLenses(string[] lamps)
@@ -288,6 +285,8 @@ public sealed class SignalMeshes : IDisposable
         var lights = new List<Lamp>();
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         var groups = new Dictionary<string, (List<TrackVertex> Vertices, List<uint> Indices)>(StringComparer.OrdinalIgnoreCase);
+        var corner = new double2(x0, z0);
+        var masts = new List<(float3 Foot, float3 Along, SignalType[] Heads, string[] Lamps, string Orbit)>();
         foreach (var signal in signals)
         {
             var heads = signal.Heads.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Enum.Parse<SignalType>).ToArray();
@@ -296,10 +295,31 @@ public sealed class SignalMeshes : IDisposable
             var foot = new float3((float)(signal.X - x0), (float)(signal.Y - (signal.OnBridge ? Floor : 0.0)), (float)(signal.Z - z0));
             if (signal.OnBridge)
                 foot += along * GantryHeadsAhead;
-            if (Stacked(heads))
-                Stack(heads, lamps, signal.Orbit, signal.OnBridge, foot, along, groups, lights, new double2(x0, z0));
-            else if (Model(ModelOf(heads, signal.OnBridge)) is { } parts)
-                Place(parts, foot, along, LitLenses(lamps), groups, lights, new double2(x0, z0));
+            if (heads.Length == 0)
+                continue;
+            if (TrackSignal.IsDwarf(heads[0]))
+            {
+                if (Model(DwarfModel(heads[0])) is { } parts)
+                    Place(parts, foot, along, LitLenses(lamps), groups, lights, corner);
+            }
+            else if (signal.OnBridge)
+            {
+                var colour = IsColour(heads);
+                Mast(Stack(heads, lamps, signal.Orbit, true, colour, foot, along, groups, lights, corner), heads.Length, colour, false, true, foot, along, groups);
+            }
+            else
+                masts.Add((foot, along, heads, lamps, signal.Orbit));
+        }
+
+        // (Signals on the ground at one place (one each way at a joint: TrackNetwork.SignalFor) share a mast, heads back to back: the
+        // colour-light kit's if any of their heads is a colour light, as tall as the taller, its ladder at the side of the one facing
+        // most east (then north), so it stays put however they're listed.)
+        foreach (var mast in masts.GroupBy(m => ((int)MathF.Round(m.Foot.X * 20f), (int)MathF.Round(m.Foot.Z * 20f))))
+        {
+            var colour = mast.Any(m => IsColour(m.Heads));
+            var reach = mast.Max(m => Stack(m.Heads, m.Lamps, m.Orbit, false, colour, m.Foot, m.Along, groups, lights, corner));
+            var first = mast.MaxBy(m => (m.Along.X, m.Along.Z));
+            Mast(reach, mast.Max(m => m.Heads.Length), colour, mast.Count() > 1, false, first.Foot, first.Along, groups);
         }
 
         foreach (var bridge in bridges)
@@ -309,21 +329,25 @@ public sealed class SignalMeshes : IDisposable
             lights);
     }
 
-    /// A mast's: where its pole starts (its footing's top), how high its bottom head's foot is (a gantry's catwalk's, OverCatwalk over
-    /// it), and the gap between heads.
-    private const float PoleFrom = 0.19f, LowestHead = 3.8f, OverCatwalk = 0.25f, StackGap = 0.15f;
+    /// A mast's (Tools/Models/signal_masts.py has the same): where its pole starts (its footing's top), how high its bottom head's foot
+    /// is (a gantry's catwalk's, OverCatwalk over it), how far apart its heads' feet are on the colour-light kit (a platform under each)
+    /// and on the searchlight kit, the least gap between one head's top and the next's foot, and the most heads a kit's ladder has
+    /// platforms or stays for (more stand on up the pole).
+    private const float PoleFrom = 0.19f, LowestHead = 3.8f, OverCatwalk = 0.25f, PitchColour = 2.15f, PitchSearchlight = 1.54f, StackGap = 0.15f;
+    private const int LadderHeads = 4;
 
-    /// A signal of heads of both kinds (or with a two- or four-light colour light, or a position light's), a head at a time (a colour
-    /// light's head_cl, two-light head_cl2, four-light head_cl4, a searchlight's head_sl; a position light's or colour position light's target made here: Target),
-    /// each head's lamps lit as given: up a mast (the kit's, its pole stretched to the top head's top) from LowestHead; on a bridge, up a
-    /// pole (the mast's, without its footing) from the catwalk. A colour position light's orbit lamps go with its top target.
-    private void Stack(SignalType[] heads, string[] lit, string orbit, bool onBridge, float3 foot, float3 along, Dictionary<string, (List<TrackVertex>, List<uint>)> groups,
-        List<Lamp> lamps, double2 corner)
+    /// A signal's heads a head at a time (a colour light's head_cl, two-light head_cl2, four-light head_cl4, a searchlight's head_sl; a
+    /// position light's or colour position light's target made here: Target), each head's lamps lit as given, the bottom head's foot at
+    /// LowestHead and each a kit's pitch over the one under it (or higher, if that one's too tall): the colour-light kit's (colour), else
+    /// the searchlight kit's. On a bridge, the heads close together from the catwalk. A colour position light's orbit lamps go with its
+    /// top target. How high its top head's top is (none drawn, 0): the mast's drawn apart (Mast), one for a pair back to back.
+    private float Stack(SignalType[] heads, string[] lit, string orbit, bool onBridge, bool colour, float3 foot, float3 along,
+        Dictionary<string, (List<TrackVertex>, List<uint>)> groups, List<Lamp> lamps, double2 corner)
     {
         var units = heads.Select(h => h is SignalType.PositionLight or SignalType.ColorPositionLight ? null
             : Model(h switch { SignalType.Searchlight => "head_sl", SignalType.ColorLightTwo => "head_cl2", SignalType.ColorLightFour => "head_cl4", _ => "head_cl" })).ToArray();
-        if (units.Where((u, k) => u is null && heads[k] is not (SignalType.PositionLight or SignalType.ColorPositionLight)).Any() || Model("mast") is not { } mast)
-            return;
+        if (units.Where((u, k) => u is null && heads[k] is not (SignalType.PositionLight or SignalType.ColorPositionLight)).Any())
+            return 0f;
         var top = heads.Length > 0 && heads[0] == SignalType.ColorPositionLight;
         var heights = heads.Select((h, k) => h switch
         {
@@ -331,15 +355,17 @@ public sealed class SignalMeshes : IDisposable
             SignalType.ColorPositionLight => ColorPositionRadius * 2f + (k == 0 ? OrbitOut * 2f : 0f),
             _ => units[k]!.Where(p => p.Light is null).SelectMany(p => p.Shape.Positions).Max(p => p.Y),
         }).ToArray();
-        var at = onBridge ? (float)Floor + OverCatwalk : LowestHead;
+        var bottom = onBridge ? (float)Floor + OverCatwalk : LowestHead;
+        var pitch = onBridge ? 0f : colour ? PitchColour : PitchSearchlight;
         var feet = new float[heads.Length];
+        var next = bottom;
         for (var k = heads.Length - 1; k >= 0; k--)
         {
-            feet[k] = at;
-            at += heights[k] + StackGap;
+            feet[k] = MathF.Max(bottom + pitch * (heads.Length - 1 - k), next);
+            next = feet[k] + heights[k] + StackGap;
         }
 
-        var reach = at - StackGap;
+        var reach = feet[0] + heights[0];
         for (var k = 0; k < heads.Length; k++)
         {
             var lamp = k < lit.Length ? lit[k] : "-";
@@ -355,21 +381,33 @@ public sealed class SignalMeshes : IDisposable
                 Place(units[k]!, at0, along, Lit(lamp) is var (lens, flashing) ? new Dictionary<string, int> { [lens] = flashing ? 2 : 1 } : [], groups, lamps, corner);
         }
 
-        // (The mast's pole stretched from its footing (or, on a bridge, from the catwalk) to the top head's top.)
+        return reach;
+    }
+
+    /// Whether any of a signal's heads is a colour light (its mast the colour-light kit).
+    private static bool IsColour(SignalType[] heads) => heads.Any(h => h is SignalType.ColorLight or SignalType.ColorLightTwo or SignalType.ColorLightFour);
+
+    /// A mast for heads stacked to reach so high (Stack), so many heads a face: the kit's pole (a metre of it in its model, from
+    /// PoleFrom) stretched from the footing (or, on a bridge, from the catwalk) to its top head's top, and capped; on the ground its
+    /// footing and its ladder (both ways: a back-to-back mast's, the ladder at the side of the one facing along).
+    private void Mast(float reach, int heads, bool colour, bool bothWays, bool onBridge, float3 foot, float3 along,
+        Dictionary<string, (List<TrackVertex>, List<uint>)> groups)
+    {
+        var kit = colour ? "cl" : "sl";
+        if (reach <= 0f || Model($"kit_pole_{kit}") is not { } pole || Model($"kit_cap_{kit}") is not { } cap)
+            return;
         var across = new float3(along.Z, 0f, -along.X);
-        var poleTop = mast.Where(p => p.Light is null).SelectMany(p => p.Shape.Positions).Max(p => p.Y);
         var from = onBridge ? (float)Floor : PoleFrom;
-        var stretch = (reach - from) / (poleTop - PoleFrom);
-        foreach (var part in mast)
-        {
-            var footing = part.Shape.Positions.All(p => p.Y <= PoleFrom + 1e-3f);
-            if (footing && onBridge)
-                continue;
-            if (footing)
-                Append(part.Shape, foot, across, along, new float3(1f), default, groups, part.Texture);
-            else
-                Append(part.Shape, foot + new float3(0f, from - PoleFrom * stretch, 0f), across, along, new float3(1f, stretch, 1f), default, groups, part.Texture);
-        }
+        var stretch = MathF.Max(reach - from, 0.1f);
+        foreach (var part in pole)
+            Append(part.Shape, foot + new float3(0f, from - PoleFrom * stretch, 0f), across, along, new float3(1f, stretch, 1f), default, groups, part.Texture);
+        foreach (var part in cap)
+            Append(part.Shape, foot + new float3(0f, reach, 0f), across, along, new float3(1f), default, groups, part.Texture);
+        if (onBridge || Model($"kit_footing_{kit}") is not { } footing ||
+            Model($"{kit}_ladder_{(bothWays ? "both_" : "")}{Math.Clamp(heads, 1, LadderHeads)}") is not { } ladder)
+            return;
+        foreach (var part in footing.Concat(ladder))
+            Append(part.Shape, foot, across, along, new float3(1f), default, groups, part.Texture);
     }
 
     /// A position light's target: its radius, how far its lamps are out from its middle, and each lamp's radius; a colour position
@@ -570,7 +608,7 @@ public sealed class SignalMeshes : IDisposable
     /// its other end).
     private void Bridge(BridgePlacement bridge, float3 middle, Dictionary<string, (List<TrackVertex>, List<uint>)> groups)
     {
-        if (Gantry(bridge.Heads >= 3, bridge.Bays) is not { } parts)
+        if (Gantry(bridge.Heads >= 3, bridge.Bays, bridge.Tracks >= SignalGantry.SpanFrom) is not { } parts)
             return;
         var way = TrackNetwork.WayOf(bridge.Heading);
         var along = new float3((float)way.X, 0f, (float)way.Z);

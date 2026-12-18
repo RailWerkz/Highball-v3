@@ -24,13 +24,16 @@ layout(location = 2) in vec2 vUv;
 layout(location = 3) flat in vec3 vTint;
 layout(location = 4) in float vHeight;
 layout(location = 5) flat in vec2 vFade;
+layout(location = 6) flat in vec4 vSeason;
+layout(location = 7) flat in vec2 vLeaves;
 layout(location = 0) out vec4 outColor;
+
 
 void main()
 {
     // (The maps read before anything's discarded, so their mips are taken in uniform control flow.)
     PlantSample m = samplePlant(vUv, vTint, vRelative, normalize(vNormal + vec3(0.0, 1e-4, 0.0)));
-    if (fadedOut(vFade, gl_FragCoord.xy) || m.alpha < PlantCutoff)
+    if (fadedOut(vFade, gl_FragCoord.xy) || m.alpha < PlantCutoff || leafFallen(vUv, vLeaves.x))
         discard;
 
     float dist = length(vRelative);
@@ -46,7 +49,7 @@ void main()
 
     bool oursBark = m.ours && solid;
     Surface s;
-    s.albedo = m.albedo;
+    s.albedo = solid ? m.albedo : leafInSeason(m.albedo, vSeason, vLeaves);
     s.metallic = 0.0;
     s.roughness = oursBark ? m.roughness : 0.85;
     s.normal = m.ours && !solid ? mesh : n;
@@ -61,7 +64,7 @@ void main()
     if (solid)
         direct = shadeLight(s, sun, SunColor * sunShadow(vRelative, mesh, sun));
     else
-        direct = shadeFoliageSun(s, sun, SunColor * sunShadow(vRelative, foliageShadowNormal(mesh, sun), sun), m.through);
+        direct = shadeFoliageSun(s, sun, SunColor * foliageSunShadow(vRelative, foliageShadowNormal(mesh, sun), sun), m.through);
     vec3 color = direct + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
 
     outColor = vec4(applyAir(applyFog(color, away, dist, pc.camera.y + pc.cameraLow.y, sun), vRelative), 1.0);

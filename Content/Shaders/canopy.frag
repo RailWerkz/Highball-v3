@@ -91,7 +91,7 @@ void main()
     weatherSurface(s, vRelative, vRelative + pc.camera.xyz, PlantKind, s.normal);
 
     vec3 sun = pc.sun.xyz;
-    float shade = sunShadow(vRelative, foliageShadowNormal(n, sun), sun);
+    float shade = foliageSunShadow(vRelative, foliageShadowNormal(n, sun), sun);
     vec3 color = shadeFoliageSun(s, sun, SunColor * shade, 1.0) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
     outColor = vec4(applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative), 1.0);
 }

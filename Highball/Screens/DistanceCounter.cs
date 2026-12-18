@@ -13,6 +13,9 @@ public sealed class DistanceCounter
     public bool Down { get; private set; }
     private double _gone;
 
+    /// What it counts down from (feet; none, the train's length): its screen's preset.
+    public double? PresetFeet { get; set; }
+
     /// The train it counts for, and where its odometer was last frame (none till it's counted a frame).
     private int _train = -1;
     private double? _last;
@@ -42,7 +45,7 @@ public sealed class DistanceCounter
             return false;
         }
 
-        var length = Train.LengthOf(driven.Cars);
+        var length = PresetFeet is { } preset ? preset / Feet : Train.LengthOf(driven.Cars);
         var before = _gone;
         if (Running && _last is { } last)
             _gone += Math.Abs(driven.Odometer - last);
@@ -60,5 +63,5 @@ public sealed class DistanceCounter
 
     /// What it shows for a train (feet: counting up, how far; down, how far left of its length), blank for any but the one driven.
     public double FeetFor(Train train) => train.Id != _train ? double.NaN
-        : (Down ? Math.Max(Train.LengthOf(train.Cars) - _gone, 0.0) : _gone) * Feet;
+        : (Down ? Math.Max((PresetFeet is { } preset ? preset / Feet : Train.LengthOf(train.Cars)) - _gone, 0.0) : _gone) * Feet;
 }

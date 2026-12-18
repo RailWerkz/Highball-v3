@@ -146,6 +146,8 @@ public sealed partial class EditorScreen
                 BridgeSection(terrain.Source, width);
                 RoadBridgeSection(terrain.Source, width);
             }
+            else if (_structuresPage == StructuresPage.Spans)
+                SpanSection(width);
             else
                 TunnelSection(terrain.Source, width);
             ImGui.PopStyleVar();

@@ -92,3 +92,22 @@ bool fadedOut(vec2 fade, vec2 fragCoord)
     float h = pixelRandom(fragCoord, 0.0);
     return h >= fade.x || h < fade.y;
 }
+
+// A leaf's colour with the season (plant_wind.glsl's seasonOf: the colour it turns and how far, w; how many have fallen and how fresh
+// they are): fresh, lighter and yellower; turned, its brightness in its autumn colour.
+vec3 leafInSeason(vec3 albedo, vec4 season, vec2 leaves)
+{
+    albedo *= mix(vec3(1.0), vec3(1.12, 1.15, 0.80), leaves.y);
+    float bright = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+    return mix(albedo, season.rgb * bright * 3.2, season.w);
+}
+
+// Whether a spot of a leaf card's fallen (its place on the card; how many have fallen): a cluster at a time, by where on the card it is,
+// so a crown thins rather than fading.
+bool leafFallen(vec2 uv, float fallen)
+{
+    if (fallen <= 0.0)
+        return false;
+    vec2 cell = floor(uv * 9.0);
+    return fract(sin(dot(cell, vec2(12.9898, 78.233)) + 4.1) * 43758.5453) < fallen;
+}

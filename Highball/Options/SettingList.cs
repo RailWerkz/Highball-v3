@@ -61,6 +61,12 @@ public static class SettingList
             Get = s => s.LetOthersWork,
             Set = (s, v) => s.LetOthersWork = v,
         };
+        yield return new Toggle
+        {
+            Label = "AI dispatcher", Page = Page.General, Where = Where.Game | Where.Front,
+            Get = s => s.AiDispatcher,
+            Set = (s, v) => s.AiDispatcher = v,
+        };
     }
 
     private static IEnumerable<Setting> Display()

@@ -208,7 +208,7 @@ public sealed partial class EditorScreen
             return;
         }
 
-        if (BridgeArmInput(over, source, origin, size))
+        if (BridgeArmInput(over, source, origin, size) || SignalGizmoInput(over, source, origin, size))
             return;
 
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
@@ -253,6 +253,8 @@ public sealed partial class EditorScreen
         }
 
         _osmHovered = null;
+        if (SignalGizmoInput(over, source, origin, size))
+            return;
         if (!over || _fly.Looking)
             return;
         var hovered = SignalUnderPointer(io.MousePos, source, origin, size);
@@ -278,7 +280,7 @@ public sealed partial class EditorScreen
             var onto = joint.Segments.MaxBy(s => Leaving(s, joint) is var d ? d.X * dx + d.Z * dz : 0.0)!;
             var left = JunctionGeometry.LeftOf(Leaving(onto, joint));
             var side = (p.X - joint.X) * left.X + (p.Z - joint.Z) * left.Z >= 0.0 ? Hand.Left : Hand.Right;
-            _signalGhost = _world.Track.SignalFor(joint, onto, side, _signalType) with { Bridge = BridgeOver((joint.X, joint.Z))?.Id ?? 0 };
+            _signalGhost = _world.Track.SignalFor(joint, onto, side, _signalType, shareMast: false) with { Bridge = BridgeOver((joint.X, joint.Z))?.Id ?? 0 };
         }
 
         if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -306,7 +308,7 @@ public sealed partial class EditorScreen
         BeginChange();
         if (_world.Track.FacingSegment(ghost) is { } governed)
         {
-            var placed = _world.Track.PlaceSignal(at, governed, ghost.Side, _signalType);
+            var placed = _world.Track.PlaceSignal(at, governed, ghost.Side, _signalType, shareMast: false);
             if (ghost.Bridge != 0)
                 _world.Track.Replace(placed, placed = placed with { Bridge = ghost.Bridge });
             _selectedSignal = placed;
@@ -478,6 +480,8 @@ public sealed partial class EditorScreen
 
         if (_tool == Tool.Signalling && _signalPage == SignalPage.Signals && _signalGhost is { } ghost && _world.Track.MastOf(ghost) is { } at)
             Mast(draw, source, at.At, at.Way, ghost.Heads, Rgba.White, false, 0.6f, origin, size);
+        if (_tool == Tool.Signalling)
+            DrawSignalGizmo(draw, source, origin, size);
         DrawBridges(draw, source, origin, size);
     }
 
@@ -521,6 +525,46 @@ public sealed partial class EditorScreen
             draw.AddRect(top - new float2(S(9f), S(10f)), top + new float2(S(9f), S(13f) * (heads.Length - 1) + S(10f)), Rgba.White, S(3f), ImDrawFlags.None, S(2f));
         if (Project(Ground(source, (at.X + way.X * 6.0, at.Z + way.Z * 6.0)), origin, size) is { } tip)
             Arrow(draw, foot, tip, Rgba.Hex(0xB4B6BA, alpha), false);
+    }
+
+    /// How the AI dispatcher uses a controlled signal's route (RouteRule): its use, and the symbols it's for (space between them; a
+    /// symbol's start takes all it starts: Q1 for Q1xx), only them or them first.
+    private void RouteRuleOf(TrackSignal signal, SignalRoute route, float width, Action<TrackSignal> change)
+    {
+        var key = RouteRule.KeyOf(route);
+        var rule = signal.RuleOf(route) ?? new RouteRule(key, RouteUse.Normal, [], false);
+        void Set(RouteRule to) => change(signal with
+        {
+            Rules = [.. signal.Rules.Where(r => r.To != key), .. to.Use != RouteUse.Normal || to.Symbols.Length > 0 ? [to] : Array.Empty<RouteRule>()],
+        });
+
+        var gap = S(4f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, S(8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(0f, S(6f)));
+        Heading("AI use");
+        var quarter = new float2((width - gap * 3f) / 4f, 0f);
+        foreach (var (use, name) in (ReadOnlySpan<(RouteUse, string)>)[(RouteUse.Normal, "Normal"), (RouteUse.Preferred, "Preferred"), (RouteUse.LastResort, "Last resort"), (RouteUse.Never, "Never")])
+        {
+            if (use != RouteUse.Normal)
+                ImGui.SameLine();
+            if (Segment($"{name}##routeuse", rule.Use == use, quarter, Accent) && rule.Use != use)
+                Set(rule with { Use = use });
+        }
+
+        Heading("Symbols");
+        if (TextBox($"routesymbols{signal.Id}.{key}", string.Join(' ', rule.Symbols), width, 256) is { } typed)
+            Set(rule with { Symbols = typed.Split(' ', StringSplitOptions.RemoveEmptyEntries) });
+        if (rule.Symbols.Length > 0)
+        {
+            var half = new float2((width - gap) * 0.5f, 0f);
+            if (Segment("Only these##routeonly", rule.Only, half, Accent) && !rule.Only)
+                Set(rule with { Only = true });
+            ImGui.SameLine();
+            if (Segment("These first##routeonly", !rule.Only, half, Accent) && rule.Only)
+                Set(rule with { Only = false });
+        }
+
+        ImGui.PopStyleVar(2);
     }
 
     /// The signal selected, in the Inspector: what it is; what it shows on the track as it's laid (its aspect, the rule and its rule set,
@@ -651,6 +695,8 @@ public sealed partial class EditorScreen
             if (ImGui.Selectable($"To {to} · {Distance(route.Length)}##route{k}", _selectedRoute == k))
                 _selectedRoute = _selectedRoute == k ? -1 : k;
             ImGui.TextColored(TextDim.Float4, $"   {circuits} {(circuits == 1 ? "circuit" : "circuits")} · {sets}");
+            if (_selectedRoute == k && signal.Kind == SignalKind.Controlled)
+                RouteRuleOf(signal, route, width, Change);
         }
 
         if (joint is not null)

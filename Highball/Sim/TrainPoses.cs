@@ -132,7 +132,8 @@ public static class TrainPoses
                 EngineOf(car),
                 VehiclePose.NumberOf(car.RoadNumber),
                 Snow: car.SnowAhead > 0.0 ? new float2((float)car.SnowAhead, (float)((i < train.Velocity.Length ? train.Velocity[i] : 0.0) * facing)) : default,
-                FrontDevice: car.FrontDevice, RearDevice: car.RearDevice, Length: (float)def.Length, Loads: CarLoads.Of(car)));
+                FrontDevice: car.FrontDevice, RearDevice: car.RearDevice, Length: (float)def.Length, Loads: CarLoads.Of(car),
+                Traction: car.Systems is { } systems ? new float2((float)systems.WheelSlip, systems.Sanding ? 1f : 0f) : default));
             // (Its pivots as the train has them: towards its front, and towards its rear.)
             ends.Add(facing > 0 ? (frontPivot, rearPivot) : (rearPivot, frontPivot));
         }

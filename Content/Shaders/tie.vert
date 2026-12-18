@@ -17,6 +17,7 @@ layout(location = 0) out vec3 vRelative;
 layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec2 vUv;
 layout(location = 3) flat out vec2 vMaterial;
+layout(location = 4) out float vToe; // (track.frag's: a ground bed's only)
 
 layout(push_constant) uniform Push
 {
@@ -45,5 +46,6 @@ void main()
     int code = int(inMaterial.x + 0.5);
     float look = code == 1 ? inLooks.x : code == 2 ? inLooks.y : 0.0;
     vMaterial = vec2(inMaterial.x + 32.0 * look, inMaterial.y > 0.0 ? inMaterial.y : inTopSeed.w);
+    vToe = 1.0;
     gl_Position = pc.viewProjection * vec4(relative, 1.0);
 }

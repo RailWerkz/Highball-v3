@@ -131,6 +131,9 @@ public sealed class RoadTraffic
     /// How far right of the road's middle they drive (metres).
     private const double Lane = 1.8;
 
+    /// How far square off a track's middle a stopped vehicle's front stays at least (metres: a metre behind where the gates stand).
+    private const double StopClear = Crossings.MastFromRail + 1.0;
+
     private const double Cruise = 12.0, Braking = 4.5, StopShort = 9.0, OutBeyond = 40.0, SpawnFrom = 12.0, SpawnTo = 45.0;
 
     /// How often a vehicle fouls a crossing (runs it, or stalls on it): Realistic, Gentle.
@@ -276,14 +279,31 @@ public sealed class RoadTraffic
     /// The crossing's road's layout, if it's been laid.
     private CrossingLayout? LayoutOf(Vehicle v) => _layouts.TryGetValue(v.Crossing.Id, out var layout) ? layout : null;
 
-    /// How far along its road short of the crossing's middle a vehicle's middle stops (metres, the way it's going): its front a metre
-    /// behind where the gates stand off the nearest track (Crossings.MastFromRail), however long it is.
+    /// How far along its road short of the crossing's middle a vehicle's middle stops (metres, the way it's going), however long it
+    /// is: its front a metre behind its gate's arm, where it has gates; and in any case with both corners of its front at least
+    /// StopClear square off every track (along a road crossing at a slant, that's further back, and further at the corner nearer the
+    /// track: a slant track's crossed sooner at one side of its lane than the other).
     private double StopAt(Vehicle v)
     {
+        var half = v.Def.Length * 0.5;
         if (LayoutOf(v) is not { } layout)
-            return StopShort + Math.Max(v.Def.Length * 0.5 - 2.4, 0.0);
-        var nearest = v.Way > 0 ? layout.Tracks[^1].S : -layout.Tracks[0].S;
-        return nearest + Crossings.MastFromRail + 1.0 + v.Def.Length * 0.5;
+            return StopShort + Math.Max(half - 2.4, 0.0);
+
+        // (Its lane, to the right of the way it's going (as Place puts it), across the road: its two edges, the road's left.)
+        var (dx, dz) = RoadWay(v.Crossing);
+        var side = Math.Sign(v.Way * dz * layout.Left.X - v.Way * dx * layout.Left.Z);
+        var (inner, outer) = (side * (Lane - v.Def.Width * 0.5), side * (Lane + v.Def.Width * 0.5));
+        var need = double.MinValue;
+        foreach (var track in layout.Tracks)
+        {
+            var clear = StopClear / Crossings.Sine(layout.Way, track.Way);
+            need = Math.Max(need, Math.Max(v.Way * layout.TrackAt(track, inner), v.Way * layout.TrackAt(track, outer)) + clear);
+        }
+
+        // (Its arm: the gate for traffic coming back, the road's -way, for a vehicle out on its + side.)
+        if (v.Crossing.MastGate)
+            need = Math.Max(need, v.Way * layout.DeviceAt(Crossings.DeviceOf(v.Way > 0, false)).S + 1.0);
+        return need + half;
     }
 
     /// Whether any of a vehicle's on or near the tracks (over its crossing's panels, or within a couple of metres of them).

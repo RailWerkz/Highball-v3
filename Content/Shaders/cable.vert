@@ -14,6 +14,7 @@ layout(location = 0) out vec3 vRelative;
 layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec2 vUv;
 layout(location = 3) flat out vec2 vMaterial; // x: track.frag's Cable; y: what of its width the wire covers
+layout(location = 4) out float vToe; // (track.frag's: a ground bed's only)
 
 layout(push_constant) uniform Push
 {
@@ -45,5 +46,6 @@ void main()
     vNormal = normalize(facing * 0.6 + side * inUv.y + vec3(0.0, 0.1, 0.0));
     vUv = inUv;
     vMaterial = vec2(inMaterial.x, radius / halfWidth);
+    vToe = 1.0;
     gl_Position = pc.viewProjection * vec4(relative, 1.0);
 }

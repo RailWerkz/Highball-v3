@@ -136,6 +136,12 @@ const float SoftMost = 5.0;
 const float SoftPerMetre = 0.012;
 const int SoftTaps = 16;
 
+// Whether what's being shadowed is leaves (foliageSunShadow), and how they're softened in the far cascades: how many texels round, in
+// how many taps.
+bool shadowFoliage = false;
+const float LeafFarSoft = 1.5;
+const int LeafFarTaps = 8;
+
 // How lit a point is in a shadow layer, 0 to 1: four filtered taps (each the hardware's own 2 x 2 compare) three quarters of a
 // texel off each way, for an edge a couple of texels soft at under half the cost of a 3 x 3 grid. lift: how far off the
 // surface along its normal it's looked up, so a surface doesn't shadow itself.
@@ -181,6 +187,19 @@ float shadowInLayer(int layer, mat4 cascade, vec3 relative, vec3 n, float lift, 
         }
     }
 #endif
+
+    // (Leaves in the far cascades: a fixed blur, LeafFarSoft texels round, so the dapples of leaves about a texel across don't flicker.)
+    if (shadowFoliage && (layer & 3) >= SoftCascades)
+    {
+        float sum = 0.0;
+        for (int k = 0; k < LeafFarTaps; k++)
+        {
+            float r = sqrt((float(k) + 0.5) / float(LeafFarTaps)) * LeafFarSoft;
+            float a = float(k) * 2.39996323;
+            sum += texture(shadowMap, vec4(uv + vec2(cos(a), sin(a)) * r * step, float(layer), p.z));
+        }
+        return sum / float(LeafFarTaps);
+    }
 
     vec2 off = step * 0.75;
     float lit = texture(shadowMap, vec4(uv + vec2(-off.x, -off.y), float(layer), p.z))
@@ -381,4 +400,13 @@ float screenOcclusion(vec3 relative)
 float sunShadow(vec3 relative, vec3 n, vec3 sun)
 {
     return groundShadow(relative, n, sun) * horizonShadow(relative, sun) * cloudShadow(relative);
+}
+
+// How much of the sun reaches a leaf, 0 to 1: as sunShadow, softened in the far cascades.
+float foliageSunShadow(vec3 relative, vec3 n, vec3 sun)
+{
+    shadowFoliage = true;
+    float lit = sunShadow(relative, n, sun);
+    shadowFoliage = false;
+    return lit;
 }

@@ -82,9 +82,31 @@ public static class TrackMesh
     /// How big a cell of a tile's ties is (metres a side).
     public const float CellSize = 128f;
 
-    /// The ballast across, right to left over its top (counter-clockwise: outward is to the right of each edge as it goes).
+    /// The ballast across, right to left over its top (counter-clockwise: outward is to the right of each edge as it goes): over a
+    /// bridge's deck as it is; on the ground, its toes run on out over the formation as loose stones spilled past them (Spill).
     private static readonly float2[] BallastProfile =
         RoundBallast([new(Shoulder + Crib * 2f, 0f), new(Shoulder, Crib), new(-Shoulder, Crib), new(-Shoulder - Crib * 2f, 0f)]);
+    private static readonly float2[] GroundBallastProfile =
+        RoundBallast([new(Shoulder + Crib * 2f, 0f), new(Shoulder, Crib), new(-Shoulder, Crib), new(-Shoulder - Crib * 2f, 0f)], Spill);
+
+    /// A bed on the ground (track.frag): how far past its toes its loose stones spill over the formation (metres), how high over the
+    /// formation they're laid (clear of the ground's own surface there), and how far up its sides from its toes (metres across) is told
+    /// apart, where the ground shows between its stones.
+    internal const float Spill = 0.75f, SpillLift = 0.02f, ToeReach = 0.95f;
+
+    /// What's added to a bed's number where it lies on the ground (track.frag's GroundBed: past its oil's whole numbers): its toes and
+    /// its spill blend into the ground there.
+    internal const float GroundBed = 4f;
+
+    /// Where a place across a ground bed is (its profile's, as RoundBallast laid it with Spill; x across it) from its nearer toe, as
+    /// track.frag reads it off its material's code: from its spill's outer edge (0) to ToeReach up from the toe (0.45, as far as it
+    /// goes), so the code still rounds to its own.
+    internal static float ToeCode(float2[] profile, float x)
+    {
+        var (a, b) = (profile[0].X, profile[^1].X);
+        var fromEdge = MathF.Min((x - a) * MathF.Sign(profile[1].X - a), (x - b) * MathF.Sign(profile[^2].X - b));
+        return 0.45f * Math.Clamp(fromEdge / (Spill + ToeReach), 0f, 1f);
+    }
 
     /// How far back from each of a ballast bed's corners its rounding starts (metres), its top's shoulders and its toes.
     private const float BallastRound = 0.2f;
@@ -93,7 +115,8 @@ public static class TrackMesh
     /// as though the formation ran on out level), taken back as far as BallastRound either side and a point between, on the curve
     /// the corner pulls toward; corners it hardly turns at (the middle of a turnout's top) kept as they are. Drawn with each point's
     /// normal between its two edges' (PointNormals), so the light rolls over the shoulder instead of breaking at it.
-    internal static float2[] RoundBallast(float2[] corners)
+    /// With spill, each toe run on out over the formation that far, a hair over it (SpillLift).
+    internal static float2[] RoundBallast(float2[] corners, float spill = 0f)
     {
         static float2 Toward(float2 from, float2 to, float d)
         {
@@ -123,6 +146,15 @@ public static class TrackMesh
             result.Add(a);
             result.Add(new float2((a.X + b.X) * 0.25f + at.X * 0.5f, (a.Y + b.Y) * 0.25f + at.Y * 0.5f));
             result.Add(b);
+        }
+
+        if (spill > 0f)
+        {
+            var (first, last) = (corners[0], corners[n - 1]);
+            result[0] = new float2(result[0].X, SpillLift);
+            result[^1] = new float2(result[^1].X, SpillLift);
+            result.Insert(0, new float2(first.X + MathF.Sign(first.X - corners[1].X) * spill, SpillLift));
+            result.Add(new float2(last.X + MathF.Sign(last.X - corners[n - 2].X) * spill, SpillLift));
         }
 
         return [.. result];
@@ -186,15 +218,15 @@ public static class TrackMesh
             // (Through a turnout its own bed is laid instead, as wide as both routes; a turnout's inner rail over its stretch is its own:
             // only what's outside them here.)
             void Outside(IEnumerable<(double From, double To)> taken, float2[] profile, float offset, float lift, bool closed, bool flat, Func<int, float> category,
-                float number)
+                float number, bool toes = false)
             {
                 var gaps = Outsides(taken);
                 if (gaps.Count == 1 && gaps[0] == (0.0, 1.0))
-                    Extrude(vertices, indices, frames, profile, offset, lift, closed, flat, category, number);
+                    Extrude(vertices, indices, frames, profile, offset, lift, closed, flat, category, number, toes);
                 else
                     foreach (var (t0, t1) in gaps)
                         if ((t1 - t0) * length > 0.05)
-                            Extrude(vertices, indices, Frames(piece, t0, t1, x0, z0, length, scale), profile, offset, lift, closed, flat, category, number);
+                            Extrude(vertices, indices, Frames(piece, t0, t1, x0, z0, length, scale), profile, offset, lift, closed, flat, category, number, toes);
             }
 
             // (What it's made of where it's been set (TrackMaterials): its looks; the ballast's number carries how much oil's on it, whole
@@ -205,7 +237,11 @@ public static class TrackMesh
             var railBase = MaterialLibrary.Code((int)Category.RailBase, LookOf(look?.Rail, "Track.RailBase"));
             var head = MaterialLibrary.Code((int)Category.RailHead, 0);
             var tieLooks = new float2(LookOf(look?.Ties, "Track.Ties"), LookOf(look?.Plates, "Track.TiePlates"));
-            Outside(piece.Ballast ?? [], BallastProfile, 0f, 0f, false, true, _ => ballastCode, ballastSeed + (int)(look?.Oil ?? Grime.None));
+            // (On the ground, its toes and spill blending into it; over a bridge, plain.)
+            var (beds, bridged, oil) = (piece.Ballast ?? [], piece.Bridged ?? [], (int)(look?.Oil ?? Grime.None));
+            Outside([.. beds, .. bridged], GroundBallastProfile, 0f, 0f, false, true, _ => ballastCode, ballastSeed + oil + GroundBed, true);
+            if (bridged.Length > 0)
+                Outside([.. beds, .. Outsides(bridged)], BallastProfile, 0f, 0f, false, true, _ => ballastCode, ballastSeed + oil);
             foreach (var side in (ReadOnlySpan<float>)[-RailCentre, RailCentre])
             {
                 var sign = MathF.Sign(side);
@@ -470,9 +506,10 @@ public static class TrackMesh
 
     /// A profile drawn along the frames, so far to the side and so far up: each edge of it its own strip (flat across, so its corners
     /// stay sharp); a closed profile's last edge back to its first too, except its bottom (its first edge: what it stands on). Texture
-    /// along in metres along the part, and across in metres round the profile (or, flat, how far to the side).
+    /// along in metres along the part, and across in metres round the profile (or, flat, how far to the side). With toes, a ground bed's:
+    /// each point's place from its nearer toe on its code (ToeCode).
     private static void Extrude(List<TrackVertex> vertices, List<uint> indices, (float3 Centre, float3 Side, float Along)[] frames, float2[] profile,
-        float offset, float lift, bool closed, bool flat, Func<int, float> code, float seed)
+        float offset, float lift, bool closed, bool flat, Func<int, float> code, float seed, bool toes = false)
     {
         var edges = closed ? profile.Length : profile.Length - 1;
         var round = 0f;
@@ -496,7 +533,9 @@ public static class TrackMesh
 
             // (Counter-clockwise, its outside is to the right of each edge as it goes.)
             var (nx, ny) = (ey / edge, -ex / edge);
-            var material = new float2(code(k), seed);
+            var (materialA, materialB) = toes
+                ? (new float2(code(k) + ToeCode(profile, a.X), seed), new float2(code(k) + ToeCode(profile, b.X), seed))
+                : (new float2(code(k), seed), new float2(code(k), seed));
             var first = (uint)vertices.Count;
             var (acrossA, acrossB) = flat ? (offset + a.X, offset + b.X) : (round, round + edge);
             foreach (var (centre, tipped, along) in frames)
@@ -508,9 +547,9 @@ public static class TrackMesh
                 var (normalA, normalB) = smooth is null ? (normal, normal)
                     : (side * smooth[k].X + up * smooth[k].Y, side * smooth[k + 1].X + up * smooth[k + 1].Y);
                 vertices.Add(new TrackVertex(centre + side * (offset + a.X) + up * (lift + a.Y + Regrade(tipped, flat, offset + a.X, a.Y)), normalA,
-                    new float2(along, acrossA), material));
+                    new float2(along, acrossA), materialA));
                 vertices.Add(new TrackVertex(centre + side * (offset + b.X) + up * (lift + b.Y + Regrade(tipped, flat, offset + b.X, b.Y)), normalB,
-                    new float2(along, acrossB), material));
+                    new float2(along, acrossB), materialB));
             }
 
             for (var r = 0; r + 1 < frames.Length; r++)
@@ -596,10 +635,14 @@ public sealed class TrackMeshes : IDisposable
     public int TiesNear { get; private set; }
     public int TiesFar { get; private set; }
 
+    /// Counts every change to the tiles' track (the snow field's ground has it drawn in).
+    public int Version { get; private set; }
+
     /// A tile's track taken (null or nothing in it: none), in place of what it had.
     public void Set(Tile tile, BuiltTrack? built)
     {
         Remove(tile);
+        Version++;
         if (built is not { } b || b.Vertices.Length == 0)
             return;
         var mesh = Mesh.Create<TrackVertex>(b.Vertices, TrackVertex.Layout, b.Indices, later: true);
@@ -612,6 +655,7 @@ public sealed class TrackMeshes : IDisposable
     {
         if (!_tiles.Remove(tile, out var gone))
             return;
+        Version++;
         gone.Mesh?.Dispose();
         foreach (var copies in (ReadOnlySpan<Copies?>)[gone.Ties, gone.Timbers, gone.Plates])
             if (copies is { Buffer: var buffer })
@@ -621,6 +665,23 @@ public sealed class TrackMeshes : IDisposable
     /// A tile's corner relative to the camera (the terrain source's origin: which route tile is its (0, 0)).
     private static float3 OffsetOf(Tile tile, Tile origin, double cx, double cy, double cz) =>
         new((float)((tile.I - origin.I) * World.Tiles.Size - cx), (float)-cy, (float)(-(tile.J - origin.J) * World.Tiles.Size - cz));
+
+    /// Draws the tiles that could reach into a map (SunShadows' snow field ground: inCascade a place relative to the camera and how far
+    /// round it); push as Draw's.
+    public void DrawCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float3> push)
+    {
+        foreach (var (tile, built) in _tiles)
+        {
+            if (built.Mesh is not { } mesh)
+                continue;
+            var offset = OffsetOf(tile, origin, cx, cy, cz);
+            var centre = offset + new float3((float)World.Tiles.Size * 0.5f, (built.Low + built.High) * 0.5f, (float)-World.Tiles.Size * 0.5f);
+            if (!inCascade(centre, (float)World.Tiles.Size * 0.75f + (built.High - built.Low)))
+                continue;
+            push(offset);
+            mesh.Draw(cmd);
+        }
+    }
 
     /// Draws the tiles' ballast and rails in view. The pipeline's bound; push writes each tile's corner relative to the camera.
     public void Draw(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)

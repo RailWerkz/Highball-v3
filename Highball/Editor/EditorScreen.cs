@@ -516,10 +516,11 @@ public sealed partial class EditorScreen : Screen
         ImGui.SeparatorText(title);
     }
 
-    /// Checkboxes in two columns, each with its kind's look on the map (Toggle).
+    /// Checkboxes in two columns, each with its kind's look on the map (Toggle); in the options band, two band columns wide (else the
+    /// table would stretch across the band, pushing the sections after it out of view).
     private static void Checkboxes(string id, string[] labels, bool[] values, Action<ImDrawListPtr, float2, float2, int> sample)
     {
-        if (!ImGui.BeginTable(id, 2, ImGuiTableFlags.SizingStretchSame))
+        if (!ImGui.BeginTable(id, 2, ImGuiTableFlags.SizingStretchSame, new float2(_band ? BandColumn * 2f : 0f, 0f)))
             return;
         for (var i = 0; i < labels.Length; i++)
         {

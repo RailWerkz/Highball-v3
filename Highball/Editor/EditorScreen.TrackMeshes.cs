@@ -8,7 +8,7 @@ public sealed partial class EditorScreen
 {
     /// Which side of a turnout its stand's put on as it's laid: opposite the way its reverse route goes, or the same side; and whether
     /// it's laid controlled (a power machine) or manual (a hand throw).
-    private bool _standOpposite = true, _layControlled;
+    private bool _standOpposite, _layControlled;
 
     /// The Wireframe window, and what it shows in wireframe.
     private bool _showWireframe, _wireTerrain, _wireTrack;

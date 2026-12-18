@@ -1,7 +1,8 @@
 #version 450
 // A plant (Vegetation: a grass, a bush or a tree, one level of its detail), one model drawn for each of its instances: stood where
-// the instance is, sized and turned by it, thinned with distance, and collapsed away outside its level's distances.
+// the instance is, sized and turned by it, moved by the wind (plant_wind.glsl), thinned with distance, and collapsed away outside its level's distances.
 #include "plant_common.glsl"
+#include "plant_wind.glsl"
 
 layout(location = 0) in vec3 inPosition; // the model's, its foot at 0
 layout(location = 1) in vec3 inNormal;
@@ -15,6 +16,8 @@ layout(location = 2) out vec2 vUv;
 layout(location = 3) flat out vec3 vTint;
 layout(location = 4) out float vHeight;
 layout(location = 5) flat out vec2 vFade;
+layout(location = 6) flat out vec4 vSeason;  // a leaf's (plant_wind.glsl's seasonOf): the colour it turns, how far it has
+layout(location = 7) flat out vec2 vLeaves;  // how many of its leaves have fallen, how fresh they are
 
 void main()
 {
@@ -35,12 +38,18 @@ void main()
     vec3 turned = vec3(model.x * t.x - model.z * t.y, model.y, model.x * t.y + model.z * t.x);
     vec3 normal = vec3(inNormal.x * t.x - inNormal.z * t.y, inNormal.y, inNormal.x * t.y + inNormal.z * t.x);
 
+    // (Moved by the wind, but not into the far shadow cascades, kept for frames at a time: DrawShadows says so by a sun.y of 2.)
     vec3 relative = standing + turned;
+    if (pc.sun.y < 1.5 && size > 0.0)
+        relative += windOffset(inPosition, normal, windSpecies(inLook.w), size, random, placeNear(inPlace.xyz, pc.camera.xz).xz, pc.band.w > 0.1, standing);
     vRelative = relative;
     // (Nudged up, so a normal pointing straight down, leaned halfway up, doesn't come to nothing.)
     vNormal = normalize(mix(normal, vec3(0.0, 1.0, 0.0), pc.band.w) + vec3(0.0, 1e-3, 0.0));
     vUv = inUv;
     vTint = inLook.rgb;
+    vec2 leaves = vec2(0.0);
+    vSeason = pc.band.w > 0.1 ? seasonOf(windSpecies(inLook.w), random, leaves) : vec4(0.0);
+    vLeaves = leaves;
     vHeight = inPosition.y;
     gl_Position = pc.viewProjection * vec4(relative, 1.0);
 }

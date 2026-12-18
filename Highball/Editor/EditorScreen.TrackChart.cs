@@ -81,7 +81,7 @@ public sealed partial class EditorScreen
             if (LineData.Along(pieces, (d.X, d.Z)) is { } at)
                 marks.Add((at, "DD", Rgba.Hex(0xE5484D)));
         foreach (var l in Lines.Locations)
-            if (LineData.Along(pieces, l.From) is { } at)
+            if (LineData.Along(pieces, l.At) is { } at)
                 marks.Add((at, l.Name, Rgba.Hex(0x8BD46A)));
         foreach (var o in track.Objects.Values)
             if (o.Kind == ObjectKind.Crossing && LineData.Along(pieces, (o.X, o.Z)) is { } at)

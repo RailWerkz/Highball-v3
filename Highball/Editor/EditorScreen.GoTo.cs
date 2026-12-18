@@ -134,7 +134,7 @@ public sealed partial class EditorScreen
         // (A location's name, or a junction's.)
         if (Lines.Locations.FirstOrDefault(l => l.Name.Contains(text, StringComparison.OrdinalIgnoreCase)) is { } location)
         {
-            GoTo(location.From);
+            GoTo(location.At);
             return true;
         }
 

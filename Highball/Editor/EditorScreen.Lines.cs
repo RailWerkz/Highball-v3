@@ -13,11 +13,13 @@ namespace Highball.Editor;
 /// - Speeds: permanent speed ranges, from a place to a place on its track, for passenger and freight trains, both ways or one.
 /// - Mileposts: anchors (a milepost at a place; with Ahead, an equation), milepost signs made between them every mile, and anchors
 ///   taken from the Milepost signs already there.
-/// - Locations: stations, sidings, control points, OS points, yards and industries, each a stretch of track and a name.
+/// - Locations: stations, sidings, control points, OS points, yards and places beyond the route, each a point on the track, a name and a code.
 /// - Detectors: defect detectors; and whistle posts made a quarter mile out from every crossing on the line.
 /// - Signalling: Signal the line (a control point at every controlled junction without one, junctions within the line's interlocking
 ///   limit one control point; automatic blocks between them at braking distance), what it made marked so it can all be taken away
-///   again; the line's signals in a table; and Check the line (PTC data and the dispatching board), into Problems.
+///   again; Check the line (PTC data and the dispatching board), into Problems; its track warrant stretches (dark territory: main
+///   track from a place to a place, run on track warrants); and the line's signals in a table.
+/// - Schedule: the trains that appear on the route, by the time they're due (EditorScreen.Schedule).
 /// A place is picked with a click on the track in the view (Pick), after the button for what's placed.
 public sealed partial class EditorScreen
 {
@@ -30,22 +32,27 @@ public sealed partial class EditorScreen
     /// The line shown (none: every line).
     private string _line = "";
 
-    private enum LinesPage { Speeds, Mileposts, Locations, Detectors, Signalling }
+    private enum LinesPage { Speeds, Mileposts, Locations, Industries, Yards, Detectors, Signalling, Schedule }
 
     private LinesPage _linesPage;
 
-    /// What the next click on the track places: a range's ends, an anchor, a location's ends, a detector.
-    private enum LinePick { None, RangeFrom, RangeTo, Anchor, LocationFrom, LocationTo, Detector }
+    /// What the next click on the track places: a range's ends, an anchor, a location's ends, a detector, a spot's ends, a door, a yard
+    /// track's ends, a track warrant stretch's ends.
+    private enum LinePick { None, RangeFrom, RangeTo, Anchor, Location, Detector, SpotFrom, SpotTo, Door, YardFrom, YardTo, DarkFrom, DarkTo }
 
     private LinePick _linePick;
     private (double X, double Z) _pickedFrom;
+
+    /// The line of the track the first end was picked on: what a range, location, spot or yard track is filed under, wherever its other
+    /// end lands (a yard spans tracks of other names).
+    private string _pickedLine = "";
 
     // (What's placed next: typed in the page.)
     private readonly ImInputString _rangePassenger = new(8, ""u8), _rangeFreight = new(8, ""u8), _rangeNote = new(64, ""u8);
     private LineWay _rangeWay = LineWay.Both;
     private readonly ImInputString _anchorMile = new(12, ""u8), _anchorAhead = new(12, ""u8);
     private LocationKind _locationKind = LocationKind.Station;
-    private readonly ImInputString _locationName = new(64, ""u8);
+    private readonly ImInputString _locationName = new(64, ""u8), _locationCode = new(8, ""u8);
     private readonly ImInputString _detectorTrack = new(4, "1"u8), _detectorTalk = new(128, ""u8);
     private bool _detectorAei, _detectorHotBox = true, _detectorDragging = true, _detectorHighWide;
 
@@ -112,26 +119,27 @@ public sealed partial class EditorScreen
 
     // --- Picking places on the track. ---
 
-    /// Once a frame in 3D: with a place to pick, a click on the track picks it (Escape lets it go).
-    private void LinesInput(bool over)
+    /// Once a frame in 3D: with a place to pick, a click on the track picks it (Escape lets it go). Whether the pointer's its, so the
+    /// tools under it don't pick anything too.
+    private bool LinesInput(bool over)
     {
         if (_linePick == LinePick.None)
-            return;
+            return false;
         var io = ImGui.GetIO();
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Escape, false))
         {
             _linePick = LinePick.None;
-            return;
+            return false;
         }
 
         if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _world.Terrain is not { } terrain || _pointerGround is not { } ground)
-            return;
+            return over && !_fly.Looking;
         var (min, max) = _viewport;
         var source = terrain.Source;
         if (SegmentUnderPointer(io.MousePos, source, min, max - min) is not { } segment)
         {
             Say("Nothing placed: click on the track", RailWerkz.Core.Logging.Log.Level.Warn);
-            return;
+            return true;
         }
 
         var p = segment.Part.At(segment.Part.NearestShare(source.ToRoute(ground.X, ground.Z)));
@@ -139,13 +147,30 @@ public sealed partial class EditorScreen
         if (_line.Length == 0 && line.Length > 0)
             _line = line;
         var c = CultureInfo.InvariantCulture;
+        if (_linePick is LinePick.SpotFrom or LinePick.SpotTo or LinePick.Door or LinePick.YardFrom or LinePick.YardTo)
+        {
+            PickPlace(_linePick, p, line);
+            return true;
+        }
+
         switch (_linePick)
         {
             case LinePick.RangeFrom:
-                (_pickedFrom, _linePick) = (p, LinePick.RangeTo);
-                return;
+                (_pickedFrom, _pickedLine, _linePick) = (p, line, LinePick.RangeTo);
+                return true;
+            case LinePick.DarkFrom:
+                (_pickedFrom, _pickedLine, _linePick) = (p, line, LinePick.DarkTo);
+                return true;
+            case LinePick.DarkTo:
+            {
+                line = _pickedLine;
+                var from = _pickedFrom;
+                ChangeLines(d => d.Dark.Add(new DarkStretch(d.NextId++, line, from, p)));
+                break;
+            }
             case LinePick.RangeTo:
             {
+                line = _pickedLine;
                 var (passenger, freight) = (UserSpeed(_rangePassenger.ToString()), UserSpeed(_rangeFreight.ToString()));
                 var (from, way, note) = (_pickedFrom, _rangeWay, _rangeNote.ToString());
                 ChangeLines(d => d.Ranges.Add(new SpeedRange(d.NextId++, line, from, p, passenger, freight, way, note)));
@@ -163,16 +188,12 @@ public sealed partial class EditorScreen
                 ChangeLines(d => d.Anchors.Add(new MileAnchor(d.NextId++, line, p.X, p.Z, mile, ahead)));
                 break;
             }
-            case LinePick.LocationFrom when _locationKind == LocationKind.OsPoint:
-            case LinePick.LocationTo:
+            case LinePick.Location:
             {
-                var (from, kind, name) = (_linePick == LinePick.LocationTo ? _pickedFrom : p, _locationKind, _locationName.ToString().Trim());
-                ChangeLines(d => d.Locations.Add(new LineLocation(d.NextId++, kind, name.Length > 0 ? name : kind.ToString(), line, from, p)));
+                var (kind, name, code) = (_locationKind, _locationName.ToString().Trim(), _locationCode.ToString().Trim().ToUpperInvariant());
+                ChangeLines(d => d.Locations.Add(new LineLocation(d.NextId++, kind, name.Length > 0 ? name : KindName(kind), line, p, code)));
                 break;
             }
-            case LinePick.LocationFrom:
-                (_pickedFrom, _linePick) = (p, LinePick.LocationTo);
-                return;
             case LinePick.Detector:
             {
                 var detector = new Detector(0, line, p.X, p.Z, _detectorTrack.ToString().Trim(), _detectorAei, _detectorHotBox, _detectorDragging, _detectorHighWide, _detectorTalk.ToString());
@@ -181,7 +202,16 @@ public sealed partial class EditorScreen
             }
         }
 
+        ShowLine(line);
         _linePick = LinePick.None;
+        return true;
+    }
+
+    /// What's just been placed shown: the line shown switched to its line, if another's shown.
+    private void ShowLine(string line)
+    {
+        if (!OnLine(line))
+            _line = line;
     }
 
     /// A speed typed in the user's units, in mph (none: blank or not a number).
@@ -197,6 +227,36 @@ public sealed partial class EditorScreen
 
     private static string SpeedUnit => Units.Imperial ? "mph" : "km/h";
 
+    /// The places a mark's ends are joined through, along the track (walked from one to the other: TrackStretches.Between), every few
+    /// metres; straight where they're not on track one reaches the other along (not kept: looked at again as track loads). Kept till the
+    /// track changes.
+    private readonly Dictionary<((double, double), (double, double)), List<(double X, double Z)>> _joins = [];
+    private int _joinsVersion = -1;
+
+    private List<(double X, double Z)> JoinPoints((double X, double Z) from, (double X, double Z) to)
+    {
+        if (_joinsVersion != _world.Track.Version)
+        {
+            _joins.Clear();
+            _joinsVersion = _world.Track.Version;
+        }
+
+        if (_joins.TryGetValue((from, to), out var known))
+            return known;
+        var points = new List<(double X, double Z)> { from };
+        if (TrackStretches.Between(_world.Track, from, to) is not { } stretch)
+            return [from, to];
+        foreach (var part in stretch.Parts)
+        {
+            var pieces = Math.Max(1, (int)Math.Ceiling(part.Length / 4.0));
+            for (var k = 1; k <= pieces; k++)
+                points.Add(part.At((double)k / pieces));
+        }
+
+        points.Add(to);
+        return _joins[(from, to)] = points;
+    }
+
     /// What the line data has, over the view: ranges (their ends joined), anchors, locations, detectors; the end picked first.
     private void DrawLineMarks(ImDrawListPtr draw)
     {
@@ -208,6 +268,7 @@ public sealed partial class EditorScreen
         draw.PushClipRect(min, max, true);
         void Mark((double X, double Z) p, Rgba color, string text)
         {
+            p = Shown(p);
             if (Project(Ground(source, p), origin, size) is not { } at)
                 return;
             draw.AddCircleFilled(at, S(5f), color);
@@ -219,10 +280,18 @@ public sealed partial class EditorScreen
             }
         }
 
+        // (Along the track from one end to the other, where it's walked from one to the other; else straight.)
         void Join((double X, double Z) a, (double X, double Z) b, Rgba color)
         {
-            if (Project(Ground(source, a), origin, size) is { } p && Project(Ground(source, b), origin, size) is { } q)
-                draw.AddLine(p, q, color, S(2f));
+            var (from, to) = (Shown(a), Shown(b));
+            float2? last = null;
+            foreach (var p in JoinPoints(from, to))
+            {
+                var q = Project(Ground(source, p), origin, size);
+                if (q is { } q1 && last is { } l)
+                    draw.AddLine(l, q1, color, S(2f));
+                last = q;
+            }
         }
 
         var data = Lines;
@@ -238,15 +307,21 @@ public sealed partial class EditorScreen
         foreach (var a in data.Anchors.Where(a => OnLine(a.Line)))
             Mark((a.X, a.Z), Rgba.Hex(0x3DC2F2), a.Ahead is { } ahead ? string.Create(CultureInfo.InvariantCulture, $"MP {a.Mile:0.###} = {ahead:0.###}") : string.Create(CultureInfo.InvariantCulture, $"MP {a.Mile:0.###}"));
         foreach (var l in data.Locations.Where(l => OnLine(l.Line)))
+            Mark(l.At, Rgba.Hex(0x8BD46A), l.Name);
+
+        foreach (var d in data.Dark.Where(d => OnLine(d.Line)))
         {
-            Join(l.From, l.To, Rgba.Hex(0x8BD46A));
-            Mark(l.From, Rgba.Hex(0x8BD46A), l.Name);
+            Join(d.From, d.To, Rgba.Hex(0xB18CF2));
+            Mark(d.From, Rgba.Hex(0xB18CF2), "Track warrant");
+            Mark(d.To, Rgba.Hex(0xB18CF2), "");
         }
 
         foreach (var d in data.Detectors.Where(d => OnLine(d.Line)))
             Mark((d.X, d.Z), Rgba.Hex(0xE5484D), $"Detector trk {d.Track}");
-        if (_linePick is LinePick.RangeTo or LinePick.LocationTo)
+        DrawPlaceMarks(Join, Mark);
+        if (_linePick is LinePick.RangeTo or LinePick.SpotTo or LinePick.YardTo or LinePick.DarkTo)
             Mark(_pickedFrom, Accent, "");
+        DrawPickedMark(draw, source, origin, size);
         draw.PopClipRect();
     }
 
@@ -280,8 +355,11 @@ public sealed partial class EditorScreen
             case LinesPage.Speeds: SpeedsPage(c); break;
             case LinesPage.Mileposts: MilepostsPage(c); break;
             case LinesPage.Locations: LocationsPage(); break;
+            case LinesPage.Industries: IndustriesPage(); break;
+            case LinesPage.Yards: YardsPage(); break;
             case LinesPage.Detectors: DetectorsPage(); break;
             case LinesPage.Signalling: SignallingPage(c); break;
+            case LinesPage.Schedule: SchedulePage(); break;
         }
     }
 
@@ -424,19 +502,56 @@ public sealed partial class EditorScreen
         ImGui.SetNextItemWidth(S(200f));
         ImGui.InputText("Name##locationname", _locationName, ImGuiInputTextFlags.None, null, IntPtr.Zero);
         ImGui.SameLine(0f, S(12f));
-        if (Segment("Place location##locationplace", _linePick is LinePick.LocationFrom or LinePick.LocationTo, new float2(0f, 0f), Accent))
-            Arm(LinePick.LocationFrom);
-        var c = CultureInfo.InvariantCulture;
+        ImGui.SetNextItemWidth(S(70f));
+        ImGui.InputText("Code##locationcode", _locationCode, ImGuiInputTextFlags.CharsUppercase, null, IntPtr.Zero);
+        ImGui.SameLine(0f, S(12f));
+        if (Segment("Place location##locationplace", _linePick == LinePick.Location, new float2(0f, 0f), Accent))
+            Arm(LinePick.Location);
         var locations = Lines.Locations.Where(l => OnLine(l.Line)).OrderBy(l => l.Line).ThenBy(l => l.Name).ToList();
-        EntryTable("##locations", ["Id", "Name", "Kind", "Line", "Length"], locations,
-            l => [l.Id.ToString(c), l.Name, KindName(l.Kind), l.Line, Units.Length(Math.Sqrt((l.To.X - l.From.X) * (l.To.X - l.From.X) + (l.To.Z - l.From.Z) * (l.To.Z - l.From.Z)))],
-            l => l.From, l => ChangeLines(d => d.Locations.RemoveAll(x => x.Id == l.Id)));
+        // (As wide as its columns: the kind (clicked, to go to it), name, code, line.)
+        var (kinds, _) = Screens.FitColumns.Of(["Kind", "Line"], locations.Select(l => new[] { KindName(l.Kind), l.Line }));
+        float[] widths = [kinds[0], S(200f), S(70f), kinds[1], ImGui.CalcTextSize("Delete").X + ImGui.GetStyle().FramePadding.X * 2f];
+        var cell = ImGui.GetStyle().CellPadding.X * 2f;
+        var width = widths.Sum() + (cell + 1f) * widths.Length + ImGui.GetStyle().ScrollbarSize + 2f;
+        if (!ImGui.BeginTable("##locations", 5, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.ScrollY,
+                new float2(width, Math.Max(S(80f), ImGui.GetContentRegionAvail().Y))))
+            return;
+        ImGui.TableSetupScrollFreeze(0, 1);
+        string[] heads = ["Kind", "Name", "Code", "Line", ""];
+        for (var k = 0; k < heads.Length; k++)
+            ImGui.TableSetupColumn(heads[k], ImGuiTableColumnFlags.WidthFixed, widths[k]);
+        ImGui.TableHeadersRow();
+        LineLocation? gone = null;
+        foreach (var l in locations)
+        {
+            ImGui.TableNextRow();
+            ImGui.TableSetColumnIndex(0);
+            ImGui.AlignTextToFramePadding();
+            if (ImGui.Selectable($"{KindName(l.Kind)}##location{l.Id}", false))
+                GoTo(l.At);
+            ImGui.TableSetColumnIndex(1);
+            if (TextBox($"locationname{l.Id}", l.Name, -1f) is { Length: > 0 } name && name != l.Name)
+                ChangeLines(d => Replace(d.Locations, l, l with { Name = name }));
+            ImGui.TableSetColumnIndex(2);
+            if (TextBox($"locationcode{l.Id}", l.Code, -1f, 8) is { } code && code.ToUpperInvariant() != l.Code)
+                ChangeLines(d => Replace(d.Locations, l, l with { Code = code.ToUpperInvariant() }));
+            ImGui.TableSetColumnIndex(3);
+            ImGui.TextColored(Text.Float4, l.Line);
+            ImGui.TableSetColumnIndex(4);
+            if (ImGui.Button($"Delete##locationdel{l.Id}"))
+                gone = l;
+        }
+
+        ImGui.EndTable();
+        if (gone is not null)
+            ChangeLines(d => d.Locations.RemoveAll(x => x.Id == gone.Id));
     }
 
     private static string KindName(LocationKind kind) => kind switch
     {
         LocationKind.ControlPoint => "Control point",
         LocationKind.OsPoint => "OS point",
+        LocationKind.Beyond => "Off World",
         _ => kind.ToString(),
     };
 
@@ -833,6 +948,36 @@ public sealed partial class EditorScreen
         ImGui.SameLine(0f, S(14f));
         if (ImGui.Button("Check the line##checkline"))
             CheckLine(line);
+
+        // (Its dark territory: stretches of main run on track warrants.)
+        if (Segment("Place track warrant stretch##darkplace", _linePick is LinePick.DarkFrom or LinePick.DarkTo, new float2(0f, 0f), Accent))
+            Arm(LinePick.DarkFrom);
+        var dark = Lines.Dark.Where(d => string.Equals(d.Line, line, StringComparison.OrdinalIgnoreCase)).OrderBy(d => d.Id).ToList();
+        if (dark.Count > 0 && ImGui.BeginTable("##linedark", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV,
+                new float2(0f, ImGui.GetFrameHeight() * (Math.Min(dark.Count, 4) + 1))))
+        {
+            foreach (var head in (ReadOnlySpan<string>)["Track warrant", "Length"])
+                ImGui.TableSetupColumn(head);
+            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, S(60f));
+            ImGui.TableHeadersRow();
+            DarkStretch? gone = null;
+            foreach (var d in dark)
+            {
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0);
+                if (ImGui.Selectable($"{d.Id.ToString(c)}##dark{d.Id}", false, ImGuiSelectableFlags.SpanAllColumns | ImGuiSelectableFlags.AllowOverlap))
+                    GoTo(d.From);
+                ImGui.TableSetColumnIndex(1);
+                ImGui.TextColored(Text.Float4, Units.Length(Math.Sqrt((d.To.X - d.From.X) * (d.To.X - d.From.X) + (d.To.Z - d.From.Z) * (d.To.Z - d.From.Z))));
+                ImGui.TableSetColumnIndex(2);
+                if (ImGui.SmallButton($"Delete##darkdel{d.Id}"))
+                    gone = d;
+            }
+
+            ImGui.EndTable();
+            if (gone is not null)
+                ChangeLines(d => d.Dark.RemoveAll(x => x.Id == gone.Id));
+        }
 
         // (The line's signals.)
         var auto = Lines.AutoSignals.GetValueOrDefault(line) ?? [];

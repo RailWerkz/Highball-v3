@@ -783,7 +783,7 @@ public sealed class BoardLayout
                     foreach (var other in routes)
                         foreach (var crossed in other.Chains)
                             if (Cross(network, chain, crossed) is { } share && Cross(network, crossed, chain) is { } there)
-                                crossings.Add((chain, Along(route, chain, share), other.BaseAt(Along(other, crossed, there)) + crossed.Lane));
+                                crossings.Add((chain, Along(other, crossed, there), other.BaseAt(Along(other, crossed, there)) + crossed.Lane));
             routes.Add(route);
         }
 
@@ -851,6 +851,26 @@ public sealed class BoardLayout
             var tie = ties[0];
             var far = alone ? route.At.Keys.MaxBy(n => Math.Abs(tie.Other.Course.Offset((n.X, n.Z))))! : tie.Own;
             route.Before = route.After = tie.Other.BaseAt(tie.At) is var off && off != 0 ? Math.Sign(off) : Side(tie.Other, far);
+        }
+
+        // (Single tracks that cross the same line on diamonds side by side, each its own line: the one that crosses first nearest that line
+        // on the side it comes from, and furthest on the side it goes to, so none crosses another.)
+        var abreast = routes.Where(r => r.Crossing is not null && r.Before != r.After && r.Chains.TrueForAll(c => c.Slant || c.Spur || c.Lane == 0)).ToList();
+        foreach (var group in abreast.GroupBy(r => (r.Before > 0, r.After > 0)))
+        {
+            var sorted = group.OrderBy(r => r.Crossing!.Value).ToList();
+            for (var k = 0; k < sorted.Count;)
+            {
+                var n = k + 1;
+                while (n < sorted.Count && sorted[n].Crossing!.Value - sorted[n - 1].Crossing!.Value < Abreast)
+                    n++;
+                var run = sorted.GetRange(k, n - k);
+                var befores = run.Select(r => r.Before).OrderBy(Math.Abs).ToList();
+                var afters = run.Select(r => r.After).OrderBy(Math.Abs).ToList();
+                for (var i = 0; i < run.Count; i++)
+                    (run[i].Before, run[i].After) = (befores[i], afters[run.Count - 1 - i]);
+                k = n;
+            }
         }
 
         // (Each node's lane: the one nearest its line's spine of the chains it ends.)
@@ -1406,7 +1426,7 @@ public sealed class BoardLayout
         // (The line data's named locations (but control points, labelled from their switches) and milepost anchors, as signs are.)
         var lines = LineData.Load(network.RouteFolder);
         foreach (var location in lines.Locations)
-            if (location.Kind != LocationKind.ControlPoint && NearestAlong(network, routeOfSegment, location.From, 30.0) is { } at &&
+            if (location.Kind is not (LocationKind.ControlPoint or LocationKind.Beyond) && NearestAlong(network, routeOfSegment, location.At, 30.0) is { } at &&
                 !places.Exists(p => string.Equals(p.Name, location.Name, StringComparison.OrdinalIgnoreCase)))
                 places.Add((at.Route, at.Raw, location.Name));
         foreach (var anchor in lines.Anchors)

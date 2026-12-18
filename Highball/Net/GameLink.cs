@@ -66,6 +66,12 @@ public sealed class HostLink : GameLink
 
     /// Who's dispatching, as it was last told to them (Dispatchers.Version).
     private int _dispatchersTold;
+
+    /// The track warrants as they were last told to them (Interlocking.WarrantsVersion).
+    private int _warrantsTold;
+
+    /// The schedule's runs as they were last told to them (Scheduler.Version).
+    private int _scheduleTold;
     private string? _status;
 
     /// The game told to the local network, while it's hosted.
@@ -91,6 +97,7 @@ public sealed class HostLink : GameLink
         simulation.Removed += train => Broadcast(w => w.Begin(Message.TrainRemoved).I32(train.Id));
         simulation.Tagged += train => Broadcast(w => Protocol.WriteTags(w, train));
         simulation.Driven += train => Broadcast(w => Protocol.WriteDriver(w, train));
+        simulation.CrewTold += train => Broadcast(w => Protocol.WriteCrew(w, train));
         simulation.PermitsChanged += () => Broadcast(w => Protocol.WritePermits(w, simulation));
         simulation.Traffic.Struck += (train, _, mass) => Broadcast(w => Protocol.WriteStruck(w, train, mass));
         simulation.Placed += train => _fresh.Add(train.Id);
@@ -192,6 +199,18 @@ public sealed class HostLink : GameLink
             Broadcast(w => Protocol.WriteDispatchers(w, _simulation.Dispatchers));
         }
 
+        if (_warrantsTold != _simulation.Signals.WarrantsVersion)
+        {
+            _warrantsTold = _simulation.Signals.WarrantsVersion;
+            Broadcast(w => Protocol.WriteWarrants(w, _simulation.Signals));
+        }
+
+        if (_scheduleTold != _simulation.Scheduler.Version)
+        {
+            _scheduleTold = _simulation.Scheduler.Version;
+            Broadcast(w => Protocol.WriteSchedule(w, _simulation));
+        }
+
         foreach (var train in _simulation.Signals.SheetsToTell)
             Broadcast(w => Protocol.WriteSheet(w, _simulation.Signals, train));
         _simulation.Signals.SheetsToTell.Clear();
@@ -271,6 +290,10 @@ public sealed class HostLink : GameLink
         Protocol.WriteBlocks(_writer, _simulation.Signals);
         _session.Send(peer, _writer.Bytes, Delivery.Reliable);
         Protocol.WriteDispatchers(_writer, _simulation.Dispatchers);
+        _session.Send(peer, _writer.Bytes, Delivery.Reliable);
+        Protocol.WriteWarrants(_writer, _simulation.Signals);
+        _session.Send(peer, _writer.Bytes, Delivery.Reliable);
+        Protocol.WriteSchedule(_writer, _simulation);
         _session.Send(peer, _writer.Bytes, Delivery.Reliable);
         foreach (var train in _simulation.Signals.Sheeted)
         {
@@ -402,6 +425,8 @@ public sealed class ClientLink : GameLink
         TakePtc();
         TakeBlocks();
         TakeDispatchers();
+        TakeWarrants();
+        TakeSchedule();
         TakeSheets();
     }
 
@@ -452,6 +477,30 @@ public sealed class ClientLink : GameLink
         var r = new MessageReader(_blocks);
         Protocol.ReadBlocks(ref r, _simulation.Signals);
         _blocks = null;
+    }
+
+    /// The last word of the schedule's runs (Message.Schedule), kept the same.
+    private byte[]? _schedule;
+
+    private void TakeSchedule()
+    {
+        if (_schedule is null || _simulation is null)
+            return;
+        var r = new MessageReader(_schedule);
+        Protocol.ReadSchedule(ref r, _simulation.Scheduler);
+        _schedule = null;
+    }
+
+    /// The last word of the track warrants (Message.Warrants), kept the same.
+    private byte[]? _warrants;
+
+    private void TakeWarrants()
+    {
+        if (_warrants is null || _simulation is null)
+            return;
+        var r = new MessageReader(_warrants);
+        Protocol.ReadWarrants(ref r, _simulation.Signals);
+        _warrants = null;
     }
 
     /// The last word of who's dispatching (Message.Dispatchers), kept the same.
@@ -583,6 +632,11 @@ public sealed class ClientLink : GameLink
                 if (_simulation?.Trains.FirstOrDefault(t => t.Id == drivenId) is { } driven)
                     driven.Driver = driver;
                 break;
+            case Message.Crew:
+                var (crewedId, status) = Protocol.ReadCrew(ref r);
+                if (_simulation?.Trains.FirstOrDefault(t => t.Id == crewedId) is { } crewed)
+                    crewed.Crew = status;
+                break;
             case Message.Split:
                 var split = Protocol.ReadSplit(ref r);
                 if (_simulation?.Trains.FirstOrDefault(t => t.Id == split.Train) is { } whole && split.Coupling >= 0 && split.Coupling < whole.Cars.Count - 1
@@ -614,6 +668,14 @@ public sealed class ClientLink : GameLink
             case Message.Orders:
                 _orders = data;
                 TakeOrders();
+                break;
+            case Message.Warrants:
+                _warrants = data;
+                TakeWarrants();
+                break;
+            case Message.Schedule:
+                _schedule = data;
+                TakeSchedule();
                 break;
             case Message.Ptc:
                 _ptc = data;

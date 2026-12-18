@@ -72,6 +72,9 @@ public sealed unsafe class LiveScreen : IDisposable
         _view = _image.CreateImageView(VkImageViewType._2D, Subresources.Full(VkImageAspectFlags.ColorBit), Gpu.Device.VkAllocator);
         var sampler = Presets.Sampler.SamplerLinearClamped;
         sampler.MaxLod = _levels;
+        // (Black past its edges: a model may lay its picture short of its face's edges, under a bezel's lip.)
+        (sampler.AddressModeU, sampler.AddressModeV) = (VkSamplerAddressMode.ClampToBorder, VkSamplerAddressMode.ClampToBorder);
+        sampler.BorderColor = VkBorderColor.FloatOpaqueBlack;
         sampler.AnisotropyEnable = new Bool32(true);
         sampler.MaxAnisotropy = Gpu.MaxAnisotropy;
         Sampler = Gpu.Device.CreateSampler(in sampler, Gpu.Device.VkAllocator);

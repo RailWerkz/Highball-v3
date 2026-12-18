@@ -66,13 +66,22 @@ public sealed class Controls
     {
         var axis = lever.Axis;
         var centre = pivot + axis * Vector3.Dot(grab - pivot, axis);
-        var facing = Vector3.Dot(way, axis);
+        var u = grab - centre;
+        if (u.LengthSquared() < 1e-10f)
+            return null;
+        // (The pointer's ray met on the plane its grab turns in, or, where that's seen more edge-on than the plane square to the lever
+        // (a toggle on a panel beside the seat, its plane nearly along the view), on that one, through its grab: either way, how far
+        // round the axis it's got.)
+        var across = Vector3.Normalize(u);
+        var (plane, through) = MathF.Abs(Vector3.Dot(way, axis)) >= MathF.Abs(Vector3.Dot(way, across)) ? (axis, centre) : (across, grab);
+        var facing = Vector3.Dot(way, plane);
         if (MathF.Abs(facing) < 1e-4f)
             return null;
-        var along = Vector3.Dot(centre - from, axis) / facing;
+        var along = Vector3.Dot(through - from, plane) / facing;
         if (along <= 0f)
             return null;
-        var (u, now) = (grab - centre, from + way * along - centre);
+        var now = from + way * along - centre;
+        now -= axis * Vector3.Dot(now, axis);
         if (u.LengthSquared() < 1e-10f || now.LengthSquared() < 1e-10f)
             return null;
         var w = Vector3.Cross(axis, u);

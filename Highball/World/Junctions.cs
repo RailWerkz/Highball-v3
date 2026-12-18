@@ -152,6 +152,154 @@ public static class JunctionGeometry
         return across > 0.01 ? [first, TrackPart.Straight(a1, a2), last] : [first, last];
     }
 
+    /// How much a curve bends toward a hand's side at a place on it, looking a way along it (1 / metres; plus: toward that side, minus:
+    /// away; none on a straight).
+    public static double BendToward(TrackPart part, (double X, double Z) at, (double X, double Z) d, Hand hand)
+    {
+        if (!part.Curve || part.Radius <= 0.0)
+            return 0.0;
+        var side = SideOf(d, hand);
+        return (part.Centre.X - at.X) * side.X + (part.Centre.Z - at.Z) * side.Z >= 0.0 ? 1.0 / part.Radius : -1.0 / part.Radius;
+    }
+
+    /// Where a curve of a curvature (plus: toward a hand's side) takes a place going a way, in a distance; and the way it's going there.
+    private static ((double X, double Z) At, (double X, double Z) Way) Go((double X, double Z) p, (double X, double Z) w, Hand hand, double k, double s)
+    {
+        if (Math.Abs(k) < 1e-9)
+            return (Add(p, w, s), w);
+        var side = SideOf(w, hand);
+        var phi = k * s;
+        var at = Add(Add(p, w, Math.Sin(phi) / k), side, (1.0 - Math.Cos(phi)) / k);
+        return (at, (w.X * Math.Cos(phi) + side.X * Math.Sin(phi), w.Z * Math.Cos(phi) + side.Z * Math.Sin(phi)));
+    }
+
+    /// That curve as track: a straight where it doesn't bend.
+    private static TrackPart PartBy((double X, double Z) p, (double X, double Z) w, Hand hand, double k, double s) =>
+        Math.Abs(k) < 1e-9 ? TrackPart.Straight(p, Add(p, w, s)) : TrackGeometry.ArcTo(p, w, Go(p, w, hand, k, s).At);
+
+    /// A turnout's curve from its points on a curve bending so (bend, toward its hand): its own curve added to the track's, as long as
+    /// a straight turnout's, so it parts from the track by the frog's angle; where it ends, and the way it's going there.
+    public static (TrackPart Leg, (double X, double Z) End, (double X, double Z) Way) LegOn((double X, double Z) points, (double X, double Z) d,
+        int number, Hand hand, double bend)
+    {
+        var (radius, angle) = (RadiusOf(number), FrogAngle(number));
+        if (bend == 0.0)
+            return Arc(points, d, SideOf(d, hand), radius, angle);
+        var k = bend + 1.0 / radius;
+        var (end, way) = Go(points, d, hand, k, radius * angle);
+        return (PartBy(points, d, hand, k, radius * angle), end, way);
+    }
+
+    /// A turnout's reverse route from its points on a curve bending so (bend, toward its hand; TurnoutLeg on a straight): its curve, then
+    /// on round as the track bends (keeping its angle to it: a straight on the inside of a curve would come back to it) till it's
+    /// Clearance out from the track; or, brought alongside (a spacing), its curve (as far as needed), on round as the track bends, and
+    /// a curve back the other way that ends going round with the track, so far beside it. Null where it can't be brought alongside.
+    public static List<TrackPart>? TurnoutLegOn((double X, double Z) points, (double X, double Z) d, int number, Hand hand, double spacing, double bend)
+    {
+        if (bend == 0.0)
+            return TurnoutLeg(points, d, number, hand, spacing);
+        var (radius, angle) = (RadiusOf(number), FrogAngle(number));
+        var centre = Add(points, SideOf(d, hand), 1.0 / bend);
+        var trackRadius = 1.0 / Math.Abs(bend);
+        // (How far out from the track toward its side a place is.)
+        double Out((double X, double Z) p)
+        {
+            var r = Math.Sqrt((p.X - centre.X) * (p.X - centre.X) + (p.Z - centre.Z) * (p.Z - centre.Z));
+            return bend > 0.0 ? trackRadius - r : r - trackRadius;
+        }
+
+        var (k1, whole) = (bend + 1.0 / radius, radius * angle);
+        if (spacing <= 0.0)
+        {
+            var (end, way) = Go(points, d, hand, k1, whole);
+            var length = 0.0;
+            for (var l = 0.5; l <= 600.0 && length == 0.0; l += 0.5)
+                if (Out(Go(end, way, hand, bend, l).At) >= Clearance)
+                    length = l;
+            if (length == 0.0)
+                return null;
+            var (lo, hi) = (length - 0.5, length);
+            for (var i = 0; i < 30; i++)
+                if (Out(Go(end, way, hand, bend, (lo + hi) * 0.5).At) >= Clearance)
+                    hi = (lo + hi) * 0.5;
+                else
+                    lo = (lo + hi) * 0.5;
+            return [PartBy(points, d, hand, k1, whole), PartBy(end, way, hand, bend, Math.Max(hi, 0.5))];
+        }
+
+        if (bend > 0.0 && trackRadius - spacing < radius * 0.5)
+            return null;
+        var kt = bend > 0.0 ? 1.0 / (trackRadius - spacing) : -1.0 / (trackRadius + spacing);
+        var k2 = kt - 1.0 / radius;
+        if (Math.Abs(k2) < 1e-6)
+            k2 = -1e-6;
+
+        // (Its curve so far, straight on so far, and the curve back till it goes round with the track: how far out it ends, and the parts.)
+        (double Out, List<TrackPart> Parts)? Leg(double l1, double m)
+        {
+            var (a, aw0) = Go(points, d, hand, k1, l1);
+            var (b, aw) = Go(a, aw0, hand, bend, m);
+            double Across(double s)
+            {
+                var (x, w) = Go(b, aw, hand, k2, s);
+                return w.X * (x.X - centre.X) + w.Z * (x.Z - centre.Z);
+            }
+
+            var parts = new List<TrackPart>();
+            if (l1 > 0.01)
+                parts.Add(PartBy(points, d, hand, k1, l1));
+            if (m > 0.01)
+                parts.Add(PartBy(a, aw0, hand, bend, m));
+            var g0 = Across(0.0);
+            if (Math.Abs(g0) < 1e-9)
+                return (Out(b), parts);
+            const double step = 0.25;
+            var most = Math.Min(2.0 * Math.PI / Math.Abs(k2), 600.0);
+            for (var s = step; s <= most; s += step)
+            {
+                if (Math.Sign(Across(s)) == Math.Sign(g0))
+                    continue;
+                var (lo, hi) = (s - step, s);
+                for (var i = 0; i < 40; i++)
+                {
+                    var mid = (lo + hi) * 0.5;
+                    if (Math.Sign(Across(mid)) == Math.Sign(g0))
+                        lo = mid;
+                    else
+                        hi = mid;
+                }
+
+                parts.Add(PartBy(b, aw, hand, k2, hi));
+                return (Out(Go(b, aw, hand, k2, hi).At), parts);
+            }
+
+            return null;
+        }
+
+        // (As far round its curve as brings it alongside, else all of it and as far straight on as does.)
+        // (Straight on: as far again each time till it's far enough out, round a curve no further than it keeps heading away from it.)
+        (double Lo, double Hi, bool OnCurve) range = (0.0, whole, true);
+        if (Leg(whole, 0.0) is not { } all || all.Out < spacing)
+        {
+            var far = 5.0;
+            while (Leg(whole, far) is { } leg && leg.Out < spacing && far < 600.0)
+                far *= 2.0;
+            if (Leg(whole, far) is not { } reached || reached.Out < spacing)
+                return null;
+            range = (far > 5.0 ? far * 0.5 : 0.0, far, false);
+        }
+        for (var i = 0; i < 50; i++)
+        {
+            var mid = (range.Lo + range.Hi) * 0.5;
+            if ((range.OnCurve ? Leg(mid, 0.0) : Leg(whole, mid)) is { } leg && leg.Out < spacing)
+                range = (mid, range.Hi, range.OnCurve);
+            else
+                range = (range.Lo, mid, range.OnCurve);
+        }
+
+        return (range.OnCurve ? Leg(range.Hi, 0.0) : Leg(whole, range.Hi))?.Parts;
+    }
+
     /// A turnout's reverse route brought to a track's free end (a yard track, off a ladder): from its points, the straight going a way,
     /// out along its curve to the frog; then straight on as far as suits, and two curves joined in line with each other (Join: turning
     /// one way then the other where the end's off to one side of the frog's line and heading back across it, or both the same way) that
@@ -161,9 +309,9 @@ public static class JunctionGeometry
     /// it's straight on all the way); or null where it can't: the end's behind the frog, it'd turn more than a right angle, or every
     /// way would have a curve tighter than ConnectionRadius.
     public static (TrackPart Leg, List<TrackPart> Closure, double Radius)? ToTrack((double X, double Z) points, (double X, double Z) d, int number, Hand hand,
-        (double X, double Z) end, (double X, double Z) into)
+        (double X, double Z) end, (double X, double Z) into, double bend = 0.0)
     {
-        var (leg, a, e) = Arc(points, d, SideOf(d, hand), RadiusOf(number), FrogAngle(number));
+        var (leg, a, e) = LegOn(points, d, number, hand, bend);
         var v = (X: end.X - a.X, Z: end.Z - a.Z);
         var reach = v.X * e.X + v.Z * e.Z;
         var turn = Math.Acos(Math.Clamp(e.X * into.X + e.Z * into.Z, -1.0, 1.0));

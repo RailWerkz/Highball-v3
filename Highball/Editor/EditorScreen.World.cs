@@ -95,6 +95,12 @@ public sealed partial class EditorScreen
         // (A click on a problem's marker is the marker's: the tools see the pointer off the view for it.)
         if (ProblemMarkerClicked(over))
             over = false;
+        // (A click on a line mark is the mark's.)
+        if (LineMarksInput(over))
+            over = false;
+        // (A click placing something of the Lines window's is its own: nothing under it is picked as well.)
+        if (LinesInput(over))
+            over = false;
         using (MainSteps.Editing.Begin())
         {
             TrackInput(over);
@@ -105,7 +111,6 @@ public sealed partial class EditorScreen
             StructuresInput(over);
             BrushInput(over);
             MeasureInput(over);
-            LinesInput(over);
             OccupancyInput(over);
             SelectModeInput(over);
         }
