@@ -187,11 +187,11 @@ public sealed class Settings
     /// How fine and how far off the shimmer of the hot air over engines' stacks is: 0 Low, 1 Medium, 2 High, 3 Ultra (the Volumetric
     /// heat blur setting).
     public int HeatBlurQuality { get; set; } = 2;
-    /// How many trees grow: -1 Off (none, nor the far woods), 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Tree density setting: a quarter, half, three quarters, all
+    /// How many trees grow: -1 Off (none), 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Tree density setting: a quarter, half, three quarters, all
     /// and a quarter more again of what the land calls for).
     public int TreeDensity { get; set; } = 3;
     /// How far off trees are drawn: 0 Low, 1 Medium, 2 High, 3 Ultra (the Tree distance setting: 2, 4, 6 and 8 km, never past the view
-    /// distance; past them the far woods carry on as a canopy over the ground, out to the horizon).
+    /// distance).
     public int TreeDistance { get; set; } = 0;
     /// How thick the grass grows: -1 Off (none, nor bushes), 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Grass density setting: as it always grew, then a
     /// quarter more each step, to twice as thick).

@@ -246,6 +246,28 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// be made again.
     public int Version { get; private set; }
 
+    /// Counts the changes in Version made to the track itself (an edit, undone or redone, a joint set): not its tiles read in or let go
+    /// as the camera and the trains move (StreamVersion, StreamedTiles). What's worked out from track and kept for it drops it all at one of
+    /// these, but only what's near a tile read in or let go (TrackCache).
+    public int EditVersion { get; private set; }
+
+    /// Counts the tiles read in or let go (each also in Version).
+    public int StreamVersion { get; private set; }
+
+    /// The tiles read in or let go (only those: not edits), for what's kept to drop only what's round them.
+    public ChangedTiles StreamedTiles { get; } = new();
+
+    /// Whether a tile's being read in or let go now: its changes are the streaming's, not edits.
+    private int _streaming;
+
+    /// A change to what's held counted (and to the track itself, but while a tile's read in or let go).
+    private void Bump()
+    {
+        Version++;
+        if (_streaming == 0)
+            EditVersion++;
+    }
+
     /// Counts every name set (which shapes nothing, so Version doesn't), for what shows them.
     public int NameVersion { get; private set; }
 
@@ -314,7 +336,11 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         _streamer = streamer;
         _loading.Clear();
         _streamedAt = null;
+        _wanted = null;
     }
+
+    /// The tiles last chosen to be read round the camera and the trains (Stream); none, none chosen yet.
+    private HashSet<Tile>? _wanted;
 
     /// Whether the tiles round a place have been chosen to be read (Stream's been called), how many are still being read, and how many
     /// are read in.
@@ -327,12 +353,14 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// under them) with files read, and tiles well behind both let go unless held.
     public void Stream(Tile centre, int reach, Func<HashSet<Tile>> held, IReadOnlyCollection<Tile>? trains = null)
     {
+        // (One read for a place no longer streamed round (the camera's jumped on since it was asked for) isn't taken in: it'd be
+        // held, meshed and signalled till the camera next moved into another tile. It's read again if it's wanted again.)
         while (_read.TryDequeue(out var done))
         {
             _loading.Remove(done.Tile);
             if (done.Read is null)
                 _unreadable.Add(done.Tile);
-            else if (!_loadedTiles.Contains(done.Tile))
+            else if (!_loadedTiles.Contains(done.Tile) && (_wanted is null || _wanted.Contains(done.Tile)))
                 TakeIn(done.Tile, done.Read);
         }
 
@@ -343,7 +371,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         _streamedAt = (centre, reach, trainsAt);
 
         // (Round the camera as far as the view; round each train's tiles one more, the track it's running onto.)
-        var wanted = new HashSet<Tile>();
+        var wanted = _wanted = new HashSet<Tile>();
         for (var dj = -reach; dj <= reach; dj++)
             for (var di = -reach; di <= reach; di++)
                 wanted.Add(new Tile(centre.I + di, centre.J + dj));
@@ -456,8 +484,23 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     /// The shortest a curve's read as one from its file (metres, end to end): any shorter's read straight.
     private const double ShortestCurve = 0.5;
 
-    /// A tile's file, read, taken in: its nodes (one node however many tiles' files it's in) and segments.
+    /// A tile's file, read, taken in: its nodes (one node however many tiles' files it's in) and segments. Streaming, not an edit.
     private void TakeIn(Tile tile, TileTrack read)
+    {
+        _streaming++;
+        try
+        {
+            TakeInTrack(tile, read);
+        }
+        finally
+        {
+            _streaming--;
+            StreamVersion++;
+            StreamedTiles.Touch(tile);
+        }
+    }
+
+    private void TakeInTrack(Tile tile, TileTrack read)
     {
         _loadedTiles.Add(tile);
         foreach (var n in read.Nodes)
@@ -531,8 +574,23 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         }
     }
 
-    /// A tile let go: its junctions, its segments (and their grades), and any node left with none.
+    /// A tile let go: its junctions, its segments (and their grades), and any node left with none. Streaming, not an edit.
     private void LetGo(Tile tile)
+    {
+        _streaming++;
+        try
+        {
+            LetGoTrack(tile);
+        }
+        finally
+        {
+            _streaming--;
+            StreamVersion++;
+            StreamedTiles.Touch(tile);
+        }
+    }
+
+    private void LetGoTrack(Tile tile)
     {
         if (_tileJunctions.TryGetValue(tile, out var junctions))
             foreach (var junction in junctions.Values.ToList())
@@ -736,7 +794,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         TouchNode(node);
         (node.X, node.Y, node.Z) = (x, y, z);
         TouchNode(node);
-        Version++;
+        Bump();
     }
 
     /// A node's height held as set by hand (or let go), at a height, as part of the change being made.
@@ -834,7 +892,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         if (_change is { } change)
             change.RuleSets[segment] = (change.RuleSets.TryGetValue(segment, out var known) ? known.Before : segment.RuleSet, ruleSet);
         segment.RuleSet = ruleSet;
-        Version++;
+        Bump();
     }
 
     /// How a segment's built set (its cant, rail and ties, and what it's made of; each none for its default), as part of the change being made. Its cant and
@@ -848,7 +906,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             change.Rides[segment] = (change.Rides.TryGetValue(segment, out var known) ? known.Before : was, ride);
         (segment.Cant, segment.Rail, segment.Ties, segment.Look) = (ride.Cant, ride.Rail, ride.Ties, ride.Look?.OrNone);
         Changed.Touch(segment.Tile);
-        Version++;
+        Bump();
     }
 
     /// A segment's track type set (Main, Branch, Siding, Controlled Yard, Yard, Industry), as part of the change being made. Its rail's look follows it
@@ -861,7 +919,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             change.Types[segment] = (change.Types.TryGetValue(segment, out var known) ? known.Before : segment.TrackType, type);
         segment.TrackType = type;
         Changed.Touch(segment.Tile);
-        Version++;
+        Bump();
     }
 
     /// A change undone, and the tiles it touched saved.
@@ -918,7 +976,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             AttachSignal(signal);
         foreach (var routeObject in change.RemovedObjects)
             AttachObject(routeObject);
-        Version++;
+        Bump();
     }
 
     /// A change undone made again, and the tiles it touched saved.
@@ -965,7 +1023,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             segment.TrackType = after;
             Changed.Touch(segment.Tile);
         }
-        Version++;
+        Bump();
         Changed.Touch(change.Tiles());
         foreach (var node in change.Moved.Keys)
             Changed.Touch(Tiles.Under((node.X, node.Z)));
@@ -974,7 +1032,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 
     private void Attach(TrackSegment segment)
     {
-        Version++;
+        Bump();
         Changed.Touch(segment.Tile);
         _segments[segment.Id] = segment;
         if (!_tileSegments.TryGetValue(segment.Tile, out var inTile))
@@ -987,7 +1045,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 
     private void Detach(TrackSegment segment)
     {
-        Version++;
+        Bump();
         Changed.Touch(segment.Tile);
         _segments.Remove(segment.Id);
         if (_tileSegments.TryGetValue(segment.Tile, out var inTile))

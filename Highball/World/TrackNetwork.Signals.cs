@@ -145,7 +145,7 @@ public sealed partial class TrackNetwork
 
     private void AttachSignal(TrackSignal signal)
     {
-        Version++;
+        Bump();
         Changed.Touch(signal.Tile);
         _signals[signal.Id] = signal;
         if (!_tileSignals.TryGetValue(signal.Tile, out var inTile))
@@ -158,7 +158,7 @@ public sealed partial class TrackNetwork
 
     private void DetachSignal(TrackSignal signal)
     {
-        Version++;
+        Bump();
         Changed.Touch(signal.Tile);
         if (_signals.TryGetValue(signal.Id, out var known) && ReferenceEquals(known, signal))
             _signals.Remove(signal.Id);
@@ -637,6 +637,12 @@ public sealed partial class TrackNetwork
         return new SignalPlacement(Tiles.Under(at.At), at.At.X, at.Y, at.At.Z, -at.Way.X, -at.Way.Z, string.Join(' ', signal.Heads),
             at.OnBridge, show.Lamps, show.Orbit);
     }
+
+    /// The signal houses, relay cases and propane tanks filed in some tiles as they're drawn (SignalMeshes).
+    public IEnumerable<HousePlacement> HousePlacements(IReadOnlyCollection<Tile> tiles) =>
+        tiles.SelectMany(t => _tileObjects.TryGetValue(t, out var filed) ? filed.Values : Enumerable.Empty<RouteObject>())
+            .Where(o => o.Kind == ObjectKind.SignalHouse)
+            .Select(o => new HousePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Model));
 
     /// The signal bridges filed in some tiles as they're drawn (SignalMeshes), each as tall as the most heads a signal on it has need,
     /// and how many tracks it has signals over (their joints: one each way on a track share it) (of those filed in the tiles given: a

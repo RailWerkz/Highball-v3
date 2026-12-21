@@ -129,7 +129,7 @@ public static class RouteDay
                 run.Check(seen.Contains(e.Symbol), $"{e.Symbol} came on");
             foreach (var e in lines.Schedule.Where(e => !e.Outbound))
             {
-                var to = lines.Locations.Find(l => l.Id == e.To);
+                var to = Scheduler.EndsOf(lines, e).To;
                 if (to is null || to.Kind == LocationKind.Beyond)
                     run.Check(left.Contains(e.Symbol), $"{e.Symbol} ran off the route{(to is null ? "" : $" at {to.Code}")}");
                 else if (to?.Kind == LocationKind.Yard)
@@ -142,7 +142,7 @@ public static class RouteDay
                         $"{e.Symbol}'s crew off and the schedule let it go");
 
                     // (Sent out again as the outbound entry from the yard.)
-                    if (lines.Schedule.Find(x => x.Outbound && x.From == e.To) is { } outbound && q is not null)
+                    if (lines.Schedule.Find(x => x.Outbound && Scheduler.EndsOf(lines, x).From?.Id == to.Id) is { } outbound && q is not null)
                     {
                         sim.Apply(new ControlCommand(q.Id, true), 0);
                         sim.Apply(new ControlCommand(q.Id, false), 0);

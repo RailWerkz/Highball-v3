@@ -24,6 +24,24 @@ public static class Files
             stream.Write(bytes);
         });
 
+    /// A file that couldn't be read copied aside, as it was, beside it (its name with ".unreadable" and the time), so nothing written
+    /// over it afterwards loses what was in it; the copy's path (none: there was no file, or it couldn't be copied).
+    public static string? KeepAside(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+        var aside = $"{path}.unreadable-{DateTime.Now:yyyyMMdd-HHmmss}";
+        try
+        {
+            File.Copy(path, aside, true);
+            return aside;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// A deflated file opened to read: its tag checked first.
     public static BinaryReader OpenDeflated(string path, ReadOnlySpan<byte> tag)
     {

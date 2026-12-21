@@ -1,4 +1,4 @@
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using Highball.Input;
 using Highball.World;
 using RailWerkz.UI;
@@ -65,7 +65,7 @@ public sealed partial class EditorScreen
         Verb.Junction => _tool == Tool.Track && _trackPage == TrackPage.Junctions,
         Verb.MoveNode => _tool == Tool.Track && _trackPage == TrackPage.Edit && !_editSplit,
         Verb.Measure => _tool == Tool.Measure,
-        Verb.Signal => _tool == Tool.Signalling && _signallingPlace && _signalPage == SignalPage.Signals && !_placeBridges,
+        Verb.Signal => _tool == Tool.Signalling && _signallingPlace && _signalPage == SignalPage.Signals && !_placeBridges && !_placeHouses,
         Verb.Joint => _tool == Tool.Signalling && _signallingPlace && _signalPage == SignalPage.Circuits,
         Verb.Road => _tool == Tool.Roads && _roadsPage == RoadsPage.Roads && _roadLay,
         Verb.Crossing => _tool == Tool.Roads && _roadsPage == RoadsPage.Crossings && _roadsPlace,
@@ -105,7 +105,7 @@ public sealed partial class EditorScreen
                 break;
             case Verb.Signal or Verb.Joint:
                 SetTool(Tool.Signalling);
-                (_signallingPlace, _signalPage, _placeBridges) = (true, verb == Verb.Signal ? SignalPage.Signals : SignalPage.Circuits, false);
+                (_signallingPlace, _signalPage, _placeBridges, _placeHouses) = (true, verb == Verb.Signal ? SignalPage.Signals : SignalPage.Circuits, false, false);
                 break;
             case Verb.Road:
                 SetTool(Tool.Roads);
@@ -185,7 +185,7 @@ public sealed partial class EditorScreen
     {
         ObjectKind.Sign => Tool.Signage,
         ObjectKind.Structure => Tool.Buildings,
-        ObjectKind.SignalBridge => Tool.Signalling,
+        ObjectKind.SignalBridge or ObjectKind.SignalHouse => Tool.Signalling,
         ObjectKind.Crossing => Tool.Roads,
         ObjectKind.Bridge or ObjectKind.Tunnel => Tool.Structures,
         _ => Tool.Lineside,

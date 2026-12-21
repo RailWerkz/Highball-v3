@@ -33,7 +33,8 @@ public sealed partial class GameScreen
     {
         var joined = role == GameRole.Join;
         var (latitude, longitude) = _world?.Lighting is { } lighting ? (lighting.Latitude, lighting.Longitude) : (Lighting.DefaultLatitude, Lighting.DefaultLongitude);
-        _weather.Draw(latitude, longitude, joined, Where.Game);
+        _weather.Draw(latitude, longitude, joined, Where.Game, clockLocked: role != GameRole.Alone);
+        _threads.Draw();
         _keybinds.Draw();
         SettingMenus.Update();
         if (_world is null || _confirm.Open || _loading.Holding)
@@ -143,6 +144,9 @@ public sealed partial class GameScreen
                 _hardware.Shown = hardware;
             if (ImGui.MenuItem("Network", "", ref network))
                 _network.Shown = network;
+            var threads = _threads.Shown;
+            if (ImGui.MenuItem("Thread profiler", "", ref threads))
+                _threads.Shown = threads;
             ImGui.Separator();
             if (ImGui.MenuItem("Sound tuning", "", ref sounds))
                 _soundsWindow.Shown = sounds;

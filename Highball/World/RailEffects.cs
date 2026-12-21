@@ -3,8 +3,9 @@ namespace Highball.World;
 /// Where a locomotive's wheel meets a rail this frame (VehicleMeshes.Contacts), for the sparks and sand there (RailEffects): the railhead
 /// under it (the route's metres), the way the locomotive drives its wheels (a unit vector: the way it's going, or standing, it faces),
 /// outward across the rail (a unit vector), how fast it's going (m/s, the ground's frame), how much its wheels are spinning (0 to 1), and
-/// whether a sander's aimed at it (the leading wheels of each truck, the way it's going, while it's sanding).
-public readonly record struct WheelContact((double X, double Y, double Z) At, float3 Way, float3 Out, float3 Moving, float Slip, bool Sands);
+/// whether a sander's aimed at it while it's sanding, and from which side (+1 from ahead of it, the way it drives: a truck's leading
+/// wheels; -1 from behind: its trailing wheels, a truck having a sander at each end; 0 none).
+public readonly record struct WheelContact((double X, double Y, double Z) At, float3 Way, float3 Out, float3 Moving, float Slip, float Sands);
 
 /// What flies at a locomotive's wheels (drawn by Particles after the leaves): sparks where they spin on the rail, more the harder they
 /// spin, flung back off the railhead against the way they're driven, glowing as they cool and falling; and sand from its sanders while
@@ -16,7 +17,7 @@ public sealed class RailEffects
     public const int MostSparks = 1200, MostGrains = 600;
 
     /// How many sparks a wheel throws a second at full spin, and how long one lasts (seconds, the longest).
-    private const float SparksPerSecond = 90f, SparkLife = 0.55f;
+    private const float SparksPerSecond = 170f, SparkLife = 0.55f;
 
     /// How many grains a sander drops a second, where its nozzle is from the railhead under its wheel (metres ahead and up), how fast
     /// the sand leaves it (m/s, down and back towards the wheel), and a grain's size (metres across, about).
@@ -73,11 +74,11 @@ public sealed class RailEffects
                 }
             }
 
-            if (w.Sands)
+            if (w.Sands != 0f)
             {
                 foreach (var _ in Owed(c * 2 + 1, GrainsPerSecond * dt))
                 {
-                    var nozzle = w.Way * NozzleAhead + up * NozzleUp - w.Out * 0.02f;
+                    var nozzle = w.Way * (NozzleAhead * w.Sands) + up * NozzleUp - w.Out * 0.02f;
                     var aim = nozzle * (-1f / MathF.Sqrt(nozzle.X * nozzle.X + nozzle.Y * nozzle.Y + nozzle.Z * nozzle.Z));
                     var spread = new float3(r.NextSingle() - 0.5f, r.NextSingle() - 0.5f, r.NextSingle() - 0.5f) * 0.35f;
                     var v = w.Moving + (aim + spread) * (NozzleSpeed * (0.8f + 0.4f * r.NextSingle()));

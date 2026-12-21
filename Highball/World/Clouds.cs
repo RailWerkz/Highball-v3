@@ -222,6 +222,9 @@ public sealed unsafe class Clouds : IDisposable
     private double _groundTarget;
     private (double X, double Z)? _groundMeasured;
     private float4x4 _previousViewProjection;
+
+    /// Sent somewhere else, its ground's taken as it's first measured there (the ground there maybe not in yet), not eased to.
+    private bool _snapGround;
     private (double X, double Y, double Z) _previousCamera;
     private Uniforms _values;
 
@@ -475,11 +478,18 @@ public sealed unsafe class Clouds : IDisposable
 
         // (The ground they're over: the region's, as a cloud base is, not the ground under the camera, or every cloud in the sky rises
         // and sinks as the camera crosses a ridge or a valley. The middle height of the ground over 30 km round the camera, measured
-        // again only when it's moved 2 km, and eased to over a minute or so.)
+        // again only when it's moved 2 km, and eased to over a minute or so. Sent somewhere else (Camera.Jumped), measured there at once
+        // and taken as it is, and the clouds' history, last frame's picture of the sky somewhere else, not used.)
+        var jumped = _frame > 0 && Camera.Jumped(_previousCamera, camera);
+        if (jumped)
+            (_groundMeasured, _snapGround) = (null, true);
         if (_groundMeasured is not { } measured || Math.Abs(camera.X - measured.X) > 2000.0 || Math.Abs(camera.Z - measured.Z) > 2000.0)
             MeasureGround(source, camera.X, camera.Z);
         if (_groundMeasured is not null)
-            _ground = _ground is { } was ? was + (_groundTarget - was) * Math.Min(Time.RealDelta / 40.0, 1.0) : _groundTarget;
+        {
+            _ground = _ground is { } was && !_snapGround ? was + (_groundTarget - was) * Math.Min(Time.RealDelta / 40.0, 1.0) : _groundTarget;
+            _snapGround = false;
+        }
         var ground = _ground is { } settled ? (float)settled : source.HeightAt(camera.X, camera.Z);
 
         // (The weather's wind pushes the noise, stronger aloft (twice the ground's, never less than a light drift east), so the clouds
@@ -513,7 +523,7 @@ public sealed unsafe class Clouds : IDisposable
             Zenith = new float4(sky.Zenith, 0f),
             Horizon = new float4(sky.Horizon, 0f),
             Offset = new float4((float)noiseX, (float)camera.Y, (float)noiseZ, (float)camera.Y),
-            Frame = new float4(_frame % 1024, level.Grid, _frame > 0 ? 1f : 0f, ShadowHalfWidth),
+            Frame = new float4(_frame % 1024, level.Grid, _frame > 0 && !jumped ? 1f : 0f, ShadowHalfWidth),
             Ground = new float4(ground - (float)camera.Y, volumes, middle.X, middle.Y),
             Motion = new float4((float)(camera.X - _previousCamera.X - _step.X), (float)(camera.Y - _previousCamera.Y), (float)(camera.Z - _previousCamera.Z - _step.Z), 0f),
             High = _preset.High == HighCloud.None ? new float4(1e30f, 0f, -1f, 0f) : new float4(ground + _preset.HighHeight, _preset.HighOpacity, (float)_preset.High, 0f),

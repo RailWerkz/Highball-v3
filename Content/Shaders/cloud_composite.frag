@@ -21,6 +21,48 @@ layout(push_constant) uniform Push
     vec4 sun;     // xyz: towards what lights the world
 } pc;
 
+// How much one of the clouds' pixels is taken for a screen pixel by how far apart what each stops at is (depth-aware: a cloud pixel
+// marched up to a tree's leaf, its cloud cut short there, isn't spread over the sky beside it, or the sky's over the leaf).
+const float DepthTrust = 6.0;
+
+// The clouds' picture at a screen pixel (its uv, its depth): its four nearest pixels as bilinear filtering weighs them, each weighed
+// again by how near what it was marched up to (the depth at its own centre, as clouds_march.comp read it) is to this pixel's; where
+// none is near enough to trust, filtered as they are.
+void upscale(vec2 uv, float depth, out vec4 colour, out float start)
+{
+    vec2 lowSize = vec2(textureSize(cloudColor, 0));
+    ivec2 last = ivec2(lowSize) - 1;
+    vec2 at = uv * lowSize - 0.5;
+    ivec2 corner = ivec2(floor(at));
+    vec2 f = at - vec2(corner);
+    float here = depth > 0.0 ? log(depth) : -40.0;
+    colour = vec4(0.0);
+    start = 0.0;
+    float total = 0.0;
+    for (int k = 0; k < 4; k++)
+    {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        ivec2 texel = clamp(corner + o, ivec2(0), last);
+        float d = textureLod(sceneDepth, (vec2(texel) + 0.5) / lowSize, 0.0).r;
+        float there = d > 0.0 ? log(d) : -40.0;
+        float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) * exp(-DepthTrust * abs(there - here));
+        colour += texelFetch(cloudColor, texel, 0) * w;
+        start += texelFetch(cloudDistance, texel, 0).r * w;
+        total += w;
+    }
+
+    if (total > 1e-4)
+    {
+        colour /= total;
+        start /= total;
+    }
+    else
+    {
+        colour = texture(cloudColor, uv);
+        start = texture(cloudDistance, uv).r;
+    }
+}
+
 void main()
 {
     // (The pixel's place from its own coordinates, top left first, as the clouds' pictures and the depth are: drawn with the world's
@@ -28,10 +70,11 @@ void main()
     vec2 uv = gl_FragCoord.xy / vec2(textureSize(sceneDepth, 0));
     vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     vec3 dir = normalize(pc.forward.xyz + pc.right.xyz * ndc.x + pc.up.xyz * ndc.y);
-    vec4 c = texture(cloudColor, uv);
-    float start = texture(cloudDistance, uv).r;
     float depth = texture(sceneDepth, uv).r;
     float surface = depth > 0.0 ? pc.forward.w / depth / max(dot(dir, pc.forward.xyz), 1e-4) : 1e9;
+    vec4 c;
+    float start;
+    upscale(uv, depth, c, start);
     if (c.a > 0.999 || surface < start)
         discard;
 

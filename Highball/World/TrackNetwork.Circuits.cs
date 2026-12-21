@@ -22,9 +22,8 @@ public sealed record TrackCircuit(IReadOnlyList<TrackSegment> Segments, IReadOnl
 /// blocks of about a length.
 public sealed partial class TrackNetwork
 {
-    /// The circuit worked out for each segment asked about, and the version of the track they were worked out on.
-    private readonly Dictionary<TrackSegment, TrackCircuit> _circuits = [];
-    private int _circuitsVersion = -1;
+    /// The circuit worked out for each segment asked about: all dropped at an edit, only those round a tile read in or let go.
+    private TrackCache<TrackSegment, TrackCircuit>? _circuits;
 
     /// A node made a joint or not, as part of the change being made.
     public void SetJoint(TrackNode node, bool joint)
@@ -35,7 +34,7 @@ public sealed partial class TrackNetwork
             change.Joints[node] = (change.Joints.TryGetValue(node, out var known) ? known.Before : node.CircuitJoint, joint);
         node.CircuitJoint = joint;
         TouchNode(node);
-        Version++;
+        Bump();
     }
 
     /// A joint put on track, as part of the change being made, where a segment's nearest a place: split there, or within a metre of
@@ -116,14 +115,10 @@ public sealed partial class TrackNetwork
     {
         if (!_segments.TryGetValue(segment.Id, out var held) || held != segment)
             return new TrackCircuit([segment], [], segment.Part.Length);
-        if (_circuitsVersion != Version)
-        {
-            _circuits.Clear();
-            _circuitsVersion = Version;
-        }
-
+        _circuits ??= new TrackCache<TrackSegment, TrackCircuit>(this);
         if (_circuits.TryGetValue(segment, out var known))
             return known;
+        var stamp = _circuits.Stamp;
 
         // (Out from it through every node but a joint.)
         var segments = new List<TrackSegment> { segment };
@@ -140,8 +135,7 @@ public sealed partial class TrackNetwork
 
         var joints = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Where(EndsCircuit).Distinct().ToList();
         var circuit = new TrackCircuit(segments, joints, segments.Sum(s => s.Part.Length));
-        foreach (var s in segments)
-            _circuits[s] = circuit;
+        _circuits.SetAll(segments, circuit, segments.Select(s => s.Tile), stamp);
         return circuit;
     }
 

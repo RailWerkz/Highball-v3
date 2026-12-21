@@ -97,6 +97,7 @@ public sealed partial class RouteWorld : IDisposable
         Track.WaterAt = (x, z) => source.FromRoute((x, z)) is var (wx, wz) && source.WaterAt(wx, wz);
         Track.OsmTunnelAt = OsmTunnelAt;
         var (lat, lon) = Tiles.Inverse((source.Origin.I + 0.5) * Tiles.Size, (source.Origin.J + 0.5) * Tiles.Size);
+        LocalTime.UseRoute(lat, lon);
         Lighting = Renderer is null ? null : new Lighting(Renderer, lat, lon, Tiles.Convergence(lon));
         return source;
     }
@@ -120,7 +121,7 @@ public sealed partial class RouteWorld : IDisposable
 
         var reach = (int)Math.Ceiling(Math.Min(ViewLimit, 200000.0) / Tiles.Size) + 1;
         var centre = Tiles.Under(source.ToRoute(camera.X, camera.Z));
-        _centre = centre;
+        (_centre, _reach) = (centre, reach);
         using (MainSteps.Streaming.Begin())
         {
             Track.Stream(centre, reach, held ?? NoneHeld, trains);

@@ -63,7 +63,7 @@ public sealed partial class TrackNetwork
 
     private void AttachJunction(TrackJunction junction)
     {
-        Version++;
+        Bump();
         Changed.Touch(junction.Tile);
         _junctions[junction.Id] = junction;
         if (!_tileJunctions.TryGetValue(junction.Tile, out var inTile))
@@ -91,7 +91,7 @@ public sealed partial class TrackNetwork
 
     private void DetachJunction(TrackJunction junction)
     {
-        Version++;
+        Bump();
         Changed.Touch(junction.Tile);
         if (_junctions.TryGetValue(junction.Id, out var known) && ReferenceEquals(known, junction))
             _junctions.Remove(junction.Id);

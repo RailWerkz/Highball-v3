@@ -1,4 +1,4 @@
-// The land cover and what's painted over it, as the ground (terrain.frag) and the far woods (canopy.vert, canopy.frag) read it: the
+// The land cover and what's painted over it, as the ground (terrain.frag) reads it: the
 // TerrainCover buffers at set 3.
 
 // The land cover's splats (TerrainCover): the tile the window's centred on, whether the vegetation's heatmap is shown, then which layer each tile of the window is (its low 16
@@ -7,9 +7,9 @@
 // each texture (grass, bare earth, water; how dry the land is, 0 humid to 1 arid, in the fourth).
 layout(std430, set = 3, binding = 0) readonly buffer CoverTiles { uint coverTile[]; };
 layout(std430, set = 3, binding = 1) readonly buffer CoverCells { uint coverCell[]; };
-// The edits of tiles edited in the editor (TileEdits.Pack): PaintCells a side, rows north to south, two words each: how much of it is
-// grass, dirt, cliff and bare, then sand, what vegetation's painted (0: the cover's own, untouched), how thick it is, and how much its
-// heights are shaped.
+// The edits of tiles edited in the editor (TileEdits.Pack): PaintCells a side, rows north to south, three words each: how much of it
+// is grass, dirt, cliff and bare; then sand, what vegetation's painted (0: the cover's own, untouched), how thick it is, and how much
+// its heights are shaped; then gravel and ballast.
 layout(std430, set = 3, binding = 2) readonly buffer PaintCellsBuffer { uint paintCell[]; };
 const int CoverWindow = 256;
 const int SplatCells = 128;
@@ -32,43 +32,49 @@ uint windowWord(ivec2 c, int side, out ivec2 l)
     return coverTile[3 + w.y * CoverWindow + w.x];
 }
 
-// An edits cell (cells east, and south, from the origin): its five materials (grass, dirt, cliff, bare in a; sand in b.x), how much of
-// it has vegetation painted (1 or 0) and how thick (in b.y, b.z), and how much its heights are shaped (b.w); zeros where nothing's
-// edited.
-void paintCellAt(ivec2 c, out vec4 a, out vec4 b)
+// An edits cell (cells east, and south, from the origin): its seven materials (grass, dirt, cliff, bare in a; sand in b.x; gravel and
+// ballast in g), how much of it has vegetation painted (1 or 0) and how thick (in b.y, b.z), and how much its heights are shaped (b.w);
+// zeros where nothing's edited.
+void paintCellAt(ivec2 c, out vec4 a, out vec4 b, out vec2 g)
 {
     ivec2 l;
     uint layer = windowWord(c, PaintCells, l) >> 16;
     a = vec4(0.0);
     b = vec4(0.0);
+    g = vec2(0.0);
     if (layer == 0u)
         return;
-    uint at = ((layer - 1u) * uint(PaintCells * PaintCells) + uint(l.y * PaintCells + l.x)) * 2u;
+    uint at = ((layer - 1u) * uint(PaintCells * PaintCells) + uint(l.y * PaintCells + l.x)) * 3u;
     a = unpackUnorm4x8(paintCell[at]);
     uint second = paintCell[at + 1u];
     uint kind = (second >> 8) & 0xFFu;
     float density = float((second >> 16) & 0xFFu) / 255.0;
     b = vec4(float(second & 0xFFu) / 255.0, kind != 0u ? 1.0 : 0.0, kind != 0u ? density : 0.0, float(second >> 24) / 255.0);
+    uint third = paintCell[at + 2u];
+    g = vec2(float(third & 0xFFu), float((third >> 8) & 0xFFu)) / 255.0;
 }
 
 // The edits at a place (world metres), blended between the four cells round it: as paintCellAt's; how much of it is painted, all told.
-float paintAt(vec2 p, out vec4 a, out vec4 b)
+float paintAt(vec2 p, out vec4 a, out vec4 b, out vec2 g)
 {
     vec2 q = p / PaintCell - 0.5;
     ivec2 c = ivec2(floor(q));
     vec2 f = q - vec2(c);
     a = vec4(0.0);
     b = vec4(0.0);
+    g = vec2(0.0);
     for (int k = 0; k < 4; k++)
     {
         ivec2 o = ivec2(k & 1, k >> 1);
         vec4 ca, cb;
-        paintCellAt(c + o, ca, cb);
+        vec2 cg;
+        paintCellAt(c + o, ca, cb, cg);
         float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
         a += ca * w;
         b += cb * w;
+        g += cg * w;
     }
-    return dot(a, vec4(1.0)) + b.x;
+    return dot(a, vec4(1.0)) + b.x + g.x + g.y;
 }
 
 // A cell of the splats (cells east, and south, from the origin), if its tile has one.

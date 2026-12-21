@@ -18,6 +18,11 @@ layout(location = 1) flat out float vKind;
 layout(location = 2) flat out float vShows;
 layout(location = 3) flat out vec2 vLampUv;
 layout(location = 4) flat out float vDistance;
+// (How big the lamp itself looks, in the glare's quad's measure (1 its edge); and the glare's usual size over its quad's.)
+layout(location = 5) flat out vec2 vApparent;
+
+// A lamp's radius (metres): about a signal lens's or a headlight's.
+const float LampRadius = 0.1;
 
 const vec2 corners[6] = vec2[](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
 // (Each ghost: how far along the line through the middle (1 at the lamp, -1 mirrored), and how big.)
@@ -66,6 +71,19 @@ void main()
         middle = ndc * ghost.x;
         size = ghost.y;
     }
+
+    // (The lamp's own size on the picture: its radius projected, across and up, whichever's the larger (as it's seen from below or the
+    // side), over the glare's.)
+    vec4 across = pc.viewProjection * vec4(pc.place.xyz + vec3(LampRadius, 0.0, 0.0), 1.0);
+    vec4 upward = pc.viewProjection * vec4(pc.place.xyz + vec3(0.0, LampRadius, 0.0), 1.0);
+    vec4 along = pc.viewProjection * vec4(pc.place.xyz + vec3(0.0, 0.0, LampRadius), 1.0);
+    vec2 a = (across.xy / across.w - ndc) * vec2(pc.screen.x, 1.0), b = (upward.xy / upward.w - ndc) * vec2(pc.screen.x, 1.0);
+    vec2 c = (along.xy / along.w - ndc) * vec2(pc.screen.x, 1.0);
+    float apparent = max(length(a), max(length(b), length(c)));
+    // (The glare's quad grows past its own size when the lamp's so near its halo (two and a half times the lamp) would pass its edge.)
+    if (gl_InstanceIndex == 0)
+        size = max(size, apparent * 3.0);
+    vApparent = vec2(apparent / size, gl_InstanceIndex == 0 ? 0.35 / size : 1.0);
 
     gl_Position = vec4(middle + corner * vec2(size / pc.screen.x, size), 0.0, 1.0);
 }

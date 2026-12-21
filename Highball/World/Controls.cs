@@ -59,33 +59,30 @@ public sealed class Controls
     /// How much a lever's value changes for a turn of a radian about its axis.
     public static float PerRadian(Lever lever) => (lever.High - lever.Low) / (lever.Angles[1] - lever.Angles[0]);
 
-    /// How far round its axis a lever's turned from where it was grabbed to where a ray now meets the plane the grab turns in (radians,
-    /// as its angles run; all in its body's axes, from its origin: pivot where it turns about); none where the ray runs along the plane
-    /// or meets it behind.
+    /// How far round its axis a lever's turned from where it was grabbed by the pointer's ray moving on (radians, as its angles run; all
+    /// in its body's axes, from its origin: pivot where it turns about): the ray met on the plane through the grab that holds the way the
+    /// grab moves as the lever turns and faces the eye most, and how far along that way it's got, over the grab's reach from the axis. So
+    /// a lever's dragged the way its handle's seen to move, up and down or across. None where the ray runs along that plane or meets it
+    /// behind.
     public static float? TurnedFrom(Lever lever, Vector3 pivot, Vector3 grab, Vector3 from, Vector3 way)
     {
         var axis = lever.Axis;
-        var centre = pivot + axis * Vector3.Dot(grab - pivot, axis);
-        var u = grab - centre;
-        if (u.LengthSquared() < 1e-10f)
+        var u = grab - pivot - axis * Vector3.Dot(grab - pivot, axis);
+        var reach = u.Length();
+        if (reach < 1e-5f)
             return null;
-        // (The pointer's ray met on the plane its grab turns in, or, where that's seen more edge-on than the plane square to the lever
-        // (a toggle on a panel beside the seat, its plane nearly along the view), on that one, through its grab: either way, how far
-        // round the axis it's got.)
-        var across = Vector3.Normalize(u);
-        var (plane, through) = MathF.Abs(Vector3.Dot(way, axis)) >= MathF.Abs(Vector3.Dot(way, across)) ? (axis, centre) : (across, grab);
+        var moves = Vector3.Normalize(Vector3.Cross(axis, u));
+        var plane = way - moves * Vector3.Dot(way, moves);
+        if (plane.LengthSquared() < 1e-8f)
+            return null;
+        plane = Vector3.Normalize(plane);
         var facing = Vector3.Dot(way, plane);
         if (MathF.Abs(facing) < 1e-4f)
             return null;
-        var along = Vector3.Dot(through - from, plane) / facing;
+        var along = Vector3.Dot(grab - from, plane) / facing;
         if (along <= 0f)
             return null;
-        var now = from + way * along - centre;
-        now -= axis * Vector3.Dot(now, axis);
-        if (u.LengthSquared() < 1e-10f || now.LengthSquared() < 1e-10f)
-            return null;
-        var w = Vector3.Cross(axis, u);
-        return MathF.Atan2(Vector3.Dot(now, w) / w.Length(), Vector3.Dot(now, u) / u.Length());
+        return Vector3.Dot(from + way * along - grab, moves) / reach;
     }
 
     /// Where a lever put at a value rests: there, where it's free (or it has no notches), at its detent nearest where its free stretch is

@@ -15,14 +15,14 @@ public readonly record struct TrainWake((double X, double Y, double Z) Lead, (do
 public sealed class TrainLeaves
 {
     /// The most leaves in the air or lying at once (Particles makes room for them).
-    public const int MostLeaves = 600;
+    public const int MostLeaves = 1000;
 
     /// How fast a train has to go to lift any (metres a second: 20 mph), and to lift all it will (30 mph); plant_wind.glsl's the same.
     private const float LiftFrom = 8.9f, LiftFull = 13.4f;
 
     /// How many leaves a vehicle lifts each second for each metre of its length, in full canopy, in the autumn, at 25 m/s (more as the
     /// square of its speed past that, as the air it pushes), and how much of that out of leaf season (the year's dead ones).
-    private const float PerMetre = 0.3f, OutOfSeason = 0.15f;
+    private const float PerMetre = 0.5f, OutOfSeason = 0.15f;
 
     /// How near the camera leaves are lifted and kept (metres).
     private const float Reach = 200f, KeptReach = 280f;

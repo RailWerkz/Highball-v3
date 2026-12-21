@@ -4,7 +4,7 @@ using System.Xml.Linq;
 
 namespace Highball.World;
 
-public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, Bridge, Tunnel }
+public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, Bridge, Tunnel, SignalHouse }
 
 /// What a bridge is built as: a concrete deck on steel girders, or a Warren through truss with verticals (BridgeMeshes).
 public enum BridgeType { Girder, ThroughTruss, PlateGirder }
@@ -74,7 +74,7 @@ public sealed record RouteObject
 
     /// A grade crossing's road: its preset (RoadSection: how wide it is, its lanes and paint), how far it runs on past the tracks each
     /// side (metres), whether it's only its surface over the tracks (an island: no road on either side), what its road's made of
-    /// (Crossings.Roads), its panels (Crossings.Surfaces);
+    /// (Crossings.RoadSurfaces), its panels (Crossings.Surfaces);
     /// its masts' parts (a crossbuck, a gate, and
     /// flashers facing as Crossings.FacingKinds say, "None" none: no parts, no masts); whether it has a cantilever over its road, and its
     /// parts (a crossbuck, the flashers on its pole and on its arm, each facing as Crossings.FacingKinds say); and whether its masts
@@ -97,6 +97,10 @@ public sealed record RouteObject
     /// How far each of a crossing's masts and cantilevers is moved from where it stands of itself (Crossings.DeviceAt), metres along
     /// its road (the way it runs) and to its left: two numbers for each, in the order Crossings.DeviceOf numbers them; none, none moved.
     public double[] Moves { get; init; } = [];
+
+    /// A crossing's signal house or relay case (its model in Content/Meshes/Signals, Crossings.HouseKinds), standing of itself beside
+    /// its first mast (Crossings: its fifth device, moved as the rest); none, none.
+    public string House { get; init; } = "";
 
     /// Where a crossing's approach circuits start (CrossingCircuits), out along the tracks it crosses: each a place on the track (the
     /// route's metres, x then z), found on the track again however it's re-laid; none, each where it'd stand of itself.
@@ -121,6 +125,9 @@ public sealed record RouteObject
 ///         (DeckMaterial, PierMaterial, SteelMaterial: what it's made of, where set)
 ///                                                                             (a bridge's ends and piers, set by hand)
 ///     <Object Id="3" Kind="SignalBridge" Model="bridge" Position="…" Heading="74.0" Span="18.40" />
+///     <Object Id="8" Kind="SignalHouse" Model="house_8x12" Position="…" Heading="74.0" />   (a signal house or relay case, or a house's
+///                                                                             propane tank (propane_tank): its model in Content/Meshes/Signals,
+///                                                                             its door facing the way it's set)
 ///     <Object Id="4" Kind="Crossing" Model="crossing" Position="…" Heading="12.0" Approach="30.48" Preset="Collector" Surface="Concrete" MastCrossbuck="true" MastGate="true" Flashers="Facing" Cantilever="false"
 ///             Circuits="1834100.000 512300.000 1835200.000 512900.000" />   (where its approach circuits start, set by hand)
 ///   </Objects>
@@ -153,7 +160,7 @@ public sealed partial class TrackNetwork
         ObjectsVersion++;
         Changed.Touch(routeObject.Tile);
         if (ShapesGround(routeObject))
-            Version++;
+            Bump();
         if (routeObject.Kind == ObjectKind.Sign)
             SignsVersion++;
     }
@@ -403,6 +410,7 @@ public sealed partial class TrackNetwork
                 PoleFlashers = cantilever.Pole,
                 ArmFlashers = cantilever.Arm,
                 Swap = (bool?)e.Attribute("Swap") ?? false,
+                House = (string?)e.Attribute("House") ?? "",
                 Moves = ((string?)e.Attribute("Moves") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray(),
                 Text = (string?)e.Attribute("Text") ?? "",
                 Circuits = [.. ((string?)e.Attribute("Circuits") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select((v, k) => k % 2 == 1 ? -double.Parse(v, c) : double.Parse(v, c))],
@@ -511,6 +519,8 @@ public sealed partial class TrackNetwork
                     }
                     if (o.Swap)
                         text.Append(" Swap=\"true\"");
+                    if (o.House.Length > 0)
+                        text.Append($" House=\"{System.Security.SecurityElement.Escape(o.House)}\"");
                     if (o.Moves.Any(m => m != 0.0))
                         text.Append(c, $" Moves=\"{string.Join(' ', o.Moves.Select(m => m.ToString("0.00", c)))}\"");
                     if (o.Circuits.Length >= 2)

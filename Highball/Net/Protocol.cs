@@ -39,7 +39,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 45;
+    public const int Version = 48;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -60,7 +60,7 @@ public static class Protocol
     /// How many players a host takes, itself apart.
     public const int Players = 16;
 
-    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit, EndDevice, TrainSheet, TrainOrder, BlockNotes, Subdivision, CrewOrder, Warrant, WarrantClear, Outbound }
+    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit, EndDevice, TrainSheet, TrainOrder, BlockNotes, Subdivision, CrewOrder, Warrant, WarrantClear, Outbound, KnuckleOpen }
 
     public static void Write(MessageWriter w, Command command)
     {
@@ -190,6 +190,9 @@ public static class Protocol
             case KnuckleCommand n:
                 w.U8((byte)CommandKind.Knuckle).I32(n.Train).I32(n.Coupling);
                 break;
+            case KnuckleOpenCommand n:
+                w.U8((byte)CommandKind.KnuckleOpen).I32(n.Train).I32(n.Car).Bool(n.Rear).Bool(n.Open);
+                break;
             case WreckCommand x:
                 w.U8((byte)CommandKind.Wreck).I32(x.Wreck).I32(x.Site).U8((byte)x.Action).I32(x.Segment).Bool(x.Forward).F64(x.Along);
                 break;
@@ -269,6 +272,7 @@ public static class Protocol
         CommandKind.Warrant => new WarrantCommand(r.I32(), r.I32(), r.I32(), r.Str(), (WarrantWork)r.U8(), r.I32()),
         CommandKind.WarrantClear => new WarrantClearCommand(r.I32()),
         CommandKind.Knuckle => new KnuckleCommand(r.I32(), r.I32()),
+        CommandKind.KnuckleOpen => new KnuckleOpenCommand(r.I32(), r.I32(), r.Bool(), r.Bool()),
         CommandKind.Wreck => new WreckCommand(r.I32(), r.I32(), (WreckAction)Math.Min(r.U8(), (byte)WreckAction.Repair), r.I32(), r.Bool(), r.F64()),
         _ => null,
     };
@@ -489,7 +493,7 @@ public static class Protocol
             w.Str(e.CarsTrain).I32(e.Blocks.Length);
             foreach (var b in e.Blocks)
                 w.I32(b.Cars).Str(b.Kind).Bool(b.Loaded).Str(b.To);
-            w.I32(e.From).I32(e.To).I32(e.Appear).I32(e.Stopping.Length);
+            w.I32(e.Stopping.Length);
             foreach (var stop in e.Stopping)
             {
                 w.I32(stop.Place).U8((byte)stop.Work).I32(stop.Minutes).I32(stop.Helpers.Length);
@@ -535,7 +539,6 @@ public static class Protocol
             var blocks = new ScheduledBlock[Math.Clamp(r.I32(), 0, 1000)];
             for (var b = 0; b < blocks.Length; b++)
                 blocks[b] = new ScheduledBlock(r.I32(), r.Str(), r.Bool(), r.Str());
-            var (from, to, appear) = (r.I32(), r.I32(), r.I32());
             var stops = new ScheduledStop[Math.Clamp(r.I32(), 0, 1000)];
             for (var s = 0; s < stops.Length; s++)
             {
@@ -562,7 +565,7 @@ public static class Protocol
             }
 
             entries.Add(new ScheduledTrain(id, symbol, double.IsFinite(hour) ? Math.Clamp(hour, 0.0, 24.0) : 0.0, Enum.IsDefined(days) ? days : RunDays.Daily, dates, power,
-                units, cars, blocks, from, to, appear, stops, made));
+                units, cars, blocks, stops, made));
         }
 
         var (has, checkedAt) = (r.Bool(), r.F64());
@@ -733,7 +736,8 @@ public static class Protocol
             }
 
             foreach (var car in train.Cars)
-                w.U8((byte)((byte)car.FrontCock | (byte)car.RearCock << 2 | (car.FrontKnuckleBroken ? 16 : 0) | (car.RearKnuckleBroken ? 32 : 0)));
+                w.U8((byte)((byte)car.FrontCock | (byte)car.RearCock << 2 | (car.FrontKnuckleBroken ? 16 : 0) | (car.RearKnuckleBroken ? 32 : 0)
+                    | (car.FrontKnuckleOpen ? 64 : 0) | (car.RearKnuckleOpen ? 128 : 0)));
             for (var k = 0; k < train.Coupled.Length; k++)
                 w.U8((byte)((train.Coupled[k] ? 1 : 0) | (train.Hose[k] ? 2 : 0) | (train.Apart[k] ? 4 : 0)));
 
@@ -1212,7 +1216,7 @@ public static class Protocol
         {
             var b = r.U8();
             cocks[c] = (Cock(b & 3), Cock((b >> 2) & 3));
-            knuckles[c] = (byte)((b >> 4) & 3);
+            knuckles[c] = (byte)((b >> 4) & 15);
         }
 
         var couplings = new byte[Math.Max(carCount - 1, 0)];

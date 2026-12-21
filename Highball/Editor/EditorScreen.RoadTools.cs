@@ -226,7 +226,7 @@ public sealed partial class EditorScreen
         var chosen = (RoadType)Math.Max(0, Array.IndexOf(names, picked));
         if (chosen != type)
             surface = RoadSection.Of(chosen).Surface;
-        Choice("Surface", $"##roadsurface{id}", [.. Crossings.Roads.Select(r => r.Name)], ref surface, width);
+        Choice("Surface", $"##roadsurface{id}", Crossings.RoadSurfaces, ref surface, width);
         return (chosen, surface);
     }
 

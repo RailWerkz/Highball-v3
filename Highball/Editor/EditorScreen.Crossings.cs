@@ -33,7 +33,7 @@ public sealed partial class EditorScreen
     private RouteObject _crossingKind = new()
     {
         Kind = ObjectKind.Crossing, Model = "crossing", Surface = Crossings.Surfaces[0], MastCrossbuck = true, MastGate = true, Flashers = "Facing",
-        CantileverCrossbuck = true, PoleFlashers = "Both", ArmFlashers = "Both",
+        CantileverCrossbuck = true, PoleFlashers = "Both", ArmFlashers = "Both", House = "house_case",
     };
     private float _crossingApproach = (float)Crossings.DefaultApproach;
 
@@ -214,7 +214,7 @@ public sealed partial class EditorScreen
         if (picked != c.Preset)
             changed(c with { Preset = picked });
         var road = c.RoadSurface is "" ? Crossings.Roads[0].Name : c.RoadSurface;
-        if (Choice("Surface", $"##{id}road", [.. Crossings.Roads.Select(r => r.Name)], ref road, width))
+        if (Choice("Surface", $"##{id}road", Crossings.RoadSurfaces, ref road, width))
             changed(c with { RoadSurface = road });
         var island = c.Island;
         Toggle($"##{id}island", "Island only (no road)", ref island, width);
@@ -256,12 +256,18 @@ public sealed partial class EditorScreen
                 changed(c with { PoleFlashers = pole });
         }
 
+        Section("House");
+        var house = c.House;
+        if (KindRow("Kind", $"##{id}house", Crossings.HouseKinds, ref house, width))
+            changed(c with { House = house });
     }
 
     /// The selected crossing's settings, each change put in as one change to undo (a slider's when it's let go).
     private void CrossingSettings(RouteObject crossing, float width)
     {
         CrossingParts(crossing, width, "selected", changed => ChangeCrossing(crossing, changed));
+        if (_crossingDevice == Crossings.HouseDevice && crossing.House.Length == 0)
+            _crossingDevice = -1;
 
         Section("Track circuits");
         var half = new float2((width - S(8f)) * 0.5f, 0f);
@@ -280,7 +286,7 @@ public sealed partial class EditorScreen
 
         if (_crossingDevice >= 0)
         {
-            Section(_crossingDevice % 2 == 1 ? "Cantilever" : "Mast");
+            Section(_crossingDevice == Crossings.HouseDevice ? "House" : _crossingDevice % 2 == 1 ? "Cantilever" : "Mast");
             var moved = crossing.Moves.Length >= _crossingDevice * 2 + 2
                         && (crossing.Moves[_crossingDevice * 2] != 0.0 || crossing.Moves[_crossingDevice * 2 + 1] != 0.0);
             ImGui.BeginDisabled(!moved);
@@ -463,7 +469,7 @@ public sealed partial class EditorScreen
         Surface = _crossingKind.Surface,
         MastCrossbuck = _crossingKind.MastCrossbuck, MastGate = _crossingKind.MastGate, Flashers = _crossingKind.Flashers,
         Cantilever = _crossingKind.Cantilever, CantileverCrossbuck = _crossingKind.CantileverCrossbuck, PoleFlashers = _crossingKind.PoleFlashers,
-        ArmFlashers = _crossingKind.ArmFlashers, Swap = _crossingKind.Swap,
+        ArmFlashers = _crossingKind.ArmFlashers, Swap = _crossingKind.Swap, House = _crossingKind.House,
     };
 
     /// The crossing whose ring is under the pointer, if one's within reach on screen.
@@ -742,7 +748,7 @@ public sealed partial class EditorScreen
             : null;
     }
 
-    /// A crossing's masts and cantilevers there are (by its Masts and Cantilever), each with where it stands.
+    /// A crossing's masts, cantilevers and house there are (by its Masts, Cantilever and House), each with where it stands.
     private IEnumerable<(int Device, (double X, double Z) At)> DevicesOf(RouteObject crossing, TerrainSource source)
     {
         if (LayoutOf(crossing, source) is not { } layout)
@@ -750,7 +756,7 @@ public sealed partial class EditorScreen
         for (var device = 0; device < Crossings.Devices; device++)
         {
             var cantilever = device % 2 == 1;
-            if (cantilever ? !crossing.Cantilever : !Crossings.HasMasts(crossing))
+            if (device == Crossings.HouseDevice ? crossing.House.Length == 0 : cantilever ? !crossing.Cantilever : !Crossings.HasMasts(crossing))
                 continue;
             var (s, left, _, _) = layout.DeviceAt(device);
             yield return (device, layout.Point(s, left));

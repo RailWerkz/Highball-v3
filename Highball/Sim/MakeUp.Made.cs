@@ -100,7 +100,7 @@ public static partial class MakeUp
             return null;
 
         // (Its power, and where its DP goes: cars off its rear while its head end can't pull it as it may be made up.)
-        var on = entry.Stopping.Select(st => st.Place).Append(entry.From).Append(entry.Appear).Select(id => lines.Locations.Find(l => l.Id == id))
+        var on = entry.Stopping.Select(st => st.Place).Append(Scheduler.EndsOf(lines, entry).From?.Id ?? 0).Select(id => lines.Locations.Find(l => l.Id == id))
             .OfType<LineLocation>().Append(to).Select(l => l.Line).Where(l => l.Length > 0).Distinct().ToList();
         var grade = on.Count == 0 ? 0.0 : on.Max(line => Steepest(sim.Railway, line));
         while (true)

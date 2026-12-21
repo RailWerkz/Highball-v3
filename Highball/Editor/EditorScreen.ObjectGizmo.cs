@@ -9,7 +9,7 @@ namespace Highball.Editor;
 /// The selected object's gizmo, in the Objects tool's Edit: which one's shown is chosen on a card at the viewport's bottom-left (as the
 /// 2D | 3D switch is at its top-left). Move: a free object's two arrows, north and east, each moving it along that line; a trackside
 /// one's single arrow along the track, sliding it along the track (round its curves, its side and offset kept, facing as it should).
-/// Rotate (free objects only): a ring round it on the ground with a knob on it the way it faces, dragged round. Let go, it's changed as
+/// (A signal house's two arrows along and out from the track nearest it instead.) Rotate (free objects only): a ring round it on the ground with a knob on it the way it faces, dragged round. Let go, it's changed as
 /// one change to undo.
 public sealed partial class EditorScreen
 {
@@ -27,8 +27,9 @@ public sealed partial class EditorScreen
     private double GizmoReach(RouteObject o) =>
         (o.Kind == ObjectKind.Structure && FootprintOf(o.Model) is var (x0, z0, x1, z1) ? Math.Max(Math.Max(-x0, x1), Math.Max(-z0, z1)) : 3.0) + 2.0;
 
-    /// Whether the selected object's gizmo is up: the Objects tool, editing, with one selected.
-    private bool GizmoShown => ObjectTool && !_objectsPlace && _world3D && ObjectKept() && !(_selectMode && _selectVerb == Verb.Select);
+    /// Whether the selected object's gizmo is up: the Objects tool, editing, with one selected (or a signal house, edited with the
+    /// Signalling tool).
+    private bool GizmoShown => (ObjectTool && !_objectsPlace || HouseEdited) && _world3D && ObjectKept() && !(_selectMode && _selectVerb == Verb.Select);
 
     /// The handles of the selected object's gizmo on screen: each one, from where to where (an arrow's middle to its tip; a knob's
     /// place twice).
@@ -44,7 +45,7 @@ public sealed partial class EditorScreen
                     handles.Add((GizmoHandle.Track, along.Middle, along.Forward));
                 break;
             case ObjectGizmo.Move:
-                if (Gizmo(source, at, (0.0, -1.0), origin, size) is { } axes)
+                if (Gizmo(source, at, GizmoNorth(o), origin, size) is { } axes)
                 {
                     handles.Add((GizmoHandle.North, axes.Middle, axes.Forward));
                     handles.Add((GizmoHandle.East, axes.Middle, axes.Across));
@@ -94,10 +95,10 @@ public sealed partial class EditorScreen
                 continue;
             var p = source.ToRoute(grabbed.X, grabbed.Z);
             (_gizmoHandle, _gizmoFrom, _gizmoTo) = (handle, selected, selected);
+            var axis = GizmoAxis(selected, handle);
             _gizmoGrab = handle switch
             {
-                GizmoHandle.North => -(p.Z - selected.Z),
-                GizmoHandle.East => p.X - selected.X,
+                GizmoHandle.North or GizmoHandle.East => (p.X - selected.X) * axis.X + (p.Z - selected.Z) * axis.Z,
                 GizmoHandle.Track => _world.Track.TrackBeside(selected) is { } track ? (p.X - selected.X) * track.Way.X + (p.Z - selected.Z) * track.Way.Z : 0.0,
                 _ => TrackNetwork.BearingOf((p.X - selected.X, p.Z - selected.Z)),
             };
@@ -105,6 +106,27 @@ public sealed partial class EditorScreen
         }
 
         return false;
+    }
+
+    /// The way a free object's Move gizmo's first arrow points (blue; its second, red, square to it): north, or a signal house's
+    /// straight out from the track nearest it, so its arrows run along and away from that track.
+    private (double X, double Z) GizmoNorth(RouteObject o)
+    {
+        var p = (o.X, o.Z);
+        if (o.Kind != ObjectKind.SignalHouse || _world.Track.SegmentsNear(p, HouseFacingReach).MinBy(s => s.Part.DistanceTo(p)) is not { } track)
+            return (0.0, -1.0);
+        var share = track.Part.NearestShare(p);
+        var (foot, way) = (track.Part.At(share), track.Part.DirectionAt(share));
+        var (x, z) = (-way.Z, way.X);
+        return (o.X - foot.X) * x + (o.Z - foot.Z) * z < 0.0 ? (-x, -z) : (x, z);
+    }
+
+    /// The line a Move arrow moves its object along (unit, in the route's metres): the first arrow's way, or the second's, square to it
+    /// as it's drawn (Gizmo's across).
+    private (double X, double Z) GizmoAxis(RouteObject o, GizmoHandle handle)
+    {
+        var north = GizmoNorth(o);
+        return handle == GizmoHandle.North ? north : (-north.Z, north.X);
     }
 
     private static float Distance2(float2 a, float2 b) => MathF.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
@@ -116,8 +138,9 @@ public sealed partial class EditorScreen
         {
             case GizmoHandle.North or GizmoHandle.East:
             {
-                var along = _gizmoHandle == GizmoHandle.North ? -(p.Z - start.Z) - _gizmoGrab : p.X - start.X - _gizmoGrab;
-                var (x, z) = _gizmoHandle == GizmoHandle.North ? (start.X, start.Z - along) : (start.X + along, start.Z);
+                var axis = GizmoAxis(start, _gizmoHandle);
+                var along = (p.X - start.X) * axis.X + (p.Z - start.Z) * axis.Z - _gizmoGrab;
+                var (x, z) = (start.X + axis.X * along, start.Z + axis.Z * along);
                 // (A sign on the ground as it's drawn; the rest at the height they're laid at.)
                 var (wx, wz) = source.FromRoute((x, z));
                 return start with { X = x, Z = z, Y = start.Kind == ObjectKind.Sign && !start.ByTrack ? source.HeightAt(wx, wz) : HeightAt(source)(x, z), Tile = Tiles.Under((x, z)) };

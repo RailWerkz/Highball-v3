@@ -292,7 +292,11 @@ public sealed unsafe class Sky : IDisposable
     private void Apply(in Uniforms given)
     {
         var uniforms = Worked(in given);
-        _uniforms = Buffers.Upload(MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)), VkBufferUsageFlags.UniformBufferBit, "sky.uniforms");
+        // (Written straight into memory the GPU reads, not copied over with the GPU waited on: this runs every frame the clock moves the
+        // sun, and waiting there held each frame till the one before was drawn. The last buffer's let go once the frames using it are.)
+        _uniforms = Buffers.Create(sizeof(Uniforms), VkBufferUsageFlags.UniformBufferBit, MemoryPreference.PreferCpu, "sky.uniforms");
+        using (var mapped = _uniforms.Map())
+            MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)).CopyTo(mapped.AsSpan());
 
         var sizes = stackalloc VkDescriptorPoolSize[2];
         sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 1 };

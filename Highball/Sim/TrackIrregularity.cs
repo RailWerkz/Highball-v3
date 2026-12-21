@@ -42,7 +42,7 @@ public sealed class TrackIrregularity(TrackNetwork network)
     /// How far either side of a crossing's or bridge end's middle its bump reaches, and how high; a turnout's kick the same.
     private const double BumpReach = 2.0, BumpHeight = 0.008, KickReach = 0.6, KickHeight = 0.004;
 
-    private readonly Dictionary<int, (int Version, Features Features)> _features = [];
+    private TrackCache<int, Features>? _features;
 
     /// A segment's own features, found once: where along it (metres from its From) its crossings, bridge ends and points are.
     private sealed record Features(double[] Bumps, double[] Kicks);
@@ -149,11 +149,13 @@ public sealed class TrackIrregularity(TrackNetwork network)
         return d >= JointReach ? 0.0 : 0.5 * (1.0 + Math.Cos(Math.PI * d / JointReach));
     }
 
-    /// A segment's features, found again only when the network's changed since.
+    /// A segment's features, found again only when the network's changed since round it (TrackCache).
     private Features FeaturesOf(TrackSegment segment)
     {
-        if (_features.TryGetValue(segment.Id, out var known) && known.Version == network.Version)
-            return known.Features;
+        _features ??= new TrackCache<int, Features>(network);
+        if (_features.TryGetValue(segment.Id, out var known))
+            return known;
+        var stamp = _features.Stamp;
         var part = segment.Part;
         var bumps = new List<double>();
         var kicks = new List<double>();
@@ -189,7 +191,8 @@ public sealed class TrackIrregularity(TrackNetwork network)
         }
 
         var features = new Features([.. bumps], [.. kicks]);
-        _features[segment.Id] = (network.Version, features);
+        // (From what's filed in its tile and those round it, and the tiles its ends are in.)
+        _features.Set(segment.Id, features, [segment.Tile, Tiles.Under(segment.From.X, segment.From.Z), Tiles.Under(segment.To.X, segment.To.Z)], stamp);
         return features;
     }
 

@@ -71,7 +71,7 @@ public sealed class CrossingCircuits(Railway railway)
     }
 
     private readonly Dictionary<int, Warning> _warnings = [];
-    private readonly Dictionary<int, Circuit> _circuits = [];
+    private TrackCache<int, Circuit>? _circuits;
     private double _owed;
 
     /// Every crossing working or with its gates not yet up, by id.
@@ -81,12 +81,18 @@ public sealed class CrossingCircuits(Railway railway)
     /// circuits lie on the track now.
     public List<(double X, double Z, bool Set)> EndsOf(RouteObject crossing) => CircuitOf(crossing).Ends;
 
-    /// A crossing's circuits, laid out again if the track or it has changed since.
+    /// A crossing's circuits, laid out again if the track or it has changed since (or track round it's been read in or let go:
+    /// TrackCache).
     private Circuit CircuitOf(RouteObject crossing)
     {
-        if (_circuits.TryGetValue(crossing.Id, out var known) && known.Version == railway.Network.Version && ReferenceEquals(known.Crossing, crossing))
+        _circuits ??= new TrackCache<int, Circuit>(railway.Network);
+        if (_circuits.TryGetValue(crossing.Id, out var known) && ReferenceEquals(known.Crossing, crossing))
             return known;
-        return _circuits[crossing.Id] = Lay(crossing);
+        var stamp = _circuits.Stamp;
+        var circuit = Lay(crossing);
+        // (Laid from the track round its tile, out along its approaches.)
+        _circuits.Set(crossing.Id, circuit, circuit.Spans.Keys.Select(s => s.Tile).Append(crossing.Tile), stamp);
+        return circuit;
     }
 
     private Circuit Lay(RouteObject crossing)
@@ -232,8 +238,6 @@ public sealed class CrossingCircuits(Railway railway)
                     crossings[id] = gone;
             foreach (var crossing in crossings.Values)
                 Look(crossing, trains, dt);
-            foreach (var id in _circuits.Keys.Where(id => !railway.Network.Objects.ContainsKey(id)).ToList())
-                _circuits.Remove(id);
         }
 
         Move(seconds);

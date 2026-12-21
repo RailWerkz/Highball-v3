@@ -1,8 +1,9 @@
 namespace Highball.Sim;
 
 /// How far a crew's to take its train: to the first thing it mustn't pass (stopping short of it), so far (metres), to a place (its
-/// leading end at the far end of it), or onto the cars ahead (coupling to them); or to stop where it is now, moving or not.
-public enum CrewHow { ToLimit, Distance, ToPlace, Couple, Stop }
+/// leading end at the far end of it), or onto the cars ahead (coupling to them); or to stop where it is now, moving or not; or to where
+/// its symbol goes (Symbols.Ends: made a place order when given, whichever way that lies).
+public enum CrewHow { ToLimit, Distance, ToPlace, Couple, Stop, Symbol }
 
 /// What a crew does once it's there: stops and waits, uncouples (leaving so many cars, counted from its leading end), or ties the train
 /// down.
@@ -400,9 +401,13 @@ public sealed class AiEngineer
         {
             if (s.Kind == StopKind.Cars && order.How == CrewHow.Couple)
             {
-                // (Onto the cars: closing at coupling speed, not stopping short.)
+                // (Onto the cars: closing at coupling speed, not stopping short, its knuckle at that end opened to couple.)
                 set = Math.Min(set, Curve(CoupleSpeed, s.Distance + Lookahead.StopShort - gone, v, braking));
                 State = CrewState.Coupling;
+                if (Way(train) > 0)
+                    train.Cars[0].SetKnuckleOpen(rear: false, true);
+                else
+                    train.Cars[^1].SetKnuckleOpen(rear: true, true);
                 continue;
             }
 

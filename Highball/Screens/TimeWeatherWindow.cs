@@ -12,11 +12,13 @@ namespace Highball.Screens;
 
 /// Time & Weather, in a game and in the editor alike (the menu bar's Weather menu): the one place the world's date, time of day and
 /// weather are set. A map of the Earth with the night across it as it is at that moment, the sun where it's overhead and the route
-/// marked; the moment itself, on its region's clock; the region; the date, the time and the day's presets; the route's sunrise, sunset
-/// and daylight; then the weather. The date and time run on in a game from where they're set (World.GameClock), or are the computer's
-/// own moment, matched to its clock. Fixed, the weather's as it's set here, its clouds picked; evolving, it drifts from what's set here, so
-/// what it's doing now is shown, not set. Each applies at once, and is saved once a change is let go of. In a joined game it's all
-/// the host's (World.SkyClock, Sim.Weather), shown and not changed.
+/// marked; the moment itself, on the clock where the player is (World.LocalTime: the time zone there; the route's railroad time beside
+/// it where that's another); the date, the time and the day's presets, set on that same clock; the sunrise, sunset and daylight there;
+/// then the weather. The date and time run on in a game from where they're set (World.GameClock), or are the computer's own moment,
+/// matched to its clock. Fixed, the weather's as it's set here, its clouds picked; evolving, it drifts from what's set here, so what
+/// it's doing now is shown, not set. Each applies at once, and is saved once a change is let go of. In a game with others the date and
+/// time are set before it starts and only run on with it, not changed by anyone, the host too (World.SkyClock); joined, the weather's
+/// the host's too (Sim.Weather), shown and not changed.
 public sealed class TimeWeatherWindow
 {
     private bool _shown, _changed;
@@ -41,8 +43,8 @@ public sealed class TimeWeatherWindow
         }
     }
 
-    /// Drawn where it's shown: the route at a place on Earth; locked, the host's (joined).
-    public void Draw(double latitude, double longitude, bool locked, Where where)
+    /// Drawn where it's shown: the player at a place on Earth; locked, the host's (joined); the clock locked, a game with others.
+    public void Draw(double latitude, double longitude, bool locked, Where where, bool clockLocked = false)
     {
         if (_changed && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
         {
@@ -66,8 +68,11 @@ public sealed class TimeWeatherWindow
 
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), S(6f)));
-        var now = SkyClock.Now;
-        var zone = LocalTime.Offset(now.SkyYear, now.SkyMonth, now.SkyDay, now.SkyHour);
+        // (The moment on the clock where the player is.)
+        var (_, here) = LocalTime.RailroadClock(latitude, longitude);
+        var local = LocalTime.At(SkyClock.Now, here);
+        var now = new SkyMoment(local.Year, local.Month, local.Day, (float)local.TimeOfDay.TotalHours, here.Id);
+        var zone = here.GetUtcOffset(local).TotalHours;
         Map(width, latitude, longitude, zone, now);
 
         // The moment: its time large, its date and clock beside it.
@@ -79,56 +84,59 @@ public sealed class TimeWeatherWindow
         var date = new DateTime(now.SkyYear, now.SkyMonth, now.SkyDay);
         var right = at.X + timeSize.X + S(14f);
         Canvas.Text(list, Medium, S(15f), new float2(right, at.Y + S(3f)), Text, date.ToString("dddd d MMMM yyyy", CultureInfo.InvariantCulture));
-        Canvas.Text(list, Regular, S(13f), new float2(right, at.Y + S(21f)), TextDim,
-            $"{LocalTime.ClockName(now.SkyYear, now.SkyMonth, now.SkyDay, now.SkyHour)}  ·  {LocalTime.OffsetName(zone)}");
+        // (Its zone, and, where it's not the route's, the route's railroad time.)
+        var (letter, railroad) = LocalTime.Route;
+        var clock = $"{(here.IsDaylightSavingTime(local) ? here.DaylightName : here.StandardName)}  ·  {LocalTime.OffsetName(zone)}";
+        if (railroad.Id != here.Id)
+            clock += $"  ·  Railroad {LocalTime.At(SkyClock.Now, railroad).ToString("HH:mm", CultureInfo.InvariantCulture)} {letter}T";
+        Canvas.Text(list, Regular, S(13f), new float2(right, at.Y + S(21f)), TextDim, clock);
         ImGui.Dummy(new float2(width, timeSize.Y + S(8f)));
 
         var s = Settings.Current;
-        ImGui.BeginDisabled(locked);
-        Section("Region");
-        RegionPick(width, s);
+        var held = locked || clockLocked;
+        ImGui.BeginDisabled(held);
 
         // (Matched to the computer's clock: the date and time its own, not set here.)
         var half = new float2((width - S(8f)) * 0.5f, 0f);
-        if (Segment("Set here##clockmode", !s.SkyMatchComputer, half, Accent) && !locked && s.SkyMatchComputer)
+        if (Segment("Set here##clockmode", !s.SkyMatchComputer, half, Accent) && !held && s.SkyMatchComputer)
             (s.SkyMatchComputer, _changed) = (false, true);
         ImGui.SameLine();
-        if (Segment("Match computer clock##clockmode", s.SkyMatchComputer, half, Accent) && !locked && !s.SkyMatchComputer)
+        if (Segment("Match computer clock##clockmode", s.SkyMatchComputer, half, Accent) && !held && !s.SkyMatchComputer)
             (s.SkyMatchComputer, _changed) = (true, true);
-        if (s.SkyMatchComputer && !locked)
+        if (s.SkyMatchComputer && !held)
             GameClock.Run(0.0);
         ImGui.BeginDisabled(s.SkyMatchComputer);
 
         Section("Date");
         var (year, month, day) = ((float)now.SkyYear, (float)now.SkyMonth, (float)now.SkyDay);
-        Slider("##weatheryear", "Year", ref year, 1900f, 2100f, width, "", !locked, v => $"{v:0}");
-        Slider("##weathermonth", "Month", ref month, 1f, 12f, width, "", !locked, v => LocalTime.MonthName((int)MathF.Round(v)));
+        Slider("##weatheryear", "Year", ref year, 1900f, 2100f, width, "", !held, v => $"{v:0}");
+        Slider("##weathermonth", "Month", ref month, 1f, 12f, width, "", !held, v => LocalTime.MonthName((int)MathF.Round(v)));
         var (y, m) = ((int)MathF.Round(year), (int)MathF.Round(month));
-        Slider("##weatherday", "Day", ref day, 1f, DateTime.DaysInMonth(y, m), width, "", !locked, v => $"{v:0}");
+        Slider("##weatherday", "Day", ref day, 1f, DateTime.DaysInMonth(y, m), width, "", !held, v => $"{v:0}");
         var d = Math.Clamp((int)MathF.Round(day), 1, DateTime.DaysInMonth(y, m));
-        if (!locked && (y, m, d) != (s.SkyYear, s.SkyMonth, s.SkyDay))
-            (s.SkyYear, s.SkyMonth, s.SkyDay, _changed) = (y, m, d, true);
+        if (!held && (y, m, d) != (now.SkyYear, now.SkyMonth, now.SkyDay))
+            SetLocal(s, new DateTime(y, m, d).AddHours(now.SkyHour), here);
 
         Section("Time");
         var hour = now.SkyHour;
-        Slider("##weatherhour", "Time", ref hour, 0f, 24f, width, "", !locked, v => LocalTime.Clock(v));
+        Slider("##weatherhour", "Time", ref hour, 0f, 24f, width, "", !held, v => LocalTime.Clock(v));
         // (Only where it's moved: the clock runs on by the second, not to be held to the minute.)
-        if (!locked && hour != now.SkyHour)
-            (s.SkyHour, _changed) = (MathF.Round(hour * 60f) / 60f % 24f, true);
+        if (!held && hour != now.SkyHour)
+            SetLocal(s, new DateTime(now.SkyYear, now.SkyMonth, now.SkyDay).AddHours(MathF.Round(hour * 60f) / 60f % 24f), here);
         var presets = Lighting.Presets;
         var each = new float2((width - S(8f) * (presets.Length - 1)) / presets.Length, 0f);
         for (var k = 0; k < presets.Length; k++)
         {
             if (k > 0)
                 ImGui.SameLine();
-            if (Segment($"{presets[k]}##weatherpreset", false, each, Accent) && !locked && Lighting.PresetHour(presets[k], latitude, longitude) is { } presetHour)
-                (s.SkyHour, _changed) = ((float)presetHour, true);
+            if (Segment($"{presets[k]}##weatherpreset", false, each, Accent) && !held && Lighting.PresetHour(presets[k], latitude, longitude, now, here) is { } presetHour)
+                SetLocal(s, new DateTime(now.SkyYear, now.SkyMonth, now.SkyDay).AddHours(presetHour), here);
         }
 
         ImGui.EndDisabled();
         ImGui.EndDisabled();
         Section("Sun");
-        SunFacts(width, latitude, longitude, zone, now);
+        SunFacts(width, latitude, longitude, here, now);
 
         Weather(width, s, locked, where);
         ImGui.PopStyleVar(2);
@@ -293,29 +301,18 @@ public sealed class TimeWeatherWindow
         return _earth?.Ref;
     }
 
-    /// The region the clock's set in, from the world's time zones by name.
-    private void RegionPick(float width, Settings s)
+    /// The date and time set as a moment on the player's clock (here: its zone), kept on the route's.
+    private void SetLocal(Settings s, DateTime local, TimeZoneInfo here)
     {
-        var region = LocalTime.Region;
-        ImGui.SetNextItemWidth(width);
-        if (!ImGui.BeginCombo("##weatherregion", region.DisplayName))
-            return;
-        foreach (var zone in LocalTime.Regions)
-        {
-            var chosen = zone.Id == region.Id;
-            if (ImGui.Selectable(zone.DisplayName, chosen) && !chosen)
-                (s.SkyRegion, _changed) = (zone.Id, true);
-            if (chosen)
-                ImGui.SetItemDefaultFocus();
-        }
-
-        ImGui.EndCombo();
+        var route = LocalTime.ToRoute(local, here);
+        (s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, _changed) = (route.Year, route.Month, route.Day, (float)route.TimeOfDay.TotalHours, true);
     }
 
-    /// The route's day: sunrise, sunset, how long it's light, and how high the sun is now.
-    private static void SunFacts(float width, double latitude, double longitude, double zone, SkyMoment s)
+    /// The day where the player is (on its clock, here): sunrise, sunset, how long it's light, and how high the sun is now.
+    private static void SunFacts(float width, double latitude, double longitude, TimeZoneInfo here, SkyMoment s)
     {
-        var noonZone = LocalTime.Offset(s.SkyYear, s.SkyMonth, s.SkyDay, 12.0);
+        var zone = here.GetUtcOffset(new DateTime(s.SkyYear, s.SkyMonth, s.SkyDay).AddHours(s.SkyHour)).TotalHours;
+        var noonZone = here.GetUtcOffset(new DateTime(s.SkyYear, s.SkyMonth, s.SkyDay, 12, 0, 0)).TotalHours;
         var day = SunPosition.At(latitude, longitude, s.SkyYear, s.SkyMonth, s.SkyDay, 12.0, noonZone);
         var now = SunPosition.At(latitude, longitude, s.SkyYear, s.SkyMonth, s.SkyDay, s.SkyHour, zone);
         static string At(double hour) => LocalTime.Clock((float)((hour % 24.0 + 24.0) % 24.0));

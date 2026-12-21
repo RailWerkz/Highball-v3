@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.World;
 using RailWerkz.Core.Settings;
@@ -26,7 +26,7 @@ public sealed partial class EditorScreen
         if (!Holds(SelKind.Object) || Selected.Kind != SelKind.Object || _selectedObject is not { } o)
             return;
         var width = ImGui.GetContentRegionAvail().X;
-        Title(ObjectName(o), o.Kind == ObjectKind.SignalBridge ? "Signal bridge" : o.Kind.ToString());
+        Title(ObjectName(o), KindName(o));
         if (_objectFieldsOf != o.Id || !ImGui.IsAnyItemActive())
             (_objectX, _objectY, _objectZ, _objectHeading, _objectFieldsOf) = (o.X, o.Y, o.Z, o.Heading, o.Id);
 
@@ -88,7 +88,7 @@ public sealed partial class EditorScreen
             if (ImGui.Button("Make control point##opscontrolpoint"u8, new float2(width, 0f)))
             {
                 BeginChange();
-                _world.Track.MakeControlPoint(junction, _signalType);
+                _world.Track.MakeControlPoint(junction, _signalType, _world.Terrain is { } terrain ? HeightAt(terrain.Source) : null);
                 EndChange();
             }
         }

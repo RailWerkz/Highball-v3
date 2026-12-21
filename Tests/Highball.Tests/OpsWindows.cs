@@ -48,12 +48,14 @@ public sealed class OpsWindows : ITest
         double Hour(DateTime t) => (t - t.Date).TotalHours;
         var running = now.AddMinutes(-12);
         int[] ids = [lines.NextId++, lines.NextId++, lines.NextId++];
+        foreach (var (symbol, from, to) in new[] { ("Q123", Place(0), Place(3)), ("M456", Place(2), Place(0)), ("U789", Place(1), Place(4)) })
+            lines.SymbolList.Add(new ListedSymbol(lines.NextId++, symbol, "", "", "", "", "", from, "", to, ""));
         lines.Schedule.Add(new ScheduledTrain(ids[0], "Q123", Math.Round(Hour(running) * 60.0) / 60.0, RunDays.Daily, "", "", [new ScheduledUnits("es44ah", 2)], "",
-            [new ScheduledBlock(40, "Covered Hopper", true, "")], From: Place(0), To: Place(3)));
+            [new ScheduledBlock(40, "Covered Hopper", true, "")]));
         lines.Schedule.Add(new ScheduledTrain(ids[1], "M456", Math.Round(Hour(now.AddMinutes(45)) * 60.0) / 60.0, RunDays.Weekdays, "", "", [new ScheduledUnits("es44ah", 3)], "",
-            [new ScheduledBlock(25, "Boxcar", false, ""), new ScheduledBlock(10, "Tank Car", true, "")], From: Place(2), To: Place(0)));
+            [new ScheduledBlock(25, "Boxcar", false, ""), new ScheduledBlock(10, "Tank Car", true, "")]));
         lines.Schedule.Add(new ScheduledTrain(ids[2], "U789", Math.Round(Hour(now.AddHours(2)) * 60.0) / 60.0, RunDays.Daily, "", "", [new ScheduledUnits("es44ah", 2)], "",
-            [new ScheduledBlock(60, "Coal", true, "")], From: Place(1), To: Place(4),
+            [new ScheduledBlock(60, "Coal", true, "")],
             Stops: [new ScheduledStop(Place(2), StopWork.CrewChange, 15, []), new ScheduledStop(Place(3), StopWork.AddHelpers, 5, [new ScheduledUnits("es44ah", 2)]),
                 new ScheduledStop(Place(4), StopWork.CutHelpers, 5, [])]));
         var due = new DateTime(running.Year, running.Month, running.Day, running.Hour, running.Minute, 0);

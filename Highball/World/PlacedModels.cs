@@ -139,7 +139,7 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
             return known;
         var image = ModelTextures.Make(_decoded.TryRemove(key, out var decoded) ? decoded.Value : ModelTextures.Decode(look, name), name);
         _images.Add(image);
-        return _textures[key] = new TextureBinding(image);
+        return _textures[key] = ModelMaps.Plain(image, _images);
     }
 
     private static void Free((List<(TextureBinding Texture, Mesh Mesh)> Meshes, List<RouteObject> Placed) built)

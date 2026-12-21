@@ -93,7 +93,6 @@ public sealed class NetworkAudit
             return null;
         (Elapsed, _second, _sinceSnapshot) = (Elapsed + seconds, _second + seconds, _sinceSnapshot + seconds);
         (_frames, _slowest) = (_frames + 1, Math.Max(_slowest, seconds));
-        Workers.Sample(Game.Instance.FrameCpuMs);
         _mainMost = Math.Max(_mainMost, Game.Instance.FrameCpuMs);
         if (camera != _cameraTile && camera is { } cameraTile)
         {

@@ -69,6 +69,8 @@ const int UtilityMetal = 12;
 // in blotches (the oil's own colour, read very large), heaviest in the middle.
 const int Oil = 13;
 const float OilBand = 0.80;
+// How much darker than its texture the oil's drawn.
+const float OilDarken = 0.6;
 
 #include "paints.glsl"
 
@@ -251,14 +253,14 @@ void main()
             float metres = infos[stain].metresMetal.x;
             vec2 oilUv = vUv / metres;
             vec2 odx = dFdx(oilUv), ody = dFdy(oilUv);
-            vec3 oilAlbedo = textureGrad(maps[nonuniformEXT(stain * 3)], oilUv, odx, ody).rgb * infos[stain].tintLoaded.rgb;
+            vec3 oilAlbedo = textureGrad(maps[nonuniformEXT(stain * 3)], oilUv, odx, ody).rgb * infos[stain].tintLoaded.rgb * OilDarken;
             vec2 oilNormal = textureGrad(maps[nonuniformEXT(stain * 3 + 1)], oilUv, odx, ody).rg;
             vec2 oilSurface = textureGrad(maps[nonuniformEXT(stain * 3 + 2)], oilUv, odx, ody).rg;
             // (Blotches: the oil's colour read eight times as large, its mid tones spread to all or none.)
             float blotch = dot(textureGrad(maps[nonuniformEXT(stain * 3)], oilUv * 0.125 + 0.37, odx * 0.125, ody * 0.125).rgb, vec3(0.333));
             float across = abs(vUv.y);
             float band = 1.0 - smoothstep(OilBand * 0.55, OilBand, across);
-            float amount = oil >= 2.0 ? 0.95 : 0.55;
+            float amount = oil >= 2.0 ? 1.0 : 0.75;
             float k = band * amount * smoothstep(0.08, 0.2, blotch + 0.18 * (1.0 - across / OilBand));
             albedo = mix(albedo, oilAlbedo, k);
             normal = mix(normal, oilNormal, k * 0.6);

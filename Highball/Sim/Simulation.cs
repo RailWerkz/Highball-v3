@@ -86,9 +86,12 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// A car came off the rails (the host's): its train (as it was), the car, why, and how fast it was going (m/s).
     public event Action<Train, TrainCar, Derailment, double>? Derailed;
 
-    /// How far an uncoupled coupling's cars draw apart before they're two trains (metres); how far past a train's end another's is looked
-    /// for as it comes (metres).
-    public const double SplitGap = 3.0, ContactReach = 2.0;
+    /// How far past a train's end another's is looked for as it comes (metres).
+    public const double ContactReach = 2.0;
+
+    /// How far an uncoupled coupling's cars draw apart before they're two trains (metres): as soon as its knuckles are clear of each
+    /// other (as far as they'd have to draw apart to couple again as they meet: Train.ArmedPast past the knuckles' play).
+    private static double SplitGap => Train.FreeSlack + Train.ArmedPast;
 
     /// Whether a player may work a train's cars (its handbrakes, retainers, loads and tags) and take control of it: its owner, its driver,
     /// or anyone where its owner lets others (or has left).
@@ -185,6 +188,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     return "No AI crew's on that train";
                 if (!May(train, player))
                     return "Its owner doesn't let others work their trains";
+                if (o.Order.How == CrewHow.Symbol)
+                    return Remote ? "Only the host's crews take orders" : !Stopped(train) ? "Stop the train first" : BySymbol(train, o.Order);
+
                 if (o.Order.How != CrewHow.Stop)
                     return Crew(train, o.Order);
                 if (_crews.TryGetValue(train.Id, out var stopping))
@@ -216,7 +222,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             case UncoupleCommand u when Worked(u.Train, player) is { } train && u.Coupling >= 0 && u.Coupling < train.Coupled.Length:
                 if (train.CouplerForce[u.Coupling] > Train.PinHeld)
                     return "The coupling's pulling: bunch the slack first";
-                (train.Coupled[u.Coupling], train.Apart[u.Coupling]) = (false, false);
+                train.Uncouple(u.Coupling);
                 return null;
             case WreckCommand w when !Remote:
                 return Wreck(w, player);
@@ -231,6 +237,13 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     train.Cars[n.Coupling].SetKnuckleBroken(rear: true, false);
                     train.Cars[n.Coupling + 1].SetKnuckleBroken(rear: false, false);
                 }
+                return null;
+            case KnuckleOpenCommand n when Worked(n.Train, player) is { } train && n.Car >= 0 && n.Car < train.Cars.Count:
+                if (Moving(train))
+                    return "Stop the train first";
+                if ((n.Rear ? n.Car : n.Car - 1) is var at && at >= 0 && at < train.Coupled.Length && train.Coupled[at])
+                    return "It's coupled: uncouple it first";
+                train.Cars[n.Car].SetKnuckleOpen(n.Rear, n.Open);
                 return null;
             case ControlsCommand c when Driving(c.Train, player) is { } train:
                 (train.Controls.Reverser, train.Controls.Notch, train.Controls.Dynamic) = (Math.Clamp(c.Reverser, -1, 1), Math.Clamp(c.Notch, 0, TrainControls.Notches),
@@ -263,7 +276,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 {
                     case Tag.Symbol:
                         train.Symbol = text;
-                        break;
+                        Tagged?.Invoke(train);
+                        return Rerouted(train);
                     case Tag.RoadNumber when train.Cars[g.Car].Livery.Carried(text) is { } number:
                         train.Cars[g.Car].RoadNumber = number;
                         break;
@@ -371,6 +385,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 {
                     train.Symbol = symbol;
                     Tagged?.Invoke(train);
+                    return Rerouted(train);
                 }
 
                 return null;
@@ -674,9 +689,50 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         return null;
     }
 
+    /// The orders AI crews were given to run to where their trains' symbols go (CrewHow.Symbol), by train: given again, to where the new
+    /// one goes, when a train's renamed on its way.
+    private readonly Dictionary<int, CrewOrder> _bySymbol = [];
+
+    /// A crew ordered to where its train's symbol goes (Symbols.Ends): to that place, whichever way it lies. Why not, if it can't be.
+    private string? BySymbol(Train train, CrewOrder order)
+    {
+        var ends = Symbols.Ends(train.Symbol, Railway.Lines);
+        if (ends.Out is not { } to)
+            return train.Symbol.Length == 0 ? "It has no symbol" : $"Where {train.Symbol} goes isn't known: {ends.OutWhy}";
+        var place = ((to.At, to.At));
+        PutCrew(train, order with { How = CrewHow.ToPlace, Forward = Scheduler.Toward(this, train, place), Place = place });
+        _bySymbol[train.Id] = order;
+        return null;
+    }
+
+    /// A train renamed: its crew, on its way where its old symbol went, sent where the new one goes instead; one moving that'd have to
+    /// turn back, stopped (to be given the order again). Why not, if it can't be.
+    private string? Rerouted(Train train)
+    {
+        if (Remote || !_bySymbol.TryGetValue(train.Id, out var order) || !_crews.TryGetValue(train.Id, out var crew)
+            || crew.State is not (CrewState.Running or CrewState.Coupling or CrewState.Stretching))
+            return null;
+        var ends = Symbols.Ends(train.Symbol, Railway.Lines);
+        if (ends.Out is not { } to)
+            return $"It runs on where it was going: where {train.Symbol} goes isn't known";
+        var place = ((to.At, to.At));
+        var forward = Scheduler.Toward(this, train, place);
+        if (!Stopped(train) && crew.Order is { } now && now.Forward != forward)
+        {
+            crew.Stop();
+            return $"{to.Name} is back the other way: it's stopping";
+        }
+
+        PutCrew(train, order with { How = CrewHow.ToPlace, Forward = forward, Place = place });
+        _bySymbol[train.Id] = order;
+        return null;
+    }
+
     /// An AI crew put on a train as it is (a saved one put back: moving or not), given an order (none: it waits for one).
     internal void PutCrew(Train train, CrewOrder? order)
     {
+        if (order is not null)
+            _bySymbol.Remove(train.Id);
         if (!_crews.TryGetValue(train.Id, out var crew))
             _crews[train.Id] = crew = new AiEngineer();
         if (train.Driver != Train.AiCrew)
@@ -718,7 +774,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 // (As a crew cuts cars off: both angle cocks closed, the hose parted, the knuckle opened; the cars it leaves tied down.)
                 train.Cars[k].SetCock(rear: true, AngleCock.Closed);
                 train.Cars[k + 1].SetCock(rear: false, AngleCock.Closed);
-                (train.Coupled[k], train.Apart[k], train.Hose[k]) = (false, false, false);
+                train.Uncouple(k);
+                train.Hose[k] = false;
                 // (The knuckles drawn just clear of each other (a run as one train's couplings lie as they met), so they don't couple
                 // again as it pulls away.)
                 train.Extension[k] = Math.Max(train.Extension[k], CutClear);
@@ -732,7 +789,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
         // (Let go: crews whose trains are gone, or driven by someone else now.)
         foreach (var id in _crews.Keys.Where(id => Trains.Find(t => t.Id == id) is not { Ai: true }).ToList())
-            _crews.Remove(id);
+            (_, _) = (_crews.Remove(id), _bySymbol.Remove(id));
     }
 
     /// Whether a train's AI crew's done with its order (or has none).
@@ -809,15 +866,16 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         return made;
     }
 
-    /// The host's trains split where an uncoupled coupling's drawn SplitGap apart, and coupled where one's run into another (its knuckles
-    /// met: the first found, one a step).
+    /// The host's trains split where an uncoupled coupling's drawn SplitGap apart with its hose parted (a hose still joined holds them one
+    /// train till it's pulled apart: Train.HoseReach), and coupled where one's run into another (its knuckles met: the first found, one a
+    /// step).
     private void Couplings()
     {
         for (var t = 0; t < Trains.Count; t++)
         {
             var train = Trains[t];
             for (var k = 0; k < train.Coupled.Length; k++)
-                if (!train.Coupled[k] && train.Extension[k] > SplitGap)
+                if (!train.Coupled[k] && !train.Hose[k] && train.Extension[k] > SplitGap)
                 {
                     var leadBehind = train.LeadUnit > k;
                     var (front, rear) = SplitAt(train, k, leadBehind ? _nextId++ : train.Id, leadBehind ? train.Id : _nextId++);
@@ -859,8 +917,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                             : a.Id < b.Id ? a : b;
                         if (JoinAt(ahead, aheadTurned, behind, behindTurned, keeps.Id) is { } made)
                         {
-                            // (Met too hard to couple: the weaker knuckle breaks. A broken knuckle where they've met: they're together,
-                            // pushing, but not coupled. Either way the shock leaves them on the rails.)
+                            // (Met too hard to couple: the weaker knuckle breaks. A broken knuckle where they've met, or both shut (one must
+                            // be open to couple): they're together, pushing, but not coupled. Either way the shock leaves them on the rails.
+                            // Coupled, both knuckles are shut and locked.)
                             var joint = ahead.Cars.Count - 1;
                             if (closing > BreakSpeed * gentle)
                             {
@@ -873,7 +932,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
                             foreach (var car in made.Cars)
                                 car.Shocked = ShockFor;
-                            if (made.KnuckleBrokenAt(joint))
+                            if (made.Couples(joint))
+                                made.Couple(joint);
+                            else
                                 (made.Coupled[joint], made.Apart[joint]) = (false, false);
                             Joined?.Invoke(ahead, aheadTurned, behind, behindTurned, made);
                             return;

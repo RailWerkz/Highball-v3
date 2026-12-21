@@ -30,8 +30,8 @@ public struct PlantInstance
     public static readonly VertexAttribute[] Layout = [new(3, 4, 0), new(4, 4, 16)];
 }
 
-/// What grows on the route: grass and flowers close to, bushes further, trees out to the Tree distance setting's reach (past it the far
-/// woods, canopy.frag, carry on to the horizon) (Content/Meshes/Vegetation, their
+/// What grows on the route: grass (its blades: Vegetation.Blades.cs) close to, bushes further, trees out to the Tree distance setting's
+/// reach (Content/Meshes/Vegetation, their
 /// textures in its Textures/1K or Textures/2K, as the Plant textures setting asks: a texture missing at 2K is read at 1K; made by
 /// Tools/Vegetation/import_vegetation.py). When the setting changes, the plants' models and textures are loaded again and the trees'
 /// impostors baked again; the cells stand as they are. Grown in cells round the camera (grass in 32 m cells,
@@ -47,21 +47,10 @@ public struct PlantInstance
 /// distances and dithering into the next across the change (plant_common.glsl). Every cell's instances stand in one pool on the GPU;
 /// every frame the GPU culls them (vegetation_cull.comp) into each level's place, counting its indirect draw, so a level's one draw
 /// however many cells there are and the CPU never walks the plants (Update, before the frame's drawing; Draw, in it). Lit as the world is (plant.frag, impostor.frag), shadowed by the sun, and casting shadows into it (DrawShadows).
-public sealed class Vegetation : IDisposable
+public sealed partial class Vegetation : IDisposable
 {
     private enum Group { Grass, Bush, Tree }
 
-    /// The grass's colour over its texture's (linear): a darker, deeper green than its olive.
-    private static readonly float3 GrassShade = new(0.55f, 0.80f, 0.45f);
-
-    /// The grass's colour over its texture's where it's dry (shrubland, bare ground): straw.
-    private static readonly float3 StrawShade = new(1.9f, 1.4f, 1.25f);
-
-    /// The bunchgrass's colour over its texture's (linear): a darker, greyer straw (lit, and lit through, its own came out near cream).
-    private static readonly float3 BunchShade = new(0.40f, 0.42f, 0.33f);
-
-    /// How much of the other grass grows where it's dry, its share against the bunchgrass's.
-    private const float DryMeadow = 0.25f;
 
     /// Where a tree grows, by the land cover there: Any (though not on shrubland or bare ground, where Dry ones do), Dry (only there),
     /// Wet (anywhere, but most in wetlands).
@@ -83,7 +72,7 @@ public sealed class Vegetation : IDisposable
 
     private static readonly Species[] Trees =
     [
-        // (Our trees, Tools/Vegetation/Highball: five of each region's own. A tile's trees are its region's (Tile.xml); Dry ones grow
+        // (Our trees, Tools/Vegetation/Highball: five of each region's own, and the Midwest's two more conifers. A tile's trees are its region's (Tile.xml); Dry ones grow
         // only on shrubland and bare ground, and most there; Wet ones most in wetlands.)
         new("white_pine", Group.Tree, true, 5f) { Region = "Northeast" }, new("hemlock", Group.Tree, true, 4f) { Region = "Northeast" },
         new("sugar_maple", Group.Tree, false, 5f) { Region = "Northeast" }, new("paper_birch", Group.Tree, false, 4f) { Region = "Northeast" },
@@ -91,6 +80,7 @@ public sealed class Vegetation : IDisposable
         new("red_pine", Group.Tree, true, 5f) { Region = "Midwest" }, new("bur_oak", Group.Tree, false, 5f) { Region = "Midwest" },
         new("cottonwood", Group.Tree, false, 4f) { Region = "Midwest" }, new("shagbark_hickory", Group.Tree, false, 4f) { Region = "Midwest" },
         new("elm", Group.Tree, false, 4f) { Region = "Midwest" },
+        new("eastern_redcedar", Group.Tree, true, 4f) { Region = "Midwest" }, new("white_spruce", Group.Tree, true, 3f) { Region = "Midwest" },
         new("loblolly_pine", Group.Tree, true, 6f) { Region = "South" }, new("bald_cypress", Group.Tree, true, 2f) { Region = "South", Habitat = Habitat.Wet },
         new("live_oak", Group.Tree, false, 5f) { Region = "South" }, new("magnolia", Group.Tree, false, 3f) { Region = "South" },
         new("sweetgum", Group.Tree, false, 5f) { Region = "South" },
@@ -104,13 +94,8 @@ public sealed class Vegetation : IDisposable
 
     private static readonly Species[] All =
     [
-        new("grass_tussocks", Group.Grass, false, 520f, 0.65f), new("grass_tall", Group.Grass, false, 170f, 0.55f),
-        new("grass_wispy", Group.Grass, false, 260f, 0.65f), new("grass_short", Group.Grass, false, 320f, 0.7f),
-        new("flowers_orange_purple", Group.Grass, false, 22f, 0.6f, true), new("flowers_grass", Group.Grass, false, 55f, 0.6f, true),
-        new("flowers_yellow", Group.Grass, false, 22f, 0.6f, true),
-
-        // (Ours: arid bunchgrass, tufts with bare ground between, only where it's dry and most of the grass there.)
-        new("bunchgrass", Group.Grass, false, 1400f) { Habitat = Habitat.Dry },
+        // (No grass models: the grass is its blades, Vegetation.Blades.cs; its cells grow only their fields. The flowers' models are
+        // left out for now: lit from behind they showed bright against the blades.)
 
         .. Trees,
 
@@ -128,7 +113,7 @@ public sealed class Vegetation : IDisposable
 
     /// How far each group's seen (metres): grass and bushes thin out to nothing by then, each its own way (plant_common.glsl); trees are
     /// all kept to the last fifth of it and thin out across that.
-    private static float ReachOf(Group group) => group switch { Group.Grass => 300f, Group.Bush => 450f, _ => TreeReach };
+    private static float ReachOf(Group group) => group switch { Group.Grass => 128f, Group.Bush => 450f, _ => TreeReach };
 
     /// The Tree distance setting's reach (metres): Low, Medium and High so far, Ultra as far as the view distance.
     public static float TreeDistanceOf(int level) => level switch
@@ -143,14 +128,9 @@ public sealed class Vegetation : IDisposable
     public static float TreeReach => MathF.Min(TreeDistanceOf(RailWerkz.Core.Settings.Settings.Current.TreeDistance),
         MathF.Max(RailWerkz.Core.Settings.Settings.Current.ViewDistance, 500f));
 
-    /// Where the far woods (canopy.frag) come in under the trees (metres): across the trees' last fifth where they reach no further than
-    /// Medium's; from WoodsUnder where they reach further, the trees standing out of them on to their reach.
-    public static float WoodsFrom => MathF.Min(TreeReach * 0.8f, WoodsUnder);
-    private const float WoodsUnder = 3000f;
-
     /// Past this far (metres), fewer trees are kept the farther they are: ThinFrom over the distance of them, those with the lowest
     /// random numbers, each drawn a little bigger to keep the woods' cover (plant_common.glsl's treeShare). A tree there's a few pixels
-    /// across; under a pixel and a half it's left out (vegetation_cull.comp), the far woods under it carrying on.
+    /// across; under a pixel and a half it's left out (vegetation_cull.comp).
     private const float ThinFrom = 1500f;
 
     /// The rings trees are grown in round the camera: each its cells' size (metres a side, within a tile), from and to how far (metres).
@@ -205,9 +185,10 @@ public sealed class Vegetation : IDisposable
         return MathF.Min(LongestShadow, tallest * 1.3f * across / sun.Y);
     }
 
-    /// The farthest sun shadow cascade each group casts into (SunShadows: 0 the nearest, out to 15 m; 1 out to 60 m): grass only the
-    /// nearest, bushes the near two, trees all of them. Past those a blade's or a sapling's a fraction of a cascade's texel.
-    private static int LastCascadeOf(Group group) => group switch { Group.Grass => 1, Group.Bush => 1, _ => int.MaxValue };
+    /// The farthest sun shadow cascade each group casts into (SunShadows: 0 the nearest, out to 15 m; 1 out to 60 m): the grass's flowers
+    /// none (the grass casts none either: its blades shade themselves, Vegetation.Blades.cs), bushes the near two, trees all of them. Past
+    /// those a sapling's a fraction of a cascade's texel.
+    private static int LastCascadeOf(Group group) => group switch { Group.Grass => -1, Group.Bush => 1, _ => int.MaxValue };
 
     /// The first cascade trees cast into as their plainest model (its texels half a metre and more: finer than it). Before it, each
     /// tree casts as the model it's seen as, so the shadows on its leaves are its own leaves' (cast as another model's, they didn't line
@@ -219,6 +200,10 @@ public sealed class Vegetation : IDisposable
     /// and between the leaves keeps a real crown soft: v1 leaned them so, and its trees looked the better for it; an impostor's as its
     /// leaves'); its bark's not at all (a solid thing, under 0.1).
     private const float GrassLean = 0.975f, LeafLean = 0.35f;
+
+    /// By a track, where the grass begins (just onto its ballast's toe, TrackMesh's 2.52 m out) and from where it's as thick as the land
+    /// has it (metres from its middle); how far its edge wanders in and out either way, over a few metres along.
+    private const float GrassFromTrack = 2.45f, GrassFullTrack = 4.3f, GrassWander = 0.45f;
 
     /// Cells' sizes (metres a side, so many to a tile): grass's, and the bushes' and trees'.
     private const int GrassCell = 32, TreeCell = 128;
@@ -268,6 +253,8 @@ public sealed class Vegetation : IDisposable
     private sealed class Cell
     {
         public Grown? Drawn;
+        /// A grass cell's field's page (Vegetation.Blades.cs); none, -1.
+        public int Field = -1;
         public volatile bool Dropped;
         public bool Building, Stale;
     }
@@ -365,6 +352,12 @@ public sealed class Vegetation : IDisposable
     /// theirs, each its own autumn colour (maple orange to red, sweetgum crimson, the birches, aspen, cottonwood, elm and hickory gold,
     /// beech bronze, the oaks russet; bald cypress, a conifer that drops its needles, rust); the evergreens (the other conifers, the live
     /// oak, magnolia, the desert's trees and shrubs) keep theirs, as does grass.
+    /// The olive a conifer's needles are dulled toward in the winter (linear, at full brightness).
+    private static readonly float3 WinterNeedles = new(0.62f, 0.58f, 0.20f);
+
+    /// The bronze an eastern redcedar's foliage goes in the winter.
+    private static readonly float3 WinterCedar = new(0.62f, 0.40f, 0.20f);
+
     private static PlantWind.Turns TurnsOf(Species species)
     {
         var name = species.Name.StartsWith("young ") ? species.Name[6..] : species.Name;
@@ -382,7 +375,9 @@ public sealed class Vegetation : IDisposable
             _ when species.Conifer => null,
             _ => new float3(0.90f, 0.50f, 0.10f),
         };
-        return colour is { } c ? new PlantWind.Turns(true, c) : default;
+        // (A conifer keeps its needles, dulled a little toward olive through the winter: PlantWind.Turns with Drops false.)
+        return colour is { } c ? new PlantWind.Turns(true, c)
+            : species.Conifer ? new PlantWind.Turns(false, name == "eastern_redcedar" ? WinterCedar : WinterNeedles) : default;
     }
 
     /// How a species gives to the wind (PlantWind.Give). Conifers stiff and slow, their needles barely fluttering; broadleaves bending
@@ -391,7 +386,7 @@ public sealed class Vegetation : IDisposable
     private static PlantWind.Give GiveOf(Species species)
     {
         if (species.Group == Group.Grass)
-            return new(species.Name switch { "bunchgrass" => 0.5f, "grass_tussocks" or "grass_short" => 0.7f, _ when species.Flower => 0.8f, _ => 1f }, 1f, 0.6f, Grass: true);
+            return new(0.8f, 1f, 0.6f, Grass: true);
         var name = species.Name.StartsWith("young ", StringComparison.Ordinal) ? species.Name[6..] : species.Name;
         var give = name switch
         {
@@ -437,7 +432,7 @@ public sealed class Vegetation : IDisposable
     public static readonly float[] TreeShares = [0.25f, 0.5f, 0.75f, 1f, 1.25f];
     private static float WantedTreeShare => TreesShown ? TreeShares[Math.Min(RailWerkz.Core.Settings.Settings.Current.TreeDensity, TreeShares.Length - 1)] : 0f;
 
-    /// Whether there are trees (and far woods) at all: the Tree density setting isn't Off.
+    /// Whether there are trees at all: the Tree density setting isn't Off.
     public static bool TreesShown => RailWerkz.Core.Settings.Settings.Current.TreeDensity >= 0;
     private float _treeShare = WantedTreeShare;
 
@@ -452,7 +447,7 @@ public sealed class Vegetation : IDisposable
     private bool Off(CellKey key) => key.Grass ? _grassShare <= 0f : _treeShare <= 0f && (key.Ring > 0 || _grassShare <= 0f);
 
     private readonly Dictionary<CellKey, Cell> _cells = [];
-    private readonly ConcurrentQueue<(CellKey Key, Cell Cell, PlantInstance[] Instances, int[] Count)> _grown = new();
+    private readonly ConcurrentQueue<(CellKey Key, Cell Cell, PlantInstance[] Instances, int[] Count, uint[]? Field)> _grown = new();
     private int _building;
     private int _frame;
 
@@ -779,6 +774,7 @@ public sealed class Vegetation : IDisposable
         MarkChanged(source, camera);
         Want(source, camera);
         Cull(cmd, camera, aspect, height, sun);
+        GrowBlades(cmd, camera, aspect);
     }
 
     /// The cells grown on the workers since last frame put in the pool (copied in before this frame's cull), in place of what they had.
@@ -793,6 +789,8 @@ public sealed class Vegetation : IDisposable
             if (cell.Drawn is { } old)
                 Release(old);
             cell.Drawn = Place(done.Instances, done.Count);
+            if (done.Field is { } field)
+                PlaceField(cell, field);
         }
     }
 
@@ -854,6 +852,19 @@ public sealed class Vegetation : IDisposable
 
                 if (data.Edits?.TakePlantRows() is var (z0, z1))
                     Mark(tile, z0 * TileEdits.GroundCell, (z1 + 1) * TileEdits.GroundCell);
+            }
+
+        // (Tiles left behind, out of the reach looked at and let go by the terrain (a jump, say), forgotten as they would be within it:
+        // else each would hold on to its tile's data for good.)
+        List<Tile>? left = null;
+        foreach (var tile in _seen.Keys)
+            if ((tile.I < t0.I || tile.I > t1.I || tile.J < t0.J || tile.J > t1.J) && !source.TilesHeld.ContainsKey(tile))
+                (left ??= []).Add(tile);
+        if (left is not null)
+            foreach (var tile in left)
+            {
+                _seen.Remove(tile);
+                Mark(tile, 0, Tiles.Size);
             }
 
         foreach (var (x0, z0, x1, z1) in source.TakePlantChanges())
@@ -923,7 +934,7 @@ public sealed class Vegetation : IDisposable
                 // (Let go while it waited for a worker: not grown.)
                 if (cell.Dropped)
                 {
-                    _grown.Enqueue((key, cell, [], new int[All.Length]));
+                    _grown.Enqueue((key, cell, [], new int[All.Length], null));
                     return;
                 }
 
@@ -933,12 +944,13 @@ public sealed class Vegetation : IDisposable
                     var (instances, count) = key.Grass || key.Ring == 0
                         ? Grow(key, data, edits, route, quads, _present, _sizes, treeShare, grassShare)
                         : GrowFar(key, data, edits, route, quads, _present, treeShare);
-                    _grown.Enqueue((key, cell, instances, count));
+                    var field = key.Grass ? GrowField(key, data, edits, route, quads) : null;
+                    _grown.Enqueue((key, cell, instances, count, field));
                 }
                 catch (Exception e)
                 {
                     Log.Warn($"Vegetation: growing a cell: {e.Message}");
-                    _grown.Enqueue((key, cell, [], new int[All.Length]));
+                    _grown.Enqueue((key, cell, [], new int[All.Length], null));
                 }
             });
         }
@@ -953,6 +965,7 @@ public sealed class Vegetation : IDisposable
             cell.Dropped = true;
             if (cell.Drawn is { } drawn)
                 Release(drawn);
+            ReleaseField(cell);
             _cells.Remove(key);
         }
     }
@@ -1257,9 +1270,9 @@ public sealed class Vegetation : IDisposable
     /// impostors' (set 0 its atlases), bindShared binding the sky, shadows and lamps (sets 1 to 3) for each layout; each level one
     /// indirect draw, its count the cull's.
     public void Draw(CommandBuffer cmd, Camera camera, float4x4 viewProjection, float3 sun, VkPipeline plants, VkPipelineLayout plantLayout, VkPipeline impostors,
-        VkPipelineLayout impostorLayout, Action<VkPipelineLayout> bindShared)
+        VkPipelineLayout impostorLayout, VkPipeline blades, Action<VkPipelineLayout> bindShared)
     {
-        if (!_culledAny)
+        if (!_culledAny && !_bladesAny)
             return;
         var (atX, atZ) = camera.Wrapped;
         var (hx, hy, hz) = ((float)atX, (float)camera.Y, (float)atZ);
@@ -1270,6 +1283,10 @@ public sealed class Vegetation : IDisposable
             CameraLow = new float4((float)(atX - hx), (float)(camera.Y - hy), (float)(atZ - hz), 0f),
             Sun = new float4(sun, 0f),
         };
+        // (The blades first: solid, they hide what's behind them from the plants drawn after.)
+        DrawBlades(cmd, blades, plantLayout, push, bindShared);
+        if (!_culledAny)
+            return;
         var stride = Marshal.SizeOf<PlantInstance>();
         foreach (var impostor in (ReadOnlySpan<bool>)[false, true])
         {
@@ -1370,11 +1387,18 @@ public sealed class Vegetation : IDisposable
                 var (sx, sz) = (sx0 + cx * Cover, sz0 + cz * Cover);
                 var (rx, rz) = (rx0 + cx * Cover, rz0 + cz * Cover);
                 var main = new Random32(Hash(rx, rz, key.Grass ? 1 : 2));
-                var conifers = ground.PaintedConifers(sx, sz, out var painted) ? painted ? 1f : 0f : ConiferShare(rx, rz);
+                var conifers = ground.PaintedConifers(sx, sz, out var painted) ? painted ? 1f : 0f : ConiferShare(rx, rz, region);
                 var (grass, bush, tree) = ground.Growth(sx, sz);
                 foreach (var group in key.Grass ? [Group.Grass] : (ReadOnlySpan<Group>)[Group.Bush, Group.Tree])
                 {
-                    var density = group switch { Group.Grass => grass * GrassPatch(rx, rz), Group.Bush => bush * Clustered(rx, rz, 22), _ => tree * Clustered(rx, rz, 21) };
+                    var habitat = ground.HabitatAt(sx, sz, rx, rz);
+                    // (The grass's cells grow no models: only their fields, Vegetation.Blades.cs.)
+                    var density = group switch
+                    {
+                        Group.Grass => 0f,
+                        Group.Bush => bush * Clustered(rx, rz, 22),
+                        _ => tree * Clustered(rx, rz, 21),
+                    };
                     var expected = density * Cover * Cover;
                     var count = (int)expected + (main.Next() < expected - (int)expected ? 1 : 0);
                     // (Past all of them, the further trees or grass from a seed of their own, after the rest.)
@@ -1387,7 +1411,6 @@ public sealed class Vegetation : IDisposable
                         extra = (int)further + (more.Next() < further - (int)further ? 1 : 0);
                     }
 
-                    var habitat = ground.HabitatAt(sx, sz, rx, rz);
                     for (var n = 0; n < count + extra; n++)
                     {
                         ref var rng = ref n < count ? ref main : ref more;
@@ -1409,11 +1432,7 @@ public sealed class Vegetation : IDisposable
                         var random = rng.Next();
                         var brightness = 0.85f + 0.25f * rng.Next();
                         var warmth = rng.Next() * 2f - 1f;
-                        // (Grass the ground's colour over its own, deeper green, or straw where it's dry; our bunchgrass its own, darkened; the
-                        // flowers their own.)
-                        var tint = group != Group.Grass || All[s].Flower ? new float3(brightness)
-                            : All[s].Habitat == Habitat.Dry ? BunchShade * brightness
-                            : ground.GrassTint(px, pz) * (habitat == Habitat.Dry ? StrawShade : GrassShade) * brightness;
+                        var tint = new float3(brightness);
                         tint = new float3(tint.X * (1f + warmth * 0.05f), tint.Y, tint.Z * (1f - warmth * 0.08f));
                         // (Fewer: this one left out unless its own steady number's within the share kept.)
                         if (share < 1f && (Hash(rx * 64 + n, rz, key.Grass ? 24 : 23) & 0xFFFFFF) / 16777216f >= share)
@@ -1491,7 +1510,7 @@ public sealed class Vegetation : IDisposable
                     var (orx, orz) = (rx0 + (ox - sx0), rz0 + (oz - sz0));
                     if (keep * most * Thickest >= ground.Growth(ox, oz).Tree * Clustered(orx, orz, 21))
                         continue;
-                    var conifers = ground.PaintedConifers(ox, oz, out var painted) ? painted ? 1f : 0f : ConiferShare(orx, orz);
+                    var conifers = ground.PaintedConifers(ox, oz, out var painted) ? painted ? 1f : 0f : ConiferShare(orx, orz, region);
                     var s = Pick(Group.Tree, rng.Next() < conifers, rng.Next(), present, px + tileX, pz + tileZ, region, ground.HabitatAt(ox, oz, orx, orz));
                     var size = 0.8f + 0.35f * rng.Next();
                     if (s < 0 || !ground.Clear(px, pz, Group.Tree))
@@ -1529,11 +1548,10 @@ public sealed class Vegetation : IDisposable
 
         var regional = region.Length > 0 && Any(s => All[s].Region == region);
         var dryOnes = ground == Habitat.Dry && Any(s => All[s].Habitat == Habitat.Dry && (!regional || All[s].Region == region));
-        // (Grass: a dry one only where it's dry, the others there too but fewer.)
         bool Fits(int s) => present[s] && All[s].Group == group && (group == Group.Grass || All[s].Conifer == conifer)
             && (!regional || All[s].Region == region)
             && (group == Group.Grass ? All[s].Habitat != Habitat.Dry || ground == Habitat.Dry : (All[s].Habitat == Habitat.Dry) == dryOnes);
-        float Share(int s) => group == Group.Grass ? All[s].Share * (ground == Habitat.Dry && All[s].Habitat != Habitat.Dry ? DryMeadow : 1f)
+        float Share(int s) => group == Group.Grass ? All[s].Share
             : All[s].Share * (0.15f + 1.7f * ValueNoise(x / Clump, z / Clump, 100 + s)) * (All[s].Habitat == Habitat.Wet ? ground == Habitat.Wet ? 6f : 0.3f : 1f);
         var total = 0f;
         for (var s = 0; s < All.Length; s++)
@@ -1576,11 +1594,17 @@ public sealed class Vegetation : IDisposable
     /// Bushes and trees grown in clusters (as KSA's are: its distribution's clusters), thicker and thinner over about 45 m.
     private static float Clustered(long x, long z, int salt) => 0.35f + 1.3f * ValueNoise(x / 45.0, z / 45.0, salt);
 
-    /// How much of a wood is conifers here (0 to 1): stands of each, a few hundred metres across.
-    private static float ConiferShare(long x, long z)
+    /// How much of a wood is conifers here (0 to 1): stands of each, a few hundred metres across, as many of them as the region's woods
+    /// have (the Midwest's mostly hardwoods, about 15% pine; the Northeast's about 30%; elsewhere about half).
+    private static float ConiferShare(long x, long z, string region)
     {
         var n = ValueNoise(x / 420.0, z / 420.0, 11) * 0.7f + ValueNoise(x / 130.0, z / 130.0, 12) * 0.3f;
-        return Smooth(0.38f, 0.62f, n);
+        return region switch
+        {
+            "Midwest" => Smooth(0.60f, 0.76f, n),
+            "Northeast" => Smooth(0.50f, 0.68f, n),
+            _ => Smooth(0.38f, 0.62f, n),
+        };
     }
 
     /// The grass's patches: thicker and thinner over twenty metres or so.
@@ -1699,6 +1723,24 @@ public sealed class Vegetation : IDisposable
             return sample.Distance > Trackbed.Formation + past;
         }
 
+        /// How thick the grass grows by a track (0 to 1, at a place as Clear takes it): thinning from full at GrassFullTrack from the
+        /// nearest track's middle to none at GrassFromTrack (just onto its ballast's toe), by the distance read between the trackbed's
+        /// samples round it, so its edge runs smoothly along the track rather than in steps; wander (metres) moving it in and out.
+        /// Elsewhere by a tunnel, a road or a bridge, as Clear says.
+        public float GrassByTrack(double x, double z, float wander)
+        {
+            if (edits?.Trackbed is not { Any: true } bed)
+                return 1f;
+            if (bed.Get(Math.Clamp((int)Math.Round(x), 0, quads), Math.Clamp((int)Math.Round(z), 0, quads)).On is not (1 or 4))
+                return Clear(x, z, Group.Grass) ? 1f : 0f;
+            var (x0, z0) = (Math.Clamp((int)Math.Floor(x), 0, quads - 1), Math.Clamp((int)Math.Floor(z), 0, quads - 1));
+            var (fx, fz) = ((float)Math.Clamp(x - x0, 0.0, 1.0), (float)Math.Clamp(z - z0, 0.0, 1.0));
+            float D(int a, int b) => bed.Get(a, b) is { On: 1 or 4 } s ? s.Distance : (float)Trackbed.Reach;
+            var top = D(x0, z0) + (D(x0 + 1, z0) - D(x0, z0)) * fx;
+            var bottom = D(x0, z0 + 1) + (D(x0 + 1, z0 + 1) - D(x0, z0 + 1)) * fx;
+            return Smooth(GrassFromTrack, GrassFullTrack, top + (bottom - top) * fz + wander);
+        }
+
         /// How thickly each group grows in an 8 m cell (per square metre): grass, bushes, trees; from what's painted there, else its
         /// land cover.
         public (float Grass, float Bush, float Tree) Growth(int sx, int sz)
@@ -1781,20 +1823,40 @@ public sealed class Vegetation : IDisposable
             return (cz * TerrainSource.SplatCells + cx) * 2;
         }
 
-        /// A grass's tint: the ground's colour here over grassland's own, so it's drier on farmland and lusher in the woods, within
-        /// reason.
-        public float3 GrassTint(double x, double z)
+        /// The land cover's colour at a point (linear), between its splat's cells as the ground's drawn (cover.glsl's groundAt; within
+        /// the tile); grassland's where its splat's not worked out yet.
+        public float3 GroundColour(double x, double z)
         {
             if (_splat is not { } splat)
-                return new float3(1f);
-            var word = splat[SplatIndex((int)x, (int)z)];
-            float Channel(int k) => MathF.Pow(((word >> (k * 8)) & 0xFF) / 255f, 2f);
-            var grassland = new float3(0.078f, 0.100f, 0.044f);
-            var tint = new float3(Channel(0) / grassland.X, Channel(1) / grassland.Y, Channel(2) / grassland.Z);
-            var mean = (tint.X + tint.Y + tint.Z) / 3f;
-            tint = new float3(1f) + (tint / MathF.Max(mean, 1e-3f) - new float3(1f)) * 0.35f;
-            return new float3(Math.Clamp(tint.X, 0.75f, 1.3f), Math.Clamp(tint.Y, 0.75f, 1.3f), Math.Clamp(tint.Z, 0.75f, 1.3f));
+                return new float3(0.078f, 0.100f, 0.044f);
+            var cell = Tiles.Size / (double)TerrainSource.SplatCells;
+            var (qx, qz) = (x / cell - 0.5, z / cell - 0.5);
+            var (cx, cz) = ((int)Math.Floor(qx), (int)Math.Floor(qz));
+            var (fx, fz) = ((float)(qx - cx), (float)(qz - cz));
+            var sum = new float3(0f);
+            for (var k = 0; k < 4; k++)
+            {
+                var (ox, oz) = (k & 1, k >> 1);
+                var (ix, iz) = (Math.Clamp(cx + ox, 0, TerrainSource.SplatCells - 1), Math.Clamp(cz + oz, 0, TerrainSource.SplatCells - 1));
+                var word = splat[(iz * TerrainSource.SplatCells + ix) * 2];
+                float Channel(int c) => MathF.Pow(((word >> (c * 8)) & 0xFF) / 255f, 2f);
+                var w = (ox == 1 ? fx : 1f - fx) * (oz == 1 ? fz : 1f - fz);
+                sum += new float3(Channel(0), Channel(1), Channel(2)) * w;
+            }
+
+            return sum;
         }
+
+        /// The WorldCover class at a point (its 8 m cell's), and what's painted there (0: nothing).
+        public (byte Cover, byte Painted) CoverAt(int sx, int sz)
+        {
+            var (cx, cz) = (Math.Clamp(sx / 8, 0, TerrainSource.CoverCells - 1), Math.Clamp(sz / 8, 0, TerrainSource.CoverCells - 1));
+            var cover = _cover is { } c ? c[cz * TerrainSource.CoverCells + cx] : (byte)30;
+            return (cover, edits?.Vegetation is { Any: true } v ? v.Get(cx, cz).Kind : (byte)0);
+        }
+
+        /// How arid the land round about is (0 to 1): Arid's.
+        public float AridAt(int sx, int sz) => Arid(sx, sz);
     }
 
     /// The plants' models, textures and impostors let go (once the frames drawing with them are done), to be loaded again.
@@ -1851,6 +1913,7 @@ public sealed class Vegetation : IDisposable
                 Gpu.Device.DestroyDescriptorSetLayout(setLayout, Gpu.Device.VkAllocator);
         });
         (_pool, _culled, _draws, _frameInfo) = (default, default, default, default);
+        DisposeBlades();
         Unload();
     }
 }

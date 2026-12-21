@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.App;
 using Highball.Input;
@@ -327,7 +327,12 @@ public sealed partial class EditorScreen
         ModeItem("Place signal bridge", _tool == Tool.Signalling && _signallingPlace && _signalPage == SignalPage.Signals && _placeBridges, () =>
         {
             SetTool(Tool.Signalling);
-            (_signallingPlace, _signalPage, _placeBridges) = (true, SignalPage.Signals, true);
+            (_signallingPlace, _signalPage, _placeBridges, _placeHouses) = (true, SignalPage.Signals, true, false);
+        });
+        ModeItem("Place signal house", _tool == Tool.Signalling && _signallingPlace && _signalPage == SignalPage.Signals && _placeHouses, () =>
+        {
+            SetTool(Tool.Signalling);
+            (_signallingPlace, _signalPage, _placeBridges, _placeHouses) = (true, SignalPage.Signals, false, true);
         });
         ModeItem("Edit signalling", _tool == Tool.Signalling && !_signallingPlace, () =>
         {
@@ -338,7 +343,7 @@ public sealed partial class EditorScreen
         if (ImGui.MenuItem("Make control point at the selected junction", "", false, Selected.Kind == SelKind.Junction && _selectedJunction is not null))
         {
             BeginChange();
-            _world.Track.MakeControlPoint(_selectedJunction!, _signalType);
+            _world.Track.MakeControlPoint(_selectedJunction!, _signalType, _world.Terrain is { } terrain ? HeightAt(terrain.Source) : null);
             EndChange();
         }
 
@@ -471,8 +476,8 @@ public sealed partial class EditorScreen
         ImGui.MenuItem("Elevation profile", "", ref _showProfile);
         ImGui.Separator();
         if (ImGui.MenuItem("Reset layout"))
-            (_resetLayout, _showOutliner, _showInspector, _showObject, _showOperations, _showContent, _showConsole, _showProblems) =
-                (true, true, true, true, true, true, true, true);
+            (_resetLayout, _showOutliner, _showInspector, _showObject, _showOperations, _showContent, _showConsole, _showProblems, _showLines) =
+                (true, true, true, true, true, true, true, true, true);
         ImGui.EndMenu();
     }
 

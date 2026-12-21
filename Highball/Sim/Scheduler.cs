@@ -282,7 +282,7 @@ public sealed class Scheduler
     private static int Way(Train train) => train.LeadFacing;
 
     /// Which way (its lead unit's forward, or not) a train's to run to get to a place: forward, unless the place is only behind it.
-    private static bool Toward(Simulation sim, Train train, ((double X, double Z) From, (double X, double Z) To)? place)
+    internal static bool Toward(Simulation sim, Train train, ((double X, double Z) From, (double X, double Z) To)? place)
     {
         if (place is not var (from, to))
             return true;
@@ -381,11 +381,16 @@ public sealed class Scheduler
     /// Where a scheduled train's from and going: as set, else as its symbol reads (a Beyond place's code first).
     private static (LineLocation? From, LineLocation? To) Ends(LineData lines, ScheduledTrain entry)
     {
-        var reading = Symbols.Read(entry.Symbol, lines);
-        LineLocation? Find(int set, string? code) =>
-            set != 0 ? lines.Locations.Find(l => l.Id == set) : code is null ? null : lines.Locations.Find(l => l.Code == code && l.Kind == LocationKind.Beyond)
-                                                                              ?? lines.Locations.Find(l => l.Code == code);
-        return (Find(entry.From, reading?.From), Find(entry.To, reading?.To));
+        var ends = EndsOf(lines, entry);
+        return (ends.From, ends.To);
+    }
+
+    /// Where a scheduled train's put on and where it's going: where its symbol comes on and goes off the route (Symbols.Ends); and how
+    /// each was found, or why it wasn't.
+    public static (LineLocation? From, string FromWhy, LineLocation? To, string ToWhy) EndsOf(LineData lines, ScheduledTrain entry)
+    {
+        var ends = Symbols.Ends(entry.Symbol, lines);
+        return (ends.In, ends.InWhy, ends.Out, ends.OutWhy);
     }
 
     /// Whether a train's over a place on its track.
@@ -413,8 +418,7 @@ public sealed class Scheduler
     private (Train? Placed, string? Never) Appear(Simulation sim, ScheduledTrain entry, ScheduleRun run, DateTime now)
     {
         var lines = sim.Railway.Lines;
-        var (from, to) = Ends(lines, entry);
-        var at = entry.Appear != 0 ? lines.Locations.Find(l => l.Id == entry.Appear) : from;
+        var (at, to) = Ends(lines, entry);
         if (at is null)
             return (null, "where it's from isn't on the route");
         if (to is null)

@@ -10,7 +10,7 @@ namespace Highball.Screens;
 /// The schedule written (World.LineData.Schedule: Operations/Schedule.xml), in the editor's Lines window (each change a step to undo) and
 /// the game's lineup window (the host's): the trains on the
 /// schedule by the time they're due, and the one picked written: its symbol (and what it reads as), when it's due and the days it runs,
-/// where it's from and going (as its symbol reads, or set where it can't be read), where it appears (its origin, or a place part way),
+/// where it's put on (as its symbol comes on, or set) and where it's going (as its symbol goes, Sim.Symbols.Ends),
 /// its engines (a saved train's, or units by model and count) and its cars (a saved train's, or blocks of a kind or commodity).
 public sealed class ScheduleForm
 {
@@ -74,11 +74,11 @@ public sealed class ScheduleForm
             (_savedTrains, _savedTrainsRead) = (TrainFiles.All(), Environment.TickCount64);
         // (The trains by the time they're due, down the left: as wide as their columns.)
         var trains = _lines.Schedule.OrderBy(t => t.Hour).ThenBy(t => t.Symbol).ToList();
-        string Code(int set, string? read) => set != 0 ? _lines.Locations.FirstOrDefault(l => l.Id == set) is { } l ? (l.Code.Length > 0 ? l.Code : l.Name) : "" : read ?? "";
+        static string Code(LineLocation? l) => l is null ? "" : l.Code.Length > 0 ? l.Code : l.Name;
         string[] Cells(ScheduledTrain t)
         {
-            var reading = Symbols.Read(t.Symbol, _lines);
-            var (from, to) = (Code(t.From, reading?.From), Code(t.To, reading?.To));
+            var ends = Scheduler.EndsOf(_lines, t);
+            var (from, to) = (Code(ends.From), Code(ends.To));
             return
             [
                 HourText(t.Hour), t.Symbol, from.Length + to.Length > 0 ? $"{from} \u2192 {to}" : "",
@@ -162,18 +162,29 @@ public sealed class ScheduleForm
         ImGui.BeginChild($"##schedtrain{id}", new float2(left, 0f), Panel);
         Section("Train");
         Label("Symbol");
+        // (A symbol typed: a train made up takes the kind of train it says.)
         if (TextBox($"schedsymbol{id}", t.Symbol, S(160f), TagCommand.Longest) is { } symbol && symbol.ToUpperInvariant() != t.Symbol)
-            EditScheduled(id, x => x with { Symbol = symbol.ToUpperInvariant() });
-        var reading = Symbols.Read(t.Symbol, _lines);
-        if (reading is not null)
+        {
+            var upper = symbol.ToUpperInvariant();
+            var kind = Symbols.TypeOf(upper, _lines);
+            EditScheduled(id, x => x with
+            {
+                Symbol = upper,
+                Made = x.Made is { } m && kind is var (type, loaded) && (m.Type != type || m.Loaded != loaded) ? m with { Type = type, Loaded = loaded, Cars = [] } : x.Made,
+            });
+        }
+
+        var ends = Symbols.Ends(t.Symbol, _lines);
+        if (ends.Reading is { } reading)
         {
             ImGui.SetCursorPosX(ImGui.GetCursorPosX() + label);
             ImGui.TextColored(TextDim.Float4, string.Join("  ·  ", new[]
             {
+                ends.Listed is { } listed ? string.Join(" ", new[] { listed.Railroad, listed.Type, listed.Direction }.Where(s => s.Length > 0)) : null,
                 reading.Class is { } cls ? $"{cls}{(reading.Priority is { } p ? $" (priority {p})" : "")}" : null,
-                reading.From is { } f ? $"from {reading.FromName ?? f}" : null,
-                reading.To is { } to ? $"to {reading.ToName ?? to}" : null,
-            }.Where(s => s is not null)));
+                ends.Listed is { Origin.Length: > 0 } o ? $"from {o.Origin}" : null,
+                ends.Listed is { Destination.Length: > 0 } d ? $"to {d.Destination}" : null,
+            }.Where(s => s is { Length: > 0 })));
         }
 
         Label("Due");
@@ -197,26 +208,12 @@ public sealed class ScheduleForm
         else
             ImGui.NewLine();
 
-        // (Where it's from and going: as its symbol reads, unless set; where it appears.)
+        // (Where it's put on and where it's going: as its symbol comes on and goes off the route.)
         var places = _lines.Locations.OrderBy(l => l.Line).ThenBy(l => l.Name).ToList();
-        void Place(string name, string fallback, int set, Func<ScheduledTrain, int, ScheduledTrain> with)
-        {
-            Label(name);
-            ImGui.SetNextItemWidth(S(260f));
-            if (ImGui.BeginCombo($"##sched{name}{id}", set == 0 ? fallback : LocationName(set)))
-            {
-                if (ImGui.Selectable($"{fallback}##sched{name}none", set == 0) && set != 0)
-                    EditScheduled(id, x => with(x, 0));
-                foreach (var l in places)
-                    if (ImGui.Selectable($"{LocationName(l.Id)}##sched{name}{l.Id}", l.Id == set) && l.Id != set)
-                        EditScheduled(id, x => with(x, l.Id));
-                ImGui.EndCombo();
-            }
-        }
-
-        Place("From", reading?.From is { } rf ? $"As its symbol reads: {reading.FromName ?? rf}" : "Its symbol doesn't say", t.From, (x, v) => x with { From = v });
-        Place("To", reading?.To is { } rt ? $"As its symbol reads: {reading.ToName ?? rt}" : "Its symbol doesn't say", t.To, (x, v) => x with { To = v });
-        Place("Appears at", "Its origin", t.Appear, (x, v) => x with { Appear = v });
+        Label("From");
+        ImGui.TextColored(ends.In is null ? TextDim.Float4 : Text.Float4, ends.In is { } into ? $"{into.Name}: {ends.InWhy}" : ends.InWhy);
+        Label("To");
+        ImGui.TextColored(ends.Out is null ? TextDim.Float4 : Text.Float4, ends.Out is { } outOf ? $"{outOf.Name}: {ends.OutWhy}" : ends.OutWhy);
 
         // (What it is: a generated type, its blocks, or a saved train's cars.)
         static bool Engine(CarSpec car) => VehicleLibrary.Find(car.Vehicle)?.Kind == VehicleKind.Locomotive;

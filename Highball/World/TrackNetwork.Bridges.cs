@@ -432,7 +432,7 @@ public sealed partial class TrackNetwork
         // (Where it's through a hill otherwise than it was, the tunnels found round it changed: its trackbed and theirs built again.)
         if (!bored && (known is not null || bores.Count > 0))
         {
-            _tunnelsFound.Clear();
+            _tunnelsFound?.Clear();
             TunnelsVersion++;
             for (var dj = -1; dj <= 1; dj++)
                 for (var di = -1; di <= 1; di++)

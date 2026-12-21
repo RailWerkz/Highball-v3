@@ -164,6 +164,15 @@ public sealed partial class EditorScreen
     {
         if (_placeBridges)
             return;
+        if (_placeHouses)
+        {
+            Section("Signal house");
+            var model = _houseModel;
+            if (KindRow("Model", "##placehouse", TrackNetwork.HouseModels, ref model, width))
+                _houseModel = model;
+            return;
+        }
+
         Section("Head type");
         if (HeadChoice("signalhead", _signalType, width) is { } type)
             _signalType = type;
@@ -190,12 +199,15 @@ public sealed partial class EditorScreen
             CircuitInput(over, terrain.Source);
         else if (_placeBridges)
             BridgeInput(over, terrain.Source);
+        else if (_placeHouses)
+            HouseInput(over, terrain.Source);
         else
             SignalInput(over, terrain.Source);
     }
 
-    /// Editing, once a frame: the joint selected slid while its arrow's held; Delete takes the signal, bridge or joint selected away; a
-    /// click takes the joint's arrow, or selects what's under it: a signal's mast, a bridge, a joint, or the track (its circuit).
+    /// Editing, once a frame: the joint selected slid while its arrow's held, a signal house selected moved or turned with its gizmo;
+    /// Delete takes the signal, bridge, house or joint selected away; a click takes the joint's arrow, or selects what's under it: a
+    /// signal's mast, a bridge, a house, a joint, or the track (its circuit).
     private void SignallingEdit(bool over, TerrainSource source)
     {
         var io = ImGui.GetIO();
@@ -210,14 +222,16 @@ public sealed partial class EditorScreen
 
         if (BridgeArmInput(over, source, origin, size) || SignalGizmoInput(over, source, origin, size))
             return;
+        if (HouseEdited && (_gizmoHandle != GizmoHandle.None || over && !_fly.Looking) && GizmoInput(io.MousePos, source, origin, size))
+            return;
 
         if (!io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Delete, false))
         {
             BeginChange();
             if (SignalKept() && _selectedSignal is { } signal)
                 _world.Track.RemoveSignal(signal);
-            else if (ObjectKept() && _selectedObject is { Kind: ObjectKind.SignalBridge } doomedBridge)
-                _world.Track.DeleteObject(doomedBridge);
+            else if (ObjectKept() && _selectedObject is { Kind: ObjectKind.SignalBridge or ObjectKind.SignalHouse } doomedObject)
+                _world.Track.DeleteObject(doomedObject);
             else if (SelectedJoint is { } joint)
                 _world.Track.RemoveJoint(joint, HeightAt(source));
             EndChange();
@@ -228,7 +242,7 @@ public sealed partial class EditorScreen
         if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || TakeJointArrow(io.MousePos, source, origin, size))
             return;
         var mast = SignalUnderPointer(io.MousePos, source, origin, size);
-        var bridge = mast is null ? BridgeUnderPointer(io.MousePos, source, origin, size) : null;
+        var bridge = mast is null ? BridgeUnderPointer(io.MousePos, source, origin, size) ?? HouseUnderPointer(io.MousePos, source, origin, size) : null;
         var node = mast is null && bridge is null ? NearestNode(io.MousePos, n => n.CircuitJoint) : null;
         var segment = mast is null && bridge is null && node is null ? SegmentUnderPointer(io.MousePos, source, origin, size) : null;
         ClearSelection();
@@ -462,7 +476,7 @@ public sealed partial class EditorScreen
                 }
 
         // (OpenStreetMap's signals on the Signals page: a marker, an arrow each way it's for; the one under the pointer ringed.)
-        if (_tool == Tool.Signalling && _signallingPlace && _signalPage == SignalPage.Signals && !_placeBridges)
+        if (_tool == Tool.Signalling && _signallingPlace && _signalPage == SignalPage.Signals && !_placeBridges && !_placeHouses)
             foreach (var marker in OsmMarkersShown(source))
             {
                 if (Project(Lifted(source, (marker.X, marker.Z), 0.3), origin, size) is not { } dot)
@@ -483,6 +497,7 @@ public sealed partial class EditorScreen
         if (_tool == Tool.Signalling)
             DrawSignalGizmo(draw, source, origin, size);
         DrawBridges(draw, source, origin, size);
+        DrawHouses(draw, source, origin, size);
     }
 
 

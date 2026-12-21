@@ -31,14 +31,14 @@ public sealed partial class EditorScreen
     /// surface.
     private void DrawSurfacesPage(float width)
     {
-        var surfaces = Crossings.Roads.Select(r => r.Name).ToArray();
+        var surfaces = Crossings.RoadSurfaces;
         Choice("Surface", "##surfacekind", surfaces, ref _surfaceKind, width);
     }
 
     /// The selected surface's size, its surface and its parking bays, in the Inspector.
     private void AreaEditRows(RoadArea area, float width)
     {
-        var surfaces = Crossings.Roads.Select(r => r.Name).ToArray();
+        var surfaces = Crossings.RoadSurfaces;
         var size = 0.0;
         for (int i = 0, j = area.Corners.Length - 1; i < area.Corners.Length; j = i++)
             size += area.Corners[j].X * area.Corners[i].Z - area.Corners[i].X * area.Corners[j].Z;

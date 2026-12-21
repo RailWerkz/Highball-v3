@@ -133,7 +133,8 @@ public static class TrainPoses
                 VehiclePose.NumberOf(car.RoadNumber),
                 Snow: car.SnowAhead > 0.0 ? new float2((float)car.SnowAhead, (float)((i < train.Velocity.Length ? train.Velocity[i] : 0.0) * facing)) : default,
                 FrontDevice: car.FrontDevice, RearDevice: car.RearDevice, Length: (float)def.Length, Loads: CarLoads.Of(car),
-                Traction: car.Systems is { } systems ? new float2((float)systems.WheelSlip, systems.Sanding ? 1f : 0f) : default));
+                Traction: car.Systems is { } systems ? TractionOf(car, systems, facing) : default,
+                OpenCoupler: coupler.OpenModel, FrontOpen: car.FrontKnuckleOpen, RearOpen: car.RearKnuckleOpen));
             // (Its pivots as the train has them: towards its front, and towards its rear.)
             ends.Add(facing > 0 ? (frontPivot, rearPivot) : (rearPivot, frontPivot));
         }
@@ -168,6 +169,21 @@ public static class TrainPoses
             into[first + k + 1] = train.Cars[k + 1].Facing > 0 ? carB with { FrontCoupler = behind } : carB with { RearCoupler = behind };
         }
     }
+
+    /// A locomotive's wheels as they're seen (VehiclePose.Traction): how much they're spinning, how much of them it's sanding (LocoSystems.Sanded), the way its motors
+    /// drive them along its model (+1 its front, -1 its rear, 0 not driving: so a unit turned round in a consist drives as the lead does),
+    /// and how fast they turn past rolling (radians a second, its model's way): spinning, their tread runs ahead of the rail by up to
+    /// SlipOverspeed (AC motors' control holding it to a creep, DC's letting it run away further), easing in as they break away and back
+    /// out as they catch again (WheelSlip's own easing).
+    private static float4 TractionOf(TrainCar car, LocoSystems systems, int facing)
+    {
+        var drive = Math.Sign(car.Load) * facing;
+        var over = systems.WheelSlip * (car.Def.Ac ? AcOverspeed : DcOverspeed) / Math.Max(car.Def.WheelDiameter * 0.5, 0.1);
+        return new float4((float)systems.WheelSlip, (float)systems.Sanded, drive, (float)(drive * over));
+    }
+
+    /// How far a spinning wheel's tread runs ahead of the rail, at its worst (m/s): an AC locomotive's, a DC's.
+    private const double AcOverspeed = 1.5, DcOverspeed = 4.0;
 
     /// An engine's diesel as its exhaust shows it, while it turns (cranking, running or running down; none stopped, or for a car): its
     /// governor's setting, its load what its traction's built up to.

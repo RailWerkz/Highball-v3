@@ -10,6 +10,14 @@ public sealed class Camera
     public double Y;
     public double Z;
 
+    /// How far the camera moves in a frame to be taken as sent somewhere else (metres): a jump to a saved place or another train, not
+    /// flying or riding however fast.
+    public const double JumpReach = 500.0;
+
+    /// Whether it's been sent somewhere else since it was last at a place (none: never there before).
+    public static bool Jumped((double X, double Y, double Z)? was, Camera now) => was is { } w
+        && (now.X - w.X) * (now.X - w.X) + (now.Y - w.Y) * (now.Y - w.Y) + (now.Z - w.Z) * (now.Z - w.Z) > JumpReach * JumpReach;
+
     /// How far positions given to the shaders run before they wrap (metres: 64 tiles). A float holds one this far out to under a
     /// centimetre; a place given as it is, thousands of kilometres from the origin, would land on steps of a quarter of a metre.
     public const double WrapPeriod = 64.0 * Tiles.Size;

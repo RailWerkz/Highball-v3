@@ -14,7 +14,7 @@ public sealed class RoadArea
 }
 
 /// How a surface looks: its corners in order round it (the route's metres, each at its height: a road node's or crossing road's end's
-/// where it was put on one, else the ground's), what it's surfaced in (Crossings.Roads' names), and its rows of parking bays.
+/// where it was put on one, else the ground's), what it's surfaced in (Crossings.RoadSurfaces), and its rows of parking bays.
 public sealed record AreaLook((double X, double Y, double Z)[] Corners, string Surface, BayRow[] Bays);
 
 /// A row of parking bays painted on a surface: its back line from A to B (the route's metres), the bays standing off it on its left (or

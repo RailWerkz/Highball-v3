@@ -1,4 +1,4 @@
-using Brutal.ImGuiApi;
+﻿using Brutal.ImGuiApi;
 using Highball.App;
 using Highball.Input;
 using Highball.World;
@@ -73,7 +73,7 @@ public sealed partial class EditorScreen
             return new Hit(SelKind.Signal, signal, $"Signal {signal.Id}");
         if (BridgeSpanUnderPointer(mouse, source, origin, size) is { } span && SegmentUnderPointer(mouse, source, origin, size) is null)
             return new Hit(SelKind.Object, span, $"Bridge span {span.Id}");
-        if (ObjectUnderPointer(mouse, source, origin, size, _ => true) is { } routeObject)
+        if ((HouseUnderPointer(mouse, source, origin, size) ?? ObjectUnderPointer(mouse, source, origin, size, _ => true)) is { } routeObject)
             return new Hit(SelKind.Object, routeObject, $"{ObjectName(routeObject)} {routeObject.Id}");
         if (JunctionUnderPointer(mouse, source, origin, size) is { } junction)
             return new Hit(SelKind.Junction, junction, NameOf(junction));
@@ -143,7 +143,7 @@ public sealed partial class EditorScreen
             case SelKind.Object when hit.Thing is RouteObject { Kind: ObjectKind.Bridge or ObjectKind.Tunnel }:
                 TrackMenu();
                 break;
-            case SelKind.Object when hit.Thing is RouteObject { Kind: ObjectKind.SignalBridge }:
+            case SelKind.Object when hit.Thing is RouteObject { Kind: ObjectKind.SignalBridge or ObjectKind.SignalHouse }:
                 SignalsMenu();
                 break;
             case SelKind.Object or SelKind.Road or SelKind.Area:

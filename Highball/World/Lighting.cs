@@ -41,12 +41,11 @@ public sealed class Lighting
     /// midnight: the sun at its lowest, half a day from noon).
     public static readonly string[] Presets = ["Dawn", "Noon", "Dusk", "Midnight"];
 
-    /// The hour (on the region's clock) of a preset on the sky clock's date at a place on Earth; or none, where the sun doesn't rise or
+    /// The hour of a preset at a place on Earth, on its own clock (zone) on its date there (s); or none, where the sun doesn't rise or
     /// set that day (near the poles: dawn and dusk).
-    public static double? PresetHour(string preset, double latitude, double longitude)
+    public static double? PresetHour(string preset, double latitude, double longitude, SkyMoment s, TimeZoneInfo zone)
     {
-        var s = SkyClock.Now;
-        var day = SunPosition.At(latitude, longitude, s.SkyYear, s.SkyMonth, s.SkyDay, 12.0, LocalTime.Offset(s.SkyYear, s.SkyMonth, s.SkyDay, 12.0));
+        var day = SunPosition.At(latitude, longitude, s.SkyYear, s.SkyMonth, s.SkyDay, 12.0, zone.GetUtcOffset(new DateTime(s.SkyYear, s.SkyMonth, s.SkyDay, 12, 0, 0)).TotalHours);
         var hour = preset switch
         {
             "Dawn" => day.Sunrise,

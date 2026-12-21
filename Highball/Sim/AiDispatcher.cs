@@ -46,7 +46,18 @@ public sealed partial class AiDispatcher
     /// own track (what no other of them runs over).
     internal sealed record Passing(Section[] Tracks, HashSet<int>[] Own);
 
-    private sealed record Way(List<Section> Sections, Passing?[] Places, int Version, PlaceEnds Place, List<(TrackJunction Junction, int Set)>? Tail);
+    /// Tiles: those it was found over (and round them, TrackCache.Margin), a tile among them read in or let go finding it again; Planned:
+    /// when it was found (Environment.TickCount64), a tile read in or let go anywhere else finding it again a while after (Refound).
+    private sealed record Way(List<Section> Sections, Passing?[] Places, int Version, PlaceEnds Place, List<(TrackJunction Junction, int Set)>? Tail,
+        HashSet<Tile> Tiles, long Planned);
+
+    /// How long after it was found a way's found again once track's been read in or let go anywhere other than round it (ms): track read
+    /// in further on may give it a shorter way, but every train's isn't found again at every tile streamed.
+    private const long Refound = 5000;
+
+    /// The tiles track's been read in or let go in since the ways were last looked at (TrackNetwork.StreamedTiles), and when that last was.
+    private HashSet<Tile>? _streamed;
+    private long _streamedAt = long.MinValue;
 
     /// The routes on from the first signal ahead of a train to its place, as last found (none: no way found, or it's not dispatched).
     public IReadOnlyList<SignalRoute>? WayOf(int train) => _ways.TryGetValue(train, out var way) ? [.. way.Sections.SelectMany(s => s.Routes)] : null;
@@ -157,16 +168,57 @@ public sealed partial class AiDispatcher
             return null;
         }
 
+        LookAtStreamed(network);
         var choices = _choices.GetValueOrDefault(train.Id);
-        var version = HashCode.Combine(network.Version, first.Id, choices is null ? 0 : choices.Aggregate(0, (h, c) => h ^ HashCode.Combine(c.Key, c.Value)), train.Symbol);
-        if (!_ways.TryGetValue(train.Id, out var way) || way.Version != version || way.Place != place)
+        var version = HashCode.Combine(network.EditVersion, first.Id, choices is null ? 0 : choices.Aggregate(0, (h, c) => h ^ HashCode.Combine(c.Key, c.Value)), train.Symbol);
+        var now = Environment.TickCount64;
+        if (!_ways.TryGetValue(train.Id, out var way) || way.Version != version || way.Place != place ||
+            _streamedAt > way.Planned && now - way.Planned >= Refound)
         {
             var (sections, tail) = Build(sim.Signals, sim.Railway, first, place, choices, train.Symbol);
-            way = new Way(sections, [.. sections.Select((_, k) => PassingAt(sim.Signals, network, sections, k))], version, place, tail);
+            Passing?[] places = [.. sections.Select((_, k) => PassingAt(sim.Signals, network, sections, k))];
+            way = new Way(sections, places, version, place, tail, WayTiles(first, sections, places, tail), now);
             _ways[train.Id] = way;
         }
 
         return way.Sections.Count == 0 ? null : (way, under, toFirst);
+    }
+
+    /// Ways found over a tile track's been read in or let go in (or round it) dropped, to be found again; and when track was last.
+    private void LookAtStreamed(TrackNetwork network)
+    {
+        _streamed ??= network.StreamedTiles.Listen();
+        if (_streamed.Count == 0)
+            return;
+        _streamedAt = Environment.TickCount64;
+        foreach (var (id, way) in _ways.ToList())
+            if (way.Tiles.Overlaps(_streamed))
+                _ways.Remove(id);
+        _streamed.Clear();
+    }
+
+    /// The tiles a way's found over: its first signal's, and those of each section's (and passing place's tracks') signals, track and
+    /// switches, and of the switches on into dark track; and those round them (TrackCache.Margin).
+    private static HashSet<Tile> WayTiles(TrackSignal first, List<Section> sections, Passing?[] places, List<(TrackJunction Junction, int Set)>? tail)
+    {
+        var from = new List<Tile> { first.Tile };
+        foreach (var section in sections.Concat(places.SelectMany(p => p?.Tracks ?? [])))
+        {
+            from.Add(section.Entry.Tile);
+            if (section.Exit is { } exit)
+                from.Add(exit.Tile);
+            foreach (var route in section.Routes)
+            {
+                from.AddRange(route.Path.Select(s => s.Tile));
+                from.AddRange(route.Switches.Select(s => s.Junction.Tile));
+                if (route.Next is { } next)
+                    from.Add(next.Tile);
+            }
+        }
+
+        if (tail is not null)
+            from.AddRange(tail.Select(t => t.Junction.Tile));
+        return [.. TrackCache.Round(from)];
     }
 
     /// A way's sections from a signal to a place: the shortest, but through each passing place by the track chosen there; and the

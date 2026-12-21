@@ -143,6 +143,24 @@ public sealed class DistributedPower
         _sentAgo = double.PositiveInfinity;
     }
 
+    /// Each remote as it was (was: its link before): linked, linked again at once, doing what the lead asks; set up or being linked,
+    /// set up; else not set up.
+    public void Keep(Func<Remote, DpLink> was, PowerCommand lead)
+    {
+        foreach (var remote in Remotes)
+            switch (was(remote))
+            {
+                case DpLink.Linked:
+                    (remote.Link, remote.Quiet, remote.Unheard, remote.CommLost, remote.Failed, remote.Applied) = (DpLink.Linked, 0.0, 0.0, false, false, ForRemotes(lead));
+                    break;
+                case DpLink.SetUp or DpLink.Linking:
+                    remote.Link = DpLink.SetUp;
+                    break;
+            }
+
+        _sentAgo = double.PositiveInfinity;
+    }
+
     /// A player's DP command carried out, with the lead's computer up or not (linking needs it).
     public void Do(DpAction action, int remote, int value, bool leadUp)
     {

@@ -132,6 +132,9 @@ public sealed record UncoupleCommand(int Train, int Coupling) : Command;
 /// A coupling's broken knuckle replaced (a new one fitted, as a crew carries): the train stood still.
 public sealed record KnuckleCommand(int Train, int Coupling) : Command;
 
+/// A car's knuckle at its end towards its train's rear (or front) swung open or shut by hand (not coupled there): the train stood still.
+public sealed record KnuckleOpenCommand(int Train, int Car, bool Rear, bool Open) : Command;
+
 /// A control point's signal set by the dispatcher (anyone): to fleet (for so many Trains, 0 every one), to clear once, held at stop, or called on (Interlocking.Set). Near:
 /// as RouteCommand's.
 public sealed record SignalCommand(int Signal, SignalControl Control, Tile? Near = null, int Trains = 0) : Command;

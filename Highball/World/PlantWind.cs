@@ -24,6 +24,7 @@ public sealed unsafe class PlantWind : IDisposable
 
     /// plant_wind.glsl's gust field repeats every GustPeriod metres (its cells times their size), and it's moved on within that.
     private const double GustPeriod = 2048.0;
+    private const double SwayTurns = 100.0;
 
     /// The most pieces of trains' air sent (plant_wind.glsl's MostTrainPieces), and how far from the camera they're sent (metres).
     private const int MostPieces = 32;
@@ -50,6 +51,7 @@ public sealed unsafe class PlantWind : IDisposable
     /// How a species' leaves go through the year: whether it drops them (a broadleaf's leaves turn in the autumn and fall, and come
     /// again in the spring), and the colour they turn (linear, at full brightness; each tree's a little toward gold by its own number).
     /// Evergreens none: they stay as they are.
+    /// An evergreen that doesn't drop them (Drops false) may still be given a Colour: what its needles are dulled toward in the winter.
     public readonly record struct Turns(bool Drops, float3 Colour);
 
     private static VkDescriptorSetLayout _setLayout;
@@ -141,8 +143,10 @@ public sealed unsafe class PlantWind : IDisposable
             // (A tree or bush sways slower the taller it is (as one over the root of its height, within reason); grass a little quicker as
             // it blows harder. Leaves flutter quicker the harder it blows.)
             var sway = give.Grass ? give.Sway * (1.0 + speed * 0.04) : give.Sway * Math.Clamp(Math.Sqrt(20.0 / _tall[s]), 0.6, 2.0);
-            var flutter = give.Grass ? 1.2 + speed * 0.12 : 2.5 + speed * 0.25;
-            _sway[s] = (_sway[s] + Turn * sway * dt) % Turn;
+            var flutter = give.Grass ? 1.2 + speed * 0.12 : 1.4 + speed * 0.10;
+            // (Wrapped after SwayTurns turns, not one: the trees' sway is read at 0.71 and 1.7 times it too (plant_wind.glsl), which come
+            // round whole only every hundred, and would jump at each wrap if it were every turn.)
+            _sway[s] = (_sway[s] + Turn * sway * dt) % (Turn * SwayTurns);
             _flutter[s] = (_flutter[s] + Turn * flutter * dt) % Turn;
             _uniforms.Phase[s * 4] = (float)_sway[s];
             _uniforms.Phase[s * 4 + 1] = (float)_flutter[s];

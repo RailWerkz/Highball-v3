@@ -42,6 +42,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private readonly PerformanceOverlay _overlay = new();
     private readonly Messages _messages = new();
     private readonly HardwareOverlay _hardware = new();
+    private readonly ThreadProfiler _threads = new();
     private readonly NetworkOverlay _network = new();
     private readonly ConsistWindow _consist = new();
     private readonly DriveHud _drive = new();
@@ -268,6 +269,8 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
         _overlay.Update();
         _hardware.Update();
+        // (Every worker's last frame taken, once a frame: the thread profiler's, and a network audit's.)
+        Workers.Sample(Game.Instance.FrameCpuMs);
         _network.Update(_link);
         _consist.Update();
         _drive.Update();

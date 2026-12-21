@@ -51,6 +51,8 @@ const int Earth = 1;
 const int Cliff = 2;
 const int Desert = 3;
 const int Beach = 4;
+const int Gravel = 5;
+const int Ballast = 6;
 const float NoisePeriod = 32.0;
 
 // fbm for the broad patterns, read rather than worked out: one read for twenty hashes, its mips fading the finer octaves out with
@@ -72,7 +74,7 @@ layout(push_constant) uniform Push
     vec4 offset;
     vec4 camera;
     vec4 sun;
-    vec4 texOrigin; // the camera's x, z wrapped to the texture period, exact (see WorldRenderer.TexturePeriod)
+    vec4 texOrigin; // the camera's x, z wrapped to the texture period, exact (see WorldRenderer.TexturePeriod); y: how far the grass's blades reach
 } pc;
 
 // How many metres one repeat of each texture covers. Each is sampled again much larger too, so the repeats don't
@@ -82,6 +84,8 @@ const float EarthTile = 6.0;
 const float CliffTile = 9.0;
 const float DesertTile = 12.0;
 const float BeachTile = 7.0;
+const float GravelTile = 3.0;
+const float BallastTile = 5.94; // as the track's ballast repeats (GravelStones)
 const float Second = 5.4; // 27/5: with the 3-4-5 Turn, a whole number of repeats fits WorldRenderer.TexturePeriod, so its wrap leaves no seam
 
 // A material weighing less than this isn't read at all: most of the ground is one or two of them, and these reads are most of its cost.
@@ -378,17 +382,19 @@ void main()
     vec4 vCover, vMaterials;
     groundAt(world.xz, vCover, vMaterials);
 
-    // What's edited here (grass, dirt, cliff and bare in pa; sand, the vegetation painted and how thick, the heights shaped in pe),
+    // What's edited here (grass, dirt, cliff and bare in pa; sand, the vegetation painted and how thick, the heights shaped in pe;
+    // gravel and ballast in pg),
     // and how much of it is painted, all told. Read only where any can be: where this tile has edits, or near its edge (where a
     // neighbour's can reach); most of the ground has none.
     vec4 pa = vec4(0.0), pe = vec4(0.0);
+    vec2 pg = vec2(0.0);
     float painted = 0.0;
     vec2 inTile = fract(world.xz / TileSize) * TileSize;
     ivec2 cellInTile;
     bool anyEdits = (windowWord(ivec2(floor(world.xz / PaintCell)), PaintCells, cellInTile) >> 16) != 0u
         || min(min(inTile.x, inTile.y), min(TileSize - inTile.x, TileSize - inTile.y)) < 8.0;
     if (anyEdits)
-        painted = min(paintAt(world.xz, pa, pe), 1.0);
+        painted = min(paintAt(world.xz, pa, pe, pg), 1.0);
     float pb = pe.x;
 
     // The vegetation blended over its own 8 m cells, not the 2 m ones it's packed in, so its edges are soft: only for the heatmaps
@@ -404,7 +410,8 @@ void main()
         {
             ivec2 o = ivec2(k & 1, k >> 1);
             vec4 ca, cb;
-            paintCellAt((c + o) * 4, ca, cb);
+            vec2 cg;
+            paintCellAt((c + o) * 4, ca, cb, cg);
             pe.yz += cb.yz * ((o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y));
         }
     }
@@ -552,6 +559,20 @@ void main()
             pFinish += texture(surfaceMaps, vec3(tex / BeachTile, Beach)).rg * pb;
         }
 
+        if (pg.x > Unused)
+        {
+            pAlbedo += texture(albedoMaps, vec3(tex / GravelTile, Gravel)).rgb * pg.x;
+            pBump += relief2(Gravel, tex, GravelTile, pixel) * pg.x;
+            pFinish += texture(surfaceMaps, vec3(tex / GravelTile, Gravel)).rg * pg.x;
+        }
+
+        if (pg.y > Unused)
+        {
+            pAlbedo += texture(albedoMaps, vec3(tex / BallastTile, Ballast)).rgb * pg.y;
+            pBump += relief2(Ballast, tex, BallastTile, pixel) * pg.y;
+            pFinish += texture(surfaceMaps, vec3(tex / BallastTile, Ballast)).rg * pg.y;
+        }
+
         // (The flat materials' share, then cliff's, laid over them.)
         float flats = painted - pa.z;
         vec3 pSurface = normalize(vec3(n.x + pBump.x / max(flats, 1e-3), n.y, n.z + pBump.y / max(flats, 1e-3)));
@@ -573,6 +594,15 @@ void main()
         surface = normalize(mix(surface, pSurface, painted));
         finish = mix(finish, pFinish, painted);
         m.zw *= 1.0 - painted;
+    }
+
+    // Under the grass's blades (Vegetation.Blades.cs), the ground's own texture shaded, as the grass over it shades it, so what shows
+    // between the blades is their dark foot, not sunlit soil: its colour kept, only darker; eased off well before the blades end, nothing
+    // past them.
+    if (pc.texOrigin.y > 0.0)
+    {
+        float under = clamp(m.x * (1.0 - painted) + pa.x, 0.0, 1.0) * (1.0 - rock) * (1.0 - smoothstep(0.5, 0.85, dist / pc.texOrigin.y));
+        albedo *= 1.0 - 0.4 * under;
     }
 
     // (Where the editor shows its tile's aerial photo: the ground's colour the photo's, its texture's bumps and water's shine left out.)

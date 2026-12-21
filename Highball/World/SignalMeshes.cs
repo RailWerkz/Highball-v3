@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using Brutal.VulkanApi;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
@@ -33,16 +33,22 @@ public readonly record struct SignalShow(string Lamps, string Orbit)
 /// out by (SignalGantry), and how many tracks it has signals over.
 public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, double Heading, int Leg, int Heads, int Bays, int Tracks);
 
+/// Where a signal house or relay case stands (ObjectKind.SignalHouse), as it's drawn: the middle of its footprint on the ground, the way
+/// its door faces (degrees clockwise from north), and its model (house_case, house_6x8, house_8x12; or a house's propane tank,
+/// propane_tank, the way it lies).
+public sealed record HousePlacement(Tile Tile, double X, double Y, double Z, double Heading, string Model);
+
 /// The route's signals and signal bridges, drawn from models in Content/Meshes/Signals (their textures in its Textures). A dwarf is its
-/// own model (Tools/Trainz/import_signals.py: dwarf_sl, a searchlight; dwarf_sl2, two; dwarf_cl, three colour lights; dwarf_cl4 and
-/// dwarf_sl2l, those with a lunar: Tools/Trainz/make_dwarf_lunar.py). Every other signal is built a head at a time, the same way
+/// own model (Tools/Models/blender/dwarfs.py: dwarf_sl, a searchlight; dwarf_sl2, two; dwarf_cl, three colour lights; dwarf_cl4 and
+/// dwarf_sl2l, those with a lunar). Every other signal is built a head at a time, the same way
 /// whatever its heads (Plans/SignalMasts.md: Stack): its heads (head_cl, head_cl2, head_cl4, head_sl; a position light's target made
 /// here) up a pole from the same place, the bottom head's foot at LowestHead; beside the track on the masts' kit (Tools/Models/
 /// signal_masts.py: its footing, its pole stretched to the top head, a ladder and a platform under each head: the colour-light kit's
-/// if any head's a colour light, else the searchlight kit's), on a bridge on a pole from the catwalk. A
-/// bridge is one of the signal kit's two gantries (an L over two tracks, its leg at one end: gantry_2h, or gantry_3h for three
-/// heads), its arm let out as far as the bridge is long (SignalGantry), mirrored if its leg's at its other end; a bridge over
-/// SignalGantry.SpanFrom tracks or more has a second leg at its arm's end. Each part drawn with its own texture (model.frag: lit by the sun, the sky and the lamps, shadowed, in the
+/// if any head's a colour light, else the searchlight kit's), on a bridge on a pole from the catwalk, its base plate on a bracket
+/// off the truss (bridge_bracket). A bridge is laid out from the bridges' kit (Tools/Models/blender/bridges.py, Plans/SignalBridges.md):
+/// its tower (bridge_tower) at one end, as many of the truss's bays (bridge_bay) as fill it to its arm's end, and there the arm's
+/// closed end (bridge_end), or, over SignalGantry.SpanFrom tracks or more, a second tower turned to face back along it; mirrored if
+/// its tower's at its other end. Each part drawn with its own texture (model.frag: lit by the sun, the sky and the lamps, shadowed, in the
 /// haze); a head's lenses lit as its aspect has it (a model's Light parts: glowing in their colour; one flashing, on and off together
 /// with every other flashing lens, FlashesAMinute), and each lens lit a lamp too (Lamps). A position light's or colour position light's
 /// head is made here, not read: a black round target, a lamp at each place on it (a keypad's: a colour position light's has no middle
@@ -53,10 +59,11 @@ public sealed class SignalMeshes : IDisposable
     /// How far from the camera they're drawn (metres).
     private const float DrawReach = 2500f;
 
-    /// The gantry (the kit's): its catwalk over the track (where a bridge's heads stand), its top, its length (its model's x, from its
-    /// arm's end to its own: a bridge's, its arm not let out), its front and back (out from its middle), and where its leg stands along it.
+    /// The gantry (the bridges' kit's, in its models' x): its catwalk over the track (where a bridge's heads stand), its top, its length
+    /// (from its arm's end to its tower's outside: a bridge's, its arm not let out), its front and back (out from its middle), where its
+    /// tower stands along it, and where its tower's inner face is at the truss (where the bays start).
     public const double Floor = 8.74, DeckHeight = 10.61, GantryLength = GantryEnd - GantryStart;
-    internal const double GantryStart = -2.96, GantryEnd = 8.85;
+    internal const double GantryStart = -2.96, GantryEnd = 8.85, TowerInner = 6.615;
     public const double GantryFront = 0.2, GantryBack = 1.32, GantryLeg = 7.215 - GantryStart;
 
     /// How far a lit lens stands out before the dark one it's drawn over (metres), so the two don't fight; and how far a bridge's heads
@@ -66,6 +73,12 @@ public sealed class SignalMeshes : IDisposable
     /// A lit lens's lamp: how far it reaches (metres), how bright (at a metre: the lamps' own measure), and its beam (degrees off its
     /// middle: full to there, nothing past the edge).
     private const float LensReach = 12f, LensPower = 4f, LensInner = 30f, LensEdge = 70f;
+
+    /// A signal house's light over its door (a model's Lamp| part, its glass): lit as the sun goes down, down onto the ground round
+    /// the door; how far it reaches (metres), how bright, its colour (kelvin), where its beam starts to fade and where it ends (degrees
+    /// off straight down).
+    private const string HouseLamp = "house lamp";
+    private const float HouseLampReach = 12f, HouseLampPower = 30f, HouseLampKelvin = 3200f, HouseLampInner = 50f, HouseLampOuter = 80f;
     private static readonly Dictionary<string, float3> LensLight = new()
     {
         ["red"] = new(1f, 0.01f, 0f), ["yellow"] = new(1f, 0.6f, 0f), ["green"] = new(0f, 1f, 0.35f), ["lunar"] = new(0.75f, 0.85f, 1f),
@@ -134,11 +147,11 @@ public sealed class SignalMeshes : IDisposable
 
     /// Each tile's: its meshes by texture, what's wanted standing in it (what its meshes are being built from, once they differ), and its
     /// lit lenses' lamps (the route's metres).
-    private readonly Dictionary<Tile, (List<(TextureBinding Texture, Mesh Mesh)> Meshes, List<SignalPlacement> Signals, List<BridgePlacement> Bridges, List<Lamp> Lamps)> _tiles = [];
+    private readonly Dictionary<Tile, (List<(TextureBinding Texture, Mesh Mesh)> Meshes, List<SignalPlacement> Signals, List<BridgePlacement> Bridges, List<HousePlacement> Houses, List<Lamp> Lamps)> _tiles = [];
 
     /// A tile built in the background: from what (taken in only if it's still what's wanted there), its meshes' vertices and indices
     /// by texture (metres from its corner), and its lamps.
-    private sealed record Built(Tile Tile, List<SignalPlacement> Signals, List<BridgePlacement> Bridges, List<(string Texture, TrackVertex[] Vertices, uint[] Indices)> Groups,
+    private sealed record Built(Tile Tile, List<SignalPlacement> Signals, List<BridgePlacement> Bridges, List<HousePlacement> Houses, List<(string Texture, TrackVertex[] Vertices, uint[] Indices)> Groups,
         List<Lamp> Lamps);
 
     private readonly BackgroundBuilds<Built> _builds = new("Signals");
@@ -159,7 +172,9 @@ public sealed class SignalMeshes : IDisposable
                 parts = [.. ModelFile.ReadParts(path).Select(p =>
                 {
                     var words = p.Key.Split('|');
-                    return words[0] == "Light" && words.Length > 2 ? new Part(words[2], words[1], p.Value) : new Part(words.Length > 1 ? words[1] : "", null, p.Value);
+                    return words[0] == "Light" && words.Length > 2 ? new Part(words[2], words[1], p.Value)
+                        : words[0] == "Lamp" ? new Part(words.Length > 1 ? words[1] : "", HouseLamp, p.Value)
+                        : new Part(words.Length > 1 ? words[1] : "", null, p.Value);
                 })];
             else
                 Log.Warn($"Signals: no {name}.glb (Tools/Trainz/import_signals.py makes it)");
@@ -172,40 +187,28 @@ public sealed class SignalMeshes : IDisposable
         return parts;
     }
 
-    /// The gantry's parts (the three head one's, or the two's), its arm let out by so many bays, and (span) a second leg at its arm's
-    /// end, made once.
-    private List<Part>? Gantry(bool three, int bays, bool span)
-    {
-        var name = three ? "gantry_3h" : "gantry_2h";
-        return bays <= 0 && !span ? Model(name) : _models.GetOrAdd($"{name}+{bays}{(span ? "+span" : "")}", _ => new Lazy<List<Part>?>(() => Model(name) is { } parts
-            ? [.. parts.Select(p =>
-            {
-                var shape = SignalGantry.Lengthened(p.Shape, bays, p.Texture.Contains("grate", StringComparison.OrdinalIgnoreCase), three);
-                return p with { Shape = span ? SignalGantry.WithSecondLeg(shape, bays) : shape };
-            })]
-            : null)).Value;
-    }
-
-    /// A texture's binding (white where there's none, or it won't load), made the first time it's wanted.
+    /// A texture's binding (white where there's none, or it won't load; a painted one's with its maps: ModelMaps), made the first time it's wanted.
     private TextureBinding TextureOf(string name)
     {
         if (_textures.TryGetValue(name, out var known))
             return known;
-        Texture2D image;
         var path = ContentPath.Get($"Meshes/Signals/Textures/{name}");
+        if (!name.StartsWith('#') && name.Length > 0 && File.Exists(path))
+            return _textures[name] = ModelMaps.Painted(path, _images);
+        Texture2D image;
         try
         {
             image = name.StartsWith('#') ? Texture2D.Solid(new byte4(Convert.ToByte(name[1..3], 16), Convert.ToByte(name[3..5], 16), Convert.ToByte(name[5..7], 16), 255))
-                : name.Length > 0 && File.Exists(path) ? Texture2D.LoadFile(path, true, true, srgb: true) : Texture2D.Solid(new byte4(255, 255, 255, 255));
+                : Texture2D.Solid(new byte4(255, 255, 255, 255));
         }
-        catch (Exception e) when (e is IOException or InvalidDataException)
+        catch (FormatException e)
         {
             Log.Warn($"Signals: {name}: {e.Message}");
             image = Texture2D.Solid(new byte4(255, 255, 255, 255));
         }
 
         _images.Add(image);
-        return _textures[name] = new TextureBinding(image);
+        return _textures[name] = ModelMaps.Plain(image, _images);
     }
 
     /// A dwarf's model: three colour lights (four with a lunar), else a searchlight's, of one head or two.
@@ -234,13 +237,14 @@ public sealed class SignalMeshes : IDisposable
         return letter.Length == 1 && LensOf(letter[0]) is { } lens ? (lens, flashing) : null;
     }
 
-    /// The signals and bridges to draw in the tiles given (only: those given standing elsewhere left out), in place of those there
+    /// The signals, bridges and houses to draw in the tiles given (only: those given standing elsewhere left out), in place of those there
     /// before: each tile where they've changed built again (in the background; one left with none let go now).
-    public void Set(IEnumerable<SignalPlacement> signals, IEnumerable<BridgePlacement> bridges, IReadOnlySet<Tile> only)
+    public void Set(IEnumerable<SignalPlacement> signals, IEnumerable<BridgePlacement> bridges, IEnumerable<HousePlacement> houses, IReadOnlySet<Tile> only)
     {
         var signalsBy = signals.Where(s => only.Contains(s.Tile)).GroupBy(s => s.Tile).ToDictionary(g => g.Key, g => g.ToList());
         var bridgesBy = bridges.Where(b => only.Contains(b.Tile)).GroupBy(b => b.Tile).ToDictionary(g => g.Key, g => g.ToList());
-        foreach (var tile in _tiles.Keys.Where(t => only.Contains(t) && !signalsBy.ContainsKey(t) && !bridgesBy.ContainsKey(t)).ToList())
+        var housesBy = houses.Where(h => only.Contains(h.Tile)).GroupBy(h => h.Tile).ToDictionary(g => g.Key, g => g.ToList());
+        foreach (var tile in _tiles.Keys.Where(t => only.Contains(t) && !signalsBy.ContainsKey(t) && !bridgesBy.ContainsKey(t) && !housesBy.ContainsKey(t)).ToList())
         {
             foreach (var (_, mesh) in _tiles[tile].Meshes)
                 mesh.Dispose();
@@ -248,39 +252,41 @@ public sealed class SignalMeshes : IDisposable
             Version++;
         }
 
-        var due = new List<(Tile Tile, List<SignalPlacement> Signals, List<BridgePlacement> Bridges)>();
-        foreach (var tile in signalsBy.Keys.Union(bridgesBy.Keys))
+        var due = new List<(Tile Tile, List<SignalPlacement> Signals, List<BridgePlacement> Bridges, List<HousePlacement> Houses)>();
+        foreach (var tile in signalsBy.Keys.Union(bridgesBy.Keys).Union(housesBy.Keys))
         {
             var here = signalsBy.TryGetValue(tile, out var s) ? s : [];
             var spans = bridgesBy.TryGetValue(tile, out var b) ? b : [];
-            if (_tiles.TryGetValue(tile, out var was) && was.Signals.SequenceEqual(here) && was.Bridges.SequenceEqual(spans))
+            var standing = housesBy.TryGetValue(tile, out var h) ? h : [];
+            if (_tiles.TryGetValue(tile, out var was) && was.Signals.SequenceEqual(here) && was.Bridges.SequenceEqual(spans) && was.Houses.SequenceEqual(standing))
                 continue;
-            _tiles[tile] = (was.Meshes ?? [], here, spans, was.Lamps ?? []);
-            due.Add((tile, here, spans));
+            _tiles[tile] = (was.Meshes ?? [], here, spans, standing, was.Lamps ?? []);
+            due.Add((tile, here, spans, standing));
         }
 
         if (due.Count > 0)
-            _builds.Start(() => [.. due.Select(d => Build(d.Tile, d.Signals, d.Bridges))]);
+            _builds.Start(() => [.. due.Select(d => Build(d.Tile, d.Signals, d.Bridges, d.Houses))]);
     }
 
     /// Once a frame: the tiles built in the background taken in, each in place of what was drawn there (if it's still what's wanted).
     public void TakeIn()
     {
-        foreach (var (tile, signals, bridges, groups, lamps) in _builds.Finished())
+        foreach (var (tile, signals, bridges, houses, groups, lamps) in _builds.Finished())
         {
-            if (!_tiles.TryGetValue(tile, out var now) || !ReferenceEquals(now.Signals, signals) || !ReferenceEquals(now.Bridges, bridges))
+            if (!_tiles.TryGetValue(tile, out var now) || !ReferenceEquals(now.Signals, signals) || !ReferenceEquals(now.Bridges, bridges)
+                || !ReferenceEquals(now.Houses, houses))
                 continue;
             foreach (var (_, mesh) in now.Meshes)
                 mesh.Dispose();
             _tiles[tile] = ([.. groups.Select(g => (TextureOf(g.Texture), Mesh.Create<TrackVertex>(g.Vertices, TrackVertex.Layout, g.Indices, later: true)))],
-                signals, bridges, lamps);
+                signals, bridges, houses, lamps);
             Version++;
         }
     }
 
     /// A tile's signals and bridges as a mesh's vertices and indices for each texture (metres from its south-west corner), and their lit
     /// lenses' lamps. In the background.
-    private Built Build(Tile tile, List<SignalPlacement> signals, List<BridgePlacement> bridges)
+    private Built Build(Tile tile, List<SignalPlacement> signals, List<BridgePlacement> bridges, List<HousePlacement> houses)
     {
         var lights = new List<Lamp>();
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
@@ -325,7 +331,15 @@ public sealed class SignalMeshes : IDisposable
         foreach (var bridge in bridges)
             Bridge(bridge, new float3((float)(bridge.X - x0), (float)bridge.Y, (float)(bridge.Z - z0)), groups);
 
-        return new Built(tile, signals, bridges, [.. groups.Where(g => g.Value.Vertices.Count > 0).Select(g => (g.Key, g.Value.Vertices.ToArray(), g.Value.Indices.ToArray()))],
+        // (Each signal house or relay case its model, its door the way it faces.)
+        foreach (var house in houses)
+            if (Model(house.Model) is { } parts)
+            {
+                var way = TrackNetwork.WayOf(house.Heading);
+                Place(parts, new float3((float)(house.X - x0), (float)house.Y, (float)(house.Z - z0)), new float3((float)way.X, 0f, (float)way.Z), new(), groups, lights, corner);
+            }
+
+        return new Built(tile, signals, bridges, houses, [.. groups.Where(g => g.Value.Vertices.Count > 0).Select(g => (g.Key, g.Value.Vertices.ToArray(), g.Value.Indices.ToArray()))],
             lights);
     }
 
@@ -334,9 +348,10 @@ public sealed class SignalMeshes : IDisposable
     /// and on the searchlight kit, the least gap between one head's top and the next's foot, and the most heads a kit's ladder has
     /// platforms or stays for (more stand on up the pole).
     private const float PoleFrom = 0.19f, LowestHead = 3.8f, OverCatwalk = 0.25f, PitchColour = 2.15f, PitchSearchlight = 1.54f, StackGap = 0.15f;
-    private const int LadderHeads = 4;
+    private const int LadderHeads = 4, AntennaHeads = 3;
 
-    /// A signal's heads a head at a time (a colour light's head_cl, two-light head_cl2, four-light head_cl4, a searchlight's head_sl; a
+    /// A signal's heads a head at a time (a colour light's head_cl, two-light head_cl2, four-light head_cl4, a searchlight's head_sl, or
+    /// head_sl_cl on the colour-light kit's thicker pole, its mount made for that pole; a
     /// position light's or colour position light's target made here: Target), each head's lamps lit as given, the bottom head's foot at
     /// LowestHead and each a kit's pitch over the one under it (or higher, if that one's too tall): the colour-light kit's (colour), else
     /// the searchlight kit's. On a bridge, the heads close together from the catwalk. A colour position light's orbit lamps go with its
@@ -345,7 +360,7 @@ public sealed class SignalMeshes : IDisposable
         Dictionary<string, (List<TrackVertex>, List<uint>)> groups, List<Lamp> lamps, double2 corner)
     {
         var units = heads.Select(h => h is SignalType.PositionLight or SignalType.ColorPositionLight ? null
-            : Model(h switch { SignalType.Searchlight => "head_sl", SignalType.ColorLightTwo => "head_cl2", SignalType.ColorLightFour => "head_cl4", _ => "head_cl" })).ToArray();
+            : Model(h switch { SignalType.Searchlight => colour ? "head_sl_cl" : "head_sl", SignalType.ColorLightTwo => "head_cl2", SignalType.ColorLightFour => "head_cl4", _ => "head_cl" })).ToArray();
         if (units.Where((u, k) => u is null && heads[k] is not (SignalType.PositionLight or SignalType.ColorPositionLight)).Any())
             return 0f;
         var top = heads.Length > 0 && heads[0] == SignalType.ColorPositionLight;
@@ -387,8 +402,9 @@ public sealed class SignalMeshes : IDisposable
     /// Whether any of a signal's heads is a colour light (its mast the colour-light kit).
     private static bool IsColour(SignalType[] heads) => heads.Any(h => h is SignalType.ColorLight or SignalType.ColorLightTwo or SignalType.ColorLightFour);
 
-    /// A mast for heads stacked to reach so high (Stack), so many heads a face: the kit's pole (a metre of it in its model, from
-    /// PoleFrom) stretched from the footing (or, on a bridge, from the catwalk) to its top head's top, and capped; on the ground its
+    /// A mast for heads stacked to reach so high (Stack), so many heads a face: the kit's pole (from PoleFrom in its model; a painted
+    /// one as tall as any, cut at its top head's top: Cut; else a metre of it, stretched) from the footing (or, on a bridge, from the
+    /// catwalk) to its top head's top, and capped; on the ground its
     /// footing and its ladder (both ways: a back-to-back mast's, the ladder at the side of the one facing along).
     private void Mast(float reach, int heads, bool colour, bool bothWays, bool onBridge, float3 foot, float3 along,
         Dictionary<string, (List<TrackVertex>, List<uint>)> groups)
@@ -399,15 +415,51 @@ public sealed class SignalMeshes : IDisposable
         var across = new float3(along.Z, 0f, -along.X);
         var from = onBridge ? (float)Floor : PoleFrom;
         var stretch = MathF.Max(reach - from, 0.1f);
+        var tall = pole.SelectMany(p => p.Shape.Positions).Max(p => p.Y);
         foreach (var part in pole)
-            Append(part.Shape, foot + new float3(0f, from - PoleFrom * stretch, 0f), across, along, new float3(1f, stretch, 1f), default, groups, part.Texture);
+            if (tall >= reach - from + PoleFrom)
+                Append(Cut(part.Shape, reach - from + PoleFrom), foot + new float3(0f, from - PoleFrom, 0f), across, along, new float3(1f), default, groups, part.Texture);
+            else
+                Append(part.Shape, foot + new float3(0f, from - PoleFrom * stretch, 0f), across, along, new float3(1f, stretch, 1f), default, groups, part.Texture);
         foreach (var part in cap)
             Append(part.Shape, foot + new float3(0f, reach, 0f), across, along, new float3(1f), default, groups, part.Texture);
+        // (A mast of AntennaHeads heads or more on the ground carries a radio's antenna on its cap.)
+        if (!onBridge && heads >= AntennaHeads && Model($"kit_antenna_{kit}") is { } antenna)
+            foreach (var part in antenna)
+                Append(part.Shape, foot + new float3(0f, reach, 0f), across, along, new float3(1f), default, groups, part.Texture);
+        // (On a bridge, the pole's base plate bolted to the catwalk, if the kit has one, on its bracket off the truss.)
+        if (onBridge && Model($"kit_plate_{kit}") is { } plate)
+            foreach (var part in plate.Concat(Model("bridge_bracket") ?? []))
+                Append(part.Shape, foot + new float3(0f, (float)Floor, 0f), across, along, new float3(1f), default, groups, part.Texture);
         if (onBridge || Model($"kit_footing_{kit}") is not { } footing ||
             Model($"{kit}_ladder_{(bothWays ? "both_" : "")}{Math.Clamp(heads, 1, LadderHeads)}") is not { } ladder)
             return;
         foreach (var part in footing.Concat(ladder))
             Append(part.Shape, foot, across, along, new float3(1f), default, groups, part.Texture);
+    }
+
+    /// How many metres of a painted pole one image's height covers (Tools/Models/blender/masts.py: its columns, each 3.5 m of the
+    /// pole on half the image's height, V falling as it rises).
+    private const float PoleColumn = 7f;
+
+    /// A pole's shape cut at a height (its model's metres): what's wholly above it dropped, the corners above it of what reaches past
+    /// it brought down to it, their V with them (PoleColumn), so the texture stays where it was painted.
+    private static ModelFile.Shape Cut(ModelFile.Shape shape, float top)
+    {
+        var indices = new List<uint>(shape.Indices.Length);
+        for (var t = 0; t + 2 < shape.Indices.Length; t += 3)
+            if (shape.Positions[shape.Indices[t]].Y < top - 1e-4f || shape.Positions[shape.Indices[t + 1]].Y < top - 1e-4f || shape.Positions[shape.Indices[t + 2]].Y < top - 1e-4f)
+                indices.AddRange([shape.Indices[t], shape.Indices[t + 1], shape.Indices[t + 2]]);
+        var positions = (float3[])shape.Positions.Clone();
+        var uvs = (float2[])shape.Uvs.Clone();
+        for (var k = 0; k < positions.Length; k++)
+            if (positions[k].Y > top)
+            {
+                uvs[k] = new float2(uvs[k].X, uvs[k].Y + (positions[k].Y - top) / PoleColumn);
+                positions[k] = new float3(positions[k].X, top, positions[k].Z);
+            }
+
+        return new ModelFile.Shape(positions, shape.Normals, uvs, [.. indices]);
     }
 
     /// A position light's target: its radius, how far its lamps are out from its middle, and each lamp's radius; a colour position
@@ -604,19 +656,32 @@ public sealed class SignalMeshes : IDisposable
         }
     }
 
-    /// A signal bridge: the kit's gantry, its arm let out as far as it is, its middle on the bridge's (its leg at its +x end; mirrored for a bridge whose leg's at
-    /// its other end).
+    /// A signal bridge laid out from the kit, its middle on the bridge's (its tower at its +x end; mirrored for a bridge whose tower's at
+    /// its other end): the tower; the bays from its inner face to the arm's end (or the far tower's inner face), as many as fill it
+    /// nearest SignalGantry.Bay each, each stretched that little to fit; the arm's end, or the far tower turned end for end.
     private void Bridge(BridgePlacement bridge, float3 middle, Dictionary<string, (List<TrackVertex>, List<uint>)> groups)
     {
-        if (Gantry(bridge.Heads >= 3, bridge.Bays, bridge.Tracks >= SignalGantry.SpanFrom) is not { } parts)
+        if (Model("bridge_tower") is not { } tower || Model("bridge_bay") is not { } bay || Model("bridge_end") is not { } end)
             return;
         var way = TrackNetwork.WayOf(bridge.Heading);
         var along = new float3((float)way.X, 0f, (float)way.Z);
         var across = new float3(along.Z, 0f, -along.X);
         var side = bridge.Leg < 0 ? -1f : 1f;
-        var origin = middle - across * ((float)(GantryStart - bridge.Bays * SignalGantry.Bay + GantryEnd) * 0.5f * side);
-        foreach (var part in parts)
-            Append(part.Shape, origin, across, along, new float3(side, 1f, 1f), default, groups, part.Texture);
+        var armEnd = GantryStart - bridge.Bays * SignalGantry.Bay;
+        var origin = middle - across * ((float)(armEnd + GantryEnd) * 0.5f * side);
+        void Put(List<Part> parts, double x, double stretch) =>
+            parts.ForEach(p => Append(p.Shape, origin + across * (float)(x * side), across, along, new float3(side * (float)stretch, 1f, 1f), default, groups, p.Texture));
+        var span = bridge.Tracks >= SignalGantry.SpanFrom;
+        Put(tower, 0.0, 1.0);
+        var near = span ? armEnd + GantryEnd - TowerInner : armEnd;
+        var count = Math.Max(1, (int)Math.Round((TowerInner - near) / SignalGantry.Bay));
+        var pitch = (TowerInner - near) / count;
+        for (var k = 0; k < count; k++)
+            Put(bay, TowerInner - k * pitch, pitch / SignalGantry.Bay);
+        if (span)
+            Put(tower, armEnd + GantryEnd, -1.0);
+        else
+            Put(end, armEnd, 1.0);
     }
 
     /// A model's parts, its foot where given, turned to face along (its x across, z along), its lenses but those lit left out, each lit one
@@ -627,6 +692,21 @@ public sealed class SignalMeshes : IDisposable
         var across = new float3(along.Z, 0f, -along.X);
         foreach (var part in parts)
         {
+            if (part.Light == HouseLamp)
+            {
+                // (A house's light over its door: its glass glowing and lighting the ground under it, at night.)
+                Append(part.Shape, foot, across, along, new float3(1f), new float2(3f, 0f), groups, part.Texture);
+                if (part.Shape.Positions.Length == 0)
+                    continue;
+                var (bottom, top) = (part.Shape.Positions.Aggregate(float3.Min), part.Shape.Positions.Aggregate(float3.Max));
+                var middle = (bottom + top) * 0.5f;
+                var under = foot + across * middle.X + new float3(0f, bottom.Y, 0f) + along * middle.Z;
+                var (spread, rim) = (MathF.Cos(HouseLampInner * MathF.PI / 180f), MathF.Cos(HouseLampOuter * MathF.PI / 180f));
+                lamps.Add(new Lamp(corner.X + under.X, under.Y, corner.Y + under.Z, new float3(0f, -1f, 0f), HouseLampReach,
+                    LocalLights.ColourOf(HouseLampKelvin) * HouseLampPower, spread, rim, rim, new float2(-along.X, -along.Z)));
+                continue;
+            }
+
             var how = part.Light is { } light ? lit.GetValueOrDefault(light) : 0;
             if (part.Light is not null && how == 0)
                 continue;
@@ -673,7 +753,7 @@ public sealed class SignalMeshes : IDisposable
     public IEnumerable<Lamp> Lamps(Tile origin)
     {
         var (ox, oz) = (origin.I * Tiles.Size, -origin.J * Tiles.Size);
-        foreach (var (_, _, _, lamps) in _tiles.Values)
+        foreach (var (_, _, _, _, lamps) in _tiles.Values)
             foreach (var lamp in lamps)
                 yield return lamp with { X = lamp.X - ox, Z = lamp.Z - oz };
     }
@@ -692,7 +772,7 @@ public sealed class SignalMeshes : IDisposable
     public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3, float> push)
     {
         var flash = FlashLit ? 1f : 0f;
-        foreach (var (tile, (meshes, _, _, _)) in _tiles)
+        foreach (var (tile, (meshes, _, _, _, _)) in _tiles)
         {
             var (offset, drawn) = Where(tile, origin, cx, cy, cz, view.Sees);
             if (!drawn)
@@ -716,7 +796,7 @@ public sealed class SignalMeshes : IDisposable
         if (signal is null)
             return;
         var (vertices, indices) = (new List<TrackVertex>(), new List<uint>());
-        foreach (var (_, v, i) in Build(signal.Tile, [signal], []).Groups)
+        foreach (var (_, v, i) in Build(signal.Tile, [signal], [], []).Groups)
         {
             var first = (uint)vertices.Count;
             vertices.AddRange(v);
@@ -748,7 +828,7 @@ public sealed class SignalMeshes : IDisposable
     /// Draws them into the sun's shadows, those that could shade the cascade (with its casters' pipeline bound; push each tile's offset).
     public void DrawCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float3> push)
     {
-        foreach (var (tile, (meshes, _, _, _)) in _tiles)
+        foreach (var (tile, (meshes, _, _, _, _)) in _tiles)
         {
             var (offset, drawn) = Where(tile, origin, cx, cy, cz, inCascade);
             if (!drawn)
@@ -763,7 +843,7 @@ public sealed class SignalMeshes : IDisposable
     {
         _outline?.Dispose();
         _outline = null;
-        foreach (var (meshes, _, _, _) in _tiles.Values)
+        foreach (var (meshes, _, _, _, _) in _tiles.Values)
             foreach (var (_, mesh) in meshes)
                 mesh.Dispose();
         _tiles.Clear();

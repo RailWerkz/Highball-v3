@@ -91,13 +91,8 @@ float barrierAt(ivec2 s, vec2 across, float here, float least)
     return min(top, min(topAt(s + ivec2(round(across)), here), topAt(s - ivec2(round(across)), here)));
 }
 
-float driftAt(ivec2 t, float here, vec2 slope, float depth, out float scour)
+float driftFrom(ivec2 t, float here, vec2 slope, float depth, vec2 upwind, float speed, out float scour)
 {
-    scour = 1.0;
-    float speed = length(pc.wind.xz);
-    if (speed < 1.0 || depth < 0.02)
-        return 0.0;
-    vec2 upwind = -pc.wind.xz / speed;
     float texel = pc.area.y;
     vec2 across = vec2(-upwind.y, upwind.x) * (1.0 / texel);
     float grade = dot(slope, upwind);
@@ -128,6 +123,23 @@ float driftAt(ivec2 t, float here, vec2 slope, float depth, out float scour)
     }
     scour = mix(1.0, 0.6, lower * smoothstep(1.0, 6.0, speed));
     return deepest * 0.8 * smoothstep(1.0, 6.0, speed);
+}
+
+// The drift and scour for the wind as it is: those for the two fixed ways nearest it, blended (snow_shape.glsl's windWays).
+float driftAt(ivec2 t, float here, vec2 slope, float depth, out float scour)
+{
+    scour = 1.0;
+    float speed = length(pc.wind.xz);
+    if (speed < 1.0 || depth < 0.02)
+        return 0.0;
+    vec2 first, second;
+    float share;
+    windWays(pc.wind.xz, first, second, share);
+    float scourA, scourB;
+    float a = driftFrom(t, here, slope, depth, -first, speed, scourA);
+    float b = driftFrom(t, here, slope, depth, -second, speed, scourB);
+    scour = mix(scourA, scourB, share);
+    return mix(a, b, share);
 }
 
 // Over how far back from where a cut stops in the snow (metres) its end slopes in, and its banks grow to their full height.
@@ -240,8 +252,10 @@ void main()
             // (Its lumps placed in the world: the field's corner there, plus where in the field.)
             vec2 corner = pc.camera.xz + pc.area.xz;
             vec2 outward = across > 1e-3 ? (local - nearest) / across : vec2(1.0, 0.0);
+            // (The track's cut shaped over its formation, the ground here the ballast's top: snow_beds.vert.)
+            float bed = road > 0.0 ? 0.0 : bedOver(across);
             float cut = road > 0.0 ? plowedRoad(across, road, corner + nearest + outward * road, world.xz, thick, thrown, packed)
-                : plowedTop(across, corner + nearest + outward * PlowedWall, world.xz, thick, thrown, packed);
+                : plowedTop(across, corner + nearest + outward * PlowedWall, world.xz, thick + bed, thrown, packed) - bed;
             // (Where it stops in the snow, at a plow's front, shaped as a plow leaves it, not a square wall: the cut's end sloped in over
             // a metre and a half, the banks beside it grown from nothing at the plow to their full height several metres back, as the
             // snow it pushes aside builds up behind its blades.)

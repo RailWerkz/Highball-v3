@@ -76,6 +76,9 @@ public sealed unsafe class PostProcess : IDisposable
     private int _targetVersion = -1;
     private int _current;
     private bool _historyValid;
+
+    /// Where the camera was last frame, to tell a jump (Camera.Jumped).
+    private (double X, double Y, double Z)? _lastCamera;
     private int _frame;
     private float4x4 _previousViewProjection;
     private StorageImage? _motionImage;
@@ -341,6 +344,11 @@ public sealed unsafe class PostProcess : IDisposable
                 Streamline.Release();
             (_builtWith, _historyValid) = (AntiAliasing.Mode, false);
         }
+
+        // (The camera jumped (sent somewhere else: a saved place, another train): last frame's picture's of somewhere else.)
+        if (Camera.Jumped(_lastCamera, camera))
+            _historyValid = false;
+        _lastCamera = (camera.X, camera.Y, camera.Z);
 
         var s = Settings.Current;
         var grade = ColorGrade.Find(s.ColorGrade);

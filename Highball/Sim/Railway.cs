@@ -40,8 +40,9 @@ public sealed class Railway(TrackNetwork network)
                 _linesLooked = now;
                 var file = LineData.FileOf(Network.RouteFolder);
                 var written = File.Exists(file) ? File.GetLastWriteTimeUtc(file) : DateTime.MinValue;
+                // (Read as it's being written, or not readable at all: what was read last kept, and read again once it's written again.)
                 if (_lines is null || written != _linesWritten)
-                    (_lines, _linesWritten) = (LineData.Load(Network.RouteFolder), written);
+                    (_lines, _linesWritten) = LineData.TryLoad(Network.RouteFolder) is { } read ? (read, written) : (_lines ?? new LineData(), _linesWritten);
             }
 
             return _lines;
@@ -62,8 +63,8 @@ public sealed class Railway(TrackNetwork network)
 
     /// Each segment's stretches under grade crossings' roads (metres along it from its From; the road's width and its shoulders, wider
     /// on the skew), and each crossing's road as it's laid, worked out as they're first wanted and again once the track's changed.
-    private readonly Dictionary<int, (int Version, (double Lo, double Hi)[] Spans)> _crossed = [];
-    private readonly Dictionary<int, (int Version, RouteObject Crossing, CrossingLayout? Layout)> _crossingLayouts = [];
+    private TrackCache<int, (double Lo, double Hi)[]>? _crossed;
+    private TrackCache<int, (RouteObject Crossing, CrossingLayout? Layout)>? _crossingLayouts;
 
     /// How far off a segment a crossing's track may lie and still be it (metres).
     private const double CrossedReach = 2.0;
@@ -71,15 +72,16 @@ public sealed class Railway(TrackNetwork network)
     /// A segment's stretches under grade crossings' roads, kept plowed by the roads' crews (metres along it from its From).
     public (double Lo, double Hi)[] CrossedSpans(TrackSegment segment)
     {
-        var version = Network.Version;
-        if (_crossed.TryGetValue(segment.Id, out var known) && known.Version == version)
-            return known.Spans;
+        _crossed ??= new TrackCache<int, (double Lo, double Hi)[]>(Network);
+        if (_crossed.TryGetValue(segment.Id, out var known))
+            return known;
+        var stamp = _crossed.Stamp;
         var part = segment.Part;
         var length = part.Length;
         List<(double Lo, double Hi)>? spans = null;
         foreach (var o in Network.ObjectsAround(segment.Tile))
         {
-            if (o.Kind != ObjectKind.Crossing || LayoutOf(o, version) is not { } layout)
+            if (o.Kind != ObjectKind.Crossing || LayoutOf(o) is not { } layout)
                 continue;
             foreach (var track in layout.Tracks)
             {
@@ -98,16 +100,19 @@ public sealed class Railway(TrackNetwork network)
         }
 
         var found = spans?.ToArray() ?? [];
-        _crossed[segment.Id] = (version, found);
+        // (From the crossings filed round its tile, each laid from the track round its own.)
+        _crossed.Set(segment.Id, found, [segment.Tile], stamp);
         return found;
     }
 
-    private CrossingLayout? LayoutOf(RouteObject crossing, int version)
+    private CrossingLayout? LayoutOf(RouteObject crossing)
     {
-        if (_crossingLayouts.TryGetValue(crossing.Id, out var known) && known.Version == version && ReferenceEquals(known.Crossing, crossing))
+        _crossingLayouts ??= new TrackCache<int, (RouteObject Crossing, CrossingLayout? Layout)>(Network);
+        if (_crossingLayouts.TryGetValue(crossing.Id, out var known) && ReferenceEquals(known.Crossing, crossing))
             return known.Layout;
+        var stamp = _crossingLayouts.Stamp;
         var layout = Crossings.Lay(crossing, Network.SegmentsNear, ProfileOf, (_, _) => 0.0);
-        _crossingLayouts[crossing.Id] = (version, crossing, layout);
+        _crossingLayouts.Set(crossing.Id, (crossing, layout), [crossing.Tile], stamp);
         return layout;
     }
 
@@ -243,20 +248,18 @@ public sealed class Railway(TrackNetwork network)
         return found;
     }
 
-    /// Each segment's grade (TrackNetwork.ProfileOf, which walks its whole run), kept for the network's version and its grading's.
-    private readonly Dictionary<TrackSegment, SegmentProfile> _profiles = [];
-    private (int Version, int Grade) _profilesOf = (-1, -1);
+    /// Each segment's grade (TrackNetwork.ProfileOf, which walks its whole run), kept till the track's changed or graded again, or a
+    /// tile round its run's read in or let go.
+    private TrackCache<TrackSegment, SegmentProfile>? _profiles;
 
     public SegmentProfile ProfileOf(TrackSegment segment)
     {
-        if (_profilesOf != (Network.Version, Network.GradeVersion))
-        {
-            _profiles.Clear();
-            _profilesOf = (Network.Version, Network.GradeVersion);
-        }
-
-        if (!_profiles.TryGetValue(segment, out var profile))
-            _profiles[segment] = profile = Network.ProfileOf(segment);
+        _profiles ??= new TrackCache<TrackSegment, SegmentProfile>(Network);
+        if (_profiles.TryGetValue(segment, out var profile, Network.GradeVersion))
+            return profile;
+        var stamp = _profiles.Stamp;
+        profile = Network.ProfileOf(segment);
+        _profiles.Set(segment, profile, Network.ProfileTiles(segment), stamp);
         return profile;
     }
 

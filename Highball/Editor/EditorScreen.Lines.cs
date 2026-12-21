@@ -25,14 +25,26 @@ public sealed partial class EditorScreen
 {
     private const string LinesWindow = "Lines";
 
-    private bool _showLines;
+    private bool _showLines = true;
     private LineData? _lineData;
-    private LineData Lines => _lineData ??= LineData.Load(_world.Track.RouteFolder);
+    private LineData Lines => _lineData ??= OpenLines();
+
+    /// The route's line data as read; or, where its files can't be read, none, each of them copied aside first (logged), so what's saved
+    /// over them can't lose what was in them.
+    private LineData OpenLines()
+    {
+        if (LineData.TryLoad(_world.Track.RouteFolder) is { } lines)
+            return lines;
+        foreach (var file in LineData.FilesOf(_world.Track.RouteFolder))
+            if (RailWerkz.Core.IO.Files.KeepAside(file) is { } aside)
+                RailWerkz.Core.Logging.Log.Warn($"Line data: couldn't be read; {Path.GetFileName(file)} is kept as it was in {aside}");
+        return new LineData();
+    }
 
     /// The line shown (none: every line).
     private string _line = "";
 
-    private enum LinesPage { Speeds, Mileposts, Locations, Industries, Yards, Detectors, Signalling, Schedule }
+    private enum LinesPage { Speeds, Mileposts, Locations, Industries, Yards, Detectors, Signalling, Symbols, Schedule }
 
     private LinesPage _linesPage;
 
@@ -359,6 +371,7 @@ public sealed partial class EditorScreen
             case LinesPage.Yards: YardsPage(); break;
             case LinesPage.Detectors: DetectorsPage(); break;
             case LinesPage.Signalling: SignallingPage(c); break;
+            case LinesPage.Symbols: SymbolsPage(); break;
             case LinesPage.Schedule: SchedulePage(); break;
         }
     }
@@ -510,14 +523,14 @@ public sealed partial class EditorScreen
         var locations = Lines.Locations.Where(l => OnLine(l.Line)).OrderBy(l => l.Line).ThenBy(l => l.Name).ToList();
         // (As wide as its columns: the kind (clicked, to go to it), name, code, line.)
         var (kinds, _) = Screens.FitColumns.Of(["Kind", "Line"], locations.Select(l => new[] { KindName(l.Kind), l.Line }));
-        float[] widths = [kinds[0], S(200f), S(70f), kinds[1], ImGui.CalcTextSize("Delete").X + ImGui.GetStyle().FramePadding.X * 2f];
+        float[] widths = [kinds[0], S(200f), S(70f), kinds[1], S(300f), ImGui.CalcTextSize("Delete").X + ImGui.GetStyle().FramePadding.X * 2f];
         var cell = ImGui.GetStyle().CellPadding.X * 2f;
         var width = widths.Sum() + (cell + 1f) * widths.Length + ImGui.GetStyle().ScrollbarSize + 2f;
-        if (!ImGui.BeginTable("##locations", 5, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.ScrollY,
+        if (!ImGui.BeginTable("##locations", 6, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.ScrollY,
                 new float2(width, Math.Max(S(80f), ImGui.GetContentRegionAvail().Y))))
             return;
         ImGui.TableSetupScrollFreeze(0, 1);
-        string[] heads = ["Kind", "Name", "Code", "Line", ""];
+        string[] heads = ["Kind", "Name", "Code", "Line", "Reaches", ""];
         for (var k = 0; k < heads.Length; k++)
             ImGui.TableSetupColumn(heads[k], ImGuiTableColumnFlags.WidthFixed, widths[k]);
         ImGui.TableHeadersRow();
@@ -537,7 +550,11 @@ public sealed partial class EditorScreen
                 ChangeLines(d => Replace(d.Locations, l, l with { Code = code.ToUpperInvariant() }));
             ImGui.TableSetColumnIndex(3);
             ImGui.TextColored(Text.Float4, l.Line);
+            // (Off the world, the places beyond reached through it: the codes and names trains bound there carry.)
             ImGui.TableSetColumnIndex(4);
+            if (l.Kind == LocationKind.Beyond && TextBox($"locationreaches{l.Id}", l.Reaches, -1f, 1024) is { } reaches && reaches != l.Reaches)
+                ChangeLines(d => Replace(d.Locations, l, l with { Reaches = reaches }));
+            ImGui.TableSetColumnIndex(5);
             if (ImGui.Button($"Delete##locationdel{l.Id}"))
                 gone = l;
         }
@@ -865,7 +882,7 @@ public sealed partial class EditorScreen
             foreach (var group in points)
                 if (_world.Track.Junctions.ContainsKey(group[0].Id) && !ControlledSignalNear(_world.Track.WhereIs(group[0]), d.InterlockingOf(line) + ControlPointReachExtra))
                 {
-                    _world.Track.MakeControlPoint(_world.Track.Junctions[group[0].Id], _signalType);
+                    _world.Track.MakeControlPoint(_world.Track.Junctions[group[0].Id], _signalType, height);
                     made++;
                 }
 

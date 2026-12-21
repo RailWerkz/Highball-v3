@@ -598,7 +598,7 @@ public sealed partial class Interlocking(Railway railway)
     private readonly Dictionary<int, (HashSet<int> Circuits, HashSet<int> Signals)> _held = [];
 
     private readonly Dictionary<int, SignalShown> _shown = [];
-    private readonly Dictionary<int, List<SignalRoute>> _routes = [];
+    private TrackCache<int, List<SignalRoute>>? _routes;
     private int _shownAt = -1, _routesAt = -1, _changes;
     private double _owed;
 
@@ -1258,19 +1258,38 @@ public sealed partial class Interlocking(Railway railway)
     /// the editor (where they stand cleared till set).
     public bool Lit(TrackSignal signal) => Unset != SignalControl.Stop || signal.Kind == SignalKind.Controlled || Approached(signal);
 
-    /// The routes a signal can clear (TrackNetwork.RoutesOf), kept till the track changes.
+    /// The routes a signal can clear (TrackNetwork.RoutesOf), kept till the track changes, or a tile round the signal or its routes is
+    /// read in or let go (TrackCache: then only those).
     public List<SignalRoute> RoutesOf(TrackSignal signal)
     {
-        if (_routesAt != Network.Version)
+        if (_routesAt != Network.EditVersion)
         {
-            _routes.Clear();
             _stretches.Clear();
-            _routesAt = Network.Version;
+            _routesAt = Network.EditVersion;
         }
 
-        if (!_routes.TryGetValue(signal.Id, out var routes))
-            _routes[signal.Id] = routes = Network.RoutesOf(signal);
+        _routes ??= new TrackCache<int, List<SignalRoute>>(Network);
+        if (_routes.TryGetValue(signal.Id, out var routes))
+            return routes;
+        var stamp = _routes.Stamp;
+        routes = Network.RoutesOf(signal);
+        _routes.Set(signal.Id, routes, RouteTiles(signal, routes), stamp);
         return routes;
+    }
+
+    /// The tiles a signal's routes are worked out from: its own, and those of the track and switches on them and the signals they end at.
+    private static IEnumerable<Tile> RouteTiles(TrackSignal signal, List<SignalRoute> routes)
+    {
+        yield return signal.Tile;
+        foreach (var route in routes)
+        {
+            foreach (var segment in route.Path)
+                yield return segment.Tile;
+            foreach (var (junction, _) in route.Switches)
+                yield return junction.Tile;
+            if (route.Next is { } next)
+                yield return next.Tile;
+        }
     }
 
     /// The route a signal's switches are lined for (the first of its routes whose every junction's set its way), or none.

@@ -1,0 +1,227 @@
+#version 450
+
+// The grass's blades this frame (Vegetation.Blades.cs): grown afresh each frame from the fields of the grass cells near the camera, none
+// kept. Each grass cell's field is its ground's heights every half metre and, for each half-metre square, the land cover's colour
+// there, which kind of grass grows there, how thick and how dry. A thread a square: so many blades as its grass calls for, each at a
+// steady random place in it (the same every frame: seeded by where it is and its number), fewer further off (the first so many of them
+// kept, the last of those shrunk away as they near the end, so none pops; the rest the wider), in clumps (each clump's blades leaning
+// out from its middle, sharing its height and a little of its colour), out of view left out; each one written into its level's place (by
+// how far off: 0 near, 1, 2 far) and that level's indirect draw counted one more. A second pass (mode 1) keeps each count within its
+// level's place.
+
+#include "hash.glsl"
+#include "plant_place.glsl"
+#include "grass_colour.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+struct Blade
+{
+    vec4 root;  // xyz: its foot (metres from the origin tile, x and z wrapped: plant_place.glsl); w: its facing, its number, its kind (bits)
+    vec4 shape; // x: height; y: width at its foot; z: how far it leans (0 to 1); w: its colour and the way it leans (bits)
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer Fields { uint fields[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Blades { Blade blades[]; };
+
+struct Draw
+{
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int vertexOffset;
+    uint firstInstance;
+};
+
+layout(std430, set = 0, binding = 2) buffer Draws { Draw draws[3]; };
+
+layout(std430, set = 0, binding = 3) readonly buffer Frame
+{
+    vec4 camera;    // xyz: the camera (Camera.Wrapped) as a float
+    vec4 cameraLow; // xyz: what that's short of the real one; w: how far the blades reach
+    vec4 planes[4]; // the view's sides (relative to the camera), each pointing in
+    vec4 params;    // x: blades a square where the grass is at its thickest; y: thinned from; z, w: where levels 1 and 2 begin
+    vec4 more;      // x: the day of the year; y: how much wider a blade may be drawn for those left out
+    uvec4 counts;   // x: how many fields; y, z, w: each level's places
+    uvec4 firsts;   // x, y, z: each level's first place
+    vec4 pages[];   // a field's: x, z: its north-west corner (wrapped); y: its page (bits); w: its seed (bits)
+} f;
+
+layout(push_constant) uniform Push
+{
+    uint mode;
+} pc;
+
+// A field's layout (Vegetation.FieldWords): 65 x 65 heights, then 64 x 64 squares' two words.
+const uint Side = 64u;
+const uint HeightSide = 65u;
+const uint InfoAt = 4225u;
+const uint PageWords = 12432u;
+const float Square = 0.5;
+
+// Each kind's (grass_colour.glsl's kinds): its height (metres), its width at its foot (metres), how many blades (of the most), how far it
+// leans of itself; then how much its height varies, its tufts' radius (metres; 0, none: blades all over), its clumps' size (metres).
+const vec4 KindShape[5] = vec4[5](
+    vec4(0.30, 0.0085, 1.00, 0.30),  // meadow
+    vec4(0.075, 0.0055, 1.60, 0.18), // lawn
+    vec4(0.62, 0.0070, 0.65, 0.45),  // tall grass
+    vec4(0.55, 0.0100, 0.80, 0.12),  // wetland
+    vec4(0.42, 0.0060, 1.30, 0.55)); // bunchgrass
+const vec4 KindMore[5] = vec4[5](
+    vec4(0.80, 0.0, 0.70, 0.0),
+    vec4(0.40, 0.0, 0.50, 0.0),
+    vec4(0.70, 0.0, 0.90, 0.0),
+    vec4(0.60, 0.0, 0.80, 0.0),
+    vec4(0.60, 0.17, 0.95, 0.0));
+
+float next(inout uint s)
+{
+    s = lowbias32(s);
+    return float(s >> 8) * (1.0 / 16777216.0);
+}
+
+// The ground's height at a point of a field (in squares from its north-west corner), between its heights.
+float heightAt(uint base, vec2 at)
+{
+    vec2 c = clamp(at, vec2(0.0), vec2(63.999));
+    uvec2 i = uvec2(floor(c));
+    vec2 t = c - vec2(i);
+    uint k = base + i.y * HeightSide + i.x;
+    float a = uintBitsToFloat(fields[k]);
+    float b = uintBitsToFloat(fields[k + 1u]);
+    float c0 = uintBitsToFloat(fields[k + HeightSide]);
+    float d = uintBitsToFloat(fields[k + HeightSide + 1u]);
+    return mix(mix(a, b, t.x), mix(c0, d, t.x), t.y);
+}
+
+bool inView(vec3 centre, float radius)
+{
+    for (int p = 0; p < 4; p++)
+        if (dot(f.planes[p].xyz, centre) < -radius)
+            return false;
+    return true;
+}
+
+void main()
+{
+    if (pc.mode == 1u)
+    {
+        uint k = gl_LocalInvocationIndex;
+        if (gl_WorkGroupID.x == 0u && k < 3u)
+            draws[k].instanceCount = min(draws[k].instanceCount, f.counts[k + 1u]);
+        return;
+    }
+
+    uint slot = gl_WorkGroupID.x / 64u;
+    uint piece = gl_WorkGroupID.x % 64u;
+    if (slot >= f.counts.x)
+        return;
+    vec4 page = f.pages[slot];
+    uint base = floatBitsToUint(page.y) * PageWords;
+    uvec2 square = uvec2(piece % 8u, piece / 8u) * 8u + gl_LocalInvocationID.xy;
+    uint at = base + InfoAt + (square.y * Side + square.x) * 2u;
+    uint look = fields[at];
+    uint grows = fields[at + 1u];
+    float thick = float(grows & 0xFFu) / 255.0;
+    if (thick <= 0.0)
+        return;
+    float dryness = float((grows >> 8) & 0xFFu) / 255.0;
+    uint kind = min((look >> 24) & 7u, 4u);
+    vec3 ground = vec3(float(look & 0xFFu), float((look >> 8) & 0xFFu), float((look >> 16) & 0xFFu)) / 255.0;
+    ground *= ground;
+
+    // (Where the square is from the camera, across the ground, as plant_common.glsl's standingAt has it.)
+    vec2 corner = page.xz + vec2(square) * Square;
+    vec2 near = placeNear(vec3(corner.x, 0.0, corner.y), f.camera.xz).xz - f.camera.xz - f.cameraLow.xz;
+    vec2 middle = near + 0.5 * Square;
+    float away = length(middle);
+    float reach = f.cameraLow.w;
+    if (away > reach + 1.0)
+        return;
+    vec4 shape = KindShape[kind];
+    vec4 more = KindMore[kind];
+    float ground0 = heightAt(base, vec2(square) + 0.5) - f.camera.y - f.cameraLow.y;
+    float tallest = shape.x * (1.0 + more.x);
+    if (!inView(vec3(middle.x, ground0 + 0.5 * tallest, middle.y), 0.36 + 0.5 * tallest))
+        return;
+
+    // (How many of the blades a square could have are kept this far off, each the wider for those left out; all gone by the reach.)
+    // (As many blades' worth of grass seen however far: those left out made up by the kept ones' width, within reason.)
+    float kept = away < f.params.y ? 1.0 : pow(f.params.y / away, 1.3);
+    float wider = min(1.0 / kept, f.more.y);
+    float fade = 1.0 - smoothstep(reach * 0.75, reach, away);
+    uint level = away < f.params.z ? 0u : away < f.params.w ? 1u : 2u;
+
+    float wanted = f.params.x * thick * shape.z;
+    uint squareSeed = lowbias32(floatBitsToUint(page.w) ^ (square.y * Side + square.x) * 2654435761u);
+    float total = floor(wanted) + (float(lowbias32(squareSeed ^ 0x51u) >> 8) * (1.0 / 16777216.0) < fract(wanted) ? 1.0 : 0.0);
+    float keep = total * kept;
+    uint count = min(uint(ceil(keep)), 1024u);
+    float window = 0.2 * keep + 1.0;
+    float dry = dryness + (1.0 - dryness) * seasonDry(f.more.x);
+    vec3 colour = grassColour(ground, dry, kind);
+
+    for (uint b = 0u; b < count; b++)
+    {
+        uint seed = lowbias32(squareSeed + b * 0x9E3779B9u);
+        float jx = next(seed), jz = next(seed), tall = next(seed), wide = next(seed), turn = next(seed), lean = next(seed), bright = next(seed),
+            number = next(seed);
+        float shrink = clamp((keep - float(b)) / window, 0.0, 1.0) * fade;
+
+        vec2 at2 = vec2(square) + vec2(jx, jz);
+        vec2 place = page.xz + at2 * Square;
+        vec2 relative = near + vec2(jx, jz) * Square;
+
+        // (Its clump: the nearest of clump middles scattered at random, one in each clumpSize cell anywhere in it (Voronoi cells, after
+        // Ghost of Tsushima's grass: clumps of every shape, no grid to them). Its blades lean out from its middle, the taller toward it, and
+        // share its height and something of its colour.)
+        float clumpSize = more.z;
+        vec2 cell = floor(place / clumpSize);
+        uint ch = 0u;
+        vec2 clumpMiddle = place;
+        float nearest = 1e9;
+        for (int oz = -1; oz <= 1; oz++)
+            for (int ox = -1; ox <= 1; ox++)
+            {
+                vec2 c = cell + vec2(ox, oz);
+                uint h = lowbias32(uint(int(c.x)) * 73856093u ^ uint(int(c.y)) * 19349663u);
+                vec2 m = (c + vec2(float(h & 0xFFFFu), float(h >> 16)) / 65535.0) * clumpSize;
+                float d = dot(place - m, place - m);
+                if (d < nearest)
+                {
+                    nearest = d;
+                    clumpMiddle = m;
+                    ch = h;
+                }
+            }
+        vec2 outward = place - clumpMiddle;
+        float fromMiddle = sqrt(nearest);
+        // (Bunchgrass grows only in its tufts, bare ground between.)
+        if (more.y > 0.0 && fromMiddle > more.y * (0.7 + 0.6 * float((ch >> 5) & 0xFFu) / 255.0))
+            continue;
+        uint ch2 = lowbias32(ch);
+        float clumpTall = (0.8 + 0.4 * float(ch2 & 0xFFu) / 255.0) * (1.1 - 0.2 * min(fromMiddle / clumpSize, 1.0));
+        float clumpShade = 0.93 + 0.14 * float((ch2 >> 8) & 0xFFu) / 255.0;
+        float spin = turn * 6.2831853;
+        vec2 leanWay = normalize(mix(outward / max(fromMiddle, 1e-3), vec2(cos(spin * 3.0), sin(spin * 3.0)), 0.45) + vec2(1e-4, 0.0));
+
+        float height = shape.x * (1.0 - 0.5 * more.x + more.x * tall) * clumpTall * shrink;
+        if (height < 0.015)
+            continue;
+        float width = shape.y * (0.75 + 0.5 * wide) * wider;
+        float y = heightAt(base, at2) - 0.02;
+        float up = y - f.camera.y - f.cameraLow.y;
+        if (!inView(vec3(relative.x, up + 0.5 * height, relative.y), 0.5 * height + 0.05))
+            continue;
+
+        uint i = atomicAdd(draws[level].instanceCount, 1u);
+        if (i >= f.counts[level + 1u])
+            continue;
+        vec3 shade = sqrt(clamp(colour * clumpShade * (0.88 + 0.24 * bright) / 0.5, 0.0, 1.0));
+        uint packed = uint(shade.r * 255.0 + 0.5) | (uint(shade.g * 255.0 + 0.5) << 8) | (uint(shade.b * 255.0 + 0.5) << 16)
+            | ((uint(fract(atan(leanWay.y, leanWay.x) / 6.2831853 + 1.0) * 255.0 + 0.5) % 256u) << 24);
+        uint bits = uint(turn * 1023.0 + 0.5) | (uint(number * 1023.0 + 0.5) << 10) | (kind << 20);
+        blades[f.firsts[level] + i] = Blade(vec4(place.x, y, place.y, uintBitsToFloat(bits)),
+            vec4(height, width, shape.w * (0.4 + 1.2 * lean), uintBitsToFloat(packed)));
+    }
+}

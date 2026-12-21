@@ -40,29 +40,57 @@ public sealed partial class RouteWorld
     /// The tile under the camera, last frame: tiles due are taken nearest it first.
     private Tile _centre;
 
+    /// How many tiles round the camera's the world is seen (Update): as far as the view reaches, and a tile more.
+    private int _reach = int.MaxValue;
+
+    /// Whether a tile's within sight of the camera. What's drawn of a tile (its track, bridges, crossings) is built only once it is:
+    /// a tile read for a train far off (its track run on, its circuits) isn't built, nor are the tiles round it read in to build it, till
+    /// the camera's near it. Otherwise, the camera gone far from the trains, each tile read for them is built, which reads the tiles
+    /// round it, which are let go as the camera moves (none near it), read again for the trains, built again...
+    private bool InSight(Tile tile) => Math.Max(Math.Abs(tile.I - _centre.I), Math.Abs(tile.J - _centre.J)) <= _reach;
+
     /// How long a frame the main thread spends readying tiles due, for each kind (milliseconds): the rest wait for the frames after,
     /// so flying into new track never stops the view.
     private const double DueBudget = 4.0;
 
     /// A kind of work's tiles due, as many of the nearest the camera as its budget takes (from how long a tile took it last: at least
     /// one), taken out of those due.
-    private List<Tile> TakeNearest(HashSet<Tile> due, ref double perTile)
+    private List<Tile> TakeNearest(HashSet<Tile> due, ref double perTile, bool inSight = false)
     {
         var most = Math.Clamp((int)(DueBudget / Math.Max(perTile, 0.05)), 1, 64);
         var centre = _centre;
-        var taken = due.OrderBy(t => Math.Max(Math.Abs(t.I - centre.I), Math.Abs(t.J - centre.J))).Take(most).ToList();
+        var taken = due.Where(t => !inSight || InSight(t)).OrderBy(t => Math.Max(Math.Abs(t.I - centre.I), Math.Abs(t.J - centre.J))).Take(most).ToList();
         due.ExceptWith(taken);
         return taken;
     }
 
-    /// How long a tile took to ready (milliseconds), kept as it goes (each batch's moving it a third of the way).
+    /// How long a tile took to ready (milliseconds), kept as it goes: up at once to a batch that took longer, down only an eighth of the
+    /// way to one that took less, so a run of light tiles (a little plain track) doesn't let the next batch take so many that the heavy
+    /// ones among them (a yard's junctions, a bridge) stop the frame.
     private static void Took(ref double perTile, System.Diagnostics.Stopwatch clock, int tiles)
     {
-        if (tiles > 0)
-            perTile += (clock.Elapsed.TotalMilliseconds / tiles - perTile) / 3.0;
+        if (tiles <= 0)
+            return;
+        var took = clock.Elapsed.TotalMilliseconds / tiles;
+        perTile = took > perTile ? took : perTile + (took - perTile) / 8.0;
     }
 
-    private double _meshPerTile = 5.0, _trackbedPerTile = 5.0, _bridgePerTile = 5.0;
+    /// Tiles due readied one at a time, nearest the camera first, till the frame's budget's spent (at least one), those readied taken out
+    /// of those due: for work that's each tile alone (a tile's bridges, its crossings), so one heavy tile is never in a frame with many.
+    private void ReadyNearest(HashSet<Tile> due, Action<Tile> ready)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var centre = _centre;
+        foreach (var tile in due.Where(InSight).OrderBy(t => Math.Max(Math.Abs(t.I - centre.I), Math.Abs(t.J - centre.J))).ToList())
+        {
+            if (clock.Elapsed.TotalMilliseconds >= DueBudget)
+                break;
+            due.Remove(tile);
+            ready(tile);
+        }
+    }
+
+    private double _meshPerTile = 5.0, _trackbedPerTile = 5.0;
 
     /// The tiles round some (so many tiles out from each).
     private static HashSet<Tile> Round(IEnumerable<Tile> tiles, int reach)
@@ -653,8 +681,10 @@ public sealed partial class RouteWorld
             if (work.IsCompletedSuccessfully)
             {
                 var (tiles, switches, redone) = work.Result;
+                // (Not for a tile let go while it was built: nothing would ever take it away.)
                 foreach (var (tile, built) in tiles)
-                    renderer.Track.Set(tile, built);
+                    if (_meshLooked.Contains(tile))
+                        renderer.Track.Set(tile, built);
                 // (The turnouts' points and stands round the tiles built replaced; those of junctions taken away let go.)
                 foreach (var key in _switchPlans.Keys.Where(k => !Track.Junctions.TryGetValue(k.Junction, out var j) || redone.Contains(j.Tile)).ToList())
                     _switchPlans.Remove(key);
@@ -699,7 +729,7 @@ public sealed partial class RouteWorld
                 var only = Round(_signalWatch, 1);
                 var filed = Round(_signalWatch, 2);
                 _signalWatch.Clear();
-                renderer.Signals.Set(Track.SignalPlacements(filed, ShowOf), Track.BridgePlacements(filed), only);
+                renderer.Signals.Set(Track.SignalPlacements(filed, ShowOf), Track.BridgePlacements(filed), Track.HousePlacements(filed), only);
             }
 
             // (What the signals show looked at again whenever it might have changed: each tile where a signal filed in it shows other than
@@ -722,7 +752,7 @@ public sealed partial class RouteWorld
                 if (changed.Count > 0)
                 {
                     var twoOut = Round(changed, 2);
-                    renderer.Signals.Set(Track.SignalPlacements(twoOut, ShowOf), Track.BridgePlacements(twoOut), Round(changed, 1));
+                    renderer.Signals.Set(Track.SignalPlacements(twoOut, ShowOf), Track.BridgePlacements(twoOut), Track.HousePlacements(twoOut), Round(changed, 1));
                 }
             }
         }
@@ -748,14 +778,8 @@ public sealed partial class RouteWorld
         {
             _bridgeMeshDue.ExceptWith(_meshDue);
             using (MainSteps.Bridges.Begin())
-            {
-                // (The nearest within the budget; the rest next frame.)
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                var taken = TakeNearest(_bridgeMeshDue, ref _bridgePerTile);
-                foreach (var tile in taken)
-                    renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute(), RoadBridges.RoadDecksIn(tile, source.LoadedGroundAtRoute()));
-                Took(ref _bridgePerTile, clock, taken.Count);
-            }
+                ReadyNearest(_bridgeMeshDue, tile =>
+                    renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute(), RoadBridges.RoadDecksIn(tile, source.LoadedGroundAtRoute())));
         }
 
         if (_meshWork is not null || _meshDue.Count == 0)
@@ -764,18 +788,16 @@ public sealed partial class RouteWorld
         // them, whose points and stands are replaced.)
         // (The nearest within the budget, this batch; the rest in the batches after.)
         var meshClock = System.Diagnostics.Stopwatch.StartNew();
-        var due = TakeNearest(_meshDue, ref _meshPerTile);
+        var due = TakeNearest(_meshDue, ref _meshPerTile, inSight: true);
+        if (due.Count == 0)
+            return;
         JunctionsGathered gathered;
         HashSet<Tile> redoing;
         using (MainSteps.Junctions.Begin())
             (gathered, redoing) = (GatherJunctions(Round(due, 2)), Round(due, 1));
-        // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it.)
-        using (MainSteps.Bridges.Begin())
-            foreach (var tile in due)
-            {
-                renderer.Bridges.Set(tile, BridgesNear(tile, source), Track, source.GroundAtRoute(), RoadBridges.RoadDecksIn(tile, source.LoadedGroundAtRoute()));
-                _bridgeMeshDue.Remove(tile);
-            }
+        // (Each tile's bridges built again with its track, from those of the runs of its segments and the tiles round it: due with the
+        // bridges alone, readied a tile at a time from next frame, not all of this batch's in this one.)
+        _bridgeMeshDue.UnionWith(due);
         using var copying = MainSteps.TrackMeshesGettingReady.Begin();
         var batch = due.Select(tile => (Tile: tile,
             Pieces: segments.TryGetValue(tile, out var set) ? set.Select(s => (s.Id, Piece: gathered.Pieces.TryGetValue(s.Id, out var p) ? p : PieceOf(s))).ToList() : [])).ToList();

@@ -51,10 +51,9 @@ public sealed partial class TrackNetwork
         public int Key { get; } = Segments.Min(s => s.Segment.Id);
     }
 
-    /// Each segment's run as last walked, by its id, and the track's Version then: walked again (when it's asked for) once the track's
-    /// changed, the same Run for all its segments.
-    private readonly Dictionary<int, Run> _runs = [];
-    private int _runsOf = -1;
+    /// Each segment's run as last walked, by its id: walked again (when it's asked for) once the track's changed, or a tile round it's
+    /// been read in or let go (TrackCache), the same Run for all its segments.
+    private TrackCache<int, Run>? _runs;
 
     /// Whether a node's made (a tile's edge, a curve's joint) and the track runs straight through it: the tiles round it read first, so
     /// one at a tile's edge has both its segments.
@@ -72,19 +71,12 @@ public sealed partial class TrackNetwork
     /// the one ahead: kept till the track next changes (not kept if reading tiles on the way changed it: walked again next time).
     private Run GradeRunOf(TrackSegment segment)
     {
-        if (_runsOf != Version)
-        {
-            _runs.Clear();
-            _runsOf = Version;
-        }
-
+        _runs ??= new TrackCache<int, Run>(this);
         if (_runs.TryGetValue(segment.Id, out var known))
             return known;
-        var version = Version;
+        var stamp = _runs.Stamp;
         var run = WalkRun(segment);
-        if (Version == version)
-            foreach (var (each, _) in run.Segments)
-                _runs[each.Id] = run;
+        _runs.SetAll(run.Segments.Select(r => r.Segment.Id), run, run.Segments.Select(r => r.Segment.Tile), stamp);
         return run;
     }
 
@@ -181,6 +173,9 @@ public sealed partial class TrackNetwork
         _gradedAt.TryGetValue(segment.Id, out var at) && _solved.ContainsKey(segment.Id)
             ? HashCode.Combine(segment, at)
             : HashCode.Combine(segment, NodeHeight(segment.From), NodeHeight(segment.To));
+
+    /// The tiles a segment's grade (ProfileOf) is worked out from: those its run's filed in.
+    public IEnumerable<Tile> ProfileTiles(TrackSegment segment) => GradeRunOf(segment).Segments.Select(r => r.Segment.Tile);
 
     /// A segment's grade: its solved heights, or its nodes' joined straight till it's been graded.
     public SegmentProfile ProfileOf(TrackSegment segment)

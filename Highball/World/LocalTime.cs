@@ -2,8 +2,10 @@ using RailWerkz.Core.Settings;
 
 namespace Highball.World;
 
-/// The clock the time of day is set on: a region's (one of the world's time zones, Settings.SkyRegion; the computer's own until one's
-/// picked), its daylight saving kept by that region's own rules for the year.
+/// The clocks: the route's (its railroad time: the time zone where it is, RailroadClock at its middle, so one clock for its timetables,
+/// dispatching and interlockings however far it runs), which the world's moment is kept on (SkyClock: a single moment for every player
+/// in a game); and a player's own, the time zone where they are (RailroadClock where the camera is), that same moment on it. Each zone's
+/// daylight saving kept by its own rules for the year.
 public static class LocalTime
 {
     /// A month's name (1 to 12).
@@ -19,15 +21,20 @@ public static class LocalTime
 
     private static (string Id, TimeZoneInfo Zone) _region = ("", TimeZoneInfo.Local);
 
-    /// The world's regions, by their offsets from UTC and then their names.
-    public static IReadOnlyList<TimeZoneInfo> Regions { get; } = TimeZoneInfo.GetSystemTimeZones();
+    /// The route's railroad time (RailroadClock at its middle; Barstow's, with none loaded): its letter and zone.
+    public static (char Letter, TimeZoneInfo Zone) Route { get; private set; } = RailroadClock(Lighting.DefaultLatitude, Lighting.DefaultLongitude);
 
-    /// The region the clock's set in.
+    /// A route loaded, its middle where it is on Earth (degrees).
+    public static void UseRoute(double latitude, double longitude) => Route = RailroadClock(latitude, longitude);
+
+    /// The zone the world's moment is kept on: the route's (or, joined, the host's, the same route's).
     public static TimeZoneInfo Region
     {
         get
         {
             var id = SkyClock.Now.SkyRegion;
+            if (id == Route.Zone.Id)
+                return Route.Zone;
             if (id == _region.Id)
                 return _region.Zone;
             TimeZoneInfo zone;
@@ -60,9 +67,11 @@ public static class LocalTime
         Daylight(year, month, day, hour) ? Region.DaylightName : Region.StandardName;
 
     /// The clock the railroads keep at a place (degrees): its letter (E, C, M, P) and time zone. By its longitude, the line between
-    /// Eastern and Central as it bends through Indiana, Kentucky and Tennessee.
+    /// Eastern and Central as it bends through Indiana, Kentucky and Tennessee; Arizona on Mountain time without daylight saving.
     public static (char Letter, TimeZoneInfo Zone) RailroadClock(double latitude, double longitude)
     {
+        if (longitude is > -114.8 and < -109.05 && latitude is > 31.3 and < 37.0)
+            return ('M', TimeZoneInfo.FindSystemTimeZoneById("US Mountain Standard Time"));
         var eastern = latitude > 41.8 ? -87.0 : latitude > 38.0 ? -87.3 : latitude > 36.6 ? -86.0 : -85.3;
         var (letter, id) = longitude > eastern ? ('E', "Eastern Standard Time") : longitude > -101.5 ? ('C', "Central Standard Time")
             : longitude > -114.5 ? ('M', "Mountain Standard Time") : ('P', "Pacific Standard Time");
@@ -75,6 +84,14 @@ public static class LocalTime
         var here = Moment(moment.SkyYear, Math.Clamp(moment.SkyMonth, 1, 12), moment.SkyDay, moment.SkyHour);
         var utc = DateTime.SpecifyKind(here - Region.GetUtcOffset(here), DateTimeKind.Utc);
         return TimeZoneInfo.ConvertTimeFromUtc(utc, zone);
+    }
+
+    /// A moment on another clock (local: its date and time there) on the route's clock.
+    public static DateTime ToRoute(DateTime local, TimeZoneInfo zone)
+    {
+        var utc = DateTime.SpecifyKind(DateTime.SpecifyKind(local, DateTimeKind.Unspecified) - zone.GetUtcOffset(DateTime.SpecifyKind(local, DateTimeKind.Unspecified)),
+            DateTimeKind.Utc);
+        return TimeZoneInfo.ConvertTimeFromUtc(utc, Region);
     }
 
     /// Hours ahead of UTC as it's written ("UTC−4", "UTC+5:30").

@@ -32,8 +32,25 @@ public sealed record DarkStretch(int Id, string Line, (double X, double Z) From,
 public enum LocationKind { Station, Siding, ControlPoint, OsPoint, Yard, Beyond }
 
 /// A named place on a line's track: one point (a siding's on its siding track; a yard's anywhere in it), what it is, its name, and its
-/// code (BAR, LMC: what train symbols and jobs call it by; none, not set).
-public sealed record LineLocation(int Id, LocationKind Kind, string Name, string Line, (double X, double Z) At, string Code = "");
+/// code (BAR, LMC: what train symbols and jobs call it by; none, not set); and, off the world (Beyond), the places beyond the route
+/// reached through it (codes or names, semicolons between: KCK; GAL; Kansas City), for trains bound there to be sent its way.
+public sealed record LineLocation(int Id, LocationKind Kind, string Name, string Line, (double X, double Z) At, string Code = "", string Reaches = "")
+{
+    /// The places beyond reached through it, each trimmed.
+    public string[] Reached => Reaches.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+}
+
+/// A train on the route's own symbol list (Operations/Symbols.xml): its symbol, railroad, type (Loaded Coal, Intermodal, Manifest), the
+/// way it's bound (NB, EB...), where it's from and going beyond the route (Norris Yard - Irondale, AL), and where it comes on and goes
+/// off the route (its in and out points: a location's id; 0, by name), with their names as written (found by name where there's no id);
+/// how often it runs (Daily, Mon Wed Fri: as written); and the symbol database train it was taken from (its railroad and symbol,
+/// CSX:M327; none, not from it).
+public sealed record ListedSymbol(int Id, string Symbol, string Railroad, string Type, string Direction, string Origin, string Destination,
+    int In, string InName, int Out, string OutName, string Runs = "", string Source = "");
+
+/// A place beyond or on the route as the symbol database writes it (Wixom, MI (LSRC)), and the route's location trains from or to it
+/// come on or go off at (an off-world one beyond the route, or one on it; 0, none: not where it'd be found by its name).
+public sealed record PlaceMapping(string Place, int Location);
 
 /// An industry: its name, its code (the tag cars are sent to it by), the symbol of the local freight that works it, its line, and the
 /// car types it takes. Its track: IndustryTrack.
@@ -75,6 +92,8 @@ public sealed class LineData
     public List<YardTrack> YardTracks { get; private set; } = [];
     public List<DarkStretch> Dark { get; private set; } = [];
     public List<ScheduledTrain> Schedule { get; private set; } = [];
+    public List<ListedSymbol> SymbolList { get; private set; } = [];
+    public List<PlaceMapping> PlaceMap { get; private set; } = [];
 
     /// Each line's interlocking limit (metres): junctions closer than it are one control point. 600 ft unless set.
     public Dictionary<string, double> Interlocking { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -101,7 +120,7 @@ public sealed class LineData
         return new LineData
         {
             Ranges = [.. Ranges], Anchors = [.. Anchors], Locations = [.. Locations], Detectors = [.. Detectors],
-            Industries = [.. Industries], IndustryTracks = [.. IndustryTracks], YardTracks = [.. YardTracks], Dark = [.. Dark], Schedule = [.. Schedule],
+            Industries = [.. Industries], IndustryTracks = [.. IndustryTracks], YardTracks = [.. YardTracks], Dark = [.. Dark], Schedule = [.. Schedule], SymbolList = [.. SymbolList], PlaceMap = [.. PlaceMap],
             Interlocking = new(Interlocking, StringComparer.OrdinalIgnoreCase),
             AutoSignals = Sets(AutoSignals), AutoJoints = Sets(AutoJoints), AutoSigns = Sets(AutoSigns), NextId = NextId,
         };
@@ -123,9 +142,21 @@ public sealed class LineData
     /// The route's schedule (Schedule.xml in its Operations folder).
     public static string ScheduleFileOf(string routeFolder) => Path.Combine(routeFolder, "Operations", "Schedule.xml");
 
+    /// The route's own symbol list (Symbols.xml in its Operations folder).
+    public static string SymbolsFileOf(string routeFolder) => Path.Combine(routeFolder, "Operations", "Symbols.xml");
+
     private static readonly CultureInfo C = CultureInfo.InvariantCulture;
 
-    public static LineData Load(string routeFolder)
+    /// The route's line data; none where it has none, or (logged) where its files can't be read.
+    public static LineData Load(string routeFolder) => TryLoad(routeFolder) ?? new LineData();
+
+    /// Every one of the route's line data files (Lines, Industries, Yards, Schedule, Symbols), to be kept aside together.
+    public static string[] FilesOf(string routeFolder) =>
+        [FileOf(routeFolder), IndustriesFileOf(routeFolder), YardsFileOf(routeFolder), ScheduleFileOf(routeFolder), SymbolsFileOf(routeFolder)];
+
+    /// The route's line data (empty where it has no files), or null where they can't be read (logged): not to be taken as none and
+    /// saved over them.
+    public static LineData? TryLoad(string routeFolder)
     {
         var data = new LineData();
         try
@@ -133,6 +164,7 @@ public sealed class LineData
             static XElement Root(string file) => File.Exists(file) ? XDocument.Load(file).Root! : new XElement("None");
             var root = Root(FileOf(routeFolder));
             var (industries, yards, schedule) = (Root(IndustriesFileOf(routeFolder)), Root(YardsFileOf(routeFolder)), Root(ScheduleFileOf(routeFolder)));
+            var symbols = Root(SymbolsFileOf(routeFolder));
             static double D(XElement e, string name) => double.Parse((string)e.Attribute(name)!, C);
             static double? N(XElement e, string name) => (string?)e.Attribute(name) is { Length: > 0 } v ? double.Parse(v, C) : null;
             static string S(XElement e, string name) => (string?)e.Attribute(name) ?? "";
@@ -150,7 +182,7 @@ public sealed class LineData
             foreach (var e in root.Elements("Location"))
                 if (Enum.TryParse<LocationKind>(S(e, "Kind"), out var kind))
                     data.Locations.Add(new LineLocation((int)e.Attribute("Id")!, kind, S(e, "Name"), S(e, "Line"), P(e, e.Attribute("At") is null ? "From" : "At"),
-                        S(e, "Code")));
+                        S(e, "Code"), S(e, "Reaches")));
             foreach (var e in root.Elements("Dark"))
                 data.Dark.Add(new DarkStretch((int)e.Attribute("Id")!, S(e, "Line"), P(e, "From"), P(e, "To")));
             foreach (var e in root.Elements("Detector"))
@@ -172,7 +204,6 @@ public sealed class LineData
                     Enum.TryParse<RunDays>(S(e, "Days"), out var days) ? days : RunDays.Daily, S(e, "Dates"), S(e, "PowerTrain"),
                     [.. e.Elements("Units").Select(u => new ScheduledUnits(S(u, "Model"), (int)(N(u, "Count") ?? 1)))], S(e, "CarsTrain"),
                     [.. e.Elements("Block").Select(b => new ScheduledBlock((int)(N(b, "Cars") ?? 1), S(b, "Kind"), S(b, "Loaded") == "true", S(b, "To")))],
-                    (int?)e.Attribute("From") ?? 0, (int?)e.Attribute("To") ?? 0, (int?)e.Attribute("Appear") ?? 0,
                     [.. e.Elements("Stop").Select(s => new ScheduledStop((int?)s.Attribute("Place") ?? 0,
                         Enum.TryParse<StopWork>(S(s, "Work"), out var work) ? work : StopWork.CrewChange, (int)(N(s, "Minutes") ?? 0),
                         [.. s.Elements("Helper").Select(u => new ScheduledUnits(S(u, "Model"), (int)(N(u, "Count") ?? 1)))]))],
@@ -180,6 +211,12 @@ public sealed class LineData
                         S(m, "Cars").Split(' ', StringSplitOptions.RemoveEmptyEntries), S(m, "Loaded") != "false", S(m, "ForIndustries") != "false", S(m, "Tags"),
                         S(m, "RearDp") != "false", S(m, "MidDp") == "true", N(m, "Least") ?? 0.0, N(m, "Most") ?? 0.0,
                         S(m, "RoadsOff").Split(' ', StringSplitOptions.RemoveEmptyEntries)) : null));
+            foreach (var e in symbols.Elements("Symbol"))
+                data.SymbolList.Add(new ListedSymbol((int)e.Attribute("Id")!, S(e, "Symbol"), S(e, "Railroad"), S(e, "Type"), S(e, "Direction"), S(e, "Origin"),
+                    S(e, "Destination"), (int?)e.Attribute("In") ?? 0, S(e, "InName"), (int?)e.Attribute("Out") ?? 0, S(e, "OutName"), S(e, "Runs"), S(e, "Source")));
+            foreach (var e in symbols.Elements("Place"))
+                if (S(e, "Name") is { Length: > 0 } place)
+                    data.PlaceMap.Add(new PlaceMapping(place, (int?)e.Attribute("Location") ?? 0));
             foreach (var e in root.Elements("Line"))
             {
                 var line = S(e, "Name");
@@ -197,12 +234,13 @@ public sealed class LineData
             data.NextId = Math.Max(1, ((int?)root.Attribute("NextId") ?? 1));
             var most = data.Ranges.Select(r => r.Id).Concat(data.Anchors.Select(a => a.Id)).Concat(data.Locations.Select(l => l.Id))
                 .Concat(data.Detectors.Select(d => d.Id)).Concat(data.Industries.Select(i => i.Id)).Concat(data.IndustryTracks.Select(s => s.Id))
-                .Concat(data.YardTracks.Select(t => t.Id)).Concat(data.Dark.Select(d => d.Id)).Concat(data.Schedule.Select(t => t.Id)).DefaultIfEmpty(0).Max();
+                .Concat(data.YardTracks.Select(t => t.Id)).Concat(data.Dark.Select(d => d.Id)).Concat(data.Schedule.Select(t => t.Id)).Concat(data.SymbolList.Select(s => s.Id)).DefaultIfEmpty(0).Max();
             data.NextId = Math.Max(data.NextId, most + 1);
         }
-        catch (Exception)
+        catch (Exception e)
         {
-            return new LineData();
+            RailWerkz.Core.Logging.Log.Warn($"Line data: {routeFolder}: {e.Message}");
+            return null;
         }
 
         return data;
@@ -221,7 +259,7 @@ public sealed class LineData
         foreach (var a in Anchors.OrderBy(a => a.Id))
             text.Append(C, $"  <Anchor Id=\"{a.Id}\" Line=\"{E(a.Line)}\" X=\"{a.X:0.000}\" Z=\"{a.Z:0.000}\" Mile=\"{a.Mile:0.###}\" Ahead=\"{N(a.Ahead)}\" />\r\n");
         foreach (var l in Locations.OrderBy(l => l.Id))
-            text.Append(C, $"  <Location Id=\"{l.Id}\" Kind=\"{l.Kind}\" Name=\"{E(l.Name)}\" Code=\"{E(l.Code)}\" Line=\"{E(l.Line)}\" At=\"{P(l.At)}\" />\r\n");
+            text.Append(C, $"  <Location Id=\"{l.Id}\" Kind=\"{l.Kind}\" Name=\"{E(l.Name)}\" Code=\"{E(l.Code)}\"{(l.Reaches.Length > 0 ? $" Reaches=\"{E(l.Reaches)}\"" : "")} Line=\"{E(l.Line)}\" At=\"{P(l.At)}\" />\r\n");
         foreach (var d in Dark.OrderBy(d => d.Id))
             text.Append(C, $"  <Dark Id=\"{d.Id}\" Line=\"{E(d.Line)}\" From=\"{P(d.From)}\" To=\"{P(d.To)}\" />\r\n");
         foreach (var d in Detectors.OrderBy(d => d.Id))
@@ -266,7 +304,7 @@ public sealed class LineData
         text.Clear().Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Schedule Version=\"1\">\r\n");
         foreach (var t in Schedule.OrderBy(t => t.Hour).ThenBy(t => t.Id))
         {
-            text.Append(C, $"  <Train Id=\"{t.Id}\" Symbol=\"{E(t.Symbol)}\" Hour=\"{t.Hour:0.######}\" Days=\"{t.Days}\" Dates=\"{E(t.Dates)}\" PowerTrain=\"{E(t.PowerTrain)}\" CarsTrain=\"{E(t.CarsTrain)}\" From=\"{t.From}\" To=\"{t.To}\" Appear=\"{t.Appear}\">\r\n");
+            text.Append(C, $"  <Train Id=\"{t.Id}\" Symbol=\"{E(t.Symbol)}\" Hour=\"{t.Hour:0.######}\" Days=\"{t.Days}\" Dates=\"{E(t.Dates)}\" PowerTrain=\"{E(t.PowerTrain)}\" CarsTrain=\"{E(t.CarsTrain)}\">\r\n");
             foreach (var u in t.Units)
                 text.Append(C, $"    <Units Model=\"{E(u.Model)}\" Count=\"{u.Count}\" />\r\n");
             foreach (var b in t.Blocks)
@@ -286,6 +324,13 @@ public sealed class LineData
 
         text.Append("</Schedule>\r\n");
         WriteIf(ScheduleFileOf(routeFolder), Schedule.Count > 0, text.ToString());
+        text.Clear().Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Symbols Version=\"1\">\r\n");
+        foreach (var s in SymbolList.OrderBy(s => s.Symbol, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.Id))
+            text.Append(C, $"  <Symbol Id=\"{s.Id}\" Symbol=\"{E(s.Symbol)}\" Railroad=\"{E(s.Railroad)}\" Type=\"{E(s.Type)}\" Direction=\"{E(s.Direction)}\" Origin=\"{E(s.Origin)}\" Destination=\"{E(s.Destination)}\" In=\"{s.In}\" InName=\"{E(s.InName)}\" Out=\"{s.Out}\" OutName=\"{E(s.OutName)}\"{(s.Runs.Length > 0 ? $" Runs=\"{E(s.Runs)}\"" : "")}{(s.Source.Length > 0 ? $" Source=\"{E(s.Source)}\"" : "")} />\r\n");
+        foreach (var p in PlaceMap.OrderBy(p => p.Place, StringComparer.OrdinalIgnoreCase))
+            text.Append(C, $"  <Place Name=\"{E(p.Place)}\" Location=\"{p.Location}\" />\r\n");
+        text.Append("</Symbols>\r\n");
+        WriteIf(SymbolsFileOf(routeFolder), SymbolList.Count > 0 || PlaceMap.Count > 0, text.ToString());
     }
 
     private static void WriteIf(string file, bool any, string text)

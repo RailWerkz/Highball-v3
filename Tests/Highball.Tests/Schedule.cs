@@ -51,18 +51,22 @@ public static class Schedule
         lines.Locations.Add(new LineLocation(3, LocationKind.Station, "Mid", line, (2300.0, 0.0), "MMM"));
         lines.Locations.Add(new LineLocation(4, LocationKind.Station, "Far", line, (4200.0, 0.0), "FFF"));
         lines.Schedule.Add(new ScheduledTrain(5, "THRU", 10.0, RunDays.Daily, "", "", [new ScheduledUnits("es44ah", 1)], "",
-            [new ScheduledBlock(5, wagon.KindName, true, "")], From: 1, To: 2));
+            [new ScheduledBlock(5, wagon.KindName, true, "")]));
         lines.Schedule.Add(new ScheduledTrain(6, "LOCAL", 10.0 + 5.0 / 60.0, RunDays.Weekdays, "", "", [new ScheduledUnits("es44ah", 1)], "",
-            [new ScheduledBlock(3, wagon.KindName, false, "FFF")], From: 3, To: 4));
+            [new ScheduledBlock(3, wagon.KindName, false, "FFF")]));
         lines.Locations.Add(new LineLocation(7, LocationKind.Station, "Last", line, (4950.0, 0.0), "LLL"));
         lines.Schedule.Add(new ScheduledTrain(8, "HELP", 11.0, RunDays.Daily, "", "", [new ScheduledUnits("es44ah", 1)], "",
-            [new ScheduledBlock(5, wagon.KindName, true, "")], From: 1, To: 2,
+            [new ScheduledBlock(5, wagon.KindName, true, "")],
             Stops: [new ScheduledStop(3, StopWork.CrewChange, 2, []), new ScheduledStop(4, StopWork.AddHelpers, 0, [new ScheduledUnits("es44ah", 1)]),
                 new ScheduledStop(7, StopWork.CutHelpers, 0, [])]));
-        lines.NextId = 9;
+        // (Where each comes on and goes: its in and out points on the route's symbol list.)
+        lines.SymbolList.Add(new ListedSymbol(9, "THRU", "", "", "", "", "", 1, "", 2, ""));
+        lines.SymbolList.Add(new ListedSymbol(10, "LOCAL", "", "", "", "", "", 3, "", 4, ""));
+        lines.SymbolList.Add(new ListedSymbol(11, "HELP", "", "", "", "", "", 1, "", 2, ""));
+        lines.NextId = 12;
         lines.Save(folder);
         var back = LineData.Load(folder);
-        run.Check(back.Schedule.Count == 3 && back.Schedule[2].Stopping is [{ Place: 3, Work: StopWork.CrewChange, Minutes: 2 }, { Work: StopWork.AddHelpers, Helpers: [{ Model: "es44ah", Count: 1 }] }, { Place: 7, Work: StopWork.CutHelpers }] && back.Schedule[0] is { Symbol: "THRU", Hour: 10.0, From: 1, To: 2, Units: [{ Model: "es44ah", Count: 1 }], Blocks: [{ Cars: 5, Loaded: true }] }
+        run.Check(back.Schedule.Count == 3 && back.SymbolList.Count == 3 && back.Schedule[2].Stopping is [{ Place: 3, Work: StopWork.CrewChange, Minutes: 2 }, { Work: StopWork.AddHelpers, Helpers: [{ Model: "es44ah", Count: 1 }] }, { Place: 7, Work: StopWork.CutHelpers }] && back.Schedule[0] is { Symbol: "THRU", Hour: 10.0, Units: [{ Model: "es44ah", Count: 1 }], Blocks: [{ Cars: 5, Loaded: true }] }
                   && back.Schedule[1] is { Days: RunDays.Weekdays, Blocks: [{ Loaded: false, To: "FFF" }] },
             $"Schedule saved and read back: {back.Schedule.Count} trains");
 

@@ -55,11 +55,10 @@ public sealed record ScheduledStop(int Place, StopWork Work, int Minutes, Schedu
 
 /// A train on the schedule: its symbol, the time it's due (hours on the route's clock), the days it runs (Dates: the dates, yyyy-MM-dd
 /// with spaces between), its power (a saved train's locomotives, else Units: made up, their models, so many as it needs) and its cars
-/// (a saved train's cars, else made up (Made), else Blocks); where
-/// it's from and going, where its symbol doesn't say (locations' ids; 0, as its symbol reads); and where it appears, where that isn't
-/// its origin (a location's id; 0, its origin); and its stops on the way, in order.
+/// (a saved train's cars, else made up (Made), else Blocks); and its stops on the way, in order. Where it's put on and where it's going
+/// are where its symbol comes on and goes off the route (Sim.Symbols.Ends).
 public sealed record ScheduledTrain(int Id, string Symbol, double Hour, RunDays Days, string Dates, string PowerTrain, ScheduledUnits[] Units,
-    string CarsTrain, ScheduledBlock[] Blocks, int From = 0, int To = 0, int Appear = 0, ScheduledStop[]? Stops = null, ScheduledMade? Made = null)
+    string CarsTrain, ScheduledBlock[] Blocks, ScheduledStop[]? Stops = null, ScheduledMade? Made = null)
 {
     /// Its stops on the way (none: it runs straight through).
     public ScheduledStop[] Stopping => Stops ?? [];

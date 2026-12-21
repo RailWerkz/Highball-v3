@@ -27,6 +27,10 @@ public sealed class SwitchMeshes : IDisposable
 
     private readonly Dictionary<(int Junction, int End), Built> _built = [];
 
+    /// The painted stands' textures (TurnoutMesh.StandTexture: the hand throw's, the machine's), made the first time each is drawn.
+    private readonly Dictionary<bool, TextureBinding> _textures = [];
+    private readonly List<Texture2D> _images = [];
+
     /// The turnouts' ends to draw, in place of those before (each as far over as it was, a new one as its junction's set now); only
     /// those whose plans have changed (SamePlan) built again.
     public void Set(IEnumerable<SwitchPlan> plans, Func<int, int> setOf)
@@ -129,7 +133,39 @@ public sealed class SwitchMeshes : IDisposable
                 continue;
             push(offset);
             b.Points?.Draw(cmd);
-            b.Stand?.Draw(cmd);
+            if (TurnoutMesh.StandTexture(b.Plan.Plan.Controlled) is null)
+                b.Stand?.Draw(cmd);
+        }
+    }
+
+    /// Draws the painted stands (TurnoutMesh.StandTexture) within the ties' reach and in view, with the models' pipeline bound (set 0
+    /// each stand's texture); push writes each's origin relative to the camera.
+    public void DrawStands(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    {
+        foreach (var controlled in (ReadOnlySpan<bool>)[false, true])
+        {
+            if (TurnoutMesh.StandTexture(controlled) is not { } path)
+                continue;
+            var bound = false;
+            foreach (var b in _built.Values)
+            {
+                if (b.Plan.Plan.Controlled != controlled || b.Stand is not { } stand)
+                    continue;
+                var offset = OffsetOf(b, origin, cx, cy, cz);
+                var centre = offset + new float3(0f, (b.Low + b.High) * 0.5f, 0f);
+                if (MathF.Sqrt(centre.X * centre.X + centre.Z * centre.Z) > TrackMeshes.TieReach || !view.Sees(centre, 20f))
+                    continue;
+                if (!bound)
+                {
+                    if (!_textures.TryGetValue(controlled, out var texture))
+                        _textures[controlled] = texture = ModelMaps.Painted(path, _images);
+                    texture.Bind(cmd, layout);
+                    bound = true;
+                }
+
+                push(offset);
+                stand.Draw(cmd);
+            }
         }
     }
 
@@ -158,5 +194,11 @@ public sealed class SwitchMeshes : IDisposable
         foreach (var b in _built.Values)
             Free(b);
         _built.Clear();
+        foreach (var texture in _textures.Values)
+            texture.Dispose();
+        foreach (var image in _images)
+            image.Dispose();
+        _textures.Clear();
+        _images.Clear();
     }
 }

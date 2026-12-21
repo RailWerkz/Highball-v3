@@ -940,10 +940,10 @@ public sealed partial class EditorScreen : Screen
             ImGui.Internal.DockBuilderDockWindow(ObjectWindow, right);
             ImGui.Internal.DockBuilderDockWindow(InspectorWindow, right);
             ImGui.Internal.DockBuilderDockWindow(ProblemsWindow, bottom);
-            ImGui.Internal.DockBuilderDockWindow(LinesWindow, bottom);
             ImGui.Internal.DockBuilderDockWindow(StatsWindow, bottom);
             ImGui.Internal.DockBuilderDockWindow(ConsoleWindow, bottom);
             ImGui.Internal.DockBuilderDockWindow(ContentWindow, bottom);
+            ImGui.Internal.DockBuilderDockWindow(LinesWindow, bottom);
             ImGui.Internal.DockBuilderFinish(dock);
             _resetLayout = false;
         }

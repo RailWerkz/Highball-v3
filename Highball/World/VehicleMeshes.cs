@@ -21,17 +21,21 @@ public readonly record struct PartPose((double X, double Y, double Z) At, Quater
 /// Readings: a locomotive's, as its gauges show them (CabReadings, by Reading; none, each nought).
 /// Snow: leading its train through snow, how deep it is ahead (metres) and how fast it's going along its own length (metres a second, +
 /// its front first), for the spray it throws (Exhaust.Spray).
-/// FrontDevice, RearDevice: what's hung on its own front and rear couplers.
+/// FrontDevice, RearDevice: what's hung on its own front and rear couplers. OpenCoupler: the coupler's model with its knuckle open, drawn
+/// at its own front or rear where FrontOpen or RearOpen (none: Coupler at both).
 /// Length: over its pulling faces (metres), for where its air hoses hang (none, 0). FrontHose, RearHose: the hose each end's is joined to (its
 /// vehicle's key, and whether it's that one's rear one), parted none. Loads: what it's seen carrying (none, nothing).
-/// Traction: a locomotive's wheels, for the sparks and sand at them (RailEffects): how much they're spinning (0 to 1, as its cab shows
-/// it) and whether it's sanding (1; else 0).
+/// Traction: a locomotive's wheels (TrainPoses.TractionOf): how much they're spinning (0 to 1, as its cab shows it), how much of them
+/// it's sanding (LocoSystems.Sanded: 0 none, under 1 its lead truck's alone, 1 every truck), the way its motors drive them along its model (+1, -1, or 0), and how fast they turn past rolling (radians a second).
 public sealed record VehiclePose(long Key, string Vehicle, string Model, string[] Hide, string? Trucks, string Coupler, PartPose Body, PartPose FrontTruck, PartPose RearTruck,
     double FrontSpin, double RearSpin, PartPose FrontCoupler, PartPose RearCoupler, double Sag, VehicleLights Lights = default, VehicleEngine? Engine = null,
     float2 Number = default, float[]? Readings = null, float2 Snow = default, EndDevice FrontDevice = EndDevice.None, EndDevice RearDevice = EndDevice.None,
     float Length = 0f, (long Vehicle, bool Rear)? FrontHose = null, (long Vehicle, bool Rear)? RearHose = null, IReadOnlyList<LoadPiece>? Loads = null,
-    float2 Traction = default)
+    float4 Traction = default, string? OpenCoupler = null, bool FrontOpen = false, bool RearOpen = false)
 {
+    /// The coupler model drawn at its own rear or front: its knuckle open there (OpenCoupler), else shut.
+    public string CouplerAt(bool rear) => OpenCoupler is { } open && (rear ? RearOpen : FrontOpen) ? open : Coupler;
+
     /// The most digits a number face shows (vehicle_number.glsl's NumberCells).
     public const int MostDigits = 5;
 
@@ -253,6 +257,7 @@ public sealed partial class VehicleMeshes : IDisposable
     /// seen has what's lying, as far as a roof holds), is blown off at speed and thaws as the ground's does. Vehicles gone are let go.
     public void Snowfall(float dt)
     {
+        Spin(dt);
         if (dt <= 0f)
             return;
         var weather = Weather.Now;
@@ -425,6 +430,7 @@ public sealed partial class VehicleMeshes : IDisposable
         _waiting.Clear();
         foreach (var pose in _poses)
             if (!Done(pose.Model, BodyOrLamp, pose.Hide) | (pose.Trucks is { } trucks && !Done(trucks, TruckParts.Contains, [])) | !Done(pose.Coupler, _ => false, [], whole: true)
+                | (pose.OpenCoupler is { } open && !Done(open, _ => false, [], whole: true))
                 | Devices(pose).Any(d => !Done(d.Model, _ => false, [], whole: true)))
                 _waiting.Add(pose.Key / TrainPoses.KeysPerTrain);
     }
@@ -801,6 +807,7 @@ public sealed partial class VehicleMeshes : IDisposable
                     foreach (var (name, onFront, axle) in body.Wheelsets)
                     {
                         var (at, spin) = onFront ? (pose.FrontTruck, pose.FrontSpin) : (pose.RearTruck, pose.RearSpin);
+                        spin += _spun.GetValueOrDefault(pose.Key);
                         if (!body.Parts.TryGetValue(name, out var wheels))
                             continue;
                         var p = Vector3.Transform(Of(axle), at.Turn);
@@ -811,8 +818,9 @@ public sealed partial class VehicleMeshes : IDisposable
             }
 
             if (pose.Trucks is { } trucks && KitOf(trucks, TruckParts.Contains, []) is { } truck)
-                foreach (var (at, spin) in new[] { (pose.FrontTruck, pose.FrontSpin), (pose.RearTruck, pose.RearSpin) })
+                foreach (var (at, rolled) in new[] { (pose.FrontTruck, pose.FrontSpin), (pose.RearTruck, pose.RearSpin) })
                 {
+                    var spin = rolled + _spun.GetValueOrDefault(pose.Key);
                     // (Each part at its node's place on the truck (the truck's origin is on the railhead under its centre pin; its parts'
                     // are up at its axles' height), so far down in the truck's own up: its frame turned with it; its bolster pressed down
                     // by the car's weight and its springs squashed under it, from their feet; each axle turned as far as it's rolled.)
@@ -837,11 +845,9 @@ public sealed partial class VehicleMeshes : IDisposable
                             yield return (wheels, Whole(On(axle)), turning, default, default, (pose.Key, part++), 0f);
                 }
 
-            if (KitOf(pose.Coupler, _ => false, [], whole: true) is { } coupler && coupler.Parts.TryGetValue("Whole", out var heads))
-            {
-                yield return (heads, Whole(Offset(pose.FrontCoupler.At)), pose.FrontCoupler.Turn, default, default, (pose.Key, part++), 0f);
-                yield return (heads, Whole(Offset(pose.RearCoupler.At)), pose.RearCoupler.Turn, default, default, (pose.Key, part++), 0f);
-            }
+            foreach (var (rear, at) in new[] { (false, pose.FrontCoupler), (true, pose.RearCoupler) })
+                if (KitOf(pose.CouplerAt(rear), _ => false, [], whole: true) is { } coupler && coupler.Parts.TryGetValue("Whole", out var heads))
+                    yield return (heads, Whole(Offset(at.At)), at.Turn, default, default, (pose.Key, part++), 0f);
 
             // (What it's carrying.)
             if (pose.Loads is { } loads)
@@ -1275,6 +1281,25 @@ public sealed partial class VehicleMeshes : IDisposable
         return wakes;
     }
 
+    /// How far each locomotive's wheels have turned past rolling (radians, a turn at most: VehiclePose.Traction's spin, run on frame by
+    /// frame; kept once they catch again, so they don't jump back).
+    private readonly Dictionary<long, double> _spun = [];
+
+    /// Its wheels run on dt seconds past rolling while they spin; vehicles gone let go.
+    private void Spin(float dt)
+    {
+        var seen = new HashSet<long>();
+        foreach (var pose in _poses)
+        {
+            seen.Add(pose.Key);
+            if (pose.Traction.W != 0f)
+                _spun[pose.Key] = (_spun.GetValueOrDefault(pose.Key) + pose.Traction.W * dt) % (2.0 * Math.PI);
+        }
+
+        foreach (var key in _spun.Keys.Where(k => !seen.Contains(k)).ToList())
+            _spun.Remove(key);
+    }
+
     /// Every wheel near the camera (within ContactReach of it: the route's origin tile given, the camera's metres) of a locomotive whose
     /// wheels are spinning or that's sanding (VehiclePose.Traction), where it meets each rail, for the sparks and sand there (RailEffects).
     /// Its wheels where its model has them (its own wheelsets, or its trucks' axles), on the railhead under each.
@@ -1283,21 +1308,27 @@ public sealed partial class VehicleMeshes : IDisposable
         var contacts = new List<WheelContact>();
         foreach (var pose in _poses)
         {
-            var (slip, sanding) = (pose.Traction.X, pose.Traction.Y > 0.5f);
+            var (slip, sanding, allTrucks) = (pose.Traction.X, pose.Traction.Y > 0f, pose.Traction.Y >= 0.999f);
             if (slip < 0.02f && !sanding || pose.Key == GhostKey || _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain))
                 continue;
             var (x, z) = (pose.Body.At.X - origin.I * Tiles.Size - cx, pose.Body.At.Z + origin.J * Tiles.Size - cz);
             if (x * x + z * z > ContactReach * ContactReach)
                 continue;
-            // (Which way it's going, or standing, which way it faces: the way it's driving its wheels, about.)
+            // (The way its motors drive its wheels along it (a unit turned round in a consist driving as the lead does), else, coasting,
+            // the way it's going, else the way it faces.)
             var moving = _snowOn.TryGetValue(pose.Key, out var m) && m.Speed > 0.3f ? m.Going * m.Speed : default;
             var facing = Vector3.Transform(Vector3.UnitZ, pose.Body.Turn);
-            var way = m is { Speed: > 0.3f } ? m.Going : new float3(facing.X, facing.Y, facing.Z);
+            var way = pose.Traction.Z != 0f ? new float3(facing.X, facing.Y, facing.Z) * pose.Traction.Z
+                : m is { Speed: > 0.3f } ? m.Going : new float3(facing.X, facing.Y, facing.Z);
             var body = _kits.TryGetValue(KeyOf(pose.Model, pose.Hide), out var bk) ? bk : null;
             var truck = pose.Trucks is { } trucks && _kits.TryGetValue(KeyOf(trucks, []), out var tk) ? tk : null;
+            // (Its sanders: ahead of each truck's leading wheels the way it's driving (or going), as a North American diesel's sand
+            // valves feed the forward or the reverse traps; its lead truck sand alone, its leading truck's.)
+            var leadingTruck = Leading(pose.FrontTruck.At, pose.RearTruck.At, way);
             foreach (var front in (ReadOnlySpan<bool>)[true, false])
             {
                 var at = front ? pose.FrontTruck : pose.RearTruck;
+                var sands = sanding && (allTrucks || front == leadingTruck);
                 var axles = new List<float3>();
                 if (body is { Wheelsets.Count: > 0 })
                     axles.AddRange(body.Wheelsets.Where(w => w.Front == front).Select(w => w.At));
@@ -1307,25 +1338,34 @@ public sealed partial class VehicleMeshes : IDisposable
                             axles.Add(o);
                 if (axles.Count == 0)
                     axles.Add(default);
-                // (Its sanders ahead of the truck's leading wheels, the way it's going.)
+                // (Its sanders at each end of the truck: ahead of its leading wheels, the way it's going, and behind its trailing ones.)
                 var ahead = axles.Select(a => Vector3.Transform(new Vector3(a.X, 0f, a.Z), at.Turn)).ToList();
-                var lead = 0;
+                var (lead, trail) = (0, 0);
                 for (var k = 1; k < ahead.Count; k++)
-                    if (ahead[k].X * way.X + ahead[k].Z * way.Z > ahead[lead].X * way.X + ahead[lead].Z * way.Z)
+                {
+                    var along = ahead[k].X * way.X + ahead[k].Z * way.Z;
+                    if (along > ahead[lead].X * way.X + ahead[lead].Z * way.Z)
                         lead = k;
+                    if (along < ahead[trail].X * way.X + ahead[trail].Z * way.Z)
+                        trail = k;
+                }
                 var across = Vector3.Transform(Vector3.UnitX, at.Turn);
                 for (var k = 0; k < ahead.Count; k++)
                 {
                     var p = ahead[k];
                     foreach (var side in (ReadOnlySpan<float>)[-RailHalfGauge, RailHalfGauge])
                         contacts.Add(new WheelContact((at.At.X + p.X + across.X * side, at.At.Y + p.Y + across.Y * side, at.At.Z + p.Z + across.Z * side),
-                            way, new float3(across.X, across.Y, across.Z) * MathF.Sign(side), moving, slip, sanding && k == lead));
+                            way, new float3(across.X, across.Y, across.Z) * MathF.Sign(side), moving, slip, !sands ? 0f : k == lead ? 1f : k == trail ? -1f : 0f));
                 }
             }
         }
 
         return contacts;
     }
+
+    /// Whether a vehicle's front truck leads it, going a way (its two trucks' places).
+    private static bool Leading((double X, double Y, double Z) front, (double X, double Y, double Z) rear, float3 way) =>
+        (front.X - rear.X) * way.X + (front.Y - rear.Y) * way.Y + (front.Z - rear.Z) * way.Z >= 0.0;
 
     /// How far from the camera wheels throw sparks and sand (metres), and half the rails' gauge between their heads' middles (metres).
     private const float ContactReach = 250f, RailHalfGauge = 0.7525f;
@@ -1412,7 +1452,7 @@ public sealed partial class VehicleMeshes : IDisposable
         foreach (var (vehicle, rear) in heads)
         {
             if (_poses.FirstOrDefault(p => p.Key == vehicle) is not { } pose || _waiting.Contains(pose.Key / TrainPoses.KeysPerTrain)
-                || KitOf(pose.Coupler, _ => false, [], whole: true) is not { } kit || !kit.Parts.TryGetValue("Whole", out var pieces))
+                || KitOf(pose.CouplerAt(rear), _ => false, [], whole: true) is not { } kit || !kit.Parts.TryGetValue("Whole", out var pieces))
                 continue;
             var place = rear ? pose.RearCoupler : pose.FrontCoupler;
             var at = new float3((float)(place.At.X - origin.I * Tiles.Size - cx), (float)(place.At.Y - cy), (float)(place.At.Z + origin.J * Tiles.Size - cz));

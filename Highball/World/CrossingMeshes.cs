@@ -1,4 +1,4 @@
-using Brutal.StbApi;
+﻿using Brutal.StbApi;
 using Brutal.VulkanApi;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
@@ -157,7 +157,10 @@ public sealed class CrossingMeshes : IDisposable
         if (_models.TryGetValue(file, out var known))
             return known;
         Model? model = null;
+        // (A crossing's house is the signals': theirs.)
         var path = ContentPath.Get($"Meshes/Crossings/{file}.glb");
+        if (!File.Exists(path) && File.Exists(ContentPath.Get($"Meshes/Signals/{file}.glb")))
+            path = ContentPath.Get($"Meshes/Signals/{file}.glb");
         try
         {
             if (File.Exists(path))
@@ -178,28 +181,25 @@ public sealed class CrossingMeshes : IDisposable
     {
         if (_textures.TryGetValue(name, out var known))
             return known;
-        Texture2D image;
         var path = ContentPath.Get($"Meshes/Crossings/Textures/{name}");
-        try
-        {
-            image = name.Length > 0 && File.Exists(path) ? Texture2D.LoadFile(path, true, true, srgb: true) : Texture2D.Solid(new byte4(255, 255, 255, 255));
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException)
-        {
-            Log.Warn($"Crossings: {name}: {e.Message}");
-            image = Texture2D.Solid(new byte4(255, 255, 255, 255));
-        }
-
+        if (!File.Exists(path) && File.Exists(ContentPath.Get($"Meshes/Signals/Textures/{name}")))
+            path = ContentPath.Get($"Meshes/Signals/Textures/{name}");
+        if (name.Length > 0 && File.Exists(path))
+            return _textures[name] = ModelMaps.Painted(path, _images);
+        var image = Texture2D.Solid(new byte4(255, 255, 255, 255));
         _images.Add(image);
-        return _textures[name] = new TextureBinding(image);
+        return _textures[name] = ModelMaps.Plain(image, _images);
     }
 
     /// A model's material's texture binding, by a name of its own: its image (sRGB), or (none) its colour; made the first time it's
-    /// wanted.
+    /// wanted. An image painted again in Substance Painter (Textures/<its image's name>.png, with its _Normal and _AoRoughMetal
+    /// maps) is drawn from there, with its maps.
     private TextureBinding LookOf(string key, ModelFile.Look look)
     {
         if (_textures.TryGetValue(key, out var known))
             return known;
+        if (look.ImageName is { Length: > 0 } named && File.Exists(ContentPath.Get($"Meshes/Crossings/Textures/{named}.png")))
+            return _textures[key] = ModelMaps.Painted(ContentPath.Get($"Meshes/Crossings/Textures/{named}.png"), _images);
         Texture2D image;
         try
         {
@@ -221,7 +221,7 @@ public sealed class CrossingMeshes : IDisposable
         }
 
         _images.Add(image);
-        return _textures[key] = new TextureBinding(image);
+        return _textures[key] = ModelMaps.Plain(image, _images);
     }
 
     /// The crossings to draw in the tiles given (only), in place of those there before (each filed under its crossing's tile), each with
@@ -613,6 +613,9 @@ public sealed class CrossingMeshes : IDisposable
                     {
                         "Body" => true,
                         "Crossbuck" => crossing.CantileverCrossbuck,
+                        // (A crossarm and its hangers only with flashers on it.)
+                        "PoleMounts" => crossing.PoleFlashers is "Facing" or "Both" or "Away",
+                        "ArmMounts" => crossing.ArmFlashers is "Facing" or "Both" or "Away",
                         "PoleHeads-x" or "PoleHeads+x" => HeadsShown(crossing.PoleFlashers, kind.EndsWith("-x", StringComparison.Ordinal), minusXFacesTraffic),
                         "ArmHeads-x" or "ArmHeads+x" => HeadsShown(crossing.ArmFlashers, kind.EndsWith("-x", StringComparison.Ordinal), minusXFacesTraffic),
                         _ => false,
@@ -621,6 +624,19 @@ public sealed class CrossingMeshes : IDisposable
                         Textured(name, shape, foot, xAxis, zAxis, name.EndsWith("safetranlight.png", StringComparison.Ordinal) ? LampsOf(crossing.Width > 9.0 ? "linc_3l" : "linc") : []);
                 }
             }
+        }
+
+        // (Its house (Crossings.HouseDevice) on the ground there, its door (+z) towards the road.)
+        if (crossing.House.Length > 0 && ModelOf(crossing.House) is { } house)
+        {
+            var (s, left, _, side) = layout.DeviceAt(Crossings.HouseDevice);
+            var (x, z) = layout.Point(s, left);
+            var foot = new float3((float)(x - corner.X), (float)layout.HouseGround, (float)(z - corner.Z));
+            var zAxis = new float3((float)(layout.Left.X * -side), 0f, (float)(layout.Left.Z * -side));
+            var xAxis = new float3(zAxis.Z, 0f, -zAxis.X);
+            foreach (var (name, shape) in house.Parts)
+                if (shape.Positions.Length > 0)
+                    Textured(name, shape, foot, xAxis, zAxis, []);
         }
     }
 

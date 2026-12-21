@@ -1281,12 +1281,21 @@ public sealed partial class EditorScreen
         _selectedObject = changed;
     }
 
+    /// An object's kind as the Inspector names it.
+    private static string KindName(RouteObject o) => o.Kind switch
+    {
+        ObjectKind.SignalBridge => "Signal bridge",
+        ObjectKind.SignalHouse when o.Model == TrackNetwork.PropaneTank => "Propane tank",
+        ObjectKind.SignalHouse => "Signal house",
+        _ => o.Kind.ToString(),
+    };
+
     /// The object selected, in the Inspector: its model and kind; its placement (and, trackside, how far off the track) and rotation;
     /// where it is.
     private void InspectObject(RouteObject routeObject, float width)
     {
         var c = System.Globalization.CultureInfo.InvariantCulture;
-        var kind = routeObject.Kind == ObjectKind.SignalBridge ? "Signal bridge" : routeObject.Kind.ToString();
+        var kind = KindName(routeObject);
         Title(ObjectName(routeObject), kind);
         Heading("Details");
         var rows = new List<(string, string)> { ("Kind", kind), ("Model", routeObject.Model) };
@@ -1300,6 +1309,34 @@ public sealed partial class EditorScreen
         Rows("##object", [.. rows], width);
         if (routeObject.Kind == ObjectKind.Sign && SignMeshes.LinesOf(routeObject.Model) is var count and > 0)
             SignTextRows(routeObject, count, width);
+        if (routeObject.Kind == ObjectKind.SignalHouse && routeObject.Model != TrackNetwork.PropaneTank)
+        {
+            var model = routeObject.Model;
+            if (KindRow("Model", "##housemodel", TrackNetwork.HouseModels, ref model, width))
+            {
+                var changed = routeObject with { Model = model };
+                BeginChange();
+                _world.Track.Replace(routeObject, changed);
+                EndChange();
+                _selectedObject = changed;
+            }
+
+            // (A propane tank behind it, an object of its own: selected once it's down, to move or turn.)
+            ImGui.Dummy(new float2(0f, S(2f)));
+            if (ImGui.Button("Add propane tank##housepropane", new float2(width, 0f)) && _world.Terrain is { } terrain)
+            {
+                var (at, heading) = TrackNetwork.PropaneAt(routeObject);
+                BeginChange();
+                var tank = _world.Track.PlaceObject(new RouteObject
+                {
+                    Kind = ObjectKind.SignalHouse, Model = TrackNetwork.PropaneTank, X = at.X, Y = HeightAt(terrain.Source)(at.X, at.Z), Z = at.Z,
+                    Heading = heading,
+                });
+                EndChange();
+                ClearSelection();
+                _selectedObject = tank;
+            }
+        }
         if (routeObject.Kind == ObjectKind.SignalBridge)
         {
             // (Its catwalk to its other side.)

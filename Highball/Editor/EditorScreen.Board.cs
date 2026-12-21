@@ -61,7 +61,18 @@ public sealed partial class EditorScreen
     /// or undone is a new one).
     private readonly Dictionary<BoardPage, (int Count, string Region)> _boardSubdivisionOf = new(ReferenceEqualityComparer.Instance);
 
-    private List<BoardPage> BoardPagesNow => _boardPages ??= BoardPages.Load(_world.Track.RouteFolder);
+    private List<BoardPage> BoardPagesNow => _boardPages ??= OpenBoardPages();
+
+    /// The route's board pages as read; or, where its file can't be read, none, its file copied aside first (logged), so what's saved
+    /// over it can't lose what was in it.
+    private List<BoardPage> OpenBoardPages()
+    {
+        if (BoardPages.TryLoad(_world.Track.RouteFolder) is { } pages)
+            return pages;
+        if (RailWerkz.Core.IO.Files.KeepAside(BoardPages.FileOf(_world.Track.RouteFolder)) is { } aside)
+            RailWerkz.Core.Logging.Log.Warn($"Board pages: couldn't be read; the file's kept as it was in {aside}");
+        return [];
+    }
 
     private BoardPage? PageShown => BoardPagesNow.Count > 0 ? BoardPagesNow[Math.Clamp(_boardPage, 0, BoardPagesNow.Count - 1)] : null;
 

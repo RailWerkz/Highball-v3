@@ -17,6 +17,7 @@ layout(location = 1) flat in float vKind;
 layout(location = 2) flat in float vShows;
 layout(location = 3) flat in vec2 vLampUv;
 layout(location = 4) flat in float vDistance;
+layout(location = 5) flat in vec2 vApparent;
 
 layout(location = 0) out vec4 outColor;
 
@@ -42,8 +43,16 @@ void main()
     if (vKind < 0.5)
     {
         // (Its core and the halo the air spreads it into: the thicker the air, the less in the core and the wider and brighter the halo.)
-        float core = exp(-r * r * 900.0) * through;
-        float halo = exp(-r * r * mix(60.0, 9.0, hazed)) * (0.04 + 0.5 * hazed);
+        // (Never smaller than the lamp itself looks: near, its core's spread over the lens, as much light over more of the picture (no
+        // pin-point twinkle in the middle of a lens seen close); its halo round it the same way.)
+        // (Widths in the quad's measure; its usual size, scale, over what it's grown to.)
+        float scale = vApparent.y;
+        float width = max(scale / 30.0, vApparent.x);
+        float spread = scale * scale / (900.0 * width * width);
+        float core = exp(-r * r / (width * width)) * spread * through;
+        float usual = scale / sqrt(mix(60.0, 9.0, hazed));
+        float haloWide = max(usual, vApparent.x * 2.5);
+        float halo = exp(-r * r / (haloWide * haloWide)) * (0.04 + 0.5 * hazed) * usual * usual / (haloWide * haloWide);
         float star = 0.0;
         if (pc.light.w > 0.5)
         {
@@ -51,8 +60,8 @@ void main()
             {
                 float a = float(k) * 1.0471976 + 0.3;
                 vec2 d = vec2(cos(a), sin(a));
-                float along = abs(dot(vLocal, d));
-                float across = abs(dot(vLocal, vec2(-d.y, d.x)));
+                float along = abs(dot(vLocal, d)) / vApparent.y;
+                float across = abs(dot(vLocal, vec2(-d.y, d.x))) / vApparent.y;
                 star += exp(-across * 140.0) * exp(-along * 5.0);
             }
             star *= 0.08 * through;

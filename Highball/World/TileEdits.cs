@@ -10,14 +10,14 @@ namespace Highball.World;
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct GroundPaint
 {
-    public byte Grass, Dirt, Cliff, Bare, Sand;
+    public byte Grass, Dirt, Cliff, Bare, Sand, Gravel, Ballast;
 
-    public readonly int Total => Grass + Dirt + Cliff + Bare + Sand;
+    public readonly int Total => Grass + Dirt + Cliff + Bare + Sand + Gravel + Ballast;
 
     /// Each material's share, in GroundTextures.Materials' order.
     public byte this[int material]
     {
-        readonly get => material switch { 0 => Grass, 1 => Dirt, 2 => Cliff, 3 => Bare, _ => Sand };
+        readonly get => material switch { 0 => Grass, 1 => Dirt, 2 => Cliff, 3 => Bare, 4 => Sand, 5 => Gravel, _ => Ballast };
         set
         {
             switch (material)
@@ -26,10 +26,21 @@ public struct GroundPaint
                 case 1: Dirt = value; break;
                 case 2: Cliff = value; break;
                 case 3: Bare = value; break;
-                default: Sand = value; break;
+                case 4: Sand = value; break;
+                case 5: Gravel = value; break;
+                default: Ballast = value; break;
             }
         }
     }
+}
+
+/// A ground cell's paint as Ground.bin first kept it ("HBG1"), before gravel and ballast: read in and made a GroundPaint.
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct GroundPaintFirst
+{
+    public byte Grass, Dirt, Cliff, Bare, Sand;
+
+    public readonly GroundPaint Now => new() { Grass = Grass, Dirt = Dirt, Cliff = Cliff, Bare = Bare, Sand = Sand };
 }
 
 /// A vegetation cell's paint: what grows there (0, what the land cover says, untouched; 1 on, one of TileEdits.VegetationKinds;
@@ -248,7 +259,7 @@ public sealed class BrushStroke
 /// (Vegetation, every 8 m, as the land cover is) and its heights shaped (Heights, a sample every metre, whatever its tile's detail;
 /// its edge samples kept by both tiles that share them); and the ground shaped under the track (Trackbed, every metre, worked out from
 /// the track whenever it changes, never edited by hand). Kept in the tile's own folder (Tiles/Tile_{column}_{row}), beside what was
-/// downloaded: Ground.bin ("HBG1"), Vegetation.bin ("HBV1"), HeightEdits.bin ("HBE1") and Trackbed.bin ("HBT1") (TileFiles.EditFiles),
+/// downloaded: Ground.bin ("HBG2"; "HBG1", before gravel and ballast, read too), Vegetation.bin ("HBV1"), HeightEdits.bin ("HBE1") and Trackbed.bin ("HBT1") (TileFiles.EditFiles),
 /// each deflated, only the blocks edited; a grid with nothing in it has no file. Downloading the tile again keeps them.
 public sealed class TileEdits(Tile tile)
 {
@@ -308,9 +319,27 @@ public sealed class TileEdits(Tile tile)
         return rows;
     }
 
-    /// Ground-cell rows z0 to z1 (inclusive) packed for the GPU, two words a cell: grass, dirt, cliff and bare in the first, a byte each;
-    /// sand, the vegetation's kind, its density, and how much its heights are shaped (the most of the four samples in it) in the second.
+    /// Ground-cell rows z0 to z1 (inclusive) packed for the GPU, three words a cell (Words): grass, dirt, cliff and bare in the first, a
+    /// byte each; sand, the vegetation's kind, its density, and how much its heights are shaped (the most of the four samples in it) in
+    /// the second; gravel and ballast in the third.
     /// The trackbed's formation adds dirt to as much of a cell as isn't painted.
+    /// How much of a ground cell the trackbed's dirt covers (0 to 255): its samples across the cell (its corners, edges and middle,
+    /// the middle counting most), so its edge runs smoothly from cell to cell along a track, not in steps as one sample a cell gave.
+    private int TrackDirt(int x, int z)
+    {
+        var (sum, weights) = (0, 0);
+        for (var dz = 0; dz <= 2; dz++)
+            for (var dx = 0; dx <= 2; dx++)
+            {
+                var w = (dx == 1 ? 2 : 1) * (dz == 1 ? 2 : 1);
+                weights += w;
+                if (Trackbed.Get(x * 2 + dx, z * 2 + dz) is { On: > 0 } bed)
+                    sum += World.Trackbed.DirtOf(bed) * w;
+            }
+
+        return sum / weights;
+    }
+
     public void Pack(int z0, int z1, Span<uint> into)
     {
         const int Ratio = GroundCells / VegetationCells;
@@ -319,8 +348,8 @@ public sealed class TileEdits(Tile tile)
             for (var x = 0; x < GroundCells; x++)
             {
                 var g = Ground.Get(x, z);
-                if (Trackbed.Any && Trackbed.Get(x * 2 + 1, z * 2 + 1) is { On: > 0 } bed)
-                    g.Dirt = (byte)(g.Dirt + World.Trackbed.DirtOf(bed) * (255 - g.Total) / 255);
+                if (Trackbed.Any && TrackDirt(x, z) is > 0 and var dirt)
+                    g.Dirt = (byte)(g.Dirt + dirt * (255 - g.Total) / 255);
                 var v = Vegetation.Get(x / Ratio, z / Ratio);
                 var shaped = Heights.Any
                     ? Math.Max(Math.Max(Heights.Get(x * 2, z * 2).Mask, Heights.Get(x * 2 + 1, z * 2).Mask),
@@ -328,8 +357,12 @@ public sealed class TileEdits(Tile tile)
                     : 0;
                 into[at++] = g.Grass | (uint)g.Dirt << 8 | (uint)g.Cliff << 16 | (uint)g.Bare << 24;
                 into[at++] = g.Sand | (uint)v.Kind << 8 | (uint)v.Density << 16 | (uint)shaped << 24;
+                into[at++] = g.Gravel | (uint)g.Ballast << 8;
             }
     }
+
+    /// How many words a ground cell's packed in (Pack).
+    public const int Words = 3;
 }
 
 /// The route's tiles' edits (TileEdits): read from their tiles' folders the first time a tile's asked for (on whichever thread), made
@@ -370,7 +403,7 @@ public sealed class TileEditStore
         var edits = new TileEdits(tile);
         try
         {
-            ReadGrid(Path.Combine(folder, "Ground.bin"), "HBG1"u8, edits.Ground);
+            ReadGround(Path.Combine(folder, "Ground.bin"), edits.Ground);
             ReadGrid(Path.Combine(folder, "Vegetation.bin"), "HBV1"u8, edits.Vegetation);
             ReadGrid(Path.Combine(folder, "HeightEdits.bin"), "HBE1"u8, edits.Heights);
             ReadGrid(Path.Combine(folder, "Trackbed.bin"), "HBT1"u8, edits.Trackbed);
@@ -381,6 +414,27 @@ public sealed class TileEditStore
         }
 
         return edits;
+    }
+
+    /// The ground's paint read in: as it's kept now ("HBG2"), or as it was first kept ("HBG1", made over as it's now kept).
+    private static void ReadGround(string path, EditGrid<GroundPaint> grid)
+    {
+        if (!File.Exists(path))
+            return;
+        var tag = new byte[4];
+        using (var peek = new System.IO.Compression.ZLibStream(File.OpenRead(path), System.IO.Compression.CompressionMode.Decompress))
+            peek.ReadExactly(tag);
+        if (tag.AsSpan().SequenceEqual("HBG2"u8))
+        {
+            ReadGrid(path, "HBG2"u8, grid);
+            return;
+        }
+
+        var first = new EditGrid<GroundPaintFirst>(grid.Side);
+        ReadGrid(path, "HBG1"u8, first);
+        for (var k = 0; k < first.Blocks * first.Blocks; k++)
+            if (first.BlockAt(k) is GroundPaintFirst[] cells)
+                grid.SetBlock(k, Array.ConvertAll(cells, c => c.Now));
     }
 
     private static void ReadGrid<T>(string path, ReadOnlySpan<byte> tag, EditGrid<T> grid) where T : unmanaged
@@ -403,7 +457,7 @@ public sealed class TileEditStore
             {
                 if (!Directory.Exists(folder))
                     return;
-                WriteGrid(Path.Combine(folder, "Ground.bin"), "HBG1"u8.ToArray(), TileEdits.GroundCells, ground);
+                WriteGrid(Path.Combine(folder, "Ground.bin"), "HBG2"u8.ToArray(), TileEdits.GroundCells, ground);
                 WriteGrid(Path.Combine(folder, "Vegetation.bin"), "HBV1"u8.ToArray(), TileEdits.VegetationCells, vegetation);
                 WriteGrid(Path.Combine(folder, "HeightEdits.bin"), "HBE1"u8.ToArray(), TileEdits.HeightSamples, heights);
                 WriteGrid(Path.Combine(folder, "Trackbed.bin"), "HBT1"u8.ToArray(), TileEdits.HeightSamples, trackbed);

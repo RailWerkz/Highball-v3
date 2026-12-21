@@ -340,7 +340,9 @@ public sealed class Terrain : IDisposable
         if (_patches.Count <= MaxPatches)
             return;
 
-        var count = Math.Min(EvictionsPerFrame, _patches.Count - MaxPatches);
+        // (Far over, after a jump: a quarter of what's over each frame, so the old place's patches go in a few frames, not hundreds.)
+        var over = _patches.Count - MaxPatches;
+        var count = Math.Min(over, Math.Max(EvictionsPerFrame, over / 4));
         foreach (var patch in _patches.Values.Where(p => p.Used != _frame).OrderBy(p => p.Used).Take(count).ToList())
         {
             Release(patch);
@@ -614,24 +616,13 @@ public sealed class Terrain : IDisposable
     /// How many patches were chosen to draw this frame.
     public int PatchesDrawn => _drawList.Count;
 
-    public void Draw(CommandBuffer cmd, double cx, double cy, double cz, ViewCone view, Action<float3> push) => Draw(cmd, cx, cy, cz, view, 0f, push);
-
-    /// Draws the patches in view that reach past so far from the camera across the ground (metres; the far woods: none wholly within
-    /// where the trees are drawn).
-    public void Draw(CommandBuffer cmd, double cx, double cy, double cz, ViewCone view, float beyond, Action<float3> push)
+    public void Draw(CommandBuffer cmd, double cx, double cy, double cz, ViewCone view, Action<float3> push)
     {
         foreach (var (patch, indices, count) in _drawList)
         {
             var offset = new float3((float)(patch.Origin.X - cx), (float)-cy, (float)(patch.Origin.Z - cz));
             if (!view.Sees(offset + patch.Centre, patch.Radius + 2f))
                 continue;
-            if (beyond > 0f)
-            {
-                var (mx, mz) = (offset.X + patch.Centre.X, offset.Z + patch.Centre.Z);
-                if (MathF.Sqrt(mx * mx + mz * mz) + patch.Radius < beyond)
-                    continue;
-            }
-
             push(offset);
             patch.Mesh.DrawWith(cmd, indices, count);
         }

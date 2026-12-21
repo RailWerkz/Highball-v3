@@ -16,10 +16,11 @@ namespace Highball.World;
 /// are got ready in the background and swapped in, the ground drawn with the old ones meanwhile.
 public sealed class GroundTextures : IDisposable
 {
+    /// How many textures are bound: the four maps' arrays, then the broad noise.
     public const int Count = 5;
 
-    /// The materials, in their layers' order: grass, bare earth, cliff, desert rock, beach sand.
-    public static readonly string[] Materials = ["Grass", "Dirt", "Cliff", "Bare", "Sand"];
+    /// The materials, in their layers' order (GroundPaint's): grass, bare earth, cliff, desert rock, beach sand, gravel, ballast.
+    public static readonly string[] Materials = ["Grass", "Dirt", "Cliff", "Bare", "Sand", "Gravel", "Ballast"];
 
     private static readonly (string Map, BlockCompress.Kind Kind)[] Maps =
     [

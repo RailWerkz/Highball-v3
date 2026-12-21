@@ -328,9 +328,13 @@ public static class Trackbed
         return s.Level >= ground ? MathF.Max(ground, s.Level - beyond * FillSlope) : MathF.Min(ground, s.Level + beyond * CutSlope);
     }
 
-    /// How much of the ground's dirt at a distance from the nearest track (0 to 255): all of it on the formation, fading out over a
-    /// metre past it.
-    public static int DirtOf(float distance) => (int)Math.Clamp((Formation + 1.0 - distance) * 255.0, 0.0, 255.0);
+    /// How much of the ground's dirt at a distance from the nearest track (0 to 255): all of it to DirtFull (under the ballast and its
+    /// spilled stones), fading out to DirtGone, wide enough that the ground's 2 m cells (TileEdits.Pack) blend it smoothly, not as
+    /// steps from one cell to the next. (The grass grows in over it from the ballast's toe: Vegetation's GrassFromTrack.)
+    public static int DirtOf(float distance) => (int)Math.Clamp((DirtGone - distance) / (DirtGone - DirtFull) * 255.0, 0.0, 255.0);
+
+    /// Out to where the ground's all dirt by a track, and where it's none (metres from its middle).
+    private const double DirtFull = 3.3, DirtGone = 5.8;
 
     /// How much of the ground's dirt at a sample (0 to 255): a track's formation's as DirtOf; a crossing's road's only to RoadDirt past
     /// its edge (under its skirts), fading out over half a metre, its shoulders left grown over. (A road's distance is from its

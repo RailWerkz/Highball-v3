@@ -122,7 +122,7 @@ void main()
     else
     {
         // (A tree: within its ring, handing over to the next across the stretch between them, each tree by a steady number of its
-        // own; kept as plant_common.glsl's thinned keeps it; and not under a pixel and a half, the far woods carrying on for it.)
+        // own; kept as plant_common.glsl's thinned keeps it; and not under a pixel and a half.)
         vec2 h = hashOf(p.place.xz);
         vec4 r = f.rings[ring];
         if (r.x > 0.0 && h.x >= (away - (r.x - r.z)) / (2.0 * r.z))

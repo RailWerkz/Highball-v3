@@ -52,7 +52,12 @@ public static class BoardPages
     public static string FileOf(string routeFolder) => Path.Combine(routeFolder, FolderName, FileName);
 
     /// The route's pages (none, if it has none yet or they can't be read).
-    public static List<BoardPage> Load(string routeFolder)
+    /// The route's board pages; none where it has none, or (logged) where its file can't be read.
+    public static List<BoardPage> Load(string routeFolder) => TryLoad(routeFolder) ?? [];
+
+    /// The route's board pages (none where it has no file), or null where its file can't be read (logged): not to be taken as none
+    /// and saved over it.
+    public static List<BoardPage>? TryLoad(string routeFolder)
     {
         var file = FileOf(routeFolder);
         if (!File.Exists(file))
@@ -93,9 +98,10 @@ public static class BoardPages
 
             return pages;
         }
-        catch (Exception)
+        catch (Exception e)
         {
-            return [];
+            RailWerkz.Core.Logging.Log.Warn($"Board pages: {file}: {e.Message}");
+            return null;
         }
     }
 

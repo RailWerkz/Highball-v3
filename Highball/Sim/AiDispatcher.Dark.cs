@@ -46,7 +46,8 @@ public sealed partial class AiDispatcher
     private readonly Dictionary<int, (int Place, int Stage)> _darkSidings = [];
 
     /// Each Siding place's own track, as the track was (its version) when found.
-    private readonly Dictionary<int, (int Version, SidingTrack? Track)> _sidingTracks = [];
+    /// (Kept with where the place was: one moved in the line data is found again.)
+    private TrackCache<int, ((double X, double Z) At, SidingTrack? Track)>? _sidingTracks;
 
     /// Warrants issued to the AI crews' trains that need one, the highest priority first, with the meets between them kept to; the
     /// switches into and out of the sidings thrown for those waiting.
@@ -207,9 +208,12 @@ public sealed partial class AiDispatcher
     internal SidingTrack? SidingOf(Railway railway, LineLocation place)
     {
         var network = railway.Network;
-        if (_sidingTracks.TryGetValue(place.Id, out var known) && known.Version == network.Version)
+        _sidingTracks ??= new TrackCache<int, ((double X, double Z) At, SidingTrack? Track)>(network);
+        if (_sidingTracks.TryGetValue(place.Id, out var known) && known.At == place.At)
             return known.Track;
+        var stamp = _sidingTracks.Stamp;
         var middle = place.At;
+        var walkedTiles = new List<Tile> { Tiles.Under(middle) };
         var start = network.SegmentsNear(Tiles.Under(middle)).Where(s => s.TrackType != "Main" && s.Part.DistanceTo(middle) < LineData.OnTrack)
             .MinBy(s => s.Part.DistanceTo(middle));
         SidingTrack? found = null;
@@ -237,6 +241,7 @@ public sealed partial class AiDispatcher
 
                     if (railway.Onward(leg, look: true) is not { } next || !track.Add(next.Segment.Id))
                         break;
+                    walkedTiles.Add(next.Segment.Tile);
                     (walked, length, leg) = (walked + next.Length, length + next.Length, next);
                 }
             }
@@ -245,7 +250,9 @@ public sealed partial class AiDispatcher
                 found = new SidingTrack(track, length, [.. ends]);
         }
 
-        _sidingTracks[place.Id] = (network.Version, found);
+        if (start is not null)
+            walkedTiles.Add(start.Tile);
+        _sidingTracks.Set(place.Id, (middle, found), walkedTiles, stamp);
         return found;
     }
 

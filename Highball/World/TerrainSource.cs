@@ -266,6 +266,9 @@ public sealed class TerrainSource : IDisposable
         var id = Local(route);
         if (band == CoarseBand && !_wantedSnapshot.Contains(id))
             return null;
+        // (A tile's splat or full heights, once it's been let go: its data's gone with it, and it's read again whole if it's wanted again.)
+        if (band is SplatBand or FullBand && !_tiles.ContainsKey(id))
+            return null;
         var f = _focus;
         var (x, z) = ((id.I + 0.5) * Quads * Spacing, -(id.J + 0.5) * Quads * Spacing);
         var (dx, dz) = (x - f[0], z - f[1]);
@@ -290,6 +293,7 @@ public sealed class TerrainSource : IDisposable
         // (What's been read: the coarse heights and cover of tiles still wanted taken in, splats set, full heights set.)
         var tiles = _tiles;
         Dictionary<Tile, TileData>? changed = null;
+        var letGo = false;
         while (_arrived.TryDequeue(out var tile))
         {
             _loading.Remove(tile.Id);
@@ -325,6 +329,9 @@ public sealed class TerrainSource : IDisposable
                 continue;
             }
 
+            // (Not kept for a tile let go while they were read: nothing would ever let them go.)
+            if (!(changed ?? tiles).TryGetValue(done.Tile.Id, out var held) || !ReferenceEquals(held, done.Tile))
+                continue;
             done.Tile.Full = done.Heights;
             done.Tile.HeightsVersion++;
             _full.Add(done.Tile);
@@ -370,7 +377,13 @@ public sealed class TerrainSource : IDisposable
             {
                 (changed ??= new Dictionary<Tile, TileData>(tiles)).Remove(id, out var gone);
                 if (gone is not null)
+                {
+                    // (Its full heights let go with it: what's still holding the tile (a frame's snapshot, a plant cell) doesn't hold them.)
                     _full.Remove(gone);
+                    gone.Full = null;
+                    letGo = true;
+                }
+
                 AddChange(id);
             }
         }
@@ -381,6 +394,12 @@ public sealed class TerrainSource : IDisposable
             TilesVersion++;
             GroundVersion++;
         }
+
+        // (Tiles let go: their splats and full heights not yet read dropped from the streamer's queue (Priority), not read for nothing.)
+        if (letGo)
+            foreach (var (dropped, band) in Streamer.Reorder())
+                if (band == CoarseBand)
+                    _loading.Remove(Local(dropped));
 
         // (A tile's splat once it and every tile known round it are in: looked at only round the tiles that have just come in.)
         if (_splatsDue.Count > 0)

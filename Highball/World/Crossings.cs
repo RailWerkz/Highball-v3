@@ -1,4 +1,4 @@
-namespace Highball.World;
+﻿namespace Highball.World;
 
 /// Where a grade crossing's road crosses a track: how far along the road from the crossing's own place (metres, plus the way it faces),
 /// the rails' top there, the way the track runs, where it is, and the track's grade there (the rails' rise a metre the way it runs).
@@ -29,6 +29,9 @@ public sealed record CrossingLayout(RouteObject Crossing, (double X, double Z) A
     public (double X, double Z) Point(double s, double left) =>
         (At.X + Way.X * s + Left.X * left, At.Z + Way.Z * s + Left.Z * left);
 
+    /// The ground a crossing's house stands on (Crossings.HouseGroundOf; laid with one only).
+    public double HouseGround { get; init; }
+
     /// The ground along the road's middle so far along it (smoothed).
     public double GroundAt(double s)
     {
@@ -42,15 +45,20 @@ public sealed record CrossingLayout(RouteObject Crossing, (double X, double Z) A
     /// left, swapped), MastOff off the road's edge, as far back from the nearest track as a gate needs, where that track's crossed at
     /// its own offset (a slanting track's nearer one edge than the other, so a wider road moves it along as well as out); a cantilever
     /// CantileverBehind further back. Then moved as the crossing's Moves say.
+    /// Its house (Crossings.HouseDevice) stands beside the first mast's quadrant, HouseOut further off the road and HouseBack further
+    /// from the tracks, its foot the ground's (HouseFootAt).
     public (double S, double Left, double Going, double Side) DeviceAt(int device)
     {
-        var going = device >= 2 ? -1.0 : 1.0;
+        var house = device == Crossings.HouseDevice;
+        var going = device >= 2 && !house ? -1.0 : 1.0;
         var near = going > 0.0 ? Tracks[0] : Tracks[^1];
         var side = going * (Crossing.Swap ? 1.0 : -1.0);
-        var left = side * (HalfWidth + Crossings.MastOff);
+        var left = side * (HalfWidth + Crossings.MastOff + (house ? Crossings.HouseOut : 0.0));
         var s = TrackAt(near, left) - going * Math.Max(Crossings.MastFromRail / Crossings.Sine(Way, near.Way), ReachOver(near) + 1.0);
         if (device % 2 == 1)
             s -= going * Crossings.CantileverBehind;
+        if (house)
+            s -= going * Crossings.HouseBack;
         var moves = Crossing.Moves;
         if (moves.Length >= device * 2 + 2)
             (s, left) = (s + moves[device * 2], left + moves[device * 2 + 1]);
@@ -150,9 +158,27 @@ public static class Crossings
     /// What a road's made of: asphalt (the first, where none's given), concrete, dirt; each its material library use, Road.{Name}.
     public static readonly (string Name, string Use)[] Roads = [("Asphalt", "Road.Asphalt"), ("Concrete", "Road.Concrete"), ("Dirt", "Road.Dirt")];
 
-    /// A road surface's material code (track.frag's Road, its look: asphalt's where it's none of Roads).
+    /// An asphalt of the library's own chosen for a road (the surface "Asphalt {Name}", Name one of the library's Asphalt materials): what
+    /// its surface begins with.
+    private const string AsphaltOf = "Asphalt ";
+
+    /// Every surface a road (or a surface, or a crossing's road) can be given, as it's chosen and saved: Roads' first (asphalt, its use's
+    /// own), then each other asphalt in the library (AsphaltOf its name), then the rest of Roads.
+    public static string[] RoadSurfaces => _roadSurfaces ??=
+    [
+        Roads[0].Name,
+        .. MaterialLibrary.Materials.Where(m => m.Kind == "Asphalt" && MaterialLibrary.Uses.TryGetValue(Roads[0].Use, out var use) && !use.Materials.Contains(m.Name))
+            .Select(m => AsphaltOf + m.Name),
+        .. Roads.Skip(1).Select(r => r.Name),
+    ];
+
+    private static string[]? _roadSurfaces;
+
+    /// A road surface's material code (track.frag's Road, its look: one of the library's asphalts where it's chosen, else asphalt's
+    /// where it's none of Roads).
     public static float RoadCode(string road) =>
-        MaterialLibrary.Code(6, MaterialLibrary.Look(Array.Find(Roads, r => r.Name == road) is { Use: { } u } ? u : Roads[0].Use));
+        MaterialLibrary.Code(6, road.StartsWith(AsphaltOf, StringComparison.Ordinal) ? MaterialLibrary.LookOf(road[AsphaltOf.Length..], Roads[0].Use)
+            : MaterialLibrary.Look(Array.Find(Roads, r => r.Name == road) is { Use: { } u } ? u : Roads[0].Use));
 
     /// Which way a set of flashers faces (a mast's; a cantilever's on its pole, or on its arm): none there; the traffic coming; both
     /// ways (a second set back to back); away from it (a one-way road's far side). Each as saved, and as the window names it.
@@ -174,9 +200,17 @@ public static class Crossings
     /// the tracks) a cantilever stands.
     public const double MastOff = 1.0, MastFromRail = 3.66, CantileverBehind = 2.5;
 
+    /// How much further off the road's edge than a mast a crossing's house stands of itself (its middle), and how much further back
+    /// from the tracks.
+    public const double HouseOut = 3.0, HouseBack = 1.5;
+
+    /// A crossing's house as the window names it and as it's saved (RouteObject.House: its model in Content/Meshes/Signals).
+    public static readonly (string Model, string Name)[] HouseKinds = [("", "None"), ("house_case", "Case"), ("house_6x8", "6x8")];
+
     /// A crossing's masts and cantilevers, each its number (its two numbers in RouteObject.Moves at twice it): the mast and the
-    /// cantilever for traffic going the way its road runs, then those for traffic coming back.
-    public const int Devices = 4;
+    /// cantilever for traffic going the way its road runs, then those for traffic coming back; then its house (HouseDevice). Moves
+    /// saved before it had a house have none for it: not moved.
+    public const int Devices = 5, HouseDevice = 4;
     public static int DeviceOf(bool comingBack, bool cantilever) => (comingBack ? 2 : 0) + (cantilever ? 1 : 0);
 
     /// A crossing's moves with one device's set (the rest kept).
@@ -343,8 +377,27 @@ public static class Crossings
 
         // (Each ramp the whole way from the road's end to the tracks, easing up (or down) to the rails over all of it: as gentle as the
         // road's length allows.)
-        return new CrossingLayout(crossing, at, way, tracks, plateauFrom, plateauTo, start, end, approach, approach, ground, roadFrom, roadTo);
+        var laid = new CrossingLayout(crossing, at, way, tracks, plateauFrom, plateauTo, start, end, approach, approach, ground, roadFrom, roadTo);
+        return crossing.House.Length > 0 ? laid with { HouseGround = HouseGroundOf(laid, groundAt) } : laid;
     }
+
+    /// The ground a crossing's house stands on: the lowest under its footprint (HouseReach either way of its middle, along the road and
+    /// across it), so it never stands in the air; its foundation reaches down under the rest.
+    private static double HouseGroundOf(CrossingLayout layout, Func<double, double, double> groundAt)
+    {
+        var (s, left, _, _) = layout.DeviceAt(HouseDevice);
+        var lowest = double.MaxValue;
+        foreach (var (ds, dl) in (ReadOnlySpan<(double, double)>)[(0.0, 0.0), (-HouseReach, -HouseReach), (-HouseReach, HouseReach), (HouseReach, -HouseReach), (HouseReach, HouseReach)])
+        {
+            var (x, z) = layout.Point(s + ds, left + dl);
+            lowest = Math.Min(lowest, groundAt(x, z));
+        }
+
+        return lowest;
+    }
+
+    /// How far either way of its middle a crossing's house is stood on the ground (HouseGroundOf), metres.
+    private const double HouseReach = 1.2;
 
     /// A crossing as laid (a) with its road stopped where another's runs on along it (roads in line, side by side across no more than
     /// their widths, their tracks apart, near enough that their roads overlap; of those given: those near it), the two meeting halfway

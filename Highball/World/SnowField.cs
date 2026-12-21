@@ -32,6 +32,15 @@ public sealed unsafe class SnowField : IDisposable
     /// (seconds).
     private const double RedoEvery = 1.0;
 
+    /// How the wind the snow's shaped by follows the weather's (seconds: its time constant), so its dunes and drifts shift as the wind
+    /// does over time, not with each gust or at each change; and how far that's moved (m/s, either way) before it's worked out again.
+    private const double DriftEase = 90.0;
+    private const float DriftStep = 0.05f;
+
+    /// The wind the snow's shaped by (m/s, east and south), and when it was last eased.
+    private (float X, float Z)? _drift;
+    private double _driftWhen;
+
     /// The surface's grid: its quads a side, and its levels.
     private const int Quads = 256, Levels = 4;
 
@@ -215,7 +224,12 @@ public sealed unsafe class SnowField : IDisposable
     public void Update(CommandBuffer cmd, Camera camera, Terrain terrain, SunShadows shadows, TerrainCover cover, SweptMap swept, bool sweptChanged,
         double now, RoadNetwork? roads = null, CrossingMeshes? crossings = null)
     {
-        var weather = new float4(shadows.Weather.X, 0f, shadows.Wind.X, shadows.Wind.Z);
+        // (The wind it's shaped by eased towards the weather's.)
+        var (dx, dz) = _drift ?? (shadows.Wind.X, shadows.Wind.Z);
+        var ease = (float)(1.0 - Math.Exp(-Math.Clamp(now - _driftWhen, 0.0, 10.0) / DriftEase));
+        _drift = (dx + (shadows.Wind.X - dx) * ease, dz + (shadows.Wind.Z - dz) * ease);
+        _driftWhen = now;
+        var weather = new float4(shadows.Weather.X, 0f, _drift.Value.X, _drift.Value.Z);
         if (weather.X <= 0.001f || cover.Set.IsNull())
         {
             (Ready, _centre) = (false, null);
@@ -236,9 +250,9 @@ public sealed unsafe class SnowField : IDisposable
             MathF.Abs(relative.X - centre.X) <= Radius + size && MathF.Abs(relative.Z - centre.Z) <= Radius + size;
         var ground = terrain.CasterSignature(camera.X, camera.Y, camera.Z, Within);
         var models = HashCode.Combine(shadows.ModelsVersion?.Invoke() ?? 0, shadows.TrackVersion?.Invoke() ?? 0);
-        var changedWeather = MathF.Abs(weather.X - _weather.X) > Math.Max(0.01f, _weather.X * 0.02f)
-            || MathF.Abs(weather.Z - _weather.Z) + MathF.Abs(weather.W - _weather.W) > 0.5f;
         var due = now - _doneWhen >= RedoEvery;
+        var changedWeather = MathF.Abs(weather.X - _weather.X) > Math.Max(0.01f, _weather.X * 0.02f)
+            || due && MathF.Abs(weather.Z - _weather.Z) + MathF.Abs(weather.W - _weather.W) > DriftStep;
         if (due && (ground != _groundSignature || models != _modelsVersion))
             (_redo, _mapsStale) = (true, true);
         _sweptPending |= sweptChanged;

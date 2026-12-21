@@ -35,7 +35,7 @@ public sealed unsafe class TerrainCover : IDisposable
 
     private const int SlotWords = TerrainSource.SplatCells * TerrainSource.SplatCells * 2;
     private const long SlotBytes = SlotWords * 4L;
-    private const int PaintRowWords = TileEdits.GroundCells * 2;
+    private const int PaintRowWords = TileEdits.GroundCells * TileEdits.Words;
     private const long PaintSlotBytes = PaintRowWords * (long)TileEdits.GroundCells * 4L;
 
     private static VkDescriptorSetLayout _setLayout;

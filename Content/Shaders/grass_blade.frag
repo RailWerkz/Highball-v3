@@ -1,0 +1,58 @@
+#version 450
+#include "atmosphere.glsl"
+#include "lighting.glsl"
+#include "shadows.glsl"
+#include "weather.glsl"
+#define LIGHT_SET 3
+#include "lights.glsl"
+#include "foliage.glsl"
+#include "plant_common.glsl"
+
+// A blade of grass (grass_blade.vert), solid (nothing cut out, so what's behind it is never shaded): darker at its foot, where the grass
+// shades itself, and lighter toward its tip, about its grass's colour (grass_colour.glsl: grass_blades.comp worked it out); paler where
+// a gust bends it over; lit as the plants' leaves are (the sun, shadowed, and a
+// little through it; the sky; the lamps), turned to face the eye whichever side's seen, in the haze.
+
+layout(location = 0) in vec3 vRelative;
+layout(location = 1) in vec3 vNormal;
+layout(location = 2) in float vAlong;
+layout(location = 3) flat in vec3 vColour;
+layout(location = 4) flat in float vGust;
+layout(location = 0) out vec4 outColor;
+
+// A blade's colour at its foot and its tip over its grass's (which is about what it is along most of it, and what's seen of it from
+// further off); and how much paler it shows where a gust bends it over.
+const float Foot = 0.5, Tip = 1.2;
+const float GustSheen = 0.15;
+
+void main()
+{
+    float dist = length(vRelative);
+    vec3 away = vRelative / max(dist, 1e-3);
+    // (Turned to the eye, then bent most of the way up: a meadow's lit as a whole, as the ground under it is, not blade by blade, else
+    // every blade seen from its far side goes black.)
+    vec3 n = normalize(vNormal);
+    if (dot(n, away) > 0.0)
+        n = -n;
+    // (Leaned well up: from its side away from the sun a blade's still lit much as the meadow round it is, not left to the sky alone.)
+    n = normalize(n + vec3(0.0, 2.5, 0.0));
+
+    float along = smoothstep(0.0, 1.0, vAlong);
+    Surface s;
+    s.albedo = vColour * mix(Foot, Tip, along) * (1.0 + GustSheen * vGust);
+    s.metallic = 0.0;
+    s.roughness = 0.85;
+    s.normal = n;
+    s.view = -away;
+    // (Darker toward its foot, where the grass shades itself; the screen's occlusion only lightly: worked out over so many fine blades
+    // it darkens them all, and in shade they went black.)
+    s.occlusion = mix(0.55, 1.0, smoothstep(0.0, 0.85, vAlong)) * mix(1.0, screenOcclusion(vRelative), 0.35);
+    s.specular = 0.2;
+
+    weatherSurface(s, vRelative, vRelative + pc.camera.xyz + pc.cameraLow.xyz, PlantKind, s.normal);
+
+    vec3 sun = pc.sun.xyz;
+    vec3 direct = shadeFoliageSun(s, sun, SunColor * foliageSunShadow(vRelative, foliageShadowNormal(n, sun), sun), 1.0);
+    vec3 color = direct + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
+    outColor = vec4(applyAir(applyFog(color, away, dist, pc.camera.y + pc.cameraLow.y, sun), vRelative), 1.0);
+}

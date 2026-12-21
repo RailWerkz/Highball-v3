@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.9.687",
+        "build": "v3.10.719",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -780,6 +780,46 @@
                     "Engines: control circuits ride through the starter's drag; air charged for the whole train at once",
                     "Multiplayer: all of the above told to joined players",
                     "Isolated tests: AI dispatch, crews, meets, yards, warrants, schedule, route day, clock, industry demand, operations windows, curved turnouts, cab screens"
+                ]
+            },
+            {
+                "build": "v3.10.719",
+                "patch": "719",
+                "date": "2026-12-20",
+                "author": "Wizxrd",
+                "changes": [
+                    "Symbol database: the real train symbols of BNSF, CN, CSX, NS and UP (about 12,000) read in the background for the editor",
+                    "Editor Symbols page: the route's symbol list, the database and its places, each sortable and filtered (railroad, from and to by state and place, fits the route, kind, loaded or empty, how often, series, words)",
+                    "Route symbol list: pasted symbol tables read in, with their in and out points; trains taken from the database picked or all shown",
+                    "Places: each database place mapped to a route location, or a whole state given to an off-world location at once",
+                    "Off-world locations list the places beyond reached through them",
+                    "Scheduled trains come on and go off where their symbol says: the symbol list, place mappings, yard or city names, codes in the symbol, or the off-world place reaching them",
+                    "Schedule form: From, To and Appears at no longer set by hand; both read from the symbol, with how each was found or why not",
+                    "A symbol typed sets a generated train's type and whether it's loaded",
+                    "AI crew orders: SYMBOL, run to where the train's symbol goes; renamed on the way, it's sent where the new one goes",
+                    "Editor: the Lines window opens by default with Project, Console and Problems",
+                    "Cab levers dragged the way their handles are seen to move, the brake handles and switches included",
+                    "Grass blades grown on the GPU each frame near the camera, swaying in the wind's gust field with the plants",
+                    "Signal houses and relay cases at control points, placed and moved with the Signalling tool along and out from the track",
+                    "Grade crossings: a house beside the masts, crossarms only with flashers on them",
+                    "Textured models (signals, crossings, buildings, signage) drawn with their painted normal and roughness maps; signal house lamps glow at dusk",
+                    "Signal bridges and gantries rebuilt from the signal meshes",
+                    "Couplers: knuckles opened and shut by hand, coupling only with one open; too hard a meeting breaks the weaker knuckle; uncoupled cars part once their knuckles are clear and their hose is parted",
+                    "Distributed power: remotes that were linked stay linked through coupling and cutting",
+                    "Wheel slip shown on the wheels, AC creep and DC runaway; sanders aimed from each truck's end",
+                    "Time & Weather: the player's own time zone, the route's railroad time beside it, and the day's sunrise, sunset and daylight",
+                    "Railroad time: one clock for a route however far it runs, daylight saving kept by each zone's rules",
+                    "Ambience: cicadas in summer and rain sounds eased in and out as the season, clock or weather changes",
+                    "Road surfaces: any of the library's asphalts for roads, areas and crossings",
+                    "Track streaming: routes, grades, crossings and signals' routes worked out again only round tiles read in or let go, not everywhere",
+                    "Tiles built nearest the camera first within each frame's budget, and only within sight of it",
+                    "Camera jumps (saved places, other trains) no longer smear the picture or ease the clouds' ground",
+                    "Lamp glare never smaller than the lamp itself up close",
+                    "Snow drifts steeper on the lee side; snow shaped over the track's cut",
+                    "Line data and board pages that can't be read are copied aside, never saved over",
+                    "Thread Profiler: in the editor's View menu and the game's Developer menu",
+                    "Multiplayer: all of the above told to joined players",
+                    "Isolated tests: grass cost, travel lag; schedule and operations tests on the symbol list"
                 ]
             }
         ]

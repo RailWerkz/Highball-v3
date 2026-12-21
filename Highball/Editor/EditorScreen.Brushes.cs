@@ -23,8 +23,8 @@ public sealed partial class EditorScreen
     private enum TerrainBrush { Flatten, Smooth, Slope, Erase }
     private enum CoverLayer { Ground, Vegetation }
 
-    /// Cover: painting (or erasing), which map, the ground's materials (Content/Materials/Library/Ground's folders, read the first time the
-    /// window's open) and the one picked, the vegetation's kind picked.
+    /// Cover: painting (or erasing), which map, the ground's materials (Content/Materials/Library/Ground's folders the terrain has a layer
+    /// for, GroundTextures.Materials; read the first time the window's open) and the one picked, the vegetation's kind picked.
     private bool _coverPaint = true;
     private CoverLayer _coverLayer = CoverLayer.Ground;
     private string[] _groundMaterials = [];
@@ -72,7 +72,8 @@ public sealed partial class EditorScreen
             _groundMaterialsRead = true;
             var folder = Path.Combine(ContentPath.SourceRoot, GroundFolder);
             _groundMaterials = Directory.Exists(folder)
-                ? [.. Directory.EnumerateDirectories(folder).Select(Path.GetFileName).OfType<string>().Order(StringComparer.OrdinalIgnoreCase)]
+                ? [.. Directory.EnumerateDirectories(folder).Select(Path.GetFileName).OfType<string>().Where(GroundTextures.Materials.Contains)
+                    .Order(StringComparer.OrdinalIgnoreCase)]
                 : [];
             _groundMaterial ??= _groundMaterials.FirstOrDefault();
         }
@@ -300,7 +301,7 @@ public sealed partial class EditorScreen
                     continue;
                 ref var cell = ref edits.Ground.At(tx, tz, _stroke);
                 var others = 0;
-                for (var m = 0; m < GroundTextures.Count; m++)
+                for (var m = 0; m < GroundTextures.Materials.Length; m++)
                     if (m != material)
                     {
                         cell[m] = (byte)(cell[m] - Dither(cell[m] * w));

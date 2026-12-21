@@ -130,7 +130,7 @@ public sealed class WorldRenderer : IDisposable
     private (float4x4 ViewProjection, (double X, double Y, double Z) Camera, bool Made) _occlusionFrom;
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
-    private VkPipeline _plants, _impostors;
+    private VkPipeline _plants, _impostors, _blades;
     private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicleDepth, _vehicles, _vehicleGlass, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
@@ -250,9 +250,6 @@ public sealed class WorldRenderer : IDisposable
     public bool WireTrack { get; set; }
     private VkPipeline _sky;
     private VkPipeline _terrain;
-    /// The far woods (canopy.vert, canopy.frag): the ground's patches again, raised where it's woods, past where the trees are drawn.
-    private VkPipeline _canopy;
-    private int _canopyFrame;
     private VkSampleCountFlags _pipelineSamples;
 
     /// Unit vector towards the sun.
@@ -274,7 +271,8 @@ public sealed class WorldRenderer : IDisposable
         _terrainLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(GroundTextures.Count), Sky.SetLayout, SunShadows.SetLayout, TerrainCover.SetLayout,
             LocalLights.SetLayout, TerrainImagery.SetLayout);
         _trackLayout = Pipelines.Layout(128, MaterialTextures.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout);
-        _modelLayout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, MaterialTextures.SetLayout);
+        _modelLayout = Pipelines.Layout(128, ModelMaps.SetLayout, Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, MaterialTextures.SetLayout,
+            TextureBinding.SetLayout);
         _vehicleLayout = Pipelines.Layout(Marshal.SizeOf<VehiclePush>(), TextureBinding.SetLayoutFor(3), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout,
             MotionVectors.SetLayout, TextureBinding.SetLayout);
         _exposure = new TextureBinding((_post.Measured.Sampler, _post.Measured.View, VkImageLayout.General));
@@ -324,8 +322,6 @@ public sealed class WorldRenderer : IDisposable
         using var sky = Shader.Load("sky.frag");
         using var terrainVert = Shader.Load("terrain.vert");
         using var terrainFrag = Shader.Load("terrain.frag");
-        using var canopyVert = Shader.Load("canopy.vert");
-        using var canopyFrag = Shader.Load("canopy.frag");
         using var guideVert = Shader.Load("guide.vert");
         using var guideFrag = Shader.Load("guide.frag");
         using var trackVert = Shader.Load("track.vert");
@@ -340,10 +336,6 @@ public sealed class WorldRenderer : IDisposable
         _terrain = Pipelines.Create(new PipelineDesc
         {
             Vertex = terrainVert, Fragment = terrainFrag, Layout = _terrainLayout, Attributes = TerrainVertex.Layout, Stride = Marshal.SizeOf<TerrainVertex>(),
-        });
-        _canopy = Pipelines.Create(new PipelineDesc
-        {
-            Vertex = canopyVert, Fragment = canopyFrag, Layout = _terrainLayout, Attributes = TerrainVertex.Layout, Stride = Marshal.SizeOf<TerrainVertex>(),
         });
         // Painted over the ground, seen from either side, hiding nothing drawn after.
         _guide = Pipelines.Create(new PipelineDesc
@@ -415,6 +407,14 @@ public sealed class WorldRenderer : IDisposable
             Vertex = plantVert, Fragment = plantFrag, Layout = _plantLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
             InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None,
         });
+        // The grass's blades (Vegetation.Blades.cs): strips made in their shader, solid, seen from both sides.
+        using (var bladeVert = Shader.Load("grass_blade.vert"))
+        using (var bladeFrag = Shader.Load("grass_blade.frag"))
+            _blades = Pipelines.Create(new PipelineDesc
+            {
+                Vertex = bladeVert, Fragment = bladeFrag, Layout = _plantLayout, Attributes = BladeVertex.Layout, Stride = Marshal.SizeOf<BladeVertex>(),
+                InstanceAttributes = BladeInstance.Layout, InstanceStride = Marshal.SizeOf<BladeInstance>(), Cull = VkCullModeFlags.None,
+            });
         using var impostorVert = Shader.Load("impostor.vert");
         using var impostorFrag = Shader.Load("impostor.frag");
         _impostors = Pipelines.Create(new PipelineDesc
@@ -455,7 +455,6 @@ public sealed class WorldRenderer : IDisposable
     {
         Pipelines.Destroy(_sky, default);
         Pipelines.Destroy(_terrain, default);
-        Pipelines.Destroy(_canopy, default);
         Pipelines.Destroy(_guide, default);
         Pipelines.Destroy(_track, default);
         Pipelines.Destroy(_terrainWire, default);
@@ -468,6 +467,7 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_vehicles, default);
         Pipelines.Destroy(_vehicleGlass, default);
         Pipelines.Destroy(_plants, default);
+        Pipelines.Destroy(_blades, default);
         Pipelines.Destroy(_impostors, default);
         Pipelines.Destroy(_tiesWire, default);
         _snow.DestroyPipeline();
@@ -618,6 +618,8 @@ public sealed class WorldRenderer : IDisposable
         {
             var view = camera.View(aspect);
             var push = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun, TexOrigin = TexOriginOf(camera) };
+            // (How far the grass's blades reach, for the ground's shade under them: terrain.frag.)
+            push.TexOrigin.Y = _vegetation.BladesReach;
 
             // (Deep snow's surface first: the ground it buries is then mostly passed over by the depth test.)
             span = GpuTimers.Begin(cmd, "Snow");
@@ -691,6 +693,7 @@ public sealed class WorldRenderer : IDisposable
                 _shadows.Bind(cmd, _modelLayout);
                 _lights.Bind(cmd, _modelLayout, 3);
                 _materials.Bind(cmd, _modelLayout, 4);
+                _exposure.Bind(cmd, _modelLayout, 5);
                 Signals.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, (offset, flash) =>
                 {
                     push.Offset = new float4(offset, 0f);
@@ -704,6 +707,11 @@ public sealed class WorldRenderer : IDisposable
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
                 push.TexOrigin.W = 0f;
+                Switches.DrawStands(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
+                });
                 GpuTimers.End(cmd, span);
                 span = GpuTimers.Begin(cmd, "Signs and buildings");
                 Signage.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
@@ -748,38 +756,13 @@ public sealed class WorldRenderer : IDisposable
 
             // (The plants, with the sky, shadows and lamps bound for each of their layouts.)
             span = GpuTimers.Begin(cmd, "Vegetation");
-            _vegetation.Draw(cmd, camera, camera.JitteredViewProjection(aspect), Sun, _plants, _plantLayout, _impostors, _impostorLayout, layout =>
+            _vegetation.Draw(cmd, camera, camera.JitteredViewProjection(aspect), Sun, _plants, _plantLayout, _impostors, _impostorLayout, _blades, layout =>
             {
                 Sky.Bind(cmd, layout);
                 _shadows.Bind(cmd, layout);
                 _lights.Bind(cmd, layout, 3);
             });
             GpuTimers.End(cmd, span);
-
-            // (The far woods, from where they begin to the horizon: the ground's patches again, its sets still bound but for the
-            // pipeline's, where they begin in the camera's spare w and a number for each frame in the sun's.)
-            if (Vegetation.TreesShown)
-            {
-                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _canopy);
-                Sky.Bind(cmd, _terrainLayout);
-                _shadows.Bind(cmd, _terrainLayout);
-                ground.Bind(cmd, _terrainLayout);
-                _cover.Bind(cmd, _terrainLayout);
-                Imagery.Bind(cmd, _terrainLayout);
-                _lights.Bind(cmd, _terrainLayout, 4);
-                span = GpuTimers.Begin(cmd, "Far woods");
-                var woods = push with
-                {
-                    Camera = new float4(camPos.X, camPos.Y, camPos.Z, Vegetation.WoodsFrom),
-                    Sun = new float4(sun.X, sun.Y, sun.Z, ++_canopyFrame % 4096 * 0.618034f % 1f),
-                };
-                terrain.Draw(cmd, camera.X, camera.Y, camera.Z, view, Vegetation.WoodsFrom, offset =>
-                {
-                    woods.Offset = new float4(offset, 0f);
-                    cmd.PushConstants(_terrainLayout, Stages, ByteSize.Zero, woods);
-                });
-                GpuTimers.End(cmd, span);
-            }
 
             if (guides || roadGuides)
             {

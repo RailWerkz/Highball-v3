@@ -88,6 +88,22 @@ public sealed class TrainCar(VehicleDef def)
 
     public bool KnuckleBroken(bool rear) => rear == (Facing > 0) ? RearKnuckleBroken : FrontKnuckleBroken;
 
+    /// Whether the knuckle at its own front or rear is open (swung out, ready to couple: two meeting couple only if one of theirs is;
+    /// coupling shuts both, and uncoupling opens the car ahead's as the pin's lifted). Shut as it's made. The one at its end towards its
+    /// train's front or rear, as it faces.
+    public bool FrontKnuckleOpen { get; set; }
+    public bool RearKnuckleOpen { get; set; }
+
+    public bool KnuckleOpen(bool rear) => rear == (Facing > 0) ? RearKnuckleOpen : FrontKnuckleOpen;
+
+    public void SetKnuckleOpen(bool rear, bool open)
+    {
+        if (rear == (Facing > 0))
+            RearKnuckleOpen = open;
+        else
+            FrontKnuckleOpen = open;
+    }
+
     /// What's hung on the coupler at its own front or rear (EndDevice); the one at its end towards its train's front or rear, as it faces.
     public EndDevice FrontDevice { get; set; }
     public EndDevice RearDevice { get; set; }
@@ -324,7 +340,7 @@ public sealed record TrainState(TrackPath Path, double Odometer, TrainControls C
 /// loads (traction, signed, and dynamic), its air brake and how far its handbrake's taken up, and its engine's systems (none for a car);
 /// its distributed power; whether its power's cut off and how long the EOT's heard an emergency; each car's wheels' temperature, and
 /// each engine's motors' (and whether its hottest's cut out); each car's angle cocks, and each coupling's knuckles locked, hose joined and
-/// drawn apart (bits 1, 2 and 4).
+/// drawn apart (bits 1, 2 and 4); and each car's knuckles, front and rear, broken (bits 1 and 2) and open (4 and 8).
 public sealed record TrainDetail(bool[] Handbrakes, double[] Lading,
     (double Load, double DynamicLoad, AirState Air, double HandbrakeTaken)[] Cars, LocoState?[] Locos, DpState Dp, bool PowerCutOff, double Eot,
     double[] Wheels, (double Temperature, bool CutOut, double Setup, double PowerSetup)[] Motors, (AngleCock Front, AngleCock Rear)[] Cocks,
@@ -534,6 +550,24 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// Whether either knuckle at a coupling's broken: it won't couple.
     public bool KnuckleBrokenAt(int k) => Cars[k].KnuckleBroken(rear: true) || Cars[k + 1].KnuckleBroken(rear: false);
 
+    /// Whether a coupling's knuckles will couple as they meet: neither broken, and one of them open.
+    public bool Couples(int k) => !KnuckleBrokenAt(k) && (Cars[k].KnuckleOpen(rear: true) || Cars[k + 1].KnuckleOpen(rear: false));
+
+    /// A coupling's knuckles coupled: both shut and locked.
+    public void Couple(int k)
+    {
+        (Coupled[k], Apart[k]) = (true, false);
+        Cars[k].SetKnuckleOpen(rear: true, false);
+        Cars[k + 1].SetKnuckleOpen(rear: false, false);
+    }
+
+    /// A coupling's pin lifted: uncoupled, the car ahead's knuckle to swing open as they draw apart.
+    public void Uncouple(int k)
+    {
+        (Coupled[k], Apart[k]) = (false, false);
+        Cars[k].SetKnuckleOpen(rear: true, true);
+    }
+
     private static bool[] Filled(int count)
     {
         var all = new bool[Math.Max(count, 0)];
@@ -547,8 +581,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// A train made of runs of others' cars, front to rear (a train split, or two coupled: Simulation), each car and coupling as it was
     /// (its speed, stretch, knuckles and hose; turned, the other way), the couplings between the runs stretched as joints says (coupled,
     /// their hoses parted), on a path; as one of those trains was (keeps: how far it's gone, and, kept, its symbol, controls, lead unit
-    /// and driver: else nobody's, its own first engine leading, its brakes on full), its distributed power as it's made (linked again,
-    /// where it keeps a lead whose train had a remote linked).
+    /// and driver: else nobody's, its own first engine leading, its brakes on full), its distributed power as it's made (each remote as
+    /// it was, where it keeps a lead: KeepDp).
     public static Train Made(int id, int owner, IReadOnlyList<Piece> pieces, double[] joints, TrackPath path, Train keeps, bool kept)
     {
         var cars = new List<TrainCar>();
@@ -607,8 +641,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         if (lead >= 0)
         {
             train.Lead(lead);
-            if (keeps.Dp.Remotes.Any(r => r.Link == DpLink.Linked))
-                train.LinkDp();
+            train.KeepDp(keeps);
             (train.Air.PowerCutOff, train.Air.Eot) = (keeps.Air.PowerCutOff, keeps.Air.Eot);
         }
 
@@ -762,6 +795,17 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 
     /// Every DP remote set up and linked at once, each holding what the lead's controls ask now.
     public void LinkDp() => Dp.LinkAllNow(LeadCommand());
+
+    /// Each DP remote as it was in another train (by its cars): one with a unit that was in a remote linked there linked again at once,
+    /// holding what the lead asks now; set up there, set up; any other (a consist just coupled on) not set up. Coupling never links one.
+    private void KeepDp(Train from)
+    {
+        var was = new Dictionary<TrainCar, DpLink>(ReferenceEqualityComparer.Instance);
+        foreach (var remote in from.Dp.Remotes)
+            foreach (var unit in remote.Group.Units)
+                was[from.Cars[unit]] = remote.Link;
+        Dp.Keep(remote => remote.Group.Units.Select(u => was.GetValueOrDefault(Cars[u], DpLink.NotSetUp)).Max(), LeadCommand());
+    }
 
     /// Its DP radio run on for a step of h seconds (the host's: Simulation.Advance), each antenna over its car's middle, the ground's
     /// height (the route's metres) for its line of sight.
@@ -1201,8 +1245,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 continue;
             if (Extension[k] > FreeSlack + ArmedPast)
                 Apart[k] = true;
-            else if (Apart[k] && Extension[k] <= 0.0 && !KnuckleBrokenAt(k))
-                (Coupled[k], Apart[k]) = (true, false);
+            else if (Apart[k] && Extension[k] <= 0.0 && Couples(k))
+                Couple(k);
             if (Hose[k] && Extension[k] > FreeSlack + HoseReach)
                 Hose[k] = false;
         }
@@ -1272,7 +1316,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             for (var i = 0; i < Cars.Count && i < detail.Cocks.Length; i++)
                 (Cars[i].FrontCock, Cars[i].RearCock) = detail.Cocks[i];
             for (var i = 0; i < Cars.Count && i < (detail.Knuckles?.Length ?? 0); i++)
-                (Cars[i].FrontKnuckleBroken, Cars[i].RearKnuckleBroken) = ((detail.Knuckles![i] & 1) != 0, (detail.Knuckles[i] & 2) != 0);
+                (Cars[i].FrontKnuckleBroken, Cars[i].RearKnuckleBroken, Cars[i].FrontKnuckleOpen, Cars[i].RearKnuckleOpen) = ((detail.Knuckles![i] & 1) != 0,
+                    (detail.Knuckles[i] & 2) != 0, (detail.Knuckles[i] & 4) != 0, (detail.Knuckles[i] & 8) != 0);
             for (var k = 0; k < Coupled.Length && k < detail.Couplings.Length; k++)
                 (Coupled[k], Hose[k], Apart[k]) = ((detail.Couplings[k] & 1) != 0, (detail.Couplings[k] & 2) != 0, (detail.Couplings[k] & 4) != 0);
         }

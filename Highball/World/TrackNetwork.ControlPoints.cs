@@ -1,4 +1,4 @@
-namespace Highball.World;
+﻿namespace Highball.World;
 
 /// Laying out signalling as a railroad's signal engineers would: a control point round a junction (MakeControlPoint), and the automatic
 /// block signals on the track between control points (SignalStretch), spaced so a train can stop in the distance its signals give it.
@@ -24,7 +24,8 @@ public sealed partial class TrackNetwork
     /// controlled signal governing into it, on the track's field side (FieldSide), its heads as its routes call for (SignalFor). Plain
     /// track between its own junctions is inside it (no joint or signal there). Tracks side by side leaving it the same way have their
     /// joints abreast (the main's brought to the siding's), their two signals on one signal bridge (BridgeOver; not a dwarf). The joints.
-    public List<TrackNode> MakeControlPoint(TrackJunction start, SignalType type)
+    /// With the ground's height (heightAt), its signal house too (PlaceHouse: house_8x12 beside its first junction, unless one's near).
+    public List<TrackNode> MakeControlPoint(TrackJunction start, SignalType type, Func<double, double, double>? heightAt = null)
     {
         var cluster = new List<TrackJunction> { start };
         List<(TrackNode Node, TrackSegment Out)> exits;
@@ -202,6 +203,9 @@ public sealed partial class TrackNetwork
         foreach (var (kept, moved) in abreast)
             if (signals.TryGetValue(kept, out var keptId) && signals.TryGetValue(moved, out var movedId))
                 BridgeOver(_signals[movedId], _signals[keptId]);
+
+        if (heightAt is not null && joints.Count > 0 && places.Count > 0)
+            PlaceHouse("house_8x12", start.At, places[0].Out, Hand.Right, heightAt, ControlHouseNear);
 
         return joints;
     }
@@ -399,6 +403,7 @@ public sealed partial class TrackNetwork
 
         foreach (var node in inside)
         {
+            RemoveCasesBy(node);
             foreach (var signal in SignalsAt(node).ToList())
                 RemoveSignal(signal);
             if (_nodes.ContainsKey(node.Id))
@@ -410,15 +415,23 @@ public sealed partial class TrackNetwork
         {
             if (SegmentsNear(at, 0.5).MinBy(s => s.Part.DistanceTo(at)) is not { } on || PlaceJoint(on, at) is not { } joint)
                 continue;
+            Hand? caseSide = null;
             foreach (var sign in (ReadOnlySpan<double>)[1.0, -1.0])
             {
                 var onto = joint.Segments.MaxBy(s => Leaving(s, joint) is var d ? sign * (d.X * way.X + d.Z * way.Z) : double.MinValue);
                 if (onto is null || SignalsAt(joint).Any(s => FacingSegment(s) == onto))
                     continue;
-                var signal = PlaceSignal(joint, onto, FieldSide(joint, onto), type);
+                var hand = FieldSide(joint, onto);
+                var signal = PlaceSignal(joint, onto, hand, type);
                 Replace(signal, signal with { Kind = SignalKind.Automatic, Aspects = four ? 4 : 3 });
                 placed.Add(signal.Id);
+                // (The case on the first's side, as the track's way runs: its hand turned for the way it faces.)
+                caseSide ??= sign > 0.0 ? hand : hand == Hand.Right ? Hand.Left : Hand.Right;
             }
+
+            // (The pair's relay case beside them.)
+            if (caseSide is { } caseHand)
+                PlaceCase(joint, way, caseHand, heightAt);
         }
 
         // (Once they're all in, each given the heads its aspects take (HeadsOf: four-aspect's Advance Approach, a route to the end of the

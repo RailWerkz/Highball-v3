@@ -35,7 +35,7 @@ float treeShare(float away)
 
 // How big an instance is drawn this far off (band.z: the plant's reach; less than nothing, a tree's). Grass and bushes: thinned toward
 // their reach, each its own random number saying how soon, so a far hillside thins out without any popping. Trees: all of them kept
-// to the last fifth of their reach and gone by it (the far woods, canopy.frag, under them from Vegetation.WoodsFrom); past ThinFrom only
+// to the last fifth of their reach and gone by it; past ThinFrom only
 // treeShare of them, each a little bigger to keep the woods' cover; any going shrunk away over a short stretch of random numbers.
 float thinned(float size, float away, float random)
 {

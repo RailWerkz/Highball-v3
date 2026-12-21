@@ -43,10 +43,8 @@ public static class Lineup
         LineupRow Row(ScheduledTrain entry, DateTime due, TimeSpan? late, string where, int train)
         {
             var reading = Symbols.Read(entry.Symbol, lines);
-            string Name(int set, string? name, string? code) =>
-                set != 0 ? lines.Locations.Find(l => l.Id == set)?.Name ?? "" : name ?? code ?? "";
-            return new LineupRow(due, entry.Symbol, reading?.Class ?? "", Name(entry.From, reading?.FromName, reading?.From),
-                Name(entry.To, reading?.ToName, reading?.To), late is { TotalMinutes: >= 1.0 } l ? l : null, where, train);
+            var (from, _, to, _) = Scheduler.EndsOf(lines, entry);
+            return new LineupRow(due, entry.Symbol, reading?.Class ?? "", from?.Name ?? "", to?.Name ?? "", late is { TotalMinutes: >= 1.0 } l ? l : null, where, train);
         }
 
         foreach (var running in scheduler.Running.Values)

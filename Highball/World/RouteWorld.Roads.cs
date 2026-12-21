@@ -299,12 +299,14 @@ public sealed partial class RouteWorld
         _crossingRoadWatch.Clear();
         if (_crossingTilesToDraw.Count == 0)
             return;
+        // (A tile at a time, nearest first, within the frame's budget: the rest the frames after.)
         using var building = MainSteps.CrossingsBuilding.Begin();
-        var only = new HashSet<Tile>(_crossingTilesToDraw);
-        _crossingTilesToDraw.Clear();
-        var layouts = only.SelectMany(t => _crossingsIn.TryGetValue(t, out var filed) ? filed : []).Select(id => _crossingLayouts.GetValueOrDefault(id))
-            .OfType<CrossingLayout>().ToList();
-        renderer.Crossings.Set(layouts.Select(l => (l, CentreAt(l, l.RoadFrom, false), CentreAt(l, l.RoadTo, true))), only);
+        ReadyNearest(_crossingTilesToDraw, tile =>
+        {
+            var layouts = (_crossingsIn.TryGetValue(tile, out var filed) ? filed : []).Select(id => _crossingLayouts.GetValueOrDefault(id))
+                .OfType<CrossingLayout>().ToList();
+            renderer.Crossings.Set(layouts.Select(l => (l, CentreAt(l, l.RoadFrom, false), CentreAt(l, l.RoadTo, true))), new HashSet<Tile> { tile });
+        });
     }
 
     /// The centre line painted on a crossing's road between one of its ends (its To end, or its From) and the tracks: that of the road

@@ -55,11 +55,37 @@ float weatherNoise(vec2 p)
 // A second grid turned off the first's, so two scales of noise never line up.
 const mat2 DriftTurn = mat2(0.8, 0.6, -0.6, 0.8);
 
-// A place in the wind's frame (metres): x across the wind, y along it (the way it blows). No wind to speak of: as it is.
-vec2 windFrame(vec2 world, vec2 wind)
+// A place in a wind's frame (metres; the way it blows, a unit vector): x across the wind, y along it.
+vec2 windFrame(vec2 world, vec2 way)
 {
-    vec2 across = length(wind) > 0.1 ? normalize(vec2(-wind.y, wind.x)) : vec2(1.0, 0.0);
-    return vec2(dot(world, across), dot(world, vec2(across.y, -across.x)));
+    vec2 across = vec2(-way.y, way.x);
+    return vec2(dot(world, across), dot(world, way));
+}
+
+// The snow's shaped for one of WindWays fixed ways the wind can blow, each the two nearest the wind's own blended by how near it is
+// to each (k: which; share: how much), so as the wind swings its dunes and drifts fade from one lie to the next, never jumping (a
+// pattern turned with the wind itself, about anywhere, would sweep across the land as it turned).
+const int WindWays = 16;
+
+void windWays(vec2 wind, out vec2 first, out vec2 second, out float share)
+{
+    float step = 6.2831853 / float(WindWays);
+    float angle = atan(wind.y, wind.x) / step;
+    float k = floor(angle);
+    share = angle - k;
+    first = vec2(cos(k * step), sin(k * step));
+    second = vec2(cos((k + 1.0) * step), sin((k + 1.0) * step));
+}
+
+// Its dunes' height (0 to 1) at a place for wind blowing one way.
+float dunesFor(vec2 world, vec2 way)
+{
+    vec2 w = windFrame(world, way);
+    vec2 p = vec2(w.x / 22.0, w.y / 8.0);
+    float dune = weatherNoise(p) * 0.65 + weatherNoise(DriftTurn * p * 2.7) * 0.35;
+    // (Steeper on the lee: the crest pushed downwind by how high it already stands.)
+    float lee = weatherNoise(vec2(p.x, p.y - dune * 0.35));
+    return mix(dune, lee, 0.5);
 }
 
 // How deep snow lies on open ground at a place (metres; world: x east, z south), for snow this deep on the whole: gentle, as fields of it
@@ -68,12 +94,10 @@ vec2 windFrame(vec2 world, vec2 wind)
 // times that long, and broad swells under them.
 float snowLyingAt(vec2 world, vec2 wind, float depth)
 {
-    vec2 w = windFrame(world, wind);
-    vec2 p = vec2(w.x / 22.0, w.y / 8.0);
-    float dune = weatherNoise(p) * 0.65 + weatherNoise(DriftTurn * p * 2.7) * 0.35;
-    // (Steeper on the lee: the crest pushed downwind by how high it already stands.)
-    float lee = weatherNoise(vec2(p.x, p.y - dune * 0.35));
-    dune = mix(dune, lee, 0.5);
+    vec2 first, second;
+    float share;
+    windWays(wind, first, second, share);
+    float dune = mix(dunesFor(world, first), dunesFor(world, second), share);
     float swell = weatherNoise(DriftTurn * world / 70.0);
     return depth + min(depth * 0.2, 0.4) * (dune * 2.0 - 1.0) + depth * 0.12 * (swell * 2.0 - 1.0);
 }
@@ -93,6 +117,16 @@ const float SnowRailInner = 0.7175, SnowRailOuter = 0.792;
 // out, wavering along the line; and past them the bank the wedge threw, up to half again the snow's depth over it, lumpy, falling off
 // over a few metres, with thrown snow spattered a dozen metres beyond.
 const float PlowedWall = 2.3;
+
+// How high the track's ballast stands over its formation at a distance across it (r, metres from its middle: TrackMesh's bed, its top
+// flat to its shoulders, its sides one in two down to its toes). The snow field's ground is the bed's top where it lies (snow_beds.vert),
+// so the plows' cut, shaped over the formation, is taken down by this to be over the ground there.
+const float SnowBedTop = 0.458, SnowBedShoulder = 1.6005;
+
+float bedOver(float r)
+{
+    return clamp(SnowBedTop - max(r - SnowBedShoulder, 0.0) * 0.5, 0.0, SnowBedTop);
+}
 
 float plowedTop(float r, vec2 wall, vec2 here, float depth, out float thrown, out float packed)
 {

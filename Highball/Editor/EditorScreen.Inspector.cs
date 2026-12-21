@@ -45,7 +45,7 @@ public sealed partial class EditorScreen
     /// The Outliner's group an object's listed in (OutlineGroups' number), or -1 for none (a bridge set by hand: listed as its bridge).
     private static int GroupOf(RouteObject routeObject) => routeObject.Kind switch
     {
-        ObjectKind.SignalBridge => 5,
+        ObjectKind.SignalBridge or ObjectKind.SignalHouse => 5,
         ObjectKind.Crossing => 6,
         ObjectKind.Sign => 8,
         ObjectKind.Light or ObjectKind.Pole => 9,
@@ -587,7 +587,7 @@ public sealed partial class EditorScreen
         if (ImGui.Button("Make control point##controlpoint"u8, new float2(width, 0f)))
         {
             BeginChange();
-            _world.Track.MakeControlPoint(junction, _signalType);
+            _world.Track.MakeControlPoint(junction, _signalType, _world.Terrain is { } terrain ? HeightAt(terrain.Source) : null);
             EndChange();
         }
 

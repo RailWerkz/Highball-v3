@@ -137,7 +137,7 @@ public sealed class VehicleWindow
     {
         if (_order.Train != train.Id)
             _order = (train.Id, true, CrewHow.ToLimit, 10, -1, CrewThen.Wait, 1);
-        var (half, quarter) = (new float2((Inner - S(4f)) * 0.5f, 0f), new float2((Inner - S(12f)) * 0.25f, 0f));
+        var half = new float2((Inner - S(4f)) * 0.5f, 0f);
         Section("CREW ORDERS");
         var underWay = train.Crew.State is CrewState.Running or CrewState.Coupling or CrewState.Stretching;
         Reading("CREW", Doing(train.Crew, Standing(train)), Inner, underWay || train.Crew.State == CrewState.Stopping ? Accent : null);
@@ -153,11 +153,12 @@ public sealed class VehicleWindow
         var leading = (_order.Forward ? 1 : -1) * train.LeadFacing > 0 ? 0 : train.Cars.Count - 1;
         Reading("LEADING", string.Create(CultureInfo.InvariantCulture, $"CAR {leading + 1} OF {train.Cars.Count}{(leading == train.LeadUnit ? "  LEAD UNIT" : "")}"), Inner);
 
-        foreach (var (how, words) in new[] { (CrewHow.ToLimit, "LIMIT"), (CrewHow.Distance, "SO FAR"), (CrewHow.ToPlace, "PLACE"), (CrewHow.Couple, "COUPLE") })
+        var fifth = new float2((Inner - S(16f)) * 0.2f, 0f);
+        foreach (var (how, words) in new[] { (CrewHow.ToLimit, "LIMIT"), (CrewHow.Distance, "SO FAR"), (CrewHow.ToPlace, "PLACE"), (CrewHow.Couple, "COUPLE"), (CrewHow.Symbol, "SYMBOL") })
         {
             if (how != CrewHow.ToLimit)
                 ImGui.SameLine();
-            if (Segment($"{words}##crewhow", _order.How == how, quarter, Accent))
+            if (Segment($"{words}##crewhow", _order.How == how, fifth, Accent))
                 _order.How = how;
         }
 
@@ -165,6 +166,10 @@ public sealed class VehicleWindow
         if (_order.How == CrewHow.Distance)
             _order.Lengths = Math.Clamp(_order.Lengths + Stepper("crewlengths", string.Create(CultureInfo.InvariantCulture,
                 $"{_order.Lengths} CAR LENGTH{(_order.Lengths == 1 ? "" : "S")}  {Units.Length(_order.Lengths * CarLength).ToUpperInvariant()}"), Inner), 1, 200);
+        // (To where its symbol goes: shown, or why it isn't known.)
+        var bound = _order.How == CrewHow.Symbol ? Sim.Symbols.Ends(train.Symbol, lines) : null;
+        if (bound is not null)
+            Reading("TO", train.Symbol.Length == 0 ? "NO SYMBOL" : bound.Out is { } to ? to.Name.ToUpperInvariant() : bound.OutWhy.ToUpperInvariant(), Inner);
         else if (_order.How == CrewHow.ToPlace)
         {
             ImGui.SetNextItemWidth(Inner);
@@ -189,7 +194,7 @@ public sealed class VehicleWindow
             _order.Leave = Math.Clamp(_order.Leave + Stepper("crewleave", string.Create(CultureInfo.InvariantCulture,
                 $"LEAVE {_order.Leave} CAR{(_order.Leave == 1 ? "" : "S")}"), Inner), 1, Math.Max(train.Cars.Count - 1, 1));
 
-        var picked = _order.How != CrewHow.ToPlace || _order.Place >= 0 && _order.Place < places.Count;
+        var picked = _order.How == CrewHow.Symbol ? bound?.Out is not null : _order.How != CrewHow.ToPlace || _order.Place >= 0 && _order.Place < places.Count;
         var moving = !Standing(train);
         ImGui.BeginDisabled(moving || !picked);
         if (ImGui.Button("GIVE ORDER##crew", new float2(Inner, 0f)))

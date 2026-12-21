@@ -77,9 +77,8 @@ public sealed partial class TrackNetwork
         return false;
     }
 
-    /// Each run's tunnels found (by its key), and the track's version they were found at.
-    private readonly Dictionary<int, List<TrackTunnel>> _tunnelsFound = [];
-    private int _tunnelsFoundAt = -1;
+    /// Each run's tunnels found (by its key): all dropped when the track's changed or its gaps have, only those round a tile read in or let go.
+    private TrackCache<int, List<TrackTunnel>>? _tunnelsFound;
 
     /// How deep in the untouched ground a single track's tunnel's portal has to be (its headwall's height over the formation).
     public static double PortalCover => Trackbed.HeadOver(TrackMesh.RailTop + TrackTunnel.Clear);
@@ -157,15 +156,11 @@ public sealed partial class TrackNetwork
     /// enough for a headwall, else a box. Each a Tunnel object of its own, not set (its id below nought, the same each time it's found).
     public List<TrackTunnel> FoundTunnels(TrackSegment segment)
     {
-        if (_tunnelsFoundAt != Version)
-        {
-            _tunnelsFound.Clear();
-            _tunnelsFoundAt = Version;
-        }
-
+        _tunnelsFound ??= new TrackCache<int, List<TrackTunnel>>(this);
         var run = GradeRunOf(segment);
         if (_tunnelsFound.TryGetValue(run.Key, out var known))
             return known;
+        var stamp = _tunnelsFound.Stamp;
         var stretches = new List<(double From, double To, bool Deep)>();
         foreach (var (each, _) in run.Segments)
         {
@@ -204,7 +199,8 @@ public sealed partial class TrackNetwork
                 tunnels.Add(tunnel);
         }
 
-        return _tunnelsFound[run.Key] = tunnels;
+        _tunnelsFound.Set(run.Key, tunnels, run.Segments.Select(r => r.Segment.Tile), stamp);
+        return tunnels;
     }
 
     /// A Tunnel object worked out from the track through its portals; null where no track runs through both.

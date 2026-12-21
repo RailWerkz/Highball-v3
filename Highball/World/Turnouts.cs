@@ -71,10 +71,19 @@ public static class TurnoutMesh
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> KitLeft = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_kit_l.glb")));
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> KitRight = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_kit_r.glb")));
 
-    /// The stands (Tools/Models/switch_stands.py): a hand throw (manual) and a power switch machine (controlled), each part named for
+    /// The stands (Tools/Models/blender/stands.py): a hand throw (manual) and a power switch machine (controlled), each part named for
     /// whether it turns with the points and its paint.
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> HandThrow = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/hand_throw.glb")));
     private static readonly Lazy<Dictionary<string, ModelFile.Shape>> SwitchMachine = new(() => ModelFile.ReadParts(ContentPath.Get("Meshes/Track/switch_machine.glb")));
+
+    /// A stand's painted texture (Content/Meshes/Track/Textures/hand_throw.png or switch_machine.png, its maps beside it: ModelMaps), if
+    /// it has one: its parts are then placed with their own UVs and drawn with the models' pipeline (SwitchMeshes.DrawStands), else
+    /// painted as they're named.
+    public static string? StandTexture(bool controlled) => (controlled ? MachineTexture : HandTexture).Value;
+
+    private static readonly Lazy<string?> HandTexture = new(() => TextureOf("hand_throw")), MachineTexture = new(() => TextureOf("switch_machine"));
+
+    private static string? TextureOf(string model) => ContentPath.Get($"Meshes/Track/Textures/{model}.png") is var path && File.Exists(path) ? path : null;
 
     /// The paints a stand's parts are named for, in the track shader's order (track.frag's PaintColour).
 
@@ -82,7 +91,15 @@ public static class TurnoutMesh
     /// that it reaches out (its plate, its feet): the two head-block ties at the points run on out under it to there.
     private const float HandThrowOut = 1.0548f, HandThrowReach = 0.5f, MachineOut = 1.1548f, MachineReach = 0.58f;
 
-    /// The hand throw's lever hub, out from its spindle and up (switch_stands.py's HUB): the lever lies along the track from it, one
+    /// The hand throw's lever's keepers (stands.py's keeper), on the ties a tie further on each side than the head-block ties: how far out
+    /// from the spindle the block under the one before the points starts, and how far out it and the tie under the other reach.
+    private const float KeeperFrom = 0.30f, KeeperReach = 0.62f;
+
+    /// How far toward the track from a stand's rod point its rods' jaws take the rods (stands.py's JAW): the throw rod, and a machine's
+    /// lock rod and point detector rod, each that far along the track from it (stands.py's LOCK_Z, DETECT_Z).
+    private const float JawIn = 0.20f, LockAlong = 0.42f, DetectAlong = -0.42f;
+
+    /// The hand throw's lever hub, out from its spindle and up (Tools/Models/blender/stands.py's HUB): the lever lies along the track from it, one
     /// way normal and turned half round about it to lie the other way, set reverse.
     private const float HubOut = 0.45f, HubUp = 0.14f;
 
@@ -358,9 +375,10 @@ public static class TurnoutMesh
                 if (other is { } o)
                     (low, high) = (MathF.Min(low, MathF.Min(h * (o - TieLength * 0.5f), h * (o + TieLength * 0.5f))),
                         MathF.Max(high, MathF.Max(h * (o - TieLength * 0.5f), h * (o + TieLength * 0.5f))));
-                if (k < 2)
+                // (A hand throw's lever's keeper on the next tie past them, the side it lies normal or reverse: that one too.)
+                if (k < 2 || (k == 2 && !plan.Controlled))
                 {
-                    var reach = RailCentre + (plan.Controlled ? MachineOut + MachineReach : HandThrowOut + HandThrowReach);
+                    var reach = RailCentre + (plan.Controlled ? MachineOut + MachineReach : HandThrowOut + (k < 2 ? HandThrowReach : KeeperReach));
                     (low, high) = standAcross > 0f ? (low, MathF.Max(high, reach)) : (MathF.Min(low, -reach), high);
                 }
                 timbers.Add(TieInstance.At(top + right * ((low + high) * 0.5f), way, (high - low) / TieLength));
@@ -388,6 +406,16 @@ public static class TurnoutMesh
                     var at3 = top + right * (lateral + toward * wide * 0.5f);
                     plates.Add(TieInstance.At(at3, railWay, (PlateWidth + wide) / PlateWidth));
                 }
+            }
+
+            // (The other keeper's, before the points, where the turnout has no tie of its own: a short block of one under it, as far before
+            // them as that tie would be.)
+            if (!plan.Controlled)
+            {
+                var (at, way, height) = Along(plan.Normal, 0.0);
+                var top = Local((at.X - way.X * TieSpacing * 0.5, at.Z - way.Z * TieSpacing * 0.5), height + TieTop);
+                var (from, to) = (RailCentre + HandThrowOut + KeeperFrom, RailCentre + HandThrowOut + KeeperReach);
+                timbers.Add(TieInstance.At(top + Right(way) * (standAcross * (from + to) * 0.5f), way, (to - from) / TieLength));
             }
 
             // One bed of ballast under the turnout, along the straight, from the far side of it to past the reverse route's, widening as they
@@ -528,23 +556,33 @@ public static class TurnoutMesh
                     Bar(vertices, indices, stretcher, BladeAt(plan.Normal, z, h, straightOpen), BladeAt(plan.Reverse, z, -h, reverseOpen));
             var (stand, outward) = StandOf(plan);
             var standPoint = Local((stand.X, stand.Z), stand.Y);
+            // (Each rod from its jaw on the stand, toward the track from its rod point; a machine's lock rod and point detector rod beside
+            // the throw rod, each to the switch point on its side as far along.)
+            var (forward, left) = (new float3((float)outward.X, 0f, (float)outward.Z), new float3((float)outward.Z, 0f, (float)-outward.X));
+            var rodWay = Along(plan.Normal, Rod).Way;
+            var alongOf = forward.X * (float)rodWay.X + forward.Z * (float)rodWay.Z;
             if (parts == TurnoutParts.Points && kit.TryGetValue("ThrowRod", out var rod))
-                Bar(vertices, indices, rod, standPoint,
-                    standAcross == h ? BladeAt(plan.Normal, Rod, h, straightOpen) : BladeAt(plan.Reverse, Rod, -h, reverseOpen));
+                foreach (var z in plan.Controlled ? (ReadOnlySpan<float>)[0f, LockAlong, DetectAlong] : [0f])
+                    Bar(vertices, indices, rod, standPoint - left * JawIn + forward * z,
+                        standAcross == h ? BladeAt(plan.Normal, Rod + alongOf * z, h, straightOpen) : BladeAt(plan.Reverse, Rod + alongOf * z, -h, reverseOpen));
 
             // The stand, on the head-block ties, out from the track (its model's x away from the track: turned to face out on its side),
-            // its parts painted as they're named; as it's thrown, a hand throw's targets turned (a quarter, set reverse) and its lever
+            // its parts painted as they're named (or with their own UVs, a painted stand's: StandTexture); as it's thrown, a hand throw's targets turned (a quarter, set reverse) and its lever
             // swung up and over about its hub.
             if (parts == TurnoutParts.Stand)
             {
                 var lever = new float3(LeverNormal.X + (LeverReverse.X - LeverNormal.X) * opened, LeverNormal.Y + (LeverReverse.Y - LeverNormal.Y) * opened,
                     LeverNormal.Z + (LeverReverse.Z - LeverNormal.Z) * opened);
+                var painted = StandTexture(plan.Controlled) is not null;
                 foreach (var (name, part) in plan.Controlled ? SwitchMachine.Value : HandThrow.Value)
                 {
                     var words = name.Split('_');
                     var paint = words.Length > 1 ? Array.IndexOf(TrackMesh.Paints, words[1]) : 0;
                     var moved = words[0] != "Moving" ? part : name.Contains("Lever") ? Swung(part, lever) : Turned(part, Math.PI * 0.5 * opened);
-                    Place(vertices, indices, moved, standPoint, outward, 1f, 5, 0f, 1f, false, TrackMesh.PaintNumber(Math.Max(paint, 0)));
+                    if (painted)
+                        Place(vertices, indices, moved, standPoint, outward, 1f, 0, 0f, 1f, false, 0f);
+                    else
+                        Place(vertices, indices, moved, standPoint, outward, 1f, 5, 0f, 1f, false, TrackMesh.PaintNumber(Math.Max(paint, 0)));
                 }
             }
         }

@@ -143,7 +143,7 @@ public sealed class RoadNode
 [Flags]
 public enum GuardRails { None = 0, Left = 1, Right = 2, Both = 3 }
 
-/// A piece of road: a straight or a curve from one node to another, of a type (its preset), a surface (Crossings.Roads' names: Asphalt,
+/// A piece of road: a straight or a curve from one node to another, of a type (its preset), a surface (Crossings.RoadSurfaces: Asphalt,
 /// Concrete, Dirt), its centre line (its preset's at first) and its width (none: its preset's; a driveway's set by hand), and its
 /// heights along it as graded (RoadNetwork.Regrade); filed in the tile its middle's in, saved in that tile's file.
 public sealed class RoadSegment

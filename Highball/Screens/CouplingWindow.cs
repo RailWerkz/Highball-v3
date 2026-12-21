@@ -10,9 +10,9 @@ namespace Highball.Screens;
 
 /// The coupling selected in a game (a coupler clicked within GameScreen's reach), on a card that looks as the vehicle window's does and
 /// slides in and out where it does. Between two cars: their knuckles (coupled, and what they're carrying; or apart, and how far), the
-/// pin lifted to uncouple them; their air hose (joined or parted) and the angle cock either side of it, the brake pipe each side and
+/// pin lifted to uncouple them, and uncoupled, each knuckle opened or shut; their air hose (joined or parted) and the angle cock either side of it, the brake pipe each side and
 /// how the air stands across it; and the steps to uncouple them, each ticked as it's done. At a train's end: its angle cock, and
-/// whether it's venting; at its rear, the EOT or flag hung on it. Each is a command (only for whoever may work the train: Simulation.May); why the last couldn't be done shown
+/// whether it's venting, and its knuckle opened or shut; at its rear, the EOT or flag hung on it. Each is a command (only for whoever may work the train: Simulation.May); why the last couldn't be done shown
 /// under it.
 public sealed class CouplingWindow
 {
@@ -117,6 +117,7 @@ public sealed class CouplingWindow
         Reading("KNUCKLE", broken ? "BROKEN" : "GOOD", Inner, broken ? Stop : Clear);
         if (broken && ImGui.Button("FIT A NEW KNUCKLE", new float2(Inner, 0f)))
             send(new KnuckleCommand(train.Id, rear ? train.Cars.Count - 1 : -1));
+        Knuckle(train, car, rear, "KNUCKLE", send);
     }
 
     /// A coupling between two cars: its knuckles, its hose and cocks, and the steps to uncouple it.
@@ -156,6 +157,13 @@ public sealed class CouplingWindow
                 send(new KnuckleCommand(train.Id, k));
         }
 
+        // (Uncoupled, each knuckle opened or shut by hand: one open, they couple as they meet.)
+        if (!coupled)
+        {
+            Knuckle(train, k, true, string.Create(inv, $"CAR {k + 1} KNUCKLE"), send);
+            Knuckle(train, k + 1, false, string.Create(inv, $"CAR {k + 2} KNUCKLE"), send);
+        }
+
         Section(hose ? "AIR HOSE  JOINED" : "AIR HOSE  PARTED");
         var far = !hose && Math.Abs(train.Extension[k]) > Simulation.HoseJoins;
         ImGui.BeginDisabled(far);
@@ -182,6 +190,19 @@ public sealed class CouplingWindow
     /// A step to uncouple, ticked once it's done.
     private static void Step(string number, string what, bool done) =>
         Reading(number, (done ? "DONE  " : "") + what, Inner, done ? Clear : TextDim);
+
+    /// A car's knuckle at its end towards its train's rear (or front): shut or open.
+    private static void Knuckle(Train train, int car, bool rear, string name, Action<Command> send)
+    {
+        LabelRow(name, "", Inner);
+        var half = new float2((Inner - S(4f)) / 2f, 0f);
+        var open = train.Cars[car].KnuckleOpen(rear);
+        if (Segment($"SHUT##knuckle{car}{rear}", !open, half, Accent) && open)
+            send(new KnuckleOpenCommand(train.Id, car, rear, false));
+        ImGui.SameLine();
+        if (Segment($"OPEN##knuckle{car}{rear}", open, half, Accent) && !open)
+            send(new KnuckleOpenCommand(train.Id, car, rear, true));
+    }
 
     /// A car's angle cock at its end towards its train's rear (or front): closed, partly open or open.
     private static void Cock(Train train, int car, bool rear, string name, Action<Command> send)

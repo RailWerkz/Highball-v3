@@ -260,9 +260,9 @@ public sealed record VehicleSounds(string Engine, string Horn, string Bell, IRea
     }
 }
 
-/// The shared coupler (Couplers/Coupler.xml): its model, the height of its pivot over the railhead, how far its knuckle's nose is from
-/// it, and how far that nose stands past its pulling face (metres; two coupled overlap by twice this).
-public sealed record CouplerDef(string Model, double Height, double Reach, double KnuckleNose);
+/// The shared coupler (Couplers/Coupler.xml): its model (its knuckle shut, and open), the height of its pivot over the railhead, how far
+/// its knuckle's nose is from it, and how far that nose stands past its pulling face (metres; two coupled overlap by twice this).
+public sealed record CouplerDef(string Model, string OpenModel, double Height, double Reach, double KnuckleNose);
 
 /// Every vehicle there is (each Vehicle.xml under Content/Meshes/RailVehicles), by id, in their names' order; the shared coupler; and
 /// where the shared freight trucks' models are. Read once.
@@ -453,7 +453,9 @@ public static class VehicleLibrary
     {
         var file = Path.Combine(Folder, "Couplers", "Coupler.xml");
         var root = XDocument.Load(file).Root ?? throw new InvalidDataException("Coupler.xml is empty");
-        return new CouplerDef(Path.Combine(Folder, "Couplers", (string?)root.Attribute("Model") ?? "coupler.glb"), Number(root, "Height"), Number(root, "Reach"), Number(root, "KnuckleNose"));
+        var model = Path.Combine(Folder, "Couplers", (string?)root.Attribute("Model") ?? "coupler.glb");
+        var open = (string?)root.Attribute("OpenModel") is { } named ? Path.Combine(Folder, "Couplers", named) : model;
+        return new CouplerDef(model, open, Number(root, "Height"), Number(root, "Reach"), Number(root, "KnuckleNose"));
     }
 }
 

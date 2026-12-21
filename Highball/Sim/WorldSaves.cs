@@ -16,7 +16,7 @@ public sealed record WorldLeg(int Segment, int TileI, int TileJ, bool Forward);
 public sealed record WorldCar(string Vehicle, string Livery, bool Reversed, double Lading, string RoadNumber, string Destination, byte Devices,
     string Horn, string Bell, bool Handbrake, double HandbrakeTaken, AirState Air, LocoState? Loco, double Load, double DynamicLoad, double Wheels,
     double MotorTemperature, bool MotorCutOut, double DynamicSetup, double PowerSetup, AngleCock FrontCock, AngleCock RearCock,
-    bool FrontKnuckleBroken, bool RearKnuckleBroken, string? Commodity = null, double Worked = 0.0);
+    bool FrontKnuckleBroken, bool RearKnuckleBroken, string? Commodity = null, double Worked = 0.0, bool FrontKnuckleOpen = false, bool RearKnuckleOpen = false);
 
 /// A train as it's saved: its id and symbol; the track it covers (rear first), how far along its first leg its rear is and along its
 /// last its front, and how far it's gone; its controls and the engine it's driven from; each car's speed and each coupling's stretch
@@ -98,7 +98,8 @@ public static class WorldSaves
     {
         var cars = train.Cars.Select(c => new WorldCar(c.Def.Id, c.Livery.Id, c.Reversed, c.Lading, c.RoadNumber, c.Destination, c.Devices, c.Horn, c.Bell,
             c.Handbrake, c.HandbrakeTaken, c.SaveAir(), c.Systems?.Save(), c.Load, c.DynamicLoad, c.WheelTemperature, c.MotorTemperature, c.MotorCutOut,
-            c.DynamicSetup, c.PowerSetup, c.FrontCock, c.RearCock, c.FrontKnuckleBroken, c.RearKnuckleBroken, c.Commodity, c.Worked)).ToArray();
+            c.DynamicSetup, c.PowerSetup, c.FrontCock, c.RearCock, c.FrontKnuckleBroken, c.RearKnuckleBroken, c.Commodity, c.Worked,
+            c.FrontKnuckleOpen, c.RearKnuckleOpen)).ToArray();
         var couplings = new byte[train.Coupled.Length];
         for (var k = 0; k < couplings.Length; k++)
             couplings[k] = (byte)((train.Coupled[k] ? 1 : 0) | (train.Hose[k] ? 2 : 0) | (train.Apart[k] ? 4 : 0));
@@ -245,7 +246,7 @@ public static class WorldSaves
             [.. saved.Cars.Select(c => (c.Load, c.DynamicLoad, c.Air, c.HandbrakeTaken))], [.. saved.Cars.Select(c => c.Loco)], saved.Dp, saved.PowerCutOff, saved.Eot,
             [.. saved.Cars.Select(c => c.Wheels)], [.. saved.Cars.Select(c => (c.MotorTemperature, c.MotorCutOut, c.DynamicSetup, c.PowerSetup))],
             [.. saved.Cars.Select(c => (c.FrontCock, c.RearCock))], saved.Couplings,
-            [.. saved.Cars.Select(c => (byte)((c.FrontKnuckleBroken ? 1 : 0) | (c.RearKnuckleBroken ? 2 : 0)))]);
+            [.. saved.Cars.Select(c => (byte)((c.FrontKnuckleBroken ? 1 : 0) | (c.RearKnuckleBroken ? 2 : 0) | (c.FrontKnuckleOpen ? 4 : 0) | (c.RearKnuckleOpen ? 8 : 0)))]);
         train.Take(new TrainState(path, saved.Odometer, saved.Controls, saved.Lead, saved.Velocity, saved.Extension, detail), false, 0, railway);
         simulation.PutBack(train);
         if (saved.Crewed)

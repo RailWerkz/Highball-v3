@@ -30,9 +30,215 @@ public sealed record SymbolReading(string Railroad, string? Class, int? Priority
     public int Read => (Class is null ? 0 : 1) + (FromName is null ? 0 : 1) + (ToName is null ? 0 : 1);
 }
 
+/// Where a symbol's train comes on the route and goes off it (none: not found), and how each was found or why it wasn't; its line on
+/// the route's symbol list (none: not on it); and how its railroad's rules read it.
+public sealed record SymbolEnds(LineLocation? In, string InWhy, LineLocation? Out, string OutWhy, ListedSymbol? Listed, SymbolReading? Reading);
+
 /// Train symbols read by each railroad's rules: what class a train is and how it ranks, where it's from and going.
 public static class Symbols
 {
+    /// A symbol's line on the route's own symbol list: the longest listed symbol it starts with (its day and section left off: Q02621
+    /// is Q026); none, where none is.
+    public static ListedSymbol? Listed(string symbol, LineData lines)
+    {
+        var clean = Clean(symbol);
+        if (clean.Length == 0)
+            return null;
+        ListedSymbol? best = null;
+        var length = 0;
+        foreach (var s in lines.SymbolList)
+            if (Clean(s.Symbol) is { Length: > 0 } listed && listed.Length > length && clean.StartsWith(listed, StringComparison.Ordinal))
+                (best, length) = (s, listed.Length);
+        return best;
+    }
+
+    /// The trains in a symbol table pasted in (a row a train: symbol, railroad, type, direction, origin, destination, tabs between; its
+    /// in point on a line "In Point: ..." after its origin, its destination on the line after that where it isn't on the row, and its
+    /// out point on a line "Out Point: ..."), each with no id. Lines that are none of these (titles, headings, counts) are passed over.
+    public static List<ListedSymbol> FromTable(string text)
+    {
+        var all = new List<ListedSymbol>();
+        ListedSymbol? row = null;
+        var wantsDestination = false;
+        void Done()
+        {
+            if (row is not null)
+                all.Add(row);
+            (row, wantsDestination) = (null, false);
+        }
+
+        foreach (var raw in text.Replace("\r", "").Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0)
+                continue;
+            if (raw.Contains('\t'))
+            {
+                var cells = raw.Split('\t').Select(c => c.Trim()).ToArray();
+                if (cells[0].Length == 0 || cells[0].Equals("Symbol", StringComparison.OrdinalIgnoreCase) || cells.Length < 2)
+                    continue;
+                Done();
+                string Cell(int k) => k < cells.Length ? cells[k] : "";
+                row = new ListedSymbol(0, cells[0].ToUpperInvariant(), Cell(1), Cell(2), Cell(3) is "-" ? "" : Cell(3), Cell(4), Cell(5), 0, "", 0, "");
+                wantsDestination = Cell(5).Length == 0;
+                continue;
+            }
+
+            if (row is null)
+                continue;
+            if (line.StartsWith("In Point:", StringComparison.OrdinalIgnoreCase))
+                row = row with { InName = line["In Point:".Length..].Trim() };
+            else if (line.StartsWith("Out Point:", StringComparison.OrdinalIgnoreCase))
+            {
+                row = row with { OutName = line["Out Point:".Length..].Trim() };
+                Done();
+            }
+            else if (wantsDestination)
+                (row, wantsDestination) = (row with { Destination = line }, false);
+            else
+                Done();
+        }
+
+        Done();
+        return all;
+    }
+
+    /// Where a symbol's train comes on the route and goes off it: its in and out points on the route's symbol list; else its origin's
+    /// and destination's codes as its railroad's rules read them, the location with that code or the off-world place that reaches it;
+    /// else its listed origin and destination, the off-world place that reaches them.
+    public static SymbolEnds Ends(string symbol, LineData lines)
+    {
+        var listed = Listed(symbol, lines);
+        var reading = Read(symbol, lines, listed?.Railroad is { Length: > 0 } railroad ? railroad : null);
+        (LineLocation?, string) End(int id, string name, string? code, string place, string point)
+        {
+            if (id != 0 && lines.Locations.Find(l => l.Id == id) is { } set)
+                return (set, $"its {point} on the symbol list");
+            if (name.Length > 0 && Named(lines, name) is { } named)
+                return (named, $"its {point} on the symbol list");
+            if (place.Length > 0 && PlaceOn(lines, place) is ({ } at, var how))
+                return (at, $"{place}: {how}");
+            if (code is not null && Coded(lines, code) is { } coded)
+                return (coded, coded.Code.Equals(code, StringComparison.OrdinalIgnoreCase) ? $"{code} in its symbol" : $"{code} in its symbol, reached through it");
+            return (null, name.Length > 0 ? $"its {point} {name} isn't a location on the route"
+                : place.Length > 0 ? $"{place} isn't mapped to the route, nor reached through any off-world place"
+                : code is not null ? $"{code} isn't a location's code, nor reached through any off-world place"
+                : listed is null ? "it isn't on the symbol list, and its symbol doesn't say" : $"its {point} isn't on the symbol list");
+        }
+
+        var (into, inWhy) = End(listed?.In ?? 0, listed?.InName ?? "", reading?.From, listed?.Origin ?? "", "in point");
+        var (outOf, outWhy) = End(listed?.Out ?? 0, listed?.OutName ?? "", reading?.To, listed?.Destination ?? "", "out point");
+        return new SymbolEnds(into, inWhy, outOf, outWhy, listed, reading);
+    }
+
+    /// The kind of train a symbol's made up as (World.ScheduledMade), and whether it's loaded: by its type on the route's symbol list,
+    /// else its class as its railroad's rules read it; none where neither says (a passenger train, a local).
+    public static (ScheduledType Type, bool Loaded)? TypeOf(string symbol, LineData lines)
+    {
+        var listed = Listed(symbol, lines);
+        foreach (var text in new[] { listed?.Type, Read(symbol, lines, listed?.Railroad is { Length: > 0 } r ? r : null)?.Class })
+            if (text is { Length: > 0 } && TypeNamed(text) is { } type)
+                return (type, !text.Contains("empt", StringComparison.OrdinalIgnoreCase));
+        return null;
+    }
+
+    /// A train type written out (Loaded Coal, Unit Ethanol, Intermodal Guaranteed Service), as a made-up train's type.
+    private static ScheduledType? TypeNamed(string text)
+    {
+        bool Has(params string[] words) => words.Any(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
+        return Has("light engine", "lite power") ? ScheduledType.LightPower
+            : Has("coal", "coke") ? ScheduledType.UnitCoal
+            : Has("grain") ? ScheduledType.UnitGrain
+            : Has("oil", "ethanol", "ethonal", "lpg") ? ScheduledType.UnitOil
+            : Has("rock", "aggregate", "stone", "ballast", "cement") ? ScheduledType.UnitAggregates
+            : Has("autorack", "automotive", "vehicle") ? ScheduledType.UnitAutorack
+            : Has("coil", "steel") ? ScheduledType.UnitSteel
+            : Has("reefer") ? ScheduledType.UnitReefer
+            : Has("intermodal", "stack", "container", "baretable", "trailer") ? ScheduledType.Intermodal
+            : Has("manifest", "merchandise", "mixed") ? ScheduledType.MixedFreight
+            : null;
+    }
+
+    /// A name as places are told apart by: upper case, letters and figures only, an EOT (end of track) before it left off.
+    private static string Plain(string name)
+    {
+        var plain = new string([.. name.ToUpperInvariant().Where(char.IsLetterOrDigit)]);
+        return plain.StartsWith("EOT", StringComparison.Ordinal) && plain.Length > 3 ? plain[3..] : plain;
+    }
+
+    /// The location on the route by a name as written (CP 296 (Mohawk), EOT Powers, Norris Yard): its name or code the same, else its
+    /// name the start of the one written or that written the start of its (Norris for Norris Yard); none where there's none or more
+    /// than one.
+    private static LineLocation? Named(LineData lines, string name)
+    {
+        var plain = Plain(name);
+        if (plain.Length == 0)
+            return null;
+        if ((lines.Locations.Find(l => Plain(l.Name) == plain) ?? lines.Locations.Find(l => l.Code.Length > 0 && Plain(l.Code) == plain)) is { } same)
+            return same;
+        var near = lines.Locations.Where(l => Plain(l.Name) is { Length: >= 4 } p && (plain.StartsWith(p, StringComparison.Ordinal) || p.StartsWith(plain, StringComparison.Ordinal)))
+            .ToList();
+        return near.Count == 1 ? near[0] : null;
+    }
+
+    /// The location with a code (an off-world place's first), else the off-world place it's reached through.
+    private static LineLocation? Coded(LineData lines, string code) =>
+        lines.Locations.Find(l => l.Kind == LocationKind.Beyond && string.Equals(l.Code, code, StringComparison.OrdinalIgnoreCase))
+        ?? lines.Locations.Find(l => string.Equals(l.Code, code, StringComparison.OrdinalIgnoreCase))
+        ?? lines.Locations.Find(l => l.Kind == LocationKind.Beyond && l.Reached.Any(r => string.Equals(r, code, StringComparison.OrdinalIgnoreCase)));
+
+    /// Where on the route a place as written (Rougemere Yard - Detroit, MI; Cicero, IL (BNSF)) is, and how that was found: as it's
+    /// mapped (World.LineData.PlaceMap: mapped to none, nowhere); else the location named as its yard (or, with none, its city) is;
+    /// else the off-world place it's reached through (Reaching). None where it's none of these.
+    public static (LineLocation? At, string How) PlaceOn(LineData lines, string place)
+    {
+        if (place.Length == 0)
+            return (null, "");
+        if (lines.PlaceMap.Find(m => string.Equals(m.Place, place, StringComparison.OrdinalIgnoreCase)) is { } mapped)
+            return (lines.Locations.Find(l => l.Id == mapped.Location), "mapped");
+        var dash = place.IndexOf(" - ", StringComparison.Ordinal);
+        var named = dash > 0 ? place[..dash] : place.Split(',', '(')[0];
+        if (Plain(named).Length >= 4 && Named(lines, named) is { } by)
+            return (by, "by its name");
+        if (Reaching(lines, place) is { } reaches)
+            return (reaches, $"reached through {reaches.Name}");
+        return (null, "");
+    }
+
+    /// The state or province a place as written is in (MI for Wixom, MI (LSRC); Tampa, FL - Yeoman Yard): its last ", XX"; none,
+    /// where it doesn't say.
+    public static string StateOf(string place)
+    {
+        var bare = Regex.Replace(place, @"\([^()]*\)", "");
+        var found = Regex.Matches(bare, @",\s*([A-Z]{2})\b");
+        return found.Count > 0 ? found[^1].Groups[1].Value : "";
+    }
+
+    /// The off-world place a place beyond the route (Kansas City, KS; Bedford Park) is reached through: one listing it, or a name the
+    /// place written starts with (Kansas City for Kansas City, KS), the longest; else one listing its whole state or province (*, IL).
+    private static LineLocation? Reaching(LineData lines, string place)
+    {
+        var plain = Plain(place);
+        var state = StateOf(place);
+        LineLocation? best = null, byState = null;
+        var length = 0;
+        foreach (var l in lines.Locations)
+            if (l.Kind == LocationKind.Beyond)
+                foreach (var r in l.Reached)
+                {
+                    if (r.StartsWith('*'))
+                    {
+                        if (state.Length > 0 && string.Equals(r.TrimStart('*', ',', ' '), state, StringComparison.OrdinalIgnoreCase))
+                            byState ??= l;
+                        continue;
+                    }
+
+                    if (Plain(r) is { Length: >= 3 } p && p.Length > length && (p == plain || plain.StartsWith(p, StringComparison.Ordinal)))
+                        (best, length) = (l, p.Length);
+                }
+
+        return best ?? byState;
+    }
     private static List<SymbolRules>? _all;
 
     public static IReadOnlyList<SymbolRules> All => _all ??= ReadAll();
@@ -50,6 +256,8 @@ public static class Symbols
         var clean = Clean(symbol);
         if (clean.Length == 0)
             return null;
+        // (A symbol on the route's own list read by its railroad's rules first.)
+        railroad ??= Listed(symbol, lines)?.Railroad is { Length: > 0 } listed ? listed : null;
         SymbolReading? best = null;
         foreach (var rules in All.OrderBy(r => string.Equals(r.Railroad, railroad, StringComparison.OrdinalIgnoreCase) ? 0 : 1))
             foreach (var format in rules.Formats)
@@ -82,9 +290,9 @@ public static class Symbols
         {
             if (code is null)
                 return null;
-            if (lines.Locations.FirstOrDefault(l => string.Equals(l.Code, code, StringComparison.OrdinalIgnoreCase)) is { } location)
+            if (Coded(lines, code) is { } location)
                 return location.Name;
-            problems.Add($"{which} {code} isn't any location's code");
+            problems.Add($"{which} {code} isn't any location's code, nor reached through any off-world place");
             return null;
         }
 
