@@ -22,6 +22,9 @@ layout(location = 6) flat out vec4 vFrames01; // its first two frames
 layout(location = 7) flat out vec4 vFrame2;   // its third, and the first two's weights
 layout(location = 8) flat out vec4 vSeason;   // its leaves' season (plant_wind.glsl's seasonOf), as plant.vert's
 layout(location = 9) flat out vec2 vLeaves;
+layout(location = 10) out vec3 vBack;        // the motion pass's (plant_motion.frag): from this corner to where the wind had it last frame
+// (Drawn again for the motion pass, where only what's seen of it is written: its place worked out the same way in both.)
+invariant gl_Position;
 
 void main()
 {
@@ -54,10 +57,12 @@ void main()
 
     // (The wind's main bend at the corner's height: the picture's read back by it, so it leans as the tree does.)
     float modelY = max((corner.y - standing.y) / max(size, 1e-4), 0.0);
-    vec3 shift = size > 0.0
-        ? windOffset(vec3(0.0, modelY, 0.0), vec3(0.0, 1.0, 0.0), windSpecies(inLook.w), size, random, placeNear(inPlace.xyz, pc.camera.xz).xz, false, standing)
-        : vec3(0.0);
+    vec2 place = placeNear(inPlace.xyz, pc.camera.xz).xz;
+    vec3 shift = size > 0.0 ? windOffset(vec3(0.0, modelY, 0.0), vec3(0.0, 1.0, 0.0), windSpecies(inLook.w), size, random, place, false, standing) : vec3(0.0);
     corner += shift;
+    vBack = size > 0.0 && pc.sun.y > MotionPass
+        ? windOffset(vec3(0.0, modelY, 0.0), vec3(0.0, 1.0, 0.0), windSpecies(inLook.w), size, random, place, false, standing, true) - shift
+        : vec3(0.0);
 
     vRelative = corner;
     vShift = shift;

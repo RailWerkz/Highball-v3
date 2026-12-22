@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.10.719",
+        "build": "v3.11.740",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -820,6 +820,35 @@
                     "Thread Profiler: in the editor's View menu and the game's Developer menu",
                     "Multiplayer: all of the above told to joined players",
                     "Isolated tests: grass cost, travel lag; schedule and operations tests on the symbol list"
+                ]
+            },
+            {
+                "build": "v3.11.740",
+                "patch": "740",
+                "date": "2026-12-21",
+                "author": "Wizxrd",
+                "changes": [
+                    "Utility guides: OpenStreetMap's power and telephone lines, poles and street lamps fetched for the 1 m tiles (Tiles window) and drawn on the ground in the editor, coloured by kind",
+                    "Lights / Utility: a pole or lamp placed on its guide's marker, turned along its line",
+                    "Painted light and utility pole models: their textures and maps, their glass glowing as the lamps come on, coarser detail further off",
+                    "Lamp settings for wooden floodlights and area lights",
+                    "Trackside objects moved along their track, or nearer and further off it, turned with it",
+                    "Bridge spans: an end picked with Move dragged north or east along its arrows",
+                    "Bridges follow tracks that draw apart or together along them: deck edges, girders and piers",
+                    "Wing walls carried on along the side the bridge's track comes in on",
+                    "Crossovers on curves, slid round them; a crossover's track carried over its tracks' bridges",
+                    "Crossovers' stands set on either side, as turnouts' are",
+                    "Crossovers' ties and bed shared exactly between their two ends; facing turnouts share their track",
+                    "Track joins never flattened to a straight, so no kink at their ends",
+                    "Buffer stops at free track ends, put on or taken off in the Inspector, leaning with the grade",
+                    "Builder's plates, numbered, on signal junction boxes, gantry towers and crossing control boxes",
+                    "Radio antennas on signal mast caps, by how many heads it has or set by hand",
+                    "Air hoses rebuilt: glad hands lifted, pushed together and twisted to lock; parted, they swing; pulled apart, they snap free",
+                    "Plants, impostors and grass blades write their motion, so the temporal pass and frame generation follow their sway",
+                    "Grass blades pressed over and buried by lying snow",
+                    "AI engineer: holds its speed smoothly, notching by how fast it's gaining, easing the dynamic on and off, waiting in idle between power and dynamic, keeping the air on for a stop till nearly stopped",
+                    "Trains made up by the simulation get an EOT on their rear car",
+                    "Isolated tests: hose tops, pole lights, utility guides and fetching"
                 ]
             }
         ]

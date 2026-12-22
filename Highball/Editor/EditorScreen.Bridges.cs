@@ -227,7 +227,7 @@ public sealed partial class EditorScreen
                 draw.AddLine(p, q, color, width);
         }
 
-        var (bottom, top) = (SignalMeshes.Floor, SignalMeshes.DeckHeight);
+        var (bottom, top) = (SignalMeshes.TrussBottom, SignalMeshes.DeckHeight);
         foreach (var o in (ReadOnlySpan<double>)[-SignalMeshes.GantryBack, SignalMeshes.GantryFront])
         {
             Line(-half, o, bottom, half, o, bottom);

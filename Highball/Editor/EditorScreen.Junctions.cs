@@ -10,7 +10,7 @@ namespace Highball.Editor;
 /// Junctions over the 3D view. On the Junctions page, the junction chosen is worked out where the pointer is and drawn there, a
 /// ghost, until a click places it: a turnout at the free end nearest the pointer, or else on the straight nearest it, its reverse
 /// route to the side the pointer's on, on a straight facing away from the camera (F turns it round); a wye at the free end nearest
-/// the pointer; a crossover (or a double) from the straight nearest the pointer to the one beside it the pointer's towards, its
+/// the pointer; a crossover (or a double) from the straight or curve nearest the pointer to the one beside it the pointer's towards, its
 /// middle by the pointer; a diamond where two tracks cross by the pointer, at the angle they cross.
 ///
 /// Every junction's marked: its points as diamonds (the side each one's stand is on a dot), a diamond's crossing as a ring, and the
@@ -282,29 +282,30 @@ public sealed partial class EditorScreen
                 return NearestNode(ImGui.GetIO().MousePos, IsFreeEnd) is { } end ? _world.Track.PlanWye(end, _turnoutNumber, Hand.Right) : null;
             case JunctionKind.Crossover:
             {
-                // (The straight nearest the pointer, and the one beside it the pointer's towards.)
-                if (NearestStraight(p, Math.Max(reach, 8.0), null) is not { } first)
+                // (The straight or curve nearest the pointer, and the one of the same kind beside it the pointer's towards.)
+                if (NearestStraight(p, Math.Max(reach, 8.0), null, curves: true) is not { Part.Spiral: false } first)
                     return null;
                 var foot = first.Part.At(first.Part.ShareOf(p));
                 TrackSegment? second = null;
                 var nearest = double.MaxValue;
                 foreach (var other in _visibleSegments)
                 {
-                    if (other == first || !other.Part.IsStraight || _world.Track.IsLeg(other) || other.Part.ShareOf(foot) is <= 0.0 or >= 1.0)
+                    if (other == first || other.Part.Spiral || other.Part.Curve != first.Part.Curve || _world.Track.IsLeg(other) ||
+                        other.Part.ShareOf(foot) is <= 0.0 or >= 1.0)
                         continue;
                     var across = other.Part.At(other.Part.ShareOf(foot));
                     var (vx, vz) = (across.X - foot.X, across.Z - foot.Z);
                     var spacing = Math.Sqrt(vx * vx + vz * vz);
                     if (spacing < 1.0 || spacing >= nearest || (p.X - foot.X) * vx + (p.Z - foot.Z) * vz <= 0.0)
                         continue;
-                    var (a, b) = (WayAlong(first.Part, facing), WayAlong(other.Part, facing));
+                    var (a, b) = (TrackNetwork.WayOn(first.Part, foot, facing), TrackNetwork.WayOn(other.Part, across, facing));
                     if (Math.Abs(a.X * b.Z - a.Z * b.X) <= 0.002)
                         (second, nearest) = (other, spacing);
                 }
 
                 if (second is null)
                     return null;
-                return _world.Track.PlanCrossover(first, second, p, facing, _turnoutNumber, null);
+                return _world.Track.PlanCrossover(first, second, p, facing, _turnoutNumber, null, _standOpposite);
             }
             case JunctionKind.Diamond:
             {

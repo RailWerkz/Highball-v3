@@ -66,7 +66,7 @@ public sealed class SwitchMeshes : IDisposable
     {
         if (ReferenceEquals(a, b))
             return true;
-        if ((a.Number, a.Hand, a.Stand, a.Controlled, a.Beside, a.Half) != (b.Number, b.Hand, b.Stand, b.Controlled, b.Beside, b.Half))
+        if ((a.Number, a.Hand, a.Stand, a.Controlled, a.Beside, a.Half, a.OtherTies, a.OtherBed) != (b.Number, b.Hand, b.Stand, b.Controlled, b.Beside, b.Half, b.OtherTies, b.OtherBed))
             return false;
         static bool Same(List<Trackbed.Piece> x, List<Trackbed.Piece> y) =>
             x.Count == y.Count && x.Zip(y).All(p => p.First.Part == p.Second.Part

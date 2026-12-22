@@ -171,6 +171,8 @@ public sealed partial class VehicleMeshes : IDisposable
         public float HalfWidth, Top;
         /// Where its own air hoses were fixed at each end (about its body's origin: OwnHoses).
         public (float3? Front, float3? Rear) HoseEnds;
+        /// The way each end's own hose ran out of its fitting (OwnHoses), where it had one.
+        public (float3? Front, float3? Rear) HoseWays;
     }
 
     /// A material's maps read: its colour (its alpha its holes, or a glass's opacity), its normal map, and its occlusion, roughness and
@@ -188,7 +190,7 @@ public sealed partial class VehicleMeshes : IDisposable
 
     /// A model's files read and its maps decoded, as they come back from the background.
     private sealed record Read(Dictionary<string, List<(ModelFile.Shape Shape, Maps Maps, Detail Detail)>> Parts, Dictionary<string, float3> Origins, Gauges? Gauges, Controls? Controls,
-        (float3? Front, float3? Rear) HoseEnds = default, Opens? Opens = null, (float3[], uint[]) Walls = default);
+        (float3? Front, float3? Rear) HoseEnds = default, Opens? Opens = null, (float3[], uint[]) Walls = default, (float3? Front, float3? Rear) HoseWays = default);
 
     private readonly Dictionary<string, Kit?> _kits = [];
     private readonly Dictionary<string, Task<Read?>> _reading = [];
@@ -478,13 +480,14 @@ public sealed partial class VehicleMeshes : IDisposable
             var origins = new Dictionary<string, float3>();
             var groups = whole ? new Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>> { ["Whole"] = ModelFile.ReadLooks(path) } : ModelFile.ReadNodes(path, names, origins, n => IsWheelset(n) || Opens.IsOpen(n));
             // (Its own air hoses left out: they're hung apart, moving.)
-            (float3?, float3?) hoses = default;
+            (float3?, float3?) hoses = default, hoseWays = default;
             if (!whole && groups.TryGetValue("Body", out var body))
             {
                 var shapes = body.Select(l => l.Shape).ToArray();
-                hoses = OwnHoses(shapes, [.. body.Select(l => l.Look.Name)], origins.GetValueOrDefault("Body"));
+                var own = OwnHoses(shapes, [.. body.Select(l => l.Look.Name)], origins.GetValueOrDefault("Body"));
+                (hoses, hoseWays) = ((own.Front, own.Rear), (own.FrontWay, own.RearWay));
                 if (origins.TryGetValue(HoseFront, out var front) && origins.TryGetValue(HoseRear, out var rear))
-                    hoses = (front - origins.GetValueOrDefault("Body"), rear - origins.GetValueOrDefault("Body"));
+                    (hoses, hoseWays) = ((front - origins.GetValueOrDefault("Body"), rear - origins.GetValueOrDefault("Body")), default);
                 groups["Body"] = [.. body.Select((l, k) => (shapes[k], l.Look))];
             }
 
@@ -500,7 +503,7 @@ public sealed partial class VehicleMeshes : IDisposable
             var parts = looks.ToDictionary(p => p.Key, p => p.Value.Select(l => (optimized[next].Shape, l.Maps, optimized[next++].Detail)).ToList());
             var opens = whole ? null : Opens.Of(path);
             return new Read(parts, origins, whole ? null : Gauges.Of(path), whole ? null : Controls.Of(path), hoses, opens,
-                opens is null ? ([], []) : WallsOf(parts, origins, opens));
+                opens is null ? ([], []) : WallsOf(parts, origins, opens), hoseWays);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or System.Text.Json.JsonException or KeyNotFoundException
             or IndexOutOfRangeException or UnauthorizedAccessException)
@@ -595,6 +598,7 @@ public sealed partial class VehicleMeshes : IDisposable
     {
         Origins = read.Origins,
         HoseEnds = read.HoseEnds,
+        HoseWays = read.HoseWays,
         Gauges = read.Gauges,
         Controls = read.Controls,
         Opens = read.Opens,

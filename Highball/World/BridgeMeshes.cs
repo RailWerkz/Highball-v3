@@ -79,11 +79,14 @@ public sealed partial class BridgeMeshes : IDisposable
                 continue;
             }
 
+            // (Laid out as its tracks lie at its middle; each place moved with them as they lie where it is: BridgeGroup.Lateral.)
+            var lateral = group.Lateral(network);
             var (left, right) = (offsets.Max() + DeckHalf, offsets.Min() - DeckHalf);
             double3 Off(double s, double l, double y)
             {
                 var (at, way, _) = bridge.Point(network, s);
                 var side = JunctionGeometry.LeftOf(way);
+                l = lateral(s, l);
                 return new double3(at.X + side.X * l, y, at.Z + side.Z * l);
             }
 
@@ -140,11 +143,13 @@ public sealed partial class BridgeMeshes : IDisposable
             {
                 var (at, way, height) = bridge.Point(network, s);
                 var side = JunctionGeometry.LeftOf(way);
-                (double X, double Z) Beside(double l) => (at.X + side.X * l, at.Z + side.Z * l);
+                (double X, double Z) Across(double w) => (at.X + side.X * w, at.Z + side.Z * w);
+                (double X, double Z) Beside(double l) => Across(lateral(s, l));
                 var capTop = height + girderBottom - BearingHigh;
                 if (groundAt(at.X, at.Z) > capTop)
                     return;
-                b.Box(Beside((capLeft + capRight) * 0.5), way, CapAlong, (capLeft - capRight) * 0.5, capTop - CapDepth, capTop, pier);
+                var (cl, cr) = (lateral(s, capLeft), lateral(s, capRight));
+                b.Box(Across((cl + cr) * 0.5), way, CapAlong, (cl - cr) * 0.5, capTop - CapDepth, capTop, pier);
                 foreach (var offset in offsets)
                     foreach (var sign in (ReadOnlySpan<double>)[1.0, -1.0])
                         b.Box(Beside(offset + sign * GirderOffset), way, 0.3, 0.3, capTop, capTop + BearingHigh, steel);
@@ -176,11 +181,15 @@ public sealed partial class BridgeMeshes : IDisposable
                 var (at, way, height) = bridge.Point(network, s);
                 var outward = (X: way.X * out_, Z: way.Z * out_);
                 var side = JunctionGeometry.LeftOf(way);
-                (double X, double Z) Place(double ahead, double l) => (at.X + outward.X * ahead + side.X * l, at.Z + outward.Z * ahead + side.Z * l);
+                (double X, double Z) Place(double ahead, double w) => (at.X + outward.X * ahead + side.X * w, at.Z + outward.Z * ahead + side.Z * w);
                 var foot = Math.Min(groundAt(at.X, at.Z), height + girderBottom) - Footing;
-                b.Box(Place(EndWall * 0.5, (wallLeft + wallRight) * 0.5), way, EndWall * 0.5, (wallLeft - wallRight) * 0.5, foot, height, deck);
-                foreach (var l in (ReadOnlySpan<double>)[wallLeft - WingThick * 0.5, wallRight + WingThick * 0.5])
-                    b.Box(Place(EndWall + WingLength * 0.5, l), way, WingLength * 0.5, WingThick * 0.5, foot, height + ParapetHigh * 0.5, deck);
+                var (wl, wr) = (lateral(s, wallLeft), lateral(s, wallRight));
+                b.Box(Place(EndWall * 0.5, (wl + wr) * 0.5), way, EndWall * 0.5, (wl - wr) * 0.5, foot, height, deck);
+                foreach (var (l, thick) in (ReadOnlySpan<(double, double)>)[(wallLeft, -WingThick * 0.5), (wallRight, WingThick * 0.5)])
+                {
+                    var (middle, along) = WingOn(Off(s, l, 0.0), Off(s - out_, l, 0.0), side, thick);
+                    b.Box(middle, along, WingLength * 0.5, WingThick * 0.5, foot, height + ParapetHigh * 0.5, deck);
+                }
             }
         }
 
@@ -193,6 +202,18 @@ public sealed partial class BridgeMeshes : IDisposable
         foreach (var road in roads ?? [])
             RoadDeck(b, road, groundAt, Of(road.Object?.DeckMaterial, "Bridge.Deck"), Of(road.Object?.PierMaterial, "Bridge.Piers"));
         return b;
+    }
+
+    /// A wing wall's middle and way: on out from an abutment's end along the line its bridge's side comes in on (as that runs over its last
+    /// metre, edge from inside), so it carries the side wall on and doesn't cut across a track that draws away from the bridge's own;
+    /// moved across (left of the bridge's way, side) so far, to stand inside its edge.
+    private static ((double X, double Z) Middle, (double X, double Z) Way) WingOn(double3 edge, double3 inside, (double X, double Z) side, double across)
+    {
+        var (dx, dz) = (edge.X - inside.X, edge.Z - inside.Z);
+        var l = Math.Max(Math.Sqrt(dx * dx + dz * dz), 1e-9);
+        var way = (X: dx / l, Z: dz / l);
+        var ahead = EndWall + WingLength * 0.5;
+        return ((edge.X + way.X * ahead + side.X * across, edge.Z + way.Z * ahead + side.Z * across), way);
     }
 
     /// The offset of a tile's corner from the camera, and whether it's near enough (and, as sees says, where it's wanted) to draw.

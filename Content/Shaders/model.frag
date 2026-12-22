@@ -9,7 +9,8 @@
 
 // Textured models (SignalMeshes: the Trainz signals and gantries, drawn with track.vert): each part's own texture (set 0), its holes
 // (alpha under a half) left out, lit as the world is (the sun, shadowed, the sky and the lamps), both sides of a face alike, in the
-// haze. A lamp's glass (vMaterial.x 3: a signal house's light) glows warm at night, as the lamps come on. A lit lens (vMaterial.x 1)
+// haze. A lamp's glass (vMaterial.x 3: a signal house's light) glows warm at night, as the lamps come on; a light pole's glass
+// (vMaterial.x 4: ObjectMeshes' painted lights) glows as track.frag's lenses do then, in the lamps' colour whatever its glass's. A lit lens (vMaterial.x 1)
 // glows in its own colour, day and night; so does a flasher's lens (vMaterial.y its lamp: 1 or 2)
 // while its lamp's lit (texOrigin.w: a mask of the lamps lit, pushed for a crossing's lenses as its flashers flash: CrossingMeshes).
 // A part whose material gives its own roughness (vMaterial.y below zero: the roughness, negated; a building's) is that rough, its
@@ -143,7 +144,12 @@ void main()
     vec3 sun = pc.sun.xyz;
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, mesh, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
     int lamp = int(vMaterial.y + 0.5);
-    if (vMaterial.x > 2.5)
+    if (vMaterial.x > 3.5)
+    {
+        // (A light pole's glass: lit as the lamps come on, as a flat-painted light's lens is (track.frag).)
+        color += vec3(1.0, 0.92, 0.80) * LensGlow * (1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y));
+    }
+    else if (vMaterial.x > 2.5)
     {
         // (A lamp's glass (a signal house's light): glowing warm once the lamps come on as the sun goes down, as track.frag's lenses.)
         float on = 1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y);

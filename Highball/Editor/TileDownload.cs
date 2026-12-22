@@ -25,7 +25,7 @@ public sealed class TileDownload
     /// both), what it is (main, distant, combined, minor), its number and where it stands (left, right, bridge...).
     private sealed record Signal(long Id, double X, double Y, string? Direction, string? Function, string? Ref, string? Position);
 
-    private static readonly string[] Overpass =
+    internal static readonly string[] Overpass =
     [
         "https://overpass-api.de/api/interpreter",
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
@@ -38,7 +38,7 @@ public sealed class TileDownload
     /// How many tiles' photos come at once.
     private const int PhotosAtOnce = 3;
 
-    private static readonly HttpClient Http = CreateClient();
+    internal static readonly HttpClient Http = CreateClient();
 
     private readonly List<Ask> _asked;
     private readonly bool[] _roads, _track;
@@ -294,7 +294,7 @@ public sealed class TileDownload
     }
 
     /// A tile's box for Overpass: south, west, north, east, round its corners and the middles of its edges.
-    private static string Box(Tile tile)
+    internal static string Box(Tile tile)
     {
         var (s, w, n, e) = (double.MaxValue, double.MaxValue, double.MinValue, double.MinValue);
         for (var k = 0; k <= 4; k++)

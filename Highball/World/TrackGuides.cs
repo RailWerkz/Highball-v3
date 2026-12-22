@@ -30,8 +30,9 @@ public sealed class TrackGuides(string fileName = "Guides.bin") : IDisposable
     private const float Step = 4f;
 
     /// Each look's half width, metres: main, branch, service, disused (guide.frag's kinds); then the roads': highways, major roads,
-    /// collectors, local streets, service roads.
-    private static readonly float[] HalfWidths = [1f, 1f, 0.7f, 0.7f, 3f, 2.4f, 2f, 1.6f, 1.1f];
+    /// collectors, local streets, service roads; then the utility lines' (UtilityTile.LineLook: transmission, 40 kV, distribution,
+    /// telephone) and their poles' markers (UtilityTile.MarkerLook: the same, then lamps).
+    private static readonly float[] HalfWidths = [1f, 1f, 0.7f, 0.7f, 3f, 2.4f, 2f, 1.6f, 1.1f, 0.45f, 0.45f, 0.45f, 0.45f, 1.2f, 1.2f, 1.2f, 1.2f, 1.2f];
 
     /// The first of the roads' looks (a road's kind added).
     private const int RoadLook = 4;
@@ -227,15 +228,18 @@ public sealed class TrackGuides(string fileName = "Guides.bin") : IDisposable
 
     /// A tile's ribbons from its ways (metres from its south-west corner, y north), draped on its heights (heightAt: metres from its
     /// south-west corner, x east, z south).
-    public static Baked Bake(List<TileWay> ways, Func<float, float, float> heightAt, bool roads = false)
+    public static Baked Bake(List<TileWay> ways, Func<float, float, float> heightAt, bool roads = false) =>
+        Bake([.. ways.Select(way => (way, roads ? RoadLook + Math.Min((int)way.Kind, 4) : LookOf[Math.Min(way.Kind, (byte)(LookOf.Length - 1))]))], heightAt);
+
+    /// Ribbons from ways each with its own look (guide.frag's), as Bake.
+    public static Baked Bake(List<(TileWay Way, int Look)> ways, Func<float, float, float> heightAt)
     {
         var vertices = new List<GuideVertex>();
         var indices = new List<uint>();
         var lines = new List<float3[]>();
         var (low, high) = (float.MaxValue, float.MinValue);
-        foreach (var way in ways)
+        foreach (var (way, look) in ways)
         {
-            var look = roads ? RoadLook + Math.Min(way.Kind, (byte)(HalfWidths.Length - 1 - RoadLook)) : LookOf[Math.Min(way.Kind, (byte)(LookOf.Length - 1))];
             var half = HalfWidths[look];
             var points = way.Points;
 

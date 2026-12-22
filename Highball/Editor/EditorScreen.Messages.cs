@@ -79,6 +79,7 @@ public sealed partial class EditorScreen
             Count(t.RemovedObjects.Count, t.RemovedObjects.Count == 1 ? "object removed" : "objects removed");
             Count(t.Joints.Count, t.Joints.Count == 1 ? "joint changed" : "joints changed");
             Count(t.Holds.Count, t.Holds.Count == 1 ? "height held or let go" : "heights held or let go");
+            Count(t.BufferStops.Count, t.BufferStops.Count == 1 ? "buffer stop set" : "buffer stops set");
             Count(t.Speeds.Count, t.Speeds.Count == 1 ? "speed limit set" : "speed limits set");
             Count(t.Names.Count, t.Names.Count == 1 ? "name set" : "names set");
             Count(t.RuleSets.Count, t.RuleSets.Count == 1 ? "rule set set" : "rule sets set");

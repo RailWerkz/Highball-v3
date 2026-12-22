@@ -12,6 +12,8 @@ layout(set = 4, binding = 0) uniform PlantWindUniforms
     vec4 piece[64];  // each piece's lead (relative to the camera; w its speed, m/s) and trail (w: how much of it's felt, 0 to 1, plus 2 for a wake)
     vec4 year;       // x: the day of the year (1 to 365, and the hour's share)
     vec4 autumn[64]; // each species': the colour its leaves turn (linear), and 1 if it drops them (PlantWind.Turns); an evergreen's, what it dulls toward in the winter
+    vec4 before;     // since last frame: x, y how far the gust field's been blown (metres); z the seconds (for where a plant was then: motion)
+    vec4 step[64];   // each species': how far its sway's and its leaves' flutter's phases have run on since last frame
 } wind;
 
 // The gust field: value noise in cells GustCell metres a side, repeating every GustCells of them (PlantWind.GustPeriod: 2048 m, which
@@ -37,11 +39,16 @@ float gustNoise(vec2 p)
     return mix(mix(gustHash(i), gustHash(i + vec2(1.0, 0.0)), f.x), mix(gustHash(i + vec2(0.0, 1.0)), gustHash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
-// How much of a gust's at a place (x, z, wrapped as a plant's is), 0 to 1.
+// How much of a gust's at a place (x, z, wrapped as a plant's is), 0 to 1; past: as it was last frame.
+float gustAt(vec2 place, bool past)
+{
+    vec2 p = (place - wind.gust.xy + (past ? wind.before.xy : vec2(0.0))) / GustCell;
+    return gustNoise(p) * 0.65 + gustNoise(p * 2.0 + 17.0) * 0.35;
+}
+
 float gustAt(vec2 place)
 {
-    vec2 p = (place - wind.gust.xy) / GustCell;
-    return gustNoise(p) * 0.65 + gustNoise(p * 2.0 + 17.0) * 0.35;
+    return gustAt(place, false);
 }
 
 #endif

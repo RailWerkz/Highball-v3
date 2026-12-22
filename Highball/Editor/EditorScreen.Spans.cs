@@ -8,7 +8,8 @@ namespace Highball.Editor;
 /// The Bridges & Tunnels tool's Bridge span page (TrackNetwork.IsSpan). Placing: its options band sets what a new span's built as and
 /// how many tracks wide, and two clicks across a gap, one at each abutment, lay one (its deck at the ground's height between them; Esc
 /// lets go of the first). Each span's line, its ends' and piers' rings drawn; a click on a ring picks that part (with Move, a press drags
-/// it: an end anywhere, a pier along it between its neighbours), with Select a click on its deck picks it, as one does anywhere in the
+/// it: an end anywhere, a pier along it between its neighbours; an end picked with Move has two arrows, north and east, as a placed
+/// object's (ObjectGizmo), each dragging it along that line only), with Select a click on its deck picks it, as one does anywhere in the
 /// view. Picked, the Inspector's Bridge span section changes it. Track laid over a span is carried by it (BridgeMeshes.Span builds it to
 /// fit).
 public sealed partial class EditorScreen
@@ -18,6 +19,28 @@ public sealed partial class EditorScreen
     private (double X, double Y, double Z)? _spanStart;
     private (int Id, Tile Tile, BridgePart Part)? _spanPicked;
     private (double X, double Z)? _spanDragTo;
+
+    /// The picked end's arrow being dragged (North or East; None: none, or the ring's dragged), and where along its line it was taken.
+    private GizmoHandle _spanArrow;
+    private double _spanArrowGrab;
+
+    /// The picked span's picked end, while Move's on: where it is, and so where its arrows are.
+    private (double X, double Z)? SpanArrowsAt(RouteObject? picked) =>
+        PartsMove && picked is not null && _spanPicked is { Part.End: true } held && _spanStart is null
+            ? held.Part.Far ? (picked.EndX, picked.EndZ) : (picked.X, picked.Z)
+            : null;
+
+    /// The picked end's arrow under the pointer (North or East), if one's near enough (not over its ring, which is the ring's).
+    private GizmoHandle SpanArrowUnder(float2 mouse, (double X, double Z) at, TerrainSource source, float2 origin, float2 size)
+    {
+        if (Gizmo(source, at, (0.0, -1.0), origin, size) is not { } arrows || Distance(arrows.Middle, mouse) < S(SpotPixels))
+            return GizmoHandle.None;
+        var (north, east) = (DistanceToLine(mouse, arrows.Middle, arrows.Forward), DistanceToLine(mouse, arrows.Middle, arrows.Across));
+        return Math.Min(north, east) > S(GizmoPickPixels) ? GizmoHandle.None : north <= east ? GizmoHandle.North : GizmoHandle.East;
+    }
+
+    /// The line an end's arrow drags it along: north, or east.
+    private static (double X, double Z) SpanArrowAxis(GizmoHandle arrow) => arrow == GizmoHandle.North ? (0.0, -1.0) : (1.0, 0.0);
 
     /// What a new span's built as, and how many tracks wide at what spacing.
     private BridgeType _spanType = BridgeType.Girder;
@@ -134,20 +157,33 @@ public sealed partial class EditorScreen
         var io = ImGui.GetIO();
         var picked = SpanPicked();
         if (picked is null)
-            (_spanPicked, _spanDragTo) = (null, null);
+            (_spanPicked, _spanDragTo, _spanArrow) = (null, null, GizmoHandle.None);
 
         if (_spanDragTo is not null && picked is { } dragged && _spanPicked is { } held)
         {
             if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
             {
                 if (Pick(io.MousePos, origin, size, source) is { } ground)
-                    _spanDragTo = SpanDragged(dragged, held.Part, source.ToRoute(ground.X, ground.Z));
+                {
+                    var p = source.ToRoute(ground.X, ground.Z);
+                    // (An arrow's drag: only along its line, from where the end was.)
+                    if (_spanArrow != GizmoHandle.None && held.Part.End)
+                    {
+                        var axis = SpanArrowAxis(_spanArrow);
+                        (double X, double Z) from = held.Part.Far ? (dragged.EndX, dragged.EndZ) : (dragged.X, dragged.Z);
+                        var along = (p.X - from.X) * axis.X + (p.Z - from.Z) * axis.Z - _spanArrowGrab;
+                        p = (from.X + axis.X * along, from.Z + axis.Z * along);
+                    }
+
+                    _spanDragTo = SpanDragged(dragged, held.Part, p);
+                }
+
                 _structureClicked = true;
                 return;
             }
 
             var to = _spanDragTo.Value;
-            _spanDragTo = null;
+            (_spanDragTo, _spanArrow) = (null, GizmoHandle.None);
             if (held.Part.End)
             {
                 var moved = held.Part.Far ? dragged with { EndX = to.X, EndZ = to.Z } : dragged with { X = to.X, Z = to.Z };
@@ -177,7 +213,18 @@ public sealed partial class EditorScreen
 
         if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left))
             return;
-        // (A part's ring first: picked, and with Move dragged.)
+        // (The picked end's arrows first: one taken, the end dragged along it.)
+        if (SpanArrowsAt(picked) is { } end && SpanArrowUnder(io.MousePos, end, source, origin, size) is var arrow and not GizmoHandle.None
+            && Pick(io.MousePos, origin, size, source) is { } grabbed)
+        {
+            var p = source.ToRoute(grabbed.X, grabbed.Z);
+            var axis = SpanArrowAxis(arrow);
+            (_spanArrow, _spanArrowGrab, _spanDragTo) = (arrow, (p.X - end.X) * axis.X + (p.Z - end.Z) * axis.Z, end);
+            _structureClicked = true;
+            return;
+        }
+
+        // (A part's ring next: picked, and with Move dragged.)
         if (_spanStart is null)
             foreach (var span in SpansInView())
                 foreach (var (part, share) in SpanParts(span))
@@ -278,6 +325,18 @@ public sealed partial class EditorScreen
                     here = moved;
                 if (SpanOnScreen(source, span, here, origin, size) is { } ring)
                     RingDot(draw, ring, held2, part.End);
+            }
+        }
+
+        // (The picked end's arrows, where it's being dragged to: the one taken, or under the pointer, lit.)
+        if (SpanArrowsAt(picked) is { } end)
+        {
+            var at = _spanDragTo ?? end;
+            if (Gizmo(source, at, (0.0, -1.0), origin, size) is { } arrows)
+            {
+                var under = _spanDragTo is null ? SpanArrowUnder(ImGui.GetIO().MousePos, end, source, origin, size) : _spanArrow;
+                Arrow(draw, arrows.Middle, arrows.Forward, ForwardColor, under == GizmoHandle.North);
+                Arrow(draw, arrows.Middle, arrows.Across, AcrossColor, under == GizmoHandle.East);
             }
         }
 

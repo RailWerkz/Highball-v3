@@ -41,6 +41,8 @@ public sealed unsafe class PlantWind : IDisposable
         public fixed float Pieces[MostPieces * 8];
         public float4 Year;   // x: the day of the year (plant_wind.glsl's seasonOf)
         public fixed float Autumn[MostSpecies * 4];
+        public float4 Before; // since last frame: x, y how far the gust field's been blown; z the seconds (wind_field.glsl's, for motion)
+        public fixed float Step[MostSpecies * 4]; // each species': how far its sway and its flutter have run on since last frame
     }
 
     /// How a species gives to the wind: Bend, how far its top's pushed (a share of its height) in a 20 m/s wind, or a grass's how
@@ -133,6 +135,7 @@ public sealed unsafe class PlantWind : IDisposable
         _gustZ = (_gustZ + windZ * dt) % GustPeriod;
         _uniforms.Air = new float4((float)windX, 0f, (float)windZ, 0f);
         _uniforms.Gust = new float4((float)_gustX, (float)_gustZ, 0f, 0f);
+        _uniforms.Before = new float4((float)(windX * dt), (float)(windZ * dt), (float)dt, 0f);
 
         const double Turn = Math.PI * 2.0;
         for (var s = 0; s < MostSpecies; s++)
@@ -148,6 +151,8 @@ public sealed unsafe class PlantWind : IDisposable
             // round whole only every hundred, and would jump at each wrap if it were every turn.)
             _sway[s] = (_sway[s] + Turn * sway * dt) % (Turn * SwayTurns);
             _flutter[s] = (_flutter[s] + Turn * flutter * dt) % Turn;
+            _uniforms.Step[s * 4] = (float)(Turn * sway * dt);
+            _uniforms.Step[s * 4 + 1] = (float)(Turn * flutter * dt);
             _uniforms.Phase[s * 4] = (float)_sway[s];
             _uniforms.Phase[s * 4 + 1] = (float)_flutter[s];
         }

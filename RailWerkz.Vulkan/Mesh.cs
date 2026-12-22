@@ -117,6 +117,16 @@ public sealed class Mesh : IDisposable
             cmd.Draw(VertexCount, count, 0, 0);
     }
 
+    /// A range of its index buffer (count indices from first: one level of its detail) drawn once for each of instances, their
+    /// attributes (binding 1) read from a buffer starting at offset bytes.
+    public void DrawInstancesRange(CommandBuffer cmd, BufferEx instances, long offset, int instanceCount, int first, int count)
+    {
+        Bind(cmd);
+        cmd.BindVertexBuffer(1, instances.VkBuffer, ByteSize.Of(offset));
+        DrawCounts.Add(count, instanceCount);
+        cmd.DrawIndexed(count, instanceCount, first, 0, 0);
+    }
+
     /// Drawn as an indexed indirect command in a buffer says (at commandOffset bytes; its instance count written on the GPU), its
     /// instances' attributes (binding 1) read from a buffer starting at offset bytes.
     public void DrawIndirect(CommandBuffer cmd, BufferEx instances, long offset, BufferEx commands, long commandOffset)

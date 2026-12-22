@@ -356,13 +356,17 @@ public sealed partial class TrackNetwork
             null, default, 0.0);
     }
 
-    /// A crossover from one straight to another side by side with it, its middle where the first's nearest a place, going a way along
-    /// it (whichever is nearer the way given). Null if they aren't side by side (in line,
-    /// and close enough), are too close for its number, or it doesn't fit on them. Its stands outside its tracks, unless given.
-    public JunctionPlan? PlanCrossover(TrackSegment first, TrackSegment second, (double X, double Z) near, (double X, double Z) way, int number, Hand? given)
+    /// A crossover from one track to another side by side with it (two straights, or two curves round one centre), its middle where
+    /// the first's nearest a place, going a way along it (whichever is nearer the way given). Null if they aren't side by side (in
+    /// line, and close enough), are too close for its number, or it doesn't fit on them. Its stands on the side it turns off to (between its
+    /// tracks), or opposite, unless given.
+    public JunctionPlan? PlanCrossover(TrackSegment first, TrackSegment second, (double X, double Z) near, (double X, double Z) way, int number, Hand? given,
+        bool standOpposite = false)
     {
-        if (first == second || !first.Part.IsStraight || !second.Part.IsStraight || IsLeg(first) || IsLeg(second))
+        if (first == second || first.Part.Spiral || second.Part.Spiral || first.Part.Curve != second.Part.Curve || IsLeg(first) || IsLeg(second))
             return null;
+        if (first.Part.Curve)
+            return PlanCurvedCrossover(first, second, near, way, number, given, standOpposite);
         var d = WayAlong(first.Part, way);
         var e = WayAlong(second.Part, d);
         if (Math.Abs(d.X * e.Z - d.Z * e.X) > 0.002)
@@ -383,11 +387,57 @@ public sealed partial class TrackNetwork
             return null;
         var left = LeftOf(d);
         var hand = side.X * left.X + side.Z * left.Z >= 0 ? Hand.Left : Hand.Right;
-        var stand = given ?? (hand == Hand.Left ? Hand.Right : Hand.Left);
+        var stand = given ?? (!standOpposite ? hand : hand == Hand.Left ? Hand.Right : Hand.Left);
         var inner = new[] { true, true, false };
         var one = Crossover(p1, d, side, spacing, number)!.Value.Parts;
         return new JunctionPlan(JunctionKind.Crossover, number, hand, stand, first.TrackType, [(first, p1), (second, p2)], null,
             [(one, inner, 0, 1)], null, default, 0.0);
+    }
+
+    /// A crossover between two curves side by side (round one centre): a curved turnout's reverse route brought alongside the second
+    /// (TurnoutLegOn: out along its curve, on round with the track, back in along the other turnout's curve), its points half its
+    /// length back from the middle, so it ends on the second going round with it.
+    private JunctionPlan? PlanCurvedCrossover(TrackSegment first, TrackSegment second, (double X, double Z) near, (double X, double Z) way, int number,
+        Hand? given, bool standOpposite)
+    {
+        var (a, b) = (first.Part, second.Part);
+        var share = a.ShareOf(near);
+        if (share is <= 0.0 or >= 1.0)
+            return null;
+        var centre = a.At(share);
+        var across = b.At(b.ShareOf(centre));
+        var (vx, vz) = (across.X - centre.X, across.Z - centre.Z);
+        var spacing = Math.Sqrt(vx * vx + vz * vz);
+        var (radius, angle) = (RadiusOf(number), FrogAngle(number));
+        if (spacing < Math.Max(1.0, 2.0 * radius * (1.0 - Math.Cos(angle))) || spacing > MaxSpacing)
+            return null;
+        var d = WayOn(a, centre, way);
+        var left = LeftOf(d);
+        var hand = vx * left.X + vz * left.Z >= 0 ? Hand.Left : Hand.Right;
+
+        // (Laid from the middle first, to find how far along the first it reaches; then from half that back.)
+        List<TrackPart>? Leg((double X, double Z) points, (double X, double Z) w) =>
+            TurnoutLegOn(points, w, number, hand, spacing, BendToward(a, points, w, hand));
+        if (Leg(centre, d) is not { } trial)
+            return null;
+        var forward = a.DirectionAt(share) is var t && t.X * d.X + t.Z * d.Z >= 0.0 ? 1.0 : -1.0;
+        var reach = (a.ShareOf(trial[^1].To) - share) * forward;
+        if (reach <= 0.0)
+            return null;
+        var p1 = a.At(share - forward * reach * 0.5);
+        if (!Fits(first, p1) || Leg(p1, WayOn(a, p1, d)) is not { } one)
+            return null;
+
+        // (It ends on the second, going round with it.)
+        var end = one[^1].To;
+        var p2 = b.At(b.ShareOf(end));
+        var (ex, ez) = (end.X - p2.X, end.Z - p2.Z);
+        var (u, w) = (one[^1].DirectionAt(1.0), b.DirectionAt(b.ShareOf(end)));
+        if (ex * ex + ez * ez > 0.05 * 0.05 || Math.Abs(u.X * w.Z - u.Z * w.X) > 0.002 || !Fits(second, p2))
+            return null;
+        var stand = given ?? (!standOpposite ? hand : hand == Hand.Left ? Hand.Right : Hand.Left);
+        return new JunctionPlan(JunctionKind.Crossover, number, hand, stand, first.TrackType, [(first, p1), (second, p2)], null,
+            [(one, Inner(one), 0, 1)], null, default, 0.0);
     }
 
     /// A connection from one straight to another crossing it (JunctionGeometry.Connection): a turnout on each, its points no further
@@ -735,7 +785,24 @@ public sealed partial class TrackNetwork
         var at = (X: frame.At.X + frame.Way.X * slide, Z: frame.At.Z + frame.Way.Z * slide);
         var across = (frame.Side.X * frame.Spacing, frame.Side.Z * frame.Spacing);
         var beside = (X: at.X + across.Item1, Z: at.Z + across.Item2);
+
+        // (A crossover on curves slides round them: its middle turned about their centre, the second beside it out from there.)
+        if (junction.Kind == JunctionKind.Crossover && SegmentThrough(frame.At) is null && CurveThrough(frame.At) is { } round)
+        {
+            var c = round.Part.Centre;
+            var (rx, rz) = (frame.At.X - c.X, frame.At.Z - c.Z);
+            var r = Math.Max(Math.Sqrt(rx * rx + rz * rz), 1e-9);
+            var turn = slide / r * (rx * frame.Way.Z - rz * frame.Way.X >= 0.0 ? 1.0 : -1.0);
+            var (cos, sin) = (Math.Cos(turn), Math.Sin(turn));
+            var (ox, oz) = ((rx * cos - rz * sin) / r, (rx * sin + rz * cos) / r);
+            var outward = frame.Side.X * rx + frame.Side.Z * rz >= 0.0 ? 1.0 : -1.0;
+            at = (c.X + ox * r, c.Z + oz * r);
+            beside = (at.X + ox * outward * frame.Spacing, at.Z + oz * outward * frame.Spacing);
+        }
+
         var (first, second) = (SegmentThrough(at), SegmentThrough(beside));
+        if (junction.Kind == JunctionKind.Crossover)
+            (first, second) = (first ?? CurveThrough(at), second ?? CurveThrough(beside));
         var plan = junction.Kind switch
         {
             JunctionKind.Turnout when atEnd => free() ? PlanTurnoutAt(end!, number, hand, junction.Stand, spacing) : null,
@@ -767,6 +834,23 @@ public sealed partial class TrackNetwork
         if (junction.Points.Length < 2)
             return ((p.X, p.Z), way, LeftOf(way), 0.0);
         var q = _nodes[junction.Points[1]];
+
+        // (On curves: its middle half way round the first between its points, the way it goes and the side the second's on there.)
+        if (p.Segments.FirstOrDefault(s => !junction.Legs.Contains(s.Id)) is { Part: { Curve: true } curve })
+        {
+            var c = curve.Centre;
+            var (rp, rq) = (Math.Sqrt((p.X - c.X) * (p.X - c.X) + (p.Z - c.Z) * (p.Z - c.Z)), Math.Sqrt((q.X - c.X) * (q.X - c.X) + (q.Z - c.Z) * (q.Z - c.Z)));
+            var (ap, aq) = (Math.Atan2(p.Z - c.Z, p.X - c.X), Math.Atan2(q.Z - c.Z, q.X - c.X));
+            var turn = Math.IEEERemainder(aq - ap, Math.Tau);
+            var m = ap + turn * 0.5;
+            var (ox, oz) = (Math.Cos(m), Math.Sin(m));
+            var tangent = (X: -oz, Z: ox);
+            if (tangent.X * way.X + tangent.Z * way.Z < 0.0)
+                tangent = (oz, -ox);
+            var outward = rq >= rp ? 1.0 : -1.0;
+            return ((c.X + ox * rp, c.Z + oz * rp), tangent, (ox * outward, oz * outward), Math.Abs(rq - rp));
+        }
+
         var (vx, vz) = (q.X - p.X, q.Z - p.Z);
         var along = vx * way.X + vz * way.Z;
         var (lx, lz) = (vx - way.X * along, vz - way.Z * along);
@@ -1025,7 +1109,7 @@ public sealed partial class TrackNetwork
 
         List<TrackPart> LegFrom(TrackNode at) => Leg(at, at.Segments.First(s => legs.Contains(s.Id)));
 
-        // (Straight on from points a way, so far.)
+        // (Straight on from points a way, so far: the track there that leaves that way, not back (on a curve it can be a few degrees off).)
         List<TrackPart> On(TrackNode at, (double X, double Z) way, double length)
         {
             foreach (var segment in at.Segments)
@@ -1033,7 +1117,7 @@ public sealed partial class TrackNetwork
                 if (legs.Contains(segment.Id))
                     continue;
                 var (x, z) = Leaving(segment, at);
-                if (x * way.X + z * way.Z < 0.99)
+                if (x * way.X + z * way.Z < 0.5)
                     continue;
                 var part = segment.From == at ? segment.Part : segment.Part.Reversed();
                 return [part.Between(0.0, Math.Min(1.0, length / Math.Max(part.Length, 1e-9)))];

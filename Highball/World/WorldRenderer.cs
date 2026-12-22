@@ -84,7 +84,7 @@ public sealed class WorldRenderer : IDisposable
 
     /// The heatmap drawn over the ground (TerrainCover.Overlay).
     public GroundOverlay Overlay { get => _cover.Overlay; set => _cover.Overlay = value; }
-    private readonly TrackGuides _guides = new(), _roadGuides = new("RoadGuides.bin");
+    private readonly TrackGuides _guides = new(), _roadGuides = new("RoadGuides.bin"), _utilityGuides = new(UtilityTile.GuidesFileName);
     private readonly MaterialTextures _materials = new();
     private VkPipelineLayout _trackLayout;
 
@@ -130,8 +130,8 @@ public sealed class WorldRenderer : IDisposable
     private (float4x4 ViewProjection, (double X, double Y, double Z) Camera, bool Made) _occlusionFrom;
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
-    private VkPipeline _plants, _impostors, _blades;
-    private VkPipeline _guide, _track, _ties, _objects, _cables, _models, _vehicleDepth, _vehicles, _vehicleGlass, _terrainWire, _trackWire, _tiesWire;
+    private VkPipeline _plants, _impostors, _blades, _plantMotion, _impostorMotion;
+    private VkPipeline _guide, _track, _ties, _objects, _paintedObjects, _cables, _models, _vehicleDepth, _vehicles, _vehicleGlass, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
     public TrackMeshes Track { get; } = new();
@@ -261,6 +261,9 @@ public sealed class WorldRenderer : IDisposable
     /// The track guides, for snapping to.
     public TrackGuides Guides => _guides;
     public TrackGuides RoadGuides => _roadGuides;
+
+    /// OpenStreetMap's power and telephone lines, poles and lamps, drawn on the ground to place poles by (UtilityTile).
+    public TrackGuides UtilityGuides => _utilityGuides;
     public float Exposure { get => _post.Exposure; set => _post.Exposure = value; }
     public bool MeasureExposure { get => _post.MeasureExposure; set => _post.MeasureExposure = value; }
     public bool Shadows { get => _shadows.Enabled; set => _shadows.Enabled = value; }
@@ -276,8 +279,11 @@ public sealed class WorldRenderer : IDisposable
         _vehicleLayout = Pipelines.Layout(Marshal.SizeOf<VehiclePush>(), TextureBinding.SetLayoutFor(3), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout,
             MotionVectors.SetLayout, TextureBinding.SetLayout);
         _exposure = new TextureBinding((_post.Measured.Sampler, _post.Measured.View, VkImageLayout.General));
-        _plantLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, PlantWind.SetLayout);
-        _impostorLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, PlantWind.SetLayout);
+        // (Set 5 the motion the blades and the plants' motion pass write: MotionVectors.)
+        _plantLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, PlantWind.SetLayout,
+            MotionVectors.SetLayout);
+        _impostorLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, PlantWind.SetLayout,
+            MotionVectors.SetLayout);
         // (Sets 1 to 3 unused by the shadows' shaders, there so the wind's at set 4 in both.)
         _plantShadowLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(4), Sky.SetLayout, SunShadows.SetLayout, LocalLights.SetLayout, PlantWind.SetLayout);
         using (var plantVert = Shader.Load("plant.vert"))
@@ -377,6 +383,12 @@ public sealed class WorldRenderer : IDisposable
             Vertex = trackVert, Fragment = modelFrag, Layout = _modelLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             Cull = VkCullModeFlags.None,
         });
+        // The painted lights and poles: copies as the ties are (tie.vert), shaded as the textured models are.
+        _paintedObjects = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = tieVert, Fragment = modelFrag, Layout = _modelLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            InstanceAttributes = TieInstance.Layout, InstanceStride = Marshal.SizeOf<TieInstance>(), Cull = VkCullModeFlags.None,
+        });
         // The rail vehicles' parts, each turned where it is (vehicle.vert): their depth first, then lit with their materials' maps over
         // it (writing no depth: only what's nearest drawn, so only what's seen writes its motion); and their glass, seen through, over
         // what's behind it (blended, writing no depth).
@@ -422,12 +434,29 @@ public sealed class WorldRenderer : IDisposable
             Vertex = impostorVert, Fragment = impostorFrag, Layout = _impostorLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
             InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None,
         });
+        // The plants' motion pass (Vegetation.Draw): drawn again after them, testing against the depth they wrote and writing none, nor
+        // any colour, only how the wind moved what's seen of them (plant_motion.frag).
+        using (var motionFrag = Shader.Load("plant_motion.frag"))
+        {
+            _plantMotion = Pipelines.Create(new PipelineDesc
+            {
+                Vertex = plantVert, Fragment = motionFrag, Layout = _plantLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
+                InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None, DepthWrite = false,
+                NoColor = true,
+            });
+            _impostorMotion = Pipelines.Create(new PipelineDesc
+            {
+                Vertex = impostorVert, Fragment = motionFrag, Layout = _impostorLayout, Attributes = PlantVertex.Layout, Stride = Marshal.SizeOf<PlantVertex>(),
+                InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None, DepthWrite = false,
+                NoColor = true,
+            });
+        }
         // The wires between poles: ribbons turned to the eye (either side may face it), a far one faded to what of its pixel it covers, drawn
-        // last, over all behind them, writing no depth.
+        // last, over all behind them (the water and the clouds too: one sample a pixel, over the resolved picture), writing no depth.
         _cables = Pipelines.Create(new PipelineDesc
         {
             Vertex = cableVert, Fragment = trackFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
-            Cull = VkCullModeFlags.None, Blend = true, DepthWrite = false,
+            Cull = VkCullModeFlags.None, Blend = true, DepthWrite = false, SingleSample = true,
         });
         _tiesWire = Pipelines.Create(new PipelineDesc
         {
@@ -461,6 +490,7 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_trackWire, default);
         Pipelines.Destroy(_ties, default);
         Pipelines.Destroy(_objects, default);
+        Pipelines.Destroy(_paintedObjects, default);
         Pipelines.Destroy(_cables, default);
         Pipelines.Destroy(_models, default);
         Pipelines.Destroy(_vehicleDepth, default);
@@ -469,6 +499,8 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_plants, default);
         Pipelines.Destroy(_blades, default);
         Pipelines.Destroy(_impostors, default);
+        Pipelines.Destroy(_plantMotion, default);
+        Pipelines.Destroy(_impostorMotion, default);
         Pipelines.Destroy(_tiesWire, default);
         _snow.DestroyPipeline();
     }
@@ -510,9 +542,10 @@ public sealed class WorldRenderer : IDisposable
 
     /// Records the world into the HDR target, at WorldSize(output), and the finished picture at output (once it's settled: Settled).
     /// Outside any render pass. guides: the tiles' OpenStreetMap track drawn on the ground (TrackGuides).
-    public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain, bool guides, bool roadGuides = false)
+    public void Render(CommandBuffer cmd, int2 output, Camera camera, Terrain terrain, bool guides, bool roadGuides = false, bool utilityGuides = false)
     {
         Vehicles.PixelAngle = 2f * MathF.Tan(camera.FieldOfView * 0.5f) / Math.Max(1, output.Y);
+        Objects.PixelAngle = Vehicles.PixelAngle;
         output = Settled(output);
         (_frameCamera, _frameTerrain) = (camera, terrain);
         AntiAliasing.Apply();
@@ -712,6 +745,13 @@ public sealed class WorldRenderer : IDisposable
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _paintedObjects);
+                Objects.DrawPainted(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
+                });
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
                 GpuTimers.End(cmd, span);
                 span = GpuTimers.Begin(cmd, "Signs and buildings");
                 Signage.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
@@ -738,7 +778,12 @@ public sealed class WorldRenderer : IDisposable
                 GpuTimers.End(cmd, span);
                 if (WireTrack)
                 {
+                    // (The track's own sets bound again: the trains' (another layout) are bound over them now.)
                     cmd.BindPipeline(VkPipelineBindPoint.Graphics, _trackWire);
+                    _materials.Bind(cmd, _trackLayout);
+                    Sky.Bind(cmd, _trackLayout);
+                    _shadows.Bind(cmd, _trackLayout);
+                    _lights.Bind(cmd, _trackLayout, 3);
                     Track.Draw(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
                     cmd.BindPipeline(VkPipelineBindPoint.Graphics, _tiesWire);
                     Track.DrawTies(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Push);
@@ -756,15 +801,17 @@ public sealed class WorldRenderer : IDisposable
 
             // (The plants, with the sky, shadows and lamps bound for each of their layouts.)
             span = GpuTimers.Begin(cmd, "Vegetation");
-            _vegetation.Draw(cmd, camera, camera.JitteredViewProjection(aspect), Sun, _plants, _plantLayout, _impostors, _impostorLayout, _blades, layout =>
+            _vegetation.Draw(cmd, camera, camera.JitteredViewProjection(aspect), Sun, _plants, _plantLayout, _impostors, _impostorLayout, _blades,
+                _plantMotion, _impostorMotion, layout =>
             {
                 Sky.Bind(cmd, layout);
                 _shadows.Bind(cmd, layout);
                 _lights.Bind(cmd, layout, 3);
+                _motion.Bind(cmd, layout, 5);
             });
             GpuTimers.End(cmd, span);
 
-            if (guides || roadGuides)
+            if (guides || roadGuides || utilityGuides)
             {
                 // (The ground's own bound back for the guides drawn over it.)
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _terrain);
@@ -776,7 +823,7 @@ public sealed class WorldRenderer : IDisposable
                 _lights.Bind(cmd, _terrainLayout, 4);
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _guide);
                 span = GpuTimers.Begin(cmd, "Guides");
-                foreach (var (layer, shown) in (ReadOnlySpan<(TrackGuides, bool)>)[(_roadGuides, roadGuides), (_guides, guides)])
+                foreach (var (layer, shown) in (ReadOnlySpan<(TrackGuides, bool)>)[(_roadGuides, roadGuides), (_guides, guides), (_utilityGuides, utilityGuides)])
                 {
                     if (!shown)
                         continue;
@@ -808,26 +855,6 @@ public sealed class WorldRenderer : IDisposable
         span = GpuTimers.Begin(cmd, "Sky");
         cmd.Draw(3, 1, 0, 0);
         GpuTimers.End(cmd, span);
-
-        // (The wires between poles after the sky and all else, writing no depth: a far one, faded to what of its pixel it covers, is
-        // then over what's really behind it, not over the black the sky's not yet drawn on, which the sky then can't draw past.)
-        if (_ground.Binding is not null && _materials.Ready)
-        {
-            var wires = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun, TexOrigin = TexOriginOf(camera) };
-            wires.Camera.W = 2f * tanY / size.Y; // (cable.vert: a pixel, as an angle)
-            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _cables);
-            _materials.Bind(cmd, _trackLayout);
-            Sky.Bind(cmd, _trackLayout);
-            _shadows.Bind(cmd, _trackLayout);
-            _lights.Bind(cmd, _trackLayout, 3);
-            span = GpuTimers.Begin(cmd, "Wires");
-            Objects.DrawWires(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, camera.View(aspect), offset =>
-            {
-                wires.Offset = new float4(offset, 0f);
-                cmd.PushConstants(_trackLayout, Stages, ByteSize.Zero, wires);
-            });
-            GpuTimers.End(cmd, span);
-        }
 
         // (The vehicles' glass last of all, over everything behind it, the sky too.)
         cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicleGlass);
@@ -866,6 +893,29 @@ public sealed class WorldRenderer : IDisposable
         }
 
         GpuTimers.End(cmd, span);
+
+        // (The wires between poles after the sky, the water and the clouds, against the world's depth, writing none: a far one, faded to
+        // what of its pixel it covers, is then over what's really behind it. Drawn before, the clouds (marched against the depth, which
+        // a wire doesn't write) were laid over them, and the water too.)
+        if (_ground.Binding is not null && _materials.Ready)
+        {
+            _target.BeginBlendDepth(cmd);
+            var wires = new TerrainPush { ViewProjection = camera.JitteredViewProjection(aspect), Camera = camPos, Sun = sun, TexOrigin = TexOriginOf(camera) };
+            wires.Camera.W = 2f * tanY / size.Y; // (cable.vert: a pixel, as an angle)
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _cables);
+            _materials.Bind(cmd, _trackLayout);
+            Sky.Bind(cmd, _trackLayout);
+            _shadows.Bind(cmd, _trackLayout);
+            _lights.Bind(cmd, _trackLayout, 3);
+            span = GpuTimers.Begin(cmd, "Wires");
+            Objects.DrawWires(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, camera.View(aspect), offset =>
+            {
+                wires.Offset = new float4(offset, 0f);
+                cmd.PushConstants(_trackLayout, Stages, ByteSize.Zero, wires);
+            });
+            GpuTimers.End(cmd, span);
+            _target.End(cmd);
+        }
 
         // (The exhaust marched against the world's depth, the hot air's bending and the smoke worked out over the picture, then laid on.)
         if (_smoke.Any)
@@ -1104,6 +1154,7 @@ public sealed class WorldRenderer : IDisposable
         Imagery.Dispose();
         _guides.Dispose();
         _roadGuides.Dispose();
+        _utilityGuides.Dispose();
         Pipelines.Destroy(default, _layout);
         Sky.Dispose();
     }

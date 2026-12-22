@@ -472,20 +472,39 @@ public sealed partial class RouteWorld
             // (A crossover's ends laid together where its tracks are close enough that each's ties and bed would reach the other's: each
             // to its middle, how far apart its tracks are given.)
             var (beside, half) = (0.0, 0.0);
+            var halves = (First: 0.0, Second: 0.0);
             if (junction.Kind == JunctionKind.Crossover && routes.Count == 2)
             {
                 var (a, b) = (routes[0].Points, routes[1].Points);
-                var d = routes[0].Normal[0].Piece.Part.DirectionAt(0.0);
+                var part = routes[0].Normal[0].Piece.Part;
+                var d = part.DirectionAt(0.0);
                 var (along, across) = ((b.X - a.X) * d.X + (b.Z - a.Z) * d.Z, Math.Abs((b.X - a.X) * -d.Z + (b.Z - a.Z) * d.X));
+
+                // (On curves: round them, and out from their centre.)
+                if (part.Curve)
+                {
+                    var c = part.Centre;
+                    var (ra, rb) = (Math.Sqrt((a.X - c.X) * (a.X - c.X) + (a.Z - c.Z) * (a.Z - c.Z)), Math.Sqrt((b.X - c.X) * (b.X - c.X) + (b.Z - c.Z) * (b.Z - c.Z)));
+                    var turn = Math.Abs(Math.IEEERemainder(Math.Atan2(b.Z - c.Z, b.X - c.X) - Math.Atan2(a.Z - c.Z, a.X - c.X), Math.Tau));
+                    (along, across) = (turn * ra, Math.Abs(rb - ra));
+                    if (across <= 4.0 * TrackMesh.Shoulder)
+                        halves = (turn * ra * 0.5, turn * rb * 0.5);
+                }
+
                 if (across <= 4.0 * TrackMesh.Shoulder)
                     (beside, half) = (across, along * 0.5);
+                if (halves.First == 0.0)
+                    halves = (half, half);
             }
 
             // (First each end's reverse route's following of its straight's height, on the segments as they lie (a crossover's track
             // gets one from each end); then each end built, its reverse route following every one there.)
             var built = new List<(TurnoutPlan Plain, TurnoutZone Zone)>();
+            var end = 0;
             foreach (var (points, normalRoute, reverseRoute, endHand) in routes)
             {
+                // (Each end's own way to the middle: on curves the outer's is the longer.)
+                half = end++ == 0 ? halves.First : halves.Second;
                 var way = normalRoute[0].Piece.Part.DirectionAt(0.0);
                 (SegmentProfile, double)[] straight = [.. normalRoute.Select(r => (r.Piece.Profile, r.Piece.Part.Length))];
                 var plain = new TurnoutPlan(junction.Number, endHand == Hand.Right ? 1 : -1, junction.Stand, junction.Controlled,
@@ -503,11 +522,21 @@ public sealed partial class RouteWorld
                 }
             }
 
+            // (A crossover's ends laid together: each told how far short of the middle the other takes its track's own ties and bed away
+            // (its turnout's reach past the middle), so its long ties and wide bed take over exactly there, whatever the two tracks' shapes.)
+            if (built.Count == 2 && built[0].Plain.Beside > 0.0)
+            {
+                double Past(int k, double reach) => Math.Max(0.0, Math.Max(reach, built[k].Plain.Half) - built[k].Plain.Half);
+                built = [.. built.Select((b, k) => (b.Plain with { OtherTies = Past(1 - k, built[1 - k].Zone.Normal), OtherBed = Past(1 - k, built[1 - k].Zone.BallastNormal) },
+                    b.Zone))];
+            }
+
             for (var k = 0; k < routes.Count; k++)
             {
                 var (_, normalRoute, reverseRoute, _) = routes[k];
                 var (plain, zone) = built[k];
                 var hand = plain.Hand;
+                half = plain.Half;
 
                 // (Its reverse route's pieces as they run from its points, following every straight their segments do.)
                 var reversePieces = reverseRoute.Select(r => r.Piece with

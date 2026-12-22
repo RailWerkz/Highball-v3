@@ -43,7 +43,13 @@ public sealed class AiEngineer
     /// How often it reads the track ahead (steps), how often it moves the throttle a notch (seconds), and below what it's stopped
     /// (metres a second).
     private const int ReadEvery = 30;
-    private const double NotchEvery = 1.0, Stopped = 0.05;
+    private const double NotchEvery = 1.5, Stopped = 0.05;
+
+    /// How it holds a speed: the rate it aims to gain or lose speed at, so much a second for each metre a second it's off (Firm), at
+    /// most Gentle (metres a second squared); how far off that rate it lets its speed change go before a notch on or off (Band), and how
+    /// long its rate is read over (AccelEase, seconds). Its dynamic eased on or off at most DynamicRate a second, by DynamicGain for each
+    /// metre a second squared it's off that rate; and how long it waits in idle between power and the dynamic (Transition, seconds).
+    private const double Firm = 0.04, Gentle = 0.12, Band = 0.02, AccelEase = 2.0, DynamicRate = 0.12, DynamicGain = 2.0, Transition = 4.0;
 
     /// How close to its stop it's there (metres), the speed it couples at (metres a second: 3 mph), and how far it stretches a joint.
     private const double There = 2.0, CoupleSpeed = 1.34, StretchBy = 0.6;
@@ -91,6 +97,11 @@ public sealed class AiEngineer
     /// How long its air takes to apply (seconds), for its length.
     private double _lag = AirLag;
 
+    /// Its speed a step ago and how fast it's gaining speed (metres a second squared, smoothed over AccelEase); whether it's braking
+    /// (the dynamic or the air) or under power, whether it used the dynamic this time, and how long it's to wait in idle yet before power.
+    private double _lastV = double.NaN, _accel, _switchWait;
+    private bool _braking, _usedDynamic;
+
     /// What's left of its order, as an order given from here (none: it's done, or has none).
     public CrewOrder? Left => State is CrewState.Running or CrewState.Coupling or CrewState.Stretching && Order is { } order
         ? order.How == CrewHow.Distance ? order with { Distance = Math.Max(_goalAt - _run, 0.0) } : order
@@ -111,6 +122,7 @@ public sealed class AiEngineer
         State = CrewState.Running;
         HeldBy = null;
         Uncoupling = -1;
+        _lastV = double.NaN;
         _look.Forget();
         (_sinceRead, _readAt, _cars) = (ReadEvery, _run, train.Cars.Count);
         foreach (var car in train.Cars)
@@ -457,46 +469,68 @@ public sealed class AiEngineer
             if (need > CloseBraking)
             {
                 var share = Math.Clamp(need / HardBraking, 0.0, 1.0);
-                (c.Notch, c.Dynamic, _notchWait) = (0, 0.0, 0.0);
+                (c.Notch, c.Dynamic, _notchWait, _braking) = (0, 0.0, 0.0, true);
                 c.Automatic = Handle(AirBrake.MinimumReduction + (AirBrake.FullService - AirBrake.MinimumReduction) * share);
                 c.Independent = Math.Clamp(share + 0.3, 0.3, 1.0);
                 return;
             }
         }
 
+        // (How fast it's gaining speed, read over a couple of seconds, and the rate it'd like: gently towards the speed it's to run at.)
+        if (h > 0.0)
+        {
+            _accel = double.IsNaN(_lastV) ? 0.0 : _accel + ((v - _lastV) / h - _accel) * Math.Min(h / AccelEase, 1.0);
+            _lastV = v;
+        }
+
+        _switchWait -= h;
+        var want = Math.Clamp(-over * Firm, -Gentle, Gentle);
         var dynamic = train.Cars.Any(car => car.Systems is not null && car.Def.DynamicEffort > 0.0);
-        if (over > 0.1 || v < -Stopped)
-        {
-            // (Too fast: off the throttle; the dynamic over walking pace, the air for more or for a stop close ahead, the independent
-            // at yard speeds.)
-            c.Notch = 0;
-            c.Dynamic = dynamic && v > 3.0 ? Math.Clamp(over * 0.6 + 0.2, 0.0, 1.0) : 0.0;
-            var air = over > 1.5 || (stop < v * v / (2.0 * FinalBraking) && over > 0.3) || (v <= 3.0 && over > 0.5);
-            c.Automatic = air ? Handle(Math.Clamp(AirBrake.MinimumReduction + over * 4.0, AirBrake.MinimumReduction, AirBrake.FullService)) : 0.0;
-            c.Independent = v <= 4.5 || v < -Stopped ? Math.Clamp(over * 0.6, 0.15, 1.0) : 0.0;
-            _notchWait = 0.0;
-            return;
-        }
 
-        // (Braking for a stop close ahead: the air it's set kept on till it's nearly stopped, not let off and set again, as a crew
-        // brakes for a stop.)
-        if (c.Automatic > 0.0 && v > Crawl && stop < v * v / (2.0 * FinalBraking))
+        // (The air: well over the speed, for a stop close ahead, at a walk, or rolling back; kept on for a stop close ahead till it's
+        // nearly stopped, not let off and set again, as a crew brakes for a stop.)
+        var forStop = stop < v * v / (2.0 * FinalBraking);
+        var air = over > 1.5 || (forStop && over > 0.3) || (v <= 3.0 && over > 0.5) || v < -Stopped || (c.Automatic > 0.0 && v > Crawl && forStop);
+        if (air || over > 0.4 && (c.Notch == 0 || over > 1.0) && _switchWait <= 0.0)
+            _braking = true;
+
+        if (_braking)
         {
+            // (Braking: off the throttle; the dynamic eased on and off to lose speed at the rate it'd like, over walking pace; the air
+            // where it's needed; the independent at yard speeds.)
             (c.Notch, _notchWait) = (0, 0.0);
+            if (dynamic && v > 3.0)
+            {
+                c.Dynamic = Math.Clamp(c.Dynamic + Math.Clamp((_accel - want) * DynamicGain * h, -DynamicRate * h, DynamicRate * h), 0.0, 1.0);
+                _usedDynamic |= c.Dynamic > 0.05;
+            }
+            else
+                c.Dynamic = 0.0;
+            if (!(c.Automatic > 0.0 && v > Crawl && forStop))
+                c.Automatic = air ? Handle(Math.Clamp(AirBrake.MinimumReduction + over * 4.0, AirBrake.MinimumReduction, AirBrake.FullService)) : 0.0;
+            c.Independent = v <= 4.5 || v < -Stopped ? Math.Clamp(over * 0.6, 0.15, 1.0) : 0.0;
+
+            // (Under the speed again, the dynamic eased off and the air let go: back to power, after a wait in idle if it was in dynamic.)
+            if (!air && over < -0.3 && c.Dynamic <= 0.02)
+            {
+                (_braking, c.Dynamic, c.Automatic) = (false, 0.0, 0.0);
+                (_switchWait, _usedDynamic) = (_usedDynamic ? Transition : 0.0, false);
+            }
+
             return;
         }
 
-        // (Below it: the brakes off, a notch on every so often till it's near it; close to it, a notch off.)
-        (c.Automatic, c.Independent) = (0.0, over < -0.5 ? 0.0 : c.Independent * 0.98);
-        c.Dynamic = over > -0.2 && c.Dynamic > 0.0 ? c.Dynamic : 0.0;
-        if (_notchWait > 0.0)
+        // (Under power: the brakes off; a notch on or off every so often, as it's gaining speed slower or faster than it'd like, so it
+        // settles on the notch that holds its speed.)
+        (c.Automatic, c.Dynamic, c.Independent) = (0.0, 0.0, over < -0.5 ? 0.0 : c.Independent * 0.98);
+        if (_switchWait > 0.0 || _notchWait > 0.0)
             return;
         _notchWait = NotchEvery;
         var most = set < 5.0 ? 3 : TrainControls.Notches;
-        if (over < -0.8 && c.Notch < most)
-            c.Notch++;
-        else if (over > -0.2 && c.Notch > 0 || c.Notch > most)
+        if (c.Notch > most || _accel > want + Band && c.Notch > 0)
             c.Notch--;
+        else if (_accel < want - Band && c.Notch < most && over < -0.1)
+            c.Notch++;
     }
 
     /// Stopped and held there: off the throttle, the independent on.

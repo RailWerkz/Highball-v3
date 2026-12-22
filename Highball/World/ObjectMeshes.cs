@@ -13,6 +13,10 @@ namespace Highball.World;
 /// Utility's pole_…) one mesh, its parts painted as they're named (Fixed_<Paint>: the track's painted material, track.frag), every one placed a copy of it
 /// (tie.vert, as the ties are), a tile's copies at a time. A light's lamps found from its model: its White part's pieces, each a lens
 /// (where it is, the way it faces), lit as its kind of lamp is (LampSpec) and aimed as the light's set to (its lamps' tilt and turn).
+/// A model painted in Substance Painter (its nodes Body|<texture>, its glass Lamp|<texture>: textures in Lights' or Utility's Textures,
+/// with their maps, ModelMaps) is drawn with the models' shader instead (model.frag, copies as tie.vert places them), its glass glowing
+/// as the lamps come on; its lamps its glass's pieces, its wires tied on at its Wire part's markers (not drawn); and, a dense one, at a
+/// coarser level of its detail the further off its tile is (MeshOptimize).
 /// The spans of wire between poles (RouteObject.Wires), hanging from insulator to insulator (WirePoints), a tile's at a time (cable.vert).
 /// A tile's copies and wires are worked out in the background (BackgroundBuilds: its models read there the first time, the tile drawn
 /// as it was until it's done), and taken in on the main thread (TakeIn), where their buffers and meshes are made.
@@ -41,7 +45,14 @@ public sealed class ObjectMeshes : IDisposable
 
     /// A model: its mesh's vertices and indices, its lamps (where each lens is, the way it faces, in the model's own axes: x across, y up,
     /// z along, and whether it's a globe, shining every way), and where its wires are tied on (a pole's: WirePoints).
-    private sealed record Model(TrackVertex[] Vertices, uint[] Indices, List<(float3 Place, float3 Facing, bool Round)> Lamps, List<float3> Wires);
+    private sealed record Model(TrackVertex[] Vertices, uint[] Indices, List<(float3 Place, float3 Facing, bool Round)> Lamps, List<float3> Wires,
+        List<PaintedPart> Painted);
+
+    /// A painted model's part: its texture's file name, its vertices and indices (its levels of detail one after another) and its levels.
+    private sealed record PaintedPart(string Texture, TrackVertex[] Vertices, uint[] Indices, Detail Detail);
+
+    /// model.frag's lamp glass glowing the lamps' colour as they come on.
+    private const float GlassMaterial = 4f;
 
     private static readonly Dictionary<string, bool> RoundModels = new(StringComparer.OrdinalIgnoreCase);
 
@@ -67,9 +78,11 @@ public sealed class ObjectMeshes : IDisposable
         return round;
     }
 
-    /// Whether a light model's part is a lens (painted White).
+    /// Whether a light model's part is a lens (painted White; a painted model's glass, Lamp|…).
     private static bool IsLens(string part)
     {
+        if (part.StartsWith("Lamp|", StringComparison.OrdinalIgnoreCase))
+            return true;
         var words = part.Split('_');
         return words.Length > 1 && words[1].Equals("White", StringComparison.OrdinalIgnoreCase);
     }
@@ -81,6 +94,16 @@ public sealed class ObjectMeshes : IDisposable
     /// in.
     private readonly ConcurrentDictionary<string, Lazy<Model?>> _models = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Mesh> _meshes = new(StringComparer.OrdinalIgnoreCase);
+
+    /// Each painted model's parts' meshes, with their textures and levels (made on the main thread as its old meshes are), and the
+    /// textures by their file names.
+    private readonly Dictionary<string, List<(TextureBinding Texture, Mesh Mesh, Detail Detail)>> _painted = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TextureBinding> _textures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<Texture2D> _images = [];
+
+    /// The angle a pixel takes up as the camera sees now (radians), set each frame (WorldRenderer.Render): a painted model's level of
+    /// detail its coarsest whose error looks under one.
+    public float PixelAngle { get; set; } = 0.001f;
 
     /// Each model's copies, by tile.
     private readonly Dictionary<string, Dictionary<Tile, Placed>> _placed = new(StringComparer.OrdinalIgnoreCase);
@@ -115,7 +138,10 @@ public sealed class ObjectMeshes : IDisposable
         try
         {
             if (File.Exists(path))
-                model = Read(ModelFile.ReadParts(path), light, pole);
+            {
+                var parts = ModelFile.ReadParts(path);
+                model = parts.Keys.Any(k => k.Contains('|')) ? ReadPainted(path, parts, light) : Read(parts, light, pole);
+            }
         }
         catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
         {
@@ -195,7 +221,30 @@ public sealed class ObjectMeshes : IDisposable
                 lamps.AddRange(Lenses(part));
         }
 
-        return new Model([.. vertices], [.. indices], lamps, wires);
+        return new Model([.. vertices], [.. indices], lamps, wires, []);
+    }
+
+    /// A painted model from its parts: each body and glass part its texture's, made cheaper to draw (its levels of detail: MeshOptimize,
+    /// the glass whole); its lamps its glass's pieces; its wires tied on at the middles of its Wire part's markers.
+    private static Model ReadPainted(string path, Dictionary<string, ModelFile.Shape> parts, bool light)
+    {
+        var drawn = parts.Where(p => p.Key.Contains('|')).Select(p => (Name: p.Key, Texture: p.Key[(p.Key.IndexOf('|') + 1)..], Glass: IsLens(p.Key), Shape: p.Value))
+            .ToList();
+        var optimized = MeshOptimize.Process(path, "objects", [.. drawn.Select(d => (d.Shape, !d.Glass))]);
+        var painted = new List<PaintedPart>();
+        for (var k = 0; k < drawn.Count; k++)
+        {
+            var (shape, detail) = optimized[k];
+            var material = new float2(drawn[k].Glass ? GlassMaterial : 0f, 0f);
+            var vertices = new TrackVertex[shape.Positions.Length];
+            for (var i = 0; i < vertices.Length; i++)
+                vertices[i] = new TrackVertex(shape.Positions[i], shape.Normals[i], shape.Uvs[i], material);
+            painted.Add(new PaintedPart(drawn[k].Texture, vertices, shape.Indices, detail));
+        }
+
+        var lamps = light ? drawn.Where(d => d.Glass).SelectMany(d => Lenses(d.Shape)).ToList() : [];
+        var wires = parts.TryGetValue("Wire", out var markers) ? [.. Pieces(markers).Select(b => (b.Low + b.High) * 0.5f)] : new List<float3>();
+        return new Model([], [], lamps, wires, painted);
     }
 
     /// Where a pole's wires are tied on, in its own axes: the top of its insulators (its glass or porcelain parts', Green or White: their
@@ -430,8 +479,14 @@ public sealed class ObjectMeshes : IDisposable
             Drop(tile);
             foreach (var (model, here) in copies)
             {
-                if (!_meshes.ContainsKey(model) && ModelOf(model) is { } read)
-                    _meshes[model] = Mesh.Create<TrackVertex>(read.Vertices, TrackVertex.Layout, read.Indices, later: true);
+                if (!_meshes.ContainsKey(model) && !_painted.ContainsKey(model) && ModelOf(model) is { } read)
+                {
+                    if (read.Painted.Count > 0)
+                        _painted[model] = [.. read.Painted.Select(p => (TextureOf(p.Texture), Mesh.Create<TrackVertex>(p.Vertices, TrackVertex.Layout, p.Indices, later: true), p.Detail))];
+                    else
+                        _meshes[model] = Mesh.Create<TrackVertex>(read.Vertices, TrackVertex.Layout, read.Indices, later: true);
+                }
+
                 if (!_placed.TryGetValue(model, out var placed))
                     _placed[model] = placed = [];
                 placed[tile] = new Placed(Buffers.UploadLater(MemoryMarshal.AsBytes(here.AsSpan()), VkBufferUsageFlags.VertexBufferBit, "objects." + model), here.Length);
@@ -440,6 +495,21 @@ public sealed class ObjectMeshes : IDisposable
             if (wires is ({ } vertices, { } indices))
                 _wires[tile] = Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, indices, later: true);
         }
+    }
+
+    /// A painted model's texture by its file name (in Lights' Textures, else Utility's), with its maps (ModelMaps); white where there's
+    /// no such file. Made the first time it's wanted, on the main thread.
+    private TextureBinding TextureOf(string name)
+    {
+        if (_textures.TryGetValue(name, out var known))
+            return known;
+        var path = new[] { "Lights", "Utility" }.Select(folder => ContentPath.Get($"Meshes/{folder}/Textures/{name}")).FirstOrDefault(File.Exists);
+        if (path is not null)
+            return _textures[name] = ModelMaps.Painted(path, _images);
+        Log.Warn($"Objects: no texture {name}");
+        var white = Texture2D.Solid(new byte4(255, 255, 255, 255));
+        _images.Add(white);
+        return _textures[name] = ModelMaps.Plain(white, _images);
     }
 
     /// A tile's copies and wires let go.
@@ -478,6 +548,39 @@ public sealed class ObjectMeshes : IDisposable
             }
         }
     }
+
+    /// Draws the painted models' copies in view within DrawReach, with the painted objects' pipeline bound (the models' layout: set 0 each
+    /// part's texture; push as the track's), each part at the coarsest level of its detail whose error looks under a pixel at its tile's
+    /// nearest.
+    public void DrawPainted(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    {
+        foreach (var (name, parts) in _painted)
+        {
+            if (!_placed.TryGetValue(name, out var tiles))
+                continue;
+            foreach (var (texture, mesh, detail) in parts)
+            {
+                texture.Bind(cmd, layout);
+                foreach (var (tile, placed) in tiles)
+                {
+                    var offset = new float3((float)((tile.I - origin.I) * Tiles.Size - cx), (float)-cy, (float)(-(tile.J - origin.J) * Tiles.Size - cz));
+                    var centre = offset + new float3((float)Tiles.Size * 0.5f, 0f, (float)-Tiles.Size * 0.5f);
+                    var far = MathF.Sqrt(centre.X * centre.X + centre.Z * centre.Z) - (float)Tiles.Size * 0.75f;
+                    if (far > DrawReach || !view.Sees(centre, (float)Tiles.Size * 0.75f + 30f))
+                        continue;
+                    var level = detail.Levels.Length - 1;
+                    var near = MathF.Max(far, NearestDetail);
+                    while (level > 0 && detail.Errors[level] > PixelAngle * near)
+                        level--;
+                    push(offset);
+                    mesh.DrawInstancesRange(cmd, placed.Buffer, 0, placed.Count, detail.Levels[level].First, detail.Levels[level].Count);
+                }
+            }
+        }
+    }
+
+    /// The nearest a tile's copies are taken to be for their level of detail (metres).
+    private const float NearestDetail = 0.5f;
 
     /// A tile's spans' wires as one mesh's vertices and indices (metres from the tile's south-west corner; none, if there's nothing to
     /// draw): the insulators on one pole to those on the other
@@ -631,6 +734,15 @@ public sealed class ObjectMeshes : IDisposable
             Free(placed);
         foreach (var mesh in _meshes.Values)
             mesh.Dispose();
+        foreach (var (_, mesh, _) in _painted.Values.SelectMany(p => p))
+            mesh.Dispose();
+        foreach (var binding in _textures.Values)
+            binding.Dispose();
+        foreach (var image in _images)
+            image.Dispose();
+        _painted.Clear();
+        _textures.Clear();
+        _images.Clear();
         foreach (var mesh in _wires.Values)
             mesh.Dispose();
         _wires.Clear();

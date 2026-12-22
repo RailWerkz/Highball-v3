@@ -44,6 +44,16 @@ public sealed record TrackSignal
     /// track or signals round it change (HeadsAround).
     public bool HeadsSet { get; init; }
 
+    /// Whether its mast carries a radio's antenna on its cap, as set by hand (the Inspector's); none set, one of AntennaHeads heads or more
+    /// does (HasAntenna).
+    public bool? Antenna { get; init; }
+
+    /// How many heads a mast has for it to carry an antenna, if it's not set by hand.
+    public const int AntennaHeads = 3;
+
+    /// Whether its mast carries a radio's antenna (a dwarf's never does).
+    public bool HasAntenna => !Dwarf && (Antenna ?? Heads.Length >= AntennaHeads);
+
     /// How the AI dispatcher may use its routes (none set: as any other), each by where it goes (RouteRule.KeyOf).
     public RouteRule[] Rules { get; init; } = [];
 
@@ -95,6 +105,7 @@ public sealed record SignalRoute(List<TrackSegment> Path, List<(TrackJunction Ju
 ///   <Signals Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
 ///     <Signal Id="1" Joint="731" Facing="74.0" Side="Right" Kind="Controlled" Heads="ColorLight ColorLight" Bridge="12" />
 ///     <Signal Id="2" Joint="802" Facing="254.0" Side="Right" Kind="Automatic" Heads="Searchlight" Aspects="4" />   (four-aspect)
+///     <Signal Id="3" Joint="815" Facing="74.0" Side="Right" Kind="Automatic" Heads="ColorLight" Antenna="true" />   (antenna set by hand)
 ///   </Signals>
 public sealed partial class TrackNetwork
 {
@@ -496,6 +507,7 @@ public sealed partial class TrackNetwork
                 Bridge = (int?)e.Attribute("Bridge") ?? 0,
                 Aspects = (int?)e.Attribute("Aspects") == 4 ? 4 : 3,
                 HeadsSet = (bool?)e.Attribute("HeadsSet") ?? false,
+                Antenna = (bool?)e.Attribute("Antenna"),
                 Out = (double?)e.Attribute("Out") ?? 0.0,
                 Along = (double?)e.Attribute("Along") ?? 0.0,
                 Rules = [.. e.Elements("Rule").Select(r => new RouteRule((int?)r.Attribute("To") ?? 0,
@@ -532,6 +544,8 @@ public sealed partial class TrackNetwork
                     text.Append(" Aspects=\"4\"");
                 if (s.HeadsSet)
                     text.Append(" HeadsSet=\"true\"");
+                if (s.Antenna is { } antenna)
+                    text.Append(antenna ? " Antenna=\"true\"" : " Antenna=\"false\"");
                 if (s.Out > 0.0)
                     text.Append(c, $" Out=\"{s.Out:0.###}\"");
                 if (s.Along != 0.0)
@@ -624,7 +638,7 @@ public sealed partial class TrackNetwork
                     {
                         var show = shows?.Invoke(signal) ?? SignalShow.Stop(signal.Heads);
                         yield return new SignalPlacement(Tiles.Under(at.At), at.At.X, at.Y, at.At.Z, -at.Way.X, -at.Way.Z, string.Join(' ', signal.Heads),
-                            at.OnBridge, show.Lamps, show.Orbit);
+                            at.OnBridge, show.Lamps, show.Orbit, signal.HasAntenna, signal.Id);
                     }
     }
 
@@ -635,14 +649,53 @@ public sealed partial class TrackNetwork
             return null;
         var show = SignalShow.Stop(signal.Heads);
         return new SignalPlacement(Tiles.Under(at.At), at.At.X, at.Y, at.At.Z, -at.Way.X, -at.Way.Z, string.Join(' ', signal.Heads),
-            at.OnBridge, show.Lamps, show.Orbit);
+            at.OnBridge, show.Lamps, show.Orbit, signal.HasAntenna, signal.Id);
     }
 
     /// The signal houses, relay cases and propane tanks filed in some tiles as they're drawn (SignalMeshes).
     public IEnumerable<HousePlacement> HousePlacements(IReadOnlyCollection<Tile> tiles) =>
         tiles.SelectMany(t => _tileObjects.TryGetValue(t, out var filed) ? filed.Values : Enumerable.Empty<RouteObject>())
             .Where(o => o.Kind == ObjectKind.SignalHouse)
-            .Select(o => new HousePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Model));
+            .Select(o => new HousePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Model))
+            .Concat(tiles.SelectMany(t => _tileSegments.TryGetValue(t, out var filed) ? filed : Enumerable.Empty<TrackSegment>()).SelectMany(BufferStopsOn));
+
+    /// How far back along its track from its end a buffer stop's striking face stands (metres): its back legs' saddles (bumper.py,
+    /// 2.24 m behind it) a little short of the rails' ends.
+    private const double BufferStopBack = 2.45;
+
+    /// The buffer stops at a segment's ends (TrackNode.BufferStop, where it's still a free end), as they're drawn (SignalMeshes): on the
+    /// rail tops, facing back along it, leaning with its grade.
+    private IEnumerable<HousePlacement> BufferStopsOn(TrackSegment segment)
+    {
+        foreach (var node in (TrackNode[])[segment.From, segment.To])
+        {
+            if (!node.BufferStop || !TakesBufferStop(node) || node.Segments[0] != segment)
+                continue;
+            // (Back along the track from its end, on past where it's cut at a tile's edge or joined between parts, as far as it reaches.)
+            var (on, from, left) = (segment, node, BufferStopBack);
+            while (left > on.Part.Length && Other(on, from) is { Made: true, Segments.Count: 2 } next)
+            {
+                left -= on.Part.Length;
+                from = next;
+                on = next.Segments[0] == on ? next.Segments[1] : next.Segments[0];
+            }
+
+            var length = Math.Max(on.Part.Length, 1e-6);
+            // (Its share along that segment from its From, and which way along it it faces: away from the end.)
+            var way = from == on.From ? 1.0 : -1.0;
+            var share = Math.Min(left / length, 1.0);
+            var t = way > 0 ? share : 1.0 - share;
+            var at = on.Part.At(t);
+            var (dx, dz) = on.Part.DirectionAt(t);
+            (dx, dz) = (dx * way, dz * way);
+            var profile = ProfileOf(on);
+            var step = Math.Min(0.5 / length, 0.5);
+            var (back, ahead) = (Math.Clamp(t - way * step, 0.0, 1.0), Math.Clamp(t + way * step, 0.0, 1.0));
+            var rise = Math.Abs(ahead - back) > 1e-9 ? (profile.HeightAt(ahead) - profile.HeightAt(back)) / (Math.Abs(ahead - back) * length) : 0.0;
+            yield return new HousePlacement(Tiles.Under(at), at.X, profile.HeightAt(t) + TrackMesh.RailTop, at.Z, Math.Atan2(dx, -dz) * 180.0 / Math.PI,
+                "bumper", rise);
+        }
+    }
 
     /// The signal bridges filed in some tiles as they're drawn (SignalMeshes), each as tall as the most heads a signal on it has need,
     /// and how many tracks it has signals over (their joints: one each way on a track share it) (of those filed in the tiles given: a
@@ -654,7 +707,7 @@ public sealed partial class TrackNetwork
         return tiles.SelectMany(t => _tileObjects.TryGetValue(t, out var filed) ? filed.Values : Enumerable.Empty<RouteObject>())
             .Where(o => o.Kind == ObjectKind.SignalBridge)
             .Select(o => on.TryGetValue(o.Id, out var its)
-                ? new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, its.Heads, SignalGantry.BaysOf(o.Span), its.Tracks)
-                : new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, 1, SignalGantry.BaysOf(o.Span), 0));
+                ? new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, its.Heads, SignalGantry.BaysOf(o.Span), its.Tracks, o.Id)
+                : new BridgePlacement(o.Tile, o.X, o.Y, o.Z, o.Heading, o.Leg, 1, SignalGantry.BaysOf(o.Span), 0, o.Id));
     }
 }

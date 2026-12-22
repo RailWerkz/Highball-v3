@@ -18,6 +18,9 @@ layout(location = 4) out float vHeight;
 layout(location = 5) flat out vec2 vFade;
 layout(location = 6) flat out vec4 vSeason;  // a leaf's (plant_wind.glsl's seasonOf): the colour it turns, how far it has
 layout(location = 7) flat out vec2 vLeaves;  // how many of its leaves have fallen, how fresh they are
+layout(location = 10) out vec3 vBack;        // the motion pass's (plant_motion.frag): from this point to where the wind had it last frame
+// (Drawn again for the motion pass, where only what's seen of it is written: its place worked out the same way in both.)
+invariant gl_Position;
 
 void main()
 {
@@ -38,10 +41,19 @@ void main()
     vec3 turned = vec3(model.x * t.x - model.z * t.y, model.y, model.x * t.y + model.z * t.x);
     vec3 normal = vec3(inNormal.x * t.x - inNormal.z * t.y, inNormal.y, inNormal.x * t.y + inNormal.z * t.x);
 
-    // (Moved by the wind, but not into the far shadow cascades, kept for frames at a time: DrawShadows says so by a sun.y of 2.)
+    // (Moved by the wind, but not into the far shadow cascades, kept for frames at a time: DrawShadows says so by a sun.y of 2. In
+    // the motion pass, where the wind had it last frame too.)
     vec3 relative = standing + turned;
-    if (pc.sun.y < 1.5 && size > 0.0)
-        relative += windOffset(inPosition, normal, windSpecies(inLook.w), size, random, placeNear(inPlace.xyz, pc.camera.xz).xz, pc.band.w > 0.1, standing);
+    vBack = vec3(0.0);
+    if ((pc.sun.y < 1.5 || pc.sun.y > MotionPass) && size > 0.0)
+    {
+        vec2 place = placeNear(inPlace.xyz, pc.camera.xz).xz;
+        bool leaf = pc.band.w > 0.1;
+        vec3 now = windOffset(inPosition, normal, windSpecies(inLook.w), size, random, place, leaf, standing);
+        relative += now;
+        if (pc.sun.y > MotionPass)
+            vBack = windOffset(inPosition, normal, windSpecies(inLook.w), size, random, place, leaf, standing, true) - now;
+    }
     vRelative = relative;
     // (Nudged up, so a normal pointing straight down, leaned halfway up, doesn't come to nothing.)
     vNormal = normalize(mix(normal, vec3(0.0, 1.0, 0.0), pc.band.w) + vec3(0.0, 1e-3, 0.0));

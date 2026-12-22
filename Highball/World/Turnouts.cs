@@ -6,10 +6,12 @@ namespace Highball.World;
 /// the straight's right, -1 to its left), the side its stand's on and whether it's controlled (a power machine, not a hand throw), and
 /// its two routes as pieces of track from its points (each part turned to run away from them, its height with it: the reverse route's
 /// the straight's through the turnout). A crossover's end: how far beside its track the other is, and how far along its middle is (its
-/// ties and bed laid to there, across both tracks where they'd reach the other's). Another turnout facing it on its straight, near enough
-/// that their own track would overlap: how the two share it (TurnoutFacing). Which way it's set is drawn apart (SwitchMeshes).
+/// ties and bed laid to there, across both tracks where they'd reach the other's), and how far short of its middle the other end takes
+/// that track's plain ties and bed away (OtherTies, OtherBed; negative where not known): its own ties and bed run across it from there.
+/// Another turnout facing it on its straight, near enough that their own track would overlap: how the two share it (TurnoutFacing).
+/// Which way it's set is drawn apart (SwitchMeshes).
 public sealed record TurnoutPlan(int Number, int Hand, Hand Stand, bool Controlled, List<Trackbed.Piece> Normal, List<Trackbed.Piece> Reverse,
-    double Beside = 0.0, double Half = 0.0, TurnoutFacing? Facing = null)
+    double Beside = 0.0, double Half = 0.0, TurnoutFacing? Facing = null, double OtherTies = -1.0, double OtherBed = -1.0)
 {
     private List<(double U, double Along, double Out)>? _spread;
 
@@ -368,7 +370,8 @@ public static class TurnoutMesh
                 var slant = (float)Math.Max(reverseWay.X * way.X + reverseWay.Z * way.Z, 0.5);
                 var top = Local(at, height + TieTop);
                 // (From past one route to past the other, across; the first two, the head-block ties, on out under the stand on its side.)
-                var both = plan.Beside > 0.0 && out_ >= plan.Beside - Apart;
+                // (Under both from where the other end's taken that track's own ties away: so none's left out, nor doubled.)
+                var both = plan.Beside > 0.0 && (plan.OtherTies >= 0.0 ? s >= plan.Half - plan.OtherTies : out_ >= plan.Beside - Apart);
                 var (near, far) = (-h * TieLength * 0.5f, h * ((float)(both ? plan.Beside : out_) + TieLength * 0.5f));
                 var (low, high) = (MathF.Min(near, far), MathF.Max(near, far));
                 var other = facing is not null && s >= facing.TiesFrom ? (float?)facing.OutAt(s) : null;
@@ -435,7 +438,8 @@ public static class TurnoutMesh
                 // that one's own bed takes it (zone.BallastNormal), the other's taken in from where its own would have; each a step, two
                 // sections at one place, as the other's bed ends or starts there.)
                 var bedTo = facing is not null ? facing.Until : plan.Beside > 0.0 ? plan.Half : zone.BallastNormal;
-                var widens = plan.Beside > 0.0 ? Where(spread, plan.Beside - 2.0 * shoulder).Along : double.MaxValue;
+                var widens = plan.Beside <= 0.0 ? double.MaxValue
+                    : plan.OtherBed >= 0.0 ? plan.Half - plan.OtherBed : Where(spread, plan.Beside - 2.0 * shoulder).Along;
                 if (widens >= bedTo)
                     widens = double.MaxValue;
                 void Ring(double s, bool wide, bool own = true, bool other = false)

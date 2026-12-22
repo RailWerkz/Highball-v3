@@ -18,7 +18,7 @@ public sealed partial class EditorScreen
 
     /// What of the gizmo's being dragged; the object as it was, and as it's been dragged to; where the drag was taken (along the arrow,
     /// round the ring, or how far out).
-    private enum GizmoHandle { None, North, East, Track, Ring }
+    private enum GizmoHandle { None, North, East, Track, Away, Ring }
     private GizmoHandle _gizmoHandle;
     private RouteObject? _gizmoFrom, _gizmoTo;
     private double _gizmoGrab;
@@ -37,12 +37,18 @@ public sealed partial class EditorScreen
     {
         var handles = new List<(GizmoHandle, float2, float2)>();
         var at = (o.X, o.Z);
-        // (A trackside object only moves along its track: it's turned with it.)
+        // (A trackside object moves along its track, or nearer it and further off on its side: it's turned with it.)
         switch (o.ByTrack ? ObjectGizmo.Move : _objectGizmo)
         {
             case ObjectGizmo.Move when o.ByTrack:
                 if (_world.Track.TrackBeside(o) is { } track && Gizmo(source, at, track.Way, origin, size) is { } along)
+                {
                     handles.Add((GizmoHandle.Track, along.Middle, along.Forward));
+                    var away = AwayFromTrack(track);
+                    if (Gizmo(source, at, (away.Z, -away.X), origin, size) is { } off)
+                        handles.Add((GizmoHandle.Away, off.Middle, off.Across));
+                }
+
                 break;
             case ObjectGizmo.Move:
                 if (Gizmo(source, at, GizmoNorth(o), origin, size) is { } axes)
@@ -100,6 +106,8 @@ public sealed partial class EditorScreen
             {
                 GizmoHandle.North or GizmoHandle.East => (p.X - selected.X) * axis.X + (p.Z - selected.Z) * axis.Z,
                 GizmoHandle.Track => _world.Track.TrackBeside(selected) is { } track ? (p.X - selected.X) * track.Way.X + (p.Z - selected.Z) * track.Way.Z : 0.0,
+                GizmoHandle.Away => _world.Track.TrackBeside(selected) is { } track && AwayFromTrack(track) is var away
+                    ? (p.X - selected.X) * away.X + (p.Z - selected.Z) * away.Z : 0.0,
                 _ => TrackNetwork.BearingOf((p.X - selected.X, p.Z - selected.Z)),
             };
             return true;
@@ -129,6 +137,16 @@ public sealed partial class EditorScreen
         return handle == GizmoHandle.North ? north : (-north.Z, north.X);
     }
 
+    /// The way straight out from a trackside object's track to its side (unit, in the route's metres).
+    private static (double X, double Z) AwayFromTrack((TrackSegment Segment, double T, (double X, double Z) Way, bool Left) track)
+    {
+        var left = JunctionGeometry.LeftOf(track.Way);
+        return track.Left ? left : (-left.X, -left.Z);
+    }
+
+    /// How near its track a trackside object can be brought (a little more than nothing: nothing would set it free), metres.
+    private const double NearestTrackside = 0.01;
+
     private static float Distance2(float2 a, float2 b) => MathF.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
 
     /// An object as the handle being dragged takes it, the pointer at a place: moved along its line (or the track), or turned.
@@ -152,6 +170,17 @@ public sealed partial class EditorScreen
                 var along = (p.X - start.X) * track.Way.X + (p.Z - start.Z) * track.Way.Z - _gizmoGrab;
                 return _world.Track.SlidAlong(start, along) is { } slid ? slid with { Y = HeightAt(source)(slid.X, slid.Z) } : null;
             }
+            case GizmoHandle.Away:
+            {
+                if (_world.Track.TrackBeside(start) is not { } track)
+                    return null;
+                var away = AwayFromTrack(track);
+                var offset = Math.Max(start.Offset + (p.X - start.X) * away.X + (p.Z - start.Z) * away.Z - _gizmoGrab, NearestTrackside);
+                var foot = track.Segment.Part.At(track.T);
+                var (x, z) = (foot.X + away.X * offset, foot.Z + away.Z * offset);
+                // (Still facing as it did: a pole put down on a utility line's marker stays turned along that line.)
+                return start with { X = x, Z = z, Y = HeightAt(source)(x, z), Offset = offset, Tile = Tiles.Under((x, z)) };
+            }
             case GizmoHandle.Ring:
                 return start with { Heading = ((start.Heading + TrackNetwork.BearingOf((p.X - start.X, p.Z - start.Z)) - _gizmoGrab) % 360.0 + 360.0) % 360.0 };
             default:
@@ -170,7 +199,7 @@ public sealed partial class EditorScreen
         foreach (var (handle, a, b) in GizmoHandles(o, source, origin, size))
         {
             var lit = _gizmoHandle == handle || (_gizmoHandle == GizmoHandle.None && (a == b ? Distance2(mouse, a) <= S(10f) : DistanceToLine(mouse, a, b) <= S(GizmoPickPixels)));
-            var color = handle is GizmoHandle.East ? AcrossColor : handle is GizmoHandle.Ring ? AcrossColor : ForwardColor;
+            var color = handle is GizmoHandle.East or GizmoHandle.Away ? AcrossColor : handle is GizmoHandle.Ring ? AcrossColor : ForwardColor;
             if (a != b)
             {
                 Arrow(draw, a, b, color, lit);

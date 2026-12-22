@@ -152,6 +152,8 @@ public sealed class Settings
         ["light_cobra"] = new LampSetting { Kelvin = 2900f, Power = 220f, Range = 32f, Inner = 35f, Outer = 58f, PoleSide = 65f },
         ["light_platform"] = new LampSetting { Kelvin = 2900f, Power = 45f, Range = 14f, Inner = 42f, Outer = 70f },
         ["light_yard_mast"] = new LampSetting { Kelvin = 2900f, Power = 900f, Range = 70f, Inner = 37f, Outer = 62f, PoleSide = 50f },
+        ["light_wood_flood"] = new LampSetting { Kelvin = 3500f, Power = 500f, Range = 45f, Inner = 30f, Outer = 55f, PoleSide = 50f },
+        ["light_area"] = new LampSetting { Kelvin = 4000f, Power = 300f, Range = 35f, Inner = 40f, Outer = 68f, PoleSide = 55f },
     };
 
     /// Each kind of locomotive's lamps (by its vehicle's id), as set in a game (VehicleWindow); a kind not here lit as LocoLamps is
@@ -323,6 +325,9 @@ public sealed class Settings
             {
                 var text = File.ReadAllText(FilePath);
                 Current = JsonSerializer.Deserialize<Settings>(text, Options) ?? new Settings();
+                // (A kind of lamp added since these were saved has its defaults: the saved list takes the whole list's place.)
+                foreach (var (model, lamp) in new Settings().LampLights)
+                    Current.LampLights.TryAdd(model, lamp);
             }
         }
         catch (Exception e)

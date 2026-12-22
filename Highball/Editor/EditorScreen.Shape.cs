@@ -105,7 +105,7 @@ public sealed partial class EditorScreen
             return;
         var parts = PartsFromA(run, a);
         var (t1, t2) = (parts[0].DirectionAt(0.0), parts[^1].DirectionAt(1.0));
-        var smooth = Biarc((a.X, a.Z), t1, (b.X, b.Z), t2);
+        var smooth = Biarc((a.X, a.Z), t1, (b.X, b.Z), t2, flatten: false);
         var (before, after) = (Sharpest(parts), Sharpest(smooth));
         string Shown(double? r) => r is { } v ? CurveLabel(v) : "straight";
         Relay(run, a, b, smooth, $"{RunLabel(run)} smoothed: sharpest curve {Shown(before)} before, {Shown(after)} after", smooth.Count == 2 ? [true, false] : null);
@@ -235,7 +235,7 @@ public sealed partial class EditorScreen
                 continue;
             var (p1, t1) = EndOf(end);
             var (p2, out2) = EndOf(other);
-            var join = Biarc(p1, t1, p2, (-out2.X, -out2.Z));
+            var join = Biarc(p1, t1, p2, (-out2.X, -out2.Z), flatten: false);
             LayChain(terrain.Source, join, end, other, end.Segments[0].TrackType, join.Count == 2 ? [true, false] : null, end.Segments[0].SpeedLimit,
                 end.Segments[0].Name, osmSpeed: false, ruleSet: end.Segments[0].RuleSet, number: end.Segments[0].Number);
             joined++;

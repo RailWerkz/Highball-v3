@@ -36,10 +36,13 @@ public sealed partial class BridgeMeshes
         var (bridge, from, to) = (group.Along, group.From, group.To);
         var up = MeshBuilder.Up;
 
+        // (Laid out as its tracks lie at its middle; each place moved with them as they lie where it is: BridgeGroup.Lateral.)
+        var lateral = group.Lateral(network);
         double3 At(double s, double l, double y)
         {
             var (at, way, height) = bridge.Point(network, s);
             var side = JunctionGeometry.LeftOf(way);
+            l = lateral(s, l);
             return new double3(at.X + side.X * l, height + y, at.Z + side.Z * l);
         }
 
@@ -231,15 +234,19 @@ public sealed partial class BridgeMeshes
             var (at, way, height) = bridge.Point(network, s);
             var outward = (X: way.X * out_, Z: way.Z * out_);
             var side = JunctionGeometry.LeftOf(way);
-            (double X, double Z) Place(double ahead, double l) => (at.X + outward.X * ahead + side.X * l, at.Z + outward.Z * ahead + side.Z * l);
+            (double X, double Z) Place(double ahead, double w) => (at.X + outward.X * ahead + side.X * w, at.Z + outward.Z * ahead + side.Z * w);
             var seat = height + Seat(end);
             var foot = Math.Min(groundAt(at.X, at.Z), seat) - Footing;
-            var middle = (wallLeft + wallRight) * 0.5;
-            var halfWide = (wallLeft - wallRight) * 0.5;
+            var (wl, wr) = (lateral(s, wallLeft), lateral(s, wallRight));
+            var middle = (wl + wr) * 0.5;
+            var halfWide = (wl - wr) * 0.5;
             b.Box(Place(-(ShoeIn + ShoeAlong + 0.2) * 0.5, middle), way, (ShoeIn + ShoeAlong + 0.2) * 0.5, halfWide, foot, seat, concrete);
             b.Box(Place(EndWall * 0.5, middle), way, EndWall * 0.5, halfWide, foot, height, concrete);
-            foreach (var l in (ReadOnlySpan<double>)[wallLeft - WingThick * 0.5, wallRight + WingThick * 0.5])
-                b.Box(Place(EndWall + WingLength * 0.5, l), way, WingLength * 0.5, WingThick * 0.5, foot, height + ParapetHigh * 0.5, concrete);
+            foreach (var (l, thick) in (ReadOnlySpan<(double, double)>)[(wallLeft, -WingThick * 0.5), (wallRight, WingThick * 0.5)])
+            {
+                var (middleOf, along) = WingOn(At(s, l, 0.0), At(s - out_, l, 0.0), side, thick);
+                b.Box(middleOf, along, WingLength * 0.5, WingThick * 0.5, foot, height + ParapetHigh * 0.5, concrete);
+            }
         }
     }
 

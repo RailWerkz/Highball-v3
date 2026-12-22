@@ -50,7 +50,8 @@ public sealed partial class EditorScreen
     }
 
     /// The legend (View): each kind of track as the guides (and OpenStreetMap's own map) draw it, on a card over the viewport's top-right
-    /// corner; each kind of road as the map draws it, on one at the middle of its right side.
+    /// corner; each kind of road as the map draws it, on one at the middle of its right side; in Lights / Utility, the utility guides'
+    /// colours, on one over its bottom-right corner.
     private void DrawLegend()
     {
         var right = _viewport.Max.X - S(12f);
@@ -58,6 +59,27 @@ public sealed partial class EditorScreen
             (list, from, to, i) => TrackSample(list, from, to, TrackLooks[i]));
         LegendCard("##roadlegend", new float2(right, (_viewport.Min.Y + _viewport.Max.Y) * 0.5f), new float2(1f, 0.5f), RoadKinds,
             (list, from, to, i) => RoadSample(list, from, to, RoadLooks[i]));
+        if (OnLineside)
+            LegendCard("##utilitylegend", new float2(right, _viewport.Max.Y - S(48f)), new float2(1f, 1f), UtilityKinds,
+                (list, from, to, i) => UtilitySample(list, from, to, i));
+    }
+
+    /// The utility guides' kinds, and their colours (guide.frag's UtilityColours): transmission, 40 kV, distribution, telephone, lamps.
+    private static readonly string[] UtilityKinds = ["Transmission", "40 kV", "Distribution", "Telephone", "Lamps"];
+    private static readonly Rgba[] UtilityColours =
+        [Rgba.Hex(0xEB4233), Rgba.Hex(0xB35CF2), Rgba.Hex(0xFFB81F), Rgba.Hex(0x33CCE6), Rgba.Hex(0xFFFFE6)];
+
+    /// A utility guide's sample: its line dashed (none for lamps), its marker in the middle, rimmed dark.
+    private static void UtilitySample(ImDrawListPtr list, float2 from, float2 to, int kind)
+    {
+        var colour = UtilityColours[kind];
+        var dash = S(5f);
+        if (kind < 4)
+            for (var x = from.X; x < to.X; x += dash * 2f)
+                list.AddLine(new float2(x, from.Y), new float2(MathF.Min(x + dash, to.X), from.Y), colour, S(2f));
+        var (middle, half) = ((from + to) * 0.5f, S(5f));
+        list.AddRectFilled(middle - new float2(half), middle + new float2(half), Rgba.Hex(0x141414));
+        list.AddRectFilled(middle - new float2(half - S(1.5f)), middle + new float2(half - S(1.5f)), colour);
     }
 
     /// A legend's card, like the 2D | 3D switch's, at a point of the viewport (pivot: which of its corners or sides is there): a sample of

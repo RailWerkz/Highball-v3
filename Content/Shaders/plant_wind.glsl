@@ -67,19 +67,27 @@ int windSpecies(float code)
 // beside a vehicle at TrainAirAt, more faster); own: its plant's own number, so neighbours buffet each their own way.
 // (Beside a train, only its vehicle pushing hardest there: added up, two meeting at a gap pushed twice as hard, and the grass jolted as
 // each gap went by. Its wake's added to that.)
-vec2 trainPush(vec3 point, vec3 foot, float own)
+// past: as it pushed last frame (each piece back where it was then, along its way at its speed).
+vec2 trainPush(vec3 point, vec3 foot, float own, bool past)
 {
     int count = int(wind.trains.x + 0.5);
     vec2 push = vec2(0.0);
     vec2 beside = vec2(0.0);
     float besideMost = 0.0;
-    float clock = wind.trains.y;
+    float clock = wind.trains.y - (past ? wind.before.z : 0.0);
     for (int k = 0; k < count; k++)
     {
         vec4 a = wind.piece[k * 2];
         vec4 b = wind.piece[k * 2 + 1];
         vec2 ab = b.xz - a.xz;
         float length2 = max(dot(ab, ab), 1e-4);
+        if (past)
+        {
+            // (It goes from b to a: last frame it was that much further back, toward b.)
+            vec2 back = ab * inversesqrt(length2) * a.w * wind.before.z;
+            a.xz += back;
+            b.xz += back;
+        }
         float s = clamp(dot(foot.xz - a.xz, ab) / length2, 0.0, 1.0);
         vec2 off = foot.xz - (a.xz + ab * s);
         float d = length(off);
@@ -116,6 +124,11 @@ vec2 trainPush(vec3 point, vec3 foot, float own)
     return push + beside;
 }
 
+vec2 trainPush(vec3 point, vec3 foot, float own)
+{
+    return trainPush(point, foot, own, false);
+}
+
 // How far the wind moves a point of a plant (metres, in the world). model: the point in its model (at a size of 1, its foot at 0);
 // normal: its normal, turned as the instance is; size: how big it's drawn; random: its instance's number; place: where it stands (x, z,
 // wrapped); leaf: whether it's a leaf (flutters), not bark.
@@ -129,7 +142,8 @@ float treeDrag(float push)
     return min(push * push / 300.0 + push / 40.0, 2.2);
 }
 
-vec3 weatherWind(vec3 model, vec3 normal, int species, float size, float random, vec2 place, bool leaf)
+// past: where the wind had it last frame (for its motion).
+vec3 weatherWind(vec3 model, vec3 normal, int species, float size, float random, vec2 place, bool leaf, bool past)
 {
     vec2 air = wind.air.xz;
     float speed = length(air);
@@ -139,9 +153,11 @@ vec3 weatherWind(vec3 model, vec3 normal, int species, float size, float random,
     vec2 across = vec2(-dir.y, dir.x);
     vec4 shape = wind.shape[species];
     vec4 phase = wind.phase[species];
+    if (past)
+        phase.xy -= wind.step[species].xy;
 
     // (What it feels here and now: less than the wind between gusts, more in one.)
-    float push = speed * mix(0.45, 1.35, gustAt(place));
+    float push = speed * mix(0.45, 1.35, gustAt(place, past));
     float h = clamp(model.y / shape.x, 0.0, 1.0);
     float tall = shape.x * size;
     float own = random * 6.2831853;
@@ -160,7 +176,7 @@ vec3 weatherWind(vec3 model, vec3 normal, int species, float size, float random,
     // The whole plant's bend: its top pushed downwind (bend: a share of its height, about at 15 m/s), by the gust a moment ago where it
     // stands (the gust field's blown downwind, so that's the gust a little downwind now), the trunk taking it up late; swaying about
     // that at its own pace, and a little across.
-    float trunkPush = speed * mix(0.45, 1.35, gustAt(place + dir * min(speed * TrunkLag, 12.0)));
+    float trunkPush = speed * mix(0.45, 1.35, gustAt(place + dir * min(speed * TrunkLag, 12.0), past));
     float drag = treeDrag(trunkPush);
     float lean = shape.z * tall * drag;
     float sway = sin(phase.x + own) * (0.22 * lean + 0.08 * shape.z * tall * min(trunkPush / 5.0, 1.0));
@@ -180,7 +196,7 @@ vec3 weatherWind(vec3 model, vec3 normal, int species, float size, float random,
         float turn = fract(random * 37.7) * 6.2831853;
         vec2 t = vec2(cos(turn), sin(turn));
         vec2 at = vec2(model.x * t.x - model.z * t.y, model.x * t.y + model.z * t.x) * size;
-        float limbPush = speed * mix(0.45, 1.35, gustAt(place + at));
+        float limbPush = speed * mix(0.45, 1.35, gustAt(place + at, past));
         float limbPhase = own + atan(model.z, model.x) * 2.0 + h * 2.5;
         float limbSway = sin(phase.x * 1.7 + limbPhase);
         float give = LimbGive * shape.z * tall * out_ * h;
@@ -200,13 +216,14 @@ vec3 weatherWind(vec3 model, vec3 normal, int species, float size, float random,
     return off;
 }
 
-// The weather's wind and the trains' air together; foot: where the plant stands (relative to the camera, as it's drawn).
-vec3 windOffset(vec3 model, vec3 normal, int species, float size, float random, vec2 place, bool leaf, vec3 foot)
+// The weather's wind and the trains' air together; foot: where the plant stands (relative to the camera, as it's drawn); past: as they
+// had it last frame.
+vec3 windOffset(vec3 model, vec3 normal, int species, float size, float random, vec2 place, bool leaf, vec3 foot, bool past)
 {
-    vec3 off = weatherWind(model, normal, species, size, random, place, leaf);
+    vec3 off = weatherWind(model, normal, species, size, random, place, leaf, past);
     if (wind.trains.x < 0.5)
         return off;
-    vec2 push = trainPush(foot + vec3(0.0, model.y * size, 0.0), foot, random);
+    vec2 push = trainPush(foot + vec3(0.0, model.y * size, 0.0), foot, random, past);
     if (dot(push, push) < 1e-6)
         return off;
     vec4 shape = wind.shape[species];
@@ -226,5 +243,14 @@ vec3 windOffset(vec3 model, vec3 normal, int species, float size, float random, 
     vec2 bend = push * give;
     return off + vec3(bend.x, -dot(bend, bend) / (2.0 * up), bend.y);
 }
+
+vec3 windOffset(vec3 model, vec3 normal, int species, float size, float random, vec2 place, bool leaf, vec3 foot)
+{
+    return windOffset(model, normal, species, size, random, place, leaf, foot, false);
+}
+
+// A plant's motion pass (Vegetation.Draw: its models and impostors drawn again with plant_motion.frag, writing only where they're
+// what's seen) says so by a sun.y of 3; drawn for its colour or a shadow, none's worked out.
+const float MotionPass = 2.5;
 
 #endif

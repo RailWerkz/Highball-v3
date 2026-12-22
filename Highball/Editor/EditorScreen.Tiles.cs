@@ -64,6 +64,12 @@ public sealed partial class EditorScreen
         return (MapToScreen(c[0].X, c[0].Y), MapToScreen(c[1].X, c[1].Y), MapToScreen(c[2].X, c[2].Y), MapToScreen(c[3].X, c[3].Y));
     }
     private TileDownload? _download;
+
+    /// The utility lines being fetched, if they are (UtilityFetch); why the last fetch stopped short, if it did; how many 1 m tiles are
+    /// without them (worked out again after a download or fetch).
+    private UtilityFetch? _utilityFetch;
+    private string? _utilityNote;
+    private int? _utilitiesMissing;
     private bool _workedOut;
     private readonly HashSet<Tile> _written = [];
     private string? _downloadNote;
@@ -311,6 +317,53 @@ public sealed partial class EditorScreen
             return;
         _downloadNote = download.Cancelled ? null : download.Error;
         _download = null;
+        _utilitiesMissing = null;
+        // (The 1 m tiles written get their utility lines fetched after.)
+        var fine = _written.Where(t => _downloaded.GetValueOrDefault(t) == TileDetail.Fine).ToList();
+        if (fine.Count > 0 && _utilityFetch is null && !download.Cancelled)
+            StartUtilityFetch(fine);
+    }
+
+    /// The utility lines of some 1 m tiles fetched.
+    private void StartUtilityFetch(List<Tile> tiles)
+    {
+        _utilityNote = null;
+        _utilityFetch = new UtilityFetch(tiles);
+    }
+
+    /// Once a frame: the tiles whose utility lines have come in get their guides baked; a fetch finished let go.
+    private void PollUtilityFetch()
+    {
+        if (_utilityFetch is not { } fetch)
+            return;
+        var finished = fetch.Finished;
+        while (fetch.Written.TryDequeue(out var tile))
+        {
+            _utilityTiles.Remove(tile);
+            _world.UtilitiesArrived(tile);
+        }
+        if (!finished)
+            return;
+        _utilityNote = fetch.Cancelled ? null : fetch.Error;
+        (_utilityFetch, _utilitiesMissing) = (null, null);
+    }
+
+    /// The progress of a fetch of utility lines, as a download's.
+    private void FetchProgress(UtilityFetch fetch, float width)
+    {
+        var list = ImGui.GetWindowDrawList();
+        var at = ImGui.GetCursorScreenPos();
+        var (left, right) = ($"Utility lines: {fetch.Done} of {fetch.Total} tiles", $"{fetch.Bytes / (1024.0 * 1024.0):0.0} MB");
+        list.AddText(at, TextDim, left);
+        list.AddText(new float2(at.X + width - ImGui.CalcTextSize(right).X, at.Y), TextDim, right);
+        ImGui.Dummy(new float2(width, ImGui.CalcTextSize(left).Y));
+        var bar = ImGui.GetCursorScreenPos();
+        var thick = S(4f);
+        var part = fetch.Total > 0 ? Math.Clamp((fetch.Done + fetch.Failed) / (float)fetch.Total, 0f, 1f) : 0f;
+        list.AddRectFilled(bar, bar + new float2(width, thick), Rgba.Hex(0x34373E), thick * 0.5f);
+        if (part > 0f)
+            list.AddRectFilled(bar, bar + new float2(width * part, thick), Accent, thick * 0.5f);
+        ImGui.Dummy(new float2(width, thick));
     }
 
     /// The progress of a download: how many tiles are done of how many, and how much has come in, on one line over a thin bar.

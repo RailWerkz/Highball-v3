@@ -318,6 +318,7 @@ public sealed partial class EditorScreen : Screen
         SaveSettingsOnceLetGo();
         SaveToolOptions();
         PollDownload();
+        PollUtilityFetch();
         if (_tool == Tool.Tiles)
             DrawTilesWindow();
         UndoKeys();
@@ -418,6 +419,26 @@ public sealed partial class EditorScreen : Screen
             if (ImGui.Button(_picked.Count == 0 ? "Download selected" : $"Download selected  ·  {SizeText(EstimatedBytes())}", full))
                 StartDownload();
             ImGui.PopStyleColor(4);
+            ImGui.EndDisabled();
+        }
+
+        // (OpenStreetMap's power and telephone lines, poles and lamps of the 1 m tiles without them, for the utility guides.)
+        if (_utilityFetch is { } fetch)
+        {
+            FetchProgress(fetch, width);
+            ImGui.BeginDisabled(fetch.Cancelled);
+            if (ImGui.Button(fetch.Cancelled ? "Cancelling##utilities" : "Cancel##utilities", full))
+                fetch.Cancel();
+            ImGui.EndDisabled();
+        }
+        else
+        {
+            if (_utilityNote is { } note)
+                ImGui.TextColored(RemoveEdge.Float4, note);
+            _utilitiesMissing ??= UtilityFetch.Missing(_downloaded).Count;
+            ImGui.BeginDisabled(_download is not null || _utilitiesMissing == 0);
+            if (ImGui.Button(_utilitiesMissing > 0 ? $"Fetch utility lines  ·  {_utilitiesMissing} tiles" : "Fetch utility lines", full))
+                StartUtilityFetch(UtilityFetch.Missing(_downloaded));
             ImGui.EndDisabled();
         }
 

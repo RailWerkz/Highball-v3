@@ -163,6 +163,65 @@ public sealed record BridgeGroup(TrackBridge Along, double From, double To, doub
 
     /// Its middle's offset to Along's left (between its outer tracks).
     public double Middle => (Offsets.Max() + Offsets.Min()) * 0.5;
+
+    /// Where a place laid out so far to Along's left (as its tracks lie at its middle: Offsets) goes at a place along Along's run, its
+    /// tracks as they really lie there: each track's offset its own there, a place between two tracks kept the same share of the way
+    /// between them, one past an outer track kept as far past it. So its deck's edges, girders and piers follow tracks that draw apart
+    /// or together along it. (A track's kept within 4 m of where it lies at the middle, and tracks that'd cross kept apart: no jumps.)
+    public Func<double, double, double> Lateral(TrackNetwork network)
+    {
+        if (Members.Count < 2)
+            return (_, l) => l;
+        var order = Enumerable.Range(0, Offsets.Length).OrderBy(i => Offsets[i]).ToArray();
+        var laid = order.Select(i => Offsets[i]).ToArray();
+        var known = new Dictionary<double, double[]>();
+
+        double[] There(double s)
+        {
+            if (known.TryGetValue(s, out var found))
+                return found;
+            var (at, way, _) = Along.Point(network, s);
+            var left = JunctionGeometry.LeftOf(way);
+            var real = new double[order.Length];
+            for (var k = 0; k < order.Length; k++)
+            {
+                var member = Members[order[k]];
+                if (member == Along)
+                {
+                    real[k] = 0.0;
+                    continue;
+                }
+
+                // (Square across from here on its track's line: carried straight on past its run's end, where its run ends short of here.)
+                var (foot, on, _) = member.Point(network, member.Nearest(at).S);
+                var t = (at.X - foot.X) * on.X + (at.Z - foot.Z) * on.Z;
+                var (dx, dz) = (foot.X + on.X * t - at.X, foot.Z + on.Z * t - at.Z);
+                var aside = dx * left.X + dz * left.Z;
+                real[k] = Math.Clamp(aside, laid[k] - 4.0, laid[k] + 4.0);
+            }
+
+            for (var k = 1; k < real.Length; k++)
+                real[k] = Math.Max(real[k], real[k - 1] + Math.Min(0.5, laid[k] - laid[k - 1]));
+
+            return known[s] = real;
+        }
+
+        return (s, l) =>
+        {
+            var real = There(s);
+            if (l <= laid[0])
+                return real[0] + (l - laid[0]);
+            for (var k = 1; k < laid.Length; k++)
+                if (l <= laid[k])
+                {
+                    var span = laid[k] - laid[k - 1];
+                    var t = span > 1e-9 ? (l - laid[k - 1]) / span : 0.0;
+                    return real[k - 1] + (real[k] - real[k - 1]) * t;
+                }
+
+            return real[^1] + (l - laid[^1]);
+        };
+    }
 }
 
 /// Where the track's carried over gaps. Each segment's gaps are found from the ground under it (GapsOf), each run's bridges from its
@@ -690,6 +749,10 @@ public sealed partial class TrackNetwork
     {
         FreshBridges(groundAt);
         var run = GradeRunOf(segment);
+
+        // (A crossover's track has none of its own: it's on its tracks' bridges' deck where they're bridged (BridgedOf).)
+        if (run.Segments.TrueForAll(r => IsCrossoverLeg(r.Segment)))
+            return [];
         if (_bridgesChecked.Contains(run.Key) && _bridges.TryGetValue(run.Key, out var known))
             return known.Bridges;
         var over = CarriedOver(run);
@@ -1087,6 +1150,8 @@ public sealed partial class TrackNetwork
     /// The stretches of a segment's part its run's bridges carry (shares of the way along it), or null where there are none.
     public (double From, double To)[]? BridgedOf(TrackSegment segment, Func<double, double, double> groundAt)
     {
+        if (IsCrossoverLeg(segment))
+            return CrossoverBridged(segment, groundAt);
         var bridges = BridgesOn(segment, groundAt);
         if (bridges.Count == 0)
             return null;
@@ -1100,6 +1165,42 @@ public sealed partial class TrackNetwork
                 shares.Add((from, to));
         }
 
+        return shares.Count > 0 ? [.. shares] : null;
+    }
+
+    /// Whether a segment's a crossover's own track (between its points).
+    private bool IsCrossoverLeg(TrackSegment segment) => JunctionOfLeg(segment) is { Kind: JunctionKind.Crossover };
+
+    /// The stretches of a crossover's track over its tracks' bridges' deck (shares of the way along it): wherever it's beside one of them
+    /// (BridgeTogether from its run, between its ends), looked at every BridgeStep.
+    private (double From, double To)[]? CrossoverBridged(TrackSegment segment, Func<double, double, double> groundAt)
+    {
+        var bridges = BridgesRound(segment.Tile, groundAt).FindAll(b => !b.Run.Exists(r => r.Segment == segment));
+        if (bridges.Count == 0)
+            return null;
+        bool Over(double t)
+        {
+            var p = segment.Part.At(t);
+            return bridges.Exists(b => b.Nearest(p) is var n && n.Distance < BridgeTogether && n.S >= b.From && n.S <= b.To);
+        }
+
+        var shares = new List<(double, double)>();
+        var steps = Math.Max(2, (int)Math.Ceiling(segment.Part.Length / BridgeStep));
+        double? from = null;
+        for (var k = 0; k <= steps; k++)
+        {
+            var t = (double)k / steps;
+            if (Over(t))
+                from ??= t;
+            else if (from is { } f)
+            {
+                shares.Add((f, (k - 1.0) / steps));
+                from = null;
+            }
+        }
+
+        if (from is { } last)
+            shares.Add((last, 1.0));
         return shares.Count > 0 ? [.. shares] : null;
     }
 }

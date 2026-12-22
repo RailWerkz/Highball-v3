@@ -514,7 +514,7 @@ public sealed partial class EditorScreen
     // --- Joining. ---
 
     /// The join between the two ends picked: leaving the first along the way out of its track, arriving at the second along the way
-    /// into its track.
+    /// into its track; however gently it has to bend to (never flattened to a straight: that'd leave a kink at each end).
     private List<Part>? JoinParts()
     {
         // (In the middle of a line, from its end, the way it's going, if it's going a way yet.)
@@ -523,14 +523,14 @@ public sealed partial class EditorScreen
             if (_joinEnds.Count < 1 || LineEnd() is not (var at, { } way))
                 return null;
             var (to, back) = EndOf(_joinEnds[0]);
-            return Biarc(at, way, to, (-back.X, -back.Z));
+            return Biarc(at, way, to, (-back.X, -back.Z), flatten: false);
         }
 
         if (_joinEnds.Count < 2)
             return null;
         var (p1, t1) = EndOf(_joinEnds[0]);
         var (p2, out2) = EndOf(_joinEnds[1]);
-        return Biarc(p1, t1, p2, (-out2.X, -out2.Z));
+        return Biarc(p1, t1, p2, (-out2.X, -out2.Z), flatten: false);
     }
 
     /// The join laid: segments from the first end picked to the second.
@@ -783,12 +783,13 @@ public sealed partial class EditorScreen
 
         // (Which side of its points its stand goes, looking the way it divides: against the way it turns off, or with it.)
         Section("Stand");
-        ImGui.BeginDisabled(!turnout);
+        var stands = turnout || _junction == JunctionKind.Crossover;
+        ImGui.BeginDisabled(!stands);
         var halves = new float2((width - S(4f)) * 0.5f, 0f);
-        if (Segment("Opposite##laystand", turnout && _standOpposite, halves, Accent))
+        if (Segment("Opposite##laystand", stands && _standOpposite, halves, Accent))
             _standOpposite = true;
         ImGui.SameLine();
-        if (Segment("Diverging side##laystand", turnout && !_standOpposite, halves, Accent))
+        if (Segment("Diverging side##laystand", stands && !_standOpposite, halves, Accent))
             _standOpposite = false;
         ImGui.EndDisabled();
 

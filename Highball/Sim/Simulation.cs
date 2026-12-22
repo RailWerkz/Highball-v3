@@ -500,6 +500,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         else
             Drained(train);
         train.ClearDevices();
+        if (train.Cars[^1].Systems is null)
+            train.Cars[^1].SetDevice(rear: true, EndDevice.Eot);
         train.SetUpMuLights();
         train.LinkDp();
         train.CloseEnds();
@@ -521,7 +523,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     internal void Retell(Train train) => Tagged?.Invoke(train);
 
     /// A scheduled train put on the route (Scheduler): nobody's (anyone may work it), standing, cold and dark (its crew starts it up:
-    /// AiEngineer), its air charged and left so it can't roll away (Secure).
+    /// AiEngineer), its air charged and left so it can't roll away (Secure); an EOT on its rear, where that's a car (not light power).
     internal Train PutScheduled(List<TrainCar> cars, string symbol, TrackPath path)
     {
         foreach (var car in cars)
@@ -536,6 +538,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         Secure(train);
 
         train.ClearDevices();
+        if (train.Cars[^1].Systems is null)
+            train.Cars[^1].SetDevice(rear: true, EndDevice.Eot);
         train.SetUpMuLights();
         train.LinkDp();
         train.CloseEnds();

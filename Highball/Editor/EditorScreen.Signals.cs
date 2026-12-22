@@ -686,6 +686,15 @@ public sealed partial class EditorScreen
                 Change(signal with { Aspects = aspects });
         }
 
+        // (A radio's antenna on its mast's cap: set by hand, else one of TrackSignal.AntennaHeads heads or more has one.)
+        if (!signal.Dwarf)
+        {
+            ImGui.Dummy(new float2(0f, S(2f)));
+            var antenna = signal.HasAntenna;
+            if (ImGui.Checkbox("Radio antenna##inspectantenna", ref antenna))
+                Change(signal with { Antenna = antenna });
+        }
+
         // (Turned round: governing the other way across its joint, if track leaves that way.)
         ImGui.Dummy(new float2(0f, S(2f)));
         var behind = _world.Track.Nodes.TryGetValue(signal.Joint, out var joint)

@@ -307,6 +307,7 @@ public sealed partial class EditorScreen
         RuleSetRows(run, RuleSets.ForOperator(tags?.Operator), width);
         RideRows(run, width);
         LookRows(run, width);
+        BufferStopRows(a, b);
         if (osm is { } found)
         {
             Heading("OpenStreetMap");
@@ -337,6 +338,24 @@ public sealed partial class EditorScreen
         RunSpeedRows(run, width);
         ShapeRows(run, width);
         Location(at, _world.Track.ProfileOf(middle).HeightAt(0.5), width);
+    }
+
+    /// A buffer stop (TrackNode.BufferStop) put at or taken off each of a run's ends that's a free end, one track's end: named by its
+    /// end where both are.
+    private void BufferStopRows(TrackNode a, TrackNode b)
+    {
+        var ends = (a == b ? [a] : (TrackNode[])[a, b]).Where(TrackNetwork.TakesBufferStop).ToList();
+        foreach (var end in ends)
+        {
+            ImGui.Dummy(new float2(0f, S(2f)));
+            var stop = end.BufferStop;
+            if (ImGui.Checkbox($"{(ends.Count > 1 ? $"Buffer stop at {EndName(end)}" : "Buffer stop")}##bufferstop{end.Id}", ref stop))
+            {
+                BeginChange();
+                _world.Track.SetBufferStop(end, stop);
+                EndChange();
+            }
+        }
     }
 
     /// How far from a run's middle the OpenStreetMap railway it's on is looked for (metres).

@@ -672,7 +672,21 @@ public sealed partial class EditorScreen
             ImGui.EndDisabled();
         }
 
-        ModelList("Model", "##linesidemodel", _linesideModels, ref _linesideModel, width);
+        // (Lights or utility poles, as the model picked is; the list shows only that kind.)
+        Section("Type");
+        var poles = _linesideModel?.StartsWith("pole_", StringComparison.OrdinalIgnoreCase) == true;
+        var half = new float2((width - S(5f)) * 0.5f, 0f);
+        foreach (var (kind, name) in (ReadOnlySpan<(bool, string)>)[(false, "Lights"), (true, "Utility poles")])
+        {
+            if (kind)
+                ImGui.SameLine();
+            if (Segment($"{name}##linesidekind", poles == kind, half, Accent) && poles != kind)
+                _linesideModel = _linesideModels.FirstOrDefault(m => m.StartsWith(kind ? "pole_" : "light_", StringComparison.OrdinalIgnoreCase));
+        }
+
+        var prefix = _linesideModel?.StartsWith("pole_", StringComparison.OrdinalIgnoreCase) == true ? "pole_" : "light_";
+        ModelList("Model", "##linesidemodel", [.. _linesideModels.Where(m => m.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))],
+            ref _linesideModel, width);
         if (_linesideAt != LinesideAt.Free)
         {
             if (_linesideAt == LinesideAt.Trackside)
@@ -762,6 +776,9 @@ public sealed partial class EditorScreen
         var source = _world.Terrain!.Source;
         var p = source.ToRoute(ground.X, ground.Z);
         var clicked = PlaceClicked();
+        // (Lights / Utility: an OpenStreetMap pole or lamp's marker under the pointer placed at.)
+        if (OnLineside && _fenceStart is null && UtilityInput(p, ground, source, clicked))
+            return;
         if (OnSignage && _signAt == SignAt.Trackside)
         {
             SignTracksideInput(p, ground, source, clicked);

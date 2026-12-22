@@ -17,8 +17,8 @@ public static class HoseEnds
         foreach (var v in VehicleLibrary.All)
             foreach (var group in v.Liveries.GroupBy(l => Of(v, l.Model)))
             {
-                var (front, rear, gone) = group.Key;
-                run.Note($"{v.Id} x{group.Count()}: front {Text(front, v)}, rear {Text(rear, v)}, {gone} triangles out");
+                var (front, rear, frontWay, rearWay, gone) = group.Key;
+                run.Note($"{v.Id} x{group.Count()}: front {Text(front, v)} out {Way(frontWay)}, rear {Text(rear, v)} out {Way(rearWay)}, {gone} triangles out");
                 foreach (var (at, side, end) in new[] { (front, 1f, "front"), (rear, -1f, "rear") })
                 {
                     if (at is not { } p)
@@ -41,7 +41,7 @@ public static class HoseEnds
         return run.Passed ? 0 : 1;
     }
 
-    private static (Vector3? Front, Vector3? Rear, int Gone) Of(VehicleDef v, string model)
+    private static (Vector3? Front, Vector3? Rear, Vector3? FrontWay, Vector3? RearWay, int Gone) Of(VehicleDef v, string model)
     {
         var origins = new Dictionary<string, Brutal.Numerics.float3>();
         var body = ModelFile.ReadNodes(model, n => n == "Body", origins, _ => false).GetValueOrDefault("Body");
@@ -50,12 +50,14 @@ public static class HoseEnds
         body = [.. body.Where(l => !v.Hide.Contains(l.Look.Name))];
         var shapes = body.Select(l => l.Shape).ToArray();
         var before = shapes.Sum(s => s.Indices.Length / 3);
-        var (front, rear) = VehicleMeshes.OwnHoses(shapes, [.. body.Select(l => l.Look.Name)], origins.GetValueOrDefault("Body"));
-        return (Rounded(front), Rounded(rear), before - shapes.Sum(s => s.Indices.Length / 3));
+        var (front, rear, frontWay, rearWay) = VehicleMeshes.OwnHoses(shapes, [.. body.Select(l => l.Look.Name)], origins.GetValueOrDefault("Body"));
+        return (Rounded(front), Rounded(rear), Rounded(frontWay), Rounded(rearWay), before - shapes.Sum(s => s.Indices.Length / 3));
     }
 
     private static Vector3? Rounded(Brutal.Numerics.float3? p) =>
         p is { } q ? new Vector3(MathF.Round(q.X, 2), MathF.Round(q.Y, 2), MathF.Round(q.Z, 2)) : null;
+
+    private static string Way(Vector3? w) => w is { } q ? $"({q.X:0.00} {q.Y:0.00} {q.Z:0.00})" : "unknown";
 
     private static string Text(Vector3? p, VehicleDef v) => p is { } q ? $"({q.X:0.00} {q.Y:0.00}, {v.Length * 0.5 - MathF.Abs(q.Z):0.00} in)" : "none";
 }

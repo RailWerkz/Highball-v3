@@ -15,6 +15,10 @@
         <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
     </PropertyGroup>
     <ItemGroup>
+    <!-- (Gantry.cs checks gantry lengthening, since taken out of the game: left out of the build.) -->
+    <Compile Remove="Gantry.cs" />
+  </ItemGroup>
+  <ItemGroup>
         <Reference Include="$(Game)Highball.dll" Private="false" />
         <Reference Include="$(Game)RailWerkz.*.dll" Private="false" />
         <Reference Include="$(Game)Brutal.*.dll" Private="false" />

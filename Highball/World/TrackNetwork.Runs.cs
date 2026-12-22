@@ -166,7 +166,7 @@ public sealed partial class TrackNetwork
             }
 
             // (Both halves straight: they're in line, so one straight, with no joint.)
-            var arcs = TrackGeometry.Biarc(end, run.AtEnd, at, (-run.AtNode.X, -run.AtNode.Z));
+            var arcs = TrackGeometry.Biarc(end, run.AtEnd, at, (-run.AtNode.X, -run.AtNode.Z), flatten: false);
             if (arcs.Count == 1 || (!arcs[0].Curve && !arcs[1].Curve))
                 reshaped.Add((run, [TrackPart.Straight(at, end)], [false]));
             else

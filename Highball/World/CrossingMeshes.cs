@@ -114,6 +114,11 @@ public sealed class CrossingMeshes : IDisposable
         { "visor", "inner_visor", "crossing_lamp_housing", "lens", "backplate", "bolt", "Material.030", "Material.031", "bracket" };
     private static readonly HashSet<string> BoxLooks = new(StringComparer.Ordinal) { "Material", "Material.002", "Material.003" };
 
+    /// The control box's (its look's, BoxLooks' first): its door's face (the mast's x: it faces +x), and how high its builder's plate is
+    /// on it (over its handle).
+    private const string BoxDoorLook = "Material";
+    private const float BoxDoorX = 0.6853f, BoxPlateHeight = 1.55f;
+
     /// Whether a crossing's masts show a material of the mast's: its crossbuck, gate and flashers as it says, its control box with
     /// either of those, its pole and foundation always.
     private static bool Shows(RouteObject crossing, string look)
@@ -527,6 +532,25 @@ public sealed class CrossingMeshes : IDisposable
                 Into(lamp == 0 ? models : lenses, texture).Place(part, foot, xAxis, zAxis, new float2(0f, lamp));
         }
 
+        // (A builder's plate (SignalMeshes.Plate's, its models the signals'), its face at a place, facing the way given.)
+        void Plate(int number, float3 face, float3 facing)
+        {
+            if (ModelOf("builder_plate") is not { } plate)
+                return;
+            var across = new float3(facing.Z, 0f, -facing.X);
+            var origin = face - facing * (SignalMeshes.PlateThick - SignalMeshes.PlateProud);
+            foreach (var (name, shape) in plate.Parts)
+                Textured(name, shape, origin, across, facing, []);
+            var k = 0;
+            foreach (var digit in SignalMeshes.DigitsOf(number))
+            {
+                if (ModelOf($"builder_digit_{digit}") is { } cell)
+                    foreach (var (name, shape) in cell.Parts)
+                        Textured(name, shape, origin + across * ((k - SignalMeshes.PlateDigits / 2) * SignalMeshes.PlateDigit), across, facing, []);
+                k++;
+            }
+        }
+
         var mast = Crossings.HasMasts(crossing) ? ModelOf("crossing", true) : null;
         var arm = crossing.Cantilever ? ModelOf(crossing.Width > 9.0 ? "linc_3l" : "linc") : null;
         foreach (var comingBack in (ReadOnlySpan<bool>)[false, true])
@@ -594,6 +618,10 @@ public sealed class CrossingMeshes : IDisposable
                     if (flasher && crossing.Flashers is "Away" or "Both")
                         Put(-xAxis, -zAxis);
                 }
+
+                // (Its builder's plate, numbered the crossing's id, on its control box's door (its +x face), where it has the box.)
+                if (Shows(crossing, BoxDoorLook))
+                    Plate(crossing.Id, foot + xAxis * BoxDoorX + new float3(0f, BoxPlateHeight, 0f), xAxis);
             }
 
             // (Safetran's cantilever, behind the mast (further from the tracks): its road along its x (lights both ways), its arm out

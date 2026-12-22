@@ -1267,10 +1267,12 @@ public sealed partial class Vegetation : IDisposable
     private static float BandReach(Group group) => group == Group.Tree ? -ReachOf(group) : ReachOf(group);
 
     /// Draws what Update culled: every model's level with plants (its layout's set 0 each texture), then every impostor with
-    /// impostors' (set 0 its atlases), bindShared binding the sky, shadows and lamps (sets 1 to 3) for each layout; each level one
-    /// indirect draw, its count the cull's.
+    /// impostors' (set 0 its atlases), bindShared binding the sky, shadows, lamps and motion (sets 1 to 3, and 5) for each layout; each
+    /// level one indirect draw, its count the cull's. Then all of them again with plantMotion and impostorMotion (plant_motion.frag, a
+    /// sun.y of 3 telling their vertex shaders): where the wind had each last frame, written where it's what's seen (MotionVectors), so
+    /// the temporal pass and frame generation know how it swayed.
     public void Draw(CommandBuffer cmd, Camera camera, float4x4 viewProjection, float3 sun, VkPipeline plants, VkPipelineLayout plantLayout, VkPipeline impostors,
-        VkPipelineLayout impostorLayout, VkPipeline blades, Action<VkPipelineLayout> bindShared)
+        VkPipelineLayout impostorLayout, VkPipeline blades, VkPipeline plantMotion, VkPipeline impostorMotion, Action<VkPipelineLayout> bindShared)
     {
         if (!_culledAny && !_bladesAny)
             return;
@@ -1288,9 +1290,11 @@ public sealed partial class Vegetation : IDisposable
         if (!_culledAny)
             return;
         var stride = Marshal.SizeOf<PlantInstance>();
-        foreach (var impostor in (ReadOnlySpan<bool>)[false, true])
+        foreach (var (impostor, motion) in (ReadOnlySpan<(bool, bool)>)[(false, false), (true, false), (false, true), (true, true)])
         {
-            var (pipeline, layout) = impostor ? (impostors, impostorLayout) : (plants, plantLayout);
+            var (pipeline, layout) = impostor ? (motion ? impostorMotion : impostors, impostorLayout) : (motion ? plantMotion : plants, plantLayout);
+            if (pipeline.IsNull())
+                continue;
             var bound = false;
             for (var k = 0; k < _levels.Count; k++)
             {
@@ -1310,7 +1314,7 @@ public sealed partial class Vegetation : IDisposable
                 push.Band = new float4(level.From, float.IsPositiveInfinity(level.To) ? 1e9f : level.To, BandReach(All[level.Species].Group),
                     level.Impostor ? level.HalfHeight : level.Lean);
                 push.CameraLow.W = level.Centre;
-                push.Sun.W = level.Impostor ? level.Radius : level.Ours ? 1f : 0f;
+                push.Sun = new float4(sun.X, motion ? 3f : sun.Y, sun.Z, level.Impostor ? level.Radius : level.Ours ? 1f : 0f);
                 cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
                 level.Mesh.DrawIndirect(cmd, _culled, (long)level.First * stride, _draws, k * 20L);
             }

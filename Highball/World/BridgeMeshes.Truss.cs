@@ -61,10 +61,14 @@ public sealed partial class BridgeMeshes
                 skew = Math.Clamp(along / sideways, -SkewMost, SkewMost);
         }
 
+        // (Laid out as its tracks lie at its middle; each place moved with them as they lie where it is: BridgeGroup.Lateral.)
+        var lateral = group.Lateral(network);
         double3 At(double s, double l, double y)
         {
-            var (at, way, height) = bridge.Point(network, s + (l - middle) * skew);
+            var along = s + (l - middle) * skew;
+            var (at, way, height) = bridge.Point(network, along);
             var side = JunctionGeometry.LeftOf(way);
+            l = lateral(along, l);
             return new double3(at.X + side.X * l, height + y, at.Z + side.Z * l);
         }
 
@@ -385,10 +389,12 @@ public sealed partial class BridgeMeshes
             var back = (X: (a.X + c.X) * 0.5 + outward.X * (PierThick + EndWall * 0.5), Z: (a.Z + c.Z) * 0.5 + outward.Z * (PierThick + EndWall * 0.5));
             var wallFoot = Math.Min(groundAt(back.X, back.Z), height + girderBottom) - Footing;
             b.Box(back, dir, wide * 0.5, EndWall * 0.5, wallFoot, height, concrete);
-            foreach (var e in (ReadOnlySpan<double3>)[a, c])
+            // (Each wing wall on along the line the bridge's side comes in on: WingOn, past its pier too.)
+            foreach (var (e, l) in (ReadOnlySpan<(double3, double)>)[(a, outRight), (c, outLeft)])
             {
-                var wing = (X: e.X + outward.X * (PierThick + EndWall + WingLength * 0.5), Z: e.Z + outward.Z * (PierThick + EndWall + WingLength * 0.5));
-                b.Box(wing, way, WingLength * 0.5, WingThick * 0.5, wallFoot, height + ParapetHigh * 0.5, concrete);
+                var (wing, along) = WingOn(e, At(s - out_, l, 0.0), (0.0, 0.0), 0.0);
+                wing = (wing.X + along.X * PierThick, wing.Z + along.Z * PierThick);
+                b.Box(wing, along, WingLength * 0.5, WingThick * 0.5, wallFoot, height + ParapetHigh * 0.5, concrete);
             }
         }
     }

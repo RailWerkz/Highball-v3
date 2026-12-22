@@ -8,8 +8,10 @@ namespace Highball.World;
 
 /// Where a signal stands, as it's drawn: its foot (a mast's, at the track's height beside it; a bridge's signal's, on the bridge's
 /// catwalk over its track, Floor over the track), the way its heads face (toward the trains it speaks to), its heads top first
-/// (SignalType names, by spaces), whether it's on a bridge, and what it shows (SignalShow: its heads' lamps and its orbit lamps).
-public sealed record SignalPlacement(Tile Tile, double X, double Y, double Z, double FaceX, double FaceZ, string Heads, bool OnBridge, string Lamps, string Orbit);
+/// (SignalType names, by spaces), whether it's on a bridge, what it shows (SignalShow: its heads' lamps and its orbit lamps), and whether
+/// its mast carries a radio's antenna (TrackSignal.HasAntenna); its id (its builder's plate's number).
+public sealed record SignalPlacement(Tile Tile, double X, double Y, double Z, double FaceX, double FaceZ, string Heads, bool OnBridge, string Lamps, string Orbit,
+    bool Antenna, int Id);
 
 /// What a signal shows: its heads' lamps top first, by spaces, as a rule set's display has them (a colour light's or searchlight's G Y R L,
 /// f before it flashing, - dark; a position light's colour then its lamps lit, as a keypad has them, + between colours), and a colour
@@ -30,13 +32,14 @@ public readonly record struct SignalShow(string Lamps, string Orbit)
 
 /// Where a signal bridge stands, as it's drawn: the middle of it (y the track's height there), the way the tracks under it run (degrees
 /// clockwise from north: its front, the catwalk behind), the end its leg's at (-1, +1), the most heads a signal on it has, how many bays its arm's let
-/// out by (SignalGantry), and how many tracks it has signals over.
-public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, double Heading, int Leg, int Heads, int Bays, int Tracks);
+/// out by (SignalGantry), how many tracks it has signals over, and its id (its builder's plate's number).
+public sealed record BridgePlacement(Tile Tile, double X, double Y, double Z, double Heading, int Leg, int Heads, int Bays, int Tracks, int Id);
 
 /// Where a signal house or relay case stands (ObjectKind.SignalHouse), as it's drawn: the middle of its footprint on the ground, the way
 /// its door faces (degrees clockwise from north), and its model (house_case, house_6x8, house_8x12; or a house's propane tank,
-/// propane_tank, the way it lies).
-public sealed record HousePlacement(Tile Tile, double X, double Y, double Z, double Heading, string Model);
+/// propane_tank, the way it lies). Or a track's buffer stop (TrackNode.BufferStop: bumper, its striking face's foot on the rail tops,
+/// facing back along its track), leaning with its track's grade: how much it rises a metre the way it faces.
+public sealed record HousePlacement(Tile Tile, double X, double Y, double Z, double Heading, string Model, double Rise = 0.0);
 
 /// The route's signals and signal bridges, drawn from models in Content/Meshes/Signals (their textures in its Textures). A dwarf is its
 /// own model (Tools/Models/blender/dwarfs.py: dwarf_sl, a searchlight; dwarf_sl2, two; dwarf_cl, three colour lights; dwarf_cl4 and
@@ -59,10 +62,11 @@ public sealed class SignalMeshes : IDisposable
     /// How far from the camera they're drawn (metres).
     private const float DrawReach = 2500f;
 
-    /// The gantry (the bridges' kit's, in its models' x): its catwalk over the track (where a bridge's heads stand), its top, its length
+    /// The gantry (the bridges' kit's, in its models' x): its catwalk over the track (where a bridge's heads stand, open over it), its
+    /// handrails' top, its truss's bottom (the truss under the catwalk), its length
     /// (from its arm's end to its tower's outside: a bridge's, its arm not let out), its front and back (out from its middle), where its
     /// tower stands along it, and where its tower's inner face is at the truss (where the bays start).
-    public const double Floor = 8.74, DeckHeight = 10.61, GantryLength = GantryEnd - GantryStart;
+    public const double Floor = 8.74, DeckHeight = Floor + 1.17, TrussBottom = Floor - 1.2, GantryLength = GantryEnd - GantryStart;
     internal const double GantryStart = -2.96, GantryEnd = 8.85, TowerInner = 6.615;
     public const double GantryFront = 0.2, GantryBack = 1.32, GantryLeg = 7.215 - GantryStart;
 
@@ -292,7 +296,7 @@ public sealed class SignalMeshes : IDisposable
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         var groups = new Dictionary<string, (List<TrackVertex> Vertices, List<uint> Indices)>(StringComparer.OrdinalIgnoreCase);
         var corner = new double2(x0, z0);
-        var masts = new List<(float3 Foot, float3 Along, SignalType[] Heads, string[] Lamps, string Orbit)>();
+        var masts = new List<(float3 Foot, float3 Along, SignalType[] Heads, string[] Lamps, string Orbit, bool Antenna, int Id)>();
         foreach (var signal in signals)
         {
             var heads = signal.Heads.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Enum.Parse<SignalType>).ToArray();
@@ -311,21 +315,21 @@ public sealed class SignalMeshes : IDisposable
             else if (signal.OnBridge)
             {
                 var colour = IsColour(heads);
-                Mast(Stack(heads, lamps, signal.Orbit, true, colour, foot, along, groups, lights, corner), heads.Length, colour, false, true, foot, along, groups);
+                Mast(Stack(heads, lamps, signal.Orbit, true, colour, foot, along, groups, lights, corner), heads.Length, colour, false, true, signal.Antenna, signal.Id, foot, along, groups);
             }
             else
-                masts.Add((foot, along, heads, lamps, signal.Orbit));
+                masts.Add((foot, along, heads, lamps, signal.Orbit, signal.Antenna, signal.Id));
         }
 
         // (Signals on the ground at one place (one each way at a joint: TrackNetwork.SignalFor) share a mast, heads back to back: the
         // colour-light kit's if any of their heads is a colour light, as tall as the taller, its ladder at the side of the one facing
-        // most east (then north), so it stays put however they're listed.)
+        // most east (then north), so it stays put however they're listed; its builder's plate the lower id's.)
         foreach (var mast in masts.GroupBy(m => ((int)MathF.Round(m.Foot.X * 20f), (int)MathF.Round(m.Foot.Z * 20f))))
         {
             var colour = mast.Any(m => IsColour(m.Heads));
             var reach = mast.Max(m => Stack(m.Heads, m.Lamps, m.Orbit, false, colour, m.Foot, m.Along, groups, lights, corner));
             var first = mast.MaxBy(m => (m.Along.X, m.Along.Z));
-            Mast(reach, mast.Max(m => m.Heads.Length), colour, mast.Count() > 1, false, first.Foot, first.Along, groups);
+            Mast(reach, mast.Max(m => m.Heads.Length), colour, mast.Count() > 1, false, mast.Any(m => m.Antenna), mast.Min(m => m.Id), first.Foot, first.Along, groups);
         }
 
         foreach (var bridge in bridges)
@@ -336,7 +340,7 @@ public sealed class SignalMeshes : IDisposable
             if (Model(house.Model) is { } parts)
             {
                 var way = TrackNetwork.WayOf(house.Heading);
-                Place(parts, new float3((float)(house.X - x0), (float)house.Y, (float)(house.Z - z0)), new float3((float)way.X, 0f, (float)way.Z), new(), groups, lights, corner);
+                Place(parts, new float3((float)(house.X - x0), (float)house.Y, (float)(house.Z - z0)), new float3((float)way.X, (float)house.Rise, (float)way.Z), new(), groups, lights, corner);
             }
 
         return new Built(tile, signals, bridges, houses, [.. groups.Where(g => g.Value.Vertices.Count > 0).Select(g => (g.Key, g.Value.Vertices.ToArray(), g.Value.Indices.ToArray()))],
@@ -348,13 +352,14 @@ public sealed class SignalMeshes : IDisposable
     /// and on the searchlight kit, the least gap between one head's top and the next's foot, and the most heads a kit's ladder has
     /// platforms or stays for (more stand on up the pole).
     private const float PoleFrom = 0.19f, LowestHead = 3.8f, OverCatwalk = 0.25f, PitchColour = 2.15f, PitchSearchlight = 1.54f, StackGap = 0.15f;
-    private const int LadderHeads = 4, AntennaHeads = 3;
+    private const int LadderHeads = 4;
 
     /// A signal's heads a head at a time (a colour light's head_cl, two-light head_cl2, four-light head_cl4, a searchlight's head_sl, or
     /// head_sl_cl on the colour-light kit's thicker pole, its mount made for that pole; a
     /// position light's or colour position light's target made here: Target), each head's lamps lit as given, the bottom head's foot at
     /// LowestHead and each a kit's pitch over the one under it (or higher, if that one's too tall): the colour-light kit's (colour), else
-    /// the searchlight kit's. On a bridge, the heads close together from the catwalk. A colour position light's orbit lamps go with its
+    /// the searchlight kit's. On a bridge, the bottom head's foot OverCatwalk over the catwalk, the rest a pitch apart over it as on the
+    /// ground (a ladder up to them from the catwalk: Mast). A colour position light's orbit lamps go with its
     /// top target. How high its top head's top is (none drawn, 0): the mast's drawn apart (Mast), one for a pair back to back.
     private float Stack(SignalType[] heads, string[] lit, string orbit, bool onBridge, bool colour, float3 foot, float3 along,
         Dictionary<string, (List<TrackVertex>, List<uint>)> groups, List<Lamp> lamps, double2 corner)
@@ -371,7 +376,7 @@ public sealed class SignalMeshes : IDisposable
             _ => units[k]!.Where(p => p.Light is null).SelectMany(p => p.Shape.Positions).Max(p => p.Y),
         }).ToArray();
         var bottom = onBridge ? (float)Floor + OverCatwalk : LowestHead;
-        var pitch = onBridge ? 0f : colour ? PitchColour : PitchSearchlight;
+        var pitch = colour ? PitchColour : PitchSearchlight;
         var feet = new float[heads.Length];
         var next = bottom;
         for (var k = heads.Length - 1; k >= 0; k--)
@@ -405,8 +410,10 @@ public sealed class SignalMeshes : IDisposable
     /// A mast for heads stacked to reach so high (Stack), so many heads a face: the kit's pole (from PoleFrom in its model; a painted
     /// one as tall as any, cut at its top head's top: Cut; else a metre of it, stretched) from the footing (or, on a bridge, from the
     /// catwalk) to its top head's top, and capped; on the ground its
-    /// footing and its ladder (both ways: a back-to-back mast's, the ladder at the side of the one facing along).
-    private void Mast(float reach, int heads, bool colour, bool bothWays, bool onBridge, float3 foot, float3 along,
+    /// footing and its ladder (both ways: a back-to-back mast's, the ladder at the side of the one facing along); on a bridge, a mast of
+    /// two heads or more its ladder up from the catwalk. A radio's antenna on its cap if it has one (on a mast shared back to back, if
+    /// either signal has). On the ground, its builder's plate on its junction box's door, numbered (Plate).
+    private void Mast(float reach, int heads, bool colour, bool bothWays, bool onBridge, bool antenna, int number, float3 foot, float3 along,
         Dictionary<string, (List<TrackVertex>, List<uint>)> groups)
     {
         var kit = colour ? "cl" : "sl";
@@ -423,19 +430,60 @@ public sealed class SignalMeshes : IDisposable
                 Append(part.Shape, foot + new float3(0f, from - PoleFrom * stretch, 0f), across, along, new float3(1f, stretch, 1f), default, groups, part.Texture);
         foreach (var part in cap)
             Append(part.Shape, foot + new float3(0f, reach, 0f), across, along, new float3(1f), default, groups, part.Texture);
-        // (A mast of AntennaHeads heads or more on the ground carries a radio's antenna on its cap.)
-        if (!onBridge && heads >= AntennaHeads && Model($"kit_antenna_{kit}") is { } antenna)
-            foreach (var part in antenna)
+        if (antenna && Model($"kit_antenna_{kit}") is { } radio)
+            foreach (var part in radio)
                 Append(part.Shape, foot + new float3(0f, reach, 0f), across, along, new float3(1f), default, groups, part.Texture);
         // (On a bridge, the pole's base plate bolted to the catwalk, if the kit has one, on its bracket off the truss.)
         if (onBridge && Model($"kit_plate_{kit}") is { } plate)
             foreach (var part in plate.Concat(Model("bridge_bracket") ?? []))
+                Append(part.Shape, foot + new float3(0f, (float)Floor, 0f), across, along, new float3(1f), default, groups, part.Texture);
+        if (onBridge && heads > 1 && Model($"{kit}_ladder_bridge_{Math.Min(heads, LadderHeads)}") is { } climb)
+            foreach (var part in climb)
                 Append(part.Shape, foot + new float3(0f, (float)Floor, 0f), across, along, new float3(1f), default, groups, part.Texture);
         if (onBridge || Model($"kit_footing_{kit}") is not { } footing ||
             Model($"{kit}_ladder_{(bothWays ? "both_" : "")}{Math.Clamp(heads, 1, LadderHeads)}") is not { } ladder)
             return;
         foreach (var part in footing.Concat(ladder))
             Append(part.Shape, foot, across, along, new float3(1f), default, groups, part.Texture);
+        // (The junction box's door faces -x, off the pole's side (Tools/Models/blender/masts.py: footing()).)
+        var door = -((colour ? PoleCl : PoleSl) + JunctionDoorOut);
+        Plate(number, foot + across * door + new float3(0f, JunctionPlateHeight, 0f), -across, groups);
+    }
+
+    /// The poles' radii, how far the junction box's door is out from a pole's side, and how high its plate is on it (masts.py).
+    private const float PoleCl = 0.11f, PoleSl = 0.075f, JunctionDoorOut = 0.272f, JunctionPlateHeight = 1.58f;
+
+    /// The builder's plate's (Tools/Models/blender/builder_plate.py): its thickness, how far it stands proud of what it's fixed to (its
+    /// back the rest of it into it), and its number's slots, how many, each so far along from the one before (the middle one's at x 0).
+    internal const float PlateThick = 0.005f, PlateProud = 0.003f, PlateDigit = 0.006103515625f;
+    internal const int PlateDigits = 5;
+
+    /// The digits of a builder's plate's number, first to last (its last PlateDigits, a number shorter set out with noughts).
+    internal static IEnumerable<int> DigitsOf(int number)
+    {
+        var n = Math.Abs(number);
+        for (var k = PlateDigits - 1; k >= 0; k--)
+            yield return n / (int)Math.Pow(10, k) % 10;
+    }
+
+    /// A builder's plate numbered, its face (where it's fixed to: the plate stands PlateProud off it) at a place, facing the way given
+    /// (level), its text along that way turned right of it seen from in front; each digit's cell in its slot.
+    private void Plate(int number, float3 face, float3 facing, Dictionary<string, (List<TrackVertex>, List<uint>)> groups)
+    {
+        if (Model("builder_plate") is not { } plate)
+            return;
+        var across = new float3(facing.Z, 0f, -facing.X);
+        var origin = face - facing * (PlateThick - PlateProud);
+        foreach (var part in plate)
+            Append(part.Shape, origin, across, facing, new float3(1f), default, groups, part.Texture);
+        var k = 0;
+        foreach (var digit in DigitsOf(number))
+        {
+            if (Model($"builder_digit_{digit}") is { } cell)
+                foreach (var part in cell)
+                    Append(part.Shape, origin + across * ((k - PlateDigits / 2) * PlateDigit), across, facing, new float3(1f), default, groups, part.Texture);
+            k++;
+        }
     }
 
     /// How many metres of a painted pole one image's height covers (Tools/Models/blender/masts.py: its columns, each 3.5 m of the
@@ -656,6 +704,10 @@ public sealed class SignalMeshes : IDisposable
         }
     }
 
+    /// Where the tower's junction box's door is (the tower's model's: across from the bridge's start, out of its front), and how high
+    /// its builder's plate is on it (bridges.py: junction()).
+    private const float BridgeDoorX = 7.5936f, BridgeDoorZ = 0.5177f, BridgePlateHeight = 1.55f;
+
     /// A signal bridge laid out from the kit, its middle on the bridge's (its tower at its +x end; mirrored for a bridge whose tower's at
     /// its other end): the tower; the bays from its inner face to the arm's end (or the far tower's inner face), as many as fill it
     /// nearest SignalGantry.Bay each, each stretched that little to fit; the arm's end, or the far tower turned end for end.
@@ -673,6 +725,8 @@ public sealed class SignalMeshes : IDisposable
             parts.ForEach(p => Append(p.Shape, origin + across * (float)(x * side), across, along, new float3(side * (float)stretch, 1f, 1f), default, groups, p.Texture));
         var span = bridge.Tracks >= SignalGantry.SpanFrom;
         Put(tower, 0.0, 1.0);
+        // (Its builder's plate on its tower's junction box's door, facing the way the tower's front does (bridges.py: junction()).)
+        Plate(bridge.Id, origin + across * (BridgeDoorX * side) + new float3(0f, BridgePlateHeight, 0f) + along * BridgeDoorZ, along, groups);
         var near = span ? armEnd + GantryEnd - TowerInner : armEnd;
         var count = Math.Max(1, (int)Math.Round((TowerInner - near) / SignalGantry.Bay));
         var pitch = (TowerInner - near) / count;

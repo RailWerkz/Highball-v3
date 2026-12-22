@@ -204,7 +204,7 @@ public sealed partial class EditorScreen
             using (MainSteps.Drawing.Begin())
             {
                 renderer.Imagery.Shown = _satellite;
-                renderer.Render(cmd, _worldRect.Size, _camera, terrain, _trackGuides, _roadGuides);
+                renderer.Render(cmd, _worldRect.Size, _camera, terrain, _trackGuides, _roadGuides, OnLineside);
             }
     }
 

@@ -26,6 +26,9 @@ public sealed class TrackNode
     /// Whether its height's held as set by hand (the Edit page's Page Up and Page Down): the track's graded through it at exactly its
     /// height, the track round it eased to it (GradeSolver).
     public bool Held;
+
+    /// Whether a buffer stop stands at it (a bumping post, SignalMeshes): drawn only while it's a free end, one track's end.
+    public bool BufferStop;
 }
 
 public enum NodeKind { Placed, TileEdge, CurveJoint }
@@ -110,7 +113,7 @@ public sealed class TrackChange
     public readonly List<TrackSignal> AddedSignals = [], RemovedSignals = [];
     public readonly List<RouteObject> AddedObjects = [], RemovedObjects = [];
     public readonly Dictionary<TrackNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
-    public readonly Dictionary<TrackNode, (bool Before, bool After)> Joints = [], Holds = [];
+    public readonly Dictionary<TrackNode, (bool Before, bool After)> Joints = [], Holds = [], BufferStops = [];
     public readonly Dictionary<TrackSegment, (double? Before, double? After)> Speeds = [];
     public readonly Dictionary<TrackSegment, (string? Before, string? After)> Names = [], Numbers = [];
     public readonly Dictionary<TrackSegment, (string? Before, string? After)> RuleSets = [];
@@ -118,7 +121,7 @@ public sealed class TrackChange
     public readonly Dictionary<TrackSegment, (string Before, string After)> Types = [];
 
     public bool Empty => Added.Count == 0 && Removed.Count == 0 && AddedNodes.Count == 0 && RemovedNodes.Count == 0 && Moved.Count == 0 &&
-                         AddedJunctions.Count == 0 && RemovedJunctions.Count == 0 && Joints.Count == 0 && Holds.Count == 0 &&
+                         AddedJunctions.Count == 0 && RemovedJunctions.Count == 0 && Joints.Count == 0 && Holds.Count == 0 && BufferStops.Count == 0 &&
                          AddedSignals.Count == 0 && RemovedSignals.Count == 0 && AddedObjects.Count == 0 && RemovedObjects.Count == 0 && Speeds.Count == 0 &&
                          Names.Count == 0 && Numbers.Count == 0 && RuleSets.Count == 0 && Rides.Count == 0 && Types.Count == 0;
 
@@ -135,7 +138,7 @@ public sealed class TrackChange
         tiles.UnionWith(RuleSets.Keys.Select(s => s.Tile));
         tiles.UnionWith(Rides.Keys.Select(s => s.Tile));
         tiles.UnionWith(Types.Keys.Select(s => s.Tile));
-        foreach (var node in Moved.Keys.Concat(Joints.Keys).Concat(Holds.Keys))
+        foreach (var node in Moved.Keys.Concat(Joints.Keys).Concat(Holds.Keys).Concat(BufferStops.Keys))
             tiles.UnionWith(node.Segments.Select(s => s.Tile));
         return tiles;
     }
@@ -181,6 +184,7 @@ public sealed class TrackChange
 ///       <Node Id="5" Position="…" Kind="TileEdge" />                   (made: TileEdge, or CurveJoint between two parts)
 ///       <Node Id="7" Position="…" CircuitJoint="true" />               (a track circuit ends here)
 ///       <Node Id="9" Position="…" Held="true" />                       (its height held as set by hand)
+///       <Node Id="11" Position="…" BufferStop="true" />                (a buffer stop at this end of the track)
 ///     </TrackDatabase.Nodes>
 ///     <TrackDatabase.Segments>
 ///       <Segment Id="1" From="1" To="2" TrackType="Main" />           (a straight)
@@ -210,7 +214,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     public const int Band = 2;
 
     /// What a tile's file holds, read.
-    private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind, bool CircuitJoint, bool Held)> Nodes,
+    private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind, bool CircuitJoint, bool Held, bool BufferStop)> Nodes,
         List<(int Id, int From, int To, (double X, double Z)? Mid, string Type, double? Speed, string? Name, string? RuleSet, double[]? Spiral, SegmentRide Ride, string? Number)> Segments, List<TrackJunction> Junctions, List<TrackSignal> Signals,
         List<RouteObject> Objects, Dictionary<int, (double[] Heights, Gap[]? Gaps)> Grades);
 
@@ -449,12 +453,13 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
     {
         var c = CultureInfo.InvariantCulture;
         var root = file is null ? new XElement("TrackDatabase") : XDocument.Load(file).Root!;
-        var nodes = new List<(int, double, double, double, NodeKind, bool, bool)>();
+        var nodes = new List<(int, double, double, double, NodeKind, bool, bool, bool)>();
         foreach (var e in root.Element("TrackDatabase.Nodes")?.Elements("Node") ?? [])
         {
             var p = ((string)e.Attribute("Position")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
             var kind = Enum.TryParse<NodeKind>((string?)e.Attribute("Kind"), out var k) ? k : NodeKind.Placed;
-            nodes.Add(((int)e.Attribute("Id")!, p[0], p[1], -p[2], kind, (bool?)e.Attribute("CircuitJoint") ?? false, (bool?)e.Attribute("Held") ?? false));
+            nodes.Add(((int)e.Attribute("Id")!, p[0], p[1], -p[2], kind, (bool?)e.Attribute("CircuitJoint") ?? false, (bool?)e.Attribute("Held") ?? false,
+                (bool?)e.Attribute("BufferStop") ?? false));
         }
 
         var segments = new List<(int, int, int, (double, double)?, string, double?, string?, string?, double[]?, SegmentRide, string?)>();
@@ -505,7 +510,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         _loadedTiles.Add(tile);
         foreach (var n in read.Nodes)
             if (!_nodes.ContainsKey(n.Id))
-                _nodes[n.Id] = new TrackNode { Id = n.Id, X = n.X, Y = n.Y, Z = n.Z, Kind = n.Kind, CircuitJoint = n.CircuitJoint, Held = n.Held };
+                _nodes[n.Id] = new TrackNode { Id = n.Id, X = n.X, Y = n.Y, Z = n.Z, Kind = n.Kind, CircuitJoint = n.CircuitJoint, Held = n.Held, BufferStop = n.BufferStop };
         foreach (var s in read.Segments)
             if (!_segments.ContainsKey(s.Id) && _nodes.TryGetValue(s.From, out var from) && _nodes.TryGetValue(s.To, out var to))
             {
@@ -651,7 +656,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         if (segments.Count == 0 && !_files.ContainsKey(tile))
             return;
         var nodes = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Distinct().OrderBy(n => n.Id)
-            .Select(n => (n.Id, n.X, n.Y, n.Z, n.Made, n.Kind, n.CircuitJoint, n.Held)).ToList();
+            .Select(n => (n.Id, n.X, n.Y, n.Z, n.Made, n.Kind, n.CircuitJoint, n.Held, n.BufferStop)).ToList();
         var pieces = segments.Select(s => (s.Id, From: s.From.Id, To: s.To.Id, s.TrackType, s.SpeedLimit, s.Name, s.Number, s.RuleSet, Middle: s.Part.Curve ? s.Part.At(0.5) : ((double X, double Z)?)null,
                 Spiral: s.Part.Spiral ? s.Part : null, Ride: new SegmentRide(s.Cant, s.Rail, s.Ties, s.Look)))
             .ToList();
@@ -663,7 +668,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             text.Append(c, $"<TrackDatabase Region=\"{System.Security.SecurityElement.Escape(region)}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"2\">\r\n\r\n");
             text.Append("  <TrackDatabase.Nodes>\r\n");
             foreach (var n in nodes)
-                text.Append(c, $"    <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\"{(n.Made ? $" Kind=\"{n.Kind}\"" : "")}{(n.CircuitJoint ? " CircuitJoint=\"true\"" : "")}{(n.Held ? " Held=\"true\"" : "")} />\r\n");
+                text.Append(c, $"    <Node Id=\"{n.Id}\" Position=\"{n.X:0.000} {n.Y:0.000} {-n.Z:0.000}\"{(n.Made ? $" Kind=\"{n.Kind}\"" : "")}{(n.CircuitJoint ? " CircuitJoint=\"true\"" : "")}{(n.Held ? " Held=\"true\"" : "")}{(n.BufferStop ? " BufferStop=\"true\"" : "")} />\r\n");
             text.Append("  </TrackDatabase.Nodes>\r\n\r\n");
             text.Append("  <TrackDatabase.Segments>\r\n");
             foreach (var s in pieces)
@@ -810,6 +815,21 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         MoveNode(node, node.X, y, node.Z);
     }
 
+    /// Whether a buffer stop can stand at a node: a free end, placed (not where track's cut at a tile's edge, its far side not read).
+    public static bool TakesBufferStop(TrackNode node) => IsFreeEnd(node) && node.Kind == NodeKind.Placed;
+
+    /// A buffer stop put at a node (a free end) or taken off it, as part of the change being made.
+    public void SetBufferStop(TrackNode node, bool stop)
+    {
+        if (node.BufferStop == stop)
+            return;
+        if (_change is { } change)
+            change.BufferStops[node] = (change.BufferStops.TryGetValue(node, out var known) ? known.Before : node.BufferStop, stop);
+        node.BufferStop = stop;
+        TouchNode(node);
+        Bump();
+    }
+
     /// Parts one after another laid as segments of a kind of track: each split where it crosses a tile's edge (a tile-edge node
     /// there), from a node (or a new one where the first starts), through a new node between each, to a node (or a new one where the
     /// last ends), new nodes at the height given, with a speed limit, a name and signal rules (or none). Where a part's marked inner, the node after it is a joint.
@@ -939,6 +959,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             node.CircuitJoint = before;
         foreach (var (node, (before, _)) in change.Holds)
             node.Held = before;
+        foreach (var (node, (before, _)) in change.BufferStops)
+            node.BufferStop = before;
         foreach (var (segment, (before, _)) in change.Speeds)
             segment.SpeedLimit = before;
         foreach (var (segment, (before, _)) in change.Names)
@@ -1008,6 +1030,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             node.CircuitJoint = after;
         foreach (var (node, (_, after)) in change.Holds)
             node.Held = after;
+        foreach (var (node, (_, after)) in change.BufferStops)
+            node.BufferStop = after;
         foreach (var (segment, (_, after)) in change.Speeds)
             segment.SpeedLimit = after;
         foreach (var (segment, (_, after)) in change.Names)
