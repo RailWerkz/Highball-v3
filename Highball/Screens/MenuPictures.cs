@@ -56,13 +56,8 @@ public static class MenuPictures
         _next = Task.Run(() => (next, ModelTextures.Decode(next)));
     }
 
-    /// The menus' backdrop: the pictures across a screen so big, darkened a little for what's drawn over them to read; opacity: how much
-    /// of it shows (fading out over what's under it).
-    public static void Backdrop(ImDrawListPtr draw, float2 size, float opacity = 1f)
-    {
-        Draw(draw, new float2(0f, 0f), size, opacity);
-        draw.AddRectFilled(new float2(0f, 0f), size, Rgba.Black.WithAlpha(0.35f * opacity));
-    }
+    /// The pictures across a screen so big; opacity: how much of them shows (fading out over what's under them).
+    public static void Draw(ImDrawListPtr draw, float2 size, float opacity = 1f) => Draw(draw, new float2(0f, 0f), size, opacity);
 
     /// The pictures drawn in a pane (black under them, and while none is in): each covering it, cropped to its shape.
     private static void Draw(ImDrawListPtr draw, float2 min, float2 max, float opacity)

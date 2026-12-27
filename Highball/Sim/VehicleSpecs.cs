@@ -53,6 +53,11 @@ public sealed record CompressorDef(double Cfm, double Draw, double CutIn, double
 {
     public static readonly CompressorDef Usual = new(250.0, 45000.0, 130.0, 140.0, 30.0, 1.5, 72.0);
 
+    /// How fast it turns: driven off its engine's crankshaft, so many times its engine's speed (its file's Ratio; else 1), turning
+    /// whenever its engine does, loaded or not; or, an electric one's (its file's MotorRpm), at that speed while it pumps, else still.
+    public double Ratio { get; init; } = 1.0;
+    public double MotorRpm { get; init; }
+
     public static CompressorDef Read(XElement? e)
     {
         var d = Usual;
@@ -61,7 +66,11 @@ public sealed record CompressorDef(double Cfm, double Draw, double CutIn, double
         var cutOut = Math.Clamp(e.Number("CutOut", d.CutOut), 100.0, 160.0);
         return new CompressorDef(Math.Clamp(e.Number("Cfm", d.Cfm), 20.0, 600.0), Math.Clamp(e.Number("Draw", d.Draw / 1000.0), 0.0, 200.0) * 1000.0,
             Math.Clamp(e.Number("CutIn", d.CutIn), 90.0, cutOut - 1.0), cutOut, Math.Clamp(e.Number("MainVolume", d.MainVolume), 5.0, 100.0),
-            Math.Clamp(e.Number("Cylinders", d.Cylinders), 0.2, 10.0), Math.Clamp(e.Number("Independent", d.Independent), 20.0, 100.0));
+            Math.Clamp(e.Number("Cylinders", d.Cylinders), 0.2, 10.0), Math.Clamp(e.Number("Independent", d.Independent), 20.0, 100.0))
+        {
+            Ratio = Math.Clamp(e.Number("Ratio", d.Ratio), 0.2, 5.0),
+            MotorRpm = Math.Clamp(e.Number("MotorRpm", d.MotorRpm), 0.0, 5000.0),
+        };
     }
 }
 
@@ -76,6 +85,14 @@ public sealed record MotorsDef(double Auxiliary, double ExciteUp, double ExciteD
 {
     public static readonly MotorsDef Usual = new(0.03, 6.0, 3.0, 5.0, 4.0, 180.0, 1200.0, 0.35, 0.15, 0.2);
 
+    /// Its dynamic brake grids (its file's Traction GridRise, GridHot, GridMost, GridSettles: °C, seconds): how far over the air they
+    /// settle at its grids' full power with their blowers at full (else 450), the temperature its dynamic brake starts to cut back at
+    /// (else 600), and where it's cut right off (else 700), and how long their temperature takes to settle (else 90).
+    public double GridRise { get; init; } = 450.0;
+    public double GridHot { get; init; } = 600.0;
+    public double GridMost { get; init; } = 700.0;
+    public double GridSettles { get; init; } = 90.0;
+
     public static MotorsDef Read(XElement? e)
     {
         var d = Usual;
@@ -85,7 +102,13 @@ public sealed record MotorsDef(double Auxiliary, double ExciteUp, double ExciteD
             Math.Clamp(e.Number("ExciteDown", d.ExciteDown), 0.5, 30.0), Math.Clamp(e.Number("DynamicUp", d.DynamicUp), 0.5, 30.0),
             Math.Clamp(e.Number("DynamicSetup", d.DynamicSetup), 0.0, 20.0), Math.Clamp(e.Number("MotorLimit", d.MotorLimit), 100.0, 250.0),
             Math.Clamp(e.Number("MotorSettles", d.MotorSettles), 60.0, 7200.0), Math.Clamp(e.Number("IdleBlowing", d.IdleBlowing), 0.0, 1.0),
-            Math.Clamp(e.Number("StillBlowing", d.StillBlowing), 0.0, 1.0), Math.Clamp(e.Number("LeastCut", d.LeastCut), 0.0, 1.0));
+            Math.Clamp(e.Number("StillBlowing", d.StillBlowing), 0.0, 1.0), Math.Clamp(e.Number("LeastCut", d.LeastCut), 0.0, 1.0))
+        {
+            GridRise = Math.Clamp(e.Number("GridRise", d.GridRise), 50.0, 1000.0),
+            GridHot = Math.Clamp(e.Number("GridHot", d.GridHot), 100.0, 1000.0),
+            GridMost = Math.Max(Math.Clamp(e.Number("GridMost", d.GridMost), 100.0, 1100.0), Math.Clamp(e.Number("GridHot", d.GridHot), 100.0, 1000.0) + 10.0),
+            GridSettles = Math.Clamp(e.Number("GridSettles", d.GridSettles), 5.0, 1200.0),
+        };
     }
 }
 

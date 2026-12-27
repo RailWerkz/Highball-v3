@@ -45,6 +45,9 @@ public sealed record RetainersCommand(int Train, int Car, Retainer Retainer) : C
     public const int AllCars = -1;
 }
 
+/// A car's bleed rod pulled (On), its reservoirs and brake cylinder let out till they're empty, or let go (an engine has none).
+public sealed record BleedCommand(int Train, int Car, bool On) : Command;
+
 /// How full a car is (0 empty to 1 loaded; a car that carries a load).
 public sealed record LadingCommand(int Train, int Car, double Lading) : Command;
 
@@ -74,7 +77,12 @@ public sealed record DpCommand(int Train, DpAction Action, int Remote, int Value
 
 /// A train made up put on the track (its cars, where its front goes and the way it faces, its symbol): hot (its engines running, its air
 /// charged) or cold (cold and dark, no air).
-public sealed record PlaceCommand(IReadOnlyList<CarSpec> Cars, int Segment, bool Forward, double Along, string Symbol = "", bool Hot = false) : Command;
+public sealed record PlaceCommand(IReadOnlyList<CarSpec> Cars, int Segment, bool Forward, double Along, string Symbol = "", bool Hot = false, Standing? At = null) : Command;
+
+/// Where a saved train stands (SavedTrain), for PlaceCommand: the track it covers, rear first (its front so far along the last, as the
+/// command has it), how far along the first its rear is, and where its front is and the way it faces (the route's metres, x east, z
+/// south), for when that track's been made again since. Not put on over another train.
+public sealed record Standing(WorldLeg[] Legs, double Rear, double X, double Z, double WayX, double WayZ);
 
 /// A turnout thrown: by the dispatcher, or on the spot by a crew (Crew: Interlocking.CrewLocked). Near: as RouteCommand's.
 public sealed record ThrowCommand(int Junction, Tile? Near = null, bool Crew = false) : Command;

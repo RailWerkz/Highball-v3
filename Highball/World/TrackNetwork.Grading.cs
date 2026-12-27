@@ -28,13 +28,18 @@ public sealed partial class TrackNetwork
     private readonly Dictionary<int, int> _gradedAt = [];
     private int _gradings;
 
+    /// Whether a segment's been graded as it is now.
+    public bool Graded(TrackSegment segment) =>
+        _solved.TryGetValue(segment.Id, out var solved) && solved.Length == GradeRules.Track.Intervals(segment.Part.Length) + 1;
+
     /// How far a segment's heights have to change for it to count (metres): less and the track and the ground under it are left be.
     private const double GradeChanged = 0.003;
 
     /// The track in a window of tiles round one, for the grading worker: every segment filed in the tiles round it (its inner tiles)
     /// and those in the tiles past them within GradeSolver.Margin of them (of those read in), each with its stations, the ground under the trackbed at
     /// them (groundAt: the route's metres), and its heights as graded now; the nodes at their ends; and the diamonds where they cross.
-    public GradeWindow GradeWindowAt(Tile centre, Func<double, double, double> groundAt)
+    /// Paved track's to lie with its rails level with the ground, or the surface over it (surfaceAt: its height at a place, if one's there).
+    public GradeWindow GradeWindowAt(Tile centre, Func<double, double, double> groundAt, Func<double, double, double?>? surfaceAt = null)
     {
         var (x0, x1) = ((centre.I - 1) * Tiles.Size, (centre.I + 2) * Tiles.Size);
         var (zLow, zHigh) = (-(centre.J + 2) * Tiles.Size, -(centre.J - 1) * Tiles.Size);
@@ -79,12 +84,24 @@ public sealed partial class TrackNetwork
                             fine[k] = groundAt(p.X, p.Z);
                         }
 
+                    // (A building's own track follows its floor, or its concrete, not the ground.)
+                    if (segment.Building != 0)
+                    {
+                        Array.Fill(ground, segment.From.Y);
+                        Array.Fill(fine, segment.From.Y);
+                    }
+
+                    var paved = segment.Paved != Paving.None;
+                    if (paved && segment.Building == 0)
+                        ground = PavedHeights(part, n, fine, surfaceAt);
+
                     var (first, last) = EndsOf(segment);
                     var solved = _solved.TryGetValue(segment.Id, out var known) && known.Length == n + 1;
                     var now = solved ? (double[])known!.Clone() : [.. Enumerable.Range(0, n + 1).Select(k => NodeHeight(first) + (NodeHeight(last) - NodeHeight(first)) * k / n)];
                     nodes[first.Id] = new GradeWindow.Node(first.Y, first.Kind == NodeKind.Placed, first.Held);
                     nodes[last.Id] = new GradeWindow.Node(last.Y, last.Kind == NodeKind.Placed, last.Held);
-                    segments.Add(new GradeWindow.Segment(segment.Id, part, inner, IsLeg(segment), first.Id, last.Id, points, ground, now, solved, fine, GroundLetGo(segment, n)));
+                    segments.Add(new GradeWindow.Segment(segment.Id, part, inner, IsLeg(segment), first.Id, last.Id, points, ground, now, solved, fine, paved ? null : GroundLetGo(segment, n),
+                        paved, segment.TrackType == "Main"));
                     ids.Add(segment.Id);
                 }
             }
@@ -128,8 +145,10 @@ public sealed partial class TrackNetwork
     {
         var changed = new HashSet<Tile>();
         var parts = window.Segments.ToDictionary(s => s.Id, s => s.Part);
-        foreach (var (id, heights) in solved)
+        foreach (var (id, exact) in solved)
         {
+            // (To the millimetre, as they're saved: read again, the ground's shaped to the very same heights.)
+            var heights = Array.ConvertAll(exact, h => Math.Round(h, 3));
             if (!_segments.TryGetValue(id, out var segment) || !ReferenceEquals(segment.Part, parts[id]) ||
                 heights.Length != GradeRules.Track.Intervals(segment.Part.Length) + 1)
                 continue;

@@ -36,6 +36,23 @@ public enum Reading
     /// The automatic brake handle as its brake valve's display tells it: 0 release, 1 minimum, 2 service, 3 full service, 4 emergency;
     /// 5 trailing (not the lead).
     EbvHandle,
+    /// Its traction motors' current (amps, Car.Amps: - in dynamic brake), as its load meter shows it.
+    Amps,
+    /// Its engine's speed (rpm); its cooling water's and lube oil's temperatures (°F); its lube oil's pressure (psi).
+    EngineRpm, WaterF, OilF, OilPsi,
+    /// Its turbocharger's boost (psi), its intake manifold's air (°F), its cooling water's and fuel's pressures (psi).
+    BoostPsi, ManifoldF, WaterPsi, FuelPsi,
+    /// Its air compressor's speed (rpm).
+    CompressorRpm,
+    /// Its battery's supply (volts) and current (amps: + charging, - discharging, as its ammeter shows it).
+    BatteryVolts, BatteryAmps,
+    /// Its hottest traction motor (°F).
+    MotorF,
+    /// Its main alternator's volts and current (amps: Car.MainVolts, MainAmps), and its dynamic brake grids' current (amps) and
+    /// temperature (°F).
+    MainVolts, MainAmps, GridAmps, GridF,
+    /// How many radiator fans are turning; its shutters open (1).
+    FansOn, ShuttersOpen,
 }
 
 /// Every locomotive's readings (Reading) for this frame, worked out once a frame (Fill) for the poses drawn: kept by the vehicle's key,
@@ -107,6 +124,28 @@ public sealed class CabReadings
         Set(Reading.EffortKlb, Math.Abs(car.Effort) * Klb * (dynamic ? -1.0 : 1.0));
         Set(Reading.EffortKlbAbs, Math.Abs(car.Effort) * Klb);
         Set(Reading.ConsistEffortKlb, engines.Sum(e => Math.Abs(e.Effort)) * Klb);
+        Set(Reading.Amps, car.Amps * (dynamic ? -1.0 : 1.0));
+        double Fahrenheit(double celsius) => celsius * 9.0 / 5.0 + 32.0;
+        var ambient = Fahrenheit(Train.Ambient);
+        Set(Reading.EngineRpm, s?.Rpm ?? 0.0);
+        Set(Reading.WaterF, s is null ? ambient : Fahrenheit(s.Water));
+        Set(Reading.OilF, s is null ? ambient : Fahrenheit(s.Oil));
+        Set(Reading.OilPsi, s?.OilPressure ?? 0.0);
+        Set(Reading.BoostPsi, s?.BoostPsi ?? 0.0);
+        Set(Reading.ManifoldF, s is null ? ambient : Fahrenheit(s.Manifold));
+        Set(Reading.WaterPsi, s?.WaterPressure ?? 0.0);
+        Set(Reading.FuelPsi, s?.FuelPressure ?? 0.0);
+        var compressor = car.Def.Compressor;
+        Set(Reading.CompressorRpm, compressor.MotorRpm > 0.0 ? car.Compressing ? compressor.MotorRpm : 0.0 : (s?.Rpm ?? 0.0) * compressor.Ratio);
+        Set(Reading.BatteryVolts, s?.Volts ?? 0.0);
+        Set(Reading.BatteryAmps, -(s?.Amps ?? 0.0));
+        Set(Reading.MotorF, Fahrenheit(car.MotorTemperature));
+        Set(Reading.MainVolts, car.MainVolts);
+        Set(Reading.MainAmps, car.MainAmps);
+        Set(Reading.GridAmps, car.GridAmps);
+        Set(Reading.GridF, s is null ? ambient : Fahrenheit(s.Grid));
+        Set(Reading.FansOn, s?.FansOn ?? 0);
+        Set(Reading.ShuttersOpen, s?.Shutters == true ? 1 : 0);
         Set(Reading.RearBP, train.HasEot ? train.Cars[^1].BrakePipe : double.NaN);
         Set(Reading.Flow, train.Air.Flow);
         Set(Reading.MR, car.MainReservoir);

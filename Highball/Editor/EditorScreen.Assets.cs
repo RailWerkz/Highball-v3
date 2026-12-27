@@ -5,17 +5,18 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// The Project tab: the route's assets by kind down the left (buildings, signs, lights and utility, then the Content folder's files),
+/// The Project tab: the route's assets by kind down the left (structures, props, vehicles, signs, lights and utility, then the Content folder's files),
 /// the kind's assets as tiles. A click picks one and turns to placing it; a tile dragged into the view turns to placing it as soon as
 /// it leaves the tile (its ghost then following the pointer as the tool shows it), and let go over the view, puts it down there.
 public sealed partial class EditorScreen
 {
-    private enum AssetKind { Buildings, Signs, Lineside, Files }
+    /// (Mileposts, lights and poles on their own: EDITOR_V4 and V5 have a tool for each.)
+    private enum AssetKind { Structures, Props, Vehicles, Signs, Lineside, Files, Mileposts, Lights, Poles }
 
     private static readonly (AssetKind Kind, string Name)[] AssetKinds =
-        [(AssetKind.Buildings, "Buildings"), (AssetKind.Signs, "Signs"), (AssetKind.Lineside, "Lights & utility"), (AssetKind.Files, "Content files")];
+        [(AssetKind.Structures, "Structures"), (AssetKind.Props, "Props"), (AssetKind.Vehicles, "Vehicles"), (AssetKind.Signs, "Signs"), (AssetKind.Lineside, "Lights & utility"), (AssetKind.Files, "Content files")];
 
-    private AssetKind _assetKind = AssetKind.Buildings;
+    private AssetKind _assetKind = AssetKind.Structures;
     private readonly ImInputString _assetSearch = new(64, ""u8);
 
     /// An asset held from its tile (which kind, which model, where the button went down); dragged once the pointer's gone a little way.
@@ -30,17 +31,29 @@ public sealed partial class EditorScreen
 
     private float _assetTile = 96f;
 
+    /// The group of signs shown (none: all of them).
+    private string? _signGroup;
+
+    /// The placed models' group a kind is (only those that are), and the kind a group is.
+    private static PlacedGroup PlacedGroupOf(AssetKind kind) => kind switch { AssetKind.Props => PlacedGroup.Props, AssetKind.Vehicles => PlacedGroup.Vehicles, _ => PlacedGroup.Structures };
+    private static AssetKind AssetKindOf(PlacedGroup group) => group switch { PlacedGroup.Props => AssetKind.Props, PlacedGroup.Vehicles => AssetKind.Vehicles, _ => AssetKind.Structures };
+
     private void DrawAssetLibrary()
     {
         // (A drop's had its frame by now: the view's input runs between one drawing and the next.)
         _assetDropped = false;
-        ImGui.BeginChild("##assetkinds", new float2(S(170f), 0f), ImGuiChildFlags.None, ImGuiWindowFlags.None);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(0f, S(1f)));
+        ImGui.BeginChild("##assetkinds", new float2(S(170f), 0f), ImGuiChildFlags.AlwaysUseWindowPadding, ImGuiWindowFlags.None);
         foreach (var (kind, name) in AssetKinds)
-            if (ImGui.Selectable(name, _assetKind == kind))
+            if (ListRow($"##assetkind{kind}", name, _assetKind == kind))
                 _assetKind = kind;
         ImGui.EndChild();
+        ImGui.PopStyleVar(2);
         ImGui.SameLine();
-        ImGui.BeginChild("##assettiles", new float2(0f, 0f), ImGuiChildFlags.None, ImGuiWindowFlags.None);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(8f)));
+        ImGui.BeginChild("##assettiles", new float2(0f, 0f), ImGuiChildFlags.AlwaysUseWindowPadding, ImGuiWindowFlags.None);
+        ImGui.PopStyleVar();
         if (_assetKind == AssetKind.Files)
             _content.Draw();
         else
@@ -64,6 +77,8 @@ public sealed partial class EditorScreen
         ImGui.SameLine();
         ImGui.SetNextItemWidth(S(120f));
         ImGui.SliderFloat("##assettile", ref _assetTile, 56f, 180f, "%.0f");
+        if (_assetKind == AssetKind.Signs)
+            SignGroups();
         var search = _assetSearch.ToString().Trim();
 
         if (!ImGui.BeginChild("##assetgrid", new float2(0f, 0f)))
@@ -83,6 +98,8 @@ public sealed partial class EditorScreen
         {
             var title = ModelName(name);
             if (search.Length > 0 && !title.Contains(search, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (_assetKind == AssetKind.Signs && _signGroup is { } group && SignMeshes.GroupOf(name) != group)
                 continue;
             if (shown++ % perRow != 0)
                 ImGui.SameLine();
@@ -124,37 +141,63 @@ public sealed partial class EditorScreen
         ImGui.EndChild();
     }
 
+    /// The signs' groups, one of them shown or all.
+    private void SignGroups()
+    {
+        ImGui.SameLine(0f, S(16f));
+        if (Segment("All##signgroup", _signGroup is null, default, Accent))
+            _signGroup = null;
+        foreach (var group in SignMeshes.Groups)
+        {
+            ImGui.SameLine(0f, S(4f));
+            if (Segment($"{group}##signgroup", _signGroup == group, default, Accent))
+                _signGroup = group;
+        }
+    }
+
     /// A kind's models (read the first time they're asked for), the one its tool has picked, and how a tile's picture is drawn.
     private (string[] Names, string? Picked, Func<ImDrawListPtr, string, float2, float2, bool>? Picture) AssetsOf(AssetKind kind)
     {
         switch (kind)
         {
-            case AssetKind.Buildings:
+            case AssetKind.Structures or AssetKind.Props or AssetKind.Vehicles:
+                ShowPlacedGroup(PlacedGroupOf(kind));
                 if (!_buildingModelsRead)
                     ReadBuildingModels();
                 return (_structureModels, _structureModel, _buildingPictures.Draw);
             case AssetKind.Signs:
-                return (SignMeshes.Names, _signModel,
-                    (draw, name, min, max) => SignMeshes.PreviewOf(name) is { } preview && DrawPicture(draw, preview, _signPictures, min, max));
-            case AssetKind.Lineside:
+                // (Mileposts have a tool of their own in EDITOR_V4 and V5.)
+                return (_v4 ? _signNames ??= [.. SignMeshes.Names.Where(n => n != SignMeshes.Milepost)] : SignMeshes.Names, _signModel, SignPicture);
+            case AssetKind.Mileposts:
+                return ([SignMeshes.Milepost], _signModel, SignPicture);
+            case AssetKind.Lineside or AssetKind.Lights or AssetKind.Poles:
                 if (!_linesideModelsRead)
                     ReadLinesideModels();
-                return (_linesideModels, _linesideModel, null);
+                return (kind == AssetKind.Lineside ? _linesideModels : LinesideNamed(kind == AssetKind.Poles ? PolePrefix : LightPrefix), _linesideModel, _buildingPictures.Draw);
             default:
                 return ([], null, null);
         }
     }
+
+    private string[]? _signNames;
+
+    private bool SignPicture(ImDrawListPtr draw, string name, float2 min, float2 max) =>
+        SignMeshes.PreviewOf(name) is { } preview && DrawPicture(draw, preview, _signPictures, min, max);
+
+    /// The lights, or the utility poles.
+    private string[] LinesideNamed(string prefix) => [.. _linesideModels.Where(m => m.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))];
 
     /// An asset picked: its tool's model set to it, and the mouse turned to placing it (a light or pole on its own, not a fence or wire).
     private void PickAsset(AssetKind kind, string model)
     {
         switch (kind)
         {
-            case AssetKind.Buildings:
+            case AssetKind.Structures or AssetKind.Props or AssetKind.Vehicles:
+                ShowPlacedGroup(PlacedGroupOf(kind));
                 _structureModel = model;
                 SetTool(Tool.Buildings);
                 break;
-            case AssetKind.Signs:
+            case AssetKind.Signs or AssetKind.Mileposts:
                 _signModel = model;
                 SetTool(Tool.Signage);
                 break;
@@ -162,6 +205,11 @@ public sealed partial class EditorScreen
                 _linesideModel = model;
                 SetTool(Tool.Lineside);
                 _linesideMode = LinesideMode.Single;
+                break;
+            case AssetKind.Lights or AssetKind.Poles:
+                // (On its own or in a row, whichever's on.)
+                _linesideModel = model;
+                SetTool(Tool.Lineside);
                 break;
             default:
                 return;

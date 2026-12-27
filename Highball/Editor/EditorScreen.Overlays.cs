@@ -34,7 +34,7 @@ public sealed partial class EditorScreen
         draw.PushClipRect(min, max, true);
         DrawScaleBar(draw, max);
         if (_showCompass)
-            Screens.Compass.Draw(draw, min, max, _heading);
+            Screens.Compass.Draw(draw, _v4 ? new float2(min.X, UnderTop - Margin) : min, max, _heading);
         if (_world3D)
             DrawTrack(draw);
         if (_world3D && _snapAt is { } at)
@@ -54,6 +54,27 @@ public sealed partial class EditorScreen
     /// colours, on one over its bottom-right corner.
     private void DrawLegend()
     {
+        if (_v4)
+        {
+            // (Only what the subject that's up is about, in the top corner.)
+            var corner = new float2(_viewport.Max.X - Margin, UnderTop);
+            if (_tool == Tool.Tiles)
+            {
+                LegendCard("##legend", corner, new float2(1f, 0f), TrackKinds, (list, from, to, i) => TrackSample(list, from, to, TrackLooks[i]));
+                LegendCard("##roadlegend", corner + new float2(0f, S(Flat ? 18f : 22f) * TrackKinds.Length + S(16f) + CardGap), new float2(1f, 0f), RoadKinds,
+                    (list, from, to, i) => RoadSample(list, from, to, RoadLooks[i]));
+            }
+            else if (_v5 && OnLineside)
+                LegendCard("##utilitylegend", corner, new float2(1f, 0f), UtilityKinds, (list, from, to, i) => UtilitySample(list, from, to, i));
+            else if (_v5 && _workspace != Workspace.Roads || _workspace is Workspace.Track or Workspace.Signals)
+                LegendCard("##legend", corner, new float2(1f, 0f), TrackKinds, (list, from, to, i) => TrackSample(list, from, to, TrackLooks[i]));
+            else if (_workspace == Workspace.Roads)
+                LegendCard("##roadlegend", corner, new float2(1f, 0f), RoadKinds, (list, from, to, i) => RoadSample(list, from, to, RoadLooks[i]));
+            else if (OnLineside)
+                LegendCard("##utilitylegend", corner, new float2(1f, 0f), UtilityKinds, (list, from, to, i) => UtilitySample(list, from, to, i));
+            return;
+        }
+
         var right = _viewport.Max.X - S(12f);
         LegendCard("##legend", new float2(right, _viewport.Min.Y + _bandHeight + S(12f)), new float2(1f, 0f), TrackKinds,
             (list, from, to, i) => TrackSample(list, from, to, TrackLooks[i]));
@@ -88,16 +109,18 @@ public sealed partial class EditorScreen
     {
         ImGui.SetNextWindowPos(at, ImGuiCond.Always, pivot);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(6f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, LegacyEditor ? S(6f) : CardRound);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(0f, 0f));
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, Panel.Float4);
-        ImGui.PushStyleColor(ImGuiCol.Border, Edge.Float4);
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, (LegacyEditor ? Panel : CardFill).Float4);
+        ImGui.PushStyleColor(ImGuiCol.Border, (LegacyEditor ? Edge : CardEdge).Float4);
         PopOut.KeepNextIn();
         ImGui.Begin(id, ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking |
                         ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoInputs);
         var list = ImGui.GetWindowDrawList();
-        var (length, gap, height, width) = (S(36f), S(10f), S(22f), S(170f));
+        var (length, gap, height, width) = Flat
+            ? (S(30f), S(10f), S(18f), S(40f) + kinds.Max(k => ImGui.CalcTextSize(k).X))
+            : (S(36f), S(10f), S(22f), S(170f));
         for (var i = 0; i < kinds.Length; i++)
         {
             var row = ImGui.GetCursorScreenPos();
@@ -141,10 +164,10 @@ public sealed partial class EditorScreen
         Line(new float2(left, y), new float2(right, y), S(2f));
         Line(new float2(left, y - tick), new float2(left, y + S(1f)), S(2f));
         Line(new float2(right, y - tick), new float2(right, y + S(1f)), S(2f));
-        var size = Canvas.TextSize(Mono, S(12f), step.Label);
+        var size = Canvas.TextSize(Figures, WordSize(12f), step.Label);
         var textAt = new float2((left + right - size.X) * 0.5f, y - tick - size.Y - S(2f));
-        Canvas.Text(draw, Mono, S(12f), textAt + new float2(1f, 1f), Rgba.Hex(0x000000, 0.55f), step.Label);
-        Canvas.Text(draw, Mono, S(12f), textAt, Rgba.White, step.Label);
+        Canvas.Text(draw, Figures, WordSize(12f), textAt + new float2(1f, 1f), Rgba.Hex(0x000000, 0.55f), step.Label);
+        Canvas.Text(draw, Figures, WordSize(12f), textAt, Rgba.White, step.Label);
     }
 
     /// The round lengths the scale bar can be, shortest first: feet then miles, or metres then kilometres.

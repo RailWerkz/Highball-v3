@@ -35,7 +35,7 @@ public sealed class LocoScene
         var def = loco is not null ? VehicleLibrary.Find(loco) : VehicleLibrary.All.FirstOrDefault(v => v.Kind == VehicleKind.Locomotive);
         if (!run.Check(def is not null, $"A locomotive to place ({def?.Id ?? loco})"))
             yield break;
-        var train = new SavedTrain("Test", DateTime.Now, "TEST", [new CarSpec(def!.Id, livery, false, 0.0, "", "")]);
+        var train = new SavedConsist("Test", DateTime.Now, "TEST", [new CarSpec(def!.Id, livery, false, 0.0, "", "")]);
         // (As Singleplayer, the route and the train picked, goes in: TrainScreen pushing the game.)
         Game.Instance.Push(new GameScreen(GameRole.Alone, TileFiles.Route, train: train));
         yield return Step.Until(() => Game.Instance.Top is GameScreen, 10, "the game screen");

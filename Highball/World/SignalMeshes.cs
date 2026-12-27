@@ -146,12 +146,11 @@ public sealed class SignalMeshes : IDisposable
 
     /// Each model's parts, by its name (read in the background too).
     private readonly ConcurrentDictionary<string, Lazy<List<Part>?>> _models = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, TextureBinding> _textures = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<Texture2D> _images = [];
+    private readonly KeptTextures<string> _textures = new("Signals textures", StringComparer.OrdinalIgnoreCase);
 
     /// Each tile's: its meshes by texture, what's wanted standing in it (what its meshes are being built from, once they differ), and its
     /// lit lenses' lamps (the route's metres).
-    private readonly Dictionary<Tile, (List<(TextureBinding Texture, Mesh Mesh)> Meshes, List<SignalPlacement> Signals, List<BridgePlacement> Bridges, List<HousePlacement> Houses, List<Lamp> Lamps)> _tiles = [];
+    private readonly Dictionary<Tile, (List<(KeptTexture Texture, Mesh Mesh)> Meshes, List<SignalPlacement> Signals, List<BridgePlacement> Bridges, List<HousePlacement> Houses, List<Lamp> Lamps)> _tiles = [];
 
     /// A tile built in the background: from what (taken in only if it's still what's wanted there), its meshes' vertices and indices
     /// by texture (metres from its corner), and its lamps.
@@ -191,28 +190,13 @@ public sealed class SignalMeshes : IDisposable
         return parts;
     }
 
-    /// A texture's binding (white where there's none, or it won't load; a painted one's with its maps: ModelMaps), made the first time it's wanted.
-    private TextureBinding TextureOf(string name)
+    /// A texture read (a painted one's with its maps: ModelMaps; a #rrggbb its colour; white where there's none, or it won't load).
+    private static ModelMaps.Maps ReadTexture(string name)
     {
-        if (_textures.TryGetValue(name, out var known))
-            return known;
+        if (name.StartsWith('#'))
+            return new ModelMaps.Maps(name, ModelTextures.Solid(Convert.ToByte(name[1..3], 16) / 255f, Convert.ToByte(name[3..5], 16) / 255f, Convert.ToByte(name[5..7], 16) / 255f));
         var path = ContentPath.Get($"Meshes/Signals/Textures/{name}");
-        if (!name.StartsWith('#') && name.Length > 0 && File.Exists(path))
-            return _textures[name] = ModelMaps.Painted(path, _images);
-        Texture2D image;
-        try
-        {
-            image = name.StartsWith('#') ? Texture2D.Solid(new byte4(Convert.ToByte(name[1..3], 16), Convert.ToByte(name[3..5], 16), Convert.ToByte(name[5..7], 16), 255))
-                : Texture2D.Solid(new byte4(255, 255, 255, 255));
-        }
-        catch (FormatException e)
-        {
-            Log.Warn($"Signals: {name}: {e.Message}");
-            image = Texture2D.Solid(new byte4(255, 255, 255, 255));
-        }
-
-        _images.Add(image);
-        return _textures[name] = ModelMaps.Plain(image, _images);
+        return name.Length > 0 && File.Exists(path) ? ModelMaps.Painted(path) : ModelMaps.White;
     }
 
     /// A dwarf's model: three colour lights (four with a lunar), else a searchlight's, of one head or two.
@@ -269,10 +253,17 @@ public sealed class SignalMeshes : IDisposable
         }
 
         if (due.Count > 0)
-            _builds.Start(() => [.. due.Select(d => Build(d.Tile, d.Signals, d.Bridges, d.Houses))]);
+            _builds.Start(() =>
+            {
+                var built = due.Select(d => Build(d.Tile, d.Signals, d.Bridges, d.Houses)).ToList();
+                foreach (var (texture, _, _) in built.SelectMany(b => b.Groups))
+                    _textures.Read(texture, () => ReadTexture(texture));
+                return built;
+            });
     }
 
-    /// Once a frame: the tiles built in the background taken in, each in place of what was drawn there (if it's still what's wanted).
+    /// Once a frame: the tiles built in the background taken in, each in place of what was drawn there (if it's still what's wanted);
+    /// and the textures no tile's used for a while let go.
     public void TakeIn()
     {
         foreach (var (tile, signals, bridges, houses, groups, lamps) in _builds.Finished())
@@ -282,10 +273,12 @@ public sealed class SignalMeshes : IDisposable
                 continue;
             foreach (var (_, mesh) in now.Meshes)
                 mesh.Dispose();
-            _tiles[tile] = ([.. groups.Select(g => (TextureOf(g.Texture), Mesh.Create<TrackVertex>(g.Vertices, TrackVertex.Layout, g.Indices, later: true)))],
+            _tiles[tile] = ([.. groups.Select(g => (_textures.Of(g.Texture, () => ReadTexture(g.Texture)), Mesh.Create<TrackVertex>(g.Vertices, TrackVertex.Layout, g.Indices, later: true, name: "models.mesh")))],
                 signals, bridges, houses, lamps);
             Version++;
         }
+
+        _textures.TakeIn(() => _tiles.Values.SelectMany(t => t.Meshes).Select(m => m.Texture));
     }
 
     /// A tile's signals and bridges as a mesh's vertices and indices for each texture (metres from its south-west corner), and their lit
@@ -834,8 +827,8 @@ public sealed class SignalMeshes : IDisposable
             push(offset, flash);
             foreach (var (texture, mesh) in meshes)
             {
-                texture.Bind(cmd, layout);
-                mesh.Draw(cmd);
+                if (texture.Bind(cmd, layout))
+                    mesh.Draw(cmd);
             }
         }
     }
@@ -901,11 +894,6 @@ public sealed class SignalMeshes : IDisposable
             foreach (var (_, mesh) in meshes)
                 mesh.Dispose();
         _tiles.Clear();
-        foreach (var binding in _textures.Values)
-            binding.Dispose();
-        foreach (var image in _images)
-            image.Dispose();
-        _textures.Clear();
-        _images.Clear();
+        _textures.Dispose();
     }
 }

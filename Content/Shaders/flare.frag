@@ -49,9 +49,11 @@ void main()
         float scale = vApparent.y;
         float width = max(scale / 30.0, vApparent.x);
         float spread = scale * scale / (900.0 * width * width);
-        float core = exp(-r * r / (width * width)) * spread * through;
+        // (Its edge harder the bigger the lamp looks: near, it's the lens that's bright, not a soft ball round it.)
+        float edge = mix(2.0, 6.0, smoothstep(1.0, 3.0, vApparent.x * 30.0 / scale));
+        float core = exp(-pow(r / width, edge)) * spread * through;
         float usual = scale / sqrt(mix(60.0, 9.0, hazed));
-        float haloWide = max(usual, vApparent.x * 2.5);
+        float haloWide = length(vec2(usual, vApparent.x));
         float halo = exp(-r * r / (haloWide * haloWide)) * (0.04 + 0.5 * hazed) * usual * usual / (haloWide * haloWide);
         float star = 0.0;
         if (pc.light.w > 0.5)
@@ -66,7 +68,8 @@ void main()
             }
             star *= 0.08 * through;
         }
-        colour = light * (core * 3.0 + halo + star);
+        // (All of it gone before the quad's edge.)
+        colour = light * (core * 3.0 + halo + star) * (1.0 - smoothstep(0.5, 1.0, r));
     }
     else
     {

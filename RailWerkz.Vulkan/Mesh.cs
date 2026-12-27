@@ -33,7 +33,8 @@ public sealed class Mesh : IDisposable
     public VertexAttribute[] Layout { get; private set; } = [];
 
     /// later: copied at the start of the next frame (Buffers.UploadLater) instead of waiting for the GPU now.
-    public static Mesh Create<T>(ReadOnlySpan<T> vertices, VertexAttribute[] layout, ReadOnlySpan<uint> indices = default, bool later = false)
+    public static Mesh Create<T>(ReadOnlySpan<T> vertices, VertexAttribute[] layout, ReadOnlySpan<uint> indices = default, bool later = false,
+        string name = "mesh")
         where T : unmanaged
     {
         var mesh = new Mesh
@@ -44,11 +45,11 @@ public sealed class Mesh : IDisposable
             IndexCount = indices.Length,
         };
 
-        BufferEx upload(ReadOnlySpan<byte> data, VkBufferUsageFlags usage, string name) =>
+        BufferEx upload(ReadOnlySpan<byte> data, VkBufferUsageFlags usage) =>
             later ? Buffers.UploadLater(data, usage, name) : Buffers.Upload(data, usage, name);
-        mesh._vertices = upload(MemoryMarshal.AsBytes(vertices), VkBufferUsageFlags.VertexBufferBit, "mesh.vertices");
+        mesh._vertices = upload(MemoryMarshal.AsBytes(vertices), VkBufferUsageFlags.VertexBufferBit);
         if (!indices.IsEmpty)
-            mesh._indices = upload(MemoryMarshal.AsBytes(indices), VkBufferUsageFlags.IndexBufferBit, "mesh.indices");
+            mesh._indices = upload(MemoryMarshal.AsBytes(indices), VkBufferUsageFlags.IndexBufferBit);
         return mesh;
     }
 

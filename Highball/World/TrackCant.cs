@@ -53,7 +53,7 @@ public static class TrackCant
     /// in along the straight beyond, RunOffAt); none on anything but a curve.
     public static double Of(TrackSegment segment)
     {
-        if (!segment.Part.Curve)
+        if (!segment.Part.Curve || segment.Paved != Paving.None)
             return 0.0;
         if (segment.Cant is { } set)
             return set;
@@ -69,7 +69,7 @@ public static class TrackCant
     /// run off to none where a junction's level track starts (Flattened), a junction's legs level.
     public static double At(TrackSegment segment, double t)
     {
-        if (segment.Leg)
+        if (segment.Leg || segment.Paved != Paving.None)
             return 0.0;
         var cant = Unflattened(segment, t);
         return cant == 0.0 ? 0.0 : cant * Flattened(segment, t, cant);

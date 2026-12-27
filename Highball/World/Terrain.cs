@@ -60,12 +60,14 @@ public sealed class Terrain : IDisposable
         public bool[]? Valid { get; init; }
         /// The quads split the other way, to lie along the slope; null when none are.
         public bool[]? Flips { get; init; }
+        /// Its squares cut along retaining walls; null when none are.
+        public TerrainCuts.Cuts? Cuts { get; init; }
         public Dictionary<int, (BufferEx Buffer, int Count)>? OwnIndices;
         public long Used;
     }
 
     /// Epoch: the terrain's version (Refresh) when the build started, so a refresh made while it ran still leaves the patch stale.
-    private sealed record Built(Key Key, float3 Origin, TerrainVertex[] Vertices, bool[]? Valid, bool[]? Flips, int Epoch);
+    private sealed record Built(Key Key, float3 Origin, TerrainVertex[] Vertices, bool[]? Valid, bool[]? Flips, TerrainCuts.Cuts? Cuts, int Epoch);
 
     private readonly TerrainSource _source;
     private readonly Dictionary<Key, Patch> _patches = [];
@@ -82,6 +84,9 @@ public sealed class Terrain : IDisposable
     private readonly Dictionary<int, (BufferEx Buffer, int Count)> _sharedIndices = [];
     private readonly HashSet<Key> _leaves = [];
     private readonly List<(Patch Patch, BufferEx Indices, int Count)> _drawList = [];
+
+    /// The patches in view as they're drawn: how near each comes, which of _drawList it is, and its origin from the camera.
+    private readonly List<(float Near, int Index, float3 Offset)> _inView = [];
 
     /// This frame's wanted patches, each with how soon it's needed (metres from the camera, plus a margin for the ones
     /// asked for early), and the ones being built (until what's built is taken in).
@@ -154,9 +159,9 @@ public sealed class Terrain : IDisposable
             if (_patches.Remove(built.Key, out var old))
                 Release(old);
 
-            var mesh = Mesh.Create<TerrainVertex>(built.Vertices, TerrainVertex.Layout, later: true);
+            var mesh = Mesh.Create<TerrainVertex>(built.Vertices, TerrainVertex.Layout, later: true, name: "terrain.mesh");
             var (centre, radius) = Bounds(built.Vertices);
-            var patch = new Patch { Key = built.Key, Origin = built.Origin, Mesh = mesh, Centre = centre, Radius = radius, Valid = built.Valid, Flips = built.Flips, Used = _frame };
+            var patch = new Patch { Key = built.Key, Origin = built.Origin, Mesh = mesh, Centre = centre, Radius = radius, Valid = built.Valid, Flips = built.Flips, Cuts = built.Cuts, Used = _frame };
             _patches[built.Key] = patch;
         }
 
@@ -257,7 +262,7 @@ public sealed class Terrain : IDisposable
         if (ViewLimit > 0.0 && distance > ViewLimit)
             return;
 
-        // A tunnel's portal split down to the finest wherever the finest heights are in, so its mouth stays open and its wing walls
+        // A tunnel's portal, or a retaining wall, split down to the finest wherever the finest heights are in, so its mouth stays open and its wing walls
         // stand in the ground from afar.
         var portal = k.Level > 0 && distance < PortalReach && _source.AnyPortal(x0, z0, x1, z1, 1 << k.Level);
         var wantSplit = k.Level > 0 && (distance < DetailFactor * SpacingOf(k.Level) || portal) && (k.Level > FullLevels || _source.AnyFine(x0, z0, x1, z1));
@@ -330,7 +335,7 @@ public sealed class Terrain : IDisposable
         }
         catch
         {
-            _built.Enqueue(new Built(key, default, null!, null, null, epoch));
+            _built.Enqueue(new Built(key, default, null!, null, null, null, epoch));
             throw;
         }
     }
@@ -412,6 +417,8 @@ public sealed class Terrain : IDisposable
         var mouths = k.Level == 0 ? [] : _source.MouthsNear(x0, z0, x0 + Quads * step, z0 + Quads * step, step);
         // (In the finest, the samples beside box tunnels' wing walls drawn against them, so the ground meets them.)
         var walls = k.Level == 0 ? _source.WallsNear(x0, z0, x0 + Quads, z0 + Quads) : [];
+        // (And its squares cut along the retaining walls through it.)
+        var retaining = k.Level == 0 ? _source.RetainingNear(x0, z0, x0 + Quads, z0 + Quads) : [];
 
         for (var z = 0; z < width; z++)
         {
@@ -431,10 +438,19 @@ public sealed class Terrain : IDisposable
                     h = _source.Opened(gx, gz, step, h, mouths);
 
                 // Central differences one vertex spacing out, one-sided where the route ends.
-                var hl = _source.TryHeight(gx - step, gz, out var l) ? l : h;
-                var hr = _source.TryHeight(gx + step, gz, out var r) ? r : h;
-                var hu = _source.TryHeight(gx, gz - step, out var u) ? u : h;
-                var hd = _source.TryHeight(gx, gz + step, out var d) ? d : h;
+                // (Not across a retaining wall: the ground's lit there as it lies on its own side of it.)
+                bool Beside(int nx, int nz)
+                {
+                    foreach (var wall in retaining)
+                        if (wall.Bounds is var b && gx >= b.X0 && gx <= b.X1 && gz >= b.Z0 && gz <= b.Z1 && wall.Crosses((gx, gz), (nx, nz)))
+                            return false;
+                    return true;
+                }
+
+                var hl = Beside(gx - step, gz) && _source.TryHeight(gx - step, gz, out var l) ? l : h;
+                var hr = Beside(gx + step, gz) && _source.TryHeight(gx + step, gz, out var r) ? r : h;
+                var hu = Beside(gx, gz - step) && _source.TryHeight(gx, gz - step, out var u) ? u : h;
+                var hd = Beside(gx, gz + step) && _source.TryHeight(gx, gz + step, out var d) ? d : h;
                 var normal = Normalize(new float3(hl - hr, 2f * spacing, hu - hd));
 
                 var (dx, dz) = (0f, 0f);
@@ -448,7 +464,8 @@ public sealed class Terrain : IDisposable
             }
         }
 
-        return new Built(k, origin, vertices, valid, Diagonals(vertices, spacing), epoch);
+        var cuts = retaining.Length > 0 ? TerrainCuts.Cut(vertices, valid, Quads, x0, z0, retaining) : null;
+        return new Built(k, origin, cuts?.Vertices ?? vertices, valid, Diagonals(vertices, spacing), cuts, epoch);
     }
 
     /// How much further one way across a quad has to climb than the other, per metre of vertex spacing, before the quad's
@@ -512,11 +529,11 @@ public sealed class Terrain : IDisposable
     private (BufferEx Buffer, int Count) Indices(Patch patch)
     {
         var ratios = Ratios(patch.Key);
-        var cache = patch.Valid is null && patch.Flips is null ? _sharedIndices : patch.OwnIndices ??= [];
+        var cache = patch.Valid is null && patch.Flips is null && patch.Cuts is null ? _sharedIndices : patch.OwnIndices ??= [];
         if (cache.TryGetValue(ratios, out var indices))
             return indices;
 
-        var list = Triangulate(ratios, patch.Valid, patch.Flips);
+        var list = Triangulate(ratios, patch.Valid, patch.Flips, patch.Cuts);
         indices = list.Length > 0 ? (Buffers.UploadLater(MemoryMarshal.AsBytes(list), VkBufferUsageFlags.IndexBufferBit, "terrain.indices"), list.Length) : (default, 0);
         cache[ratios] = indices;
         return indices;
@@ -527,7 +544,7 @@ public sealed class Terrain : IDisposable
 
     /// The triangles of a 64 x 64 grid with its edges stitched to the given ratios, skipping any that touch an invalid
     /// vertex, written into _triangles (main thread). Counter-clockwise seen from above.
-    private ReadOnlySpan<uint> Triangulate(int ratios, bool[]? valid, bool[]? flips)
+    private ReadOnlySpan<uint> Triangulate(int ratios, bool[]? valid, bool[]? flips, TerrainCuts.Cuts? cuts)
     {
         const int width = Quads + 1;
         var indices = _triangles;
@@ -561,6 +578,8 @@ public sealed class Terrain : IDisposable
         {
             for (var x = x0; x < x1; x++)
             {
+                if (cuts is not null && cuts.Squares[z * Quads + x])
+                    continue;
                 if (flips is not null && flips[z * Quads + x])
                 {
                     Triangle(x, z, x, z + 1, x + 1, z + 1);
@@ -607,7 +626,15 @@ public sealed class Terrain : IDisposable
         if (west > 1) Stitch(west, (t, d) => (d, t), z0, z1);
         if (east > 1) Stitch(east, (t, d) => (Quads - d, t), z0, z1);
 
-        return indices.AsSpan(0, count);
+        if (cuts is null)
+            return indices.AsSpan(0, count);
+        // (The squares cut along retaining walls: their own triangles, but where a coarser patch's edge is stitched over them.)
+        var whole = new List<uint>(count + cuts.Triangles.Length);
+        whole.AddRange(indices.AsSpan(0, count));
+        foreach (var (square, (from, length)) in cuts.Ranges)
+            if (square % Quads >= x0 && square % Quads < x1 && square / Quads >= z0 && square / Quads < z1)
+                whole.AddRange(cuts.Triangles.AsSpan(from, length));
+        return whole.ToArray();
     }
 
     // --- Drawing. ---
@@ -616,13 +643,23 @@ public sealed class Terrain : IDisposable
     /// How many patches were chosen to draw this frame.
     public int PatchesDrawn => _drawList.Count;
 
+    /// The nearest first, so what a hill hides is passed over by the depth test, not shaded.
     public void Draw(CommandBuffer cmd, double cx, double cy, double cz, ViewCone view, Action<float3> push)
     {
-        foreach (var (patch, indices, count) in _drawList)
+        _inView.Clear();
+        for (var k = 0; k < _drawList.Count; k++)
         {
+            var patch = _drawList[k].Patch;
             var offset = new float3((float)(patch.Origin.X - cx), (float)-cy, (float)(patch.Origin.Z - cz));
-            if (!view.Sees(offset + patch.Centre, patch.Radius + 2f))
-                continue;
+            var middle = offset + patch.Centre;
+            if (view.Sees(middle, patch.Radius + 2f))
+                _inView.Add((MathF.Sqrt(middle.X * middle.X + middle.Y * middle.Y + middle.Z * middle.Z) - patch.Radius, k, offset));
+        }
+
+        _inView.Sort(static (a, b) => a.Near.CompareTo(b.Near));
+        foreach (var (_, k, offset) in _inView)
+        {
+            var (patch, indices, count) = _drawList[k];
             push(offset);
             patch.Mesh.DrawWith(cmd, indices, count);
         }

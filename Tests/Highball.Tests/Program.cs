@@ -1,12 +1,48 @@
-﻿using Highball.Tests;
+using Highball.Tests;
 
 // The test named runs inside the game as it's played: the game started as Highball.exe starts it, the test stepped once a frame on its
 // thread (Runner), till it's done or out of time; what it found in Tests/Results/<test>/.
-var tests = new ITest[] { new LocoViews(), new CabGpu(), new SnowChase(), new DriveAway(), new DriveAway("plow-spray", 0.5f, 8, 30.0), new WaterSpray(), new WeatherCheck(), new CabPlow(), new BareGround(), new CarView("well-car", "wellcar_nsc_53"), new SignalCab(), new PtcCab(), new PtcCab("ptc-cab-curve", 1025035.0, -444457.0), new PoleWires(), new PoleLights(), new UtilityGuidesTest(), new UtilityFetchAll(), new TurnoutPair(), new TurnoutCant(), new TurnoutCant(41), new WyeLook(), new RouteSignals(), new Stage3(), new Board(), new BoardPagesTest(), new SimplifyTest(), new AuditTest(), new MilepostsTest(), new EditingTest(), new MapTest(), new PopOutTest(), new PopOutDriving(), new SystemWindowsTest(), new OpsWindows(), new Hoses(), new HoseTops(), new FreightCars(), new BoardTop(), new MaterialsLook(), new GradingCajon(), new JoinCajon(), new CloudSky(), new CloudSky("cloud-storm", true), new CabInterior("cab-interior", 0), new CabInterior("cab-interior-early", 1), new CabInterior("cab-interior-csx", 2), new CabInterior("cab-interior-csx-early", 3), new CabScreensLook(), new CabScreensLook("cab-screens-ns", "es44ac", 0), new TravelLag(), new TravelLag("travel-lag-back", true), new GrassCost() };
+var tests = new ITest[] { new LocoViews(), new CabGpu(), new SnowChase(), new DriveAway(), new DriveAway("plow-spray", 0.5f, 8, 30.0), new WaterSpray(), new WeatherCheck(), new CabPlow(), new BareGround(), new CarView("well-car", "wellcar_nsc_53"), new SignalCab(), new PtcCab(), new PtcCab("ptc-cab-curve", 1025035.0, -444457.0), new PoleWires(), new PoleLights(), new UtilityGuidesTest(), new UtilityFetchAll(), new TurnoutPair(), new TurnoutCant(), new TurnoutCant(41), new WyeLook(), new RouteSignals(), new Stage3(), new Board(), new BoardPagesTest(), new SimplifyTest(), new AuditTest(), new MilepostsTest(), new EditingTest(), new EditorV4Look(), new EditorV5Look(), new DriveDash(), new VehicleDetails(), new CouplingDetails(), new WreckDetails(), new EditorWindows(), new MenuScreens(), new MenuSizes(), new ScenarioWorlds(), new SavedTrains(), new PlayWindows(), new PlayWindows("consist"), new PlayWindows("left"), new PlayWindows("lineup"), new PlayWindows("weather"), new PlayWindows("map-keys"), new MapTest(), new PopOutTest(), new PopOutDriving(), new SystemWindowsTest(), new OpsWindows(), new Hoses(), new HoseTops(), new FreightCars(), new BoardTop(), new MaterialsLook(), new GradingCajon(), new JoinCajon(), new CloudSky(), new CloudPictures(), new CloudSky("cloud-storm", true), new CloudEvolve(), new WallsLook(), new OutlinesLook(), new OutlineEnds(), new OutlineTypes(), new GroundLook(false), new GroundLook(true), new OsmWater(), new CabInterior("cab-interior", 0), new CabInterior("cab-interior-early", 1), new CabInterior("cab-interior-csx", 2), new CabInterior("cab-interior-csx-early", 3), new CabScreensLook(), new CabScreensLook("cab-screens-ns", "es44ac", 0), new TravelLag(), new TravelLag("travel-lag-back", true), new GrassCost(), new CarShopLook(), new SteelCenterLook(), new PavedLook(), new RoadTrafficLook(), new IndoorSun(false), new IndoorSun(true), new LampGlow(false), new LampGlow(true), new IndoorLook(false), new IndoorLook(true), new LampLeaks(false), new LampLeaks(true), new LampLeaks(true, time: true) };
 if (args is [RouteRoundTrip.Name])
     return RouteRoundTrip.Check();
+if (args is [SteelCenterTrack.Name])
+    return SteelCenterTrack.Check();
+if (args is [PavedTrack.Name])
+    return PavedTrack.Check();
 if (args is [LevelSwitches.Name])
     return LevelSwitches.Check();
+if (args is [MovingBridgeRuns.Name])
+    return MovingBridgeRuns.Check();
+if (args is [WallCuts.Name])
+    return WallCuts.Check();
+if (args is ["ground-paint"])
+    return GroundPaints.Check();
+if (args is ["flight-cost", var flight])
+    return FlightCost.Check(flight);
+if (args is ["flight-cost", var flown, var part])
+    return FlightCost.Check(flown, part);
+if (args is [FlightGrading.Name, var graded])
+    return FlightGrading.Check(graded);
+if (args is ["flight-tunnels", var bored])
+    return FlightGrading.Tunnels(bored);
+if (args is ["flight-bridges", var bridged, var file])
+    return FlightGrading.Bridges(bridged, file);
+if (args is ["edit-cost", var edited])
+    return EditCost.Check(edited);
+if (args is [VramReport.Name])
+    return VramReport.Check();
+if (args is [KeptTexturesCheck.Name, var keptRoute])
+    return KeptTexturesCheck.Check(keptRoute);
+if (args is [PaintSquaresCheck.Name])
+    return PaintSquaresCheck.Check();
+if (args is ["flight-paint"])
+    return FlightGrading.Paint();
+if (args is ["building-heights"])
+    return BuildingHeights.Check();
+if (args is ["ground-mix"])
+    return GroundMixes.Check();
+if (args is ["outline-shapes"])
+    return OutlineShapes.Check();
 if (args is [BridgeSpans.Name])
     return BridgeSpans.Check();
 if (args is [BridgeTruss.Name])
@@ -44,6 +80,8 @@ if (args is [PtcStart.Name])
     return PtcStart.Check();
 if (args is [DynamicBuff.Name])
     return DynamicBuff.Check();
+if (args is [LocoInstruments.Name])
+    return LocoInstruments.Check();
 if (args is [PtcBrakes.Name])
     return PtcBrakes.Check();
 if (args is [PtcMap.Name])

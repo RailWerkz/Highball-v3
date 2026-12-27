@@ -23,7 +23,7 @@ public sealed class PoleLights : ITest
         s.SkyMatchComputer = false;
 
         var def = VehicleLibrary.All.First(v => v.Kind == VehicleKind.Locomotive);
-        var train = new SavedTrain("Test", DateTime.Now, "TEST", [new CarSpec(def.Id, 0, false, 0.0, "", "")]);
+        var train = new SavedConsist("Test", DateTime.Now, "TEST", [new CarSpec(def.Id, 0, false, 0.0, "", "")]);
         Game.Instance.Push(new GameScreen(GameRole.Alone, TileFiles.Route, train: train));
         yield return Step.Until(() => Game.Instance.Top is GameScreen, 10, "the game screen");
         var screen = (GameScreen)Game.Instance.Top!;
@@ -124,6 +124,32 @@ public sealed class PoleLights : ITest
                 run.Shot($"{name}-{(hour < 18f ? "day" : "night")}");
             }
         }
+
+        // (Each wood pole close to, from both ways along the line: its top, its middle, its plate by eye level.)
+        s.SkyHour = 12f;
+        yield return Step.For(4.0);
+        foreach (var (model, across, top) in new[] { ("telegraph", 0.0, 8.84), ("distribution", 14.0, 10.36), ("telecom", 26.0, 8.84), ("40kv", 40.0, 14.48) })
+            foreach (var (way, off, turn) in new[] { ("a", -1.0, 0f), ("b", 1.0, MathF.PI) })
+                foreach (var (part, back, up, pitch) in new[] { ("top", 2.6, top + 0.3, -0.3f), ("mid", 2.4, top - 2.4, -0.1f), ("plate", 1.5, 1.8, 0f) })
+                {
+                    Place(Lead + off * back, across, up, turn, pitch);
+                    yield return Step.For(1.5);
+                    run.Shot($"close-{model}-{part}-{way}");
+                }
+
+        foreach (var (part, up, pitch) in new[] { ("top", 10.4, -0.2f), ("low", 1.8, 0f) })
+        {
+            Place(Lead + 70.0 + 2.2, -14.0 + 0.8, up, -2.79f, pitch);
+            yield return Step.For(1.5);
+            run.Shot($"close-wood_flood-{part}");
+        }
+        // (By the pole's own foot: it stands on a bank, the ground beside it higher or lower.)
+        Place(Lead + 70.0, -14.0 - 1.4, 1.8, MathF.PI / 2f, 0f);
+        var foot = Height(wx + dx * (Lead + 70.0) + dz * 14.0, wz + dz * (Lead + 70.0) - dx * 14.0);
+        run.Note($"NOTE  the flood's foot {foot - (camera.Y - 1.8):+0.00;-0.00} m from the ground at the camera");
+        camera.Y = foot + 1.8;
+        yield return Step.For(1.5);
+        run.Shot("close-wood_flood-tag");
 
         run.Pass($"Poles and lights shot (ground {g0:0} m)");
     }

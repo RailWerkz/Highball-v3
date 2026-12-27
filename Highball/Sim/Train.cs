@@ -74,6 +74,9 @@ public sealed class TrainCar(VehicleDef def)
     public BrakeValve Valve { get; internal set; }
     public Retainer Retainer { get; set; }
 
+    /// How much longer its bleed rod's held, letting its reservoirs and cylinder out to the air (seconds; nought, let go: AirBrake).
+    public double BleedLeft { get; internal set; }
+
     /// Its angle cocks, at its own front and rear (open as it's made: a train's end ones closed as it's put on the track); the one at its
     /// end towards its train's front or rear, as it faces.
     public AngleCock FrontCock { get; set; } = AngleCock.Open;
@@ -188,12 +191,12 @@ public sealed class TrainCar(VehicleDef def)
 
     /// Its air brake as a host's snapshot carries it, and back (its valve's sensing started afresh, so the change isn't taken for a
     /// falling pipe).
-    public AirState SaveAir() => new(BrakePipe, Auxiliary, EmergencyReservoir, Cylinder, Valve, Retainer, VentLeft, Pilot, Bailed, MainReservoir, Equalizing, Compressing);
+    public AirState SaveAir() => new(BrakePipe, Auxiliary, EmergencyReservoir, Cylinder, Valve, Retainer, VentLeft, Pilot, Bailed, MainReservoir, Equalizing, Compressing, BleedLeft);
 
     internal void TakeAir(AirState a)
     {
-        (BrakePipe, Auxiliary, EmergencyReservoir, Cylinder, Valve, Retainer, VentLeft, Pilot, Bailed, MainReservoir, Equalizing, Compressing) =
-            (a.BrakePipe, a.Auxiliary, a.Emergency, a.Cylinder, a.Valve, a.Retainer, a.VentLeft, a.Pilot, a.Bailed, a.MainReservoir, a.Equalizing, a.Compressing);
+        (BrakePipe, Auxiliary, EmergencyReservoir, Cylinder, Valve, Retainer, VentLeft, Pilot, Bailed, MainReservoir, Equalizing, Compressing, BleedLeft) =
+            (a.BrakePipe, a.Auxiliary, a.Emergency, a.Cylinder, a.Valve, a.Retainer, a.VentLeft, a.Pilot, a.Bailed, a.MainReservoir, a.Equalizing, a.Compressing, a.BleedLeft);
         (LastPipe, Sensed, Tripping, QuickFrom) = (BrakePipe, 0.0, -1.0, double.NaN);
     }
 
@@ -227,23 +230,22 @@ public sealed class TrainCar(VehicleDef def)
     public bool MotorCutOut { get; internal set; }
     public double Effort { get; internal set; }
 
-    /// An engine's traction motors' current (amps, its load meter's: ContinuousAmps at its continuous effort). A DC engine's goes as its
-    /// effort. An AC engine's induction motors draw their magnetising current as well whenever their inverters drive them (pulling or in
-    /// dynamic), about Magnetising of their rated current, the current that makes their torque on top of it (the two at right angles).
-    public double Amps
-    {
-        get
-        {
-            var torque = Effort / Math.Max(Def.ContinuousEffort, 1.0);
-            if (!Def.Ac)
-                return torque * Def.ContinuousAmps;
-            var driven = Math.Abs(Load) >= 0.01 || DynamicLoad >= 0.01;
-            return driven ? Def.ContinuousAmps * Math.Sqrt(Magnetising * Magnetising + (1.0 - Magnetising * Magnetising) * torque * torque) : 0.0;
-        }
-    }
+    /// An engine's traction motors' current (amps, one motor's: its load meter's; ContinuousAmps at its continuous effort), as its last
+    /// step left it (Train.Step: Electrics). A DC engine's goes as its effort, till its main alternator's at its most volts: past that its
+    /// fields are weakened, and its current is what its power needs at those volts. An AC engine's induction motors draw their
+    /// magnetising current as well whenever their inverters drive them (pulling or in dynamic), about Magnetising of their rated
+    /// current, the current that makes their torque on top of it (the two at right angles).
+    public double Amps { get; internal set; }
 
-    /// An AC traction motor's magnetising current, a share of its rated current.
-    private const double Magnetising = 0.25;
+    /// An engine's main alternator: the volts it puts out (a DC engine's on its motors; an AC engine's DC link's) and its current (amps:
+    /// a DC engine's every motor's together, or in dynamic brake its motors' fields'; an AC engine's into its DC link, none in dynamic
+    /// brake); and the current in its dynamic brake grids (amps: a DC engine's one motor's grid's, an AC engine's all of them).
+    public double MainVolts { get; internal set; }
+
+    /// A DC engine's motors' field step now (an index into its FieldSteps: 0 full field), as its last step left it.
+    public int Field { get; internal set; }
+    public double MainAmps { get; internal set; }
+    public double GridAmps { get; internal set; }
 
     /// How much of its power its traction's built up to (-1 to 1, + pulling towards the train's front: its load control takes it off
     /// through nought before it builds the other way), and its dynamic brake's (0 to 1).
@@ -1114,6 +1116,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 var load = Math.Abs(car.Load);
                 var built = notch > 0.0 ? Math.Min(load * full / notch, 1.0) : 0.0;
                 var asked = Math.Min(def.StartingEffort * engine.NotchPower[asks.Notch] * built, full * load / Math.Max(Math.Abs(v), 0.1));
+                if (!def.Ac)
+                    asked = Math.Min(asked, FieldEffort(car, def, Math.Abs(v)));
                 var motors = Motors(car, def);
                 var pull = Math.Sign(car.Load) * systems.Adhere(asked * motors, grip, h);
                 pushing += pull;
@@ -1142,6 +1146,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 var most = def.DynamicEffort * Math.Min(speed / Math.Max(def.DynamicFull, 0.1), 1.0);
                 // (No more than its wheels' grip on the rail: past that they'd slide.)
                 var braking = Math.Min(Math.Min(most, def.DynamicPower / Math.Max(speed, 0.1)) * car.DynamicLoad * motors, grip);
+                // (Its grids heated by what it holds back with, cutting it back once they're too hot.)
+                braking *= systems.Grids(h, braking * speed * MotorEfficiency);
                 holding += braking;
 
                 // (Its dynamic brake interlock: while its dynamic brake's on, its control valve's application is held off its own
@@ -1159,6 +1165,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                 // one cut out, none), cooled by their blowers: a protected engine's at full while its engine runs, an unprotected one's
                 // with its engine's speed (so lugging a heavy train in a low notch overheats them).)
                 car.Effort = Math.Abs(pull) + braking;
+                Electrics(car, def, Math.Abs(pull) * speed, braking * speed);
                 var share = car.MotorCutOut ? 0.0 : car.Effort / Math.Max(def.ContinuousEffort, 1.0);
                 var m = def.Motors;
                 var blowing = systems.State != EngineState.Running ? m.StillBlowing : def.MotorProtection ? 1.0 : m.IdleBlowing + (1.0 - m.IdleBlowing) * systems.Revs;
@@ -1167,7 +1174,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
                     car.MotorCutOut = car.MotorCutOut ? car.MotorTemperature >= m.MotorLimit - CutInBelow : car.MotorTemperature >= m.MotorLimit + CutOutPast;
 
                 // (Its engine's fuel, water and oil, for what it's turning out: its auxiliaries and its traction.)
-                systems.Run(h, auxiliary + Math.Abs(car.Load) * full);
+                systems.Run(h, auxiliary + Math.Abs(car.Load) * full, Math.Abs(car.Load));
             }
 
             (_pushing[i], _holding[i]) = (pushing, holding);
@@ -1468,6 +1475,76 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         var force = way * spring * (Unloading + (1.0 - Unloading) * holding) + (solid ? gear.SolidDamping : gear.Damping) * rate;
         return way > 0 ? Math.Max(force, 0.0) : Math.Min(force, 0.0);
     }
+
+    /// A traction motor's (and its gearing's) efficiency, and its armature's and fields' resistance (ohms: its volts at standstill); a DC
+    /// engine's motors' field current in dynamic brake at full (amps) and those fields' resistance in series (ohms); an AC engine's DC
+    /// link held at this share of its most volts, rising to all of it with its load; and the shares of its most volts a DC engine's
+    /// motors' back EMF is shunted a step at, and goes back a step under (apart, so they don't hunt between steps).
+    private const double MotorEfficiency = 0.92, MotorOhms = 0.04, FieldAmps = 700.0, FieldOhms = 0.15, LeastLink = 0.3, FieldUp = 0.97, FieldBack = 0.9;
+
+    /// The speed (m/s) a DC engine's motors' back EMF reaches its main alternator's most volts at, at full field: as its power at its
+    /// continuous effort and current would have it (each motor's E, its volts less its I·R, as its speed and its field).
+    private static double FullFieldSpeed(VehicleDef def) =>
+        def.MostVolts * MotorEfficiency * Math.Max(def.Axles, 1) * def.ContinuousAmps / Math.Max(def.ContinuousEffort, 1.0);
+
+    /// A DC engine's motors' field step for its speed (metres a second): shunted a step as its back EMF nears its most volts (FieldUp),
+    /// back a step once it'd be under FieldBack of it at the stronger field; and the most effort they can give (newtons): at its weakest
+    /// field, only the current its most volts can drive through them over their back EMF (none at all once that's reached it).
+    private static double FieldEffort(TrainCar car, VehicleDef def, double speed)
+    {
+        var steps = def.FieldSteps;
+        var full = FullFieldSpeed(def);
+        var k = Math.Clamp(car.Field, 0, steps.Length - 1);
+        while (k < steps.Length - 1 && steps[k] * speed >= full * FieldUp)
+            k++;
+        while (k > 0 && steps[k - 1] * speed < full * FieldBack)
+            k--;
+        car.Field = k;
+        var back = def.MostVolts * steps[k] * speed / full;
+        if (k < steps.Length - 1)
+            return double.MaxValue;
+        var amps = Math.Max(def.MostVolts - back, 0.0) / MotorOhms;
+        return def.ContinuousEffort * steps[k] * amps / Math.Max(def.ContinuousAmps, 1.0);
+    }
+
+    /// An engine's electrics for what it's pulling with and holding back with at the rail (watts): its motors' current, its main
+    /// alternator's volts and current, and its grids' current (TrainCar.Amps, MainVolts, MainAmps, GridAmps).
+    private static void Electrics(TrainCar car, VehicleDef def, double pulling, double holding)
+    {
+        var motors = Math.Max(def.Axles - (car.MotorCutOut ? 1 : 0), 1);
+        var torque = car.Effort / Math.Max(def.ContinuousEffort, 1.0);
+        var dynamic = car.DynamicLoad >= 0.01;
+        if (!def.Ac)
+        {
+            var amps = torque * def.ContinuousAmps;
+            if (dynamic)
+            {
+                (car.Amps, car.GridAmps) = (amps, amps);
+                (car.MainAmps, car.MainVolts) = (FieldAmps * car.DynamicLoad, FieldAmps * car.DynamicLoad * FieldOhms);
+                return;
+            }
+
+            // (Its motors' current for their effort at their field step (weaker, more amps for the same pull); its volts their back EMF
+            // (as their speed and field) and their I·R, never past its most.)
+            var field = def.FieldSteps[Math.Clamp(car.Field, 0, def.FieldSteps.Length - 1)];
+            amps /= field;
+            var speed = pulling > 0.0 && car.Effort > 0.0 ? pulling / car.Effort : 0.0;
+            var back = def.MostVolts * field * speed / FullFieldSpeed(def);
+            (car.Amps, car.GridAmps) = (amps, 0.0);
+            (car.MainVolts, car.MainAmps) = (amps > 1.0 ? Math.Min(back + amps * MotorOhms, def.MostVolts) : 0.0, amps * motors);
+            return;
+        }
+
+        var driven = Math.Abs(car.Load) >= 0.01 || dynamic;
+        car.Amps = driven ? def.ContinuousAmps * Math.Sqrt(Magnetising * Magnetising + (1.0 - Magnetising * Magnetising) * torque * torque) : 0.0;
+        var link = driven ? def.MostVolts * (LeastLink + (1.0 - LeastLink) * (dynamic ? car.DynamicLoad : Math.Abs(car.Load))) : 0.0;
+        car.MainVolts = link;
+        car.MainAmps = !dynamic && link > 0.0 ? pulling / MotorEfficiency / link : 0.0;
+        car.GridAmps = dynamic && link > 0.0 ? holding * MotorEfficiency / link : 0.0;
+    }
+
+    /// An AC traction motor's magnetising current, a share of its rated current.
+    private const double Magnetising = 0.25;
 
     /// What an engine's motors let it work with (a share of what it asks): a protected engine's cut back as they near their limit; an
     /// unprotected one's less its hottest motor while that's cut out.

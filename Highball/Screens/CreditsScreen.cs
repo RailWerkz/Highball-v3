@@ -6,7 +6,7 @@ using static RailWerkz.UI.Style;
 namespace Highball.Screens;
 
 /// The credits (Content/Menu/Credits.txt: "## " a large line, "# " a section's heading, an empty line a gap, "//" a note left out,
-/// anything else a line as it's written), rolling up the middle of the page over the pictures from its foot (each line shadowed), and
+/// anything else a line as it's written), rolling up the page from its foot, and
 /// round again once they've all gone past its top. The mouse wheel, or up and down, moves them back or on, and they roll on from there.
 public sealed class CreditsScreen : MenuScreen
 {
@@ -17,10 +17,12 @@ public sealed class CreditsScreen : MenuScreen
     /// How far they've rolled up past the panel's foot.
     private float _rolled;
 
-    /// How fast they roll (unscaled).
+    /// How fast they roll (at 1080 lines), and how far they're moved this frame by the arrows.
     private const float Speed = 45f;
+    private float _by;
 
     protected override string Title => "Credits";
+    protected override float Wide => 780f;
 
     private static (Kind, string)[] Read()
     {
@@ -36,57 +38,46 @@ public sealed class CreditsScreen : MenuScreen
     public override void Update(float dt)
     {
         base.Update(dt);
-        _rolled += S(Speed) * dt;
+        _rolled += Speed * dt;
+        _by = Moved() * 90f;
     }
 
     /// How tall a line of a kind is.
     private static float Height(Kind kind) => kind switch
     {
-        Kind.Large => S(64f),
-        Kind.Heading => S(44f),
-        _ => S(28f),
+        Kind.Large => 90f,
+        Kind.Heading => 40f,
+        Kind.Gap => 34f,
+        _ => 30f,
     };
 
-    protected override void DrawPage(ImDrawListPtr draw, float2 min, float2 max)
+    protected override void DrawPage(ImDrawListPtr draw, float2 min, float2 max, float k)
     {
-        var width = MathF.Min(S(900f), max.X - min.X);
-        var (left, right) = ((min.X + max.X - width) * 0.5f, (min.X + max.X + width) * 0.5f);
-        var (panelMin, panelMax) = (new float2(left, min.Y), new float2(right, max.Y));
-        _rolled += Scrolled(min, max);
+        var middle = (min.X + max.X) * 0.5f;
+        MenuParts.Panel(draw, min, max);
+        _rolled += _by;
+        if (ImGui.IsMouseHoveringRect(min, max))
+            _rolled -= ImGui.GetIO().MouseWheel * 90f;
 
         // (Round again once the last has gone past the top; back before the first, round to the end.)
-        var total = _lines.Sum(l => Height(l.Kind));
-        var round = total + (max.Y - min.Y);
-        _rolled = round > 0f ? (_rolled % round + round) % round : 0f;
+        var round = _lines.Sum(l => Height(l.Kind)) + (max.Y - min.Y) / k;
+        _rolled = (_rolled % round + round) % round;
 
-        draw.PushClipRect(panelMin, panelMax, true);
-        var middle = (left + right) * 0.5f;
-        var y = max.Y - _rolled;
+        draw.PushClipRect(min + new float2(k, k), max - new float2(k, k), true);
+        var y = max.Y - _rolled * k;
         foreach (var (kind, text) in _lines)
         {
-            var height = Height(kind);
+            var height = Height(kind) * k;
             if (y + height > min.Y && y < max.Y)
-                switch (kind)
-                {
-                    case Kind.Large:
-                    {
-                        var size = Canvas.TextSize(Heavy, S(44f), text.ToUpperInvariant());
-                        Canvas.Shadowed(draw, Heavy, S(44f), new float2(middle - size.X * 0.5f, y + height - size.Y - S(8f)), Frame.Words, text.ToUpperInvariant(), 2f, 0.7f);
-                        break;
-                    }
-                    case Kind.Heading:
-                    {
-                        var size = Frame.CapsSize(Frame.SmallSize, text);
-                        Canvas.Shadowed(draw, Frame.Font, Frame.SmallSize, new float2(middle - size.X * 0.5f, y + height - size.Y - S(4f)), Frame.Bar, text.ToUpperInvariant(), 2f, 0.7f);
-                        break;
-                    }
-                    case Kind.Line:
-                    {
-                        var size = Canvas.TextSize(Frame.Font, Frame.TextSize, text);
-                        Canvas.Shadowed(draw, Frame.Font, Frame.TextSize, new float2(middle - size.X * 0.5f, y + (height - size.Y) * 0.5f), Frame.Words, text, 2f, 0.7f);
-                        break;
-                    }
-                }
+            {
+                var at = new float2(middle, y + height * 0.5f);
+                if (kind == Kind.Large)
+                    MenuParts.Heading(draw, text == "HIGHBALL" ? 76f : 40f, at, k, Text, text, Align.Center);
+                else if (kind == Kind.Heading)
+                    MenuParts.Heading(draw, 30f, at, k, Accent, text, Align.Center);
+                else if (kind == Kind.Line)
+                    MenuParts.Words(draw, 18f, at, k, Text, text, Align.Center);
+            }
 
             y += height;
         }

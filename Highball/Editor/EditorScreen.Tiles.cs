@@ -70,6 +70,12 @@ public sealed partial class EditorScreen
     private UtilityFetch? _utilityFetch;
     private string? _utilityNote;
     private int? _utilitiesMissing;
+
+    /// The water being fetched, if it is (WaterFetch); why the last fetch stopped short, if it did; how many downloaded tiles are
+    /// without it (worked out again after a download or fetch).
+    private WaterFetch? _waterFetch;
+    private string? _waterNote;
+    private int? _waterMissing;
     private bool _workedOut;
     private readonly HashSet<Tile> _written = [];
     private string? _downloadNote;
@@ -322,6 +328,31 @@ public sealed partial class EditorScreen
         var fine = _written.Where(t => _downloaded.GetValueOrDefault(t) == TileDetail.Fine).ToList();
         if (fine.Count > 0 && _utilityFetch is null && !download.Cancelled)
             StartUtilityFetch(fine);
+        // (And every tile written its water, with the tiles round them that have theirs already: their levels near it may change.)
+        _waterMissing = null;
+        if (_written.Count > 0 && _waterFetch is null && !download.Cancelled)
+            StartWaterFetch(WaterFetch.After(_written, _downloaded));
+    }
+
+    /// The water of some tiles fetched.
+    private void StartWaterFetch(List<Tile> tiles)
+    {
+        _waterNote = null;
+        _waterFetch = new WaterFetch(tiles);
+    }
+
+    /// Once a frame: the tiles whose water's come in made again; a fetch finished let go.
+    private void PollWaterFetch()
+    {
+        if (_waterFetch is not { } fetch)
+            return;
+        var finished = fetch.Finished;
+        while (fetch.Written.TryDequeue(out var tile))
+            _world.Renderer?.Water.Forget(tile);
+        if (!finished)
+            return;
+        _waterNote = fetch.Cancelled ? null : fetch.Error;
+        (_waterFetch, _waterMissing) = (null, null);
     }
 
     /// The utility lines of some 1 m tiles fetched.
@@ -349,18 +380,25 @@ public sealed partial class EditorScreen
     }
 
     /// The progress of a fetch of utility lines, as a download's.
-    private void FetchProgress(UtilityFetch fetch, float width)
+    private void FetchProgress(UtilityFetch fetch, float width) =>
+        FetchProgress("Utility lines", fetch.Done, fetch.Failed, fetch.Total, fetch.Bytes, width);
+
+    /// The progress of a fetch of water, as a download's.
+    private void WaterProgress(WaterFetch fetch, float width) =>
+        FetchProgress("Water", fetch.Done, fetch.Failed, fetch.Total, fetch.Bytes, width);
+
+    private void FetchProgress(string what, int done, int failed, int total, long bytes, float width)
     {
         var list = ImGui.GetWindowDrawList();
         var at = ImGui.GetCursorScreenPos();
-        var (left, right) = ($"Utility lines: {fetch.Done} of {fetch.Total} tiles", $"{fetch.Bytes / (1024.0 * 1024.0):0.0} MB");
+        var (left, right) = ($"{what}: {done} of {total} tiles", $"{bytes / (1024.0 * 1024.0):0.0} MB");
         list.AddText(at, TextDim, left);
         list.AddText(new float2(at.X + width - ImGui.CalcTextSize(right).X, at.Y), TextDim, right);
         ImGui.Dummy(new float2(width, ImGui.CalcTextSize(left).Y));
         var bar = ImGui.GetCursorScreenPos();
         var thick = S(4f);
-        var part = fetch.Total > 0 ? Math.Clamp((fetch.Done + fetch.Failed) / (float)fetch.Total, 0f, 1f) : 0f;
-        list.AddRectFilled(bar, bar + new float2(width, thick), Rgba.Hex(0x34373E), thick * 0.5f);
+        var part = total > 0 ? Math.Clamp((done + failed) / (float)total, 0f, 1f) : 0f;
+        list.AddRectFilled(bar, bar + new float2(width, thick), Keys ? Well : Rgba.Hex(0x34373E), thick * 0.5f);
         if (part > 0f)
             list.AddRectFilled(bar, bar + new float2(width * part, thick), Accent, thick * 0.5f);
         ImGui.Dummy(new float2(width, thick));
@@ -381,7 +419,7 @@ public sealed partial class EditorScreen
         var bar = ImGui.GetCursorScreenPos();
         var thick = S(4f);
         var part = total > 0 ? Math.Clamp((download.Done + download.Failed) / (float)total, 0f, 1f) : 0f;
-        list.AddRectFilled(bar, bar + new float2(width, thick), Rgba.Hex(0x34373E), thick * 0.5f);
+        list.AddRectFilled(bar, bar + new float2(width, thick), Keys ? Well : Rgba.Hex(0x34373E), thick * 0.5f);
         if (part > 0f)
             list.AddRectFilled(bar, bar + new float2(width * part, thick), Accent, thick * 0.5f);
         ImGui.Dummy(new float2(width, thick));

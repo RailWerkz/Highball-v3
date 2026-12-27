@@ -247,7 +247,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
     private sealed record TileRoads(List<(int Id, double X, double Y, double Z)> Nodes,
         List<(int Id, int From, int To, (double X, double Z)? Mid, RoadType Type, string Surface, CentreLine Centre, double Width, int Lanes, bool Against,
             double[] Heights, GuardRails Rails)> Segments,
-        List<(int Id, AreaLook Look)> Areas);
+        List<(int Id, AreaLook Look, int Building)> Areas);
 
     /// Counts up whenever the roads change.
     public int Version { get; private set; }
@@ -406,7 +406,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                 Enum.TryParse<GuardRails>((string?)e.Attribute("GuardRail"), out var rails) ? rails : GuardRails.None));
         }
 
-        var areas = new List<(int, AreaLook)>();
+        var areas = new List<(int, AreaLook, int)>();
         (double, double) Place(string text) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(x => double.Parse(x, c)).ToArray() is var p
             ? (p[0], -p[1]) : default;
         foreach (var e in root.Elements("Area"))
@@ -416,7 +416,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                 (int?)b.Attribute("Angle") ?? 90, (bool?)b.Attribute("Double") ?? false, (bool?)b.Attribute("Left") ?? true,
                 (double?)b.Attribute("Width") ?? BayRow.UsualWidth, (double?)b.Attribute("Depth") ?? BayRow.UsualDepth)).ToArray();
             areas.Add(((int)e.Attribute("Id")!, new AreaLook([.. Enumerable.Range(0, v.Length / 3).Select(k => (v[k * 3], v[k * 3 + 1], -v[k * 3 + 2]))],
-                (string?)e.Attribute("Surface") ?? "Asphalt", bays)));
+                (string?)e.Attribute("Surface") ?? "Asphalt", bays), (int?)e.Attribute("Building") ?? 0));
         }
 
         return new TileRoads(nodes, segments, areas);
@@ -440,9 +440,9 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
             });
         }
 
-        foreach (var (id, look) in read.Areas)
+        foreach (var (id, look, building) in read.Areas)
             if (!_areas.ContainsKey(id) && look.Corners.Length >= 3)
-                AttachArea(new RoadArea { Id = id, Look = look, Tile = tile });
+                AttachArea(new RoadArea { Id = id, Look = look, Tile = tile, Building = building });
     }
 
     /// A tile let go: its pieces, any node left with none, and its surfaces.
@@ -463,6 +463,13 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
 
         _tileSegments.Remove(tile);
         _loaded.Remove(tile);
+    }
+
+    /// The pieces filed in a tile (read first if it wasn't).
+    public IReadOnlyCollection<RoadSegment> SegmentsIn(Tile tile)
+    {
+        EnsureLoaded(tile);
+        return _tileSegments.TryGetValue(tile, out var segments) ? segments : [];
     }
 
     /// The pieces in the tiles round a place (read first where they weren't) that come within so far of it.
@@ -802,6 +809,8 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
             foreach (var a in _tileAreas.TryGetValue(tile, out var areas) ? areas.OrderBy(a => a.Id) : Enumerable.Empty<RoadArea>())
             {
                 text.Append(c, $"  <Area Id=\"{a.Id}\" Surface=\"{System.Security.SecurityElement.Escape(a.Surface)}\" Corners=\"{string.Join(' ', a.Corners.Select(p => string.Create(c, $"{p.X:0.000} {p.Y:0.000} {-p.Z:0.000}")))}\"");
+                if (a.Building != 0)
+                    text.Append(c, $" Building=\"{a.Building}\"");
                 if (a.Bays.Length == 0)
                 {
                     text.Append(" />\r\n");

@@ -46,6 +46,8 @@ public sealed partial class EditorScreen
     {
         if (run.Exists(_world.Track.IsLeg))
             return "it's a junction's track";
+        if (run.Exists(s => s.Building != 0))
+            return "it's a building's own track";
         if (a == b)
             return "it runs round to itself";
         return null;
@@ -60,7 +62,8 @@ public sealed partial class EditorScreen
         var ride = new SegmentRide(first.Cant, first.Rail, first.Ties, first.Look);
         BeginChange();
         _world.Track.TakeUp(run);
-        LayChain(terrain.Source, parts, from, to, first.TrackType, inner, first.SpeedLimit, first.Name, osmSpeed: false, ruleSet: first.RuleSet, ride: ride, number: first.Number);
+        LayChain(terrain.Source, parts, from, to, first.TrackType, inner, first.SpeedLimit, first.Name, osmSpeed: false, ruleSet: first.RuleSet, ride: ride, number: first.Number,
+            paved: first.Paved);
         EndChange();
         _selectedRun = to.Segments.Count > 0 && from.Segments.Count > 0
             ? from.Segments.Select(s => RunOf(s)).FirstOrDefault(r => r.A == to || r.B == to).Segments
@@ -115,34 +118,48 @@ public sealed partial class EditorScreen
     private void ShapeRows(List<TrackSegment> selected, float width)
     {
         var (run, a, b) = RunOf(selected[0]);
+        if (_v5)
+        {
+            GradeRows(run, a, b, width);
+            return;
+        }
+
         Heading("Shape");
         var why = Unshapeable(run, a, b);
         ImGui.BeginDisabled(why is not null);
         var third = new float2((width - S(16f)) / 3f, 0f);
-        if (ImGui.Button("Reverse##shape", third) && why is null)
+        if (Press("Reverse##shape", third) && why is null)
             ReverseRun(selected);
         ImGui.SameLine();
-        if (ImGui.Button("Straighten##shape", third) && why is null)
+        if (Press("Straighten##shape", third) && why is null)
             StraightenRun(selected);
         ImGui.SameLine();
-        if (ImGui.Button("Smooth##shape", third) && why is null)
+        if (Press("Smooth##shape", third) && why is null)
             SmoothRun(selected);
 
         ImGui.EndDisabled();
         if (why is not null)
             ImGui.TextColored(TextDim.Float4, $"Not shaped: {why}");
 
-        // (A grade typed: the far end held where it takes it from the near end.)
+        GradeRows(run, a, b, width);
+    }
+
+    /// A grade typed: the far end held where it takes it from the near end.
+    private void GradeRows(List<TrackSegment> run, TrackNode a, TrackNode b, float width)
+    {
         var length = run.Sum(s => s.Part.Length);
         if (length < 1.0)
             return;
         var grade = (_world.Track.NodeHeight(b) - _world.Track.NodeHeight(a)) / length * 100.0;
-        Heading("Grade");
+        if (!_form)
+            Heading("Grade");
         Rows("##rungrade", [("From end A", string.Create(CultureInfo.InvariantCulture, $"{grade:0.00} %"))], width);
+        if (_form)
+            FormLabel("Held grade");
         ImGui.SetNextItemWidth(width * 0.45f);
         ImGui.InputText("##rungradebox", _runGrade, ImGuiInputTextFlags.CharsDecimal, null, IntPtr.Zero);
         ImGui.SameLine();
-        if (ImGui.Button("Set grade##rungrade", new float2(width * 0.55f - S(8f), 0f)))
+        if (Press("Set grade##rungrade", new float2(width * 0.55f - S(8f), 0f)))
         {
             if (!double.TryParse(_runGrade.ToString().Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var wanted) || Math.Abs(wanted) > 10.0)
                 Say("Grade not set: type a grade in percent, -10 to 10", RailWerkz.Core.Logging.Log.Level.Warn);
@@ -170,7 +187,7 @@ public sealed partial class EditorScreen
         if (_world.Terrain is not { } terrain)
             return;
         var track = _world.Track;
-        var pieces = track.TileSegments.Values.SelectMany(s => s).Where(s => s.Part.Length < ShortPiece && !s.Leg && !track.IsCrossed(s)).Distinct().ToList();
+        var pieces = track.TileSegments.Values.SelectMany(s => s).Where(s => s.Part.Length < ShortPiece && !s.Leg && s.Building == 0 && !track.IsCrossed(s)).Distinct().ToList();
         var tidied = 0;
         BeginChange();
         foreach (var piece in pieces)
@@ -182,7 +199,7 @@ public sealed partial class EditorScreen
                 if (between.Segments.Count != 2 || between.CircuitJoint || between.Kind == NodeKind.TileEdge)
                     continue;
                 var straight = between.Segments[0] == piece ? between.Segments[1] : between.Segments[0];
-                if (!straight.Part.IsStraight || straight.Leg || track.IsCrossed(straight))
+                if (!straight.Part.IsStraight || straight.Leg || straight.Building != 0 || track.IsCrossed(straight))
                     continue;
                 var (from, to) = (Other(straight, between), Other(piece, between));
                 var (dx, dz) = (to.X - from.X, to.Z - from.Z);
@@ -206,7 +223,11 @@ public sealed partial class EditorScreen
                 var laid = track.LayChain(HeightAt(terrain.Source), [Part.Straight((from.X, from.Z), (to.X, to.Z))], from, to, straight.TrackType, null,
                     straight.SpeedLimit, straight.Name, straight.RuleSet, straight.Number);
                 foreach (var segment in laid)
+                {
                     track.SetRide(segment, new SegmentRide(straight.Cant, straight.Rail, straight.Ties, straight.Look));
+                    track.SetPaved(segment, straight.Paved);
+                }
+
                 tidied++;
                 break;
             }
@@ -227,9 +248,9 @@ public sealed partial class EditorScreen
         BeginChange();
         foreach (var end in pairs)
         {
-            if (!_world.Track.Nodes.ContainsKey(end.Id) || !IsFreeEnd(end))
+            if (!_world.Track.Nodes.ContainsKey(end.Id) || !TakesTrack(end))
                 continue;
-            var other = _world.Track.Nodes.Values.Where(n => n != end && IsFreeEnd(n) && Math.Abs(n.X - end.X) < NearMissDistance && Math.Abs(n.Z - end.Z) < NearMissDistance)
+            var other = _world.Track.Nodes.Values.Where(n => n != end && TakesTrack(n) && Math.Abs(n.X - end.X) < NearMissDistance && Math.Abs(n.Z - end.Z) < NearMissDistance)
                 .MinBy(n => (n.X - end.X) * (n.X - end.X) + (n.Z - end.Z) * (n.Z - end.Z));
             if (other is null)
                 continue;

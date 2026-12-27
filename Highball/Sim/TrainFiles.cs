@@ -5,86 +5,85 @@ using RailWerkz.Core.Logging;
 
 namespace Highball.Sim;
 
-/// A train saved to be made up again (its symbol and its cars, front first), as a file of its own in the player's data
-/// (UserData/Trains/<its name>.xml); when it was saved is the file's own time.
-public sealed record SavedTrain(string Name, DateTime Saved, string Symbol, IReadOnlyList<CarSpec> Cars);
+/// A train saved: a consist and where it stands on its route, to be put back there: whether its engines are running; the track it
+/// covers, and how far along the last of that its front is; and what that place is called (its subdivision, its milepost, the way it
+/// faces: empty where the route doesn't say); and how far down its picture it is (0 to 1).
+public sealed record SavedTrain(string Route, string Name, DateTime Saved, SavedConsist Consist, bool Hot, double Along, Standing At, string Subdivision, string Milepost, string Facing, double Down);
 
-/// The trains saved: listed, read, written and deleted. Each car's kept by its vehicle's id and its livery's (not their places in the
-/// lists, which change as vehicles are added).
+/// The trains saved for a route (UserData/Trains/<the route's folder>/<name>.xml, each with its picture beside it, <name>.png): listed,
+/// read, written and deleted (to the Recycle Bin).
 public static class TrainFiles
 {
-    private static string Folder => Path.Combine(ContentPath.UserData, "Trains");
+    private static string FolderOf(string route) => Path.Combine(ContentPath.UserData, "Trains", Path.GetFileName(route.TrimEnd('/', '\\')));
 
-    /// The longest a train's name may be.
-    public const int LongestName = 40;
+    /// A train's picture's file (there or not).
+    public static string PictureOf(string route, string name) => Path.Combine(FolderOf(route), ConsistFiles.Fit(name) + ".png");
 
-    /// Every train saved, newest first; one that can't be read is left out.
-    public static List<SavedTrain> All()
+    /// The trains saved for a route, newest first; one that can't be read is left out.
+    public static List<SavedTrain> All(string route)
     {
-        if (!Directory.Exists(Folder))
+        var folder = FolderOf(route);
+        if (!Directory.Exists(folder))
             return [];
-        var trains = new List<SavedTrain>();
-        foreach (var file in Directory.EnumerateFiles(Folder, "*.xml"))
-            if (Read(file) is { } train)
-                trains.Add(train);
-        trains.Sort((a, b) => b.Saved.CompareTo(a.Saved));
-        return trains;
+        return [.. Directory.EnumerateFiles(folder, "*.xml").Select(file => Read(route, file)).OfType<SavedTrain>().OrderByDescending(t => t.Saved)];
     }
 
-    private static SavedTrain? Read(string file)
+    private static SavedTrain? Read(string route, string file)
     {
         try
         {
             var root = XDocument.Load(file).Root ?? throw new InvalidDataException("empty");
-            var cars = new List<CarSpec>();
-            foreach (var car in root.Elements("Car"))
-            {
-                var vehicle = (string?)car.Attribute("Vehicle") ?? "";
-                var livery = VehicleLibrary.Find(vehicle) is { } def ? Math.Max(0, def.Liveries.ToList().FindIndex(l => l.Id == (string?)car.Attribute("Livery"))) : 0;
-                cars.Add(new CarSpec(vehicle, livery, (bool?)car.Attribute("Reversed") ?? false, (double?)car.Attribute("Lading") ?? 0.0,
-                    (string?)car.Attribute("RoadNumber") ?? "", (string?)car.Attribute("Destination") ?? TrainCar.NoDestination,
-                    Devices(car)));
-            }
-
-            return new SavedTrain(Path.GetFileNameWithoutExtension(file), File.GetLastWriteTime(file), (string?)root.Attribute("Symbol") ?? "", cars);
+            var at = root.Element("Location") ?? throw new InvalidDataException("no location");
+            var legs = at.Elements("Leg").Select(l => new WorldLeg((int)l.Attribute("Segment")!, (int)l.Attribute("TileI")!, (int)l.Attribute("TileJ")!, (bool)l.Attribute("Forward")!)).ToArray();
+            if (legs.Length == 0)
+                throw new InvalidDataException("no track");
+            double Of(string name) => (double)at.Attribute(name)!;
+            string Words(string name) => (string?)at.Attribute(name) ?? "";
+            var (named, saved) = (Path.GetFileNameWithoutExtension(file), File.GetLastWriteTime(file));
+            return new SavedTrain(route, named, saved, new SavedConsist(named, saved, (string?)root.Attribute("Symbol") ?? "", ConsistFiles.CarsOf(root)), (bool?)root.Attribute("Hot") ?? false,
+                Of("Front"), new Standing(legs, Of("Rear"), Of("X"), Of("Z"), Of("WayX"), Of("WayZ")), Words("Subdivision"), Words("Milepost"), Words("Facing"),
+                (double?)root.Attribute("Down") ?? 0.5);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidDataException or FormatException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidDataException or FormatException or ArgumentNullException or OverflowException)
         {
             Log.Warn($"Trains: {Path.GetFileName(file)}: {e.Message}");
             return null;
         }
     }
 
-    /// What's hung on a car's couplers, as a file has it.
-    private static readonly (string Name, Func<TrainCar, EndDevice> Of)[] Ends = [("FrontDevice", c => c.FrontDevice), ("RearDevice", c => c.RearDevice)];
-
-    private static byte Devices(XElement car)
+    /// A train on the track taken down as it stands, to be written (Write).
+    public static XDocument Take(Railway railway, Train train, bool hot, string subdivision, string milepost)
     {
-        int Of(string end) => Enum.TryParse<EndDevice>((string?)car.Attribute(end), out var device) && Enum.IsDefined(device) ? (int)device : 0;
-        return (byte)(Of(Ends[0].Name) | Of(Ends[1].Name) << 4);
+        static string N(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+        var path = train.Path;
+        var (at, way) = railway.Place(path.FrontLeg, path.Front);
+        var facing = Math.Abs(way.X) >= Math.Abs(way.Z) ? way.X >= 0.0 ? "East" : "West" : way.Z >= 0.0 ? "South" : "North";
+        return new XDocument(new XElement("Train", new XAttribute("Symbol", train.Symbol), new XAttribute("Hot", hot), train.Cars.Select(ConsistFiles.Car),
+            new XElement("Location", new XAttribute("Rear", N(path.Rear)), new XAttribute("Front", N(path.Front)), new XAttribute("X", N(at.X)), new XAttribute("Z", N(at.Z)),
+                new XAttribute("WayX", N(way.X)), new XAttribute("WayZ", N(way.Z)), new XAttribute("Subdivision", subdivision), new XAttribute("Milepost", milepost), new XAttribute("Facing", facing),
+                path.Legs.Select(l => new XElement("Leg", new XAttribute("Segment", l.Segment.Id), new XAttribute("TileI", l.Segment.Tile.I), new XAttribute("TileJ", l.Segment.Tile.J),
+                    new XAttribute("Forward", l.Forward))))));
     }
 
-    /// A name made fit for a file's: what Windows won't take in one left out, trimmed, LongestName at most.
-    public static string Fit(string name)
-    {
-        var bad = Path.GetInvalidFileNameChars();
-        return new string([.. name.Where(c => !bad.Contains(c)).Take(LongestName)]).Trim().TrimEnd('.');
-    }
+    /// How far down its picture a train taken down is (0 to 1).
+    public static void Framed(XDocument train, double down) => train.Root!.SetAttributeValue("Down", down.ToString("0.###", CultureInfo.InvariantCulture));
 
-    /// A train saved under a name (in place of one of that name). Why not, if it couldn't be.
-    public static string? Write(string name, string symbol, IEnumerable<TrainCar> cars)
+    /// A train taken down written under a name (in place of one of that name), with its picture (a PNG), if there's one. Why not, if it
+    /// couldn't be.
+    public static string? Write(string route, string name, XDocument train, byte[]? picture)
     {
-        name = Fit(name);
+        name = ConsistFiles.Fit(name);
         if (name.Length == 0)
             return "Give it a name";
-        var root = new XElement("Train", new XAttribute("Symbol", symbol),
-            cars.Select(c => new XElement("Car", new XAttribute("Vehicle", c.Def.Id), new XAttribute("Livery", c.Livery.Id), new XAttribute("Reversed", c.Reversed),
-                new XAttribute("Lading", c.Lading.ToString("0.###", CultureInfo.InvariantCulture)), new XAttribute("RoadNumber", c.RoadNumber),
-                new XAttribute("Destination", c.Destination), Ends.Where(e => e.Of(c) != EndDevice.None).Select(e => new XAttribute(e.Name, e.Of(c))))));
         try
         {
-            Directory.CreateDirectory(Folder);
-            new XDocument(root).Save(Path.Combine(Folder, name + ".xml"));
+            var folder = FolderOf(route);
+            Directory.CreateDirectory(folder);
+            Files.Replace(Path.Combine(folder, name + ".xml"), stream => train.Save(stream));
+            if (picture is not null)
+                Files.Replace(PictureOf(route, name), stream => stream.Write(picture));
+            else
+                File.Delete(PictureOf(route, name));
             return null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -93,12 +92,12 @@ public static class TrainFiles
         }
     }
 
-    /// A saved train taken away (to the Recycle Bin).
-    public static void Delete(string name)
+    /// A saved train taken away, and its picture (to the Recycle Bin).
+    public static void Delete(string route, string name)
     {
-        var file = Path.Combine(Folder, Fit(name) + ".xml");
-        if (File.Exists(file))
-            Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(file, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
-                Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+        foreach (var file in new[] { Path.Combine(FolderOf(route), ConsistFiles.Fit(name) + ".xml"), PictureOf(route, name) })
+            if (File.Exists(file))
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(file, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                    Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
     }
 }

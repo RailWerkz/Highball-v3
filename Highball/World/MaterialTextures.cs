@@ -202,12 +202,12 @@ public sealed unsafe class MaterialTextures : IDisposable
         if (list.Count == 0)
             list.Add(0);
 
-        // Materials: tint and loaded; metres, metal.
+        // Materials: tint and loaded; metres, metal, scatter.
         var info = new float4[Math.Max(materials.Length, 1) * 2];
         foreach (var m in materials)
         {
             info[m.Id * 2] = new float4(m.Tint, _loaded.ContainsKey(m.Id) ? 1f : 0f);
-            info[m.Id * 2 + 1] = new float4(m.Metres, m.Metal ? 1f : 0f, 0f, 0f);
+            info[m.Id * 2 + 1] = new float4(m.Metres, m.Metal ? 1f : 0f, m.Scatter, 0f);
         }
 
         // (A material loaded without a colour map is marked unloaded: its slot's never read.)

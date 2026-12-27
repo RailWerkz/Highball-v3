@@ -1,17 +1,20 @@
 #version 450
 // A bright lamp facing the camera (Flare): its glare round it (a halo, wider the more fog and dust it shines through) and, with Lens
 // flare on, a starburst and the lens's ghosts along the line from it through the middle of the picture. Each is a quad: instance 0 the
-// glare, the rest ghosts. How much of the lamp shows (not behind something) is read from the world's depth round where it is.
+// glare, the rest ghosts. How much of the lamp shows (not behind something) is flare_shows.comp's.
 
 layout(push_constant) uniform Push
 {
     mat4 viewProjection;
     vec4 place;  // the lamp, from the camera (xyz); w: the camera's near distance
     vec4 light;  // its light reaching the eye (rgb, as the sun's light's measured); w: 1 with lens flare on
-    vec4 screen; // x: the picture's width over its height; y, z: one over its size in pixels
+    vec4 screen; // x: the picture's width over its height; y, z: one over its size in pixels; w: the lamp's place in the list of how much of each shows
 } pc;
 
-layout(set = 0, binding = 0) uniform sampler2D worldDepth;
+layout(std430, set = 0, binding = 0) readonly buffer Shows
+{
+    float shows[];
+};
 
 layout(location = 0) out vec2 vLocal;
 layout(location = 1) flat out float vKind;
@@ -47,19 +50,9 @@ void main()
     float distance = length(pc.place.xyz);
     vDistance = distance;
 
-    // (How much of it shows: the world's depth round it against the lamp's, a little way short of it so its own lens doesn't hide it.)
-    float shows = 0.0;
-    for (int i = 0; i < 9; i++)
-    {
-        vec2 o = vec2(float(i % 3) - 1.0, float(i / 3) - 1.0) * 2.0 * pc.screen.yz;
-        vec2 at = uv + o;
-        if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0))))
-            continue;
-        float depth = textureLod(worldDepth, at, 0.0).r;
-        float seen = depth <= 0.0 ? 1e9 : pc.place.w / depth;
-        shows += seen > clip.w - 0.6 ? 1.0 / 9.0 : 0.0;
-    }
-    vShows = shows;
+    // (What's mostly behind something glares less than as much of it as shows: next to nothing through thick leaves, a little through thin.
+    // And eased in from the nearest the camera sees, not put on there.)
+    vShows = smoothstep(0.15, 1.0, shows[int(pc.screen.w)]) * smoothstep(1.0, 1.6, clip.w / pc.place.w);
 
     vec2 middle = ndc;
     float size;
@@ -80,9 +73,9 @@ void main()
     vec2 a = (across.xy / across.w - ndc) * vec2(pc.screen.x, 1.0), b = (upward.xy / upward.w - ndc) * vec2(pc.screen.x, 1.0);
     vec2 c = (along.xy / along.w - ndc) * vec2(pc.screen.x, 1.0);
     float apparent = max(length(a), max(length(b), length(c)));
-    // (The glare's quad grows past its own size when the lamp's so near its halo (two and a half times the lamp) would pass its edge.)
+    // (The glare's quad takes in the lamp itself as well, near.)
     if (gl_InstanceIndex == 0)
-        size = max(size, apparent * 3.0);
+        size += apparent * 2.0;
     vApparent = vec2(apparent / size, gl_InstanceIndex == 0 ? 0.35 / size : 1.0);
 
     gl_Position = vec4(middle + corner * vec2(size / pc.screen.x, size), 0.0, 1.0);

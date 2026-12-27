@@ -7,9 +7,9 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// What's over a game or the editor while its world's made ready: the menus' pictures still going, the route's name low on the left
-/// over a bar across the foot of the screen that fills as the world's prepared (a light running along what's filled), what's being
-/// loaded under its middle (a host's answer, the ground, the track, the roads). It shows at least MinimumShow, stays till the world's been ready a moment, then fades off
+/// What's over a game or the editor while its world's made ready: the menus' pictures still going over the whole screen, and across its foot
+/// the menu's console (MenuConsole), the route's name on it, what's being done (a host's answer, or LoadingWords) under that, and a bar
+/// that fills as the world's prepared. It shows at least MinimumShow, stays till the world's been ready a moment, then fades off
 /// the world and lets the pictures go. Nothing under it's clicked or keyed while it's up.
 public sealed class LoadingScreen
 {
@@ -18,6 +18,7 @@ public sealed class LoadingScreen
 
     private double _since = -1.0, _readySince = -1.0, _fadingSince = -1.0;
     private float _shown, _peak;
+    private readonly LoadingWords _words = new();
     private bool _done;
 
     /// Whether the world under it still can't be used (up, and not yet fading out).
@@ -65,65 +66,23 @@ public sealed class LoadingScreen
             Keyboard.Hold();
         // (Fading out, the world's let through: clicks go to it.)
         var draw = Frame.BeginCover("##loading"u8, size, _fadingSince < 0.0);
-        MenuPictures.Backdrop(draw, size, opacity);
+        MenuPictures.Draw(draw, size, opacity);
 
-        // (The foot darkened for the words and the bar to read.)
-        var shade = size.Y * 0.35f;
-        draw.AddRectFilledMultiColor(new float2(0f, size.Y - shade), size, Rgba.Black.WithAlpha(0f), Rgba.Black.WithAlpha(0f),
-            Rgba.Black.WithAlpha(0.75f * opacity), Rgba.Black.WithAlpha(0.75f * opacity));
-
-        var margin = S(64f);
-        var (left, right, barTop) = (margin, size.X - margin, size.Y - margin - S(6f));
-        var barBottom = barTop + S(6f);
-        var title = name.ToUpperInvariant();
-        var titleSize = Canvas.TextSize(Heavy, S(56f), title);
-        var titleAt = new float2(left, barTop - S(24f) - titleSize.Y);
-        Canvas.Shadowed(draw, Heavy, S(56f), titleAt, Frame.Words.WithAlpha(opacity), title);
-
-        // (The bar: its track, what's filled, and a light running along the filled part, clipped to it.)
-        draw.AddRectFilled(new float2(left, barTop), new float2(right, barBottom), Rgba.White.WithAlpha(0.1f * opacity));
-        var filled = left + (right - left) * Math.Clamp(_shown, 0f, 1f);
-        draw.AddRectFilled(new float2(left, barTop), new float2(filled, barBottom), Frame.Bar.WithAlpha(opacity));
-        // (No light with reduced motion.)
-        if (filled > left && !Tween.ReduceMotion)
-        {
-            var run = S(260f);
-            var at = left - run + (float)(now * S(520f) % (right - left + run));
-            draw.PushClipRect(new float2(left, barTop), new float2(filled, barBottom), true);
-            var clear = Rgba.White.WithAlpha(0f);
-            var light = Rgba.White.WithAlpha(0.55f * opacity);
-            draw.AddRectFilledMultiColor(new float2(at, barTop), new float2(at + run * 0.5f, barBottom), clear, light, light, clear);
-            draw.AddRectFilledMultiColor(new float2(at + run * 0.5f, barTop), new float2(at + run, barBottom), light, clear, clear, light);
-            draw.PopClipRect();
-        }
-
-        var loading = Loading(waiting, world, wanted, _fadingSince >= 0.0);
-        var loadingSize = Frame.CapsSize(Frame.SmallSize, loading);
-        Frame.Caps(draw, Frame.SmallSize, new float2((left + right - loadingSize.X) * 0.5f, barBottom + S(14f)), Frame.Dim.WithAlpha(opacity), loading);
+        // (Fading out, the console goes down past the screen's foot as the pictures go.)
+        var k = MenuParts.Framed(size);
+        var gone = 1f - opacity;
+        var (from, to) = MenuConsole.Draw(draw, size, k, Tween.ReduceMotion ? 0f : gone * gone);
+        var (left, right) = (from.X + 30f * k, to.X - 30f * k);
+        MenuParts.Heading(draw, 46f, new float2(left, from.Y + 46f * k), k, Text, name);
+        var doing = _fadingSince >= 0.0 ? "Ready" : waiting ?? (wanted || world is not null ? _words.Now(world) : "Opening the map");
+        MenuParts.Words(draw, 20f, new float2(left, from.Y + 107f * k), k, TextDim, doing);
+        var share = Math.Clamp(_shown, 0f, 1f);
+        MenuParts.Figures(draw, 18f, new float2(right, from.Y + 107f * k), k, Text, $"{share * 100f:0}%", Align.Right);
+        var (min, max) = (new float2(left, from.Y + 132f * k), new float2(right, from.Y + 152f * k));
+        Bevel(draw, min, max, Well, true);
+        if (share > 0f)
+            draw.AddRectFilled(min + new float2(k, k), new float2(min.X + k + (max.X - min.X - 2f * k) * share, max.Y - k), Accent);
 
         Frame.EndCover();
-    }
-
-    /// What's being loaded: what's waited on (a host), the world opened, its ground (the patches still to build), its track and its
-    /// roads (the tiles still being read), its plants (the kinds still loading); done, ready.
-    private static string Loading(string? waiting, RouteWorld? world, bool wanted, bool done)
-    {
-        if (done)
-            return "Ready";
-        if (waiting is not null)
-            return waiting;
-        if (world is null)
-            return wanted ? "Opening the route" : "Opening the map";
-        if (world.Terrain is not { } terrain)
-            return "Reading the ground";
-        if (terrain.Building > 0)
-            return $"Building the ground ({terrain.Building} left)";
-        if (!world.Track.Streamed || world.Track.Reading > 0)
-            return world.Track.Reading > 0 ? $"Loading track ({world.Track.Reading} tiles)" : "Loading track";
-        if (!world.Roads.Streamed || world.Roads.Reading > 0)
-            return world.Roads.Reading > 0 ? $"Loading roads ({world.Roads.Reading} tiles)" : "Loading roads";
-        if (world.Renderer is { PlantsLoading: > 0 } renderer)
-            return $"Loading plants ({renderer.PlantsLoading} left)";
-        return "Ready";
     }
 }

@@ -65,9 +65,10 @@ public static class ModelFile
     public static Dictionary<string, Shape> ReadParts(string path) => Load(path, []);
 
     /// The file's meshes as a shape for each material, with the material: a model drawn as it comes.
-    public static List<(Shape Shape, Look Look)> ReadLooks(string path)
+    /// (leave: top nodes left out, by their names: parts drawn on their own.)
+    public static List<(Shape Shape, Look Look)> ReadLooks(string path, Func<string, bool>? leave = null)
     {
-        var shapes = Load(path, null, true);
+        var shapes = Load(path, null, true, leave);
         var bytes = File.ReadAllBytes(path);
         var jsonLength = BitConverter.ToInt32(bytes, 12);
         using var document = JsonDocument.Parse(bytes.AsMemory(20, jsonLength));
@@ -256,7 +257,7 @@ public static class ModelFile
 
     /// The file's shapes: all as one (keyed ""), each top node's apart (parts given), or each material's apart (byMaterial: keyed by
     /// its number, -1 for none).
-    private static Dictionary<string, Shape> Load(string path, Dictionary<string, Shape>? parts, bool byMaterial = false)
+    private static Dictionary<string, Shape> Load(string path, Dictionary<string, Shape>? parts, bool byMaterial = false, Func<string, bool>? leave = null)
     {
         var bytes = File.ReadAllBytes(path);
         if (bytes.Length < 20 || BitConverter.ToUInt32(bytes, 0) != 0x46546C67)
@@ -332,6 +333,8 @@ public static class ModelFile
         var scene = root.TryGetProperty("scene", out var sceneIndex) ? sceneIndex.GetInt32() : 0;
         foreach (var top in root.GetProperty("scenes")[scene].GetProperty("nodes").EnumerateArray())
         {
+            if (leave is not null && nodes[top.GetInt32()].TryGetProperty("name", out var left) && leave(left.GetString() ?? ""))
+                continue;
             Place(top.GetInt32(), Matrix4x4.Identity);
             if (parts is null)
                 continue;
@@ -344,6 +347,50 @@ public static class ModelFile
             return materials.ToDictionary(m => m.Key.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 m => new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4]));
         return parts ?? new Dictionary<string, Shape> { [""] = new Shape([.. positions], [.. normals], [.. uvs], [.. indices]) };
+    }
+
+    /// How an animation of the file's moves its nodes, by their names: each one's keys (seconds), and where it is and how it's turned at
+    /// each (none, where it isn't moved so); keys straight on from one to the next. Empty where the file has no animation of that name.
+    public static Dictionary<string, (float[] Keys, Vector3[]? Places, Quaternion[]? Turns)> ReadMotion(string path, string animation)
+    {
+        var motion = new Dictionary<string, (float[] Keys, Vector3[]? Places, Quaternion[]? Turns)>();
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.Length < 20 || BitConverter.ToUInt32(bytes, 0) != 0x46546C67)
+            throw new InvalidDataException($"{Path.GetFileName(path)}: not a .glb");
+        var jsonLength = BitConverter.ToInt32(bytes, 12);
+        using var document = JsonDocument.Parse(bytes.AsMemory(20, jsonLength));
+        var root = document.RootElement;
+        if (!root.TryGetProperty("animations", out var animations))
+            return motion;
+        foreach (var one in animations.EnumerateArray())
+        {
+            if (!one.TryGetProperty("name", out var named) || named.GetString() != animation)
+                continue;
+            foreach (var channel in one.GetProperty("channels").EnumerateArray())
+            {
+                var target = channel.GetProperty("target");
+                var node = root.GetProperty("nodes")[target.GetProperty("node").GetInt32()].GetProperty("name").GetString() ?? "";
+                var sampler = one.GetProperty("samplers")[channel.GetProperty("sampler").GetInt32()];
+                var keys = Floats(root, bytes, 28 + jsonLength, sampler.GetProperty("input").GetInt32(), 1);
+                var values = sampler.GetProperty("output").GetInt32();
+                var known = motion.GetValueOrDefault(node);
+                if (known.Keys is { } had && had.Length != keys.Length)
+                    throw new InvalidDataException($"{Path.GetFileName(path)}: {node}'s place and turn have different keys");
+                switch (target.GetProperty("path").GetString())
+                {
+                    case "translation":
+                        var p = Floats(root, bytes, 28 + jsonLength, values, 3);
+                        motion[node] = (keys, [.. Enumerable.Range(0, keys.Length).Select(k => new Vector3(p[k * 3], p[k * 3 + 1], p[k * 3 + 2]))], known.Turns);
+                        break;
+                    case "rotation":
+                        var q = Floats(root, bytes, 28 + jsonLength, values, 4);
+                        motion[node] = (keys, known.Places, [.. Enumerable.Range(0, keys.Length).Select(k => new Quaternion(q[k * 4], q[k * 4 + 1], q[k * 4 + 2], q[k * 4 + 3]))]);
+                        break;
+                }
+            }
+        }
+
+        return motion;
     }
 
     private static Vector3 Vector3Of(JsonElement e) => new(e[0].GetSingle(), e[1].GetSingle(), e[2].GetSingle());

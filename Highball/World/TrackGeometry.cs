@@ -145,6 +145,14 @@ public sealed record TrackPart(bool Curve, (double X, double Z) From, (double X,
         return Squared(p, From) <= Squared(p, To) ? 0.0 : 1.0;
     }
 
+    /// What a place is from it at the least, from its ends and its length alone: never more than it is, and quick, so track far off can be
+    /// passed over without its nearest point being found. (Half a metre given, for a spiral's being put to its end.)
+    public double AtLeast((double X, double Z) p)
+    {
+        var (ax, az, bx, bz) = (p.X - From.X, p.Z - From.Z, p.X - To.X, p.Z - To.Z);
+        return (Math.Sqrt(ax * ax + az * az) + Math.Sqrt(bx * bx + bz * bz) - Length) * 0.5 - 0.5;
+    }
+
     /// How far a place is from it (its nearest point on it).
     public double DistanceTo((double X, double Z) p)
     {

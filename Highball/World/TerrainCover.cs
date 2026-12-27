@@ -16,9 +16,10 @@ namespace Highball.World;
 /// back (once the frames drawing from it are done). When every slot's taken the buffer's doubled, what's in it copied across on the
 /// GPU. The copies are recorded into the frame before it's drawn.
 ///
-/// A tile painted in the editor (TileEdits) has its paint too, in a second buffer of slots (binding 2), a slot a painted tile: its
-/// ground cells (2 m) packed as TileEdits.Pack does. The window's word for a tile has its splat's slot in its low 16 bits and its
-/// paint's in its high 16 (each counting from 1). As it's painted only the rows painted are copied up.
+/// A tile painted in the editor (TileEdits) has its paint too, in a second buffer of slots (binding 2), a slot for each square of it with
+/// anything in it and one for which those are (PaintSquares): its
+/// ground cells (2 m) packed as TileEdits.Pack does, in the background when it's first held (drawn unpainted till then). The window's word for a tile has its splat's slot in its low 16 bits and its
+/// paint's table's in its high 16 (each counting from 1). As it's painted only the rows painted are copied up. The buffer grows and shrinks with what's held.
 ///
 /// The editor can lay a heatmap over the ground (Overlay): how thick what grows is, or where the ground's been painted, its vegetation
 /// painted or its heights shaped (to see what there is to erase).
@@ -33,10 +34,9 @@ public sealed unsafe class TerrainCover : IDisposable
     /// the ground (GroundOverlay).
     private const int Header = 3;
 
-    private const int SlotWords = TerrainSource.SplatCells * TerrainSource.SplatCells * 2;
+    private const int SlotWords = TerrainSource.SplatCells * TerrainSource.SplatCells * TerrainSource.SplatWords;
     private const long SlotBytes = SlotWords * 4L;
     private const int PaintRowWords = TileEdits.GroundCells * TileEdits.Words;
-    private const long PaintSlotBytes = PaintRowWords * (long)TileEdits.GroundCells * 4L;
 
     private static VkDescriptorSetLayout _setLayout;
     private BufferEx _window, _cells, _paint;
@@ -47,8 +47,17 @@ public sealed unsafe class TerrainCover : IDisposable
     private Tile _centre, _wrapped;
     private readonly Dictionary<Tile, (int Slot, uint[] Splat)> _slots = [];
     private readonly Stack<int> _free = new();
-    private readonly Dictionary<Tile, (int Slot, TileEdits Edits, int Version)> _paintSlots = [];
-    private readonly Stack<int> _paintFree = new();
+    private readonly Dictionary<Tile, (TileEdits Edits, int Version)> _painted = [];
+    private readonly PaintSquares _squares = new();
+
+    /// The painted tiles being packed in the background, to be given a slot once they are (each with its edits, and how they were when it
+    /// was started: what's painted since is packed again over it), so many at once at most; and the memory they're packed in, to use again.
+    private readonly Dictionary<Tile, (TileEdits Edits, int Version, uint[] Cells, Task<PaintSquares.Packed> Work)> _packing = [];
+    private readonly Stack<uint[]> _packed = new();
+    private static readonly int MostPacking = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
+
+    /// How many painted tiles are still being packed.
+    public int Packing => _packing.Count;
 
     public VkDescriptorSet Set { get; private set; }
 
@@ -99,9 +108,9 @@ public sealed unsafe class TerrainCover : IDisposable
             foreach (var (id, (slot, _)) in _slots)
                 if (InWindow(id) is { } at)
                     _windowWords[at] = (uint)slot + 1;
-            foreach (var (id, (slot, _, _)) in _paintSlots)
+            foreach (var id in _painted.Keys)
                 if (InWindow(id) is { } at)
-                    _windowWords[at] |= (uint)(slot + 1) << 16;
+                    _windowWords[at] |= _squares.TableOf(id) << 16;
             windowChanged = true;
             (_version, _paintVersion) = (-1, -1);
         }
@@ -110,7 +119,7 @@ public sealed unsafe class TerrainCover : IDisposable
             (_wrapped, windowChanged) = (wrapped, true);
         if (Overlay != _shownOverlay)
             (_shownOverlay, windowChanged) = (Overlay, true);
-        if (source.TilesVersion == _version && TerrainSource.Edits.PaintVersion == _paintVersion && !windowChanged)
+        if (source.TilesVersion == _version && TerrainSource.Edits.PaintVersion == _paintVersion && !windowChanged && _packing.Count == 0)
             return;
         (_version, _paintVersion) = (source.TilesVersion, TerrainSource.Edits.PaintVersion);
         (_windowWords[0], _windowWords[1], _windowWords[2]) = ((uint)(_centre.I - _wrapped.I), (uint)(_centre.J - _wrapped.J), (uint)_shownOverlay);
@@ -130,19 +139,31 @@ public sealed unsafe class TerrainCover : IDisposable
         }
 
         // (Paint: let go where its tile's gone, out of the window, or has no paint left.)
-        foreach (var (id, (slot, edits, _)) in _paintSlots.ToList())
+        foreach (var (id, (edits, _)) in _painted.ToList())
         {
             if (held.TryGetValue(id, out var tile) && tile.Edits == edits && edits.AnyEdits && InWindow(id) is not null)
                 continue;
-            _paintSlots.Remove(id);
-            Gpu.Defer(() => _paintFree.Push(slot));
+            _painted.Remove(id);
+            Gpu.Defer(_squares.Drop(id));
             if (InWindow(id) is { } at)
                 _windowWords[at] &= 0xFFFFu;
             windowChanged = true;
         }
 
-        // (Tiles whose splat's come: a slot each, and only that slot copied up.)
+        // (Most of the paint's room empty: cut down to what's held, every table's slot another.)
         var written = false;
+        if (_squares.Roomy)
+        {
+            MovePaint(cmd, [.. _squares.Compact().Select(m => new VkBufferCopy
+                { SrcOffset = new ByteSize64((ulong)(m.From * PaintSquares.SlotBytes)), DstOffset = new ByteSize64((ulong)(m.To * PaintSquares.SlotBytes)), Size = new ByteSize64((ulong)PaintSquares.SlotBytes) })]);
+            FlushPaint(cmd);
+            foreach (var id in _painted.Keys)
+                if (InWindow(id) is { } at)
+                    _windowWords[at] = (_windowWords[at] & 0xFFFFu) | _squares.TableOf(id) << 16;
+            written = windowChanged = true;
+        }
+
+        // (Tiles whose splat's come: a slot each, and only that slot copied up.)
         foreach (var (id, tile) in held)
         {
             if (tile.Splat is not { } splat || _slots.ContainsKey(id) || InWindow(id) is not { } at)
@@ -156,30 +177,62 @@ public sealed unsafe class TerrainCover : IDisposable
             written = windowChanged = true;
         }
 
-        // (Painted tiles: a slot each, all of it copied up when it's taken; after that only the rows painted since.)
+        // (Painted tiles packed since: a slot each and all of it copied up, one a frame; those no longer wanted let go.)
+        var copied = false;
+        foreach (var (id, (edits, version, cells, work)) in _packing.ToList())
+        {
+            if (!work.IsCompleted)
+                continue;
+            var wanted = held.TryGetValue(id, out var tile) && tile.Edits == edits && edits.AnyEdits && InWindow(id) is not null;
+            if (wanted && copied)
+                continue;
+            _packing.Remove(id);
+            if (wanted)
+            {
+                _painted[id] = (edits, version);
+                _squares.Put(id, work.Result);
+                _windowWords[InWindow(id)!.Value] = (_windowWords[InWindow(id)!.Value] & 0xFFFFu) | _squares.TableOf(id) << 16;
+                // (Rows painted since may be copied over it this same frame, below: after it.)
+                FlushPaint(cmd);
+                copied = written = windowChanged = true;
+            }
+
+            if (_packed.Count < MostPacking)
+                _packed.Push(cells);
+        }
+
+        // (Those with a slot: only the rows painted since copied up. Those without: packed, the nearest first.)
+        var due = new List<(Tile Id, TileEdits Edits)>();
         foreach (var (id, tile) in held)
         {
-            if (tile.Edits is not { AnyEdits: true } edits || InWindow(id) is not { } at)
+            if (tile.Edits is not { AnyEdits: true } edits || InWindow(id) is null)
                 continue;
-            if (_paintSlots.TryGetValue(id, out var had))
+            if (_painted.TryGetValue(id, out var had))
             {
                 if (had.Version == edits.PaintVersion)
                     continue;
                 if (edits.TakePaintRows() is { } rows)
-                    CopyPaint(cmd, edits, had.Slot, rows.Z0, rows.Z1);
-                _paintSlots[id] = (had.Slot, edits, edits.PaintVersion);
+                    CopyPaint(cmd, id, edits, rows.Z0, rows.Z1);
+                _painted[id] = (edits, edits.PaintVersion);
                 written = true;
                 continue;
             }
 
-            if (_paintFree.Count == 0)
-                GrowPaint(cmd, _paintCapacity * 2);
-            var paintSlot = _paintFree.Pop();
-            _paintSlots[id] = (paintSlot, edits, edits.PaintVersion);
+            if (!_packing.ContainsKey(id))
+                due.Add((id, edits));
+        }
+
+        foreach (var (id, edits) in due.OrderBy(d => Math.Max(Math.Abs(d.Id.I - camera.I), Math.Abs(d.Id.J - camera.J))).Take(MostPacking - _packing.Count))
+        {
+            // (What's painted from here on is in its rows, packed again over this.)
             edits.TakePaintRows();
-            _windowWords[at] = (_windowWords[at] & 0xFFFFu) | (uint)(paintSlot + 1) << 16;
-            CopyPaint(cmd, edits, paintSlot, 0, TileEdits.GroundCells - 1);
-            written = windowChanged = true;
+            var words = _packed.Count > 0 ? _packed.Pop() : new uint[PaintRowWords * TileEdits.GroundCells];
+            _packing[id] = (edits, edits.PaintVersion, words, Task.Run(() =>
+            {
+                using var working = Workers.Pool("Ground paint").Begin();
+                edits.Pack(0, TileEdits.GroundCells - 1, words);
+                return PaintSquares.Sort(words);
+            }));
         }
 
         if (windowChanged)
@@ -205,12 +258,13 @@ public sealed unsafe class TerrainCover : IDisposable
         return wx < 0 || wy < 0 || wx >= Window || wy >= Window ? null : Header + wy * Window + wx;
     }
 
-    /// A painted tile's rows z0 to z1 packed and copied into its slot.
-    private void CopyPaint(CommandBuffer cmd, TileEdits edits, int slot, int z0, int z1)
+    /// A painted tile's rows z0 to z1 packed and copied into its squares.
+    private void CopyPaint(CommandBuffer cmd, Tile tile, TileEdits edits, int z0, int z1)
     {
         var words = new uint[(z1 - z0 + 1) * PaintRowWords];
         edits.Pack(z0, z1, words);
-        Copy(cmd, MemoryMarshal.AsBytes(words.AsSpan()), _paint, slot * PaintSlotBytes + z0 * PaintRowWords * 4L);
+        _squares.PutRows(tile, z0, words);
+        FlushPaint(cmd);
     }
 
     private static void Copy(CommandBuffer cmd, ReadOnlySpan<byte> data, BufferEx into, long offset)
@@ -229,9 +283,8 @@ public sealed unsafe class TerrainCover : IDisposable
         _capacity = capacity;
         for (var slot = capacity - 1; slot >= 0; slot--)
             _free.Push(slot);
-        _paint = Buffers.Create(PaintSlotBytes, usage, MemoryPreference.PreferGpu, "terrain.cover.paint");
+        _paint = Buffers.Create(PaintSquares.SlotBytes, usage, MemoryPreference.PreferGpu, "terrain.cover.paint");
         _paintCapacity = 1;
-        _paintFree.Push(0);
         Gpu.Submit(cmd => cmd.FillBuffer(_window.VkBuffer, ByteSize.Zero, ByteSize.Of((Header + Window * Window) * 4L), 0));
         Point();
     }
@@ -254,20 +307,41 @@ public sealed unsafe class TerrainCover : IDisposable
         Point();
     }
 
-    /// The paint's slots doubled, as the splats' are.
-    private void GrowPaint(CommandBuffer cmd, int capacity)
+    /// The paint waiting to be copied up (PaintSquares.Writes) copied, the buffer made bigger first if there has to be more room than it has;
+    /// done before anything copied after it.
+    private void FlushPaint(CommandBuffer cmd)
+    {
+        if (_squares.Capacity > _paintCapacity)
+            MovePaint(cmd, [new VkBufferCopy { SrcOffset = new ByteSize64(0), DstOffset = new ByteSize64(0), Size = new ByteSize64((ulong)(_paintCapacity * PaintSquares.SlotBytes)) }]);
+        if (_squares.Writes.Count == 0)
+            return;
+        var staging = Buffers.Staging(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(_squares.Data)), "terrain.cover.staging");
+        cmd.CopyBuffer(staging.VkBuffer, _paint.VkBuffer, [.. _squares.Writes.Select(w => new VkBufferCopy
+            { SrcOffset = new ByteSize64((ulong)(w.From * 4L)), DstOffset = new ByteSize64((ulong)(w.To * 4L)), Size = new ByteSize64((ulong)(w.Count * 4L)) })]);
+        Gpu.Defer(staging.Dispose);
+        _squares.Written();
+        var after = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.TransferWriteBit };
+        cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [after], [], []);
+    }
+
+    /// A new buffer for the paint, as big as it has to be, these pieces of the old one copied across on the GPU, the old let go once the
+    /// frames using it are done.
+    private void MovePaint(CommandBuffer cmd, VkBufferCopy[] pieces)
     {
         const VkBufferUsageFlags usage = VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.TransferDstBit | VkBufferUsageFlags.TransferSrcBit;
-        var grown = Buffers.Create(capacity * PaintSlotBytes, usage, MemoryPreference.PreferGpu, "terrain.cover.paint");
-        var barrier = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.TransferReadBit };
-        cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [barrier], [], []);
-        cmd.CopyBuffer(_paint.VkBuffer, grown.VkBuffer, [new VkBufferCopy { SrcOffset = new ByteSize64(0), DstOffset = new ByteSize64(0), Size = new ByteSize64((ulong)(_paintCapacity * PaintSlotBytes)) }]);
+        var made = Buffers.Create(_squares.Capacity * PaintSquares.SlotBytes, usage, MemoryPreference.PreferGpu, "terrain.cover.paint");
+        if (pieces.Length > 0)
+        {
+            var before = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.TransferReadBit };
+            cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [before], [], []);
+            cmd.CopyBuffer(_paint.VkBuffer, made.VkBuffer, pieces);
+            var after = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.TransferWriteBit, DstAccessMask = VkAccessFlags.TransferWriteBit };
+            cmd.PipelineBarrier(VkPipelineStageFlags.TransferBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [after], [], []);
+        }
+
         var old = _paint;
         Gpu.Defer(old.Dispose);
-        _paint = grown;
-        for (var slot = capacity - 1; slot >= _paintCapacity; slot--)
-            _paintFree.Push(slot);
-        _paintCapacity = capacity;
+        (_paint, _paintCapacity) = (made, _squares.Capacity);
         Point();
     }
 
@@ -287,7 +361,7 @@ public sealed unsafe class TerrainCover : IDisposable
         Set = sets[0];
         var tilesInfo = new VkDescriptorBufferInfo { Buffer = _window.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of((Header + Window * Window) * 4L) };
         var cellsInfo = new VkDescriptorBufferInfo { Buffer = _cells.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(_capacity * SlotBytes) };
-        var paintInfo = new VkDescriptorBufferInfo { Buffer = _paint.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(_paintCapacity * PaintSlotBytes) };
+        var paintInfo = new VkDescriptorBufferInfo { Buffer = _paint.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of(_paintCapacity * PaintSquares.SlotBytes) };
         Gpu.Device.UpdateDescriptorSets([
             new VkWriteDescriptorSet { DstSet = Set, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &tilesInfo },
             new VkWriteDescriptorSet { DstSet = Set, DstBinding = 1, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &cellsInfo },

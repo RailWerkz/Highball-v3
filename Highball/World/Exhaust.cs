@@ -1,4 +1,4 @@
-namespace Highball.World;
+﻿namespace Highball.World;
 
 /// A locomotive's stack this frame (VehicleMeshes.Stacks): which it is (the same from frame to frame), its mouth (the route's metres),
 /// which way along and across the engine it lies, and its diesel.
@@ -81,7 +81,6 @@ public sealed class Exhaust
         public float Owed;      // puffs due but not yet put out
         public float ChunksOwed; // a plow's chunks due but not yet thrown
         public float Spindrift;  // a plow's specks of spindrift due but not yet thrown
-        public float Boost;     // the turbo's air, as a share of what full fuel needs, lagging the fuel
         public float Heat;      // the stack's heat, 0 to 1, coming up as it's revved and dying away slowly
         public float Clock;
         public float Phase;     // where this engine's gusts are, so engines differ
@@ -217,11 +216,10 @@ public sealed class Exhaust
         var heat = 0.5f + 0.5f * revs;
         e.Heat += (heat - e.Heat) * MathF.Min(1f, dt / (heat > e.Heat ? 3f : 25f));
 
-        // The fuel the governor's giving and the air the turbo's bringing for it: the boost comes up behind the fuel over a few seconds,
-        // and falls away faster. While the fuel's ahead of the air it smokes. Loaded hard at a crawl the boost never builds and it pours.
-        var fuel = revs * (0.35f + 0.65f * load);
-        e.Boost += (fuel - e.Boost) * MathF.Min(1f, dt / (fuel > e.Boost ? tune.TurboSpool : tune.TurboDrop));
-        var rich = Math.Clamp((fuel - e.Boost) * tune.Rich, 0f, 1f);
+        // The fuel the governor's giving ahead of the air the turbo's bringing for it (the sim's: LocoSystems.Fuelling and Boost, the
+        // boost coming up behind the fuel over a few seconds and falling away faster): while it is, it smokes. Loaded hard at a crawl it
+        // pours.
+        var rich = Math.Clamp(stack.Engine.Rich * tune.Rich, 0f, 1f);
         var lugging = load * load * Math.Clamp(1f - speed / 10f, 0f, 1f) * tune.Lugging;
         var black = MathF.Max(rich, lugging);
 

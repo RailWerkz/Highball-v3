@@ -70,6 +70,9 @@ public sealed partial class EditorScreen
     private (double X, double Z)? _layStart;
     private readonly List<Part> _laying = [];
     private TrackNode? _layFrom;
+
+    /// The way out from the turntable's rim the line being laid starts on, and the rim's height there, if it does.
+    private ((double X, double Z) Out, double Y)? _layRim;
     private readonly List<TrackNode?> _layingTo = [];
 
     /// The free ends picked to join, in the order picked.
@@ -262,7 +265,7 @@ public sealed partial class EditorScreen
         var (min, max) = _viewport;
         if (over && !StraightLocked)
         {
-            end = NearestNode(io.MousePos, IsFreeEnd);
+            end = NearestNode(io.MousePos, TakesTrack);
             if (end is { } e)
             {
                 var (wx, wz) = source.FromRoute((e.X, e.Z));
@@ -272,13 +275,23 @@ public sealed partial class EditorScreen
             }
         }
 
+        // (A line's start near a turntable's rim: on it, pointing away from its middle.)
+        var rim = over && end is null && _layStart is null && _pointerGround is { } under ? _world.Track.RimAt(source.ToRoute(under.X, under.Z), RimSnap) : null;
+        if (rim is { } onRim)
+        {
+            var (wx, wz) = source.FromRoute(onRim.At);
+            _pointerGround = (wx, source.HeightAt(wx, wz), wz);
+            _snapAt = Project(Ground(source, onRim.At), min, max - min);
+            _snapIsEnd = true;
+        }
+
         if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _pointerGround is not { } ground)
             return;
 
-        var at = end is { } node ? (node.X, node.Z) : source.ToRoute(ground.X, ground.Z);
+        var at = end is { } node ? (node.X, node.Z) : rim is { } rimmed ? rimmed.At : source.ToRoute(ground.X, ground.Z);
         if (_layStart is null)
         {
-            (_layStart, _layFrom) = (at, end);
+            (_layStart, _layFrom, _layRim) = (at, end, rim is { } r ? (r.Out, r.Y) : null);
             return;
         }
 
@@ -316,9 +329,12 @@ public sealed partial class EditorScreen
             ClearLine();
     }
 
+    /// How near a turntable's rim the pointer has to be for a line to start on it (metres).
+    private const double RimSnap = 2.5;
+
     private void ClearLine()
     {
-        (_layStart, _layFrom) = (null, null);
+        (_layStart, _layFrom, _layRim) = (null, null, null);
         _laying.Clear();
         _layingTo.Clear();
     }
@@ -335,7 +351,7 @@ public sealed partial class EditorScreen
         if (SimplifyInput(over, source))
             return;
         // (Ends that aren't free any more since they were picked aren't kept.)
-        _joinEnds.RemoveAll(e => !IsFreeEnd(e));
+        _joinEnds.RemoveAll(e => !TakesTrack(e));
         if (!typing && (ImGui.IsKeyPressed(ImGuiKey.Enter, false) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false)))
         {
             if (Laying || _joinEnds.Count > 0)
@@ -367,7 +383,7 @@ public sealed partial class EditorScreen
         if (!over || _fly.Looking || !ImGui.IsMouseClicked(ImGuiMouseButton.Left) || _joinEnds.Count >= (Laying ? 1 : 2))
             return;
         var (min, max) = _viewport;
-        if (NearestNode(io.MousePos, IsFreeEnd) is { } end && !_joinEnds.Contains(end))
+        if (NearestNode(io.MousePos, TakesTrack) is { } end && !_joinEnds.Contains(end))
         {
             _simplify.Clear();
             _joinEnds.Add(end);
@@ -377,7 +393,7 @@ public sealed partial class EditorScreen
     /// Where the line's got to, and the way it's going there (none until its first part, unless it started from a free end).
     private ((double X, double Z) At, (double X, double Z)? Direction) LineEnd() =>
         _laying.Count > 0 ? (_laying[^1].To, _laying[^1].EndDirection())
-        : (_layStart!.Value, _layFrom is { } from && IsFreeEnd(from) ? EndOf(from).Out : null);
+        : (_layStart!.Value, _layFrom is { } from && TakesTrack(from) ? EndOf(from).Out : _layRim?.Out);
 
     /// The next part to the pointer: a straight, or (choosing Curve, once the line has a way it's going) a curve.
     private Part? Next((double X, double Z) to)
@@ -406,11 +422,13 @@ public sealed partial class EditorScreen
             BeginChange();
             if (_trackCount == 1)
             {
-                var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
-                var to = _layingTo[^1] is { } t && IsFreeEnd(t) ? t : null;
+                var from = _layFrom is { } f && TakesTrack(f) ? f : null;
+                var to = _layingTo[^1] is { } t && TakesTrack(t) ? t : null;
                 var (parts, inner) = Spiralled([.. _laying]);
                 first = LayChain(source, parts, from, to, LayType(parts), inner);
                 HoldGrade(first);
+                if (_layRim is { } rim && first.Count > 0)
+                    _world.Track.HoldNode(first[0].From, true, rim.Y);
             }
             else
             {
@@ -509,7 +527,7 @@ public sealed partial class EditorScreen
 
     /// The free end within a few centimetres of a place, if one is.
     private TrackNode? FreeEndAt((double X, double Z) p) =>
-        _visibleNodes.FirstOrDefault(n => IsFreeEnd(n) && Math.Abs(n.X - p.X) + Math.Abs(n.Z - p.Z) < ParallelSnap);
+        _visibleNodes.FirstOrDefault(n => TakesTrack(n) && Math.Abs(n.X - p.X) + Math.Abs(n.Z - p.Z) < ParallelSnap);
 
     // --- Joining. ---
 
@@ -541,7 +559,7 @@ public sealed partial class EditorScreen
         if (Laying)
         {
             // (The line and the join laid as one, from where the line started to the end picked; then back to what was being laid.)
-            var from = _layFrom is { } f && IsFreeEnd(f) ? f : null;
+            var from = _layFrom is { } f && TakesTrack(f) ? f : null;
             BeginChange();
             var (parts, inner) = Spiralled([.. _laying, .. join], [.. _laying.Select(_ => false), true, false]);
             LayChain(source, parts, from, _joinEnds[0], LayType(parts), inner);
@@ -651,10 +669,10 @@ public sealed partial class EditorScreen
                         RingDot(draw, p, false);
 
             // (Every free end marked, to snap to or pick; the one under the pointer bigger; the ones picked to join filled.)
-            var hovered = NearestNode(ImGui.GetIO().MousePos, IsFreeEnd);
+            var hovered = NearestNode(ImGui.GetIO().MousePos, TakesTrack);
             foreach (var node in _visibleNodes)
             {
-                if (!IsFreeEnd(node) || ScreenOf(node) is not { } at)
+                if (!TakesTrack(node) || ScreenOf(node) is not { } at)
                     continue;
                 var ring = S(node == hovered ? 11f : 9f);
                 if (_joinEnds.Contains(node))

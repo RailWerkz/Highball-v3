@@ -31,24 +31,28 @@ public sealed partial class BridgeMeshes
         SpanGap = 0.1;
 
     private static void PlateGirder(MeshBuilder b, BridgeGroup group, TrackNetwork network, Func<double, double, double> groundAt, float2 concrete,
-        float2 pierStone, float2 steel)
+        float2 pierStone, float2 steel, DeckFrame? frame = null)
     {
         var (bridge, from, to) = (group.Along, group.From, group.To);
         var up = MeshBuilder.Up;
 
         // (Laid out as its tracks lie at its middle; each place moved with them as they lie where it is: BridgeGroup.Lateral.)
         var lateral = group.Lateral(network);
+        // (On a deck laid by outline: along its sides, by its frame.)
         double3 At(double s, double l, double y)
         {
+            if (frame is not null)
+                return frame.At(s, l, y);
             var (at, way, height) = bridge.Point(network, s);
             var side = JunctionGeometry.LeftOf(way);
             l = lateral(s, l);
             return new double3(at.X + side.X * l, height + y, at.Z + side.Z * l);
         }
 
-        double3 Along(double s)
+        (double X, double Z) WayAt(double s, double l) => frame?.Way(s, l) ?? bridge.Point(network, s).Way;
+        double3 Along(double s, double l = 0.0)
         {
-            var way = bridge.Point(network, s).Way;
+            var way = WayAt(s, l);
             return new double3(way.X, 0.0, way.Z);
         }
 
@@ -68,7 +72,7 @@ public sealed partial class BridgeMeshes
             (first, last) = (offset, offset);
         }
 
-        boxes.Add((first - PlateWeb, last + PlateWeb));
+        boxes.Add(frame is null ? (first - PlateWeb, last + PlateWeb) : (-frame.Half, frame.Half));
         var lines = boxes.SelectMany(x => new[] { x.Right, x.Left }).ToList();
 
         // (Its spans, between its piers; each one's girders' top and bottom over the formation.)
@@ -122,18 +126,19 @@ public sealed partial class BridgeMeshes
                     foreach (var face in (ReadOnlySpan<double>)[-1.0, 1.0])
                     {
                         var ls = l + face * (PlateWebHalf + StiffenerOut * 0.5);
-                        b.Beam(At(s, ls, bottom + PlateFlange), At(s, ls, top - PlateFlange), Along(s), StiffenerOut * 0.5, StiffenerThick * (k == 0 || k == stiffeners ? 1.0 : 0.5), steel);
+                        b.Beam(At(s, ls, bottom + PlateFlange), At(s, ls, top - PlateFlange), Along(s, l), StiffenerOut * 0.5, StiffenerThick * (k == 0 || k == stiffeners ? 1.0 : 0.5), steel);
                     }
             }
 
             // Each box's floor: the deck plate the ballast lies on, between its webs; the floor beams under it at the panel points, and
             // a knee brace from each beam's ends up the girders' insides.
+            var beamTop = frame is null ? -PlateDeck : -TopUnder - PlateDeck;
             var floorUnder = bottom + PlateFlange + 0.04;
             var beams = Math.Max(1, (int)Math.Round((span - ShoeIn * 2.0) / FloorBeamStep));
             foreach (var (right, left) in boxes)
             {
                 var (inRight, inLeft) = (right + PlateWebHalf, left - PlateWebHalf);
-                for (var k = 0; k < rows; k++)
+                for (var k = 0; k < (frame is null ? rows : 0); k++)
                 {
                     var (a, c) = (S(k), S(k + 1));
                     b.Quad(At(a, inRight, 0.0), At(c, inRight, 0.0), At(c, inLeft, 0.0), At(a, inLeft, 0.0), up,
@@ -145,10 +150,10 @@ public sealed partial class BridgeMeshes
                 for (var k = 0; k <= beams; k++)
                 {
                     var s = s0 + ShoeIn + (span - ShoeIn * 2.0) * k / beams;
-                    var y = (-PlateDeck + floorUnder) * 0.5;
-                    b.Beam(At(s, inRight, y), At(s, inLeft, y), up, FloorBeamHalf, (-PlateDeck - floorUnder) * 0.5, steel);
+                    var y = (beamTop + floorUnder) * 0.5;
+                    FloorAcross(b, frame, At, s, inRight, inLeft, y, FloorBeamHalf, (beamTop - floorUnder) * 0.5, steel);
                     foreach (var (web, inward) in (ReadOnlySpan<(double, double)>)[(inRight, 1.0), (inLeft, -1.0)])
-                        b.Beam(At(s, web + inward * KneeIn, 0.0), At(s, web + inward * StiffenerOut, top - KneeUnder), Along(s), KneeHalf, StiffenerThick * 0.5, steel);
+                        b.Beam(At(s, web + inward * KneeIn, 0.0), At(s, web + inward * StiffenerOut, top - KneeUnder), Along(s, web), KneeHalf, StiffenerThick * 0.5, steel);
                 }
             }
 
@@ -157,7 +162,7 @@ public sealed partial class BridgeMeshes
                 foreach (var l in lines)
                 {
                     var p = At(s, l, bottom);
-                    b.Box((p.X, p.Z), bridge.Point(network, s).Way, ShoeAlong, ShoeAcross, p.Y - ShoeHigh, p.Y, steel);
+                    b.Box((p.X, p.Z), WayAt(s, l), ShoeAlong, ShoeAcross, p.Y - ShoeHigh, p.Y, steel);
                 }
         }
 
@@ -177,7 +182,7 @@ public sealed partial class BridgeMeshes
         void Support(int end)
         {
             var s = ends[end];
-            var top = bridge.Point(network, s).Height + Seat(end);
+            var top = (frame?.Low(s) ?? bridge.Point(network, s).Height) + Seat(end);
             var feet = new List<(double3 Top, double Ground)>();
             foreach (var l in lines)
             {
@@ -186,9 +191,11 @@ public sealed partial class BridgeMeshes
                 if (double.IsNaN(ground) || ground > top)
                     continue;
                 var foot = ground - Footing;
-                Round(b, (p.X, p.Z), FlareRadius, SupportRadius, foot, Math.Min(ground + FlareHigh, top), pierStone);
-                if (ground + FlareHigh < top)
-                    Round(b, (p.X, p.Z), SupportRadius, SupportRadius, ground + FlareHigh, top, pierStone);
+                // (Up to its own girder's shoes, where one side's deck is higher than the other's.)
+                var under = frame is null ? top : p.Y + Seat(end);
+                Round(b, (p.X, p.Z), FlareRadius, SupportRadius, foot, Math.Min(ground + FlareHigh, under), pierStone);
+                if (ground + FlareHigh < under)
+                    Round(b, (p.X, p.Z), SupportRadius, SupportRadius, ground + FlareHigh, under, pierStone);
                 feet.Add((new double3(p.X, top, p.Z), ground));
             }
 
@@ -217,6 +224,14 @@ public sealed partial class BridgeMeshes
         for (var end = 1; end + 1 < ends.Count; end++)
             if (!group.Clear.Any(c => ends[end] > c.From && ends[end] < c.To))
                 Support(end);
+
+        // (A deck laid by outline has its walls: only a seat before each.)
+        if (frame is not null)
+        {
+            foreach (var (end, s) in (ReadOnlySpan<(int, double)>)[(0, from + ShoeIn), (ends.Count - 1, to - ShoeIn)])
+                BridgeMeshes.Seat(b, frame, s, end == 0 ? -1.0 : 1.0, PlateFlangeHalf, (ShoeIn + ShoeAlong) * 0.6, PlateEndIn + ShoeIn - 0.1, frame.Low(s) + Seat(end), groundAt, concrete);
+            return;
+        }
 
         // The abutments, at each end (none where the track runs on over the gap, past a node, on another bridge: a support there): a seat
         // under the shoes, a back wall over it to the formation, and a wing wall each side back into the embankment.

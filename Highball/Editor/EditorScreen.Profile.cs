@@ -45,6 +45,14 @@ public sealed partial class EditorScreen
             return;
         }
 
+        ProfileGraphs(width, S(280f), S(44f), S(ChartHeight));
+        ProfileLegend(width);
+        ImGui.End();
+    }
+
+    /// The profile itself: its heights, its cant and its chart, one under another, each so tall.
+    private void ProfileGraphs(float width, float tall, float cant, float chartTall)
+    {
         var start = _selectedRun is { Count: > 0 } run ? run[run.Count / 2] : _selected is { Segments.Count: > 0 } node ? node.Segments[0] : null;
         if (start is not null && _world.Track.Segments.ContainsKey(start.Id) && _world.Terrain is { } terrain)
         {
@@ -55,7 +63,7 @@ public sealed partial class EditorScreen
         else
             (_profile, _profileOf) = (null, (-1, -1, -1));
 
-        var size = new float2(width, S(280f));
+        var size = new float2(width, tall);
         var min = ImGui.GetCursorScreenPos();
         ImGui.Dummy(size);
         var max = min + size;
@@ -68,19 +76,17 @@ public sealed partial class EditorScreen
             ProfileHandles(draw, profile, min, max);
         }
         var strip = ImGui.GetCursorScreenPos();
-        ImGui.Dummy(new float2(width, S(44f)));
-        draw.AddRectFilled(strip, strip + new float2(width, S(44f)), Sunken);
-        draw.AddRect(strip, strip + new float2(width, S(44f)), Stroke);
+        ImGui.Dummy(new float2(width, cant));
+        draw.AddRectFilled(strip, strip + new float2(width, cant), Sunken);
+        draw.AddRect(strip, strip + new float2(width, cant), Stroke);
         if (_profile is { Samples.Count: > 1 } traced)
-            DrawCant(draw, traced, strip, strip + new float2(width, S(44f)));
+            DrawCant(draw, traced, strip, strip + new float2(width, cant));
         var chart = ImGui.GetCursorScreenPos();
-        ImGui.Dummy(new float2(width, S(ChartHeight)));
-        draw.AddRectFilled(chart, chart + new float2(width, S(ChartHeight)), Sunken);
-        draw.AddRect(chart, chart + new float2(width, S(ChartHeight)), Stroke);
+        ImGui.Dummy(new float2(width, chartTall));
+        draw.AddRectFilled(chart, chart + new float2(width, chartTall), Sunken);
+        draw.AddRect(chart, chart + new float2(width, chartTall), Stroke);
         if (_profile is { Samples.Count: > 1 } charted)
-            DrawChart(draw, charted, chart, chart + new float2(width, S(ChartHeight)));
-        ProfileLegend(width);
-        ImGui.End();
+            DrawChart(draw, charted, chart, chart + new float2(width, chartTall));
     }
 
     /// A row under the graph saying what each thing on it is.

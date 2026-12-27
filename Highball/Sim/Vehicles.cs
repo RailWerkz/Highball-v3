@@ -57,6 +57,17 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     public bool MotorProtection { get; init; } = true;
     public double ContinuousAmps { get; init; } = 1100.0;
 
+    /// A locomotive's main alternator: the most volts it puts on its traction circuit (a DC engine's motors (its file's Traction
+    /// MostVolts; else 1,300), past which its motors' fields are weakened and their current, not their volts, rises with speed; an AC
+    /// engine's DC link at full power (else 2,600)).
+    public double MostVolts { get; init; } = 1300.0;
+
+    /// A DC engine's motors' field steps (shares of their full field, strongest first: its file's Traction FieldSteps; else 1, 0.7 and
+    /// 0.5, about a GE's shunting): as its speed brings its main alternator to its most volts its fields are shunted a step, the volts
+    /// falling and the current rising for the same power; past its weakest, its motors' back EMF meets its most volts and its effort
+    /// falls away.
+    public double[] FieldSteps { get; init; } = [1.0, 0.7, 0.5];
+
     /// A locomotive's dynamic brake: the speed it reaches its most effort by (metres a second: its file's Traction DynamicFull, km/h;
     /// else 3), its grids' power limit above that (watts: DynamicPower, kW; else its most effort at 12 m/s), and whether it blends (its
     /// file's Blended="true": its own share of a train brake application taken by its dynamic brake first).
@@ -176,6 +187,17 @@ public sealed record EngineDef(double[] NotchRpm, double Crank, double SpoolUp, 
     public double StopSeconds { get; init; } = 8.0;
     public double TurboPower { get; init; } = 0.6;
 
+    /// Its turbocharger's boost at full power (psi over the air's: its file's Boost; else 30), and how long it takes to spool up to what
+    /// its fuel asks and to fall back (seconds: TurboSpool, TurboDrop; else 2.8 and 0.7, as the exhaust was tuned to look).
+    public double Boost { get; init; } = 30.0;
+    public double TurboSpool { get; init; } = 2.8;
+    public double TurboDrop { get; init; } = 0.7;
+
+    /// Its cooling water pump's pressure at its top speed (psi: its file's WaterPsi; else 45: engine-driven, as its speed squared), and
+    /// its fuel pump's (FuelPsi; else 60: electric, its relief valve's).
+    public double WaterPsi { get; init; } = 45.0;
+    public double FuelPsi { get; init; } = 60.0;
+
     /// The governor setting (0 idle to 1 notch 8) its speed first reaches so many rpm at (notch 8's, if it never does).
     public double RevsAt(double rpm)
     {
@@ -281,6 +303,10 @@ public static class VehicleLibrary
     public static IReadOnlyList<string> Groups => _groups ??= [Locomotives, .. (Directory.Exists(Path.Combine(Folder, "Freight"))
         ? Directory.GetDirectories(Path.Combine(Folder, "Freight")) : []).Select(Path.GetFileName).OfType<string>().Order(StringComparer.OrdinalIgnoreCase)];
 
+    /// A group's name as it's shown: its folder's, its words apart (CoveredHoppers: Covered hoppers).
+    public static string GroupName(string group) =>
+        string.Concat(group.Select((c, i) => i > 0 && char.IsUpper(c) ? $" {char.ToLowerInvariant(c)}" : c.ToString()));
+
     private static List<string>? _groups;
     private const string Locomotives = "Locomotives";
 
@@ -362,6 +388,11 @@ public static class VehicleLibrary
                 PrimeSeconds = Math.Clamp(Number(e, "Prime", 3.0), 0.0, 30.0),
                 StopSeconds = Math.Clamp(Number(e, "Stop", 8.0), 1.0, 60.0),
                 TurboPower = Math.Clamp(Number(e, "Turbo", 0.6), 0.1, 1.0),
+                Boost = Math.Clamp(Number(e, "Boost", 30.0), 1.0, 80.0),
+                TurboSpool = Math.Clamp(Number(e, "TurboSpool", 2.8), 0.1, 30.0),
+                TurboDrop = Math.Clamp(Number(e, "TurboDrop", 0.7), 0.1, 30.0),
+                WaterPsi = Math.Clamp(Number(e, "WaterPsi", 45.0), 5.0, 120.0),
+                FuelPsi = Math.Clamp(Number(e, "FuelPsi", 60.0), 5.0, 150.0),
             }
             : EngineDef.Usual;
         var brake = root.Element("Brake");
@@ -389,6 +420,11 @@ public static class VehicleLibrary
             Group = GroupOf(folder), File = file, EmptyLoad = Math.Clamp(Number(brake, "EmptyLoad", 1.0), 0.2, 1.0),
             BrakeRatio = Math.Clamp(Number(brake, "Ratio", usualRatio), 0.01, 1.0), Shoes = shoes,
             MotorProtection = (string?)traction?.Attribute("Protection") != "None", ContinuousAmps = Number(traction, "ContinuousAmps", 1100.0),
+            MostVolts = Math.Clamp(Number(traction, "MostVolts", (string?)traction?.Attribute("Kind") != "DC" ? 2600.0 : 1300.0), 300.0, 5000.0),
+            FieldSteps = (string?)traction?.Attribute("FieldSteps") is { } steps
+                ? steps.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(n => Math.Clamp(double.Parse(n, CultureInfo.InvariantCulture), 0.2, 1.0))
+                    .OrderDescending().ToArray() is { Length: > 0 } fields ? fields : [1.0]
+                : [1.0, 0.7, 0.5],
             DynamicFull = Math.Max(Number(traction, "DynamicFull", 10.8), 1.0) / 3.6,
             DynamicPower = Number(traction, "DynamicPower", Number(traction, "DynamicEffort") * 12.0) * 1000.0,
             Blended = (string?)traction?.Attribute("Blended") == "true",

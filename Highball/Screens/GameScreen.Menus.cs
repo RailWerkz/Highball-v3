@@ -33,7 +33,8 @@ public sealed partial class GameScreen
     {
         var joined = role == GameRole.Join;
         var (latitude, longitude) = _world?.Lighting is { } lighting ? (lighting.Latitude, lighting.Longitude) : (Lighting.DefaultLatitude, Lighting.DefaultLongitude);
-        _weather.Draw(latitude, longitude, joined, Where.Game, clockLocked: role != GameRole.Alone);
+        var size = ImGui.GetIO().DisplaySize;
+        _weather.Draw(size, MathF.Max(_bar.Height, _hardware.Bottom), MathF.Min(_footOf.Bottom, size.Y), _footOf.Covered, latitude, longitude, joined, clockLocked: role != GameRole.Alone);
         _threads.Draw();
         _keybinds.Draw();
         SettingMenus.Update();
@@ -142,6 +143,9 @@ public sealed partial class GameScreen
                 _overlay.Shown = performance;
             if (ImGui.MenuItem("Hardware", "", ref hardware))
                 _hardware.Shown = hardware;
+            var vram = _vram.Shown;
+            if (ImGui.MenuItem("VRAM", "", ref vram))
+                _vram.Shown = vram;
             if (ImGui.MenuItem("Network", "", ref network))
                 _network.Shown = network;
             var threads = _threads.Shown;

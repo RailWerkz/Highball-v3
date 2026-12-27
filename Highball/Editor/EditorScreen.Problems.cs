@@ -29,7 +29,11 @@ public sealed partial class EditorScreen
     private static readonly string[] ProblemChecks = ["No speed limit", "Too steep", "Ends that nearly meet", "Very short track", "Signal off its joint",
         "Faster than the curve allows", "Two signals one way at a joint", "Crossing approach short", "Line check",
         "Kink at a node", "Junction on a curve", "Diverging faster than its frog",
-        "Speed changes without a sign", .. MoreProblemChecks];
+        "Speed changes without a sign", PavedUneven, .. MoreProblemChecks];
+
+    /// The check that paved track lies as the surface over it does, and how far off it its rails may be (metres).
+    private const string PavedUneven = "Surface uneven for paved track";
+    private const double PavedOff = 0.05;
 
     /// How long a frame tiles are checked for (milliseconds).
     private const double ProblemBudget = 2.0;
@@ -43,16 +47,40 @@ public sealed partial class EditorScreen
     /// How near a speed sign or a range's end has to be to a change of limit to mark it (metres, along either axis).
     private const double SignReach = 60.0;
 
+    /// How far a paved segment's rails are at most from the surface over them (metres), and where.
+    private (double Off, (double X, double Z) At) UnevenOver(TrackSegment segment)
+    {
+        var worst = (Off: 0.0, At: segment.Part.At(0.5));
+        var profile = _world.Track.ProfileOf(segment);
+        var known = new Dictionary<RoadArea, List<(int A, int B, int C)>>();
+        var steps = Math.Max(1, (int)Math.Ceiling(segment.Part.Length / 4.0));
+        for (var k = 0; k <= steps; k++)
+        {
+            var at = segment.Part.At((double)k / steps);
+            foreach (var area in _world.Roads.AreasNear(at, 0.0))
+            {
+                if (area.Corners.Length < 3)
+                    continue;
+                if (!known.TryGetValue(area, out var triangles))
+                    known[area] = triangles = Outline.Triangles(area.Corners);
+                if (Outline.HeightAt(area.Corners, triangles, at) is { } height && Math.Abs(profile.HeightAt((double)k / steps) + Crossings.RailTop - height) is var off && off > worst.Off)
+                    worst = (off, at);
+            }
+        }
+
+        return worst;
+    }
+
     private bool _showProblems = true;
     private readonly Dictionary<Tile, List<Problem>> _problemsByTile = [];
     private readonly Queue<Tile> _problemQueue = new();
     private readonly HashSet<Tile> _problemQueued = [];
 
-    /// Every problem found, in order (errors first), made again when a tile's results change; the one stepped to; the filters.
+    /// Every problem found, in order (errors first), made again when a tile's results change; the one stepped to; the filters (errors and warnings both off till ticked).
     private List<Problem> _problems = [];
     private bool _problemsDirty;
     private int _problemAt = -1;
-    private bool _showErrors = true, _showWarnings = true;
+    private bool _showErrors, _showWarnings;
     private string? _problemCheck;
 
     /// What the checks last saw of the undo steps (an edit, undo or redo changes it).
@@ -153,6 +181,9 @@ public sealed partial class EditorScreen
                 if (segment.Part.Length < ShortTrack)
                     found.Add(new Problem(Severity.Warning, "Very short track", string.Create(c, $"Segment {segment.Id} is {segment.Part.Length:0.00} m long"),
                         segment.Part.At(0.5), SelKind.Run, new List<TrackSegment> { segment }));
+                if (segment.Paved != Paving.None && UnevenOver(segment) is var (off, where) && off > PavedOff)
+                    found.Add(new Problem(Severity.Warning, PavedUneven, $"Segment {segment.Id}'s rails are {RailWerkz.Core.Settings.Units.Length(off)} off the surface over it",
+                        where, SelKind.Run, new List<TrackSegment> { segment }));
                 if (walked.Contains(segment))
                     continue;
                 var (run, a, b) = RunOf(segment);
@@ -192,14 +223,14 @@ public sealed partial class EditorScreen
             }
 
             // (Free ends near another free end they aren't joined to: each pair once, from the lower node's tile.)
-            var ends = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Where(IsFreeEnd).Distinct().ToList();
+            var ends = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Where(TakesTrack).Distinct().ToList();
             if (ends.Count > 0)
             {
                 var others = new List<TrackNode>();
                 for (var dj = -1; dj <= 1; dj++)
                     for (var di = -1; di <= 1; di++)
                         if (track.TileSegments.TryGetValue(new Tile(tile.I + di, tile.J + dj), out var near))
-                            others.AddRange(near.SelectMany(s => (TrackNode[])[s.From, s.To]).Where(IsFreeEnd));
+                            others.AddRange(near.SelectMany(s => (TrackNode[])[s.From, s.To]).Where(TakesTrack));
                 foreach (var end in ends)
                     foreach (var other in others.Distinct())
                     {
@@ -317,7 +348,7 @@ public sealed partial class EditorScreen
         var c = CultureInfo.InvariantCulture;
         var errors = _problems.Count(p => p.Severity == Severity.Error);
         var warnings = _problems.Count - errors;
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(8f), S(3f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(8f), S(Flat ? 1f : 3f)));
         ImGui.Checkbox(string.Create(c, $"Errors ({errors:N0})##problemerrors"), ref _showErrors);
         ImGui.SameLine(0f, S(14f));
         ImGui.Checkbox(string.Create(c, $"Warnings ({warnings:N0})##problemwarnings"), ref _showWarnings);
@@ -333,35 +364,35 @@ public sealed partial class EditorScreen
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine(0f, S(14f));
-        if (ImGui.Button("Check again##problems"))
+        SameRow("Check again", S(14f));
+        if (Press("Check again##problems"))
             CheckAllAgain();
-        ImGui.SameLine(0f, S(14f));
+        SameRow("Join near ends", S(14f));
         ImGui.BeginDisabled(!_problems.Exists(p => p.Check == "Ends that nearly meet"));
-        if (ImGui.Button("Join near ends##problemsjoin"))
+        if (Press("Join near ends##problemsjoin"))
             JoinNearEnds();
         ImGui.EndDisabled();
-        ImGui.SameLine(0f, S(14f));
+        SameRow("Tidy short pieces", S(14f));
         ImGui.BeginDisabled(!_problems.Exists(p => p.Check is "Very short track" or "Overlapping track" or "Curve too sharp for its track"));
-        if (ImGui.Button("Tidy short pieces##problemstidy"))
+        if (Press("Tidy short pieces##problemstidy"))
             TidyShortPieces();
         ImGui.EndDisabled();
-        ImGui.SameLine(0f, S(14f));
+        SameRow("Fix curve speeds", S(14f));
         ImGui.BeginDisabled(!_problems.Exists(p => p.Check == "Faster than the curve allows"));
-        if (ImGui.Button("Fix curve speeds##problemscurves"))
+        if (Press("Fix curve speeds##problemscurves"))
             FixCurveSpeeds();
         ImGui.EndDisabled();
-        ImGui.SameLine(0f, S(14f));
+        SameRow("Fix diverging speeds", S(14f));
         ImGui.BeginDisabled(!_problems.Exists(p => p.Check == "Diverging faster than its frog"));
-        if (ImGui.Button("Fix diverging speeds##problemsfrogs"))
+        if (Press("Fix diverging speeds##problemsfrogs"))
             FixDivergingSpeeds();
         ImGui.EndDisabled();
-        ImGui.SameLine(0f, S(14f));
+        SameRow("Previous (Shift+F8)", S(14f));
         ImGui.BeginDisabled(_problems.Count == 0);
-        if (ImGui.Button(Bindings.Shortcut("Problems.Previous") is { Length: > 0 } back ? $"Previous ({back})##problemprev" : "Previous##problemprev"))
+        if (Press(Bindings.Shortcut("Problems.Previous") is { Length: > 0 } back ? $"Previous ({back})##problemprev" : "Previous##problemprev"))
             StepProblem(-1);
         ImGui.SameLine();
-        if (ImGui.Button(Bindings.Shortcut("Problems.Next") is { Length: > 0 } next ? $"Next ({next})##problemnext" : "Next##problemnext"))
+        if (Press(Bindings.Shortcut("Problems.Next") is { Length: > 0 } next ? $"Next ({next})##problemnext" : "Next##problemnext"))
             StepProblem(1);
         ImGui.EndDisabled();
         ImGui.PopStyleVar();
@@ -370,10 +401,10 @@ public sealed partial class EditorScreen
         if (!ImGui.BeginTable("##problemlist", 3, flags, new float2(0f, 0f)))
             return;
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, S(70f));
+        ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, S(_v4 ? 12f : 70f));
         ImGui.TableSetupColumn("Check", ImGuiTableColumnFlags.WidthStretch, 1f);
         ImGui.TableSetupColumn("Problem", ImGuiTableColumnFlags.WidthStretch, 3f);
-        ImGui.TableHeadersRow();
+        HeadersRow();
         // (Only the rows in sight drawn, the rest just their height.)
         var shown = new List<int>();
         for (var k = 0; k < _problems.Count; k++)
@@ -390,7 +421,14 @@ public sealed partial class EditorScreen
             var k = shown[row];
             var problem = _problems[k];
             ImGui.TableNextColumn();
-            ImGui.TextColored(ProblemColor(problem.Severity).Float4, problem.Severity == Severity.Error ? "Error" : "Warning");
+            // (EDITOR_V4: a square in its colour.)
+            if (_v4)
+            {
+                var at = ImGui.GetCursorScreenPos() + new float2(0f, (ImGui.GetTextLineHeight() - S(Flat ? 7f : 9f)) * 0.5f);
+                ImGui.GetWindowDrawList().AddRectFilled(at, at + new float2(S(Flat ? 7f : 9f), S(Flat ? 7f : 9f)), problem.Severity == Severity.Error ? Stop : Approach);
+            }
+            else
+                ImGui.TextColored(ProblemColor(problem.Severity).Float4, problem.Severity == Severity.Error ? "Error" : "Warning");
             ImGui.TableNextColumn();
             ImGui.TextColored(TextDim.Float4, problem.Check);
             ImGui.TableNextColumn();
@@ -529,6 +567,21 @@ public sealed partial class EditorScreen
             var height = S(current ? 34f : 22f);
             var head = foot - new float2(0f, height);
             var color = ProblemColor(problem.Severity);
+            // (EDITOR_V5: a small round mark over it, an exclamation mark in it.)
+            if (_v5)
+            {
+                var round = S(current ? 9.5f : 7f);
+                head = foot - new float2(0f, S(4f) + round);
+                draw.AddCircleFilled(head, round, Chrome);
+                draw.AddCircle(head, round, color, 0, S(current ? 2f : 1.4f));
+                draw.AddLine(head - new float2(0f, round * 0.52f), head + new float2(0f, round * 0.12f), color, S(current ? 2f : 1.6f));
+                draw.AddCircleFilled(head + new float2(0f, round * 0.5f), S(current ? 1.3f : 1f), color);
+                _problemHeads.Add((k, head));
+                if (Distance(head, mouse) < S(MarkerPickPixels))
+                    hovered = k;
+                continue;
+            }
+
             draw.AddLine(foot, head, color, S(current ? 2.5f : 1.5f));
             draw.AddCircleFilled(head, S(current ? 7f : 4.5f), color);
             draw.AddCircle(head, S(current ? 7f : 4.5f), Rgba.Hex(0x101114), 0, 1f);

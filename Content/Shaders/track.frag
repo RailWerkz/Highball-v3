@@ -1,8 +1,11 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
 #include "atmosphere.glsl"
+#include "noise.glsl"
+#include "hex.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "indoor.glsl"
 #include "weather.glsl"
 #define LIGHT_SET 3
 #include "lights.glsl"
@@ -23,7 +26,7 @@ layout(set = 0, binding = 2, std430) readonly buffer Lists { uint lists[]; };
 struct MaterialInfo
 {
     vec4 tintLoaded;
-    vec4 metresMetal;
+    vec4 metresMetal; // z: how it's scattered on a road (readRoad): 0 not at all, 1 turned any way, 2 its grain kept running one way
 };
 layout(set = 0, binding = 3, std430) readonly buffer Infos { MaterialInfo infos[]; };
 
@@ -173,6 +176,119 @@ void readMaps(int part, int material, vec2 uv, vec2 dx, vec2 dy, out vec3 albedo
     surface = textureGrad(maps[nonuniformEXT(at + 2)], uv, dx, dy).rg;
 }
 
+// --- A road's surface (roads, junctions, lots, crossings, paved track). ---
+// A material laid plain shows its repeat across a lot, so one marked for it (Material.xml's Scatter) is hex-tiled as the ground is
+// (hex.glsl), and lightened and darkened a little in areas tens of metres across. A look of three materials (Road.Asphalt's) is a mix:
+// the first and second in large soft areas, both laid on the same lattice, and the third's repairs set in here and there, whole.
+
+// Past this much of a repeat to a pixel its maps are all but their average: laid plain.
+const float ScatterReach = 0.25;
+
+// The repairs: one to some of the squares of a grid along the road (RepairCell metres, RepairChance of them), each one of the third
+// material's own patches (where it is on the map, its clean margin and all: left, top, right, bottom), faded in over that margin so it's
+// never cut through; a repeat of it covering RepairMetres, a quarter turned at random.
+const float RepairCell = 8.0;
+const float RepairChance = 0.3;
+const float RepairMetres = 7.0;
+const float RepairMargin = 0.02;
+const vec4 Repairs[3] = vec4[](vec4(0.493, 0.087, 0.663, 0.280), vec4(0.672, 0.052, 0.847, 0.523), vec4(0.227, 0.080, 0.423, 0.465));
+
+// A normal map's xy as read, turned back from a read that was turned (its green up the image, against v).
+vec2 unturned(vec2 cs, vec2 n)
+{
+    n.y = -n.y;
+    vec2 v = vec2(cs.x * n.x + cs.y * n.y, -cs.y * n.x + cs.x * n.y);
+    return vec2(v.x, -v.y);
+}
+
+void readScattered(int material, Hex h, out vec3 albedo, out vec2 normal, out vec2 surface)
+{
+    albedo = vec3(0.0);
+    normal = vec2(0.0);
+    surface = vec2(0.0);
+    float total = 0.0;
+    int at = material * 3;
+    for (int i = 0; i < 3; i++)
+        if (h.w[i] > HexSkip)
+        {
+            vec2 dx = turned(h.turn[i], h.dx), dy = turned(h.turn[i], h.dy);
+            albedo += textureGrad(maps[nonuniformEXT(at)], h.uv[i], dx, dy).rgb * h.w[i];
+            normal += unturned(h.turn[i], textureGrad(maps[nonuniformEXT(at + 1)], h.uv[i], dx, dy).rg * 2.0 - 1.0) * h.w[i];
+            surface += textureGrad(maps[nonuniformEXT(at + 2)], h.uv[i], dx, dy).rg * h.w[i];
+            total += h.w[i];
+        }
+    albedo *= infos[material].tintLoaded.rgb / total;
+    normal = normal / total * 0.5 + 0.5;
+    surface /= total;
+}
+
+void readRoad(int look, float seed, vec2 uv, vec2 dx, vec2 dy, out vec3 albedo, out vec2 normal, out vec2 surface)
+{
+    uvec2 l = looks[look == 0 ? Road : look];
+    int first = int(lists[l.x]);
+    float scatter = infos[first].metresMetal.z;
+    if (scatter < 0.5 || infos[first].tintLoaded.w < 0.5)
+    {
+        readMaps(Road, first, uv, dx, dy, albedo, normal, surface);
+        return;
+    }
+    float pixel = sqrt(length(dx) * length(dy));
+    Hex h = hexPlain(uv, dx, dy);
+    if (pixel < ScatterReach)
+        h = hexAt(uv, vec2(0.0), dx, dy, scatter > 1.5);
+    vec2 world = vRelative.xz + pc.camera.xz;
+
+    float other = 0.0;
+    int second = first;
+    if (l.y >= 2u)
+    {
+        second = int(lists[l.x + 1u]);
+        if (infos[second].tintLoaded.w > 0.5)
+            other = smoothstep(0.42, 0.58, noise(world / 24.0) * 0.75 + noise(world / 5.5 + 31.0) * 0.25);
+    }
+    if (other < 1.0)
+        readScattered(first, h, albedo, normal, surface);
+    if (other > 0.0)
+    {
+        vec3 a;
+        vec2 n, s;
+        readScattered(second, h, a, n, s);
+        albedo = other < 1.0 ? mix(albedo, a, other) : a;
+        normal = other < 1.0 ? mix(normal, n, other) : n;
+        surface = other < 1.0 ? mix(surface, s, other) : s;
+    }
+
+    // (Tens of metres across, the smaller scale's lattice turned against the larger's.)
+    vec2 across = vec2(0.8 * world.x - 0.6 * world.y, 0.6 * world.x + 0.8 * world.y);
+    albedo *= 1.0 + 0.22 * (noise(world / 37.0 + 7.0) - 0.5) + 0.12 * (noise(across / 11.0) - 0.5);
+
+    if (l.y < 3u || pixel >= ScatterReach)
+        return;
+    int third = int(lists[l.x + 2u]);
+    if (infos[third].tintLoaded.w < 0.5)
+        return;
+    vec2 metres = uv * Tile[Road];
+    vec2 cell = floor(metres / RepairCell);
+    ivec2 id = ivec2(cell) + int(seed * 4096.0) * ivec2(7, 13);
+    if (hash(id) >= RepairChance)
+        return;
+    vec4 box = Repairs[min(int(hash(id + ivec2(53, 5)) * 3.0), 2)];
+    vec2 middle = (cell + 0.25 + 0.5 * vec2(hash(id + ivec2(11, 91)), hash(id + ivec2(-37, 23)))) * RepairCell;
+    vec2 turn = hash(id + ivec2(3, -61)) < 0.5 ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    vec2 at = (box.xy + box.zw) * 0.5 + turned(turn, metres - middle) / RepairMetres;
+    vec2 inside = min(at - box.xy, box.zw - at);
+    float k = smoothstep(0.0, RepairMargin, min(inside.x, inside.y));
+    if (k <= 0.0)
+        return;
+    float scale = Tile[Road] / RepairMetres;
+    vec3 a;
+    vec2 n, s;
+    readMaps(Road, third, at, turned(turn, dx) * scale, turned(turn, dy) * scale, a, n, s);
+    albedo = mix(albedo, a, k);
+    normal = mix(normal, unturned(turn, n * 2.0 - 1.0) * 0.5 + 0.5, k);
+    surface = mix(surface, s, k);
+}
+
 void main()
 {
     int code = int(vMaterial.x + 0.5);
@@ -238,6 +354,8 @@ void main()
         normal = vec2(0.5);
         surface = vec2(1.0, mix(0.6, 0.75, groove * near));
     }
+    else if (category == Road)
+        readRoad(look, seed, uv, duv1, duv2, albedo, normal, surface);
     else
         readMaps(category, material, at, duv1, duv2, albedo, normal, surface);
     // (Each tie a little lighter or darker and warmer or greyer than the next, by its number, so no two neighbours match.)
@@ -326,7 +444,7 @@ void main()
     weatherSurface(s, vRelative, vRelative + pc.camera.xyz, category == Ballast ? BallastKind : road ? RoadKind : TrackKind, n);
 
     vec3 sun = pc.sun.xyz;
-    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
+    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeAmbient(s, sun, vRelative) + shadeLocalLights(s, vRelative);
     // (A lamp's lens lit as the lamps come on, by the sun itself: LocalLights.LampsOn.)
     if (category == Painted && paintOf(seed) == Lens)
         color += LensColour * LensGlow * (1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y));

@@ -53,7 +53,7 @@ public sealed unsafe class LiveScreen : IDisposable
     {
         Size = size;
         _levels = VulkanHelpers.MaxMipLevels(size.X, size.Y);
-        _image = Gpu.Allocator.CreateImage(new ImageEx.CreateInfo
+        _image = Gpu.CreateImage(new ImageEx.CreateInfo
         {
             Name = name,
             ImageType = VkImageType._2D,

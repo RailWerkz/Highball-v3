@@ -8,10 +8,17 @@ public sealed class RoadArea
     public AreaLook Look = new([], "Asphalt", []);
     public Tile Tile;
 
+    /// The building whose own it is (its object's id; 0: none's): it goes where that goes, and isn't changed by itself (FollowBuildings).
+    public int Building;
+
     public (double X, double Y, double Z)[] Corners => Look.Corners;
     public string Surface => Look.Surface;
     public BayRow[] Bays => Look.Bays;
 }
+
+/// A surface a building brings with it (its model says where: BuildingMeshes.SurfacesOf): what it's surfaced in, and its corners in order
+/// round it, in the building's own axes.
+public sealed record BuildingSurface(string Surface, (double X, double Y, double Z)[] Corners);
 
 /// How a surface looks: its corners in order round it (the route's metres, each at its height: a road node's or crossing road's end's
 /// where it was put on one, else the ground's), what it's surfaced in (Crossings.RoadSurfaces), and its rows of parking bays.
@@ -224,6 +231,29 @@ public sealed partial class RoadNetwork
         AttachArea(area);
         _change?.AddedAreas.Add(area);
         return area;
+    }
+
+    /// The surfaces of the buildings a change to the track put down, moved or took away: theirs laid where they stand now, those of the
+    /// ones gone (or stood elsewhere) taken up, as part of the change being made to the roads.
+    public void FollowBuildings(TrackChange change, Func<string, IReadOnlyList<BuildingSurface>> surfacesOf)
+    {
+        foreach (var gone in change.RemovedObjects.Where(o => o.Kind == ObjectKind.Structure))
+            for (var dj = -1; dj <= 1; dj++)
+                for (var di = -1; di <= 1; di++)
+                {
+                    var round = new Tile(gone.Tile.I + di, gone.Tile.J + dj);
+                    EnsureLoaded(round);
+                    if (_tileAreas.TryGetValue(round, out var areas))
+                        foreach (var area in areas.Where(a => a.Building == gone.Id).ToList())
+                            RemoveArea(area);
+                }
+
+        foreach (var placed in change.AddedObjects.Where(o => o.Kind == ObjectKind.Structure))
+        {
+            var (x, z) = TrackNetwork.WayOf(placed.Heading);
+            foreach (var its in surfacesOf(placed.Model))
+                AddArea([.. its.Corners.Select(c => (placed.X + z * c.X + x * c.Z, placed.Y + c.Y, placed.Z - x * c.X + z * c.Z))], its.Surface).Building = placed.Id;
+        }
     }
 
     /// A surface taken away, as part of the change being made.

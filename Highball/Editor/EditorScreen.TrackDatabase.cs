@@ -14,7 +14,7 @@ public sealed partial class EditorScreen
     private sealed record EditStep(TrackChange? Change, ((double X, double Z) Start, List<Part> Parts, TrackNode? From, List<TrackNode?> To)? Discarded,
         BrushStroke? Stroke = null, RoadChange? Roads = null, (List<BoardPage> Before, List<BoardPage> After)? Board = null,
         (Dictionary<string, SubdivisionInfo> Before, Dictionary<string, SubdivisionInfo> After)? Subdivisions = null,
-        (LineData Before, LineData After)? Lines = null);
+        (LineData Before, LineData After)? Lines = null, WallChange? Walls = null, OutlineChange? Outlines = null);
 
     private const int UndoSteps = 200;
     private readonly List<EditStep> _undo = [], _redo = [];
@@ -27,6 +27,8 @@ public sealed partial class EditorScreen
     {
         _world.Track.Begin();
         _world.Roads.Begin();
+        _world.Walls.Begin();
+        _world.Outlines.Begin();
     }
 
     /// The change made finished (its tiles saved) and kept to undo as one step, the track's and the roads' together (the roads it laid or
@@ -37,13 +39,65 @@ public sealed partial class EditorScreen
         // (The roads it laid or moved graded, with those round them, as part of it.)
         if (_world.Terrain is { } terrain && _world.Roads.Touched() is { Count: > 0 } touched)
             _world.Roads.Regrade(touched, terrain.Source.LoadedGroundAtRoute(), _world.CrossingHeightAt(terrain.Source), _world.RoadBridges.RoadLeast());
-        var (track, roads) = (_world.Track.End(), _world.Roads.End());
-        if (track is null && roads is null)
+        var track = _world.Track.End();
+        // (The surfaces of the buildings it put down, moved or took away, with them.)
+        if (track is not null && _world.Renderer is { } renderer)
+            _world.Roads.FollowBuildings(track, renderer.Buildings.SurfacesOf);
+        var cleared = track is null ? null : ClearUnderBuildings(track);
+        var (roads, walls, outlines) = (_world.Roads.End(), _world.Walls.End(), _world.Outlines.End());
+        if (track is null && roads is null && walls is null && outlines is null)
             return;
-        Keep(new EditStep(track, null, null, roads));
+        Keep(new EditStep(track, null, cleared, roads, Walls: walls, Outlines: outlines));
         GroundReshaped(track);
         if (roads is not null)
+        {
             _world.TrackbedDue(roads.Tiles());
+            _world.SurfacesChanged(roads);
+        }
+
+        if (walls is not null)
+            _world.WallsChanged(walls);
+        if (outlines is not null)
+            _world.OutlinesChanged(outlines);
+    }
+
+    /// What grows painted to None under the buildings a change put down or moved (every vegetation cell one stands over), and saved: a
+    /// stroke, to undo with it; null where it put none down.
+    private BrushStroke? ClearUnderBuildings(TrackChange change)
+    {
+        if (_world.Terrain?.Source is not { } source || _world.Renderer is not { } renderer)
+            return null;
+        var stroke = new BrushStroke();
+        const int Cells = TileEdits.VegetationCells, Ratio = TileEdits.GroundCells / TileEdits.VegetationCells;
+        foreach (var building in change.AddedObjects.Where(o => o.Kind == ObjectKind.Structure))
+        {
+            // (Changed where it stands: nothing's put down.)
+            if (change.RemovedObjects.Any(o => o.Id == building.Id && (o.Model, o.X, o.Z, o.Heading) == (building.Model, building.X, building.Z, building.Heading)))
+                continue;
+            foreach (var tile in renderer.Buildings.StandsOver(building, TileEdits.VegetationCell)
+                         .GroupBy(c => new Tile(TerrainSource.FloorDiv(c.X, Cells), -TerrainSource.FloorDiv(c.Z, Cells) - 1)))
+            {
+                var edits = source.EditsOf(new Tile(tile.Key.I - source.Origin.I, tile.Key.J - source.Origin.J));
+                stroke.On(edits);
+                var (z0, z1) = (Cells, 0);
+                foreach (var (x, z) in tile)
+                {
+                    var row = z + (tile.Key.J + 1) * Cells;
+                    edits.Vegetation.At(x - tile.Key.I * Cells, row, stroke) = new VegetationPaint { Kind = TileEdits.NoVegetation };
+                    (z0, z1) = (Math.Min(z0, row), Math.Max(z1, row));
+                }
+
+                edits.Painted(z0 * Ratio, z1 * Ratio + Ratio - 1);
+            }
+        }
+
+        if (stroke.Empty)
+            return null;
+        stroke.Finish();
+        TerrainSource.Edits.PaintChanged();
+        foreach (var edits in stroke.Tiles)
+            TerrainSource.Edits.Save(edits);
+        return stroke;
     }
 
     /// A change made, undone or redone that reshaped the track or the ground: the grading round the camera due again, and the trackbed
@@ -71,13 +125,15 @@ public sealed partial class EditorScreen
     /// laid new (osmSpeed) with no speed limit given takes OpenStreetMap's for the railway each segment's over, where it has one, and
     /// with no signal rules given its operator's (RuleSets.ForOperator); track laid again keeps what it had.
     private List<TrackSegment> LayChain(TerrainSource source, List<Part> parts, TrackNode? from, TrackNode? to, string trackType, bool[]? inner = null,
-        double? speedLimit = null, string? name = null, bool osmSpeed = true, string? ruleSet = null, SegmentRide? ride = null, string? number = null)
+        double? speedLimit = null, string? name = null, bool osmSpeed = true, string? ruleSet = null, SegmentRide? ride = null, string? number = null, Paving paved = Paving.None)
     {
         var laid = _world.Track.LayChain(HeightAt(source), parts, from, to, trackType, inner, speedLimit, name, ruleSet, number);
         // (Track laid again keeps how it was built: its cant, rail, ties and look.)
         if (ride is { } built && built != default)
             foreach (var segment in laid)
                 _world.Track.SetRide(segment, built);
+        foreach (var segment in laid)
+            _world.Track.SetPaved(segment, paved);
         if (!osmSpeed)
             return laid;
         foreach (var segment in laid)
@@ -127,6 +183,17 @@ public sealed partial class EditorScreen
         {
             _world.Roads.Undo(roads);
             _world.TrackbedDue(roads.Tiles());
+            _world.SurfacesChanged(roads);
+        }
+        if (step.Walls is { } walls)
+        {
+            _world.Walls.Undo(walls);
+            _world.WallsChanged(walls);
+        }
+        if (step.Outlines is { } outlines)
+        {
+            _world.Outlines.Undo(outlines);
+            _world.OutlinesChanged(outlines);
         }
         if (step.Discarded is { } line)
         {
@@ -165,6 +232,17 @@ public sealed partial class EditorScreen
         {
             _world.Roads.Redo(roads);
             _world.TrackbedDue(roads.Tiles());
+            _world.SurfacesChanged(roads);
+        }
+        if (step.Walls is { } walls)
+        {
+            _world.Walls.Redo(walls);
+            _world.WallsChanged(walls);
+        }
+        if (step.Outlines is { } outlines)
+        {
+            _world.Outlines.Redo(outlines);
+            _world.OutlinesChanged(outlines);
         }
         if (step.Discarded is not null)
             ClearLine();

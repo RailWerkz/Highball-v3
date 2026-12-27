@@ -56,6 +56,8 @@ public static class Input
     /// The pointer put at this place in the window (its own pixels from its top left).
     public static void Point(float x, float y)
     {
+        // (Whole pixels, as Windows has it: a part of one more would look moved to and fro.)
+        (x, y) = (MathF.Floor(x), MathF.Floor(y));
         _pointer = (x, y);
         var window = Window.Find();
         if (window != 0)
@@ -66,6 +68,9 @@ public static class Input
 
         ImGui.GetIO().AddMousePosEvent(x, y);
     }
+
+    /// The pointer left alone where it is (a hand off the mouse, on the keys), till it's next put somewhere.
+    public static void LetGo() => _pointer = null;
 
     /// The pointer put in the middle of the window.
     public static void PointAtMiddle()

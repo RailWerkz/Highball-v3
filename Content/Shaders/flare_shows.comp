@@ -1,0 +1,57 @@
+#version 450
+// How much of a glaring lamp shows (Flare.Look, a dispatch each), from the world's depth over the lamp as big as it looks: many points,
+// turned a little every frame, and what they say eased into what's been seen of it, so a leaf's edge or a railing swaying over it dims
+// its glare rather than putting it out and on.
+
+layout(local_size_x = 1) in;
+
+layout(push_constant) uniform Push
+{
+    mat4 viewProjection;
+    vec4 place;  // the lamp, from the camera (xyz); w: the camera's near distance
+    vec4 screen; // x: the picture's width over its height; y, z: one over its size in pixels; w: how long since the last frame (seconds)
+    vec4 which;  // x: its place in the list; y: 1 the first time it's looked at; z: how far round its points are turned (radians)
+} pc;
+
+layout(set = 0, binding = 0) uniform sampler2D worldDepth;
+layout(std430, set = 1, binding = 0) buffer Shows
+{
+    float shows[];
+};
+
+// A lamp's radius (metres: flare.vert's); the least it's looked at over (a part of the picture's height: two and a half pixels of 1440),
+// and what a far one's looked at over up to so many metres of (five pixels), so a hole between leaves over it isn't the whole of it; and
+// how far in front of it still counts as the lamp (its own lens).
+const float LampRadius = 0.1, Least = 1.0 / 576.0, Wide = 1.0 / 288.0, WideMetres = 0.8, Lens = 0.6;
+// How long what hides it takes to tell (seconds): soon when it's all hidden or all clear (gone behind a wall), slowly while it's partly
+// hidden (leaves in the wind).
+const float Soon = 0.08, Slowly = 0.45;
+const int Points = 48;
+
+void main()
+{
+    int which = int(pc.which.x);
+    vec4 clip = pc.viewProjection * vec4(pc.place.xyz, 1.0);
+    float seen = 0.0;
+    if (clip.w > pc.place.w)
+    {
+        vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+        // (Its radius on the picture, over the picture's height: the view's scale up it is its second row's length.)
+        float scale = length(vec3(pc.viewProjection[0][1], pc.viewProjection[1][1], pc.viewProjection[2][1]));
+        float metre = scale / clip.w * 0.5;
+        float radius = max(max(LampRadius * metre, Least), min(Wide, WideMetres * metre));
+        for (int i = 0; i < Points; i++)
+        {
+            float a = float(i) * 2.39996323 + pc.which.z;
+            vec2 at = uv + vec2(cos(a) / pc.screen.x, sin(a)) * radius * sqrt((float(i) + 0.5) / float(Points));
+            if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0))))
+                continue;
+            float depth = textureLod(worldDepth, at, 0.0).r;
+            float ahead = depth <= 0.0 ? 1e9 : pc.place.w / depth;
+            seen += ahead > clip.w - Lens ? 1.0 / float(Points) : 0.0;
+        }
+    }
+
+    float takes = mix(Slowly, Soon, smoothstep(0.85, 1.0, abs(seen * 2.0 - 1.0)));
+    shows[which] = pc.which.y > 0.5 ? seen : mix(shows[which], seen, 1.0 - exp(-pc.screen.w / takes));
+}

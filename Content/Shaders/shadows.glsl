@@ -27,6 +27,19 @@ layout(set = 2, binding = 0) uniform ShadowUniforms
     vec4 cabCentre;   // inside the cab ridden in, widened: its middle relative to the camera; w 1 when there's one
     vec4 cabTurn;     // its turn (a quaternion)
     vec4 cabHalf;     // xyz: half its size; w: its map's texel (metres)
+    vec4 rooms;       // x: how many of the buildings' rooms round the camera there are (IndoorRooms); yz: the middle of a circle round them
+                      // all, relative to the camera; w: its radius squared
+    vec4 roomPlace[8]; // each's middle, at its roof's underside where that's highest, relative to the camera; w: how far its corners
+                       // are from that, squared
+    vec4 roomTurn[8];  // xy: its across, east and south; z: how much its roof falls a metre; w: where along its fall it's highest
+    vec4 roomHalf[8];  // x, y: half its size across and along; z: 1 when its roof falls along it; w: how far down it goes
+    vec4 roomSides[8]; // where the ways in its sides end: across - and +, along - and + (its first after the last room's)
+    vec4 roomWays[96]; // xy: from where to where along its side; z: its top, relative to the camera; w: how far in from the side it's for (an
+                       // open one's, all: 1e9 out of doors, 2e9 to the next room)
+    vec4 roomProbes[8]; // xyz: how many probes of the light in it across, up and along (none: 0); w: its first's place in the list (indoor.glsl)
+    vec4 roomProbeFirst[8]; // its first's, from its middle, in its own axes
+    vec4 roomProbeStep[8];  // one over how far apart they are
+    vec4 roomLamps;    // x: how much of their light the rooms' lamps have, for how bright the day is
 } shadow;
 
 layout(set = 2, binding = 1) uniform sampler2DArrayShadow shadowMap;
@@ -264,16 +277,249 @@ float cabShadow(vec3 relative, vec3 n, float nl)
 #endif
 }
 
+// The room a point's in (-1: none), and where it is in it: across and along from its middle.
+int roomOf(vec3 relative, out vec2 at)
+{
+    at = vec2(0.0);
+    vec2 near = relative.xz - shadow.rooms.yz;
+    if (dot(near, near) > shadow.rooms.w)
+        return -1;
+    int rooms = int(shadow.rooms.x);
+    for (int r = 0; r < rooms; r++)
+    {
+        vec4 place = shadow.roomPlace[r];
+        vec3 d = relative - place.xyz;
+        if (d.y > 0.0 || dot(d.xz, d.xz) > place.w)
+            continue;
+        vec2 across = shadow.roomTurn[r].xy;
+        at = vec2(dot(d.xz, across), dot(d.xz, vec2(-across.y, across.x)));
+        vec4 size = shadow.roomHalf[r];
+        float fall = abs((size.z > 0.5 ? at.y : at.x) - shadow.roomTurn[r].w) * shadow.roomTurn[r].z;
+        if (all(lessThan(abs(at), size.xy)) && d.y < -fall && d.y > -size.w)
+            return r;
+    }
+
+    return -1;
+}
+
+// Where the ways in a side of a room (0 to 3: across - and +, along - and +) are in roomWays: the first, and the one past the last.
+ivec2 waysOf(int r, int side)
+{
+    return ivec2(side > 0 ? shadow.roomSides[r][side - 1] : r > 0 ? shadow.roomSides[r - 1].w : 0.0, shadow.roomSides[r][side]);
+}
+
+// Whether a point in a room is outside a shut door's sheet: in the door's way (its edges are widened by IndoorRooms.Edge), out from the sheet.
+bool shutOut(int r, vec2 at, float up)
+{
+    vec2 deep = shadow.roomHalf[r].xy - abs(at);
+    bool side = deep.x < deep.y;
+    float d = side ? deep.x : deep.y;
+    if (d > 0.4)
+        return false;
+    float by = side ? at.y : at.x;
+    ivec2 ways = waysOf(r, side ? (at.x > 0.0 ? 1 : 0) : (at.y > 0.0 ? 3 : 2));
+    for (int w = ways.x; w < ways.y; w++)
+    {
+        vec4 hole = shadow.roomWays[w];
+        if (hole.w < 1e8 && d <= hole.w && by > hole.x + 0.14 && by < hole.y - 0.14 && up < hole.z - 0.14)
+            return true;
+    }
+
+    return false;
+}
+
+// How wide a lamp's taken to be, for how soft a building's shadow of it is at its edges (metres).
+const float LampWide = 1.5;
+
+// How much of a lamp gets by a building's edge that the way to a point cuts through, in and out of it so far along (0 to 1 of its length):
+// more the less of it it cuts through, softer the further past it the point is. None where the lamp or the point's in it.
+float lampGetsBy(float in_, float out_, float length_)
+{
+    if (in_ <= 0.0 || out_ >= 1.0)
+        return 0.0;
+    return 1.0 - smoothstep(0.0, 2.0 * LampWide * (1.0 - out_), (out_ - in_) * length_);
+}
+
+// How much of a lamp in none of the rooms gets to a point past those of them its light reaches (a bit each: IndoorRooms.Reached): what goes
+// through one goes in and out by its open ways, softly at their edges, and lights a shut door's outside; none goes through a wall or a roof.
+float lampGetsPast(int reached, vec3 lamp, vec3 relative)
+{
+    float share = 1.0;
+    for (int left = reached; left != 0; left &= left - 1)
+    {
+        int r = findLSB(left);
+        vec4 turn = shadow.roomTurn[r], size = shadow.roomHalf[r];
+        vec2 across = turn.xy, along = vec2(-across.y, across.x);
+        vec3 a = lamp - shadow.roomPlace[r].xyz, b = relative - shadow.roomPlace[r].xyz;
+        vec2 from = vec2(dot(a.xz, across), dot(a.xz, along)), to = vec2(dot(b.xz, across), dot(b.xz, along));
+        // (Where the way from the lamp to the point goes in and out between its sides.)
+        vec2 way = to - from;
+        way = mix(way, vec2(1e-5), lessThan(abs(way), vec2(1e-5)));
+        vec2 towards = sign(way), comes = (-towards * size.xy - from) / way, goes = (towards * size.xy - from) / way;
+        float t0 = max(max(comes.x, comes.y), 0.0), t1 = min(min(goes.x, goes.y), 1.0);
+        if (t0 >= t1)
+            continue;
+        // (And between its bottom and its roof's two falls: how far out of each it is where it comes in at the sides, and where it goes.)
+        vec2 u = (size.z > 0.5 ? vec2(mix(from.y, to.y, t0), mix(from.y, to.y, t1)) : vec2(mix(from.x, to.x, t0), mix(from.x, to.x, t1))) - turn.w;
+        vec2 up = mix(vec2(a.y), vec2(b.y), vec2(t0, t1));
+        vec3 in_ = vec3(up.x + u.x * turn.z, up.x - u.x * turn.z, -up.x - size.w), out_ = vec3(up.y + u.y * turn.z, up.y - u.y * turn.z, -up.y - size.w);
+        if (any(lessThan(max(-in_, -out_), vec3(0.0))))
+            continue;
+        if (any(greaterThan(in_, vec3(0.0))) || any(greaterThan(out_, vec3(0.0))))
+        {
+            // (Over it, or through its roof: over it where it's come down past one fall only after it's gone up past the other.)
+            vec3 t = in_ / (in_ - out_ + vec3(1e-9));
+            vec3 first = mix(vec3(0.0), t, greaterThan(in_, vec3(0.0))), last = mix(vec3(1.0), t, greaterThan(out_, vec3(0.0)));
+            float under = max(max(first.x, first.y), first.z), over = min(min(last.x, last.y), last.z);
+            if (under >= over)
+                continue;
+            share *= lampGetsBy(mix(t0, t1, under), mix(t0, t1, over), distance(a, b));
+            if (share <= 0.0)
+                return 0.0;
+            continue;
+        }
+
+        float through = 1.0;
+
+        for (int end = t0 > 0.0 ? 0 : 1; end < (t1 < 1.0 ? 2 : 1); end++)
+        {
+            float t = end == 0 ? t0 : t1;
+            bool side = end == 0 ? comes.x > comes.y : goes.x < goes.y;
+            vec2 at = mix(from, to, t);
+            float by = side ? at.y : at.x, high = (end == 0 ? up.x : up.y) + shadow.roomPlace[r].y;
+            float deep = side ? size.x - abs(to.x) : size.y - abs(to.y);
+            float soft = 0.05 + 0.08 * distance(a, b) * (1.0 - t);
+            float open = 0.0;
+            ivec2 ways = waysOf(r, side ? (at.x > 0.0 ? 1 : 0) : (at.y > 0.0 ? 3 : 2));
+            for (int w = ways.x; w < ways.y; w++)
+            {
+                vec4 hole = shadow.roomWays[w];
+                float inside = min(min(by - hole.x, hole.y - by), hole.z - high);
+                if (hole.w > 1e8)
+                    open = max(open, smoothstep(-soft, soft, inside));
+                else if (end == 0 && t1 >= 1.0 && inside > 0.0 && deep <= hole.w)
+                    open = 1.0;
+            }
+
+            through *= open;
+        }
+
+        share *= max(through, lampGetsBy(t0, t1, distance(a, b)));
+        if (share <= 0.0)
+            return 0.0;
+    }
+
+    return share;
+}
+
+// How much of a lamp in a room gets to a point by its open ways (through the next rooms too), softly at a way's edges, softer the further
+// past it; none past a wall, a shut door or a roof, or from a lamp in no room here.
+float lampReachesOut(vec3 lamp, vec3 relative)
+{
+    vec3 from = lamp;
+    float share = 1.0;
+    bool next = true;
+    for (int step = 0; step < 4; step++)
+    {
+        vec2 at;
+        int r = roomOf(from, at);
+        if (r < 0)
+            return next ? 0.0 : share;
+        vec3 to = relative - from;
+        vec2 across = shadow.roomTurn[r].xy, along = vec2(-across.y, across.x);
+        vec2 way = vec2(dot(to.xz, across), dot(to.xz, along));
+        vec2 far = (shadow.roomHalf[r].xy - at * sign(way)) / max(abs(way), vec2(1e-5));
+        float t = min(far.x, far.y);
+        if (t >= 1.0)
+            return share;
+        bool side = far.x < far.y;
+        vec2 out_ = at + way * t;
+        float by = side ? out_.y : out_.x;
+        float up = from.y + to.y * t;
+        if (up > shadow.roomPlace[r].y - abs((shadow.roomHalf[r].z > 0.5 ? out_.y : out_.x) - shadow.roomTurn[r].w) * shadow.roomTurn[r].z)
+            return 0.0;
+        float soft = 0.05 + 0.08 * length(to) * (1.0 - t);
+        float open = 0.0;
+        next = false;
+        ivec2 ways = waysOf(r, side ? (way.x > 0.0 ? 1 : 0) : (way.y > 0.0 ? 3 : 2));
+        for (int w = ways.x; w < ways.y; w++)
+        {
+            vec4 hole = shadow.roomWays[w];
+            float its = hole.w > 1e8 ? smoothstep(-soft, soft, min(min(by - hole.x, hole.y - by), hole.z - up)) : 0.0;
+            if (its > open)
+            {
+                open = its;
+                next = hole.w > 1.5e9; // (into the next room, not out of doors)
+            }
+        }
+
+        share *= open;
+        if (share <= 0.0)
+            return 0.0;
+        from += to * t;
+        from.xz += side ? across * sign(way.x) * 0.01 : along * sign(way.y) * 0.01;
+    }
+
+    return 0.0;
+}
+
+// Whether the sun can reach a point by the buildings' rooms: anything out of them, and what's in one whose way to the sun leaves it by one
+// of its ways in (through the next room too, where that's what the way leads to), the shadow map telling the rest. The map alone lets it in
+// under a roof: its casters are pushed off the sun, metres where it's low over the roof.
+bool sunReachesIn(vec3 relative, vec3 sun)
+{
+    for (int step = 0; step < 3; step++)
+    {
+        vec2 at;
+        int r = roomOf(relative, at);
+        if (r < 0)
+            return true;
+        vec2 across = shadow.roomTurn[r].xy;
+        vec2 way = vec2(dot(sun.xz, across), dot(sun.xz, vec2(-across.y, across.x)));
+        vec2 off = shadow.roomHalf[r].xy - at * sign(way);
+        vec2 far = off / max(abs(way), vec2(1e-5));
+        bool side = far.x < far.y;
+        float t = min(far.x, far.y);
+        vec2 out_ = at + way * t;
+        float along = side ? out_.y : out_.x;
+        float up = relative.y + sun.y * t;
+        // (Out through the roof before it comes to that side, where the way's as high as the roof.)
+        float under = shadow.roomPlace[r].y - abs((shadow.roomHalf[r].z > 0.5 ? out_.y : out_.x) - shadow.roomTurn[r].w) * shadow.roomTurn[r].z;
+        if (up > under)
+            return false;
+        float deep = side ? off.x : off.y;
+        int k = side ? (way.x > 0.0 ? 1 : 0) : (way.y > 0.0 ? 3 : 2);
+        ivec2 ways = waysOf(r, k);
+        bool through = false;
+        for (int w = ways.x; w < ways.y && !through; w++)
+        {
+            vec4 hole = shadow.roomWays[w];
+            through = along > hole.x && along < hole.y && up < hole.z && deep <= hole.w;
+        }
+
+        if (!through)
+            return false;
+        // (On from just past that side.)
+        relative += sun * t;
+        relative.xz += side ? across * sign(way.x) * 0.01 : vec2(-across.y, across.x) * sign(way.y) * 0.01;
+    }
+
+    return true;
+}
+
 // How much of the sun reaches a point past what's on the ground. Cascades blend over the last tenth of their reach, and the
 // last fades out.
 float groundShadow(vec3 relative, vec3 n, vec3 sun)
 {
-    if (shadow.forward.w < 0.5)
-        return 1.0;
-
+    // (Before what faces away's let by: a room's lining does, its painted ribs don't.)
+    // (Leaves aren't looked for in rooms: there are none.)
+    if (!shadowFoliage && shadow.rooms.x > 0.5 && !sunReachesIn(relative, sun))
+        return 0.0;
     float nl = max(dot(n, sun), 0.0);
     if (nl <= 0.0)
         return 1.0; // already facing away: no direct light for a shadow to take
+    if (shadow.forward.w < 0.5)
+        return 1.0;
 
     // (Inside the cab ridden in: what of the cab's in the way from its own map, fine enough to tell its thin roof from the open cab
     // under it and to edge the sun through its windows with their frames; the rest of the world from the cascades, read on the way to

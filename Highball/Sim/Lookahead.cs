@@ -120,7 +120,12 @@ public sealed class Lookahead
             var end = steps[^1];
             var (at, way) = railway.Place(end.Leg, end.To);
             var loaded = network.IsLoaded(Tiles.Under((at.X, at.Z))) && network.IsLoaded(Tiles.Under((at.X + way.X * 50.0, at.Z + way.Z * 50.0)));
-            stops.Add(loaded && end.Leg.End.Segments.Count <= 1
+            // (At a drawbridge that's open: short of where its parts swing.)
+            var bridge = railway.Bridges.AnyOpen ? end.Leg.End.Segments.Find(s => s != end.Leg.Segment && railway.Bridges.Parted(end.Leg.Segment, s)) : null;
+            if (bridge is not null && network.MovingOf(bridge) is var (_, model))
+                stops.Add(new AheadStop(D(last) - StopShort - model.Swings.Max(s => Math.Max(s.Before, s.After)), StopKind.Blocked, bridge.Id));
+            else
+                stops.Add(loaded && end.Leg.End.Segments.Count <= 1
                 ? new AheadStop(D(last) - EndShort, StopKind.EndOfTrack, end.Leg.Segment.Id)
                 : new AheadStop(D(last) - StopShort, StopKind.Unknown, end.Leg.Segment.Id));
         }

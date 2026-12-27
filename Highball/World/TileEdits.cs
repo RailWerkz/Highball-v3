@@ -5,42 +5,128 @@ using RailWerkz.Core.Logging;
 
 namespace Highball.World;
 
-/// A ground cell's paint: how much of it each of the ground's materials is (Content/Materials/Library/Ground's, GroundTextures.Materials'
-/// order), 0 to 255. Added up they're how much of the cell is painted (no more than 255); the rest of it is the land cover's own mix.
+/// A ground cell's paint: up to four of the ground's materials (Content/Materials/Library/Ground's, by GroundTextures.Materials' order), and
+/// how much of the cell each is, 0 to 255. Added up they're how much of it is painted (no more than 255); the rest of it is the land
+/// cover's own mix. All zeros where nothing's painted (a slot with none of its material names none).
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct GroundPaint
 {
-    public byte Grass, Dirt, Cliff, Bare, Sand, Gravel, Ballast;
+    /// How many materials a cell can have, and how many there can be to pick from (four bits each, packed for the GPU).
+    public const int Slots = 4, Most = 16;
 
-    public readonly int Total => Grass + Dirt + Cliff + Bare + Sand + Gravel + Ballast;
+    private uint _materials, _amounts;
 
-    /// Each material's share, in GroundTextures.Materials' order.
-    public byte this[int material]
+    /// What it is as the GPU has it: its amounts, a byte a slot; its materials, four bits a slot.
+    public readonly uint Amounts => _amounts;
+    public readonly uint Materials => _materials & 0xFu | _materials >> 4 & 0xF0u | _materials >> 8 & 0xF00u | _materials >> 12 & 0xF000u;
+
+    public readonly int Total => AmountIn(0) + AmountIn(1) + AmountIn(2) + AmountIn(3);
+
+    public readonly int MaterialIn(int slot) => (int)(_materials >> slot * 8 & 0xFFu);
+    public readonly int AmountIn(int slot) => (int)(_amounts >> slot * 8 & 0xFFu);
+
+    /// A slot's material, and how much of it (none: the slot's empty).
+    public void Put(int slot, int material, int amount)
     {
-        readonly get => material switch { 0 => Grass, 1 => Dirt, 2 => Cliff, 3 => Bare, 4 => Sand, 5 => Gravel, _ => Ballast };
-        set
+        var (shift, keep) = (slot * 8, ~(0xFFu << slot * 8));
+        _materials = _materials & keep | (amount > 0 ? (uint)material : 0u) << shift;
+        _amounts = _amounts & keep | (uint)amount << shift;
+    }
+
+    /// How much of the cell a material is.
+    public readonly int this[int material]
+    {
+        get
         {
-            switch (material)
-            {
-                case 0: Grass = value; break;
-                case 1: Dirt = value; break;
-                case 2: Cliff = value; break;
-                case 3: Bare = value; break;
-                case 4: Sand = value; break;
-                case 5: Gravel = value; break;
-                default: Ballast = value; break;
-            }
+            for (var k = 0; k < Slots; k++)
+                if (AmountIn(k) is > 0 and var amount && MaterialIn(k) == material)
+                    return amount;
+            return 0;
         }
+    }
+
+    /// The slot a material has, or an empty one for it; -1 where four others have them all.
+    private readonly int SlotFor(int material)
+    {
+        var empty = -1;
+        for (var k = 0; k < Slots; k++)
+            if (AmountIn(k) == 0)
+                empty = empty < 0 ? k : empty;
+            else if (MaterialIn(k) == material)
+                return k;
+        return empty;
+    }
+
+    private readonly int Weakest()
+    {
+        var least = 0;
+        for (var k = 1; k < Slots; k++)
+            if (AmountIn(k) < AmountIn(least))
+                least = k;
+        return least;
+    }
+
+    /// So much of a material, brushed on: where four others have the cell, it takes the place, and the share, of the weakest of them.
+    public void Set(int material, int amount)
+    {
+        if (SlotFor(material) is >= 0 and var slot)
+            Put(slot, material, amount);
+        else if (amount > 0 && Weakest() is var weakest)
+            Put(weakest, material, Math.Min(amount + AmountIn(weakest), 255));
+    }
+
+    /// So much more of a material, only the strongest four kept: where four others have the cell, the weakest gives way to more than it is,
+    /// and less than it is goes to the strongest of them (so as much of the cell is painted either way).
+    public void Add(int material, int amount)
+    {
+        if (amount <= 0)
+            return;
+        if (SlotFor(material) is >= 0 and var slot)
+            Put(slot, material, Math.Min(AmountIn(slot) + amount, 255));
+        else if (Weakest() is var weakest && amount > AmountIn(weakest))
+            Put(weakest, material, Math.Min(amount + AmountIn(weakest), 255));
+        else
+        {
+            var most = 0;
+            for (var k = 1; k < Slots; k++)
+                if (AmountIn(k) > AmountIn(most))
+                    most = k;
+            Put(most, MaterialIn(most), Math.Min(AmountIn(most) + amount, 255));
+        }
+    }
+
+    /// A cell's paint from an amount for each material in turn, as it was once kept: the strongest four of them.
+    public static GroundPaint Of(ReadOnlySpan<byte> amounts)
+    {
+        var paint = default(GroundPaint);
+        Span<byte> left = stackalloc byte[amounts.Length];
+        amounts.CopyTo(left);
+        for (var n = 0; n < left.Length; n++)
+        {
+            var most = 0;
+            for (var m = 1; m < left.Length; m++)
+                if (left[m] > left[most])
+                    most = m;
+            paint.Add(most, left[most]);
+            left[most] = 0;
+        }
+
+        return paint;
     }
 }
 
-/// A ground cell's paint as Ground.bin first kept it ("HBG1"), before gravel and ballast: read in and made a GroundPaint.
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
+/// A ground cell's paint as Ground.bin once kept it, an amount for each material: "HBG1" (grass, dirt, cliff, bare, sand) and "HBG2" (and
+/// gravel, ballast). Read in and made a GroundPaint.
+[System.Runtime.CompilerServices.InlineArray(5)]
 public struct GroundPaintFirst
 {
-    public byte Grass, Dirt, Cliff, Bare, Sand;
+    private byte _grass;
+}
 
-    public readonly GroundPaint Now => new() { Grass = Grass, Dirt = Dirt, Cliff = Cliff, Bare = Bare, Sand = Sand };
+[System.Runtime.CompilerServices.InlineArray(7)]
+public struct GroundPaintSecond
+{
+    private byte _grass;
 }
 
 /// A vegetation cell's paint: what grows there (0, what the land cover says, untouched; 1 on, one of TileEdits.VegetationKinds;
@@ -259,7 +345,7 @@ public sealed class BrushStroke
 /// (Vegetation, every 8 m, as the land cover is) and its heights shaped (Heights, a sample every metre, whatever its tile's detail;
 /// its edge samples kept by both tiles that share them); and the ground shaped under the track (Trackbed, every metre, worked out from
 /// the track whenever it changes, never edited by hand). Kept in the tile's own folder (Tiles/Tile_{column}_{row}), beside what was
-/// downloaded: Ground.bin ("HBG2"; "HBG1", before gravel and ballast, read too), Vegetation.bin ("HBV1"), HeightEdits.bin ("HBE1") and Trackbed.bin ("HBT1") (TileFiles.EditFiles),
+/// downloaded: Ground.bin ("HBG3"; "HBG1" and "HBG2", an amount for each material, read too), Vegetation.bin ("HBV1"), HeightEdits.bin ("HBE1") and Trackbed.bin ("HBT1") (TileFiles.EditFiles),
 /// each deflated, only the blocks edited; a grid with nothing in it has no file. Downloading the tile again keeps them.
 public sealed class TileEdits(Tile tile)
 {
@@ -319,27 +405,45 @@ public sealed class TileEdits(Tile tile)
         return rows;
     }
 
-    /// Ground-cell rows z0 to z1 (inclusive) packed for the GPU, three words a cell (Words): grass, dirt, cliff and bare in the first, a
-    /// byte each; sand, the vegetation's kind, its density, and how much its heights are shaped (the most of the four samples in it) in
-    /// the second; gravel and ballast in the third.
-    /// The trackbed's formation adds dirt to as much of a cell as isn't painted.
-    /// How much of a ground cell the trackbed's dirt covers (0 to 255): its samples across the cell (its corners, edges and middle,
-    /// the middle counting most), so its edge runs smoothly from cell to cell along a track, not in steps as one sample a cell gave.
-    private int TrackDirt(int x, int z)
+    /// A ground cell as it lies: what's painted, and over as much of it as isn't the gravel, dirt and weeds beside track, roads and paved
+    /// surfaces (GroundMix.Beside), by the trackbed's samples across the cell (its corners, edges and middle, the middle counting most), so
+    /// their edges run smoothly from cell to cell, wandering in and out a little.
+    public GroundPaint Covered(int x, int z)
     {
-        var (sum, weights) = (0, 0);
+        var g = Ground.Get(x, z);
+        if (!Trackbed.Any || g.Total >= 255 || Trackbed.Get(x * 2 + 1, z * 2 + 1) is not { On: > 0 and not (3 or 5) } middle || middle.Distance > GroundMix.BesideReach + 3f)
+            return g;
+        var (rx, rz) = (Tile.I * (double)GroundCells + x, -(Tile.J + 1) * (double)GroundCells + z);
+        var wander = (World.Vegetation.ValueNoise(rx / 3.5, rz / 3.5, 231) - 0.5f) * 2f;
+        var (gravel, dirt, weeds, weights) = (0, 0, 0, 0);
         for (var dz = 0; dz <= 2; dz++)
             for (var dx = 0; dx <= 2; dx++)
             {
                 var w = (dx == 1 ? 2 : 1) * (dz == 1 ? 2 : 1);
                 weights += w;
-                if (Trackbed.Get(x * 2 + dx, z * 2 + dz) is { On: > 0 } bed)
-                    sum += World.Trackbed.DirtOf(bed) * w;
+                var bed = Trackbed.Get(x * 2 + dx, z * 2 + dz);
+                // (Wandering more the further out: not under the ballast, nor on a pavement.)
+                bed.Distance += wander * (bed.On == 2 ? 0.5f : Math.Clamp((bed.Distance - 3.4f) * 0.6f, 0f, 2f));
+                var (a, b, c) = GroundMix.Beside(bed);
+                (gravel, dirt, weeds) = (gravel + a * w, dirt + b * w, weeds + c * w);
             }
 
-        return sum / weights;
+        var rest = 255 - g.Total;
+        void Lay(int material, int sum)
+        {
+            if (Math.Min(sum / weights * rest / 255, 255 - g.Total) is > 0 and var amount)
+                g.Add(material, amount);
+        }
+
+        Lay(GroundTextures.Gravel, gravel);
+        Lay(GroundTextures.Dirt, dirt);
+        Lay(GroundTextures.WeedyGrass, weeds);
+        return g;
     }
 
+    /// Ground-cell rows z0 to z1 (inclusive) packed for the GPU, three words a cell (Words): how much of it each of its four
+    /// materials is in the first, a byte each; which they are in the second, four bits each; the vegetation's kind, its density, how
+    /// much its heights are shaped (the most of the four samples in it) and how much of it was painted by hand in the third, a byte each.
     public void Pack(int z0, int z1, Span<uint> into)
     {
         const int Ratio = GroundCells / VegetationCells;
@@ -347,17 +451,15 @@ public sealed class TileEdits(Tile tile)
         for (var z = z0; z <= z1; z++)
             for (var x = 0; x < GroundCells; x++)
             {
-                var g = Ground.Get(x, z);
-                if (Trackbed.Any && TrackDirt(x, z) is > 0 and var dirt)
-                    g.Dirt = (byte)(g.Dirt + dirt * (255 - g.Total) / 255);
+                var g = Covered(x, z);
                 var v = Vegetation.Get(x / Ratio, z / Ratio);
                 var shaped = Heights.Any
                     ? Math.Max(Math.Max(Heights.Get(x * 2, z * 2).Mask, Heights.Get(x * 2 + 1, z * 2).Mask),
                         Math.Max(Heights.Get(x * 2, z * 2 + 1).Mask, Heights.Get(x * 2 + 1, z * 2 + 1).Mask))
                     : 0;
-                into[at++] = g.Grass | (uint)g.Dirt << 8 | (uint)g.Cliff << 16 | (uint)g.Bare << 24;
-                into[at++] = g.Sand | (uint)v.Kind << 8 | (uint)v.Density << 16 | (uint)shaped << 24;
-                into[at++] = g.Gravel | (uint)g.Ballast << 8;
+                into[at++] = g.Amounts;
+                into[at++] = g.Materials;
+                into[at++] = v.Kind | (uint)v.Density << 8 | (uint)shaped << 16 | (uint)Ground.Get(x, z).Total << 24;
             }
     }
 
@@ -416,7 +518,7 @@ public sealed class TileEditStore
         return edits;
     }
 
-    /// The ground's paint read in: as it's kept now ("HBG2"), or as it was first kept ("HBG1", made over as it's now kept).
+    /// The ground's paint read in: as it's kept now ("HBG3"), or as it once was ("HBG1", "HBG2"), made over as it's now kept.
     private static void ReadGround(string path, EditGrid<GroundPaint> grid)
     {
         if (!File.Exists(path))
@@ -424,17 +526,21 @@ public sealed class TileEditStore
         var tag = new byte[4];
         using (var peek = new System.IO.Compression.ZLibStream(File.OpenRead(path), System.IO.Compression.CompressionMode.Decompress))
             peek.ReadExactly(tag);
-        if (tag.AsSpan().SequenceEqual("HBG2"u8))
-        {
-            ReadGrid(path, "HBG2"u8, grid);
-            return;
-        }
+        if (tag.AsSpan().SequenceEqual("HBG3"u8))
+            ReadGrid(path, "HBG3"u8, grid);
+        else if (tag.AsSpan().SequenceEqual("HBG2"u8))
+            ReadOld<GroundPaintSecond>(path, "HBG2"u8, grid, c => GroundPaint.Of(c));
+        else
+            ReadOld<GroundPaintFirst>(path, "HBG1"u8, grid, c => GroundPaint.Of(c));
+    }
 
-        var first = new EditGrid<GroundPaintFirst>(grid.Side);
-        ReadGrid(path, "HBG1"u8, first);
-        for (var k = 0; k < first.Blocks * first.Blocks; k++)
-            if (first.BlockAt(k) is GroundPaintFirst[] cells)
-                grid.SetBlock(k, Array.ConvertAll(cells, c => c.Now));
+    private static void ReadOld<T>(string path, ReadOnlySpan<byte> tag, EditGrid<GroundPaint> grid, Converter<T, GroundPaint> now) where T : unmanaged
+    {
+        var old = new EditGrid<T>(grid.Side);
+        ReadGrid(path, tag, old);
+        for (var k = 0; k < old.Blocks * old.Blocks; k++)
+            if (old.BlockAt(k) is T[] cells)
+                grid.SetBlock(k, Array.ConvertAll(cells, now));
     }
 
     private static void ReadGrid<T>(string path, ReadOnlySpan<byte> tag, EditGrid<T> grid) where T : unmanaged
@@ -457,7 +563,7 @@ public sealed class TileEditStore
             {
                 if (!Directory.Exists(folder))
                     return;
-                WriteGrid(Path.Combine(folder, "Ground.bin"), "HBG2"u8.ToArray(), TileEdits.GroundCells, ground);
+                WriteGrid(Path.Combine(folder, "Ground.bin"), "HBG3"u8.ToArray(), TileEdits.GroundCells, ground);
                 WriteGrid(Path.Combine(folder, "Vegetation.bin"), "HBV1"u8.ToArray(), TileEdits.VegetationCells, vegetation);
                 WriteGrid(Path.Combine(folder, "HeightEdits.bin"), "HBE1"u8.ToArray(), TileEdits.HeightSamples, heights);
                 WriteGrid(Path.Combine(folder, "Trackbed.bin"), "HBT1"u8.ToArray(), TileEdits.HeightSamples, trackbed);

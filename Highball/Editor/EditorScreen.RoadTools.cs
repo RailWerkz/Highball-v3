@@ -149,7 +149,7 @@ public sealed partial class EditorScreen
                         lanes = n;
                 }
 
-                if (ImGui.Button("Reverse direction##road", new float2(width - S(16f), 0f)))
+                if (Press("Reverse direction##road", new float2(width - S(16f), 0f)))
                     against = !against;
             }
 
@@ -180,7 +180,7 @@ public sealed partial class EditorScreen
             if (_world.Terrain is { } terrain)
             {
                 var bridge = _world.RoadBridges.RoadBridgeOver(road);
-                if (ImGui.Button(bridge is null ? "Make bridge##road" : "Remove bridge##road", new float2(width - S(16f), 0f)))
+                if (Press(bridge is null ? "Make bridge##road" : "Remove bridge##road", new float2(width - S(16f), 0f)))
                     SetRoadBridge(terrain.Source, road, bridge);
             }
         }

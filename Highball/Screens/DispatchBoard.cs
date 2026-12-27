@@ -91,7 +91,11 @@ public sealed partial class DispatchBoard(int outside = 0)
     public IReadOnlyList<BoardPage> Pages => _pages;
 
     /// The route it's of, read already (outside the game).
-    public void Open(BoardRoute route) => (_copy, _pages, _regions, _subdivisionOf, _notPtc) = (route.Copy, route.Pages, route.Regions, route.SubdivisionOf, route.NotPtc);
+    public void Open(BoardRoute route)
+    {
+        (_copy, _pages, _regions, _subdivisionOf, _notPtc) = (route.Copy, route.Pages, route.Regions, route.SubdivisionOf, route.NotPtc);
+        _bridges.Clear();
+    }
 
     /// A frame of it in the game.
     public void Draw(float2 size, RouteWorld world, Simulation simulation, Func<Command, string?> send, string connection)
@@ -348,6 +352,7 @@ public sealed partial class DispatchBoard(int outside = 0)
         var draw = ImGui.GetWindowDrawList();
         draw.PushClipRect(origin, origin + area, true);
         Light(copy, simulation);
+        FindOpen(copy, simulation);
         FindApart(page, simulation);
         FindAhead(page, simulation);
         var live = simulation.Railway.Network;
@@ -363,6 +368,7 @@ public sealed partial class DispatchBoard(int outside = 0)
             _ => false,
             CircuitOf, i => _ahead.GetValueOrDefault(i, -1));
         BoardCanvas.Draw(draw, page, view, origin, look);
+        DrawBridges(draw, page, copy, simulation, view, origin, hovered);
         if (_hovered >= 0)
             BoardCanvas.Hover(draw, page, view, origin, look, _hovered);
         // (The signal a route's being lined from, marked till where to is clicked.)
@@ -519,6 +525,8 @@ public sealed partial class DispatchBoard(int outside = 0)
         }
 
         var circuit = CircuitOf(item);
+        if (_openCircuits.Contains(circuit))
+            return BoardCanvas.Occupied;
         var (occupied, blocked) = StateOf(circuit, simulation);
         return (_trains.ContainsKey(circuit) ? !_apart.Contains(item) : occupied && !blocked) ? BoardCanvas.Occupied
             : _local.Contains(circuit) ? BoardCanvas.Local
@@ -669,6 +677,8 @@ public sealed partial class DispatchBoard(int outside = 0)
         var item = _hovered >= 0 ? page.Items[_hovered] : null;
         if (item is not null && item.Kind != BoardItemKind.Label)
             ImGui.SetTooltip(HoverText(copy, simulation, item));
+        else if (_bridgeHovered != 0)
+            ImGui.SetTooltip(BridgeText(_bridgeHovered, simulation));
         if (Travel is not null && item is not null && Bindings.Pressed("Board.FastTravel") && PlaceOf(page, item, copy) is { } place)
         {
             Travel(place);
@@ -682,12 +692,15 @@ public sealed partial class DispatchBoard(int outside = 0)
         if (ImGui.IsMouseDragging(ImGuiMouseButton.Left))
             _dragged = true;
         // (The background clicked, or the diagram dragged, makes no sound.)
-        if (hovered && ((ImGui.IsMouseClicked(ImGuiMouseButton.Left) && item is null) || _dragged))
+        if (hovered && ((ImGui.IsMouseClicked(ImGuiMouseButton.Left) && item is null && _bridgeHovered == 0) || _dragged))
             WidgetSounds.Silent();
         if (hovered && ImGui.IsMouseReleased(ImGuiMouseButton.Left) && !_dragged)
         {
             switch (item?.Kind)
             {
+                case null or BoardItemKind.Track when _bridgeHovered != 0 && _entrance is null && _draft is null && _join < 0 && item is not { Junction: >= 0 }:
+                    ClickBridge(_bridgeHovered, copy, simulation, send);
+                    break;
                 case BoardItemKind.Label when PageOf(item) is >= 0 and var to:
                     _goTo = to;
                     break;
@@ -722,21 +735,29 @@ public sealed partial class DispatchBoard(int outside = 0)
             }
         }
 
-        if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Right) && item is not null && item.Kind != BoardItemKind.Label)
+        if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Right) && (item is not null && item.Kind != BoardItemKind.Label || _bridgeHovered != 0))
         {
-            _menu = _hovered;
+            (_menu, _bridgeMenu) = (_hovered, _bridgeHovered);
             ImGui.OpenPopup("##boardmenu");
         }
 
         if (!ImGui.BeginPopup("##boardmenu"))
             return;
-        if (_menu >= 0 && _menu < page.Items.Count && page.Items[_menu] is { } menu)
+        if (_menu >= 0 && _menu < page.Items.Count && page.Items[_menu] is { Kind: not BoardItemKind.Label } menu)
         {
+            if (menu.Kind == BoardItemKind.Track && (_bridgeMenu != 0 ? _bridgeMenu : BridgeOn(menu, copy)) is not 0 and var bridge)
+            {
+                BridgeMenu(bridge, copy, simulation, send);
+                ImGui.Separator();
+            }
+
             if (menu.Kind == BoardItemKind.Signal)
                 SignalMenu(menu.Signal, SignalTile(copy, menu.Signal), simulation.Signals, send);
             else if (menu.Kind == BoardItemKind.Track)
                 TrackMenu(menu, copy, simulation, send);
         }
+        else if (_bridgeMenu != 0)
+            BridgeMenu(_bridgeMenu, copy, simulation, send);
 
         ImGui.EndPopup();
     }
@@ -1124,6 +1145,8 @@ public sealed partial class DispatchBoard(int outside = 0)
         var (occupied, blocked) = StateOf(CircuitOf(item), simulation);
         var name = item.Segments.Length > 0 && copy.Segments.TryGetValue(item.Segments[0], out var on) && on.Name is { Length: > 0 } n ? $"{n}: " : "";
         var text = $"{name}track {(blocked ? "blocked" : occupied || _trains.ContainsKey(CircuitOf(item)) ? "occupied" : "clear")}";
+        if ((_bridgeHovered != 0 ? _bridgeHovered : BridgeOn(item, copy)) is not 0 and var bridge)
+            text += $"\n{BridgeText(bridge, simulation)}";
         if (_timed.TryGetValue(CircuitOf(item), out var trackTime))
             text += $"\nTrack and time, {trackTime.Name}: {Left(simulation.Signals.TimeLeft(trackTime.Id))}";
         foreach (var (order, circuits) in _ordered)

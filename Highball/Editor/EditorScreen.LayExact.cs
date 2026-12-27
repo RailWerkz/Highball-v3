@@ -106,13 +106,13 @@ public sealed partial class EditorScreen
         var three = new float2((width - S(16f)) / 3f, 0f);
         var from = LineEnd().At;
         Part? added = null;
-        if (ImGui.Button("Straight##exact", three))
+        if (Press("Straight##exact", three))
             added = Part.Straight(from, (from.X + way.X * _exactLength, from.Z + way.Z * _exactLength));
         ImGui.SameLine();
-        if (ImGui.Button("Curve left##exact", three))
+        if (Press("Curve left##exact", three))
             added = CurveOfLength(from, way, radius, _exactLength, false);
         ImGui.SameLine();
-        if (ImGui.Button("Curve right##exact", three))
+        if (Press("Curve right##exact", three))
             added = CurveOfLength(from, way, radius, _exactLength, true);
         if (added is { } part)
         {

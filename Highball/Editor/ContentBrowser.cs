@@ -23,12 +23,14 @@ public sealed class ContentBrowser : IDisposable
     public void Draw()
     {
         _loadsThisFrame = 0;
-        ImGui.BeginChild("##folders", new float2(Style.S(220f), 0f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(Style.S(8f), Style.S(8f)));
+        ImGui.BeginChild("##folders", new float2(Style.S(220f), 0f), ImGuiChildFlags.AlwaysUseWindowPadding, ImGuiWindowFlags.None);
         Folder(ContentPath.SourceRoot, "Content");
         ImGui.EndChild();
         ImGui.SameLine();
 
-        ImGui.BeginChild("##files", new float2(0f, 0f));
+        ImGui.BeginChild("##files", new float2(0f, 0f), ImGuiChildFlags.AlwaysUseWindowPadding, ImGuiWindowFlags.None);
+        ImGui.PopStyleVar();
         if (_listed != _folder)
         {
             _listed = _folder;

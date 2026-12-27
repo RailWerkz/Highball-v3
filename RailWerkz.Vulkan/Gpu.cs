@@ -280,6 +280,15 @@ public static unsafe class Gpu
         return (used, budget);
     }
 
+    /// An image made out of the GPU's memory (Allocator), marked with its name (MemoryUse).
+    public static ImageEx CreateImage(ImageEx.CreateInfo info)
+    {
+        var name = info.Name;
+        var image = Allocator.CreateImage(info);
+        MemoryUse.Mark(Allocator, image.AllocationInfo.AllocHandle, name);
+        return image;
+    }
+
     /// Whether a multisampled depth can be resolved to its greatest sample (VK_RESOLVE_MODE_MAX_BIT).
     public static bool DepthResolveNearest { get; private set; }
 
@@ -617,7 +626,7 @@ public static unsafe class Gpu
     {
         if (_hudlessPass.IsNull())
             _hudlessPass = CreatePresentPass(format, VkImageLayout.ShaderReadOnlyOptimal, VkPipelineStageFlags.AllCommandsBit);
-        _hudless = Allocator.CreateImage(new ImageEx.CreateInfo
+        _hudless = CreateImage(new ImageEx.CreateInfo
         {
             Name = "frame.hudless",
             ImageType = VkImageType._2D,
@@ -674,7 +683,7 @@ public static unsafe class Gpu
 
     /// One colour attachment, cleared, finishing in the layout given (to present, or to be read), after whatever came before it in
     /// the stage given. ImGui's renderer needs a render pass object.
-    private static VkRenderPass CreatePresentPass(VkFormat format, VkImageLayout final = VkImageLayout.PresentSrcKHR,
+    public static VkRenderPass CreatePresentPass(VkFormat format, VkImageLayout final = VkImageLayout.PresentSrcKHR,
         VkPipelineStageFlags after = VkPipelineStageFlags.ColorAttachmentOutputBit)
     {
         var attachment = new VkAttachmentDescription
@@ -1022,8 +1031,11 @@ public static unsafe class Gpu
         if (leaked.AllocationCount > 0)
             Log.Warn($"Vulkan: {leaked.AllocationCount} allocations ({leaked.AllocationBytes.Bytes} bytes) still alive at shutdown");
 
-        Device.DestroyVmaAllocator(Allocator);
-        Allocator = null!;
+        MemoryUse.Ending(() =>
+        {
+            Device.DestroyVmaAllocator(Allocator);
+            Allocator = null!;
+        });
     }
 
     public static void Shutdown()

@@ -259,6 +259,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     if ((t.Car == RetainersCommand.AllCars || t.Car == k) && train.Cars[k].Systems is null)
                         train.Cars[k].Retainer = t.Retainer;
                 return null;
+            case BleedCommand b when Worked(b.Train, player) is { } train && b.Car >= 0 && b.Car < train.Cars.Count && train.Cars[b.Car].Systems is null:
+                train.Cars[b.Car].BleedLeft = b.On ? AirBrake.BleedSeconds : 0.0;
+                return null;
             case HandbrakesCommand h when Worked(h.Train, player) is { } train:
                 for (var k = 0; k < train.Cars.Count; k++)
                     if (h.Car == HandbrakesCommand.AllCars || h.Car == k)
@@ -321,6 +324,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             case DpCommand d when Driving(d.Train, player) is { } train && Enum.IsDefined(d.Action):
                 train.Dp.Do(d.Action, d.Remote, d.Value, train.Dp.Lead is { } leadGroup && train.Cars[leadGroup.Head].Systems?.ComputerReady == true);
                 return null;
+            case PlaceCommand { At: { } stood } p:
+                return Stand(p, stood, player);
             case PlaceCommand p:
                 if (!Railway.Network.Segments.TryGetValue(p.Segment, out var segment))
                     return "That track isn't read in";
@@ -329,6 +334,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 var cars = p.Cars.Select(c => c.Make()).OfType<TrainCar>().ToList();
                 if (cars.Count == 0)
                     return "No such vehicles";
+                if (Railway.Bridges.IsOpen(segment.Building))
+                    return "The bridge is open";
                 if (Place(cars, Clean(p.Symbol), new Leg(segment, p.Forward), p.Along, player, p.Hot) is null)
                     return "The track there isn't long enough for the train";
                 return null;
@@ -337,6 +344,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 return Throw(t.Junction, t.Crew);
             case SubdivisionCommand s when !Remote:
                 return Dispatchers.Set(Clean(s.Subdivision, Dispatchers.LongestName), s.On, player, Clean(s.Name, Dispatchers.LongestName));
+            case BridgeCommand b when Enum.IsDefined(b.Order):
+                ReadNear(b.Near);
+                return Railway.Bridges.Order(b, Trains, Signals, Wrecks.Shown);
             case LocalCommand l:
                 ReadNear(l.Near);
                 return Signals.Unlock(l.Junction, l.On, Trains);
@@ -421,6 +431,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         ThrowCommand c => c.Near,
         LocalCommand c => c.Near,
         BlockCommand c => c.Near,
+        BridgeCommand c => c.Near,
         _ => null,
     };
 
@@ -478,11 +489,84 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
     /// them if they drive nothing else: hot, its engines ready to go (LocoSystems.Ready) and its air charged (Secure), or cold and dark
     /// (its engines shut down, every switch off) with no air (Drained); its handbrakes on either way; its symbol and each car's writing as asked (an engine's road number
     /// its livery's own unless it's asked for one its railroad gives it); none if the track there isn't long enough for it.
-    private Train? Place(List<TrainCar> cars, string symbol, Leg leg, double along, int player, bool hot)
+    private Train? Place(List<TrainCar> cars, string symbol, Leg leg, double along, int player, bool hot) =>
+        TrackPath.Lay(Railway, leg, along, Train.LengthOf(cars) + 2.0 * Train.Margin) is { } path ? Place(cars, symbol, path, player, hot) : null;
+
+    /// A saved train put back where it stood, as Place puts one on: over the track it covered, whichever way its turnouts are thrown
+    /// now; where that track's been made again since, over what's there. Why not, if it can't be.
+    private string? Stand(PlaceCommand p, Standing at, int player)
     {
+        if (p.Cars.Count > Train.MostCars)
+            return $"A train can have {Train.MostCars} cars at most";
+        var cars = p.Cars.Select(c => c.Make()).OfType<TrainCar>().ToList();
+        if (cars.Count == 0)
+            return "No such vehicles";
+        if (!double.IsFinite(p.Along + at.Rear + at.X + at.Z + at.WayX + at.WayZ) || Math.Abs(at.X) > 1e8 || Math.Abs(at.Z) > 1e8)
+            return "No track there";
         var length = Train.LengthOf(cars) + 2.0 * Train.Margin;
-        if (TrackPath.Lay(Railway, leg, along, length) is not { } path)
+        var path = Covered(at, p.Along, length);
+        if (path is null)
+        {
+            ReadNear(World.Tiles.Under(at.X, at.Z));
+            if (Railway.Nearest((at.X, at.Z), (at.WayX, at.WayZ), StandReach) is not var (leg, along))
+                return "The track it stood on is gone";
+            if ((path = TrackPath.Lay(Railway, leg, along, length)) is null)
+                return "The track there isn't long enough for the train";
+        }
+
+        if (path.Legs.Any(l => Railway.Bridges.IsOpen(l.Segment.Building)))
+            return "The bridge is open";
+        if (Trains.Any(t => Over(t.Path, path)))
+            return "Another train is standing there";
+        Place(cars, Clean(p.Symbol), path, player, p.Hot);
+        return null;
+    }
+
+    /// How far the track a saved train's front stood on may have moved since for it to be the same (metres).
+    private const double StandReach = 5.0;
+
+    /// The path a saved train covered, if its track's all as it was: there, end to end, as long as the train, its front where it was.
+    private TrackPath? Covered(Standing at, double front, double length)
+    {
+        var legs = new List<Leg>(at.Legs.Length);
+        foreach (var leg in at.Legs)
+        {
+            ReadNear(new Tile(leg.TileI, leg.TileJ));
+            if (!Railway.Network.Segments.TryGetValue(leg.Segment, out var segment))
+                return null;
+            var next = new Leg(segment, leg.Forward);
+            if (legs.Count > 0 && legs[^1].End != next.Start && Railway.Onward(legs[^1], look: true) != next)
+                return null;
+            legs.Add(next);
+        }
+
+        if (legs.Count == 0 || at.Rear < 0.0 || at.Rear > legs[0].Length || front < 0.0 || front > legs[^1].Length)
             return null;
+        var path = TrackPath.Of(Railway, legs, at.Rear, front);
+        var (p, _) = Railway.Place(path.FrontLeg, path.Front);
+        return Math.Abs(path.Length - length) < 0.5 && Math.Abs(p.X - at.X) + Math.Abs(p.Z - at.Z) < StandReach ? path : null;
+    }
+
+    /// Whether two paths have track in common.
+    private static bool Over(TrackPath a, TrackPath b)
+    {
+        // (What a path covers of its leg k: from and to, along the segment the way it's laid.)
+        static (double From, double To) Of(TrackPath path, int k)
+        {
+            var leg = path.Legs[k];
+            var (from, to) = (k == 0 ? path.Rear : 0.0, k == path.Legs.Count - 1 ? path.Front : leg.Length);
+            return leg.Forward ? (from, to) : (leg.Length - to, leg.Length - from);
+        }
+
+        for (var i = 0; i < a.Legs.Count; i++)
+            for (var j = 0; j < b.Legs.Count; j++)
+                if (a.Legs[i].Segment == b.Legs[j].Segment && Of(a, i) is var x && Of(b, j) is var y && x.From < y.To && y.From < x.To)
+                    return true;
+        return false;
+    }
+
+    private Train Place(List<TrainCar> cars, string symbol, TrackPath path, int player, bool hot)
+    {
         var passenger = cars.Any(c => c.Def.Group == VehicleLibrary.Passenger);
         foreach (var car in cars)
         {
@@ -1046,6 +1130,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                     return null;
                 if (!Railway.Network.Segments.TryGetValue(w.Segment, out var segment))
                     return "No track there";
+                if (Railway.Bridges.IsOpen(segment.Building))
+                    return "The bridge is open";
                 var leg = new Leg(segment, w.Forward);
                 if (TrackPath.Lay(Railway, leg, w.Along, Train.LengthOf([pose.Car]) + 2.0 * Train.Margin) is not { } laid)
                     return "The track there isn't long enough for it";
@@ -1146,9 +1232,11 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             foreach (var train in Trains)
                 foreach (var car in train.Cars)
                     WreckBoxes.Prepare(car.Livery.Model);
+        Railway.Bridges.Back = 0.0;
         for (var s = 0; s < run; s++)
         {
             Tick++;
+            Railway.Bridges.Step(Step, Trains);
             if (!Remote)
             {
                 Crewing();
@@ -1191,11 +1279,13 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         }
 
         Signals.Notice();
+        // (Drawn between its last two steps, as the trains are.)
+        Railway.Bridges.Back = (1.0 - Alpha) * Step;
     }
 
     /// The tiles under the trains (and, following a host, under those not drawn yet: Wanted), and those the interlocking holds (its
     /// cleared signals' routes: Interlocking.Tiles), for the track round them to be kept read in.
-    public HashSet<Tile> Tiles() => [.. Trains.SelectMany(t => t.Path.Legs).Select(l => l.Segment.Tile).Concat(Wanted).Concat(Signals.Tiles())];
+    public HashSet<Tile> Tiles() => [.. Trains.SelectMany(t => t.Path.Legs).Select(l => l.Segment.Tile).Concat(Wanted).Concat(Signals.Tiles()).Concat(Railway.Bridges.TilesKept)];
 
     /// The tiles a host's snapshot says its trains are on, those a joined player's copy can't draw yet (their track not read in).
     public HashSet<Tile> Wanted { get; } = [];

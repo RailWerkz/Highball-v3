@@ -24,7 +24,7 @@ public sealed class MaterialsLook : ITest
         (s.WeatherMode, s.Temperature, s.SnowCover, s.Precipitation, s.PrecipitationRate, s.WindSpeed) = ("Fixed", 22f, 0f, "None", 0f, 0f);
 
         var def = VehicleLibrary.All.First(v => v.Kind == VehicleKind.Locomotive);
-        var train = new SavedTrain("Test", DateTime.Now, "TEST", [new CarSpec(def.Id, 0, false, 0.0, "", "")]);
+        var train = new SavedConsist("Test", DateTime.Now, "TEST", [new CarSpec(def.Id, 0, false, 0.0, "", "")]);
         Game.Instance.Push(new GameScreen(GameRole.Alone, TileFiles.Route, train: train));
         yield return Step.Until(() => Game.Instance.Top is GameScreen, 10, "the game screen");
         var screen = (GameScreen)Game.Instance.Top!;
@@ -88,7 +88,7 @@ public sealed class MaterialsLook : ITest
         else
             run.Note("NOTE  no track");
 
-        // (The longest road piece loaded: guard rails along both its sides, and a house beside it.)
+        // (The longest road piece loaded: guard rails along both its sides, and a building beside it, if there are any.)
         if (world.Roads.Segments.Values.Where(r => r.Type != RoadType.Driveway).MaxBy(r => r.Part.Length) is { } road)
         {
             world.Roads.SetRails(road, GuardRails.Both);
@@ -101,11 +101,17 @@ public sealed class MaterialsLook : ITest
             Look("guardrail", mid, g + 0.6, (mid.Item1 - uz * 9.0 - ux * 12.0, mid.Item2 + ux * 9.0 - uz * 12.0), 1.6);
             Look("guardrail-end", source.FromRoute(road.Part.At(Math.Min(1.0, 3.0 / road.Part.Length))), g + 0.5,
                 source.FromRoute(road.Part.At(Math.Min(1.0, 3.0 / road.Part.Length))) is var e ? (e.Item1 - uz * 7.0 - ux * 5.0, e.Item2 + ux * 7.0 - uz * 5.0) : default, 1.4);
-            var house = (mid.Item1 + uz * 24.0, mid.Item2 - ux * 24.0);
-            var routeHouse = source.ToRoute(house.Item1, house.Item2);
-            world.Track.PlaceObject(new RouteObject { Kind = ObjectKind.Structure, Model = "rw_house_1story_01", X = routeHouse.X, Z = routeHouse.Z,
-                Y = Ground(house.Item1, house.Item2), Heading = Math.Atan2(-uz, -ux) * 180.0 / Math.PI });
-            Look("building", house, Ground(house.Item1, house.Item2) + 2.5, (house.Item1 - uz * 14.0 + ux * 6.0, house.Item2 + ux * 14.0 + uz * 6.0), 1.7);
+            if (PlacedFiles.NamesIn(PlacedGroup.Structures).FirstOrDefault() is { } building)
+            {
+                var house = (mid.Item1 + uz * 24.0, mid.Item2 - ux * 24.0);
+                var routeHouse = source.ToRoute(house.Item1, house.Item2);
+                world.Track.PlaceObject(new RouteObject { Kind = ObjectKind.Structure, Model = building, X = routeHouse.X, Z = routeHouse.Z,
+                    Y = Ground(house.Item1, house.Item2), Heading = Math.Atan2(-uz, -ux) * 180.0 / Math.PI });
+                Look("building", house, Ground(house.Item1, house.Item2) + 2.5, (house.Item1 - uz * 14.0 + ux * 6.0, house.Item2 + ux * 14.0 + uz * 6.0), 1.7);
+            }
+            else
+                run.Note("NOTE  no building models");
+
             run.Note($"NOTE  road {road.Id}, {road.Type}, {road.Part.Length:0} m");
         }
         else

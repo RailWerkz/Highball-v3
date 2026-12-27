@@ -96,6 +96,8 @@ public sealed class Dispatchers
             ThrowCommand { Crew: false } c => Junction(c.Junction),
             LocalCommand c => Junction(c.Junction),
             BlockCommand c => c.Signal >= 0 ? Signal(c.Signal) : c.Junction >= 0 ? Junction(c.Junction) : [c.Segment],
+            // (A drawbridge's the dispatcher's; a turntable's anyone's.)
+            BridgeCommand c => network.Objects.TryGetValue(c.Bridge, out var bridge) && MovingModels.Of(bridge) is { Turntable: false } ? network.TrackOf(bridge).Select(s => s.Id) : [],
             BlockNotesCommand c => c.Kind switch { BlockedKind.Signal => Signal(c.Id), BlockedKind.Switch => Junction(c.Id), _ => [c.Id] },
             TrackTimeCommand c => [.. c.Segments, .. signals.TrackTimes.GetValueOrDefault(c.Id)?.Segments ?? []],
             OrderCommand c => [.. c.Segments, .. signals.Orders.GetValueOrDefault(c.Id)?.Segments ?? []],

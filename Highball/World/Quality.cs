@@ -2,7 +2,7 @@
 
 namespace Highball.World;
 
-/// What the Quality setting (0 low, 1 medium, 2 high, 3 ultra) buys. High is the game as it was tuned.
+/// What the Terrain and shadows setting (Settings.Quality: 0 low, 1 medium, 2 high, 3 ultra) buys. High is the game as it was tuned.
 public static class Quality
 {
     private static readonly float[] TerrainDetails = [45f, 58f, 70f, 90f];

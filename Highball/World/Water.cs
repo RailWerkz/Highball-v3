@@ -60,6 +60,10 @@ public sealed unsafe class Water : IDisposable
     }
 
     private readonly Dictionary<Tile, TileWater> _tiles = [];
+    private readonly System.Collections.Concurrent.ConcurrentQueue<Tile> _forgotten = new();
+
+    /// A tile of the route whose water's been fetched again (its Water.bin written): made again when it's next near.
+    public void Forget(Tile routeTile) => _forgotten.Enqueue(routeTile);
     private readonly WaterWaves _waves = new();
     private readonly BufferEx _uniforms;
     private readonly VkDescriptorSetLayout _copySetLayout;
@@ -131,6 +135,11 @@ public sealed unsafe class Water : IDisposable
         var (wx, wz) = (camera.X, camera.Z);
         var centre = new Tile((int)Math.Floor(wx / Tiles.Size), -(int)Math.Floor(wz / Tiles.Size) - 1);
         // (Removing while going through is allowed: it doesn't disturb the walk.)
+        // (Tiles whose water's been fetched again: made again.)
+        while (_forgotten.TryDequeue(out var routeTile))
+            if (_tiles.Remove(new Tile(routeTile.I - source.Origin.I, routeTile.J - source.Origin.J), out var stale))
+                Drop(stale);
+
         foreach (var (id, tile) in _tiles)
             if (Math.Abs(id.I - centre.I) > LetGo || Math.Abs(id.J - centre.J) > LetGo)
             {
@@ -142,10 +151,15 @@ public sealed unsafe class Water : IDisposable
             for (var di = -Reach; di <= Reach; di++)
             {
                 var id = new Tile(centre.I + di, centre.J + dj);
-                if (_tiles.ContainsKey(id) || !source.TilesHeld.TryGetValue(id, out var data) || data.Cover is not { } cover || Array.IndexOf(cover, WaterClass) < 0)
+                if (_tiles.ContainsKey(id) || !source.TilesHeld.TryGetValue(id, out var data) || data.Cover is not { } cover)
                     continue;
-                var coarse = data.Coarse;
-                _tiles[id] = new TileWater { Building = Task.Run(() => Build(cover, coarse, source.CoarseSamples)) };
+                var (coarse, routeTile, coarseSide) = (data.Coarse, source.Route(id), source.CoarseSamples);
+                _tiles[id] = new TileWater
+                {
+                    Building = Task.Run(() => WaterTile.Of(routeTile) is { } osm
+                        ? BuildOsm(osm, cover, coarse, coarseSide)
+                        : Array.IndexOf(cover, WaterClass) < 0 ? [] : Build(cover, coarse, coarseSide)),
+                };
             }
 
         foreach (var tile in _tiles.Values)
@@ -324,6 +338,175 @@ public sealed unsafe class Water : IDisposable
                     end++;
                 var (x0, x1, z0, z1) = ((float)(x * CellSize), (float)(end * CellSize), (float)(z * CellSize), (float)((z + 1) * CellSize));
                 vertices.AddRange([x0, at, z0, 1f, x1, at, z0, 1f, x1, at, z1, 1f, x0, at, z0, 1f, x1, at, z1, 1f, x0, at, z1, 1f]);
+                x = end;
+            }
+        }
+
+        return [.. vertices];
+    }
+
+    /// A tile's water from OpenStreetMap (WaterTile) as triangles, as Build's: its levels over 4 m cells (with a margin round the tile, so
+    /// what's at its edges is as the tile next door works it out), the sea where the land cover's water lies at sea level, spread out
+    /// over the low ground round it to the bank, each vertex the mean of the cells' levels round it, so a river slopes smoothly down;
+    /// runs of cells all at one level (a lake) made two triangles; and the skirt round it, fading to nothing.
+    private static float[] BuildOsm(WaterTile osm, byte[] cover, float[] coarse, int coarseSide)
+    {
+        const int Cells = 512, Margin = 32, Spread = 4, Skirt = 4;
+        const float NarrowSkirt = 1.75f;
+        const float Sea = 0.2f;
+        var size = (float)(Tiles.Size / Cells);
+        var wide = Cells + 2 * Margin;
+        var levels = osm.Levels(Cells, Margin, 0.55f, out var narrow);
+        var coverSide = TerrainSource.CoverCells;
+        float Ground(int x, int z)
+        {
+            var (fx, fz) = ((x + 0.5f) * size * (coarseSide - 1) / (float)Tiles.Size, (z + 0.5f) * size * (coarseSide - 1) / (float)Tiles.Size);
+            var (ix, iz) = (Math.Min((int)fx, coarseSide - 2), Math.Min((int)fz, coarseSide - 2));
+            var (tx, tz) = (fx - ix, fz - iz);
+            var at = iz * coarseSide + ix;
+            var top = coarse[at] + (coarse[at + 1] - coarse[at]) * tx;
+            var bottom = coarse[at + coarseSide] + (coarse[at + coarseSide + 1] - coarse[at + coarseSide]) * tx;
+            return top + (bottom - top) * tz;
+        }
+        ref float Level(int x, int z) => ref levels[(z + Margin) * wide + x + Margin];
+        bool Wet(int x, int z) => !float.IsNaN(levels[(z + Margin) * wide + x + Margin]);
+
+        ref bool Narrow(int x, int z) => ref narrow[(z + Margin) * wide + x + Margin];
+
+        // (The sea: the land cover's water at sea level, where OSM's none.)
+        for (var z = 0; z < Cells; z++)
+            for (var x = 0; x < Cells; x++)
+                if (!Wet(x, z) && cover[z * coverSide / Cells * coverSide + x * coverSide / Cells] == WaterClass && Ground(x, z) <= Sea + 0.3f)
+                    Level(x, z) = Sea;
+
+        // (Spread over the ground round it that's still under it, so it meets the bank where the ground rises over it.)
+        var spreadFor = new int[Cells * Cells];
+        var queue = new Queue<int>();
+        for (var z = 0; z < Cells; z++)
+            for (var x = 0; x < Cells; x++)
+                if (Wet(x, z))
+                {
+                    // (A narrow waterway spreads a cell at most, not over the flat ground beside it.)
+                    if (Narrow(x, z))
+                        spreadFor[z * Cells + x] = Spread - 1;
+                    queue.Enqueue(z * Cells + x);
+                }
+        if (queue.Count == 0)
+            return [];
+        while (queue.Count > 0)
+        {
+            var at = queue.Dequeue();
+            if (spreadFor[at] >= Spread)
+                continue;
+            var (x, z) = (at % Cells, at / Cells);
+            foreach (var (dx, dz) in (ReadOnlySpan<(int, int)>)[(1, 0), (-1, 0), (0, 1), (0, -1)])
+            {
+                var (nx, nz) = (x + dx, z + dz);
+                if (nx < 0 || nz < 0 || nx >= Cells || nz >= Cells || Wet(nx, nz) || Ground(nx, nz) > Level(x, z) - 0.05f)
+                    continue;
+                Level(nx, nz) = Level(x, z);
+                Narrow(nx, nz) = Narrow(x, z);
+                spreadFor[nz * Cells + nx] = spreadFor[at] + 1;
+                queue.Enqueue(nz * Cells + nx);
+            }
+        }
+
+        // (Each vertex's level: the mean of the wet cells' round it, the margin's too.)
+        var corner = new float[(Cells + 1) * (Cells + 1)];
+        for (var z = 0; z <= Cells; z++)
+            for (var x = 0; x <= Cells; x++)
+            {
+                var (sum, count) = (0f, 0);
+                for (var dz = -1; dz <= 0; dz++)
+                    for (var dx = -1; dx <= 0; dx++)
+                        if (levels[(z + dz + Margin) * wide + x + dx + Margin] is var l && !float.IsNaN(l))
+                            (sum, count) = (sum + l, count + 1);
+                corner[z * (Cells + 1) + x] = count > 0 ? sum / count : float.NaN;
+            }
+
+        // (Every vertex's weight, how far it is from the nearest wet cell's middle, in cells: 1 within half a cell, none past Skirt, or
+        // past NarrowSkirt from a narrow waterway's; and for
+        // each dry cell that near, the wet cell nearest it, whose level its skirt takes.)
+        var weight = new float[(Cells + 1) * (Cells + 1)];
+        var nearest = new int[Cells * Cells];
+        Array.Fill(nearest, -1);
+        var nearestDistance = new float[Cells * Cells];
+        for (var z = 0; z < Cells; z++)
+            for (var x = 0; x < Cells; x++)
+            {
+                if (!Wet(x, z))
+                    continue;
+                // (A cell wholly inside the water has nothing within the skirt to weigh.)
+                if (x > 0 && z > 0 && x < Cells - 1 && z < Cells - 1 && Wet(x - 1, z) && Wet(x + 1, z) && Wet(x, z - 1) && Wet(x, z + 1))
+                {
+                    weight[z * (Cells + 1) + x] = weight[z * (Cells + 1) + x + 1] = weight[(z + 1) * (Cells + 1) + x] = weight[(z + 1) * (Cells + 1) + x + 1] = 1f;
+                    continue;
+                }
+                var at = z * Cells + x;
+                var skirt = Narrow(x, z) ? NarrowSkirt : Skirt;
+                for (var dz = -Skirt; dz <= Skirt + 1; dz++)
+                    for (var dx = -Skirt; dx <= Skirt + 1; dx++)
+                    {
+                        var (vx, vz) = (x + dx, z + dz);
+                        if (vx < 0 || vz < 0 || vx > Cells || vz > Cells)
+                            continue;
+                        var d = MathF.Sqrt((vx - x - 0.5f) * (vx - x - 0.5f) + (vz - z - 0.5f) * (vz - z - 0.5f));
+                        var w = Math.Clamp(1f - (d - 0.75f) / (skirt - 0.75f), 0f, 1f);
+                        ref var held = ref weight[vz * (Cells + 1) + vx];
+                        held = Math.Max(held, w);
+                        if (vx >= Cells || vz >= Cells || Wet(vx, vz))
+                            continue;
+                        var cell = vz * Cells + vx;
+                        var dc = (vx - x) * (vx - x) + (vz - z) * (vz - z);
+                        if (dc <= skirt * skirt && (nearest[cell] < 0 || dc < nearestDistance[cell]))
+                            (nearest[cell], nearestDistance[cell]) = (at, dc);
+                    }
+            }
+
+        var vertices = new List<float>();
+        void Corner(int x, int z, float level) => vertices.AddRange([x * size, level, z * size, weight[z * (Cells + 1) + x]]);
+        float Flat(int x, int z)
+        {
+            var a = corner[z * (Cells + 1) + x];
+            return corner[z * (Cells + 1) + x + 1] == a && corner[(z + 1) * (Cells + 1) + x] == a && corner[(z + 1) * (Cells + 1) + x + 1] == a ? a : float.NaN;
+        }
+        for (var z = 0; z < Cells; z++)
+        {
+            var x = 0;
+            while (x < Cells)
+            {
+                if (!Wet(x, z))
+                {
+                    // (A skirt cell: fading out from the water nearest it, at its level.)
+                    if (nearest[z * Cells + x] is var from and >= 0)
+                    {
+                        var l = levels[(from / Cells + Margin) * wide + from % Cells + Margin];
+                        Corner(x, z, l); Corner(x + 1, z, l); Corner(x + 1, z + 1, l);
+                        Corner(x, z, l); Corner(x + 1, z + 1, l); Corner(x, z + 1, l);
+                    }
+                    x++;
+                    continue;
+                }
+
+                // (A run of wet cells all flat at one level, weighted wholly in: one quad.)
+                var flat = Flat(x, z);
+                var end = x + 1;
+                if (!float.IsNaN(flat) && weight[z * (Cells + 1) + x] >= 1f && weight[(z + 1) * (Cells + 1) + x] >= 1f)
+                    while (end < Cells && Wet(end, z) && Flat(end, z) == flat && weight[z * (Cells + 1) + end + 1] >= 1f && weight[(z + 1) * (Cells + 1) + end + 1] >= 1f)
+                        end++;
+                else
+                    end = x + 1;
+                float At(int vx, int vz) => corner[vz * (Cells + 1) + vx];
+                if (end == x + 1)
+                {
+                    Corner(x, z, At(x, z)); Corner(x + 1, z, At(x + 1, z)); Corner(x + 1, z + 1, At(x + 1, z + 1));
+                    Corner(x, z, At(x, z)); Corner(x + 1, z + 1, At(x + 1, z + 1)); Corner(x, z + 1, At(x, z + 1));
+                }
+                else
+                {
+                    Corner(x, z, flat); Corner(end, z, flat); Corner(end, z + 1, flat);
+                    Corner(x, z, flat); Corner(end, z + 1, flat); Corner(x, z + 1, flat);
+                }
                 x = end;
             }
         }

@@ -223,7 +223,7 @@ public sealed unsafe class TerrainImagery : IDisposable
         var full = layers > 1;
         var (size, levels) = full ? (Pixels, Levels) : (4, 1);
         ReleaseImage();
-        _image = Gpu.Allocator.CreateImage(new ImageEx.CreateInfo
+        _image = Gpu.CreateImage(new ImageEx.CreateInfo
         {
             Name = "terrain.imagery",
             ImageType = VkImageType._2D,

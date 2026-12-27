@@ -30,7 +30,7 @@ public sealed partial class EditorScreen
 
         ImGui.SameLine(0f, S(4f));
         ImGui.BeginDisabled(_previewOccupied.Count == 0 && _previewThrown.Count == 0);
-        if (ImGui.Button("Clear##occclear"))
+        if (Press("Clear##occclear"))
             ClearPreview();
         ImGui.EndDisabled();
     }
@@ -50,7 +50,7 @@ public sealed partial class EditorScreen
 
     private void OccupancyInput(bool over)
     {
-        if (_previewing && !_showLines)
+        if (_previewing && !_showLines && !_v4)
         {
             ClearPreview();
             _previewing = false;

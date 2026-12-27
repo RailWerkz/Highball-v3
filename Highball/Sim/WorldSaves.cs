@@ -38,21 +38,32 @@ public sealed record WorldClock(int Year, int Month, int Day, float Hour, string
 
 /// A world saved: its format's version, its route, when; the day and time, the weather, how each turnout's thrown, every train, the
 /// signals, the dispatcher's orders (and the office its clearance numbers come from), the track wrecks have torn up, and the track
-/// warrants out, and the schedule (what's run, waiting and on the route). Each part kept
+/// warrants out, the schedule (what's run, waiting and on the route), where the player's camera was, and the drawbridges and turntables
+/// not as they were placed. Each part kept
 /// apart, so later ones can be added without older saves failing to load.
 public sealed record WorldSave(int Version, string Route, DateTime Saved, WorldClock Clock, WeatherState? Weather, double WeatherClock,
     (int Junction, int Route)[] Switches, WorldTrain[] Trains, WorldSignals Signals, int Office, TrackOrder[] Orders,
-    (int Segment, double Lo, double Hi, int Site)[] Damage, TrackWarrant[]? Warrants = null, ScheduleState? Schedule = null);
+    (int Segment, double Lo, double Hi, int Site)[] Damage, TrackWarrant[]? Warrants = null, ScheduleState? Schedule = null, ExtraBoardPlace? View = null,
+    BridgeState[]? Bridges = null);
 
 /// A world save's name, its route's and when it was saved, as listed.
 public sealed record WorldSaveFile(string Name, DateTime Saved);
 
-/// The worlds saved for a route (UserData/Saves/<the route's folder>/<name>.json): written from the host's simulation, read back into
-/// it, listed and deleted (to the Recycle Bin). One named Autosave is written over every so often (GameScreen).
+/// The worlds saved for a route (UserData/Saves/<the route's folder>/<name>.json, each with its picture beside it, <name>.png): written
+/// from the host's simulation, read back into it, listed and deleted (to the Recycle Bin). The last Autosaves of those written every so
+/// often (SavesWindow) are kept: Autosave the newest, then Autosave 2 and on.
 public static class WorldSaves
 {
     public const int Version = 1;
     public const string Autosave = "Autosave";
+
+    /// How many autosaves are kept.
+    public const int Autosaves = 5;
+
+    private static string AutosaveName(int n) => n == 1 ? Autosave : $"{Autosave} {n}";
+
+    /// Whether a name's one of the autosaves'.
+    public static bool IsAutosave(string name) => Enumerable.Range(1, Autosaves).Any(n => name.Equals(AutosaveName(n), StringComparison.OrdinalIgnoreCase));
 
     /// The longest a save's name may be.
     public const int LongestName = 48;
@@ -61,8 +72,8 @@ public static class WorldSaves
 
     private static string FolderOf(string route) => Path.Combine(ContentPath.UserData, "Saves", Path.GetFileName(route.TrimEnd('/', '\\')));
 
-    /// A name made fit for a file's (TrainFiles.Fit's, LongestName at most).
-    public static string Fit(string name) => new string([.. TrainFiles.Fit(name).Take(LongestName)]).Trim();
+    /// A name made fit for a file's (ConsistFiles.Fit's, LongestName at most).
+    public static string Fit(string name) => new string([.. ConsistFiles.Fit(name).Take(LongestName)]).Trim();
 
     /// The saves for a route, newest first.
     public static List<WorldSaveFile> All(string route)
@@ -91,7 +102,7 @@ public static class WorldSaves
             [.. signals.TimeWhen.Select(kv => (kv.Key, kv.Value.Ok, kv.Value.Until))]);
         return new WorldSave(Version, Path.GetFileName(route.TrimEnd('/', '\\')), DateTime.Now, new WorldClock(now.SkyYear, now.SkyMonth, now.SkyDay, now.SkyHour, now.SkyRegion),
             simulation.Weather.State, simulation.Weather.Clock, [.. railway.Thrown], trains, saved, signals.Office, [.. signals.Orders.Values], [.. railway.Damage.Spans],
-            [.. signals.Warrants.Values], simulation.Scheduler.Save());
+            [.. signals.Warrants.Values], simulation.Scheduler.Save(), Bridges: [.. railway.Bridges.States]);
     }
 
     private static WorldTrain TakeTrain(Train train, Interlocking signals)
@@ -110,8 +121,40 @@ public static class WorldSaves
             train.Dp.Save(), train.Air.PowerCutOff, train.Air.Eot, signals.Sheeted.Contains(train.Id) ? signals.SheetOf(train.Id) : null, [.. signals.OsOf(train.Id)]);
     }
 
-    /// A world taken down written as a save of a name (in place of one of that name). Why not, if it couldn't be.
-    public static string? Write(string route, string name, WorldSave save)
+    /// A save's picture's file (there or not).
+    public static string PictureOf(string route, string name) => Path.Combine(FolderOf(route), Fit(name) + ".png");
+
+    /// A world taken down written as the newest autosave, those there each made one older (up to the first gap in them, or the oldest,
+    /// written over). Why not, if it couldn't be.
+    public static string? WriteAutosave(string route, WorldSave save, byte[]? picture)
+    {
+        try
+        {
+            string Of(int n) => Path.Combine(FolderOf(route), AutosaveName(n) + ".json");
+            var kept = 1;
+            while (kept < Autosaves && File.Exists(Of(kept)))
+                kept++;
+            for (var n = kept; n > 1; n--)
+            {
+                File.Move(Of(n - 1), Of(n), true);
+                var (from, to) = (PictureOf(route, AutosaveName(n - 1)), PictureOf(route, AutosaveName(n)));
+                if (File.Exists(from))
+                    File.Move(from, to, true);
+                else
+                    File.Delete(to);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return e.Message;
+        }
+
+        return Write(route, Autosave, save, picture);
+    }
+
+    /// A world taken down written as a save of a name (in place of one of that name), with its picture (a PNG), if there's one. Why
+    /// not, if it couldn't be.
+    public static string? Write(string route, string name, WorldSave save, byte[]? picture = null)
     {
         name = Fit(name);
         if (name.Length == 0)
@@ -121,6 +164,10 @@ public static class WorldSaves
             var folder = FolderOf(route);
             Directory.CreateDirectory(folder);
             Files.ReplaceText(Path.Combine(folder, name + ".json"), JsonSerializer.Serialize(save, Json));
+            if (picture is not null)
+                Files.Replace(PictureOf(route, name), stream => stream.Write(picture));
+            else
+                File.Delete(PictureOf(route, name));
             return null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException)
@@ -147,11 +194,10 @@ public static class WorldSaves
         }
     }
 
-    /// A save taken away (to the Recycle Bin).
+    /// A save and its picture taken away (to the Recycle Bin).
     public static void Delete(string route, string name)
     {
-        var file = Path.Combine(FolderOf(route), Fit(name) + ".json");
-        if (File.Exists(file))
+        foreach (var file in new[] { Path.Combine(FolderOf(route), Fit(name) + ".json"), PictureOf(route, name) }.Where(File.Exists))
             Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(file, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
                 Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
     }
@@ -181,6 +227,7 @@ public static class WorldSaves
             if (!thrown.ContainsKey(junction))
                 thrown[junction] = network.Junctions.TryGetValue(junction, out var j) ? j.Set : 0;
         railway.TakeThrown(thrown);
+        railway.Bridges.Take(save.Bridges ?? [], 0, []);
 
         var signals = simulation.Signals;
         var sv = save.Signals;

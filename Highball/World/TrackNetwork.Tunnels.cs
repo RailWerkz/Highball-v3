@@ -77,7 +77,8 @@ public sealed partial class TrackNetwork
         return false;
     }
 
-    /// Each run's tunnels found (by its key): all dropped when the track's changed or its gaps have, only those round a tile read in or let go.
+    /// Each run's tunnels found (by its key): all dropped when the track's changed, only those round a tile read in or let go, or whose
+    /// gaps have changed.
     private TrackCache<int, List<TrackTunnel>>? _tunnelsFound;
 
     /// How deep in the untouched ground a single track's tunnel's portal has to be (its headwall's height over the formation).
@@ -112,10 +113,28 @@ public sealed partial class TrackNetwork
 
     /// The tunnels near a tile: those set (filed in it and the tiles round it), each worked out from the track there; and those found
     /// on the runs of the track there, but where one's set on the same stretch.
-    public List<TrackTunnel> TunnelsNear(Tile tile)
+    /// Kept (asked for by every segment near one, each time anything's worked out from it): not to be changed by what asks.
+    public IReadOnlyList<TrackTunnel> TunnelsNear(Tile tile)
+    {
+        _tunnelsNear ??= new TrackCache<Tile, List<TrackTunnel>>(this);
+        if (_tunnelsNear.TryGetValue(tile, out var known))
+            return known;
+        var stamp = _tunnelsNear.Stamp;
+        var from = new HashSet<Tile> { tile };
+        var near = TunnelsNear(tile, from);
+        _tunnelsNear.Set(tile, near, from, stamp);
+        return near;
+    }
+
+    /// The tunnels near each tile (TunnelsNear), kept with the tiles of every run they were looked for on.
+    private TrackCache<Tile, List<TrackTunnel>>? _tunnelsNear;
+
+    /// TunnelsNear worked out, the tiles of the runs looked at added to those given (from).
+    private List<TrackTunnel> TunnelsNear(Tile tile, HashSet<Tile> from)
     {
         var near = new List<TrackTunnel>();
         var runs = new HashSet<int>();
+        void From(TrackSegment segment) => from.UnionWith(GradeRunOf(segment).Segments.Select(r => r.Segment.Tile));
         var found = new List<TrackTunnel>();
         for (var dj = -1; dj <= 1; dj++)
             for (var di = -1; di <= 1; di++)
@@ -123,12 +142,22 @@ public sealed partial class TrackNetwork
                 var at = new Tile(tile.I + di, tile.J + dj);
                 if (_tileObjects.TryGetValue(at, out var objects))
                     foreach (var o in objects.Values)
-                        if (o.Kind == ObjectKind.Tunnel && TunnelOf(o) is { } tunnel)
+                    {
+                        if (o.Kind != ObjectKind.Tunnel)
+                            continue;
+                        foreach (var segment in SegmentsNear((o.X, o.Z), TunnelTogether))
+                            From(segment);
+                        if (TunnelOf(o) is { } tunnel)
                             near.Add(tunnel);
+                    }
+
                 if (_tileSegments.TryGetValue(at, out var filed))
                     foreach (var segment in filed)
                         if (runs.Add(GradeRunOf(segment).Key))
+                        {
+                            From(segment);
                             found.AddRange(FoundTunnels(segment));
+                        }
             }
 
         // (In order of their ids, so a pair of tracks' found tunnels come to the same one whichever tile they're looked at from.)

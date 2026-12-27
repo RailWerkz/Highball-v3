@@ -196,9 +196,10 @@ public sealed partial class TrackNetwork
             change.RemovedObjects.Add(routeObject);
     }
 
-    /// An object's record changed (moved, turned), as part of the change being made.
+    /// An object's record changed (moved, turned), as part of the change being made; a building's own track with it.
     public void Replace(RouteObject routeObject, RouteObject changed)
     {
+        Follow(routeObject, changed);
         RemoveObject(routeObject);
         AddObject(changed);
     }
@@ -211,10 +212,12 @@ public sealed partial class TrackNetwork
         return placed;
     }
 
-    /// An object taken away, as part of the change being made: a pole's spans with it (those kept by the poles round it), and a signal
+    /// An object taken away, as part of the change being made: a building's own track and a pole's spans with it (those kept by the poles round it), and a signal
     /// bridge's signals put on masts of their own.
     public void DeleteObject(RouteObject routeObject)
     {
+        if (routeObject.Kind == ObjectKind.Structure)
+            TakeUpOwn(TrackOf(routeObject));
         RemoveObject(routeObject);
         if (routeObject.Kind == ObjectKind.SignalBridge)
             foreach (var signal in _signals.Values.Where(s => s.Bridge == routeObject.Id).ToList())

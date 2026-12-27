@@ -144,7 +144,7 @@ void MarchLayer(int index, vec2 along, vec3 direction, float dither, float light
 
 void AddHighCloud(vec3 direction, float limit, float mu, float direct, vec3 sky)
 {
-    if (clouds.high.z < -0.5 || clouds.high.y <= 0.0 || gThrough <= EARLY_EXIT)
+    if (!HasHighCloud() || gThrough <= EARLY_EXIT)
         return;
 
     float radius = EarthRadius + clouds.high.x;
@@ -155,20 +155,24 @@ void AddHighCloud(vec3 direction, float limit, float mu, float direct, vec3 sky)
         return;
 
     float lod = clamp(log2(at / 9000.0 + 1.0) * 1.5, 0.0, 5.0);
-    float cover = HighCloudCover(direction * at, lod);
+    // (Two sheets while one kind turns into another: together, each covering what the other leaves.)
+    float one = HighCloudCover(clouds.high, direction * at, lod);
+    float two = HighCloudCover(clouds.high2, direction * at, lod);
+    float cover = 1.0 - (1.0 - one) * (1.0 - two);
     if (cover <= 0.001)
         return;
+    float veil = ((abs(clouds.high.z - 1.0) < 0.5 ? one : 0.0) + (abs(clouds.high2.z - 1.0) < 0.5 ? two : 0.0)) / cover;
     cover *= smoothstep(reach, reach * 0.4, at);
 
     // Ice is thin: the sun comes straight through, with a bright rim round it when it's close.
     vec3 lit = clouds.sunColor.rgb * (0.22 + direct * 2.5) + sky * 0.7;
 
     // A cirrostratus veil shows a ring 22 degrees round the sun or moon.
-    if (clouds.high.z > 0.5 && clouds.high.z < 1.5)
+    if (veil > 0.0)
     {
         float angle = acos(clamp(mu, -1.0, 1.0));
         float ring = exp(-pow((angle - 0.384) / 0.018, 2.0)) + 0.35 * exp(-max(angle - 0.384, 0.0) / 0.12) * step(0.384, angle);
-        lit += clouds.sunColor.rgb * vec3(1.05, 0.95, 0.85) * ring * 0.8;
+        lit += clouds.sunColor.rgb * vec3(1.05, 0.95, 0.85) * ring * 0.8 * min(veil, 1.0);
     }
 
     float haze = 1.0 - exp(-at / (HAZE_DISTANCE * 1.5));
@@ -217,26 +221,31 @@ void main()
     if (aboveHigh)
         AddHighCloud(direction, limit, mu, direct, sky);
 
-    int count = int(clouds.ground.y);
-    vec2 a = vec2(0.0);
-    vec2 b = vec2(0.0);
-    if (count > 0)
-        a = ShellAlong(direction, EarthRadius + clouds.layers[0].heights.x, EarthRadius + clouds.layers[0].heights.y);
-    if (count > 1)
-        b = ShellAlong(direction, EarthRadius + clouds.layers[1].heights.x, EarthRadius + clouds.layers[1].heights.y);
-    a.y = min(a.y, limit);
-    b.y = min(b.y, limit);
-
-    bool firstIsLower = a.x <= b.x || b.y <= b.x;
-    if (firstIsLower)
+    // Each volume the ray passes through, nearest first (up to four: two skies' while one turns into the other).
+    int count = min(int(clouds.ground.y), 4);
+    vec2 along[4];
+    bool done[4];
+    for (int i = 0; i < 4; i++)
     {
-        MarchLayer(0, a, direction, dither, lightDither, direct, indirect, sky);
-        MarchLayer(1, b, direction, dither, lightDither, direct, indirect, sky);
+        along[i] = vec2(0.0);
+        done[i] = i >= count;
+        if (i < count)
+        {
+            along[i] = ShellAlong(direction, EarthRadius + clouds.layers[i].heights.x, EarthRadius + clouds.layers[i].heights.y);
+            along[i].y = min(along[i].y, limit);
+            done[i] = along[i].y <= along[i].x;
+        }
     }
-    else
+    for (int n = 0; n < count; n++)
     {
-        MarchLayer(1, b, direction, dither, lightDither, direct, indirect, sky);
-        MarchLayer(0, a, direction, dither, lightDither, direct, indirect, sky);
+        int next = -1;
+        for (int i = 0; i < 4; i++)
+            if (!done[i] && (next < 0 || along[i].x < along[next].x))
+                next = i;
+        if (next < 0)
+            break;
+        done[next] = true;
+        MarchLayer(next, along[next], direction, dither, lightDither, direct, indirect, sky);
     }
 
     if (!aboveHigh)

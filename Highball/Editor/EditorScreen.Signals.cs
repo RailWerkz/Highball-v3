@@ -587,6 +587,13 @@ public sealed partial class EditorScreen
     /// on the track when clicked; where it is.
     private void InspectSignal(TrackSignal signal, float width)
     {
+        if (_v4)
+        {
+            SignalProperties(signal, width, Change);
+            SignalRoutes(signal, width, Change);
+            return;
+        }
+
         Title($"Signal {signal.Id}", $"{signal.Kind} · {signal.Heads.Length} {(signal.Heads.Length == 1 ? "head" : "heads")}");
         var shown = _interlocking.Shown(signal);
         Heading("Shows");
@@ -701,12 +708,17 @@ public sealed partial class EditorScreen
             ? joint.Segments.Where(s => s != _world.Track.FacingSegment(signal)).MaxBy(s => Leaving(s, joint) is var d ? -(d.X * WayOf(signal.Facing).X + d.Z * WayOf(signal.Facing).Z) : 0.0)
             : null;
         ImGui.BeginDisabled(behind is null);
-        if (ImGui.Button("Turn round##turnsignal", new float2(width, 0f)) && behind is not null && joint is not null)
+        if (Press("Turn round##turnsignal", new float2(width, 0f)) && behind is not null && joint is not null)
             Change(signal with { Facing = BearingOf(Leaving(behind, joint)) });
         ImGui.EndDisabled();
         ImGui.PopStyleVar(2);
 
-        // (Every route it can clear: where to, how far, its circuits and the junctions it sets.)
+        SignalRoutes(signal, width, Change);
+    }
+
+    /// Every route a signal can clear: where to, how far, its circuits and the junctions it sets; then where it is.
+    private void SignalRoutes(TrackSignal signal, float width, Action<TrackSignal> change)
+    {
         Heading("Routes");
         var routes = _world.Track.RoutesOf(signal);
         for (var k = 0; k < routes.Count; k++)
@@ -720,10 +732,10 @@ public sealed partial class EditorScreen
                 _selectedRoute = _selectedRoute == k ? -1 : k;
             ImGui.TextColored(TextDim.Float4, $"   {circuits} {(circuits == 1 ? "circuit" : "circuits")} · {sets}");
             if (_selectedRoute == k && signal.Kind == SignalKind.Controlled)
-                RouteRuleOf(signal, route, width, Change);
+                RouteRuleOf(signal, route, width, change);
         }
 
-        if (joint is not null)
+        if (_world.Track.Nodes.TryGetValue(signal.Joint, out var joint))
             Location((joint.X, joint.Z), joint.Y, width);
     }
 }

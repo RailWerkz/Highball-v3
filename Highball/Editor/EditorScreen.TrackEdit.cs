@@ -192,8 +192,8 @@ public sealed partial class EditorScreen
         _selected = node;
     }
 
-    /// Whether a node's one to edit: placed, and not a junction's (its points, or on track it laid).
-    private bool Editable(TrackNode node) => !node.Made && _world.Track.JunctionAt(node) is null && !node.Segments.Exists(_world.Track.IsLeg);
+    /// Whether a node's one to edit: placed, and not a junction's (its points, or on track it laid) or a building's.
+    private bool Editable(TrackNode node) => !node.Made && _world.Track.JunctionAt(node) is null && !node.Segments.Exists(_world.Track.IsFixed);
 
     /// The drag finished: if the node moved, its runs taken up (their segments and made nodes), the node put where it's got to, and
     /// the runs laid again to it, as one change.
@@ -215,7 +215,7 @@ public sealed partial class EditorScreen
         {
             var first = run.Segments[0];
             LayChain(source, parts, node, run.End, first.TrackType, inner, first.SpeedLimit, first.Name, osmSpeed: false,
-                ruleSet: first.RuleSet, ride: new SegmentRide(first.Cant, first.Rail, first.Ties, first.Look), number: first.Number);
+                ruleSet: first.RuleSet, ride: new SegmentRide(first.Cant, first.Rail, first.Ties, first.Look), number: first.Number, paved: first.Paved);
         }
         EndChange();
     }
@@ -245,6 +245,12 @@ public sealed partial class EditorScreen
         }
         else
             return;
+
+        if (segments.All(s => s.Building != 0))
+        {
+            Say("Track not deleted: it goes with its building", RailWerkz.Core.Logging.Log.Level.Warn);
+            return;
+        }
 
         BeginChange();
         _world.Track.TakeUp(segments, ends);

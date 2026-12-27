@@ -455,7 +455,7 @@ public sealed unsafe class Sky : IDisposable
             }
         }
 
-        return Texture2D.FromPixels(width, height, pixels, repeat: false, mipmaps: true, srgb: true, name: Path.GetFileName(path));
+        return Texture2D.FromPixels(width, height, pixels, repeat: false, mipmaps: true, srgb: true, name: "Sky/" + Path.GetFileName(path));
     }
 
     /// The direction through a point (u, v in 0..1, v down) on a cube face, as atmosphere.glsl's skyMapUv reads it.

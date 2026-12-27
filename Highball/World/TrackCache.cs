@@ -110,10 +110,16 @@ public sealed class TrackCache<TKey, TValue> where TKey : notnull
         if (_streamed.Count == 0)
             return;
         foreach (var tile in _streamed)
-            if (_byTile.Remove(tile, out var keyed))
-                foreach (var key in keyed)
-                    Remove(key);
+            Drop(tile);
         _streamed.Clear();
+    }
+
+    /// Those worked out from track within TrackCache.Margin tiles of a tile dropped.
+    public void Drop(Tile tile)
+    {
+        if (_byTile.Remove(tile, out var keyed))
+            foreach (var key in keyed)
+                Remove(key);
     }
 
 }

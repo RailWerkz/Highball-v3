@@ -271,7 +271,7 @@ public sealed partial class TrackNetwork
     public JunctionPlan? PlanTurnout(TrackSegment segment, (double X, double Z) near, (double X, double Z) way, int number, Hand hand, Hand stand,
         double spacing)
     {
-        if (TurnoutOnCurve(segment, number, near, way, hand) is not null || IsLeg(segment))
+        if (TurnoutOnCurve(segment, number, near, way, hand) is not null || !TakesSwitch(segment))
             return null;
         var at = segment.Part.At(segment.Part.ShareOf(near));
         if (!Fits(segment, at))
@@ -312,7 +312,7 @@ public sealed partial class TrackNetwork
     /// if it isn't a free end.
     public JunctionPlan? PlanTurnoutAt(TrackNode end, int number, Hand hand, Hand stand, double spacing)
     {
-        if (!IsFreeEnd(end) || _atPoints.ContainsKey(end.Id))
+        if (!TakesTrack(end) || _atPoints.ContainsKey(end.Id))
             return null;
         var (at, way) = EndOf(end);
         var leg = TurnoutLeg(at, way, number, hand, spacing);
@@ -348,7 +348,7 @@ public sealed partial class TrackNetwork
     /// A wye at a free end: both routes curving off from it, on out of the track. Null if it isn't a free end.
     public JunctionPlan? PlanWye(TrackNode end, int number, Hand stand)
     {
-        if (!IsFreeEnd(end) || _atPoints.ContainsKey(end.Id))
+        if (!TakesTrack(end) || _atPoints.ContainsKey(end.Id))
             return null;
         var (at, way) = EndOf(end);
         return new JunctionPlan(JunctionKind.Wye, number, Hand.Left, stand, end.Segments[0].TrackType, [], end,
@@ -363,7 +363,7 @@ public sealed partial class TrackNetwork
     public JunctionPlan? PlanCrossover(TrackSegment first, TrackSegment second, (double X, double Z) near, (double X, double Z) way, int number, Hand? given,
         bool standOpposite = false)
     {
-        if (first == second || first.Part.Spiral || second.Part.Spiral || first.Part.Curve != second.Part.Curve || IsLeg(first) || IsLeg(second))
+        if (first == second || first.Part.Spiral || second.Part.Spiral || first.Part.Curve != second.Part.Curve || !TakesSwitch(first) || !TakesSwitch(second))
             return null;
         if (first.Part.Curve)
             return PlanCurvedCrossover(first, second, near, way, number, given, standOpposite);
@@ -448,7 +448,7 @@ public sealed partial class TrackNetwork
     public ConnectionPlan? PlanConnection(TrackSegment first, (double X, double Z) nearFirst, TrackSegment second, (double X, double Z) nearSecond,
         bool standOpposite, bool controlled)
     {
-        if (first == second || !first.Part.IsStraight || !second.Part.IsStraight || IsLeg(first) || IsLeg(second))
+        if (first == second || !first.Part.IsStraight || !second.Part.IsStraight || !TakesSwitch(first) || !TakesSwitch(second))
             return null;
         static (double X, double Z) Unit((double X, double Z) from, (double X, double Z) to)
         {
@@ -485,7 +485,7 @@ public sealed partial class TrackNetwork
         // (Its points on the straights through where they fall, in line with the ones given.)
         TrackSegment? On((double X, double Z) at, (double X, double Z) way)
         {
-            if (SegmentThrough(at) is not { Part.IsStraight: true } s || IsLeg(s) || !Fits(s, at))
+            if (SegmentThrough(at) is not { Part.IsStraight: true } s || !TakesSwitch(s) || !Fits(s, at))
                 return null;
             var u = Unit(s.Part.From, s.Part.To);
             return Math.Abs(u.X * way.Z - u.Z * way.X) < 0.002 ? s : null;
@@ -524,7 +524,7 @@ public sealed partial class TrackNetwork
     /// where the yard track doesn't head away from the lead, or where no number fits anywhere within reach.
     public ToTrackPlan? PlanToTrack(TrackSegment lead, (double X, double Z) near, TrackNode end, bool standOpposite, bool controlled)
     {
-        if (lead.Part.Spiral || IsLeg(lead) || !_nodes.ContainsKey(end.Id) || !IsFreeEnd(end) || _atPoints.ContainsKey(end.Id) || end.Segments[0] == lead)
+        if (lead.Part.Spiral || !TakesSwitch(lead) || !_nodes.ContainsKey(end.Id) || !TakesTrack(end) || _atPoints.ContainsKey(end.Id) || end.Segments[0] == lead)
             return null;
         var clicked = lead.Part.ShareOf(near);
         var length = Math.Max(lead.Part.Length, 1e-9);
@@ -605,7 +605,7 @@ public sealed partial class TrackNetwork
     /// they don't, or already have one, or one's a junction's.
     public JunctionPlan? PlanDiamond(TrackSegment a, TrackSegment b, (double X, double Z) near)
     {
-        if (a == b || a.From == b.From || a.From == b.To || a.To == b.From || a.To == b.To || IsLeg(a) || IsLeg(b) || Crossed(a, b))
+        if (a == b || a.From == b.From || a.From == b.To || a.To == b.From || a.To == b.To || !TakesSwitch(a) || !TakesSwitch(b) || Crossed(a, b))
             return null;
         var crossings = Crossings(a.Part, b.Part);
         if (crossings.Count == 0)
@@ -780,7 +780,7 @@ public sealed partial class TrackNetwork
         var atEnd = AtEnd(junction);
         var end = junction.Kind == JunctionKind.Wye || atEnd ? _nodes[junction.Points[0]] : null;
 
-        var free = () => end is not null && _nodes.ContainsKey(end.Id) && IsFreeEnd(end);
+        var free = () => end is not null && _nodes.ContainsKey(end.Id) && TakesTrack(end);
         TakeAway(junction, heightAt);
         var at = (X: frame.At.X + frame.Way.X * slide, Z: frame.At.Z + frame.Way.Z * slide);
         var across = (frame.Side.X * frame.Spacing, frame.Side.Z * frame.Spacing);
@@ -861,7 +861,7 @@ public sealed partial class TrackNetwork
     /// The curve (not a spiral) nearest a place, within a couple of metres of it (a turnout's points slid along one), that isn't a
     /// junction's own, if one is.
     private TrackSegment? CurveThrough((double X, double Z) at) =>
-        SegmentsNear(at, 2.0).Where(s => s.Part.Curve && !IsLeg(s) && s.Part.ShareOf(at) is > 0.0 and < 1.0)
+        SegmentsNear(at, 2.0).Where(s => s.Part.Curve && TakesSwitch(s) && s.Part.ShareOf(at) is > 0.0 and < 1.0)
             .MinBy(s => s.Part.DistanceTo(at)) is { } curve && curve.Part.DistanceTo(at) <= 2.0 ? curve : null;
 
     /// The straight through a place (within a few centimetres of it, between its ends) that isn't a junction's own, if one is.
@@ -877,7 +877,7 @@ public sealed partial class TrackNetwork
                     continue;
                 foreach (var segment in segments)
                 {
-                    if (!segment.Part.IsStraight || IsLeg(segment) || segment.Part.ShareOf(at) is <= 0.0 or >= 1.0)
+                    if (!segment.Part.IsStraight || !TakesSwitch(segment) || segment.Part.ShareOf(at) is <= 0.0 or >= 1.0)
                         continue;
                     var off = OffLine(segment.Part, at);
                     if (off < nearest)
@@ -894,6 +894,8 @@ public sealed partial class TrackNetwork
     {
         if (IsLeg(segment))
             return (null, "it's a junction's leg");
+        if (segment.Building != 0)
+            return (null, "it's a building's own track");
         var t = Math.Clamp(segment.Part.ShareOf(at), 0.0, 1.0);
         if (t * segment.Part.Length < MinSplit || (1.0 - t) * segment.Part.Length < MinSplit)
             return (null, "too near its end");
@@ -920,7 +922,7 @@ public sealed partial class TrackNetwork
             {
                 Id = _nextSegmentId++, From = from, To = to, Part = part, TrackType = segment.TrackType, Tile = Tiles.Under(part.At(0.5)),
                 SpeedLimit = segment.SpeedLimit, Name = segment.Name, RuleSet = segment.RuleSet, Number = segment.Number,
-                Cant = segment.Cant, Rail = segment.Rail, Ties = segment.Ties, Look = segment.Look,
+                Cant = segment.Cant, Rail = segment.Rail, Ties = segment.Ties, Look = segment.Look, Building = segment.Building, Paved = segment.Paved,
             };
             AddSegment(half);
             return half;
@@ -952,7 +954,7 @@ public sealed partial class TrackNetwork
             return;
         var (a, b) = (node.Segments[0], node.Segments[1]);
         var (from, to) = (Other(a, node), Other(b, node));
-        if (a.TrackType != b.TrackType || a.SpeedLimit != b.SpeedLimit || a.Name != b.Name || a.Number != b.Number || a.RuleSet != b.RuleSet || from == to)
+        if (a.Building != 0 || b.Building != 0 || a.TrackType != b.TrackType || a.SpeedLimit != b.SpeedLimit || a.Name != b.Name || a.Number != b.Number || a.RuleSet != b.RuleSet || a.Paved != b.Paved || from == to)
             return;
         var dependents = (_dependents.GetValueOrDefault(a.Id) ?? []).Concat(_dependents.GetValueOrDefault(b.Id) ?? []).Distinct().ToList();
         if (dependents.Any(j => j.Legs.Contains(a.Id) != j.Legs.Contains(b.Id)))
@@ -964,6 +966,8 @@ public sealed partial class TrackNetwork
         TakeUp([a, b]);
         RemoveNode(node);
         var laid = LayChain(heightAt, merged, from, to, a.TrackType, speedLimit: a.SpeedLimit, name: a.Name, ruleSet: a.RuleSet, number: a.Number);
+        foreach (var segment in laid)
+            SetPaved(segment, a.Paved);
         foreach (var junction in dependents)
         {
             // (Legs in the order laid from its points: the pieces in the order they were.)

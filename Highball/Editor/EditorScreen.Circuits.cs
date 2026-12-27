@@ -288,7 +288,7 @@ public sealed partial class EditorScreen
             if (_world.Track.Blocks(circuit, _blockLength) is var blocks and > 0 && _world.Terrain is not null)
             {
                 ImGui.Dummy(new float2(0f, S(2f)));
-                if (ImGui.Button($"Split into {blocks} blocks of {Distance(circuit.Length / blocks)}##splitblocks", new float2(width, 0f)) &&
+                if (Press($"Split into {blocks} blocks of {Distance(circuit.Length / blocks)}##splitblocks", new float2(width, 0f)) &&
                     _selectedCircuit is { } segment)
                 {
                     BeginChange();
@@ -302,7 +302,7 @@ public sealed partial class EditorScreen
         {
             Heading("Signals");
             ImGui.Dummy(new float2(0f, S(2f)));
-            if (ImGui.Button("Signal this stretch##signalstretch"u8, new float2(width, 0f)))
+            if (Press("Signal this stretch##signalstretch", new float2(width, 0f)))
             {
                 BeginChange();
                 _world.Track.SignalStretch(on, _signalType, HeightAt(terrain.Source), _blockLength);

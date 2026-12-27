@@ -53,7 +53,7 @@ public sealed partial class EditorScreen
             else
             {
                 _profileDrag = null;
-                if (_world.Track.Nodes.ContainsKey(drag.Node.Id) && Math.Abs(drag.Height - _world.Track.NodeHeight(drag.Node)) > 0.005)
+                if (_world.Track.Nodes.ContainsKey(drag.Node.Id) && !TrackNetwork.AtBuilding(drag.Node) && Math.Abs(drag.Height - _world.Track.NodeHeight(drag.Node)) > 0.005)
                 {
                     BeginChange();
                     _world.Track.HoldNode(drag.Node, true, drag.Height);

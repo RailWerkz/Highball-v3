@@ -98,7 +98,7 @@ public sealed partial class Vegetation
             for (var i = 0; i < FieldHeights; i++)
                 words[j * FieldHeights + i] = BitConverter.SingleToUInt32Bits(ground.Height(sx0 + i * FieldSquare, sz0 + j * FieldSquare));
         static uint Byte(float v) => (uint)Math.Clamp(v * 255f + 0.5f, 0f, 255f);
-        const double BlendCover = 6.0;
+        const double BlendCover = 6.0, BlendGround = 1.5;
         for (var j = 0; j < FieldSide; j++)
             for (var i = 0; i < FieldSide; i++)
             {
@@ -115,12 +115,22 @@ public sealed partial class Vegetation
                 var byTrack = ground.GrassByTrack(px, pz, wander);
                 if (byTrack <= 0f)
                     continue;
-                var thick = Math.Clamp(grass * GrassPatch(rx, rz) * byTrack, 0f, 1f);
                 var habitat = ground.HabitatAt(sx, sz, rx, rz);
                 var (cover, painted) = ground.CoverAt(sx, sz);
+                // (What it stands on: hardly any on dirt or a forest's floor, short straw on dry grass, uneven and taller on weedy.)
+                var (grows, dryGrass, weedy, _, _) = ground.MixAt(px + (mix.Next() * 2f - 1f) * BlendGround, pz + (mix.Next() * 2f - 1f) * BlendGround);
+                if (painted is not (0 or TileEdits.LandCover))
+                    (grows, weedy) = (1f, 0f);
+                // (A steep bank's grass thin, where its dirt shows: terrain_ground.glsl's soil.)
+                var (hx, hz) = (Math.Clamp(i, 1, FieldSide - 2), Math.Clamp(j, 1, FieldSide - 2));
+                float At(int a, int b) => BitConverter.UInt32BitsToSingle(words[b * FieldHeights + a]);
+                var (dx, dz) = (At(hx + 2, hz) - At(hx - 1, hz), At(hx, hz + 2) - At(hx, hz - 1));
+                grows *= 1f - 0.7f * Smooth(0.5f, 1.3f, MathF.Sqrt(dx * dx + dz * dz) / (3f * (float)FieldSquare));
+                var uneven = 1f + weedy * (1.3f * ValueNoise(fx / 1.7, fz / 1.7, 63) - 0.75f);
+                var thick = Math.Clamp(grass * GrassPatch(rx, rz) * byTrack * grows * uneven, 0f, 1f);
                 var arid = ground.AridAt(sx, sz);
                 // (Tall grass in patches some tens of metres across, its edges wandering.)
-                var tall = ValueNoise(fx / 26.0, fz / 26.0, 17) * 0.7f + ValueNoise(fx / 7.0, fz / 7.0, 18) * 0.3f > 0.66f + (mix.Next() - 0.5f) * 0.08f;
+                var tall = ValueNoise(fx / 26.0, fz / 26.0, 17) * 0.7f + ValueNoise(fx / 7.0, fz / 7.0, 18) * 0.3f > 0.66f - 0.16f * weedy + 0.5f * dryGrass + (mix.Next() - 0.5f) * 0.08f;
                 var (kind, dry) = habitat switch
                 {
                     Habitat.Wet => (GrassKind.Wet, 0f),
@@ -130,6 +140,7 @@ public sealed partial class Vegetation
                     _ when cover == 50 => (GrassKind.Lawn, Smooth(0.3f, 0.7f, arid)),
                     _ => (tall ? GrassKind.Tall : GrassKind.Meadow, tall ? MathF.Max(0.45f, Smooth(0.3f, 0.7f, arid)) : Smooth(0.3f, 0.7f, arid)),
                 };
+                dry = MathF.Max(dry, 0.9f * Smooth(0.2f, 0.7f, dryGrass));
                 var colour = ground.GroundColour(px, pz);
                 var at = FieldInfoAt + (j * FieldSide + i) * 2;
                 words[at] = Byte(MathF.Sqrt(colour.X)) | Byte(MathF.Sqrt(colour.Y)) << 8 | Byte(MathF.Sqrt(colour.Z)) << 16 | (uint)kind << 24;
@@ -357,7 +368,7 @@ public sealed partial class Vegetation
 
         var last = (uint)((pieces - 1) * 2);
         indices.AddRange([last, last + 1, (uint)(vertices.Count - 1)]);
-        return Mesh.Create<BladeVertex>(vertices.ToArray(), BladeVertex.Layout, indices.ToArray());
+        return Mesh.Create<BladeVertex>(vertices.ToArray(), BladeVertex.Layout, indices.ToArray(), name: "vegetation.blade");
     }
 
     /// The blades' growing pipeline and its set's layout: four storage buffers (the fields, the blades, their draws, what it's told), and

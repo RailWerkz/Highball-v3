@@ -19,13 +19,13 @@ public enum GameRole { Alone, Host, Join }
 /// time) or following the train driven (ChaseCamera), and its trains run
 /// (Simulation) and drawn. Alone or hosting, the route's the one picked and the trains are run here; joined, the route's the host's
 /// (once this player's copy is checked against it) and the trains are the host's snapshots (GameLink). F1 drives this player's train
-/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow; a train picked in the menu, already made up there), F4 saves places and goes to them (ExtraBoardWindow), F6 its horns and bell (HornsWindow); the rest
+/// (DriveHud), F2 makes up a train and puts it on the track (ConsistWindow; a consist picked in the menu, already made up there; a saved train picked there (standing) is put back where it stood as the route opens, the camera beside it; a world picked there (loaded) is put on the route as it opens, and waits for it to be ready), F4 saves places and goes to them (ExtraBoardWindow), F6 its horns and bell (HornsWindow); the rest
 /// (time and weather, settings, keybinds, the developer windows) is in the menu bar along the top (DrawMenus); the pointer over a turnout's stand within SwitchReach outlines it, and a click throws it; a click on a
 /// vehicle selects it (outlined, its window open: VehicleWindow), a click on nothing lets it go; 1 follows it, 2 flies free, Page Up and
 /// Page Down step through its train, T steps the tags over the vehicles (Keys). Everything the player does to the trains is a command,
 /// carried out by whoever runs them (GameLink.Send). Till the world's ready it's under a loading screen (LoadingScreen); Escape asks
 /// whether to go back (ExitConfirm).
-public sealed partial class GameScreen(GameRole role, string route = "", string address = "", int port = Protocol.DefaultPort, SavedTrain? train = null, ExtraBoardPlace? start = null) : Screen
+public sealed partial class GameScreen(GameRole role, string route = "", string address = "", int port = Protocol.DefaultPort, SavedConsist? train = null, ExtraBoardPlace? start = null, WorldSave? loaded = null, SavedTrain? standing = null) : Screen
 {
     private GameLink? _link;
     private RouteWorld? _world;
@@ -42,6 +42,8 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private readonly PerformanceOverlay _overlay = new();
     private readonly Messages _messages = new();
     private readonly HardwareOverlay _hardware = new();
+
+    private readonly VramOverlay _vram = new();
     private readonly ThreadProfiler _threads = new();
     private readonly NetworkOverlay _network = new();
     private readonly ConsistWindow _consist = new();
@@ -66,6 +68,11 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     /// Joined, the wreck whose putting back's been asked of the host, till its answer: it's gone from the wrecks (put back), or refused.
     private int? _rerailAsked;
     private readonly WreckWindow _wreckWindow = new();
+
+    /// The turntable clicked (its building's id; none), worked in its window, and the vehicles by it, for its plan.
+    private int? _turntable;
+    private readonly TurntableWindow _turntableWindow = new();
+    private readonly List<TurntableWindow.Near> _byTurntable = [];
     private readonly LampsWindow _lamps = new();
     private readonly ExhaustWindow _exhaustWindow = new();
     private readonly SoundsWindow _soundsWindow = new();
@@ -75,6 +82,15 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private readonly TrainStrips _strips = new();
     private readonly ExtraBoardWindow _extraBoardWindow = new();
     private readonly SavesWindow _saves = new();
+    private readonly TrainSaver _trainSaver = new();
+
+    /// The train just placed that's to be saved (Save as train), till it's on the track: its name, whether it's hot, and the trains
+    /// there before it.
+    private (string Name, bool Hot, HashSet<int> Before)? _savingTrain;
+
+    /// The saved train picked in the menu asked to be put on, not there yet; and why it couldn't be, till that can be read.
+    private bool _standingAsked;
+    private string? _notStood;
 
     /// The route's Extra Board, once its ground's open.
     private ExtraBoard? _extraBoard;
@@ -85,6 +101,13 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     private readonly LoadingScreen _loading = new();
     private readonly ExitConfirm _confirm = new();
     private string? _routeName;
+
+    /// Whether a list was open, or a box being typed in, when last drawn: Escape puts that away.
+    private bool _escapeTaken;
+
+    /// How much of the screen's right a panel there covers, and how far down what's across its foot stands: for Time & Weather, drawn
+    /// with the menus.
+    private (float Covered, float Bottom) _footOf = (0f, float.MaxValue);
     private readonly List<VehiclePose> _poses = [];
 
     /// The cars' bodies riding on their springs (Settings' Car motion), and the cab's seat and head (Cab motion).
@@ -232,6 +255,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _screens.Dispose();
         _weather.Dispose();
         _saves.Dispose();
+        _trainSaver.Dispose();
         foreach (var click in _clicks)
             click.Dispose();
         _clicks.Clear();
@@ -244,9 +268,10 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
     public override void Update(float dt)
     {
-        // (Escape asks whether to go back, or takes the question away; Delete while a train's being placed stops placing it, the
+        // (Escape asks whether to go back, or takes the question away, once there's no list open or box being typed in for it to put
+        // away; Delete while a train's being placed stops placing it, the
         // Consist Creator back.)
-        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !_keybinds.Capturing)
+        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !_keybinds.Capturing && !_escapeTaken)
             _confirm.Toggle();
         _confirm.Update();
         if (_confirm.Open || _loading.Holding)
@@ -269,6 +294,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
         _overlay.Update();
         _hardware.Update();
+        _vram.Update();
         // (Every worker's last frame taken, once a frame: the thread profiler's, and a network audit's.)
         Workers.Sample(Game.Instance.FrameCpuMs);
         _network.Update(_link);
@@ -298,16 +324,20 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             Keyboard.KeysBlocked = true;
         // (The trains run on to now before the link's updated: a host's snapshots stamped with now, and those that came to a joined player
         // run on to the same now: HostClock.)
-        if (_simulation is { } running && _world?.Terrain is not null && link.Status is null && !_paused)
+        if (_simulation is { } running && _world?.Terrain is not null && link.Status is null && !_paused && !((loaded is not null || standing is not null && role != GameRole.Join) && _loading.Holding))
         {
             using (MainSteps.Simulation.Begin())
                 running.Advance(dt);
             if (role != GameRole.Join)
             {
                 GameClock.Run(dt);
-                _saves.Update(dt, running, route);
+                _saves.Update(dt, running, route, Here(_world.Terrain.Source, ""));
             }
         }
+
+        _saves.Settle();
+        if (_trainSaver.Settle(_world?.Renderer?.Vehicles.Waiting == true) is var (told, failed))
+            _messages.Say("train saved", () => told, failed ? Stop : Text);
 
         using (MainSteps.Network.Begin())
             link.Update(dt, Highball.App.Game.FrameStamp);
@@ -322,7 +352,11 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
             if (client.TakeRefused() is { } why)
             {
-                _messages.Refused(why);
+                if (_standingAsked)
+                    NotStood(why);
+                else
+                    _messages.Refused(why);
+                _savingTrain = null;
                 _rerailAsked = null;
             }
         }
@@ -334,6 +368,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         {
             _overlay.Draw(draw, size);
             _hardware.Draw(draw, size);
+            _vram.Draw(draw, size);
             _network.Draw(draw, size);
             DrawMenus();
         }
@@ -343,6 +378,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             _routeName = TileFiles.RouteName(role != GameRole.Join ? route : ((ClientLink)link).Route!);
         _loading.Draw(size, _routeName ?? address, link.Status, _world);
         _confirm.Draw(size, () => Game.Instance.Pop());
+        _escapeTaken = ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopup) || ImGui.GetIO().WantTextInput;
     }
 
     /// A frame of the game: the trains run (or the host's followed), the camera flown or following, the world brought up to date round
@@ -353,7 +389,9 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         if (world.TakeOpened() is { } opened)
         {
             _extraBoard = new ExtraBoard(role == GameRole.Join ? ((ClientLink)link).Route! : route);
-            if ((start ?? _extraBoard.Last) is { } place)
+            if (loaded is not null && WorldSaves.Put(simulation, loaded) is var missed and > 0)
+                _messages.Refused($"{missed} train{(missed == 1 ? "" : "s")} couldn't be put back (their track or vehicles are gone)");
+            if ((loaded?.View ?? PutStanding(simulation, link) ?? start ?? _extraBoard.Last) is { } place)
                 Travel(opened, place);
             else
             {
@@ -365,6 +403,15 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
         var driven = simulation.TrainOf(link.Player);
         Remap(simulation);
+        if (driven is not null)
+            _standingAsked = false;
+        if (_notStood is { } reason && !_loading.Holding)
+        {
+            _messages.Refused(reason);
+            _notStood = null;
+        }
+
+        SavePlaced(simulation, link);
         if (RailWerkz.Core.Settings.Settings.Current.LetOthersWork != _permitSent && link.Player >= 0)
         {
             _permitSent = RailWerkz.Core.Settings.Settings.Current.LetOthersWork;
@@ -435,6 +482,11 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             var pointed = hovered is null && pointing && !handled && !_consist.Placing && _rerailing is null ? SignalUnderPointer(world, terrain.Source, size) : null;
             world.Renderer.Signals.Outline(pointed is { } over ? world.Track.PlacementOf(over) : null);
             world.Renderer.HoveredSignal = pointed is not null;
+            // (Else the turntable's bridge under it, but for a vehicle before it.)
+            var table = hovered is null && pointed is null && _shown != View.Cab && pointing && !handled && !_consist.Placing && _rerailing is null
+                ? TurntableUnderPointer(world, terrain.Source, simulation, size) : null;
+            world.Renderer.MovingBridges.MovedBy = simulation.Railway.Bridges.Drawn;
+            world.Renderer.MovingBridges.Hovered = table;
             if (pointed is { } hint)
                 SignalHint(simulation, hint);
             if (_rerailing is { } putting && simulation.Wrecks.Shown.All(w => w.Id != putting))
@@ -452,6 +504,12 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                     if (link.Send(new ThrowCommand(junction, Crew: true)) is { } why)
                         RefusedThrow(simulation, junction, why);
                 }
+                else if (table is { } turntable)
+                {
+                    if (_turntable != turntable)
+                        Sfx.Toggle();
+                    (_turntable, _wreck, _coupling, _selected) = (turntable, null, null, null);
+                }
                 // (A control point's signal's worked from the dispatch board: a click on it does nothing.)
                 else if (pointed is null && _shown != View.Cab)
                 {
@@ -459,8 +517,8 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                     var vehicle = VehicleUnderPointer(terrain.Source, size);
                     var coupler = CouplerUnderPointer(terrain.Source, simulation, size);
                     var wreck = WreckUnderPointer(terrain.Source, simulation, size);
-                    var was = (_wreck, _coupling, _selected);
-                    _wreck = null;
+                    var was = (_wreck, _coupling, _selected, _turntable);
+                    (_wreck, _turntable) = (null, null);
                     if (wreck is { } hit && (vehicle is null || hit.Along < vehicle.Value.Along) && coupler is null)
                         (_wreck, _coupling, _selected) = (hit.Id, null, null);
                     else if (coupler is { } head)
@@ -468,7 +526,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                     else
                         (_coupling, _selected) = (null, vehicle?.Vehicle);
                     // (A card opened, changed or let go with the click: the vehicle's, the coupler's or the wreck's.)
-                    if (was != (_wreck, _coupling, _selected))
+                    if (was != (_wreck, _coupling, _selected, _turntable))
                         Sfx.Toggle();
                 }
             }
@@ -514,9 +572,20 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             _sent = default;
         }
         using var windows = MainSteps.Windows.Begin();
-        _consist.Draw(size, driven, _hardware.Bottom, MathF.Min(_drive.Top, _network.Top));
-        _drive.Draw(size, driven, _controls, driven is null ? 0.0 : driven.GradeOf(Math.Max(driven.LeadUnit, 0), simulation.Railway));
-        _strips.Draw(size, driven, _drive.Top, dt);
+        // (Along the foot of the screen, what's drawn the length of a train: the driven one's air and couplings, the pictures of the
+        // train a vehicle or a coupling's selected in. The Drive panel on them, and the panel about what's selected stopping at them.)
+        var selected = _selected is var (id, _) ? simulation.Trains.FirstOrDefault(t => t.Id == id) : null;
+        var (couplingTrain, couplingAt) = CouplingOf(simulation) is var (ct, cat) ? (ct, cat) : ((Train?)null, -2);
+        var covered = MathF.Max(MathF.Max(_vehicle.Covers, _couplingWindow.Covers), MathF.Max(_wreckWindow.Covers, _turntableWindow.Covers));
+        var shown = selected ?? couplingTrain;
+        var cars = selected is not null ? (_selected?.Car ?? -1, _selected?.Car ?? -1) : couplingTrain is null ? (-1, -1)
+            : (Math.Max(couplingAt, 0), Math.Min(couplingAt + 1, couplingTrain.Cars.Count - 1));
+        var foot = _strips.Draw(size, size.X, driven, shown, cars, picked =>
+        {
+            if (shown is not null)
+                (_wreck, _turntable, _coupling, _selected) = (null, null, null, (shown.Id, picked));
+        }, dt);
+        _drive.Draw(size, foot, driven, _controls, driven is null ? 0.0 : driven.GradeOf(Math.Max(driven.LeadUnit, 0), simulation.Railway));
         var c = _controls;
         // (The driving keys (Driving: as the player's bound them), worked as the cab's levers and the Drive panel work the same controls;
         // a unit's own switches on the cab ridden in, if it's this train's, else its lead unit. The horn blown while its key or the cab's
@@ -569,32 +638,56 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
         // (The messages at the top right, under the menu bar and any card there; the windows on the right under them. A command sent
         // from a window that's refused says why there.)
-        var top = _messages.Draw(size, MathF.Max(_bar.Height, _overlay.Bottom), dt);
+        var under = MathF.Max(_bar.Height, _overlay.Bottom);
+        var top = _messages.Draw(new float2(size.X - covered, size.Y), under, dt);
+        var side = _drive.Seen ? _drive.Right > size.X - covered + 1f ? _drive.Top : foot : foot;
+        side = MathF.Min(side, _vram.Top);
+        // (Across the foot of the screen, on the Drive panel: making up a train, or the time and weather. The panels at the sides stop at
+        // it, where that leaves them room.)
+        _footOf = (covered, MathF.Min(_drive.Top, _network.Top));
+        _consist.Draw(size, driven, MathF.Max(_bar.Height, _hardware.Bottom), _footOf.Bottom, covered);
+        var across = _consist.Panel.Seen ? _consist.Panel : _weather.Panel;
+        var least = under + 380f * MathF.Min(Style.S(1f), size.X / 1920f);
+        if (across.Seen && across.Right > size.X - covered + 1f && across.Top > least)
+            side = MathF.Min(side, across.Top);
+        // (And those at its left, over the Drive panel where that's under them.)
+        var wide = SidePanel.Framed * MathF.Min(Style.S(1f), size.X / 1920f);
+        var (leftTop, leftFoot) = (MathF.Max(_bar.Height, _hardware.Bottom), _drive.Seen && _drive.Left < wide ? _drive.Top : foot);
+        if (across.Seen && across.Left < wide && across.Top > least)
+            leftFoot = MathF.Min(leftFoot, across.Top);
         void Sent(Command command)
         {
             if (link.Send(command) is { } why)
                 _messages.Refused(why);
         }
 
-        var selected = _selected is var (id, _) ? simulation.Trains.FirstOrDefault(t => t.Id == id) : null;
         _vehicle.Draw(size, selected, _selected?.Car ?? -1, selected is not null && simulation.May(selected, link.Player), selected?.Driver == link.Player,
             selected is not null && simulation.Removable(selected, link.Player),
-            simulation.Railway.Lines, Sent, () => _selected = null, top, _drive.Top);
-        var (couplingTrain, couplingAt) = CouplingOf(simulation) is var (ct, cat) ? (ct, cat) : ((Train?)null, -2);
+            simulation.Railway.Lines, Sent, () => _selected = null, under, side);
         _couplingWindow.Draw(size, couplingTrain, couplingAt, couplingTrain is not null && simulation.May(couplingTrain, link.Player),
-            Sent, () => _coupling = null, top, _drive.Top);
+            Sent, () => _coupling = null, under, side);
         var wrecked = _wreck is { } wreckId ? simulation.Wrecks.Shown.FirstOrDefault(w => w.Id == wreckId) : default;
         if (_wreck is not null && wrecked.Car is null)
             _wreck = null;
-        // (Putting a car back is placed as a train is: a ghost where a click would put it.)
-        _wreckWindow.Draw(size, _wreck is null ? null : wrecked, simulation.Wrecks.Shown, command =>
+        // (Putting a car back is placed as a train is: a ghost where a click would put it. Only the host knows what track's torn up.)
+        _wreckWindow.Draw(size, _wreck is null ? null : wrecked, simulation.Wrecks.Shown,
+            simulation.Remote ? null : site => simulation.Railway.Damage.TornOf(site).Any(), _rerailing is not null, id => _wreck = id, command =>
             {
                 if (command is WreckCommand { Action: WreckAction.Rerail } rerail)
                     (_rerailing, _consist.Placing) = (rerail.Wreck, false);
                 else
                     Sent(command);
             },
-            () => _wreck = null, top, _drive.Top);
+            () => _wreck = null, under, side);
+        // (Let go once another's selected some other way, or its tile is.)
+        if (_wreck is not null || _coupling is not null || _selected is not null)
+            _turntable = null;
+        var tabled = _turntable is { } tableId && simulation.Railway.Network.Objects.TryGetValue(tableId, out var turned) ? turned : null;
+        if (tabled is null)
+            _turntable = null;
+        else
+            VehiclesBy(tabled);
+        _turntableWindow.Draw(size, tabled, simulation, _byTurntable, Sent, () => _turntable = null, under, side);
         _selectedCar = _selected is var (keptId, keptCar) && simulation.Trains.FirstOrDefault(t => t.Id == keptId) is { } kept && keptCar < kept.Cars.Count
             ? kept.Cars[keptCar] : null;
         _followedCar = _followed is var (followId, followCar) && simulation.Trains.FirstOrDefault(t => t.Id == followId) is { } follow && followCar < follow.Cars.Count
@@ -602,17 +695,17 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _lamps.Draw(size, driven);
         _exhaustWindow.Draw(size);
         _soundsWindow.Draw(size);
-        _hornsWindow.Draw(size, driven, command => link.Send(command));
+        _hornsWindow.Draw(size, driven, command => link.Send(command), leftTop, leftFoot);
         _warrantWindow.Draw(size, driven, simulation.Signals, command =>
         {
             if (link.Send(command) is { } why)
                 _messages.Refused(why);
-        });
+        }, leftTop, leftFoot);
         _lineupWindow.Draw(size, simulation, role != GameRole.Join);
         var here = world.Terrain?.Source;
-        _extraBoardWindow.Draw(size, _extraBoard, here is null ? null : name => Here(here, name), place => Travel(here!, place));
+        _extraBoardWindow.Draw(size, _routeName ?? "", _extraBoard, here is null ? null : name => Here(here, name), place => Travel(here!, place), leftTop, leftFoot);
         if (role != GameRole.Join)
-            _saves.Draw(size, simulation, route);
+            _saves.Draw(size, simulation, route, _routeName ?? route, Here(world.Terrain!.Source, ""), leftTop, leftFoot);
         _board.Draw(size, world, simulation, command =>
         {
             var why = link.Send(command);
@@ -725,17 +818,19 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             if (RoadVehicleDef.Find(v.Vehicle) is not { } def)
                 continue;
             var body = new PartPose(v.At, v.Turn);
-            _poses.Add(new VehiclePose(-TrafficKeys - v.Id, def.Id, def.Model, [], null, "", body, body, body, 0.0, 0.0, body, body, 0.0));
+            var key = -TrafficKeys - v.Id * TrainPoses.KeysPerTrain;
+            _poses.Add(new VehiclePose(key, def.Id, def.Model, [], null, "", body, body, body, 0.0, 0.0, body, body, 0.0));
             if (v.Trailer is var (at, turn) && def.Trailer is { } trailer)
             {
                 var part = new PartPose(at, turn);
-                _poses.Add(new VehiclePose(-TrafficKeys - TrailerKeys - v.Id, def.Id, trailer.Model, [], null, "", part, part, part, 0.0, 0.0, part, part, 0.0));
+                _poses.Add(new VehiclePose(key - 1, def.Id, trailer.Model, [], null, "", part, part, part, 0.0, 0.0, part, part, 0.0));
             }
         }
     }
 
-    /// Where road vehicles' keys start (below nought, under the wrecks'), and their trailers' past those.
-    private const long TrafficKeys = 1L << 40, TrailerKeys = 1L << 32;
+    /// Where road vehicles' keys start (below nought, under the wrecks'): each has a train's worth of its own (its trailer's the next
+    /// after its own), so one whose model's still being read is waited for alone, not with all the rest hidden till it's in.
+    private const long TrafficKeys = 1L << 40;
 
     /// The wrecked car the ray from the camera through the pointer meets first (its wreck id, how far along the ray): each taken as a
     /// box round its body as a vehicle on the track is.
@@ -1805,6 +1900,46 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         return best?.Junction;
     }
 
+    /// How far from the camera a turntable can be pointed at (metres), and its bridge's box: half as wide, and how far under and over its
+    /// rails' tops.
+    private const double TurntableReach = 200.0;
+    private const float TableHalf = 2.4f, TableUnder = 1.6f, TableOver = 0.5f;
+
+    /// The turntable whose bridge the ray from the camera through the pointer meets, nearer than any vehicle.
+    private int? TurntableUnderPointer(RouteWorld world, TerrainSource source, Simulation simulation, float2 size)
+    {
+        (int Id, double Along)? best = null;
+        foreach (var (placed, model) in world.Renderer!.MovingBridges.Placed)
+        {
+            if (model.Rim is not { } rim)
+                continue;
+            var (wx, wz) = source.FromRoute((placed.X, placed.Z));
+            if ((wx - _camera.X) * (wx - _camera.X) + (wz - _camera.Z) * (wz - _camera.Z) > TurntableReach * TurntableReach)
+                continue;
+            var turn = MovingModels.TurnOf(placed.Heading + simulation.Railway.Bridges.Drawn(placed.Id));
+            var (from, way) = RayInto(source, new PartPose((placed.X, placed.Y + Crossings.RailTop, placed.Z), turn), PointerRay(size));
+            if (Slab(from, way, new System.Numerics.Vector3(-TableHalf, -TableUnder, (float)-rim), new System.Numerics.Vector3(TableHalf, TableOver, (float)rim)) is { } along
+                && (best is null || along < best.Value.Along))
+                best = (placed.Id, along);
+        }
+
+        return best is { } hit && (VehicleUnderPointer(source, size) is not { } vehicle || vehicle.Along > hit.Along) ? hit.Id : null;
+    }
+
+    /// The vehicles on a turntable and near round it, as they're drawn (_byTurntable).
+    private void VehiclesBy(RouteObject table)
+    {
+        _byTurntable.Clear();
+        foreach (var pose in _poses)
+        {
+            var (x, z) = (pose.Body.At.X - table.X, pose.Body.At.Z - table.Z);
+            if (pose.Key < 0 || x * x + z * z > 45.0 * 45.0 || VehicleLibrary.Find(pose.Vehicle) is not { } def)
+                continue;
+            var way = System.Numerics.Vector3.Transform(System.Numerics.Vector3.UnitZ, pose.Body.Turn);
+            _byTurntable.Add(new TurntableWindow.Near(x, z, way.X, way.Z, def.Length, pose.Engine is not null));
+        }
+    }
+
     /// The track and time the train this player's driving has (its limits, how long it was given for, whether it's overdue), as last told.
     private readonly Dictionary<int, (string Limits, double Given, bool Overdue)> _trackTimes = [];
 
@@ -1907,7 +2042,11 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
     public override void RenderWorld(CommandBuffer cmd)
     {
         if (_world is { Terrain: { } terrain, Renderer: { } renderer } && _size.X > 0 && _size.Y > 0)
+        {
             renderer.Render(cmd, _size, _camera, terrain, guides: false);
+            _saves.Record(cmd, renderer, _size);
+            _trainSaver.Record(cmd, renderer, _size);
+        }
     }
 
     public override void CompositeWorld(CommandBuffer cmd)
@@ -1933,10 +2072,78 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             return;
         }
 
+        var before = simulation.Trains.Select(t => t.Id).ToHashSet();
         if (link.Send(new PlaceCommand([.. _consist.Cars.Select(CarSpec.Of)], leg.Segment.Id, leg.Forward, along, _consist.Symbol, _consist.Hot)) is { } refused)
+        {
             _messages.Refused(refused);
-        else
-            _consist.Placed();
+            return;
+        }
+
+        _savingTrain = _consist.SaveAs is { } name ? (name, _consist.Hot, before) : null;
+        _consist.Placed();
+    }
+
+    /// The route the game's on (joined, the host's).
+    private string RouteIn(GameLink link) => role == GameRole.Join ? (link as ClientLink)?.Route ?? "" : route;
+
+    /// The train just placed saved where it stands, once it's on the track (joined, once the host's put it there).
+    private void SavePlaced(Simulation simulation, GameLink link)
+    {
+        if (_savingTrain is not var (name, hot, before) || simulation.Trains.FirstOrDefault(t => t.Owner == link.Player && !before.Contains(t.Id)) is not { } train)
+            return;
+        _savingTrain = null;
+        var look = Ptc.Read(simulation.Railway, train, Math.Max(train.LeadUnit, 0));
+        var subdivision = train.Path.Legs.Reverse().Select(l => l.Segment.Name).FirstOrDefault(n => n is { Length: > 0 }) ?? "";
+        var milepost = look.MilepostAt(look.Front) is { } mile
+            ? Subdivisions.Milepost(Subdivisions.Load(simulation.Railway.Network.RouteFolder), subdivision, mile.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)) : "";
+        _trainSaver.Save(RouteIn(link), name, TrainFiles.Take(simulation.Railway, train, hot, subdivision, milepost), () => DownScreen(simulation, train));
+    }
+
+    /// How far down the screen a train's front is (0 to 1; halfway where it isn't in sight).
+    private double DownScreen(Simulation simulation, Train train)
+    {
+        const double Middle = 2.4;
+        if (_world?.Terrain is not { } ground)
+            return 0.5;
+        var (at, _) = simulation.Railway.Place(train.Path.FrontLeg, train.Path.Front);
+        var (x, z) = ground.Source.FromRoute((at.X, at.Z));
+        var to = new float3((float)(x - _camera.X), (float)(at.Y + Middle - _camera.Y), (float)(z - _camera.Z));
+        float Along(float3 way) => to.X * way.X + to.Y * way.Y + to.Z * way.Z;
+        var ahead = Along(_camera.Forward);
+        return ahead <= 0f ? 0.5 : Math.Clamp(0.5 - 0.5 * Along(_camera.Up) / (ahead * MathF.Tan(_camera.FieldOfView * 0.5f)), 0.0, 1.0);
+    }
+
+    /// The saved train picked in the menu asked to be put back where it stood, as the route opens: where to look at it from, beside its
+    /// front (none: none picked, or it was saved on another route).
+    private ExtraBoardPlace? PutStanding(Simulation simulation, GameLink link)
+    {
+        if (standing is null)
+            return null;
+        if (!string.Equals(Path.GetFileName(RouteIn(link)), Path.GetFileName(standing.Route), StringComparison.OrdinalIgnoreCase))
+        {
+            NotStood("it was saved on another route");
+            return null;
+        }
+
+        var at = standing.At;
+        _standingAsked = true;
+        if (link.Send(new PlaceCommand(standing.Consist.Cars, at.Legs[^1].Segment, at.Legs[^1].Forward, standing.Along, standing.Consist.Symbol, standing.Hot, at)) is { } why)
+            NotStood(why);
+
+        // (Ahead of it and off to its right, looking back at it.)
+        const double Ahead = 22.0, Aside = 12.0, Up = 4.5, Back = 12.0, Down = 2.0;
+        simulation.Railway.Network.SegmentsNear(Tiles.Under(at.X, at.Z));
+        var rail = simulation.Railway.Nearest((at.X, at.Z), (at.WayX, at.WayZ), PlaceReach) is var (leg, along) ? simulation.Railway.Place(leg, along).At.Y : StartHeight;
+        var (x, z) = (at.X + at.WayX * Ahead - at.WayZ * Aside, at.Z + at.WayZ * Ahead + at.WayX * Aside);
+        var (dx, dz) = (at.X - at.WayX * Back - x, at.Z - at.WayZ * Back - z);
+        return new ExtraBoardPlace("", x, rail + Up, -z, (float)(Math.Atan2(dx, -dz) * 180.0 / Math.PI), (float)(Math.Atan2(-Down, Math.Sqrt(dx * dx + dz * dz)) * 180.0 / Math.PI));
+    }
+
+    /// A saved train that couldn't be put back where it stood: why, said once it can be read, and its consist made up to be placed by hand.
+    private void NotStood(string why)
+    {
+        (_standingAsked, _notStood) = (false, $"{standing!.Name} couldn't be put back: {char.ToLowerInvariant(why[0])}{why[1..]}");
+        _consist.Open(standing.Consist);
     }
 
     /// Where on the track a train's front would be put, the pointer where it is: the track nearest where it's over the ground, run so the

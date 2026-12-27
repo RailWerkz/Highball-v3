@@ -1,4 +1,5 @@
 ﻿using Brutal.ImGuiApi;
+using Highball.Input;
 using Highball.World;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Settings;
@@ -41,41 +42,58 @@ public sealed partial class EditorScreen
     private static bool IsLight(string? model) => model?.StartsWith("light_", StringComparison.OrdinalIgnoreCase) ?? false;
     private static readonly string[] LinesideFolders = ["Meshes/Lights", "Meshes/Utility"];
 
-    /// Buildings: the models in Content/Meshes/Buildings (by name, read the first time the window's open), and the one picked; where
+    /// Buildings, props and vehicles: the group shown and its models (PlacedFiles), and the one picked (each group's kept); where
     /// they go (Free: anywhere; Roadside: beside the road nearest, its front toward it, so far past its edge) and which way they're
-    /// turned (degrees: their front facing the way it's set to, or turned from the road by that); their pictures (Previews/<name>.png,
+    /// turned (degrees: their front facing the way it's set to, or turned from the road by that); their pictures (Meshes/Previews/<name>.png,
     /// Tools/Trainz/building_previews.py's).
+    private PlacedGroup _placedGroup = PlacedGroup.Structures;
     private string[] _structureModels = [];
-    private readonly HashSet<string> _buildingModels = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<PlacedGroup, string?> _placedPicks = [];
     private bool _buildingModelsRead;
+    private static readonly (PlacedGroup Group, string Name)[] PlacedGroups = [(PlacedGroup.Structures, "Structures"), (PlacedGroup.Props, "Props"), (PlacedGroup.Vehicles, "Vehicles")];
     private string? _structureModel;
     private enum BuildingAt { Free, Roadside }
     private BuildingAt _buildingAt = BuildingAt.Roadside;
     private float _buildingOffset = 3f;
-    private static readonly string[] BuildingTurns = ["0°", "90°", "180°", "270°"];
-    private string _buildingTurn = BuildingTurns[0];
-    private readonly PictureFiles _buildingPictures = new("Meshes/Buildings/Previews", "buildings.preview");
+    /// Which way the building's front faces (a bearing), or it's turned from the road, degrees; and where the mouse went down to place it
+    /// (on the ground, on screen), if it's held there turning it.
+    private float _buildingTurn;
+    private ((double X, double Z) At, float2 Mouse)? _buildingHeld;
+    private readonly PictureFiles _buildingPictures = new(PlacedFiles.Previews, "buildings.preview");
 
-    /// Where the building being placed would go: its foot, the way its front faces (a bearing), and its footprint (its own axes).
-    private ((double X, double Z) At, double Heading, (double MinX, double MinZ, double MaxX, double MaxZ) Footprint)? _buildingGhost;
+    /// Where the building being placed would go: its foot, the way its front faces (a bearing), its footprint (its own axes), and the
+    /// free end it'd be joined to, if it would.
+    private ((double X, double Z) At, double Heading, (double MinX, double MinZ, double MaxX, double MaxZ) Footprint, TrackNode? End)? _buildingGhost;
 
-    private double BuildingTurn => double.Parse(_buildingTurn.TrimEnd('°'), System.Globalization.CultureInfo.InvariantCulture);
+    /// The tracks the building picked brings with it (none, it has none).
+    private IReadOnlyList<BuildingTrack> BuildingTracks => _structureModel is { } model && _world.Renderer is { } renderer ? renderer.Buildings.TracksOf(model) : [];
+
+    /// Degrees, from 0 up to 360.
+    private static float Turned(float degrees) => (degrees % 360f + 360f) % 360f;
 
     /// A building's footprint in its own axes (its model's), if it has a model.
     private (double MinX, double MinZ, double MaxX, double MaxZ)? FootprintOf(string model) => _world.Renderer?.Buildings.FootprintOf(model);
 
-    /// The models in Content/Meshes/Buildings read.
+    /// The group shown's models read.
     private void ReadBuildingModels()
     {
         _buildingModelsRead = true;
-        var folder = Path.Combine(ContentPath.SourceRoot, "Meshes/Buildings");
-        var names = Directory.Exists(folder)
-            ? Directory.EnumerateFiles(folder, "*.glb").Select(Path.GetFileNameWithoutExtension).OfType<string>().Order(StringComparer.OrdinalIgnoreCase).ToList()
-            : [];
-        _buildingModels.UnionWith(names);
-        _structureModels = [.. names];
-        _structureModel ??= names.FirstOrDefault();
+        _structureModels = PlacedFiles.NamesIn(_placedGroup);
+        _structureModel ??= _structureModels.FirstOrDefault();
     }
+
+    /// Another group shown, the model last picked in it picked again (or its first).
+    private void ShowPlacedGroup(PlacedGroup group)
+    {
+        if (group == _placedGroup)
+            return;
+        _placedPicks[_placedGroup] = _structureModel;
+        _placedGroup = group;
+        _structureModel = _placedPicks.GetValueOrDefault(group);
+        ReadBuildingModels();
+    }
+
+    private string PlacedGroupName => PlacedGroups.First(g => g.Group == _placedGroup).Name;
 
     /// The object selected, if one is; the objects in tiles on screen this frame.
     private RouteObject? _selectedObject;
@@ -384,7 +402,8 @@ public sealed partial class EditorScreen
                 if (File.Exists(path))
                 {
                     using var image = Brutal.StbApi.Stb.Load(path, 4);
-                    var texture = Texture2D.FromPixels(image.Width, image.Height, image.AsSpan(), true, false, srgb: true, name: name);
+                    // (Not as sRGB: the UI draws colours as they are, so that would show it darkened.)
+                    var texture = Texture2D.FromPixels(image.Width, image.Height, image.AsSpan(), true, false, name: name);
                     made = (Game.Instance.AddTexture(texture), new float2(image.Width, image.Height));
                 }
             }
@@ -557,8 +576,22 @@ public sealed partial class EditorScreen
                 _buildingAt = BuildingAt.Free;
             if (_buildingAt == BuildingAt.Roadside)
                 Slider("##buildingoffset", "Past the road's edge", ref _buildingOffset, 0f, 30f, width, "", true, v => Units.Length(v));
-            Choice(_buildingAt == BuildingAt.Roadside ? "Turned from the road" : "Facing", "##buildingturn", BuildingTurns, ref _buildingTurn, width);
-            ModelList("Building", "##buildingmodel", _structureModels, ref _structureModel, width);
+            Section(_buildingAt == BuildingAt.Roadside ? "Turned from the road" : "Facing");
+            ImGui.SetNextItemWidth(width);
+            var turn = _buildingTurn;
+            if (ImGui.InputFloat("##buildingturn", ref turn, 1f, 15f, "%.1f°"))
+                _buildingTurn = Turned(turn);
+            Section("Kind");
+            var third = new float2((width - S(16f)) / 3f, 0f);
+            foreach (var (group, name) in PlacedGroups)
+            {
+                if (group != PlacedGroups[0].Group)
+                    ImGui.SameLine();
+                if (Segment($"{name}##placedgroup", _placedGroup == group, third, Accent))
+                    ShowPlacedGroup(group);
+            }
+
+            ModelList("Model", "##buildingmodel", _structureModels, ref _structureModel, width);
         }
         ImGui.PopStyleVar(2);
         EndToolWindow();
@@ -569,6 +602,7 @@ public sealed partial class EditorScreen
     {
         Heading("Turn");
         var half = new float2((width - S(8f)) * 0.5f, 0f);
+        ImGui.BeginDisabled(_world.Track.IsJoined(building));
         foreach (var (label, by) in (ReadOnlySpan<(string, double)>)[("Turn left##buildingleft", -90.0), ("Turn right##buildingright", 90.0)])
         {
             if (by > 0.0)
@@ -580,26 +614,67 @@ public sealed partial class EditorScreen
                 _world.Track.Replace(building, turned);
                 EndChange();
                 _selectedObject = turned;
-                return;
+                break;
             }
         }
+
+        ImGui.EndDisabled();
     }
 
     /// Placing a building: where it'd go (Free: at the pointer, facing as set; Roadside: beside the road nearest, its front toward it
-    /// turned as set, its nearest side to the road so far past its edge), put down at a click, as one change.
+    /// turned as set, its nearest side to the road so far past its edge; or, one with its own tracks, the pointer at a
+    /// track's free end: on from that, joined to it; or, Free, at a track guide: a track of its along it; either way its front the way
+    /// along nearest the way it's set to face), put down at a click, its tracks laid with it, as one change. Free, and not on a guide or
+    /// an end, the mouse held and drawn away turns its front toward the pointer, and it's put down as the button's let go.
     private void BuildingInput((double X, double Z) p, TerrainSource source, bool clicked)
     {
         if (_structureModel is not { } model || FootprintOf(model) is not { } footprint)
             return;
-        var (at, heading) = (p, BuildingTurn);
-        if (_buildingAt == BuildingAt.Roadside)
+        if (Bindings.Pressed("Building.TurnRound"))
+            _buildingTurn = Turned(_buildingTurn + 180f);
+        var mouse = ImGui.GetIO().MousePos;
+        var turning = _buildingHeld;
+        if (turning is { } held)
+        {
+            var (dx, dz) = (p.X - held.At.X, p.Z - held.At.Z);
+            var (mx, my) = (mouse.X - held.Mouse.X, mouse.Y - held.Mouse.Y);
+            if (mx * mx + my * my > S(12f) * S(12f) && dx * dx + dz * dz > 1.0)
+                _buildingTurn = Turned((float)TrackNetwork.BearingOf((dx, dz)));
+            p = held.At;
+            // (Let go of: put down, but where that was missed, off the view.)
+            clicked = ImGui.IsMouseReleased(ImGuiMouseButton.Left);
+            if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                _buildingHeld = null;
+        }
+
+        var (at, heading) = (p, _buildingTurn % 360.0);
+        double? height = null;
+        var tracks = BuildingTracks;
+        var end = tracks.Count > 0 && turning is null ? NearestNode(mouse, TrackNetwork.TakesBuilding) : null;
+        if (end is not null && MovingModels.Of(model) is { Rim: { } rim })
+        {
+            // (A turntable: the track's end on its rim.)
+            (at, height, heading) = _world.Track.TableAtEnd(end, rim, heading);
+        }
+        else if (end is not null)
+        {
+            (at, height, heading) = _world.Track.BuildingAtEnd(end, tracks, heading);
+        }
+        else if (turning is null && _buildingAt == BuildingAt.Free && _trackGuides && _pointerGround is { } ground && _world.Renderer is { } renderer &&
+                 TrackNetwork.BuildingOnGuide((q, reach) =>
+                 {
+                     var (wx, wz) = source.FromRoute(q);
+                     return renderer.Guides.NearestLine(wx, wz, reach) is var (near, along) ? (source.ToRoute(near.X, near.Z), along) : null;
+                 }, p, SnapReach(ground, _viewport.Max - _viewport.Min), tracks, heading) is var (on, line))
+            (at, heading) = (on, line);
+        else if (_buildingAt == BuildingAt.Roadside)
         {
             if (RoadBeside(p, source) is not { } road)
                 return;
             // (Toward the road from its side, the front turned from that; then how far its footprint reaches toward the road from its foot.)
             var left = JunctionGeometry.LeftOf(road.Way);
             var toward = road.Left ? (X: -left.X, Z: -left.Z) : left;
-            heading = (TrackNetwork.BearingOf(toward) + BuildingTurn) % 360.0;
+            heading = (TrackNetwork.BearingOf(toward) + _buildingTurn) % 360.0;
             var front = TrackNetwork.WayOf(heading);
             var across = (X: front.Z, Z: -front.X);
             var (lx, lz) = (toward.X * across.X + toward.Z * across.Z, toward.X * front.X + toward.Z * front.Z);
@@ -608,15 +683,21 @@ public sealed partial class EditorScreen
             var away = road.Half + _buildingOffset + reach;
             at = (road.At.X - toward.X * away, road.At.Z - toward.Z * away);
         }
+        else if (clicked && turning is null && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            // (Free: put down as the button's let go, turned till then.)
+            _buildingHeld = (p, mouse);
+            clicked = false;
+        }
 
-        _buildingGhost = (at, heading, footprint);
+        _buildingGhost = (at, heading, footprint, end);
         if (!clicked)
             return;
         BeginChange();
-        _selectedObject = _world.Track.PlaceObject(new RouteObject
+        _selectedObject = _world.Track.PlaceBuilding(new RouteObject
         {
-            Kind = ObjectKind.Structure, Model = model, X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z, Heading = heading,
-        });
+            Kind = ObjectKind.Structure, Model = model, X = at.X, Y = height ?? HeightAt(source)(at.X, at.Z), Z = at.Z, Heading = heading,
+        }, tracks);
         EndChange();
     }
 
@@ -730,6 +811,8 @@ public sealed partial class EditorScreen
         (_structureGhost, _freeLinesideGhost, _buildingGhost) = (null, null, null);
         var objectTool = ObjectTool;
         var placing = objectTool && _world3D && _world.Terrain is not null && _objectsPlace;
+        if (!placing || OnLineside || OnSignage)
+            _buildingHeld = null;
         if (!placing || !OnLineside || !Fencing)
             _fenceStart = null;
         if (!placing || !OnLineside || _linesideMode != LinesideMode.Wire)
@@ -1164,6 +1247,18 @@ public sealed partial class EditorScreen
         {
             Footprint(draw, source, ghost.At, ghost.Heading, ghost.Footprint, faint, origin, size);
             Lineside(draw, source, ghost.At, false, origin, size, 0.6f);
+            // (Its own tracks, a ring at each end that isn't closed, filled where it'd be joined.)
+            var front = TrackNetwork.WayOf(ghost.Heading);
+            foreach (var track in BuildingTracks)
+            {
+                var parts = track.At(ghost.At, front);
+                var (a, b) = (parts[0].From, parts[^1].To);
+                foreach (var part in parts)
+                    DrawPart(draw, source, part, origin, size, faint, S(2f));
+                foreach (var (p, closed) in (ReadOnlySpan<((double X, double Z), bool)>)[(a, track.Closed0), (b, track.Closed1)])
+                    if (!closed && Project(Ground(source, p), origin, size) is { } ring)
+                        RingDot(draw, ring, false, ghost.End is { } to && Math.Abs(to.X - p.X) + Math.Abs(to.Z - p.Z) < 0.1);
+            }
         }
         DrawWiring(draw, source, origin, size);
         DrawObjectGizmo(draw, source, origin, size);
@@ -1282,7 +1377,7 @@ public sealed partial class EditorScreen
             SignMeshes.TrackSign => segment?.Name,
             _ => null,
         };
-        if (fromTrack is { } text && text != sign.Text && ImGui.Button($"Use the track's ({text})##signfromtrack", new float2(width, 0f)))
+        if (fromTrack is { } text && text != sign.Text && Press($"Use the track's ({text})##signfromtrack", new float2(width, 0f)))
             SetSignText(sign, text);
     }
 
@@ -1323,6 +1418,8 @@ public sealed partial class EditorScreen
         if (routeObject.ByTrack)
             rows.Add(("Off the track", Units.Length(routeObject.Offset)));
         rows.Add(("Rotation", string.Create(c, $"{routeObject.Heading:0.0}°")));
+        if (_world.Track.TrackOf(routeObject).Count > 0)
+            rows.Add(("Track", _world.Track.IsJoined(routeObject) ? "Connected" : "Not connected"));
         Rows("##object", [.. rows], width);
         if (routeObject.Kind == ObjectKind.Sign && SignMeshes.LinesOf(routeObject.Model) is var count and > 0)
             SignTextRows(routeObject, count, width);
@@ -1340,7 +1437,7 @@ public sealed partial class EditorScreen
 
             // (A propane tank behind it, an object of its own: selected once it's down, to move or turn.)
             ImGui.Dummy(new float2(0f, S(2f)));
-            if (ImGui.Button("Add propane tank##housepropane", new float2(width, 0f)) && _world.Terrain is { } terrain)
+            if (Press("Add propane tank##housepropane", new float2(width, 0f)) && _world.Terrain is { } terrain)
             {
                 var (at, heading) = TrackNetwork.PropaneAt(routeObject);
                 BeginChange();
@@ -1358,7 +1455,7 @@ public sealed partial class EditorScreen
         {
             // (Its catwalk to its other side.)
             ImGui.Dummy(new float2(0f, S(2f)));
-            if (ImGui.Button("Turn round##turnbridge", new float2(width, 0f)))
+            if (Press("Turn round##turnbridge", new float2(width, 0f)))
             {
                 var turned = TurnedRound(routeObject);
                 BeginChange();

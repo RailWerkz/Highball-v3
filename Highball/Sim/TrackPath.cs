@@ -123,6 +123,9 @@ public sealed class TrackPath
     public double Rear => _rear;
     public double Front => _front;
 
+    /// The railway it's on.
+    public Railway Railway => _railway;
+
     /// The leg under the front, and under the rear.
     public Leg FrontLeg => _legs[^1];
     public Leg RearLeg => _legs[0];

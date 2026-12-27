@@ -8,51 +8,34 @@ namespace Highball.World;
 /// normal map, OpenGL: green up the image) and its surface (AO red, roughness green, metal blue: the vehicles' AoRoughMetal). A
 /// painted model's texture <c>name.png</c> has them beside it as <c>name_Normal.png</c> and <c>name_AoRoughMetal.png</c> (Substance
 /// Painter's exports, block-compressed and cached as the vehicles' are); a part without them gets a flat normal and a surface with
-/// nothing in it (its alpha 0: model.frag then lights it as it always has).
+/// nothing in it (its alpha 0: model.frag then lights it as it always has). Read here, on any thread; made and kept by KeptTextures.
 public static class ModelMaps
 {
     /// The set's layout: colour, normal, surface.
     public static VkDescriptorSetLayout SetLayout => TextureBinding.SetLayoutFor(3);
 
-    /// A colour (a texture already made) bound with no maps of its own: the flat normal and the empty surface (made the first time,
-    /// into the owner's images, which it frees).
-    public static TextureBinding Plain(Texture2D colour, List<Texture2D> images) => new(colour, Flat(images), Nothing(images));
+    /// A texture's maps read: its colour, and its relief and surface where it has them. Name: what its memory's called.
+    public sealed record Maps(string Name, ModelTextures.Map Colour, ModelTextures.Map? Normal = null, ModelTextures.Map? Surface = null);
 
-    /// A painted model's texture file bound with its maps, if they're there (each compressed and cached; white where it won't read),
-    /// else plain. Its textures go into the owner's images.
-    public static TextureBinding Painted(string path, List<Texture2D> images)
+    /// Plain white: what's drawn where a texture won't read.
+    public static Maps White => new("white", ModelTextures.Solid(1f, 1f, 1f));
+
+    /// A painted model's texture file read with its maps, if they're there (each compressed and cached; white where it won't read).
+    public static Maps Painted(string path)
     {
-        var folder = Path.GetDirectoryName(path) ?? "";
-        var stem = Path.GetFileNameWithoutExtension(path);
-        var (normal, surface) = (Path.Combine(folder, $"{stem}_Normal.png"), Path.Combine(folder, $"{stem}_AoRoughMetal.png"));
-        Texture2D colour;
-        try
-        {
-            colour = File.Exists(normal) || File.Exists(surface)
-                ? ModelTextures.Make(ModelTextures.Compressed(path, BlockCompress.Kind.Color), stem)
-                : Texture2D.LoadFile(path, true, true, srgb: true);
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException)
-        {
-            Log.Warn($"{path}: {e.Message}");
-            colour = Texture2D.Solid(new byte4(255, 255, 255, 255));
-        }
-
-        images.Add(colour);
-        var n = File.Exists(normal) ? Map(normal, BlockCompress.Kind.Normal) : null;
-        var s = File.Exists(surface) ? Map(surface, BlockCompress.Kind.Data) : null;
-        if (n is not null)
-            images.Add(n);
-        if (s is not null)
-            images.Add(s);
-        return new TextureBinding(colour, n ?? Flat(images), s ?? Nothing(images));
+        var stem = Path.Combine(Path.GetDirectoryName(path) ?? "", Path.GetFileNameWithoutExtension(path));
+        var (normal, surface) = (stem + "_Normal.png", stem + "_AoRoughMetal.png");
+        var mapped = File.Exists(normal) || File.Exists(surface);
+        var colour = mapped ? Map(path, BlockCompress.Kind.Color) ?? White.Colour : ModelTextures.Decode(path);
+        return new Maps(Path.GetFileName(stem), colour,
+            File.Exists(normal) ? Map(normal, BlockCompress.Kind.Normal) : null, File.Exists(surface) ? Map(surface, BlockCompress.Kind.Data) : null);
     }
 
-    private static Texture2D? Map(string path, BlockCompress.Kind kind)
+    private static ModelTextures.Map? Map(string path, BlockCompress.Kind kind)
     {
         try
         {
-            return ModelTextures.Make(ModelTextures.Compressed(path, kind), Path.GetFileNameWithoutExtension(path), colour: false);
+            return ModelTextures.Compressed(path, kind);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException)
         {
@@ -60,23 +43,4 @@ public static class ModelMaps
             return null;
         }
     }
-
-    // (Each owner's own pair, made once into its images (again once it's freed them). A surface map read has alpha 1; this
-    // one's 0, which model.frag reads as none.)
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<List<Texture2D>, Texture2D[]> Defaults = [];
-
-    private static Texture2D[] DefaultsOf(List<Texture2D> images)
-    {
-        if (Defaults.TryGetValue(images, out var pair) && images.Contains(pair[0]))
-            return pair;
-        Defaults.Remove(images);
-        pair = [Texture2D.Solid(new byte4(128, 128, 255, 255)), Texture2D.Solid(new byte4(255, 255, 255, 0))];
-        images.AddRange(pair);
-        Defaults.Add(images, pair);
-        return pair;
-    }
-
-    private static Texture2D Flat(List<Texture2D> images) => DefaultsOf(images)[0];
-
-    private static Texture2D Nothing(List<Texture2D> images) => DefaultsOf(images)[1];
 }

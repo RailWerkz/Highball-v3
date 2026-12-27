@@ -163,11 +163,11 @@ public static class Crossings
     private const string AsphaltOf = "Asphalt ";
 
     /// Every surface a road (or a surface, or a crossing's road) can be given, as it's chosen and saved: Roads' first (asphalt, its use's
-    /// own), then each other asphalt in the library (AsphaltOf its name), then the rest of Roads.
+    /// own), then each asphalt in the library that isn't just that (AsphaltOf its name), then the rest of Roads.
     public static string[] RoadSurfaces => _roadSurfaces ??=
     [
         Roads[0].Name,
-        .. MaterialLibrary.Materials.Where(m => m.Kind == "Asphalt" && MaterialLibrary.Uses.TryGetValue(Roads[0].Use, out var use) && !use.Materials.Contains(m.Name))
+        .. MaterialLibrary.Materials.Where(m => m.Kind == "Asphalt" && MaterialLibrary.Uses.TryGetValue(Roads[0].Use, out var use) && !(use.Materials.Length == 1 && use.Materials[0] == m.Name))
             .Select(m => AsphaltOf + m.Name),
         .. Roads.Skip(1).Select(r => r.Name),
     ];
@@ -179,6 +179,9 @@ public static class Crossings
     public static float RoadCode(string road) =>
         MaterialLibrary.Code(6, road.StartsWith(AsphaltOf, StringComparison.Ordinal) ? MaterialLibrary.LookOf(road[AsphaltOf.Length..], Roads[0].Use)
             : MaterialLibrary.Look(Array.Find(Roads, r => r.Name == road) is { Use: { } u } ? u : Roads[0].Use));
+
+    /// A piece of road's number (0 to 1) by its id, so no two show the same stretch of their surface.
+    public static float RoadSeed(int id) => (float)(id * 0.6180339887 % 1.0);
 
     /// Which way a set of flashers faces (a mast's; a cantilever's on its pole, or on its arm): none there; the traffic coming; both
     /// ways (a second set back to back); away from it (a one-way road's far side). Each as saved, and as the window names it.

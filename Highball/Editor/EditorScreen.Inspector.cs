@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using Brutal.ImGuiApi;
 using Highball.World;
 using RailWerkz.Core.Settings;
@@ -28,8 +28,8 @@ public sealed partial class EditorScreen
 
     /// The Outliner's groups, in the order they're shown.
     private static readonly string[] OutlineGroups =
-        ["Track", "Junctions", "Track circuits", "Signals", "Bridges", "Signal bridges", "Crossings", "Roads", "Signs", "Lights & utility", "Buildings",
-            "Surfaces"];
+        ["Track", "Junctions", "Track circuits", "Signals", "Bridges", "Signal bridges", "Crossings", "Roads", "Signs", "Lights & utility", "Structures", "Props",
+            "Vehicles", "Surfaces"];
 
     /// The Outliner's lines by region, each group's (OutlineGroups), and what they were made from (the track's, its bridges', the roads'
     /// and the streamed tiles' versions); and those being made again (BuildOutline, a little a frame), from what.
@@ -49,7 +49,7 @@ public sealed partial class EditorScreen
         ObjectKind.Crossing => 6,
         ObjectKind.Sign => 8,
         ObjectKind.Light or ObjectKind.Pole => 9,
-        ObjectKind.Structure => 10,
+        ObjectKind.Structure => 10 + (int)PlacedFiles.GroupOf(routeObject.Model),
         _ => -1,
     };
 
@@ -146,8 +146,12 @@ public sealed partial class EditorScreen
                 BridgeSection(terrain.Source, width);
                 RoadBridgeSection(terrain.Source, width);
             }
+            else if (_structuresPage == StructuresPage.Outlines)
+                OutlineSection(width);
             else if (_structuresPage == StructuresPage.Spans)
                 SpanSection(width);
+            else if (_structuresPage == StructuresPage.Walls)
+                WallSection(width);
             else
                 TunnelSection(terrain.Source, width);
             ImGui.PopStyleVar();
@@ -176,22 +180,47 @@ public sealed partial class EditorScreen
             case SelKind.Node when _selected is { } node: InspectNode(node, width); break;
         }
 
-        StoredData(width);
+        // (EDITOR_V5 has it on a page of its own.)
+        if (!_v5)
+            StoredData(width);
     }
 
     /// The name, large, and what it is under it, smaller and dim.
     private static void Title(string name, string what)
     {
+        if (_form)
+        {
+            FormTitle(name, what);
+            return;
+        }
+
         var list = ImGui.GetWindowDrawList();
         var at = ImGui.GetCursorScreenPos() + new float2(0f, S(4f));
-        Canvas.Text(list, Bold, S(18f), at, Text, name);
-        Canvas.Text(list, Regular, S(13f), at + new float2(0f, S(25f)), TextDim, what);
+        Canvas.Text(list, Bold, Keys ? HeadSize(19f) : S(18f), at, Text, name);
+        Canvas.Text(list, Regular, S(13f), at + new float2(0f, S(Keys ? 27f : 25f)), TextDim, what);
         ImGui.Dummy(new float2(0f, S(48f)));
+        if (_underTitle is not { } under)
+            return;
+        _underTitle = null;
+        under();
     }
 
     /// A heading over a group of rows: small capitals, faint, with room above.
     private static void Heading(string title)
     {
+        if (Flat)
+        {
+            FormHeading(title);
+            return;
+        }
+
+        if (Keys)
+        {
+            ImGui.Dummy(new float2(0f, S(4f)));
+            ImGui.TextColored(TextDim.Float4, title);
+            return;
+        }
+
         ImGui.Dummy(new float2(0f, S(10f)));
         Canvas.Text(ImGui.GetWindowDrawList(), Bold, S(11f), ImGui.GetCursorScreenPos(), TextFaint, title.ToUpperInvariant());
         ImGui.Dummy(new float2(0f, S(14f)));
@@ -200,10 +229,18 @@ public sealed partial class EditorScreen
     /// Rows of a label (dim) and its value.
     private static void Rows(string id, (string Label, string Value)[] rows, float width)
     {
+        if (_form)
+        {
+            FormRows(rows, width);
+            return;
+        }
+
         ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new float2(0f, S(4f)));
+        // (Wide enough for the longest label, with a gap before the values.)
+        var labels = MathF.Max(S(92f), rows.Length > 0 ? rows.Max(r => ImGui.CalcTextSize(r.Label).X) + S(16f) : 0f);
         if (ImGui.BeginTable(id, 2, ImGuiTableFlags.SizingFixedFit, new float2(width, 0f)))
         {
-            ImGui.TableSetupColumn("label", ImGuiTableColumnFlags.WidthFixed, S(92f));
+            ImGui.TableSetupColumn("label", ImGuiTableColumnFlags.WidthFixed, labels);
             ImGui.TableSetupColumn("value", ImGuiTableColumnFlags.WidthStretch);
             foreach (var (label, value) in rows)
             {
@@ -211,7 +248,11 @@ public sealed partial class EditorScreen
                 ImGui.TableNextColumn();
                 ImGui.TextColored(TextDim.Float4, label);
                 ImGui.TableNextColumn();
+                if (!LegacyEditor)
+                    ImGui.PushTextWrapPos(0f);
                 ImGui.TextColored(Text.Float4, value);
+                if (!LegacyEditor)
+                    ImGui.PopTextWrapPos();
             }
 
             ImGui.EndTable();
@@ -286,20 +327,27 @@ public sealed partial class EditorScreen
         var rise = _world.Track.NodeHeight(b) - _world.Track.NodeHeight(a);
         var grade = Math.Abs(rise) / Math.Max(length, 1e-6);
         var steep = grade > GradeRules.Track.MaxGrade + 1e-4;
-        Title($"Track {NumberOf(run)}", $"{run[0].TrackType} · {EndName(a)} to {EndName(b)}");
-        Heading("Details");
-        Rows("##track",
+        Title($"Track {NumberOf(run)}", _v5 ? "" : $"{run[0].TrackType} · {EndName(a)} to {EndName(b)}");
+        (string, string)[] details =
         [
             ("Length", Units.Length(length)), ("Curvature", CurvatureOf(run)),
             ("Grade", string.Create(CultureInfo.InvariantCulture, $"{grade * 100.0:0.00} %{(steep ? " (too steep)" : "")}")),
             ("Rise", (rise >= 0 ? "+" : "-") + Units.Height(Math.Abs(rise))), ("From", EndName(a)), ("To", EndName(b)),
-        ], width);
+        ];
 
         // (The railway OpenStreetMap has under its middle, if there's one near; its speeds each way named by the end it's towards.)
         var at = middle.Part.At(0.5);
         var osm = OsmRailNear(at, OsmRailReach);
         var tags = osm?.Way.Rail;
         var osmLimit = tags is null ? null : MphOf(tags.MaxSpeed) ?? Lowest(MphOf(tags.Forward), MphOf(tags.Backward));
+        if (_v5)
+        {
+            RunPagesV5(run, a, b, details, tags, osmLimit, () => OsmRows(), at, middle, width);
+            return;
+        }
+
+        Heading("Details");
+        Rows("##track", details, width);
         TrackTypeRows(run, width);
         SpeedLimitRows(run, osmLimit, width);
         TrackNameRows(run, tags?.Name, width);
@@ -308,8 +356,15 @@ public sealed partial class EditorScreen
         RideRows(run, width);
         LookRows(run, width);
         BufferStopRows(a, b);
-        if (osm is { } found)
+        OsmRows();
+        RunSpeedRows(run, width);
+        ShapeRows(run, width);
+        Location(at, _world.Track.ProfileOf(middle).HeightAt(0.5), width);
+
+        void OsmRows()
         {
+            if (osm is not { } found)
+                return;
             Heading("OpenStreetMap");
             var rows = new List<(string, string)>();
             if (tags?.Name is { } name)
@@ -334,10 +389,6 @@ public sealed partial class EditorScreen
             if (rows.Count > 0)
                 Rows("##osmrail", [.. rows], width);
         }
-
-        RunSpeedRows(run, width);
-        ShapeRows(run, width);
-        Location(at, _world.Track.ProfileOf(middle).HeightAt(0.5), width);
     }
 
     /// A buffer stop (TrackNode.BufferStop) put at or taken off each of a run's ends that's a free end, one track's end: named by its
@@ -396,7 +447,7 @@ public sealed partial class EditorScreen
             _speedBox = (run[0].Id, now, new ImInputString(16, System.Text.Encoding.UTF8.GetBytes(now)));
         }
 
-        if (osm is { } speed && ImGui.Button(string.Create(c, $"Use OpenStreetMap's ({speed * perMph:0.##} {unit})##osmspeed"), new float2(width, 0f)))
+        if (osm is { } speed && Press(string.Create(c, $"Use OpenStreetMap's ({speed * perMph:0.##} {unit})##osmspeed"), new float2(width, 0f)))
             SetSpeedLimit(run, speed);
     }
 
@@ -408,7 +459,7 @@ public sealed partial class EditorScreen
         Heading("Track name");
         if (TextBox($"trackname{run[0].Id}", run.All(s => s.Name == name) ? name ?? "" : "", width) is { } typed)
             SetTrackName(run, typed.Length == 0 ? null : typed);
-        if (osm is { } named && ImGui.Button($"Use OpenStreetMap's ({named})##osmname", new float2(width, 0f)))
+        if (osm is { } named && Press($"Use OpenStreetMap's ({named})##osmname", new float2(width, 0f)))
             SetTrackName(run, named);
     }
 
@@ -420,7 +471,7 @@ public sealed partial class EditorScreen
         Heading("Track number");
         if (TextBox($"tracknumber{run[0].Id}", run.All(s => s.Number == number) ? number ?? "" : "", width) is { } typed)
             SetTrackNumber(run, typed.Length == 0 ? null : typed);
-        if (osm is { } numbered && numbered != number && ImGui.Button($"Use OpenStreetMap's ({numbered})##osmnumber", new float2(width, 0f)))
+        if (osm is { } numbered && numbered != number && Press($"Use OpenStreetMap's ({numbered})##osmnumber", new float2(width, 0f)))
             SetTrackNumber(run, numbered);
     }
 
@@ -445,6 +496,8 @@ public sealed partial class EditorScreen
         var mixed = !run.All(s => s.RuleSet == id);
         var rules = RuleSets.Of(id) ?? RuleSets.Default;
         Heading("Signal rules");
+        if (_form)
+            FormLabel("Rules");
         ImGui.SetNextItemWidth(width);
         if (ImGui.BeginCombo("##rulesets", mixed ? "" : id is null ? $"{rules.Name} (default)" : rules.Name))
         {
@@ -461,10 +514,10 @@ public sealed partial class EditorScreen
         }
 
         if (!mixed)
-            Rows("##rules", [("Railroad", rules.Railroad), ("Rules", rules.Rules), ("Signalling", rules.Route ? "Route" : "Speed"), ("Book", rules.Book)], width);
-        if (osm is { } byOperator && byOperator.Id != id && ImGui.Button($"Use OpenStreetMap's ({byOperator.Name})##osmrules", new float2(width, 0f)))
+            Rows("##rules", [("Railroad", rules.Railroad), (_form ? "Rule numbers" : "Rules", rules.Rules), ("Signalling", rules.Route ? "Route" : "Speed"), ("Book", rules.Book)], width);
+        if (osm is { } byOperator && byOperator.Id != id && Press($"Use OpenStreetMap's ({byOperator.Name})##osmrules", new float2(width, 0f)))
             SetRuleSet(run, byOperator.Id);
-        if (!mixed && ImGui.Button("Apply to the whole subdivision##subdivision", new float2(width, 0f)))
+        if (!mixed && Press("Apply to the whole subdivision##subdivision", new float2(width, 0f)))
             SetRuleSet(Subdivision(run), rules.Id);
     }
 
@@ -601,9 +654,10 @@ public sealed partial class EditorScreen
             DrawJunctionControls(junction, width);
         }
 
-        // (Signals round it and every junction beside it, of the head type the Signalling tool has chosen.)
-        Heading("Signalling");
-        if (ImGui.Button("Make control point##controlpoint"u8, new float2(width, 0f)))
+        // (Signals round it and every junction beside it, of the head type the Signalling tool has chosen: on EDITOR_V5's Signalling page.)
+        if (!_v5)
+            Heading("Signalling");
+        if (!_v5 && Press("Make control point##controlpoint", new float2(width, 0f)))
         {
             BeginChange();
             _world.Track.MakeControlPoint(junction, _signalType, _world.Terrain is { } terrain ? HeightAt(terrain.Source) : null);
@@ -631,9 +685,8 @@ public sealed partial class EditorScreen
 
     // --- The Outliner. ---
 
-    /// The Outliner: each region with what's streamed in of it, its track and its junctions; the selected one lit; a click on one
-    /// selects it and takes the view to it.
-    private void DrawOutliner()
+    /// What the Outliner lists, kept up with the world.
+    private void UpdateOutline()
     {
         // (Made again when what it lists changes: not when grading only moves heights, unless that moves bridges; a little a frame, the
         // lines as they were shown till it's done.)
@@ -650,7 +703,13 @@ public sealed partial class EditorScreen
                     break;
                 }
         }
+    }
 
+    /// The Outliner: each region with what's streamed in of it, its track and its junctions; the selected one lit; a click on one
+    /// selects it and takes the view to it.
+    private void DrawOutliner()
+    {
+        UpdateOutline();
         // (Which kind is listed, and what its names have in them: both narrow the tree, a search opening every group with a match.)
         ImGui.SetNextItemWidth(S(130f));
         if (ImGui.BeginCombo("##outlinekind", _outlineKind < 0 ? "Everything" : OutlineGroups[_outlineKind]))
@@ -720,17 +779,7 @@ public sealed partial class EditorScreen
             var item = items[k];
             if (!Matches(item, search))
                 continue;
-            var selected = item switch
-            {
-                { Signal: { } s } => ReferenceEquals(s, _selectedSignal) && SignalKept(),
-                { Object: { } o } => ReferenceEquals(o, _selectedObject) && ObjectKept(),
-                { Road: { } r } => _selectedRoad is { } road && r.Contains(road),
-                { Area: { } a } => ReferenceEquals(a, _selectedArea),
-                { Bridge: { } b } => _bridgePicked is { } picked && picked.Run == b.Along.Run[0].Segment && picked.At >= b.From && picked.At <= b.To,
-                { Junction: { } j } => ReferenceEquals(j, _selectedJunction) && JunctionKept(),
-                { Circuit: { } c } => SelectedCircuit is { } chosen && chosen == _world.Track.CircuitOf(c),
-                _ => _selectedRun?.Contains(item.Run![0]) ?? false,
-            };
+            var selected = OutlineSelected(item);
             var flags = ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen | ImGuiTreeNodeFlags.SpanAvailWidth |
                         (selected ? ImGuiTreeNodeFlags.Selected : ImGuiTreeNodeFlags.None);
             ImGui.TreeNodeEx($"{item.Label}###{label}{k}", flags);
@@ -751,6 +800,19 @@ public sealed partial class EditorScreen
 
         ImGui.TreePop();
     }
+
+    /// Whether an Outliner line's what's selected.
+    private bool OutlineSelected(OutlineItem item) => item switch
+    {
+        { Signal: { } s } => ReferenceEquals(s, _selectedSignal) && SignalKept(),
+        { Object: { } o } => ReferenceEquals(o, _selectedObject) && ObjectKept(),
+        { Road: { } r } => _selectedRoad is { } road && r.Contains(road),
+        { Area: { } a } => ReferenceEquals(a, _selectedArea),
+        { Bridge: { } b } => _bridgePicked is { } picked && picked.Run == b.Along.Run[0].Segment && picked.At >= b.From && picked.At <= b.To,
+        { Junction: { } j } => ReferenceEquals(j, _selectedJunction) && JunctionKept(),
+        { Circuit: { } c } => SelectedCircuit is { } chosen && chosen == _world.Track.CircuitOf(c),
+        _ => _selectedRun?.Contains(item.Run![0]) ?? false,
+    };
 
     /// An Outliner line chosen: what it's for selected, and (unless not asked) the view taken to it.
     private void Choose(OutlineItem item, bool go = true)
@@ -912,13 +974,13 @@ public sealed partial class EditorScreen
             In(at, 7).Add(new OutlineItem(label, null, null, null, at) { Road = road });
         }
 
-        foreach (var area in _world.Roads.Areas.Values.ToList())
+        foreach (var area in _world.Roads.Areas.Values.Where(a => a.Building == 0).ToList())
         {
             var (cx, cz) = (area.Corners.Average(c => c.X), area.Corners.Average(c => c.Z));
             var size = 0.0;
             for (int i = 0, j = area.Corners.Length - 1; i < area.Corners.Length; j = i++)
                 size += area.Corners[j].X * area.Corners[i].Z - area.Corners[i].X * area.Corners[j].Z;
-            In((cx, cz), 11).Add(new OutlineItem($"{area.Surface} · {Units.Area(Math.Abs(size) * 0.5)}", null, null, null, (cx, cz)) { Area = area });
+            In((cx, cz), 13).Add(new OutlineItem($"{area.Surface} · {Units.Area(Math.Abs(size) * 0.5)}", null, null, null, (cx, cz)) { Area = area });
         }
 
         foreach (var groups in outline.Values)
@@ -931,7 +993,7 @@ public sealed partial class EditorScreen
             groups[3].Sort((p, q) => p.Signal!.Id.CompareTo(q.Signal!.Id));
             groups[4].Sort((p, q) => (q.Bridge!.To - q.Bridge.From).CompareTo(p.Bridge!.To - p.Bridge.From));
             groups[7].Sort((p, q) => q.Road!.Sum(r => r.Part.Length).CompareTo(p.Road!.Sum(r => r.Part.Length)));
-            groups[11].Sort((p, q) => p.Area!.Id.CompareTo(q.Area!.Id));
+            groups[13].Sort((p, q) => p.Area!.Id.CompareTo(q.Area!.Id));
             foreach (var g in (ReadOnlySpan<int>)[5, 6, 8, 9, 10])
                 groups[g].Sort((p, q) => string.Compare(p.Label, q.Label, StringComparison.OrdinalIgnoreCase) is var byName and not 0
                     ? byName

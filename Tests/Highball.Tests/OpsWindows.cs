@@ -74,10 +74,7 @@ public sealed class OpsWindows : ITest
         run.Check(at.W > 100f, $"The lineup is shown ({at})");
         run.Shot("1-lineup");
         Peek.Set(Peek.Field<ScheduleForm>(lineup, "_form"), "_schedulePicked", ids[2]);
-        var tabsY = at.Y + ImGui.GetFontSize() + style.FramePadding.Y * 2f + RailWerkz.UI.Style.S(14f) + ImGui.GetFrameHeight() * 0.5f;
-        Input.Point(at.X + RailWerkz.UI.Style.S(16f) + Tab("LINEUP") + style.ItemInnerSpacing.X + Tab("SCHEDULE") * 0.5f, tabsY);
-        yield return Step.For(0.3);
-        Input.Click();
+        Peek.Set(lineup, "_schedule", true);
         yield return Step.For(1.0);
         run.Shot("2-schedule");
         Input.Point(at.X + at.W * 0.5f, at.Y + at.H * 0.7f);

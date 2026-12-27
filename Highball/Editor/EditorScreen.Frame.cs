@@ -80,19 +80,24 @@ public sealed partial class EditorScreen
 
         if (ImGui.BeginMenu("Developer"))
         {
-            ImGui.MenuItem("Lighting", "", ref _showLighting);
-            ImGui.MenuItem("Segment Audit", "", ref _showAudit);
-            ImGui.Separator();
-            ImGui.MenuItem("Wireframe", "", ref _showWireframe);
-            ImGui.MenuItem("Frame Statistics", "", ref _showFrameStats);
-            ImGui.MenuItem("GPU Timings", "", ref _showGpuTimings);
-            ImGui.MenuItem("Threads", "", ref _showThreads);
+            DeveloperItems();
             ImGui.EndMenu();
         }
 
         ImGui.EndMainMenuBar();
         ImGui.PopStyleVar(4);
         return height;
+    }
+
+    private void DeveloperItems()
+    {
+        ImGui.MenuItem("Lighting", "", ref _showLighting);
+        ImGui.MenuItem("Segment Audit", "", ref _showAudit);
+        ImGui.Separator();
+        ImGui.MenuItem("Wireframe", "", ref _showWireframe);
+        ImGui.MenuItem("Frame Statistics", "", ref _showFrameStats);
+        ImGui.MenuItem("GPU Timings", "", ref _showGpuTimings);
+        ImGui.MenuItem("Threads", "", ref _showThreads);
     }
 
     /// A menu item that sets the mouse to a verb (ticked while it's on), its key beside it.
@@ -114,13 +119,24 @@ public sealed partial class EditorScreen
     {
         if (!ImGui.BeginMenu("File"))
             return;
-        ModeItem("Download map tiles...", _tool == Tool.Tiles, () =>
+        FileItems();
+        ImGui.EndMenu();
+    }
+
+    private void FileItems()
+    {
+        // (EDITOR_V4 has the tiles with the terrain's tools.)
+        if (!_v4)
         {
-            if (_world3D)
-                SetWorld3D(false);
-            SetTool(Tool.Tiles);
-        });
-        ImGui.Separator();
+            ModeItem("Download map tiles...", _tool == Tool.Tiles, () =>
+            {
+                if (_world3D)
+                    SetWorld3D(false);
+                SetTool(Tool.Tiles);
+            });
+            ImGui.Separator();
+        }
+
         if (ImGui.BeginMenu("Settings"))
         {
             SettingMenus.Menu(Page.General, Where.Editor);
@@ -138,13 +154,18 @@ public sealed partial class EditorScreen
         // (Asked first, as Escape asks.)
         if (ImGui.MenuItem("Exit editor", "Esc") && !_confirm.Open)
             _confirm.Toggle();
-        ImGui.EndMenu();
     }
 
     private void EditMenu()
     {
         if (!ImGui.BeginMenu("Edit"))
             return;
+        EditItems();
+        ImGui.EndMenu();
+    }
+
+    private void EditItems()
+    {
         if (ImGui.MenuItem("Undo", Bindings.Shortcut("Edit.Undo"), false, CanUndo))
             Undo();
         if (ImGui.MenuItem("Redo", Bindings.Shortcut("Edit.Redo"), false, CanRedo))
@@ -159,7 +180,6 @@ public sealed partial class EditorScreen
         ImGui.Separator();
         if (ImGui.MenuItem("Go to...", Bindings.Shortcut("Editor.GoTo")))
             _goToOpen = true;
-        ImGui.EndMenu();
     }
 
     /// Set by a menu (where a popup can't be opened for the view): the selection's right-click menu opened this frame.
@@ -170,6 +190,22 @@ public sealed partial class EditorScreen
     {
         if (!ImGui.BeginMenu("Track"))
             return;
+        TrackItems();
+        ImGui.EndMenu();
+    }
+
+    private void TrackItems()
+    {
+        TrackModeItems();
+        ImGui.Separator();
+        TrackActionItems();
+        ImGui.Separator();
+        TrackStructureItems();
+    }
+
+    /// Track's modes: laying, junctions, moving and splitting nodes, measuring.
+    private void TrackModeItems()
+    {
         VerbItem(Verb.LayTrack, "Lay track");
         ImGui.BeginDisabled(Laying);
         ModeItem("Parallel track", _tool == Tool.Track && _trackPage == TrackPage.Lay && _trackMode == TrackMode.Parallel, () =>
@@ -194,8 +230,11 @@ public sealed partial class EditorScreen
             _editSplit = true;
         }, !Laying);
         VerbItem(Verb.Measure, "Measure");
+    }
 
-        ImGui.Separator();
+    /// What can be done to the selected track, then the track's checks.
+    private void TrackActionItems()
+    {
         var run = Selected.Kind == SelKind.Run && _selectedRun is { Count: > 0 } r ? r : null;
         var shapeable = run is not null && ShapeRefused(run) is null;
         if (ImGui.MenuItem("Reverse direction", "", false, shapeable))
@@ -224,24 +263,36 @@ public sealed partial class EditorScreen
             JoinNearEnds();
         ImGui.MenuItem("Elevation profile", "", ref _showProfile);
         ImGui.MenuItem("Fill speeds from OpenStreetMap...", "", ref _showAudit);
+    }
 
-        ImGui.Separator();
+    /// Track's structures: bridges, spans, tunnels.
+    private void TrackStructureItems()
+    {
         ModeItem("Bridge on track", _tool == Tool.Structures && _structuresPage == StructuresPage.Bridges, () =>
         {
             SetTool(Tool.Structures);
             SetStructuresPage(StructuresPage.Bridges);
+        });
+        ModeItem("Bridge outline", _tool == Tool.Structures && _structuresPage == StructuresPage.Outlines, () =>
+        {
+            SetTool(Tool.Structures);
+            SetStructuresPage(StructuresPage.Outlines);
         });
         ModeItem("Bridge span", _tool == Tool.Structures && _structuresPage == StructuresPage.Spans, () =>
         {
             SetTool(Tool.Structures);
             SetStructuresPage(StructuresPage.Spans);
         });
+        ModeItem("Retaining wall", _tool == Tool.Structures && _structuresPage == StructuresPage.Walls, () =>
+        {
+            SetTool(Tool.Structures);
+            SetStructuresPage(StructuresPage.Walls);
+        });
         ModeItem("Tunnel on track", _tool == Tool.Structures && _structuresPage == StructuresPage.Tunnels, () =>
         {
             SetTool(Tool.Structures);
             SetStructuresPage(StructuresPage.Tunnels);
         });
-        ImGui.EndMenu();
     }
 
     /// The Problems tab shown, filtered to one check (or every check).
@@ -258,10 +309,26 @@ public sealed partial class EditorScreen
     {
         if (!ImGui.BeginMenu("Route"))
             return;
+        RouteItems();
+        ImGui.EndMenu();
+    }
+
+    private void RouteItems()
+    {
         ImGui.MenuItem("Route databases (speeds, mileposts, locations...)", "", ref _showLines);
         if (ImGui.MenuItem("Edit dispatcher board", "", _boardOpen))
             SetTool(Tool.Board);
         ImGui.Separator();
+        RouteProblemItems();
+        ImGui.Separator();
+        ImGui.MenuItem("Route statistics", "", ref _showStats);
+        if (ImGui.MenuItem("Go to milepost, location or id...", Bindings.Shortcut("Editor.GoTo")))
+            _goToOpen = true;
+    }
+
+    /// The route's problems: which check's shown, checking again, stepping through them, their markers.
+    private void RouteProblemItems()
+    {
         if (ImGui.BeginMenu("Problems"))
         {
             if (ImGui.MenuItem("Every check", "", _showProblems && _problemCheck is null))
@@ -280,11 +347,6 @@ public sealed partial class EditorScreen
         if (ImGui.MenuItem("Previous problem", Bindings.Shortcut("Problems.Previous"), false, _problems.Count > 0))
             StepProblem(-1);
         ImGui.MenuItem("Show problem markers", "", ref _problemMarkers);
-        ImGui.Separator();
-        ImGui.MenuItem("Route statistics", "", ref _showStats);
-        if (ImGui.MenuItem("Go to milepost, location or id...", Bindings.Shortcut("Editor.GoTo")))
-            _goToOpen = true;
-        ImGui.EndMenu();
     }
 
     /// Terrain: the brushes, and the ground cover.
@@ -292,6 +354,12 @@ public sealed partial class EditorScreen
     {
         if (!ImGui.BeginMenu("Terrain"))
             return;
+        TerrainItems();
+        ImGui.EndMenu();
+    }
+
+    private void TerrainItems()
+    {
         VerbItem(Verb.Flatten, "Flatten");
         VerbItem(Verb.Smooth, "Smooth");
         foreach (var (brush, label) in (ReadOnlySpan<(TerrainBrush, string)>)[(TerrainBrush.Slope, "Slope between two points"), (TerrainBrush.Erase, "Erase terrain edits")])
@@ -314,7 +382,6 @@ public sealed partial class EditorScreen
         });
         ImGui.Separator();
         ImGui.TextColored(TextDim.Float4, $"Brush: {Bindings.Shortcut("Brush.Smaller")} {Bindings.Shortcut("Brush.Larger")} size, {Bindings.Shortcut("Brush.Weaker")} {Bindings.Shortcut("Brush.Stronger")} strength, Alt+click samples a height");
-        ImGui.EndMenu();
     }
 
     /// Signals: placing joints, signals and signal bridges, editing them, what can be done to the selection, signalling a line, the board.
@@ -322,6 +389,12 @@ public sealed partial class EditorScreen
     {
         if (!ImGui.BeginMenu("Signals"))
             return;
+        SignalsItems();
+        ImGui.EndMenu();
+    }
+
+    private void SignalsItems()
+    {
         VerbItem(Verb.Signal, "Place signal");
         VerbItem(Verb.Joint, "Place circuit joint");
         ModeItem("Place signal bridge", _tool == Tool.Signalling && _signallingPlace && _signalPage == SignalPage.Signals && _placeBridges, () =>
@@ -340,6 +413,15 @@ public sealed partial class EditorScreen
             _signallingPlace = false;
         });
         ImGui.Separator();
+        SignalActionItems();
+        ImGui.Separator();
+        if (ImGui.MenuItem("Dispatcher board", "", _boardOpen))
+            SetTool(Tool.Board);
+    }
+
+    /// What signalling does to the selection and to a line: a control point at a junction, signalling a line.
+    private void SignalActionItems()
+    {
         if (ImGui.MenuItem("Make control point at the selected junction", "", false, Selected.Kind == SelKind.Junction && _selectedJunction is not null))
         {
             BeginChange();
@@ -349,10 +431,6 @@ public sealed partial class EditorScreen
 
         if (ImGui.MenuItem("Signal the line, signal table...", "", _showLines && _linesPage == LinesPage.Signalling))
             (_showLines, _linesPage) = (true, LinesPage.Signalling);
-        ImGui.Separator();
-        if (ImGui.MenuItem("Dispatcher board", "", _boardOpen))
-            SetTool(Tool.Board);
-        ImGui.EndMenu();
     }
 
     /// Scenery: placing assets and the lineside, roads, surfaces and crossings, and what the route's data makes.
@@ -360,8 +438,14 @@ public sealed partial class EditorScreen
     {
         if (!ImGui.BeginMenu("Scenery"))
             return;
+        SceneryItems();
+        ImGui.EndMenu();
+    }
+
+    private void SceneryItems()
+    {
         VerbItem(Verb.Place, "Place asset");
-        foreach (var (tool, label) in (ReadOnlySpan<(Tool, string)>)[(Tool.Signage, "Signs and mileposts"), (Tool.Lineside, "Lights and utility"), (Tool.Buildings, "Buildings")])
+        foreach (var (tool, label) in (ReadOnlySpan<(Tool, string)>)[(Tool.Signage, "Signs and mileposts"), (Tool.Lineside, "Lights and utility"), (Tool.Buildings, "Structures, props and vehicles")])
             ModeItem(label, _tool == tool && _objectsPlace && (tool != Tool.Lineside || _linesideMode == LinesideMode.Single), () =>
             {
                 SetTool(tool);
@@ -394,7 +478,6 @@ public sealed partial class EditorScreen
                      (LinesPage.Detectors, "Whistle posts from the crossings...")])
             if (ImGui.MenuItem(label, "", _showLines && _linesPage == page))
                 (_showLines, _linesPage) = (true, page);
-        ImGui.EndMenu();
     }
 
     /// Assets: the Project's library.
@@ -402,10 +485,15 @@ public sealed partial class EditorScreen
     {
         if (!ImGui.BeginMenu("Assets"))
             return;
+        AssetsItems();
+        ImGui.EndMenu();
+    }
+
+    private void AssetsItems()
+    {
         if (ImGui.MenuItem("Project (asset library)", "", _showContent))
             (_showContent, _focusContent) = (true, true);
         VerbItem(Verb.Place, "Place selected asset");
-        ImGui.EndMenu();
     }
 
     /// Set when something's asked for the Project tab: it's brought to the front of its dock once.
@@ -415,6 +503,20 @@ public sealed partial class EditorScreen
     {
         if (!ImGui.BeginMenu("View"))
             return;
+        ViewItems();
+        ImGui.EndMenu();
+    }
+
+    private void ViewItems()
+    {
+        ViewShowItems();
+        ImGui.Separator();
+        ViewMapItems();
+    }
+
+    /// What's drawn over the view: the track's colouring, the guides, the imagery, the circuits, the legend and the compass.
+    private void ViewShowItems()
+    {
         if (ImGui.BeginMenu("Colour track by"))
         {
             for (var k = 0; k < ColouringNames.Length; k++)
@@ -432,9 +534,11 @@ public sealed partial class EditorScreen
         ImGui.MenuItem("Track circuits", "", ref _showCircuits);
         ImGui.MenuItem("Legend", "", ref _showLegend);
         ImGui.MenuItem("Compass", "", ref _showCompass);
-        ImGui.Separator();
-        if (ImGui.MenuItem("Map (2D)", "", !_world3D))
-            SetWorld3D(!_world3D);
+    }
+
+    /// The 2D map's layers, as a submenu.
+    private void MapLayersMenu()
+    {
         if (ImGui.BeginMenu("Map layers"))
         {
             ImGui.MenuItem("OpenStreetMap", "", ref _osmLayer);
@@ -444,25 +548,42 @@ public sealed partial class EditorScreen
             ImGui.MenuItem("Layers (opacity, styles)", "", ref _showLayers);
             ImGui.EndMenu();
         }
+    }
 
+    /// The map and the windows View shows.
+    private void ViewMapItems()
+    {
+        if (ImGui.MenuItem("Map (2D)", "", !_world3D))
+            SetWorld3D(!_world3D);
+        MapLayersMenu();
         var map = _map.Shown;
         if (ImGui.MenuItem("Route map", Bindings.Shortcut("Window.Map"), ref map))
             _map.Shown = map;
         ImGui.Separator();
         ImGui.MenuItem("Elevation profile", "", ref _showProfile);
+        ViewWindowItems();
+    }
+
+    private void ViewWindowItems()
+    {
         var weather = _weather.Shown;
         if (ImGui.MenuItem("Time & Weather", "", ref weather))
             _weather.Shown = weather;
         var keys = _keybinds.Shown;
         if (ImGui.MenuItem("Keyboard shortcuts", "", ref keys))
             _keybinds.Shown = keys;
-        ImGui.EndMenu();
     }
 
     private void WindowMenu()
     {
         if (!ImGui.BeginMenu("Window"))
             return;
+        WindowItems();
+        ImGui.EndMenu();
+    }
+
+    private void WindowItems()
+    {
         ImGui.MenuItem(OutlinerWindow, "", ref _showOutliner);
         ImGui.MenuItem(LayersWindow, "", ref _showLayers);
         ImGui.MenuItem(InspectorWindow, "", ref _showInspector);
@@ -478,7 +599,6 @@ public sealed partial class EditorScreen
         if (ImGui.MenuItem("Reset layout"))
             (_resetLayout, _showOutliner, _showInspector, _showObject, _showOperations, _showContent, _showConsole, _showProblems, _showLines) =
                 (true, true, true, true, true, true, true, true, true);
-        ImGui.EndMenu();
     }
 
     // --- The toolbar. ---
@@ -715,7 +835,7 @@ public sealed partial class EditorScreen
         if (Segment("Log##consoleview", _consoleLog, segment, Accent))
             (_consoleLog, _consoleFollow) = (true, true);
         ImGui.SameLine(0f, S(12f));
-        if (ImGui.Button("Clear##console"))
+        if (Press("Clear##console"))
         {
             if (_consoleLog)
                 _consoleLines.Clear();

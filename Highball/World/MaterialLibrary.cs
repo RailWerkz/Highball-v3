@@ -9,7 +9,8 @@ namespace Highball.World;
 /// The material library: every surface the world's built of, each kept once, in Content/Materials/Library/{Kind}/{Name}, its maps in
 /// {1K,2K,4K}/{Name}_{Map}.png (or .jpg), what it is in its Material.xml (Kind, Metres: how far one repeat covers, Metal, Maps: its three
 /// maps' names where they aren't Albedo, Normal and AoRoughMetal; Parent: a material whose maps it takes where it has none of its own;
-/// Tint: its colour multiplied by this). Adding one is adding a folder: it's read when the game starts.
+/// Tint: its colour multiplied by this; Scatter: laid on a road so its repeat never shows, track.frag's readRoad: Any, turned any way;
+/// Along, its grain kept running one way). Adding one is adding a folder: it's read when the game starts.
 ///
 /// What each part of the world is made of, unless set otherwise, is in Content/Materials/Uses.xml: a use (Track.Ballast, Bridge.Steel)
 /// names one material or a set of them. A look is what a mesh is given: a set of materials (one, or several a piece picks between by its
@@ -18,7 +19,7 @@ namespace Highball.World;
 public static class MaterialLibrary
 {
     /// One material: its name, kind and folder, what it's made of and how it's laid.
-    public sealed record Material(int Id, string Name, string Kind, string Folder, string? Parent, float Metres, bool Metal, float3 Tint, string[] Maps);
+    public sealed record Material(int Id, string Name, string Kind, string Folder, string? Parent, float Metres, bool Metal, float3 Tint, string[] Maps, int Scatter);
 
     /// One use: its name, its materials, and which texture-size setting it's read at (Road, else Track).
     public sealed record Use(string Name, string[] Materials, bool RoadSize);
@@ -91,7 +92,8 @@ public static class MaterialLibrary
                 return new Material(id, f.Name, (string?)f.Root.Attribute("Kind") ?? f.Kind, f.Folder, (string?)f.Root.Attribute("Parent"),
                     Number(f.Root, "Metres", 2f), (bool?)f.Root.Attribute("Metal") ?? false,
                     tint is { Length: 3 } ? new float3(tint[0], tint[1], tint[2]) : new float3(1f),
-                    maps is { Length: 3 } ? maps : ["Albedo", "Normal", "AoRoughMetal"]);
+                    maps is { Length: 3 } ? maps : ["Albedo", "Normal", "AoRoughMetal"],
+                    (string?)f.Root.Attribute("Scatter") switch { "Any" => 1, "Along" => 2, _ => 0 });
             }).ToArray();
 
         var uses = new Dictionary<string, Use>(StringComparer.OrdinalIgnoreCase);

@@ -85,6 +85,21 @@ public sealed partial class EditorScreen
             Count(t.RuleSets.Count, t.RuleSets.Count == 1 ? "rule set set" : "rule sets set");
             Count(t.Types.Count, t.Types.Count == 1 ? "track type set" : "track types set");
             Count(t.Rides.Count, t.Rides.Count == 1 ? "ride or look set" : "rides or looks set");
+            Count(t.Pavings.Count, t.Pavings.Count == 1 ? "paving set" : "pavings set");
+        }
+
+        if (step.Outlines is { } o)
+        {
+            Count(o.Added.Count, o.Added.Count == 1 ? "bridge outline added" : "bridge outlines added");
+            Count(o.Removed.Count, o.Removed.Count == 1 ? "bridge outline removed" : "bridge outlines removed");
+            Count(o.Changed.Count, o.Changed.Count == 1 ? "bridge outline changed" : "bridge outlines changed");
+        }
+
+        if (step.Walls is { } w)
+        {
+            Count(w.Added.Count, w.Added.Count == 1 ? "retaining wall added" : "retaining walls added");
+            Count(w.Removed.Count, w.Removed.Count == 1 ? "retaining wall removed" : "retaining walls removed");
+            Count(w.Changed.Count, w.Changed.Count == 1 ? "retaining wall changed" : "retaining walls changed");
         }
 
         if (step.Roads is { } r)

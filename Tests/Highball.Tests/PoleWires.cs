@@ -22,7 +22,7 @@ public sealed class PoleWires : ITest
         (s.WeatherMode, s.Temperature, s.SnowCover, s.Precipitation, s.PrecipitationRate, s.WindSpeed) = ("Fixed", 22f, 0f, "None", 0f, 0f);
 
         var def = VehicleLibrary.All.First(v => v.Kind == VehicleKind.Locomotive);
-        var train = new SavedTrain("Test", DateTime.Now, "TEST", [new CarSpec(def.Id, 0, false, 0.0, "", "")]);
+        var train = new SavedConsist("Test", DateTime.Now, "TEST", [new CarSpec(def.Id, 0, false, 0.0, "", "")]);
         Game.Instance.Push(new GameScreen(GameRole.Alone, TileFiles.Route, train: train));
         yield return Step.Until(() => Game.Instance.Top is GameScreen, 10, "the game screen");
         var screen = (GameScreen)Game.Instance.Top!;

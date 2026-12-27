@@ -188,7 +188,7 @@ public sealed unsafe class SnowField : IDisposable
             k += 6;
         }
 
-        _grid = Mesh.Create<float2>(vertices, [new VertexAttribute(0, 2, 0)], indices);
+        _grid = Mesh.Create<float2>(vertices, [new VertexAttribute(0, 2, 0)], indices, name: "snow.grid");
 
         // (Casters read the field through the shadows' set, at 2.)
         var shadows = SunShadows.SetLayout;

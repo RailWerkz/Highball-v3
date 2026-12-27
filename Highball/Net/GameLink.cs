@@ -533,7 +533,7 @@ public sealed class ClientLink : GameLink
 
     public override string? Send(Command command)
     {
-        if (command is ControlsCommand or HandbrakesCommand or RetainersCommand or LadingCommand or LeadCommand or TagCommand or LocoCommand or SwitchCommand or DpCommand or CockCommand
+        if (command is ControlsCommand or HandbrakesCommand or RetainersCommand or BleedCommand or LadingCommand or LeadCommand or TagCommand or LocoCommand or SwitchCommand or DpCommand or CockCommand
             or HoseCommand or UncoupleCommand or KnuckleCommand or KnuckleOpenCommand or EndDeviceCommand)
             _simulation?.Apply(command, _player);
         Protocol.Write(_writer, command);

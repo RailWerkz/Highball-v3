@@ -6,66 +6,86 @@ using RailWerkz.Core.Logging;
 
 namespace Highball.Sim;
 
-/// A road vehicle as its RoadVehicle.xml has it (Content/Meshes/RoadVehicles/.../RoadVehicle.xml): its model (a node named Body), how
-/// heavy (kg) and how long, wide and tall it is (metres). <RoadVehicle Model="Sedan.glb" Mass="1600" Length="4.8" Width="1.9" Height="1.5"/>
-/// A semi's is its tractor's (its mass, its model about its own middle), with its trailer (RoadTrailer), the rig's length, width and
-/// height, and its tractor's own length, fifth wheel and front axle (metres along it from its middle):
-/// <RoadVehicle Model="Tractor.glb" Mass="9000" Length="21.6" Width="2.55" Height="4.1" TractorLength="7.9" Hitch="-2.9" FrontAxle="3.15"
-/// Trailer="Trailer.glb" TrailerMass="21000" TrailerLength="15.4" TrailerHitch="7.05" TrailerAxle="-5.85"/>
+/// A road vehicle as traffic drives it: its model (the one that's placed: PlacedFiles), how heavy (kg) and how long, wide and tall it is
+/// (metres). A truck with a trailer is its tractor's (its mass, its model about its own middle), with its trailer (RoadTrailer), the
+/// rig's length, width and height, and its tractor's own length, fifth wheel and front axle (metres along it from its middle).
+/// Each kind's folder has the facts of its models, in its Vehicle.xml (Content/Meshes/Vehicles/<kind>/Vehicle.xml), each entry's for all
+/// the models it names (a comma between); a model with none can be placed, but not driven:
+/// <Vehicles>
+///   <Vehicle Models="rw_prop_semi, rw_prop_semi_blue" Mass="7711" Length="7.347" Width="2.59" Height="3.95" Hitch="-2.139" FrontAxle="2.287"/>
+///   <Trailer Models="rw_prop_box_trailer_road" Mass="20412" Length="16.154" Width="2.59" Height="4.11" Hitch="7.163" Axle="-4.407"/>
+/// </Vehicles>
 public sealed record RoadVehicleDef(string Id, string Model, double Mass, double Length, double Width, double Height, RoadTrailer? Trailer = null,
     double TractorLength = 0.0, double Hitch = 0.0, double FrontAxle = 0.0)
 {
     /// How long its own body is: a semi's tractor's; anything else's, the whole of it.
     public double BodyLength => Trailer is null ? Length : TractorLength;
 
-    public static string Folder => ContentPath.Get(Path.Combine("Meshes", "RoadVehicles"));
+    /// The vehicles made in code (RoadVehicleModels).
+    public static IReadOnlyList<RoadVehicleDef> Made => MadeOnce.Value;
 
-    private static List<RoadVehicleDef>? _all;
+    private static readonly Lazy<List<RoadVehicleDef>> MadeOnce = new(RoadVehicleModels.All);
 
-    /// Every road vehicle there is: those in Content, or the stand-ins made in code (RoadVehicleModels) while there are none.
-    public static IReadOnlyList<RoadVehicleDef> All => _all ??= Load();
+    /// Those in Content, by their models' names: the vehicles, and the trailers (with how wide and tall each is).
+    private static readonly Lazy<(Dictionary<string, RoadVehicleDef> Vehicles, Dictionary<string, (RoadTrailer Trailer, double Width, double Height)> Trailers)> Content = new(LoadContent);
 
-    public static RoadVehicleDef? Find(string id) => (_byId ??= All.GroupBy(d => d.Id).ToDictionary(g => g.Key, g => g.First())).GetValueOrDefault(id);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, RoadVehicleDef?> Known = new(StringComparer.OrdinalIgnoreCase);
 
-    private static Dictionary<string, RoadVehicleDef>? _byId;
-
-    private static List<RoadVehicleDef> Load()
+    /// A vehicle by its id: its model's name, with its trailer's after a + if it pulls one; or one made in code's (Made/<kind>/<paint>).
+    /// None where there's no such vehicle.
+    public static RoadVehicleDef? Find(string id) => Known.GetOrAdd(id, static id =>
     {
-        var all = LoadContent();
-        return all.Count > 0 ? all : RoadVehicleModels.All();
-    }
+        if (id.StartsWith("Made/", StringComparison.OrdinalIgnoreCase))
+            return Made.FirstOrDefault(d => d.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        var names = id.Split('+');
+        if (!Content.Value.Vehicles.TryGetValue(names[0], out var vehicle))
+            return null;
+        if (names.Length == 1)
+            return vehicle;
+        // (The rig's length: its kingpin on its fifth wheel.)
+        return Content.Value.Trailers.TryGetValue(names[1], out var pulled)
+            ? vehicle with
+            {
+                Id = id, Trailer = pulled.Trailer, TractorLength = vehicle.Length, Length = vehicle.Length * 0.5 - vehicle.Hitch + pulled.Trailer.Hitch + pulled.Trailer.Length * 0.5,
+                Width = Math.Max(vehicle.Width, pulled.Width), Height = Math.Max(vehicle.Height, pulled.Height),
+            }
+            : null;
+    });
 
-    private static List<RoadVehicleDef> LoadContent()
+    private static (Dictionary<string, RoadVehicleDef>, Dictionary<string, (RoadTrailer, double, double)>) LoadContent()
     {
-        var all = new List<RoadVehicleDef>();
-        if (!Directory.Exists(Folder))
-            return all;
-        foreach (var file in Directory.EnumerateFiles(Folder, "RoadVehicle.xml", SearchOption.AllDirectories).Order(StringComparer.OrdinalIgnoreCase))
+        var vehicles = new Dictionary<string, RoadVehicleDef>(StringComparer.OrdinalIgnoreCase);
+        var trailers = new Dictionary<string, (RoadTrailer, double, double)>(StringComparer.OrdinalIgnoreCase);
+        var folder = ContentPath.Get("Meshes/Vehicles");
+        if (!Directory.Exists(folder))
+            return (vehicles, trailers);
+        foreach (var file in Directory.EnumerateFiles(folder, "Vehicle.xml", SearchOption.AllDirectories).Order(StringComparer.OrdinalIgnoreCase))
         {
             try
             {
-                var root = XElement.Load(file);
-                var folder = Path.GetDirectoryName(file)!;
-                double Number(string name, double usual) =>
-                    double.TryParse((string?)root.Attribute(name), System.Globalization.CultureInfo.InvariantCulture, out var v) && v > 0.0 ? v : usual;
-                double Signed(string name) =>
-                    double.TryParse((string?)root.Attribute(name), System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0.0;
-                var model = Path.Combine(folder, (string?)root.Attribute("Model") ?? "");
-                var trailerModel = (string?)root.Attribute("Trailer") is { Length: > 0 } t ? Path.Combine(folder, t) : null;
-                var trailer = trailerModel is not null && File.Exists(trailerModel)
-                    ? new RoadTrailer(trailerModel, Number("TrailerMass", 20000.0), Number("TrailerLength", 15.0), Signed("TrailerHitch"), Signed("TrailerAxle"))
-                    : null;
-                if (File.Exists(model))
-                    all.Add(new RoadVehicleDef(Path.GetRelativePath(Folder, folder).Replace('\\', '/'), model, Number("Mass", 1600.0), Number("Length", 4.8),
-                        Number("Width", 1.9), Number("Height", 1.5), trailer, Number("TractorLength", 7.0), Signed("Hitch"), Signed("FrontAxle")));
+                foreach (var entry in XElement.Load(file).Elements())
+                {
+                    double Signed(string name) => AiTraffic.NumberOf(entry, name) ?? 0.0;
+                    double Number(string name, double usual) => AiTraffic.NumberOf(entry, name) is > 0.0 and var v ? v : usual;
+                    foreach (var name in ((string?)entry.Attribute("Models") ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (PlacedFiles.Find(name) is not { } model)
+                            Log.Warn($"Road vehicles: {file}: there's no model named {name}");
+                        else if (entry.Name.LocalName == "Trailer")
+                            trailers[name] = (new RoadTrailer(model, Number("Mass", 20000.0), Number("Length", 15.0), Signed("Hitch"), Signed("Axle")), Number("Width", 2.59), Number("Height", 4.1));
+                        else
+                            vehicles[name] = new RoadVehicleDef(name, model, Number("Mass", 1600.0), Number("Length", 4.8), Number("Width", 1.9), Number("Height", 1.5),
+                                Hitch: Signed("Hitch"), FrontAxle: Signed("FrontAxle"));
+                    }
+                }
             }
             catch (Exception e) when (e is IOException or System.Xml.XmlException)
             {
-                Log.Warn($"Road vehicles: {Path.GetRelativePath(Folder, file)}: {e.Message}");
+                Log.Warn($"Road vehicles: {file}: {e.Message}");
             }
         }
 
-        return all;
+        return (vehicles, trailers);
     }
 }
 
@@ -82,7 +102,8 @@ public readonly record struct RoadVehiclePose(int Id, string Vehicle, (double X,
 /// each spawned out along its crossing's road, driving to it, stopping short while its warning's lit (Crossings) and going on once it's
 /// gone out, and leaving down the road beyond. Now and then one runs the lights or stalls on the tracks. A train that hits one throws
 /// it (tumbling, bouncing and sliding to a stop), loses the momentum it gives it, jolts its cab (Struck), and a heavy one can put the
-/// leading car off the rails (Gentle wrecks: very rarely). Only with Road traffic on and road vehicles to drive (RoadVehicleDef). The
+/// leading car off the rails (Gentle wrecks: very rarely). Which vehicles, how many and how fast is the route's (AiTraffic). Only with
+/// Road traffic on and vehicles to drive. The
 /// host's: their poses go to joined players in its snapshot (Shown).
 public sealed class RoadTraffic
 {
@@ -126,15 +147,15 @@ public sealed class RoadTraffic
     private const float TipNudge = 0.15f;
     private const float GroundDrag = 0.9f, GroundSpinLoss = 4f, RollTakeUp = 2f, RollShare = 0.5f, Touching = 0.15f, Bounce = 0.2f;
 
-    /// How fast they drive (metres a second), how hard they brake, where they stop short of the crossing's middle (metres), how far out
-    /// they're spawned and leave beyond its road's end (metres), and how often one's spawned each way at a crossing (seconds, from to).
+    /// How hard they brake (metres a second, a second), where they stop short of the crossing's middle (metres), and how far out
+    /// they're spawned and leave beyond its road's end (metres).
     /// How far right of the road's middle they drive (metres).
     private const double Lane = 1.8;
 
     /// How far square off a track's middle a stopped vehicle's front stays at least (metres: a metre behind where the gates stand).
     private const double StopClear = Crossings.MastFromRail + 1.0;
 
-    private const double Cruise = 12.0, Braking = 4.5, StopShort = 9.0, OutBeyond = 40.0, SpawnFrom = 12.0, SpawnTo = 45.0;
+    private const double Braking = 4.5, StopShort = 9.0, OutBeyond = 40.0;
 
     /// How often a vehicle fouls a crossing (runs it, or stalls on it): Realistic, Gentle.
     private const double Fouls = 1.0 / 120.0, GentleFouls = 1.0 / 600.0;
@@ -159,6 +180,10 @@ public sealed class RoadTraffic
     private readonly Random _random = new(11);
     private int _nextId = 1;
     private Railway? _railway;
+
+    /// The route's traffic, and the route's folder it was read from.
+    private AiTraffic? _mix;
+    private string? _mixFrom;
     private double _clock, _look;
 
     /// The ground's height at a place (route metres; not finite where it's not known).
@@ -174,7 +199,9 @@ public sealed class RoadTraffic
     public void Step(double seconds, Railway railway, IReadOnlyList<Train> trains, CrossingCircuits crossings)
     {
         var settings = RailWerkz.Core.Settings.Settings.Current;
-        if (!settings.RoadTraffic || RoadVehicleDef.All.Count == 0)
+        if (settings.RoadTraffic && _mixFrom != railway.Network.RouteFolder)
+            (_mix, _mixFrom) = (AiTraffic.Load(railway.Network.RouteFolder), railway.Network.RouteFolder);
+        if (!settings.RoadTraffic || _mix is not { Vehicles.Count: > 0 } mix)
         {
             if (_vehicles.Count > 0)
             {
@@ -191,7 +218,7 @@ public sealed class RoadTraffic
         if (_look >= LookEvery)
         {
             _look = 0.0;
-            Look(railway, trains);
+            Look(railway, trains, mix);
         }
 
         for (var k = 0; k < _vehicles.Count; k++)
@@ -200,7 +227,7 @@ public sealed class RoadTraffic
             if (vehicle.Thrown)
                 Tumble(vehicle, seconds);
             else
-                Drive(vehicle, seconds, crossings, trains, Tuning.Gentle);
+                Drive(vehicle, seconds, crossings, trains, Tuning.Gentle, mix.Speed);
         }
 
         // (Those gone taken away, the rest kept in order; then no more than MostThrown lying about at once: the longest lying taken
@@ -233,7 +260,7 @@ public sealed class RoadTraffic
 
     /// The crossings near trains (with a road each side of the tracks), and a vehicle spawned out along each one's road each way when
     /// it's due.
-    private void Look(Railway railway, IReadOnlyList<Train> trains)
+    private void Look(Railway railway, IReadOnlyList<Train> trains, AiTraffic mix)
     {
         _near.Clear();
         foreach (var tile in trains.SelectMany(t => t.Path.Legs).Select(l => l.Segment.Tile).Distinct())
@@ -251,15 +278,15 @@ public sealed class RoadTraffic
             foreach (var way in (ReadOnlySpan<int>)[1, -1])
             {
                 if (!_next.TryGetValue((crossing.Id, way), out var due))
-                    _next[(crossing.Id, way)] = due = _clock + SpawnFrom * _random.NextDouble();
+                    _next[(crossing.Id, way)] = due = _clock + mix.LeastGap * _random.NextDouble();
                 if (_clock < due || _vehicles.Any(v => v.Crossing.Id == crossing.Id && v.Way == way && !v.Thrown && v.Way * v.Along > StopAt(v)))
                     continue;
-                _next[(crossing.Id, way)] = _clock + SpawnFrom + (SpawnTo - SpawnFrom) * _random.NextDouble();
-                var def = RoadVehicleDef.All[_random.Next(RoadVehicleDef.All.Count)];
+                _next[(crossing.Id, way)] = _clock + mix.LeastGap + (mix.MostGap - mix.LeastGap) * _random.NextDouble();
+                var def = mix.Pick(_random);
                 var foul = _random.NextDouble() < fouls;
                 var vehicle = new Vehicle
                 {
-                    Id = _nextId++, Def = def, Crossing = crossing, Way = way, Along = way * (crossing.Approach + OutBeyond), Speed = Cruise,
+                    Id = _nextId++, Def = def, Crossing = crossing, Way = way, Along = way * (crossing.Approach + OutBeyond), Speed = mix.Speed,
                     Runs = foul && _random.Next(2) == 0, Trailer = def.Trailer is null ? null : new Part(),
                 };
                 if (foul && !vehicle.Runs)
@@ -401,11 +428,11 @@ public sealed class RoadTraffic
 
     /// A vehicle driven on by a step: stopping short of its crossing while its warning's lit (unless it runs it, or can't stop in time),
     /// stalling on the tracks if it's to; and hit by a train on them.
-    private void Drive(Vehicle v, double seconds, CrossingCircuits crossings, IReadOnlyList<Train> trains, bool gentle)
+    private void Drive(Vehicle v, double seconds, CrossingCircuits crossings, IReadOnlyList<Train> trains, bool gentle, double cruise)
     {
         var toGo = v.Way * v.Along;
         var lit = crossings.Warnings.TryGetValue(v.Crossing.Id, out var warning) && warning.Lit;
-        var target = Cruise;
+        var target = cruise;
         if (v.StallFor > 0.0 && toGo <= 0.5 && toGo > -2.0)
         {
             target = 0.0;
@@ -417,7 +444,7 @@ public sealed class RoadTraffic
             var room = toGo - StopAt(v);
             var needed = v.Speed * v.Speed / (2.0 * Math.Max(room, 0.05));
             if (needed <= Braking * 1.6)
-                target = needed >= Braking * 0.5 || room < 1.0 ? 0.0 : Cruise;
+                target = needed >= Braking * 0.5 || room < 1.0 ? 0.0 : cruise;
         }
 
         var change = target < v.Speed ? -Braking * 1.6 : 2.5;

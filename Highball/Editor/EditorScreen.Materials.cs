@@ -24,9 +24,8 @@ public sealed partial class EditorScreen
         picked = current;
         var useMaterials = MaterialLibrary.Uses.TryGetValue(use, out var u) ? string.Join(", ", u.Materials) : "";
         var shown = current is null ? $"Default ({useMaterials})" : current.Replace(" ", ", ");
-        ImGui.TextColored(TextDim.Float4, label);
-        ImGui.SameLine(S(92f));
-        if (ImGui.Button($"{shown}##{id}", new float2(width - S(92f), 0f)))
+        var margin = Beside(label);
+        if ((_form ? KeyButton($"{shown}##{id}", false, new float2(width - margin, 0f)) : Press($"{shown}##{id}", new float2(width - margin, 0f))))
             ImGui.OpenPopup($"##pick{id}");
         if (!ImGui.BeginPopup($"##pick{id}"))
             return false;
@@ -50,7 +49,7 @@ public sealed partial class EditorScreen
             var on = chosen.Contains(m.Name, StringComparer.OrdinalIgnoreCase);
             var clicked = MaterialThumb(m) is { } thumb
                 ? ImGui.ImageButton($"##{id}{m.Name}", thumb, new float2(tile, tile))
-                : ImGui.Button($"{m.Name}##{id}{m.Name}", new float2(tile + S(8f), tile + S(6f)));
+                : Press($"{m.Name}##{id}{m.Name}", new float2(tile + S(8f), tile + S(6f)));
             if (on)
                 ImGui.GetWindowDrawList().AddRect(ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), Accent, 3f, ImDrawFlags.None, 2f);
             ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + tile);
@@ -120,6 +119,20 @@ public sealed partial class EditorScreen
         _materialThumbs.Clear();
     }
 
+    /// A row's name before its control (in EDITOR_V5, in the margin); how much of the row it takes.
+    private static float Beside(string label)
+    {
+        if (_form)
+        {
+            FormLabel(label);
+            return 0f;
+        }
+
+        ImGui.TextColored(TextDim.Float4, label);
+        ImGui.SameLine(S(92f));
+        return S(92f);
+    }
+
     /// A track run's Look rows: its ballast, ties (a set: each tie picks one), tie plates, rail and oil, each set on all of it as one
     /// change (TrackMaterials); what's shown the first segment's where they differ.
     private void LookRows(List<TrackSegment> run, float width)
@@ -137,9 +150,7 @@ public sealed partial class EditorScreen
         if (MaterialRow("Rail", $"railmat{run[0].Id}", look.Rail, "Track.RailBase", ["Metal", "Rust"], false, width, out var rail))
             Set(l => l with { Rail = rail });
 
-        ImGui.TextColored(TextDim.Float4, "Oil");
-        ImGui.SameLine(S(92f));
-        var third = new float2((width - S(92f) - S(16f)) / 3f, 0f);
+        var third = new float2((width - Beside("Oil") - S(16f)) / 3f, 0f);
         foreach (var (grime, name) in (ReadOnlySpan<(Grime, string)>)[(Grime.None, "None"), (Grime.Light, "Light"), (Grime.Heavy, "Heavy")])
         {
             var now = run.All(s => (s.Look?.Oil ?? Grime.None) == grime);

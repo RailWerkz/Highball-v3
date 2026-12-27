@@ -87,17 +87,36 @@ public sealed partial class EditorScreen : Screen
 
     /// The frame in two tones, so its parts don't run together: the chrome (menu bar, tools, status bar) darkest, the toolbar and the
     /// panels a step lighter; a hairline along every edge between them, and a gap of the background between docked panels.
-    private static readonly Rgba Panel = Rgba.Hex(0x333333);
-    private static readonly Rgba Edge = Rgba.Hex(0x232323);
+    private static Rgba Panel => LegacyEditor ? Rgba.Hex(0x333333) : Surface;
+    private static Rgba Edge => LegacyEditor ? Rgba.Hex(0x232323) : StrokeStrong;
 
     /// The strips across a panel's top and the viewport's (its options), a step lighter than the panel.
-    private static readonly Rgba Strip = Rgba.Hex(0x3A3A3A);
+    private static Rgba Strip => LegacyEditor ? Rgba.Hex(0x3A3A3A) : Rgba.Mix(Surface, Raised, 0.5f);
 
     private float StatusHeight => S(28f);
 
+    /// Whether this is EDITOR_V4: the same editor in the theme's look, with the workspaces' bars (EditorScreen.V4) for its frame.
+    private readonly bool _v4;
+
+    /// Whether it's EDITOR_V5: EDITOR_V4's panels and settings, laid out and drawn its own way (EditorScreen.V5).
+    private readonly bool _v5;
+
+    public EditorScreen(bool v4 = false, bool v5 = false)
+    {
+        v4 |= v5;
+        (_v4, _v5) = (v4, v5);
+        if (v5)
+            (_leftWidth, _rightWidth, _bottomHeight) = SizesV5;
+        // (EDITOR_V4's have their own places; the route's tables come up with its tools.)
+        if (v4)
+            _showLines = false;
+    }
+
     public override void Enter()
     {
-        UseEditor(true);
+        UseEditor(true, legacy: !_v4, flat: _v5);
+        if (_v5)
+            Theme.Use(Settings.Current.EditorTheme);
         _world = new RouteWorld(TileFiles.RouteFolder, editing: true);
         _previewRailway = new Railway(_world.Track);
         _interlocking = new Interlocking(_previewRailway) { Unset = SignalControl.Fleet };
@@ -114,6 +133,8 @@ public sealed partial class EditorScreen : Screen
     public override void Exit()
     {
         UseEditor(false);
+        if (_v5)
+            Game.Instance.ApplyTheme();
         SaveView(wait: true);
         _download?.Cancel();
         _world.Dispose();
@@ -137,7 +158,10 @@ public sealed partial class EditorScreen : Screen
     public override void Update(float dt)
     {
         // (Esc backs out a step at a time: what's half made, the selection, the tool; with nothing left, the exit question.)
-        if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !ImGui.GetIO().WantTextInput && !_keybinds.Capturing && (_confirm.Open || !EscapeBacksOut()))
+        // (In EDITOR_V4 a menu that's up first: ImGui shuts none itself without its keyboard steering.)
+        if (_v4 && _menuUp && !_confirm.Open && ImGui.IsKeyPressed(ImGuiKey.Escape, false))
+            ImGui.Internal.ClosePopupToLevel(0, false);
+        else if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !ImGui.GetIO().WantTextInput && !_keybinds.Capturing && (_confirm.Open || !EscapeBacksOut()))
             _confirm.Toggle();
         _confirm.Update();
     }
@@ -158,6 +182,9 @@ public sealed partial class EditorScreen : Screen
 
     public override void Draw(ImDrawListPtr draw, float2 size)
     {
+        // (EDITOR_V4 in a small window: no smaller than can be read, as long as it fits across.)
+        if (_v4)
+            Style.Scale = MathF.Max(Style.Scale, MathF.Min(0.9f, size.X / 1100f));
         // (The keys read for Keybinds before they're held: the key waited for, or one pressed to find its binds.)
         _keybinds.Listen();
         if (_confirm.Open || _loading.Holding || _keybinds.Capturing)
@@ -166,10 +193,23 @@ public sealed partial class EditorScreen : Screen
             Keyboard.KeysBlocked = true;
         DrawBackground(draw, size);
         KeepView();
-        var top = DrawMenuBar();
-        top += DrawToolbar(top, size.X);
-        DrawDockSpace(new float2(0f, top), new float2(size.X, size.Y - top - StatusHeight));
-        DrawViewportStrip();
+        if (_v4)
+        {
+            PutThemeOn();
+            PushSoftStyle();
+            if (_v5)
+                LayOutV5(size);
+            else
+                LayOutV4(size);
+        }
+        else
+        {
+            var top = DrawMenuBar();
+            top += DrawToolbar(top, size.X);
+            DrawDockSpace(new float2(0f, top), new float2(size.X, size.Y - top - StatusHeight));
+            DrawViewportStrip();
+        }
+
         DrawViewport(draw);
         DrawOverlays(draw);
         DrawColourLegend(draw);
@@ -196,12 +236,97 @@ public sealed partial class EditorScreen : Screen
         }
 
         GoToInput();
-        DrawGoTo();
+        PanelKeys();
+        if (!_v4)
+            DrawGoTo();
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(8f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Panel.Float4);
         ImGui.PushStyleColor(ImGuiCol.Border, Edge.Float4);
+        if (_v5)
+            DrawFrameV5(draw, size);
+        else if (_v4)
+            DrawFrameV4(draw, size);
+        else
+            DrawDockedPanels();
+
+        if (_showLayers)
+            DrawLayers();
+        if (_showWireframe)
+            DrawWireframeWindow();
+        RecordFrameTime();
+        if (_showFrameStats)
+            DrawFrameStatsWindow();
+        if (_showGpuTimings)
+            DrawGpuTimingsWindow();
+        if (_showThreads)
+            DrawThreadsWindow();
+        if (_showAudit)
+            DrawAuditWindow();
+        // (EDITOR_V5 has it along the bottom.)
+        if (_showProfile && !_v5)
+            DrawProfileWindow();
+        if (_showLighting)
+            DrawLightingWindow();
+        var (latitude, longitude) = _world.Lighting is { } lighting ? (lighting.Latitude, lighting.Longitude) : (Lat(_y), Lon(_x));
+        _weather.Draw(size, 0f, size.Y, 0f, latitude, longitude, false);
+        _keybinds.Draw();
+        _map.Update();
+        _map.Draw(size, _world, MapCentre());
+        SettingMenus.Update();
+        SaveSettingsOnceLetGo();
+        SaveToolOptions();
+        PollDownload();
+        PollUtilityFetch();
+        PollWaterFetch();
+        UndoKeys();
+        if (_boardOpen)
+            DrawBoardWindow();
+        // (EDITOR_V4 has each tool's settings on its line.)
+        if (!_v4)
+            DrawToolBand();
+
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar(2);
+        KeepBandHeight();
+        if (_v4)
+        {
+            _menuUp = ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopup);
+            PopSoftStyle();
+        }
+        else
+            DrawStatus(size);
+        _loading.Draw(size, _routeName ??= TileFiles.RouteName(TileFiles.Route), null, _world3D ? _world : null, wanted: _world3D);
+        _confirm.Draw(size, () => Game.Instance.Pop());
+    }
+
+    /// The old editor's band of options for the tool that's on.
+    private void DrawToolBand()
+    {
+        if (_tool == Tool.Tiles)
+            DrawTilesWindow();
+        if (_tool == Tool.Track)
+            DrawTrackWindow();
+        if (_tool == Tool.Signalling)
+            DrawSignallingWindow();
+        if (_tool == Tool.Measure)
+            DrawMeasureWindow();
+        switch (_tool)
+        {
+            case Tool.Roads: DrawRoadsWindow(); break;
+            case Tool.Structures: DrawStructuresWindow(); break;
+            case Tool.Lineside: DrawLinesideWindow(); break;
+            case Tool.Buildings: DrawBuildingsWindow(); break;
+            case Tool.Signage: DrawSignageWindow(); break;
+            case Tool.Cover: DrawCoverWindow(); break;
+            case Tool.Terrain: DrawTerrainWindow(); break;
+        }
+    }
+
+    /// The old editor's panels, each docked where it was left.
+    private void DrawDockedPanels()
+    {
         if (_showOutliner)
         {
             if (ImGui.Begin(OutlinerWindow, ref _showOutliner))
@@ -291,62 +416,6 @@ public sealed partial class EditorScreen : Screen
                 DrawRouteStats();
             ImGui.End();
         }
-
-        if (_showLayers)
-            DrawLayers();
-        if (_showWireframe)
-            DrawWireframeWindow();
-        RecordFrameTime();
-        if (_showFrameStats)
-            DrawFrameStatsWindow();
-        if (_showGpuTimings)
-            DrawGpuTimingsWindow();
-        if (_showThreads)
-            DrawThreadsWindow();
-        if (_showAudit)
-            DrawAuditWindow();
-        if (_showProfile)
-            DrawProfileWindow();
-        if (_showLighting)
-            DrawLightingWindow();
-        var (latitude, longitude) = _world.Lighting is { } lighting ? (lighting.Latitude, lighting.Longitude) : (Lat(_y), Lon(_x));
-        _weather.Draw(latitude, longitude, false, Where.Editor);
-        _keybinds.Draw();
-        _map.Update();
-        _map.Draw(size, _world, MapCentre());
-        SettingMenus.Update();
-        SaveSettingsOnceLetGo();
-        SaveToolOptions();
-        PollDownload();
-        PollUtilityFetch();
-        if (_tool == Tool.Tiles)
-            DrawTilesWindow();
-        UndoKeys();
-        if (_tool == Tool.Track)
-            DrawTrackWindow();
-        if (_tool == Tool.Signalling)
-            DrawSignallingWindow();
-        if (_boardOpen)
-            DrawBoardWindow();
-        if (_tool == Tool.Measure)
-            DrawMeasureWindow();
-        switch (_tool)
-        {
-            case Tool.Roads: DrawRoadsWindow(); break;
-            case Tool.Structures: DrawStructuresWindow(); break;
-            case Tool.Lineside: DrawLinesideWindow(); break;
-            case Tool.Buildings: DrawBuildingsWindow(); break;
-            case Tool.Signage: DrawSignageWindow(); break;
-            case Tool.Cover: DrawCoverWindow(); break;
-            case Tool.Terrain: DrawTerrainWindow(); break;
-        }
-
-        ImGui.PopStyleColor(2);
-        ImGui.PopStyleVar(2);
-        KeepBandHeight();
-        DrawStatus(size);
-        _loading.Draw(size, _routeName ??= TileFiles.RouteName(TileFiles.Route), null, _world3D ? _world : null, wanted: _world3D);
-        _confirm.Draw(size, () => Game.Instance.Pop());
     }
 
     /// The Tiles window: selecting tiles or deselecting them (a left click takes one, a left drag a block; deselecting waits for Delete),
@@ -403,7 +472,7 @@ public sealed partial class EditorScreen : Screen
         {
             DownloadProgress(download, width);
             ImGui.BeginDisabled(download.Cancelled);
-            if (ImGui.Button(download.Cancelled ? "Cancelling" : "Cancel", full))
+            if (Press(download.Cancelled ? "Cancelling" : "Cancel", full))
                 download.Cancel();
             ImGui.EndDisabled();
         }
@@ -416,7 +485,7 @@ public sealed partial class EditorScreen : Screen
             ImGui.PushStyleColor(ImGuiCol.ButtonHovered, Accent.Float4);
             ImGui.PushStyleColor(ImGuiCol.ButtonActive, Accent.WithAlpha(0.7f).Float4);
             ImGui.PushStyleColor(ImGuiCol.Text, OnAccent.Float4);
-            if (ImGui.Button(_picked.Count == 0 ? "Download selected" : $"Download selected  ·  {SizeText(EstimatedBytes())}", full))
+            if (Press(_picked.Count == 0 ? "Download selected" : $"Download selected  ·  {SizeText(EstimatedBytes())}", full))
                 StartDownload();
             ImGui.PopStyleColor(4);
             ImGui.EndDisabled();
@@ -427,7 +496,7 @@ public sealed partial class EditorScreen : Screen
         {
             FetchProgress(fetch, width);
             ImGui.BeginDisabled(fetch.Cancelled);
-            if (ImGui.Button(fetch.Cancelled ? "Cancelling##utilities" : "Cancel##utilities", full))
+            if (Press(fetch.Cancelled ? "Cancelling##utilities" : "Cancel##utilities", full))
                 fetch.Cancel();
             ImGui.EndDisabled();
         }
@@ -437,14 +506,34 @@ public sealed partial class EditorScreen : Screen
                 ImGui.TextColored(RemoveEdge.Float4, note);
             _utilitiesMissing ??= UtilityFetch.Missing(_downloaded).Count;
             ImGui.BeginDisabled(_download is not null || _utilitiesMissing == 0);
-            if (ImGui.Button(_utilitiesMissing > 0 ? $"Fetch utility lines  ·  {_utilitiesMissing} tiles" : "Fetch utility lines", full))
+            if (Press(_utilitiesMissing > 0 ? $"Fetch utility lines  ·  {_utilitiesMissing} tiles" : "Fetch utility lines", full))
                 StartUtilityFetch(UtilityFetch.Missing(_downloaded));
+            ImGui.EndDisabled();
+        }
+
+        // (OpenStreetMap's lakes and rivers of the downloaded tiles without them, their levels baked from the tiles' ground.)
+        if (_waterFetch is { } water)
+        {
+            WaterProgress(water, width);
+            ImGui.BeginDisabled(water.Cancelled);
+            if (Press(water.Cancelled ? "Cancelling##water" : "Cancel##water", full))
+                water.Cancel();
+            ImGui.EndDisabled();
+        }
+        else
+        {
+            if (_waterNote is { } note)
+                ImGui.TextColored(RemoveEdge.Float4, note);
+            _waterMissing ??= WaterFetch.Missing(_downloaded).Count;
+            ImGui.BeginDisabled(_download is not null || _waterMissing == 0);
+            if (Press(_waterMissing > 0 ? $"Fetch water  ·  {_waterMissing} tiles" : "Fetch water", full))
+                StartWaterFetch(WaterFetch.Missing(_downloaded));
             ImGui.EndDisabled();
         }
 
         // (Sends the downloaded data of the tiles selected to the Recycle Bin.)
         ImGui.BeginDisabled(_download is not null || !_picked.Keys.Any(_downloaded.ContainsKey));
-        if (ImGui.Button("Delete selected", full))
+        if (Press("Delete selected", full))
             DeleteSelected();
         ImGui.EndDisabled();
 
@@ -533,6 +622,12 @@ public sealed partial class EditorScreen : Screen
             return;
         }
 
+        if (Keys)
+        {
+            Heading(title);
+            return;
+        }
+
         ImGui.Dummy(new float2(0f, S(4f)));
         ImGui.SeparatorText(title);
     }
@@ -557,6 +652,12 @@ public sealed partial class EditorScreen : Screen
     /// one's given (so they line up), and the label (bright when on, dim when off); the whole row toggles it.
     private static void Toggle(string id, string label, ref bool value, float width, float sampleLength = 0f, Action<ImDrawListPtr, float2, float2>? sample = null)
     {
+        if (Flat && sample is null)
+        {
+            Tick(label, id, ref value, ImGui.GetCursorScreenPos().Y + ImGui.GetFrameHeight() * 0.5f);
+            return;
+        }
+
         var (box, gap, height) = (S(14f), S(10f), S(24f));
         var list = ImGui.GetWindowDrawList();
         var min = ImGui.GetCursorScreenPos();
@@ -638,7 +739,10 @@ public sealed partial class EditorScreen : Screen
     /// its dock (width set to that, for what's drawn in it). Whether it's open (End it either way).
     private bool BeginPanel(string name, ref float width, ref bool shown, ImGuiWindowFlags flags = ImGuiWindowFlags.None)
     {
+        // (EDITOR_V4's never docked: it has no docks.)
         ImGui.SetNextWindowPos(_viewport.Min + new float2(S(12f), S(12f)), ImGuiCond.FirstUseEver);
+        if (_v4)
+            (name, flags) = ($"{name}###v4{name}", flags | ImGuiWindowFlags.NoDocking);
         ImGui.SetNextWindowSize(new float2(width + S(28f), 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
         var open = ImGui.Begin(name, ref shown, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize | flags);
@@ -660,7 +764,7 @@ public sealed partial class EditorScreen : Screen
     /// How wide each of the band's columns is.
     private static float BandColumn => S(250f);
 
-    /// The tool's options band begun (BeginToolWindow's name kept for the tool's own code): width is a column's. True, always: end it
+    /// The tool's options band begun (BeginToolWindow's name kept for the tool's own code): width is a column's. True: end it
     /// with EndToolWindow.
     private bool BeginToolWindow(string name, ref float width)
     {
@@ -982,6 +1086,39 @@ public sealed partial class EditorScreen : Screen
         ImGui.End();
     }
 
+    /// What the status bar says on its left: where the pointer is, then what's there and how the view's set.
+    private (List<string> Place, List<string> What) StatusLeft()
+    {
+        var c = CultureInfo.InvariantCulture;
+        var (place, rest) = (new List<string>(), new List<string>());
+        if (_lastPointer is { } at)
+        {
+            place.Add(string.Create(c, $"Lat: {at.Lat:0.00000}"));
+            place.Add(string.Create(c, $"Lon: {at.Lon:0.00000}"));
+            if (at.Alt is { } alt)
+                place.Add($"Alt: {Units.Altitude(alt)}");
+
+            // (The region and tile under the pointer: the region looked up again only when it's moved ten metres or more.)
+            var (px, py) = Tiles.Forward(at.Lat, at.Lon);
+            var key = ((long)Math.Floor(px / 10.0), (long)Math.Floor(py / 10.0));
+            if (_pointerRegion.Key != key)
+                _pointerRegion = (key, _world.Regions.At(px, py));
+            if (_pointerRegion.Name.Length > 0)
+                rest.Add($"Region: {_pointerRegion.Name}");
+            rest.Add($"Tile: {TileFiles.NameOf(Tiles.At(at.Lat, at.Lon))}");
+        }
+
+        if (_world3D)
+        {
+            // (The speed set to fly at, as the Units setting has it, and the lens's zoom.)
+            rest.Add($"Speed {Units.Speed(_fly.Speed)}");
+            rest.Add(string.Create(c, $"Zoom {_camera.Zoom:0.0}x"));
+        }
+        else
+            rest.Add(string.Create(c, $"Zoom {_zoom:0.0}"));
+        return (place, rest);
+    }
+
     /// The status bar: where the pointer is (or was last) on the map or the ground, and how high the ground is there where that's known,
     /// then (in 3D) the speed the camera flies at and the lens's zoom, or (in 2D) the map's zoom, on the left, in the Units setting's
     /// units; frames a second, and what a frame costs the CPU and the GPU, on the right; each its own
@@ -1005,32 +1142,8 @@ public sealed partial class EditorScreen : Screen
         var (pad, gap) = (S(12f), S(12f));
         void Divider(float x) => list.AddLine(new float2(x, top + StatusHeight * 0.22f), new float2(x, top + StatusHeight * 0.78f), Edge, 1f);
 
-        var leftParts = new List<string>();
-        if (_lastPointer is { } at)
-        {
-            leftParts.Add(string.Create(c, $"Lat: {at.Lat:0.00000}"));
-            leftParts.Add(string.Create(c, $"Lon: {at.Lon:0.00000}"));
-            if (at.Alt is { } alt)
-                leftParts.Add($"Alt: {Units.Altitude(alt)}");
-
-            // (The region and tile under the pointer: the region looked up again only when it's moved ten metres or more.)
-            var (px, py) = Tiles.Forward(at.Lat, at.Lon);
-            var key = ((long)Math.Floor(px / 10.0), (long)Math.Floor(py / 10.0));
-            if (_pointerRegion.Key != key)
-                _pointerRegion = (key, _world.Regions.At(px, py));
-            if (_pointerRegion.Name.Length > 0)
-                leftParts.Add($"Region: {_pointerRegion.Name}");
-            leftParts.Add($"Tile: {TileFiles.NameOf(Tiles.At(at.Lat, at.Lon))}");
-        }
-
-        if (_world3D)
-        {
-            // (The speed set to fly at, as the Units setting has it, and the lens's zoom.)
-            leftParts.Add($"Speed {Units.Speed(_fly.Speed)}");
-            leftParts.Add(string.Create(c, $"Zoom {_camera.Zoom:0.0}x"));
-        }
-        else
-            leftParts.Add(string.Create(c, $"Zoom {_zoom:0.0}"));
+        var (place, rest) = StatusLeft();
+        List<string> leftParts = [.. place, .. rest];
         var left = pad;
         foreach (var part in leftParts)
         {
@@ -1044,8 +1157,7 @@ public sealed partial class EditorScreen : Screen
         var x = size.X - pad;
         for (var k = right.Length - 1; k >= 0; k--)
         {
-            var w = Canvas.TextSize(Mono, fontSize, right[k]).X;
-            x -= w;
+            x -= Canvas.TextSize(Mono, fontSize, right[k]).X;
             Canvas.Text(list, Mono, fontSize, new float2(x, textY), TextDim, right[k]);
             x -= gap;
             Divider(x);
@@ -1113,7 +1225,10 @@ public sealed partial class EditorScreen : Screen
         DrawTiles(draw);
         // (Whose the maps shown are, as their licences ask.)
         var credit = (_osmLayer || _railwayLayer ? "© OpenStreetMap contributors" : "") + (_railwayLayer ? "  ·  Style: OpenRailwayMap (CC-BY-SA)" : "");
-        if (credit.Length > 0)
+        // (EDITOR_V5's scale bar is where the others have it.)
+        if (credit.Length > 0 && _v5)
+            Canvas.Text(draw, Regular, S(14f), new float2(_viewport.Min.X + S(10f), max.Y - S(22f)), Rgba.Hex(0x2A2E33), credit);
+        else if (credit.Length > 0)
             Canvas.Text(draw, Mono, S(12f), new float2(max.X - S(10f), max.Y - S(22f)), TextFaint, credit, Align.Right);
     }
 

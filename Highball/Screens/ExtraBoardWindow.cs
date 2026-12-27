@@ -8,11 +8,12 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F4 in a game: the route's Extra Board (Sim.ExtraBoard). A name typed and Save keeps where the camera is under it; the places saved
-/// are listed under that: Travel (or a double-click) takes the camera to the one picked, Rename gives it the name typed, Delete takes
-/// it off.
+/// F4 in a game: the route's Extra Board (Sim.ExtraBoard), at the left (LeftPanel). The places saved are listed: Travel (or a
+/// double-click) takes the camera to the one picked, Rename gives it the name typed, Delete takes it off; and under them, a name typed
+/// and Save keeps where the camera is under it.
 public sealed class ExtraBoardWindow
 {
+    private readonly LeftPanel _panel = new();
     private bool _shown;
     private ImInputString _name = new(ExtraBoard.LongestName * 4 + 1, []);
     private string? _picked, _failed;
@@ -36,84 +37,56 @@ public sealed class ExtraBoardWindow
         }
     }
 
-    /// Drawn: here, where the camera is now (under a name; none, the ground's not open yet); travel takes it to a place.
-    public void Draw(float2 size, ExtraBoard? board, Func<string, ExtraBoardPlace>? here, Action<ExtraBoardPlace> travel)
+    /// Drawn between top and bottom: here, where the camera is now (under a name; none, the ground's not open yet); travel takes it to a
+    /// place.
+    public void Draw(float2 size, string route, ExtraBoard? board, Func<string, ExtraBoardPlace>? here, Action<ExtraBoardPlace> travel, float top, float bottom)
     {
-        if (!_shown || board is null || here is null)
+        if (!_panel.Update(ref _shown) || board is null || here is null)
             return;
-        var width = S(380f);
-        ImGui.SetNextWindowPos(new float2(S(40f), size.Y * 0.22f), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(width + S(32f), 0f), ImGuiCond.Always);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(16f), S(14f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(6f), S(8f)));
-        var open = _shown;
-        if (ImGui.Begin("Extra Board###extraboard", ref open, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
+        if (_panel.Draw("##extraboard", size, top, bottom, _shown, "Extra Board", route, page =>
         {
             var name = ExtraBoard.Fit(_name.ToString());
             var taken = board.Find(name);
+            var places = board.Places;
             var picked = _picked is { } was ? board.Find(was) : null;
 
-            var button = S(90f);
-            ImGui.SetNextItemWidth(width - button - S(6f));
-            ImGui.InputTextWithHint("##extraname"u8, "Name"u8, _name, ImGuiInputTextFlags.None, null, IntPtr.Zero);
-            ImGui.SameLine();
-            ImGui.BeginDisabled(name.Length == 0 || taken is not null);
-            if (ImGui.Button("Save##extra", new float2(button, 0f)))
+            page.Heading("Places");
+            var (row, twice) = page.List("extralist", 220f, places.Count, i => places[i].Name, null, picked is null ? -1 : places.ToList().IndexOf(picked));
+            if (row >= 0)
+                (_picked, picked) = (places[row].Name, places[row]);
+            // (Another's name isn't taken; its own, written another way, is.)
+            var key = page.Keys("extra", new KeyOf("Travel", Enabled: picked is not null, Look: KeyLook.Primary),
+                new KeyOf("Rename", Enabled: picked is not null && name.Length > 0 && (taken is null || taken == picked)), new KeyOf("Delete", Enabled: picked is not null));
+            if (picked is not null)
+            {
+                if (key == 0 || twice)
+                    travel(picked);
+                else if (key == 1)
+                {
+                    _failed = board.Rename(picked, name);
+                    _picked = name;
+                    Clear();
+                }
+                else if (key == 2)
+                {
+                    _failed = board.Remove(picked);
+                    _picked = null;
+                }
+            }
+
+            page.Heading("Save where the camera is");
+            page.Box("extraname", _name, "Name", 113f);
+            if (page.KeyBeside("extrasave", "Save", 110f, name.Length > 0 && taken is null))
             {
                 _failed = board.Add(here(name));
                 _picked = name;
                 Clear();
             }
 
-            ImGui.EndDisabled();
-
-            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(10f)));
-            if (ImGui.BeginChild("##extralist", new float2(width, S(320f)), ImGuiChildFlags.Borders))
-                foreach (var place in board.Places.ToArray())
-                    if (ImGui.Selectable($"{place.Name}##{place.Name}", place == picked, ImGuiSelectableFlags.AllowDoubleClick))
-                    {
-                        (_picked, picked) = (place.Name, place);
-                        if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
-                            travel(place);
-                    }
-
-            ImGui.EndChild();
-            ImGui.PopStyleVar();
-
-            var third = new float2((width - S(12f)) / 3f, 0f);
-            ImGui.BeginDisabled(picked is null);
-            if (ImGui.Button("Travel##extra", third) && picked is not null)
-                travel(picked);
-            ImGui.SameLine();
-            // (Another's name isn't taken; its own, written another way, is.)
-            ImGui.BeginDisabled(name.Length == 0 || taken is not null && taken != picked);
-            if (ImGui.Button("Rename##extra", third) && picked is not null)
-            {
-                _failed = board.Rename(picked, name);
-                _picked = name;
-                Clear();
-            }
-
-            ImGui.EndDisabled();
-            ImGui.SameLine();
-            if (ImGui.Button("Delete##extra", third) && picked is not null)
-            {
-                _failed = board.Remove(picked);
-                _picked = null;
-            }
-
-            ImGui.EndDisabled();
             if (_failed is { } why)
-            {
-                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + width);
-                ImGui.TextColored(Stop.Float4, why);
-                ImGui.PopTextWrapPos();
-            }
-        }
-
-        ImGui.End();
-        ImGui.PopStyleVar(2);
-        _shown = open;
+                page.Said(why, Stop);
+        }))
+            Shown = false;
     }
 
     private void Clear() => _name = new ImInputString(ExtraBoard.LongestName * 4 + 1, Encoding.UTF8.GetBytes(""));

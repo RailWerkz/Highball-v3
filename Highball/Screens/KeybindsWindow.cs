@@ -7,15 +7,20 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// Keybinds (the menu bar's Controls menu, and the main menu Settings' Keybinds tab): every bind there is (Bindings), under its context
-/// and heading, each with two keys. A key clicked waits for the next key or mouse button pressed (with whatever modifiers are held; a
+/// Keybinds (the menu bar's Controls menu, and the main menu Settings' Keybinds tab): every bind there is (Bindings), a tab for each
+/// context, under its heading, each with two keys. A key clicked waits for the next key or mouse button pressed (with whatever modifiers are held; a
 /// modifier pressed and let go alone is taken itself), Escape giving up, Backspace or Delete leaving it unbound. A key another bind it
-/// could clash with already has is shown with it. Search keeps the binds whose name, heading or keys have what's typed; a key or mouse
+/// could clash with already has is shown with it. Search keeps the binds whose name, heading or keys have what's typed, whichever tab
+/// they're on; a key or mouse
 /// button pressed while it's in front picks out the binds that have it and goes to the first. Each row put back to its defaults, or all
 /// of them. Saved as it's changed.
 public sealed class KeybindsWindow
 {
+    private readonly MiddleWindow _window = new();
     private bool _shown;
+
+    /// The tab it's on (its place in the contexts listed).
+    private int _tab;
 
     /// The bind and which of its two keys is waiting for a key, whether a key other than a modifier's been pressed since, and the frame
     /// it last took one (the key not passed on to the screen that frame either).
@@ -33,9 +38,6 @@ public sealed class KeybindsWindow
 
     /// Whether it was in front last frame (its own keys, not the screen's), and whether it's a page's (always in front) or a window.
     private bool _front, _page;
-
-    /// The type's size the binds are written in (their headings larger).
-    private float _size;
 
     public KeybindsWindow(params Context[] contexts) =>
         _contexts = contexts.Length > 0 ? contexts : [Context.Global, Context.View, Context.Camera, Context.Driving];
@@ -83,21 +85,13 @@ public sealed class KeybindsWindow
             return;
         }
 
-        ImGui.SetNextWindowSize(new float2(S(620f), S(640f)), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowPos(ImGui.GetIO().DisplaySize * 0.5f, ImGuiCond.FirstUseEver, new float2(0.5f, 0.5f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
-        var open = ImGui.Begin("Keybinds", ref _shown, ImGuiWindowFlags.NoCollapse);
-        ImGui.PopStyleVar();
-        if (!open)
-        {
-            _front = false;
-            ImGui.End();
-            return;
-        }
-
-        _front = ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows);
-        Binds();
-        ImGui.End();
+        var open = _window.Begin("Keybinds###keybinds", ImGui.GetIO().DisplaySize, new float2(960f, 640f), true, ref _shown, out var draw, out var at, out var k, out var box);
+        _front = open && ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows);
+        if (open)
+            Binds(draw, at, box, k, MiddleWindow.Name(draw, at, k, "Keybinds") + 26f * k);
+        _window.End();
+        if (!_shown)
+            (_waiting, _found) = (null, ImGuiKey.None);
     }
 
     /// The same, filling the given room of a page (the main menu's Settings) on its panel, rather than in a window of its own; always in
@@ -107,78 +101,83 @@ public sealed class KeybindsWindow
         (_page, _front) = (true, true);
         ImGui.SetNextWindowPos(min);
         ImGui.SetNextWindowSize(max - min);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(18f), S(16f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 0f);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.WithAlpha(0.9f).Float4);
         PopOut.KeepNextIn();
-        ImGui.Begin("##keybindspage", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking);
-        ImGui.PopStyleColor();
-        ImGui.PopStyleVar(2);
-        Binds();
+        var k = S(1f);
+        ImGui.PushFont(WordFont, 14f * k);
+        ImGui.Begin("##keybindspage", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoBackground);
+        var draw = ImGui.GetWindowDrawList();
+        Bevel(draw, min, max, Surface.WithAlpha(1f), false);
+        Binds(draw, min, max - min, k, min.X + MiddleWindow.Margin * k);
         ImGui.End();
+        ImGui.PopFont();
+        ImGui.PopStyleVar(3);
     }
 
     /// The page's left (another tab open): nothing waits for a key.
     public void Leave() => (_page, _front, _waiting) = (false, false, null);
 
-    /// Search and Reset all, then each context's binds in a table under its name, in their groups (those searched for, if any).
-    private void Binds()
+    /// Its tabs (from so far across), Search and Reset all, then the binds of the tab it's on in their groups; those searched for, if any,
+    /// whichever tab they're on.
+    private void Binds(ImDrawListPtr draw, float2 at, float2 box, float k, float tabs)
     {
-        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - S(100f));
-        if (ImGui.InputTextWithHint("##keysearch"u8, "Search"u8, _search, ImGuiInputTextFlags.None, null, IntPtr.Zero))
+        const float Margin = MiddleWindow.Margin;
+        var words = _search.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // (A key pressed to find its binds: the tab they're on, where they're not on this one.)
+        if (_goTo && words.Length == 0 && !Has(_contexts[_tab]) && Array.FindIndex(_contexts, Has) is var other and >= 0)
+            _tab = other;
+        var (picked, _) = Instruments.Tabs(draw, "keytab", words.Length > 0 ? -1 : _tab, new float2(tabs, at.Y + 11f * k), k, [.. _contexts.Select(ContextName)]);
+        if (picked >= 0 && (picked != _tab || words.Length > 0))
+        {
+            (_tab, words) = (picked, []);
+            _search.SetValue("");
+        }
+
+        var (top, right) = (at.Y + 52f * k, at.X + box.X - Margin * k);
+        if (Instruments.Box(draw, "##keysearch", _search, new float2(at.X + Margin * k, top), new float2(right - 123f * k, top + Column.Tall * k), k, "Search"))
             _found = ImGuiKey.None;
-        ImGui.SameLine();
-        if (ImGui.Button("Reset all", new float2(-1f, 0f)))
+        if (Instruments.Key(draw, "##resetall", "Reset all", new float2(right - 120f * k, top), new float2(right, top + Column.Tall * k), k, false))
         {
             foreach (var bind in Bindings.All.Where(b => _contexts.Contains(b.Context)))
                 Bindings.Reset(bind.Id);
             Settings.Save();
         }
 
-        _size = ImGui.GetFontSize();
-        var words = _search.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var keyWidth = S(150f);
-        ImGui.BeginChild("##keybindslist", new float2(0f, 0f));
-        foreach (var context in _contexts)
+        var from = new float2(at.X + Margin * k, top + 33f * k);
+        ImGui.SetCursorScreenPos(from);
+        ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarSize, 7f * k);
+        if (ImGui.BeginChild("##keybindslist", new float2(right - from.X, MathF.Max(at.Y + box.Y - 8f * k - from.Y, 1f))))
         {
-            var binds = Bindings.All.Where(b => b.Context == context && Matches(b, words)).ToArray();
-            if (binds.Length == 0)
-                continue;
-            // (The context's name largest, each group's under it larger than the binds' own names.)
-            ImGui.PushFont(Heavy, _size * 1.45f);
-            ImGui.SeparatorText(ContextName(context));
-            ImGui.PopFont();
-            // (Room round each cell, the outer edges too, so nothing's against the rows' edges.)
-            ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new float2(S(12f), S(5f)));
-            var table = ImGui.BeginTable($"##binds{context}", 4, ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.RowBg | ImGuiTableFlags.PadOuterX);
-            ImGui.PopStyleVar();
-            if (!table)
-                continue;
-            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, keyWidth);
-            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, keyWidth);
-            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, S(60f));
-            var group = "";
-            foreach (var bind in binds)
+            var (list, y, wide) = (ImGui.GetWindowDrawList(), ImGui.GetCursorScreenPos().Y, right - from.X - 8f * k);
+            foreach (var context in words.Length > 0 ? _contexts : [_contexts[_tab]])
             {
-                if (bind.Group != group)
+                var group = "";
+                foreach (var bind in Bindings.All.Where(b => b.Context == context && Matches(b, words)))
                 {
-                    group = bind.Group;
-                    ImGui.TableNextRow();
-                    ImGui.TableNextColumn();
-                    ImGui.PushFont(Bold, _size * 1.25f);
-                    ImGui.TextColored(Text.Float4, group);
-                    ImGui.PopFont();
-                }
+                    if (bind.Group != group)
+                    {
+                        group = bind.Group;
+                        y += 9f * k;
+                        list.AddText(PlateFont, 16.5f * k * HeadingScale, new float2(from.X, y), Accent, words.Length > 0 && ContextName(context) != group ? $"{ContextName(context)}, {group}" : group);
+                        y += 23f * k;
+                    }
 
-                Row(bind, keyWidth);
+                    Row(list, bind, new float2(from.X, y), wide, k);
+                    y += Column.Pitch * k;
+                }
             }
 
-            ImGui.EndTable();
+            ImGui.SetCursorScreenPos(new float2(from.X, y));
+            ImGui.Dummy(new float2(1f, 4f * k));
         }
 
         ImGui.EndChild();
+        ImGui.PopStyleVar();
         _goTo = false;
+
+        bool Has(Context context) => Bindings.All.Any(b => b.Context == context && Bindings.Keys(b.Id).Any(c => c.Key == _found));
     }
 
     /// Whether a bind has every word searched for in its name, its heading, its context's name or its keys.
@@ -193,48 +192,47 @@ public sealed class KeybindsWindow
 
     /// A bind's row: its name, its two keys (each a button that waits for a key), and its reset; picked out if it has the key last
     /// pressed to find, and gone to if it's the first of them.
-    private void Row(Bindable bind, float keyWidth)
+    private void Row(ImDrawListPtr draw, Bindable bind, float2 at, float wide, float k)
     {
+        const float Key = 170f, Reset = 84f;
         ImGui.PushID(bind.Id);
-        ImGui.TableNextRow();
         var keys = Bindings.Keys(bind.Id);
-        if (_found != ImGuiKey.None && keys.Any(k => k.Key == _found))
+        if (_found != ImGuiKey.None && keys.Any(c => c.Key == _found))
         {
-            ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg1, ImGui.GetColorU32(Accent.WithAlpha(0.28f).Float4));
+            draw.AddRectFilled(at - new float2(0f, 2f * k), at + new float2(wide, 30f * k), Accent.WithAlpha(0.28f));
             if (_goTo)
             {
+                ImGui.SetCursorScreenPos(at);
                 ImGui.SetScrollHereY(0.3f);
                 _goTo = false;
             }
         }
 
-        ImGui.TableNextColumn();
-        // (Each bind's name in from its group's heading.)
-        ImGui.Indent(S(14f));
-        ImGui.AlignTextToFramePadding();
-        ImGui.Text(bind.Label);
-        ImGui.Unindent(S(14f));
+        var x = at.X + wide - (Key * 2f + Reset + 6f) * k;
+        // (Its name, in from its group's; and beside it, any bind it clashes with.)
+        var name = at + new float2(14f, 5f) * k;
+        Instruments.Clipped(draw, WordFont, 15f * k, name, x - 8f * k, Text, bind.Label);
+        name.X += Canvas.TextSize(WordFont, 15f * k, bind.Label).X + 14f * k;
         for (var slot = 0; slot < 2; slot++)
         {
-            ImGui.TableNextColumn();
-            var waiting = _waiting is var (id, at) && id == bind.Id && at == slot;
+            var waiting = _waiting is var (id, which) && id == bind.Id && which == slot;
             var chord = slot < keys.Length ? keys[slot] : (KeyChord?)null;
-            var words = waiting ? Waiting() : chord?.ToString() ?? "";
-            var clash = chord is { } c && Bindings.Clashes(c, bind.Context, bind.Id).FirstOrDefault() is { } other ? other : null;
-            if (clash is not null)
-                ImGui.PushStyleColor(ImGuiCol.Text, Stop.Float4);
-            if (ImGui.Button($"{words}##{slot}", new float2(keyWidth, 0f)))
+            var clash = chord is { } c ? Bindings.Clashes(c, bind.Context, bind.Id).FirstOrDefault() : null;
+            var a = new float2(x + slot * (Key + 3f) * k, at.Y);
+            var b = a + new float2(Key, Column.Tall) * k;
+            if (Instruments.Key(draw, $"##{slot}", "", a, b, k, waiting))
                 (_waiting, _pressedOther, _found) = ((bind.Id, slot), false, ImGuiKey.None);
-            if (clash is not null)
-            {
-                ImGui.PopStyleColor();
-                ImGui.SetItemTooltip($"Also {clash.Group}: {clash.Label}");
-            }
+            var words = waiting ? Waiting() : chord?.ToString() ?? "";
+            var box = Canvas.TextSize(Mono, 14f * k, words);
+            draw.AddText(Mono, 14f * k, (a + b - box) * 0.5f, waiting ? Accent : clash is not null ? Stop : Text, words);
+            if (clash is null || waiting)
+                continue;
+            var also = $"Also {clash.Label}";
+            Instruments.Clipped(draw, WordFont, 14f * k, name + new float2(0f, k), x - 8f * k, Stop, also);
+            name.X += Canvas.TextSize(WordFont, 14f * k, also).X + 14f * k;
         }
 
-        ImGui.TableNextColumn();
-        var changed = Settings.Current.Keybinds.ContainsKey(bind.Id);
-        if (ImGui.SmallButton("Reset") && changed)
+        if (Settings.Current.Keybinds.ContainsKey(bind.Id) && Instruments.Key(draw, "##reset", "Reset", new float2(at.X + wide - Reset * k, at.Y), new float2(at.X + wide, at.Y + Column.Tall * k), k, false))
         {
             Bindings.Reset(bind.Id);
             Settings.Save();

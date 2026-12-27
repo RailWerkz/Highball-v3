@@ -87,7 +87,10 @@ public sealed class PhysicsTuning
 public sealed class Settings
 {
     // Display
-    public string Accent { get; set; } = "SIGNAL";
+    /// The interface theme (RailWerkz.UI.Theme): a file in Content/UI/Themes or the user folder's Themes.
+    public string Theme { get; set; } = "Dispatcher";
+    /// The theme EDITOR_V5 is drawn in, its own (picked from its View menu).
+    public string EditorTheme { get; set; } = "Slate";
     /// How the game's shown: "Windowed", "Borderless" (a window over the whole monitor it's on) or "Fullscreen" (the monitor taken
     /// over, at its own resolution and refresh rate).
     public string WindowMode { get; set; } = "Windowed";

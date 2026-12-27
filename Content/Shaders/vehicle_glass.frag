@@ -2,6 +2,7 @@
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "indoor.glsl"
 #include "weather.glsl"
 #define LIGHT_SET 3
 #include "lights.glsl"
@@ -43,9 +44,17 @@ vec3 glassSky(Surface s)
     vec3 f0 = surfaceF0(s);
     vec2 brdf = environmentBrdf(s.roughness, nv);
     vec3 mirror = reflect(-s.view, s.normal);
+    IndoorLit lit;
+    float indoors = indoorLight(vRelative, s.normal, lit);
     vec3 seen = skyIrradiance(mirror) * (1.0 - clamp(sky.groundLit.w * 9000.0, 0.0, 1.0) * 0.5);
+    vec3 round_ = skyIrradiance(s.normal);
+    if (indoors > 0.0)
+    {
+        seen = mix(seen, indoorIrradiance(lit, mirror), indoors);
+        round_ = mix(round_, indoorIrradiance(lit, s.normal), indoors);
+    }
     vec3 specular = seen * (f0 * brdf.x + brdf.y) * s.specular;
-    vec3 diffuse = skyIrradiance(s.normal) * s.albedo * (1.0 - (f0 * brdf.x + brdf.y));
+    vec3 diffuse = round_ * s.albedo * (1.0 - (f0 * brdf.x + brdf.y));
     return (diffuse + specular) * s.occlusion;
 }
 

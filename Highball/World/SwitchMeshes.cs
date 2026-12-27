@@ -27,9 +27,8 @@ public sealed class SwitchMeshes : IDisposable
 
     private readonly Dictionary<(int Junction, int End), Built> _built = [];
 
-    /// The painted stands' textures (TurnoutMesh.StandTexture: the hand throw's, the machine's), made the first time each is drawn.
-    private readonly Dictionary<bool, TextureBinding> _textures = [];
-    private readonly List<Texture2D> _images = [];
+    /// The painted stands' textures (TurnoutMesh.StandTexture: the hand throw's, the machine's), while there's a turnout with one.
+    private readonly KeptTextures<bool> _textures = new("Switch stand textures");
 
     /// The turnouts' ends to draw, in place of those before (each as far over as it was, a new one as its junction's set now); only
     /// those whose plans have changed (SamePlan) built again.
@@ -87,6 +86,13 @@ public sealed class SwitchMeshes : IDisposable
         }
     }
 
+    /// Once a frame: the stands' textures read in the background taken in (theirs drawn from then), and one no turnout's had for a while
+    /// let go.
+    public void TakeIn() => _textures.TakeIn(() => _built.Values.Select(b => b.Plan.Plan.Controlled).Distinct().Select(TextureOf).OfType<KeptTexture>());
+
+    private KeptTexture? TextureOf(bool controlled) =>
+        TurnoutMesh.StandTexture(controlled) is { } path ? _textures.Of(controlled, () => ModelMaps.Painted(path)) : null;
+
     /// Its points and stand built as far over as it's gone (eased in and out).
     private static void Build(Built b)
     {
@@ -101,7 +107,7 @@ public sealed class SwitchMeshes : IDisposable
                 return null;
             foreach (var v in vertices)
                 (low, high) = (Math.Min(low, v.Position.Y), Math.Max(high, v.Position.Y));
-            return Mesh.Create<TrackVertex>([.. vertices], TrackVertex.Layout, [.. indices], later: true);
+            return Mesh.Create<TrackVertex>([.. vertices], TrackVertex.Layout, [.. indices], later: true, name: "track.switches");
         }
 
         (b.Points, b.Stand) = (Make(TurnoutParts.Points), Make(TurnoutParts.Stand));
@@ -144,7 +150,7 @@ public sealed class SwitchMeshes : IDisposable
     {
         foreach (var controlled in (ReadOnlySpan<bool>)[false, true])
         {
-            if (TurnoutMesh.StandTexture(controlled) is not { } path)
+            if (TurnoutMesh.StandTexture(controlled) is null)
                 continue;
             var bound = false;
             foreach (var b in _built.Values)
@@ -157,9 +163,8 @@ public sealed class SwitchMeshes : IDisposable
                     continue;
                 if (!bound)
                 {
-                    if (!_textures.TryGetValue(controlled, out var texture))
-                        _textures[controlled] = texture = ModelMaps.Painted(path, _images);
-                    texture.Bind(cmd, layout);
+                    if (TextureOf(controlled)?.Bind(cmd, layout) != true)
+                        break;
                     bound = true;
                 }
 
@@ -194,11 +199,6 @@ public sealed class SwitchMeshes : IDisposable
         foreach (var b in _built.Values)
             Free(b);
         _built.Clear();
-        foreach (var texture in _textures.Values)
-            texture.Dispose();
-        foreach (var image in _images)
-            image.Dispose();
-        _textures.Clear();
-        _images.Clear();
+        _textures.Dispose();
     }
 }

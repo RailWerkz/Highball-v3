@@ -1,4 +1,4 @@
-using System.Numerics;
+﻿using System.Numerics;
 using Highball.World;
 
 namespace Highball.Sim;
@@ -186,9 +186,9 @@ public static class TrainPoses
     private const double AcOverspeed = 1.5, DcOverspeed = 4.0;
 
     /// An engine's diesel as its exhaust shows it, while it turns (cranking, running or running down; none stopped, or for a car): its
-    /// governor's setting, its load what its traction's built up to.
+    /// governor's setting, its load what its traction's built up to, and how far its fuel's ahead of its turbocharger's boost.
     private static VehicleEngine? EngineOf(TrainCar car) => car.Systems is { State: not EngineState.Stopped and not EngineState.Priming } systems
-        ? new VehicleEngine((float)systems.Revs, (float)Math.Abs(car.Load))
+        ? new VehicleEngine((float)systems.Revs, (float)Math.Abs(car.Load), (float)Math.Max(systems.Fuelling - systems.Boost, 0.0))
         : null;
 
     /// A car's lamps as the lead's controls light them through each engine's MU headlight setup switch (Train.LampsOf), as bright as its

@@ -75,7 +75,7 @@ public sealed unsafe class ImpostorBaker : IDisposable
 
     private static (ImageEx, ImageViewEx) Image(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, string name)
     {
-        var image = Gpu.Allocator.CreateImage(new ImageEx.CreateInfo
+        var image = Gpu.CreateImage(new ImageEx.CreateInfo
         {
             Name = name,
             ImageType = VkImageType._2D,

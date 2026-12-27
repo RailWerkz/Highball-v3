@@ -25,7 +25,7 @@ public sealed partial class EditorScreen
         if (Selected.Kind is not (SelKind.Node or SelKind.Run or SelKind.Junction or SelKind.Joint or SelKind.Signal or SelKind.Object))
             return;
         ImGui.Spacing();
-        if (!ImGui.CollapsingHeader("Stored data##stored"))
+        if (!_v5 && !(LegacyEditor ? ImGui.CollapsingHeader("Stored data##stored") : Fold("Stored data", width)))
             return;
         if (_stored is not { } stored || stored.For != Selected || stored.Version != _world.Track.Version || (DateTime.Now - stored.At).TotalSeconds > 1.0)
         {

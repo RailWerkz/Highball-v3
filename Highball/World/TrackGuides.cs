@@ -333,9 +333,12 @@ public sealed class TrackGuides(string fileName = "Guides.bin") : IDisposable
 
     /// The nearest point on any guide's middle to a place on the ground (world metres, x east, z south), within reach metres of it
     /// across the ground: where it is (the guide's own height there), or null if none's that close. Only the tiles the reach gets into.
-    public (double X, double Y, double Z)? Nearest(double x, double z, double reach)
+    public (double X, double Y, double Z)? Nearest(double x, double z, double reach) => NearestLine(x, z, reach) is { } n ? n.At : null;
+
+    /// The same, and the way the guide runs there (along the ground, either way along it).
+    public ((double X, double Y, double Z) At, (double X, double Z) Way)? NearestLine(double x, double z, double reach)
     {
-        (double X, double Y, double Z)? best = null;
+        ((double X, double Y, double Z) At, (double X, double Z) Way)? best = null;
         var bestDistance = reach * reach;
         var size = Tiles.Size;
         var (i0, i1) = ((int)Math.Floor((x - reach) / size), (int)Math.Floor((x + reach) / size));
@@ -356,10 +359,11 @@ public sealed class TrackGuides(string fileName = "Guides.bin") : IDisposable
                         var t = length > 0.0 ? Math.Clamp(((px - a.X) * dx + (pz - a.Z) * dz) / length, 0.0, 1.0) : 0.0;
                         var (cx, cz) = (a.X + dx * t, a.Z + dz * t);
                         var distance = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
-                        if (distance >= bestDistance)
+                        if (distance >= bestDistance || length <= 0.0)
                             continue;
                         bestDistance = distance;
-                        best = (ox + cx, a.Y + (b.Y - a.Y) * t, oz + cz);
+                        var root = Math.Sqrt(length);
+                        best = ((ox + cx, a.Y + (b.Y - a.Y) * t, oz + cz), (dx / root, dz / root));
                     }
             }
 

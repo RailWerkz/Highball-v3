@@ -31,4 +31,23 @@ vec3 grassColour(vec3 ground, float dry, uint kind)
     return mix(green, StrawColour * sqrt(bright), clamp(dry, 0.0, 1.0));
 }
 
+// Real grass is never one green: its sorts, the soil and the wet under it make it bluer here and more olive there. Its colour over the
+// average, by hue (-1 bluest, 0 as it is, 1 yellowest), about as bright either way so a field's average stays the ground's.
+const vec3 CoolGrass = vec3(0.80, 1.00, 1.22);
+const vec3 WarmGrass = vec3(1.24, 0.99, 0.68);
+
+vec3 grassHue(float hue)
+{
+    return mix(vec3(1.0), hue < 0.0 ? CoolGrass : WarmGrass, min(abs(hue), 1.0));
+}
+
+// How much each kind's hue and dryness drift from place to place (a mown lawn's one sort of grass, and even; a field's many), and how
+// many of its blades are dead ones, when it's green and as many more when it's dry.
+const float KindDrift[5] = float[5](1.0, 0.45, 1.0, 0.8, 0.8);
+const vec2 KindDead[5] = vec2[5](vec2(0.05, 0.25), vec2(0.02, 0.15), vec2(0.08, 0.25), vec2(0.05, 0.20), vec2(0.10, 0.25));
+
+// Tall grass's seed stalks, a dull red-brown, and how many of its blades they are.
+const vec3 StalkColour = vec3(0.150, 0.090, 0.055);
+const float Stalks = 0.07;
+
 #endif

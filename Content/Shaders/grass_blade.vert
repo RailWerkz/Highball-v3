@@ -20,10 +20,16 @@ layout(location = 1) out vec3 vNormal;
 layout(location = 2) out float vAlong;
 layout(location = 3) flat out vec3 vColour;
 layout(location = 4) flat out float vGust;
+layout(location = 6) out float vDeep;    // how much grass stands over this point (0 at its top; straight up, as grass_blade.frag's light takes it)
 layout(location = 5) out vec3 vBack;     // from this point to where it was last frame, as the wind had it then (MotionVectors)
 
 // How much each kind gives to the wind (grass_colour.glsl's kinds: meadow, lawn, tall grass, wetland, bunchgrass).
 const float KindGive[5] = float[5](1.0, 0.35, 1.15, 0.55, 0.7);
+
+// How tall each kind stands (metres: grass_blades.comp's KindShape), and how much its leaves stop of light coming straight down through
+// all of it at its thickest (an optical depth: e to the minus so much gets to its foot).
+const float KindTall[5] = float[5](0.30, 0.075, 0.62, 0.55, 0.42);
+const float KindDeep[5] = float[5](2.20, 1.30, 2.60, 2.20, 2.00);
 
 // Where the wind leans a blade (its own lean given): bent over as the push's square, its own lean given up to it, swaying about it;
 // pushed by a passing train's air. past: as they had it last frame.
@@ -118,6 +124,10 @@ void main()
     vRelative = point;
     vNormal = normalize(face + side * inAlong.y * 0.6);
     vAlong = t;
+    // (By how far under the grass's top it is: a blade bent low by a gust is deeper in it, one standing over the rest is clear of it.)
+    float thick = float((bits >> 23) & 127u) / 127.0;
+    float top = KindTall[kind] * h / max(inShape.x, 1e-3);
+    vDeep = KindDeep[kind] * thick * clamp(1.0 - (point.y - foot.y) / top, 0.0, 1.0);
     vColour = colour;
     gl_Position = pc.viewProjection * vec4(point, 1.0);
     // (Buried: nothing drawn.)

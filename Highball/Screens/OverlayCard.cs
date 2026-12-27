@@ -24,7 +24,8 @@ public static class OverlayCard
 
     /// The colours a graph can tell its parts apart by.
     public static readonly Rgba[] Swatches =
-        [Rgba.Hex(0x5B9BFF), Rgba.Hex(0x3DDC97), Rgba.Hex(0xFFD23F), Rgba.Hex(0xFF8A4C), Rgba.Hex(0xC77DFF), Rgba.Hex(0x4CD3E0)];
+        [Rgba.Hex(0x5B9BFF), Rgba.Hex(0x3DDC97), Rgba.Hex(0xFFD23F), Rgba.Hex(0xFF8A4C), Rgba.Hex(0xC77DFF), Rgba.Hex(0x4CD3E0),
+            Rgba.Hex(0xFF6B8B), Rgba.Hex(0xA8D94E), Rgba.Hex(0xB08968), Rgba.Hex(0xF5A3D7), Rgba.Hex(0x8C93A8), Rgba.Hex(0x2F8F83)];
 
     /// Draws the card in a corner of a view so big (right: on the right, else the left; bottom: at the bottom, else the top); width: the
     /// widest it's been, kept by the caller (widened to fit these rows); slid: how far in from its side of the screen it is (Slide: 1 all

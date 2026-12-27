@@ -47,11 +47,14 @@ void main()
     // Light scattered through a cloud still arrives: an overcast sky doesn't throw black shadows.
     float lit = BeerAbsorptionMultipleScattering(total);
 
-    if (clouds.high.z > -0.5 && clouds.high.y > 0.0)
+    if (HasHighCloud())
     {
         float at = SphereHits(from, sun, EarthRadius + clouds.high.x).y;
         if (at > 0.0)
-            lit *= 1.0 - 0.5 * HighCloudCover(from + sun * at, 2.0);
+        {
+            vec3 on = from + sun * at;
+            lit *= 1.0 - 0.5 * (1.0 - (1.0 - HighCloudCover(clouds.high, on, 2.0)) * (1.0 - HighCloudCover(clouds.high2, on, 2.0)));
+        }
     }
 
     imageStore(shadowOut, pixel, vec4(sun.y > 0.0 ? mix(0.3, 1.0, lit) : 1.0));

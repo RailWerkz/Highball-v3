@@ -1,4 +1,4 @@
-﻿namespace Highball.World;
+namespace Highball.World;
 
 /// Where the ground's shaped to carry the track, a sample a metre: how far it is from the nearest track's centreline (Distance), and the
 /// height of the track's formation there (Level: the height of the segment's nodes, evenly between them), if it's within Trackbed.Reach
@@ -14,14 +14,16 @@ public struct TrackbedSample
 /// tracks side by side it runs on across) at the height of the track's nodes, its sides sloping down to the ground below it on a fill
 /// (1 in 2) or up to the ground above it in a cut (1 in 1.5) until they meet it, as far as Reach. Worked out from the track, a tile at
 /// a time (Build: from the segments near it), kept with the tile's edits (TileEdits.Trackbed), and laid over the ground last (Apply),
-/// against whatever ground's there as it's read, so the slopes always meet it. The formation's ground is dirt (DirtOf). A grade
+/// against whatever ground's there as it's read, so the slopes always meet it. What lies on it: GroundMix.Beside. A grade
 /// crossing's road shapes it too (Road), as a formation of its own width: On 1 where a track's shaped it, 2 a road; 3 under a bridge,
 /// where it's never filled, only dug down clear of the bridge (Level); 4 at a bridge's end, where the fill it runs out from falls
 /// steeply away into the span, and nothing's dug; 5 over a tunnel (and behind a box tunnel's wing walls), where the ground's kept between
 /// two heights: built up to no lower than Level (over a tunnel, its lining covered; behind a wing wall, to its top), cut down no higher
 /// than Distance (there, not a distance: the headwall's or the wing wall's top, rising from it into the hill), and else left whole;
 /// 6 at a tunnel's mouth, in its bore's width either side of its portal, where there's no ground (TerrainSource.IsHole): the cut runs up
-/// to the hill there, and the portal's headwall and lining stand over where they'd meet.
+/// to the hill there, and the portal's headwall and lining stand over where they'd meet;
+/// 7 by track climbing back from paved track (TrackNetwork.PavedReach), lower than the ground it's in: the ground filled in round its
+/// ballast, near its top.
 public static class Trackbed
 {
     /// How far either side of a track's centreline its formation's flat (metres).
@@ -64,14 +66,23 @@ public static class Trackbed
     /// a curve's beyond it).
     /// The tunnels it runs through (Tunnels).
     /// What it's made of, where that's been set (Look: its segment's).
+    /// Of what bridges carry, the stretches on decks laid by outline (Decked: ballast lies on them as on the ground); and whether it's
+    /// only rails, no ballast or ties (RailsOnly: a building's own track, in its floor; and paved track, in its strip); or not even those
+    /// (Railless: a drawbridge's or a turntable's, its model's own).
+    /// What it's paved in (Paved: PavedStrip), what's beyond its ends where it is (Beyond), and, not paved, how far along the track paved
+    /// track is from its ends (Near: TrackNetwork.NearPaved).
     public readonly record struct Piece(TrackPart Part, SegmentProfile Profile, Clip[]? Clips = null, (double From, double To)[]? Ballast = null,
         TurnoutFollow[]? Follows = null, Level[]? Levels = null, (double From, double To)[]? Bridged = null, (double T, double Inches)[]? Cant = null,
-        Bore[]? Tunnels = null, TrackMaterials? Look = null)
+        Bore[]? Tunnels = null, TrackMaterials? Look = null, (double From, double To)[]? Decked = null, bool RailsOnly = false,
+        Paving Paved = Paving.None, (PavedEnd From, PavedEnd To) Beyond = default, (double From, double To)? Near = null, bool Railless = false)
     {
         /// How far it's rolled a share t of the way along (radians; plus: its right side up): its cant over the rails' centres.
         public double RollAt(double t) => Cant is { } cant
             ? Math.Asin(Math.Clamp(InchesAt(cant, Math.Clamp(t, 0.0, 1.0)) * TrackCant.MetresPerInch / TrackCant.RailCentres, -1.0, 1.0))
             : 0.0;
+
+        /// Whether it's near enough paved track a share t of the way along to be climbing back from it.
+        public bool NearPaved(double t) => Near is var (from, to) && Math.Min(from + t * Part.Length, to + (1.0 - t) * Part.Length) < TrackNetwork.PavedReach;
 
         private static double InchesAt((double T, double Inches)[] cant, double t)
         {
@@ -310,6 +321,19 @@ public static class Trackbed
     /// sloping to meet it past them, as a road's.
     public sealed record Area((double X, double Y, double Z)[] Ring, List<(int A, int B, int C)> Triangles, double Shoulder);
 
+    /// Whether a sample's on a track's or a road's own bed (its flat top).
+    public static bool OnBed(TrackbedSample s) => s.On is 1 or 2 or 7 && s.Distance <= Formation;
+
+    /// How high round its ballast the ground's filled in at most where track's lower than the ground on its way up from paved track (metres
+    /// over its formation: its ballast's top a little over it); where it's in a cutting of its own (the ground FillDeep or more over it),
+    /// less, to none FillEase deeper. And how near ordinary track paved track's own ground gives way to that (its slab's end stands over it).
+    private const float Fill = 0.36f, FillDeep = 1f, FillEase = 1f;
+    private const double PavedEndGives = 0.6;
+
+    /// How far either side of paved track's middle, and how far under its rails' tops, the ground's dug clear of its gaps' and joints' floors
+    /// (metres): the ground's stones stand up out of it near the camera.
+    private const double UnderPaved = 1.0, PavedDeep = 0.25;
+
     /// The ground's height at a sample shaped by the trackbed there: the formation's height on it; past it, the ground below a fill's
     /// side raised to it, or above a cut's side cut down to it.
     public static float Apply(TrackbedSample s, float ground)
@@ -323,28 +347,12 @@ public static class Trackbed
             return Math.Clamp(ground, s.Level, MathF.Max(s.Distance, s.Level));
         if (s.On == 6)
             return s.Level;
+        if (s.On == 7)
+            s.Level += Math.Clamp(ground - s.Level, 0f, Fill * Math.Clamp((FillDeep + FillEase - (ground - s.Level)) / FillEase, 0f, 1f));
         if (beyond <= 0f)
             return s.Level;
         return s.Level >= ground ? MathF.Max(ground, s.Level - beyond * FillSlope) : MathF.Min(ground, s.Level + beyond * CutSlope);
     }
-
-    /// How much of the ground's dirt at a distance from the nearest track (0 to 255): all of it to DirtFull (under the ballast and its
-    /// spilled stones), fading out to DirtGone, wide enough that the ground's 2 m cells (TileEdits.Pack) blend it smoothly, not as
-    /// steps from one cell to the next. (The grass grows in over it from the ballast's toe: Vegetation's GrassFromTrack.)
-    public static int DirtOf(float distance) => (int)Math.Clamp((DirtGone - distance) / (DirtGone - DirtFull) * 255.0, 0.0, 255.0);
-
-    /// Out to where the ground's all dirt by a track, and where it's none (metres from its middle).
-    private const double DirtFull = 3.3, DirtGone = 5.8;
-
-    /// How much of the ground's dirt at a sample (0 to 255): a track's formation's as DirtOf; a crossing's road's only to RoadDirt past
-    /// its edge (under its skirts), fading out over half a metre, its shoulders left grown over. (A road's distance is from its
-    /// shoulders' outer edge less Formation: its own edge Crossings.Shoulder in from Formation.)
-    public static int DirtOf(TrackbedSample sample) => sample.On == 2
-        ? (int)Math.Clamp((Formation - Crossings.Shoulder + RoadDirt + 0.5 - sample.Distance) * 2.0 * 255.0, 0.0, 255.0)
-        : sample.On is 3 or 5 ? 0 : DirtOf(sample.Distance);
-
-    /// How far past a crossing's road's edge the ground's all dirt.
-    public const double RoadDirt = 0.3;
 
     /// A route tile's trackbed from the pieces of track near it (those within Reach of it, from its own and the tiles round it): each
     /// sample within Reach of any takes the nearest's distance and height. Then the crossings' roads near it, each as a formation of
@@ -353,13 +361,28 @@ public static class Trackbed
     /// over the ballast's shoulders). Empty where there's none.
     /// Where the nearest track's on a bridge there, it's that bridge's (no fill from any track, the solid ground at its ends or track
     /// beside it, spills into its span), but for track passing beneath it.
-    public static EditGrid<TrackbedSample> Build(Tile tile, List<Piece> pieces, List<Road> roads, List<Area> areas)
+    /// Retaining walls (their lines in the route's metres) hold it back: how far a sample is from a track or a road the other side of one
+    /// is how far it is round the wall's nearer end (WallLine.Round), so a fill's side stops at the wall under it and a cut's at the wall
+    /// over it, running out round its ends.
+    /// Under a bridge laid by outline (decks), the ground's kept below its deck all over it, whichever way its tracks cross it; straight
+    /// behind its ends it's solid up to them.
+    public static EditGrid<TrackbedSample> Build(Tile tile, List<Piece> pieces, List<Road> roads, List<Area> areas, List<WallLine>? walls = null, List<OutlineDeck>? decks = null)
     {
+        double Held((double X, double Z) p, (double X, double Z) foot, double d)
+        {
+            var most = 0.0;
+            foreach (var wall in walls ?? [])
+                if (wall.Bounds is var b && Math.Max(p.X, foot.X) >= b.X0 && Math.Min(p.X, foot.X) <= b.X1 && Math.Max(p.Z, foot.Z) >= b.Z0 && Math.Min(p.Z, foot.Z) <= b.Z1)
+                    most = Math.Max(most, wall.Round(p, foot));
+            return d + most;
+        }
+
         var grid = new EditGrid<TrackbedSample>(TileEdits.HeightSamples);
         var (x0, z0) = (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size);
         const int Last = TileEdits.HeightSamples - 1;
         // (The bridges' own samples first, kept apart till the solid ground's done.)
         var spans = new EditGrid<TrackbedSample>(TileEdits.HeightSamples);
+        var climbing = new HashSet<(int X, int Z)>();
         var caps = new Dictionary<(int X, int Z), (float Cap, float SteepLeast, float SteepCap)>();
         foreach (var piece in pieces)
         {
@@ -396,7 +419,7 @@ public static class Trackbed
                     var t = part.NearestShare(p);
                     var (px, pz) = part.At(t);
                     var d = Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz));
-                    if (d > Reach || IsBridged(piece.Bridged, t))
+                    if (d > Reach || IsBridged(piece.Bridged, t) || (d = Held(p, (px, pz), d)) > Reach)
                         continue;
                     var height = piece.HeightAt(t);
                     if (spans.Any && spans.Get(sx, sz) is { On: > 0 } span && d >= span.Distance &&
@@ -410,10 +433,25 @@ public static class Trackbed
                         continue;
                     }
 
+                    // (Paved: the ground a pavement under its strip, flat past its edges as by a road; but by ordinary track beyond its end,
+                    // as that has it.)
+                    var length = part.Length;
+                    var paved = piece.Paved != Paving.None && !(piece.Beyond.From == PavedEnd.Track && t * length < PavedEndGives) &&
+                        !(piece.Beyond.To == PavedEnd.Track && (1.0 - t) * length < PavedEndGives);
+                    if (paved)
+                        (d, height) = (d < UnderPaved ? 0.0 : d - PavedStrip.Half - Crossings.Shoulder + Formation,
+                            height + Crossings.RailTop - (d < UnderPaved ? PavedDeep : Crossings.Pavement));
+
                     ref var s = ref grid.At(sx, sz, null);
                     if (s.On == 0 || d < s.Distance)
                     {
-                        if (piece.Tunnels is not null && Bored(piece, t, d, LeftOf(part, t, p), height) is { } bored)
+                        if (piece.Paved != Paving.None && !paved || piece.NearPaved(t))
+                            climbing.Add((sx, sz));
+                        else
+                            climbing.Remove((sx, sz));
+                        if (paved)
+                            s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = 2 };
+                        else if (piece.Tunnels is not null && Bored(piece, t, d, LeftOf(part, t, p), height) is { } bored)
                         {
                             s = bored.Sample;
                             if (bored.Sample.On == 5)
@@ -445,6 +483,28 @@ public static class Trackbed
                 for (var sx = b.X0; sx <= b.X1; sx++)
                     if (spans.Get(sx, sz) is { On: > 0 } span && grid.Get(sx, sz).On == 0)
                         grid.At(sx, sz, null) = span;
+
+        foreach (var deck in decks ?? [])
+        {
+            const double Past = Formation + 2.0;
+            var (sx0, sx1) = (Math.Max((int)Math.Ceiling(deck.Bounds.X0 - Past - x0), 0), Math.Min((int)Math.Floor(deck.Bounds.X1 + Past - x0), Last));
+            var (sz0, sz1) = (Math.Max((int)Math.Ceiling(deck.Bounds.Z0 - Past - z0), 0), Math.Min((int)Math.Floor(deck.Bounds.Z1 + Past - z0), Last));
+            for (var sz = sz0; sz <= sz1; sz++)
+                for (var sx = sx0; sx <= sx1; sx++)
+                {
+                    var p = ((double)(x0 + sx), (double)(z0 + sz));
+                    ref var s = ref grid.At(sx, sz, null);
+                    if (deck.Contains(p))
+                    {
+                        // (But a track's own that passes beneath it.)
+                        var level = deck.Height(p.Item1, p.Item2);
+                        if (s.On == 0 || s.On is 3 or 4 || s.On == 1 && s.Level > level - Beneath)
+                            s = new TrackbedSample { Level = (float)(level - UnderBridge), Distance = (float)(s.On == 0 ? Formation : Math.Min(s.Distance, Formation)), On = 3 };
+                    }
+                    else if (s.On is 3 or 4 && deck.Behind(p) && deck.Track(p) is var (d, height) && d <= Reach)
+                        s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = 1 };
+                }
+        }
 
         // (A road's or a surface's bed (its height, and how far it is as a formation is) over ground held round a tunnel (5): on its
         // pavement and shoulders, it, where that's over the tunnel's fill (it's graded up over it, RoadBridges.RoadLeast, its bed a
@@ -487,7 +547,7 @@ public static class Trackbed
                     var t = part.NearestShare(p);
                     var (px, pz) = part.At(t);
                     var d = Math.Max(Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz)) - road.HalfAt(t) + Formation, 0.0);
-                    if (d > Reach || road.Bridged is not null && IsBridged(road.Bridged, t))
+                    if (d > Reach || road.Bridged is not null && IsBridged(road.Bridged, t) || (d = Held(p, (px, pz), d)) > Reach)
                         continue;
                     ref var s = ref grid.At(sx, sz, null);
                     if (s.On == 1 && s.Distance <= UnderTies || s.On == 6)
@@ -521,8 +581,8 @@ public static class Trackbed
                         (d, level) = (0.0, inside);
                     else
                     {
-                        var (edge, t, _, distance) = Outline.Nearest(area.Ring, p);
-                        (d, level) = (Math.Max(distance - area.Shoulder, 0.0) + Formation, Outline.EdgeHeight(area.Ring, edge, t));
+                        var (edge, t, at, distance) = Outline.Nearest(area.Ring, p);
+                        (d, level) = (Held(p, at, Math.Max(distance - area.Shoulder, 0.0) + Formation), Outline.EdgeHeight(area.Ring, edge, t));
                     }
 
                     if (d > Reach)
@@ -537,12 +597,36 @@ public static class Trackbed
                 }
         }
 
+        // (And under a deck, nothing up through it: where the side of a cut beneath it would rise that high, it's kept below it.)
+        foreach (var deck in decks ?? [])
+        {
+            var (sx0, sx1) = (Math.Max((int)Math.Ceiling(deck.Bounds.X0 - x0), 0), Math.Min((int)Math.Floor(deck.Bounds.X1 - x0), Last));
+            var (sz0, sz1) = (Math.Max((int)Math.Ceiling(deck.Bounds.Z0 - z0), 0), Math.Min((int)Math.Floor(deck.Bounds.Z1 - z0), Last));
+            for (var sz = sz0; sz <= sz1; sz++)
+                for (var sx = sx0; sx <= sx1; sx++)
+                {
+                    if (grid.Get(sx, sz) is not { On: 1 or 2 } s || !deck.Contains((x0 + sx, z0 + sz)))
+                        continue;
+                    var most = deck.Height(x0 + sx, z0 + sz) - UnderBridge;
+                    if (s.Level + Math.Max(s.Distance - Formation, 0.0) * CutSlope > most && s.Distance > Formation)
+                        grid.At(sx, sz, null) = new TrackbedSample { Level = (float)most, Distance = (float)Formation, On = 3 };
+                }
+        }
+
         // (Over a tunnel, the highest it's cut down to put in its Distance, now it's no longer looked at as a distance.)
         foreach (var ((sx, sz), cap) in caps)
         {
             ref var s = ref grid.At(sx, sz, null);
             if (s.On == 5)
                 s.Distance = cap.Cap;
+        }
+
+        // (By track climbing back from paved track, the ground filled in round it: marked now nothing more's laid over it.)
+        foreach (var (sx, sz) in climbing)
+        {
+            ref var s = ref grid.At(sx, sz, null);
+            if (s.On == 1)
+                s.On = 7;
         }
 
         return grid;
@@ -609,7 +693,7 @@ public static class Trackbed
     }
 
     /// What a tile's trackbed is worked out from (Build), as one number.
-    public static int StampOf(List<Piece> pieces, List<Road> roads, List<Area> areas)
+    public static int StampOf(List<Piece> pieces, List<Road> roads, List<Area> areas, List<WallLine>? walls = null, List<OutlineDeck>? decks = null)
     {
         var stamp = new HashCode();
         void Profile(SegmentProfile profile)
@@ -623,6 +707,8 @@ public static class Trackbed
         {
             stamp.Add(piece.Part);
             Profile(piece.Profile);
+            if (piece.Paved != Paving.None || piece.Near is not null)
+                stamp.Add((piece.Paved != Paving.None, piece.Beyond, piece.Near));
             foreach (var bridged in piece.Bridged ?? [])
                 stamp.Add(bridged);
             foreach (var bore in piece.Tunnels ?? [])
@@ -657,6 +743,12 @@ public static class Trackbed
             foreach (var corner in area.Ring)
                 stamp.Add(corner);
         }
+
+        foreach (var wall in walls ?? [])
+            foreach (var point in wall.Cut)
+                stamp.Add(point);
+        foreach (var deck in decks ?? [])
+            stamp.Add(deck.Stamp);
 
         return stamp.ToHashCode();
     }

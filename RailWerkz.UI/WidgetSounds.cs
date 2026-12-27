@@ -48,7 +48,7 @@ public static class WidgetSounds
         if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
             _silent = false;
 
-        // (Typing into one of ImGui's text boxes ticks as the deck's own fields do: Keyboard.Edit.)
+        // (Typing into one of ImGui's text boxes ticks.)
         var io = ImGui.GetIO();
         if (io.WantTextInput && (Keyboard.TypedCount > 0 || ImGui.IsKeyPressed(ImGuiKey.Backspace, true) || ImGui.IsKeyPressed(ImGuiKey.Delete, true)))
             Sfx.Tick();

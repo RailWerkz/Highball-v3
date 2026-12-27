@@ -22,7 +22,7 @@ public sealed class RouteMap
     private const int Batch = 16;
     private const double Again = 0.25;
 
-    private static readonly Rgba Ground = Rgba.Hex(0x101214), Yard = Rgba.Hex(0x6f757e), Unnamed = Rgba.Hex(0xd9dde3), Controlled = Rgba.Hex(0xff9a3c),
+    private static readonly Rgba Yard = Rgba.Hex(0x6f757e), Unnamed = Rgba.Hex(0xd9dde3), Controlled = Rgba.Hex(0xff9a3c),
         Automatic = Rgba.Hex(0x35c8d8), Milepost = Rgba.Hex(0xc79bff);
 
     /// The subdivisions' colours, each's by its name: the same every time.
@@ -38,6 +38,7 @@ public sealed class RouteMap
     private (int, int) _version = (-1, -1);
     private double _madeAt = double.NegativeInfinity;
 
+    private readonly MiddleWindow _window = new();
     private bool _shown, _centre;
     private double _x, _z, _metres = Opened;
 
@@ -76,15 +77,20 @@ public sealed class RouteMap
 
         if (_centre && camera is { } at)
             (_x, _z, _centre) = (at.X, at.Z, false);
-        ImGui.SetNextWindowPos(size * 0.15f, ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(size * 0.7f, ImGuiCond.FirstUseEver);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0f, 0f));
         var open = true;
-        var visible = ImGui.Begin("Map###routemap", ref open, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
-        ImGui.PopStyleVar();
-        if (visible && ImGui.GetContentRegionAvail() is { X: >= 1f, Y: >= 1f } area)
-            Canvas(world, area);
-        ImGui.End();
+        if (_window.Begin("Map###routemap", size, new float2(1530f, 880f), true, ref open, out var list, out var from, out var k, out var box))
+        {
+            MiddleWindow.Name(list, from, k, "Map");
+            var (min, max) = (from + new float2(MiddleWindow.Margin, 47f) * k, from + box - new float2(MiddleWindow.Margin, MiddleWindow.Margin) * k);
+            if (max.X > min.X + 2f && max.Y > min.Y + 2f)
+            {
+                Bevel(list, min, max, Well, true);
+                ImGui.SetCursorScreenPos(min + new float2(k, k));
+                Canvas(world, max - min - new float2(2f * k, 2f * k));
+            }
+        }
+
+        _window.End();
         if (!open)
             Shown = false;
     }
@@ -123,7 +129,6 @@ public sealed class RouteMap
         float2 At((double X, double Z) p) => middle + new float2((float)((p.X - _x) * scale), (float)((p.Z - _z) * scale));
         bool On(float2 p) => p.X >= origin.X - S(100f) && p.Y >= origin.Y - S(40f) && p.X <= origin.X + area.X + S(40f) && p.Y <= origin.Y + area.Y + S(40f);
         var draw = ImGui.GetWindowDrawList();
-        draw.AddRectFilled(origin, origin + area, Ground);
         draw.PushClipRect(origin, origin + area, true);
         var coarse = _metres > Coarse;
         var sketches = _tiles.Where(t => InView(t.Key)).OrderBy(t => t.Key.I).ThenBy(t => t.Key.J).Select(t => t.Value).ToList();
@@ -168,7 +173,10 @@ public sealed class RouteMap
                 if (taken.Exists(t => min.X < t.Max.X && max.X > t.Min.X && min.Y < t.Max.Y && max.Y > t.Min.Y))
                     continue;
                 taken.Add((min, max));
-                RailWerkz.UI.Canvas.Text(draw, Mono, S(height), min, colour, text);
+                // (Edged in the ground's colour, to be read over track.)
+                foreach (var (x, y) in (ReadOnlySpan<(float, float)>)[(-1.5f, 0f), (1.5f, 0f), (0f, -1.5f), (0f, 1.5f)])
+                    draw.AddText(Mono, S(height), min + new float2(S(x), S(y)), Well, text);
+                draw.AddText(Mono, S(height), min, colour, text);
                 return;
             }
         }

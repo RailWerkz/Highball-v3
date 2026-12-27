@@ -8,9 +8,11 @@ public enum Precipitation : byte { None, Rain, Snow, Sleet, FreezingRain }
 
 /// The weather at a moment, as the host has it (and sends its players, a few bytes in each snapshot): the air's temperature and dew
 /// point (°C), the wind (m/s, the way it blows from: degrees clockwise from north, its gustiness 0 to 1), what's falling and how hard
-/// (0 to 1), fog (0 to 1, and how high it reaches, metres), the sky (CloudPreset's id), and what it's left: snow lying (metres) and how
-/// wet the ground is (0 to 1); how long since rain or snow last fell (hours, for the rail drying), how much of the railhead's film is
-/// light rain's grease (0 to 1, B4's worst case), and how thick the ice on lakes and rivers is (metres).
+/// (0 to 1), fog (0 to 1, and how high it reaches, metres), the sky (CloudPreset's id: the one it's turning into), and what it's left:
+/// snow lying (metres) and how wet the ground is (0 to 1); how long since rain or snow last fell (hours, for the rail drying), how much
+/// of the railhead's film is light rain's grease (0 to 1, B4's worst case), and how thick the ice on lakes and rivers is (metres). The
+/// sky it's turning from (CloudsFrom) and how far it's turned (CloudsBlend: 0 all CloudsFrom, 1 all Clouds), so one sky's clouds
+/// thin away as the next's form.
 public readonly record struct WeatherState(
     float Temperature,
     float DewPoint,
@@ -26,7 +28,9 @@ public readonly record struct WeatherState(
     float Wetness,
     float SinceFalling,
     float Grease,
-    float Ice)
+    float Ice,
+    string CloudsFrom = "Clear",
+    float CloudsBlend = 1f)
 {
     /// How thick ice has to be before the water's drawn frozen over (metres).
     public const float IceShows = 0.02f;
@@ -47,6 +51,9 @@ public readonly record struct WeatherState(
 
     /// Whether what's falling is snow (or partly: sleet).
     public bool Snowing => Falling is Precipitation.Snow or Precipitation.Sleet;
+
+    /// The sky as it mostly is now: the one it's turning into once it's more than half way.
+    public string SkyNow => CloudsBlend >= 0.5f ? Clouds : CloudsFrom;
 
     /// Whether what's falling is wet (rain, sleet, freezing rain).
     public bool Raining => Falling is Precipitation.Rain or Precipitation.Sleet or Precipitation.FreezingRain;
@@ -87,6 +94,14 @@ public sealed class Weather
     private const int CalendarJump = 2;
     private readonly Random _dice = new();
 
+    /// The skies an evolving weather's to turn through yet, after the one it's turning into (a front's sequence: SkySequence), and how
+    /// long the turn it's in takes (seconds).
+    private readonly Queue<string> _skies = new();
+    private double _stage = SkyStage.Min;
+
+    /// How long one sky takes to turn into the next (seconds, at random between these): clouds forming and thinning away.
+    private static readonly (double Min, double Max) SkyStage = (40.0 * 60.0, 90.0 * 60.0);
+
     /// The settings it last took up: changed in Settings, the weather starts again from them.
     private (string Mode, float Temperature, float Humidity, float Wind, float From, float Gusts, string Falling, float Rate, float Fog, float Snow, string Clouds) _taken;
 
@@ -102,11 +117,13 @@ public sealed class Weather
         var set = Enum.TryParse<Precipitation>(s.Precipitation, out var p) ? p : Precipitation.None;
         var falling = evolving ? Precipitation.None : Fit(set, s.Temperature);
         var dew = DewPointOf(s.Temperature, s.Humidity);
+        var sky = SkyFor(s.Clouds, falling, s.PrecipitationRate, s.WindSpeed);
         var snow = evolving ? SeasonSnow(s.Temperature) : Math.Min(s.SnowCover, MostSnowLying(s.Temperature));
         var ice = evolving ? SeasonIce(s.Temperature) : FixedIce(s.Temperature);
         return new WeatherState(s.Temperature, dew, s.WindSpeed, s.WindDirection, s.Gustiness, falling, falling == Precipitation.None ? 0f : s.PrecipitationRate,
-            s.Fog, FogHeightOf(s.Fog, s.Temperature, dew), SkyFor(s.Clouds, falling, s.PrecipitationRate, s.WindSpeed), snow,
-            falling is Precipitation.Rain or Precipitation.Sleet or Precipitation.FreezingRain ? 0.6f : 0f, falling == Precipitation.None ? 12f : 0f, 0f, ice);
+            s.Fog, FogHeightOf(s.Fog, s.Temperature, dew), sky, snow,
+            falling is Precipitation.Rain or Precipitation.Sleet or Precipitation.FreezingRain ? 0.6f : 0f, falling == Precipitation.None ? 12f : 0f, 0f, ice,
+            sky, 1f);
     }
 
     /// Whether something can fall at a temperature (°C): rain above freezing, snow up to a little over it, sleet either side of it,
@@ -223,6 +240,7 @@ public sealed class Weather
                 Wetness = _taken.Mode is not null ? State.Wetness : fresh.Wetness,
             };
             _taken = taken;
+            _skies.Clear();
             _front = State;
             _frontWarmth = State.Temperature - SeasonTemperature(Calendar().Day, 12f);
             _nextFront = 0.0;
@@ -263,14 +281,32 @@ public sealed class Weather
         {
             _front = NextFront(now);
             _nextFront = (3.0 + _dice.NextDouble() * 7.0) * 3600.0;
+            // (The front's sky reached through the skies between: from the one it's turning into now.)
+            _skies.Clear();
+            foreach (var sky in SkySequence(now.Clouds, _front.Clouds))
+                _skies.Enqueue(sky);
         }
+
+        // (The sky turned on, a stage at a time: once it's turned, on into the next waiting.)
+        var (from, to, blend) = (now.CloudsFrom, now.Clouds, now.CloudsBlend);
+        blend = (float)Math.Min(blend + dt / _stage, 1.0);
+        if (blend >= 1f && _skies.Count > 0)
+        {
+            (from, to, blend) = (to, _skies.Dequeue(), 0f);
+            _stage = SkyStage.Min + _dice.NextDouble() * (SkyStage.Max - SkyStage.Min);
+        }
+        if (blend >= 1f)
+            from = to;
 
         var k = (float)(1.0 - Math.Exp(-Easing * dt));
         var (day, hour) = Calendar();
         // (The temperature follows the season and the hour, the front's own warmth or chill on top.)
         var temperature = Lerp(now.Temperature, SeasonTemperature(day, hour) + _frontWarmth, k);
         var spread = Lerp(now.Temperature - now.DewPoint, _front.Temperature - _front.DewPoint, k);
-        var falling = k > 0f && _dice.NextDouble() < k * 4.0 ? _front.Falling : now.Falling;
+        // (Rain or snow only from a sky that can make it, starting a little after it can; as the sky leaves off, eased away, not cut.)
+        var wanted = SkyRains(from, to, blend) >= 0.75f ? _front.Falling : Precipitation.None;
+        var falling = wanted == Precipitation.None ? now.Rate > 0.03f ? now.Falling : Precipitation.None
+            : now.Falling != Precipitation.None || (k > 0f && _dice.NextDouble() < k * 4.0) ? wanted : Precipitation.None;
         // (Snow or rain as the air has it, whatever the front brought.)
         if (falling != Precipitation.None)
             falling = temperature < -1f ? Precipitation.Snow : temperature < 1.5f ? Precipitation.Sleet : falling is Precipitation.Snow or Precipitation.Sleet ? Precipitation.Rain : falling;
@@ -287,11 +323,63 @@ public sealed class Weather
             WindFrom = LerpAngle(now.WindFrom, _front.WindFrom, k),
             Gustiness = Lerp(now.Gustiness, _front.Gustiness, k),
             Falling = falling,
-            Rate = Lerp(now.Rate, falling == Precipitation.None ? 0f : _front.Rate, k),
+            Rate = falling == Precipitation.None ? 0f : Lerp(now.Rate, wanted == Precipitation.None ? 0f : _front.Rate, k),
             Fog = fog,
             FogHeight = FogHeightOf(fog, temperature, dew),
-            Clouds = k > 0f && _dice.NextDouble() < k * 3.0 ? _front.Clouds : now.Clouds,
+            Clouds = to,
+            CloudsFrom = from,
+            CloudsBlend = blend,
         };
+    }
+
+    /// How far a sky can make rain or snow (0 to 1): the raining skies' share of the sky turning from one to the other.
+    private static float SkyRains(string from, string to, float blend)
+    {
+        static float Rains(string sky) => sky switch { "Nimbostratus" or "Storm" or "Cumulonimbus" => 1f, "Layered" => 0.8f, _ => 0f };
+        return Lerp(Rains(from), Rains(to), blend);
+    }
+
+    /// The skies a front brings, in order, from the one the weather's turning into now to its own (the last), as real fronts
+    /// come: a warm front's cirrus thickening to a layered sky and then the rain's overcast; showers and storms building out of
+    /// cumulus; rain clearing through broken stratocumulus; a clear sky clouding over by its cumulus spreading out, or by
+    /// altocumulus ahead of a layered sky.
+    public static IEnumerable<string> SkySequence(string from, string to)
+    {
+        if (from == to)
+            yield break;
+        bool Is(params string[] skies) => Array.IndexOf(skies, from) >= 0;
+        var rainy = Is("Nimbostratus", "Storm", "Cumulonimbus");
+        var fair = Is("Clear", "FairWeather", "Cumulus", "Altocumulus", "Cirrus");
+        switch (to)
+        {
+            case "Nimbostratus":
+                if (fair)
+                {
+                    if (from != "Cirrus")
+                        yield return "Cirrus";
+                    yield return "Layered";
+                }
+                else if (from == "Stratocumulus")
+                    yield return "Layered";
+                break;
+            case "Storm" or "Cumulonimbus":
+                if (Is("Clear", "Cirrus", "Altocumulus"))
+                    yield return "Cumulus";
+                break;
+            case "Clear" or "FairWeather" or "Cumulus" or "Cirrus" or "Altocumulus":
+                if (rainy || from == "Layered")
+                    yield return "Stratocumulus";
+                break;
+            case "Stratocumulus":
+                if (Is("Clear", "Cirrus", "Altocumulus"))
+                    yield return "Cumulus";
+                break;
+            case "Layered":
+                if (Is("Clear", "Cirrus", "Cumulus", "FairWeather"))
+                    yield return "Altocumulus";
+                break;
+        }
+        yield return to;
     }
 
     /// The next front to come through: clearing, unsettled, or wet (snow if it's cold enough), its wind veering round.
@@ -340,7 +428,8 @@ public sealed class Weather
 
             // (The sun's warmth on it in the middle of a clear day, once it's near thawing.)
             var (_, hour) = Calendar();
-            var clear = w.Clouds is "Clear" or "FairWeather" or "Cirrus" ? 1f : 0.3f;
+            static float Clear(string sky) => sky is "Clear" or "FairWeather" or "Cirrus" ? 1f : 0.3f;
+            var clear = Lerp(Clear(w.CloudsFrom), Clear(w.Clouds), w.CloudsBlend);
             var sun = Math.Max(MathF.Cos((hour - 13f) * MathF.Tau / 24f) * 1.6f - 0.6f, 0f) * clear * (t > -3f ? 1f : 0f);
             melt = Math.Max(t, 0f) * 0.0006f + sun * 0.0012f + (w.Raining && t > 0f ? 0.003f * w.Rate : 0f);
             snow = Math.Max(snow - melt * hours, 0f);

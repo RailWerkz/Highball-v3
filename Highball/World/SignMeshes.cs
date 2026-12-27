@@ -6,13 +6,13 @@ using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// The route's road signs (RouteObject, Kind Sign), drawn: the sign packs (Packs: Content/Meshes/Signage, at the Signage textures
+/// The route's road signs (RouteObject, Kind Sign), drawn: the sign packs (Packs: Content/Meshes/Signage/<group>, at the Signage textures
 /// setting's size), each of their signs (their "... Parent" nodes: the sign as named, at the foot of its post, facing +z) placed where a
 /// sign stands, turned to face the way it's set to (PlacedModels: a tile's signs one mesh for each of the packs' textures, drawn with the
 /// models' pipeline as the crossings' masts are, and into the sun's shadows). When the setting changes the packs are read again at the new
-/// size and every tile built again. The railway signs (railway_signs.glb, as Tools/Signage/railway_signs.py makes it) are a pack with no
-/// textures, one file for both sizes; each has where its text goes (its "Text <line>" quads, taken out of what's drawn), where the
-/// sign's text is laid (SignText: a line of its Text to each).
+/// size and every tile built again. The railway signs (CSX, CN and Ground, as Tools/Signage/signs.py makes them) are one file each for both
+/// sizes, painted with the textures beside it (Textures: ModelMaps.Painted); each has where its text goes (its text quads, taken out of
+/// what's drawn: SignText.Place), where the sign's text is laid (SignText: a line of its Text to each), or words that never change.
 public sealed class SignMeshes : IDisposable
 {
     /// How far from the camera they're drawn (metres).
@@ -21,13 +21,28 @@ public sealed class SignMeshes : IDisposable
     /// The sizes the Signage textures setting offers.
     public static readonly int[] TextureSizes = [1024, 4096];
 
-    /// The packs, each its file at the smaller size and the larger: the revamped pack (1k, 2k), and the Australian/American one (1k, 4k:
+    /// The packs, each the group (and folder) it's in, its file, and its sizes, the smaller and the larger: the revamped pack (1k, 2k), and the Australian/American one (1k, 4k:
     /// as Tools/Signage/au_us_pack.py makes it from the download, grouped and sized to match the revamped).
-    private static readonly (string Stem, string Small, string Large)[] Packs =
-        [("road_signs_pack_revamped", "1k", "2k"), ("road_signs_au_us", "1k", "4k"), ("railway_signs", "", "")];
+    private static readonly (string Group, string Stem, string Small, string Large)[] Packs =
+    [
+        ("Road", "road_signs_pack_revamped", "1k", "2k"), ("Road", "road_signs_au_us", "1k", "4k"),
+        ("CSX", "csx_signs", "", ""), ("CN", "cn_signs", "", ""), ("Ground", "ground_signs", "", ""),
+    ];
+
+    /// The groups signs are picked from: a railroad's, the ground signs, the roads'.
+    public static readonly string[] Groups = ["CSX", "CN", "Ground", "Road"];
+
+    /// The group a sign's in.
+    public static string GroupOf(string name) => Names.Length >= 0 ? InGroup.GetValueOrDefault(name, "") : "";
+
+    private static readonly Dictionary<string, string> InGroup = new(StringComparer.OrdinalIgnoreCase);
 
     /// The railway signs' names.
-    public const string Milepost = "Milepost", StationSign = "Station Sign", TrackSign = "Track Sign", SpeedSign = "Speed Sign";
+    public const string Milepost = "Milepost", StationSign = "Station Sign", TrackSign = "Track Sign", SpeedSign = "Speed Sign",
+        WhistlePost = "Whistle Post";
+
+    /// Where the railway signs' painted textures are.
+    private static string Textures => ContentPath.Get("Meshes/Signage/Textures");
 
     /// Whether a sign that stands by the track faces it (read from the train going by: a station's or a track's name) rather than along
     /// it (read coming up to it: a milepost, a speed).
@@ -38,15 +53,16 @@ public sealed class SignMeshes : IDisposable
         : TextureSizes[0];
 
     /// The packs' signs at a size, by name (one already read from an earlier pack kept), and, given faces, where each one's plates are
-    /// on it, and given areas, where each one's text goes (its text quads left out either way); a pack that can't be read left out.
+    /// on it, given groups, the group each is in, and given areas, where each one's text goes (its text quads left out either way); a pack that can't be read left out.
     private static Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>> ReadPacks(int size,
-        Dictionary<string, (float2 Min, float2 Max)>? faces = null, Dictionary<string, List<SignText.Area>>? areas = null)
+        Dictionary<string, (float2 Min, float2 Max)>? faces = null, Dictionary<string, List<SignText.Area>>? areas = null,
+        Dictionary<string, string>? groups = null)
     {
         var signs = new Dictionary<string, List<(ModelFile.Shape, ModelFile.Look)>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (stem, small, large) in Packs)
+        foreach (var (group, stem, small, large) in Packs)
         {
             var suffix = size == TextureSizes[0] ? small : large;
-            var path = ContentPath.Get($"Meshes/Signage/{stem}{(suffix.Length > 0 ? "_" + suffix : "")}.glb");
+            var path = ContentPath.Get($"Meshes/Signage/{group}/{stem}{(suffix.Length > 0 ? "_" + suffix : "")}.glb");
             try
             {
                 if (File.Exists(path))
@@ -54,10 +70,15 @@ public sealed class SignMeshes : IDisposable
                     {
                         if (signs.ContainsKey(name))
                             continue;
-                        var text = looks.Where(l => TextLine(l.Look.Name) is not null).ToList();
+                        groups?.TryAdd(name, group);
+                        var text = looks.Where(l => SignText.PlaceOf(l.Look.Name) is not null).ToList();
+                        var places = text.SelectMany(l => SignText.AreasOf(SignText.PlaceOf(l.Look.Name)!, l.Shape)).ToList();
                         signs[name] = [.. looks.Except(text)];
-                        if (areas is not null && text.Count > 0)
-                            areas[name] = [.. text.SelectMany(l => SignText.AreasOf(TextLine(l.Look.Name)!.Value, l.Shape))];
+                        foreach (var said in places)
+                            if (said.Place.Words is { } words && SignText.Lay(words, said) is { } shape && SignText.InkOf(said.Place.Ink) is { } ink)
+                                signs[name].Add((shape, ink));
+                        if (areas is not null && places.Where(a => a.Place.Words is null).ToList() is { Count: > 0 } own)
+                            areas[name] = own;
                     }
             }
             catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
@@ -68,10 +89,6 @@ public sealed class SignMeshes : IDisposable
 
         return signs;
     }
-
-    /// The line of a sign's text a material marks the place of ("Text <line>"), or none.
-    private static int? TextLine(string material) =>
-        material.StartsWith("Text ", StringComparison.Ordinal) && int.TryParse(material.AsSpan(5), out var line) && line >= 1 ? line : null;
 
     /// How many lines of text a sign takes (none: it takes none).
     public static int LinesOf(string model) => Names.Length >= 0 && LineCounts.TryGetValue(model, out var lines) ? lines : 0;
@@ -92,11 +109,22 @@ public sealed class SignMeshes : IDisposable
                 return _names;
             var faces = new Dictionary<string, (float2 Min, float2 Max)>(StringComparer.OrdinalIgnoreCase);
             var areas = new Dictionary<string, List<SignText.Area>>(StringComparer.OrdinalIgnoreCase);
-            var signs = ReadPacks(TextureSizes[0], faces, areas);
+            var signs = ReadPacks(TextureSizes[0], faces, areas, InGroup);
             foreach (var (name, these) in areas)
                 LineCounts[name] = these.Max(a => a.Line);
+            // (A painted look's picture drawn with its texture's own file.)
+            var painted = new Dictionary<string, byte[]?>();
+            ModelFile.Look Shown(ModelFile.Look look)
+            {
+                if (look.Name.IndexOf('|') is not (> 0 and var bar))
+                    return look;
+                if (!painted.TryGetValue(look.Name, out var image))
+                    painted[look.Name] = image = Path.Combine(Textures, look.Name[(bar + 1)..]) is var file && File.Exists(file) ? File.ReadAllBytes(file) : null;
+                return image is null ? look : look with { Image = image, Colour = new float4(1f, 1f, 1f, 1f) };
+            }
+
             foreach (var (name, looks) in signs)
-                if (Pictures.Of(looks, faces.TryGetValue(name, out var face) ? face : null) is { } preview)
+                if (Pictures.Of([.. looks.Select(l => (l.Shape, Shown(l.Look)))], faces.TryGetValue(name, out var face) ? face : null) is { } preview)
                     Previews[name] = preview;
             _names = [.. signs.Keys.Order(StringComparer.OrdinalIgnoreCase)];
             return _names;
@@ -114,7 +142,7 @@ public sealed class SignMeshes : IDisposable
     private int _size;
     private readonly PlacedModels _placed;
 
-    public SignMeshes() => _placed = new PlacedModels("signage", DrawReach, name => _signs?.GetValueOrDefault(name), TextOf);
+    public SignMeshes() => _placed = new PlacedModels("signage", DrawReach, name => _signs?.GetValueOrDefault(name), TextOf, painted: Textures);
 
     /// A sign's text laid where its model has it go: each line on each face it's on (in the background, as the sign's built).
     private List<(ModelFile.Shape Shape, ModelFile.Look Look)>? TextOf(RouteObject sign)
@@ -128,10 +156,22 @@ public sealed class SignMeshes : IDisposable
         // them go: a milepost's number, with no prefix over it, in the middle of its plate.)
         foreach (var face in areas.GroupBy(a => (MathF.Round(a.Normal.X, 2), MathF.Round(a.Normal.Y, 2), MathF.Round(a.Normal.Z, 2))))
         {
-            var all = face.ToList();
+            var all = face.Where(a => a.Place is { Alone: false, Rule: false }).ToList();
             var shown = all.Where(a => !string.IsNullOrWhiteSpace(LineOf(a))).ToList();
             if (shown.Count == 0)
                 continue;
+            // (One line with a place of its own for when it's the only one: a speed with no freight's under it. All there: the rule between.)
+            if (shown.Count < all.Count && shown is [{ Line: 1 }] && face.FirstOrDefault(a => a.Place.Alone) is { } alone)
+            {
+                if (SignText.Lay(LineOf(alone), alone) is { } only)
+                    shapes.Add((only, look));
+                continue;
+            }
+
+            if (shown.Count == all.Count)
+                foreach (var rule in face.Where(a => a.Place.Rule))
+                    if (SignText.RuleOf(rule) is { } line)
+                        shapes.Add((line, look));
             var shift = 0f;
             if (shown.Count < all.Count)
             {

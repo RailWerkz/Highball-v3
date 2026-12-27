@@ -9,7 +9,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Editor;
 
-/// Go to (Ctrl+G): one box, and the view taken to what's typed in it:
+/// Go to (in EDITOR_V4 the search: EditorScreen.V4Search): one box, and the view taken to what's typed in it:
 /// - a milepost on the line chosen ("12.4", "MP 12.4"), between its anchors (along the track, scaled as the anchors say), or else
 ///   at its milepost sign;
 /// - "node 12", "segment 12", "signal 12", "junction 12", "object 12" (selected too);
@@ -26,19 +26,44 @@ public sealed partial class EditorScreen
             _goToOpen = true;
     }
 
+    /// Whether the Go to box is open (its button lit), and why what was last typed in it wasn't found.
+    private bool _goToShown;
+    private string? _goToRefused;
+
+    /// The Go to box: over the middle of the view, under the tool's options, an accent line along its top; its heading, then the line
+    /// a milepost's on and the box typed in, side by side; why what was typed wasn't found under them.
     private void DrawGoTo()
     {
         if (_goToOpen)
         {
-            ImGui.OpenPopup("Go to##goto");
-            _goToOpen = false;
+            ImGui.OpenPopup("##goto");
+            (_goToOpen, _goToRefused) = (false, null);
         }
 
-        ImGui.SetNextWindowSize(new float2(S(420f), 0f));
-        if (!ImGui.BeginPopup("Go to##goto"))
+        var (min, max) = _viewport;
+        ImGui.SetNextWindowPos(new float2((min.X + max.X) * 0.5f, min.Y + _bandHeight + S(24f)), ImGuiCond.Always, new float2(0.5f, 0f));
+        ImGui.SetNextWindowSize(new float2(S(560f), 0f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(14f), S(12f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(8f), S(10f)));
+        _goToShown = ImGui.BeginPopup("##goto");
+        if (!_goToShown)
+        {
+            ImGui.PopStyleVar(2);
             return;
-        var width = ImGui.GetContentRegionAvail().X;
-        ImGui.SetNextItemWidth(width * 0.6f);
+        }
+
+        var list = ImGui.GetWindowDrawList();
+        var (pos, size) = (ImGui.GetWindowPos(), ImGui.GetWindowSize());
+        list.AddRectFilled(pos, new float2(pos.X + size.X, pos.Y + S(2f)), Accent);
+        var heading = ImGui.GetCursorScreenPos();
+        var fontSize = ImGui.GetFontSize();
+        Canvas.Text(list, Bold, fontSize, heading, Text, "GO TO");
+        ImGui.Dummy(new float2(0f, Canvas.TextSize(Bold, fontSize, "GO TO").Y));
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(TextDim.Float4, "LINE");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(S(170f));
         if (ImGui.BeginCombo("##gotoline", _line.Length == 0 ? "Every line" : _line))
         {
             if (ImGui.Selectable("Every line", _line.Length == 0))
@@ -49,16 +74,31 @@ public sealed partial class EditorScreen
             ImGui.EndCombo();
         }
 
+        ImGui.SameLine(0f, S(16f));
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(TextDim.Float4, "FIND");
+        ImGui.SameLine();
         if (ImGui.IsWindowAppearing())
             ImGui.SetKeyboardFocusHere();
-        ImGui.SetNextItemWidth(width);
+        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X);
         if (ImGui.InputText("##gototext", _goToText, ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.AutoSelectAll, null, IntPtr.Zero))
         {
-            if (GoToTyped(_goToText.ToString().Trim()))
+            var typed = _goToText.ToString().Trim();
+            if (GoToTyped(typed))
                 ImGui.CloseCurrentPopup();
+            else if (typed.Length > 0)
+                _goToRefused = StatusMessage?.Text;
+        }
+
+        if (_goToRefused is { } refused)
+        {
+            ImGui.PushTextWrapPos(0f);
+            ImGui.TextColored(Stop.Float4, refused);
+            ImGui.PopTextWrapPos();
         }
 
         ImGui.EndPopup();
+        ImGui.PopStyleVar(2);
     }
 
     /// What's typed gone to (and, for a thing by its id, selected); whether it was found (if not, said why).

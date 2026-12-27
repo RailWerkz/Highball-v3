@@ -70,7 +70,14 @@ public sealed unsafe class SunShadows : IDisposable
         public float4 CabCentre;   // inside the cab ridden in, widened by CabMargin: its middle relative to the camera; w 1 when there's one
         public float4 CabTurn;     // its turn (x, y, z, w)
         public float4 CabHalf;     // xyz: half its size; w: the cab's map's texel (metres)
+        public IndoorRooms Rooms;  // the buildings' rooms round the camera
     }
+
+    /// The light in the buildings' rooms, worked out ahead (indoor.glsl).
+    public IndoorLight Indoors { get; } = new();
+
+    /// The buildings' rooms nearest the camera, which the sun's only let into by their ways (BuildingMeshes.Rooms): set before Render.
+    public IndoorRooms Rooms;
 
     /// What the weather looks like this frame, for every surface (weather.glsl): set before Render.
     public float4 Weather, Wind;
@@ -403,7 +410,7 @@ public sealed unsafe class SunShadows : IDisposable
 
     /// The layout of the shadows' set: their uniforms, the depth array, the horizon map's two images, the clouds' shadow, the ambient
     /// occlusion, the map looking down, the lamps' shadows, the light in the air, the swept map, the snow's normal and height maps, the
-    /// snow field, the depth array's depths themselves, and the cab ridden in's map.
+    /// snow field, the depth array's depths themselves, the cab ridden in's map, and the light in the buildings' rooms.
     public static VkDescriptorSetLayout SetLayout
     {
         get
@@ -413,14 +420,15 @@ public sealed unsafe class SunShadows : IDisposable
 
             // (Read by what's drawn, the particles' vertices, and the light in the air's compute passes.)
             const VkShaderStageFlags stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit | VkShaderStageFlags.ComputeBit;
-            var bindings = stackalloc VkDescriptorSetLayoutBinding[15];
+            var bindings = stackalloc VkDescriptorSetLayoutBinding[16];
             bindings[0] = new VkDescriptorSetLayoutBinding { Binding = 0, DescriptorType = VkDescriptorType.UniformBuffer, DescriptorCount = 1, StageFlags = stages };
             for (var i = 1; i < 9; i++)
                 bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = stages };
             bindings[9] = new VkDescriptorSetLayoutBinding { Binding = 9, DescriptorType = VkDescriptorType.StorageBuffer, DescriptorCount = 1, StageFlags = stages };
             for (var i = 10; i < 15; i++)
                 bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = stages };
-            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 15, Bindings = bindings };
+            bindings[15] = bindings[9] with { Binding = 15 };
+            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 16, Bindings = bindings };
             _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
             return _setLayout;
         }
@@ -493,7 +501,7 @@ public sealed unsafe class SunShadows : IDisposable
         var sizes = stackalloc VkDescriptorPoolSize[3];
         sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 1 };
         sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 13 };
-        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 1 };
+        sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 2 };
         var pool = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 3, PoolSizes = sizes };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
 
@@ -525,6 +533,7 @@ public sealed unsafe class SunShadows : IDisposable
         var fieldImage = _snowField ?? _noSnowField;
         var snowField = new VkDescriptorImageInfo { Sampler = fieldImage.Sampler, ImageView = fieldImage.View, ImageLayout = VkImageLayout.General };
         var cab = new VkDescriptorImageInfo { Sampler = _cabMap.Sampler, ImageView = _cabMap.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+        var indoors = new VkDescriptorBufferInfo { Buffer = Indoors.Buffer.VkBuffer, Offset = ByteSize.Zero, Range = IndoorLight.Bytes };
         VkWriteDescriptorSet[] writes =
         [
             new() { DstSet = _set, DstBinding = 0, DescriptorCount = 1, DescriptorType = VkDescriptorType.UniformBuffer, BufferInfo = &buffer },
@@ -542,6 +551,7 @@ public sealed unsafe class SunShadows : IDisposable
             new() { DstSet = _set, DstBinding = 12, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &snowField },
             new() { DstSet = _set, DstBinding = 13, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &depths },
             new() { DstSet = _set, DstBinding = 14, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &cab },
+            new() { DstSet = _set, DstBinding = 15, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &indoors },
         ];
         Gpu.Device.UpdateDescriptorSets(writes, []);
     }
@@ -572,7 +582,7 @@ public sealed unsafe class SunShadows : IDisposable
         if (MathEx.Dot(_shadowSun, sun) < ShadowSunStep)
             _shadowSun = sun;
         sun = _shadowSun;
-        // The Quality setting's changed: the old map's freed once the frames using it are done.
+        // The Terrain and shadows setting's changed: the old map's freed once the frames using it are done.
         if (_map.Size != Quality.ShadowSize)
         {
             var old = _map;
@@ -639,6 +649,8 @@ public sealed unsafe class SunShadows : IDisposable
         uniforms.Screen = new float4(Screen.X, Screen.Y, 1f / Math.Max(Screen.X, 1), 1f / Math.Max(Screen.Y, 1));
         uniforms.Swept = _sweptArea;
         (uniforms.SnowArea, uniforms.SnowLevel) = (SnowArea, SnowLevel);
+        uniforms.Rooms = Rooms;
+        Indoors.Upload(cmd);
 
         (uniforms.Cascade0, uniforms.Cascade1, uniforms.Cascade2, uniforms.Cascade3) = (_matrices[0], _matrices[1], _matrices[2], _matrices[3]);
         uniforms.Texels = new float4(texels[0], texels[1], texels[2], texels[3]);
@@ -1126,6 +1138,7 @@ public sealed unsafe class SunShadows : IDisposable
         _cabMap.Dispose();
         _noAir.Dispose();
         _noSnowField.Dispose();
+        Indoors.Dispose();
         var swept = _swept;
         Gpu.Defer(swept.Dispose);
         _noHorizon.Dispose();

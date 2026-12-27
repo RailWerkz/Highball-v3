@@ -3,6 +3,7 @@
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "indoor.glsl"
 #include "weather.glsl"
 #define LIGHT_SET 3
 #include "lights.glsl"
@@ -109,12 +110,10 @@ void main()
     // roughness.)
     bool library = false;
     vec2 surface = vec2(1.0);
-    // (A painted part's: Painter's OpenGL normal map in the frame vehicle.frag's cotangentFrame gives the same maps, without the sign
-    // above: the frame already points the way u and v grow.)
+    // (A painted part's: Painter's OpenGL normal map, in the same frame.)
     if (painted)
     {
-        vec3 side = dot(cross(dp1, dp2), n) < 0.0 ? vec3(-1.0) : vec3(1.0);
-        n = normalize(mat3(t * side, b * side, n) * vec3(tilt.x, -tilt.y, sqrt(max(1.0 - dot(tilt, tilt), 0.0))));
+        n = normalize(mat3(t, b, n) * vec3(tilt.x, -tilt.y, sqrt(max(1.0 - dot(tilt, tilt), 0.0))));
     }
     else if (vMaterial.x < -0.5)
     {
@@ -142,12 +141,14 @@ void main()
     weatherSurface(s, vRelative, vRelative + pc.camera.xyz, ModelKind, s.normal);
 
     vec3 sun = pc.sun.xyz;
-    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, mesh, sun)) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
+    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, mesh, sun)) + shadeAmbient(s, sun, vRelative) + shadeLocalLights(s, vRelative);
     int lamp = int(vMaterial.y + 0.5);
     if (vMaterial.x > 3.5)
     {
         // (A light pole's glass: lit as the lamps come on, as a flat-painted light's lens is (track.frag).)
-        color += vec3(1.0, 0.92, 0.80) * LensGlow * (1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y));
+        // (5: a building's lamp left on day and night.)
+        float on = vMaterial.x > 4.5 ? 1.0 : 1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y);
+        color += vec3(1.0, 0.92, 0.80) * LensGlow * on;
     }
     else if (vMaterial.x > 2.5)
     {

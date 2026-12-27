@@ -54,41 +54,61 @@ public sealed record CloudShape(float Base, float Top, float Coverage, float Den
     /// How far the top spreads into an anvil, 0 to 1.
     public float Anvil { get; init; }
 
+    /// How far each cloud's coverage swings as it forms, grows, shrinks and goes (0 none, 0.5 a lot: a share of the weather map's
+    /// range), how long one lives (minutes), and how big the patches that do so together are (metres: noise moving through time, a size
+    /// that divides Clouds.NoisePeriod). Growing, a cloud rises taller too.
+    public float Life { get; init; }
+    public float Lifetime { get; init; } = 60f;
+    public float LifeSize { get; init; } = 12000f;
+    /// How fast the billows inside it rise (metres a second): the shape's noise carried up through it.
+    public float Rise { get; init; }
+    /// How far its top rises and falls into turrets and the billows bump it (cauliflower tops), and how far they rag its base, as parts
+    /// of a cloud's own height.
+    public float Cauliflower { get; init; }
+    public float BaseRag { get; init; }
+
     public static readonly CloudShape Cumulus = new(1100f, 4500f, 0.42f, 0.025f, 9000f, 9000f, 3000f, 700f)
     {
         Cells = 0.25f, Ramp = 0.3f, Ambient = 0.85f, Shear = 250f, TopStart = 0.04f, TopReach = 0.55f, BottomFade = 0.03f, BaseWobble = 0.03f, TopWobble = 0.25f,
-        Variety = 0.85f, LowTop = 0.3f,
+        Variety = 0.85f, LowTop = 0.3f, Dome = 0.45f,
+        Life = 0.3f, Lifetime = 25f, LifeSize = 12000f, Rise = 1.5f, Cauliflower = 0.2f, BaseRag = 0.015f,
     };
 
     public static readonly CloudShape Cumulonimbus = new(900f, 11000f, 0.28f, 0.03f, 60000f, 60000f, 4000f, 900f)
     {
         Cells = 0.1f, Ramp = 0.2f, Dome = 0.55f, Bulge = 0.35f, Push = 0.3f, PushRise = 0.6f, Ambient = 0.55f, Shear = 1200f, TopStart = 0.15f, TopReach = 0.85f, BottomFade = 0.015f, Anvil = 1f, BaseWobble = 0.02f, TopWobble = 0.15f,
         Variety = 0.6f, LowTop = 0.45f, Broad = 0.85f,
+        Life = 0.18f, Lifetime = 70f, LifeSize = 60000f, Rise = 4f, Cauliflower = 0.05f, BaseRag = 0.01f,
     };
 
     public static readonly CloudShape Stratocumulus = new(650f, 1700f, 0.75f, 0.02f, 4000f, 6000f, 1600f, 500f)
     {
         Cells = 0.75f, Ramp = 0.25f, Ambient = 0.6f, Shear = 100f, TopStart = 0.45f, TopReach = 0.5f, BottomFade = 0.1f, BaseWobble = 0.15f, TopWobble = 0.35f,
+        Dome = 0.3f, Life = 0.12f, Lifetime = 60f, LifeSize = 6000f, Rise = 0.3f, Cauliflower = 0.08f, BaseRag = 0.04f,
     };
 
     public static readonly CloudShape Stratus = new(200f, 850f, 1.15f, 0.006f, 12000f, 12000f, 6000f, 1500f)
     {
         SunGain = 0.3f, Ramp = 0.5f, Ambient = 0.5f, Erosion = 0.5f, Sharpness = 0.15f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.25f, BaseWobble = 0.3f, TopWobble = 0.4f,
+        Life = 0.05f, Lifetime = 120f, LifeSize = 18000f, Cauliflower = 0.04f, BaseRag = 0.08f,
     };
 
     public static readonly CloudShape Nimbostratus = new(500f, 4300f, 1.2f, 0.012f, 20000f, 20000f, 5000f, 1200f)
     {
         SunGain = 0.5f, Ramp = 0.5f, Ambient = 0.42f, Erosion = 0.6f, Sharpness = 0.2f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.12f, BaseWobble = 0.2f, TopWobble = 0.45f,
+        Life = 0.05f, Lifetime = 120f, LifeSize = 24000f, Cauliflower = 0.04f, BaseRag = 0.06f,
     };
 
     public static readonly CloudShape Altostratus = new(2900f, 4600f, 1.2f, 0.0016f, 21000f, 21000f, 8000f, 1800f)
     {
         SunGain = 0.35f, Ramp = 0.5f, Ambient = 0.6f, Erosion = 0.4f, Sharpness = 0.1f, Shear = 0f, TopStart = 0.6f, TopReach = 0.3f, BottomFade = 0.2f, BaseWobble = 0.25f, TopWobble = 0.4f,
+        Life = 0.06f, Lifetime = 120f, LifeSize = 24000f, BaseRag = 0.05f,
     };
 
     public static readonly CloudShape Altocumulus = new(4900f, 5500f, 0.62f, 0.012f, 2400f, 3600f, 1000f, 300f)
     {
         Cells = 0.85f, Ramp = 0.2f, Ambient = 0.85f, Shear = 60f, TopStart = 0.3f, TopReach = 0.6f, BottomFade = 0.12f, BaseWobble = 0.2f, TopWobble = 0.35f,
+        Life = 0.15f, Lifetime = 40f, LifeSize = 3000f, Rise = 0.2f, Cauliflower = 0.08f, BaseRag = 0.06f,
     };
 }
 
@@ -129,6 +149,13 @@ public sealed record CloudPreset(string Id, string Label, CloudShape? Lower = nu
 
     /// By id, or fair weather for one that isn't known.
     public static CloudPreset Find(string id) => Array.Find(All, p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)) ?? All[1];
+
+    /// How far a sky turning from one preset to another greys the light (0 to 1).
+    public static float OvercastOf(string from, string to, float blend)
+    {
+        var (a, b) = (Find(from).Overcast, Find(to).Overcast);
+        return a + (b - a) * Math.Clamp(blend, 0f, 1f);
+    }
 }
 
 /// Volumetric clouds over the procedural sky, as v2's were shaped and lit (clouds_common.glsl). Before the world's drawn, their shadow on
@@ -165,16 +192,20 @@ public sealed unsafe class Clouds : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct Layer
     {
-        public float4 Heights, Tiles, Profile, Look, Look2, Relief, Flow;
+        public float4 Heights, Tiles, Profile, Look, Look2, Relief, Flow, Life, Life2;
     }
+
+    /// The most volumes marched at once: two skies' two each, while one turns into the other.
+    private const int MostVolumes = 4;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Uniforms
     {
         public float4x4 PreviousViewProjection;
         public float4 Right, Up, Forward, Sun, SunColor, Zenith, Horizon, Offset, Frame, Ground, Motion, High, Quality, LowSize;
-        public Layer Layer0, Layer1;
+        public Layer Layer0, Layer1, Layer2, Layer3;
         public float4 Weather;
+        public float4 High2;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -216,7 +247,16 @@ public sealed unsafe class Clouds : IDisposable
     private int _current;
     private long _frame;
 
-    private CloudPreset _preset = CloudPreset.All[0];
+    /// The volumes drawn this frame (a sky's, or two skies' while one turns into the other: each with how much of it there is, 0 to 1,
+    /// and its coverage), the ice sheets (kind, opacity and how far it's thinned), and how far the sky greys the light.
+    private readonly (CloudShape Shape, float Amount, float Coverage)[] _volumes = new (CloudShape, float, float)[MostVolumes];
+    private int _volumeCount;
+    private readonly (HighCloud Kind, float Opacity, float Thin, float Height)[] _highs = new (HighCloud, float, float, float)[2];
+    private int _highCount;
+    private float _overcast;
+
+    /// How long the clouds have lived (seconds, the game's real time): their forming and thinning, and their billows' rise.
+    private double _age;
     private (double X, double Z) _drift, _step;
     private double? _ground;
     private double _groundTarget;
@@ -229,10 +269,10 @@ public sealed unsafe class Clouds : IDisposable
     private Uniforms _values;
 
     /// Whether there are clouds to march and lay over the world this frame.
-    public bool Active => _preset.Lower is not null || _preset.Upper is not null || _preset.High != HighCloud.None;
+    public bool Active => _volumeCount > 0 || _highCount > 0;
 
     /// How much of the sun's glare and rays get through the sky's cloud (1 clear).
-    public float SunVeil => 1f - _preset.Overcast * 0.85f;
+    public float SunVeil => 1f - _overcast * 0.85f;
 
     public Clouds()
     {
@@ -455,25 +495,98 @@ public sealed unsafe class Clouds : IDisposable
         _frame = 0;
     }
 
-    /// A layer as the shaders read it, its heights the world's (over the ground the clouds are over).
-    private static Layer Describe(CloudShape? shape, float ground) => shape is null
-        ? default
-        : new Layer
+    /// A volume as the shaders read it, its heights the world's (over the ground the clouds are over): so much of it (amount, 0 to 1:
+    /// its coverage and density scaled by it as it forms or thins away), its coverage that, and its life as old as age (seconds).
+    private Layer Describe(int k, float ground, double age)
+    {
+        if (k >= _volumeCount)
+            return default;
+        var (shape, amount, coverage) = _volumes[k];
+        // (Its life's place in time: the noise passed through a quarter of its tile (one cell) a lifetime. Its billows' rise wrapped
+        // at a whole number of both its noises' tiles, so they never jump.)
+        var phase = age / (shape.Lifetime * 60.0 * 4.0);
+        phase -= Math.Floor(phase);
+        var wrap = (double)Lcm((long)shape.ShapeTile, (long)shape.DetailTile);
+        var rise = age * shape.Rise;
+        rise -= Math.Floor(rise / wrap) * wrap;
+        return new Layer
         {
-            Heights = new float4(ground + shape.Base, ground + shape.Top, shape.Coverage, shape.Density),
+            Heights = new float4(ground + shape.Base, ground + shape.Top, coverage * amount, shape.Density * (0.4f + 0.6f * amount)),
             Tiles = new float4(shape.TileX, shape.TileZ, shape.ShapeTile, shape.DetailTile),
             Profile = new float4(shape.BottomFade, shape.TopStart, shape.TopReach, shape.Anvil),
             Look = new float4(shape.Cells, shape.Ramp, shape.Erosion, shape.Sharpness),
             Look2 = new float4(shape.Ambient, shape.Broad, shape.Shear, shape.SunGain),
             Relief = new float4(shape.BaseWobble, shape.TopWobble, shape.Variety, shape.LowTop),
             Flow = new float4(shape.Push, shape.PushRise, shape.Dome, shape.Bulge),
+            Life = new float4(amount, (float)phase, shape.Life, (float)rise),
+            Life2 = new float4(shape.LifeSize, shape.Cauliflower, shape.BaseRag, 0f),
         };
+    }
+
+    private static long Lcm(long a, long b)
+    {
+        static long Gcd(long a, long b) => b == 0 ? a : Gcd(b, a % b);
+        return a <= 0 || b <= 0 ? Math.Max(Math.Max(a, b), 1) : a / Gcd(a, b) * b;
+    }
+
+    /// The volumes and ice sheets of a sky turning from one preset into another, so far (blend, 0 to 1): the first's thinning away as
+    /// the second's forms; a volume in both (the same but for its coverage) kept whole, its coverage between theirs.
+    private void Take(CloudPreset from, CloudPreset to, float blend)
+    {
+        _volumeCount = 0;
+        _highCount = 0;
+        blend = Math.Clamp(blend, 0f, 1f);
+        static bool Same(CloudShape a, CloudShape b) => a == b || a with { Coverage = 0f } == b with { Coverage = 0f };
+
+        CloudShape? Going(int i) => i == 0 ? from.Lower : from.Upper;
+        CloudShape? Coming(int i) => i == 0 ? to.Lower : to.Upper;
+        Span<bool> kept = stackalloc bool[2];
+        for (var i = 0; i < 2; i++)
+        {
+            if (Going(i) is not { } g)
+                continue;
+            var match = -1;
+            for (var c = 0; c < 2; c++)
+                if (!kept[c] && Coming(c) is { } other && Same(g, other))
+                    match = c;
+            if (match >= 0)
+            {
+                kept[match] = true;
+                _volumes[_volumeCount++] = (g, 1f, g.Coverage + (Coming(match)!.Coverage - g.Coverage) * blend);
+            }
+            else if (1f - blend > 0.002f)
+                _volumes[_volumeCount++] = (g, 1f - blend, g.Coverage);
+        }
+        for (var c = 0; c < 2; c++)
+            if (!kept[c] && Coming(c) is { } shape && blend > 0.002f)
+                _volumes[_volumeCount++] = (shape, blend, shape.Coverage);
+
+        // (The ice: one kind in both, its opacity between theirs; else the one going thinned away as the other's thinned in.)
+        void High(HighCloud kind, float opacity, float amount, float height)
+        {
+            if (kind != HighCloud.None && amount > 0.002f)
+                _highs[_highCount++] = (kind, opacity * Math.Min(amount * 3f, 1f), (1f - amount) * 0.35f, height);
+        }
+        if (from.High == to.High)
+            High(from.High, from.HighOpacity + (to.HighOpacity - from.HighOpacity) * blend, 1f, from.HighHeight + (to.HighHeight - from.HighHeight) * blend);
+        else
+        {
+            High(from.High, from.HighOpacity, 1f - blend, from.HighHeight);
+            High(to.High, to.HighOpacity, blend, to.HighHeight);
+        }
+        _overcast = from.Overcast + (to.Overcast - from.Overcast) * blend;
+    }
 
     /// The clouds' uniforms brought up to date and their shadow on the ground mapped. Before the world's drawn (outside any pass).
     public void Prepare(CommandBuffer cmd, Camera camera, float aspect, TerrainSource source, Sky sky)
     {
         var s = RailWerkz.Core.Settings.Settings.Current;
-        _preset = sky.Name == Sky.Procedural ? CloudPreset.Find(Highball.Sim.Weather.Now.Clouds) : CloudPreset.All[0];
+        var weatherNow = Highball.Sim.Weather.Now;
+        if (sky.Name == Sky.Procedural)
+            Take(CloudPreset.Find(weatherNow.CloudsFrom), CloudPreset.Find(weatherNow.Clouds), weatherNow.CloudsBlend);
+        else
+            Take(CloudPreset.All[0], CloudPreset.All[0], 1f);
+        _age += Time.RealDelta;
         var level = Levels[Math.Clamp(s.CloudQuality, 0, Levels.Length - 1)];
 
         // (The ground they're over: the region's, as a cloud base is, not the ground under the camera, or every cloud in the sky rises
@@ -509,7 +622,10 @@ public sealed unsafe class Clouds : IDisposable
         var middle = new float2((float)(mapX - camera.X), (float)(mapZ - camera.Z));
         ShadowArea = new float4(middle.X, middle.Y, 1f / (ShadowHalfWidth * 2f), 1f);
 
-        var volumes = _preset.Lower is null ? 0 : _preset.Upper is null ? 1 : 2;
+        var volumes = _volumeCount;
+        float4 HighOf(int k) => k < _highCount
+            ? new float4(ground + _highs[k].Height, _highs[k].Opacity, (float)_highs[k].Kind, _highs[k].Thin)
+            : new float4(1e30f, 0f, -1f, 0f);
         var tanY = MathF.Tan(camera.FieldOfView * 0.5f);
         var low = _freshColor is { } fresh ? new float2(fresh.Width, fresh.Height) : new float2(1f);
         _values = new Uniforms
@@ -526,11 +642,14 @@ public sealed unsafe class Clouds : IDisposable
             Frame = new float4(_frame % 1024, level.Grid, _frame > 0 && !jumped ? 1f : 0f, ShadowHalfWidth),
             Ground = new float4(ground - (float)camera.Y, volumes, middle.X, middle.Y),
             Motion = new float4((float)(camera.X - _previousCamera.X - _step.X), (float)(camera.Y - _previousCamera.Y), (float)(camera.Z - _previousCamera.Z - _step.Z), 0f),
-            High = _preset.High == HighCloud.None ? new float4(1e30f, 0f, -1f, 0f) : new float4(ground + _preset.HighHeight, _preset.HighOpacity, (float)_preset.High, 0f),
+            High = HighOf(0),
+            High2 = HighOf(1),
             Quality = new float4(level.Steps, level.LightSteps, level.Reach, 0f),
             LowSize = new float4(low.X, low.Y, 0f, 0f),
-            Layer0 = Describe(_preset.Lower, ground),
-            Layer1 = Describe(_preset.Upper, ground),
+            Layer0 = Describe(0, ground, _age),
+            Layer1 = Describe(1, ground, _age),
+            Layer2 = Describe(2, ground, _age),
+            Layer3 = Describe(3, ground, _age),
             Weather = new float4((float)(1.0 / (WeatherSide * WeatherSquare)), 0f, 0f, 0f),
         };
         Upload(cmd);

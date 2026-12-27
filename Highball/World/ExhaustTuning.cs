@@ -7,10 +7,8 @@ public sealed class ExhaustTuning
     /// What's used now.
     public static ExhaustTuning Current { get; set; } = new();
 
-    // Black smoke: the turbo catching up with the fuel (seconds up, seconds down), how sharply fuel ahead of it smokes, how much
-    // pulling hard at a crawl smokes, how thick black smoke is, and how much turbo lag rolls it into round billows.
-    public float TurboSpool { get; set; } = 2.8f;
-    public float TurboDrop { get; set; } = 0.7f;
+    // Black smoke: how sharply fuel ahead of the turbo's air smokes (the turbo's lag is the sim's: EngineDef TurboSpool, TurboDrop),
+    // how much pulling hard at a crawl smokes, how thick black smoke is, and how much turbo lag rolls it into round billows.
     public float Rich { get; set; } = 3.5f;
     public float Lugging { get; set; } = 0.8f;
     public float BlackThickness { get; set; } = 16f;

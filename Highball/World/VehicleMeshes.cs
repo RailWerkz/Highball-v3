@@ -1,4 +1,4 @@
-using System.Numerics;
+﻿using System.Numerics;
 using System.Runtime.InteropServices;
 using Brutal.VulkanApi;
 using Highball.Sim;
@@ -48,9 +48,10 @@ public sealed record VehiclePose(long Key, string Vehicle, string Model, string[
     }
 }
 
-/// A locomotive's diesel as its exhaust shows it: how fast it's turning (0 idle to 1, notch 8), and how much of the load it's been asked
-/// for it's carrying (0 to 1: its traction's built up so far).
-public readonly record struct VehicleEngine(float Revs, float Load);
+/// A locomotive's diesel as its exhaust shows it: how fast it's turning (0 idle to 1, notch 8), how much of the load it's been asked
+/// for it's carrying (0 to 1: its traction's built up so far), and how far the fuel's ahead of its turbocharger's air (a share of full:
+/// LocoSystems.Fuelling less Boost), which smokes black.
+public readonly record struct VehicleEngine(float Revs, float Load, float Rich);
 
 /// What's pushed for a vehicle part as it's drawn: where its origin is from the camera (w how much of its height it keeps), its turn,
 /// its lenses' glow (VehicleMeshes.Glow), where its origin was last frame from where it is now and how it was turned then (for
@@ -202,6 +203,10 @@ public sealed partial class VehicleMeshes : IDisposable
 
     /// The trains (VehiclePose.Key over TrainPoses.KeysPerTrain) with a model not made yet: none of their vehicles is drawn.
     private readonly HashSet<long> _waiting = [];
+
+    /// Whether there's a train there whose models are still being read in: it isn't drawn yet.
+    public bool Waiting => _waiting.Count > 0;
+
     private readonly List<Texture2D> _images = [];
     private readonly List<TextureBinding> _bindings = [];
     private List<VehiclePose> _poses = [];
@@ -479,6 +484,9 @@ public sealed partial class VehicleMeshes : IDisposable
         {
             var origins = new Dictionary<string, float3>();
             var groups = whole ? new Dictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>> { ["Whole"] = ModelFile.ReadLooks(path) } : ModelFile.ReadNodes(path, names, origins, n => IsWheelset(n) || Opens.IsOpen(n));
+            // (A model with no nodes of its own named, a road vehicle's that's placed too: all of it its body.)
+            if (groups.Count == 0 && names("Body"))
+                groups["Body"] = ModelFile.ReadLooks(path);
             // (Its own air hoses left out: they're hung apart, moving.)
             (float3?, float3?) hoses = default, hoseWays = default;
             if (!whole && groups.TryGetValue("Body", out var body))
@@ -534,7 +542,16 @@ public sealed partial class VehicleMeshes : IDisposable
             }
 
         Maps maps;
-        if (sizes.Count > 0)
+        // (A road vehicle's painted as the models placed are: Body|<x>.png, in the textures they share, its maps beside it.)
+        if (look.Name.IndexOf('|') is > 0 and var bar && Path.Combine(PlacedFiles.Textures, look.Name[(bar + 1)..]) is var painted && File.Exists(painted))
+        {
+            var stem = Path.Combine(Path.GetDirectoryName(painted)!, Path.GetFileNameWithoutExtension(painted));
+            maps = new Maps(ModelTextures.Compressed(painted, BlockCompress.Kind.Color),
+                File.Exists(stem + "_Normal.png") ? ModelTextures.Compressed(stem + "_Normal.png", BlockCompress.Kind.Normal) : ModelTextures.Solid(0.5f, 0.5f, 1f),
+                File.Exists(stem + "_AoRoughMetal.png") ? ModelTextures.Compressed(stem + "_AoRoughMetal.png", BlockCompress.Kind.Data) : ModelTextures.Solid(1f, look.Roughness, look.Metallic),
+                false, false, false, false, null);
+        }
+        else if (sizes.Count > 0)
         {
             var folder = Path.Combine(set!, GroundTextures.SizeName(sizes.Where(s => s <= size).DefaultIfEmpty(sizes.Min()).Max()));
             var (colour, opacity) = (Path.Combine(folder, $"{name}_Albedo.png"), Path.Combine(folder, $"{name}_Opacity.png"));
@@ -700,8 +717,8 @@ public sealed partial class VehicleMeshes : IDisposable
                 var bytes = 0;
                 if (!bound.TryGetValue(maps, out var binding))
                 {
-                    Texture2D[] images = [ModelTextures.Make(maps.Albedo, name, later: true), ModelTextures.Make(maps.Normal, name, colour: false, later: true),
-                        ModelTextures.Make(maps.AoRoughMetal, name, colour: false, later: true)];
+                    Texture2D[] images = [ModelTextures.Make(maps.Albedo, "vehicles." + name, later: true), ModelTextures.Make(maps.Normal, "vehicles." + name, colour: false, later: true),
+                        ModelTextures.Make(maps.AoRoughMetal, "vehicles." + name, colour: false, later: true)];
                     binding = (new TextureBinding(images), null, null);
                     // (A live screen's: its live image for its colour, its own normal and occlusion maps.)
                     if (maps.Live is { } live && LiveNamed(live) is { } screen)
@@ -721,7 +738,7 @@ public sealed partial class VehicleMeshes : IDisposable
                 var reach = 0f;
                 foreach (var p in shape.Positions)
                     reach = MathF.Max(reach, MathF.Sqrt(p.X * p.X + p.Y * p.Y + p.Z * p.Z));
-                pieces.Add(new Piece(binding.Maps, Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, shape.Indices, later: true), maps.Glass, maps.Lens, maps.Number,
+                pieces.Add(new Piece(binding.Maps, Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, shape.Indices, later: true, name: "vehicles.mesh"), maps.Glass, maps.Lens, maps.Number,
                     maps.Screen, detail, binding.Live, binding.Screen, reach));
                 if (part == "Body")
                     foreach (var p in shape.Positions)

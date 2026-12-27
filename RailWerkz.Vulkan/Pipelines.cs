@@ -25,6 +25,9 @@ public sealed class PipelineDesc
     public bool DepthTest { get; init; } = true;
     public bool DepthWrite { get; init; } = true;
 
+    /// Drawn only where it's nearer than what's there, not where it's level with it (Greater): what's drawn before it is kept on a tie.
+    public bool DepthNearer { get; init; }
+
     /// Draws depth alone, one sample per pixel (a shadow map).
     public bool DepthOnly { get; init; }
 
@@ -109,7 +112,7 @@ public static unsafe class Pipelines
             {
                 DepthTestEnable = new Bool32(desc.DepthTest),
                 DepthWriteEnable = new Bool32(desc.DepthWrite),
-                DepthCompareOp = VkCompareOp.GreaterOrEqual,
+                DepthCompareOp = desc.DepthNearer ? VkCompareOp.Greater : VkCompareOp.GreaterOrEqual,
             };
             var attachment = new VkPipelineColorBlendAttachmentState
             {

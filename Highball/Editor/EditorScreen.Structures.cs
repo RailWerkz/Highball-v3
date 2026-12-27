@@ -8,10 +8,10 @@ namespace Highball.Editor;
 /// The Bridges & Tunnels tool. Its Bridges page: every bridge's ends and piers ringed (EditorScreen.BridgeEdit: picked and dragged as
 /// there), the picked one's window (what it's built as, its tracks and spans; add a pier, take the picked one away, let it be found
 /// again); and a drag along a track where there's no bridge makes one from where it was pressed to where it's let go, set by hand. Its
-/// Tunnels page: EditorScreen.Tunnels.
+/// Tunnels page: EditorScreen.Tunnels; its Retaining wall page: EditorScreen.Walls; its Bridge outline page: EditorScreen.Outlines.
 public sealed partial class EditorScreen
 {
-    private enum StructuresPage { Bridges, Spans, Tunnels }
+    private enum StructuresPage { Bridges, Outlines, Spans, Walls, Tunnels }
 
     private StructuresPage _structuresPage = StructuresPage.Bridges;
 
@@ -27,6 +27,10 @@ public sealed partial class EditorScreen
         _structuresPage = page;
         (_bridgePicked, _bridgeDragAt, _bridgeMaking, _roadBridgePicked, _roadBridgeDragTo) = (null, null, null, null, null);
         (_spanStart, _spanPicked, _spanDragTo, _spanSpacingHeld) = (null, null, null, null);
+        ClearWall();
+        _wallPoints.Clear();
+        ClearOutline();
+        _outlineCorners.Clear();
         ClearTunnel();
     }
 
@@ -49,6 +53,8 @@ public sealed partial class EditorScreen
         if (_tool != Tool.Structures || !_world3D || _world.Terrain is not { } terrain)
         {
             (_bridgeMaking, _spanStart, _spanDragTo) = (null, null, null);
+            _wallPoints.Clear();
+            _outlineCorners.Clear();
             if (_tool != Tool.Structures)
                 ClearTunnel();
             return;
@@ -65,6 +71,18 @@ public sealed partial class EditorScreen
         if (_structuresPage == StructuresPage.Spans)
         {
             SpanInput(over, terrain.Source, origin, size);
+            return;
+        }
+
+        if (_structuresPage == StructuresPage.Outlines)
+        {
+            OutlineInput(over, terrain.Source, origin, size);
+            return;
+        }
+
+        if (_structuresPage == StructuresPage.Walls)
+        {
+            WallInput(over, terrain.Source, origin, size);
             return;
         }
 
@@ -157,6 +175,18 @@ public sealed partial class EditorScreen
             foreach (var segment in _visibleSegments)
                 DrawPart(draw, source, segment.Part, origin, size, Accent.WithAlpha(0.6f), S(2f));
             DrawSpans(draw, source, origin, size);
+            return;
+        }
+
+        if (_structuresPage == StructuresPage.Outlines)
+        {
+            DrawOutlines(draw, source, origin, size);
+            return;
+        }
+
+        if (_structuresPage == StructuresPage.Walls)
+        {
+            DrawWalls(draw, source, origin, size);
             return;
         }
 

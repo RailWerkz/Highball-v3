@@ -190,7 +190,7 @@ public sealed partial class EditorScreen
     /// A new page; one drafted; Fit.
     private void BoardToolbar()
     {
-        if (ImGui.Button("New page"))
+        if (Press("New page"))
         {
             ChangeBoard(p => p.Add(new BoardPage($"Page {p.Count + 1}", [])));
             ShowBoardPage(BoardPagesNow.Count - 1);
@@ -200,7 +200,7 @@ public sealed partial class EditorScreen
         BoardDraftButtons();
         ImGui.SameLine();
         ImGui.BeginDisabled(PageShown is null);
-        if (ImGui.Button("Fit"))
+        if (Press("Fit"))
             _boardViewOf = -1;
         ImGui.EndDisabled();
     }
@@ -385,7 +385,7 @@ public sealed partial class EditorScreen
 
         if (now.Length > 0)
             BoardSubdivisionSection(now, width + S(96f));
-        if (!ImGui.Button("Delete page", new float2(-1f, 0f)))
+        if (!Press("Delete page", new float2(-1f, 0f)))
             return;
         ChangeBoard(p => p.RemoveAt(at));
         ShowBoardPage(Math.Max(0, at - 1));
@@ -443,11 +443,11 @@ public sealed partial class EditorScreen
     {
         _boardCopy ??= ReadBoardCopy();
         ImGui.BeginDisabled(!_boardCopy.IsCompleted);
-        if (ImGui.Button("Draft"))
+        if (Press("Draft"))
             (_boardCopy, _boardWants) = (ReadBoardCopy(), BoardWant.Draft);
         ImGui.SameLine();
         ImGui.BeginDisabled(PageShown?.Had is null);
-        if (ImGui.Button("Redraft"))
+        if (Press("Redraft"))
             (_boardCopy, _boardWants, _boardRedraft) = (ReadBoardCopy(), BoardWant.Redraft, _boardPage);
         ImGui.EndDisabled();
         ImGui.EndDisabled();
@@ -560,7 +560,7 @@ public sealed partial class EditorScreen
             BoardOneItem(page, width);
         else
             Title($"{_boardPicked.Count} picked", page.Name);
-        if (ImGui.Button("Delete##boarditem", new float2(width, 0f)))
+        if (Press("Delete##boarditem", new float2(width, 0f)))
             DeleteBoardItems();
     }
 
@@ -597,7 +597,7 @@ public sealed partial class EditorScreen
         }
         else if (item.Kind == BoardItemKind.Signal)
         {
-            if (ImGui.Button("Face the other way##boardflip", new float2(width, 0f)))
+            if (Press("Face the other way##boardflip", new float2(width, 0f)))
                 Change(item with { Flip = !item.Flip });
         }
 

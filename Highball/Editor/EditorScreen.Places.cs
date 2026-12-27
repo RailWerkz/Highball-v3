@@ -58,7 +58,7 @@ public sealed partial class EditorScreen
         // (Down the left, wider than its columns to start with; its right edge dragged to size it.)
         ImGui.SetNextWindowSizeConstraints(new float2(S(200f), 0f), new float2(float.MaxValue, float.MaxValue));
         ImGui.BeginChild("##industrylist", new float2(Math.Max(total, S(200f)) + style.WindowPadding.X * 2f + S(60f), 0f), ImGuiChildFlags.Borders | ImGuiChildFlags.ResizeX);
-        if (ImGui.Button("New industry##industrynew"))
+        if (Press("New industry##industrynew"))
         {
             var line = _line;
             ChangeLines(d =>
@@ -71,7 +71,7 @@ public sealed partial class EditorScreen
         ImGui.SameLine(0f, S(6f));
         var picked = industries.FirstOrDefault(i => i.Id == _industryPicked);
         ImGui.BeginDisabled(picked is null);
-        if (ImGui.Button("Delete##industrydel") && picked is not null)
+        if (Press("Delete##industrydel") && picked is not null)
         {
             var gone = picked.Id;
             ChangeLines(d =>
@@ -87,7 +87,7 @@ public sealed partial class EditorScreen
             ImGui.TableSetupScrollFreeze(0, 1);
             for (var k = 0; k < heads.Length; k++)
                 ImGui.TableSetupColumn(heads[k], k < heads.Length - 1 ? ImGuiTableColumnFlags.WidthFixed : ImGuiTableColumnFlags.WidthStretch, widths[k]);
-            ImGui.TableHeadersRow();
+            HeadersRow();
             foreach (var (industry, cells) in rows)
             {
                 ImGui.TableNextRow();
@@ -172,7 +172,7 @@ public sealed partial class EditorScreen
             ImGui.TableSetupColumn("Doors", ImGuiTableColumnFlags.WidthFixed);
             ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed);
             ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed);
-            ImGui.TableHeadersRow();
+            HeadersRow();
             IndustryTrack? gone = null;
             foreach (var track in tracks)
             {
@@ -197,11 +197,11 @@ public sealed partial class EditorScreen
 
                 ImGui.SameLine(0f, S(4f));
                 ImGui.BeginDisabled(track.Doors.Length == 0);
-                if (ImGui.Button($"Clear doors##doorclear{track.Id}"))
+                if (Press($"Clear doors##doorclear{track.Id}"))
                     ChangeLines(d => Replace(d.IndustryTracks, track, track with { Doors = [] }));
                 ImGui.EndDisabled();
                 ImGui.TableSetColumnIndex(3);
-                if (ImGui.Button($"Remove##industrytrackdel{track.Id}"))
+                if (Press($"Remove##industrytrackdel{track.Id}"))
                     gone = track;
             }
 
@@ -233,7 +233,7 @@ public sealed partial class EditorScreen
             ImGui.TableSetupColumn("Produces", ImGuiTableColumnFlags.WidthFixed, S(72f));
             ImGui.TableSetupColumn("Outgoing tags", ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed);
-            ImGui.TableHeadersRow();
+            HeadersRow();
             var gone = -1;
             for (var k = 0; k < industry.Cars.Length; k++)
             {
@@ -267,7 +267,7 @@ public sealed partial class EditorScreen
                 }
 
                 ImGui.TableSetColumnIndex(5);
-                if (ImGui.Button($"Remove##industrycardel{id}.{k}"))
+                if (Press($"Remove##industrycardel{id}.{k}"))
                     gone = k;
             }
 
@@ -334,7 +334,7 @@ public sealed partial class EditorScreen
         ImGui.TableSetupColumn("Length");
         ImGui.TableSetupColumn(Units.Imperial ? "Clear length (ft)" : "Clear length (m)");
         ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, S(60f));
-        ImGui.TableHeadersRow();
+        HeadersRow();
         YardTrack? gone = null;
         foreach (var track in tracks)
         {

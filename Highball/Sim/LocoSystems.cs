@@ -98,6 +98,17 @@ public sealed class LocoSystems(VehicleDef def)
     public bool Shutters { get; private set; }
     public LocoFault Faults { get; private set; }
 
+    /// Its turbocharger's boost (a share of its full boost, EngineDef.Boost: following what its fuel asks, as fast as it spools), the air
+    /// in its intake manifold (°C: heated by the turbocharger's squeezing it, brought towards its water through its aftercooler), and
+    /// its dynamic brake grids (°C).
+    public double Boost { get; private set; }
+
+    /// The fuel its governor's giving (a share of full: its speed's share, more with its load), which its boost follows: while that's
+    /// ahead of its boost, its exhaust smokes (Exhaust).
+    public double Fuelling { get; private set; }
+    public double Manifold { get; private set; } = Train.Ambient;
+    public double Grid { get; private set; } = Train.Ambient;
+
     /// Whether its head end power's switched on (an engine that has it: EngineDef.HepPower): its engine held at HepRpm or over while
     /// it runs, on line or not, its alternator powering the train's cars (Train.Step).
     public bool Hep { get; private set; }
@@ -250,6 +261,40 @@ public sealed class LocoSystems(VehicleDef def)
         _ => 0.0,
     };
 
+    /// Its boost (psi over the air's).
+    public double BoostPsi => Boost * def.Engine.Boost;
+
+    /// Its cooling water's pressure (psi): its engine-driven pump's, as the square of its speed, over the head of water standing in it.
+    public double WaterPressure => Rpm > 0.0 ? WaterHead + def.Engine.WaterPsi * Math.Pow(Rpm / Math.Max(def.Engine.NotchRpm[^1], 1.0), 2.0) : WaterHead;
+
+    /// Its fuel's pressure (psi): its electric fuel pump's (its breaker in, on control power) at its relief valve's, a little under that
+    /// as its engine burns more, falling away as its tank runs dry and the pump draws air.
+    public double FuelPressure => FuelPumpBreaker && ControlPowered && Fuel > 0.0
+        ? def.Engine.FuelPsi * (1.0 - FuelDemandDrop * Revs) * Math.Clamp(FuelShare / DryShare, 0.0, 1.0) : 0.0;
+
+    /// How much an engine's fuel pressure drops at notch 8, the share of a full tank its pump starts drawing air under, and the water
+    /// standing in its pipes (psi).
+    private const double FuelDemandDrop = 0.12, DryShare = 0.01, WaterHead = 3.0;
+
+    /// The air (absolute psi); its turbocharger's compressor's efficiency; its aftercooler's (the share of the gap to the water it closes);
+    /// its boost at idle (a share of full); how long its manifold air takes to follow (seconds).
+    private const double AirPsi = 14.7, CompressorEfficiency = 0.78, Aftercooler = 0.8, IdleBoost = 0.03, ManifoldEase = 30.0;
+
+    /// Its dynamic brake grids' blowers (driven off the grids' own current: their cooling at none, the rest coming in with the grids'
+    /// power, full from FullBlowAt of it).
+    private const double StillGrid = 0.15, FullBlowAt = 0.6;
+
+    /// Its grids for a step of h seconds, putting so much (watts) into them: heated by it, cooled by their blowers; returns the share
+    /// of its dynamic brake they let it have (cut back from their hot temperature to nothing at their most).
+    public double Grids(double h, double watts)
+    {
+        var m = def.Motors;
+        var share = def.DynamicPower > 0.0 ? Math.Max(watts, 0.0) / def.DynamicPower : 0.0;
+        var blowing = StillGrid + (1.0 - StillGrid) * Math.Min(share / FullBlowAt, 1.0);
+        Grid += (share * m.GridRise - blowing * (Grid - Train.Ambient)) * h / m.GridSettles;
+        return Math.Clamp((m.GridMost - Grid) / (m.GridMost - m.GridHot), 0.0, 1.0);
+    }
+
     private double OilAt(double revs) => (OilIdle + (OilFull - OilIdle) * revs) * Math.Clamp(1.0 - (Oil - OilThins) / 40.0, 0.2, 1.0);
 
     /// The share of its power its engine can turn out: less with its turbocharger faulted, and a protected engine's cut back as it gets
@@ -305,6 +350,7 @@ public sealed class LocoSystems(VehicleDef def)
         (Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine) = (true, true, true, true, true);
         (Volts, Booted, State, Revs, _rpm, Notice) = (AlternatorVolts, def.Electrical.Boot, EngineState.Running, 0.0, def.Engine.NotchRpm[0], LocoNotice.None);
         (Fuel, Water, Oil, FansOn, Shutters, Faults) = (def.Fuel, Warm, Warm + OilOver, 0, true, LocoFault.None);
+        (Boost, Manifold, Grid) = (IdleBoost, Warm, Train.Ambient);
     }
 
     /// One of its switches thrown, or its engine started (if it can be: else why not, its notice) or shut down.
@@ -478,12 +524,13 @@ public sealed class LocoSystems(VehicleDef def)
             Sand = Math.Max(Sand - SandFlow * Sanded * h, 0.0);
     }
 
-    /// Its engine's fuel, water and oil run on for a step of h seconds, turning out so much (watts: its auxiliaries and its traction).
+    /// Its engine's fuel, water, oil and turbocharger run on for a step of h seconds, turning out so much (watts: its auxiliaries and its
+    /// traction), its traction loaded so far (a share of its full).
     /// Fuel burned while it runs (its idle's, more with its speed, and its rate for what it turns out), stopping it once it's gone. Its
     /// water heated by what's burned and cooled through its radiators, its shutters and fans switching in and out with its temperature
     /// (its shutters work on control power, so a stopped engine still cools), shut down too hot. Its oil following its water, hotter
     /// the harder it works, shut down if its pressure falls too low.
-    public void Run(double h, double output)
+    public void Run(double h, double output, double load)
     {
         var engine = def.Engine;
         var running = State == EngineState.Running;
@@ -510,6 +557,17 @@ public sealed class LocoSystems(VehicleDef def)
         Oil += (oil - Oil) * (1.0 - Math.Exp(-h / OilEase));
         if (State == EngineState.Running && OilPressure < LowOilPressure)
             Stop(LocoNotice.LowOil);
+
+        // (Its turbocharger: spooling towards what its fuel asks (a little at idle; less with it faulted, so it smokes), slower up than
+        // down. The air it squeezes heated as an adiabatic compressor's, then through its aftercooler, cooled by its water (and at idle
+        // warmed by it); the manifold's following.)
+        Fuelling = running ? Revs * (0.35 + 0.65 * Math.Clamp(load, 0.0, 1.0)) : 0.0;
+        var boost = running ? Math.Max(IdleBoost, Fuelling) * (Faults.HasFlag(LocoFault.Turbo) ? TurboPower : 1.0) : 0.0;
+        Boost += (boost - Boost) * (1.0 - Math.Exp(-h / (boost > Boost ? engine.TurboSpool : engine.TurboDrop)));
+        var kelvin = Train.Ambient + 273.15;
+        var squeezed = Train.Ambient + kelvin * (Math.Pow(1.0 + BoostPsi / AirPsi, 0.2857) - 1.0) / CompressorEfficiency;
+        var manifold = squeezed + Aftercooler * (Water - squeezed);
+        Manifold += (manifold - Manifold) * (1.0 - Math.Exp(-h / ManifoldEase));
     }
 
     /// The odd fault while its engine runs, on average one every FaultEvery (the host's, its own dice: Simulation.Advance): its
@@ -546,7 +604,8 @@ public sealed class LocoSystems(VehicleDef def)
 
     /// Its state as a host's snapshot carries it, and back (a joined player's copy: Net.Protocol).
     public LocoState Save() => new(Battery, ControlBreaker, FuelPumpBreaker, LightsBreaker, OnLine, Charge, Booted, State, StateLeft, Revs, Sand,
-        Sanding, Slipping, SlipControl, WheelSlip, Notice, Fuel, Water, Oil, FansOn, Shutters, Faults, Hep, _rpm, [.. _switches]);
+        Sanding, Slipping, SlipControl, WheelSlip, Notice, Fuel, Water, Oil, FansOn, Shutters, Faults, Hep, _rpm, [.. _switches])
+        { Boost = Boost, Manifold = Manifold, Grid = Grid };
 
     public void Take(LocoState s)
     {
@@ -556,10 +615,17 @@ public sealed class LocoSystems(VehicleDef def)
             Fuel, Water, Oil, FansOn, Shutters, Faults, Hep, _rpm) =
         (s.Battery, s.Control, s.FuelPump, s.Lights, s.OnLine, s.Charge, s.Booted, s.State, s.StateLeft, s.Revs, s.Sand, s.Sanding, s.Slipping, s.SlipControl,
             s.WheelSlip, s.Notice, s.Fuel, s.Water, s.Oil, s.FansOn, s.Shutters, s.Faults, s.Hep && def.Engine.HepPower > 0.0, s.Rpm);
+        (Boost, Manifold, Grid) = (Math.Clamp(s.Boost, 0.0, 1.0), double.IsFinite(s.Manifold) ? s.Manifold : Water, double.IsFinite(s.Grid) ? s.Grid : Train.Ambient);
     }
 }
 
 /// A locomotive's systems' state, as a host's snapshot carries it (LocoSystems.Save, Take).
 public readonly record struct LocoState(bool Battery, bool Control, bool FuelPump, bool Lights, bool OnLine, double Charge, double Booted, EngineState State,
     double StateLeft, double Revs, double Sand, bool Sanding, bool Slipping, double SlipControl, double WheelSlip, LocoNotice Notice, double Fuel, double Water,
-    double Oil, int FansOn, bool Shutters, LocoFault Faults, bool Hep, double Rpm, byte[] Switches);
+    double Oil, int FansOn, bool Shutters, LocoFault Faults, bool Hep, double Rpm, byte[] Switches)
+{
+    /// Its turbocharger's boost (a share), its manifold air and its grids (°C): saves from before them take the air's.
+    public double Boost { get; init; }
+    public double Manifold { get; init; } = Train.Ambient;
+    public double Grid { get; init; } = Train.Ambient;
+}

@@ -21,18 +21,26 @@ public sealed partial class RouteWorld : IDisposable
         Regions = Regions.Load(folder);
         Track = new TrackNetwork(folder, Regions);
         (_crossingWatch, _roadSignWatch, _signalWatch, _objectWatch) = (Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen());
-        (_trackbedTileWatch, _meshTileWatch) = (Track.Changed.Listen(), Track.Changed.Listen());
+        (_trackbedTileWatch, _meshTileWatch, _deckTrackWatch, _pavedWatch) = (Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen());
         Track.Open();
         Roads = new RoadNetwork(folder, Regions);
-        (_crossingRoadWatch, _roadWatch, _bridgeRoadWatch) = (Roads.Changed.Listen(), Roads.Changed.Listen(), Roads.Changed.Listen());
+        (_crossingRoadWatch, _roadWatch, _bridgeRoadWatch, _deckRoadWatch) = (Roads.Changed.Listen(), Roads.Changed.Listen(), Roads.Changed.Listen(), Roads.Changed.Listen());
         Track.RoadsUnder = Roads;
         Roads.Open();
+        Walls = new WallNetwork(folder, Regions);
+        Walls.Open();
+        Outlines = new OutlineNetwork(folder, Regions);
+        Outlines.Open();
     }
 
     public bool Editing { get; }
     public Regions Regions { get; }
     public TrackNetwork Track { get; }
     public RoadNetwork Roads { get; }
+    public WallNetwork Walls { get; }
+
+    /// Its bridges laid by outline.
+    public OutlineNetwork Outlines { get; }
 
     /// The roads' bridges, worked out from its track and roads.
     public RoadBridges RoadBridges => field ??= new RoadBridges(Track, Roads);
@@ -43,9 +51,9 @@ public sealed partial class RouteWorld : IDisposable
     public Lighting? Lighting { get; private set; }
     private Task<TerrainSource>? _opening;
 
-    /// What's still being got ready round the camera: the ground's patches being built, the track's and the roads' tiles being read, and
-    /// the kinds of plant still loading (not drawn, the track's only; none: the ground's not open yet).
-    public int? Preparing => Terrain is not { } terrain ? null : Renderer is null ? Track.Reading : terrain.Building + Track.Reading + Roads.Reading + Renderer.PlantsLoading;
+    /// What's still being got ready round the camera: the ground's patches being built, the track's and the roads' tiles being read,
+    /// the kinds of plant still loading and the painted tiles still being packed (not drawn, the track's only; none: the ground's not open yet).
+    public int? Preparing => Terrain is not { } terrain ? null : Renderer is null ? Track.Reading : terrain.Building + Track.Reading + Roads.Reading + Renderer.PlantsLoading + Renderer.PaintPacking;
 
     /// Everything round the camera ready to be seen: the ground open and its patches built, the track and the roads read round it (not
     /// drawn: the ground open and the track read).
@@ -74,7 +82,7 @@ public sealed partial class RouteWorld : IDisposable
         if (Terrain is null)
             _opening ??= TerrainSource.Open(TileFiles.Known());
         else
-            Terrain.Source.Know(TileFiles.Known());
+            GradeToGround(Terrain.Source.Know(TileFiles.Known()));
     }
 
     /// Once a frame, first: the ground taken in (its lighting with it) if it's opened since; its source then, to put the camera over.
@@ -126,7 +134,12 @@ public sealed partial class RouteWorld : IDisposable
         {
             Track.Stream(centre, reach, held ?? NoneHeld, trains);
             Roads.Stream(centre, reach, heldRoads ?? NoneHeld);
+            Walls.Stream(centre, reach);
+            Outlines.Stream(centre, reach, true);
         }
+
+        using (MainSteps.Bridges.Begin())
+            UpdateDecks();
 
         if (Editing)
         {
@@ -146,6 +159,9 @@ public sealed partial class RouteWorld : IDisposable
             UpdateCrossings(source);
         using (MainSteps.Roads.Begin())
             UpdateRoads(source);
+        UpdateWalls(source, renderer);
+        using (MainSteps.Bridges.Begin())
+            BuildDecks(source, renderer);
         renderer.Switches.Update(seconds, SetOf);
     }
 

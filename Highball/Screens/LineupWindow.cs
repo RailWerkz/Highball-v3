@@ -6,10 +6,12 @@ using static RailWerkz.UI.Style;
 namespace Highball.Screens;
 
 /// The lineup (the menu bar's Train menu): the scheduled trains on the route, waiting and due in the next few hours (Sim.Lineup); and
-/// for the host, the schedule written (ScheduleForm, the editor's own), saved to the route as it changes and told to joined players.
+/// for the host, the schedule written (ScheduleForm, the editor's own), saved to the route as it changes and told to joined players;
+/// a tab each.
 public sealed class LineupWindow
 {
-    private bool _shown;
+    private readonly MiddleWindow _window = new();
+    private bool _shown, _schedule;
     private readonly ScheduleForm _form = new();
 
     /// Shown or put away.
@@ -29,22 +31,22 @@ public sealed class LineupWindow
     {
         if (!_shown)
             return;
-        ImGui.SetNextWindowPos(new float2(size.X * 0.5f - S(320f), size.Y * 0.25f), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(S(900f), S(320f)), ImGuiCond.FirstUseEver);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(16f), S(14f)));
-        var open = _shown;
-        if (ImGui.Begin("Lineup###lineup", ref open, ImGuiWindowFlags.NoCollapse))
+        const float Margin = MiddleWindow.Margin, Row = 30f;
+        if (!host)
+            _schedule = false;
+        var rows = Lineup.Rows(simulation);
+        var schedule = _schedule;
+        // (As tall as what's in it: the trains due, or the schedule and the train picked on it.)
+        var wanted = schedule ? new float2(ScheduleForm.Across + Margin * 2f, MathF.Max(54f + _form.Tall + Margin, 420f)) : new float2(1280f, 81f + MathF.Max(rows.Count, 3) * Row + Margin);
+        var open = true;
+        if (_window.Begin("Lineup###lineup", size, wanted, false, ref open, out var draw, out var at, out var k, out var box))
         {
-            if (host && ImGui.BeginTabBar("##lineuptabs"))
+            var (tab, _) = host ? Instruments.Tabs(draw, "lineuptab", schedule ? 1 : 0, at + new float2(Margin, 11f) * k, k, "Lineup", "Schedule") : (0, MiddleWindow.Name(draw, at, k, "Lineup"));
+            _schedule = tab == 1;
+            if (schedule)
             {
-                if (ImGui.BeginTabItem("LINEUP"))
-                {
-                    Rows(simulation);
-                    ImGui.EndTabItem();
-                }
-
-                if (ImGui.BeginTabItem("SCHEDULE"))
-                {
+                ImGui.SetCursorScreenPos(at + new float2(Margin, 54f) * k);
+                if (ImGui.BeginChild("##scheduleform", new float2(box.X - Margin * 2f * k, MathF.Max(box.Y - (54f + Margin) * k, 1f))))
                     _form.Draw(simulation.Railway.Lines, change =>
                     {
                         var lines = simulation.Railway.Lines;
@@ -52,48 +54,50 @@ public sealed class LineupWindow
                         lines.Save(simulation.Railway.Network.RouteFolder);
                         simulation.Scheduler.Changed();
                     });
-                    ImGui.EndTabItem();
-                }
-
-                ImGui.EndTabBar();
+                ImGui.EndChild();
             }
-            else if (!host)
-                Rows(simulation);
+            else
+                Rows(draw, at, box, k, rows);
         }
 
-        ImGui.End();
-        ImGui.PopStyleVar();
+        _window.End();
         if (!open)
             Shown = false;
     }
 
-    /// The trains due, each column as wide as what's in it, the list no wider than its columns.
-    private static void Rows(Simulation simulation)
+    /// The columns: each its name, and how far in it starts.
+    private static readonly (string Name, float At)[] Columns = [("Due", 14f), ("Symbol", 84f), ("Class", 174f), ("From", 304f), ("To", 576f), ("Late", 848f), ("Where", 938f), ("", 1240f)];
+
+    /// The trains due, one a row, every other one lifted a little.
+    private static void Rows(ImDrawListPtr draw, float2 at, float2 box, float k, IReadOnlyList<LineupRow> rows)
     {
-        var rows = Lineup.Rows(simulation).Select(row => (Row: row, Cells: new[]
+        const float Margin = MiddleWindow.Margin, Row = 30f;
+        foreach (var (name, x) in Columns)
+            Instruments.Words(draw, 14f * k, at + new float2(Margin + x, 56f) * k, TextDim, name);
+        var (min, max) = (at + new float2(Margin, 80f) * k, at + box - new float2(Margin, Margin) * k);
+        Bevel(draw, min, max, Well, true);
+        ImGui.SetCursorScreenPos(min + new float2(k, k));
+        ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarSize, 7f * k);
+        if (ImGui.BeginChild("##lineuprows", max - min - new float2(2f * k, 2f * k)))
         {
-            row.Due.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), row.Symbol, row.Class.ToUpperInvariant(),
-            row.From.ToUpperInvariant(), row.To.ToUpperInvariant(), Lineup.LateText(row.Late), row.Where.ToUpperInvariant(),
-        })).ToList();
-        string[] heads = ["DUE", "SYMBOL", "CLASS", "FROM", "TO", "LATE", "WHERE"];
-        var (widths, total) = FitColumns.Of(heads, rows.Select(r => r.Cells));
-        if (ImGui.BeginTable("##lineuprows", heads.Length, ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.BordersInnerV, new float2(total, 0f)))
-        {
-            ImGui.TableSetupScrollFreeze(0, 1);
-            for (var k = 0; k < heads.Length; k++)
-                ImGui.TableSetupColumn(heads[k], ImGuiTableColumnFlags.WidthFixed, widths[k]);
-            ImGui.TableHeadersRow();
-            foreach (var (row, cells) in rows)
+            var (list, from) = (ImGui.GetWindowDrawList(), ImGui.GetCursorScreenPos());
+            for (var i = 0; i < rows.Count; i++)
             {
-                ImGui.TableNextRow();
-                for (var k = 0; k < cells.Length; k++)
-                {
-                    ImGui.TableSetColumnIndex(k);
-                    ImGui.TextColored(k == 5 && row.Late is not null ? Accent.Float4 : Text.Float4, cells[k]);
-                }
+                var row = rows[i];
+                var y = from.Y + i * Row * k;
+                if (i % 2 == 1)
+                    list.AddRectFilled(new float2(from.X, y), new float2(max.X - k, y + Row * k), Surface.WithAlpha(1f));
+                string[] cells = [row.Due.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), row.Symbol, row.Class, row.From, row.To, Lineup.LateText(row.Late).ToLowerInvariant(), row.Where];
+                for (var c = 0; c < cells.Length; c++)
+                    Instruments.Clipped(list, c < 2 ? Mono : WordFont, (c < 2 ? 14f : 15f) * k, new float2(min.X + Columns[c].At * k, y + 6f * k), min.X + (Columns[c + 1].At - 8f) * k,
+                        c == 5 ? Approach : Text, cells[c]);
             }
 
-            ImGui.EndTable();
+            ImGui.SetCursorScreenPos(from + new float2(0f, MathF.Max(rows.Count * Row * k - 1f, 0f)));
+            ImGui.Dummy(new float2(1f, 1f));
         }
+
+        ImGui.EndChild();
+        ImGui.PopStyleVar();
     }
 }

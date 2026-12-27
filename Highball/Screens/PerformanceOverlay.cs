@@ -11,7 +11,7 @@ namespace Highball.Screens;
 /// Developer > Performance in a game: how it's running, on a card in the top right corner (OverlayCard), as the hardware card is in the top left. Graphics:
 /// the anti-aliasing running (and its upscaling step) and frame generation, where the GPU runs it. Performance: the frame rate (over
 /// the last second; the frames shown, drawn and generated, where frames can be) and its 1% low (the slowest hundredth of the last
-/// thousand frames), what a frame costs the GPU and the CPU. Hardware: the GPU, its memory and the game's. The GPU's frame: how its
+/// thousand frames), what a frame costs the GPU and the CPU. Hardware: the GPU, and the memory the game has (the GPU's is on a card of its own: VramOverlay). The GPU's frame: how its
 /// time splits between the parts that cost most (Game.GpuPasses), as a bar and each in figures. Figures coloured from green to red by
 /// how near they are to holding the game back (the frame rate against the monitor's refresh, the frame costs against a refresh's
 /// time, the memory against how much there is). The same rows whatever's running, so it holds still. Read twice a second.
@@ -29,7 +29,7 @@ public sealed class PerformanceOverlay
     private double _readAt;
 
     /// How many of the frame's parts are shown (those that cost the GPU most), and those last read with what the whole frame cost.
-    private const int CostliestShown = 6;
+    private const int CostliestShown = 12;
     private (string Name, float Milliseconds)[] _costliest = [];
     private float _gpu;
 
@@ -79,7 +79,6 @@ public sealed class PerformanceOverlay
 
         var generation = FrameGeneration.Any;
         var shown = fps * FrameGeneration.Presented();
-        var (used, available) = Gpu.VideoMemory();
         var ram = Environment.WorkingSet;
         var installed = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
         (_gpu, _costliest) = (Game.Instance.GpuMs, [.. Game.Instance.GpuPasses.OrderByDescending(p => p.Milliseconds).Take(CostliestShown)]);
@@ -97,8 +96,6 @@ public sealed class PerformanceOverlay
         rows.Add(new("CPU TIME", string.Create(c, $"{cpu:0.0} ms"), OverlayCard.Scale(cpu, budget * 0.6f, budget)));
         rows.Add(Row.Heading("HARDWARE"));
         rows.Add(new("GPU", Gpu.Name));
-        rows.Add(new("VRAM", string.Create(c, $"{used / Gigabyte:0.0} / {available / Gigabyte:0.0} GB"),
-            available > 0 ? OverlayCard.Scale((float)used / available, 0.7f, 0.95f) : null));
         rows.Add(new("RAM", string.Create(c, $"{ram / Gigabyte:0.0} GB"), installed > 0 ? OverlayCard.Scale((float)ram / installed, 0.5f, 0.85f) : null));
         rows.Add(Row.Heading("GPU FRAME"));
         rows.Add(Row.Drawn(10f, DrawShares));

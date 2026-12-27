@@ -177,10 +177,10 @@ public sealed partial class TrackNetwork
     }
 
     /// Segments taken away (part of the change being made), the made nodes between them, and any of the nodes given left with no
-    /// track.
+    /// track. Never a building's own track: it goes with its building.
     public void TakeUp(IEnumerable<TrackSegment> segments, IEnumerable<TrackNode>? ends = null)
     {
-        foreach (var segment in segments.ToList())
+        foreach (var segment in segments.Where(s => s.Building == 0).ToList())
         {
             RemoveSegment(segment);
             foreach (var end in (ReadOnlySpan<TrackNode>)[segment.From, segment.To])

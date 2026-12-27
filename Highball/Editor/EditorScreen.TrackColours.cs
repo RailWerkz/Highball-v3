@@ -168,10 +168,10 @@ public sealed partial class EditorScreen
         var widest = rows.Max(r => ImGui.CalcTextSize(r.Item2).X);
         var title = ColouringNames[(int)_colourBy];
         var cardSize = new float2(pad * 2f + Math.Max(swatch + gap + widest, ImGui.CalcTextSize(title).X), pad * 2f + line * (rows.Count + 1) + S(4f) * rows.Count + S(4f));
-        var at = new float2(min.X + S(12f), max.Y - S(40f) - cardSize.Y);
+        var at = new float2(min.X + S(12f), max.Y - S(_v4 ? 12f : 40f) - cardSize.Y);
         draw.PushClipRect(min, max, true);
-        draw.AddRectFilled(at, at + cardSize, Panel.WithAlpha(0.92f), S(4f));
-        draw.AddRect(at, at + cardSize, Edge, S(4f), ImDrawFlags.None, 1f);
+        draw.AddRectFilled(at, at + cardSize, _v4 ? CardFill : Panel.WithAlpha(0.92f), _v4 ? CardRound : S(4f));
+        draw.AddRect(at, at + cardSize, _v4 ? CardEdge : Edge, _v4 ? CardRound : S(4f), ImDrawFlags.None, 1f);
         var y = at.Y + pad;
         draw.AddText(new float2(at.X + pad, y), TextDim, title);
         y += line + S(6f);

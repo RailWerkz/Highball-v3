@@ -51,7 +51,7 @@ public sealed partial class EditorScreen
 
         var (passenger, freight) = (UserSpeed(_runPassenger.ToString()), UserSpeed(_runFreight.ToString()));
         ImGui.BeginDisabled(passenger is null && freight is null);
-        if (ImGui.Button("Set for this run##runrange", new float2(half, 0f)))
+        if (Press("Set for this run##runrange", new float2(half, 0f)))
         {
             var line = run[0].Name ?? "";
             var way = _runWay;
@@ -66,7 +66,7 @@ public sealed partial class EditorScreen
         ImGui.EndDisabled();
         ImGui.SameLine();
         ImGui.BeginDisabled(on.Count == 0);
-        if (ImGui.Button("Clear for this run##runrangeclear", new float2(half, 0f)))
+        if (Press("Clear for this run##runrangeclear", new float2(half, 0f)))
             ChangeLines(d => d.Ranges.RemoveAll(r => on.Any(o => o.Id == r.Id)));
         ImGui.EndDisabled();
     }

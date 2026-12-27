@@ -11,12 +11,17 @@ namespace Highball.World;
 /// One lamp in the world (the world's metres, as the camera's): where it is, the way it points, how far its light reaches, its light a
 /// metre away (as the sun's light's measured), and its beam: where it starts to fade, where it ends, and where it ends on its pole's
 /// side (cosines of their angles off the way it points; Street -1 for all round), which way, level, its pole is, and whether it's on its
-/// own switch (a train's headlight: lit day and night, not only as the sun goes down).
+/// own switch (a train's headlight: lit day and night, not only as the sun goes down). Always: left on day and night too, but no train's
+/// (a building's, inside). Room: the room it hangs in, whose walls its light stops at (its least and most across and along, from the lamp:
+/// x, z, x, z), and Across the way across it (level, unit; none: no room).
 public readonly record struct Lamp(double X, double Y, double Z, float3 Facing, float Range, float3 Light, float Inner, float Street, float Pole, float2 Back,
-    bool Own = false, bool Glares = true)
+    bool Own = false, bool Glares = true, bool Always = false, float4 Room = default, float2 Across = default)
 {
     /// Where its beam ends furthest out, whichever side.
     public float Outer => Street <= -0.99f ? -1f : MathF.Min(Street, Pole);
+
+    /// Whether it's lit whatever the hour.
+    public bool Lit => Own || Always;
 }
 
 /// The lamps lighting what's drawn (lights.glsl): each frame those near enough and in view, sorted by how far ahead they reach from,
@@ -39,6 +44,7 @@ public sealed unsafe class LocalLights : IDisposable
         public float4 FacingInner;
         public float4 Sides;
         public float4 Shadowed;
+        public float4 Room;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -76,8 +82,8 @@ public sealed unsafe class LocalLights : IDisposable
     private readonly Comparison<int> _nearestFirst;
 
     /// The lamps shining at the camera brightly enough to glare (Flare): each from the camera, and its light reaching the eye (as the sun's
-    /// is measured: its light a metre away, as much of its beam as points at the eye, over its distance squared); the brightest first,
-    /// MostGlaring at most.
+    /// is measured: its light a metre away, as much of its beam as points at the eye, over its distance squared), coming up from nothing as
+    /// it gets bright enough; the brightest first.
     public List<(float3 Place, float3 Light)> Glaring { get; } = [];
 
     /// The most lamps that glare at once, and how bright one must be at the eye to.
@@ -193,6 +199,13 @@ public sealed unsafe class LocalLights : IDisposable
         return 1f / (1f + DaylightDims * MathF.Max(light - NightLight, 0f));
     }
 
+    /// The same for a building's lamps, inside it: far less, as no daylight falls where they shine but what comes in at the doors. (The bounced
+    /// light in the rooms, IndoorLight, is taken by as much.)
+    public static float Indoors(Sky sky) => 1f / (1f + (1f / InDaylight(sky) - 1f) * IndoorsDims);
+
+    /// How much of the lamps' dimming by day those inside have.
+    private const float IndoorsDims = 0.003f;
+
     /// How fast daylight dims the lamps, and the light of a night (moonlit) under which they're at full strength.
     private const float DaylightDims = 15f, NightLight = 0.02f;
 
@@ -215,11 +228,11 @@ public sealed unsafe class LocalLights : IDisposable
 
     /// The frame's lamps sorted, banded and uploaded, and the cells' bits worked out on the GPU. Outside any render pass, before the
     /// world's drawn; size the target's, in pixels. sky: the frame's, for where the sun is (lamps switching) and how bright the day is
-    /// (InDaylight).
-    public void Upload(CommandBuffer cmd, Camera camera, int2 size, float aspect, Sky sky, IEnumerable<Lamp> lamps)
+    /// (InDaylight). rooms: the buildings' rooms as laid out this frame, whose walls the lamps out of doors stop at.
+    public void Upload(CommandBuffer cmd, Camera camera, int2 size, float aspect, Sky sky, IEnumerable<Lamp> lamps, in IndoorRooms rooms)
     {
         var sun = sky.RealSunDirection;
-        var daylight = InDaylight(sky);
+        var (daylight, indoors) = (InDaylight(sky), Indoors(sky));
         // (Nothing in flight still reading the last frame's while these are written.)
         var reading = new VkMemoryBarrier { SrcAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.UniformReadBit, DstAccessMask = VkAccessFlags.TransferWriteBit };
         cmd.PipelineBarrier(VkPipelineStageFlags.FragmentShaderBit | VkPipelineStageFlags.ComputeShaderBit, VkPipelineStageFlags.TransferBit, VkDependencyFlags.None, [reading], [], []);
@@ -238,7 +251,7 @@ public sealed unsafe class LocalLights : IDisposable
             var (rightUnit, upUnit) = (camera.Right, camera.Up);
             foreach (var lamp in lamps)
             {
-                if (!lamp.Own && on <= 0f)
+                if (!lamp.Lit && on <= 0f)
                     continue;
                 var place = new float3((float)(lamp.X - camera.X), (float)(lamp.Y - camera.Y), (float)(lamp.Z - camera.Z));
                 var (centre, radius) = Sphere(place, lamp.Facing, lamp.Range, lamp.Outer);
@@ -264,17 +277,16 @@ public sealed unsafe class LocalLights : IDisposable
                 continue;
             var place = new float3((float)lamp.X, (float)lamp.Y, (float)lamp.Z);
             var squared = MathF.Max(Dot(place, place), 1f);
-            var toEye = place * (-1f / MathF.Sqrt(squared));
+            var toEye = place * (-1f / MathF.Max(MathF.Sqrt(Dot(place, place)), 1e-3f));
             var cos = Dot(lamp.Facing, toEye);
             var beam = lamp.Outer <= -0.99f ? 1f : Math.Clamp((cos - lamp.Outer) / MathF.Max(lamp.Inner - lamp.Outer, 1e-3f), 0f, 1f);
-            var light = lamp.Light * ((lamp.Own ? 1f : on) * beam * beam / squared);
-            if (light.X + light.Y + light.Z > GlaresFrom * 3f)
-                Glaring.Add((place, light));
+            var light = lamp.Light * ((lamp.Lit ? 1f : on) * beam * beam / squared);
+            var bright = SmoothStep(GlaresFrom * 1.5f, GlaresFrom * 3f, light.X + light.Y + light.Z);
+            if (bright > 0f)
+                Glaring.Add((place, light * bright));
         }
 
         Glaring.Sort((a, b) => (b.Light.X + b.Light.Y + b.Light.Z).CompareTo(a.Light.X + a.Light.Y + a.Light.Z));
-        if (Glaring.Count > MostGlaring)
-            Glaring.RemoveRange(MostGlaring, Glaring.Count - MostGlaring);
 
         // (The lamps that cut their beams: spotlights, headlights first, nearest first.)
         Shadowed.Clear();
@@ -353,10 +365,11 @@ public sealed unsafe class LocalLights : IDisposable
             _gpu[i] = new GpuLight
             {
                 PlaceRange = new float4(new float3((float)lamp.X, (float)lamp.Y, (float)lamp.Z), lamp.Range),
-                LightOuter = new float4(lamp.Light * ((lamp.Own ? 1f : on) * daylight), lamp.Outer),
+                LightOuter = new float4(lamp.Light * ((lamp.Lit ? 1f : on) * (lamp.Across == default ? daylight : indoors)), lamp.Outer),
                 FacingInner = new float4(lamp.Facing, lamp.Inner),
                 Sides = new float4(lamp.Back.X, lamp.Back.Y, lamp.Street, lamp.Pole),
-                Shadowed = new float4(_shadowLayer.GetValueOrDefault(i), _inBeams.Contains(i) ? 1f : 0f, 0f, 0f),
+                Shadowed = new float4(_shadowLayer.GetValueOrDefault(i), _inBeams.Contains(i) ? 1f : 0f, lamp.Across.X, lamp.Across.Y),
+                Room = lamp.Across == default ? new float4(rooms.Reached(centre, radius), 0f, 0f, 0f) : lamp.Room,
             };
         }
 

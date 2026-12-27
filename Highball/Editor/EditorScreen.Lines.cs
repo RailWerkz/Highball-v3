@@ -343,8 +343,11 @@ public sealed partial class EditorScreen
     {
         var c = CultureInfo.InvariantCulture;
         var width = ImGui.GetContentRegionAvail().X;
-        ImGui.SetNextItemWidth(Math.Min(width, S(260f)));
-        if (ImGui.BeginCombo("##linesline", _line.Length == 0 ? "Every line" : _line))
+        // (EDITOR_V4 has the line, and the pages, over the view: the route's tools.)
+        var here = !_v4 || _v5;
+        if (here)
+            ImGui.SetNextItemWidth(Math.Min(width, S(260f)));
+        if (here && ImGui.BeginCombo("##linesline", _line.Length == 0 ? "Every line" : _line))
         {
             if (ImGui.Selectable("Every line", _line.Length == 0))
                 _line = "";
@@ -354,14 +357,15 @@ public sealed partial class EditorScreen
             ImGui.EndCombo();
         }
 
-        foreach (var page in Enum.GetValues<LinesPage>())
+        foreach (var page in here ? Enum.GetValues<LinesPage>() : [])
         {
             ImGui.SameLine(0f, page == LinesPage.Speeds ? S(14f) : S(4f));
             if (Segment($"{page}##linespage", _linesPage == page, new float2(0f, 0f), Accent))
                 (_linesPage, _linePick) = (page, LinePick.None);
         }
 
-        ImGui.Separator();
+        if (here)
+            ImGui.Separator();
         switch (_linesPage)
         {
             case LinesPage.Speeds: SpeedsPage(c); break;
@@ -399,7 +403,7 @@ public sealed partial class EditorScreen
         foreach (var head in heads)
             ImGui.TableSetupColumn(head);
         ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, S(60f));
-        ImGui.TableHeadersRow();
+        HeadersRow();
         T? gone = default;
         var removing = false;
         for (var k = 0; k < items.Count; k++)
@@ -447,22 +451,30 @@ public sealed partial class EditorScreen
         ImGui.SameLine(0f, S(12f));
         ImGui.SetNextItemWidth(S(160f));
         ImGui.InputText("Note##rangenote", _rangeNote, ImGuiInputTextFlags.None, null, IntPtr.Zero);
-        ImGui.SameLine(0f, S(12f));
+        SameRow("Place range##rangeplace", S(12f));
         ImGui.BeginDisabled(UserSpeed(_rangePassenger.ToString()) is null && UserSpeed(_rangeFreight.ToString()) is null);
         if (Segment("Place range##rangeplace", _linePick is LinePick.RangeFrom or LinePick.RangeTo, new float2(0f, 0f), Accent))
             Arm(LinePick.RangeFrom);
         ImGui.EndDisabled();
         ImGui.BeginDisabled(_line.Length == 0);
-        ImGui.SameLine(0f, S(12f));
-        if (ImGui.Button("Make speed signs##speedsigns"))
+        SameRow("Make speed signs", S(12f));
+        if (Press("Make speed signs##speedsigns"))
             MakeSpeedSigns(_line);
         var signs = _line.Length > 0 && Lines.AutoSigns.TryGetValue(SpeedSignKey(_line), out var madeSigns) ? madeSigns.Count(_world.Track.Objects.ContainsKey) : 0;
-        ImGui.SameLine(0f, S(4f));
+        SameRow($"Remove speed signs ({signs})", S(4f));
         ImGui.BeginDisabled(signs == 0);
-        if (ImGui.Button($"Remove speed signs ({signs})##unspeedsigns"))
+        if (Press($"Remove speed signs ({signs})##unspeedsigns"))
             ChangeTrackAndLines(d => RemoveMadeSigns(d, SpeedSignKey(_line)));
         ImGui.EndDisabled();
         ImGui.EndDisabled();
+        // (In the old editor, on its Track menu.)
+        if (_v4)
+        {
+            SameRow("Fill from OpenStreetMap", S(12f));
+            if (Press("Fill from OpenStreetMap##speedsaudit"))
+                _showAudit = true;
+        }
+
         var ranges = Lines.Ranges.Where(r => OnLine(r.Line)).ToList();
         EntryTable("##ranges", ["Id", "Line", "Passenger", "Freight", "Way", "Length", "Note"], ranges,
             r => [r.Id.ToString(c), r.Line, ShownSpeed(r.Passenger), ShownSpeed(r.Freight), r.Way.ToString(),
@@ -477,20 +489,20 @@ public sealed partial class EditorScreen
         ImGui.SameLine(0f, S(12f));
         ImGui.SetNextItemWidth(S(90f));
         ImGui.InputText("Ahead (equation)##anchorahead", _anchorAhead, ImGuiInputTextFlags.None, null, IntPtr.Zero);
-        ImGui.SameLine(0f, S(12f));
+        SameRow("Place anchor##anchorplace", S(12f));
         if (Segment("Place anchor##anchorplace", _linePick == LinePick.Anchor, new float2(0f, 0f), Accent))
             Arm(LinePick.Anchor);
         ImGui.BeginDisabled(_line.Length == 0);
-        ImGui.SameLine(0f, S(12f));
-        if (ImGui.Button("Anchors from milepost signs##anchorimport"))
+        SameRow("Anchors from milepost signs##anchorimport", S(12f));
+        if (Press("Anchors from milepost signs##anchorimport"))
             AnchorsFromSigns(_line);
-        ImGui.SameLine(0f, S(4f));
-        if (ImGui.Button("Make milepost signs##anchorsigns"))
+        SameRow("Make milepost signs##anchorsigns", S(4f));
+        if (Press("Make milepost signs##anchorsigns"))
             MakeMilepostSigns(_line);
         var made = _line.Length > 0 && Lines.AutoSigns.TryGetValue(_line, out var signs) ? signs.Count(_world.Track.Objects.ContainsKey) : 0;
-        ImGui.SameLine(0f, S(4f));
+        SameRow($"Remove made signs ({made})##anchorunmake", S(4f));
         ImGui.BeginDisabled(made == 0);
-        if (ImGui.Button($"Remove made signs ({made})##anchorunmake"))
+        if (Press($"Remove made signs ({made})##anchorunmake"))
             ChangeTrackAndLines(d => RemoveMadeSigns(d, _line));
         ImGui.EndDisabled();
         ImGui.EndDisabled();
@@ -517,7 +529,7 @@ public sealed partial class EditorScreen
         ImGui.SameLine(0f, S(12f));
         ImGui.SetNextItemWidth(S(70f));
         ImGui.InputText("Code##locationcode", _locationCode, ImGuiInputTextFlags.CharsUppercase, null, IntPtr.Zero);
-        ImGui.SameLine(0f, S(12f));
+        SameRow("Place location##locationplace", S(12f));
         if (Segment("Place location##locationplace", _linePick == LinePick.Location, new float2(0f, 0f), Accent))
             Arm(LinePick.Location);
         var locations = Lines.Locations.Where(l => OnLine(l.Line)).OrderBy(l => l.Line).ThenBy(l => l.Name).ToList();
@@ -533,7 +545,7 @@ public sealed partial class EditorScreen
         string[] heads = ["Kind", "Name", "Code", "Line", "Reaches", ""];
         for (var k = 0; k < heads.Length; k++)
             ImGui.TableSetupColumn(heads[k], ImGuiTableColumnFlags.WidthFixed, widths[k]);
-        ImGui.TableHeadersRow();
+        HeadersRow();
         LineLocation? gone = null;
         foreach (var l in locations)
         {
@@ -555,7 +567,7 @@ public sealed partial class EditorScreen
             if (l.Kind == LocationKind.Beyond && TextBox($"locationreaches{l.Id}", l.Reaches, -1f, 1024) is { } reaches && reaches != l.Reaches)
                 ChangeLines(d => Replace(d.Locations, l, l with { Reaches = reaches }));
             ImGui.TableSetColumnIndex(5);
-            if (ImGui.Button($"Delete##locationdel{l.Id}"))
+            if (Press($"Delete##locationdel{l.Id}"))
                 gone = l;
         }
 
@@ -587,17 +599,17 @@ public sealed partial class EditorScreen
         ImGui.SameLine(0f, S(12f));
         ImGui.SetNextItemWidth(S(200f));
         ImGui.InputText("Talk##dettalk", _detectorTalk, ImGuiInputTextFlags.None, null, IntPtr.Zero);
-        ImGui.SameLine(0f, S(12f));
+        SameRow("Place detector##detplace", S(12f));
         if (Segment("Place detector##detplace", _linePick == LinePick.Detector, new float2(0f, 0f), Accent))
             Arm(LinePick.Detector);
         ImGui.BeginDisabled(_line.Length == 0);
-        ImGui.SameLine(0f, S(12f));
-        if (ImGui.Button("Make whistle posts##whistles"))
+        SameRow("Make whistle posts##whistles", S(12f));
+        if (Press("Make whistle posts##whistles"))
             MakeWhistlePosts(_line);
         var whistles = _line.Length > 0 && Lines.AutoSigns.TryGetValue(WhistleKey(_line), out var made) ? made.Count(_world.Track.Objects.ContainsKey) : 0;
-        ImGui.SameLine(0f, S(4f));
+        SameRow($"Remove whistle posts ({whistles})##unwhistles", S(4f));
         ImGui.BeginDisabled(whistles == 0);
-        if (ImGui.Button($"Remove whistle posts ({whistles})##unwhistles"))
+        if (Press($"Remove whistle posts ({whistles})##unwhistles"))
             ChangeTrackAndLines(d => RemoveMadeSigns(d, WhistleKey(_line)));
         ImGui.EndDisabled();
         ImGui.EndDisabled();
@@ -786,10 +798,10 @@ public sealed partial class EditorScreen
                             var way = part.DirectionAt(share);
                             // (Trains coming to the crossing go against the way walked out: their right is its left.)
                             var (x, z) = Beside(part.At(share), way, true, _signTrackOffset);
-                            var heading = FacingBy(ObjectKind.Sign, SignMeshes.TrackSign, BearingOf(way), (-way.X, -way.Z), false);
+                            var heading = FacingBy(ObjectKind.Sign, SignMeshes.WhistlePost, BearingOf(way), (-way.X, -way.Z), false);
                             var sign = _world.Track.PlaceObject(new RouteObject
                             {
-                                Kind = ObjectKind.Sign, Model = SignMeshes.TrackSign, X = x, Y = height(x, z), Z = z, Heading = heading, Offset = _signTrackOffset, Text = "W",
+                                Kind = ObjectKind.Sign, Model = SignMeshes.WhistlePost, X = x, Y = height(x, z), Z = z, Heading = heading, Offset = _signTrackOffset,
                             });
                             ids.Add(sign.Id);
                             made++;
@@ -927,7 +939,9 @@ public sealed partial class EditorScreen
 
     private void SignallingPage(CultureInfo c)
     {
-        PreviewRows();
+        // (EDITOR_V4 has it with the signals' tools: Test signals.)
+        if (!_v4)
+            PreviewRows();
         if (_line.Length == 0)
             return;
         var line = _line;
@@ -951,19 +965,19 @@ public sealed partial class EditorScreen
         }
 
         ImGui.TextColored(Text.Float4, string.Create(c, $"To make: {plan.Points.Count} control points, {plan.Stretches.Count} stretches of automatic blocks"));
-        ImGui.SameLine(0f, S(14f));
+        SameRow("Signal the line##signalline", S(14f));
         ImGui.BeginDisabled(plan.Points.Count == 0 && plan.Stretches.Count == 0);
-        if (ImGui.Button("Signal the line##signalline"))
+        if (Press("Signal the line##signalline"))
             SignalLine(line);
         ImGui.EndDisabled();
         var made = (Lines.AutoSignals.GetValueOrDefault(line)?.Count(_world.Track.Signals.ContainsKey) ?? 0);
-        ImGui.SameLine(0f, S(4f));
+        SameRow($"Remove made signalling ({made})##unsignalline", S(4f));
         ImGui.BeginDisabled(made == 0);
-        if (ImGui.Button($"Remove made signalling ({made})##unsignalline"))
+        if (Press($"Remove made signalling ({made})##unsignalline"))
             UnsignalLine(line);
         ImGui.EndDisabled();
-        ImGui.SameLine(0f, S(14f));
-        if (ImGui.Button("Check the line##checkline"))
+        SameRow("Check the line##checkline", S(14f));
+        if (Press("Check the line##checkline"))
             CheckLine(line);
 
         // (Its dark territory: stretches of main run on track warrants.)
@@ -976,7 +990,7 @@ public sealed partial class EditorScreen
             foreach (var head in (ReadOnlySpan<string>)["Track warrant", "Length"])
                 ImGui.TableSetupColumn(head);
             ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, S(60f));
-            ImGui.TableHeadersRow();
+            HeadersRow();
             DarkStretch? gone = null;
             foreach (var d in dark)
             {
@@ -1008,7 +1022,7 @@ public sealed partial class EditorScreen
         ImGui.TableSetupScrollFreeze(0, 1);
         foreach (var head in (ReadOnlySpan<string>)["Signal", "Kind", "Heads", "Aspects", "Joint", "Next junction", "Made"])
             ImGui.TableSetupColumn(head);
-        ImGui.TableHeadersRow();
+        HeadersRow();
         string NearestJunction(TrackNode joint) =>
             _world.Track.Junctions.Values.MinBy(j => (_world.Track.WhereIs(j).X - joint.X) * (_world.Track.WhereIs(j).X - joint.X) + (_world.Track.WhereIs(j).Z - joint.Z) * (_world.Track.WhereIs(j).Z - joint.Z)) is { } j
                 ? $"{j.Name ?? j.Id.ToString(c)} ({Units.Length(Math.Sqrt((_world.Track.WhereIs(j).X - joint.X) * (_world.Track.WhereIs(j).X - joint.X) + (_world.Track.WhereIs(j).Z - joint.Z) * (_world.Track.WhereIs(j).Z - joint.Z)))})" : "";

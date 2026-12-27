@@ -20,32 +20,52 @@ public static class Style
     public static Rgba TextDim = Rgba.Hex(0x8C96A8);
     public static Rgba TextFaint = Rgba.Hex(0x566072);
 
-    /// The deck's neutrals, kept to switch back to from the editor's.
-    private static readonly (Rgba Background, Rgba Surface, Rgba Raised, Rgba RaisedHover, Rgba Stroke, Rgba StrokeStrong, Rgba Text, Rgba TextDim, Rgba TextFaint) Deck =
+    /// The theme's neutrals (Theme.Current), kept to switch back to from the old editor's greys.
+    private static (Rgba Background, Rgba Surface, Rgba Raised, Rgba RaisedHover, Rgba Stroke, Rgba StrokeStrong, Rgba Text, Rgba TextDim, Rgba TextFaint) Deck =
         (Background, Surface, Raised, RaisedHover, Stroke, StrokeStrong, Text, TextDim, TextFaint);
 
-    /// The working screens' neutrals (the editor): flat greys, like any editor.
+    /// The old editor's neutrals: flat greys, like any editor. (EDITOR keeps these; EDITOR_V4 is drawn in the theme.)
     private static readonly (Rgba Background, Rgba Surface, Rgba Raised, Rgba RaisedHover, Rgba Stroke, Rgba StrokeStrong, Rgba Text, Rgba TextDim, Rgba TextFaint) Work =
         (Rgba.Hex(0x191919), Rgba.Hex(0x333333), Rgba.Hex(0x474747), Rgba.Hex(0x555555), new(1f, 1f, 1f, 0.05f), new(1f, 1f, 1f, 0.10f),
          Rgba.Hex(0xD2D2D2), Rgba.Hex(0x9A9A9A), Rgba.Hex(0x6E6E6E));
 
     /// The editor's chrome, set apart from its panels: the bars round the edge (menu, status, tools, panel tabs) a step darker,
     /// panels the surface, the gaps between them darkest; fields sunk a step darker than the panel they're on.
-    public static readonly Rgba Chrome = Rgba.Hex(0x282828);
-    public static readonly Rgba Sunken = Rgba.Hex(0x2B2B2B);
-    public static readonly Rgba Field = Rgba.Hex(0x262626), FieldHover = Rgba.Hex(0x2E2E2E);
+    public static Rgba Chrome = Rgba.Hex(0x282828);
+    public static Rgba Sunken = Rgba.Hex(0x2B2B2B);
+    public static Rgba Field = Rgba.Hex(0x262626), FieldHover = Rgba.Hex(0x2E2E2E);
+    private static readonly (Rgba Chrome, Rgba Sunken, Rgba Field, Rgba FieldHover) WorkChrome = (Chrome, Sunken, Field, FieldHover);
+    private static (Rgba Chrome, Rgba Sunken, Rgba Field, Rgba FieldHover) _themeChrome = WorkChrome;
 
-    /// Whether the working screens' look is on: their greys and a plain sans face, sentence case, no spaced capitals.
+    /// A window's title bar and a selected row or tab, from the theme.
+    public static Rgba Title = Rgba.Hex(0x1A1D22);
+    public static Rgba Selection = Rgba.Hex(0x262A31);
+
+    /// A key's lit and shaded edges, and what's let in deepest, from the theme (Theme.BevelLight).
+    public static Rgba BevelLight = Rgba.Hex(0x5A5146), BevelDark = Rgba.Hex(0x090807), Well = Rgba.Hex(0x0D0B0A);
+
+    /// Whether the working screens' look is on: their density and the mono face, sentence case, no spaced capitals.
     public static bool Editor { get; private set; }
 
-    /// Switches between the deck's look (the splash and menus) and the editor's; called once a frame for the top screen.
-    public static void UseEditor(bool on)
+    /// Whether the working screen is the old editor, in its own greys rather than the theme's.
+    public static bool LegacyEditor { get; private set; }
+
+    /// Whether the working screen is EDITOR_V5: flat, a hairline round what's pressed or typed in instead of lit and shaded edges, what's
+    /// on in the selection's fill, and every word in Windows' own face.
+    public static bool Flat { get; private set; }
+
+    /// Switches between the deck's look (the splash and menus) and a working screen's; legacy, the old editor's greys rather than the
+    /// theme's. Called as a screen's entered and left.
+    public static void UseEditor(bool on, bool legacy = true, bool flat = false)
     {
-        if (on == Editor)
+        legacy &= on;
+        flat &= on && !legacy;
+        if (on == Editor && legacy == LegacyEditor && flat == Flat)
             return;
-        Editor = on;
-        (Background, Surface, Raised, RaisedHover, Stroke, StrokeStrong, Text, TextDim, TextFaint) = on ? Work : Deck;
-        (Regular, Medium, Bold, Heavy) = on ? _editorFonts : _deckFonts;
+        (Editor, LegacyEditor, Flat) = (on, legacy, flat);
+        (Background, Surface, Raised, RaisedHover, Stroke, StrokeStrong, Text, TextDim, TextFaint) = legacy ? Work : Deck;
+        (Chrome, Sunken, Field, FieldHover) = legacy ? WorkChrome : _themeChrome;
+        (Regular, Medium, Bold, Heavy) = !on ? _deckFonts : legacy ? _editorFonts : flat ? _flatFonts : _softFonts;
         if (!Regular.IsNull())
             ImGui.GetIO().FontDefault = Regular;
         ApplyImGui();
@@ -53,58 +73,159 @@ public static class Style
 
     private static (ImFontPtr, ImFontPtr, ImFontPtr, ImFontPtr) _deckFonts;
     private static (ImFontPtr, ImFontPtr, ImFontPtr, ImFontPtr) _editorFonts;
+    private static (ImFontPtr, ImFontPtr, ImFontPtr, ImFontPtr) _softFonts;
+    private static (ImFontPtr, ImFontPtr, ImFontPtr, ImFontPtr) _flatFonts;
 
-    // Status colours, named for the signals they borrow from.
-    public static readonly Rgba Clear = Rgba.Hex(0x3DDC97);
-    public static readonly Rgba Stop = Rgba.Hex(0xFF5A5F);
+    // Status colours, named for the aspects they borrow from: clear, approach, stop; and plain information.
+    public static Rgba Clear = Rgba.Hex(0x3DDC97);
+    public static Rgba Approach = Rgba.Hex(0xFFC14D);
+    public static Rgba Stop = Rgba.Hex(0xFF5A5F);
+    public static Rgba Info = Rgba.Hex(0x6CB8FF);
 
     /// The accent: buttons, the selection, focus rings.
     public static Rgba Accent = Rgba.Hex(0xFF9F1C);
 
-    public readonly record struct AccentDef(string Name, Rgba Color);
+    /// Text drawn on the accent.
+    public static Rgba OnAccent { get; private set; } = Rgba.Hex(0x0B0D12);
 
-    public static readonly AccentDef[] Accents =
-    [
-        new("SIGNAL", Rgba.Hex(0xFF9F1C)),
-        new("CLEAR", Rgba.Hex(0x3DDC97)),
-        new("COBALT", Rgba.Hex(0x4D8DFF)),
-        new("CRIMSON", Rgba.Hex(0xFF4F64)),
-        new("ORCHID", Rgba.Hex(0xC07BFF)),
-        new("BRASS", Rgba.Hex(0xD9B26A)),
-    ];
+    /// The theme's room and corners (Theme): in a window, in a button or field, between items; the corner radius and hairline width.
+    public static float ThemePad = 8f, ThemeFramePad = 4f, ThemeGap = 4f, ThemeRounding, ThemeBorder = 1f;
 
-    public static int FindAccent(string name)
+    /// The interface repainted in a theme (Theme.Use): every colour above but the old editor's greys, then ImGui's own.
+    public static void ApplyTheme(Theme t)
     {
-        for (var i = 0; i < Accents.Length; i++)
+        Deck = (t.Background, t.Panel, t.Raised, t.RaisedHover, t.Border.Fade(0.5f), t.Border, t.Text, t.TextDim, t.TextFaint);
+        _themeChrome = (t.Bar, Rgba.Mix(t.Panel, t.Background, 0.5f), t.Field, Rgba.Mix(t.Field, t.RaisedHover, 0.5f));
+        (Title, Selection, Accent, OnAccent) = (t.Title, t.Selection, t.Accent, t.OnAccent);
+        (BevelLight, BevelDark, Well) = (t.BevelLight, t.BevelDark, t.Well);
+        (Clear, Approach, Stop, Info) = (t.Clear, t.Approach, t.Stop, t.Info);
+        (ThemePad, ThemeFramePad, ThemeGap, ThemeRounding, ThemeBorder) = (t.Pad, t.FramePad, t.Gap, t.Rounding, t.BorderSize);
+        if (!LegacyEditor)
         {
-            if (string.Equals(Accents[i].Name, name, StringComparison.OrdinalIgnoreCase))
-                return i;
+            (Background, Surface, Raised, RaisedHover, Stroke, StrokeStrong, Text, TextDim, TextFaint) = Deck;
+            (Chrome, Sunken, Field, FieldHover) = _themeChrome;
         }
 
-        return 0;
-    }
-
-    public static void SetAccent(string name)
-    {
-        Accent = Accents[FindAccent(name)].Color;
         ApplyImGui();
     }
 
     /// ImGui's own widgets in the same palette and proportions as the rest of the interface.
     public static void ApplyImGui()
     {
+        if (LegacyEditor)
+            ApplyLegacyEditor();
+        else
+            ApplyThemed();
+    }
+
+    private static void SetColour(ImGuiStylePtr style, ImGuiCol slot, Rgba c) => style.Colors[(int)slot] = new float4(c.R, c.G, c.B, c.A);
+
+    /// The theme's look for ImGui: every state worked out from the theme's colours, the accent kept for what's on, picked or held.
+    private static void ApplyThemed()
+    {
         var style = ImGui.GetStyle();
         var editor = Editor;
+        var round = ThemeRounding;
+        style.WindowPadding = editor ? new float2(ThemePad, ThemePad) : new float2(ThemePad + 4f, ThemePad + 2f);
+        style.WindowRounding = 0f;
+        style.WindowBorderSize = ThemeBorder;
+        style.ChildRounding = round;
+        style.ChildBorderSize = ThemeBorder;
+        style.PopupRounding = round;
+        style.PopupBorderSize = ThemeBorder;
+        style.FramePadding = editor ? new float2(ThemePad, ThemeFramePad) : new float2(ThemePad, ThemeFramePad + 1f);
+        style.FrameRounding = round;
+        style.FrameBorderSize = ThemeBorder;
+        style.ItemSpacing = editor ? new float2(ThemePad, ThemeGap) : new float2(ThemePad, ThemeGap + 2f);
+        style.ItemInnerSpacing = new float2(6f, 4f);
+        style.CellPadding = new float2(6f, 3f);
+        style.TabRounding = round;
+        style.TabBorderSize = 0f;
+        style.TabBarBorderSize = ThemeBorder;
+        style.TabBarOverlineSize = 2f;
+        style.ScrollbarSize = 10f;
+        style.ScrollbarRounding = round;
+        style.GrabMinSize = 10f;
+        style.GrabRounding = round;
+        style.SeparatorTextBorderSize = ThemeBorder;
+        style.SeparatorTextPadding = new float2(0f, 4f);
+        style.WindowMenuButtonPosition = ImGuiDir.None;
+
+        void Set(ImGuiCol slot, Rgba c) => SetColour(style, slot, c);
+        var clear = new Rgba(0f, 0f, 0f, 0f);
+        Set(ImGuiCol.Text, Text);
+        Set(ImGuiCol.TextDisabled, TextDim);
+        Set(ImGuiCol.WindowBg, Surface);
+        Set(ImGuiCol.ChildBg, editor ? Sunken : clear);
+        Set(ImGuiCol.PopupBg, Chrome);
+        Set(ImGuiCol.Border, StrokeStrong);
+        Set(ImGuiCol.BorderShadow, clear);
+        Set(ImGuiCol.FrameBg, Field);
+        Set(ImGuiCol.FrameBgHovered, FieldHover);
+        Set(ImGuiCol.FrameBgActive, Raised);
+        Set(ImGuiCol.TitleBg, Rgba.Mix(Title, Background, 0.35f));
+        Set(ImGuiCol.TitleBgActive, Title);
+        Set(ImGuiCol.TitleBgCollapsed, Rgba.Mix(Title, Background, 0.55f));
+        Set(ImGuiCol.MenuBarBg, Chrome);
+        Set(ImGuiCol.ScrollbarBg, clear);
+        Set(ImGuiCol.ScrollbarGrab, StrokeStrong);
+        Set(ImGuiCol.ScrollbarGrabHovered, TextFaint);
+        Set(ImGuiCol.ScrollbarGrabActive, Accent);
+        Set(ImGuiCol.CheckMark, Flat ? Text : Accent);
+        Set(ImGuiCol.SliderGrab, TextDim);
+        Set(ImGuiCol.SliderGrabActive, Accent);
+        Set(ImGuiCol.Button, Raised);
+        Set(ImGuiCol.ButtonHovered, RaisedHover);
+        Set(ImGuiCol.ButtonActive, Accent.WithAlpha(0.55f));
+        Set(ImGuiCol.Header, Selection);
+        Set(ImGuiCol.HeaderHovered, Rgba.Mix(Selection, Text, 0.12f));
+        Set(ImGuiCol.HeaderActive, Rgba.Mix(Selection, Text, 0.22f));
+        Set(ImGuiCol.Separator, StrokeStrong);
+        Set(ImGuiCol.SeparatorHovered, StrokeStrong);
+        Set(ImGuiCol.SeparatorActive, Accent);
+        Set(ImGuiCol.ResizeGrip, clear);
+        Set(ImGuiCol.ResizeGripHovered, StrokeStrong);
+        Set(ImGuiCol.ResizeGripActive, Accent);
+        Set(ImGuiCol.Tab, Chrome);
+        Set(ImGuiCol.TabHovered, Rgba.Mix(Chrome, Selection, 0.6f));
+        Set(ImGuiCol.TabSelected, Surface);
+        Set(ImGuiCol.TabSelectedOverline, Accent);
+        Set(ImGuiCol.TabDimmed, Chrome);
+        Set(ImGuiCol.TabDimmedSelected, Surface);
+        Set(ImGuiCol.TabDimmedSelectedOverline, Accent.WithAlpha(0.5f));
+        Set(ImGuiCol.DockingPreview, Accent.WithAlpha(0.4f));
+        Set(ImGuiCol.DockingEmptyBg, Background);
+        Set(ImGuiCol.PlotLines, Accent);
+        Set(ImGuiCol.PlotLinesHovered, Text);
+        Set(ImGuiCol.PlotHistogram, Accent);
+        Set(ImGuiCol.PlotHistogramHovered, Text);
+        Set(ImGuiCol.TableHeaderBg, Chrome);
+        Set(ImGuiCol.TableBorderStrong, StrokeStrong);
+        Set(ImGuiCol.TableBorderLight, Stroke);
+        Set(ImGuiCol.TableRowBg, clear);
+        Set(ImGuiCol.TableRowBgAlt, Text.WithAlpha(0.025f));
+        Set(ImGuiCol.TextSelectedBg, Selection.WithAlpha(0.8f));
+        Set(ImGuiCol.NavCursor, Accent);
+        Set(ImGuiCol.DragDropTarget, Accent);
+        Set(ImGuiCol.ModalWindowDimBg, Background.WithAlpha(0.5f));
+    }
+
+    /// The old editor's look, as it was before themes.
+    private static void ApplyLegacyEditor()
+    {
+        var style = ImGui.GetStyle();
         style.WindowPadding = new float2(12f, 10f);
         style.WindowRounding = 0f;
         style.WindowBorderSize = 1f;
+        style.ChildRounding = 0f;
+        style.ChildBorderSize = 1f;
         style.PopupRounding = 4f;
         style.PopupBorderSize = 1f;
-        style.FramePadding = editor ? new float2(6f, 3f) : new float2(8f, 5f);
-        style.FrameRounding = editor ? 2f : 4f;
-        style.ItemSpacing = editor ? new float2(5f, 4f) : new float2(6f, 6f);
-        style.FrameBorderSize = editor ? 1f : 0f;
-        style.TabRounding = editor ? 2f : 4f;
+        style.FramePadding = new float2(6f, 3f);
+        style.FrameRounding = 2f;
+        style.ItemSpacing = new float2(5f, 4f);
+        style.FrameBorderSize = 1f;
+        style.TabRounding = 2f;
         style.TabBarBorderSize = 1f;
         style.ItemInnerSpacing = new float2(6f, 4f);
         style.ScrollbarSize = 10f;
@@ -113,23 +234,15 @@ public static class Style
         style.GrabRounding = 3f;
         style.SeparatorTextBorderSize = 1f;
         style.SeparatorTextPadding = new float2(0f, 4f);
+        style.WindowMenuButtonPosition = ImGuiDir.Left;
 
-        void Set(ImGuiCol slot, Rgba c) => style.Colors[(int)slot] = new float4(c.R, c.G, c.B, c.A);
+        void Set(ImGuiCol slot, Rgba c) => SetColour(style, slot, c);
         var clear = new Rgba(0f, 0f, 0f, 0f);
         Set(ImGuiCol.Text, Text);
         Set(ImGuiCol.TextDisabled, TextDim);
         Set(ImGuiCol.WindowBg, Surface);
-        Set(ImGuiCol.ChildBg, clear);
-        Set(ImGuiCol.PopupBg, Rgba.Hex(0x121417));
-        Set(ImGuiCol.Border, StrokeStrong);
         Set(ImGuiCol.BorderShadow, clear);
-        Set(ImGuiCol.FrameBg, Raised);
-        Set(ImGuiCol.FrameBgHovered, RaisedHover);
-        Set(ImGuiCol.FrameBgActive, RaisedHover);
-        Set(ImGuiCol.TitleBg, Surface);
-        Set(ImGuiCol.TitleBgActive, Raised);
-        Set(ImGuiCol.TitleBgCollapsed, Surface);
-        Set(ImGuiCol.MenuBarBg, editor ? Background : Surface);
+        Set(ImGuiCol.FrameBgActive, FieldHover);
         Set(ImGuiCol.ScrollbarBg, clear);
         Set(ImGuiCol.ScrollbarGrab, StrokeStrong);
         Set(ImGuiCol.ScrollbarGrabHovered, TextFaint);
@@ -140,10 +253,6 @@ public static class Style
         Set(ImGuiCol.Button, Raised);
         Set(ImGuiCol.ButtonHovered, RaisedHover);
         Set(ImGuiCol.ButtonActive, Accent.WithAlpha(0.55f));
-        Set(ImGuiCol.Header, Raised);
-        Set(ImGuiCol.HeaderHovered, RaisedHover);
-        Set(ImGuiCol.HeaderActive, RaisedHover);
-        Set(ImGuiCol.Separator, StrokeStrong);
         Set(ImGuiCol.SeparatorHovered, StrokeStrong);
         Set(ImGuiCol.SeparatorActive, Accent);
         Set(ImGuiCol.ResizeGrip, clear);
@@ -153,42 +262,35 @@ public static class Style
         Set(ImGuiCol.PlotLinesHovered, Text);
         Set(ImGuiCol.PlotHistogram, Accent);
         Set(ImGuiCol.PlotHistogramHovered, Text);
-        Set(ImGuiCol.TableHeaderBg, Raised);
         Set(ImGuiCol.TableBorderStrong, StrokeStrong);
         Set(ImGuiCol.TableBorderLight, Stroke);
         Set(ImGuiCol.TableRowBg, clear);
         Set(ImGuiCol.TableRowBgAlt, Stroke);
         Set(ImGuiCol.TextSelectedBg, Accent.WithAlpha(0.3f));
-
-        if (editor)
-        {
-            Set(ImGuiCol.MenuBarBg, Chrome);
-            Set(ImGuiCol.TitleBg, Chrome);
-            Set(ImGuiCol.TitleBgActive, Chrome);
-            Set(ImGuiCol.TitleBgCollapsed, Chrome);
-            Set(ImGuiCol.ChildBg, Sunken);
-            Set(ImGuiCol.Border, Rgba.Hex(0x232323));
-            Set(ImGuiCol.Separator, Rgba.Hex(0x232323));
-            Set(ImGuiCol.FrameBg, Field);
-            Set(ImGuiCol.FrameBgHovered, FieldHover);
-            Set(ImGuiCol.FrameBgActive, FieldHover);
-            Set(ImGuiCol.PopupBg, Rgba.Hex(0x2B2B2B));
-            Set(ImGuiCol.TableHeaderBg, Chrome);
-            Set(ImGuiCol.DockingEmptyBg, Background);
-            Set(ImGuiCol.Tab, Chrome);
-            Set(ImGuiCol.TabHovered, RaisedHover);
-            Set(ImGuiCol.TabSelected, Surface);
-            Set(ImGuiCol.TabSelectedOverline, Accent);
-            Set(ImGuiCol.TabDimmed, Chrome);
-            Set(ImGuiCol.TabDimmedSelected, Surface);
-            Set(ImGuiCol.Header, Raised);
-            Set(ImGuiCol.HeaderHovered, RaisedHover);
-            Set(ImGuiCol.HeaderActive, Accent.WithAlpha(0.35f));
-        }
+        Set(ImGuiCol.MenuBarBg, Chrome);
+        Set(ImGuiCol.TitleBg, Chrome);
+        Set(ImGuiCol.TitleBgActive, Chrome);
+        Set(ImGuiCol.TitleBgCollapsed, Chrome);
+        Set(ImGuiCol.ChildBg, Sunken);
+        Set(ImGuiCol.Border, Rgba.Hex(0x232323));
+        Set(ImGuiCol.Separator, Rgba.Hex(0x232323));
+        Set(ImGuiCol.FrameBg, Field);
+        Set(ImGuiCol.FrameBgHovered, FieldHover);
+        Set(ImGuiCol.PopupBg, Rgba.Hex(0x2B2B2B));
+        Set(ImGuiCol.TableHeaderBg, Chrome);
+        Set(ImGuiCol.DockingEmptyBg, Background);
+        Set(ImGuiCol.Tab, Chrome);
+        Set(ImGuiCol.TabHovered, RaisedHover);
+        Set(ImGuiCol.TabSelected, Surface);
+        Set(ImGuiCol.TabSelectedOverline, Accent);
+        Set(ImGuiCol.TabDimmed, Chrome);
+        Set(ImGuiCol.TabDimmedSelected, Surface);
+        Set(ImGuiCol.TabDimmedSelectedOverline, Accent.WithAlpha(0.5f));
+        Set(ImGuiCol.DockingPreview, Accent.WithAlpha(0.4f));
+        Set(ImGuiCol.Header, Raised);
+        Set(ImGuiCol.HeaderHovered, RaisedHover);
+        Set(ImGuiCol.HeaderActive, Accent.WithAlpha(0.35f));
     }
-
-    /// Text drawn on the accent: dark on light accents, white on dark ones.
-    public static Rgba OnAccent => Accent.R * 0.299f + Accent.G * 0.587f + Accent.B * 0.114f > 0.55f ? Rgba.Hex(0x0B0D12) : Rgba.White;
 
     // Fonts. Inter (drop Inter-Regular/Medium/SemiBold/Bold.ttf into Content/Fonts) if it's there, otherwise
     // JetBrains Mono, which ships with the game. Mono is always loaded for figures and readouts.
@@ -266,7 +368,56 @@ public static class Style
 
         // The editor's face: JetBrains Mono, at its regular weight for text (the deck's light is too thin at panel sizes).
         _editorFonts = Mono.IsNull() ? _deckFonts : (Mono, Mono, MonoBold, monoHeavy);
+        // EDITOR_V4's: the road signs' face for words, a condensed one for headings and plates (Windows' own Bahnschrift, made narrower as
+        // it's drawn, without it), mono kept for figures.
+        var words = Load("Overpass.ttf", SystemPlain);
+        var condensed = Load("BarlowCondensed-SemiBold.ttf", default);
+        var bahnschrift = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "bahnschrift.ttf");
+        _headingScale = condensed.IsNull() ? 0.82f : 1f;
+        _plateFont = !condensed.IsNull() ? condensed
+            : File.Exists(bahnschrift) && io.Fonts.AddFontFromFileTTF(bahnschrift, 18f) is var plate && !plate.IsNull() ? plate : SystemSemibold;
+        WordFont = words;
+        _softFonts = (words, words, _plateFont, _plateFont);
+        _flatFonts = (SystemPlain, SystemPlain, SystemSemibold, SystemSemibold);
     }
+
+    /// The face words are set in on EDITOR_V4's panels and a dash (Instruments), whichever screen it's on.
+    public static ImFontPtr WordFont { get; private set; }
+
+    /// EDITOR_V4's headings and plates, and how much smaller its face is drawn than its size says (a wider one than the condensed one).
+    public static ImFontPtr PlateFont => Flat ? SystemSemibold : _plateFont;
+    public static float HeadingScale => Flat ? 0.94f : _headingScale;
+    private static ImFontPtr _plateFont;
+    private static float _headingScale = 1f;
+
+    /// A size for words, given as EDITOR_V4's face has it: Windows' own is smaller in its box, so set larger.
+    public static float WordSize(float size) => S(Flat ? size * 1.22f : size);
+
+    /// The face figures are set in: mono, but Windows' own (its figures are all as wide) in EDITOR_V5.
+    public static ImFontPtr Figures => Flat ? Regular : Mono;
+
+    /// A key standing up out of its panel (or, sunk, let into it): its fill, and a line of light and of shade round it.
+    public static void Bevel(ImDrawListPtr list, float2 min, float2 max, Rgba? fill, bool sunk, float alpha = 1f)
+    {
+        (min, max) = (new float2(MathF.Round(min.X), MathF.Round(min.Y)), new float2(MathF.Round(max.X), MathF.Round(max.Y)));
+        if (fill is { } colour)
+            list.AddRectFilled(min, max, colour.Fade(alpha));
+        if (Flat)
+        {
+            list.AddRect(min, max, (sunk ? StrokeStrong : BevelLight).Fade(alpha), 0f, ImDrawFlags.None, MathF.Max(1f, MathF.Floor(Scale)));
+            return;
+        }
+
+        var (lit, shaded) = sunk ? (BevelDark.Fade(alpha), BevelLight.Fade(alpha)) : (BevelLight.Fade(alpha), BevelDark.Fade(alpha));
+        var line = MathF.Max(1f, MathF.Floor(Scale));
+        list.AddRectFilled(new float2(min.X, max.Y - line), max, shaded);
+        list.AddRectFilled(new float2(max.X - line, min.Y), max, shaded);
+        list.AddRectFilled(min, new float2(max.X - line, min.Y + line), lit);
+        list.AddRectFilled(min, new float2(min.X + line, max.Y - line), lit);
+    }
+
+    /// Whether what's drawn is EDITOR_V4's: keys, wells and plates.
+    public static bool Keys => Editor && !LegacyEditor;
 
     /// The interface scale: 1 at 1080 lines, so the menus read the same on any screen.
     public static float Scale { get; set; } = 1f;
@@ -276,6 +427,9 @@ public static class Style
     /// One of a choice's buttons, lit in its colour when it's the one chosen.
     public static bool Segment(string label, bool on, float2 size, Rgba color)
     {
+        if (Keys)
+            return KeyButton(label, on, size);
+
         if (on)
         {
             ImGui.PushStyleColor(ImGuiCol.Button, color.WithAlpha(0.30f).Float4);
@@ -286,6 +440,21 @@ public static class Style
         if (on)
             ImGui.PopStyleColor(2);
         return clicked;
+    }
+
+    /// EDITOR_V4's: a key, standing up, or let in with its name in the accent while it's on.
+    public static bool KeyButton(string label, bool on, float2 size)
+    {
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 0f);
+        ImGui.PushStyleColor(ImGuiCol.Button, (Flat ? on ? Selection : Well : on ? Well : Raised).Float4);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, (Flat && on ? Selection : on ? Well : Flat ? Raised : RaisedHover).Float4);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, Well.Float4);
+        ImGui.PushStyleColor(ImGuiCol.Text, (Flat ? on ? Text : TextDim : on ? Accent : Text).Float4);
+        var pressed = ImGui.Button(label, size);
+        ImGui.PopStyleColor(4);
+        ImGui.PopStyleVar();
+        Bevel(ImGui.GetWindowDrawList(), ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), null, on || ImGui.IsItemActive(), ImGui.GetStyle().Alpha);
+        return pressed;
     }
 
     /// The slider being held, and the step its handle was last in.
@@ -449,6 +618,27 @@ public static class Style
         if (ImGui.ArrowButton($"##{id}up", ImGuiDir.Right))
             step = 1;
         return step;
+    }
+
+    /// A row of a list down a panel's side (a page, a kind): its name, room either side, as wide as there is; lit under the pointer,
+    /// and while it's the one picked, the selection's fill with a bar of the accent down its left. Whether it's clicked.
+    public static bool ListRow(string id, string label, bool picked)
+    {
+        var height = S(26f);
+        var at = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        var clicked = ImGui.InvisibleButton(id, new float2(MathF.Max(width, 1f), height));
+        var hovered = ImGui.IsItemHovered();
+        var list = ImGui.GetWindowDrawList();
+        var max = at + new float2(width, height);
+        if (picked)
+            list.AddRectFilled(at, max, Selection);
+        else if (hovered)
+            list.AddRectFilled(at, max, Selection.Fade(0.45f));
+        if (picked)
+            list.AddRectFilled(at, new float2(at.X + S(3f), max.Y), Accent);
+        list.AddText(new float2(at.X + S(12f), at.Y + (height - ImGui.GetTextLineHeight()) * 0.5f), picked || hovered ? Text : TextDim, label);
+        return clicked;
     }
 
     /// A section's heading, as the overlays' cards have them: its name in the accent, a little room over it.

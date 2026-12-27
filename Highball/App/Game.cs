@@ -128,7 +128,7 @@ public sealed class Game : IDisposable
         Gpu.Starting = null;
 
         _window.OnClose += _ => _quit = true;
-        _window.OnChar += (_, codepoint) => Keyboard.Feed(codepoint);
+        _window.OnChar += (_, _) => Keyboard.Feed();
         MouseInput.Attach(_window);
 
         Splash.Status("Loading the interface");
@@ -165,7 +165,7 @@ public sealed class Game : IDisposable
 
     public void ApplyTheme()
     {
-        Style.SetAccent(Settings.Current.Accent);
+        Theme.Use(Settings.Current.Theme);
         Tween.ReduceMotion = Settings.Current.ReduceMotion;
     }
 
@@ -516,7 +516,9 @@ public sealed class Game : IDisposable
 
                 FrameGeneration.BeforePresent();
                 Gpu.BeginPresentPass(clear);
+                var final = GpuTimers.Begin(Gpu.Cmd, "Final picture");
                 top?.CompositeWorld(Gpu.Cmd);
+                GpuTimers.End(Gpu.Cmd, final);
                 var ui = GpuTimers.Begin(Gpu.Cmd, "Interface");
                 _vulkanBackend.RenderDrawData(ImGui.GetDrawData(), Gpu.Cmd);
                 GpuTimers.End(Gpu.Cmd, ui);

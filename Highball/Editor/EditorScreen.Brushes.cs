@@ -12,8 +12,8 @@ namespace Highball.Editor;
 /// (Ground: one of Content/Materials/Library/Ground's materials, over the land cover's own, every 2 m) or what grows (Vegetation: a kind, every
 /// 8 m; shown as a heatmap over the ground while it's being painted), Paint, or Erase (what's been painted taken back off, to the land
 /// cover's own). Terrain shapes the heights, every metre: Flatten
-/// (to the height sampled, Alt and a click; or, none sampled, where the button went down), Smooth, Slope (an even grade from where the
-/// button went down to where it comes up, ending at the height sampled; laid as it comes up) or Erase (back toward the ground as it was
+/// (to the height set, typed or sampled with Alt and a click on the ground or a building; or, none set, where the button went down), Smooth, Slope (an even grade from where the
+/// button went down to where it comes up, ending at the height set; laid as it comes up) or Erase (back toward the ground as it was
 /// downloaded). Erasing, a heatmap shows where the ground's been edited, of what's being erased. Each has a brush, so big and so strong,
 /// drawn as a ring on the ground round the pointer, full strength over its inner half and fading out to its edge; held down, it works
 /// for as long as it's held, faster the stronger it is (each byte stepped by a dithered fraction, so a weak brush still works, slowly).
@@ -44,6 +44,14 @@ public sealed partial class EditorScreen
     /// The stroke being made while the button's held, and what it's made on: the source, the height a flatten's to, the tiles it's
     /// touched (their edits), and whether it's shaped the heights.
     private BrushStroke? _stroke;
+
+    /// The deck the brush is on this frame, if it's on one laid by outline (EditorScreen.Outlines), and how high; and those the stroke's
+    /// painted, their paint as it's got to.
+    private (int Id, double Y)? _brushDeck;
+    private readonly Dictionary<int, DeckPaint> _strokeDecks = [];
+
+    /// How near the brush's height ground or a deck has to be to be painted with what it's on (metres).
+    private const double BrushLevel = 1.5;
     private float _flattenTo;
     private readonly Dictionary<Tile, TileEdits> _strokeTiles = [];
     private bool _strokeShaped;
@@ -52,8 +60,34 @@ public sealed partial class EditorScreen
     /// has taken it (0 to 1), so it's worked exactly, rounded to its byte only as it's written.
     private readonly Dictionary<(TileEdits Tile, int X, int Z), (byte Kind, byte Density, double Amount)> _vegetationStroke = [];
 
-    /// The height sampled (Alt and a click), that Flatten flattens to and a slope ends at; none until one is.
+    /// The height set (typed, or sampled with Alt and a click), that Flatten flattens to and a slope ends at; none until one is.
     private float? _sampledHeight;
+
+    /// How far under a building's surface the height sampled there is, so ground flattened to it doesn't show through it (metres).
+    private const float UnderBuilding = 0.03f;
+
+    /// The height under the pointer, for the terrain brushes: a building's surface, where there's one nearer than the ground, else the
+    /// ground's; none where there's neither.
+    private float? HeightUnder(float2 mouse, TerrainSource source, float2 origin, float2 size)
+    {
+        var way = Ray(mouse, origin, size);
+        double? ground = Pick(mouse, origin, size, source) is { } g
+            ? ((g.X - _camera.X) * way.X + (g.Y - _camera.Y) * way.Y + (g.Z - _camera.Z) * way.Z) / (way.X * way.X + way.Y * way.Y + way.Z * way.Z)
+            : null;
+        double? building = null;
+        if (_world.Renderer?.Buildings is { } buildings)
+        {
+            var (x, z) = source.ToRoute(_camera.X, _camera.Z);
+            foreach (var o in _world.Track.Objects.Values)
+                if (o.Kind == ObjectKind.Structure && Math.Abs(o.X - x) < BuildingMeshes.DrawReach && Math.Abs(o.Z - z) < BuildingMeshes.DrawReach &&
+                    buildings.Hit(o, (x, _camera.Y, z), (way.X, way.Y, way.Z)) is { } at && at < (building ?? double.MaxValue))
+                    building = at;
+        }
+
+        if (building is { } b && b < (ground ?? double.MaxValue))
+            return (float)(_camera.Y + way.Y * b) - UnderBuilding;
+        return ground is { } t ? (float)(_camera.Y + way.Y * t) : null;
+    }
 
     /// For dithering each frame's step of a byte: a fraction of a step taken as a whole one that often.
     private readonly Random _dither = new();
@@ -67,17 +101,7 @@ public sealed partial class EditorScreen
         var width = S(340f);
         if (!BeginToolWindow("Cover", ref width))
             return;
-        if (!_groundMaterialsRead)
-        {
-            _groundMaterialsRead = true;
-            var folder = Path.Combine(ContentPath.SourceRoot, GroundFolder);
-            _groundMaterials = Directory.Exists(folder)
-                ? [.. Directory.EnumerateDirectories(folder).Select(Path.GetFileName).OfType<string>().Where(GroundTextures.Materials.Contains)
-                    .Order(StringComparer.OrdinalIgnoreCase)]
-                : [];
-            _groundMaterial ??= _groundMaterials.FirstOrDefault();
-        }
-
+        ReadGroundMaterials();
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
         var half = new float2((width - S(8f)) * 0.5f, 0f);
@@ -105,6 +129,20 @@ public sealed partial class EditorScreen
         BrushRows("cover", ref _coverSize, ref _coverStrength, width);
         ImGui.PopStyleVar(2);
         EndToolWindow();
+    }
+
+    /// The ground's materials read, the first time they're wanted.
+    private void ReadGroundMaterials()
+    {
+        if (_groundMaterialsRead)
+            return;
+        _groundMaterialsRead = true;
+        var folder = Path.Combine(ContentPath.SourceRoot, GroundFolder);
+        _groundMaterials = Directory.Exists(folder)
+            ? [.. Directory.EnumerateDirectories(folder).Select(Path.GetFileName).OfType<string>().Where(GroundTextures.Materials.Contains)
+                .Order(StringComparer.OrdinalIgnoreCase)]
+            : [];
+        _groundMaterial ??= _groundMaterials.FirstOrDefault();
     }
 
     /// The Terrain window: Flatten, Smooth, Slope or Erase; the brush.
@@ -165,6 +203,10 @@ public sealed partial class EditorScreen
         var down = ImGui.IsMouseDown(ImGuiMouseButton.Left);
         if (brushing && over && !_fly.Looking && _pointerGround is { } ground)
             _brushAt = _world.Terrain!.Source.ToRoute(ground.X, ground.Z);
+        _brushDeck = null;
+        if (brushing && over && !_fly.Looking && _tool == Tool.Cover && _coverLayer == CoverLayer.Ground &&
+            DeckAt(ImGui.GetIO().MousePos, _world.Terrain!.Source, _viewport.Min, _viewport.Max - _viewport.Min) is { } on)
+            (_brushAt, _brushDeck) = (_world.Terrain.Source.ToRoute(on.At.X, on.At.Z), (on.Id, on.At.Y));
 
         if (_stroke is not null && (!down || !brushing))
         {
@@ -175,21 +217,21 @@ public sealed partial class EditorScreen
 
         if (!brushing || !down)
             _slopeFrom = null;
-        if (!brushing || _brushAt is not { } at)
-            return;
-        var source = _world.Terrain!.Source;
         var alt = ImGui.IsKeyDown(ImGuiKey.LeftAlt) || ImGui.IsKeyDown(ImGuiKey.RightAlt);
-        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && _tool == Tool.Terrain && alt)
+        if (brushing && over && !_fly.Looking && _tool == Tool.Terrain && alt && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
-            var (sx, sz) = source.FromRoute(at);
-            _sampledHeight = source.HeightAt(sx, sz);
+            _sampledHeight = HeightUnder(ImGui.GetIO().MousePos, _world.Terrain!.Source, _viewport.Min, _viewport.Max - _viewport.Min) ?? _sampledHeight;
             return;
         }
 
+        if (!brushing || _brushAt is not { } at)
+            return;
+        var source = _world.Terrain!.Source;
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && _stroke is null)
         {
             (_stroke, _strokeShaped) = (new BrushStroke(), false);
             _strokeTiles.Clear();
+            _strokeDecks.Clear();
             _vegetationStroke.Clear();
             var (x, z) = source.FromRoute(at);
             _flattenTo = _sampledHeight ?? source.HeightAt(x, z);
@@ -204,7 +246,10 @@ public sealed partial class EditorScreen
         // (How far it goes this frame at full strength: a stronger brush much faster, the same over a second whatever the frame rate.)
         var rate = 1.0 - Math.Exp(-12.0 * strength * strength * ImGui.GetIO().DeltaTime);
         if (_tool == Tool.Cover && _coverLayer == CoverLayer.Ground)
+        {
             PaintGround(source, bx, bz, radius, rate);
+            PaintDecks(source, at, radius, rate);
+        }
         else if (_tool == Tool.Cover)
             PaintVegetation(source, bx, bz, radius, rate);
         else
@@ -236,8 +281,19 @@ public sealed partial class EditorScreen
         var stroke = _stroke!;
         _stroke = null;
         stroke.Finish();
-        if (!stroke.Empty)
-            Keep(new EditStep(null, null, stroke));
+        // (What it painted on decks is their outlines' own, changed with it as one step.)
+        _world.Outlines.Begin();
+        foreach (var (id, paint) in _strokeDecks)
+        {
+            if (_world.Outlines.Items.TryGetValue(id, out var outline))
+                _world.Outlines.Set(outline, outline.Look with { Paint = paint.Any ? paint : null });
+            _world.BrushDeck(id, null);
+        }
+
+        var outlines = _world.Outlines.End();
+        if (!stroke.Empty || outlines is not null)
+            Keep(new EditStep(null, null, stroke.Empty ? null : stroke, Outlines: outlines));
+        _strokeDecks.Clear();
         foreach (var edits in _strokeTiles.Values)
             TerrainSource.Edits.Save(edits);
         if (_strokeShaped && _world.Terrain is { } terrain)
@@ -281,6 +337,52 @@ public sealed partial class EditorScreen
         return edits;
     }
 
+    /// The decks within the brush, at the height it's at, painted as the ground is (PaintGround), each metre of them; what's erased is
+    /// ballast again.
+    private void PaintDecks(TerrainSource source, (double X, double Z) at, double radius, double rate)
+    {
+        var material = _coverPaint ? Array.IndexOf(GroundTextures.Materials, _groundMaterial) : -1;
+        if (_world.Decks.Count == 0 || _coverPaint && material < 0)
+            return;
+        var y = _brushDeck?.Y ?? (source.FromRoute(at) is var here ? source.HeightAt(here.X, here.Z) : 0.0);
+        foreach (var deck in _world.Decks.Values)
+        {
+            var (x0, z0, x1, z1) = ((int)Math.Floor(deck.Bounds.X0), (int)Math.Floor(deck.Bounds.Z0), (int)Math.Ceiling(deck.Bounds.X1), (int)Math.Ceiling(deck.Bounds.Z1));
+            var (fx, fz, tx, tz) = (Math.Max(x0, (int)Math.Ceiling(at.X - radius)), Math.Max(z0, (int)Math.Ceiling(at.Z - radius)),
+                Math.Min(x1, (int)Math.Floor(at.X + radius)), Math.Min(z1, (int)Math.Floor(at.Z + radius)));
+            if (fx > tx || fz > tz || Math.Abs(deck.Height(at.X, at.Z) - y) > BrushLevel || !_world.Outlines.Items.TryGetValue(deck.Id, out var outline))
+                continue;
+            if (!_strokeDecks.TryGetValue(deck.Id, out var paint))
+            {
+                if (!_coverPaint && outline.Look.Paint is null)
+                    continue;
+                _strokeDecks[deck.Id] = paint = DeckPaint.Over(x0, z0, x1, z1, outline.Look.Paint);
+            }
+
+            for (var z = fz; z <= tz; z++)
+                for (var x = fx; x <= tx; x++)
+                    if (rate * Falloff(Math.Sqrt((x - at.X) * (x - at.X) + (z - at.Z) * (z - at.Z)) / radius) is var w && w >= Faint)
+                        Paint(ref paint.Cells[(z - z0) * paint.Wide + x - x0], material, w);
+            _world.BrushDeck(deck.Id, paint);
+        }
+    }
+
+    /// A place's paint taken so far toward one material (none: toward none), the others making way.
+    private void Paint(ref GroundPaint cell, int material, double w)
+    {
+        var others = 0;
+        for (var k = 0; k < GroundPaint.Slots; k++)
+            if (cell.AmountIn(k) is > 0 and var amount && cell.MaterialIn(k) is var m && m != material)
+            {
+                amount -= Dither(amount * w);
+                cell.Put(k, m, amount);
+                others += amount;
+            }
+
+        if (material >= 0 && Math.Min(255 - others, cell[material] + Dither((255 - cell[material]) * w)) is > 0 and var now)
+            cell.Set(material, now);
+    }
+
     /// The ground painted round (x, z) (the world's metres): each 2 m cell pushed toward the material picked, by rate where the brush is
     /// full (the other materials making way); erased, all of them taken back toward the land cover's own.
     private void PaintGround(TerrainSource source, double x, double z, double radius, double rate)
@@ -295,21 +397,14 @@ public sealed partial class EditorScreen
             {
                 var (dx, dz) = ((cx + 0.5) * Cell - x, (cz + 0.5) * Cell - z);
                 var w = rate * Falloff(Math.Sqrt(dx * dx + dz * dz) / radius);
-                if (w < Faint || StrokeTile(source, cx, cz, TileEdits.GroundCells, out var tx, out var tz) is not { } edits)
+                // (On a deck, only ground level with it: not what's under it.)
+                if (w < Faint || _brushDeck is { } deck && Math.Abs(source.HeightAt((cx + 0.5) * Cell, (cz + 0.5) * Cell) - deck.Y) > BrushLevel ||
+                    StrokeTile(source, cx, cz, TileEdits.GroundCells, out var tx, out var tz) is not { } edits)
                     continue;
                 if (!_coverPaint && edits.Ground.Get(tx, tz).Total == 0)
                     continue;
                 ref var cell = ref edits.Ground.At(tx, tz, _stroke);
-                var others = 0;
-                for (var m = 0; m < GroundTextures.Materials.Length; m++)
-                    if (m != material)
-                    {
-                        cell[m] = (byte)(cell[m] - Dither(cell[m] * w));
-                        others += cell[m];
-                    }
-
-                if (material >= 0)
-                    cell[material] = (byte)Math.Min(255 - others, cell[material] + Dither((255 - cell[material]) * w));
+                Paint(ref cell, material, w);
                 rows[edits] = rows.TryGetValue(edits, out var r) ? (Math.Min(r.Z0, tz), Math.Max(r.Z1, tz)) : (tz, tz);
             }
 
@@ -432,7 +527,7 @@ public sealed partial class EditorScreen
     }
 
     /// A slope laid from one place to another (the route's metres), once, as the button comes up: the ground within the brush of the
-    /// line between them taken toward an even grade from the height at the first to the height sampled (none sampled, the height at the
+    /// line between them taken toward an even grade from the height at the first to the height set (none set, the height at the
     /// second), by the brush's strength.
     private void Slope(TerrainSource source, (double X, double Z) start, (double X, double Z) end)
     {
@@ -541,7 +636,7 @@ public sealed partial class EditorScreen
         var cover = _tool == Tool.Cover;
         var color = cover ? _coverPaint ? AutomaticColor : ControlledColor : Rgba.White;
         var radius = (cover ? _coverSize : _terrainSize) * 0.5;
-        Ring(draw, source, at, radius, color, origin, size);
+        Ring(draw, source, at, radius, color, origin, size, _brushDeck is { } deck ? _world.Decks.GetValueOrDefault(deck.Id) : null);
         if (_slopeFrom is not { } from)
             return;
         Ring(draw, source, from, radius, color.WithAlpha(0.6f), origin, size);
@@ -549,15 +644,16 @@ public sealed partial class EditorScreen
             draw.AddLine(a, b, color, S(2f));
     }
 
-    /// A ring on the ground round a place, so far out.
-    private void Ring(ImDrawListPtr draw, TerrainSource source, (double X, double Z) at, double radius, Rgba color, float2 origin, float2 size)
+    /// A ring on the ground (or a deck) round a place, so far out.
+    private void Ring(ImDrawListPtr draw, TerrainSource source, (double X, double Z) at, double radius, Rgba color, float2 origin, float2 size, OutlineDeck? deck = null)
     {
         const int Steps = 48;
         float2? last = null;
         for (var k = 0; k <= Steps; k++)
         {
             var angle = k * Math.Tau / Steps;
-            var on = Project(Ground(source, (at.X + Math.Cos(angle) * radius, at.Z + Math.Sin(angle) * radius)), origin, size);
+            (double X, double Z) out_ = (at.X + Math.Cos(angle) * radius, at.Z + Math.Sin(angle) * radius);
+            var on = deck?.Contains(out_) == true ? OutlineOnScreen(out_, deck.Height(out_.X, out_.Z), source, origin, size) : Project(Ground(source, out_), origin, size);
             if (on is { } p && last is { } q)
             {
                 draw.AddLine(q, p, Rgba.Hex(0x101114, 0.5f), S(4f));

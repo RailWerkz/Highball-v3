@@ -17,7 +17,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 struct Blade
 {
-    vec4 root;  // xyz: its foot (metres from the origin tile, x and z wrapped: plant_place.glsl); w: its facing, its number, its kind (bits)
+    vec4 root;  // xyz: its foot (metres from the origin tile, x and z wrapped: plant_place.glsl); w: its facing, its number, its kind, how thick the grass is there (bits)
     vec4 shape; // x: height; y: width at its foot; z: how far it leans (0 to 1); w: its colour and the way it leans (bits)
 };
 
@@ -78,6 +78,24 @@ float next(inout uint s)
 {
     s = lowbias32(s);
     return float(s >> 8) * (1.0 / 16777216.0);
+}
+
+// Smooth noise over the ground, 0 to 1: a place (wrapped) in cells so many metres a side (a power of two, so whole ones go into
+// plant_place.glsl's period and there's no seam where it wraps).
+float driftAt(vec2 place, float size, uint salt)
+{
+    vec2 p = place / size;
+    vec2 i = floor(p);
+    vec2 t = p - i;
+    t = t * t * (3.0 - 2.0 * t);
+    float side = WrapPeriod / size;
+    vec4 r;
+    for (int k = 0; k < 4; k++)
+    {
+        uvec2 c = uvec2(mod(i + vec2(k & 1, k >> 1), side));
+        r[k] = float(lowbias32(c.x * 73856093u ^ c.y * 19349663u ^ salt) >> 8) * (1.0 / 16777216.0);
+    }
+    return mix(mix(r.x, r.y, t.x), mix(r.z, r.w, t.x), t.y);
 }
 
 // The ground's height at a point of a field (in squares from its north-west corner), between its heights.
@@ -159,7 +177,18 @@ void main()
     uint count = min(uint(ceil(keep)), 1024u);
     float window = 0.2 * keep + 1.0;
     float dry = dryness + (1.0 - dryness) * seasonDry(f.more.x);
+    // (Its hue and how dry it is drift over the field, in patches some 16 m across and others some 4 m, each on its own: worked out once a
+    // square, not a blade.)
+    vec2 centre = corner + 0.5 * Square;
+    float drift = KindDrift[kind];
+    float patchHue = (driftAt(centre, 16.0, 0x71u) * 0.6 + driftAt(centre, 4.0, 0x72u) * 0.4 - 0.5) * 1.8 * drift;
+    float patchDry = (driftAt(centre, 16.0, 0x73u) * 0.55 + driftAt(centre, 4.0, 0x74u) * 0.45 - 0.5) * 0.9 * drift;
+    dry = clamp(dry + patchDry, 0.0, 1.0);
     vec3 colour = grassColour(ground, dry, kind);
+    vec3 deadColour = grassColour(ground, 1.0, kind);
+    // (How thick the grass round it is, for the sun's way down through it (grass_blade.vert): thinner as it shrinks away at the reach.)
+    uint deep = uint(thick * fade * 127.0 + 0.5);
+    float dead = KindDead[kind].x + KindDead[kind].y * dry;
 
     for (uint b = 0u; b < count; b++)
     {
@@ -217,10 +246,20 @@ void main()
         uint i = atomicAdd(draws[level].instanceCount, 1u);
         if (i >= f.counts[level + 1u])
             continue;
-        vec3 shade = sqrt(clamp(colour * clumpShade * (0.88 + 0.24 * bright) / 0.5, 0.0, 1.0));
+        // (Each clump its own hue about its patch's, and each blade a little about its clump's; a few blades dead straw among them, and
+        // tall grass's seed stalks. Far off, where a blade stands for many, less its own colour and more their average.)
+        float clumpHue = float((ch2 >> 16) & 0xFFu) / 255.0 - 0.5;
+        float hue = patchHue + (clumpHue * 0.9 + (next(seed) - 0.5) * 0.6 * kept) * drift;
+        vec3 own = colour * grassHue(hue);
+        float sort = next(seed);
+        if (sort < dead)
+            own = mix(own, deadColour * (0.75 + 0.45 * tall), mix(0.35, 0.6, kept));
+        else if (kind == TallGrass && sort > 1.0 - Stalks)
+            own = mix(own, StalkColour, mix(0.3, 0.8, kept));
+        vec3 shade = sqrt(clamp(own * clumpShade * (0.88 + 0.24 * bright) / 0.5, 0.0, 1.0));
         uint packed = uint(shade.r * 255.0 + 0.5) | (uint(shade.g * 255.0 + 0.5) << 8) | (uint(shade.b * 255.0 + 0.5) << 16)
             | ((uint(fract(atan(leanWay.y, leanWay.x) / 6.2831853 + 1.0) * 255.0 + 0.5) % 256u) << 24);
-        uint bits = uint(turn * 1023.0 + 0.5) | (uint(number * 1023.0 + 0.5) << 10) | (kind << 20);
+        uint bits = uint(turn * 1023.0 + 0.5) | (uint(number * 1023.0 + 0.5) << 10) | (kind << 20) | (deep << 23);
         blades[f.firsts[level] + i] = Blade(vec4(place.x, y, place.y, uintBitsToFloat(bits)),
             vec4(height, width, shape.w * (0.4 + 1.2 * lean), uintBitsToFloat(packed)));
     }

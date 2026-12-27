@@ -71,8 +71,6 @@ public sealed class ExhaustWindow
             switch (_page)
             {
                 case 0:
-                    Setting("Turbo spool up", t.TurboSpool, 0.1f, 8f, Seconds, v => t.TurboSpool = v, width);
-                    Setting("Turbo spool down", t.TurboDrop, 0.1f, 4f, Seconds, v => t.TurboDrop = v, width);
                     Setting("Turbo lag smoke", t.Rich, 0f, 10f, Plain, v => t.Rich = v, width);
                     Setting("Lugging smoke", t.Lugging, 0f, 1f, Plain, v => t.Lugging = v, width);
                     Setting("Black thickness", t.BlackThickness, 0f, 40f, Plain, v => t.BlackThickness = v, width);

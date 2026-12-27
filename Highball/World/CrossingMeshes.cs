@@ -88,15 +88,15 @@ public sealed class CrossingMeshes : IDisposable
     private sealed class Working(int crossing)
     {
         public int Crossing { get; } = crossing;
-        public List<(TextureBinding Texture, Mesh Mesh)> Lenses { get; } = [];
+        public List<(KeptTexture Texture, Mesh Mesh)> Lenses { get; } = [];
         public List<Arm> Arms { get; } = [];
     }
 
     /// A piece of a gate's arm assembly: its model's shape (the mast's own frame; it swings about the Shaft), where its mast stands and
     /// turns (in its tile: corner), and its mesh as built at an angle (and one built for a new angle, drawn next frame).
-    private sealed class Arm(TextureBinding texture, ModelFile.Shape shape, float3 foot, float3 xAxis, float3 zAxis, (double X, double Z) corner)
+    private sealed class Arm(KeptTexture texture, ModelFile.Shape shape, float3 foot, float3 xAxis, float3 zAxis, (double X, double Z) corner)
     {
-        public TextureBinding Texture { get; } = texture;
+        public KeptTexture Texture { get; } = texture;
         public ModelFile.Shape Shape { get; } = shape;
         public float3 Foot { get; } = foot;
         public float3 XAxis { get; } = xAxis;
@@ -108,7 +108,7 @@ public sealed class CrossingMeshes : IDisposable
 
     /// A tile's: its ground (road, panels, paint), its masts and cantilevers by texture, the crossings they were built from, and their
     /// parts that move or light.
-    private sealed record Built(Mesh? Ground, List<(TextureBinding Texture, Mesh Mesh)> Models, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> Layouts,
+    private sealed record Built(Mesh? Ground, List<(KeptTexture Texture, Mesh Mesh)> Models, List<(CrossingLayout Layout, CentreLine FromEnd, CentreLine ToEnd)> Layouts,
         List<Working> Working);
     private static readonly HashSet<string> FlasherLooks = new(StringComparer.Ordinal)
         { "visor", "inner_visor", "crossing_lamp_housing", "lens", "backplate", "bolt", "Material.030", "Material.031", "bracket" };
@@ -144,8 +144,7 @@ public sealed class CrossingMeshes : IDisposable
     };
 
     private readonly Dictionary<string, Model?> _models = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, TextureBinding> _textures = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<Texture2D> _images = [];
+    private readonly KeptTextures<string> _textures = new("Crossings textures", StringComparer.OrdinalIgnoreCase);
 
     private readonly Dictionary<Tile, Built> _tiles = [];
 
@@ -181,53 +180,22 @@ public sealed class CrossingMeshes : IDisposable
         return _models[file] = model;
     }
 
-    /// A texture's binding (white where there's none, or it won't load), made the first time it's wanted.
-    private TextureBinding TextureOf(string name)
+    /// A texture by its file name (white where there's none, or it won't load), read in the background the first time it's wanted.
+    private KeptTexture TextureOf(string name) => _textures.Of(name, () =>
     {
-        if (_textures.TryGetValue(name, out var known))
-            return known;
         var path = ContentPath.Get($"Meshes/Crossings/Textures/{name}");
         if (!File.Exists(path) && File.Exists(ContentPath.Get($"Meshes/Signals/Textures/{name}")))
             path = ContentPath.Get($"Meshes/Signals/Textures/{name}");
-        if (name.Length > 0 && File.Exists(path))
-            return _textures[name] = ModelMaps.Painted(path, _images);
-        var image = Texture2D.Solid(new byte4(255, 255, 255, 255));
-        _images.Add(image);
-        return _textures[name] = ModelMaps.Plain(image, _images);
-    }
+        return name.Length > 0 && File.Exists(path) ? ModelMaps.Painted(path) : ModelMaps.White;
+    });
 
-    /// A model's material's texture binding, by a name of its own: its image (sRGB), or (none) its colour; made the first time it's
-    /// wanted. An image painted again in Substance Painter (Textures/<its image's name>.png, with its _Normal and _AoRoughMetal
+    /// A model's material's texture, by a name of its own: its image (sRGB), or (none) its colour; read in the background the first time
+    /// it's wanted. An image painted again in Substance Painter (Textures/<its image's name>.png, with its _Normal and _AoRoughMetal
     /// maps) is drawn from there, with its maps.
-    private TextureBinding LookOf(string key, ModelFile.Look look)
-    {
-        if (_textures.TryGetValue(key, out var known))
-            return known;
-        if (look.ImageName is { Length: > 0 } named && File.Exists(ContentPath.Get($"Meshes/Crossings/Textures/{named}.png")))
-            return _textures[key] = ModelMaps.Painted(ContentPath.Get($"Meshes/Crossings/Textures/{named}.png"), _images);
-        Texture2D image;
-        try
-        {
-            if (look.Image is { } bytes)
-            {
-                using var decoded = Stb.LoadFromMemory(bytes, 4);
-                image = Texture2D.FromPixels(decoded.Width, decoded.Height, decoded.AsSpan(), true, true, srgb: true, name: key);
-            }
-            else
-            {
-                static byte Of(float v) => (byte)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
-                image = Texture2D.FromPixels(1, 1, [Of(look.Colour.X), Of(look.Colour.Y), Of(look.Colour.Z), 255], true, false, name: key);
-            }
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException)
-        {
-            Log.Warn($"Crossings: {key}: {e.Message}");
-            image = Texture2D.Solid(new byte4(255, 255, 255, 255));
-        }
-
-        _images.Add(image);
-        return _textures[key] = ModelMaps.Plain(image, _images);
-    }
+    private KeptTexture LookOf(string key, ModelFile.Look look) => _textures.Of(key, () =>
+        look.ImageName is { Length: > 0 } named && ContentPath.Get($"Meshes/Crossings/Textures/{named}.png") is var path && File.Exists(path)
+            ? ModelMaps.Painted(path)
+            : new ModelMaps.Maps(key, ModelTextures.Decode(look, "Crossings")));
 
     /// The crossings to draw in the tiles given (only), in place of those there before (each filed under its crossing's tile), each with
     /// the centre line painted from its road's From end to the tracks and from them to its To end (as the crossing's Way runs).
@@ -251,6 +219,11 @@ public sealed class CrossingMeshes : IDisposable
             Version++;
         }
     }
+
+    /// Once a frame: the textures read in the background taken in (what they're on drawn from then), and those no tile's used for a while
+    /// let go.
+    public void TakeIn() => _textures.TakeIn(() => _tiles.Values.SelectMany(b => b.Models.Select(m => m.Texture)
+        .Concat(b.Working.SelectMany(w => w.Lenses.Select(l => l.Texture).Concat(w.Arms.Select(a => a.Texture))))));
 
     private static void Free(Built built)
     {
@@ -302,7 +275,7 @@ public sealed class CrossingMeshes : IDisposable
     /// edge to edge, and its skirts sloping down from its edges; an island's ends sloping down too.
     private static void Road(CrossingLayout layout, MeshBuilder b)
     {
-        var material = new float2(Crossings.RoadCode(layout.Crossing.RoadSurface), 0.5f);
+        var material = new float2(Crossings.RoadCode(layout.Crossing.RoadSurface), Crossings.RoadSeed(layout.Crossing.Id));
         var half = layout.HalfWidth;
         // (A row every metre; over the tracks and a little either side, where a slanting track's panels cross the rows, every quarter
         // metre, so the road keeps under them between its rows.)
@@ -887,8 +860,8 @@ public sealed class CrossingMeshes : IDisposable
             push(at.Offset, 0f);
             foreach (var (texture, mesh) in built.Models)
             {
-                texture.Bind(cmd, layout);
-                mesh.Draw(cmd);
+                if (texture.Bind(cmd, layout))
+                    mesh.Draw(cmd);
             }
 
             foreach (var working in built.Working)
@@ -896,18 +869,15 @@ public sealed class CrossingMeshes : IDisposable
                 var (lit, _) = WarningOf?.Invoke(working.Crossing) ?? default;
                 foreach (var arm in working.Arms)
                 {
-                    if (arm.Mesh is { } mesh)
-                    {
-                        arm.Texture.Bind(cmd, layout);
+                    if (arm.Mesh is { } mesh && arm.Texture.Bind(cmd, layout))
                         mesh.Draw(cmd);
-                    }
                 }
 
                 push(at.Offset, LampsLit(lit));
                 foreach (var (texture, mesh) in working.Lenses)
                 {
-                    texture.Bind(cmd, layout);
-                    mesh.Draw(cmd);
+                    if (texture.Bind(cmd, layout))
+                        mesh.Draw(cmd);
                 }
 
                 push(at.Offset, 0f);
@@ -952,11 +922,6 @@ public sealed class CrossingMeshes : IDisposable
         foreach (var built in _tiles.Values)
             Free(built);
         _tiles.Clear();
-        foreach (var binding in _textures.Values)
-            binding.Dispose();
-        foreach (var image in _images)
-            image.Dispose();
-        _textures.Clear();
-        _images.Clear();
+        _textures.Dispose();
     }
 }

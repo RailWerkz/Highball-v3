@@ -78,6 +78,13 @@ public sealed partial class EditorScreen
         return source.GroundAt(wx, wz);
     };
 
+    /// The height an object's laid at moved to a place, as HeightAt: not its own track's, for a building with some.
+    private double HeightFor(RouteObject o, TerrainSource source, (double X, double Z) at)
+    {
+        var (wx, wz) = source.FromRoute(at);
+        return _world.Track.TrackHeightNear(at, building: o.Kind == ObjectKind.Structure ? o.Id : 0) ?? source.GroundAt(wx, wz);
+    }
+
     /// The way the camera faces over the ground (with the way up the screen, so looking straight down still has one).
     private (double X, double Z) Facing()
     {
@@ -193,7 +200,7 @@ public sealed partial class EditorScreen
 
         if (_toTrackSpot is { } held && !_world.Track.Segments.ContainsKey(held.Segment.Id))
             _toTrackSpot = null;
-        if (_toTrackEnd is { } kept && (!_world.Track.Nodes.ContainsKey(kept.Id) || !IsFreeEnd(kept)))
+        if (_toTrackEnd is { } kept && (!_world.Track.Nodes.ContainsKey(kept.Id) || !TakesTrack(kept)))
             _toTrackEnd = null;
 
         // (What the pointer would pick: a free end, if the end isn't picked yet and one's near; else the straight under it.)
@@ -202,7 +209,7 @@ public sealed partial class EditorScreen
         if (over && !_fly.Looking)
         {
             if (_toTrackEnd is null)
-                end = NearestNode(io.MousePos, IsFreeEnd);
+                end = NearestNode(io.MousePos, TakesTrack);
             if (end is null && _toTrackSpot is null)
                 spot = StraightAtPointer(source, curves: true);
         }
@@ -263,7 +270,7 @@ public sealed partial class EditorScreen
                     return (p.X - at.X) * left.X + (p.Z - at.Z) * left.Z >= 0 ? Hand.Left : Hand.Right;
                 }
 
-                if (NearestNode(ImGui.GetIO().MousePos, IsFreeEnd) is { } free)
+                if (NearestNode(ImGui.GetIO().MousePos, TakesTrack) is { } free)
                 {
                     var (at, way) = EndOf(free);
                     var side = Side(at, way);
@@ -279,7 +286,7 @@ public sealed partial class EditorScreen
                 return _world.Track.PlanTurnout(segment, p, d, _turnoutNumber, hand, _standOpposite ? Opposite(hand) : hand, LaySpacing);
             }
             case JunctionKind.Wye:
-                return NearestNode(ImGui.GetIO().MousePos, IsFreeEnd) is { } end ? _world.Track.PlanWye(end, _turnoutNumber, Hand.Right) : null;
+                return NearestNode(ImGui.GetIO().MousePos, TakesTrack) is { } end ? _world.Track.PlanWye(end, _turnoutNumber, Hand.Right) : null;
             case JunctionKind.Crossover:
             {
                 // (The straight or curve nearest the pointer, and the one of the same kind beside it the pointer's towards.)
@@ -290,7 +297,7 @@ public sealed partial class EditorScreen
                 var nearest = double.MaxValue;
                 foreach (var other in _visibleSegments)
                 {
-                    if (other == first || other.Part.Spiral || other.Part.Curve != first.Part.Curve || _world.Track.IsLeg(other) ||
+                    if (other == first || other.Part.Spiral || other.Part.Curve != first.Part.Curve || !_world.Track.TakesSwitch(other) ||
                         other.Part.ShareOf(foot) is <= 0.0 or >= 1.0)
                         continue;
                     var across = other.Part.At(other.Part.ShareOf(foot));
@@ -309,7 +316,7 @@ public sealed partial class EditorScreen
             }
             case JunctionKind.Diamond:
             {
-                var near = _visibleSegments.Where(s => !_world.Track.IsLeg(s) && s.Part.DistanceTo(p) < reach * 2.0).ToList();
+                var near = _visibleSegments.Where(s => _world.Track.TakesSwitch(s) && s.Part.DistanceTo(p) < reach * 2.0).ToList();
                 JunctionPlan? best = null;
                 var bestDistance = reach * reach;
                 for (var i = 0; i < near.Count; i++)
@@ -337,7 +344,7 @@ public sealed partial class EditorScreen
         var nearest = reach;
         foreach (var segment in _visibleSegments)
         {
-            if (segment == but || !curves && !segment.Part.IsStraight || _world.Track.IsLeg(segment) || segment.Part.ShareOf(p) is <= 0.0 or >= 1.0)
+            if (segment == but || !curves && !segment.Part.IsStraight || !_world.Track.TakesSwitch(segment) || segment.Part.ShareOf(p) is <= 0.0 or >= 1.0)
                 continue;
             var off = segment.Part.IsStraight ? OffLine(segment.Part, p) : segment.Part.DistanceTo(p);
             if (off < nearest)
@@ -569,8 +576,8 @@ public sealed partial class EditorScreen
         var source = _world.Terrain?.Source;
         var relayable = junction is not null && source is not null && _world.Track.Relayable(junction);
         var gap = S(4f);
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, S(8f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(0f, S(6f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(gap, S(Flat ? 4f : 8f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(0f, S(Flat ? 2f : 6f)));
 
         Heading("Number");
         ImGui.BeginDisabled(!relayable);

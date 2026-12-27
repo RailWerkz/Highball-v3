@@ -74,10 +74,30 @@ public sealed partial class EditorScreen
                 ImGui.SameLine();
         }
 
-        if (SpiralsFor(run) is { } spirals)
+        if (_world.CanPave(run))
+        {
+            Heading("Paved");
+            var third = new float2((width - S(16f)) / 3f, 0f);
+            foreach (var (kind, name) in (ReadOnlySpan<(Paving, string)>)[(Paving.None, "Off"), (Paving.Concrete, "Concrete"), (Paving.Asphalt, "Asphalt")])
+            {
+                if (Segment($"{name}##paved", run.All(s => s.Paved == kind), third, Accent) && run.Any(s => s.Paved != kind))
+                {
+                    BeginChange();
+                    foreach (var segment in run)
+                        _world.Track.SetPaved(segment, kind);
+                    EndChange();
+                }
+
+                if (kind != Paving.Asphalt)
+                    ImGui.SameLine();
+            }
+        }
+
+        // (EDITOR_V5 has it with what's done to its shape.)
+        if (!_v5 && SpiralsFor(run) is { } spirals)
         {
             Heading("Spirals");
-            if (ImGui.Button("Add spirals##spirals"u8, new float2(width, 0f)))
+            if (Press("Add spirals##spirals", new float2(width, 0f)))
                 AddSpirals(run, spirals);
         }
 
@@ -140,7 +160,7 @@ public sealed partial class EditorScreen
         if (before is not [{ IsStraight: true } straightIn] || after is not [{ IsStraight: true } straightOut])
             return null;
         var taken = beforeRun.Concat(ordered).Concat(afterRun).ToList();
-        if (taken.Any(s => _world.Track.IsLeg(s)))
+        if (taken.Any(_world.Track.IsFixed))
             return null;
         var curve = merged[0];
         if (merged is [var first, var last])
@@ -214,6 +234,7 @@ public sealed partial class EditorScreen
             }
 
             _world.Track.SetRide(segment, new SegmentRide(like.Cant, like.Rail, like.Ties, like.Look));
+            _world.Track.SetPaved(segment, like.Paved);
         }
 
         return laid;

@@ -246,7 +246,7 @@ public sealed partial class EditorScreen
         var apply = false;
         var ticked = _audit.Count(AuditTicked);
         ImGui.BeginDisabled(ticked == 0);
-        if (ImGui.Button(string.Create(c, $"Apply ({ticked})##audit"), new float2(S(140f), 0f)))
+        if (Press(string.Create(c, $"Apply ({ticked})##audit"), new float2(S(140f), 0f)))
             apply = true;
         ImGui.EndDisabled();
         ImGui.Dummy(new float2(0f, S(2f)));
@@ -261,7 +261,7 @@ public sealed partial class EditorScreen
             ImGui.TableSetupColumn("Speed", ImGuiTableColumnFlags.WidthStretch, 1.3f);
             ImGui.TableSetupColumn("Name", ImGuiTableColumnFlags.WidthStretch, 1.7f);
             ImGui.TableSetupColumn("Signal rules", ImGuiTableColumnFlags.WidthStretch, 1.2f);
-            ImGui.TableHeadersRow();
+            HeadersRow();
             // (Only the rows in sight drawn, the rest just their height.)
             ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(2f), S(2f)));
             var height = ImGui.GetFrameHeight() + ImGui.GetStyle().CellPadding.Y * 2f;

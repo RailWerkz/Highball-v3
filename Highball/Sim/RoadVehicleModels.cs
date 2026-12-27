@@ -5,8 +5,8 @@ using RailWerkz.Core.Logging;
 
 namespace Highball.Sim;
 
-/// The road vehicles made in code while there are no real models (RoadVehicleDef: used only where Content/Meshes/RoadVehicles has
-/// none): a sedan, an SUV, a pickup, a box truck and a semi (tractor and trailer), each built from its real sizes out of simple solids
+/// The road vehicles made in code while there are no real models (a route's AITraffic.xml says which it uses: AiTraffic):
+/// a sedan, an SUV, a pickup, a box truck and a semi (tractor and trailer), each built from its real sizes out of simple solids
 /// (its body, its cabin's glass, its roof, bumpers, lamps and wheels), in each of the factory paints. Each is written once as a .glb
 /// (one node, Body, its materials' own colours: no textures) into the local cache, and drawn as any vehicle model is (the semi as two:
 /// its tractor, and its trailer hitched to it, RoadTrailer); its RoadVehicleDef

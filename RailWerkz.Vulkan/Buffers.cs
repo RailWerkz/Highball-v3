@@ -11,7 +11,7 @@ public static class Buffers
     public static BufferEx Create(long size, VkBufferUsageFlags usage, MemoryPreference memory, string name)
     {
         var host = memory == MemoryPreference.PreferCpu;
-        return Gpu.Allocator.CreateBuffer(new BufferEx.CreateInfo
+        var buffer = Gpu.Allocator.CreateBuffer(new BufferEx.CreateInfo
         {
             Name = name,
             BufferSize = ByteSize.Of(Math.Max(size, 16L)),
@@ -20,6 +20,8 @@ public static class Buffers
             AllocPreference = memory,
             AllocRequiredProperties = host ? VkMemoryPropertyFlags.HostVisibleBit | VkMemoryPropertyFlags.HostCoherentBit : VkMemoryPropertyFlags.DeviceLocalBit,
         });
+        MemoryUse.Mark(Gpu.Allocator, buffer.BufferAllocationInfo.AllocationInfo.AllocHandle, name);
+        return buffer;
     }
 
     /// Makes what the GPU wrote into a host-visible buffer visible to the CPU before reading it back. Goes through

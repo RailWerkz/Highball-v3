@@ -115,7 +115,7 @@ public sealed partial class EditorScreen
             ImGuiInputTextFlags.AllowTabInput, null, IntPtr.Zero);
         ImGui.SameLine(0f, S(8f));
         ImGui.BeginGroup();
-        if (ImGui.Button("Read pasted##symbolsread"))
+        if (Press("Read pasted##symbolsread"))
         {
             var pasted = Symbols.FromTable(_symbolsPasted.ToString());
             if (pasted.Count > 0)
@@ -138,7 +138,7 @@ public sealed partial class EditorScreen
             Say(pasted.Count == 0 ? "No trains read from what's pasted" : $"{pasted.Count} train{(pasted.Count == 1 ? "" : "s")} read", pasted.Count == 0 ? RailWerkz.Core.Logging.Log.Level.Warn : RailWerkz.Core.Logging.Log.Level.Info);
         }
 
-        if (ImGui.Button("New symbol##symbolsnew"))
+        if (Press("New symbol##symbolsnew"))
             ChangeLines(d => d.SymbolList.Add(new ListedSymbol(d.NextId++, "", "", "", "", "", "", 0, "", 0, "")));
         ImGui.EndGroup();
 
@@ -154,7 +154,7 @@ public sealed partial class EditorScreen
         string[] heads = ["Symbol", "Railroad", "Type", "Dir", "Origin", "Destination", "Runs", "In point", "Out point", ""];
         for (var k = 0; k < heads.Length; k++)
             ImGui.TableSetupColumn(heads[k], ImGuiTableColumnFlags.WidthFixed, widths[k]);
-        ImGui.TableHeadersRow();
+        HeadersRow();
         ListedSymbol? gone = null;
         var clipper = new ImGuiListClipper();
         clipper.Begin(symbols.Count, -1f);
@@ -181,7 +181,7 @@ public sealed partial class EditorScreen
                 Point(7, "in", s.In, s.InName, ends.In, (x, id) => x with { In = id });
                 Point(8, "out", s.Out, s.OutName, ends.Out, (x, id) => x with { Out = id });
                 ImGui.TableSetColumnIndex(9);
-                if (ImGui.Button($"Delete##symboldel{s.Id}"))
+                if (Press($"Delete##symboldel{s.Id}"))
                     gone = s;
 
                 // (Where it comes on or goes off: the location picked, else found by the name it was pasted with, or its origin or
@@ -337,7 +337,7 @@ public sealed partial class EditorScreen
             for (var k = 0; k < heads.Length; k++)
                 ImGui.TableSetupColumn(heads[k], ImGuiTableColumnFlags.WidthFixed | (k == 0 ? ImGuiTableColumnFlags.DefaultSort : ImGuiTableColumnFlags.None), widths[k]);
             _dbSort = SortOf(_dbSort);
-            ImGui.TableHeadersRow();
+            HeadersRow();
             var io = ImGui.GetIO();
             var clipper = new ImGuiListClipper();
             clipper.Begin(shown.Count, -1f);
@@ -379,12 +379,12 @@ public sealed partial class EditorScreen
 
         var picked = shown.Where(t => _dbPicked.Contains(t.Index)).ToList();
         ImGui.BeginDisabled(picked.Count == 0);
-        if (ImGui.Button($"Add picked ({picked.Count:N0})##dbaddpicked"))
+        if (Press($"Add picked ({picked.Count:N0})##dbaddpicked"))
             AddToRoute(picked);
         ImGui.EndDisabled();
         ImGui.SameLine(0f, S(8f));
         ImGui.BeginDisabled(shown.Count == 0);
-        if (ImGui.Button($"Add all shown ({shown.Count:N0})##dbaddall"))
+        if (Press($"Add all shown ({shown.Count:N0})##dbaddall"))
             AddToRoute(shown);
         ImGui.EndDisabled();
     }
@@ -585,7 +585,7 @@ public sealed partial class EditorScreen
             ImGui.SameLine(0f, S(8f));
             var edge = edges[_placeEdge];
             var states = _placeStates.Order().ToList();
-            if (ImGui.Button($"Give every place in {string.Join(", ", states)} to {edge.Name}##placegive"))
+            if (Press($"Give every place in {string.Join(", ", states)} to {edge.Name}##placegive"))
                 ChangeLines(d =>
                 {
                     if (d.Locations.Find(l => l.Id == edge.Id) is not { } now)
@@ -617,7 +617,7 @@ public sealed partial class EditorScreen
         for (var k = 0; k < heads.Length; k++)
             ImGui.TableSetupColumn(heads[k], ImGuiTableColumnFlags.WidthFixed | (k == 4 ? ImGuiTableColumnFlags.NoSort : k == 2 ? ImGuiTableColumnFlags.DefaultSort | ImGuiTableColumnFlags.PreferSortDescending : ImGuiTableColumnFlags.None), widths[k]);
         _placeSort = SortOf(_placeSort);
-        ImGui.TableHeadersRow();
+        HeadersRow();
         var clipper = new ImGuiListClipper();
         clipper.Begin(places.Count, -1f);
         while (clipper.Step())

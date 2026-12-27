@@ -92,7 +92,7 @@ public sealed partial class EditorScreen
         if (Pick(mouse, origin, size, source) is { } ground)
         {
             var p = source.ToRoute(ground.X, ground.Z);
-            if (_world.Roads.AreasNear(p, 0.0).FirstOrDefault(a => Outline.Contains(a.Corners, p)) is { } area)
+            if (_world.Roads.AreasNear(p, 0.0).FirstOrDefault(a => a.Building == 0 && Outline.Contains(a.Corners, p)) is { } area)
                 return new Hit(SelKind.Area, area, $"Surface {area.Id}");
         }
 
@@ -125,7 +125,7 @@ public sealed partial class EditorScreen
         {
             case SelKind.Node or SelKind.Run or SelKind.Junction:
                 // (From a free end: Lay track started there.)
-                if (hit.Thing is TrackNode end && IsFreeEnd(end) && ImGui.MenuItem("Lay from here"))
+                if (hit.Thing is TrackNode end && TakesTrack(end) && ImGui.MenuItem("Lay from here"))
                 {
                     SetVerb(Verb.LayTrack);
                     if (_trackMode is not (TrackMode.Straight or TrackMode.Curve))

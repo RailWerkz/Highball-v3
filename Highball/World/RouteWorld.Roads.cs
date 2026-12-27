@@ -331,6 +331,34 @@ public sealed partial class RouteWorld
     private readonly HashSet<Tile> _roadWatch, _roadSignWatch;
     private readonly HashSet<RoadSegment> _looseRoads = [];
 
+    /// The tiles the track's changes have touched since the surfaces were last drawn: those near them drawn again where paved track's cut
+    /// out of them otherwise now.
+    private readonly HashSet<Tile> _pavedWatch;
+
+    /// The paved track's strips near a surface, of the track read in.
+    private List<PavedStrip> StripsNear(RoadArea area)
+    {
+        if (!Track.AnyPaved || area.Corners.Length < 3)
+            return [];
+        var (x0, x1, z0, z1) = (area.Corners.Min(c => c.X), area.Corners.Max(c => c.X), area.Corners.Min(c => c.Z), area.Corners.Max(c => c.Z));
+        var (a, b) = (Tiles.Under((x0, z1)), Tiles.Under((x1, z0)));
+        var strips = new List<(int Id, PavedStrip Strip)>();
+        for (var j = Math.Min(a.J, b.J) - 1; j <= Math.Max(a.J, b.J) + 1; j++)
+            for (var i = Math.Min(a.I, b.I) - 1; i <= Math.Max(a.I, b.I) + 1; i++)
+                if (Track.TileSegments.TryGetValue(new Tile(i, j), out var segments))
+                    foreach (var segment in segments)
+                    {
+                        if (segment.Paved == Paving.None)
+                            continue;
+                        var strip = new PavedStrip(PieceOf(segment));
+                        if (strip.Rings.Max(r => r.X) + PavedStrip.Half >= x0 && strip.Rings.Min(r => r.X) - PavedStrip.Half <= x1 &&
+                            strip.Rings.Max(r => r.Z) + PavedStrip.Half >= z0 && strip.Rings.Min(r => r.Z) - PavedStrip.Half <= z1)
+                            strips.Add((segment.Id, strip));
+                    }
+
+        return [.. strips.OrderBy(s => s.Id).Select(s => s.Strip)];
+    }
+
     /// Once a frame: the roads (streamed with the track) drawn again whenever they, the stop signs or the crossings have changed, only
     /// the tiles round those changes looked at.
     private void UpdateRoads(TerrainSource source)
@@ -344,9 +372,13 @@ public sealed partial class RouteWorld
             return;
         using var laying = MainSteps.RoadsLayingOut.Begin();
         var shown = HashCode.Combine(Roads.Version, Track.SignsVersion);
-        if (_roadsShown == shown && _roadCrossingsShown == _crossingsChanged)
+        var paved = _pavedWatch.Count == 0 || Roads.Areas.Count == 0 ? [] : Round(_pavedWatch, 1);
+        _pavedWatch.Clear();
+        paved.RemoveWhere(t => !Roads.TileAreas.TryGetValue(t, out var on) || on.Count == 0);
+        if (_roadsShown == shown && _roadCrossingsShown == _crossingsChanged && paved.Count == 0)
             return;
         var near = new HashSet<Tile>(_crossingTilesChanged);
+        near.UnionWith(paved);
         near.UnionWith(_roadWatch);
         if (Track.SignsVersion != _roadSignsShown)
             near.UnionWith(_roadSignWatch);
@@ -371,7 +403,7 @@ public sealed partial class RouteWorld
         }
 
         _roadWatch.Clear();
-        renderer.Roads.Set(Roads.TileSegments, Roads.TileAreas, CrossingEndAt(source), StopSignedAt, only);
+        renderer.Roads.Set(Roads.TileSegments, Roads.TileAreas, CrossingEndAt(source), StopSignedAt, only, StripsNear);
         renderer.SnowRoads = Roads;
     }
 

@@ -51,7 +51,9 @@ public sealed partial class TrackNetwork
         }
 
         foreach (var segment in chain)
-            if (IsLeg(segment))
+            if (segment.Building != 0)
+                return No("A building's own track is in the way");
+            else if (IsLeg(segment))
                 return No("A junction's track is in the way");
             else if (_dependents.ContainsKey(segment.Id))
                 return No("A diamond is in the way");
@@ -68,6 +70,8 @@ public sealed partial class TrackNetwork
                 return No("Signal rules differ");
             if (s.Cant != t.Cant || s.Rail != t.Rail || s.Ties != t.Ties)
                 return No("Cant, rail or ties differ");
+            if (s.Paved != t.Paved)
+                return No("Paving differs");
         }
 
         // (The way into each end's that of the track beyond it, where that carries on in line: made one over and over, it never drifts.)
@@ -95,6 +99,9 @@ public sealed partial class TrackNetwork
         var first = plan.Segments[0];
         TakeUp(plan.Segments, plan.Between);
         foreach (var segment in LayChain(heightAt, plan.Parts, a, b, first.TrackType, plan.Inner, first.SpeedLimit, first.Name, first.RuleSet))
+        {
             SetRide(segment, new SegmentRide(first.Cant, first.Rail, first.Ties, first.Look));
+            SetPaved(segment, first.Paved);
+        }
     }
 }

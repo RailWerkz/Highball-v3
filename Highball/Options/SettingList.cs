@@ -42,10 +42,10 @@ public static class SettingList
         };
         yield return new Choice
         {
-            Label = "Accent colour", Page = Page.General, Wrap = true,
-            Names = _ => [.. Accents.Select(a => Title(a.Name))],
-            Get = s => FindAccent(s.Accent),
-            Set = (s, v) => s.Accent = Accents[v].Name,
+            Label = "Theme", Page = Page.General, Wrap = true,
+            Names = _ => [.. RailWerkz.UI.Theme.Names()],
+            Get = s => Math.Max(0, RailWerkz.UI.Theme.Names().ToList().FindIndex(n => n.Equals(s.Theme, StringComparison.OrdinalIgnoreCase))),
+            Set = (s, v) => s.Theme = RailWerkz.UI.Theme.Names()[v],
             Applied = ApplyTheme,
         };
         yield return new Toggle
@@ -138,6 +138,7 @@ public static class SettingList
                 ? Math.Clamp(MathF.Round(v / MetresPerMile) + d, 1f, 25f) * MetresPerMile
                 : Math.Clamp(MathF.Round(v / 1000f) + d, 2f, 40f) * 1000f,
         };
+        yield return Level("Terrain and shadows", Page.Graphics, quality, Levels4, s => Math.Clamp(s.Quality, 0, 3), (s, v) => s.Quality = v);
         yield return Sizes("Terrain textures", quality, () => World.GroundTextures.Sizes, s => s.TerrainTextures, (s, v) => s.TerrainTextures = v);
         yield return Sizes("Track textures", quality, () => World.GroundTextures.Sizes, s => s.TrackTextures, (s, v) => s.TrackTextures = v);
         yield return Sizes("Road textures", quality, () => World.GroundTextures.Sizes, s => s.RoadTextures, (s, v) => s.RoadTextures = v);

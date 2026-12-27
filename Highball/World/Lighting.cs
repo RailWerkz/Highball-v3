@@ -107,7 +107,9 @@ public sealed class Lighting
         _renderer.Shadows = s.SunShadows;
         if (sky.Name == Sky.Procedural)
         {
-            var overcast = CloudPreset.Find(Highball.Sim.Weather.Now.Clouds).Overcast;
+            var weather = Highball.Sim.Weather.Now;
+            // (Stepped in 1/64s, so a sky turning slowly isn't worked out again every frame.)
+            var overcast = MathF.Round(CloudPreset.OvercastOf(weather.CloudsFrom, weather.Clouds, weather.CloudsBlend) * 64f) / 64f;
             var t = SkyClock.Now;
             var key = (sky.Name, sky.Version, t.SkyYear, t.SkyMonth, t.SkyDay, t.SkyHour, t.SkyRegion, overcast, s.SkyLightingKey(), _latitude, _longitude);
             if (key != _applied)

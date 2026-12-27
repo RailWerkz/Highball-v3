@@ -40,8 +40,8 @@ public sealed class TerrainSource : IDisposable
         /// without it (taken for grassland).
         public byte[]? Cover { get; init; }
         /// The ground's look worked out from the cover round it (Splat), for each 16 m cell (SplatCells a side), rows north to south,
-        /// two words each: the ground's colour (linear, square-rooted, in RGB; how much is tree canopy in A) and how much of each texture
-        /// it calls for (grass, bare earth, water; how dry the land is, 0 humid to 1 arid, in the fourth), each a byte.
+        /// three words each: the ground's colour (linear, square-rooted, in RGB; how much is tree canopy in A), each a byte; then its
+        /// materials, water and dryness (GroundMix.Pack).
         public volatile uint[]? Splat;
         public bool Splatting;
         public bool Loading;
@@ -52,6 +52,8 @@ public sealed class TerrainSource : IDisposable
         public volatile int HeightsVersion;
         /// What's been edited over it in the editor (its paint, its heights shaped), if anything has.
         public volatile TileEdits? Edits;
+        /// The retaining walls near it (SetRetaining), if there are any.
+        public volatile WallLine[]? Walls;
     }
 
     /// The route's tiles' edits, read as the tiles are: one for as long as the game runs, whatever sources are opened over it.
@@ -62,6 +64,9 @@ public sealed class TerrainSource : IDisposable
     /// Cells of land cover a tile has a side (8 m), and of its splat (16 m).
     public const int CoverCells = TileFiles.CoverCells;
     public const int SplatCells = 128;
+
+    /// A splat cell's words.
+    public const int SplatWords = 3;
     public int Samples => Quads + 1;
     public int CoarseSamples => Quads / CoarseStride + 1;
     public float Spacing { get; } = 1f;
@@ -139,15 +144,16 @@ public sealed class TerrainSource : IDisposable
     });
 
     /// The tiles known brought in line with those downloaded (main thread): a tile that's new, changed or gone is let go (read again
-    /// if it's wanted), the splats round it worked out again, and the patches over it built again (TakeTileChanges).
-    public void Know(Dictionary<Tile, TileFiles.TileEntry> downloaded)
+    /// if it's wanted), the splats round it worked out again, and the patches over it built again (TakeTileChanges). Those tiles given
+    /// back (the route's).
+    public List<Tile> Know(Dictionary<Tile, TileFiles.TileEntry> downloaded)
     {
         var known = downloaded.ToDictionary(d => Local(d.Key), d => d.Value);
         var current = _known;
         var changed = known.Where(k => !current.TryGetValue(k.Key, out var was) || was != k.Value).Select(k => k.Key)
             .Concat(current.Keys.Where(k => !known.ContainsKey(k))).ToList();
         if (changed.Count == 0 && current.Count == known.Count)
-            return;
+            return [];
 
         _known = known;
         _built = [.. known.Keys];
@@ -170,6 +176,7 @@ public sealed class TerrainSource : IDisposable
         Version++;
         TilesVersion++;
         GroundVersion++;
+        return [.. changed.Select(Route)];
     }
 
     private Tile Local(Tile route) => new(route.I - Origin.I, route.J - Origin.J);
@@ -239,6 +246,7 @@ public sealed class TerrainSource : IDisposable
     {
         lock (_changes)
             _changes.Add((id.I * Quads, -(id.J + 1) * Quads, (id.I + 1) * Quads, -id.J * Quads));
+        WallsChange(id.I * Quads, -(id.J + 1) * Quads, (id.I + 1) * Quads, -id.J * Quads);
     }
 
     /// The sample rectangles of the tiles that have come or gone since last asked, for the terrain to build the patches over them
@@ -299,6 +307,7 @@ public sealed class TerrainSource : IDisposable
             _loading.Remove(tile.Id);
             if (!_wanted.Contains(tile.Id) || !_known.ContainsKey(tile.Id) || tiles.ContainsKey(tile.Id))
                 continue;
+            tile.Walls = RetainingNear(tile.Id);
             (changed ??= new Dictionary<Tile, TileData>(tiles))[tile.Id] = tile;
             AddChange(tile.Id);
             DueRound(tile.Id);
@@ -466,11 +475,48 @@ public sealed class TerrainSource : IDisposable
         var (min, max) = (r.ReadSingle(), r.ReadSingle());
         var stored = new float[cs * cs];
         r.ReadExactly(stored.AsSpan());
+        var coarse = NorthFirst(stored, cs);
+        var cover = ReadCover(folder);
+        if (cover is not null && WaterTile.Of(Route(id)) is { } water)
+            FollowWater(cover, water, coarse, cs);
         return new TileData
         {
-            Id = id, Detail = detail, Coarse = NorthFirst(stored, cs), MinHeight = min, MaxHeight = max, Cover = ReadCover(folder),
+            Id = id, Detail = detail, Coarse = coarse, MinHeight = min, MaxHeight = max, Cover = cover,
             Edits = TerrainSource.Edits.Find(Route(id)),
         };
+    }
+
+    /// A tile's land cover made to follow its water from OpenStreetMap: water where a cell's middle is in it, or a waterway
+    /// runs through it (so grass isn't planted in a stream narrower than a cell); where the cover says water
+    /// that OSM hasn't, and it isn't the sea (ground at sea level), what most of the land round it is (grassland if none is).
+    public static void FollowWater(byte[] cover, WaterTile water, float[] coarse, int coarseSide)
+    {
+        var levels = water.Levels(CoverCells, 0, 0.5f);
+        var step = (coarseSide - 1) / CoverCells;
+        var was = (byte[])cover.Clone();
+        Span<int> counts = stackalloc int[256];
+        for (var z = 0; z < CoverCells; z++)
+            for (var x = 0; x < CoverCells; x++)
+            {
+                var at = z * CoverCells + x;
+                if (!float.IsNaN(levels[at]))
+                {
+                    cover[at] = 80;
+                    continue;
+                }
+                if (was[at] != 80 || coarse[Math.Min(z * step + step / 2, coarseSide - 1) * coarseSide + Math.Min(x * step + step / 2, coarseSide - 1)] <= 0.5f)
+                    continue;
+                counts.Clear();
+                for (var dz = -2; dz <= 2; dz++)
+                    for (var dx = -2; dx <= 2; dx++)
+                        if ((uint)(z + dz) < CoverCells && (uint)(x + dx) < CoverCells && was[(z + dz) * CoverCells + x + dx] is var c and not 80)
+                            counts[c]++;
+                var best = 30;
+                for (var c = 0; c < 256; c++)
+                    if (counts[c] > counts[best])
+                        best = c;
+                cover[at] = (byte)best;
+            }
     }
 
     /// A 1 m tile's full heights from its Heights.bin, rows north to south.
@@ -746,7 +792,7 @@ public sealed class TerrainSource : IDisposable
         [.. _walls.Where(w => w.Bounds is var b && b.X1 >= gx0 && b.X0 <= gx1 && b.Z1 >= gz0 && b.Z0 <= gz1)];
 
     /// Whether a patch over a sample rectangle, its samples so many apart, has a tunnel's portal in it: a mouth within the reach its
-    /// samples would be let down in (Opened), or a box's wing wall. Such a patch is split down to the finest wherever that's in (Terrain),
+    /// samples would be let down in (Opened), or a box's wing wall, or a retaining wall near it. Such a patch is split down to the finest wherever that's in (Terrain),
     /// so no coarser one ever slopes across a mouth or over a wall.
     public bool AnyPortal(int gx0, int gz0, int gx1, int gz1, int step)
     {
@@ -755,6 +801,9 @@ public sealed class TerrainSource : IDisposable
             if (m.Extent(reach) is var e && m.X + e >= gx0 && m.X - e <= gx1 && m.Z + e >= gz0 && m.Z - e <= gz1)
                 return true;
         foreach (var w in _walls)
+            if (w.Bounds is var b && b.X1 >= gx0 && b.X0 <= gx1 && b.Z1 >= gz0 && b.Z0 <= gz1)
+                return true;
+        foreach (var w in _retaining)
             if (w.Bounds is var b && b.X1 >= gx0 && b.X0 <= gx1 && b.Z1 >= gz0 && b.Z0 <= gz1)
                 return true;
         return false;
@@ -894,7 +943,7 @@ public sealed class TerrainSource : IDisposable
     /// The height at a sample as it was downloaded, its edits left out.
     public bool TryBaseHeight(int gx, int gz, out float height) => TryHeight(gx, gz, out height, false);
 
-    private bool TryHeight(int gx, int gz, out float height, bool edited, bool trackbed = true)
+    private bool TryHeight(int gx, int gz, out float height, bool edited, bool trackbed = true, bool walled = true)
     {
         var tiles = _tiles;
         if (!Locate(_built, gx, gz, out var id, out var sx, out var sz) || !tiles.TryGetValue(id, out var tile))
@@ -907,13 +956,18 @@ public sealed class TerrainSource : IDisposable
             height = full[sz * Samples + sx];
         else
             height = CoarseHeight(tile.Coarse, sx, sz);
+        var sample = default(TrackbedSample);
         if (edited && tile.Edits is { } edits)
         {
             if (edits.Heights.Any && edits.Heights.Get(sx, sz) is { Mask: > 0 } edit)
                 height += (edit.Target - height) * (edit.Mask / 255f);
-            if (trackbed && edits.Trackbed is { Any: true } bed && bed.Get(sx, sz) is { On: > 0 } sample)
+            if (trackbed && edits.Trackbed is { Any: true } bed && (sample = bed.Get(sx, sz)).On > 0)
                 height = Trackbed.Apply(sample, height);
         }
+
+        // (Last, laid to the retaining wall by it, if there's one: but a track's or a road's own bed, unless it's in a turntable's pit.)
+        if (edited && trackbed && walled && tile.Walls is { } walls && NearestWall(walls, gx, gz) is var (wall, place) && (!Trackbed.OnBed(sample) || wall.Closed && !place.High))
+            height = wall.Shape(gx, gz, place, height);
 
         return true;
     }
@@ -951,6 +1005,94 @@ public sealed class TerrainSource : IDisposable
             _changes.Add((gx0, gz0, gx1, gz1));
         lock (_plantChanges)
             _plantChanges.Add((gx0, gz0, gx1, gz1));
+        WallsChange(gx0, gz0, gx1, gz1);
+    }
+
+    // --- Retaining walls. ---
+
+    /// The retaining walls round the route held, their lines in samples here, measured (set by the world, RouteWorld.UpdateWalls).
+    private volatile WallLine[] _retaining = [];
+
+    /// Where the ground's changed near one since the world last asked (TakeWallChanges): their heights are measured again.
+    private readonly List<(int X0, int Z0, int X1, int Z1)> _wallChanges = [];
+
+    private void WallsChange(int gx0, int gz0, int gx1, int gz1)
+    {
+        if (_retaining.Length == 0)
+            return;
+        lock (_wallChanges)
+            _wallChanges.Add((gx0, gz0, gx1, gz1));
+    }
+
+    public List<(int X0, int Z0, int X1, int Z1)> TakeWallChanges()
+    {
+        lock (_wallChanges)
+        {
+            if (_wallChanges.Count == 0)
+                return NoChanges;
+            var changes = _wallChanges.ToList();
+            _wallChanges.Clear();
+            return changes;
+        }
+    }
+
+    /// The retaining walls set: the patches round those that have come, gone or changed built again. Main thread.
+    public void SetRetaining(WallLine[] walls)
+    {
+        var was = _retaining;
+        _retaining = walls;
+        foreach (var tile in _tiles.Values)
+            tile.Walls = RetainingNear(tile.Id);
+        foreach (var w in was.Where(w => !walls.Any(w.Same)).Concat(walls.Where(w => !was.Any(w.Same))))
+        {
+            var (x0, z0, x1, z1) = w.Bounds;
+            HeightsEdited((int)Math.Floor(x0), (int)Math.Floor(z0), (int)Math.Ceiling(x1), (int)Math.Ceiling(z1));
+        }
+    }
+
+    /// The retaining walls within reach of a sample rectangle.
+    public WallLine[] RetainingNear(int gx0, int gz0, int gx1, int gz1)
+    {
+        var walls = _retaining;
+        return walls.Length == 0 ? walls : [.. walls.Where(w => w.Bounds is var b && b.X1 >= gx0 && b.X0 <= gx1 && b.Z1 >= gz0 && b.Z0 <= gz1)];
+    }
+
+    private WallLine[]? RetainingNear(Tile id) =>
+        RetainingNear(id.I * Quads, -(id.J + 1) * Quads, (id.I + 1) * Quads, -id.J * Quads) is { Length: > 0 } near ? near : null;
+
+    /// The nearest of some walls to a place (samples), if the ground there's shaped by it.
+    public static (WallLine Wall, WallLine.Place Place)? NearestWall(WallLine[] walls, double x, double z)
+    {
+        (WallLine, WallLine.Place)? best = null;
+        var least = double.MaxValue;
+        foreach (var wall in walls)
+            if (wall.Bounds is var b && x >= b.X0 && x <= b.X1 && z >= b.Z0 && z <= b.Z1 && wall.Nearest(x, z) is var place && place.Off < Math.Min(least, wall.ReachAt(place)))
+                (best, least) = ((wall, place), place.Off);
+        return best;
+    }
+
+    /// How far off a wall a place between the samples is read as the ground right against it (samples: past a square's diagonal, the
+    /// samples round it are all on its own side).
+    public const double WallNear = 1.5;
+
+    /// The ground's height at a place right by a wall, on its own side of it; null further off (between the samples there as anywhere).
+    public static float? ByWall(WallLine[]? walls, double x, double z) =>
+        walls is not null && NearestWall(walls, x, z) is var (wall, place) && !place.Past && place.Off < WallNear ? wall.Edge(place.Along, place.High) : null;
+
+    /// The ground's height under a point in world metres as it is without the retaining walls, interpolated; outside the tiles in, from
+    /// what's known of them.
+    public float UnwalledHeightAt(double x, double z)
+    {
+        var (gx, gz) = ((int)Math.Floor(x / Spacing), (int)Math.Floor(z / Spacing));
+        var (tx, tz) = ((float)(x / Spacing - gx), (float)(z / Spacing - gz));
+        if (!TryHeight(gx, gz, out var a, true, true, false))
+            return KnownHeight(gx, gz);
+        if (!TryHeight(gx + 1, gz, out var b, true, true, false)) b = a;
+        if (!TryHeight(gx, gz + 1, out var c, true, true, false)) c = a;
+        if (!TryHeight(gx + 1, gz + 1, out var d, true, true, false)) d = a;
+        var top = a + (b - a) * tx;
+        var bottom = c + (d - c) * tx;
+        return top + (bottom - top) * tz;
     }
 
     /// The sample rectangles whose heights have been shaped since the vegetation last asked (TakePlantChanges).
@@ -1002,6 +1144,9 @@ public sealed class TerrainSource : IDisposable
         var tz = (float)(fz - gz);
         if (!TryHeight(gx, gz, out var a))
             return KnownHeight(gx, gz);
+        // (By a retaining wall the samples round it are either side of it: on its own side, the ground right against it.)
+        if (_retaining.Length > 0 && Locate(_built, gx, gz, out var id, out _, out _) && _tiles.TryGetValue(id, out var tile) && ByWall(tile.Walls, fx, fz) is { } beside)
+            return beside;
         if (!TryHeight(gx + 1, gz, out var b)) b = a;
         if (!TryHeight(gx, gz + 1, out var c)) c = a;
         if (!TryHeight(gx + 1, gz + 1, out var d)) d = a;
@@ -1056,18 +1201,16 @@ public sealed class TerrainSource : IDisposable
         return top + (bottom - top) * tz;
     }
 
-    /// The ground's colour (linear; alpha, how much is tree canopy) and how much of each ground texture it calls for (grass, bare
-    /// earth, water; w, how dry the land is) at a sample, from its tile's splat (nearest cell).
-    public (float4 Cover, float4 Materials) Ground(int gx, int gz)
+    /// The ground's colour (linear; alpha, how much is tree canopy) at a sample, from its tile's splat (nearest cell).
+    public float4 Ground(int gx, int gz)
     {
         if (!Locate(_built, gx, gz, out var id, out var sx, out var sz) || !_tiles.TryGetValue(id, out var tile) || tile.Splat is not { } splat)
             return default;
         var (cx, cz) = (Math.Min(sx * SplatCells / Quads, SplatCells - 1), Math.Min(sz * SplatCells / Quads, SplatCells - 1));
-        var (color, materials) = (splat[(cz * SplatCells + cx) * 2], splat[(cz * SplatCells + cx) * 2 + 1]);
+        var color = splat[(cz * SplatCells + cx) * SplatWords];
         float Byte(uint word, int k) => ((word >> (k * 8)) & 0xFF) / 255f;
         float Square(float v) => v * v;
-        return (new float4(Square(Byte(color, 0)), Square(Byte(color, 1)), Square(Byte(color, 2)), Byte(color, 3)),
-            new float4(Byte(materials, 0), Byte(materials, 1), Byte(materials, 2), Byte(materials, 3)));
+        return new float4(Square(Byte(color, 0)), Square(Byte(color, 1)), Square(Byte(color, 2)), Byte(color, 3));
     }
 
     /// How much tree canopy the land cover has at a place (world metres; 0 to 1), blended between the four splat cells round it as the
@@ -1083,7 +1226,7 @@ public sealed class TerrainSource : IDisposable
         {
             var (ox, oz) = (k & 1, k >> 1);
             var w = (ox == 1 ? fx : 1f - fx) * (oz == 1 ? fz : 1f - fz);
-            canopy += Ground((int)Math.Floor((cx + ox + 0.5) * cell), (int)Math.Floor((cz + oz + 0.5) * cell)).Cover.W * w;
+            canopy += Ground((int)Math.Floor((cx + ox + 0.5) * cell), (int)Math.Floor((cz + oz + 0.5) * cell)).W * w;
         }
 
         return canopy;
@@ -1105,12 +1248,13 @@ public sealed class TerrainSource : IDisposable
     {
         var round = new byte[]?[9];
         var present = new bool[9];
+        var heights = new float[]?[9];
         for (var dj = -1; dj <= 1; dj++)
             for (var di = -1; di <= 1; di++)
                 if (tiles.TryGetValue(new Tile(id.I + di, id.J + dj), out var tile))
-                    (round[(dj + 1) * 3 + di + 1], present[(dj + 1) * 3 + di + 1]) = (tile.Cover, true);
+                    (round[(dj + 1) * 3 + di + 1], present[(dj + 1) * 3 + di + 1], heights[(dj + 1) * 3 + di + 1]) = (tile.Cover, true, tile.Coarse);
 
-        var splat = new uint[SplatCells * SplatCells * 2];
+        var splat = new uint[SplatCells * SplatCells * SplatWords];
         var cell = Quads / (float)SplatCells;
         var (x0, z0) = (id.I * Quads, -(id.J + 1) * Quads);
 
@@ -1122,6 +1266,8 @@ public sealed class TerrainSource : IDisposable
             for (var i = 0; i < nodes; i++)
                 dryness[j * nodes + i] = Dryness(id, round, present, x0 + i * DrynessStep, z0 + j * DrynessStep);
 
+        Span<float> mix = stackalloc float[GroundPaint.Most];
+        var route = Route(id);
         for (var row = 0; row < SplatCells; row++)
             for (var column = 0; column < SplatCells; column++)
             {
@@ -1133,34 +1279,72 @@ public sealed class TerrainSource : IDisposable
                 var top = dryness[nj * nodes + ni] + (dryness[nj * nodes + ni + 1] - dryness[nj * nodes + ni]) * fx;
                 var bottom = dryness[(nj + 1) * nodes + ni] + (dryness[(nj + 1) * nodes + ni + 1] - dryness[(nj + 1) * nodes + ni]) * fx;
                 var dry = top + (bottom - top) * fz;
+                var lie = LieAt(heights, id, x, z);
                 x += WarpLarge * (ValueNoise(x / 140f, z / 140f) * 2f - 1f) + WarpSmall * (ValueNoise(x / 35f + 17.3f, z / 35f) * 2f - 1f);
                 z += WarpLarge * (ValueNoise(x / 140f + 41.7f, z / 140f + 9.1f) * 2f - 1f) + WarpSmall * (ValueNoise(x / 35f, z / 35f + 63.2f) * 2f - 1f);
-                var (localCover, localMaterials) = Blend(id, round, present, x, z, LocalRadius, 3, dry);
-                var (regionalCover, regionalMaterials) = Blend(id, round, present, x, z, RegionalRadius, 2, dry);
+                var (localCover, localMaterials, localLand) = Blend(id, round, present, x, z, LocalRadius, 3, dry * (1f - 0.6f * lie));
+                var (regionalCover, regionalMaterials, regionalLand) = Blend(id, round, present, x, z, RegionalRadius, 2, dry * (1f - 0.6f * lie));
                 var cover = localCover + (regionalCover - localCover) * RegionalShare;
                 var materials = localMaterials + (regionalMaterials - localMaterials) * RegionalShare;
-                materials = new float4(materials.X, materials.Y, materials.Z, dry);
+                var land = new GroundMix.Land(localLand.Main + (regionalLand.Main - localLand.Main) * RegionalShare, localLand.Rough + (regionalLand.Rough - localLand.Rough) * RegionalShare);
+                mix.Clear();
+                (mix[0], mix[GroundMix.LandsOwn]) = (materials.X, materials.Y);
+                GroundMix.Add(mix, (route.I + (column + 0.5) / SplatCells) * Tiles.Size, (-(route.J + 1) + (row + 0.5) / SplatCells) * Tiles.Size, land,
+                    new GroundMix.Lie(lie, Vegetation.Smooth(0.03f, 0.25f, localMaterials.Z), regionalMaterials.Z), dry);
                 static uint B(float v) => (uint)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
-                splat[(row * SplatCells + column) * 2] = B(MathF.Sqrt(cover.X)) | B(MathF.Sqrt(cover.Y)) << 8 | B(MathF.Sqrt(cover.Z)) << 16 | B(cover.W) << 24;
-                splat[(row * SplatCells + column) * 2 + 1] = B(materials.X) | B(materials.Y) << 8 | B(materials.Z) << 16 | B(materials.W) << 24;
+                splat[(row * SplatCells + column) * SplatWords] = B(MathF.Sqrt(cover.X)) | B(MathF.Sqrt(cover.Y)) << 8 | B(MathF.Sqrt(cover.Z)) << 16 | B(cover.W) << 24;
+                (splat[(row * SplatCells + column) * SplatWords + 1], splat[(row * SplatCells + column) * SplatWords + 2]) = GroundMix.Pack(mix, materials.Z, dry);
             }
 
         return splat;
+    }
+
+    /// How low and flat the ground is at a place (world metres; 0 to 1): how far it's under the ground round it, 64 and 160 m off, from the
+    /// tiles' coarse heights.
+    private float LieAt(float[]?[] round, Tile id, float x, float z)
+    {
+        float? At(float px, float pz)
+        {
+            var (gx, gz) = ((int)MathF.Round(px / CoarseStride), (int)MathF.Round(pz / CoarseStride));
+            var across = Quads / CoarseStride;
+            var (i, k) = (FloorDiv(gx, across), FloorDiv(gz, across));
+            return round[(-k - 1 - id.J + 1) * 3 + i - id.I + 1] is { } coarse ? coarse[(gz - k * across) * CoarseSamples + gx - i * across] : null;
+        }
+
+        if (At(x, z) is not { } here)
+            return 0f;
+        var (sum, count) = (0f, 0);
+        for (var k = 0; k < 16; k++)
+        {
+            var (sin, cos) = MathF.SinCos(k * MathF.PI / 4f);
+            var off = k < 8 ? 64f : 160f;
+            if (At(x + cos * off, z + sin * off) is not { } there)
+                continue;
+            sum += there;
+            count++;
+        }
+
+        if (count < 8)
+            return 0f;
+        var (east, west, south, north) = (At(x + 16f, z) ?? here, At(x - 16f, z) ?? here, At(x, z + 16f) ?? here, At(x, z - 16f) ?? here);
+        var slope = MathF.Sqrt((east - west) * (east - west) + (south - north) * (south - north)) / 32f;
+        return Vegetation.Smooth(0.6f, 3.5f, sum / count - here) * (1f - Vegetation.Smooth(0.03f, 0.1f, slope));
     }
 
     /// Each class's colour and textures (Palette, MaterialsOf) where the land's humid and where it's arid, looked up.
     private static readonly float4[] Palettes = [.. Enumerable.Range(0, 256).Select(c => Palette((byte)c, 0f))];
     private static readonly float4[] AridPalettes = [.. Enumerable.Range(0, 256).Select(c => Palette((byte)c, 1f))];
     private static readonly float4[] Materials = [.. Enumerable.Range(0, 256).Select(c => MaterialsOf((byte)c, 0f))];
+    private static readonly GroundMix.Land[] Lands = [.. Enumerable.Range(0, 256).Select(c => LandOf((byte)c))];
     private static readonly float4[] AridMaterials = [.. Enumerable.Range(0, 256).Select(c => MaterialsOf((byte)c, 1f))];
 
-    /// Tent-weighted averages of the cover's colour and textures around (x, z) world metres, over (2n + 1)^2 points out to radius,
+    /// Tent-weighted averages of the cover's colour, its textures and how much of it is each kind of land (GroundMix.Land) around (x, z) world metres, over (2n + 1)^2 points out to radius,
     /// read across tile edges (from the covers round the tile id), as they look as dry as given (0 humid to 1 arid); points off the
     /// tiles don't count.
-    private (float4 Cover, float4 Materials) Blend(Tile id, byte[]?[] round, bool[] present, float x, float z, float radius, int n, float dryness)
+    private (float4 Cover, float4 Materials, GroundMix.Land Land) Blend(Tile id, byte[]?[] round, bool[] present, float x, float z, float radius, int n, float dryness)
     {
         var (cover, arid) = (default(float4), default(float4));
-        var (materials, aridMaterials) = (default(float4), default(float4));
+        var (materials, aridMaterials, main, rough) = (default(float4), default(float4), default(float4), default(float4));
         var weights = 0f;
         for (var j = -n; j <= n; j++)
             for (var i = -n; i <= n; i++)
@@ -1173,12 +1357,14 @@ public sealed class TerrainSource : IDisposable
                 arid += AridPalettes[c] * w;
                 materials += Materials[c] * w;
                 aridMaterials += AridMaterials[c] * w;
+                main += Lands[c].Main * w;
+                rough += Lands[c].Rough * w;
                 weights += w;
             }
 
         if (weights <= 0f)
-            return (Palette(30, dryness), MaterialsOf(30, dryness));
-        return ((cover + (arid - cover) * dryness) / weights, (materials + (aridMaterials - materials) * dryness) / weights);
+            return (Palette(30, dryness), MaterialsOf(30, dryness), LandOf(30));
+        return ((cover + (arid - cover) * dryness) / weights, (materials + (aridMaterials - materials) * dryness) / weights, new GroundMix.Land(main / weights, rough / weights));
     }
 
     // How dry the land is, from its own cover rather than where it is (the West runs from rainforest to desert): each class's say in
@@ -1259,12 +1445,24 @@ public sealed class TerrainSource : IDisposable
         return top + (bottom - top) * tz;
     }
 
-    /// Each class's ground texture, as dry as given (0 humid to 1 arid): x grass (and the forest floor), y bare earth, z water.
+    /// Which of the lands with a mix of their own (GroundMix.Land) a class is.
+    private static GroundMix.Land LandOf(byte cover) => cover switch
+    {
+        10 => new(new float4(1f, 0f, 0f, 0f), default),
+        50 => new(new float4(0f, 1f, 0f, 0f), default),
+        30 => new(new float4(0f, 0f, 1f, 0f), default),
+        40 => new(new float4(0f, 0f, 0f, 1f), default),
+        20 => new(default, new float4(1f, 0f, 0f, 0f)),
+        60 => new(default, new float4(0f, 1f, 0f, 0f)),
+        90 or 95 => new(default, new float4(0f, 0f, 1f, 0f)),
+        _ => default,
+    };
+
+    /// Each other class's ground texture, as dry as given (0 humid to 1 arid): x grass, y bare earth, z water.
     private static float4 MaterialsOf(byte cover, float dryness) => cover switch
     {
-        20 => new float4(1f - 0.4f * dryness, 0.4f * dryness, 0f, 0f), // shrubland: in a dry place, earth between the bushes
-        50 => new float4(0.35f, 0.65f, 0f, 0f), // built-up: yards and verges between the hard ground
-        60 or 70 => new float4(0f, 1f, 0f, 0f),
+        10 or 20 or 30 or 40 or 50 or 60 or 90 or 95 => default,
+        70 => new float4(0f, 1f, 0f, 0f),
         80 => new float4(0f, 0f, 1f, 0f),
         _ => new float4(1f, 0f, 0f, 0f),
     };
@@ -1289,8 +1487,8 @@ public sealed class TerrainSource : IDisposable
         10 => new float4(0.040f, 0.062f, 0.026f, 1f),   // tree cover
         20 => new float4(0.072f, 0.082f, 0.044f, 0.3f), // shrubland
         30 => new float4(0.078f, 0.100f, 0.044f, 0f),   // grassland
-        40 => new float4(0.100f, 0.100f, 0.054f, 0f),   // cropland
-        50 => new float4(0.062f, 0.074f, 0.048f, 0.2f), // built-up: roofs and roads among lawns and street trees
+        40 => new float4(0.084f, 0.104f, 0.044f, 0f),   // cropland: what's growing in it
+        50 => new float4(0.068f, 0.092f, 0.041f, 0.2f), // built-up: its lawns
         60 => new float4(0.110f, 0.100f, 0.082f, 0f),   // bare
         70 => new float4(0.700f, 0.720f, 0.750f, 0f),   // snow and ice
         80 => new float4(0.015f, 0.030f, 0.040f, 0f),   // water

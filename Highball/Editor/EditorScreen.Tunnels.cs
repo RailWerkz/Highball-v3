@@ -335,7 +335,7 @@ public sealed partial class EditorScreen
         {
             var (from, to) = (SkewToRoad(tunnel, false), SkewToRoad(tunnel, true));
             ImGui.BeginDisabled(from is null && to is null);
-            if (ImGui.Button("Line up with road##tunnel", new float2(width - S(16f), 0f)))
+            if (Press("Line up with road##tunnel", new float2(width - S(16f), 0f)))
                 TurnTunnel(tunnel, from, to);
             ImGui.EndDisabled();
         }
@@ -344,7 +344,7 @@ public sealed partial class EditorScreen
         ImGui.TextWrapped($"{Distance(tunnel.Along.To - tunnel.Along.From)} · {tracks}");
         // (One found can't be taken away, only set otherwise.)
         ImGui.BeginDisabled(tunnel.Object.Id <= 0);
-        if (ImGui.Button("Delete##tunnel", new float2(width - S(16f), 0f)))
+        if (Press("Delete##tunnel", new float2(width - S(16f), 0f)))
             DeleteTunnel(tunnel);
         ImGui.EndDisabled();
     }

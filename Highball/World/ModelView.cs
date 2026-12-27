@@ -98,11 +98,13 @@ public sealed unsafe class ModelView : IDisposable
             var pieces = name.Split('|');
             if (pieces.Length > 1)
             {
-                // (A converted model's part: its texture, beside it in Textures, or in its 1K size's folder there, as the plants' are; a
-                // lens lit.)
+                // (A converted model's part: its texture, beside it in Textures, or in its 1K size's folder there, as the plants' are;
+                // a placed model's, in those they share; a lens lit.)
                 var textures = Path.Combine(Path.GetDirectoryName(path)!, "Textures");
                 var file = Path.Combine(textures, pieces[^1]);
-                texture = TextureOf(File.Exists(file) ? file : Path.Combine(textures, "1K", pieces[^1]));
+                var shared = Path.Combine(PlacedFiles.Textures, pieces[^1]);
+                texture = TextureOf(File.Exists(file) ? file : File.Exists(shared) ? shared
+                    : Path.Combine(textures, "1K", pieces[^1]));
                 material = new float2(pieces[0] == "Light" ? 8f : 7f, 0f);
             }
             else

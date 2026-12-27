@@ -11,6 +11,7 @@ namespace Highball.Editor;
 ///   where no junction or diamond joins them.
 /// - Lineside: a sign or pole nearer the track than 8 ft (its clearance); scenery off the ground (more than a metre above or below
 ///   it) with no track near (a bridge's).
+/// - Bridges: two tracks over a bridge's outline more than half a metre apart in height side by side (its deck can't be level under both).
 /// - Circuits and signals: a joint inside a turnout's fouling point; a circuit shorter than a car; a signal with no route on.
 public sealed partial class EditorScreen
 {
@@ -18,6 +19,7 @@ public sealed partial class EditorScreen
     [
         "Cant above 6 in", "Cant steps", "Curve too sharp for its track", "Junctions too close", "Overlapping track",
         "Too close to the track", "Off the ground", "Joint inside fouling point", "Circuit shorter than a car", "Signal with no route",
+        "Tracks uneven on a bridge",
     ];
 
     /// The sharpest each kind of track is checked against (degrees, arc definition); kinds not here aren't.
@@ -98,6 +100,16 @@ public sealed partial class EditorScreen
                 }
             }
         }
+
+        foreach (var deck in _world.Decks.Values.Where(d => Tiles.Under(d.Corners[0]) == tile))
+            for (var i = 0; i < deck.Tracks.Length; i++)
+                if (deck.Tracks[i].Where(p => deck.Contains((p.X, p.Z))).Select(p => (At: (p.X, p.Z), Apart: Math.Abs(deck.TrackHeight(i, (p.X, p.Z), true) - p.Height)))
+                    .DefaultIfEmpty().MaxBy(p => p.Apart) is { Apart: > 0.5 } worst)
+                {
+                    found.Add(new Problem(Severity.Warning, "Tracks uneven on a bridge", $"The tracks on bridge outline {deck.Id} are {Units.Length(worst.Apart)} apart in height",
+                        worst.At, SelKind.None, null));
+                    break;
+                }
 
         if (track.TileJunctions.TryGetValue(tile, out var junctions))
             foreach (var junction in junctions.Values)

@@ -14,9 +14,9 @@ public enum AngleCock : byte { Closed, Partial, Open }
 
 /// A car's air brake as a host's snapshot carries it: its brake pipe, reservoirs and cylinder (psi), its control valve, its retainer,
 /// how long its emergency vent stays open; an engine's control valve's own cylinder (Pilot), what's been bailed off of it, its main
-/// reservoir, its equalizing reservoir and whether its compressor's pumping.
+/// reservoir, its equalizing reservoir and whether its compressor's pumping; how much longer its bleed rod's held (seconds).
 public readonly record struct AirState(double BrakePipe, double Auxiliary, double Emergency, double Cylinder, BrakeValve Valve, Retainer Retainer,
-    double VentLeft, double Pilot, double Bailed, double MainReservoir, double Equalizing, bool Compressing);
+    double VentLeft, double Pilot, double Bailed, double MainReservoir, double Equalizing, bool Compressing, double BleedLeft = 0.0);
 
 /// A brake valve working the brake pipe from where it is in the train: the lead's (its equalizing reservoir eased towards what the
 /// automatic brake handle asks, ER) or a DP remote's (its equalizing reservoir the lead's, as its radio last heard), and whether it's
@@ -32,7 +32,8 @@ public readonly record struct BrakeValveAt(int Car, double Equalizing, bool Emer
 /// it (as far as the more closed lets it); an open cock with no hose on it (the train's ends, or a coupling's hose parted) vents the pipe
 /// to the air (as far as it's open), which puts the brakes in emergency. The brake valves (BrakeValveAt) feed it from their consist's main reservoir through a relay valve to hold it at
 /// their equalizing reservoir's pressure, or vent it; in emergency they vent it wide open, and the two-way EOT at the rear vents it there
-/// too. Each locomotive's compressor fills its main reservoir (its governor cutting in and out; faster with its engine), the units of a
+/// too. A car's bleed rod pulled lets its reservoirs and its cylinder out to the air, whatever its pipe has: its brake's let off with no engine
+/// (the pipe charged, its reservoirs fill from it again). Each locomotive's compressor fills its main reservoir (its governor cutting in and out; faster with its engine), the units of a
 /// consist sharing theirs through the MU pipe. An engine's brake cylinder is fed from its main reservoir: the independent brake's
 /// pressure or its control valve's (less what's been bailed off), whichever's more.
 ///
@@ -70,6 +71,11 @@ public sealed class AirBrake(List<TrainCar> cars)
     private const double Charging = 0.012, EmergencyCharging = 0.008, ServicePort = 0.06, ReleasePort = 0.05, Dump = 0.5, QuickService = 0.08,
         EmergencyVent = 1.5;
 
+    /// A car's bleed rod: how fast it lets its reservoirs and its cylinder out, what they're down to when it's done, and how long it's
+    /// held at most (seconds: its pipe charged, they'd never be empty).
+    private const double BleedPort = 1.2, BledTo = 1.0;
+    public const double BleedSeconds = 15.0;
+
     /// How much a control valve's quick service takes off its pipe; how far the pipe must fall below its auxiliary to apply (released,
     /// and lapped), and rise above it to release; how fast its pipe must fall to put it in emergency (psi a second, sensed over Sensing
     /// seconds) and how long it takes to go; how long its emergency vent stays open (no recharging till it shuts).
@@ -97,7 +103,8 @@ public sealed class AirBrake(List<TrainCar> cars)
     public double Flow { get; private set; }
 
     /// What's heard of it (psi·ft³ a second of air let out to the atmosphere, its last step): the lead's brake valve exhausting the pipe
-    /// (a reduction), and venting it wide open (an emergency); each car's angle cocks venting it (open, with no hose on them).
+    /// (a reduction), and venting it wide open (an emergency); each car's angle cocks venting it (open, with no hose on them), and its
+    /// bleed rod letting its reservoirs out.
     public double LeadExhaust { get; private set; }
     public double LeadDump { get; private set; }
     public double[] Bleeding { get; private set; } = [];
@@ -219,7 +226,8 @@ public sealed class AirBrake(List<TrainCar> cars)
             if (i == n - 1 || !hoses[i])
                 venting += CockVent * rear;
             _diagonal[i] += venting;
-            Bleeding[i] = venting * cars[i].BrakePipe;
+            Bleeding[i] = venting * cars[i].BrakePipe
+                + (cars[i].BleedLeft > 0.0 ? BleedPort * (cars[i].Auxiliary + cars[i].EmergencyReservoir + cars[i].Cylinder) : 0.0);
         }
 
         // (The brake pipe, the whole chain at once: each car's length gaining what flows in from its neighbours (through their hose and
@@ -373,6 +381,21 @@ public sealed class AirBrake(List<TrainCar> cars)
                 if (car.VentLeft > 0.0)
                     _diagonal[i] += EmergencyVent;
                 break;
+            }
+        }
+
+        // (Its bleed rod held: its reservoirs and its cylinder let out. Empty, its valve's back at release, unless its pipe's charged.)
+        if (!engine && car.BleedLeft > 0.0)
+        {
+            car.Auxiliary = Vent(car.Auxiliary, auxiliaryVolume, BleedPort, h, 0.0);
+            car.EmergencyReservoir = Vent(car.EmergencyReservoir, emergencyVolume, BleedPort, h, 0.0);
+            cylinder = Vent(cylinder, cylinderVolume, BleedPort, h, 0.0);
+            car.BleedLeft = Math.Max(car.BleedLeft - h, 0.0);
+            if (Math.Max(car.Auxiliary, Math.Max(car.EmergencyReservoir, cylinder)) < BledTo)
+            {
+                (car.Auxiliary, car.EmergencyReservoir, cylinder, car.BleedLeft) = (0.0, 0.0, 0.0, 0.0);
+                if (pipe < ServiceSensitivity)
+                    (car.Valve, car.VentLeft, car.QuickFrom) = (BrakeValve.Release, 0.0, double.NaN);
             }
         }
 

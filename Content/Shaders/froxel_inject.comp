@@ -2,7 +2,7 @@
 // The light in the air, a froxel at a time (Atmospherics): a grid over the view, its slices spaced further apart the further out they
 // are. For each, how much the air there scatters and dims (fog lying low and thinning above its top, a haze, dust kicked up low near
 // the ground, rain or snow falling), and the light it scatters towards the eye: the sun (through its shadows, the hills' and the
-// clouds'), the sky all round, and every lamp that reaches it (lights.glsl's, through their beams and their shadows). Blended with what
+// clouds'), the sky all round (in a building's room, the light in it), and every lamp that reaches it (lights.glsl's, through their beams and their shadows). Blended with what
 // last frame found at the same place in the world (its slices jittered, so over a few frames each froxel's sampled all through).
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -14,6 +14,7 @@ layout(set = 0, binding = 1) uniform sampler3D history;
 #include "lighting.glsl"
 #define HARD_SHADOWS
 #include "shadows.glsl"
+#include "indoor.glsl"
 #define LIGHT_SET 3
 #define AIR_ONLY
 #include "lights.glsl"
@@ -57,7 +58,10 @@ void main()
     vec3 sun = sky.sunDirection.xyz;
     float g = pc.dust.y;
     vec3 light = SunColor * sunShadow(relative, sun, sun) * Pi * phaseHG(dot(sun, view), g) * pc.dust.w;
-    light += (Zenith * 0.6 + sky.groundLit.rgb * 0.4) * 0.5;
+    IndoorLit lit;
+    float indoors = indoorLight(relative, vec3(0.0), lit);
+    vec3 round_ = Zenith * 0.6 + sky.groundLit.rgb * 0.4;
+    light += (indoors > 0.0 ? mix(round_, lit.lamps + lit.day, indoors) : round_) * 0.5;
     vec2 pixel = uv * shadow.screen.xy;
     light += airLamps(relative, view, g, pixel, false) * pc.dust.z;
     vec4 now = vec4(light * scattering, extinction);

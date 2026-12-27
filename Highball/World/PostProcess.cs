@@ -393,24 +393,35 @@ public sealed unsafe class PostProcess : IDisposable
 
         _current = 1 - _current;
         var (w, h) = (_size.X, _size.Y);
+        var span = GpuTimers.Begin(cmd, "Motion");
         Run(cmd, _motionPass, _motionSet, target.Size.X, target.Size.Y);
+        GpuTimers.End(cmd, span);
+        span = GpuTimers.Begin(cmd, AntiAliasing.Mode switch { AntiAliasing.Dlss => "DLSS", AntiAliasing.Fsr => "FSR", _ => "Anti-aliasing" });
         Build(cmd, target, motion, camera, aspect);
+        GpuTimers.End(cmd, span);
 
         // Bloom: down the chain, then back up it.
+        span = GpuTimers.Begin(cmd, "Bloom");
         Run(cmd, _down, _firstDownSets[_current], w >> 1, h >> 1);
         for (var i = 1; i < BloomLevels; i++)
             Run(cmd, _down, _downSets[i], w >> (i + 1), h >> (i + 1));
         for (var i = BloomLevels - 2; i >= 0; i--)
             Run(cmd, _up, _upSets[i], w >> (i + 1), h >> (i + 1));
 
+        GpuTimers.End(cmd, span);
+
         // The picture's brightness, for exposure.
+        span = GpuTimers.Begin(cmd, "Exposure");
         cmd.BindPipeline(VkPipelineBindPoint.Compute, _measure);
         cmd.BindDescriptorSets(VkPipelineBindPoint.Compute, _computeLayout, 0, [_measureSets[_current]], []);
         cmd.Dispatch(1, 1, 1);
         Between(cmd);
+        GpuTimers.End(cmd, span);
 
+        span = GpuTimers.Begin(cmd, "God rays and glare");
         Run(cmd, _rays, _raysSets[_current], w / 4, h / 4);
         Between(cmd, VkPipelineStageFlags.FragmentShaderBit);
+        GpuTimers.End(cmd, span);
 
         _previousViewProjection = viewProjection;
         (_previousView, _previousProjection) = (Numerics(MathEx.LookTo(default, camera.Forward, camera.Roll == 0f ? new float3(0f, 1f, 0f) : camera.Up)),

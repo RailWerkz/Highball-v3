@@ -118,7 +118,7 @@ public sealed class Tmds : IDisposable
         _vulkanBackend = new VulkanBackend(in backend);
         PopOut.Init(_window);
         Style.LoadFonts();
-        Style.SetAccent(Settings.Current.Accent);
+        Theme.Use(Settings.Current.Theme);
         _logo = Texture2D.LoadFile(ContentPath.Get(BrutalScreen.LogoFile), false, true);
         _logoRef = _vulkanBackend.AddTexture(_logo.Sampler, _logo.View, VkImageLayout.ShaderReadOnlyOptimal);
     }

@@ -8,214 +8,284 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// The coupling selected in a game (a coupler clicked within GameScreen's reach), on a card that looks as the vehicle window's does and
-/// slides in and out where it does. Between two cars: their knuckles (coupled, and what they're carrying; or apart, and how far), the
-/// pin lifted to uncouple them, and uncoupled, each knuckle opened or shut; their air hose (joined or parted) and the angle cock either side of it, the brake pipe each side and
-/// how the air stands across it; and the steps to uncouple them, each ticked as it's done. At a train's end: its angle cock, and
-/// whether it's venting, and its knuckle opened or shut; at its rear, the EOT or flag hung on it. Each is a command (only for whoever may work the train: Simulation.May); why the last couldn't be done shown
-/// under it.
+/// The coupling selected in a game (a coupler clicked within GameScreen's reach), down the right of the screen where a vehicle's window
+/// is (SidePanel). At its head which it is, and a picture of its two cars' ends as they stand, apart as far as they are; the end towards
+/// the lead unit on the left, as in the train's pictures (TrainStrips). Between two cars: whether they're coupled and what they're
+/// carrying, the pin lifted to uncouple them, and uncoupled, each knuckle opened or shut; the brake pipe drawn across it, its angle
+/// cocks as they're turned and its hose joined or parted, each worked under its own car; and each car's own air, let out by its bleed
+/// rod. At a train's end: its angle cock and whether it's venting, its car's air, and its knuckle; at its rear, the EOT or flag hung on
+/// it. Each is a command (only for whoever may work the train: Simulation.May).
 public sealed class CouplingWindow
 {
-    private static float Inner => S(300f);
-
-    private readonly RailWerkz.UI.Anim.Slide _slide = new();
+    private const float Wide = SidePanel.Wide, Margin = SidePanel.Margin;
+    private readonly SidePanel _panel = new();
 
     /// The coupling shown (its train, and the coupling: car Coupling and the next; -1 the train's front, its last car its rear), kept
-    /// while it slides out; how tall the card came out last frame, and how far down it is.
+    /// while it slides out; and how much of the screen's right it covers.
     private (Train Train, int Coupling)? _shown;
-    public float Height { get; private set; }
-    private float _y;
+    public float Covers => _panel.Covers;
+
+    /// One of the cars either side of a coupling: its place, and which of its ends is there (its train's rear's, or its front's).
+    private readonly record struct Side(int Car, bool Rear);
 
     /// Drawn for a coupling of a train (none: slid out), whether the player may work it, what's done with a command, what's done when
-    /// it's closed, and the room down the screen it's kept within (top and bottom).
+    /// it's closed, and the room down the screen it fills (top to bottom).
     public void Draw(float2 size, Train? train, int coupling, bool worked, Action<Command> send, Action close, float top, float bottom)
     {
         var showing = train is not null && coupling >= -1 && coupling < train.Cars.Count;
         if (showing)
             _shown = (train!, coupling);
-        var slid = _slide.Update(showing);
-        if (!_slide.Seen || _shown is not var (shownTrain, shownCoupling) || shownCoupling >= shownTrain.Cars.Count)
+        if (!_panel.Update(showing) || _shown is not var (shownTrain, shownCoupling) || shownCoupling >= shownTrain.Cars.Count)
             return;
         (train, coupling) = (shownTrain, shownCoupling);
 
-        var (margin, width) = (S(16f), Inner + S(24f));
-        var (above, below) = (MathF.Max(top, 0f) + margin, MathF.Min(bottom, size.Y) - margin);
-        var y = top <= 0f ? above : MathF.Max(above, (above + below - Height) * 0.5f);
-        _y = _slide.Home && !RailWerkz.UI.Anim.Tween.ReduceMotion ? _y + (y - _y) * (1f - MathF.Exp(-ImGui.GetIO().DeltaTime * 10f)) : y;
-        ImGui.SetNextWindowPos(new float2(size.X - margin - width + (width + margin * 2f) * (1f - slid), _y), ImGuiCond.Always);
-        ImGui.SetNextWindowSize(new float2(width, 0f), ImGuiCond.Always);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(12f), S(12f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), S(4f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(6f), S(4f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, S(6f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, Surface.WithAlpha(0.9f).Float4);
-        ImGui.PushStyleColor(ImGuiCol.Border, Stroke.Float4);
-        ImGui.PushFont(MonoBold, S(12f));
-        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoScrollbar
-            | ImGuiWindowFlags.AlwaysAutoResize | (_slide.Home && showing ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoInputs);
-        PopOut.KeepNextIn();
-        if (ImGui.Begin("##coupling", flags))
+        // (What's on the left and on the right of it: nothing past the train's ends.)
+        Side? left = coupling < 0 ? null : new Side(coupling, true), right = coupling >= train.Cars.Count - 1 ? null : new Side(coupling + 1, false);
+        var flipped = TrainStrips.Flipped(train);
+        if (flipped)
+            (left, right) = (right, left);
+        _panel.Draw("##coupling", size, top, bottom, showing, (draw, at, k, box) =>
         {
-            Height = ImGui.GetWindowHeight();
-            var end = coupling < 0 || coupling >= train.Cars.Count - 1;
-            var title = coupling < 0 ? "FRONT OF THE TRAIN" : end ? "REAR OF THE TRAIN"
-                : string.Create(CultureInfo.InvariantCulture, $"COUPLING  CAR {coupling + 1} | CAR {coupling + 2}");
-            if (OverlayCard.Title(title) && showing)
+            if (Head(draw, at, k, train, coupling) && showing)
                 close();
-            ImGui.BeginDisabled(!worked);
-            if (end)
-                End(train, coupling < 0 ? 0 : train.Cars.Count - 1, rear: coupling >= 0, send);
-            else
-                Between(train, coupling, send);
-            ImGui.EndDisabled();
-        }
-
-        ImGui.End();
-        ImGui.PopFont();
-        ImGui.PopStyleColor(2);
-        ImGui.PopStyleVar(5);
-    }
-
-    /// A car as it's named here: its place in the train, and its road number or its kind.
-    private static string Named(Train train, int car)
-    {
-        var vehicle = train.Cars[car];
-        return string.Create(CultureInfo.InvariantCulture, $"CAR {car + 1}  ") + (vehicle.RoadNumber.Length > 0 ? vehicle.RoadNumber : vehicle.Def.Name).ToUpperInvariant();
-    }
-
-    /// A train's end: the angle cock there, the brake pipe, and whether it's venting.
-    private static void End(Train train, int car, bool rear, Action<Command> send)
-    {
-        var vehicle = train.Cars[car];
-        Section(rear ? "REAR OF THE TRAIN" : "FRONT OF THE TRAIN");
-        Reading("CAR", Named(train, car), Inner);
-        Cock(train, car, rear, "ANGLE COCK", send);
-        Reading("BP", string.Create(CultureInfo.InvariantCulture, $"{vehicle.BrakePipe:0} PSI"), Inner);
-        var open = vehicle.CockAt(rear) != AngleCock.Closed;
-        Reading("AIR", open ? "OPEN: VENTING" : "CLOSED", Inner, open ? Stop : Clear);
-
-        if (rear)
-        {
-            var hung = vehicle.DeviceAt(rear: true);
-            Section("END OF TRAIN");
-            Reading("DEVICE", hung switch { EndDevice.Eot => "EOT", EndDevice.Flag => "FLAG", _ => "NONE" }, Inner);
-            void Hang(string label, EndDevice device)
+            Ends(draw, at + new float2(Margin, 92f) * k, k, train, coupling, left, right, flipped);
+            _panel.Page("##couplingpage", at, box, k, 230f, page =>
             {
-                if (hung != device && ImGui.Button(label, new float2(Inner, 0f)))
-                    send(new EndDeviceCommand(train.Id, device));
-            }
-
-            Hang("ADD EOT", EndDevice.Eot);
-            Hang("ADD FLAG", EndDevice.Flag);
-            Hang("REMOVE", EndDevice.None);
-        }
-
-        // (Its knuckle: one broken where the train parted stays broken at the end it's left on.)
-        var broken = vehicle.KnuckleBroken(rear);
-        Section("KNUCKLE");
-        Reading("KNUCKLE", broken ? "BROKEN" : "GOOD", Inner, broken ? Stop : Clear);
-        if (broken && ImGui.Button("FIT A NEW KNUCKLE", new float2(Inner, 0f)))
-            send(new KnuckleCommand(train.Id, rear ? train.Cars.Count - 1 : -1));
-        Knuckle(train, car, rear, "KNUCKLE", send);
+                ImGui.BeginDisabled(!worked);
+                if (left is { } a && right is { } b)
+                    Between(page, k, train, coupling, a, b, send);
+                else
+                    End(page, k, train, left, right, send);
+                ImGui.EndDisabled();
+            });
+        });
     }
 
-    /// A coupling between two cars: its knuckles, its hose and cocks, and the steps to uncouple it.
-    private static void Between(Train train, int k, Action<Command> send)
+    private static bool Head(ImDrawListPtr draw, float2 at, float k, Train train, int coupling)
     {
         var inv = CultureInfo.InvariantCulture;
-        var (ahead, behind) = (train.Cars[k], train.Cars[k + 1]);
-        var (coupled, hose) = (train.Coupled[k], train.Hose[k]);
-        var (aheadCock, behindCock) = (ahead.CockAt(rear: true), behind.CockAt(rear: false));
-        var apart = Math.Max(train.Extension[k], 0.0);
+        var (min, max) = (at + new float2(Margin, Margin) * k, at + new float2(Wide - Margin, 86f) * k);
+        Bevel(draw, min, max, Well, true);
+        var (front, rear) = (coupling < 0, coupling >= train.Cars.Count - 1);
+        var name = front ? "Front of train" : rear ? "Rear of train" : string.Create(inv, $"Cars {coupling + 1} and {coupling + 2}");
+        var under = front || rear ? string.Create(inv, $"Car {(front ? 1 : coupling + 1)}, {VehicleWindow.NameOf(train.Cars[front ? 0 : coupling])}")
+            : $"{VehicleWindow.NameOf(train.Cars[coupling])} and {VehicleWindow.NameOf(train.Cars[coupling + 1])}";
+        var type = 26f * k * HeadingScale;
+        var tall = Canvas.TextSize(PlateFont, type, name).Y;
+        var y = (min.Y + max.Y - tall - 2f * k - Canvas.TextSize(WordFont, 14f * k, under).Y) * 0.5f;
+        draw.AddText(PlateFont, type, new float2(min.X + 16f * k, y), Text, name);
+        Instruments.Words(draw, 14f * k, new float2(min.X + 16f * k, y + tall + 2f * k), TextDim, under);
+        return SidePanel.Cross(draw, new float2(max.X, min.Y), k);
+    }
 
-        Section(coupled ? "KNUCKLES  COUPLED" : "KNUCKLES  UNCOUPLED");
-        Reading("AHEAD", Named(train, k), Inner);
-        Reading("BEHIND", Named(train, k + 1), Inner);
+    /// The cars' ends there, at one scale, meeting in the middle; uncoupled, as far apart as they are, and how far.
+    private static void Ends(ImDrawListPtr draw, float2 at, float k, Train train, int coupling, Side? left, Side? right, bool flipped)
+    {
+        const float Metre = 20f, Farthest = 14f;
+        var (min, max) = (at, at + new float2(Wide - Margin * 2f, 138f) * k);
+        Bevel(draw, min, max, Well, true);
+        var both = left is not null && right is not null;
+        var apart = both && !train.Coupled[coupling] ? Math.Max(train.Extension[coupling], 0.0) : 0.0;
+        var half = MathF.Min((float)apart, Farthest) * Metre * k * 0.5f;
+        var (middle, foot) = ((min.X + max.X) * 0.5f, max.Y - 9f * k);
+        draw.PushClipRect(min + new float2(k, k), max - new float2(k, k), true);
+        draw.AddRectFilled(new float2(min.X, foot - 2f * k), new float2(max.X, foot + k), BevelLight);
+        if (left is { } a)
+        {
+            var car = train.Cars[a.Car];
+            VehiclePictures.Draw(draw, car, new float2(middle - half - (float)car.Def.Length * Metre * k, foot), Metre * k, frontRight: car.Reversed != flipped);
+        }
+
+        if (right is { } b)
+            VehiclePictures.Draw(draw, train.Cars[b.Car], new float2(middle + half, foot), Metre * k, frontRight: train.Cars[b.Car].Reversed != flipped);
+        if (apart > 0.05)
+        {
+            var y = min.Y + 20f * k;
+            draw.AddLine(new float2(middle - half, y), new float2(middle + half, y), TextDim, k);
+            foreach (var x in new[] { middle - half, middle + half })
+                draw.AddLine(new float2(x, y - 6f * k), new float2(x, y + 6f * k), TextDim, k);
+            // (Under the line where there's room between them; else over their roofs, on a plate.)
+            var words = Units.Length(apart);
+            var wide = Canvas.TextSize(Mono, 14f * k, words);
+            var under = new float2(middle, y + 8f * k);
+            if (wide.X > half * 2f - 6f * k)
+                draw.AddRectFilled(under - new float2(wide.X * 0.5f + 5f * k, k), under + new float2(wide.X * 0.5f + 5f * k, wide.Y + k), Well);
+            Instruments.Figures(draw, 14f * k, under, Text, words, Align.Center);
+        }
+
+        draw.PopClipRect();
+    }
+
+    // --- Between two cars. ---
+
+    private static void Between(Column page, float k, Train train, int coupling, Side left, Side right, Action<Command> send)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var (coupled, hose) = (train.Coupled[coupling], train.Hose[coupling]);
         if (coupled)
         {
-            var force = train.CouplerForce[k];
-            var amount = Units.Imperial ? string.Create(inv, $"{Math.Abs(force) / 4448.2216:0} KLBS") : string.Create(inv, $"{Math.Abs(force) / 1000.0:0} KN");
-            Reading("FORCE", (force > 1.0 ? "PULLING  " : force < -1.0 ? "PUSHING  " : "SLACK  ") + amount, Inner);
-            if (ImGui.Button("UNCOUPLE", new float2(Inner, 0f)))
-                send(new UncoupleCommand(train.Id, k));
-            if (hose && (aheadCock != AngleCock.Closed || behindCock != AngleCock.Closed))
-            {
-                ImGui.PushStyleColor(ImGuiCol.Text, Stop.Float4);
-                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Inner);
-                ImGui.TextWrapped("AIR IS THROUGH: CLOSE THE COCKS AND PART THE HOSE FIRST");
-                ImGui.PopTextWrapPos();
-                ImGui.PopStyleColor();
-            }
+            var force = train.CouplerForce[coupling];
+            var amount = Units.Imperial ? string.Create(inv, $"{Math.Abs(force) / 4448.2216:0} klbs") : string.Create(inv, $"{Math.Abs(force) / 1000.0:0} kN");
+            page.State("Coupled", Clear, force > 1.0 ? "Pulling " + amount : force < -1.0 ? "Pushing " + amount : "Slack");
+            if (page.Keys("uncouple", new KeyOf("Uncouple")) == 0)
+                send(new UncoupleCommand(train.Id, coupling));
         }
         else
-            Reading("APART", Units.Length(apart).ToUpperInvariant(), Inner);
-        if (train.KnuckleBrokenAt(k))
         {
-            Reading("KNUCKLE", "BROKEN", Inner, Stop);
-            if (ImGui.Button("FIT A NEW KNUCKLE", new float2(Inner, 0f)))
-                send(new KnuckleCommand(train.Id, k));
+            page.State("Uncoupled", Accent, "");
+            // (Each knuckle opened or shut by hand: one open, they couple as they meet.)
+            if (train.KnuckleBrokenAt(coupling))
+                page.Heading("Knuckles", "Broken", Stop);
+            else
+                page.Heading("Knuckles");
+            page.Pair(a => Knuckle(a, train, left, true, send), b => Knuckle(b, train, right, true, send));
+            Fit(page, train, coupling, train.KnuckleBrokenAt(coupling), send);
         }
 
-        // (Uncoupled, each knuckle opened or shut by hand: one open, they couple as they meet.)
-        if (!coupled)
-        {
-            Knuckle(train, k, true, string.Create(inv, $"CAR {k + 1} KNUCKLE"), send);
-            Knuckle(train, k + 1, false, string.Create(inv, $"CAR {k + 2} KNUCKLE"), send);
-        }
+        var (a, b) = (Cock(train, left), Cock(train, right));
+        var venting = !hose && (Venting(train, left) || Venting(train, right));
+        var (words, colour) = venting ? ("Venting", Stop)
+            : !hose || a == AngleCock.Closed || b == AngleCock.Closed ? ("Cut off here", Accent)
+            : a == AngleCock.Partial || b == AngleCock.Partial ? ("Throttled", Accent)
+            : ("Air through", Clear);
+        page.Heading("Brake pipe", words, colour);
+        Pipe(page, k, train, left, right, hose);
+        page.Pair(p => Cocks(p, train, left, true, send), p => Cocks(p, train, right, true, send));
+        page.Space(3f);
+        var far = !hose && Math.Abs(train.Extension[coupling]) > Simulation.HoseJoins;
+        if (page.Keys("hose", new KeyOf(hose ? "Part the hose" : far ? "Too far apart to join" : "Join the hose", Enabled: !far)) == 0)
+            send(new HoseCommand(train.Id, coupling, !hose));
 
-        Section(hose ? "AIR HOSE  JOINED" : "AIR HOSE  PARTED");
-        var far = !hose && Math.Abs(train.Extension[k]) > Simulation.HoseJoins;
-        ImGui.BeginDisabled(far);
-        if (ImGui.Button(hose ? "PART THE HOSE" : far ? "TOO FAR APART TO JOIN" : "JOIN THE HOSE", new float2(Inner, 0f)))
-            send(new HoseCommand(train.Id, k, !hose));
-        ImGui.EndDisabled();
-        Cock(train, k, true, string.Create(inv, $"CAR {k + 1} REAR COCK"), send);
-        Cock(train, k + 1, false, string.Create(inv, $"CAR {k + 2} FRONT COCK"), send);
-        Reading("PIPE AHEAD", string.Create(inv, $"{ahead.BrakePipe:0} PSI"), Inner);
-        Reading("PIPE BEHIND", string.Create(inv, $"{behind.BrakePipe:0} PSI"), Inner);
-        var (words, colour) = !hose && (aheadCock != AngleCock.Closed || behindCock != AngleCock.Closed) ? ("COCK OPEN, NO HOSE: VENTING", Stop)
-            : !hose || aheadCock == AngleCock.Closed || behindCock == AngleCock.Closed ? ("AIR CUT OFF HERE", Accent)
-            : aheadCock == AngleCock.Partial || behindCock == AngleCock.Partial ? ("COCK PART OPEN: AIR THROTTLED", Accent)
-            : ("AIR THROUGH", Clear);
-        Reading("AIR", words, Inner, colour);
-
-        Section("TO UNCOUPLE");
-        Step("1", "CLOSE BOTH ANGLE COCKS", aheadCock == AngleCock.Closed && behindCock == AngleCock.Closed);
-        Step("2", "PART THE HOSE", !hose);
-        Step("3", "BUNCH THE SLACK, UNCOUPLE", !coupled);
-        Step("4", "DRAW THE CARS APART", !coupled && apart > Train.ArmedPast);
+        page.Heading("Car air");
+        page.Pair(p => Air(p, train, left, true, send), p => Air(p, train, right, true, send));
     }
 
-    /// A step to uncouple, ticked once it's done.
-    private static void Step(string number, string what, bool done) =>
-        Reading(number, (done ? "DONE  " : "") + what, Inner, done ? Clear : TextDim);
+    // --- A train's end. ---
 
-    /// A car's knuckle at its end towards its train's rear (or front): shut or open.
-    private static void Knuckle(Train train, int car, bool rear, string name, Action<Command> send)
+    private static void End(Column page, float k, Train train, Side? left, Side? right, Action<Command> send)
     {
-        LabelRow(name, "", Inner);
-        var half = new float2((Inner - S(4f)) / 2f, 0f);
-        var open = train.Cars[car].KnuckleOpen(rear);
-        if (Segment($"SHUT##knuckle{car}{rear}", !open, half, Accent) && open)
-            send(new KnuckleOpenCommand(train.Id, car, rear, false));
-        ImGui.SameLine();
-        if (Segment($"OPEN##knuckle{car}{rear}", open, half, Accent) && !open)
-            send(new KnuckleOpenCommand(train.Id, car, rear, true));
+        var side = left ?? right!.Value;
+        var vehicle = train.Cars[side.Car];
+        if (side.Rear)
+        {
+            var hung = vehicle.DeviceAt(rear: true);
+            var devices = new[] { EndDevice.None, EndDevice.Eot, EndDevice.Flag };
+            page.Heading("End of train");
+            if (page.Keys("device", new KeyOf("None", hung == EndDevice.None), new KeyOf("EOT", hung == EndDevice.Eot), new KeyOf("Flag", hung == EndDevice.Flag)) is var device and >= 0
+                && devices[device] != hung)
+                send(new EndDeviceCommand(train.Id, devices[device]));
+        }
+
+        var open = Cock(train, side) != AngleCock.Closed;
+        page.Heading("Brake pipe", !open ? "Closed" : Venting(train, side) ? "Open, venting" : "Open", !open ? Clear : Stop);
+        Pipe(page, k, train, left, right, false);
+        Cocks(page, train, side, false, send);
+        page.Heading("Car air");
+        Air(page, train, side, false, send);
+
+        // (One broken where the train parted stays broken at the end it's left on.)
+        var broken = vehicle.KnuckleBroken(side.Rear);
+        page.Heading("Knuckle", broken ? "Broken" : "Good", broken ? Stop : Clear);
+        Knuckle(page, train, side, false, send);
+        Fit(page, train, side.Rear ? train.Cars.Count - 1 : -1, broken, send);
     }
 
-    /// A car's angle cock at its end towards its train's rear (or front): closed, partly open or open.
-    private static void Cock(Train train, int car, bool rear, string name, Action<Command> send)
+    // --- What's either side. ---
+
+    private static string Named(Side side) => string.Create(CultureInfo.InvariantCulture, $"Car {side.Car + 1}");
+    private static AngleCock Cock(Train train, Side side) => train.Cars[side.Car].CockAt(side.Rear);
+
+    /// Whether its angle cock, with no hose on it, is letting its pipe out.
+    private static bool Venting(Train train, Side side) => Cock(train, side) != AngleCock.Closed && train.Cars[side.Car].BrakePipe >= 1.0;
+
+    /// A car's angle cock there: closed, partly open or open.
+    private static void Cocks(Column page, Train train, Side side, bool named, Action<Command> send)
     {
-        LabelRow(name, "", Inner);
-        var third = new float2((Inner - S(8f)) / 3f, 0f);
-        var now = train.Cars[car].CockAt(rear);
-        foreach (var (label, cock) in new[] { ("CLOSED", AngleCock.Closed), ("PARTIAL", AngleCock.Partial), ("OPEN", AngleCock.Open) })
+        page.Label(named ? Named(side) + " angle cock" : "Angle cock");
+        var now = Cock(train, side);
+        if (page.Keys($"cock{side.Car}", new KeyOf("Closed", now == AngleCock.Closed), new KeyOf("Partial", now == AngleCock.Partial), new KeyOf("Open", now == AngleCock.Open)) is var set and >= 0
+            && (AngleCock)set != now)
+            send(new CockCommand(train.Id, side.Car, side.Rear, (AngleCock)set));
+    }
+
+    /// A car's knuckle there: shut or open.
+    private static void Knuckle(Column page, Train train, Side side, bool named, Action<Command> send)
+    {
+        if (named)
+            page.Label(Named(side));
+        var open = train.Cars[side.Car].KnuckleOpen(side.Rear);
+        if (page.Keys($"knuckle{side.Car}", new KeyOf("Shut", !open), new KeyOf("Open", open)) is var set and >= 0 && set == 1 != open)
+            send(new KnuckleOpenCommand(train.Id, side.Car, side.Rear, set == 1));
+    }
+
+    private static void Fit(Column page, Train train, int coupling, bool broken, Action<Command> send)
+    {
+        if (broken && page.Keys("fit", new KeyOf("Fit a new knuckle", Look: KeyLook.Primary)) == 0)
+            send(new KnuckleCommand(train.Id, coupling));
+    }
+
+    /// A car's own air: its reservoirs (its auxiliary's and its emergency's, where they differ) and its brake cylinder, and its bleed
+    /// rod; an engine's main reservoir, with no rod.
+    private static void Air(Column page, Train train, Side side, bool named, Action<Command> send)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var car = train.Cars[side.Car];
+        if (named)
+            page.Label(Named(side), bright: true);
+        if (car.Systems is not null)
+            page.Reading("Main reservoir", string.Create(inv, $"{car.MainReservoir:0} psi"));
+        else
+            page.Reading("Reservoirs", Math.Abs(car.Auxiliary - car.EmergencyReservoir) < 1.0 ? string.Create(inv, $"{car.Auxiliary:0} psi")
+                : string.Create(inv, $"{car.Auxiliary:0} / {car.EmergencyReservoir:0} psi"));
+        page.Reading("Brake cylinder", string.Create(inv, $"{car.Cylinder:0} psi"), car.Cylinder >= 1.0 ? Stop : null);
+        if (car.Systems is null)
+            VehicleWindow.Bleed(page, train, side.Car, send);
+    }
+
+    /// The brake pipe drawn across it: each car's, lit with air in it and its pressure over it, its angle cock as it's turned (along the
+    /// pipe open, across it shut), and its hose, joined to the other's or hanging, what it's venting under it.
+    private static void Pipe(Column page, float k, Train train, Side? left, Side? right, bool hose)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var (from, to, y) = (page.X, page.X + SidePanel.Inside * k, page.Y + 34f * k);
+        var middle = (from + to) * 0.5f;
+        Rgba Lit(Side side) => train.Cars[side.Car].BrakePipe >= 1.0 ? Clear : TextFaint;
+        void Half(Side side, float end, float way)
         {
-            if (cock != AngleCock.Closed)
-                ImGui.SameLine();
-            if (Segment($"{label}##cock{car}{rear}", now == cock, third, Accent) && now != cock)
-                send(new CockCommand(train.Id, car, rear, cock));
+            // (way: towards the middle from its end, +1 or -1.)
+            var (cock, lit) = (Cock(train, side), Lit(side));
+            var valve = middle - way * 96f * k;
+            var bend = valve + way * 22f * k;
+            draw.AddRectFilled(new float2(MathF.Min(end, bend), y - 4f * k), new float2(MathF.Max(end, bend), y + 4f * k), lit);
+            var through = cock != AngleCock.Closed ? lit : TextFaint;
+            draw.AddRectFilled(new float2(MathF.Min(valve, bend), y - 4f * k), new float2(MathF.Max(valve, bend), y + 4f * k), through);
+            if (hose)
+                draw.AddBezierCubic(new float2(bend, y), new float2(bend + way * 28f * k, y), new float2(bend + way * 34f * k, y + 28f * k), new float2(middle, y + 28f * k), through, 8f * k);
+            else
+            {
+                var tip = new float2(bend + way * 26f * k, y + 38f * k);
+                draw.AddBezierCubic(new float2(bend, y), new float2(bend + way * 20f * k, y), new float2(bend + way * 24f * k, y + 12f * k), tip, through, 8f * k);
+                if (Venting(train, side))
+                    for (var d = -1; d <= 1; d++)
+                        draw.AddLine(tip + new float2(d * 8f, 6f) * k, tip + new float2(d * 13f, 15f) * k, Stop, 2.5f * k);
+            }
+
+            var centre = new float2(valve, y);
+            draw.AddCircleFilled(centre, 13f * k, Raised, 32);
+            draw.AddCircle(centre, 13f * k, BevelLight, 32, k);
+            var turned = cock switch { AngleCock.Open => 0f, AngleCock.Partial => MathF.PI * 0.25f, _ => MathF.PI * 0.5f };
+            var along = new float2(MathF.Cos(turned), MathF.Sin(turned)) * 12f * k;
+            draw.AddLine(centre - along, centre + along, cock == AngleCock.Open ? lit : Accent, 7f * k);
+            Instruments.Figures(draw, 14f * k, new float2(end, page.Y + 6f * k), Text, string.Create(CultureInfo.InvariantCulture, $"{train.Cars[side.Car].BrakePipe:0} psi"),
+                way > 0f ? Align.Left : Align.Right);
         }
+
+        if (left is { } a)
+            Half(a, from, 1f);
+        if (right is { } b)
+            Half(b, to, -1f);
+        if (hose)
+            Bevel(draw, new float2(middle - 10f * k, y + 20f * k), new float2(middle + 10f * k, y + 36f * k), Raised, false);
+        page.Space(92f);
     }
 }

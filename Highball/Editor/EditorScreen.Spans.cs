@@ -354,17 +354,8 @@ public sealed partial class EditorScreen
     /// changed.
     private bool SpanOptions(ref BridgeType type, ref int tracks, ref float spacing, float width, string id)
     {
-        var changed = false;
-        var third = new float2((width - S(10f)) / 3f, 0f);
         Section("Type");
-        foreach (var (each, name) in (ReadOnlySpan<(BridgeType, string)>)[(BridgeType.Girder, "Girder"), (BridgeType.PlateGirder, "Plate girder"), (BridgeType.ThroughTruss, "Truss")])
-        {
-            if (each != BridgeType.Girder)
-                ImGui.SameLine();
-            if (Segment($"{name}##{id}type", type == each, third, Accent) && type != each)
-                (type, changed) = (each, true);
-        }
-
+        var changed = BridgeTypes(ref type, width, id);
         Section("Tracks");
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(4f), S(8f)));
         var eighth = new float2((width - S(28f)) / 8f, 0f);
@@ -381,17 +372,40 @@ public sealed partial class EditorScreen
         return changed;
     }
 
-    /// The Bridge span page's options band while placing: what a new span's built as, and its tracks.
+    /// The types a bridge span or a bridge outline can be, one lit. Whether another was picked.
+    private static bool BridgeTypes(ref BridgeType type, float width, string id)
+    {
+        var changed = false;
+        var third = new float2((width - S(10f)) / 3f, 0f);
+        foreach (var (each, name) in (ReadOnlySpan<(BridgeType, string)>)[(BridgeType.Girder, "Girder"), (BridgeType.PlateGirder, "Plate girder"), (BridgeType.ThroughTruss, "Truss")])
+        {
+            if (each != BridgeType.Girder)
+                ImGui.SameLine();
+            if (Segment($"{name}##{id}type", type == each, third, Accent) && type != each)
+                (type, changed) = (each, true);
+        }
+
+        return changed;
+    }
+
+    /// The Bridge span page's options band while placing: what a new span's built as, and its tracks; and the Bridge outline page's, its type.
     private void DrawSpanWindow()
     {
-        if (_structuresPage != StructuresPage.Spans || _selectMode)
+        if (_structuresPage is not (StructuresPage.Spans or StructuresPage.Outlines) || _selectMode)
             return;
         var width = S(340f);
-        if (!BeginToolWindow("Bridge span", ref width))
+        var outline = _structuresPage == StructuresPage.Outlines;
+        if (!BeginToolWindow(outline ? "Bridge outline" : "Bridge span", ref width))
             return;
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(5f), S(5f)));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(7f), S(3f)));
-        SpanOptions(ref _spanType, ref _spanTracks, ref _spanSpacing, width, "spannew");
+        if (outline)
+        {
+            Section("Type");
+            BridgeTypes(ref _outlineType, width, "outlinenew");
+        }
+        else
+            SpanOptions(ref _spanType, ref _spanTracks, ref _spanSpacing, width, "spannew");
         ImGui.PopStyleVar(2);
         EndToolWindow();
     }

@@ -30,13 +30,13 @@ public sealed unsafe class Texture2D : IDisposable
 
     /// An image by its path under Content ("Sky/Planets/2k_moon.jpg"). srgb for colour maps (see FromPixels).
     public static Texture2D Load(string relativePath, bool repeat = true, bool mipmaps = true, bool srgb = false) =>
-        LoadFile(ContentPath.Get(relativePath), repeat, mipmaps, srgb);
+        LoadFile(ContentPath.Get(relativePath), repeat, mipmaps, srgb, relativePath);
 
     /// An image from anywhere on disk (PNG, JPEG, BMP, TGA: whatever stb_image reads).
-    public static Texture2D LoadFile(string path, bool repeat = true, bool mipmaps = true, bool srgb = false)
+    public static Texture2D LoadFile(string path, bool repeat = true, bool mipmaps = true, bool srgb = false, string? name = null)
     {
         using var image = Stb.Load(path, 4);
-        return FromPixels(image.Width, image.Height, MemoryMarshal.AsBytes(image.AsSpan<byte4>()), repeat, mipmaps, srgb: srgb, name: Path.GetFileName(path));
+        return FromPixels(image.Width, image.Height, MemoryMarshal.AsBytes(image.AsSpan<byte4>()), repeat, mipmaps, srgb: srgb, name: name ?? Path.GetFileName(path));
     }
 
     /// Loads, or gives back a 1x1 fallback of the given colour (and a warning) when the file can't be read.
@@ -73,7 +73,7 @@ public sealed unsafe class Texture2D : IDisposable
         var texture = new Texture2D(width, height, mips);
         var format = srgb ? VkFormat.R8G8B8A8SRGB : VkFormat.R8G8B8A8UNorm;
 
-        texture._image = Gpu.Allocator.CreateImage(new ImageEx.CreateInfo
+        texture._image = Gpu.CreateImage(new ImageEx.CreateInfo
         {
             Name = name,
             ImageType = VkImageType._2D,
@@ -132,7 +132,7 @@ public sealed unsafe class Texture2D : IDisposable
     {
         var mips = levels.Length;
         var texture = new Texture2D(width, height, mips) { Layers = layers };
-        texture._image = Gpu.Allocator.CreateImage(new ImageEx.CreateInfo
+        texture._image = Gpu.CreateImage(new ImageEx.CreateInfo
         {
             Name = name,
             ImageType = VkImageType._2D,

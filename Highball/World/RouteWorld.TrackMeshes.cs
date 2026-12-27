@@ -104,9 +104,36 @@ public sealed partial class RouteWorld
     }
 
     /// A segment as a piece of track: its shape and its grade, and the stretches of it bridges carry.
-    private Trackbed.Piece PieceOf(TrackSegment segment) =>
-        new(segment.Part, Track.ProfileOf(segment), Bridged: Terrain is { } terrain ? Track.BridgedOf(segment, terrain.Source.LoadedGroundAtRoute()) : null,
-            Cant: TrackCant.Along(segment), Tunnels: Track.TunnelsOf(segment), Look: segment.Look);
+    private Trackbed.Piece PieceOf(TrackSegment segment)
+    {
+        // (A drawbridge's: all of it over the ground, its model carrying it.)
+        var moving = Track.MovingOf(segment)?.Model;
+        var bridged = moving is { Turntable: false } ? [(0.0, 1.0)] : Terrain is { } terrain ? Track.BridgedOf(segment, terrain.Source.LoadedGroundAtRoute()) : null;
+        return new(segment.Part, Track.ProfileOf(segment), Bridged: bridged, Cant: TrackCant.Along(segment), Tunnels: Track.TunnelsOf(segment), Look: segment.Look,
+            Decked: moving is null ? Track.DeckedOf(segment, bridged) : null, RailsOnly: segment.Building != 0 || segment.Paved != Paving.None,
+            Paved: segment.Paved, Beyond: segment.Paved != Paving.None ? Track.BeyondOf(segment) : default, Near: Track.NearPaved(segment), Railless: moving is not null);
+    }
+
+    /// Whether a run of track can be paved: none of it a junction's, a diamond's or a building's, or with a switch's own rails laid over it, or on
+    /// a bridge or in a tunnel. (Worked out once for the run as the track is, not every frame it's asked.)
+    public bool CanPave(List<TrackSegment> run)
+    {
+        var key = (run[0].Id, run.Count, Track.Version, Track.GradeVersion);
+        if (_canPave is { } known && known.Key == key)
+            return known.Can;
+        var can = !run.Exists(s => Track.IsFixed(s) || Track.IsCrossed(s)) && Terrain is not null;
+        if (can)
+        {
+            var clipped = JunctionTrack(GatherJunctions(Round(run.Select(s => s.Tile).Distinct(), 1))).Clipped;
+            can = !run.Exists(s => clipped.TryGetValue(s.Id, out var piece) && (piece.Clips ?? []).Any(c => c.Rail != 0f && c.To - c.From > 1e-6) ||
+                PieceOf(s) is var own && (own.Bridged is { Length: > 0 } || own.Tunnels is { Length: > 0 }));
+        }
+
+        _canPave = (key, can);
+        return can;
+    }
+
+    private ((int, int, int, int) Key, bool Can)? _canPave;
 
     /// The bridges near a tile: those of the runs of the segments in it and the tiles round it, each once (BridgeMeshes builds those of
     /// them filed in it).
@@ -731,7 +758,10 @@ public sealed partial class RouteWorld
             renderer.Objects.TakeIn();
             renderer.Signage.TakeIn();
             renderer.Buildings.TakeIn();
+            renderer.MovingBridges.TakeIn();
             renderer.Signals.TakeIn();
+            renderer.Crossings.TakeIn();
+            renderer.Switches.TakeIn();
         }
 
         // (The lights, poles, signs and buildings drawn as the network has them, whenever its objects have changed; the signals and
@@ -748,6 +778,8 @@ public sealed partial class RouteWorld
                 renderer.Objects.Set(objects, Track.Spans(only), only);
                 renderer.Signage.Set(objects, only);
                 renderer.Buildings.Set(objects, only);
+                renderer.MovingBridges.Set(objects, only);
+                SetPits(objects, only);
             }
 
             if (_signalsShown != HashCode.Combine(Track.Version, Track.GradeVersion, Track.ObjectsVersion))

@@ -2,6 +2,7 @@
 #include "atmosphere.glsl"
 #include "lighting.glsl"
 #include "shadows.glsl"
+#include "indoor.glsl"
 #include "weather.glsl"
 #define LIGHT_SET 3
 #include "lights.glsl"
@@ -87,7 +88,9 @@ void main()
     vec3 mesh = normalize(vNormal);
     if (dot(mesh, view) > 0.0)
         mesh = -mesh;
-    vec3 n = normalize(cotangentFrame(mesh, vRelative, vUv) * vec3(bump.x, -bump.y, bump.z));
+    // (The frame's sign, as model.frag's: Vulkan's screen runs down, which turns it about; left out, every bump would read as a dent.)
+    float turned = dot(cross(dFdx(vRelative), dFdy(vRelative)), mesh) < 0.0 ? -1.0 : 1.0;
+    vec3 n = normalize(cotangentFrame(mesh, vRelative, vUv) * vec3(turned * bump.x, -turned * bump.y, bump.z));
     if (glyphAlpha(texel.a, pc.number, vec2(textureSize(albedoMap, 0)), dx, dy) < 0.5 || !digit)
         discard;
     imageStore(motionOut, ivec2(gl_FragCoord.xy), vec4(vBack, -gl_FragCoord.z));
@@ -144,7 +147,7 @@ void main()
     }
 
     vec3 sun = pc.sun.xyz;
-    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, mesh, sun)) * mix(1.0, arm.r, 0.5) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
+    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, mesh, sun)) * mix(1.0, arm.r, 0.5) + shadeAmbient(s, sun, vRelative) + shadeLocalLights(s, vRelative);
     float right = step(3.5, pc.sun.w);
     float left = step(1.5, pc.sun.w - 4.0 * right);
     float lit = vModel.z > 0.0 ? (vModel.y < DitchHeight ? (vModel.x < 0.0 ? left : right) : pc.camera.w) : pc.sun.w - 4.0 * right - 2.0 * left;

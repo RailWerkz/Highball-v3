@@ -85,7 +85,7 @@ public sealed partial class EditorScreen
         Rows("##measure", [.. rows], width);
         ImGui.Spacing();
         ImGui.BeginDisabled(_measured.Count == 0);
-        if (ImGui.Button("Clear##measure", new float2(width, 0f)))
+        if (Press("Clear##measure", new float2(width, 0f)))
             _measured.Clear();
         ImGui.EndDisabled();
         EndToolWindow();

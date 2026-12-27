@@ -86,6 +86,33 @@ public sealed partial class Interlocking(Railway railway)
     /// Whether a circuit's blocked.
     public bool Blocked(TrackCircuit circuit) => _blockedSegments.Count > 0 && circuit.Segments.Any(s => _blockedSegments.Contains(s.Id));
 
+    /// Whether a circuit has a drawbridge in it that isn't shut and locked.
+    public bool Open(TrackCircuit circuit) => railway.Bridges.AnyOpen && circuit.Segments.Any(s => railway.Bridges.IsOpen(s.Building));
+
+    /// What's lined over some track, or has it (a signal cleared or running time, traffic, track and time, a warrant), so a drawbridge there
+    /// can't be opened. None: nothing.
+    public string? Holding(IReadOnlyList<TrackSegment> track, IReadOnlyList<Train> trains)
+    {
+        var over = track.ToHashSet();
+        foreach (var id in Cleared())
+            if (Network.Signals.TryGetValue(id, out var signal) && RouteOf(signal) is { } route && route.Path.Any(over.Contains))
+                return $"Signal {id}'s cleared over the bridge";
+        foreach (var (id, left) in _running)
+            if (Network.Signals.TryGetValue(id, out var signal) && RouteOf(signal) is { } route && route.Path.Any(over.Contains))
+                return $"Signal {id}'s running time over the bridge for {Math.Ceiling(left):0} s";
+        foreach (var segment in track)
+            if (TrackTimeOn(segment.Id) is { } time)
+                return $"The bridge's track is out to {time.Name}";
+        foreach (var segment in track)
+            if (_warrantOn.TryGetValue(segment.Id, out var held) && held.Count > 0)
+                return $"{(trains.FirstOrDefault(t => t.Id == held[0].Warrant.Train) is { Symbol.Length: > 0 } train ? train.Symbol : $"Train {held[0].Warrant.Train}")} has a warrant over the bridge";
+        var circuits = track.Select(s => Network.CircuitOf(s).Key).ToHashSet();
+        foreach (var id in _traffic)
+            if (Network.Signals.TryGetValue(id, out var signal) && TrafficOf(signal).Circuits.Overlaps(circuits))
+                return $"Signal {id} has the traffic lined over the bridge";
+        return null;
+    }
+
     /// Whether a switch is blocked.
     public bool Blocked(TrackJunction junction) => _blockedSwitches.Contains(junction.Id);
 
@@ -414,6 +441,10 @@ public sealed partial class Interlocking(Railway railway)
             foreach (var segment in route.Path)
                 if (Blocked(Network.CircuitOf(segment)))
                     return "the track's blocked";
+        if (railway.Bridges.AnyOpen)
+            foreach (var segment in route.Path)
+                if (Open(Network.CircuitOf(segment)))
+                    return "the bridge is open";
         return null;
     }
 
@@ -606,7 +637,7 @@ public sealed partial class Interlocking(Railway railway)
 
     /// Changes whenever any signal might show something else: the circuits occupied, the switches, the dispatcher's controls, the traffic
     /// or the track changing.
-    public int Version => HashCode.Combine(_changes, railway.Network.Version, railway.ThrownHash);
+    public int Version => HashCode.Combine(_changes, railway.Network.Version, railway.ThrownHash, railway.Bridges.Version);
 
     /// How a controlled signal stands till its dispatcher sets it: at Stop (the game's), or cleared (Fleet: the editor's, showing each
     /// as it would cleared).
@@ -1027,6 +1058,10 @@ public sealed partial class Interlocking(Railway railway)
         foreach (var id in _blockedSegments)
             if (Network.Segments.TryGetValue(id, out var blocked) && Network.CircuitOf(blocked) is { Dark: false } circuit)
                 occupied.Add(circuit.Key);
+        foreach (var (bridge, tile) in railway.Bridges.Open)
+            foreach (var segment in Network.SegmentsNear(tile))
+                if (segment.Building == bridge && Network.CircuitOf(segment) is { Dark: false } circuit)
+                    occupied.Add(circuit.Key);
         foreach (var (handThrown, circuits) in HandThrown())
             if (railway.SetOf(handThrown) != 0)
                 occupied.UnionWith(circuits);
@@ -1365,7 +1400,7 @@ public sealed partial class Interlocking(Railway railway)
         if (control == SignalControl.CallOn)
             return Choose(signal, rules, HereIndication.Restricted, route, speed, null, "");
         if (occupied)
-            return AtStop("A train's in the block", route);
+            return AtStop(railway.Bridges.AnyOpen && route.Path.Select(Network.CircuitOf).Any(Open) ? "The bridge is open" : "A train's in the block", route);
         // (Across a diamond the other track has: held at stop, as the plant locks it.)
         if (Unset == SignalControl.Stop && AcrossDiamond(signal, route) is { } across)
             return AtStop(char.ToUpperInvariant(across[0]) + across[1..], route);

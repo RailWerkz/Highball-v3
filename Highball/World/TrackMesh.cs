@@ -239,16 +239,22 @@ public static class TrackMesh
             var tieLooks = new float2(LookOf(look?.Ties, "Track.Ties"), LookOf(look?.Plates, "Track.TiePlates"));
             // (On the ground, its toes and spill blending into it; over a bridge, plain.)
             var (beds, bridged, oil) = (piece.Ballast ?? [], piece.Bridged ?? [], (int)(look?.Oil ?? Grime.None));
-            Outside([.. beds, .. bridged], GroundBallastProfile, 0f, 0f, false, true, _ => ballastCode, ballastSeed + oil + GroundBed, true);
-            if (bridged.Length > 0)
+            if (!piece.RailsOnly)
+                Outside([.. beds, .. bridged.Where(b => piece.Decked?.Contains(b) != true)], GroundBallastProfile, 0f, 0f, false, true, _ => ballastCode, ballastSeed + oil + GroundBed, true);
+            bridged = [.. bridged.Where(b => piece.Decked?.Contains(b) != true)];
+            if (bridged.Length > 0 && !piece.RailsOnly)
                 Outside([.. beds, .. Outsides(bridged)], BallastProfile, 0f, 0f, false, true, _ => ballastCode, ballastSeed + oil);
-            foreach (var side in (ReadOnlySpan<float>)[-RailCentre, RailCentre])
+            foreach (var side in piece.Railless ? default : (ReadOnlySpan<float>)[-RailCentre, RailCentre])
             {
                 var sign = MathF.Sign(side);
                 Outside(clips.Where(c => c.Rail != 0f && MathF.Sign(c.Rail) == sign).Select(c => (c.From, c.To)), RailProfile, side, RailFoot, true, false,
                     k => HeadEdge(k) ? head : railBase, seed);
             }
 
+            if (piece.Paved != Paving.None)
+                PavedStrip.Build(piece, x0, z0, vertices, indices);
+            if (piece.RailsOnly)
+                continue;
             var (s0, s1) = (piece.Profile.S0, piece.Profile.S1);
             var (first, last) = ((int)Math.Ceiling(Math.Min(s0, s1) / spacing - 0.5), (int)Math.Floor(Math.Max(s0, s1) / spacing - 0.5));
             for (var k = first; k <= last; k++)
@@ -359,12 +365,17 @@ public static class TrackMesh
     private static (float3 Centre, float3 Side, float Along)[] Frames(Trackbed.Piece piece, double t0, double t1, double x0, double z0, double length,
         double scale)
     {
-        (float3 Centre, float3 Side, float Along) At(double t) => Frame(piece, t, x0, z0, scale);
+        return [.. Stations(piece, t0, t1).Select(t => Frame(piece, t, x0, z0, scale))];
+    }
 
+    /// Where Frames puts them: shares of the way along the part.
+    internal static double[] Stations(Trackbed.Piece piece, double t0, double t1)
+    {
+        var length = piece.Part.Length;
         if (piece.Part.Bends)
         {
             var rings = Math.Max(2, (int)Math.Ceiling((t1 - t0) * length / 2.0) + 1);
-            return [.. Enumerable.Range(0, rings).Select(r => At(t0 + (t1 - t0) * r / (rings - 1)))];
+            return [.. Enumerable.Range(0, rings).Select(r => t0 + (t1 - t0) * r / (rings - 1))];
         }
 
         // (Its height every 5 m or so, then only the sections it takes: from each kept one, on to the furthest a line to which stays
@@ -383,7 +394,7 @@ public static class TrackMesh
             from = to;
         }
 
-        return [.. kept.Select(At)];
+        return [.. kept];
 
         bool Fits(int a, int b)
         {
@@ -614,8 +625,12 @@ public static class TrackMesh
 /// TieNear.
 public sealed class TrackMeshes : IDisposable
 {
-    /// How far from the camera ties are drawn with their plates, and at all (track.frag paints them past TieReach: kept the same).
-    public const float TieNear = 512, TieReach = 1024;
+    /// How far from the camera ties are drawn at all (track.frag paints them past it: kept the same), and with their plates, unzoomed: a
+    /// plate's a couple of pixels by there.
+    public const float TieReach = 1024, PlatesReach = 256;
+
+    /// How far they're drawn with their plates now: PlatesReach, further the more it's zoomed in (WorldRenderer.Render).
+    public float TieNear { get; set; } = PlatesReach;
 
     /// A list of copies on the GPU, and its cells.
     private sealed record Copies(BufferEx Buffer, (int First, int Count, float3 Min, float3 Max)[] Cells);
@@ -645,7 +660,7 @@ public sealed class TrackMeshes : IDisposable
         Version++;
         if (built is not { } b || b.Vertices.Length == 0)
             return;
-        var mesh = Mesh.Create<TrackVertex>(b.Vertices, TrackVertex.Layout, b.Indices, later: true);
+        var mesh = Mesh.Create<TrackVertex>(b.Vertices, TrackVertex.Layout, b.Indices, later: true, name: "track.mesh");
         static Copies? Upload(InstanceCells cells, string name) =>
             cells.Sorted.Length > 0 ? new Copies(Buffers.UploadLater(MemoryMarshal.AsBytes(cells.Sorted.AsSpan()), VkBufferUsageFlags.VertexBufferBit, name), cells.Cells) : null;
         _tiles[tile] = new Built(mesh, b.Low, b.High, Upload(b.Ties, "track.ties"), Upload(b.Timbers, "track.timbers"), Upload(b.Plates, "track.plates"));
@@ -710,7 +725,7 @@ public sealed class TrackMeshes : IDisposable
             _assembled = true;
             try
             {
-                Mesh Of((TrackVertex[] Vertices, uint[] Indices) model) => Mesh.Create<TrackVertex>(model.Vertices, TrackVertex.Layout, model.Indices, later: true);
+                Mesh Of((TrackVertex[] Vertices, uint[] Indices) model) => Mesh.Create<TrackVertex>(model.Vertices, TrackVertex.Layout, model.Indices, later: true, name: "track.mesh");
                 var (tie, plate) = (ContentPath.Get("Meshes/Track/tie.glb"), ContentPath.Get("Meshes/Track/plate.glb"));
                 _near = Of(TrackMesh.Assembly(tie, plate));
                 _far = Of(TrackMesh.Assembly(ContentPath.Get("Meshes/Track/tie_far.glb"), null));

@@ -84,6 +84,7 @@ public sealed partial class EditorScreen
 
         var mouse = ImGui.GetIO().MousePos;
         var over = !Keyboard.PointerBlocked && mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X < origin.X + size.X && mouse.Y < origin.Y + size.Y;
+        WheelTurn(over);
         _fly.Update(over, terrain.Source);
         Point(origin, size, over, terrain.Source);
 
@@ -137,7 +138,7 @@ public sealed partial class EditorScreen
         {
             // (Close enough to a guide, on screen, and it's on the guide.)
             if (_tool == Tool.Track && _trackPage == TrackPage.Lay && _trackMode is TrackMode.Straight or TrackMode.Curve && !StraightLocked && _trackGuides && _world.Renderer is { } renderer &&
-                renderer.Guides.Nearest(ground.X, ground.Z, SnapPixels * Along(ground) * 2.0 * tanY / size.Y) is { } snapped &&
+                renderer.Guides.Nearest(ground.X, ground.Z, SnapReach(ground, size)) is { } snapped &&
                 Project(snapped, origin, size) is { } at)
             {
                 ground = snapped;
@@ -152,6 +153,9 @@ public sealed partial class EditorScreen
 
     /// How near the pointer has to be to a track guide on screen to snap to it, pixels.
     private const double SnapPixels = 14.0;
+
+    /// That far on the ground at a place there, metres.
+    private double SnapReach((double X, double Y, double Z) ground, float2 size) => SnapPixels * Along(ground) * 2.0 * MathF.Tan(_camera.FieldOfView * 0.5f) / size.Y;
 
     /// How far a place is in front of the camera, along the way it faces.
     private double Along((double X, double Y, double Z) p)
@@ -177,14 +181,20 @@ public sealed partial class EditorScreen
         return origin + size * 0.5f + new float2(x * size.X * 0.5f, -y * size.Y * 0.5f);
     }
 
+    /// The way from the camera through a point of the viewport.
+    private float3 Ray(float2 at, float2 origin, float2 size)
+    {
+        var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
+        var (u, v) = ((at.X - origin.X) / size.X * 2f - 1f, 1f - (at.Y - origin.Y) / size.Y * 2f);
+        return _camera.Forward + _camera.Right * (u * tanY * size.X / size.Y) + _camera.Up * (v * tanY);
+    }
+
     /// Where the ray from the camera through a point of the viewport first meets the ground (world metres), if it does within
     /// PickReach (TerrainSource.RayToGround).
     private (double X, double Y, double Z)? Pick(float2 at, float2 origin, float2 size, TerrainSource source)
     {
         const double PickReach = 40000.0;
-        var tanY = MathF.Tan(_camera.FieldOfView * 0.5f);
-        var (u, v) = ((at.X - origin.X) / size.X * 2f - 1f, 1f - (at.Y - origin.Y) / size.Y * 2f);
-        var d = _camera.Forward + _camera.Right * (u * tanY * size.X / size.Y) + _camera.Up * (v * tanY);
+        var d = Ray(at, origin, size);
         return source.RayToGround((_camera.X, _camera.Y, _camera.Z), (d.X, d.Y, d.Z), PickReach);
     }
 

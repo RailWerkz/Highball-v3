@@ -480,7 +480,7 @@ public sealed class Scheduler
     private static List<TrainCar>? Listed(Simulation sim, ScheduledTrain entry, LineLocation to)
     {
         var cars = new List<TrainCar>();
-        var saved = entry.PowerTrain.Length > 0 || entry.CarsTrain.Length > 0 ? TrainFiles.All() : [];
+        var saved = entry.PowerTrain.Length > 0 || entry.CarsTrain.Length > 0 ? ConsistFiles.All() : [];
         static bool Engine(CarSpec spec) => VehicleLibrary.Find(spec.Vehicle)?.Kind == VehicleKind.Locomotive;
         if (entry.PowerTrain.Length > 0)
             cars.AddRange(saved.Find(s => s.Name == entry.PowerTrain)?.Cars.Where(Engine).Select(c => c.Make()).OfType<TrainCar>() ?? []);

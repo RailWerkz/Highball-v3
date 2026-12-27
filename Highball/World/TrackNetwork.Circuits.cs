@@ -65,6 +65,9 @@ public sealed partial class TrackNetwork
             t = end == segment.From ? (MinPiece + 0.1) / length : 1.0 - (MinPiece + 0.1) / length;
         }
 
+        // (Not on a building's own track, but at its ends.)
+        if (segment.Building != 0)
+            return null;
         var (node, first, second) = Split(segment, segment.Part.At(t));
         halves[segment] = (first, second);
         SetJoint(node, true);

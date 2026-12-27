@@ -19,8 +19,15 @@ public sealed class GroundTextures : IDisposable
     /// How many textures are bound: the four maps' arrays, then the broad noise.
     public const int Count = 5;
 
-    /// The materials, in their layers' order (GroundPaint's): grass, bare earth, cliff, desert rock, beach sand, gravel, ballast.
-    public static readonly string[] Materials = ["Grass", "Dirt", "Cliff", "Bare", "Sand", "Gravel", "Ballast"];
+    /// The materials, in their layers' order: what a GroundPaint's numbers mean, saved with what's painted, so a new one goes on the end
+    /// (no more than GroundPaint.Most). terrain_ground.glsl and cover.glsl have them in the same order.
+    public static readonly string[] Materials =
+    [
+        "Grass", "Dirt", "Cliff", "Bare", "Sand", "Gravel", "Ballast", "ForestFloor", "DryGrass", "WeedyGrass", "TilledSoil", "Mud",
+    ];
+
+    /// Where some of them are.
+    public const int Dirt = 1, Gravel = 5, Ballast = 6, WeedyGrass = 9;
 
     private static readonly (string Map, BlockCompress.Kind Kind)[] Maps =
     [

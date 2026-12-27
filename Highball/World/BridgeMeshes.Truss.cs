@@ -44,7 +44,8 @@ public sealed partial class BridgeMeshes
     /// How far ends are skewed at most (the tangent of the angle: 45 degrees).
     private const double SkewMost = 1.0;
 
-    private static void Truss(MeshBuilder b, BridgeGroup group, TrackNetwork network, Func<double, double, double> groundAt, float2 concrete, float2 pierStone, float2 steel)
+    private static void Truss(MeshBuilder b, BridgeGroup group, TrackNetwork network, Func<double, double, double> groundAt, float2 concrete, float2 pierStone, float2 steel,
+        DeckFrame? frame = null)
     {
         var (bridge, from, to) = (group.Along, group.From, group.To);
         var middle = group.Middle;
@@ -63,8 +64,11 @@ public sealed partial class BridgeMeshes
 
         // (Laid out as its tracks lie at its middle; each place moved with them as they lie where it is: BridgeGroup.Lateral.)
         var lateral = group.Lateral(network);
+        // (On a deck laid by outline: along its sides, by its frame.)
         double3 At(double s, double l, double y)
         {
+            if (frame is not null)
+                return frame.At(s, l, y);
             var along = s + (l - middle) * skew;
             var (at, way, height) = bridge.Point(network, along);
             var side = JunctionGeometry.LeftOf(way);
@@ -72,9 +76,10 @@ public sealed partial class BridgeMeshes
             return new double3(at.X + side.X * l, height + y, at.Z + side.Z * l);
         }
 
-        double3 Along(double s)
+        (double X, double Z) WayAt(double s, double l) => frame?.Way(s, l) ?? bridge.Point(network, s).Way;
+        double3 Along(double s, double l)
         {
-            var way = bridge.Point(network, s).Way;
+            var way = WayAt(s, l);
             return new double3(way.X, 0.0, way.Z);
         }
 
@@ -105,7 +110,7 @@ public sealed partial class BridgeMeshes
             (first, last) = (offset, offset);
         }
 
-        trusses.Add((first - half, last + half));
+        trusses.Add(frame is null ? (first - half, last + half) : (-frame.Half, frame.Half));
 
         var n = group.Panels;
         var panel = (to - from) / n;
@@ -211,7 +216,7 @@ public sealed partial class BridgeMeshes
             foreach (var face in (ReadOnlySpan<double>)[-1.0, 1.0])
             {
                 var (inner, outer) = (l + face * Member * 0.5, l + face * (Member * 0.5 + Gusset));
-                var left = JunctionGeometry.LeftOf(bridge.Point(network, Su(centre.U)).Way);
+                var left = JunctionGeometry.LeftOf(WayAt(Su(centre.U), l));
                 var side = new double3(left.X * face, 0.0, left.Z * face);
                 var (fc, bc) = (At(Su(centre.U), outer, centre.Y), At(Su(centre.U), inner, centre.Y));
                 for (var i = 0; i < outline.Length; i++)
@@ -267,7 +272,7 @@ public sealed partial class BridgeMeshes
                     b.Beam(At(S(k) - (k == 1 ? HipOver : 0.0), l, chordMiddle), At(S(k + 1) + (k == n - 2 ? HipOver : 0.0), l, chordMiddle), up, Member * 0.5, TopChord * 0.5, steel);
                 Joints(l);
                 for (var k = 1; k < n; k++)
-                    b.Beam(At(S(k), l, foot), At(S(k), l, chordUnder), Along(S(k)), Member * 0.5, VerticalDepth * 0.5, steel);
+                    b.Beam(At(S(k), l, foot), At(S(k), l, chordUnder), Along(S(k), l), Member * 0.5, VerticalDepth * 0.5, steel);
                 for (var k = 1; k < n - 1; k++)
                 {
                     var down = (k - 1) % 2 == 0;
@@ -317,7 +322,7 @@ public sealed partial class BridgeMeshes
 
             // The floor: a deck plate between its sides that the ballast lies on, cross beams close together under it.
             var rows = Math.Max(1, (int)Math.Ceiling((to - from) / 2.0));
-            for (var k = 0; k < rows; k++)
+            for (var k = 0; k < (frame is null ? rows : 0); k++)
             {
                 var (s0, s1) = (from + (to - from) * k / rows, from + (to - from) * (k + 1) / rows);
                 b.Quad(At(s0, inRight, 0.0), At(s1, inRight, 0.0), At(s1, inLeft, 0.0), At(s0, inLeft, 0.0), up,
@@ -331,7 +336,7 @@ public sealed partial class BridgeMeshes
             {
                 var s = from + (to - from) * k / beams;
                 var y = -DeckPlate - FloorBeam * 0.5;
-                b.Beam(At(s, inRight, y), At(s, inLeft, y), up, FloorFlange * 0.5, FloorBeam * 0.5, steel);
+                FloorAcross(b, frame, At, s, inRight, inLeft, y, FloorFlange * 0.5, FloorBeam * 0.5, steel);
             }
         }
 
@@ -344,15 +349,15 @@ public sealed partial class BridgeMeshes
                 foreach (var l in (ReadOnlySpan<double>)[right, left])
                 {
                     var p = At(s, l, girderBottom);
-                    var way = bridge.Point(network, s).Way;
-                    b.Box((p.X, p.Z), way, StoolAlong, StoolAcross, p.Y - Stool, p.Y, steel);
+                    var way = WayAt(s, l);
+                    b.Box((p.X, p.Z), way, StoolAlong, StoolAcross, (frame is null ? p.Y : frame.Low(s) + girderBottom) - Stool, p.Y, steel);
                 }
         }
 
         void Pier(double s)
         {
             var (a, c) = (At(s, outRight, 0.0), At(s, outLeft, 0.0));
-            var top = bridge.Point(network, s).Height + girderBottom - Stool;
+            var top = (frame?.Low(s) ?? bridge.Point(network, s).Height) + girderBottom - Stool;
             var (mx, mz) = ((a.X + c.X) * 0.5, (a.Z + c.Z) * 0.5);
             var ground = groundAt(mx, mz);
             if (double.IsNaN(ground) || ground > top)
@@ -369,6 +374,18 @@ public sealed partial class BridgeMeshes
         var length = to - from;
         foreach (var share in group.Piers)
             Pier(from + length * share);
+
+        // (A deck laid by outline has its walls: only a seat before each.)
+        if (frame is not null)
+        {
+            foreach (var s in (ReadOnlySpan<double>)[from, to])
+            {
+                Seat(b, frame, s, s == from ? -1.0 : 1.0, Member * 0.5 + 0.1, PierThick * 0.5, TrussEndIn - 0.1, frame.Low(s) + girderBottom - Stool, groundAt, concrete);
+                Bearings(s);
+            }
+
+            return;
+        }
 
         foreach (var (s, out_) in (ReadOnlySpan<(double, double)>)[(from, -1.0), (to, 1.0)])
         {

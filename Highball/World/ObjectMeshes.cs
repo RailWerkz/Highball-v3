@@ -97,9 +97,12 @@ public sealed class ObjectMeshes : IDisposable
 
     /// Each painted model's parts' meshes, with their textures and levels (made on the main thread as its old meshes are), and the
     /// textures by their file names.
-    private readonly Dictionary<string, List<(TextureBinding Texture, Mesh Mesh, Detail Detail)>> _painted = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, TextureBinding> _textures = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<Texture2D> _images = [];
+    private readonly Dictionary<string, List<(KeptTexture Texture, Mesh Mesh, Detail Detail)>> _painted = new(StringComparer.OrdinalIgnoreCase);
+    private readonly KeptTextures<string> _textures = new("Lights and poles textures", StringComparer.OrdinalIgnoreCase);
+
+    /// When each model with a mesh was last seen to have a copy in some tile (Environment.TickCount64), and when that was last looked at.
+    private readonly Dictionary<string, long> _used = new(StringComparer.OrdinalIgnoreCase);
+    private long _looked;
 
     /// The angle a pixel takes up as the camera sees now (radians), set each frame (WorldRenderer.Render): a painted model's level of
     /// detail its coarsest whose error looks under one.
@@ -454,7 +457,13 @@ public sealed class ObjectMeshes : IDisposable
         }
 
         if (due.Count > 0)
-            _builds.Start(() => [.. due.Select(d => Build(d.Tile, d.Objects, d.Spans))]);
+            _builds.Start(() =>
+            {
+                var built = due.Select(d => Build(d.Tile, d.Objects, d.Spans)).ToList();
+                foreach (var texture in built.SelectMany(b => b.Copies).Select(c => c.Model).Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(m => ModelOf(m)?.Painted ?? []).Select(p => p.Texture))
+                    _textures.Read(texture, () => ReadTexture(texture));
+                return built;
+            });
     }
 
     /// A tile's copies of each model (its lights and poles each placed and turned as it stands, metres from its corner) and its wires
@@ -469,7 +478,8 @@ public sealed class ObjectMeshes : IDisposable
     }
 
     /// Once a frame: the tiles built in the background taken in, each in place of what was drawn there (if it's still what's wanted):
-    /// its copies' buffers, its wires' mesh, and the mesh of each model not drawn before.
+    /// its copies' buffers, its wires' mesh, and the mesh of each model with none; and the models and textures no tile's had for a while
+    /// let go.
     public void TakeIn()
     {
         foreach (var (tile, objects, spans, copies, wires) in _builds.Finished())
@@ -482,9 +492,9 @@ public sealed class ObjectMeshes : IDisposable
                 if (!_meshes.ContainsKey(model) && !_painted.ContainsKey(model) && ModelOf(model) is { } read)
                 {
                     if (read.Painted.Count > 0)
-                        _painted[model] = [.. read.Painted.Select(p => (TextureOf(p.Texture), Mesh.Create<TrackVertex>(p.Vertices, TrackVertex.Layout, p.Indices, later: true), p.Detail))];
+                        _painted[model] = [.. read.Painted.Select(p => (_textures.Of(p.Texture, () => ReadTexture(p.Texture)), Mesh.Create<TrackVertex>(p.Vertices, TrackVertex.Layout, p.Indices, later: true, name: "models.mesh"), p.Detail))];
                     else
-                        _meshes[model] = Mesh.Create<TrackVertex>(read.Vertices, TrackVertex.Layout, read.Indices, later: true);
+                        _meshes[model] = Mesh.Create<TrackVertex>(read.Vertices, TrackVertex.Layout, read.Indices, later: true, name: "models.mesh");
                 }
 
                 if (!_placed.TryGetValue(model, out var placed))
@@ -493,23 +503,45 @@ public sealed class ObjectMeshes : IDisposable
             }
 
             if (wires is ({ } vertices, { } indices))
-                _wires[tile] = Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, indices, later: true);
+                _wires[tile] = Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, indices, later: true, name: "models.wires");
+        }
+
+        LetGoModels();
+        _textures.TakeIn(() => _painted.Values.SelectMany(parts => parts).Select(p => p.Texture));
+    }
+
+    /// Now and then: the meshes of the models no tile's had a copy of for as long as a texture's kept (KeptTextures.LetGoAfter) let go;
+    /// their textures follow.
+    private void LetGoModels()
+    {
+        var now = Environment.TickCount64;
+        if (now - _looked < 1000)
+            return;
+        _looked = now;
+        foreach (var model in _meshes.Keys.Concat(_painted.Keys).ToList())
+        {
+            if (_placed.TryGetValue(model, out var tiles) && tiles.Count > 0 || !_used.TryGetValue(model, out var used))
+                _used[model] = now;
+            else if (now - used > KeptTextures<string>.LetGoAfter)
+            {
+                if (_meshes.Remove(model, out var mesh))
+                    mesh.Dispose();
+                if (_painted.Remove(model, out var parts))
+                    parts.ForEach(p => p.Mesh.Dispose());
+                _used.Remove(model);
+            }
         }
     }
 
-    /// A painted model's texture by its file name (in Lights' Textures, else Utility's), with its maps (ModelMaps); white where there's
-    /// no such file. Made the first time it's wanted, on the main thread.
-    private TextureBinding TextureOf(string name)
+    /// A painted model's texture read, by its file name (in Lights' Textures, else Utility's), with its maps (ModelMaps); white where
+    /// there's no such file.
+    private static ModelMaps.Maps ReadTexture(string name)
     {
-        if (_textures.TryGetValue(name, out var known))
-            return known;
         var path = new[] { "Lights", "Utility" }.Select(folder => ContentPath.Get($"Meshes/{folder}/Textures/{name}")).FirstOrDefault(File.Exists);
         if (path is not null)
-            return _textures[name] = ModelMaps.Painted(path, _images);
+            return ModelMaps.Painted(path);
         Log.Warn($"Objects: no texture {name}");
-        var white = Texture2D.Solid(new byte4(255, 255, 255, 255));
-        _images.Add(white);
-        return _textures[name] = ModelMaps.Plain(white, _images);
+        return ModelMaps.White;
     }
 
     /// A tile's copies and wires let go.
@@ -560,7 +592,8 @@ public sealed class ObjectMeshes : IDisposable
                 continue;
             foreach (var (texture, mesh, detail) in parts)
             {
-                texture.Bind(cmd, layout);
+                if (tiles.Count == 0 || !texture.Bind(cmd, layout))
+                    continue;
                 foreach (var (tile, placed) in tiles)
                 {
                     var offset = new float3((float)((tile.I - origin.I) * Tiles.Size - cx), (float)-cy, (float)(-(tile.J - origin.J) * Tiles.Size - cz));
@@ -736,13 +769,8 @@ public sealed class ObjectMeshes : IDisposable
             mesh.Dispose();
         foreach (var (_, mesh, _) in _painted.Values.SelectMany(p => p))
             mesh.Dispose();
-        foreach (var binding in _textures.Values)
-            binding.Dispose();
-        foreach (var image in _images)
-            image.Dispose();
         _painted.Clear();
-        _textures.Clear();
-        _images.Clear();
+        _textures.Dispose();
         foreach (var mesh in _wires.Values)
             mesh.Dispose();
         _wires.Clear();

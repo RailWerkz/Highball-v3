@@ -119,7 +119,7 @@ public sealed partial class RouteWorld
         var clock = System.Diagnostics.Stopwatch.StartNew();
         // (The nearest within the budget, this batch; the rest in the batches after.)
         var due = TakeNearest(_trackbedDue, ref _trackbedPerTile);
-        var batch = new List<(Tile Tile, List<(int Id, Trackbed.Piece Piece)> Pieces, List<Trackbed.Road> Roads, List<Trackbed.Area> Areas)>();
+        var batch = new List<(Tile Tile, List<(int Id, Trackbed.Piece Piece)> Pieces, List<Trackbed.Road> Roads, List<Trackbed.Area> Areas, List<WallLine> Walls, List<OutlineDeck> Decks)>();
         // (Turnouts' reverse routes at their straights' heights, as the track's drawn: the junctions read now, their track worked out
         // in the background.)
         var gathered = GatherJunctions(Round(due, 2));
@@ -127,13 +127,14 @@ public sealed partial class RouteWorld
         {
             if (!Directory.Exists(TileFiles.FolderOf(tile)))
                 continue;
-            var pieces = Track.SegmentsNear(tile).Where(s => Trackbed.Near(s.Part, tile))
+            // (A turntable's own shapes no ground: its pit's under it.)
+            var pieces = Track.SegmentsNear(tile).Where(s => Trackbed.Near(s.Part, tile) && Track.MovingOf(s) is not { Model.Turntable: true })
                 .Select(s => (s.Id, gathered.Pieces.TryGetValue(s.Id, out var p) ? p : PieceOf(s))).ToList();
             // (A crossing near it whose ground isn't in: its road's heights, and those of the roads laid on from it, are only a guess,
             // and the ground would be saved dug or heaped to it. Left as it was: marked again once the crossing's laid.)
             if (CrossingWaitingNear(source, tile))
                 continue;
-            batch.Add((tile, pieces, RoadsNear(source, tile), AreasNear(tile)));
+            batch.Add((tile, pieces, RoadsNear(source, tile), AreasNear(tile), WallsNear(tile), DecksNear(tile)));
         }
 
         Took(ref _trackbedPerTile, clock, due.Count);
@@ -149,10 +150,10 @@ public sealed partial class RouteWorld
                 {
                     List<Trackbed.Piece> pieces = [.. t.Pieces.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : s.Piece)];
                     var was = TerrainSource.Edits.Find(t.Tile)?.Trackbed;
-                    var stamp = Trackbed.StampOf(pieces, t.Roads, t.Areas);
+                    var stamp = Trackbed.StampOf(pieces, t.Roads, t.Areas, t.Walls, t.Decks);
                     if (_trackbedBuilt.TryGetValue(t.Tile, out var last) && last.Stamp == stamp && ReferenceEquals(last.Grid, was))
                         return;
-                    var grid = Trackbed.Build(t.Tile, pieces, t.Roads, t.Areas);
+                    var grid = Trackbed.Build(t.Tile, pieces, t.Roads, t.Areas, t.Walls, t.Decks);
                     var changed = was is null ? grid.Bounds() : was.Differs(grid);
                     _trackbedBuilt[t.Tile] = (stamp, changed is null ? was : grid);
                     if (changed is not null)

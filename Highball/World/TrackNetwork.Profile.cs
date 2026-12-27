@@ -138,8 +138,8 @@ public sealed partial class TrackNetwork
     /// The height of the track already laid nearest a place (the route's metres), where it's within NearTrack: its grade's height at
     /// the point nearest; null if there's none. Not the track the change being made lays (a line being laid doesn't take its own
     /// height), though it counts track the change has only split (a turnout's lead); nor, for a node being moved, its own track (the
-    /// runs it's on).
-    public double? TrackHeightNear((double X, double Z) at, TrackNode? moving = null)
+    /// runs it's on), nor, for a building, its own.
+    public double? TrackHeightNear((double X, double Z) at, TrackNode? moving = null, int building = 0)
     {
         HashSet<TrackSegment>? own = null;
         if (moving is not null)
@@ -153,14 +153,15 @@ public sealed partial class TrackNetwork
         var nearest = NearTrack;
         foreach (var segment in SegmentsNear(at, NearTrack))
         {
-            if (own?.Contains(segment) == true || Laying(segment))
+            if (own?.Contains(segment) == true || building != 0 && segment.Building == building || Laying(segment))
                 continue;
             var distance = segment.Part.DistanceTo(at);
             if (distance < nearest)
                 (best, nearest) = (segment, distance);
         }
 
-        return best is null ? null : ProfileOf(best).HeightAt(best.Part.ShareOf(at));
+        // (By paved track, the ground: its rails are level with it, its own height under it.)
+        return best is null ? null : ProfileOf(best).HeightAt(best.Part.ShareOf(at)) + (best.Paved != Paving.None ? Crossings.RailTop : 0.0);
     }
 
     /// Whether the change being made lays a segment as new track (not where it's only split track that was there).
@@ -182,7 +183,8 @@ public sealed partial class TrackNetwork
     {
         var run = GradeRunOf(segment);
         var (s0, s1) = SpanOf(run, segment);
-        if (_solved.TryGetValue(segment.Id, out var solved) && solved.Length == GradeRules.Track.Intervals(segment.Part.Length) + 1)
+        // (A building's own track: level, as the building has it.)
+        if (segment.Building == 0 && _solved.TryGetValue(segment.Id, out var solved) && solved.Length == GradeRules.Track.Intervals(segment.Part.Length) + 1)
             return new SegmentProfile(solved, s0, s1, run.Length);
         var (first, last) = EndsOf(segment);
         return new SegmentProfile([NodeHeight(first), NodeHeight(last)], s0, s1, run.Length);
@@ -204,6 +206,6 @@ public sealed partial class TrackNetwork
         foreach (var segment in node.Segments)
             if (_solved.TryGetValue(segment.Id, out var solved) && solved.Length == GradeRules.Track.Intervals(segment.Part.Length) + 1)
                 return EndsOf(segment).First == node ? solved[0] : solved[^1];
-        return node.Y;
+        return OnPaved(node) ? node.Y - Crossings.RailTop : node.Y;
     }
 }

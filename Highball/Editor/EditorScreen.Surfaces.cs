@@ -216,7 +216,7 @@ public sealed partial class EditorScreen
 
         var p = source.ToRoute(ground.X, ground.Z);
         ClearSelection();
-        _selectedArea = _world.Roads.AreasNear(p, 0.0).FirstOrDefault(a => Outline.Contains(a.Corners, p));
+        _selectedArea = _world.Roads.AreasNear(p, 0.0).FirstOrDefault(a => a.Building == 0 && Outline.Contains(a.Corners, p));
         (_selectedBay, _bayEnd, _bayDrawing, _bayStart) = (-1, -1, false, null);
     }
 

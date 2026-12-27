@@ -151,15 +151,28 @@ public sealed partial class EditorScreen
         EndToolWindow();
     }
 
+    /// How wide a row's buttons are and how many go on a row: all on one if every name fits its share of the width, else as many as fit
+    /// the widest name, the rest on rows under them, each as wide.
+    private static (float2 Each, int PerRow) SegmentFit(string[] names, float width)
+    {
+        var gap = ImGui.GetStyle().ItemSpacing.X;
+        var widest = names.Length == 0 ? 0f : names.Max(n => ImGui.CalcTextSize(n).X) + ImGui.GetStyle().FramePadding.X * 2f;
+        var perRow = Math.Clamp((int)((width + gap) / (widest + gap)), 1, Math.Max(names.Length, 1));
+        // (Rows as even as they can be: five that fit three a row go three and two, not as three and two lopsided by more.)
+        var rows = (names.Length + perRow - 1) / perRow;
+        perRow = Math.Max(1, (names.Length + rows - 1) / rows);
+        return (new float2((width - gap * (perRow - 1)) / perRow, 0f), perRow);
+    }
+
     /// A choice of a few, a row of buttons under a heading; whether it changed.
     private static bool Choice(string title, string id, string[] options, ref string picked, float width)
     {
         Section(title);
-        var each = new float2((width - S(8f) * (options.Length - 1)) / options.Length, 0f);
+        var (each, perRow) = SegmentFit(options, width);
         var changed = false;
         for (var k = 0; k < options.Length; k++)
         {
-            if (k > 0)
+            if (k % perRow != 0)
                 ImGui.SameLine();
             if (Segment($"{options[k]}{id}", picked == options[k], each, Accent) && picked != options[k])
                 (picked, changed) = (options[k], true);
@@ -172,11 +185,11 @@ public sealed partial class EditorScreen
     private static bool KindRow(string label, string id, (string Kind, string Name)[] options, ref string picked, float width)
     {
         ImGui.TextColored(TextDim.Float4, label);
-        var each = new float2((width - S(8f) * (options.Length - 1)) / options.Length, 0f);
+        var (each, perRow) = SegmentFit([.. options.Select(o => o.Name)], width);
         var changed = false;
         for (var k = 0; k < options.Length; k++)
         {
-            if (k > 0)
+            if (k % perRow != 0)
                 ImGui.SameLine();
             if (Segment($"{options[k].Name}{id}", picked == options[k].Kind, each, Accent) && picked != options[k].Kind)
                 (picked, changed) = (options[k].Kind, true);
@@ -188,11 +201,11 @@ public sealed partial class EditorScreen
     /// A row of parts, each a button lit while it's there and a click putting it on or off; the parts' states as they are after.
     private static bool[] PartRow(string id, string[] names, bool[] on, float width)
     {
-        var each = new float2((width - S(8f) * (names.Length - 1)) / names.Length, 0f);
+        var (each, perRow) = SegmentFit(names, width);
         var after = (bool[])on.Clone();
         for (var k = 0; k < names.Length; k++)
         {
-            if (k > 0)
+            if (k % perRow != 0)
                 ImGui.SameLine();
             if (Segment($"{names[k]}##{id}{k}", on[k], each, Accent))
                 after[k] = !on[k];
@@ -206,7 +219,8 @@ public sealed partial class EditorScreen
     /// flashers face; whether it's only its surface over the tracks.
     private void CrossingParts(RouteObject c, float width, string id, Action<RouteObject> changed)
     {
-        Section("Road");
+        if (!_form)
+            Section("Road");
         var names = RoadSection.Crossable.Select(t => RoadSection.Of(t).Name).ToArray();
         string? preset = RoadSection.Of(c.Preset).Name;
         ModelList("Preset", $"##{id}preset", names, ref preset, width);

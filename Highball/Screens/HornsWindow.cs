@@ -11,7 +11,7 @@ using static RailWerkz.UI.Style;
 
 namespace Highball.Screens;
 
-/// F6 in a game: the driven train's lead unit's horn and bell, picked from every one there is (the Horns and Bells banks), searched by
+/// F6 in a game: the driven train's lead unit's horn and bell, at the left (LeftPanel), picked from every one there is (the Horns and Bells banks), searched by
 /// name (every word searched for somewhere in it, spaces, underscores and dashes in either not counted: "ns k5lla" finds
 /// "K5LLA NS 1041" and "K5LLA_NS_1073"); the first of each list its kind's own (Vehicle.xml Sounds). Each pick is the train's owner's command, so every player hears it
 /// (as Run8 has each unit's own); its horn and bell keys (Horn, Bell) blow and ring it to hear it. Up and down step through the list shown; Save writes the horn
@@ -19,6 +19,7 @@ namespace Highball.Screens;
 /// (every one of its kind, the next time the game's started).
 public sealed partial class HornsWindow
 {
+    private readonly LeftPanel _panel = new();
     private bool _shown, _bells;
     private readonly ImInputString _search = new(64, ""u8);
     private IReadOnlyList<string>? _horns, _bellNames;
@@ -42,29 +43,17 @@ public sealed partial class HornsWindow
         }
     }
 
-    public void Draw(float2 size, Train? train, Action<Command> send)
+    public void Draw(float2 size, Train? train, Action<Command> send, float top, float bottom)
     {
-        if (!_shown || train is not { LeadUnit: >= 0 })
+        if (!_panel.Update(ref _shown) || train is not { LeadUnit: >= 0 })
             return;
         var lead = train.LeadUnit;
         var car = train.Cars[lead];
-        var width = S(340f);
-        ImGui.SetNextWindowPos(new float2(S(40f), size.Y * 0.22f), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(width + S(32f), 0f), ImGuiCond.Always);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(16f), S(14f)));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new float2(S(6f), S(8f)));
-        var open = _shown;
-        if (ImGui.Begin($"{car.Def.Name} horn and bell###horns", ref open, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
+        var about = car.RoadNumber.Length > 0 ? $"{VehicleWindow.NameOf(car)}, {car.Def.Name}" : car.Def.Name;
+        if (_panel.Draw("##horns", size, top, bottom, _shown, "Horn & bell", about, page =>
         {
-            var half = new float2((width - S(6f)) * 0.5f, 0f);
-            if (Segment("Horn##horns", !_bells, half, Accent))
-                _bells = false;
-            ImGui.SameLine();
-            if (Segment("Bell##horns", _bells, half, Accent))
-                _bells = true;
-
-            ImGui.SetNextItemWidth(width);
-            ImGui.InputTextWithHint("##hornsearch"u8, "Search"u8, _search, ImGuiInputTextFlags.None, null, IntPtr.Zero);
+            _bells = page.Tabs("horntab", _bells ? 1 : 0, "Horn", "Bell") == 1;
+            page.Box("hornsearch", _search, "Search");
             var words = _search.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Bare).Where(w => w.Length > 0).ToArray();
             var names = _bells ? _bellNames ??= AudioEngine.EventNames("Bells", "event:/Bells/") : _horns ??= AudioEngine.EventNames("Horns", "event:/Horns/");
             var (chosen, own, tag) = _bells ? (car.Bell, car.Def.Sounds.Bell, Tag.Bell) : (car.Horn, car.Def.Sounds.Horn, Tag.Horn);
@@ -74,7 +63,7 @@ public sealed partial class HornsWindow
             if (words.Length == 0)
                 shown.Add("");
             shown.AddRange(names.Where(n => words.Length == 0 || Bare(n) is var bare && words.All(w => bare.Contains(w, StringComparison.Ordinal))));
-            var step = (Keyboard.Pressed(ImGuiKey.DownArrow, true) ? 1 : 0) - (Keyboard.Pressed(ImGuiKey.UpArrow, true) ? 1 : 0);
+            var step = !_shown ? 0 : (Keyboard.Pressed(ImGuiKey.DownArrow, true) ? 1 : 0) - (Keyboard.Pressed(ImGuiKey.UpArrow, true) ? 1 : 0);
             string? stepped = null;
             if (step != 0 && shown.Count > 0)
             {
@@ -84,29 +73,14 @@ public sealed partial class HornsWindow
                 Sfx.Hover();
             }
 
-            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(S(10f), S(10f)));
-            if (ImGui.BeginChild("##hornlist", new float2(width, S(360f)), ImGuiChildFlags.Borders))
-            {
-                foreach (var name in shown)
-                {
-                    var picked = (stepped ?? chosen) == name;
-                    if (ImGui.Selectable(name.Length == 0 ? $"{own} (its own)##own" : $"{name}##{name}", picked))
-                        send(new TagCommand(train.Id, lead, tag, name));
-                    if (picked && stepped is not null)
-                        ImGui.SetScrollHereY(0.5f);
-                }
-            }
-
-            ImGui.EndChild();
-            ImGui.PopStyleVar();
-
-            if (ImGui.Button("Save as its own##hornsave", new float2(width, 0f)))
+            var (row, _) = page.List("hornlist", 400f, shown.Count, i => shown[i].Length == 0 ? own : shown[i], i => shown[i].Length == 0 ? "Its own" : "",
+                shown.IndexOf(stepped ?? chosen), stepped is not null);
+            if (row >= 0)
+                send(new TagCommand(train.Id, lead, tag, shown[row]));
+            if (page.Keys("hornsave", new KeyOf("Save as its own")) == 0)
                 Save(car.Def, car.HornSound, car.BellSound);
-        }
-
-        ImGui.End();
-        ImGui.PopStyleVar(2);
-        _shown = open;
+        }))
+            Shown = false;
     }
 
     /// A name or a word searched for as it's matched: lower case, with no spaces, underscores, dashes or dots.

@@ -119,6 +119,9 @@ public sealed class Railway(TrackNetwork network)
     /// The track wrecks have torn up (TrackDamage): trains running onto it come off.
     public TrackDamage Damage { get; } = new();
 
+    /// The drawbridges and turntables, as they stand (MovingBridges).
+    public MovingBridges Bridges { get; } = new(network);
+
     /// How each turnout's set for trains (by its junction's id): as it's laid (its Set) until a train or a driver throws it.
     private readonly Dictionary<int, int> _set = [];
 
@@ -159,7 +162,8 @@ public sealed class Railway(TrackNetwork network)
     /// A hash of every turnout thrown and how (kept up as each is thrown), changing whenever any is: for Interlocking.Version.
     public int ThrownHash { get; private set; }
 
-    /// The leg on from the end of one: none where the track ends (or isn't read in yet). Only looking (look), a turnout run through
+    /// The leg on from the end of one: none where the track ends (or isn't read in yet), or a drawbridge there isn't shut and locked;
+    /// over a turntable's edge, onto the track it's locked in line with (MovingBridges.OverRim). Only looking (look), a turnout run through
     /// from a route it's set against isn't thrown.
     public Leg? Onward(Leg leg, bool look = false)
     {
@@ -167,9 +171,12 @@ public sealed class Railway(TrackNetwork network)
         var from = leg.Segment;
         var segments = node.Segments;
         if (segments.Count <= 1)
-            return null;
+            return Bridges.OverRim(leg);
         if (segments.Count == 2)
-            return LegFrom(segments[0] == from ? segments[1] : segments[0], node);
+        {
+            var on = segments[0] == from ? segments[1] : segments[0];
+            return Bridges.Parted(from, on) ? null : LegFrom(on, node);
+        }
         if (Network.JunctionAt(node) is { } junction && PointsOf(junction, node) is var (toe, normal, reverse))
         {
             if (from == toe)
@@ -203,9 +210,12 @@ public sealed class Railway(TrackNetwork network)
         var from = leg.Segment;
         var segments = node.Segments;
         if (segments.Count <= 1)
-            return [];
+            return Bridges.OverRim(leg) is { } over ? [over] : [];
         if (segments.Count == 2)
-            return [LegFrom(segments[0] == from ? segments[1] : segments[0], node)];
+        {
+            var on = segments[0] == from ? segments[1] : segments[0];
+            return Bridges.Parted(from, on) ? [] : [LegFrom(on, node)];
+        }
         if (Network.JunctionAt(node) is { } junction && PointsOf(junction, node) is var (toe, normal, reverse))
         {
             if (from == toe)
@@ -275,6 +285,14 @@ public sealed class Railway(TrackNetwork network)
         var (dx, dz) = part.DirectionAt(t);
         if (!leg.Forward)
             (dx, dz) = (-dx, -dz);
+        // (A turntable's, where it's turned to.)
+        if (Bridges.TurnOf(leg.Segment) is var (mx, mz, turned))
+        {
+            var (ox, oz) = MovingBridges.Turn((x - mx, z - mz), turned);
+            (x, z) = (mx + ox, mz + oz);
+            (dx, dz) = MovingBridges.Turn((dx, dz), turned);
+        }
+
         // (Its slope over a few metres either way, as the train's wheels feel it.)
         var step = Math.Min(2.0, part.Length * 0.5) / Math.Max(part.Length, 1e-9);
         var (t0, t1) = (Math.Max(0.0, t - step), Math.Min(1.0, t + step));
@@ -302,7 +320,7 @@ public sealed class Railway(TrackNetwork network)
         foreach (var segment in Network.SegmentsNear(at, reach))
         {
             var distance = segment.Part.DistanceTo(at);
-            if (distance >= bestDistance)
+            if (distance >= bestDistance || Bridges.TurnOf(segment) is not null)
                 continue;
             var t = segment.Part.NearestShare(at);
             var (dx, dz) = segment.Part.DirectionAt(t);
@@ -310,6 +328,24 @@ public sealed class Railway(TrackNetwork network)
             best = (new Leg(segment, forward), (forward ? t : 1.0 - t) * segment.Part.Length);
             bestDistance = distance;
         }
+
+        // (A turntable's track, where it's turned to: looked for as if the place were turned back with it.)
+        foreach (var table in Bridges.TurnedNear(at, reach))
+            foreach (var segment in Network.TrackOf(table))
+            {
+                if (Bridges.TurnOf(segment) is not var (mx, mz, turned))
+                    continue;
+                var (ox, oz) = MovingBridges.Turn((at.X - mx, at.Z - mz), -turned);
+                var from = (mx + ox, mz + oz);
+                var distance = segment.Part.DistanceTo(from);
+                if (distance >= bestDistance)
+                    continue;
+                var t = segment.Part.NearestShare(from);
+                var (dx, dz) = MovingBridges.Turn(segment.Part.DirectionAt(t), turned);
+                var forward = dx * heading.X + dz * heading.Z >= 0.0;
+                best = (new Leg(segment, forward), (forward ? t : 1.0 - t) * segment.Part.Length);
+                bestDistance = distance;
+            }
 
         return best;
     }

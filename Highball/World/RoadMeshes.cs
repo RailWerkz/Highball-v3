@@ -61,7 +61,7 @@ public sealed class RoadMeshes : IDisposable
         {
             if (_tiles.TryGetValue(tile, out var was))
                 was.Mesh?.Dispose();
-            _tiles[tile] = (indices.Length == 0 ? null : Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, indices, later: true), signature);
+            _tiles[tile] = (indices.Length == 0 ? null : Mesh.Create<TrackVertex>(vertices, TrackVertex.Layout, indices, later: true, name: "track.roads"), signature);
         }
     }
 
@@ -192,9 +192,11 @@ public sealed class RoadMeshes : IDisposable
     /// ids, looks, nodes' heights, and how their ends are cut or set back) or junctions (their arms, and which have their stop lines)
     /// have changed built again (off the main thread, one batch at a time: not while Building), and those with none let go. crossingEnd: the crossing's road's end a node's on, or null where there's
     /// none; signed: whether a stop sign stands by an arm. only: just those tiles looked at (the rest as they are), their junctions and
-    /// mouths from the pieces in them and the tiles round them (a piece's ends lie in its tile or the next).
+    /// mouths from the pieces in them and the tiles round them (a piece's ends lie in its tile or the next). stripsNear: the paved track's strips
+    /// near a surface, cut out of it.
     public void Set(IReadOnlyDictionary<Tile, HashSet<RoadSegment>> byTile, IReadOnlyDictionary<Tile, HashSet<RoadArea>> areasByTile,
-        Func<RoadNode, CrossingEnd?> crossingEnd, StopSigned signed, IReadOnlySet<Tile>? only = null)
+        Func<RoadNode, CrossingEnd?> crossingEnd, StopSigned signed, IReadOnlySet<Tile>? only = null,
+        Func<RoadArea, List<PavedStrip>>? stripsNear = null)
     {
         var junctions = new Dictionary<RoadNode, Junction>();
         var mouths = new Dictionary<RoadNode, Mouth>();
@@ -220,13 +222,13 @@ public sealed class RoadMeshes : IDisposable
             _tiles.Remove(tile);
         }
 
-        var batch = new List<(Tile Tile, int Signature, List<(Shape Shape, double From, double To)> Pieces, List<(Junction, bool[])> Pads, List<RoadArea> Areas,
-            List<Mouth> Joins)>();
+        var batch = new List<(Tile Tile, int Signature, List<(Shape Shape, double From, double To)> Pieces, List<(Junction, bool[])> Pads,
+            List<(RoadArea Area, List<PavedStrip> Strips)> Areas, List<Mouth> Joins)>();
         foreach (var tile in wanted)
         {
             var segments = byTile.TryGetValue(tile, out var filed) ? filed : new HashSet<RoadSegment>();
             var here = pads.TryGetValue(tile, out var found) ? found : new List<Junction>();
-            var lots = areasByTile.TryGetValue(tile, out var filedAreas) ? filedAreas.OrderBy(a => a.Id).ToList() : [];
+            var lots = areasByTile.TryGetValue(tile, out var filedAreas) ? filedAreas.OrderBy(a => a.Id).Select(a => (Area: a, Strips: stripsNear?.Invoke(a) ?? [])).ToList() : [];
             var joins = flares.TryGetValue(tile, out var flared) ? flared : [];
             var signature = segments.Aggregate(segments.Count, (h, s) => HashCode.Combine(
                 HashCode.Combine(h, s.Id, s.Look, s.From.Y, s.To.Y, s.Heights, RailsAround(s)),
@@ -236,7 +238,7 @@ public sealed class RoadMeshes : IDisposable
                 j.Arms.Aggregate(0, (g, a) => HashCode.Combine(g, a.Shape.Segment.Id, a.Shape.Segment.Look,
                     a.Shape.Segment.Heights, a.Setback)),
                 Enumerable.Range(0, j.Arms.Length).Aggregate(0, (g, k) => g * 2 + (StopLined(j, k, signed) ? 1 : 0))));
-            signature = lots.Aggregate(signature, (h, a) => HashCode.Combine(h, a.Id, a.Look));
+            signature = lots.Aggregate(signature, (h, a) => a.Strips.Aggregate(HashCode.Combine(h, a.Area.Id, a.Area.Look), (g, s) => HashCode.Combine(g, s.Stamp)));
             signature = joins.Aggregate(signature, (h, m) => HashCode.Combine(h, m.Node.Id, m.Node.X, m.Node.Z, m.Shape.Segment.Heights,
                 m.Shape.Segment.Look, m.Area.Look));
             if (_tiles.TryGetValue(tile, out var was) && was.Signature == signature)
@@ -702,7 +704,7 @@ public sealed class RoadMeshes : IDisposable
     {
         var node = junction.Node;
         var major = junction.Arms.MinBy(a => (int)a.Shape.Segment.Type)!.Shape.Segment;
-        var material = new float2(Crossings.RoadCode(major.Surface), 0.5f);
+        var material = new float2(Crossings.RoadCode(major.Surface), Crossings.RoadSeed(node.Id));
         var (ring, middle) = RingOf(junction);
         float2 Uv(double3 p) => new((float)(p.X - node.X), (float)(p.Z - node.Z));
         for (var k = 0; k < ring.Count; k++)
@@ -894,27 +896,40 @@ public sealed class RoadMeshes : IDisposable
 
     /// A surface drawn: its outline's triangles at its corners' heights, its edges' skirts sloping out and down, in its surface's Road
     /// texture (metres from its first corner); then its parking bays' lines (BayRow.Lines), in the roads' white paint, on it where
-    /// they're over it (none on dirt).
-    private static void Surface(MeshBuilder b, RoadArea area)
+    /// they're over it (none on dirt). Paved track's strips through it are cut out of it (PavedStrip.Cut).
+    private static void Surface(MeshBuilder b, RoadArea area, List<PavedStrip> strips)
     {
         var ring = area.Corners;
         if (ring.Length < 3)
             return;
-        var material = new float2(Crossings.RoadCode(area.Surface), 0.5f);
+        var material = new float2(Crossings.RoadCode(area.Surface), Crossings.RoadSeed(area.Id));
         var origin = ring[0];
         float2 Uv(double3 p) => new((float)(p.X - origin.X), (float)(p.Z - origin.Z));
         double3 At(int k) => new(ring[k].X, ring[k].Y, ring[k].Z);
         var triangles = Outline.Triangles(ring);
-        foreach (var (a, c, d) in triangles)
-            b.Triangle(At(a), At(c), At(d), MeshBuilder.Up, Uv(At(a)), Uv(At(c)), Uv(At(d)), material);
+        var cut = PavedStrip.Cut(ring, triangles, strips);
+        if (cut is null)
+            foreach (var (a, c, d) in triangles)
+                b.Triangle(At(a), At(c), At(d), MeshBuilder.Up, Uv(At(a)), Uv(At(c)), Uv(At(d)), material);
+        else
+            foreach (var (a, c, d) in cut.Triangles)
+            {
+                var (pa, pc, pd) = (new double3(a.X, a.Y, a.Z), new double3(c.X, c.Y, c.Z), new double3(d.X, d.Y, d.Z));
+                b.Triangle(pa, pc, pd, MeshBuilder.Up, Uv(pa), Uv(pc), Uv(pd), material);
+            }
+
         var skirt = CrossingMeshes.Skirt;
         for (var k = 0; k < ring.Length; k++)
         {
             var off = Outline.Off(area.Corners, k);
-            var (p, q) = (At(k), At((k + 1) % ring.Length));
-            var (po, qo) = (new double3(p.X + off.X * skirt * 1.5, p.Y - skirt, p.Z + off.Z * skirt * 1.5),
-                new double3(q.X + off.X * skirt * 1.5, q.Y - skirt, q.Z + off.Z * skirt * 1.5));
-            b.Quad(p, q, qo, po, MeshBuilder.Up, Uv(p), Uv(q), Uv(qo), Uv(po), material);
+            var (from, to) = (At(k), At((k + 1) % ring.Length));
+            foreach (var (t0, t1) in cut?.Clear(ring[k], ring[(k + 1) % ring.Length], (off.X, off.Z)) ?? [(0.0, 1.0)])
+            {
+                var (p, q) = (t0 == 0.0 ? from : from + (to - from) * t0, t1 == 1.0 ? to : from + (to - from) * t1);
+                var (po, qo) = (new double3(p.X + off.X * skirt * 1.5, p.Y - skirt, p.Z + off.Z * skirt * 1.5),
+                    new double3(q.X + off.X * skirt * 1.5, q.Y - skirt, q.Z + off.Z * skirt * 1.5));
+                b.Quad(p, q, qo, po, MeshBuilder.Up, Uv(p), Uv(q), Uv(qo), Uv(po), material);
+            }
         }
 
         if (area.Surface == "Dirt")
@@ -929,7 +944,7 @@ public sealed class RoadMeshes : IDisposable
                 var run = new List<double3>();
                 for (var k = 0; k <= steps + 1; k++)
                 {
-                    var over = k <= steps && Outline.HeightAt(ring, triangles, (from.X + dx * k / steps, from.Z + dz * k / steps)) is { } height
+                    var over = k <= steps && cut?.OnStrip((from.X + dx * k / steps, from.Z + dz * k / steps)) != true && Outline.HeightAt(ring, triangles, (from.X + dx * k / steps, from.Z + dz * k / steps)) is { } height
                         ? new double3(from.X + dx * k / steps, height + RoadSection.PaintLift, from.Z + dz * k / steps)
                         : (double3?)null;
                     if (over is { } point)
@@ -953,7 +968,7 @@ public sealed class RoadMeshes : IDisposable
     /// A road's flare into a surface drawn: fanned from the middle of the road's end to its rim, its kerbs' skirts, in the road's surface.
     private static void Flare(MeshBuilder b, Mouth mouth)
     {
-        var material = new float2(Crossings.RoadCode(mouth.Shape.Segment.Surface), 0.5f);
+        var material = new float2(Crossings.RoadCode(mouth.Shape.Segment.Surface), Crossings.RoadSeed(mouth.Node.Id));
         var node = mouth.Node;
         float2 Uv(double3 p) => new((float)(p.X - node.X), (float)(p.Z - node.Z));
         for (var k = 0; k + 1 < mouth.Rim.Count; k++)
@@ -1007,10 +1022,10 @@ public sealed class RoadMeshes : IDisposable
     /// a junction or a surface at either end has it start to where one at the other has it end.
     /// The Midwest Guardrail System (MwRSF; MASH TL-3), metres: its W-beam's top 31 in. above the ground, 12.25 in. tall and 3.25 in.
     /// deep, 12 gauge; W6x8.5 steel posts (5.83 in. deep across the rail, 3.94 in. flange along it) every 75 in., standing 32 in. out of
-    /// the ground; 6 x 12 in. wood blockouts 14.25 in. tall holding the rail 12 in. off them; the rail's face so far out from the paved
+    /// the ground; blockouts of the same section, 14.25 in. tall, holding the rail its depth off them; the rail's face so far out from the paved
     /// edge (2 ft, the usual offset to the face of rail).
     private const double RailTop = 0.787, RailTall = 0.311, RailDeep = 0.083, RailThick = 0.00266, PostSpacing = 1.905, PostTop = 0.813,
-        PostDeep = 0.148, PostWide = 0.100, PostWeb = 0.006, BlockDeep = 0.305, BlockWide = 0.152, BlockTall = 0.362, RailOffset = 0.61,
+        PostDeep = 0.148, PostWide = 0.100, PostWeb = 0.006, BlockTall = 0.362, RailOffset = 0.61,
         PostSunk = 0.3, RailStep = 1.0, EndRadius = 0.3;
 
     /// The W-beam's section, from its foot up: (how far back from its face toward the posts, how far up from its foot); its two ridges
@@ -1119,13 +1134,18 @@ public sealed class RoadMeshes : IDisposable
             var along = shape.Part.DirectionAt(Math.Clamp(s / shape.Length, 0.0, 1.0));
             var face0 = shape.At(s, face);
             (double X, double Z) Back(double d) => (face0.X + back.X * d, face0.Z + back.Z * d);
-            b.Box(Back(RailDeep + RailThick + BlockDeep * 0.5), along, BlockWide * 0.5, BlockDeep * 0.5, ground + RailTop - RailTall * 0.5 - BlockTall * 0.5,
-                ground + RailTop - RailTall * 0.5 + BlockTall * 0.5, blocks);
-            // (The post's W section: its two flanges across the rail and its web between.)
-            var post = RailDeep + RailThick + BlockDeep;
-            b.Box(Back(post + PostWeb * 0.5), along, PostWide * 0.5, PostWeb * 0.5, ground - PostSunk, ground + PostTop, posts);
-            b.Box(Back(post + PostDeep - PostWeb * 0.5), along, PostWide * 0.5, PostWeb * 0.5, ground - PostSunk, ground + PostTop, posts);
-            b.Box(Back(post + PostDeep * 0.5), along, PostWeb * 0.5, PostDeep * 0.5 - PostWeb, ground - PostSunk, ground + PostTop, posts);
+            // (A W section: its two flanges across the rail and its web between.)
+            void Beam(double near, double low, double high, float2 look)
+            {
+                b.Box(Back(near + PostWeb * 0.5), along, PostWide * 0.5, PostWeb * 0.5, low, high, look);
+                b.Box(Back(near + PostDeep - PostWeb * 0.5), along, PostWide * 0.5, PostWeb * 0.5, low, high, look);
+                b.Box(Back(near + PostDeep * 0.5), along, PostWeb * 0.5, PostDeep * 0.5 - PostWeb, low, high, look);
+            }
+
+            var post = RailDeep + RailThick + PostDeep;
+            var middle = ground + RailTop - RailTall * 0.5;
+            Beam(RailDeep + RailThick, middle - BlockTall * 0.5, middle + BlockTall * 0.5, blocks);
+            Beam(post, ground - PostSunk, ground + PostTop, posts);
 
             // (Its bolt: a button head in the rail's valley, through the blockout and the post's flange, its nut behind the flange beside
             // the web.)
@@ -1183,7 +1203,7 @@ public sealed class RoadMeshes : IDisposable
     }
 
     private static (Tile Tile, int Signature, TrackVertex[] Vertices, uint[] Indices) Build(Tile tile, int signature,
-        List<(Shape Shape, double From, double To)> pieces, List<(Junction Junction, bool[] Lined)> pads, List<RoadArea> areas, List<Mouth> joins)
+        List<(Shape Shape, double From, double To)> pieces, List<(Junction Junction, bool[] Lined)> pads, List<(RoadArea Area, List<PavedStrip> Strips)> areas, List<Mouth> joins)
     {
         var b = new MeshBuilder((tile.I * Tiles.Size, -tile.J * Tiles.Size));
         foreach (var (shape, from, to) in pieces)
@@ -1193,7 +1213,7 @@ public sealed class RoadMeshes : IDisposable
             if (to - from < 0.25)
                 continue;
             var rows = Math.Max(1, (int)Math.Ceiling((to - from) / RowStep));
-            var material = new float2(Crossings.RoadCode(segment.Surface), 0.5f);
+            var material = new float2(Crossings.RoadCode(segment.Surface), Crossings.RoadSeed(segment.Id));
             double S(int k) => from + (to - from) * k / rows;
 
             // (Across each carriageway: its edges, and a crown or its lanes between.)
@@ -1288,8 +1308,8 @@ public sealed class RoadMeshes : IDisposable
 
         foreach (var (junction, lined) in pads)
             Pad(b, junction, lined);
-        foreach (var area in areas)
-            Surface(b, area);
+        foreach (var (area, strips) in areas)
+            Surface(b, area, strips);
         foreach (var mouth in joins)
             Flare(b, mouth);
         var (vertices, indices) = b.Arrays();

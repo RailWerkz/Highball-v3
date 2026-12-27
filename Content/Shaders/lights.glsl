@@ -26,7 +26,9 @@ struct LocalLight
     vec4 colorOuter;  // its light a metre away (as the sun's light's measured); the cosine of its beam's edge furthest out (-1 all round)
     vec4 facingInner; // the way it points; the cosine of where its beam starts to fade
     vec4 sides;       // which way its pole is (level: x and z); the cosines of its beam's edge away from it and on its side
-    vec4 shadowed;    // x: its layer in the lamps' shadows, plus one (0: it casts none)
+    vec4 shadowed;    // x: its layer in the lamps' shadows, plus one (0: it casts none); z, w: the way across its room (level: x and z; none, 0)
+    vec4 room;        // the room it hangs in, whose walls its light stops at: its least and most across and along, from the lamp (x, z, x, z);
+                      // in none, x: which of the buildings' rooms its light reaches, a bit each
 };
 
 layout(std430, set = LIGHT_SET, binding = 1) readonly buffer LocalLightList
@@ -44,6 +46,9 @@ layout(std430, set = LIGHT_SET, binding = 3) readonly buffer LightCells
     uint lightCells[];
 };
 
+// Whether the point being lit is on a shut door's outside (shutOut), where no lamp in a room lights it: found once for all its lamps.
+bool outsideDoor = false;
+
 // One lamp's strength at a point (relative to the camera) whose surface faces normal (nought for air): its fall with distance (as the
 // square, brought smoothly to nothing at its reach), its beam's edge and its shadow. l: the way to it (unit); 0 where it doesn't reach.
 float localLightStrength(vec3 relative, vec3 normal, LocalLight light, out vec3 l)
@@ -55,6 +60,18 @@ float localLightStrength(vec3 relative, vec3 normal, LocalLight light, out vec3 
     if (d2 >= range * range)
         return 0.0;
     l = to * inversesqrt(max(d2, 1e-6));
+    // (A lamp hung in a building lights nothing past its walls, but by their open ways.)
+    bool past = false;
+    vec2 across = light.shadowed.zw;
+    if (across != vec2(0.0))
+    {
+        if (outsideDoor)
+            return 0.0;
+        vec2 at = vec2(-dot(to.xz, across), -dot(to.xz, vec2(-across.y, across.x)));
+        past = any(lessThan(at, light.room.xy)) || any(greaterThan(at, light.room.zw));
+        if (past && (shadow.rooms.x < 0.5 || dot(normal, l) < 0.0))
+            return 0.0;
+    }
     float fade = d2 / (range * range);
     fade = clamp(1.0 - fade * fade, 0.0, 1.0);
     float strength = fade * fade / max(d2, 0.25);
@@ -64,11 +81,16 @@ float localLightStrength(vec3 relative, vec3 normal, LocalLight light, out vec3 
         vec3 facing = light.facingInner.xyz;
         float along = dot(-l, facing);
         vec3 sideways = -l - facing * along;
-        float across = length(sideways);
-        float toPole = across > 1e-4 ? clamp(dot(sideways.xz, light.sides.xy) / across, 0.0, 1.0) : 0.0;
+        float aside = length(sideways);
+        float toPole = aside > 1e-4 ? clamp(dot(sideways.xz, light.sides.xy) / aside, 0.0, 1.0) : 0.0;
         float edge = mix(light.sides.z, light.sides.w, toPole);
         strength *= smoothstep(edge, max(light.facingInner.w, edge + 1e-3), along);
     }
+    if (past && strength > 0.0)
+        strength *= lampReachesOut(light.placeRange.xyz, relative);
+    // (Nor does one out of doors light what's in one, or past it.)
+    if (across == vec2(0.0) && light.room.x > 0.5 && strength > 0.0)
+        strength *= lampGetsPast(int(light.room.x + 0.5), light.placeRange.xyz, relative);
     // (Cut by what stands in its beam, for the few lamps that cast shadows: LampShadow.)
     if (light.shadowed.x > 0.5 && strength > 0.0)
         strength *= lampShadow(int(light.shadowed.x) - 1, relative, normal);
@@ -122,6 +144,9 @@ vec3 shadeLocalLights(Surface s, vec3 relative)
     uint first, last, base;
     if (!localLightRun(relative, gl_FragCoord.xy, first, last, base))
         return vec3(0.0);
+    vec2 at;
+    int room = shadow.rooms.x > 0.5 ? roomOf(relative, at) : -1;
+    outsideDoor = room >= 0 && shutOut(room, at, relative.y);
     vec3 sum = vec3(0.0);
     for (uint word = first >> 5; word <= (last >> 5); word++)
     {
