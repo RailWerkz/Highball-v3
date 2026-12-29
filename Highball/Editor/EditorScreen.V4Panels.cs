@@ -192,7 +192,8 @@ public sealed partial class EditorScreen
 
     /// Whether anything's in them: something's selected, or a part of a bridge or tunnel is picked.
     private bool SelectionShown => Selected.Kind != SelKind.None && Holds(Selected.Kind) ||
-                                   _tool == Tool.Structures && (_bridgePicked is not null || _roadBridgePicked is not null || _spanPicked is not null || _tunnelPicked is not null || _wallPicked is not null);
+                                   _tool == Tool.Structures && (_bridgePicked is not null || _roadBridgePicked is not null || _spanPicked is not null || _tunnelPicked is not null || _wallPicked is not null) ||
+                                   _tool == Tool.Fence && _fencePicked is not null;
 
     /// Drawn once, by the next Title: what goes under it (the selection's actions).
     private static Action? _underTitle;
@@ -254,6 +255,7 @@ public sealed partial class EditorScreen
         ClearWall();
         ClearOutline();
         ClearTunnel();
+        _fencePicked = null;
     }
 
     private static readonly HashSet<string> _unfolded = [];

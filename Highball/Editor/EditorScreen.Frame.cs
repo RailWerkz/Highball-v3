@@ -453,12 +453,14 @@ public sealed partial class EditorScreen
                 if (tool == Tool.Lineside)
                     _linesideMode = LinesideMode.Single;
             });
-        foreach (var (mode, label) in (ReadOnlySpan<(LinesideMode, string)>)[(LinesideMode.Fence, "Fence along a line"), (LinesideMode.Wire, "Wires between poles")])
+        foreach (var (mode, label) in (ReadOnlySpan<(LinesideMode, string)>)[(LinesideMode.Fence, "Row of poles"), (LinesideMode.Wire, "Wires between poles")])
             ModeItem(label, _tool == Tool.Lineside && _objectsPlace && _linesideMode == mode, () =>
             {
                 SetTool(Tool.Lineside);
                 (_objectsPlace, _linesideMode) = (true, mode);
             });
+        ModeItem("Fence", _tool == Tool.Fence && !_selectMode && !_gateLay, () => SetFenceMode(false));
+        ModeItem("Gate in a fence", _tool == Tool.Fence && !_selectMode && _gateLay, () => SetFenceMode(true));
         ImGui.Separator();
         VerbItem(Verb.Road, "Road");
         ModeItem("Join roads", _tool == Tool.Roads && _roadsPage == RoadsPage.Roads && _roadLay && _roadMode == RoadMode.Join, () =>

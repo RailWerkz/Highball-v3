@@ -110,7 +110,7 @@ public sealed partial class RouteWorld
         var moving = Track.MovingOf(segment)?.Model;
         var bridged = moving is { Turntable: false } ? [(0.0, 1.0)] : Terrain is { } terrain ? Track.BridgedOf(segment, terrain.Source.LoadedGroundAtRoute()) : null;
         return new(segment.Part, Track.ProfileOf(segment), Bridged: bridged, Cant: TrackCant.Along(segment), Tunnels: Track.TunnelsOf(segment), Look: segment.Look,
-            Decked: moving is null ? Track.DeckedOf(segment, bridged) : null, RailsOnly: segment.Building != 0 || segment.Paved != Paving.None,
+            Decked: moving is null ? Track.DeckedOf(segment, bridged) : null, RailsOnly: segment.Building != 0 && !segment.Bedded || segment.Paved != Paving.None,
             Paved: segment.Paved, Beyond: segment.Paved != Paving.None ? Track.BeyondOf(segment) : default, Near: Track.NearPaved(segment), Railless: moving is not null);
     }
 
@@ -757,8 +757,10 @@ public sealed partial class RouteWorld
         {
             renderer.Objects.TakeIn();
             renderer.Signage.TakeIn();
+            renderer.Parts.TakeIn();
             renderer.Buildings.TakeIn();
             renderer.MovingBridges.TakeIn();
+            renderer.Derails.TakeIn();
             renderer.Signals.TakeIn();
             renderer.Crossings.TakeIn();
             renderer.Switches.TakeIn();
@@ -791,6 +793,7 @@ public sealed partial class RouteWorld
                 var filed = Round(_signalWatch, 2);
                 _signalWatch.Clear();
                 renderer.Signals.Set(Track.SignalPlacements(filed, ShowOf), Track.BridgePlacements(filed), Track.HousePlacements(filed), only);
+                renderer.Derails.Set(Track.DerailPlacements(only), only);
             }
 
             // (What the signals show looked at again whenever it might have changed: each tile where a signal filed in it shows other than

@@ -1006,6 +1006,28 @@ public sealed class TerrainSource : IDisposable
         lock (_plantChanges)
             _plantChanges.Add((gx0, gz0, gx1, gz1));
         WallsChange(gx0, gz0, gx1, gz1);
+        if (!WatchFences)
+            return;
+        lock (_fenceChanges)
+            _fenceChanges.Add((gx0, gz0, gx1, gz1));
+    }
+
+    // --- Fences. ---
+
+    /// Whether there are fences stood on the ground (RouteWorld.UpdateFences), and where it's changed since the world last asked.
+    public volatile bool WatchFences;
+    private readonly List<(int X0, int Z0, int X1, int Z1)> _fenceChanges = [];
+
+    public List<(int X0, int Z0, int X1, int Z1)> TakeFenceChanges()
+    {
+        lock (_fenceChanges)
+        {
+            if (_fenceChanges.Count == 0)
+                return NoChanges;
+            var changes = _fenceChanges.ToList();
+            _fenceChanges.Clear();
+            return changes;
+        }
     }
 
     // --- Retaining walls. ---

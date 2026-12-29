@@ -14,7 +14,7 @@ public sealed partial class EditorScreen
     private sealed record EditStep(TrackChange? Change, ((double X, double Z) Start, List<Part> Parts, TrackNode? From, List<TrackNode?> To)? Discarded,
         BrushStroke? Stroke = null, RoadChange? Roads = null, (List<BoardPage> Before, List<BoardPage> After)? Board = null,
         (Dictionary<string, SubdivisionInfo> Before, Dictionary<string, SubdivisionInfo> After)? Subdivisions = null,
-        (LineData Before, LineData After)? Lines = null, WallChange? Walls = null, OutlineChange? Outlines = null);
+        (LineData Before, LineData After)? Lines = null, WallChange? Walls = null, OutlineChange? Outlines = null, FenceChange? Fences = null);
 
     private const int UndoSteps = 200;
     private readonly List<EditStep> _undo = [], _redo = [];
@@ -29,6 +29,7 @@ public sealed partial class EditorScreen
         _world.Roads.Begin();
         _world.Walls.Begin();
         _world.Outlines.Begin();
+        _world.Fences.Begin();
     }
 
     /// The change made finished (its tiles saved) and kept to undo as one step, the track's and the roads' together (the roads it laid or
@@ -44,10 +45,10 @@ public sealed partial class EditorScreen
         if (track is not null && _world.Renderer is { } renderer)
             _world.Roads.FollowBuildings(track, renderer.Buildings.SurfacesOf);
         var cleared = track is null ? null : ClearUnderBuildings(track);
-        var (roads, walls, outlines) = (_world.Roads.End(), _world.Walls.End(), _world.Outlines.End());
-        if (track is null && roads is null && walls is null && outlines is null)
+        var (roads, walls, outlines, fences) = (_world.Roads.End(), _world.Walls.End(), _world.Outlines.End(), _world.Fences.End());
+        if (track is null && roads is null && walls is null && outlines is null && fences is null)
             return;
-        Keep(new EditStep(track, null, cleared, roads, Walls: walls, Outlines: outlines));
+        Keep(new EditStep(track, null, cleared, roads, Walls: walls, Outlines: outlines, Fences: fences));
         GroundReshaped(track);
         if (roads is not null)
         {
@@ -72,7 +73,7 @@ public sealed partial class EditorScreen
         foreach (var building in change.AddedObjects.Where(o => o.Kind == ObjectKind.Structure))
         {
             // (Changed where it stands: nothing's put down.)
-            if (change.RemovedObjects.Any(o => o.Id == building.Id && (o.Model, o.X, o.Z, o.Heading) == (building.Model, building.X, building.Z, building.Heading)))
+            if (change.RemovedObjects.Any(o => o.Id == building.Id && (o.Whole, o.X, o.Z, o.Heading) == (building.Whole, building.X, building.Z, building.Heading)))
                 continue;
             foreach (var tile in renderer.Buildings.StandsOver(building, TileEdits.VegetationCell)
                          .GroupBy(c => new Tile(TerrainSource.FloorDiv(c.X, Cells), -TerrainSource.FloorDiv(c.Z, Cells) - 1)))
@@ -195,6 +196,8 @@ public sealed partial class EditorScreen
             _world.Outlines.Undo(outlines);
             _world.OutlinesChanged(outlines);
         }
+        if (step.Fences is { } fences)
+            _world.Fences.Undo(fences);
         if (step.Discarded is { } line)
         {
             (_layStart, _layFrom) = (line.Start, line.From);
@@ -244,6 +247,8 @@ public sealed partial class EditorScreen
             _world.Outlines.Redo(outlines);
             _world.OutlinesChanged(outlines);
         }
+        if (step.Fences is { } fences)
+            _world.Fences.Redo(fences);
         if (step.Discarded is not null)
             ClearLine();
         _undo.Add(step);

@@ -3,9 +3,9 @@ using Highball.World;
 namespace Highball.Sim;
 
 /// Why an AI train has to stop: a signal at stop, a switch lined against it, a blocked switch or track, track fouled by cars on the
-/// track that meets it, cars on its own track, the end of the track, the end of its authority (track and time), a work zone, or track
-/// ahead not read in.
-public enum StopKind { Signal, Switch, Blocked, Fouled, Cars, EndOfTrack, Authority, WorkZone, Unknown }
+/// track that meets it, cars on its own track, the end of the track, the end of its authority (track and time), a work zone, track
+/// ahead not read in, a derail that'd put it off, or a shut gate across it.
+public enum StopKind { Signal, Switch, Blocked, Fouled, Cars, EndOfTrack, Authority, WorkZone, Unknown, Derail, Gate }
 
 /// A place an AI train's leading end has to stop at: how far ahead of its leading coupler (metres), why, and the signal's, switch's,
 /// segment's, train's or order's id.
@@ -41,6 +41,7 @@ public sealed record Ahead(List<AheadStop> Stops, List<AheadLimit> Limits, doubl
 /// - cars standing on track that meets its own, inside the fouling point;
 /// - cars on its own track;
 /// - the end of the track;
+/// - a derail on its rail that'd put it off;
 /// - the end of the track and time it holds, a work zone, the end of its track warrant (dark territory it holds none over);
 /// - where the track on isn't read in yet.
 /// And it's held to: each segment's speed limit and the line's speed ranges for its class (each held till the whole train's past it),
@@ -145,6 +146,20 @@ public sealed class Lookahead
                     stops.Add(new AheadStop(start - StopShort, StopKind.WorkZone, order.Id));
             if (start > 0.0 && signals.BlockedSegments.Contains(s.Leg.Segment.Id))
                 stops.Add(new AheadStop(start - StopShort, StopKind.Blocked, s.Leg.Segment.Id));
+            if (railway.Derails.Any)
+                foreach (var derail in railway.Derails.On(s.Leg.Segment))
+                {
+                    var at = s.Leg.Forward ? derail.Along : s.Leg.Length - derail.Along;
+                    if (derail.Forward == s.Leg.Forward && at >= s.From && at <= s.To && railway.Derails.IsOn(derail.Id))
+                        stops.Add(new AheadStop(D(s.Start + at - s.From) - StopShort, StopKind.Derail, derail.Id));
+                }
+            if (railway.Gates.Any)
+                foreach (var gate in railway.Gates.On(s.Leg.Segment))
+                {
+                    var at = s.Leg.Forward ? gate.Along : s.Leg.Length - gate.Along;
+                    if (at >= s.From && at <= s.To && railway.Gates.Stands(gate.Fence, gate.Gate) == GateStands.Shut)
+                        stops.Add(new AheadStop(D(s.Start + at - s.From) - StopShort, StopKind.Gate, gate.Fence));
+                }
         }
 
         var passenger = train.Cars.Any(c => c.Def.Group == VehicleLibrary.Passenger);

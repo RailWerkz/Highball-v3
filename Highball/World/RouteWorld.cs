@@ -21,6 +21,7 @@ public sealed partial class RouteWorld : IDisposable
         Regions = Regions.Load(folder);
         Track = new TrackNetwork(folder, Regions);
         (_crossingWatch, _roadSignWatch, _signalWatch, _objectWatch) = (Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen());
+        _gateTrackWatch = Track.Changed.Listen();
         (_trackbedTileWatch, _meshTileWatch, _deckTrackWatch, _pavedWatch) = (Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen());
         Track.Open();
         Roads = new RoadNetwork(folder, Regions);
@@ -29,6 +30,8 @@ public sealed partial class RouteWorld : IDisposable
         Roads.Open();
         Walls = new WallNetwork(folder, Regions);
         Walls.Open();
+        Fences = new FenceNetwork(folder, Regions);
+        Fences.Open();
         Outlines = new OutlineNetwork(folder, Regions);
         Outlines.Open();
     }
@@ -38,6 +41,7 @@ public sealed partial class RouteWorld : IDisposable
     public TrackNetwork Track { get; }
     public RoadNetwork Roads { get; }
     public WallNetwork Walls { get; }
+    public FenceNetwork Fences { get; }
 
     /// Its bridges laid by outline.
     public OutlineNetwork Outlines { get; }
@@ -135,6 +139,7 @@ public sealed partial class RouteWorld : IDisposable
             Track.Stream(centre, reach, held ?? NoneHeld, trains);
             Roads.Stream(centre, reach, heldRoads ?? NoneHeld);
             Walls.Stream(centre, reach);
+            Fences.Stream(centre, reach, round: trains);
             Outlines.Stream(centre, reach, true);
         }
 
@@ -160,6 +165,7 @@ public sealed partial class RouteWorld : IDisposable
         using (MainSteps.Roads.Begin())
             UpdateRoads(source);
         UpdateWalls(source, renderer);
+        UpdateFences(source, renderer, east, south, seconds);
         using (MainSteps.Bridges.Begin())
             BuildDecks(source, renderer);
         renderer.Switches.Update(seconds, SetOf);
@@ -173,7 +179,10 @@ public sealed partial class RouteWorld : IDisposable
         if (Terrain is null)
             return;
         using (MainSteps.Streaming.Begin())
+        {
             Track.Stream(default, -1, NoneHeld, around);
+            Fences.Stream(default, -1, round: around);
+        }
     }
 
     /// Once a frame, last (after anything that changed the ground): the lighting put on, and the ground's patches chosen round the

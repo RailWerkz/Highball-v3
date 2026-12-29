@@ -417,6 +417,7 @@ public sealed partial class EditorScreen
         ClearWall();
         ClearOutline();
         ClearTunnel();
+        _fencePicked = null;
     }
 
     /// The track selected, a page at a time: what it is and where it runs; how it looks; what's known of it elsewhere.

@@ -157,6 +157,8 @@ public sealed partial class EditorScreen
             ImGui.PopStyleVar();
         }
 
+        if (_tool == Tool.Fence)
+            FenceSection(width);
         if (!Holds(Selected.Kind))
             return;
         switch (Selected.Kind)

@@ -637,7 +637,7 @@ public sealed partial class Interlocking(Railway railway)
 
     /// Changes whenever any signal might show something else: the circuits occupied, the switches, the dispatcher's controls, the traffic
     /// or the track changing.
-    public int Version => HashCode.Combine(_changes, railway.Network.Version, railway.ThrownHash, railway.Bridges.Version);
+    public int Version => HashCode.Combine(_changes, railway.Network.Version, railway.ThrownHash, railway.Bridges.Version, railway.Derails.Version);
 
     /// How a controlled signal stands till its dispatcher sets it: at Stop (the game's), or cleared (Fleet: the editor's, showing each
     /// as it would cleared).
@@ -1065,6 +1065,11 @@ public sealed partial class Interlocking(Railway railway)
         foreach (var (handThrown, circuits) in HandThrown())
             if (railway.SetOf(handThrown) != 0)
                 occupied.UnionWith(circuits);
+        // (A derail on its rail, wired in as a hand-thrown switch is.)
+        if (railway.Derails.Any)
+            foreach (var segment in railway.Derails.Guarded())
+                if (Network.CircuitOf(segment) is { Dark: false } circuit)
+                    occupied.Add(circuit.Key);
 
         if (!occupied.SetEquals(_occupied))
         {

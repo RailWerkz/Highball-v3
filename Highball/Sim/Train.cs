@@ -216,6 +216,16 @@ public sealed class TrainCar(VehicleDef def)
     /// Off the rails, and why (Derailment; None on them): the host takes it out of its train into a wreck (Wrecks) the step it happens.
     public Derailment Derailed { get; internal set; }
 
+    /// Its trucks a derail's put off the rails (TruckOff; none, on them): it's still in its train, dragged along the ties; and the share of
+    /// its wheels still on the rails.
+    public TruckOff FrontOff { get; internal set; }
+    public TruckOff RearOff { get; internal set; }
+    public bool TrucksOff => FrontOff.Off || RearOff.Off;
+    internal double OnRails => 1.0 - (FrontOff.Off ? 0.5 : 0.0) - (RearOff.Off ? 0.5 : 0.0);
+
+    /// Put back on the rails where it stands.
+    internal void PutOnRails() => (FrontOff, RearOff) = (default, default);
+
     /// How long its leading wheels have been climbing their flange (seconds): past Train.ClimbFor, they're over the rail.
     internal double Climbing { get; set; }
 
@@ -335,8 +345,9 @@ public sealed record TrainTags(string Symbol, string[] Numbers, string[] Destina
 
 /// A train as a host's snapshot has it (Net.Protocol), for a joined player's copy to take in (Train.Take): the track it covers, how far
 /// its front's gone, its controls, the engine it's driven from, each car's speed, each coupling's stretch, and, in some snapshots, its
-/// details (TrainDetail).
-public sealed record TrainState(TrackPath Path, double Odometer, TrainControls Controls, int Lead, double[] Velocity, double[] Extension, TrainDetail? Detail);
+/// details (TrainDetail); and each car's trucks off the rails (none: all on them).
+public sealed record TrainState(TrackPath Path, double Odometer, TrainControls Controls, int Lead, double[] Velocity, double[] Extension, TrainDetail? Detail,
+    (TruckOff Front, TruckOff Rear)[]? Off = null);
 
 /// What a host's snapshot tells of a train's cars now and then (Protocol.DetailEvery): each car's handbrake, how full it is, its engine's
 /// loads (traction, signed, and dynamic), its air brake and how far its handbrake's taken up, and its engine's systems (none for a car);
@@ -552,8 +563,28 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// Whether either knuckle at a coupling's broken: it won't couple.
     public bool KnuckleBrokenAt(int k) => Cars[k].KnuckleBroken(rear: true) || Cars[k + 1].KnuckleBroken(rear: false);
 
-    /// Whether a coupling's knuckles will couple as they meet: neither broken, and one of them open.
-    public bool Couples(int k) => !KnuckleBrokenAt(k) && (Cars[k].KnuckleOpen(rear: true) || Cars[k + 1].KnuckleOpen(rear: false));
+    /// Whether a coupling's knuckles will couple as they meet: neither broken, one of them open, and in line (a car off the rails isn't).
+    public bool Couples(int k) => !KnuckleBrokenAt(k) && (Cars[k].KnuckleOpen(rear: true) || Cars[k + 1].KnuckleOpen(rear: false)) && !TooBent(k);
+
+    /// How far round a pair of couplers swing before they part (radians: 32°).
+    private const double MostBend = 0.5585;
+
+    /// Whether a coupling's cars, off the rails, are too far aside of each other for its couplers.
+    private bool TooBent(int k)
+    {
+        if (!Cars[k].TrucksOff && !Cars[k + 1].TrucksOff)
+            return false;
+        var coupler = VehicleLibrary.Coupler;
+        double Aside(TrainCar car, int end)
+        {
+            var (front, rear) = (car.Def.FrontTruck, car.Def.RearTruck);
+            var at = (end * car.Facing * (car.Def.Length * 0.5 - coupler.Reach) - rear) / Math.Max(front - rear, 0.1);
+            return (car.RearOff.Out + (car.FrontOff.Out - car.RearOff.Out) * at) * car.Facing;
+        }
+
+        var apart = 2.0 * (coupler.Reach - coupler.KnuckleNose) + Math.Max(Extension[k], 0.0);
+        return Math.Abs(Aside(Cars[k], -1) - Aside(Cars[k + 1], 1)) > Math.Tan(MostBend) * apart;
+    }
 
     /// A coupling's knuckles coupled: both shut and locked.
     public void Couple(int k)
@@ -760,10 +791,19 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
     /// over once the push on its middle (as high as its centre of gravity, as loaded as it is: its Ride's) is past what its weight holds
     /// it down with; run in hard with mismatched couplers (loaded against empty: their heights apart), one overriding the other, once
     /// the run-in drives their draft gears solid (a steady buff, even a heavy dynamic brake's, never does); and running off the end of
-    /// the track faster than a walk. Gentle wrecks: far harder to do.
+    /// the track faster than a walk, or into a stop there faster than it holds (StopHolds). Gentle wrecks: far harder to do.
     private const double ClimbFor = 0.05, HalfGauge = 0.75;
     private static double NadalLimit => Tuning.Now.NadalLimit;
-    private static double OffEndSpeed => Tuning.Now.OffEndSpeed;
+
+    /// How fast a car can run into a stop at the end of the track (a buffer stop, or a building's own) and be held by it, on the rails
+    /// (metres a second: 15 mph, as hard as cars couple; Gentle wrecks half as fast again).
+    private const double StopHolds = 6.71;
+
+    /// How fast a car can come up against the end of the track, a leg's end, and stay on the rails.
+    private static double EndHolds(Leg last) =>
+        last.End is var node && (node.Closed || node.BufferStop && World.TrackNetwork.TakesBufferStop(node))
+            ? Math.Max(StopHolds * (Tuning.Gentle ? GentleMargin : 1.0), Tuning.Now.OffEndSpeed)
+            : Tuning.Now.OffEndSpeed;
 
     /// How far over the limits a car must go to derail with Gentle wrecks.
     private const double GentleMargin = 1.5;
@@ -953,7 +993,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         {
             var car = Cars[i];
             var def = car.Def;
-            var railGrip = RailCondition.Axle(headGrip, backwards ? Cars.Count - 1 - i : i, _sandedAhead[i]);
+            // (Only its wheels on the rails grip them.)
+            var railGrip = RailCondition.Axle(headGrip, backwards ? Cars.Count - 1 - i : i, _sandedAhead[i]) * car.OnRails;
             // (Its middle as CentreOf has it, counted on from the car ahead's.)
             var centre = carStart + def.Length * 0.5 + slack;
             carStart += def.Length - overlap;
@@ -988,7 +1029,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             var brakeGrip = BrakeAdhesion * railGrip * mass * Gravity * (0.161 + 7.5 / (Math.Abs(v) * 3.6 + 44.0)) / (0.161 + 7.5 / 44.0);
             if (shoeBraking > brakeGrip && Math.Abs(v) > 0.3)
                 shoeBraking = brakeGrip * SlidingShare;
-            holding += shoeBraking;
+            holding += shoeBraking + (1.0 - car.OnRails) * mass * Gravity * TiesDrag;
             var wheels = Math.Max(def.Axles, 1) * 2;
             var cooling = (StillCooling + MovingCooling * Math.Abs(v)) * def.Truck.WheelSurface * wheels * (car.WheelTemperature - Ambient);
             car.WheelTemperature += (shoeBraking * Math.Abs(v) - cooling) * h / (wheels * def.Truck.WheelMass * SteelHeat);
@@ -1016,7 +1057,7 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             // pushed; in: under speed, its couplers pulled; the crosswind as it blows), so they cancel as much as they add; then the
             // track's roughness knocking it about at speed, the worse way. What holds the wheel it's pushed against down: its weight,
             // more or less as the body leans towards that wheel or away.)
-            if (car.Derailed == Derailment.None && !Ai)
+            if (car.Derailed == Derailment.None && !Ai && !car.TrucksOff)
             {
                 var margin = Tuning.Gentle ? GentleMargin : 1.0;
                 var weight = mass * Gravity;
@@ -1264,16 +1305,23 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         if (Math.Abs(moved - front) > 1e-9)
         {
             var end = front > 0.0 ? 0 : Cars.Count - 1;
-            if (Math.Abs(Velocity[end]) > OffEndSpeed && Cars[end].Derailed == Derailment.None)
-                Cars[end].Derailed = Derailment.EndOfTrack;
-            Stop(Math.Sign(front));
+            if (!OnPastEnd(end))
+            {
+                if (Math.Abs(Velocity[end]) > EndHolds(front > 0.0 ? Path.FrontLeg : Path.RearLeg.Reversed) && Cars[end].Derailed == Derailment.None)
+                    Cars[end].Derailed = Derailment.EndOfTrack;
+                Stop(Math.Sign(front));
+            }
         }
         var pushed = Path.Fit(LengthOf(Cars) + 2.0 * Margin + Extension.Sum());
-        if (pushed > 0.0 && Math.Abs(Velocity[^1]) > OffEndSpeed && Cars[^1].Derailed == Derailment.None)
-            Cars[^1].Derailed = Derailment.EndOfTrack;
-        if (pushed > 0.0)
+        if (pushed > 0.0 && !OnPastEnd(Cars.Count - 1))
+        {
+            if (Math.Abs(Velocity[^1]) > EndHolds(Path.RearLeg.Reversed) && Cars[^1].Derailed == Derailment.None)
+                Cars[^1].Derailed = Derailment.EndOfTrack;
             Stop(-1);
+        }
+
         LastMoved = moved + pushed;
+        OffTheRails(railway);
         Odometer += LastMoved;
         var easing = Math.Exp(-h / CorrectionEase);
         Correction *= easing;
@@ -1297,6 +1345,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
         Odometer = state.Odometer;
         state.Velocity.CopyTo(Velocity, 0);
         state.Extension.CopyTo(Extension, 0);
+        for (var i = 0; i < Cars.Count; i++)
+            (Cars[i].FrontOff, Cars[i].RearOff) = state.Off is { } off && i < off.Length ? off[i] : (default, default);
         Lead(state.Lead);
         if (!driving)
             Controls.Set(state.Controls);
@@ -1435,6 +1485,76 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
             car.Rolled += next * h;
         Array.Clear(CouplerForce);
         return next * h;
+    }
+
+    /// How hard wheels on the ties hold it back (a share of the weight on them: a loose car at 10 mph stops in about 50 ft); how fast a car
+    /// off the rails must be going to carry on past the end of the track (metres a second); how far ahead of its truck's middle its leading
+    /// axle meets a derail.
+    private const double TiesDrag = 0.12, CarriesOn = 0.3, AxleAhead = 0.9;
+
+    /// The derails under it (Derails.Under), found again each step.
+    private readonly List<(DerailAt Derail, double Back, bool FrontWay)> _derails = [];
+
+    /// Whether its end car, off the rails, goes on past the end of the track (into a wreck: Simulation.Derailments): the end only stops
+    /// wheels that are on the rails.
+    private bool OnPastEnd(int end)
+    {
+        if (!Cars[end].TrucksOff || Math.Abs(Velocity[end]) < CarriesOn)
+            return false;
+        Cars[end].Derailed = Derailment.Derail;
+        return true;
+    }
+
+    /// The step's end for wheels off the rails: each truck off moved on aside as far as it's been dragged; each on them that's met a derail
+    /// on its rail coming the way it catches, put off; one going too fast for that, thrown into a wreck; and couplers bent too far, parted.
+    private void OffTheRails(Railway railway)
+    {
+        var off = Cars.Exists(c => c.TrucksOff);
+        _derails.Clear();
+        if (railway.Derails.Any && Array.Exists(Velocity, v => v != 0.0))
+        {
+            railway.Derails.Under(Path, _derails);
+            _derails.RemoveAll(d => !railway.Derails.IsOn(d.Derail.Id));
+        }
+
+        if (!off && _derails.Count == 0)
+            return;
+        var (start, slack, slackBefore) = (Margin, 0.0, 0.0);
+        for (var i = 0; i < Cars.Count; i++)
+        {
+            var car = Cars[i];
+            var centre = start + car.Def.Length * 0.5;
+            start += car.Def.Length - Overlap;
+            var (now, before) = (centre + slack, centre + slackBefore + LastMoved);
+            if (i < Extension.Length)
+                (slack, slackBefore) = (slack + Extension[i], slackBefore + ExtensionBefore[i]);
+            car.FrontOff = After(car.FrontOff, car.Def.FrontTruck);
+            car.RearOff = After(car.RearOff, car.Def.RearTruck);
+            if (car.TrucksOff && Math.Abs(Velocity[i]) > Tuning.Now.WreckSpeed && car.Derailed == Derailment.None)
+                car.Derailed = Derailment.Derail;
+
+            TruckOff After(TruckOff truck, double place)
+            {
+                var gone = before - now;
+                if (truck.Off)
+                    return truck.Moved(gone * car.Facing);
+                if (gone == 0.0)
+                    return truck;
+                var way = Math.Sign(gone);
+                var (from, to) = (before - place * car.Facing - way * AxleAhead, now - place * car.Facing - way * AxleAhead);
+                foreach (var (derail, back, frontWay) in _derails)
+                    if (frontWay == way > 0 && (way > 0 ? back <= from && back > to : back >= from && back < to))
+                        return new TruckOff((derail.Left ? 0.01 : -0.01) * way * car.Facing, way * car.Facing).Moved(way * car.Facing * Math.Abs(back - to));
+                return truck;
+            }
+        }
+
+        for (var k = 0; k < Coupled.Length; k++)
+            if (Coupled[k] && TooBent(k))
+            {
+                Uncouple(k);
+                Hose[k] = false;
+            }
     }
 
     private void Stop(int way)
@@ -1653,8 +1773,8 @@ public sealed class Train(int id, int owner, List<TrainCar> cars, TrackPath path
 }
 
 /// Why a car came off the rails: its flange climbed the rail, it rolled over, it was string-lined in or jackknifed out by its couplers
-/// on a curve, its coupler overrode the next car's, it ran off the end of the track, it ran onto track a wreck had torn up, or it was
-/// hit too hard by another train.
+/// on a curve, its coupler overrode the next car's, it ran off the end of the track, it ran onto track a wreck had torn up, it was
+/// hit too hard by another train, or a derail put it off.
 public enum Derailment : byte
 {
     None,
@@ -1666,4 +1786,5 @@ public enum Derailment : byte
     EndOfTrack,
     DamagedTrack,
     Collision,
+    Derail,
 }

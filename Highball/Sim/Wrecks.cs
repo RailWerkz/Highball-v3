@@ -201,9 +201,9 @@ public sealed class Wrecks : IDisposable
     /// roll, how it's moving (metres a second), why it came off, how sharply the track curved there (1/metres, plus: bending to the
     /// car's right), and the cars it was
     /// coupled to still in its train (each, and whether it's at this car's model rear, and which of its own ends it's coupled by); the
-    /// site it's in.
+    /// site it's in. Aside: the side it's going off to where a derail put it off (plus: its +x).
     public int Take(TrainCar car, (double X, double Y, double Z) at, Vector3 forward, float roll, Vector3 velocity, Derailment why, double curvature,
-        IEnumerable<(TrainCar Car, bool MineRear, bool TheirsRear)> coupled)
+        IEnumerable<(TrainCar Car, bool MineRear, bool TheirsRear)> coupled, int aside = 0)
     {
         var site = _sites.FirstOrDefault(s => Near(s, at.X, at.Z)) ?? NewSite(at);
         site.Since = 0.0;
@@ -251,6 +251,10 @@ public sealed class Wrecks : IDisposable
             case Derailment.Climbed or Derailment.Jackknifed or Derailment.Overrode:
                 velocity += across * side * 1.5f * violence;
                 angular = Vector3.UnitY * (side * 0.35f * violence);
+                break;
+            case Derailment.Derail:
+                velocity += across * aside * 1.2f * violence;
+                angular = Vector3.UnitY * (aside * 0.25f * violence);
                 break;
             case Derailment.StringLined:
                 velocity -= across * side * 1.2f * violence;

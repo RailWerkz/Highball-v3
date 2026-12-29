@@ -95,7 +95,7 @@ public sealed class TrainSounds : IDisposable
     /// One engine's emitters: each there while the camera's within its reach (and what it follows is sounding).
     private sealed class Loco(string set, long key) : IDisposable
     {
-        private Emitter? _start, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell;
+        private Emitter? _start, _shutdown, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell;
 
         /// Its horns, bells and compressors let go, sounding out their tails (still placed on it), each let go once it's done.
         private readonly List<(Emitter Emitter, string At)> _tails = [];
@@ -103,6 +103,12 @@ public sealed class TrainSounds : IDisposable
         /// The horn and bell it sounds now (one changed: the old let go, the new made as it's next wanted).
         private string _hornName = "", _bellName = "";
         private EngineState _was = EngineState.Stopped;
+
+        /// How far its shutdown's recording has taken over from its engine's own sound (0 to 1, over ShutdownFade seconds).
+        private float _shutting;
+
+        private const float ShutdownFade = 0.6f;
+
         private bool _compressing;
         private bool _banks;
 
@@ -182,6 +188,31 @@ public sealed class TrainSounds : IDisposable
                 start.CabShare = EngineInCab;
                 _start = start;
             }
+
+            // (Its shutdown, if its set has a recording of it: from as it's stopped, its engine's own sound faded out under it, then left
+            // to run out. A set without one has its engine's sound run down with its speed.)
+            if (state == EngineState.Stopping && _was == EngineState.Running && distance <= EngineReach && _shutdown is null && Emitter.Make(Path("Shutdown")) is { } shutdown)
+            {
+                shutdown.CabShare = EngineInCab;
+                _shutdown = shutdown;
+                _shutting = 0f;
+            }
+
+            if (_shutdown is not null)
+            {
+                _shutting = Math.Min(_shutting + dt / ShutdownFade, 1f);
+                _shutdown.Place(At("Exhaust"), velocity, f, u);
+                _shutdown.Pitch = pitch;
+                _shutdown.Set("Dull", dull);
+                _shutdown.Volume = MathF.Sin(_shutting * MathF.PI * 0.5f) * SoundTuning.Gain(levels.Engine);
+                _shutdown.Start();
+                if (state != EngineState.Stopping && !_shutdown.Playing || distance > EngineReach * LetGo)
+                {
+                    _shutdown.Dispose();
+                    _shutdown = null;
+                }
+            }
+
             _was = state;
             var fade = car.Def.Sounds.StartFade;
             var handing = state == EngineState.Cranking && systems.StateLeft <= fade;
@@ -204,7 +235,8 @@ public sealed class TrainSounds : IDisposable
             }
 
             var running = state is EngineState.Running or EngineState.Stopping;
-            if (Keep(ref _engine, running || handing, distance, EngineReach, Path("Engine")) is { } engine)
+            var shut = state == EngineState.Stopping && _shutdown is not null ? _shutting : 0f;
+            if (Keep(ref _engine, (running || handing) && shut < 1f, distance, EngineReach, Path("Engine")) is { } engine)
             {
                 engine.CabShare = EngineInCab;
                 engine.Place(At("Exhaust"), velocity, f, u);
@@ -213,7 +245,7 @@ public sealed class TrainSounds : IDisposable
                 _load += Math.Clamp(load - _load, -LoadSeek * dt, LoadSeek * dt);
                 engine.Set("RPM", (float)rpm);
                 engine.Set("Load", _load);
-                engine.Volume = MathF.Sin(handed * MathF.PI * 0.5f) * SoundTuning.Gain(levels.Engine + levels.Load * _load);
+                engine.Volume = MathF.Sin(handed * MathF.PI * 0.5f) * MathF.Cos(shut * MathF.PI * 0.5f) * SoundTuning.Gain(levels.Engine + levels.Load * _load);
                 engine.Pitch = pitch;
                 engine.Set("Dull", dull);
                 engine.Start();
@@ -380,9 +412,9 @@ public sealed class TrainSounds : IDisposable
 
         public void Dispose()
         {
-            foreach (var emitter in new[] { _start, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell })
+            foreach (var emitter in new[] { _start, _shutdown, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell })
                 emitter?.Dispose();
-            (_start, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell) = (null, null, null, null, null, null, null, null, null, null);
+            (_start, _shutdown, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell) = (null, null, null, null, null, null, null, null, null, null, null);
             foreach (var (tail, _) in _tails)
                 tail.Dispose();
             _tails.Clear();

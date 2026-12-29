@@ -339,6 +339,10 @@ public sealed unsafe class SunShadows : IDisposable
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? Models;
     public Func<int>? ModelsVersion;
 
+    /// Those of them drawn as copies (the vehicles placed and the props with options: PlacedParts), with the copies' casters' pipeline bound,
+    /// pushing each tile's offset; changed as Models is.
+    public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? ModelCopies;
+
     /// The track's ballast drawn into the snow field's ground (RenderSnowMaps), so the snow lies on the beds rather than rising up through
     /// them (push each tile's corner); and how often the track's changed.
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? TrackBeds;
@@ -356,7 +360,7 @@ public sealed unsafe class SunShadows : IDisposable
     /// each is theirs to say), with their own pipeline. Into the near cascades with what moves, every frame (they sway, and come and go
     /// as their cells grow); into the far ones' kept layers, with what stays put (drawn again every other frame).
     public Action<CommandBuffer, float4x4, float, int>? Plants;
-    private readonly VkPipeline _models, _vehicles;
+    private readonly VkPipeline _models, _copies, _vehicles;
 
     private static VkDescriptorSetLayout _setLayout;
 
@@ -482,6 +486,13 @@ public sealed unsafe class SunShadows : IDisposable
             Vertex = terrainVert, Layout = _layout, Attributes = position, Stride = Marshal.SizeOf<TrackVertex>(), Cull = VkCullModeFlags.None, DepthOnly = true,
             DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
         });
+        using (var copiesVert = Shader.Load("shadow_copies.vert"))
+            _copies = Pipelines.Create(new PipelineDesc
+            {
+                Vertex = copiesVert, Layout = _layout, Attributes = position, Stride = Marshal.SizeOf<TrackVertex>(),
+                InstanceAttributes = [new(4, 4, 0), new(5, 2, 16)], InstanceStride = Marshal.SizeOf<TieInstance>(), Cull = VkCullModeFlags.None, DepthOnly = true,
+                DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
+            });
         using var vehicleVert = Shader.Load("shadow_vehicle.vert");
         _vehicles = Pipelines.Create(new PipelineDesc
         {
@@ -927,11 +938,11 @@ public sealed unsafe class SunShadows : IDisposable
             });
         }
 
-        void DrawModels(Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? draw, Casters kind)
+        void DrawModels(Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? draw, Casters kind, VkPipeline pipeline)
         {
             if (draw is null || !casters.HasFlag(kind))
                 return;
-            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
             draw(cmd, InCascade, offset =>
             {
                 var push = new TerrainPush { Light = light, Offset = new float4(offset, 0f) };
@@ -940,8 +951,9 @@ public sealed unsafe class SunShadows : IDisposable
             });
         }
 
-        DrawModels(Models, Casters.Models);
-        DrawModels(MovingModels, Casters.MovingModels);
+        DrawModels(Models, Casters.Models, _models);
+        DrawModels(ModelCopies, Casters.Models, _copies);
+        DrawModels(MovingModels, Casters.MovingModels, _models);
 
         if (Vehicles is { } vehicles && casters.HasFlag(Casters.Trains))
         {
@@ -1156,6 +1168,7 @@ public sealed unsafe class SunShadows : IDisposable
         Pipelines.Destroy(_ground, default);
         Pipelines.Destroy(_groundBeds, default);
         Pipelines.Destroy(_models, default);
+        Pipelines.Destroy(_copies, default);
         Pipelines.Destroy(_vehicles, default);
         Gpu.Defer(() =>
         {

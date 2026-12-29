@@ -24,6 +24,7 @@ public static class PavedTrack
             Heights(run, "bumps", (x, z) => 100.0 + 0.08 * Math.Sin(x * 0.9) * Math.Cos(z * 0.7));
             Beside(run);
             Drawn(run);
+            Dirt(run);
             Surfaces(run);
         }
         catch (Exception e)
@@ -216,6 +217,34 @@ public static class PavedTrack
         var railTop = built.Vertices.Where(v => v.Material.X != road).Max(v => v.Position.Y);
         run.Check(railTop - top is > 0.001f and < 0.02f, $"the strip's {(railTop - top) * 1000f:0} mm under the rails' tops");
         run.Check(built.Vertices.All(v => !float.IsNaN(v.Position.X + v.Position.Y + v.Position.Z)) && built.Ties.Sorted.Length == 0, "no ties on it");
+    }
+
+    /// Track sunk in dirt: kept in its file and read back, its strip all dirt with nothing black in it and no joints, where the concrete's is.
+    private static void Dirt(Run run)
+    {
+        static double Flat(double x, double z) => 100.0;
+        var network = Fresh(run, "dirt");
+        var (_, paved, _) = Lay(network, Flat);
+        Grade(network, Flat);
+        BuiltTrack Strip() => TrackMesh.Build(Home, [.. paved.Select(s => PieceOf(network, s))], [], [], 0f);
+        var concrete = Strip();
+        network.Begin();
+        foreach (var segment in paved)
+            network.SetPaved(segment, Paving.Dirt);
+        network.End();
+        var dirt = Strip();
+        var (road, black) = (Crossings.RoadCode("Dirt"), MaterialLibrary.Code(5, 0));
+        run.Check(road != Crossings.RoadCode("Asphalt") && road != Crossings.RoadCode("Concrete"), "dirt has a look of its own");
+        run.Check(dirt.Vertices.Any(v => v.Material.X == road) && !dirt.Vertices.Any(v => v.Material.X == Crossings.RoadCode("Concrete")), "the strip's dirt");
+        run.Note($"NOTE  black corners: {concrete.Vertices.Count(v => v.Material.X == black)} in concrete, {dirt.Vertices.Count(v => v.Material.X == black)} in dirt");
+        (float Low, float High) Reach(BuiltTrack m, string of) => m.Vertices.Where(v => v.Material.X == Crossings.RoadCode(of)).Select(v => v.Position.Y).ToList() is var y ? (y.Min(), y.Max()) : default;
+        run.Check(Reach(dirt, "Dirt") == Reach(concrete, "Concrete"), $"as high as concrete: {Reach(dirt, "Dirt")}");
+        network.Flush();
+        var folder = Path.Combine(run.Folder, "dirt");
+        var again = new TrackNetwork(folder, Regions.Load(folder));
+        again.Open();
+        again.ReadAll();
+        run.Check(again.Segments.Values.Count(s => s.Paved == Paving.Dirt) == paved.Count, "saved and read back as dirt");
     }
 
     private static void Surfaces(Run run)

@@ -27,11 +27,12 @@ public readonly record struct PartPose((double X, double Y, double Z) At, Quater
 /// vehicle's key, and whether it's that one's rear one), parted none. Loads: what it's seen carrying (none, nothing).
 /// Traction: a locomotive's wheels (TrainPoses.TractionOf): how much they're spinning (0 to 1, as its cab shows it), how much of them
 /// it's sanding (LocoSystems.Sanded: 0 none, under 1 its lead truck's alone, 1 every truck), the way its motors drive them along its model (+1, -1, or 0), and how fast they turn past rolling (radians a second).
+/// Parts: a road vehicle's with options, what it's drawn from (PartModels), each about its body's origin, in place of its model.
 public sealed record VehiclePose(long Key, string Vehicle, string Model, string[] Hide, string? Trucks, string Coupler, PartPose Body, PartPose FrontTruck, PartPose RearTruck,
     double FrontSpin, double RearSpin, PartPose FrontCoupler, PartPose RearCoupler, double Sag, VehicleLights Lights = default, VehicleEngine? Engine = null,
     float2 Number = default, float[]? Readings = null, float2 Snow = default, EndDevice FrontDevice = EndDevice.None, EndDevice RearDevice = EndDevice.None,
     float Length = 0f, (long Vehicle, bool Rear)? FrontHose = null, (long Vehicle, bool Rear)? RearHose = null, IReadOnlyList<LoadPiece>? Loads = null,
-    float4 Traction = default, string? OpenCoupler = null, bool FrontOpen = false, bool RearOpen = false)
+    float4 Traction = default, string? OpenCoupler = null, bool FrontOpen = false, bool RearOpen = false, IReadOnlyList<ModelKinds.Part>? Parts = null)
 {
     /// The coupler model drawn at its own rear or front: its knuckle open there (OpenCoupler), else shut.
     public string CouplerAt(bool rear) => OpenCoupler is { } open && (rear ? RearOpen : FrontOpen) ? open : Coupler;
@@ -79,7 +80,7 @@ public readonly record struct VehicleLights(float Front, float Rear, float Left,
 /// its maps compressed or read from where they're kept), then made a piece at a time, no more uploaded in a frame than UploadBudget;
 /// a train's drawn once every model of every one of its vehicles is made, so it comes in whole. All read again at another size when
 /// the setting's changed.
-public sealed partial class VehicleMeshes : IDisposable
+public sealed partial class VehicleMeshes(PartModels parts) : IDisposable
 {
     /// How far from the camera they're drawn (metres).
     private const float DrawReach = 3000f;
@@ -436,7 +437,7 @@ public sealed partial class VehicleMeshes : IDisposable
         // (Every model of a train asked for at once, so it comes in whole.)
         _waiting.Clear();
         foreach (var pose in _poses)
-            if (!Done(pose.Model, BodyOrLamp, pose.Hide) | (pose.Trucks is { } trucks && !Done(trucks, TruckParts.Contains, [])) | !Done(pose.Coupler, _ => false, [], whole: true)
+            if (!(pose.Parts is { } made ? made.All(p => parts.Of(p).Ready) : Done(pose.Model, BodyOrLamp, pose.Hide)) | (pose.Trucks is { } trucks && !Done(trucks, TruckParts.Contains, [])) | !Done(pose.Coupler, _ => false, [], whole: true)
                 | (pose.OpenCoupler is { } open && !Done(open, _ => false, [], whole: true))
                 | Devices(pose).Any(d => !Done(d.Model, _ => false, [], whole: true)))
                 _waiting.Add(pose.Key / TrainPoses.KeysPerTrain);
@@ -771,7 +772,15 @@ public sealed partial class VehicleMeshes : IDisposable
             var centre = Offset(pose.Body.At);
             if (MathF.Sqrt(centre.X * centre.X + centre.Z * centre.Z) > DrawReach || !sees(centre + new float3(0f, 2f, 0f), 18f))
                 continue;
-            if (KitOf(pose.Model, BodyOrLamp, pose.Hide) is { } body)
+            // (Its parts, those the vehicles placed are drawn from.)
+            foreach (var its in pose.Parts ?? [])
+                if (parts.Of(its) is { Ready: true } dressed)
+                {
+                    var p = Vector3.Transform(Of(its.At), pose.Body.Turn);
+                    yield return (PiecesOf(dressed), Whole(centre + new float3(p.X, p.Y, p.Z)), pose.Body.Turn, default, default, (pose.Key, part++), 0f);
+                }
+
+            if (pose.Parts is null && KitOf(pose.Model, BodyOrLamp, pose.Hide) is { } body)
             {
                 // (The engine ridden in, from its cab: its cab's Body, once that's made.)
                 var shown = Cab is var (cabKey, cabModel) && cabKey == pose.Key && pose.Key != GhostKey && KitOf(cabModel, CabBody, []) is { } cab
@@ -894,6 +903,12 @@ public sealed partial class VehicleMeshes : IDisposable
                 }
         }
     }
+
+    /// A part's pieces (its mesh and maps PartModels', kept there).
+    private List<Piece> PiecesOf(PartModels.Dressed part) => _partPieces.GetValue(part, static part =>
+        [.. part.Model!.Pieces.Select((detail, k) => new Piece(part.Maps[k], part.Model.Mesh, false, false, false, false, detail, Reach: part.Model.Reach))]);
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<PartModels.Dressed, List<Piece>> _partPieces = [];
 
     /// A kit's gauges' pieces as a vehicle's readings have them (each a part keyed apart from the vehicle's others, GaugeKeys on, so a
     /// lamp coming on or going off doesn't move the rest's keys): each readout's digits with their glyphs, each piece shown that's to be,

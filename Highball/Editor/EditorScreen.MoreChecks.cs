@@ -19,7 +19,7 @@ public sealed partial class EditorScreen
     [
         "Cant above 6 in", "Cant steps", "Curve too sharp for its track", "Junctions too close", "Overlapping track",
         "Too close to the track", "Off the ground", "Joint inside fouling point", "Circuit shorter than a car", "Signal with no route",
-        "Tracks uneven on a bridge",
+        "Tracks uneven on a bridge", "Fence across track",
     ];
 
     /// The sharpest each kind of track is checked against (degrees, arc definition); kinds not here aren't.
@@ -39,6 +39,7 @@ public sealed partial class EditorScreen
     {
         var track = _world.Track;
         var c = CultureInfo.InvariantCulture;
+        FenceChecks(tile, found);
         if (track.TileSegments.TryGetValue(tile, out var inTile))
         {
             var segments = inTile.ToList();

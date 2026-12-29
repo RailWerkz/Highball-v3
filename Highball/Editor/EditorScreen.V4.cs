@@ -166,6 +166,11 @@ public sealed partial class EditorScreen
                     Turnout("Wye", "wye", JunctionKind.Wye, false, "Place a wye"),
                     Turnout("Diamond", "diamond", JunctionKind.Diamond, false, "Place a diamond where two tracks cross"),
                     Turnout("Connection", "connect", JunctionKind.Turnout, true, "Join two tracks with a turnout at each end"),
+                    M("Derail", "derail", () => _tool == Tool.Derail && _derailPlace, () =>
+                    {
+                        SetTool(Tool.Derail);
+                        _derailPlace = true;
+                    }, "Put a derail on a rail"),
                 ],
                 [
                     M("Move track", "move", () => VerbOn(Verb.MoveNode), () => SetVerb(Verb.MoveNode), "Drag a track node; Page Up / Down set its height", "Editor.MoveNode"),
@@ -250,6 +255,8 @@ public sealed partial class EditorScreen
                     Lamps("Utility poles", "pole", "pole_", "Pick a pole below, then click to place it, or drag it into the view"),
                     Lineside("Row of poles", "row", LinesideMode.Fence, "Lights or poles in a row along a track or a road"),
                     Lineside("Wires", "wire", LinesideMode.Wire, "String wires between poles"),
+                    M("Fence", "fence", () => _tool == Tool.Fence && !_gateLay, () => SetFenceMode(false), "Click along a chain link fence; Enter or a double click lays it"),
+                    M("Gate", "gate", () => _tool == Tool.Fence && _gateLay, () => SetFenceMode(true), "Click a stretch of fence to put a gate in it"),
                 ],
             ],
             // Terrain

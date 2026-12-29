@@ -77,10 +77,10 @@ public sealed partial class EditorScreen
         if (_world.CanPave(run))
         {
             Heading("Paved");
-            var third = new float2((width - S(16f)) / 3f, 0f);
-            foreach (var (kind, name) in (ReadOnlySpan<(Paving, string)>)[(Paving.None, "Off"), (Paving.Concrete, "Concrete"), (Paving.Asphalt, "Asphalt")])
+            var quarter = new float2((width - S(24f)) / 4f, 0f);
+            foreach (var (kind, name) in (ReadOnlySpan<(Paving, string)>)[(Paving.None, "Off"), (Paving.Concrete, "Concrete"), (Paving.Asphalt, "Asphalt"), (Paving.Dirt, "Dirt")])
             {
-                if (Segment($"{name}##paved", run.All(s => s.Paved == kind), third, Accent) && run.Any(s => s.Paved != kind))
+                if (Segment($"{name}##paved", run.All(s => s.Paved == kind), quarter, Accent) && run.Any(s => s.Paved != kind))
                 {
                     BeginChange();
                     foreach (var segment in run)
@@ -88,7 +88,7 @@ public sealed partial class EditorScreen
                     EndChange();
                 }
 
-                if (kind != Paving.Asphalt)
+                if (kind != Paving.Dirt)
                     ImGui.SameLine();
             }
         }

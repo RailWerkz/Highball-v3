@@ -76,6 +76,10 @@ public sealed class AiEngineer
     /// How far it's run since it was crewed, either way (metres).
     private double _run;
 
+    /// Whether it's waiting for its cars' reservoirs to fill, and how near full they're to be (psi).
+    private bool _charging;
+    private const double NearlyFull = 8.0;
+
     /// Whether it's starting its engines up (asked once, till they all run).
     private bool _startingUp;
 
@@ -293,6 +297,9 @@ public sealed class AiEngineer
     private void Work(Simulation sim, Train train, double h)
     {
         _run += Math.Abs(train.LastMoved);
+        // (A car off the rails: stopped, its order done with.)
+        if (train.Cars.Exists(car => car.TrucksOff))
+            Stop();
         var c = train.Controls;
         (c.Horn, c.Emergency, c.Bail, c.Sand) = (false, false, false, false);
         if (Order is not { } order || State is CrewState.Waiting or CrewState.Done or CrewState.TiedDown)
@@ -333,7 +340,7 @@ public sealed class AiEngineer
             else
             {
                 c.Reverser = order.Forward ? 1 : -1;
-                Run(c, Math.Abs(v), 0.0, v * v / (2.0 * PlanBraking), h, train);
+                Run(c, Math.Abs(v), 0.0, v * v / (2.0 * PlanBraking), double.PositiveInfinity, PlanBraking, h, train);
             }
 
             return;
@@ -369,8 +376,9 @@ public sealed class AiEngineer
         }
 
         // (Standing, it waits for the cars' brakes to let off (their air charged) before it moves: any joint coupled with its air not
-        // laced up (cars run into, not coupled to), laced up.)
-        if (Math.Abs(v) < Stopped && train.Cars.Any(car => car.Systems is null && car.Cylinder > ReleasedAt))
+        // laced up (cars run into, not coupled to), laced up. And, put on cold, for the
+        // cars' reservoirs to fill, and its power, cut off till its brake pipe's charged and the throttle's in idle.)
+        if (Math.Abs(v) < Stopped && (train.Air.PowerCutOff || train.Cars.Any(car => car.Systems is null && car.Cylinder > ReleasedAt) || Charging(train)))
         {
             LaceUp(train);
             Hold(c);
@@ -408,13 +416,14 @@ public sealed class AiEngineer
             if (limit.Start - gone > 0.0)
                 set = Math.Min(set, Curve(limit.Mph / Mph, limit.Start - gone, v, braking));
         HeldBy = null;
-        var stop = double.PositiveInfinity;
+        var (stop, cars) = (double.PositiveInfinity, double.PositiveInfinity);
         foreach (var s in ahead.Stops)
         {
             if (s.Kind == StopKind.Cars && order.How == CrewHow.Couple)
             {
                 // (Onto the cars: closing at coupling speed, not stopping short, its knuckle at that end opened to couple.)
-                set = Math.Min(set, Curve(CoupleSpeed, s.Distance + Lookahead.StopShort - gone, v, braking));
+                cars = Math.Min(cars, s.Distance + Lookahead.StopShort - gone);
+                set = Math.Min(set, Curve(CoupleSpeed, cars, v, braking));
                 State = CrewState.Coupling;
                 if (Way(train) > 0)
                     train.Cars[0].SetKnuckleOpen(rear: false, true);
@@ -441,7 +450,7 @@ public sealed class AiEngineer
             return;
         }
 
-        Run(c, v, set, stop, h, train);
+        Run(c, v, set, stop, cars, braking, h, train);
     }
 
     /// The most it may run at so far short of a place it's to be at a speed (metres a second): its braking curve back from there, the
@@ -455,8 +464,9 @@ public sealed class AiEngineer
         return Math.Max(curve, last);
     }
 
-    /// Its throttle, dynamic, automatic and independent worked to run at a speed (metres a second).
-    private void Run(TrainControls c, double v, double set, double stop, double h, Train train)
+    /// Its throttle, dynamic, automatic and independent worked to run at a speed (metres a second), a stop so far ahead, cars to couple to so far (cars);
+    /// braking: what it plans on here.
+    private void Run(TrainControls c, double v, double set, double stop, double cars, double braking, double h, Train train)
     {
         var over = v - set;
         _notchWait -= h;
@@ -506,8 +516,13 @@ public sealed class AiEngineer
             }
             else
                 c.Dynamic = 0.0;
-            if (!(c.Automatic > 0.0 && v > Crawl && forStop))
-                c.Automatic = air ? Handle(Math.Clamp(AirBrake.MinimumReduction + over * 4.0, AirBrake.MinimumReduction, AirBrake.FullService)) : 0.0;
+            // (Kept on for a stop, the air's set deeper as it's needed, never let off a little.)
+            var asked = air ? Handle(Math.Clamp(AirBrake.MinimumReduction + over * 4.0, AirBrake.MinimumReduction, AirBrake.FullService)) : 0.0;
+            // (Behind its plan for the stop, or for the cars it's to couple to: as deep as what's left of it needs.)
+            var need = Math.Max(air && forStop ? v * v / (2.0 * Math.Max(stop, 1.0)) : 0.0, (v * v - CoupleSpeed * CoupleSpeed) / (2.0 * Math.Max(cars, 1.0)));
+            if (need > braking)
+                asked = Math.Max(asked, Handle(AirBrake.MinimumReduction + (AirBrake.FullService - AirBrake.MinimumReduction) * Math.Min(need / braking * PlanBraking / HardBraking, 1.0)));
+            c.Automatic = c.Automatic > 0.0 && v > Crawl && forStop ? Math.Max(c.Automatic, asked) : asked;
             c.Independent = v <= 4.5 || v < -Stopped ? Math.Clamp(over * 0.6, 0.15, 1.0) : 0.0;
 
             // (Under the speed again, the dynamic eased off and the air let go: back to power, after a wait in idle if it was in dynamic.)
@@ -533,7 +548,14 @@ public sealed class AiEngineer
             c.Notch++;
     }
 
-    /// Stopped and held there: off the throttle, the independent on.
+    /// Whether it's waiting for its cars' reservoirs to fill: from when one has less in it than a full service brake leaves (put on cold: nothing
+    /// to stop with), till they're all nearly full. One cut off from the pipe, or bled, isn't waited for.
+    private bool Charging(Train train)
+    {
+        var least = _charging ? AirBrake.Charged - NearlyFull : AirBrake.Charged - AirBrake.FullService - 2.0;
+        return _charging = train.Cars.Exists(car => car.Systems is null && car.Auxiliary < least && car.BrakePipe > car.Auxiliary + 1.0);
+    }
+
     /// The air laced up across each coupled joint that hasn't it: its hoses joined, both angle cocks opened.
     private static void LaceUp(Train train)
     {
@@ -546,6 +568,7 @@ public sealed class AiEngineer
             }
     }
 
+    /// Stopped and held there: off the throttle, the independent on.
     private static void Hold(TrainControls c) => (c.Notch, c.Dynamic, c.Automatic, c.Independent) = (0, 0.0, 0.0, 1.0);
 
     /// Its order done: what it's to do then.

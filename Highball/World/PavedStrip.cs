@@ -1,7 +1,8 @@
 namespace Highball.World;
 
-/// What a piece of track's paved in (TrackSegment.Paved): its rails level with the ground in it, no ties or ballast showing.
-public enum Paving { None, Concrete, Asphalt }
+/// What a piece of track's paved in, or sunk in (TrackSegment.Paved): its rails level with the ground in it, no ties or ballast showing.
+/// Each but None one of Crossings.Roads, by name.
+public enum Paving { None, Concrete, Asphalt, Dirt }
 
 /// What's beyond an end of a paved piece: more paved track, ordinary track, or none.
 public enum PavedEnd { Paved, Track, None }
@@ -58,14 +59,14 @@ public sealed class PavedStrip
 
     // --- Drawn. ---
 
-    /// It drawn for a tile (its corner at x0, z0; the way the track's meshes are): concrete in slabs with joints between, asphalt whole;
-    /// its sides sloping down into the ground, the gaps' floors dark, and its ends too where no more of it's beyond.
+    /// It drawn for a tile (its corner at x0, z0; the way the track's meshes are): concrete in slabs with joints between, asphalt and dirt
+    /// whole; its sides sloping down into the ground, the gaps' floors dark (dirt's, dirt), and its ends too where no more of it's beyond.
     public static void Build(Trackbed.Piece piece, double x0, double z0, List<TrackVertex> vertices, List<uint> indices)
     {
         var strip = new PavedStrip(piece);
         var concrete = piece.Paved == Paving.Concrete;
-        var paving = new float2(Crossings.RoadCode(concrete ? "Concrete" : "Asphalt"), 0.5f);
-        var dark = new float2(MaterialLibrary.Code(5, 0), TrackMesh.PaintNumber(Array.IndexOf(TrackMesh.Paints, "Black")));
+        var paving = new float2(Crossings.RoadCode(piece.Paved.ToString()), 0.5f);
+        var dark = piece.Paved == Paving.Dirt ? paving : new float2(MaterialLibrary.Code(5, 0), TrackMesh.PaintNumber(Array.IndexOf(TrackMesh.Paints, "Black")));
         var (s0, s1) = (piece.Profile.S0, piece.Profile.S1);
         double Along(double t) => s0 + (s1 - s0) * t;
 

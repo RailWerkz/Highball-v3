@@ -4,7 +4,7 @@ using System.Xml.Linq;
 
 namespace Highball.World;
 
-public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, Bridge, Tunnel, SignalHouse }
+public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, Bridge, Tunnel, SignalHouse, Derail }
 
 /// What a bridge is built as: a concrete deck on steel girders, or a Warren through truss with verticals (BridgeMeshes).
 public enum BridgeType { Girder, ThroughTruss, PlateGirder }
@@ -32,6 +32,13 @@ public sealed record RouteObject
 
     public ObjectKind Kind { get; init; }
     public string Model { get; init; } = "";
+
+    /// A structure's options, where it's a kind with any (ModelKinds: a vehicle's color, what it tows), those it has other than the kind's
+    /// own: "Color:Blue Trailer:Box". None, none.
+    public string Options { get; init; } = "";
+
+    /// Its model with its options after: what's drawn of it goes by this.
+    public string Whole => Options.Length == 0 ? Model : $"{Model} {Options}";
     public double X { get; init; }
     public double Y { get; init; }
     public double Z { get; init; }
@@ -110,6 +117,9 @@ public sealed record RouteObject
     /// station's or a track's name, a speed. None, none shown.
     public string Text { get; init; } = "";
 
+    /// A derail's: flopped over off its rail as the route's opened (else on it).
+    public bool StartsOff { get; init; }
+
     public bool ByTrack => Offset > 0.0;
 }
 
@@ -118,6 +128,8 @@ public sealed record RouteObject
 ///   <Objects Region="Midwest" Tile="Tile_+0500_+0217" Version="1">
 ///     <Object Id="1" Kind="Pole" Model="pole_telecom" Position="1834512.204 31.250 512334.870" Heading="74.0" Offset="5.00" Wires="2" />
 ///     <Object Id="2" Kind="Structure" Model="jr_town_house_17" Position="…" Heading="180.0" />   (a building: BuildingMeshes', by name)
+///     <Object Id="9" Kind="Structure" Model="rw_prop_semi" Options="Color:Blue Trailer:Box" Position="…" Heading="180.0" />   (one with options:
+///                                                                             ModelKinds; those that aren't its usual ones)
 ///     <Object Id="5" Kind="Sign" Model="Stop Sign" Position="…" Heading="90.0" />   (a road sign: SignMeshes' pack, by name)
 ///     <Object Id="7" Kind="Sign" Model="Milepost" Position="…" Heading="74.0" Offset="3.50" Text="QA&#xA;349" />   (a railway sign by the
 ///                                                                             track: its text, a line to each line of it)
@@ -130,6 +142,8 @@ public sealed record RouteObject
 ///                                                                             its door facing the way it's set)
 ///     <Object Id="4" Kind="Crossing" Model="crossing" Position="…" Heading="12.0" Approach="30.48" Preset="Collector" Surface="Concrete" MastCrossbuck="true" MastGate="true" Flashers="Facing" Cantilever="false"
 ///             Circuits="1834100.000 512300.000 1835200.000 512900.000" />   (where its approach circuits start, set by hand)
+///     <Object Id="10" Kind="Derail" Model="rw_prop_derail_left" Position="…" Heading="74.0" Off="true" />   (a derail on the rail to the left of
+///                                                                             the way it faces; Off, flopped over to start with)
 ///   </Objects>
 public sealed partial class TrackNetwork
 {
@@ -163,6 +177,8 @@ public sealed partial class TrackNetwork
             Bump();
         if (routeObject.Kind == ObjectKind.Sign)
             SignsVersion++;
+        if (routeObject.Kind == ObjectKind.Derail)
+            DerailsVersion++;
     }
 
     private void AttachObject(RouteObject routeObject)
@@ -172,6 +188,8 @@ public sealed partial class TrackNetwork
         if (!_tileObjects.TryGetValue(routeObject.Tile, out var inTile))
             _tileObjects[routeObject.Tile] = inTile = [];
         inTile[routeObject.Id] = routeObject;
+        if (routeObject.Kind == ObjectKind.Derail)
+            _derails[routeObject.Id] = routeObject;
     }
 
     private void DetachObject(RouteObject routeObject)
@@ -179,6 +197,8 @@ public sealed partial class TrackNetwork
         ObjectChanged(routeObject);
         if (_objects.TryGetValue(routeObject.Id, out var known) && ReferenceEquals(known, routeObject))
             _objects.Remove(routeObject.Id);
+        if (_derails.TryGetValue(routeObject.Id, out var derail) && ReferenceEquals(derail, routeObject))
+            _derails.Remove(routeObject.Id);
         if (_tileObjects.TryGetValue(routeObject.Tile, out var inTile) && inTile.TryGetValue(routeObject.Id, out var there) && ReferenceEquals(there, routeObject))
             inTile.Remove(routeObject.Id);
     }
@@ -335,7 +355,8 @@ public sealed partial class TrackNetwork
                     if (!_tileObjects.TryGetValue(new Tile(gone.Tile.I + di, gone.Tile.J + dj), out var inTile))
                         continue;
                     foreach (var routeObject in inTile.Values)
-                        if (routeObject.ByTrack && gone.Part.DistanceTo((routeObject.X, routeObject.Z)) < routeObject.Offset + FollowReach)
+                        if (routeObject.ByTrack && gone.Part.DistanceTo((routeObject.X, routeObject.Z)) < routeObject.Offset + FollowReach
+                            || routeObject.Kind == ObjectKind.Derail && gone.Part.DistanceTo((routeObject.X, routeObject.Z)) < DerailOn)
                             moved.Add(routeObject);
                 }
 
@@ -344,6 +365,16 @@ public sealed partial class TrackNetwork
         {
             if (!_objects.TryGetValue(listed.Id, out var routeObject))
                 continue;
+            if (routeObject.Kind == ObjectKind.Derail)
+            {
+                if (DerailAgain(routeObject) is not { } again)
+                    DeleteObject(routeObject);
+                else if (again.Model != routeObject.Model || Math.Abs(again.X - routeObject.X) + Math.Abs(again.Z - routeObject.Z) > 0.01
+                         || Math.Abs(again.Heading - routeObject.Heading) > 0.05)
+                    Replace(routeObject, again);
+                continue;
+            }
+
             var at = (routeObject.X, routeObject.Z);
             if (SegmentsNear(at, routeObject.Offset + FollowReach).MinBy(s => s.Part.DistanceTo(at)) is not { } segment)
             {
@@ -375,12 +406,13 @@ public sealed partial class TrackNetwork
             var p = ((string)e.Attribute("Position")!).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
             var (mast, cantilever) = CrossingPartsOf(e);
             var end = ((string?)e.Attribute("End"))?.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray();
-            objects.Add(new RouteObject
+            objects.Add(ModelKinds.Now(new RouteObject
             {
                 Id = (int)e.Attribute("Id")!,
                 Tile = tile,
                 Kind = Enum.Parse<ObjectKind>((string)e.Attribute("Kind")!),
                 Model = (string?)e.Attribute("Model") ?? "",
+                Options = (string?)e.Attribute("Options") ?? "",
                 X = p[0], Y = p[1], Z = -p[2],
                 Heading = (double?)e.Attribute("Heading") ?? 0.0,
                 Offset = (double?)e.Attribute("Offset") ?? 0.0,
@@ -416,8 +448,9 @@ public sealed partial class TrackNetwork
                 House = (string?)e.Attribute("House") ?? "",
                 Moves = ((string?)e.Attribute("Moves") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray(),
                 Text = (string?)e.Attribute("Text") ?? "",
+                StartsOff = (bool?)e.Attribute("Off") ?? false,
                 Circuits = [.. ((string?)e.Attribute("Circuits") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select((v, k) => k % 2 == 1 ? -double.Parse(v, c) : double.Parse(v, c))],
-            });
+            }));
         }
 
         return objects;
@@ -473,7 +506,10 @@ public sealed partial class TrackNetwork
             text.Append(c, $"<{root} Region=\"{System.Security.SecurityElement.Escape(region)}\" Tile=\"{TileFiles.NameOf(tile)}\" Version=\"1\">\r\n");
             foreach (var o in objects)
             {
-                text.Append(c, $"  <Object Id=\"{o.Id}\" Kind=\"{o.Kind}\" Model=\"{System.Security.SecurityElement.Escape(o.Model)}\" Position=\"{o.X:0.000} {o.Y:0.000} {-o.Z:0.000}\"");
+                text.Append(c, $"  <Object Id=\"{o.Id}\" Kind=\"{o.Kind}\" Model=\"{System.Security.SecurityElement.Escape(o.Model)}\"");
+                if (o.Options.Length > 0)
+                    text.Append($" Options=\"{System.Security.SecurityElement.Escape(o.Options)}\"");
+                text.Append(c, $" Position=\"{o.X:0.000} {o.Y:0.000} {-o.Z:0.000}\"");
                 text.Append(c, $" Heading=\"{o.Heading:0.0}\"");
                 if (o.ByTrack)
                     text.Append(c, $" Offset=\"{o.Offset:0.00}\"");
@@ -481,6 +517,8 @@ public sealed partial class TrackNetwork
                     text.Append(c, $" Span=\"{o.Span:0.00}\"");
                 if (o.Leg != 0)
                     text.Append(c, $" Leg=\"{o.Leg}\"");
+                if (o.StartsOff)
+                    text.Append(" Off=\"true\"");
                 if (o.Wires.Length > 0)
                     text.Append(c, $" Wires=\"{string.Join(' ', o.Wires)}\"");
                 if (o.Text.Length > 0)

@@ -386,6 +386,10 @@ public sealed class CabScreens : IDisposable
         v["AmmeterWidth"] = I(amps / 9.0);
         v["AmmeterDBModeRotation"] = dynamic ? "180" : "0";
         v["AmmeterGraphColor"] = dynamic ? "Yellow" : "LimeGreen";
+        var effort = Math.Abs(car.Effort) / 4448.2216;
+        v["nm.Effort"] = I(effort);
+        v["nm.EffortBug"] = F(Math.Clamp(effort, 0.0, 200.0) * 1.24);
+        v["nm.SpeedTurn"] = F(Math.Clamp(speed, 0.0, 80.0) * 3.65 - 146.0);
         var way = c.Reverser * car.Facing * train.LeadFacing;
         v["Reverser"] = !lead ? "MU" : way > 0 ? "Fwd" : way < 0 ? "Rev" : "N";
         (v["ThrottleNotch"], v["ThrottleNotchColor"]) = dynamic

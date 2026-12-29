@@ -226,6 +226,7 @@ public sealed partial class EditorScreen
                 case Tool.Track when _trackPage == TrackPage.Lay: LaySettings(); break;
                 case Tool.Track when _trackPage == TrackPage.Junctions: JunctionSettings(); break;
                 case Tool.Measure: MeasureSettings(); break;
+                case Tool.Derail: DerailSettings(); break;
                 case Tool.Structures when _structuresPage == StructuresPage.Spans: SpanSettings(); break;
                 case Tool.Structures when _structuresPage == StructuresPage.Outlines: BridgeTypeSetting(_outlineType, type => _outlineType = type); break;
                 case Tool.Signalling: SignalSettings(); break;
@@ -233,6 +234,7 @@ public sealed partial class EditorScreen
                 case Tool.Signage: SignSettings(); break;
                 case Tool.Buildings: BuildingSettings(); break;
                 case Tool.Lineside: PoleSettings(); break;
+                case Tool.Fence: FenceSettings(); break;
                 case Tool.Terrain: TerrainSettings(); break;
                 case Tool.Cover: PaintSettings(); break;
                 case Tool.Tiles: MapSettings(); break;

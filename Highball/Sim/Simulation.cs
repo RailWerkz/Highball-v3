@@ -113,6 +113,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         TileFiles.Use(route);
         var world = new RouteWorld(TileFiles.RouteFolder, editing: false);
         var simulation = new Simulation(world.Track, remote);
+        simulation.Railway.Gates.Fences = world.Fences;
         simulation.Ground = (x, z) =>
         {
             if (world.Terrain is not { } terrain)
@@ -347,6 +348,19 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             case BridgeCommand b when Enum.IsDefined(b.Order):
                 ReadNear(b.Near);
                 return Railway.Bridges.Order(b, Trains, Signals, Wrecks.Shown);
+            case DerailCommand d:
+                ReadNear(d.Near);
+                return Railway.Derails.Work(d.Derail, Trains);
+            case GateCommand g:
+                ReadNear(g.Near);
+                if (g.Near is { } filed && Math.Abs(filed.I) < 1 << 20 && Math.Abs(filed.J) < 1 << 20)
+                    Railway.Gates.Fences?.EnsureLoaded(filed);
+                return Railway.Gates.Work(g.Fence, g.Gate, Trains);
+            case PutBackCommand b when Worked(b.Train, player) is { } train && b.Car >= 0 && b.Car < train.Cars.Count:
+                if (Moving(train))
+                    return "Stop the train first";
+                train.Cars[b.Car].PutOnRails();
+                return null;
             case LocalCommand l:
                 ReadNear(l.Near);
                 return Signals.Unlock(l.Junction, l.On, Trains);
@@ -432,6 +446,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         LocalCommand c => c.Near,
         BlockCommand c => c.Near,
         BridgeCommand c => c.Near,
+        DerailCommand c => c.Near,
+        GateCommand c => c.Near,
         _ => null,
     };
 
@@ -1084,10 +1100,16 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
             if (d + 1 < train.Cars.Count && train.Coupled[d])
                 coupled.Add((train.Cars[d + 1], facing > 0, train.Cars[d + 1].Facing < 0));
 
+            // (Where a derail's put it, if one has: aside of the track and down on the ties.)
+            var (front, rear) = (car.FrontOff, car.RearOff);
+            var (aside, drop) = ((front.Out + rear.Out) * 0.5 * facing, (front.Drop + rear.Drop) * 0.5);
+            at = (at.X + toFront.Z * aside, at.Y - drop, at.Z - toFront.X * aside);
+            car.PutOnRails();
             var single = Isolate(train, d);
             Remove(single);
             var bend = leg.Segment.Part.CurvatureAt(leg.ShareAt(along)) * (leg.Forward ? 1.0 : -1.0) * facing;
-            var site = Wrecks.Take(car, at, toFront * facing, (float)(Railway.Roll(leg, along) * facing), toFront * (float)speed, why, bend, coupled);
+            var site = Wrecks.Take(car, at, toFront * facing, (float)(Railway.Roll(leg, along) * facing), toFront * (float)speed, why, bend, coupled,
+                front.Off ? front.Side : rear.Side);
             var slide = Math.Min(speed * speed / (2.0 * 0.5 * Gravity) + 5.0, 40.0);
             for (var s = 0.0; s <= slide; s += 2.0)
             {
@@ -1252,6 +1274,8 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 }
 
                 train.Step(Step, Railway);
+                if (!Remote)
+                    Railway.Gates.Met(train);
             }
 
             if (!Remote)

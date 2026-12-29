@@ -53,9 +53,9 @@ public sealed partial class TrackNetwork
         junction.Legs.Concat(junction.Crossing).All(_segments.ContainsKey);
 
     /// Whether a junction can be laid again (another number or hand, slid along): it's whole, not a diamond, and every end of its legs
-    /// that isn't points is still free.
+    /// that isn't points is still free. Never a building's own.
     public bool Relayable(TrackJunction junction) =>
-        junction.Kind != JunctionKind.Diamond && Whole(junction) &&
+        junction.Kind != JunctionKind.Diamond && Whole(junction) && !IsBuildings(junction) &&
         junction.Legs.Select(id => _segments[id]).SelectMany(s => (TrackNode[])[s.From, s.To])
             .All(n => n.Made || junction.Points.Contains(n.Id) || IsFreeEnd(n) || n.Segments.TrueForAll(s => junction.Legs.Contains(s.Id)));
 
@@ -922,7 +922,7 @@ public sealed partial class TrackNetwork
             {
                 Id = _nextSegmentId++, From = from, To = to, Part = part, TrackType = segment.TrackType, Tile = Tiles.Under(part.At(0.5)),
                 SpeedLimit = segment.SpeedLimit, Name = segment.Name, RuleSet = segment.RuleSet, Number = segment.Number,
-                Cant = segment.Cant, Rail = segment.Rail, Ties = segment.Ties, Look = segment.Look, Building = segment.Building, Paved = segment.Paved,
+                Cant = segment.Cant, Rail = segment.Rail, Ties = segment.Ties, Look = segment.Look, Building = segment.Building, Paved = segment.Paved, Bedded = segment.Bedded,
             };
             AddSegment(half);
             return half;

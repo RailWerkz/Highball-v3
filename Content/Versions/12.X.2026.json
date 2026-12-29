@@ -1,7 +1,7 @@
 {
     "game": {
         "branch": "main",
-        "build": "v3.12.810",
+        "build": "v3.13.850",
         "releases": [
             {
                 "build": "v3.0.426",
@@ -927,6 +927,54 @@
                     "Bridge wing walls no longer dive into the track past the wall",
                     "Multiplayer: drawbridges, turntables, bleed rods, engine readings, saved trains and changing skies told to joined players (protocol 53)",
                     "Isolated tests: walls, outlines, moving bridges, paved track, buildings, indoor light, ground, water, clouds, instruments, menus, windows, saved trains and GPU memory"
+                ]
+            },
+            {
+                "build": "v3.13.850",
+                "patch": "850",
+                "date": "2026-12-29",
+                "author": "Wizxrd",
+                "changes": [
+                    "Derails: put on either rail with the editor's Derail tool, left or right hand, on the rail or flopped over off it to start",
+                    "Derails work: wheels running the way one catches are put off the rail, and their car is dragged along the ties still in its train",
+                    "Derails worked by hand in the game with a click, not with a train on them",
+                    "A car a derail put off: thrown into a wreck if it's going too fast, its couplers parting when bent too far",
+                    "Vehicle window: a car off the track put back on it, once its train is stopped",
+                    "Derails on their rail hold the signals over them, as a hand-thrown switch does",
+                    "Chain link fences: laid by points along them, joined post to post, 4, 6, 8 or 10 ft high, galvanized, black or green, with or without barbed wire",
+                    "Fences stood on the ground and kept on it as it changes, with caps, bands, ties and tension bars seen up close",
+                    "Fence editing: points dragged, added and deleted, a fence flipped to its other side, all undone and redone",
+                    "Gates in fences: over every track they cross, over a road, or to walk through, one leaf or two, dragged wider or narrower",
+                    "Gates swung open and shut in the game with a click, not with a car in the way",
+                    "A train running into a shut gate knocks it open",
+                    "No trespassing signs on gates",
+                    "Route check: a fence laid across a track without a gate",
+                    "Vehicles and props with options: one model to place, its color, trailer, load or rail wheels chosen in the Inspector",
+                    "Older routes' placed vehicles and props turned into their new kinds as they're read",
+                    "Placed vehicles and road traffic share their models and textures on the GPU, drawn as copies with coarser detail further off",
+                    "Road traffic file: a vehicle's colors, trailers and loads listed on one line, each with how often it comes",
+                    "Hi-rail vehicles with their rail wheels down line themselves up on the nearest track",
+                    "Buildings can bring their own switches, and track on ties and ballast outside their pavement, placed, moved and undone as one",
+                    "Buildings' tracks joined on level from one building to the next",
+                    "Track sunk in dirt, beside concrete and asphalt",
+                    "Yard light masts on buildings, lit at night",
+                    "Intermodal yard: four tracks and six switches, container rows, a truck gate and a shop",
+                    "Bulk plant, scrap yard and resin plant, each with its own tracks to join to the route",
+                    "Rail yard crane and container loader, and plain 40 ft containers, single and stacked",
+                    "Hi-rail pickup, welder truck and rail crane, with their rail wheels up or down",
+                    "Delivery truck, mail van, sedan and fuel tank trailer, in road traffic and to place",
+                    "Billboard with 25 advertisements to choose from on each face",
+                    "SD70AC in CSX paint, with its cab",
+                    "Buffer stops and buildings' own stops hold cars run into them at up to 15 mph, instead of derailing them",
+                    "Engine shutdown sounds, played over the engine's own as it's stopped",
+                    "Cab screens: tractive effort shown, and turning speed and effort pointers",
+                    "AI engineer: waits for its cars' air to charge before pulling out of a cold start",
+                    "AI engineer: brakes harder when it's behind its plan for a stop or a coupling, and doesn't let the air off early",
+                    "AI engineer: stops short of derails and shut gates, and stops if one of its cars is off the rails",
+                    "World saves keep derails, gates and cars off the rails",
+                    "Multiplayer: derails, gates and cars off the rails told to joined players (protocol 55)",
+                    "Editor: the old Fence along a line in Lights / Utility is now Row of poles",
+                    "Isolated tests: derails, gates, fences, vehicle options and shared parts, intermodal yard, scrap yard, bulk plant, dirt track and locomotive pictures"
                 ]
             }
         ]

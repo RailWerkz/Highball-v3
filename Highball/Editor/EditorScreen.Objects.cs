@@ -78,7 +78,8 @@ public sealed partial class EditorScreen
     private void ReadBuildingModels()
     {
         _buildingModelsRead = true;
-        _structureModels = PlacedFiles.NamesIn(_placedGroup);
+        // (Not the derails': those go on the track, with the Derail tool.)
+        _structureModels = [.. PlacedFiles.NamesIn(_placedGroup).Where(n => !TrackNetwork.IsDerail(n))];
         _structureModel ??= _structureModels.FirstOrDefault();
     }
 
@@ -110,7 +111,7 @@ public sealed partial class EditorScreen
     }
 
     /// An object's model as it's shown.
-    private static string ObjectName(RouteObject routeObject) => ModelName(routeObject.Model);
+    private static string ObjectName(RouteObject routeObject) => routeObject.Kind == ObjectKind.Derail ? "Derail" : ModelName(routeObject.Model);
 
     /// Whether it's the Lights & Utility tool that's on; or either object tool (it, or Buildings).
     private bool OnLineside => _tool == Tool.Lineside;
@@ -396,7 +397,8 @@ public sealed partial class EditorScreen
                 return null;
             _today.Made++;
             (ImTextureRef, float2)? made = null;
-            var path = ContentPath.Get($"{folder}/{model}.png");
+            // (One with options, as it is with none chosen: the picture of the model it's drawn from.)
+            var path = ContentPath.Get($"{folder}/{ModelKinds.Of(model)?.Parts[0].Model ?? model}.png");
             try
             {
                 if (File.Exists(path))
@@ -513,6 +515,8 @@ public sealed partial class EditorScreen
     /// A model's name as it's shown: past its kind (light_, pole_), words for its underscores, its first letter a capital.
     private static string ModelName(string model)
     {
+        if (ModelKinds.Find(model) is { } kind)
+            return kind.Name;
         var at = model.StartsWith("pole_", StringComparison.OrdinalIgnoreCase) || model.StartsWith("light_", StringComparison.OrdinalIgnoreCase)
             ? model.IndexOf('_') + 1 : 0;
         var words = model[at..].Replace('_', ' ');
@@ -595,6 +599,27 @@ public sealed partial class EditorScreen
         }
         ImGui.PopStyleVar(2);
         EndToolWindow();
+    }
+
+    /// A vehicle's or prop's options (ModelKinds), each a row of its choices, in the Inspector: those it has as it is now, each change one to
+    /// undo.
+    private void OptionRows(RouteObject placed, float width)
+    {
+        if (ModelKinds.Of(placed.Whole) is not { } whole)
+            return;
+        Heading("Edit");
+        foreach (var (option, choice) in whole.Chosen)
+        {
+            var picked = choice.Name;
+            if (!KindRow(option.Shown, $"##option{option.Name}", [.. option.Choices.Select(c => (c.Name, c.Shown))], ref picked, width))
+                continue;
+            var changed = _world.Track.OnRails(placed with { Options = ModelKinds.With(placed, option.Name, picked) });
+            BeginChange();
+            _world.Track.Replace(placed, changed);
+            EndChange();
+            _selectedObject = changed;
+            break;
+        }
     }
 
     /// A building turned a quarter left or right, in the Inspector.
@@ -726,7 +751,7 @@ public sealed partial class EditorScreen
     private void LinesideSettings(float width, float2 third)
     {
         Section("Mode");
-        foreach (var (mode, name) in (ReadOnlySpan<(LinesideMode, string)>)[(LinesideMode.Single, "Single"), (LinesideMode.Fence, "Fence"), (LinesideMode.Wire, "Wire")])
+        foreach (var (mode, name) in (ReadOnlySpan<(LinesideMode, string)>)[(LinesideMode.Single, "Single"), (LinesideMode.Fence, "Row of poles"), (LinesideMode.Wire, "Wire")])
         {
             if (mode != LinesideMode.Single)
                 ImGui.SameLine();
@@ -1228,7 +1253,7 @@ public sealed partial class EditorScreen
             var o = ReferenceEquals(listed, _gizmoFrom) && _gizmoTo is { } dragged ? dragged : listed;
             var picked = ReferenceEquals(listed, selected);
             // (Each picked by its ring, blue, white selected; the selected building's footprint round it too.)
-            if (picked && o.Kind == ObjectKind.Structure && FootprintOf(o.Model) is { } footprint)
+            if (picked && o.Kind == ObjectKind.Structure && FootprintOf(o.Whole) is { } footprint)
                 Footprint(draw, source, (o.X, o.Z), o.Heading, footprint, Rgba.White, origin, size);
             Lineside(draw, source, (o.X, o.Z), picked, origin, size);
         }
@@ -1255,7 +1280,7 @@ public sealed partial class EditorScreen
                 var (a, b) = (parts[0].From, parts[^1].To);
                 foreach (var part in parts)
                     DrawPart(draw, source, part, origin, size, faint, S(2f));
-                foreach (var (p, closed) in (ReadOnlySpan<((double X, double Z), bool)>)[(a, track.Closed0), (b, track.Closed1)])
+                foreach (var (p, closed) in (ReadOnlySpan<((double X, double Z), bool)>)[(a, track.Closed0 || track.Inner0), (b, track.Closed1 || track.Inner1)])
                     if (!closed && Project(Ground(source, p), origin, size) is { } ring)
                         RingDot(draw, ring, false, ghost.End is { } to && Math.Abs(to.X - p.X) + Math.Abs(to.Z - p.Z) < 0.1);
             }
@@ -1413,7 +1438,7 @@ public sealed partial class EditorScreen
         var rows = new List<(string, string)> { ("Kind", kind), ("Model", routeObject.Model) };
         if (routeObject.Kind == ObjectKind.SignalBridge)
             rows.Add(("Span", Units.Length(routeObject.Span)));
-        else
+        else if (routeObject.Kind != ObjectKind.Derail)
             rows.Add(("Placement", routeObject.ByTrack ? "Trackside" : "Free"));
         if (routeObject.ByTrack)
             rows.Add(("Off the track", Units.Length(routeObject.Offset)));
@@ -1421,6 +1446,8 @@ public sealed partial class EditorScreen
         if (_world.Track.TrackOf(routeObject).Count > 0)
             rows.Add(("Track", _world.Track.IsJoined(routeObject) ? "Connected" : "Not connected"));
         Rows("##object", [.. rows], width);
+        if (routeObject.Kind == ObjectKind.Derail)
+            DerailRows(routeObject, width);
         if (routeObject.Kind == ObjectKind.Sign && SignMeshes.LinesOf(routeObject.Model) is var count and > 0)
             SignTextRows(routeObject, count, width);
         if (routeObject.Kind == ObjectKind.SignalHouse && routeObject.Model != TrackNetwork.PropaneTank)
@@ -1471,7 +1498,11 @@ public sealed partial class EditorScreen
         }
 
         if (routeObject.Kind == ObjectKind.Structure)
+        {
+            OptionRows(routeObject, width);
             BuildingTurnRows(routeObject, width);
+        }
+
         Location((routeObject.X, routeObject.Z), routeObject.Y, width);
     }
 }

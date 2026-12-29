@@ -1,22 +1,15 @@
 ﻿using System.Numerics;
-using System.Xml.Linq;
 using Highball.World;
-using RailWerkz.Core.IO;
-using RailWerkz.Core.Logging;
 
 namespace Highball.Sim;
 
-/// A road vehicle as traffic drives it: its model (the one that's placed: PlacedFiles), how heavy (kg) and how long, wide and tall it is
-/// (metres). A truck with a trailer is its tractor's (its mass, its model about its own middle), with its trailer (RoadTrailer), the
-/// rig's length, width and height, and its tractor's own length, fifth wheel and front axle (metres along it from its middle).
-/// Each kind's folder has the facts of its models, in its Vehicle.xml (Content/Meshes/Vehicles/<kind>/Vehicle.xml), each entry's for all
-/// the models it names (a comma between); a model with none can be placed, but not driven:
-/// <Vehicles>
-///   <Vehicle Models="rw_prop_semi, rw_prop_semi_blue" Mass="7711" Length="7.347" Width="2.59" Height="3.95" Hitch="-2.139" FrontAxle="2.287"/>
-///   <Trailer Models="rw_prop_box_trailer_road" Mass="20412" Length="16.154" Width="2.59" Height="4.11" Hitch="7.163" Axle="-4.407"/>
-/// </Vehicles>
+/// A road vehicle as traffic drives it: its model's file, or, one with options (ModelKinds), the parts it's drawn from; how heavy (kg) and
+/// how long, wide and tall it is (metres). A truck with a trailer is its tractor's (its mass, its model about its own middle), with its
+/// trailer (RoadTrailer), the rig's length, width and height, and its tractor's own length, fifth wheel and front axle (metres along it
+/// from its middle). Each kind's folder has the facts of it, in its Vehicle.xml with its options; one with no Mass can be placed, but not
+/// driven.
 public sealed record RoadVehicleDef(string Id, string Model, double Mass, double Length, double Width, double Height, RoadTrailer? Trailer = null,
-    double TractorLength = 0.0, double Hitch = 0.0, double FrontAxle = 0.0)
+    double TractorLength = 0.0, double Hitch = 0.0, double FrontAxle = 0.0, IReadOnlyList<ModelKinds.Part>? Parts = null)
 {
     /// How long its own body is: a semi's tractor's; anything else's, the whole of it.
     public double BodyLength => Trailer is null ? Length : TractorLength;
@@ -26,72 +19,39 @@ public sealed record RoadVehicleDef(string Id, string Model, double Mass, double
 
     private static readonly Lazy<List<RoadVehicleDef>> MadeOnce = new(RoadVehicleModels.All);
 
-    /// Those in Content, by their models' names: the vehicles, and the trailers (with how wide and tall each is).
-    private static readonly Lazy<(Dictionary<string, RoadVehicleDef> Vehicles, Dictionary<string, (RoadTrailer Trailer, double Width, double Height)> Trailers)> Content = new(LoadContent);
-
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, RoadVehicleDef?> Known = new(StringComparer.OrdinalIgnoreCase);
 
-    /// A vehicle by its id: its model's name, with its trailer's after a + if it pulls one; or one made in code's (Made/<kind>/<paint>).
-    /// None where there's no such vehicle.
+    /// A vehicle by its id: its kind's, its options after it as they're placed ("rw_prop_semi Color:Blue Trailer:Box"); or one made in
+    /// code's (Made/<kind>/<paint>); or its old model's name, its trailer's after a + if it pulls one. None where there's no such vehicle, or it or its trailer isn't one to drive.
     public static RoadVehicleDef? Find(string id) => Known.GetOrAdd(id, static id =>
     {
         if (id.StartsWith("Made/", StringComparison.OrdinalIgnoreCase))
             return Made.FirstOrDefault(d => d.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
-        var names = id.Split('+');
-        if (!Content.Value.Vehicles.TryGetValue(names[0], out var vehicle))
+        if (ModelKinds.FromOld(id) is not { } now || ModelKinds.Of(now) is not { Kind.Trailer: false } whole || !whole.Numbers.ContainsKey("Mass"))
             return null;
-        if (names.Length == 1)
+        var n = whole.Numbers;
+        var vehicle = new RoadVehicleDef(id, "", Number(n, "Mass", 1600.0), Number(n, "Length", 4.8), Number(n, "Width", 1.9), Number(n, "Height", 1.5),
+            Hitch: n.GetValueOrDefault("Hitch"), FrontAxle: n.GetValueOrDefault("FrontAxle"), Parts: whole.Own);
+        if (whole.Towed is not { } towed)
             return vehicle;
+        if (!towed.Numbers.ContainsKey("Mass"))
+            return null;
+        var t = towed.Numbers;
+        var trailer = new RoadTrailer("", Number(t, "Mass", 20000.0), Number(t, "Length", 15.0), t.GetValueOrDefault("Hitch"), t.GetValueOrDefault("Axle"), towed.Parts);
         // (The rig's length: its kingpin on its fifth wheel.)
-        return Content.Value.Trailers.TryGetValue(names[1], out var pulled)
-            ? vehicle with
-            {
-                Id = id, Trailer = pulled.Trailer, TractorLength = vehicle.Length, Length = vehicle.Length * 0.5 - vehicle.Hitch + pulled.Trailer.Hitch + pulled.Trailer.Length * 0.5,
-                Width = Math.Max(vehicle.Width, pulled.Width), Height = Math.Max(vehicle.Height, pulled.Height),
-            }
-            : null;
+        return vehicle with
+        {
+            Trailer = trailer, TractorLength = vehicle.Length, Length = vehicle.Length * 0.5 - vehicle.Hitch + trailer.Hitch + trailer.Length * 0.5,
+            Width = Math.Max(vehicle.Width, Number(t, "Width", 2.59)), Height = Math.Max(vehicle.Height, Number(t, "Height", 4.1)),
+        };
     });
 
-    private static (Dictionary<string, RoadVehicleDef>, Dictionary<string, (RoadTrailer, double, double)>) LoadContent()
-    {
-        var vehicles = new Dictionary<string, RoadVehicleDef>(StringComparer.OrdinalIgnoreCase);
-        var trailers = new Dictionary<string, (RoadTrailer, double, double)>(StringComparer.OrdinalIgnoreCase);
-        var folder = ContentPath.Get("Meshes/Vehicles");
-        if (!Directory.Exists(folder))
-            return (vehicles, trailers);
-        foreach (var file in Directory.EnumerateFiles(folder, "Vehicle.xml", SearchOption.AllDirectories).Order(StringComparer.OrdinalIgnoreCase))
-        {
-            try
-            {
-                foreach (var entry in XElement.Load(file).Elements())
-                {
-                    double Signed(string name) => AiTraffic.NumberOf(entry, name) ?? 0.0;
-                    double Number(string name, double usual) => AiTraffic.NumberOf(entry, name) is > 0.0 and var v ? v : usual;
-                    foreach (var name in ((string?)entry.Attribute("Models") ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        if (PlacedFiles.Find(name) is not { } model)
-                            Log.Warn($"Road vehicles: {file}: there's no model named {name}");
-                        else if (entry.Name.LocalName == "Trailer")
-                            trailers[name] = (new RoadTrailer(model, Number("Mass", 20000.0), Number("Length", 15.0), Signed("Hitch"), Signed("Axle")), Number("Width", 2.59), Number("Height", 4.1));
-                        else
-                            vehicles[name] = new RoadVehicleDef(name, model, Number("Mass", 1600.0), Number("Length", 4.8), Number("Width", 1.9), Number("Height", 1.5),
-                                Hitch: Signed("Hitch"), FrontAxle: Signed("FrontAxle"));
-                    }
-                }
-            }
-            catch (Exception e) when (e is IOException or System.Xml.XmlException)
-            {
-                Log.Warn($"Road vehicles: {file}: {e.Message}");
-            }
-        }
-
-        return (vehicles, trailers);
-    }
+    private static double Number(IReadOnlyDictionary<string, double> numbers, string name, double usual) => numbers.TryGetValue(name, out var v) && v > 0.0 ? v : usual;
 }
 
-/// A semi's trailer (RoadVehicleDef.Trailer): its model (about its own middle), how heavy (kg) and long (metres) it is, and where its
-/// kingpin (on the tractor's fifth wheel) and its axles' middle are (metres along it from its middle).
-public sealed record RoadTrailer(string Model, double Mass, double Length, double Hitch, double Axle);
+/// A semi's trailer (RoadVehicleDef.Trailer): its model or its parts (about its own middle), how heavy (kg) and long (metres) it is, and
+/// where its kingpin (on the tractor's fifth wheel) and its axles' middle are (metres along it from its middle).
+public sealed record RoadTrailer(string Model, double Mass, double Length, double Hitch, double Axle, IReadOnlyList<ModelKinds.Part>? Parts = null);
 
 /// A road vehicle as it's drawn: which it is, its kind's id and model, where it is (the route's metres, its model's origin on the road)
 /// and how it's turned; and a semi's trailer, where it is and how it's turned.

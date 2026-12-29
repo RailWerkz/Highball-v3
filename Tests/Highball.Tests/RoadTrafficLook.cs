@@ -26,7 +26,7 @@ public sealed class RoadTrafficLook : ITest
         yield return Step.Until(() => Game.Instance?.Top is MainMenuScreen, 60, "the main menu");
         var mix = AiTraffic.Load(copy);
         var lines = System.Xml.Linq.XElement.Load(Path.Combine(copy, "AITraffic.xml")).Elements("Vehicle").Count();
-        run.Check(mix.Vehicles.Count == lines, $"All {lines} vehicles listed are found ({mix.Vehicles.Count}); gaps {mix.LeastGap:0} to {mix.MostGap:0} s, {mix.Speed:0.0} m/s");
+        run.Check(mix.Vehicles.Count >= lines, $"All {lines} vehicles listed are found ({mix.Vehicles.Count}); gaps {mix.LeastGap:0} to {mix.MostGap:0} s, {mix.Speed:0.0} m/s");
         run.Check(mix.Vehicles.SelectMany(v => v.Of).All(d => RoadVehicleDef.Find(d.Id) is not null), "Each is found again by its id, as a joined player finds it");
         var random = new Random(1);
         var picks = Enumerable.Range(0, 100000).Select(_ => mix.Pick(random)).ToList();

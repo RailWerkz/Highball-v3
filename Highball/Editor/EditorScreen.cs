@@ -45,7 +45,7 @@ public sealed partial class EditorScreen : Screen
     private bool _osmLayer = true, _showLayers;
 
     /// The tool the viewport's in: looking round (nothing picked or laid), laying track, or picking tiles; each but Look has its window.
-    private enum Tool { Look, Track, Signalling, Board, Roads, Structures, Signage, Lineside, Buildings, Cover, Terrain, Tiles, Measure }
+    private enum Tool { Look, Track, Signalling, Board, Roads, Structures, Signage, Lineside, Buildings, Cover, Terrain, Tiles, Measure, Derail, Fence }
     private Tool _tool = Tool.Look;
 
     /// The View menu's choices: the downloaded tiles' OpenStreetMap track drawn on the ground in 3D, to lay track along.
@@ -317,6 +317,7 @@ public sealed partial class EditorScreen : Screen
             case Tool.Roads: DrawRoadsWindow(); break;
             case Tool.Structures: DrawStructuresWindow(); break;
             case Tool.Lineside: DrawLinesideWindow(); break;
+            case Tool.Fence: DrawFenceWindow(); break;
             case Tool.Buildings: DrawBuildingsWindow(); break;
             case Tool.Signage: DrawSignageWindow(); break;
             case Tool.Cover: DrawCoverWindow(); break;

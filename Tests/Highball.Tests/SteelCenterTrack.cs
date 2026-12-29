@@ -31,7 +31,7 @@ public static class SteelCenterTrack
         return run.Passed ? 0 : 1;
     }
 
-    private static TrackNetwork Fresh(Run run, string name)
+    internal static TrackNetwork Fresh(Run run, string name)
     {
         var folder = Path.Combine(run.Folder, name);
         if (Directory.Exists(folder))
@@ -113,6 +113,7 @@ public static class SteelCenterTrack
 
         Yard(run, buildings.TracksOf("rw_lumberyard"));
         Shed(run, buildings.TracksOf("rw_engine_shed"));
+        Plant(run, buildings);
         Edges(run, buildings);
         Surfaces(run, buildings);
         Under(run, buildings);
@@ -152,6 +153,44 @@ public static class SteelCenterTrack
         }
         var guide = TrackNetwork.BuildingOnGuide((q, reach) => Math.Abs(q.Z - MidZ) <= reach ? ((q.X, MidZ), (1.0, 0.0)) : null, (MidX, MidZ + 1.0), 5.0, tracks, 90.0);
         run.Check(guide is var (on, way) && tracks.Any(t => Math.Abs(t.At(on, TrackNetwork.WayOf(way))[0].From.Z - MidZ) < 0.01), "the engine shed along a track guide: a track of its on it");
+    }
+
+    /// The bulk plant's two tracks, each in two halves, straight, on ties and ballast, along its x: a node at each end, as high as the route's own track; joined on from two
+    /// tracks' ends, by either end; its one surface.
+    private static void Plant(Run run, BuildingMeshes buildings)
+    {
+        const string plant = "rw_bulk_plant";
+        var tracks = buildings.TracksOf(plant);
+        run.Check(tracks.Count == 4 && tracks.All(t => t.Bedded && !t.Paved && t.Rise == 0.0 && t.Open(false) != t.Open(true) && t.Parts is [{ IsStraight: true } p] && Math.Abs(p.Length - 56.388) < 0.01), "the bulk plant's: two tracks in halves, on ballast, open at their far ends");
+        run.Check(buildings.SurfacesOf(plant) is [{ Corners.Length: 4 }], "the bulk plant's yard: one surface, four corners");
+        foreach (var heading in new[] { 0.0, 37.0, 200.0 })
+        {
+            var network = Fresh(run, $"plant-{heading:0}");
+            network.Begin();
+            var placed = network.PlaceBuilding(At(plant, (Home.I + 1) * Tiles.Size + 20.0, MidZ, heading), tracks);
+            network.End();
+            var own = network.TrackOf(placed);
+            run.Check(network.Nodes.Values.Count(TrackNetwork.TakesTrack) == 4 && Math.Abs(own.Sum(s => s.Part.Length) - 2 * 112.776) < 0.05 && own.All(s => s.Paved == Paving.None && s.Bedded) &&
+                network.Nodes.Values.All(n => Math.Abs(n.Y - placed.Y) < 0.002), $"the bulk plant placed at {heading}: four open ends, {own.Sum(s => s.Part.Length):0.0} m of track, level with the route's");
+        }
+
+        foreach (var round in new[] { false, true })
+        {
+            var network = Fresh(run, $"plant-joined-{round}");
+            network.Begin();
+            var apart = Math.Abs(tracks[2].Parts[0].From.Z - tracks[0].Parts[0].From.Z);
+            // (The other track's on the side its second is, whichever end's joined.)
+            var joined = new[] { -apart, apart }.Select((side, k) =>
+            {
+                var z = MidZ + 400.0 * k;
+                var ends = new[] { 0.0, side }.Select(d => network.LayChain((_, _) => 100.0, [TrackPart.Straight((MidX - 300.0, z + d), (MidX - 100.0, z + d))], null, null, "Yard")[^1].To).ToList();
+                var (at, _, heading) = network.BuildingAtEnd(ends[0], tracks, round ? 180.0 : 0.0);
+                network.PlaceBuilding(At(plant, at.X, at.Z, heading), tracks);
+                return ends.Count(e => e.Segments.Count == 2);
+            }).ToList();
+            network.End();
+            run.Check(joined.TrueForAll(n => n >= 1) && joined.Contains(2), $"the bulk plant on from two tracks' ends (round {round}): {string.Join(" and ", joined)} joined, the tracks to either side");
+        }
     }
 
     /// A slab's sloped edge where track in concrete ends on it, or goes on out past it, whichever way it's turned: left to the track's own,

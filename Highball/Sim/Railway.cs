@@ -122,6 +122,12 @@ public sealed class Railway(TrackNetwork network)
     /// The drawbridges and turntables, as they stand (MovingBridges).
     public MovingBridges Bridges { get; } = new(network);
 
+    /// The derails on it, as they stand.
+    public Derails Derails { get; } = new(network);
+
+    /// The gates in the fences across it, as they stand.
+    public Gates Gates { get; } = new(network);
+
     /// How each turnout's set for trains (by its junction's id): as it's laid (its Set) until a train or a driver throws it.
     private readonly Dictionary<int, int> _set = [];
 

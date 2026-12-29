@@ -24,9 +24,9 @@ public sealed class LocoScene
     /// before: done once the main menu's up, before the game's gone into (settings changed for the test, say). farEnd: the engine put
     /// at the other end of the route instead, on track in the tile with track furthest from where it opens (the camera flown there and
     /// the ground let load round it first). place: where on the track to put it instead (the railway, where the route opened: a place
-    /// on the track, route metres, or none).
+    /// on the track, route metres, or none). start: where the route opens (where the player was last, unless given).
     public IEnumerable<Step> Enter(Run run, Action? before = null, bool farEnd = false, string? loco = null,
-        Func<Railway, (double X, double Z), (double X, double Y, double Z)?>? place = null, int livery = 0)
+        Func<Railway, (double X, double Z), (double X, double Y, double Z)?>? place = null, int livery = 0, ExtraBoardPlace? start = null)
     {
         yield return Step.Until(() => Game.Instance?.Top is MainMenuScreen, 60, "the main menu");
         run.Pass("Main menu up");
@@ -37,7 +37,7 @@ public sealed class LocoScene
             yield break;
         var train = new SavedConsist("Test", DateTime.Now, "TEST", [new CarSpec(def!.Id, livery, false, 0.0, "", "")]);
         // (As Singleplayer, the route and the train picked, goes in: TrainScreen pushing the game.)
-        Game.Instance.Push(new GameScreen(GameRole.Alone, TileFiles.Route, train: train));
+        Game.Instance.Push(new GameScreen(GameRole.Alone, TileFiles.Route, train: train, start: start));
         yield return Step.Until(() => Game.Instance.Top is GameScreen, 10, "the game screen");
         var screen = Screen = (GameScreen)Game.Instance.Top!;
         var world = Peek.Field<RouteWorld?>(screen, "_world");

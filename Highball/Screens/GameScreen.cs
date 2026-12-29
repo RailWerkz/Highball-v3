@@ -210,6 +210,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             Derailment.EndOfTrack => "it ran off the end of the track",
             Derailment.DamagedTrack => "it ran onto track a wreck had torn up",
             Derailment.Collision => "it was hit too hard by another train",
+            Derailment.Derail => "a derail put it off the track",
             _ => "it came off the rails",
         };
         var said = $"{what} derailed at {RailWerkz.Core.Settings.Units.Speed(Math.Abs(speed))}: {cause}";
@@ -478,12 +479,18 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             EaseOpens(world.Renderer!.Vehicles, simulation, dt);
             var hovered = pointing && !handled && !_consist.Placing && _rerailing is null ? StandUnderPointer(world, terrain.Source, size) : null;
             world.Renderer!.HoveredSwitch = hovered;
+            // (Else the derail under the pointer outlined, as a stand is.)
+            var derail = hovered is null && pointing && !handled && !_consist.Placing && _rerailing is null ? DerailUnderPointer(world, terrain.Source, size) : null;
+            (world.Renderer.Derails.OnOf, world.Renderer.Derails.Hovered) = (simulation.Railway.Derails.IsOn, derail?.Id);
             // (Else the control point's signal under the pointer outlined, as a stand is.)
-            var pointed = hovered is null && pointing && !handled && !_consist.Placing && _rerailing is null ? SignalUnderPointer(world, terrain.Source, size) : null;
+            var pointed = hovered is null && derail is null && pointing && !handled && !_consist.Placing && _rerailing is null ? SignalUnderPointer(world, terrain.Source, size) : null;
             world.Renderer.Signals.Outline(pointed is { } over ? world.Track.PlacementOf(over) : null);
             world.Renderer.HoveredSignal = pointed is not null;
+            // (Else the gate in a fence under it.)
+            var gate = hovered is null && derail is null && pointed is null && pointing && !handled && !_consist.Placing && _rerailing is null ? GateUnderPointer(world, terrain.Source, size) : null;
+            (world.Renderer.Fences.StandsOf, world.Renderer.Fences.Hovered) = (simulation.Railway.Gates.Stands, gate);
             // (Else the turntable's bridge under it, but for a vehicle before it.)
-            var table = hovered is null && pointed is null && _shown != View.Cab && pointing && !handled && !_consist.Placing && _rerailing is null
+            var table = hovered is null && derail is null && pointed is null && gate is null && _shown != View.Cab && pointing && !handled && !_consist.Placing && _rerailing is null
                 ? TurntableUnderPointer(world, terrain.Source, simulation, size) : null;
             world.Renderer.MovingBridges.MovedBy = simulation.Railway.Bridges.Drawn;
             world.Renderer.MovingBridges.Hovered = table;
@@ -503,6 +510,16 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                 {
                     if (link.Send(new ThrowCommand(junction, Crew: true)) is { } why)
                         RefusedThrow(simulation, junction, why);
+                }
+                else if (derail is not null)
+                {
+                    if (link.Send(new DerailCommand(derail.Id, derail.Tile)) is { } why)
+                        _messages.Refused(why);
+                }
+                else if (gate is var (fenceId, gateId))
+                {
+                    if (link.Send(new GateCommand(fenceId, gateId, world.Fences.Items.GetValueOrDefault(fenceId)?.Tile)) is { } why)
+                        _messages.Refused(why);
                 }
                 else if (table is { } turntable)
                 {
@@ -819,11 +836,11 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                 continue;
             var body = new PartPose(v.At, v.Turn);
             var key = -TrafficKeys - v.Id * TrainPoses.KeysPerTrain;
-            _poses.Add(new VehiclePose(key, def.Id, def.Model, [], null, "", body, body, body, 0.0, 0.0, body, body, 0.0));
+            _poses.Add(new VehiclePose(key, def.Id, def.Model, [], null, "", body, body, body, 0.0, 0.0, body, body, 0.0, Parts: def.Parts));
             if (v.Trailer is var (at, turn) && def.Trailer is { } trailer)
             {
                 var part = new PartPose(at, turn);
-                _poses.Add(new VehiclePose(key - 1, def.Id, trailer.Model, [], null, "", part, part, part, 0.0, 0.0, part, part, 0.0));
+                _poses.Add(new VehiclePose(key - 1, def.Id, trailer.Model, [], null, "", part, part, part, 0.0, 0.0, part, part, 0.0, Parts: trailer.Parts));
             }
         }
     }
@@ -1899,6 +1916,36 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
         return best?.Junction;
     }
+
+    /// The derail the pointer's over, within SwitchReach of the camera: the one whose rail passes nearest the ray through the pointer
+    /// (within DerailPick of it).
+    private RouteObject? DerailUnderPointer(RouteWorld world, TerrainSource source, float2 size)
+    {
+        var (dx, dy, dz) = PointerRay(size);
+        (RouteObject Derail, double Along)? best = null;
+        foreach (var placed in world.Renderer!.Derails.Placed)
+        {
+            var left = System.Numerics.Vector3.Transform(System.Numerics.Vector3.UnitX, placed.Turn) * (float)(TrackCant.RailCentres * 0.5);
+            var (wx, wz) = source.FromRoute((placed.X + left.X, placed.Z + left.Z));
+            var (rx, ry, rz) = (wx - _camera.X, placed.Y + left.Y + DerailHeight - _camera.Y, wz - _camera.Z);
+            var along = rx * dx + ry * dy + rz * dz;
+            if (along <= 0.0 || rx * rx + ry * ry + rz * rz > SwitchReach * SwitchReach)
+                continue;
+            var (ox, oy, oz) = (rx - dx * along, ry - dy * along, rz - dz * along);
+            if (ox * ox + oy * oy + oz * oz <= DerailPick * DerailPick && (best is null || along < best.Value.Along))
+                best = (placed.Object, along);
+        }
+
+        return best?.Derail;
+    }
+
+    /// The gate in a fence the pointer's over, within SwitchReach of the camera, with no vehicle before it.
+    private (int Fence, int Gate)? GateUnderPointer(RouteWorld world, TerrainSource source, float2 size) =>
+        world.Renderer!.Fences.Under(source.Origin, _camera.X, _camera.Y, _camera.Z, PointerRay(size), SwitchReach) is var (fence, gate, along) &&
+        (VehicleUnderPointer(source, size) is not { } vehicle || vehicle.Along > along) ? (fence, gate) : null;
+
+    /// How near a derail's rail the pointer must be, and how high over the track's grade its middle is (metres).
+    private const double DerailPick = 0.5, DerailHeight = 0.4;
 
     /// How far from the camera a turntable can be pointed at (metres), and its bridge's box: half as wide, and how far under and over its
     /// rails' tops.

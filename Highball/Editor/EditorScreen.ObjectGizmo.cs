@@ -26,7 +26,7 @@ public sealed partial class EditorScreen
 
     /// How far out a rotate ring is from an object, metres (a building's, past the furthest its footprint reaches from its foot).
     private double GizmoReach(RouteObject o) =>
-        (o.Kind == ObjectKind.Structure && FootprintOf(o.Model) is var (x0, z0, x1, z1) ? Math.Max(Math.Max(-x0, x1), Math.Max(-z0, z1)) : 3.0) + 2.0;
+        (o.Kind == ObjectKind.Structure && FootprintOf(o.Whole) is var (x0, z0, x1, z1) ? Math.Max(Math.Max(-x0, x1), Math.Max(-z0, z1)) : 3.0) + 2.0;
 
     /// Whether the selected object's gizmo is up: the Objects tool, editing, with one selected (or a signal house, edited with the
     /// Signalling tool); Select's got none, but while the wheel's turning it.
@@ -220,7 +220,7 @@ public sealed partial class EditorScreen
                 var (x, z) = (start.X + axis.X * along, start.Z + axis.Z * along);
                 // (A sign on the ground as it's drawn; the rest at the height they're laid at.)
                 var (wx, wz) = source.FromRoute((x, z));
-                return start with { X = x, Z = z, Y = start.Kind == ObjectKind.Sign && !start.ByTrack ? source.HeightAt(wx, wz) : HeightFor(start, source, (x, z)), Tile = Tiles.Under((x, z)) };
+                return _world.Track.OnRails(start with { X = x, Z = z, Y = start.Kind == ObjectKind.Sign && !start.ByTrack ? source.HeightAt(wx, wz) : HeightFor(start, source, (x, z)), Tile = Tiles.Under((x, z)) });
             }
             case GizmoHandle.Track:
             {

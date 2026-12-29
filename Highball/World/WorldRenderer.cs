@@ -137,7 +137,7 @@ public sealed class WorldRenderer : IDisposable
     private readonly VkPipelineLayout _plantLayout, _impostorLayout, _plantShadowLayout;
     private readonly VkPipeline _plantShadows;
     private VkPipeline _plants, _impostors, _blades, _plantMotion, _impostorMotion;
-    private VkPipeline _guide, _track, _ties, _objects, _paintedObjects, _cables, _models, _turnedModels, _vehicleDepth, _vehicles, _vehicleGlass, _terrainWire, _trackWire, _tiesWire;
+    private VkPipeline _guide, _track, _ties, _objects, _paintedObjects, _cables, _fence, _fencePipes, _fenceFittings, _models, _turnedModels, _vehicleDepth, _vehicles, _vehicleGlass, _terrainWire, _trackWire, _tiesWire;
 
     /// The track's meshes, kept by whoever lays it (the editor), drawn after the ground.
     public TrackMeshes Track { get; } = new();
@@ -191,11 +191,17 @@ public sealed class WorldRenderer : IDisposable
     /// Where trains have cleared the snow off the track round the camera (SweptMap): what it reads set by the game.
     public SweptMap Swept { get; } = new();
     public SignMeshes Signage { get; } = new();
-    public BuildingMeshes Buildings { get; } = new();
+    public BuildingMeshes Buildings { get; }
 
     /// The drawbridges' and turntables' moving parts.
     public MovingBridgeMeshes MovingBridges { get; } = new();
-    public VehicleMeshes Vehicles { get; } = new();
+
+    /// The derails on the track.
+    public DerailMeshes Derails { get; } = new();
+    public VehicleMeshes Vehicles { get; }
+
+    /// The parts the vehicles placed, the props with options and the road traffic are drawn from.
+    public PartModels Parts { get; } = new();
 
     /// What's coming off the wrecked cars this frame (their fires, leaks, dust and blasts: Wrecks), set by whoever's showing them.
     public List<WreckPlume> Plumes { get; } = [];
@@ -246,6 +252,7 @@ public sealed class WorldRenderer : IDisposable
     public RoadNetwork? SnowRoads { get; set; }
     public BridgeMeshes Bridges { get; } = new();
     public WallMeshes Walls { get; } = new();
+    public FenceMeshes Fences { get; } = new();
 
     /// The bridges laid by outline, and their decks' surfaces.
     public WallMeshes DeckMeshes { get; } = new();
@@ -285,6 +292,8 @@ public sealed class WorldRenderer : IDisposable
 
     public WorldRenderer()
     {
+        Buildings = new BuildingMeshes(Parts);
+        Vehicles = new VehicleMeshes(Parts);
         _layout = Pipelines.Layout(128, TextureBinding.SetLayout, Sky.SetLayout, SunShadows.SetLayout);
         _terrainLayout = Pipelines.Layout(128, TextureBinding.SetLayoutFor(GroundTextures.Count), Sky.SetLayout, SunShadows.SetLayout, TerrainCover.SetLayout,
             LocalLights.SetLayout, TerrainImagery.SetLayout);
@@ -309,7 +318,7 @@ public sealed class WorldRenderer : IDisposable
                 InstanceAttributes = PlantInstance.Layout, InstanceStride = Marshal.SizeOf<PlantInstance>(), Cull = VkCullModeFlags.None, DepthOnly = true,
                 DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
             });
-        _shadows.ModelsVersion = () => HashCode.Combine(Signals.Version, Crossings.Version, Signage.Version, Bridges.Version, Buildings.Version, Walls.Version, DeckMeshes.Version);
+        _shadows.ModelsVersion = () => HashCode.Combine(Signals.Version, Crossings.Version, Signage.Version, Bridges.Version, Buildings.Version, Walls.Version, DeckMeshes.Version, Fences.Version);
         // (What casts into the sun's and the lamps' shadows, drawn round the frame's camera: Render sets it.)
         _shadows.Plants = (shadowCmd, light, reach, cascade) => _vegetation.DrawShadows(shadowCmd, _frameCamera!, light, reach, cascade, _plantShadows, _plantShadowLayout);
         _shadows.Models = (shadowCmd, inCascade, push) =>
@@ -321,8 +330,11 @@ public sealed class WorldRenderer : IDisposable
             Buildings.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
             Bridges.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
             Walls.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
+            Fences.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
             DeckMeshes.DrawCasters(shadowCmd, origin, camera.X, camera.Y, camera.Z, inCascade, push);
         };
+        _shadows.ModelCopies = (shadowCmd, inCascade, push) =>
+            Buildings.DrawCopyCasters(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, inCascade, push);
         _shadows.TrackBeds = (snowCmd, within, push) =>
             Track.DrawCasters(snowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, within, push);
         _shadows.TrackVersion = () => Track.Version;
@@ -332,6 +344,8 @@ public sealed class WorldRenderer : IDisposable
         {
             Vehicles.DrawCasters(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, inCascade, push);
             MovingBridges.DrawCasters(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, inCascade, push);
+            Derails.DrawCasters(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, inCascade, push);
+            Fences.DrawLeafCasters(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, inCascade, push);
         };
         _shadows.CabCasters = (shadowCmd, push) =>
             Vehicles.DrawCabCasters(shadowCmd, _frameTerrain!.Source.Origin, _frameCamera!.X, _frameCamera.Y, _frameCamera.Z, push);
@@ -491,6 +505,26 @@ public sealed class WorldRenderer : IDisposable
             Vertex = cableVert, Fragment = trackFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
             Cull = VkCullModeFlags.None, Blend = true, DepthWrite = false, SingleSample = true,
         });
+        // The chain link fences: their pipes near by, round; and their far pipes and mesh, blended over the world as the wires are.
+        using var fenceVert = Shader.Load("fence.vert");
+        using var fenceFrag = Shader.Load("fence.frag");
+        using var fencePipeFrag = Shader.Load("fence_pipe.frag");
+        _fencePipes = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = fenceVert, Fragment = fencePipeFrag, Layout = _vehicleLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            Cull = VkCullModeFlags.None,
+        });
+        using var fenceFittingVert = Shader.Load("fence_fitting.vert");
+        _fenceFittings = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = fenceFittingVert, Fragment = fencePipeFrag, Layout = _vehicleLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            InstanceAttributes = FenceCopy.Layout, InstanceStride = Marshal.SizeOf<FenceCopy>(), Cull = VkCullModeFlags.None,
+        });
+        _fence = Pipelines.Create(new PipelineDesc
+        {
+            Vertex = fenceVert, Fragment = fenceFrag, Layout = _vehicleLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
+            Cull = VkCullModeFlags.None, Blend = true, DepthWrite = false, SingleSample = true,
+        });
         _tiesWire = Pipelines.Create(new PipelineDesc
         {
             Vertex = tieVert, Fragment = wireFrag, Layout = _trackLayout, Attributes = TrackVertex.Layout, Stride = Marshal.SizeOf<TrackVertex>(),
@@ -526,6 +560,9 @@ public sealed class WorldRenderer : IDisposable
         Pipelines.Destroy(_objects, default);
         Pipelines.Destroy(_paintedObjects, default);
         Pipelines.Destroy(_cables, default);
+        Pipelines.Destroy(_fence, default);
+        Pipelines.Destroy(_fencePipes, default);
+        Pipelines.Destroy(_fenceFittings, default);
         Pipelines.Destroy(_models, default);
         Pipelines.Destroy(_turnedModels, default);
         Pipelines.Destroy(_vehicleDepth, default);
@@ -581,6 +618,7 @@ public sealed class WorldRenderer : IDisposable
     {
         Vehicles.PixelAngle = 2f * MathF.Tan(camera.FieldOfView * 0.5f) / Math.Max(1, output.Y);
         Objects.PixelAngle = Vehicles.PixelAngle;
+        Parts.PixelAngle = Vehicles.PixelAngle;
         Track.TieNear = Math.Clamp(TrackMeshes.PlatesReach * camera.Zoom, TrackMeshes.PlatesReach, TrackMeshes.TieReach);
         output = Settled(output);
         (_frameCamera, _frameTerrain) = (camera, terrain);
@@ -781,7 +819,24 @@ public sealed class WorldRenderer : IDisposable
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _fencePipes);
+                BindForTrains();
+                var pipes = push;
+                pipes.Camera.W = Fences.PixelAngle = 2f * MathF.Tan(camera.FieldOfView * 0.5f) / size.Y; // (fence.glsl: a pixel, as an angle)
+                Action<float3, float4> pushFence = (offset, look) =>
+                {
+                    (pipes.Offset, pipes.TexOrigin) = (new float4(offset, 0f), look);
+                    cmd.PushConstants(_vehicleLayout, Stages, ByteSize.Zero, pipes);
+                };
+                Fences.DrawRound(cmd, _vehicleLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, pushFence);
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _fenceFittings);
+                Fences.DrawFittings(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, pushFence);
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
+                Sky.Bind(cmd, _modelLayout);
+                _shadows.Bind(cmd, _modelLayout);
+                _lights.Bind(cmd, _modelLayout, 3);
+                _materials.Bind(cmd, _modelLayout, 4);
+                _exposure.Bind(cmd, _modelLayout, 5);
                 GpuTimers.End(cmd, span);
                 span = GpuTimers.Begin(cmd, "Signs and buildings");
                 Signage.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
@@ -794,15 +849,25 @@ public sealed class WorldRenderer : IDisposable
                     push.Offset = new float4(offset, 0f);
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
                 });
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _paintedObjects);
+                Buildings.DrawCopies(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, offset =>
+                {
+                    push.Offset = new float4(offset, 0f);
+                    cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
+                });
                 cmd.BindPipeline(VkPipelineBindPoint.Graphics, _turnedModels);
                 var level = push.TexOrigin;
-                MovingBridges.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, (offset, turn) =>
+                MovingBridges.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Turned);
+                Derails.Draw(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Turned);
+                Fences.DrawSigns(cmd, _modelLayout, terrain.Source.Origin, camera.X, camera.Y, camera.Z, view, Turned);
+                void Turned(float3 offset, System.Numerics.Quaternion turn)
                 {
                     // (The turn's x, y and z where the ground's textures are laid from, which model.frag doesn't read; its w found from them: never below zero.)
                     var way = turn.W < 0f ? -1f : 1f;
                     (push.Offset, push.TexOrigin) = (new float4(offset, 0f), new float4(turn.X * way, turn.Y * way, turn.Z * way, 0f));
                     cmd.PushConstants(_modelLayout, Stages, ByteSize.Zero, push);
-                });
+                }
+
                 push.TexOrigin = level;
                 GpuTimers.End(cmd, span);
             }
@@ -981,6 +1046,19 @@ public sealed class WorldRenderer : IDisposable
                 cmd.PushConstants(_trackLayout, Stages, ByteSize.Zero, wires);
             });
             GpuTimers.End(cmd, span);
+            // (The fences' mesh with them, for the same reasons.)
+            span = GpuTimers.Begin(cmd, "Fences");
+            cmd.BindPipeline(VkPipelineBindPoint.Graphics, _fence);
+            Sky.Bind(cmd, _vehicleLayout);
+            _shadows.Bind(cmd, _vehicleLayout);
+            _lights.Bind(cmd, _vehicleLayout, 3);
+            _motion.Bind(cmd, _vehicleLayout, 4);
+            Fences.DrawThin(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, camera.View(aspect), (offset, look) =>
+            {
+                (wires.Offset, wires.TexOrigin) = (new float4(offset, 0f), look);
+                cmd.PushConstants(_vehicleLayout, Stages, ByteSize.Zero, wires);
+            });
+            GpuTimers.End(cmd, span);
             _target.End(cmd);
         }
 
@@ -1018,12 +1096,14 @@ public sealed class WorldRenderer : IDisposable
         Vehicles.Ghost = Ghost?.Pose;
         _vehicleOutline.Look = Ghost is { } ghost ? (ghost.Fits ? GhostFits : GhostDoesnt, true) : (VehicleOutline.White, false);
         var outlined = Ghost is not null ? VehicleMeshes.GhostKey : SelectedVehicle;
-        if (Ghost is null && (HoveredSwitch is not null || HoveredSignal || MovingBridges.Hovered is not null))
+        if (Ghost is null && (HoveredSwitch is not null || HoveredSignal || MovingBridges.Hovered is not null || Derails.Hovered is not null || Fences.Hovered is not null))
         {
-            // (A switch stand, a control point's signal or a turntable's bridge under the pointer: filled in the accent colour, as a cab's control is.)
+            // (A switch stand, a derail, a gate, a control point's signal or a turntable's bridge under the pointer: filled in the accent colour, as a cab's control is.)
             _vehicleOutline.Look = (AccentLinear(), true);
             _vehicleOutline.Record(cmd, output, RailWerkz.UI.Style.S(1f), camera, true, push => HoveredSwitch is { } hovered
                 ? Switches.DrawSilhouette(cmd, hovered, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push)
+                : Derails.Hovered is not null ? Derails.DrawSilhouette(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push)
+                : Fences.Hovered is not null ? Fences.DrawSilhouette(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push)
                 : HoveredSignal ? Signals.DrawSilhouette(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push)
                 : MovingBridges.DrawSilhouette(cmd, terrain.Source.Origin, camera.X, camera.Y, camera.Z, push));
         }
@@ -1203,10 +1283,13 @@ public sealed class WorldRenderer : IDisposable
         Signage.Dispose();
         Buildings.Dispose();
         MovingBridges.Dispose();
+        Derails.Dispose();
         Vehicles.Dispose();
+        Parts.Dispose();
         Roads.Dispose();
         Bridges.Dispose();
         Walls.Dispose();
+        Fences.Dispose();
         DeckMeshes.Dispose();
         DeckTops.Dispose();
         _lights.Dispose();

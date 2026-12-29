@@ -154,11 +154,13 @@ public sealed partial class EditorScreen
             Tool.Roads when _roadsPage == RoadsPage.Crossings => "Edit crossings",
             Tool.Roads => _roadLay ? "Join roads" : "Edit roads",
             Tool.Structures => _structuresPage switch { StructuresPage.Bridges => "Bridges", StructuresPage.Outlines => "Bridge outline", StructuresPage.Spans => "Bridge span", StructuresPage.Walls => "Retaining wall", _ => "Tunnels" },
-            Tool.Lineside => _linesideMode switch { LinesideMode.Fence => "Fence", LinesideMode.Wire => "Wires", _ => "Edit lights & utility" },
+            Tool.Lineside => _linesideMode switch { LinesideMode.Fence => "Row of poles", LinesideMode.Wire => "Wires", _ => "Edit lights & utility" },
             Tool.Signage or Tool.Buildings => "Edit objects",
             Tool.Terrain => _terrainBrush switch { TerrainBrush.Slope => "Slope", TerrainBrush.Erase => "Erase terrain edits", _ => "Terrain" },
             Tool.Tiles => "Map tiles",
             Tool.Board => "Dispatching",
+            Tool.Derail => _derailPlace ? "Derail" : "Edit derails",
+            Tool.Fence => _gateLay ? "Gate" : "Fence",
             _ => null,
         };
     }
@@ -175,6 +177,7 @@ public sealed partial class EditorScreen
             SelKind.Road or SelKind.Area => Tool.Roads,
             SelKind.Object when _selectedObject is { } o => OwnerOf(o),
             _ when _tool == Tool.Structures && (_bridgePicked is not null || _roadBridgePicked is not null || _tunnelPicked is not null || _spanPicked is not null || _wallPicked is not null || _outlinePicked is not null) => Tool.Structures,
+            _ when _tool == Tool.Fence && _fencePicked is not null => Tool.Fence,
             _ => Tool.Look,
         };
         EditPage();
@@ -188,6 +191,7 @@ public sealed partial class EditorScreen
         ObjectKind.SignalBridge or ObjectKind.SignalHouse => Tool.Signalling,
         ObjectKind.Crossing => Tool.Roads,
         ObjectKind.Bridge or ObjectKind.Tunnel => Tool.Structures,
+        ObjectKind.Derail => Tool.Derail,
         _ => Tool.Lineside,
     };
 
@@ -201,6 +205,9 @@ public sealed partial class EditorScreen
                 break;
             case Tool.Signalling:
                 _signallingPlace = false;
+                break;
+            case Tool.Derail:
+                _derailPlace = false;
                 break;
             case Tool.Roads when _selectedArea is not null:
                 SetRoadsPage(RoadsPage.Surfaces);
@@ -265,7 +272,7 @@ public sealed partial class EditorScreen
         EditPage();
     }
 
-    /// A retaining wall, or a bridge laid by outline off its tracks, under the pointer picked, turning to its page. Whether there was one.
+    /// A retaining wall, a bridge laid by outline off its tracks, or a fence under the pointer picked, turning to its page or tool. Whether there was one.
     private bool SelectLaid(float2 mouse)
     {
         if (_world.Terrain is not { } terrain)
@@ -273,7 +280,14 @@ public sealed partial class EditorScreen
         var (origin, size) = (_viewport.Min, _viewport.Max - _viewport.Min);
         var (deck, wall) = (OutlineUnderPointer(mouse, terrain.Source, origin, size), WallUnderPointer(mouse, terrain.Source, origin, size)?.Id);
         if (deck is null && wall is null)
-            return false;
+        {
+            if (FenceUnderPointer(mouse, terrain.Source, origin, size) is not var (fence, stretch, _))
+                return false;
+            ClearSelection();
+            (_tool, _fencePicked, _fencePoint, _fenceDragTo, _gatePicked) = (Tool.Fence, fence.Id, null, null, fence.Look.GateAt(stretch)?.Number);
+            return true;
+        }
+
         ClearSelection();
         _tool = Tool.Structures;
         SetStructuresPage(deck is not null ? StructuresPage.Outlines : StructuresPage.Walls);
@@ -312,7 +326,7 @@ public sealed partial class EditorScreen
         }
 
         if (_parallelStart is not null || _roadStart is not null || _surfaceCorners.Count > 0 || _bridgeStart is not null || _fenceStart is not null ||
-            _wireFrom is not null || _measured.Count > 0 || _bridgeMaking is not null || _tunnelMaking is not null || _spanStart is not null || _wallPoints.Count > 0 || _outlineCorners.Count > 0)
+            _wireFrom is not null || _measured.Count > 0 || _bridgeMaking is not null || _tunnelMaking is not null || _spanStart is not null || _wallPoints.Count > 0 || _outlineCorners.Count > 0 || _fencePoints.Count > 0)
         {
             _parallelStart = null;
             ClearRoad();
@@ -320,19 +334,21 @@ public sealed partial class EditorScreen
             _surfaceCorners.Clear();
             _wallPoints.Clear();
             _outlineCorners.Clear();
+            _fencePoints.Clear();
             (_bridgeStart, _fenceStart, _wireFrom, _bridgeMaking, _tunnelMaking, _spanStart) = (null, null, null, null, null, null);
             _measured.Clear();
             return true;
         }
 
         if (Selected.Kind != SelKind.None || _bridgePicked is not null || _roadBridgePicked is not null || _tunnelPicked is not null || _spanPicked is not null ||
-            _wallPicked is not null || _outlinePicked is not null)
+            _wallPicked is not null || _outlinePicked is not null || _fencePicked is not null)
         {
             ClearSelection();
             (_bridgePicked, _roadBridgePicked, _spanPicked) = (null, null, null);
             ClearWall();
             ClearOutline();
             ClearTunnel();
+            _fencePicked = null;
             return true;
         }
 

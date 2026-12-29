@@ -119,6 +119,8 @@ public sealed partial class EditorScreen
             _problemsOf = now;
         }
 
+        QueueFenceProblems(loaded);
+
         var clock = Stopwatch.StartNew();
         while (_problemQueue.Count > 0 && clock.Elapsed.TotalMilliseconds < ProblemBudget)
         {
@@ -334,6 +336,7 @@ public sealed partial class EditorScreen
             case TrackSignal signal when _world.Track.Signals.ContainsKey(signal.Id): _selectedSignal = signal; break;
             case RouteObject routeObject when _world.Track.Objects.ContainsKey(routeObject.Id): _selectedObject = routeObject; break;
             case TrackJunction junction when _world.Track.Junctions.ContainsKey(junction.Id): _selectedJunction = junction; break;
+            case Fence fence when _world.Fences.Items.ContainsKey(fence.Id): (_tool, _fencePicked) = (Tool.Fence, fence.Id); break;
         }
 
         if (problem.At != (0.0, 0.0))

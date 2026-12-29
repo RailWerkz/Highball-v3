@@ -62,6 +62,13 @@ public sealed class VehicleWindow
             var name = pages[page];
             _panel.Page($"##vehicle{name}", at, box, k, 131f, column =>
             {
+                if (vehicle.TrucksOff && name == pages[0])
+                {
+                    ImGui.BeginDisabled(!worked);
+                    OffTrack(column, train, car, send);
+                    ImGui.EndDisabled();
+                }
+
                 if (name == "Drive")
                 {
                     Drive(column, train, car, vehicle, worked, driving, removable, lines, send);
@@ -307,6 +314,8 @@ public sealed class VehicleWindow
         StopKind.EndOfTrack => "END OF TRACK",
         StopKind.Authority => "END OF AUTHORITY",
         StopKind.WorkZone => "WORK ZONE",
+        StopKind.Derail => "DERAIL ON",
+        StopKind.Gate => "GATE SHUT",
         _ => "TRACK NOT READ IN",
     };
 
@@ -383,6 +392,15 @@ public sealed class VehicleWindow
         if (text != written)
             write(text);
         _boxes[id] = (text, new ImInputString(TagCommand.Longest + 1, System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+
+    /// A vehicle a derail's put off the track: put back on it, standing.
+    private static void OffTrack(Column page, Train train, int car, Action<Command> send)
+    {
+        page.Heading("Off the track");
+        var moving = !Standing(train);
+        if (page.Keys("putback", new KeyOf("Put it back on the track", Enabled: !moving, Look: KeyLook.Primary, Tip: moving ? StopFirst : null)) == 0)
+            send(new PutBackCommand(train.Id, car));
     }
 
     // --- A car, and any vehicle's brakes. ---

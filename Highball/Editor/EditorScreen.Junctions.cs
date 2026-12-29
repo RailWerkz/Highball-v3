@@ -461,6 +461,12 @@ public sealed partial class EditorScreen
     {
         if (_selectedJunction is not { } junction)
             return;
+        if (_world.Track.IsBuildings(junction))
+        {
+            Say("Switch not deleted: it goes with its building", RailWerkz.Core.Logging.Log.Level.Warn);
+            return;
+        }
+
         BeginChange();
         _world.Track.TakeAway(junction, HeightAt(source));
         EndChange();

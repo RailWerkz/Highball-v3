@@ -2,9 +2,17 @@ using Highball.Tests;
 
 // The test named runs inside the game as it's played: the game started as Highball.exe starts it, the test stepped once a frame on its
 // thread (Runner), till it's done or out of time; what it found in Tests/Results/<test>/.
-var tests = new ITest[] { new LocoViews(), new CabGpu(), new SnowChase(), new DriveAway(), new DriveAway("plow-spray", 0.5f, 8, 30.0), new WaterSpray(), new WeatherCheck(), new CabPlow(), new BareGround(), new CarView("well-car", "wellcar_nsc_53"), new SignalCab(), new PtcCab(), new PtcCab("ptc-cab-curve", 1025035.0, -444457.0), new PoleWires(), new PoleLights(), new UtilityGuidesTest(), new UtilityFetchAll(), new TurnoutPair(), new TurnoutCant(), new TurnoutCant(41), new WyeLook(), new RouteSignals(), new Stage3(), new Board(), new BoardPagesTest(), new SimplifyTest(), new AuditTest(), new MilepostsTest(), new EditingTest(), new EditorV4Look(), new EditorV5Look(), new DriveDash(), new VehicleDetails(), new CouplingDetails(), new WreckDetails(), new EditorWindows(), new MenuScreens(), new MenuSizes(), new ScenarioWorlds(), new SavedTrains(), new PlayWindows(), new PlayWindows("consist"), new PlayWindows("left"), new PlayWindows("lineup"), new PlayWindows("weather"), new PlayWindows("map-keys"), new MapTest(), new PopOutTest(), new PopOutDriving(), new SystemWindowsTest(), new OpsWindows(), new Hoses(), new HoseTops(), new FreightCars(), new BoardTop(), new MaterialsLook(), new GradingCajon(), new JoinCajon(), new CloudSky(), new CloudPictures(), new CloudSky("cloud-storm", true), new CloudEvolve(), new WallsLook(), new OutlinesLook(), new OutlineEnds(), new OutlineTypes(), new GroundLook(false), new GroundLook(true), new OsmWater(), new CabInterior("cab-interior", 0), new CabInterior("cab-interior-early", 1), new CabInterior("cab-interior-csx", 2), new CabInterior("cab-interior-csx-early", 3), new CabScreensLook(), new CabScreensLook("cab-screens-ns", "es44ac", 0), new TravelLag(), new TravelLag("travel-lag-back", true), new GrassCost(), new CarShopLook(), new SteelCenterLook(), new PavedLook(), new RoadTrafficLook(), new IndoorSun(false), new IndoorSun(true), new LampGlow(false), new LampGlow(true), new IndoorLook(false), new IndoorLook(true), new LampLeaks(false), new LampLeaks(true), new LampLeaks(true, time: true) };
+var tests = new ITest[] { new LocoPortraits("sd70ac-portraits", "sd70ac"), new LocoViews(), new CabGpu(), new SnowChase(), new DriveAway(), new DriveAway("plow-spray", 0.5f, 8, 30.0), new WaterSpray(), new WeatherCheck(), new CabPlow(), new BareGround(), new CarView("well-car", "wellcar_nsc_53"), new SignalCab(), new PtcCab(), new PtcCab("ptc-cab-curve", 1025035.0, -444457.0), new PoleWires(), new PoleLights(), new UtilityGuidesTest(), new UtilityFetchAll(), new TurnoutPair(), new TurnoutCant(), new TurnoutCant(41), new WyeLook(), new RouteSignals(), new Stage3(), new Board(), new BoardPagesTest(), new SimplifyTest(), new AuditTest(), new MilepostsTest(), new EditingTest(), new EditorV4Look(), new EditorV5Look(), new DriveDash(), new VehicleDetails(), new CouplingDetails(), new WreckDetails(), new EditorWindows(), new MenuScreens(), new MenuSizes(), new ScenarioWorlds(), new SavedTrains(), new PlayWindows(), new PlayWindows("consist"), new PlayWindows("left"), new PlayWindows("lineup"), new PlayWindows("weather"), new PlayWindows("map-keys"), new MapTest(), new PopOutTest(), new PopOutDriving(), new SystemWindowsTest(), new OpsWindows(), new Hoses(), new HoseTops(), new FreightCars(), new BoardTop(), new MaterialsLook(), new GradingCajon(), new JoinCajon(), new CloudSky(), new CloudPictures(), new CloudSky("cloud-storm", true), new CloudEvolve(), new WallsLook(), new FenceLookTest(), new FenceLookTest(true), new FenceLookTest(gates: true), new GateClick(), new OutlinesLook(), new OutlineEnds(), new OutlineTypes(), new GroundLook(false), new GroundLook(true), new OsmWater(), new CabInterior("cab-interior", 0), new CabInterior("cab-interior-early", 1), new CabInterior("cab-interior-csx", 2), new CabInterior("cab-interior-csx-early", 3), new CabScreensLook(), new CabScreensLook("cab-screens-ns", "es44ac", 0), new TravelLag(), new TravelLag("travel-lag-back", true), new GrassCost(), new CarShopLook(), new SteelCenterLook(), new PavedLook(), new RoadTrafficLook(), new IndoorSun(false), new IndoorSun(true), new LampGlow(false), new LampGlow(true), new IndoorLook(false), new IndoorLook(true), new LampLeaks(false), new LampLeaks(true), new LampLeaks(true, time: true) };
 if (args is [RouteRoundTrip.Name])
     return RouteRoundTrip.Check();
+if (args is [ScrapYard.Name])
+    return ScrapYard.Check();
+if (args is [IntermodalYard.Name])
+    return IntermodalYard.Check();
+if (args is [VehicleKinds.Name])
+    return VehicleKinds.Check();
+if (args is [VehicleParts.Name])
+    return VehicleParts.Check();
 if (args is [SteelCenterTrack.Name])
     return SteelCenterTrack.Check();
 if (args is [PavedTrack.Name])
@@ -13,6 +21,12 @@ if (args is [LevelSwitches.Name])
     return LevelSwitches.Check();
 if (args is [MovingBridgeRuns.Name])
     return MovingBridgeRuns.Check();
+if (args is [DerailRuns.Name])
+    return DerailRuns.Check();
+if (args is [GateRuns.Name])
+    return GateRuns.Check();
+if (args is [FenceLaying.Name])
+    return FenceLaying.Check();
 if (args is [WallCuts.Name])
     return WallCuts.Check();
 if (args is ["ground-paint"])

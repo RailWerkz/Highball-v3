@@ -15,7 +15,7 @@ namespace Highball.World;
 /// A plant model's corner: where it is (its foot at 0), which way it faces, where on its texture.
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct PlantVertex(float3 Position, float3 Normal, float2 Uv)
-{
+{ 
     public static readonly VertexAttribute[] Layout = [new(0, 3, 0), new(1, 3, 12), new(2, 2, 24)];
 }
 

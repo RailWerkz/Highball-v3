@@ -39,7 +39,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 53;
+    public const int Version = 55;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -60,7 +60,7 @@ public static class Protocol
     /// How many players a host takes, itself apart.
     public const int Players = 16;
 
-    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit, EndDevice, TrainSheet, TrainOrder, BlockNotes, Subdivision, CrewOrder, Warrant, WarrantClear, Outbound, KnuckleOpen, Bleed, Bridge }
+    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit, EndDevice, TrainSheet, TrainOrder, BlockNotes, Subdivision, CrewOrder, Warrant, WarrantClear, Outbound, KnuckleOpen, Bleed, Bridge, Derail, PutBack, Gate }
 
     public static void Write(MessageWriter w, Command command)
     {
@@ -201,6 +201,17 @@ public static class Protocol
                 w.U8((byte)CommandKind.Bridge).I32(b.Bridge).U8((byte)b.Order).F64(b.Bearing);
                 WriteNear(w, b.Near);
                 break;
+            case DerailCommand d:
+                w.U8((byte)CommandKind.Derail).I32(d.Derail);
+                WriteNear(w, d.Near);
+                break;
+            case GateCommand g:
+                w.U8((byte)CommandKind.Gate).I32(g.Fence).I32(g.Gate);
+                WriteNear(w, g.Near);
+                break;
+            case PutBackCommand p:
+                w.U8((byte)CommandKind.PutBack).I32(p.Train).I32(p.Car);
+                break;
             case WreckCommand x:
                 w.U8((byte)CommandKind.Wreck).I32(x.Wreck).I32(x.Site).U8((byte)x.Action).I32(x.Segment).Bool(x.Forward).F64(x.Along);
                 break;
@@ -283,6 +294,9 @@ public static class Protocol
         CommandKind.Knuckle => new KnuckleCommand(r.I32(), r.I32()),
         CommandKind.KnuckleOpen => new KnuckleOpenCommand(r.I32(), r.I32(), r.Bool(), r.Bool()),
         CommandKind.Bridge => new BridgeCommand(r.I32(), (BridgeOrder)r.U8(), r.F64(), ReadNear(ref r)),
+        CommandKind.Derail => new DerailCommand(r.I32(), ReadNear(ref r)),
+        CommandKind.Gate => new GateCommand(r.I32(), r.I32(), ReadNear(ref r)),
+        CommandKind.PutBack => new PutBackCommand(r.I32(), r.I32()),
         CommandKind.Wreck => new WreckCommand(r.I32(), r.I32(), (WreckAction)Math.Min(r.U8(), (byte)WreckAction.Repair), r.I32(), r.Bool(), r.F64()),
         _ => null,
     };
@@ -711,10 +725,10 @@ public static class Protocol
 
     /// The host's snapshot for one player, as it was at its step (Simulation.Tick, and how far its clock's gone into the next: Alpha, in a
     /// byte): every turnout a train or a player has thrown (its
-    /// junction, its route), every drawbridge and turntable not as it was placed (MovingBridges.States), then the trains given (sent: HostLink's choice for that player), each its id, whether its details come too
+    /// junction, its route), every drawbridge and turntable not as it was placed (MovingBridges.States), every derail worked (Derails.States), every gate changed (Gates.States), then the trains given (sent: HostLink's choice for that player), each its id, whether its details come too
     /// (detailed), the legs under it (each its segment, the tile it's filed in and the way it's run), how far along the first its rear is
     /// and the last its front, how far its front's gone (Train.Odometer), its controls, the engine it's driven from, how many cars it has,
-    /// its front car's speed and each other's against it (Relative), and each coupling's stretch (Stretch); with its details, each car's
+    /// its front car's speed and each other's against it (Relative), each coupling's stretch (Stretch), and any of its trucks off the rails; with its details, each car's
     /// handbrake (set, and how far it's taken up), brake pipe and cylinder, how full it is, and an engine's loads and systems (ReadLoco),
     /// each car's angle cocks and each coupling's knuckles and hose,
     /// and its distributed power (ReadDp) (all a joined player's copy needs to run it on: Train.Take; between its details, it runs its
@@ -730,6 +744,14 @@ public static class Protocol
         w.I32(bridges.Count);
         foreach (var b in bridges)
             w.I32(b.Id).Bool(b.Turntable).I32(b.Tile.I).I32(b.Tile.J).F64(b.At).F32((float)b.Lock).F32((float)b.Speed).Bool(b.Target is not null).F64(b.Target ?? 0.0).U8((byte)(b.Held + 1));
+        var derails = simulation.Railway.Derails.States.ToList();
+        w.I32(derails.Count);
+        foreach (var (derail, on) in derails)
+            w.I32(derail).Bool(on);
+        var gates = simulation.Railway.Gates.States.ToList();
+        w.I32(gates.Count);
+        foreach (var (fence, gate, stands) in gates)
+            w.I32(fence).I32(gate).U8((byte)stands);
         var trains = simulation.Trains.Where(sent).ToList();
         w.U16((ushort)trains.Count);
         foreach (var train in trains)
@@ -748,6 +770,12 @@ public static class Protocol
                 w.I16(Relative(train.Velocity[i] - train.Speed));
             foreach (var x in train.Extension)
                 w.I16(Stretch(x));
+            // (Its cars' trucks off the rails, if any are.)
+            var off = train.Cars.Exists(c => c.TrucksOff);
+            w.Bool(off);
+            if (off)
+                foreach (var car in train.Cars)
+                    w.F32((float)car.FrontOff.Out).U8((byte)(car.FrontOff.Way + 1)).F32((float)car.RearOff.Out).U8((byte)(car.RearOff.Way + 1));
             if (!detail)
                 continue;
 
@@ -1036,6 +1064,20 @@ public static class Protocol
         if (newest)
             railway.Bridges.Take(bridges, steps, simulation.Trains);
 
+        var derails = new List<(int, bool)>();
+        var derailCount = Math.Clamp(r.I32(), 0, 100000);
+        for (var k = 0; k < derailCount; k++)
+            derails.Add((r.I32(), r.Bool()));
+        if (newest)
+            railway.Derails.Take(derails);
+
+        var gates = new List<(int, int, GateStands)>();
+        var gateCount = Math.Clamp(r.I32(), 0, 100000);
+        for (var k = 0; k < gateCount; k++)
+            gates.Add((r.I32(), r.I32(), (GateStands)Math.Min(r.U8(), (byte)GateStands.KnockedRight)));
+        if (newest)
+            railway.Gates.Take(gates);
+
         var corrections = new List<(int, double, bool, double, bool)>();
         if (newest)
             simulation.Wanted.Clear();
@@ -1079,6 +1121,9 @@ public static class Protocol
             var extension = new double[Math.Max(carCount - 1, 0)];
             for (var c = 0; c < extension.Length; c++)
                 extension[c] = Stretch(r.I16());
+            var off = r.Bool() ? new (TruckOff, TruckOff)[carCount] : null;
+            for (var c = 0; c < off?.Length; c++)
+                off[c] = (ReadOff(ref r), ReadOff(ref r));
             var detail = detailed ? ReadDetail(ref r, carCount) : null;
 
             // (Where it was at the host's step heard, older snapshots' too: what another player's train's drawn between.)
@@ -1101,7 +1146,7 @@ public static class Protocol
 
             // (A train just made here takes all the host has of it, its controls and handbrakes too, even if this player's to drive it:
             // nothing of theirs is set on it yet, and what they'd send back would be a blank copy's.)
-            var (error, jumped) = train.Take(new TrainState(TrackPath.Of(railway, legs, rear, front), odometer, controls, lead, velocity, extension, detail),
+            var (error, jumped) = train.Take(new TrainState(TrackPath.Of(railway, legs, rear, front), odometer, controls, lead, velocity, extension, detail, off),
                 train.Driver == player && !made, steps, railway);
             corrections.Add((id, error, jumped, train.Speed, train.Driver != player));
         }
@@ -1230,6 +1275,13 @@ public static class Protocol
         ReadTraffic(ref r, simulation, newest);
 
         return corrections;
+    }
+
+    /// A car's truck off the rails, or on them.
+    private static TruckOff ReadOff(ref MessageReader r)
+    {
+        var (aside, way) = ((double)r.F32(), Math.Clamp(r.U8() - 1, -1, 1));
+        return way != 0 && double.IsFinite(aside) ? new TruckOff(aside, way) : default;
     }
 
     /// A train's details as a snapshot carries them (WriteSnapshot).

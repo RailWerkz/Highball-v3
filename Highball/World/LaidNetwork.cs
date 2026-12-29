@@ -53,7 +53,7 @@ public abstract class LaidNetwork<T, TLook>(string routeFolder, Regions regions,
     private readonly HashSet<Tile> _loaded = [], _loading = [], _unreadable = [];
     private readonly ConcurrentQueue<(Tile Tile, List<(int Id, TLook Look)>? Read)> _read = new();
     private readonly ConcurrentDictionary<Tile, int> _writing = [];
-    private (Tile Tile, int Reach)? _streamedAt;
+    private (Tile Tile, int Reach, int Round)? _streamedAt;
     private int _nextId = 1;
     private LaidChange<T, TLook>? _change;
     private Task _io = Task.CompletedTask;
@@ -86,8 +86,8 @@ public abstract class LaidNetwork<T, TLook>(string routeFolder, Regions regions,
 
     /// Once a frame: tiles read taken in; and, the place streamed round having moved into another tile (or the reach changed), those with
     /// files within reach of it read (atOnce: there and then, where what's few and small is wanted before anything's worked out) and those
-    /// well past it let go.
-    public void Stream(Tile centre, int reach, bool atOnce = false)
+    /// well past it let go. Round: tiles they're wanted near as well (the trains').
+    public void Stream(Tile centre, int reach, bool atOnce = false, IReadOnlyCollection<Tile>? round = null)
     {
         while (_read.TryDequeue(out var done))
         {
@@ -98,12 +98,15 @@ public abstract class LaidNetwork<T, TLook>(string routeFolder, Regions regions,
                 TakeIn(done.Tile, done.Read);
         }
 
-        if (_files.Count == 0 || _streamedAt == (centre, reach))
+        round ??= [];
+        var roundAt = round.Aggregate(round.Count, (hash, tile) => unchecked(hash + tile.GetHashCode()));
+        if (_files.Count == 0 || _streamedAt == (centre, reach, roundAt))
             return;
-        _streamedAt = (centre, reach);
+        _streamedAt = (centre, reach, roundAt);
+        bool Within(Tile t, int more) => Math.Max(Math.Abs(t.I - centre.I), Math.Abs(t.J - centre.J)) <= reach + more || round.Any(r => Math.Max(Math.Abs(t.I - r.I), Math.Abs(t.J - r.J)) <= 1 + more);
         foreach (var (tile, file) in _files)
         {
-            if (Math.Max(Math.Abs(tile.I - centre.I), Math.Abs(tile.J - centre.J)) > reach || _loaded.Contains(tile) || _unreadable.Contains(tile))
+            if (!Within(tile, 0) || _loaded.Contains(tile) || _unreadable.Contains(tile))
                 continue;
             if (atOnce)
             {
@@ -116,7 +119,7 @@ public abstract class LaidNetwork<T, TLook>(string routeFolder, Regions regions,
             _io = _io.ContinueWith(_ => _read.Enqueue((tile, TryRead(tile, file))), TaskScheduler.Default);
         }
 
-        foreach (var tile in _loaded.Where(t => Math.Max(Math.Abs(t.I - centre.I), Math.Abs(t.J - centre.J)) > reach + 2 && !_writing.ContainsKey(t)).ToList())
+        foreach (var tile in _loaded.Where(t => !Within(t, 2) && !_writing.ContainsKey(t)).ToList())
         {
             if (_tileItems.TryGetValue(tile, out var walls))
                 foreach (var wall in walls.ToList())

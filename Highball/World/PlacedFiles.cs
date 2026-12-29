@@ -20,11 +20,12 @@ public static class PlacedFiles
     /// A model's file; none where there's none of that name.
     public static string? Find(string name) => Files.Value.TryGetValue(name, out var file) ? file.Path : null;
 
-    /// Which group a model's in; a building where there's none of that name.
-    public static PlacedGroup GroupOf(string name) => Files.Value.TryGetValue(name, out var file) ? file.Group : PlacedGroup.Structures;
+    /// Which group a model's in, or a kind with options (ModelKinds); a building where there's none of that name.
+    public static PlacedGroup GroupOf(string name) => Files.Value.TryGetValue(name, out var file) ? file.Group : ModelKinds.Find(name)?.Group ?? PlacedGroup.Structures;
 
-    /// A group's models' names, in order.
-    public static string[] NamesIn(PlacedGroup group) => [.. Files.Value.Where(f => f.Value.Group == group).Select(f => f.Key).Order(StringComparer.OrdinalIgnoreCase)];
+    /// What there is to place of a group, in order: its kinds with options (ModelKinds) by their ids, and its models that aren't of one.
+    public static string[] NamesIn(PlacedGroup group) => [.. Files.Value.Where(f => f.Value.Group == group && !ModelKinds.OnlyPart(f.Key) && !ModelKinds.IsOld(f.Key)).Select(f => f.Key)
+        .Union(ModelKinds.In(group).Select(k => k.Id), StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)];
 
     private static Dictionary<string, (string Path, PlacedGroup Group)> List()
     {

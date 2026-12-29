@@ -36,6 +36,7 @@ public sealed partial class EditorScreen
         OptionFloat("Lineside.Offset", () => _linesideOffset, v => _linesideOffset = v, 1.5f, 40f),
         OptionFloat("Lineside.RoadOffset", () => _linesideRoadOffset, v => _linesideRoadOffset = v, 0.3f, 20f),
         OptionFloat("Lineside.Spacing", () => _linesideSpacing, v => _linesideSpacing = v, 3f, 300f),
+        OptionChoice("Fence.Gate", () => _gateKind, v => _gateKind = v),
         OptionFloat("Buildings.Offset", () => _buildingOffset, v => _buildingOffset = v, 0f, 30f),
         OptionFloat("Buildings.Facing", () => _buildingTurn, v => _buildingTurn = v, 0f, 360f),
         OptionFloat("Signage.Offset", () => _signOffset, v => _signOffset = v, 0.3f, 6f),

@@ -88,6 +88,13 @@ public static class TrainPoses
             var (rearAt, rearWay, rearRoll) = At(drawn.Path, railway, centre - def.RearTruck * facing);
             // (Its trucks rolled with the track's cant under each, its body between them; turned round, its right's the track's left.)
             (frontRoll, rearRoll) = (frontRoll * facing, rearRoll * facing);
+            // (Its trucks a derail's put off the rails: off to the side, down on the ties, and leaning.)
+            if (car.TrucksOff)
+            {
+                (anchor, rearAt) = (Aside(anchor, frontWay * facing, car.FrontOff), Aside(rearAt, rearWay * facing, car.RearOff));
+                (frontRoll, rearRoll) = (frontRoll + (float)car.FrontOff.Roll, rearRoll + (float)car.RearOff.Roll);
+            }
+
             var rear = new Vector3((float)(rearAt.X - anchor.X), (float)(rearAt.Y - anchor.Y), (float)(rearAt.Z - anchor.Z));
 
             // (Its load presses its trucks' springs further than as modelled (empty): its body let down by that, on them, bouncing as
@@ -112,6 +119,10 @@ public static class TrainPoses
                 (frontTurn, rearTurn) = (Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)-riding.FrontYaw),
                     Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)-riding.RearYaw));
             }
+
+            if (car.TrucksOff)
+                (frontTurn, rearTurn) = (frontTurn * Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)car.FrontOff.Yaw),
+                    rearTurn * Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)car.RearOff.Yaw));
 
             (double, double, double) Placed(Vector3 p) => (anchor.X + p.X, anchor.Y + p.Y, anchor.Z + p.Z);
             var pivot = (float)(def.Length * 0.5 - reach);
@@ -201,6 +212,10 @@ public static class TrainPoses
         var side = ditch ? train.DitchSide(car) : 0;
         return new VehicleLights(Level(front), Level(rear), ditch && side <= 0 ? b : 0f, ditch && side >= 0 ? b : 0f);
     }
+
+    /// A place on the track moved to where a truck off it is, facing its car's front's way.
+    private static (double X, double Y, double Z) Aside((double X, double Y, double Z) at, Vector3 way, TruckOff truck) =>
+        (at.X + way.Z * truck.Out, at.Y - truck.Drop, at.Z - way.X * truck.Out);
 
     private static PartPose PoseAt((double X, double Y, double Z) at, Vector3 by, Quaternion turn) => new((at.X + by.X, at.Y + by.Y, at.Z + by.Z), turn);
 

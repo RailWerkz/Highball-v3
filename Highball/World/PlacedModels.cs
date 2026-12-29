@@ -5,7 +5,7 @@ using RailWerkz.Vulkan;
 
 namespace Highball.World;
 
-/// Textured models placed on the route (route objects, each by its model's name: looksOf gives its shapes, each with its material, at
+/// Textured models placed on the route (route objects, each by its model's name, its options after (RouteObject.Whole): looksOf gives its shapes, each with its material, at
 /// the foot of it, facing +z; null where there's none), drawn as they come: a tile's at a time, a mesh for each texture there, each
 /// placed where its object stands, turned to face the way it's set to; built again only where they've changed, in the background
 /// (BackgroundBuilds: a tile's models drawn as they were until it's done, TakeIn; its textures decoded there too). Drawn with the models'
@@ -106,7 +106,7 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
         var builders = new Dictionary<int, (List<TrackVertex> Vertices, List<uint> Indices, ModelFile.Look Look)>();
         foreach (var o in placed)
         {
-            if (looksOf(o.Model) is not { } model)
+            if (looksOf(o.Whole) is not { } model)
                 continue;
             var looks = extrasOf?.Invoke(o) is { Count: > 0 } extras ? [.. model, .. extras] : model;
             var (sin, cos) = Math.SinCos(o.Heading * Math.PI / 180.0);
@@ -227,7 +227,8 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
     public void Dispose() => Unload();
 }
 
-/// The route's buildings (RouteObject, Kind Structure), drawn: its props and its parked vehicles with them: each the model of its name (PlacedFiles;
+/// The route's buildings (RouteObject, Kind Structure), drawn, its props with them (its vehicles and the props with options as copies of
+/// their parts: PlacedParts): each the model of its name (PlacedFiles;
 /// textured, at the foot of it), read the first time it's wanted (none where there's no
 /// such file, or it won't read: a stand-in's drawn by the editor as its footprint). Their painted textures are PlacedFiles.Textures; a model's
 /// lamps are nodes in it (lamp_<kind>_1a and lamp_<kind>_1b: where it is, and a point the way it faces), those inside its room (room_a and
@@ -252,11 +253,11 @@ public sealed class BuildingMeshes : IDisposable
     /// A building's lamp: its kind, where it is, the way it faces, and the room it's in (its least and most x and z from the lamp, across
     /// and along the room: IndoorRooms.TurnOf). Its light
     /// gets out of there by the rooms' open ways alone (shadows.glsl's lampReachesOut).
-    private readonly record struct BuildingLamp(LampKind Kind, float3 Place, float3 Facing, float4? Room, float2 Turn);
+    internal readonly record struct BuildingLamp(LampKind Kind, float3 Place, float3 Facing, float4? Room, float2 Turn);
 
     /// A kind of lamp: its colour (kelvin), its light a metre away, how far it reaches (metres), its beam (degrees off the way it points:
     /// where it starts to fade, where it ends, and where it ends on the wall's side), and whether it's left on day and night.
-    private sealed record LampKind(float Kelvin, float Power, float Range, float Inner, float Outer, float WallSide, bool Always = false);
+    internal sealed record LampKind(float Kelvin, float Power, float Range, float Inner, float Outer, float WallSide, bool Always = false);
 
     private static readonly Dictionary<string, LampKind> LampKinds = new()
     {
@@ -264,14 +265,26 @@ public sealed class BuildingMeshes : IDisposable
         ["crane"] = new LampKind(4200f, 450f, 28f, 45f, 75f, 75f, Always: true),
         ["flood"] = new LampKind(4000f, 300f, 35f, 30f, 55f, 34f),
         ["wallpack"] = new LampKind(4000f, 45f, 15f, 35f, 65f, 31f),
+        ["mast"] = new LampKind(2900f, 1800f, 70f, 37f, 62f, 50f),
     };
 
-    public BuildingMeshes() => _placed = new PlacedModels("buildings", DrawReach, StillLooksOf, ownRoughness: true, painted: PlacedFiles.Textures);
+    /// The vehicles, and the props with options (none without the parts to draw them from).
+    private readonly PlacedParts? _copies;
 
-    public int Version => _placed.Version;
+    public BuildingMeshes(PartModels? parts = null)
+    {
+        _placed = new PlacedModels("buildings", DrawReach, StillLooksOf, ownRoughness: true, painted: PlacedFiles.Textures);
+        _copies = parts is null ? null : new PlacedParts(parts, DrawReach);
+    }
 
-    /// The buildings built in the background taken in (PlacedModels.TakeIn).
-    public void TakeIn() => _placed.TakeIn();
+    public int Version => HashCode.Combine(_placed.Version, _copies?.Version);
+
+    /// The buildings built in the background taken in (PlacedModels.TakeIn), and the vehicles whose parts are in (PlacedParts.TakeIn).
+    public void TakeIn()
+    {
+        _placed.TakeIn();
+        _copies?.TakeIn();
+    }
 
     /// What stands still of a building, to draw with its tile: all of it but a bridge's moving parts (MovingBridgeMeshes).
     private List<(ModelFile.Shape Shape, ModelFile.Look Look)>? StillLooksOf(string name)
@@ -283,12 +296,15 @@ public sealed class BuildingMeshes : IDisposable
 
     private readonly ConcurrentDictionary<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>> _still = new(StringComparer.OrdinalIgnoreCase);
 
-    /// A building's shapes and materials, read the first time they're wanted, once (on the main thread or in the background).
+    /// A building's shapes and materials, or a kind's with its options (RouteObject.Whole: its parts', each where it goes, painted as they
+    /// are), read the first time they're wanted, once (on the main thread or in the background).
     public List<(ModelFile.Shape Shape, ModelFile.Look Look)>? LooksOf(string name) =>
         _models.GetOrAdd(name, n => new Lazy<List<(ModelFile.Shape Shape, ModelFile.Look Look)>?>(() => ReadLooks(n))).Value;
 
     private List<(ModelFile.Shape Shape, ModelFile.Look Look)>? ReadLooks(string name)
     {
+        if (ModelKinds.Of(name) is { } whole)
+            return [.. whole.Parts.SelectMany(PartLooks)];
         List<(ModelFile.Shape, ModelFile.Look)>? looks = null;
         try
         {
@@ -307,7 +323,34 @@ public sealed class BuildingMeshes : IDisposable
         return looks;
     }
 
-    private static List<BuildingLamp> ReadLamps(string path)
+    /// The files kinds' parts are, each read once.
+    private readonly ConcurrentDictionary<string, Lazy<List<(ModelFile.Shape Shape, ModelFile.Look Look)>>> _parts = new(StringComparer.OrdinalIgnoreCase);
+
+    /// A part's shapes where it goes, its paints swapped; none where its file isn't there or won't read.
+    private IEnumerable<(ModelFile.Shape Shape, ModelFile.Look Look)> PartLooks(ModelKinds.Part part)
+    {
+        var looks = _parts.GetOrAdd(part.Model, model => new(() =>
+        {
+            try
+            {
+                if (PlacedFiles.Find(model) is { } path)
+                    return ModelFile.ReadLooks(path);
+                Log.Warn($"Models to place: there's no part named {model}");
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
+            {
+                Log.Warn($"Models to place: {model}: {e.Message}");
+            }
+
+            return [];
+        })).Value;
+        return looks.Select(l => (part.At.Equals(default(float3)) ? l.Shape : l.Shape with { Positions = [.. l.Shape.Positions.Select(p => p + part.At)] },
+            l.Look.Name.Split('|') is [var kind, var file] && part.Paints.TryGetValue(Path.GetFileNameWithoutExtension(file), out var paint)
+                ? l.Look with { Name = $"{kind}|{paint}.png" } : l.Look));
+    }
+
+    /// A model's lamps, out of its file (in the background).
+    internal static List<BuildingLamp> ReadLamps(string path)
     {
         var at = new Dictionary<string, float3>();
         ModelFile.ReadNodes(path, n => n.StartsWith("lamp_", StringComparison.Ordinal) || n.StartsWith("room_", StringComparison.Ordinal) || n == IndoorRooms.Turned, at);
@@ -333,17 +376,17 @@ public sealed class BuildingMeshes : IDisposable
         return lamps;
     }
 
-    /// The buildings' lamps where they are in the world (its metres, from the terrain's origin tile, as the camera's).
+    /// The buildings' lamps, and those of the props with options, where they are in the world (its metres, from the terrain's origin tile, as
+    /// the camera's).
     public IEnumerable<Lamp> Lamps(Tile origin)
     {
         static float Cosine(float degrees) => MathF.Cos(degrees * MathF.PI / 180f);
         var (ox, oz) = (origin.I * Tiles.Size, -origin.J * Tiles.Size);
-        foreach (var o in _placed.Placed)
+        // (Only models read already, in the background.)
+        var lit = _placed.Placed.Where(o => _lamps.TryGetValue(o.Model, out var its) && its.Count > 0)
+            .Select(o => (Lamps: (IReadOnlyList<BuildingLamp>)_lamps[o.Model], o.X, (double)o.Y, o.Z, Way: TrackNetwork.WayOf(o.Heading)));
+        foreach (var (lamps, x, y, z, way) in _copies is null ? lit : lit.Concat(_copies.Lit()))
         {
-            // (Only models read already, in the background.)
-            if (!_lamps.TryGetValue(o.Model, out var lamps) || lamps.Count == 0)
-                continue;
-            var way = TrackNetwork.WayOf(o.Heading);
             var along = new float3((float)way.X, 0f, (float)way.Z);
             var across = new float3((float)way.Z, 0f, (float)-way.X);
             foreach (var (kind, place, facing, room, turn) in lamps)
@@ -354,7 +397,7 @@ public sealed class BuildingMeshes : IDisposable
                 var back = new float2(-aim.X, -aim.Z);
                 var tipped = MathF.Sqrt(back.X * back.X + back.Y * back.Y);
                 back = tipped > 0.05f ? back / tipped : default;
-                yield return new Lamp(o.X - ox + at.X, o.Y + place.Y, o.Z - oz + at.Z, aim, kind.Range, LocalLights.ColourOf(kind.Kelvin) * kind.Power,
+                yield return new Lamp(x - ox + at.X, y + place.Y, z - oz + at.Z, aim, kind.Range, LocalLights.ColourOf(kind.Kelvin) * kind.Power,
                     Cosine(kind.Inner), Cosine(kind.Outer), Cosine(kind.WallSide), back, Always: kind.Always, Room: room ?? default,
                     Across: room is null ? default : IndoorRooms.AcrossOf(new float2(across.X, across.Z), turn));
             }
@@ -381,8 +424,8 @@ public sealed class BuildingMeshes : IDisposable
 
     /// The tracks a building's made to stand over, in its own axes (nodes in its model for each, track_1a and track_1b, at its line's
     /// ends inside; track_1a_stop, say, too, where that end's closed: BuildingTrack), in order; none where it has none. One that bends has
-    /// more between, track_1_1 on: the middle of each part and where it ends, in turn; one in concrete, track_1_concrete: its ends are its
-    /// rails' tops. Read the first time they're wanted, once.
+    /// more between, track_1_1 on: the middle of each part and where it ends, in turn; one in concrete, track_1_concrete, or sunk in dirt,
+    /// track_1_dirt: its ends are its rails' tops. Read the first time they're wanted, once.
     public IReadOnlyList<BuildingTrack> TracksOf(string name) => _tracks.GetOrAdd(name, ReadTracks);
 
     internal static IReadOnlyList<BuildingTrack> ReadTracks(string name)
@@ -402,7 +445,8 @@ public sealed class BuildingMeshes : IDisposable
         for (var k = 1; ends.TryGetValue($"track_{k}a", out var a) && ends.TryGetValue($"track_{k}b", out var b); k++)
         {
             var (stopA, stopB) = (ends.ContainsKey($"track_{k}a_stop"), ends.ContainsKey($"track_{k}b_stop"));
-            var paved = ends.ContainsKey($"track_{k}_concrete");
+            var dirt = ends.ContainsKey($"track_{k}_dirt");
+            var paved = dirt || ends.ContainsKey($"track_{k}_concrete");
             if (ends.ContainsKey($"track_{k}_1"))
             {
                 var on = new List<(double X, double Z)> { (a.X, a.Z) };
@@ -413,15 +457,19 @@ public sealed class BuildingMeshes : IDisposable
                     throw new InvalidDataException($"{name}: track {k}'s places aren't middles and ends in turn");
                 tracks.Add(new BuildingTrack(a.X, a.Z, b.Z, stopA, stopB)
                 {
-                    Shape = [.. Enumerable.Range(0, on.Count / 2).Select(n => PartOf(on[n * 2], on[n * 2 + 1], on[n * 2 + 2]))], RailTop = paved ? a.Y : null,
+                    Shape = [.. Enumerable.Range(0, on.Count / 2).Select(n => PartOf(on[n * 2], on[n * 2 + 1], on[n * 2 + 2]))], RailTop = paved ? a.Y : null, Dirt = dirt,
                 });
                 continue;
             }
 
-            tracks.Add((a.Z <= b.Z ? new BuildingTrack(a.X, a.Z, b.Z, stopA, stopB) : new BuildingTrack(a.X, b.Z, a.Z, stopB, stopA)) with { RailTop = paved ? a.Y : null });
+            tracks.Add((a.Z <= b.Z ? new BuildingTrack(a.X, a.Z, b.Z, stopA, stopB) : new BuildingTrack(a.X, b.Z, a.Z, stopB, stopA)) with { RailTop = paved ? a.Y : null, Dirt = dirt });
         }
 
-        return tracks;
+        // (Its switches, each on the track that's its reverse route: track_3_switch_10_Left_Right, its size, its hand and its stand's side.)
+        foreach (var part in ends.Keys.Select(n => n.Split('_')).Where(p => p.Length == 6 && p[2] == "switch"))
+            if (int.Parse(part[1]) is var of && of >= 1 && of <= tracks.Count)
+                tracks[of - 1] = tracks[of - 1] with { Switch = new BuildingSwitch(int.Parse(part[3]), Enum.Parse<Hand>(part[4]), Enum.Parse<Hand>(part[5])) };
+        return BuildingTrack.Joined(tracks);
 
         // (Its middle as good as in line: straight.)
         static TrackPart PartOf((double X, double Z) from, (double X, double Z) mid, (double X, double Z) to)
@@ -471,7 +519,7 @@ public sealed class BuildingMeshes : IDisposable
         var over = new HashSet<(int X, int Z)>();
         var along = TrackNetwork.WayOf(building.Heading);
         Span<(double X, double Z)> c = stackalloc (double, double)[3];
-        foreach (var (shape, _) in LooksOf(building.Model) ?? [])
+        foreach (var (shape, _) in LooksOf(building.Whole) ?? [])
             for (var i = 0; i + 2 < shape.Indices.Length; i += 3)
             {
                 for (var k = 0; k < 3; k++)
@@ -506,7 +554,7 @@ public sealed class BuildingMeshes : IDisposable
 
     /// How far along a ray (the route's metres, from a point a way; in the way's own lengths) it first meets a building's surface, or none.
     public double? Hit(RouteObject building, (double X, double Y, double Z) from, (double X, double Y, double Z) way) =>
-        LooksOf(building.Model) is { } looks ? Hit(looks.Select(l => l.Shape), building, from, way) : null;
+        LooksOf(building.Whole) is { } looks ? Hit(looks.Select(l => l.Shape), building, from, way) : null;
 
     public static double? Hit(IEnumerable<ModelFile.Shape> shapes, RouteObject building, (double X, double Y, double Z) from, (double X, double Y, double Z) way)
     {
@@ -535,7 +583,12 @@ public sealed class BuildingMeshes : IDisposable
     }
 
     /// The buildings to draw (the route's structures) in the tiles given, in place of those there before.
-    public void Set(IEnumerable<RouteObject> objects, IReadOnlySet<Tile> only) => _placed.Set(objects.Where(o => o.Kind == ObjectKind.Structure), only);
+    public void Set(IEnumerable<RouteObject> objects, IReadOnlySet<Tile> only)
+    {
+        var structures = objects.Where(o => o.Kind == ObjectKind.Structure).ToLookup(o => ModelKinds.PartsOf(o) is not null);
+        _placed.Set(structures[false], only);
+        _copies?.Set(structures[true], only);
+    }
 
     public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push) =>
         _placed.Draw(cmd, layout, origin, cx, cy, cz, view, push);
@@ -543,5 +596,16 @@ public sealed class BuildingMeshes : IDisposable
     public void DrawCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float3> push) =>
         _placed.DrawCasters(cmd, origin, cx, cy, cz, inCascade, push);
 
-    public void Dispose() => _placed.Dispose();
+    /// Draws the vehicles and the props with options (PlacedParts.Draw), and into the sun's shadows.
+    public void DrawCopies(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push) =>
+        _copies?.Draw(cmd, layout, origin, cx, cy, cz, view, push);
+
+    public void DrawCopyCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float3> push) =>
+        _copies?.DrawCasters(cmd, origin, cx, cy, cz, inCascade, push);
+
+    public void Dispose()
+    {
+        _placed.Dispose();
+        _copies?.Dispose();
+    }
 }

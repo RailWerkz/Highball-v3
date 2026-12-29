@@ -65,8 +65,11 @@ public sealed class TrackSegment
     public string? RuleSet;
 
     /// The building it's the track of (its object's id: TrackNetwork.Buildings), or 0: laid, moved and taken away with it, and only
-    /// rails (the building's floor is its bed).
+    /// rails (the building's floor is its bed), but where it's Bedded.
     public int Building;
+
+    /// Whether, a building's own, it's outside it, on ties and ballast as other track (a yard's leads and switches).
+    public bool Bedded;
 
     /// What it's paved in, as set in the editor: its rails level with the ground, no ties or ballast showing (PavedStrip).
     public Paving Paved { get; internal set; }
@@ -209,7 +212,7 @@ public sealed class TrackChange
 ///       <Segment Id="6" From="6" To="7" TrackType="Main" Cant="4.5" Rail="Jointed" Ties="Concrete" />   (how it's built, where set)
 ///       <Segment Id="7" From="7" To="8" TrackType="Yard" Ballast="GravelStones" TieMaterials="Wood062 Wood035" PlateMaterials="Metal054C"
 ///                RailMaterials="Rust010" Oil="Heavy" />   (what it's made of, where set: TrackMaterials)
-///       <Segment Id="8" From="8" To="9" TrackType="Yard" Building="12" />   (a building's own track: its object's id)
+///       <Segment Id="8" From="8" To="9" TrackType="Yard" Building="12" />   (a building's own track: its object's id; Bedded="true": on ties and ballast)
 ///       <Segment Id="9" From="9" To="10" TrackType="Industry" Paved="Concrete" />   (what it's paved in, where it is: Paving)
 ///     </TrackDatabase.Segments>
 ///   </TrackDatabase>
@@ -230,7 +233,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 
     /// What a tile's file holds, read.
     private sealed record TileTrack(List<(int Id, double X, double Y, double Z, NodeKind Kind, bool CircuitJoint, bool Held, bool BufferStop, bool Closed)> Nodes,
-        List<(int Id, int From, int To, (double X, double Z)? Mid, string Type, double? Speed, string? Name, string? RuleSet, double[]? Spiral, SegmentRide Ride, string? Number, int Building, Paving Paved)> Segments, List<TrackJunction> Junctions, List<TrackSignal> Signals,
+        List<(int Id, int From, int To, (double X, double Z)? Mid, string Type, double? Speed, string? Name, string? RuleSet, double[]? Spiral, SegmentRide Ride, string? Number, int Building, Paving Paved, bool Bedded)> Segments, List<TrackJunction> Junctions, List<TrackSignal> Signals,
         List<RouteObject> Objects, Dictionary<int, (double[] Heights, Gap[]? Gaps)> Grades);
 
     private readonly Dictionary<int, TrackNode> _nodes = [];
@@ -480,7 +483,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 (bool?)e.Attribute("BufferStop") ?? false, (bool?)e.Attribute("Closed") ?? false));
         }
 
-        var segments = new List<(int, int, int, (double, double)?, string, double?, string?, string?, double[]?, SegmentRide, string?, int, Paving)>();
+        var segments = new List<(int, int, int, (double, double)?, string, double?, string?, string?, double[]?, SegmentRide, string?, int, Paving, bool)>();
         foreach (var e in root.Element("TrackDatabase.Segments")?.Elements("Segment") ?? [])
         {
             (double, double)? mid = null;
@@ -498,7 +501,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                     new TrackMaterials((string?)e.Attribute("Ballast"), (string?)e.Attribute("TieMaterials"), (string?)e.Attribute("PlateMaterials"),
                         (string?)e.Attribute("RailMaterials"), Enum.TryParse<Grime>((string?)e.Attribute("Oil"), out var oil) ? oil : null).OrNone),
                 (string?)e.Attribute("Number"), (int?)e.Attribute("Building") ?? 0,
-                Enum.TryParse<Paving>((string?)e.Attribute("Paved"), out var paved) ? paved : Paving.None));
+                Enum.TryParse<Paving>((string?)e.Attribute("Paved"), out var paved) ? paved : Paving.None, (bool?)e.Attribute("Bedded") ?? false));
         }
 
         return new TileTrack(nodes, segments, junctionFile is null ? [] : ReadJunctions(tile, junctionFile), signalFile is null ? [] : ReadSignals(tile, signalFile),
@@ -542,7 +545,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 Attach(new TrackSegment
                 {
                     Id = s.Id, From = from, To = to, Part = part, TrackType = s.Type, Tile = tile, SpeedLimit = s.Speed, Name = s.Name, RuleSet = s.RuleSet, Number = s.Number,
-                    Cant = s.Ride.Cant, Rail = s.Ride.Rail, Ties = s.Ride.Ties, Look = s.Ride.Look, Building = s.Building, Paved = s.Paved,
+                    Cant = s.Ride.Cant, Rail = s.Ride.Rail, Ties = s.Ride.Ties, Look = s.Ride.Look, Building = s.Building, Paved = s.Paved, Bedded = s.Bedded,
                 });
             }
         foreach (var junction in read.Junctions)
@@ -679,7 +682,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         var nodes = segments.SelectMany(s => (TrackNode[])[s.From, s.To]).Distinct().OrderBy(n => n.Id)
             .Select(n => (n.Id, n.X, n.Y, n.Z, n.Made, n.Kind, n.CircuitJoint, n.Held, n.BufferStop, n.Closed)).ToList();
         var pieces = segments.Select(s => (s.Id, From: s.From.Id, To: s.To.Id, s.TrackType, s.SpeedLimit, s.Name, s.Number, s.RuleSet, Middle: s.Part.Curve ? s.Part.At(0.5) : ((double X, double Z)?)null,
-                Spiral: s.Part.Spiral ? s.Part : null, Ride: new SegmentRide(s.Cant, s.Rail, s.Ties, s.Look), s.Building, s.Paved))
+                Spiral: s.Part.Spiral ? s.Part : null, Ride: new SegmentRide(s.Cant, s.Rail, s.Ties, s.Look), s.Building, s.Paved, s.Bedded))
             .ToList();
         var region = RegionOf(tile);
         string Text()
@@ -722,6 +725,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 }
                 if (s.Building != 0)
                     text.Append(c, $" Building=\"{s.Building}\"");
+                if (s.Bedded)
+                    text.Append(" Bedded=\"true\"");
                 if (s.Paved != Paving.None)
                     text.Append($" Paved=\"{s.Paved}\"");
                 text.Append(" />\r\n");

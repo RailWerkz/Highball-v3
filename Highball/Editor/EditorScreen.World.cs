@@ -106,10 +106,12 @@ public sealed partial class EditorScreen
         {
             TrackInput(over);
             SignallingInput(over);
+            DerailInput(over);
             BoardInput(over);
             ObjectsInput(over);
             RoadsInput(over);
             StructuresInput(over);
+            FenceInput(over);
             BrushInput(over);
             MeasureInput(over);
             OccupancyInput(over);

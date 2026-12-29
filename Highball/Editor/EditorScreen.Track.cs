@@ -621,6 +621,10 @@ public sealed partial class EditorScreen
             DrawSignals(draw, source, origin, size);
         if (_tool == Tool.Board)
             DrawBoardWorld(draw, source, origin, size);
+        if (_tool == Tool.Derail)
+            DrawDerails(draw, source, origin, size);
+        if (_tool == Tool.Fence)
+            DrawFences(draw, source, origin, size);
         if (ObjectTool)
             DrawObjects(draw, source, origin, size);
         if (_tool == Tool.Structures)

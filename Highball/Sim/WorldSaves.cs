@@ -12,11 +12,12 @@ public sealed record WorldLeg(int Segment, int TileI, int TileJ, bool Forward);
 
 /// A car as it's saved: what it is (its vehicle, its livery's id), how it's turned and loaded and written on, what's on its couplers
 /// (and its loads' mix: TrainCar.Devices), its horn and bell; its handbrake, air brake, engine's loads and systems, wheels' and motors'
-/// heat, angle cocks and knuckles.
+/// heat, angle cocks and knuckles; and its trucks off the rails (TruckOff: its front's Out and Way, its rear's; none, on them).
 public sealed record WorldCar(string Vehicle, string Livery, bool Reversed, double Lading, string RoadNumber, string Destination, byte Devices,
     string Horn, string Bell, bool Handbrake, double HandbrakeTaken, AirState Air, LocoState? Loco, double Load, double DynamicLoad, double Wheels,
     double MotorTemperature, bool MotorCutOut, double DynamicSetup, double PowerSetup, AngleCock FrontCock, AngleCock RearCock,
-    bool FrontKnuckleBroken, bool RearKnuckleBroken, string? Commodity = null, double Worked = 0.0, bool FrontKnuckleOpen = false, bool RearKnuckleOpen = false);
+    bool FrontKnuckleBroken, bool RearKnuckleBroken, string? Commodity = null, double Worked = 0.0, bool FrontKnuckleOpen = false, bool RearKnuckleOpen = false,
+    double[]? Off = null);
 
 /// A train as it's saved: its id and symbol; the track it covers (rear first), how far along its first leg its rear is and along its
 /// last its front, and how far it's gone; its controls and the engine it's driven from; each car's speed and each coupling's stretch
@@ -38,13 +39,13 @@ public sealed record WorldClock(int Year, int Month, int Day, float Hour, string
 
 /// A world saved: its format's version, its route, when; the day and time, the weather, how each turnout's thrown, every train, the
 /// signals, the dispatcher's orders (and the office its clearance numbers come from), the track wrecks have torn up, and the track
-/// warrants out, the schedule (what's run, waiting and on the route), where the player's camera was, and the drawbridges and turntables
-/// not as they were placed. Each part kept
+/// warrants out, the schedule (what's run, waiting and on the route), where the player's camera was, the drawbridges and turntables
+/// not as they were placed, the derails worked, and the fences' gates swung or knocked open. Each part kept
 /// apart, so later ones can be added without older saves failing to load.
 public sealed record WorldSave(int Version, string Route, DateTime Saved, WorldClock Clock, WeatherState? Weather, double WeatherClock,
     (int Junction, int Route)[] Switches, WorldTrain[] Trains, WorldSignals Signals, int Office, TrackOrder[] Orders,
     (int Segment, double Lo, double Hi, int Site)[] Damage, TrackWarrant[]? Warrants = null, ScheduleState? Schedule = null, ExtraBoardPlace? View = null,
-    BridgeState[]? Bridges = null);
+    BridgeState[]? Bridges = null, (int Derail, bool On)[]? Derails = null, (int Fence, int Gate, GateStands Stands)[]? Gates = null);
 
 /// A world save's name, its route's and when it was saved, as listed.
 public sealed record WorldSaveFile(string Name, DateTime Saved);
@@ -102,7 +103,7 @@ public static class WorldSaves
             [.. signals.TimeWhen.Select(kv => (kv.Key, kv.Value.Ok, kv.Value.Until))]);
         return new WorldSave(Version, Path.GetFileName(route.TrimEnd('/', '\\')), DateTime.Now, new WorldClock(now.SkyYear, now.SkyMonth, now.SkyDay, now.SkyHour, now.SkyRegion),
             simulation.Weather.State, simulation.Weather.Clock, [.. railway.Thrown], trains, saved, signals.Office, [.. signals.Orders.Values], [.. railway.Damage.Spans],
-            [.. signals.Warrants.Values], simulation.Scheduler.Save(), Bridges: [.. railway.Bridges.States]);
+            [.. signals.Warrants.Values], simulation.Scheduler.Save(), Bridges: [.. railway.Bridges.States], Derails: [.. railway.Derails.States], Gates: [.. railway.Gates.States]);
     }
 
     private static WorldTrain TakeTrain(Train train, Interlocking signals)
@@ -110,7 +111,7 @@ public static class WorldSaves
         var cars = train.Cars.Select(c => new WorldCar(c.Def.Id, c.Livery.Id, c.Reversed, c.Lading, c.RoadNumber, c.Destination, c.Devices, c.Horn, c.Bell,
             c.Handbrake, c.HandbrakeTaken, c.SaveAir(), c.Systems?.Save(), c.Load, c.DynamicLoad, c.WheelTemperature, c.MotorTemperature, c.MotorCutOut,
             c.DynamicSetup, c.PowerSetup, c.FrontCock, c.RearCock, c.FrontKnuckleBroken, c.RearKnuckleBroken, c.Commodity, c.Worked,
-            c.FrontKnuckleOpen, c.RearKnuckleOpen)).ToArray();
+            c.FrontKnuckleOpen, c.RearKnuckleOpen, c.TrucksOff ? [c.FrontOff.Out, c.FrontOff.Way, c.RearOff.Out, c.RearOff.Way] : null)).ToArray();
         var couplings = new byte[train.Coupled.Length];
         for (var k = 0; k < couplings.Length; k++)
             couplings[k] = (byte)((train.Coupled[k] ? 1 : 0) | (train.Hose[k] ? 2 : 0) | (train.Apart[k] ? 4 : 0));
@@ -228,6 +229,8 @@ public static class WorldSaves
                 thrown[junction] = network.Junctions.TryGetValue(junction, out var j) ? j.Set : 0;
         railway.TakeThrown(thrown);
         railway.Bridges.Take(save.Bridges ?? [], 0, []);
+        railway.Derails.Take(save.Derails ?? []);
+        railway.Gates.Take(save.Gates ?? []);
 
         var signals = simulation.Signals;
         var sv = save.Signals;
@@ -294,7 +297,8 @@ public static class WorldSaves
             [.. saved.Cars.Select(c => c.Wheels)], [.. saved.Cars.Select(c => (c.MotorTemperature, c.MotorCutOut, c.DynamicSetup, c.PowerSetup))],
             [.. saved.Cars.Select(c => (c.FrontCock, c.RearCock))], saved.Couplings,
             [.. saved.Cars.Select(c => (byte)((c.FrontKnuckleBroken ? 1 : 0) | (c.RearKnuckleBroken ? 2 : 0) | (c.FrontKnuckleOpen ? 4 : 0) | (c.RearKnuckleOpen ? 8 : 0)))]);
-        train.Take(new TrainState(path, saved.Odometer, saved.Controls, saved.Lead, saved.Velocity, saved.Extension, detail), false, 0, railway);
+        train.Take(new TrainState(path, saved.Odometer, saved.Controls, saved.Lead, saved.Velocity, saved.Extension, detail,
+            [.. saved.Cars.Select(c => c.Off is { Length: 4 } o ? (new TruckOff(o[0], Math.Sign(o[1])), new TruckOff(o[2], Math.Sign(o[3]))) : default)]), false, 0, railway);
         simulation.PutBack(train);
         if (saved.Crewed)
             simulation.PutCrew(train, saved.Crew);

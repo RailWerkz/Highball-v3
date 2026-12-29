@@ -102,6 +102,13 @@ public sealed partial class EditorScreen
             Count(w.Changed.Count, w.Changed.Count == 1 ? "retaining wall changed" : "retaining walls changed");
         }
 
+        if (step.Fences is { } f)
+        {
+            Count(f.Added.Count, f.Added.Count == 1 ? "fence added" : "fences added");
+            Count(f.Removed.Count, f.Removed.Count == 1 ? "fence removed" : "fences removed");
+            Count(f.Changed.Count, f.Changed.Count == 1 ? "fence changed" : "fences changed");
+        }
+
         if (step.Roads is { } r)
         {
             Count(r.Added.Count, r.Added.Count == 1 ? "road segment added" : "road segments added");

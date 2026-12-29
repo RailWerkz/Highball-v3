@@ -69,11 +69,13 @@ public sealed partial class EditorScreen
             return new Hit(SelKind.None, null, "Map");
         var source = terrain.Source;
         var (origin, size) = (_viewport.Min, _viewport.Max - _viewport.Min);
+        if (DerailUnderPointer(mouse, source, origin, size) is { } derail)
+            return new Hit(SelKind.Object, derail, $"{ObjectName(derail)} {derail.Id}");
         if (SignalUnderPointer(mouse, source, origin, size) is { } signal)
             return new Hit(SelKind.Signal, signal, $"Signal {signal.Id}");
         if (BridgeSpanUnderPointer(mouse, source, origin, size) is { } span && SegmentUnderPointer(mouse, source, origin, size) is null)
             return new Hit(SelKind.Object, span, $"Bridge span {span.Id}");
-        if ((HouseUnderPointer(mouse, source, origin, size) ?? ObjectUnderPointer(mouse, source, origin, size, _ => true)) is { } routeObject)
+        if ((HouseUnderPointer(mouse, source, origin, size) ?? ObjectUnderPointer(mouse, source, origin, size, o => o.Kind != ObjectKind.Derail)) is { } routeObject)
             return new Hit(SelKind.Object, routeObject, $"{ObjectName(routeObject)} {routeObject.Id}");
         if (JunctionUnderPointer(mouse, source, origin, size) is { } junction)
             return new Hit(SelKind.Junction, junction, NameOf(junction));
