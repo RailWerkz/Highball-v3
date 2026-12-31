@@ -282,7 +282,7 @@ public sealed partial class EditorScreen
         Heading("Details");
         Rows("##road",
         [
-            ("Preset", section.Name), ("Surface", road.Surface), .. section.Divided || section.OneWay ? Array.Empty<(string, string)>() : [("Centre line", RoadSection.CentreNames[(int)road.Centre])],
+            ("Preset", section.Name), ("Surface", road.Surface), .. !section.HasCentre ? Array.Empty<(string, string)>() : [("Centre line", RoadSection.CentreNames[(int)road.Centre])],
             ("Length", Units.Length(road.Part.Length)),
         ], width);
         if (osm is not null)

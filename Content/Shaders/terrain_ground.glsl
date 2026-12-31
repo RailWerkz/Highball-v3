@@ -82,7 +82,7 @@ layout(push_constant) uniform Push
     vec4 offset;
     vec4 camera;
     vec4 sun;
-    vec4 texOrigin; // the camera's x, z wrapped to the texture period, exact (see WorldRenderer.TexturePeriod); y: how far the grass's blades reach
+    vec4 texOrigin; // the camera's x, z wrapped to the texture period, exact (see WorldRenderer.TexturePeriod); y: how far the grass's blades reach; w: how far grass is drawn on the ground past them
 } pc;
 
 // How many metres one repeat of each texture covers. Each is sampled again much larger too, so the repeats don't
@@ -139,6 +139,10 @@ float worth(float tile, float pixel)
 }
 
 #include "hex.glsl"
+#include "grass_far.glsl"
+#include "grass_colour.glsl"
+#include "grass_patches.glsl"
+#include "foliage.glsl"
 
 vec4 hexRead(sampler2DArray map, int layer, Hex h)
 {
@@ -429,6 +433,7 @@ void main()
     // (The splat's fourth isn't a material: it's how dry the land is.)
     vec4 m = max(vec4(vMaterials.xyz, 0.0), vec4(0.0));
     // (mixed: how much of it is materials of a mix of the land's own, past grass: GroundMix.)
+    float mud = landOf[PaintedFrom + 4];
     float mixed = landOf[Earth] + landOf[Desert] + landOf[Beach] + landOf[Gravel];
     for (int k = PaintedFrom; k < Materials; k++)
         mixed += landOf[k];
@@ -684,14 +689,61 @@ void main()
         m.zw *= 1.0 - painted;
     }
 
+    // The grass as it stands, by the same patches as its blades (grass_patches.glsl), under them and past them alike so nothing shows where they
+    // end: turned with the season, lighter and darker, and catching the sun.
+    float sward = 0.0, sunny = 1.0;
+#ifndef DECK
+    float own2 = 1.0 - painted;
+    sward = clamp(m.x * own2 + pGrass + landOf[PaintedFrom + 2] * own2 + paintOf[PaintedFrom + 2], 0.0, 1.0) * (1.0 - rock) * (1.0 - soil);
+    if (sward > 0.01)
+    {
+        float season = seasonDry(pc.camera.w);
+        if (season > 0.0)
+            albedo = mix(albedo, inSeason(albedo, turned(season, dryPatch(world.xz, pixel))), sward);
+        float shown = pc.texOrigin.y > 0.0 ? sward * (1.0 - smoothstep(0.8, 1.0, dist / pc.texOrigin.w)) : 0.0;
+        if (shown > 0.01)
+        {
+            float stands = standsAt(world.xz, pixel);
+            albedo *= 1.0 + PatchTone * stands * shown;
+            sunny = mix(1.0, reliefSun(world.xz, stands, sun, pixel), shown);
+            sward = shown;
+        }
+        else
+            sward = 0.0;
+    }
+#endif
+
     // Under the grass's blades (Vegetation.Blades.cs), the ground's own texture shaded, as the grass over it shades it, so what shows
-    // between the blades is their dark foot, not sunlit soil: its colour kept, only darker; eased off well before the blades end, nothing
-    // past them.
+    // between the blades is their dark foot, not sunlit soil: its colour kept, only darker; eased off as the far grass comes in,
+    // nothing past it.
     if (pc.texOrigin.y > 0.0)
     {
-        float under = clamp(standing * (1.0 - painted) + pGrass, 0.0, 1.0) * (1.0 - rock) * (1.0 - soil) * (1.0 - smoothstep(0.5, 0.85, dist / pc.texOrigin.y));
+        float under = clamp(standing * (1.0 - painted) + pGrass, 0.0, 1.0) * (1.0 - rock) * (1.0 - soil) * (1.0 - smoothstep(FarFrom.x, FarFrom.y, dist / pc.texOrigin.y));
         albedo *= 1.0 - 0.4 * under;
     }
+
+    // (And past them, lit as standing grass: grass_far.glsl. The kind that grows on what's there, as Vegetation.GrowField picks it; as
+    // much as GroundMix.Grows has it; none where the snow's over it.)
+    vec2 far = vec2(1.0);
+#ifndef DECK
+    float showsFar = grassFarShows(dist, pc.texOrigin.y, pc.texOrigin.w) * (1.0 - rock) * (1.0 - soil);
+    if (showsFar > 0.01)
+    {
+        float own = 1.0 - painted;
+        float meadow = m.x * own + pGrass;
+        float straw = 0.8 * (landOf[PaintedFrom + 1] * own + paintOf[PaintedFrom + 1]);
+        float weeds = landOf[PaintedFrom + 2] * own + paintOf[PaintedFrom + 2];
+        float arid = smoothstep(0.05, 0.35, dry);
+        int kind = weeds > max(meadow, straw) ? (mud > 0.15 ? FarWet : FarTall) : meadow >= straw && lawnsOf > 0.5 && pGrass < 0.5 ? FarLawn : FarMeadow;
+        if (arid > 0.6)
+            kind = FarBunch;
+        showsFar *= clamp(meadow + straw + weeds, 0.0, 1.0);
+        if (showsFar > 0.01 && shadow.weather.x > 0.0)
+            showsFar *= 1.0 - clamp(snowLying(world.xz) / FarTallness[kind], 0.0, 1.0);
+        if (showsFar > 0.01)
+            far = mix(vec2(1.0), grassFar(kind, tex, pc.texOrigin.xz, wrap, vRelative, n, tdx, tdy, sun.y), showsFar);
+    }
+#endif
 
     // (Where the editor shows its tile's aerial photo: the ground's colour the photo's, its texture's bumps and water's shine left out.)
     vec3 photo;
@@ -700,6 +752,7 @@ void main()
         albedo = photo;
         surface = n;
         m.zw = vec2(0.0);
+        far = vec2(1.0);
     }
 
     Surface s;
@@ -708,14 +761,16 @@ void main()
     s.roughness = finish.y;
     s.normal = surface;
     s.view = -view;
-    s.occlusion = finish.x * screenOcclusion(vRelative);
+    s.occlusion = finish.x * screenOcclusion(vRelative) * far.y;
     // Soil and grass at this scale are far bumpier than their maps say; water isn't.
     s.specular = mix(GroundSpecular, 1.0, clamp(m.z + m.w, 0.0, 1.0));
 
     weatherSurface(s, vRelative, vRelative + pc.camera.xyz, GroundKind, n);
 
     // Shadow from the ground's own shape: the relief is too fine for the map to resolve, and would only speckle it.
-    vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, n, sun)) + shadeAmbient(s, sun, vRelative) + shadeLocalLights(s, vRelative);
+    // (And a little of it through standing grass, seen against it, as through its blades: grass_blade.frag.)
+    vec3 sunHere = SunColor * far.x * sunny * sunShadow(vRelative, n, sun) * trackGroundShadow(vRelative, n, sun);
+    vec3 color = shadeLight(s, sun, sunHere) + s.albedo * ThroughTint * sunHere * throughLeaf(s, sun, 2.2 * sward) + shadeAmbient(s, sun, vRelative) + shadeLocalLights(s, vRelative);
 
     color = applyAir(applyFog(color, view, dist, pc.camera.y, sun), vRelative);
 

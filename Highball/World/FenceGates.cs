@@ -176,6 +176,9 @@ public static class GateLine
             // (One wider than the way between its uprights only goes on the front.)
             if ((x1 - x0) / panels - Frame * 2.0 < SignWide)
                 signs = [signs[0]];
+            // (A house's yard isn't the railroad's: none on a road or walk gate 4 ft high.)
+            if (gate.Kind != GateKind.Track && piece.Feet <= 4)
+                signs = [];
 
             // What it shuts by: the first leaf's (or the only one's) bar across the back of what it shuts against; the other's rod to the ground,
             // drawn up while it's open.

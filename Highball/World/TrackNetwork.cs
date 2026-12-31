@@ -103,11 +103,11 @@ public readonly record struct SegmentRide(double? Cant, RailKind? Rail, TieKind?
 /// What a segment's track is made of where it's been set: material library names (MaterialLibrary), each one material or a set (space
 /// between) that each piece picks one from (each tie its own); none for its use's own (Uses.xml: Track.Ballast, Track.Ties,
 /// Track.TiePlates, Track.RailBase). Its ballast, its ties, its tie plates, its rail's web and base (how rusted: the head's kept bright where
-/// the wheels run), and how much oil and grime's dropped on the ballast between its rails.
-public sealed record TrackMaterials(string? Ballast = null, string? Ties = null, string? Plates = null, string? Rail = null, Grime? Oil = null)
+/// the wheels run), how much oil and grime's dropped on the ballast between its rails, and the oil mat laid over it.
+public sealed record TrackMaterials(string? Ballast = null, string? Ties = null, string? Plates = null, string? Rail = null, Grime? Oil = null, OilMat? Mat = null)
 {
     /// Whether nothing's set (kept as none).
-    public bool Empty => Ballast is null && Ties is null && Plates is null && Rail is null && Oil is null;
+    public bool Empty => Ballast is null && Ties is null && Plates is null && Rail is null && Oil is null && Mat is null;
 
     /// It, or none where nothing's set.
     public TrackMaterials? OrNone => Empty ? null : this;
@@ -115,6 +115,9 @@ public sealed record TrackMaterials(string? Ballast = null, string? Ties = null,
 
 /// How much oil and grime's dropped between a track's rails.
 public enum Grime { None, Light, Heavy }
+
+/// Where an oil mat's bolted down over a track's ties (TrackMesh.LayMat): between its rails, or out to its ties' ends too.
+public enum OilMat { None, Between, Full }
 
 /// A change made to the track, as one step to undo or redo: the segments, nodes, junctions and signals it added and took away, the nodes it
 /// moved (from where, to where), and the joints it set or took off.
@@ -160,7 +163,8 @@ public sealed class TrackChange
 
     /// The tiles whose track or ground it reshapes (their track meshes, trackbed and grading worked out again): where its segments and
     /// junctions are, the segments of the nodes it moved or held, and its grade crossings and bridges (their roads and decks shape the
-    /// ground). Not its signals, joints, or other objects (a pole, a light, a sign, a building): none of them shapes anything.
+    /// ground). Not its signals and signal bridges, whose pads have their own (PadsChanged: only the trackbed's worked out again for them), or
+    /// joints or other objects (a pole, a light, a sign, a building), which shape nothing.
     public HashSet<Tile> GroundTiles()
     {
         var tiles = new HashSet<Tile>(Added.Concat(Removed).Select(s => s.Tile));
@@ -168,11 +172,11 @@ public sealed class TrackChange
         tiles.UnionWith(AddedObjects.Concat(RemovedObjects).Where(TrackNetwork.ShapesGround).Select(o => o.Tile));
         foreach (var node in Moved.Keys.Concat(Holds.Keys))
             tiles.UnionWith(node.Segments.Select(s => s.Tile));
-        // (Cant and ties change how its track's built; and a curve's cant, or the track either side of a curve, how far the straights
+        // (Cant, rail (its joints) and ties change how its track's built; and a curve's cant, or the track either side of a curve, how far the straights
         // beyond it are canted, as its cant's run off along them: TrackCant.RunOffTiles.)
         // (A track type's change does too: its rail (Main's welded, the rest jointed) and its curves' cant.)
         var canted = Rides.Where(r => r.Value.Before.Cant != r.Value.After.Cant || r.Value.Before.Ties != r.Value.After.Ties
-                || r.Value.Before.Look != r.Value.After.Look).Select(r => r.Key)
+                || r.Value.Before.Rail != r.Value.After.Rail || r.Value.Before.Look != r.Value.After.Look).Select(r => r.Key)
             .Concat(Types.Keys).Concat(Pavings.Keys).ToList();
         tiles.UnionWith(canted.Select(s => s.Tile));
         foreach (var segment in canted.Concat(Added).Concat(Removed).Concat(Moved.Keys.Concat(Holds.Keys).SelectMany(n => n.Segments)))
@@ -211,7 +215,7 @@ public sealed class TrackChange
 ///                     (a spiral: the way it leaves From (east, north), its curvature at each end (1 / metres, plus to the left), its length)
 ///       <Segment Id="6" From="6" To="7" TrackType="Main" Cant="4.5" Rail="Jointed" Ties="Concrete" />   (how it's built, where set)
 ///       <Segment Id="7" From="7" To="8" TrackType="Yard" Ballast="GravelStones" TieMaterials="Wood062 Wood035" PlateMaterials="Metal054C"
-///                RailMaterials="Rust010" Oil="Heavy" />   (what it's made of, where set: TrackMaterials)
+///                RailMaterials="Rust010" Oil="Heavy" OilMat="Between" />   (what it's made of, where set: TrackMaterials)
 ///       <Segment Id="8" From="8" To="9" TrackType="Yard" Building="12" />   (a building's own track: its object's id; Bedded="true": on ties and ballast)
 ///       <Segment Id="9" From="9" To="10" TrackType="Industry" Paved="Concrete" />   (what it's paved in, where it is: Paving)
 ///     </TrackDatabase.Segments>
@@ -499,7 +503,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 new SegmentRide((string?)e.Attribute("Cant") is { } cant ? double.Parse(cant, c) : null,
                     Enum.TryParse<RailKind>((string?)e.Attribute("Rail"), out var rail) ? rail : null, Enum.TryParse<TieKind>((string?)e.Attribute("Ties"), out var ties) ? ties : null,
                     new TrackMaterials((string?)e.Attribute("Ballast"), (string?)e.Attribute("TieMaterials"), (string?)e.Attribute("PlateMaterials"),
-                        (string?)e.Attribute("RailMaterials"), Enum.TryParse<Grime>((string?)e.Attribute("Oil"), out var oil) ? oil : null).OrNone),
+                        (string?)e.Attribute("RailMaterials"), Enum.TryParse<Grime>((string?)e.Attribute("Oil"), out var oil) ? oil : null,
+                        Enum.TryParse<OilMat>((string?)e.Attribute("OilMat"), out var mat) ? mat : null).OrNone),
                 (string?)e.Attribute("Number"), (int?)e.Attribute("Building") ?? 0,
                 Enum.TryParse<Paving>((string?)e.Attribute("Paved"), out var paved) ? paved : Paving.None, (bool?)e.Attribute("Bedded") ?? false));
         }
@@ -557,6 +562,8 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         foreach (var routeObject in read.Objects)
             if (!_objects.ContainsKey(routeObject.Id))
                 AttachObject(routeObject);
+        foreach (var id in read.Objects.Where(o => o.Kind == ObjectKind.Structure).Select(o => o.Id).Concat(read.Segments.Select(s => s.Building)).Where(id => id != 0).Distinct().ToList())
+            LineUp(id);
         foreach (var (id, (heights, gaps)) in read.Grades)
         {
             _solved.TryAdd(id, heights);
@@ -719,7 +726,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
                 if (s.Ride.Look is { } look)
                 {
                     foreach (var (attribute, value) in (ReadOnlySpan<(string, string?)>)[("Ballast", look.Ballast), ("TieMaterials", look.Ties),
-                        ("PlateMaterials", look.Plates), ("RailMaterials", look.Rail), ("Oil", look.Oil?.ToString())])
+                        ("PlateMaterials", look.Plates), ("RailMaterials", look.Rail), ("Oil", look.Oil?.ToString()), ("OilMat", look.Mat?.ToString())])
                         if (value is not null)
                             text.Append($" {attribute}=\"{System.Security.SecurityElement.Escape(value)}\"");
                 }
@@ -861,6 +868,9 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
 
     /// Whether a buffer stop can stand at a node: a free end, placed (not where track's cut at a tile's edge, its far side not read).
     public static bool TakesBufferStop(TrackNode node) => TakesTrack(node) && node.Kind == NodeKind.Placed;
+
+    /// Whether the track ends for good at a node, out in the open: a free end, placed, not at a turntable's rim or a building's stop.
+    public bool EndsAt(TrackNode node) => TakesBufferStop(node) && TableAt(node) is null;
 
     /// A buffer stop put at a node (a free end) or taken off it, as part of the change being made.
     public void SetBufferStop(TrackNode node, bool stop)
@@ -1114,6 +1124,7 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
         inTile.Add(segment);
         segment.From.Segments.Add(segment);
         segment.To.Segments.Add(segment);
+        TouchJoined(segment, 2);
         segment.Leg = IsLeg(segment);
     }
 
@@ -1127,5 +1138,17 @@ public sealed partial class TrackNetwork(string routeFolder, Regions regions)
             inTile.Remove(segment);
         segment.From.Segments.Remove(segment);
         segment.To.Segments.Remove(segment);
+        TouchJoined(segment, 1);
+    }
+
+    /// The tiles of the track a segment's just been joined to (now two at a node) or taken from (now one): that track's end there is no
+    /// longer open, or is now (EndsAt), so it's drawn again too.
+    private void TouchJoined(TrackSegment segment, int now)
+    {
+        foreach (var node in (TrackNode[])[segment.From, segment.To])
+            if (node.Kind == NodeKind.Placed && node.Segments.Count == now)
+                foreach (var other in node.Segments)
+                    if (other.Tile != segment.Tile)
+                        Changed.Touch(other.Tile);
     }
 }

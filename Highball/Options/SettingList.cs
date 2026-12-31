@@ -128,6 +128,15 @@ public static class SettingList
     private static IEnumerable<Setting> Graphics()
     {
         const string quality = "Quality", effects = "Effects", weather = "Weather and light", smoothing = "Anti-aliasing", picture = "Picture";
+        // (Not one of them, once a setting's been changed since: Custom.)
+        yield return new Choice
+        {
+            Label = "Preset", Page = Page.Graphics, Group = quality,
+            Names = _ => GraphicsPresets.Names,
+            Get = GraphicsPresets.Of,
+            Set = GraphicsPresets.Put,
+            Words = (s, name) => GraphicsPresets.Of(s) < 0 ? "Custom" : name,
+        };
         yield return new Range
         {
             Label = "View distance", Page = Page.Graphics, Group = quality, Min = MetresPerMile, Max = MostView, Increment = MetresPerMile,
@@ -155,11 +164,25 @@ public static class SettingList
             Words = (s, name) => $"{name} · {Distance(s, MathF.Min(World.Vegetation.TreeDistanceOf(s.TreeDistance), s.ViewDistance))}",
         };
         yield return Level("Grass density", Page.Graphics, quality, Densities, s => s.GrassDensity + 1, (s, v) => s.GrassDensity = v - 1);
+        yield return new Choice
+        {
+            Label = "Grass distance", Page = Page.Graphics, Group = quality,
+            Names = _ => Levels4,
+            Get = s => s.GrassDistance,
+            Set = (s, v) => s.GrassDistance = v,
+            Words = (s, name) => $"{name} · {GrassDistance(s)}",
+        };
 
         yield return Level("Cloud quality", Page.Graphics, effects, Levels4, s => s.CloudQuality, (s, v) => s.CloudQuality = v);
         yield return Level("Ambient occlusion", Page.Graphics, effects, OffLevels, s => s.AmbientOcclusion, (s, v) => s.AmbientOcclusion = v);
         yield return Level("Volumetric heat blur", Page.Graphics, effects, Levels4, s => s.HeatBlurQuality, (s, v) => s.HeatBlurQuality = v);
         yield return Level("Volumetric exhaust smoke", Page.Graphics, effects, Levels4, s => s.SmokeQuality, (s, v) => s.SmokeQuality = v);
+        yield return new Toggle
+        {
+            Label = "Industry smoke", Page = Page.Graphics, Group = effects,
+            Get = s => s.IndustrySmoke,
+            Set = (s, v) => s.IndustrySmoke = v,
+        };
         yield return Sizes("Solar textures", effects, () => World.Sky.SolarSizes, s => s.SolarTextures, (s, v) => s.SolarTextures = v);
 
         yield return Level("Volumetric lighting", Page.Graphics, weather, OffLevels, s => s.VolumetricLights, (s, v) => s.VolumetricLights = v);
@@ -459,6 +482,17 @@ public static class SettingList
     };
 
     private static void ApplyTheme() => Game.Instance.ApplyTheme();
+
+    /// How far the Grass distance setting has grass drawn: whole miles or kilometres once it's a few, else to the nearest hundred feet or metres
+    /// or tenth of a mile.
+    private static string GrassDistance(Settings s)
+    {
+        var metres = MathF.Min(World.Vegetation.GrassDistanceOf(s.GrassDistance), s.ViewDistance);
+        if (metres > 3000f)
+            return Distance(s, metres);
+        return s.Units != UnitSystem.Imperial ? metres < 1000f ? $"{metres:0} m" : $"{metres / 1000f:0.#} km"
+            : metres < 500f ? $"{MathF.Round(metres * 3.28084f / 100f) * 100f:0} ft" : $"{metres / MetresPerMile:0.0} mi";
+    }
 
     /// A distance in whole miles or kilometres, as Units is set.
     private static string Distance(Settings s, float metres) =>

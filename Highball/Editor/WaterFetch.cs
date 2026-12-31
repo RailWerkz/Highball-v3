@@ -254,7 +254,7 @@ public sealed class WaterFetch
                         tags.GetValueOrDefault("water") is "river" or "stream" or "canal" or "ditch" or "drain" or "rapids" or "stream_pool";
             List<(double Lat, double Lon)[]> parts;
             if (type == "way")
-                parts = [Geometry(element)];
+                parts = Geometry(element) is { Length: >= 2 } ring ? [ring] : [];
             else if (type == "relation" && element.TryGetProperty("members", out var members))
                 parts = [.. members.EnumerateArray().Where(m => m.GetProperty("type").GetString() == "way").Select(Geometry).Where(g => g.Length >= 2)];
             else
@@ -277,7 +277,8 @@ public sealed class WaterFetch
         return kind switch { WaterKind.River => 20f, WaterKind.Canal => 10f, WaterKind.Stream => 3f, _ => 2f };
     }
 
-    /// A relation's ways joined end to end into closed rings (a ring that won't close is closed straight across).
+    /// A relation's ways joined end to end into closed rings. One that won't close is left out: closed straight across, it would take in
+    /// whatever land lies between its ends.
     private static List<(double Lat, double Lon)[]> Rings(List<(double Lat, double Lon)[]> parts)
     {
         var rings = new List<(double, double)[]>();
@@ -316,7 +317,8 @@ public sealed class WaterFetch
                     break;
                 }
             }
-            rings.Add([.. ring]);
+            if (ring[0] == ring[^1])
+                rings.Add([.. ring]);
         }
 
         return rings;

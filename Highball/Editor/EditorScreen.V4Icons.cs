@@ -28,6 +28,7 @@ public sealed partial class EditorScreen
         ["diamond"] = new("M5 3l14 18", "M19 3L5 21"),
         ["connect"] = new("M4 3v18M20 3v18", "M4 12h16"),
         ["derail"] = new("M7 3v18M17 3v18", "M4 15l6-6M7 9h3v3"),
+        ["worksign"] = new("M6 3h12v11H6z", "M9 7h6M9 10h6M12 14v7M9 21h6"),
         ["split"] = new("M12 3v5M12 16v5", "M6 12h12"),
         ["measure"] = new("M2 9h20v7H2z", "M7 9v4M12 9v4M17 9v4"),
         ["bridge"] = new("M2 9h20M4 9v11M20 9v11", "M4 18c4-8 12-8 16 0"),

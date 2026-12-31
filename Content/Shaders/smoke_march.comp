@@ -48,6 +48,7 @@ layout(set = 0, binding = 0) uniform SmokeUniforms
     vec4 hazeColor; // what the exhaust's grey haze gives back of what lights it, each colour (ExhaustTuning)
     vec4 sootColor; // its black soot's
     vec4 blueColor; // a worked diesel's faint blue haze's
+    vec4 stackNoise; // xyz: the camera's place in the buildings' stacks' smoke's noise, that goes with the wind (wrapped)
 } u;
 
 #include "cab.glsl"
@@ -57,7 +58,7 @@ struct Segment
     vec4 a;    // one end relative to the camera; its radius
     vec4 b;
     vec4 look; // density, soot, age, billow
-    vec4 heat; // x: how hot the air in it is; y: how much of its haze is a worked diesel's faint blue
+    vec4 heat; // x: how hot the air in it is; y: how much of its haze is a worked diesel's faint blue; z: 1 a building's stack's
 };
 
 layout(std430, set = 0, binding = 1) readonly buffer Segments { Segment segments[]; };
@@ -108,15 +109,15 @@ int hitCount;
 int leastSlot;
 float leastWorth;
 
-// How far inside one capsule p is, 0 at its skin to 1 on its axis.
-float Falloff(Segment s, vec3 p)
+// How far inside one capsule p is, 0 at its skin to 1 on its axis; and how far off its axis (radii).
+float Falloff(Segment s, vec3 p, out vec3 off)
 {
     vec3 ba = s.b.xyz - s.a.xyz;
     float length2 = dot(ba, ba);
     float along = length2 > 1e-6 ? saturate(dot(p - s.a.xyz, ba) / length2) : 0.0;
     float radius = mix(s.a.w, s.b.w, along);
-    vec3 off = p - (s.a.xyz + ba * along);
-    float d2 = dot(off, off) / (radius * radius);
+    off = (p - (s.a.xyz + ba * along)) / radius;
+    float d2 = dot(off, off);
     if (d2 >= 1.0)
         return 0.0;
     float f = 1.0 - d2;
@@ -131,9 +132,10 @@ float Falloff(Segment s, vec3 p)
 // And how many capsules span t (spanning): what a step here costs. (Kept in order of where they start along the ray, so the look stops
 // at the first that starts further on.)
 float Plume(vec3 p, float t, out float density, out float soot, out float snow, out float age, out float billow, out float heat, out float radius, out int spanning,
-    out float blue)
+    out float blue, out float stack, out vec3 aside)
 {
-    float shape = 0.0, weights = 0.0, d = 0.0, s = 0.0, w_ = 0.0, smoke = 0.0, a = 0.0, b = 0.0, h = 0.0, r = 0.0, outside = 1.0, bl = 0.0;
+    float shape = 0.0, weights = 0.0, d = 0.0, s = 0.0, w_ = 0.0, smoke = 0.0, a = 0.0, b = 0.0, h = 0.0, r = 0.0, outside = 1.0, bl = 0.0, st = 0.0;
+    aside = vec3(0.0);
     spanning = 0;
     for (int i = 0; i < hitCount; i++)
     {
@@ -146,7 +148,8 @@ float Plume(vec3 p, float t, out float density, out float soot, out float snow, 
         Segment seg;
         seg.a = segments[hits[i]].a;
         seg.b = segments[hits[i]].b;
-        float f = Falloff(seg, p);
+        vec3 off;
+        float f = Falloff(seg, p, off);
         if (f <= 0.0)
             continue;
         seg.look = segments[hits[i]].look;
@@ -163,6 +166,8 @@ float Plume(vec3 p, float t, out float density, out float soot, out float snow, 
         a += f * seg.look.z;
         b += f * seg.look.w;
         h += f * seg.heat.x;
+        st += f * seg.heat.z;
+        aside += f * off;
         r += f * max(seg.a.w, seg.b.w);
     }
     float w = max(weights, 1e-6);
@@ -175,6 +180,8 @@ float Plume(vec3 p, float t, out float density, out float soot, out float snow, 
     blue = bl / max(smoke, 1e-6);
     age = a / w;
     billow = b / w;
+    stack = st / w;
+    aside /= w;
     heat = h / w * shape;
     radius = r / w;
     return shape;
@@ -199,9 +206,8 @@ vec3 Swirled(vec3 uvw)
 
 // Thrown powder (snow 1) instead rolls in lobes, cauliflower-like, bigger than smoke's, each rounded where it bulges out of the next,
 // its outline broken by lumps as big as its puffs.
-float Eroded(vec3 p, float shape, float billow, float age, float snow)
+float ErodedAt(vec3 uvw, float shape, float billow, float age, float snow)
 {
-    vec3 uvw = Swirled(u.noise.xyz + p * u.noise.w + vec3(0.0, -u.info.w * 0.06, 0.0));
     float broad = Billows(uvw);
     float fine = texture(noiseTexture, uvw * 3.1 + 0.37).g;
     float edge = 1.0 - shape;
@@ -219,6 +225,22 @@ float Eroded(vec3 p, float shape, float billow, float age, float snow)
     float lumped = shape * (0.45 + 1.1 * big);
     float rolled = smoothstep(0.0, 0.85, lumped * 1.5 - (1.0 - lobes) * 0.9 - (1.0 - broad) * 0.35 - (1.0 - fine) * 0.3 * (1.0 - lumped));
     return mix(smoke, rolled, snow);
+}
+
+// A building's stack's is metres across at its mouth and tens of metres further on: its billows as big for it, carried off with it by the wind,
+// from a finer size near the mouth to a coarser.
+float Eroded(vec3 p, float shape, float billow, float age, float snow, float stack, float radius)
+{
+    if (stack < 0.5)
+        return ErodedAt(Swirled(u.noise.xyz + p * u.noise.w + vec3(0.0, -u.info.w * 0.06, 0.0)), shape, billow, age, snow);
+    // (Breaking up as it goes: its age is its share of how long it lasts.)
+    shape *= 1.0 - 0.6 * age * age;
+    age *= 3.0;
+    vec3 at = u.stackNoise.xyz + p * u.noise.w;
+    float grown = smoothstep(5.0, 12.0, radius);
+    float near_ = grown < 1.0 ? ErodedAt(Swirled(at * 0.2), shape, billow, age, snow) : 0.0;
+    float far_ = grown > 0.0 ? ErodedAt(Swirled(at * 0.06), shape, billow, age, snow) : 0.0;
+    return mix(near_, far_, grown);
 }
 
 // A capsule the ray may cross: kept (where along the ray it starts and ends) if it does, in front of the world. Past MaxHits it's those
@@ -467,8 +489,9 @@ void main()
             break;
         vec3 p = ray * t;
         t += step_;
-        float density, soot, snow, age, billow, heat, radius, blue;
-        float shape = Plume(p, t - step_, density, soot, snow, age, billow, heat, radius, spanning, blue);
+        float density, soot, snow, age, billow, heat, radius, blue, stack;
+        vec3 aside;
+        float shape = Plume(p, t - step_, density, soot, snow, age, billow, heat, radius, spanning, blue, stack, aside);
         spent += float(spanning) + 1.0;
         if (shape <= 0.0)
             continue;
@@ -495,7 +518,7 @@ void main()
         float most = min(1.0, 8.0 * shape);
         if (most * most * density <= 1e-4)
             continue;
-        float eroded = Eroded(p, shape, billow, age, snow);
+        float eroded = Eroded(p, shape, billow, age, snow, stack, radius);
         spent += NoiseCost;
         float d = eroded * eroded * density;
         if (d <= 1e-4)
@@ -506,6 +529,16 @@ void main()
         float extinction = d * mix(mix(1.6, 3.0, soot), 1.1, snow);
         // How much sun gets this far in: through about as much of the plume as it's deep in (a capsule's radius, more nearer its axis).
         float sunDepth = density * mix(mix(1.6, 3.0, soot), 1.1, snow) * radius * (0.4 + 0.8 * shape);
+        if (stack > 0.5)
+        {
+            // (A stack's plume is tens of metres through, so which side of it the sun's on shows: how much of it lies toward the sun from here,
+            // across its round, more behind a billow that bulges out on that side.)
+            float toward = dot(aside, sun);
+            float through = -toward + sqrt(max(1.0 - dot(aside, aside) + toward * toward, 0.0));
+            vec3 q = u.stackNoise.xyz + (p + sun * radius * 0.35) * u.noise.w;
+            float bulge = texture(noiseTexture, Swirled(q * mix(0.2, 0.06, smoothstep(5.0, 12.0, radius)))).r;
+            sunDepth = density * mix(mix(1.6, 3.0, soot), 1.1, snow) * radius * through * (0.25 + 1.1 * bulge);
+        }
         float sunThrough = exp(-sunDepth) * 0.7 + 0.3 / (1.0 + 0.35 * sunDepth + 0.065 * sunDepth * sunDepth);
 
         // Smoke: black, a touch brown: a sooty plume reflects a percent or two of what lights it, a grey haze a few; a billow's bulges a
@@ -526,6 +559,9 @@ void main()
             vec3 sunSnow = sunOn * (phase * deeper * deeper + 0.5 * mix(phase, 1.0, 0.5) * deeper + 0.25 * deepest);
             // (Greyer deep in its thick heart and underneath, where the sky's light from above has come through the most of it.)
             vec3 snowLit = vec3(0.9, 0.92, 0.95) * (sunSnow + skyLight * mix(1.0, 0.6, shape * eroded) + u.skyLow.rgb * 0.3);
+            // (A stack's steam: less of the light that's gone deepest, so its billows stand out, and the sky's from above more than below.)
+            if (stack > 0.5)
+                snowLit = vec3(0.86, 0.88, 0.9) * (0.62 * sunOn * (phase * deeper * deeper + 0.35 * mix(phase, 1.0, 0.5) * deeper + 0.12 * deepest) + skyLight * mix(0.35, 0.85, saturate(0.5 + 0.6 * aside.y)));
             scattered = mix(smokeLit, snowLit, snow);
         }
         float kept = exp(-extinction * step_);

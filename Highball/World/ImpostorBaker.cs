@@ -20,16 +20,17 @@ namespace Highball.World;
 /// BC4).
 public sealed unsafe class ImpostorBaker : IDisposable
 {
-    /// impostor.glsl's Frames, FramePixels, FrameMargin and SdfTexels: 8 x 8 frames of 192 texels (KSA's), a margin of 4 round each, and
-    /// the coverage's distance held to 16 texels either side of the edge.
-    public const int Frames = 8;
+    /// impostor.glsl's framesOf, FramePixels, FrameMargin and SdfTexels: 8 x 8 frames of 192 texels (KSA's), or a detailed tree's 12 x 12
+    /// (144 views, as Fortnite's), a margin of 4 round each, and the coverage's distance held to 16 texels either side of the edge.
+    public const int Frames = 8, FineFrames = 12;
     public const int FramePixels = 192;
     public const int FrameMargin = 4;
     public const float SdfTexels = 16f;
     private const int Super = 2;
     private const int Cell = FramePixels * Super;
-    private const int Drawn = Frames * Cell;
-    private const int Size = Frames * FramePixels;
+    private readonly int _frames;
+    private int Drawn => _frames * Cell;
+    private int Size => _frames * FramePixels;
 
     /// A piece of the tree: its mesh, its textures (colour, cut-out), whether it's cut out (leaves) or solid (bark), and whether its
     /// cut-out's a map of its own (else its colour map's alpha).
@@ -54,8 +55,10 @@ public sealed unsafe class ImpostorBaker : IDisposable
     private readonly ImageViewEx _colorView, _normalView, _depthView;
     private readonly BufferEx _readback;
 
-    public ImpostorBaker()
+    /// frames: how many each way (Frames or FineFrames).
+    public ImpostorBaker(int frames = Frames)
     {
+        _frames = frames;
         _layout = Pipelines.Layout(Marshal.SizeOf<Push>(), TextureBinding.SetLayoutFor(4));
         using var vert = Shader.Load("impostor_bake.vert");
         using var frag = Shader.Load("impostor_bake.frag");
@@ -73,7 +76,7 @@ public sealed unsafe class ImpostorBaker : IDisposable
         _readback = Buffers.Create((long)Drawn * Drawn * 4, VkBufferUsageFlags.TransferDstBit, MemoryPreference.PreferCpu, "impostor.bake.readback");
     }
 
-    private static (ImageEx, ImageViewEx) Image(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, string name)
+    private (ImageEx, ImageViewEx) Image(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, string name)
     {
         var image = Gpu.CreateImage(new ImageEx.CreateInfo
         {
@@ -95,10 +98,10 @@ public sealed unsafe class ImpostorBaker : IDisposable
     }
 
     // impostor.glsl's frameView.
-    private static float3 FrameView(int i, int j)
+    private float3 FrameView(int i, int j)
     {
-        var gx = (i + 0.5f) / Frames * 2f - 1f;
-        var gy = (j + 0.5f) / Frames * 2f - 1f;
+        var gx = (i + 0.5f) / _frames * 2f - 1f;
+        var gy = (j + 0.5f) / _frames * 2f - 1f;
         var (px, pz) = ((gx + gy) * 0.5f, (gx - gy) * 0.5f);
         return Normalize(new float3(px, 1f - MathF.Abs(px) - MathF.Abs(pz), pz));
     }
@@ -169,8 +172,8 @@ public sealed unsafe class ImpostorBaker : IDisposable
             cmd.BeginRendering(in info);
             cmd.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
 
-            for (var j = 0; j < Frames; j++)
-                for (var i = 0; i < Frames; i++)
+            for (var j = 0; j < _frames; j++)
+                for (var i = 0; i < _frames; i++)
                 {
                     // (Flipped, as Pipelines.SetViewport, so +Y is up.)
                     cmd.SetViewport(0, [new VkViewport { X = i * Cell, Y = (j + 1) * Cell, Width = Cell, Height = -Cell, MinDepth = 0f, MaxDepth = 1f }]);
@@ -185,7 +188,7 @@ public sealed unsafe class ImpostorBaker : IDisposable
                         var push = new Push
                         {
                             Right = new float4(right, scale.X), Up = new float4(up, scale.Y), View = new float4(toward, scale.Z), Centre = new float4(centre, normal ? 1f : 0f),
-                            Cut = new float4(part.Cutout ? 1f : 0f, part.OwnCutout ? 1f : 0f, 0f, 0f),
+                            Cut = new float4(part.Cutout ? 1f : 0f, part.OwnCutout ? 1f : 0f, _frames == FineFrames ? 0.06f : 0.25f, 0f),
                         };
                         cmd.PushConstants(_layout, Stages, ByteSize.Zero, push);
                         part.Mesh.Draw(cmd);
@@ -226,17 +229,17 @@ public sealed unsafe class ImpostorBaker : IDisposable
     private const int Fill = 12;
 
     /// Both pictures taken down into the four atlases (RGBA8 each: colour, coverage in red, normal, depth in red), a frame at a time.
-    private static (byte[] Color, byte[] Coverage, byte[] Normal, byte[] Depth) Reduce(byte[] color, byte[] normal)
+    private (byte[] Color, byte[] Coverage, byte[] Normal, byte[] Depth) Reduce(byte[] color, byte[] normal)
     {
         var outColor = new byte[Size * Size * 4];
         var outCoverage = new byte[Size * Size * 4];
         var outNormal = new byte[Size * Size * 4];
         var outDepth = new byte[Size * Size * 4];
-        Parallel.For(0, Frames * Frames, f => ReduceFrame(f % Frames, f / Frames, color, normal, outColor, outCoverage, outNormal, outDepth));
+        Parallel.For(0, _frames * _frames, f => ReduceFrame(f % _frames, f / _frames, color, normal, outColor, outCoverage, outNormal, outDepth));
         return (outColor, outCoverage, outNormal, outDepth);
     }
 
-    private static void ReduceFrame(int fi, int fj, byte[] color, byte[] normal, byte[] outColor, byte[] outCoverage, byte[] outNormal, byte[] outDepth)
+    private void ReduceFrame(int fi, int fj, byte[] color, byte[] normal, byte[] outColor, byte[] outCoverage, byte[] outNormal, byte[] outDepth)
     {
         const int n = FramePixels;
         var covered = new bool[n * n];

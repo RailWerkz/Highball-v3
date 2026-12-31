@@ -3,7 +3,8 @@
 // sized, turned, thinned and faded exactly as plant.vert places the tree's own model, so the two hand over without a jump; its three
 // frames picked here, once for the whole tree; leant by the wind as the tree's main bend leans it (plant_wind.glsl).
 //
-// pc.cameraLow.w: the cylinder's centre's height, pc.sun.w its radius, pc.band.w half its height (all at a size of 1).
+// pc.cameraLow.w: the cylinder's centre's height, pc.sun.w its radius, pc.band.w half its height, less than nothing for a
+// detailed tree's (framesOf) (all at a size of 1).
 #include "plant_common.glsl"
 #include "plant_wind.glsl"
 #include "impostor.glsl"
@@ -46,12 +47,12 @@ void main()
 
     vec2 f0, f1, f2;
     vec3 weights;
-    impostorFrames(intoModel(toward, turn), f0, f1, f2, weights);
+    impostorFrames(intoModel(toward, turn), framesOf(pc.band.w), f0, f1, f2, weights);
 
     // (Facing the camera, as wide and tall as the cylinder's seen, a little more for the perspective.)
     vec3 right = normalize(cross(abs(toward.y) > 0.99 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0), toward));
     vec3 up = cross(toward, right);
-    float r = pc.sun.w, h = pc.band.w;
+    float r = pc.sun.w, h = abs(pc.band.w);
     vec2 half_ = vec2(cylinderReach(right, r, h), cylinderReach(up, r, h)) * size * 1.06;
     vec3 corner = centre + right * inPosition.x * half_.x + up * inPosition.y * half_.y;
 

@@ -60,17 +60,17 @@ float staggerOf(float random)
 }
 
 // Between two levels (a tree's full model and its reduced one, the reduced one and its impostor) both are drawn over a short
-// stretch of distance, and each pixel is answered by exactly one of them: the pixel's own random number against how far through
-// the stretch the instance is, the same in both draws, so the two never both show nor both leave a hole (after SmartImposter's
-// dithered transitions, MIT). The number stays the same from frame to frame: one changing every frame left the temporal pass to
+// stretch of distance: over its first half the next comes in, pixel by pixel (the pixel's own random number against how far through
+// the instance is), in front of the one before, still all there; over its second that one goes. So wherever either has leaves some show:
+// trading pixel for pixel, each gave up its leaves where the other had none, and the crown went see-through in a crosshatch. The number stays the same from frame to frame: one changing every frame left the temporal pass to
 // blend two different models' leaves into one, which shimmered as the camera moved.
 const float FadeWidth = 0.12;
 
 // x: how much of the way it's come in at the near edge (1: all of it); y: how far it's gone out at the far one (0: none).
 vec2 levelFade(float away, float from, float to)
 {
-    float fadeIn = from > 0.0 ? smoothstep(from * (1.0 - 0.5 * FadeWidth), from * (1.0 + 0.5 * FadeWidth), away) : 1.0;
-    float fadeOut = to < 1e8 ? smoothstep(to * (1.0 - 0.5 * FadeWidth), to * (1.0 + 0.5 * FadeWidth), away) : 0.0;
+    float fadeIn = from > 0.0 ? smoothstep(from * (1.0 - 0.5 * FadeWidth), from, away) : 1.0;
+    float fadeOut = to < 1e8 ? smoothstep(to, to * (1.0 + 0.5 * FadeWidth), away) : 0.0;
     return vec2(fadeIn, fadeOut);
 }
 

@@ -10,7 +10,8 @@ namespace Highball.Editor;
 /// 2D | 3D switch is at its top-left). Move: a free object's two arrows, north and east, each moving it along that line; a trackside
 /// one's single arrow along the track, sliding it along the track (round its curves, its side and offset kept, facing as it should).
 /// (In EDITOR_V5 the two are forward, the way it faces, and sideways; and Alt and the wheel turn it: WheelTurn.)
-/// (A signal house's two arrows along and out from the track nearest it instead.) Rotate (free objects only): a ring round it on the ground with a knob on it the way it faces, dragged round. Let go, it's changed as
+/// (A light or pole by track has its two arrows and the ring too: one on a utility line's marker is turned along the line, not the track.)
+/// (A signal house's two arrows along and out from the track nearest it instead.) Rotate (free objects, lights and poles): a ring round it on the ground with a knob on it the way it faces, dragged round. Let go, it's changed as
 /// one change to undo.
 public sealed partial class EditorScreen
 {
@@ -35,6 +36,9 @@ public sealed partial class EditorScreen
     /// Whether there's an object selected, being edited in 3D.
     private bool ObjectEdited => (ObjectTool && !_objectsPlace || HouseEdited) && _world3D && ObjectKept();
 
+    /// Whether an object can be turned: a free one, or a light or pole, by track or not (the rest by track face as it runs).
+    private static bool Turns(RouteObject o) => !o.ByTrack || o.Kind is ObjectKind.Pole or ObjectKind.Light;
+
     /// How far a notch of the wheel turns an object, degrees.
     private const float WheelTurnStep = 5f;
 
@@ -55,7 +59,7 @@ public sealed partial class EditorScreen
         var by = io.MouseWheel * WheelTurnStep;
         if (_tool == Tool.Buildings && _objectsPlace && _world3D && _structureModel is not null)
             _buildingTurn = Turned(_buildingTurn + by);
-        else if (ObjectEdited && _gizmoHandle is GizmoHandle.None or GizmoHandle.Wheel && _selectedObject is { ByTrack: false } o && !_world.Track.IsJoined(o))
+        else if (ObjectEdited && _gizmoHandle is GizmoHandle.None or GizmoHandle.Wheel && _selectedObject is { } o && Turns(o) && !_world.Track.IsJoined(o))
         {
             var turned = _gizmoTo ?? o;
             (_gizmoHandle, _gizmoFrom, _gizmoTo) = (GizmoHandle.Wheel, o, turned with { Heading = ((turned.Heading + by) % 360.0 + 360.0) % 360.0 });
@@ -103,8 +107,8 @@ public sealed partial class EditorScreen
         // (A building joined to track stays where it is.)
         if (_world.Track.IsJoined(o))
             return handles;
-        // (A trackside object moves along its track, or nearer it and further off on its side: it's turned with it.)
-        switch (o.ByTrack ? ObjectGizmo.Move : _objectGizmo)
+        // (A trackside object moves along its track, or nearer it and further off on its side.)
+        switch (Turns(o) ? _objectGizmo : ObjectGizmo.Move)
         {
             case ObjectGizmo.Move when o.ByTrack:
                 if (_world.Track.TrackBeside(o) is { } track && Gizmo(source, at, track.Way, origin, size) is { } along)
@@ -115,6 +119,8 @@ public sealed partial class EditorScreen
                         handles.Add((GizmoHandle.Away, off.Middle, off.Across));
                 }
 
+                if (_v4 && Turns(o))
+                    goto default;
                 break;
             case ObjectGizmo.Move:
                 if (Gizmo(source, at, GizmoNorth(o), origin, size) is { } axes)
@@ -253,7 +259,7 @@ public sealed partial class EditorScreen
         if (!GizmoShown || (_gizmoTo ?? _selectedObject) is not { } o)
             return;
         var mouse = ImGui.GetIO().MousePos;
-        if ((_objectGizmo == ObjectGizmo.Rotate || _v4 && !o.ByTrack) && !_world.Track.IsJoined(o))
+        if ((_objectGizmo == ObjectGizmo.Rotate || _v4) && Turns(o) && !_world.Track.IsJoined(o))
             Ring(draw, source, (o.X, o.Z), GizmoReach(o), AcrossColor.WithAlpha(0.6f), origin, size);
         var handles = GizmoHandles(o, source, origin, size);
         var held = _gizmoHandle switch

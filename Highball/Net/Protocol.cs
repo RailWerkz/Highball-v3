@@ -39,7 +39,7 @@ public enum Message : byte { Hello, Welcome, Refused, Command, TrainPlaced, Trai
 public static class Protocol
 {
     /// Changed whenever a message changes, so a player and a host of different builds don't misread each other.
-    public const int Version = 55;
+    public const int Version = 56;
 
     /// Every how many snapshots a train that's standing is sent to a player, and one moving that's far from them (not theirs, and more
     /// than NearTiles from the tile under their camera); a moving train near them, or theirs, is in every one. Every how many snapshots
@@ -60,7 +60,7 @@ public static class Protocol
     /// How many players a host takes, itself apart.
     public const int Players = 16;
 
-    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit, EndDevice, TrainSheet, TrainOrder, BlockNotes, Subdivision, CrewOrder, Warrant, WarrantClear, Outbound, KnuckleOpen, Bleed, Bridge, Derail, PutBack, Gate }
+    private enum CommandKind : byte { Controls, Handbrakes, Place, Throw, Loco, Dp, Lading, Lead, Tag, Retainers, Control, Permit, Remove, Cock, Hose, Uncouple, Signal, Knuckle, Wreck, Switch, Route, Block, Local, TrackTime, Order, Ptc, PtcPermit, EndDevice, TrainSheet, TrainOrder, BlockNotes, Subdivision, CrewOrder, Warrant, WarrantClear, Outbound, KnuckleOpen, Bleed, Bridge, Derail, PutBack, Gate, WorkSign }
 
     public static void Write(MessageWriter w, Command command)
     {
@@ -209,6 +209,10 @@ public static class Protocol
                 w.U8((byte)CommandKind.Gate).I32(g.Fence).I32(g.Gate);
                 WriteNear(w, g.Near);
                 break;
+            case WorkSignCommand s:
+                w.U8((byte)CommandKind.WorkSign).I32(s.Sign);
+                WriteNear(w, s.Near);
+                break;
             case PutBackCommand p:
                 w.U8((byte)CommandKind.PutBack).I32(p.Train).I32(p.Car);
                 break;
@@ -296,6 +300,7 @@ public static class Protocol
         CommandKind.Bridge => new BridgeCommand(r.I32(), (BridgeOrder)r.U8(), r.F64(), ReadNear(ref r)),
         CommandKind.Derail => new DerailCommand(r.I32(), ReadNear(ref r)),
         CommandKind.Gate => new GateCommand(r.I32(), r.I32(), ReadNear(ref r)),
+        CommandKind.WorkSign => new WorkSignCommand(r.I32(), ReadNear(ref r)),
         CommandKind.PutBack => new PutBackCommand(r.I32(), r.I32()),
         CommandKind.Wreck => new WreckCommand(r.I32(), r.I32(), (WreckAction)Math.Min(r.U8(), (byte)WreckAction.Repair), r.I32(), r.Bool(), r.F64()),
         _ => null,
@@ -725,7 +730,7 @@ public static class Protocol
 
     /// The host's snapshot for one player, as it was at its step (Simulation.Tick, and how far its clock's gone into the next: Alpha, in a
     /// byte): every turnout a train or a player has thrown (its
-    /// junction, its route), every drawbridge and turntable not as it was placed (MovingBridges.States), every derail worked (Derails.States), every gate changed (Gates.States), then the trains given (sent: HostLink's choice for that player), each its id, whether its details come too
+    /// junction, its route), every drawbridge and turntable not as it was placed (MovingBridges.States), every derail worked (Derails.States), every gate changed (Gates.States), every men at work sign worked or run into (WorkSigns.States), then the trains given (sent: HostLink's choice for that player), each its id, whether its details come too
     /// (detailed), the legs under it (each its segment, the tile it's filed in and the way it's run), how far along the first its rear is
     /// and the last its front, how far its front's gone (Train.Odometer), its controls, the engine it's driven from, how many cars it has,
     /// its front car's speed and each other's against it (Relative), each coupling's stretch (Stretch), and any of its trucks off the rails; with its details, each car's
@@ -752,6 +757,10 @@ public static class Protocol
         w.I32(gates.Count);
         foreach (var (fence, gate, stands) in gates)
             w.I32(fence).I32(gate).U8((byte)stands);
+        var signs = simulation.Railway.WorkSigns.States.ToList();
+        w.I32(signs.Count);
+        foreach (var (sign, stands) in signs)
+            w.I32(sign).U8((byte)stands);
         var trains = simulation.Trains.Where(sent).ToList();
         w.U16((ushort)trains.Count);
         foreach (var train in trains)
@@ -1077,6 +1086,13 @@ public static class Protocol
             gates.Add((r.I32(), r.I32(), (GateStands)Math.Min(r.U8(), (byte)GateStands.KnockedRight)));
         if (newest)
             railway.Gates.Take(gates);
+
+        var signs = new List<(int, SignStands)>();
+        var signCount = Math.Clamp(r.I32(), 0, 100000);
+        for (var k = 0; k < signCount; k++)
+            signs.Add((r.I32(), (SignStands)Math.Min(r.U8(), (byte)SignStands.Front)));
+        if (newest)
+            railway.WorkSigns.Take(signs);
 
         var corrections = new List<(int, double, bool, double, bool)>();
         if (newest)

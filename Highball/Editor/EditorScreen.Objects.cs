@@ -111,7 +111,7 @@ public sealed partial class EditorScreen
     }
 
     /// An object's model as it's shown.
-    private static string ObjectName(RouteObject routeObject) => routeObject.Kind == ObjectKind.Derail ? "Derail" : ModelName(routeObject.Model);
+    private static string ObjectName(RouteObject routeObject) => routeObject.Kind switch { ObjectKind.Derail => "Derail", ObjectKind.WorkSign => "Men at work sign", _ => ModelName(routeObject.Model) };
 
     /// Whether it's the Lights & Utility tool that's on; or either object tool (it, or Buildings).
     private bool OnLineside => _tool == Tool.Lineside;
@@ -722,7 +722,7 @@ public sealed partial class EditorScreen
         _selectedObject = _world.Track.PlaceBuilding(new RouteObject
         {
             Kind = ObjectKind.Structure, Model = model, X = at.X, Y = height ?? HeightAt(source)(at.X, at.Z), Z = at.Z, Heading = heading,
-        }, tracks);
+        }, tracks, _world.Renderer?.Buildings.PolesOf(model));
         EndChange();
     }
 
@@ -990,9 +990,9 @@ public sealed partial class EditorScreen
             var (foot, way) = (piece.Part.At(t), piece.Part.DirectionAt(t));
             var left = JunctionGeometry.LeftOf(way);
             var onLeft = (p.X - foot.X) * left.X + (p.Z - foot.Z) * left.Z >= 0.0;
-            _linesideGhost.Add((Beside(foot, way, onLeft, section.Outer + _linesideRoadOffset), way, onLeft));
+            _linesideGhost.Add((Beside(foot, way, onLeft, section.Full + _linesideRoadOffset), way, onLeft));
             if (clicked)
-                _fenceStart = (forward => RoadNetwork.Walk(piece, t, forward).Select(w => (w.Part, w.Segment.Section.Outer + _linesideRoadOffset)),
+                _fenceStart = (forward => RoadNetwork.Walk(piece, t, forward).Select(w => (w.Part, w.Segment.Section.Full + _linesideRoadOffset)),
                     () => _world.Roads.Segments.ContainsKey(piece.Id), p);
             return;
         }
@@ -1424,6 +1424,7 @@ public sealed partial class EditorScreen
         ObjectKind.SignalBridge => "Signal bridge",
         ObjectKind.SignalHouse when o.Model == TrackNetwork.PropaneTank => "Propane tank",
         ObjectKind.SignalHouse => "Signal house",
+        ObjectKind.WorkSign => "Men at work sign",
         _ => o.Kind.ToString(),
     };
 
@@ -1438,7 +1439,7 @@ public sealed partial class EditorScreen
         var rows = new List<(string, string)> { ("Kind", kind), ("Model", routeObject.Model) };
         if (routeObject.Kind == ObjectKind.SignalBridge)
             rows.Add(("Span", Units.Length(routeObject.Span)));
-        else if (routeObject.Kind != ObjectKind.Derail)
+        else if (routeObject.Kind is not (ObjectKind.Derail or ObjectKind.WorkSign))
             rows.Add(("Placement", routeObject.ByTrack ? "Trackside" : "Free"));
         if (routeObject.ByTrack)
             rows.Add(("Off the track", Units.Length(routeObject.Offset)));
@@ -1448,6 +1449,8 @@ public sealed partial class EditorScreen
         Rows("##object", [.. rows], width);
         if (routeObject.Kind == ObjectKind.Derail)
             DerailRows(routeObject, width);
+        if (routeObject.Kind == ObjectKind.WorkSign)
+            WorkSignRows(routeObject, width);
         if (routeObject.Kind == ObjectKind.Sign && SignMeshes.LinesOf(routeObject.Model) is var count and > 0)
             SignTextRows(routeObject, count, width);
         if (routeObject.Kind == ObjectKind.SignalHouse && routeObject.Model != TrackNetwork.PropaneTank)

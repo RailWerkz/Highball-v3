@@ -1,4 +1,5 @@
 ﻿using System.Runtime.InteropServices;
+using Brutal.Numerics;
 using Brutal.StbApi;
 using RailWerkz.Core.IO;
 using RailWerkz.Core.Logging;
@@ -9,15 +10,16 @@ namespace Highball.World;
 /// The terrain's detail textures: its materials' maps from Content/Materials/Library/Ground/{Material}/{Size}/{Material}_{Map}.png, each map
 /// one texture array with a layer for each material (Materials' order), so terrain.frag binds four arrays and picks the material by
 /// layer: albedo (BC1, sRGB), normals (BC5: x and y), the packed ambient occlusion and roughness (BC5) and displacement (BC4), each with
-/// its whole mip chain; then the broad noise (BroadNoise). Bound in that order.
+/// its whole mip chain; then the broad noise (BroadNoise) and the pictures of far grass (GrassPictures).
+/// Bound in that order.
 ///
 /// The maps are compressed here, once, on every core (BlockCompress), and kept compressed in %LocalAppData%/Highball/TextureCache, so
 /// after the first time they load in moments. Their size is the Terrain textures setting (1K, 2K or 4K); when it changes, the new ones
 /// are got ready in the background and swapped in, the ground drawn with the old ones meanwhile.
 public sealed class GroundTextures : IDisposable
 {
-    /// How many textures are bound: the four maps' arrays, then the broad noise.
-    public const int Count = 5;
+    /// How many textures are bound: the four maps' arrays, the broad noise, then the far grass.
+    public const int Count = 6;
 
     /// The materials, in their layers' order: what a GroundPaint's numbers mean, saved with what's painted, so a new one goes on the end
     /// (no more than GroundPaint.Most). terrain_ground.glsl and cover.glsl have them in the same order.
@@ -52,6 +54,8 @@ public sealed class GroundTextures : IDisposable
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Highball", "TextureCache", "Terrain");
 
     private readonly Texture2D _noise;
+    private Texture2D? _grass;
+    private (byte[] Data, (int Offset, int Width, int Height)[] Levels) _grassMade;
     private Texture2D[] _arrays = [];
     private int _size;
     private Task<(byte[] Data, (int Offset, int Width, int Height)[] Levels)[]>? _baking;
@@ -74,6 +78,9 @@ public sealed class GroundTextures : IDisposable
             _baking = Task.Run(() =>
             {
                 using var working = Workers.Pool("Terrain textures").Begin();
+                // (The far grass, once: the same whatever the size.)
+                if (_grassMade.Data is null)
+                    _grassMade = GrassPictures.Bake();
                 return Bake(wanted);
             });
         }
@@ -103,7 +110,9 @@ public sealed class GroundTextures : IDisposable
 
         var (oldArrays, oldBinding) = (_arrays, Binding);
         (_arrays, _size) = (arrays, _bakingSize);
-        Binding = new TextureBinding([.. arrays, _noise]);
+        _grass ??= Texture2D.FromBlockLayers("terrain.farGrass", Brutal.VulkanApi.VkFormat.Bc1RGBAUNormBlock, GrassPictures.Size, GrassPictures.Size,
+            GrassPictures.Count, _grassMade.Data!, _grassMade.Levels);
+        Binding = new TextureBinding([.. arrays, _noise, _grass]);
         oldBinding?.Dispose();
         foreach (var texture in oldArrays)
             texture.Dispose();
@@ -250,18 +259,8 @@ public sealed class GroundTextures : IDisposable
                 // Red and green: two of it, unlike each other.
                 for (var channel = 0; channel < 2; channel++)
                 {
-                    var (px, py) = ((double)x / NoiseSize * NoisePeriod, (double)y / NoiseSize * NoisePeriod);
-                    double sum = 0, total = 0, amplitude = 0.5;
-                    for (var octave = 0; octave < 5; octave++)
-                    {
-                        var period = NoisePeriod << octave;
-                        sum += Noise(px, py, period, (uint)(octave + channel * 16)) * amplitude;
-                        total += amplitude;
-                        (px, py) = (px * 2.0, py * 2.0);
-                        amplitude *= 0.5;
-                    }
-
-                    pixels[i + channel] = (byte)Math.Clamp(Math.Round(sum / total * 255.0), 0, 255);
+                    var value = Broad((double)x / NoiseSize * NoisePeriod, (double)y / NoiseSize * NoisePeriod, channel);
+                    pixels[i + channel] = (byte)Math.Clamp(Math.Round(value * 255.0), 0, 255);
                 }
 
                 pixels[i + 3] = 255;
@@ -269,6 +268,48 @@ public sealed class GroundTextures : IDisposable
         });
         return Texture2D.FromPixels(NoiseSize, NoiseSize, pixels, repeat: true, mipmaps: true, name: "ground.broadnoise");
     }
+
+    /// The broad noise at a place (in its lattice's cells), 0 to 1: one of the two.
+    internal static double Broad(double x, double y, int channel)
+    {
+        double sum = 0, total = 0, amplitude = 0.5;
+        for (var octave = 0; octave < 5; octave++)
+        {
+            sum += Noise(x, y, NoisePeriod << octave, (uint)(octave + channel * 16)) * amplitude;
+            total += amplitude;
+            (x, y) = (x * 2.0, y * 2.0);
+            amplitude *= 0.5;
+        }
+
+        return sum / total;
+    }
+
+    private static readonly Lazy<float3[]> Averages = new(() =>
+    {
+        var averages = new float3[Materials.Length];
+        Parallel.For(0, averages.Length, m =>
+        {
+            using var image = Stb.Load(ContentPath.Get(Path.Combine("Materials", "Library", "Ground", Materials[m], "1K", $"{Materials[m]}_Albedo.png")), 4);
+            var pixels = MemoryMarshal.AsBytes(image.AsSpan<byte4>());
+            var (counts, count) = (new long[3, 256], pixels.Length / 4);
+            for (var i = 0; i < pixels.Length; i += 4)
+                for (var c = 0; c < 3; c++)
+                    counts[c, pixels[i + c]]++;
+            float Mean(int c)
+            {
+                var sum = 0.0;
+                for (var v = 0; v < 256; v++)
+                    sum += counts[c, v] * (v <= 10 ? v / 255.0 / 12.92 : Math.Pow((v / 255.0 + 0.055) / 1.055, 2.4));
+                return (float)(sum / count);
+            }
+
+            averages[m] = new float3(Mean(0), Mean(1), Mean(2));
+        });
+        return averages;
+    });
+
+    /// A material's average colour (linear), as terrain_ground.glsl's averageOf reads it; worked out once, on whichever thread first asks.
+    internal static float3 AverageOf(int material) => Averages.Value[material];
 
     /// Value noise whose lattice wraps every period cells (smoothstep between the corners' hashes, as noise.glsl's).
     private static double Noise(double x, double y, int period, uint seed)
@@ -304,5 +345,6 @@ public sealed class GroundTextures : IDisposable
         foreach (var texture in _arrays)
             texture.Dispose();
         _noise.Dispose();
+        _grass?.Dispose();
     }
 }

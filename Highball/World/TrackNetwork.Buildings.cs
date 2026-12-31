@@ -71,6 +71,18 @@ public readonly record struct BuildingTrack(double X, double Z0, double Z1, bool
 /// A switch a building brings with it: its frog number, the side its reverse route goes off to and the side its stand's on, from its points.
 public readonly record struct BuildingSwitch(int Number, Hand Hand, Hand Stand);
 
+/// A pole or tower a building brings with it, one of the utility poles, to be wired as any other: its model, and in the building's own axes
+/// where it stands and the way it faces.
+public readonly record struct BuildingPole(string Model, double X, double Y, double Z, double WayX, double WayZ);
+
+/// Where a building's own drive ends, for a road to be laid from or to: in the building's own axes, the way on out of it, and how wide
+/// it's paved (metres).
+public readonly record struct BuildingRoadEnd(double X, double Y, double Z, double WayX, double WayZ, double Width);
+
+/// A wire a building brings with it (a mast's guy), drawn as the wires between poles are: its two ends in the building's own axes, and how
+/// thick it is (metres across).
+public readonly record struct BuildingWire(Brutal.Numerics.float3 From, Brutal.Numerics.float3 To, float Thick);
+
 /// Buildings with their own tracks (Plans/Building-Tracks.md): a building made to stand over track (its model says where:
 /// BuildingMeshes.TracksOf) brings it, real track laid with it, level at the height it stands at (or its rails level with its concrete:
 /// BuildingTrack.Paved), a placed node at each end for track to be laid on from. Each piece says which building it's of (TrackSegment.Building). It's placed, moved, turned and
@@ -184,8 +196,8 @@ public sealed partial class TrackNetwork
     }
 
     /// A building put down with its tracks, as part of the change being made: each joined to a free end already where one of its ends
-    /// comes, in line with it. The building.
-    public RouteObject PlaceBuilding(RouteObject building, IReadOnlyList<BuildingTrack> tracks)
+    /// comes, in line with it; and with its poles. The building.
+    public RouteObject PlaceBuilding(RouteObject building, IReadOnlyList<BuildingTrack> tracks, IReadOnlyList<BuildingPole>? poles = null)
     {
         var placed = PlaceObject(ModelKinds.Now(building));
         var front = WayOf(placed.Heading);
@@ -214,6 +226,13 @@ public sealed partial class TrackNetwork
 
         foreach (var (its, leg) in switches)
             AddJunction(Switched(new TrackJunction { Id = _nextJunctionId++, Kind = JunctionKind.Turnout, Number = its.Number, Hand = its.Hand, Stand = its.Stand }, leg[0].From, leg));
+        foreach (var pole in poles ?? [])
+            PlaceObject(new RouteObject
+            {
+                Kind = ObjectKind.Pole, Model = pole.Model, Building = placed.Id, Y = placed.Y + pole.Y,
+                X = placed.X + front.Z * pole.X + front.X * pole.Z, Z = placed.Z - front.X * pole.X + front.Z * pole.Z,
+                Heading = BearingOf((front.Z * pole.WayX + front.X * pole.WayZ, -front.X * pole.WayX + front.Z * pole.WayZ)),
+            });
         return placed;
     }
 
@@ -259,9 +278,38 @@ public sealed partial class TrackNetwork
         return laid;
     }
 
+    /// A building read from a file that has its heading to a tenth of a degree only (as they were all saved once) turned to where its own track,
+    /// saved to the millimetre, has it: a long bridge's rails were as much as 6 cm out at its ends. By its longest straight piece read in,
+    /// along it or square to it. Not a change to the route: it's saved with its tile's next.
+    private void LineUp(int id)
+    {
+        if (!_objects.TryGetValue(id, out var building) || building.Kind != ObjectKind.Structure || Math.Abs(building.Heading * 10.0 - Math.Round(building.Heading * 10.0)) > 1e-6)
+            return;
+        TrackSegment? longest = null;
+        for (var dj = -1; dj <= 1; dj++)
+            for (var di = -1; di <= 1; di++)
+                if (_tileSegments.TryGetValue(new Tile(building.Tile.I + di, building.Tile.J + dj), out var here))
+                    foreach (var segment in here)
+                        if (segment.Building == id && !segment.Part.Curve && !segment.Part.Spiral && segment.Part.Length > (longest?.Part.Length ?? 2.0))
+                            longest = segment;
+        if (longest is null)
+            return;
+        var off = (BearingOf(longest.Part.DirectionAt(0.0)) - building.Heading) % 90.0;
+        off -= Math.Round(off / 90.0) * 90.0;
+        // (No more than the rounding, and more than the millimetres its ends are saved to.)
+        if (Math.Abs(off) > 0.051 || Math.Abs(off) * Math.PI / 180.0 * longest.Part.Length < 0.0015)
+            return;
+        DetachObject(building);
+        AttachObject(building with { Heading = (building.Heading + off + 360.0) % 360.0 });
+    }
+
     /// A building's own track (the pieces read in round it).
     public List<TrackSegment> TrackOf(RouteObject building) =>
         building.Kind == ObjectKind.Structure ? SegmentsNear(building.Tile).FindAll(s => s.Building == building.Id) : [];
+
+    /// A building's own poles (those read in round it), as they are now.
+    public List<RouteObject> PolesOf(RouteObject building) =>
+        building.Kind == ObjectKind.Structure ? [.. ObjectsAround(building.Tile).Where(o => o.Kind == ObjectKind.Pole && o.Building == building.Id)] : [];
 
     /// Whether track that isn't a building's own is joined to its: it stays where it is till that's taken away.
     public bool IsJoined(RouteObject building) => TrackOf(building).Exists(s => s.From.Segments.Exists(o => o.Building != building.Id) || s.To.Segments.Exists(o => o.Building != building.Id));
@@ -279,10 +327,11 @@ public sealed partial class TrackNetwork
                 Hold(node, false, node.Y);
     }
 
-    /// A building's own track laid again where the building's gone (moved, turned, raised), as part of the change being made.
+    /// A building's own track laid again, and its poles put, where the building's gone (moved, turned, raised), as part of the change being
+    /// made; the poles' wires stay on them.
     private void Follow(RouteObject was, RouteObject now)
     {
-        if ((was.X, was.Y, was.Z, was.Heading) == (now.X, now.Y, now.Z, now.Heading) || TrackOf(was) is not { Count: > 0 } own)
+        if ((was.X, was.Y, was.Z, was.Heading) == (now.X, now.Y, now.Z, now.Heading))
             return;
         var (f0, f1) = (WayOf(was.Heading), WayOf(now.Heading));
         (double X, double Z) Moved((double X, double Z) p)
@@ -291,6 +340,19 @@ public sealed partial class TrackNetwork
             var (x, z) = (dx * f0.Z - dz * f0.X, dx * f0.X + dz * f0.Z);
             return (now.X + f1.Z * x + f1.X * z, now.Z - f1.X * x + f1.Z * z);
         }
+
+        foreach (var pole in PolesOf(was))
+        {
+            var at = Moved((pole.X, pole.Z));
+            Replace(pole, pole with
+            {
+                X = at.X, Y = pole.Y + now.Y - was.Y, Z = at.Z, Tile = Tiles.Under(at),
+                Heading = ((pole.Heading + now.Heading - was.Heading) % 360.0 + 360.0) % 360.0,
+            });
+        }
+
+        if (TrackOf(was) is not { Count: > 0 } own)
+            return;
 
         var lines = own.Select(s => RunOf(s)).DistinctBy(r => r.Segments.Min(s => s.Id)).Select(r => (Parts: WholeParts(r.Segments, r.A, Moved), Like: r.Segments[0],
             Paved: r.Segments[0].Paved, Rise: r.Segments[0].Paved == Paving.None && !r.Segments[0].Bedded ? 0.0 : r.A.Y - was.Y, ClosedA: r.A.Closed, ClosedB: r.B.Closed)).ToList();

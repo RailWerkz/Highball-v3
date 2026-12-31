@@ -51,6 +51,9 @@ public sealed class CrossingMeshes : IDisposable
     /// How wide a strip of timber along a rail is (Strips: a 12 in timber's).
     private const double StripWidth = 0.3;
 
+    /// About how wide a timber panel's boards are (10 in timbers').
+    private const double BoardWidth = 0.254;
+
     /// A model: its parts by node name (the cantilevers'), or its meshes by material, each with its look (the mast's).
     private sealed record Model(Dictionary<string, ModelFile.Shape> Parts, List<(ModelFile.Shape Shape, ModelFile.Look Look)> Looks);
 
@@ -90,6 +93,10 @@ public sealed class CrossingMeshes : IDisposable
         public int Crossing { get; } = crossing;
         public List<(KeptTexture Texture, Mesh Mesh)> Lenses { get; } = [];
         public List<Arm> Arms { get; } = [];
+
+        /// Its flashers' lenses, for their lights from far off (Lamps): each one's middle (the route's metres), the way it faces, and which
+        /// of its set's two lamps it is.
+        public List<(double X, double Y, double Z, float3 Facing, int Lamp)> Lights { get; } = [];
     }
 
     /// A piece of a gate's arm assembly: its model's shape (the mast's own frame; it swings about the Shaft), where its mast stands and
@@ -151,6 +158,9 @@ public sealed class CrossingMeshes : IDisposable
     /// Counts the times what's drawn changed (for the shadows' kept layers).
     public int Version { get; private set; }
 
+    /// The tiles' edges of asphalt with no curb, by the cell of the ground they're in (RoadLips): another for a tile each time it's built.
+    public Dictionary<Tile, Dictionary<(int I, int J), LipPiece[]>> Lips { get; } = [];
+
     /// The crossings laid out in the tiles built (each road's piece over the tracks, as drawn).
     public IEnumerable<CrossingLayout> Layouts => _tiles.Values.SelectMany(b => b.Layouts.Select(l => l.Layout));
 
@@ -206,6 +216,7 @@ public sealed class CrossingMeshes : IDisposable
         {
             Free(_tiles[tile]);
             _tiles.Remove(tile);
+            Lips.Remove(tile);
             Version++;
         }
 
@@ -252,12 +263,12 @@ public sealed class CrossingMeshes : IDisposable
         foreach (var (layout, fromEnd, toEnd) in crossings)
         {
             Road(layout, ground);
-            // (A dirt road's not painted.)
-            if (!layout.Island && layout.Crossing.RoadSurface != "Dirt")
+            // (An unpaved road's not painted.)
+            if (!layout.Island && !Crossings.Unpaved(layout.Crossing.RoadSurface))
                 Paint(layout, ground, fromEnd, toEnd);
-            if (layout.Crossing.Surface != "Asphalt")
-                foreach (var track in layout.Tracks)
-                    Panels(layout, track, ground);
+            for (var k = 0; k < layout.Tracks.Length; k++)
+                if (Crossings.PadOf(layout.Crossing, k) is var pad && pad != "Asphalt")
+                    Panels(layout, layout.Tracks[k], pad, k, ground);
             var parts = new Working(layout.Crossing.Id);
             var lenses = new Dictionary<string, MeshBuilder>(StringComparer.OrdinalIgnoreCase);
             Warn(layout, models, lenses, parts, corner);
@@ -266,6 +277,7 @@ public sealed class CrossingMeshes : IDisposable
                 working.Add(parts);
         }
 
+        Lips[tile] = LipPiece.Filed(ground.Lips);
         return new Built(ground.Build(), [.. models.Where(m => m.Value.Count > 0).Select(m => (TextureOf(m.Key), m.Value.Build()!))], crossings, working);
     }
 
@@ -275,7 +287,9 @@ public sealed class CrossingMeshes : IDisposable
     /// edge to edge, and its skirts sloping down from its edges; an island's ends sloping down too.
     private static void Road(CrossingLayout layout, MeshBuilder b)
     {
-        var material = new float2(Crossings.RoadCode(layout.Crossing.RoadSurface), Crossings.RoadSeed(layout.Crossing.Id));
+        var material = new float2(Crossings.RoadCode(layout.Crossing.RoadSurface), Crossings.RoadSeed(layout.Crossing.Id)
+            + (RoadSection.Of(layout.Crossing.Preset) is { Turn: 0.0 } section ? Crossings.Laid(layout.Crossing.RoadSurface, section.Lane, Crossings.WearOf(layout.Crossing))
+                : Crossings.IsAsphalt(layout.Crossing.RoadSurface) ? Crossings.Laid(layout.Crossing.RoadSurface, 0.0, Crossings.WearOf(layout.Crossing)) : 0f));
         var half = layout.HalfWidth;
         // (A row every metre; over the tracks and a little either side, where a slanting track's panels cross the rows, every quarter
         // metre, so the road keeps under them between its rows.)
@@ -286,6 +300,8 @@ public sealed class CrossingMeshes : IDisposable
         stations.Add(layout.RoadTo);
 
         double SkirtAt(double s) => s > layout.PlateauOuterFrom - 4.0 && s < layout.PlateauOuterTo + 4.0 ? SkirtNearTracks : Skirt;
+        var asphalt = Crossings.IsAsphalt(layout.Crossing.RoadSurface);
+        double SkirtOut(double s) => asphalt && SkirtAt(s) == Skirt ? 0.12 : 1.5;
         double3 At(double s, double left, double down = 0.0)
         {
             var (x, z) = layout.Point(s, left);
@@ -324,17 +340,24 @@ public sealed class CrossingMeshes : IDisposable
             for (var c = 0; c + 1 < across.Length; c++)
                 b.Quad(At(s0, across[c]), At(s1, across[c]), At(s1, across[c + 1]), At(s0, across[c + 1]), MeshBuilder.Up,
                     new float2((float)s0, (float)across[c]), new float2((float)s1, (float)across[c]), new float2((float)s1, (float)across[c + 1]),
-                    new float2((float)s0, (float)across[c + 1]), material);
+                    new float2((float)s0, (float)across[c + 1]), Crossings.ByEdge(material, half - Math.Abs(across[c])), Crossings.ByEdge(material, half - Math.Abs(across[c + 1])));
 
             // (Each edge's skirt, sloping out and down 1 in 1.5.)
             foreach (var side in (ReadOnlySpan<double>)[1.0, -1.0])
             {
                 var (d0, d1) = (SkirtAt(s0), SkirtAt(s1));
                 var edge = side * half;
-                var (o0, o1) = (side * (half + d0 * 1.5), side * (half + d1 * 1.5));
+                var (o0, o1) = (side * (half + d0 * SkirtOut(s0)), side * (half + d1 * SkirtOut(s1)));
                 b.Quad(At(s0, edge), At(s1, edge), At(s1, o1, d1), At(s0, o0, d0), MeshBuilder.Up,
                     new float2((float)s0, (float)edge), new float2((float)s1, (float)edge), new float2((float)s1, (float)o1), new float2((float)s0, (float)o0),
-                    material);
+                    Crossings.ByEdge(material, 0.0));
+                // (Its broken lip, where the ground's up by it: RoadLips.)
+                if (asphalt && !layout.Island)
+                {
+                    (double X, double Z) Off(double s) => (layout.Point(s, edge), layout.Point(s, edge + side)) is var (on, off) ? (off.X - on.X, off.Z - on.Z) : default;
+                    var way = new float2(0f, (float)side);
+                    b.Lips.Add(new LipPiece(At(s0, edge), At(s1, edge), Off(s0), Off(s1), new float2((float)s0, (float)edge), new float2((float)s1, (float)edge), way, way, material));
+                }
             }
         }
     }
@@ -363,8 +386,10 @@ public sealed class CrossingMeshes : IDisposable
             var (u0, u1) = (k / (double)pieces, (k + 1) / (double)pieces);
             var (a, c) = ((S: p.S + ds * u0, L: p.L + dl * u0), (S: p.S + ds * u1, L: p.L + dl * u1));
             var (along0, along1) = ((float)(u0 * length), (float)(u1 * length));
-            b.Quad(At(a.S + ns, a.L + nl), At(c.S + ns, c.L + nl), At(c.S - ns, c.L - nl), At(a.S - ns, a.L - nl), MeshBuilder.Up,
-                new float2(along0, 0f), new float2(along1, 0f), new float2(along1, 1f), new float2(along0, 1f), material);
+            var (left, right) = (At(a.S + ns, a.L + nl), At(a.S - ns, a.L - nl));
+            b.Quad(left, At(c.S + ns, c.L + nl), At(c.S - ns, c.L - nl), right, MeshBuilder.Up,
+                new float2(along0, 0f), new float2(along1, 0f), new float2(along1, 1f), new float2(along0, 1f),
+                width == RoadSection.LineWidth ? RoadSection.Across(material, left.X - right.X, left.Z - right.Z) : material);
         }
     }
 
@@ -377,11 +402,11 @@ public sealed class CrossingMeshes : IDisposable
         if (!section.EdgeLines && fromEnd == CentreLine.None && toEnd == CentreLine.None)
             return;
         // (Each line its own worn stripe of the paint's texture.)
-        var lines = 0;
-        float2 White() => RoadSection.LineMaterial(false, layout.Crossing.Id * 7 + lines++);
-        float2 Yellow() => RoadSection.LineMaterial(true, layout.Crossing.Id * 7 + lines++);
+        var (lines, wear) = (0, Crossings.WearOf(layout.Crossing));
+        float2 White() => RoadSection.LineMaterial(false, layout.Crossing.Id * 7 + lines++, wear);
+        float2 Yellow() => RoadSection.LineMaterial(true, layout.Crossing.Id * 7 + lines++, wear);
         var half = layout.HalfWidth;
-        var edge = section.LanesEach * section.Lane;
+        var edge = section.EdgeLine;
         var (first, last) = (layout.Tracks[0], layout.Tracks[^1]);
         // (Each so far before the nearest rail's middle at either edge, a slanting track's nearer at one.)
         var stopIn = Math.Min(layout.TrackAt(first, half), layout.TrackAt(first, -half)) - StopBefore / Crossings.Sine(layout.Way, first.Way);
@@ -413,28 +438,41 @@ public sealed class CrossingMeshes : IDisposable
 
             for (var lane = 1; lane < section.LanesEach; lane++)
                 foreach (var sign in (ReadOnlySpan<double>)[1.0, -1.0])
-                    Dashed(from, to, sign * lane * section.Lane, White());
+                    Dashed(from, to, sign * (section.InnerShoulder + lane * section.Lane), White());
+
+            // (A turning lane's down its middle: solid on the traffic's side, dashed on its own.)
+            if (section.Turn > 0.0)
+                foreach (var sign in (ReadOnlySpan<double>)[1.0, -1.0])
+                {
+                    var (solid, dashed) = (sign * (section.InnerShoulder + RoadSection.DoubleOffset), sign * (section.InnerShoulder - RoadSection.DoubleOffset));
+                    Stroke(layout, b, (from, solid), (to, solid), RoadSection.LineWidth, Yellow());
+                    Dashed(from, to, dashed, Yellow());
+                }
         }
 
         // (Coming in from the road's start the traffic keeps to its right: the road's right, its negative side; from its end, its left.
         // A road with a centre line stopped at it, one without across its whole width.)
-        var middle = RoadSection.DoubleOffset + RoadSection.LineWidth * 0.5;
+        var middle = section.InnerShoulder + RoadSection.DoubleOffset + RoadSection.LineWidth * 0.5;
+        var turns = section.Turn > 0.0;
         if (stopIn - StopWidth > layout.RoadFrom)
-            Stroke(layout, b, (stopIn - StopWidth * 0.5, -edge), (stopIn - StopWidth * 0.5, fromEnd != CentreLine.None ? -middle : edge), StopWidth, White());
+            Stroke(layout, b, (stopIn - StopWidth * 0.5, -edge), (stopIn - StopWidth * 0.5, turns || fromEnd != CentreLine.None ? -middle : edge), StopWidth, White());
         if (stopOut + StopWidth < layout.RoadTo)
-            Stroke(layout, b, (stopOut + StopWidth * 0.5, edge), (stopOut + StopWidth * 0.5, toEnd != CentreLine.None ? middle : -edge), StopWidth, White());
+            Stroke(layout, b, (stopOut + StopWidth * 0.5, edge), (stopOut + StopWidth * 0.5, turns || toEnd != CentreLine.None ? middle : -edge), StopWidth, White());
     }
 
     // --- The panels. ---
 
     /// A track's panels where the road crosses it, at its rails' top: between the rails and outside each, as long along the track as
     /// the road's width needs at its angle (and a little), a flangeway's gap inside each rail; concrete in 8 ft panels, timber whole;
-    /// strips, timber only StripWidth wide along each side of each rail (the road between them and past them).
-    private static void Panels(CrossingLayout layout, CrossingTrack track, MeshBuilder b)
+    /// strips, timber only StripWidth wide along each side of each rail (the road between them and past them). Which: pad (Crossings.PadOf),
+    /// the track's number along the road index. Each panel's texture from its own first corner, with a number of its own (track.frag's
+    /// crossingPanel): concrete's its length, timber's how wide its boards are, a whole number of them to a panel.
+    private static void Panels(CrossingLayout layout, CrossingTrack track, string pad, int index, MeshBuilder b)
     {
-        var inStrips = layout.Crossing.Surface == "Strips";
-        var timber = inStrips || layout.Crossing.Surface == "Timber";
-        var material = new float2(MaterialLibrary.Code(7, MaterialLibrary.Look(timber ? "Crossing.Timber" : "Crossing.Concrete")), 0.5f);
+        var inStrips = pad == "Strips";
+        var timber = inStrips || pad == "Timber";
+        var code = MaterialLibrary.Code(7, MaterialLibrary.Look(timber ? "Crossing.Timber" : "Crossing.Concrete"));
+        var panel = 0;
         var centre = layout.Point(track.S, 0.0);
         var along = track.Way;
         var side = JunctionGeometry.LeftOf(along);
@@ -466,17 +504,20 @@ public sealed class CrossingMeshes : IDisposable
         foreach (var (c0, c1) in strips)
             foreach (var (a0, a1) in pieces)
             {
+                var (long_, wide) = ((float)(a1 - a0), (float)(c1 - c0));
+                var laid = timber ? 1000f + MathF.Floor(wide / Math.Max(1, (int)Math.Round(wide / BoardWidth)) * 1000f + 0.5f) : MathF.Round(long_ * 100f);
+                var material = new float2(code, laid + 0.02f + 0.96f * Crossings.RoadSeed((layout.Crossing.Id % 1000003) * 31 + index * 7 + panel++));
                 b.Quad(At(a0, c0), At(a1, c0), At(a1, c1), At(a0, c1), MeshBuilder.Up,
-                    new float2((float)a0, (float)c0), new float2((float)a1, (float)c0), new float2((float)a1, (float)c1), new float2((float)a0, (float)c1), material);
+                    new float2(0f, 0f), new float2(long_, 0f), new float2(long_, wide), new float2(0f, wide), material);
                 const double d = PanelDepth;
                 b.Quad(At(a0, c0), At(a1, c0), At(a1, c0, d), At(a0, c0, d), new double3(-side.X, 0.0, -side.Z),
-                    new float2((float)a0, 0f), new float2((float)a1, 0f), new float2((float)a1, (float)d), new float2((float)a0, (float)d), material);
+                    new float2(0f, 0f), new float2(long_, 0f), new float2(long_, (float)d), new float2(0f, (float)d), material);
                 b.Quad(At(a0, c1), At(a1, c1), At(a1, c1, d), At(a0, c1, d), new double3(side.X, 0.0, side.Z),
-                    new float2((float)a0, 0f), new float2((float)a1, 0f), new float2((float)a1, (float)d), new float2((float)a0, (float)d), material);
+                    new float2(0f, 0f), new float2(long_, 0f), new float2(long_, (float)d), new float2(0f, (float)d), material);
                 b.Quad(At(a0, c0), At(a0, c1), At(a0, c1, d), At(a0, c0, d), new double3(-along.X, 0.0, -along.Z),
-                    new float2((float)c0, 0f), new float2((float)c1, 0f), new float2((float)c1, (float)d), new float2((float)c0, (float)d), material);
+                    new float2(0f, 0f), new float2(wide, 0f), new float2(wide, (float)d), new float2(0f, (float)d), material);
                 b.Quad(At(a1, c0), At(a1, c1), At(a1, c1, d), At(a1, c0, d), new double3(along.X, 0.0, along.Z),
-                    new float2((float)c0, 0f), new float2((float)c1, 0f), new float2((float)c1, (float)d), new float2((float)c0, (float)d), material);
+                    new float2(0f, 0f), new float2(wide, 0f), new float2(wide, (float)d), new float2(0f, (float)d), material);
             }
     }
 
@@ -488,6 +529,15 @@ public sealed class CrossingMeshes : IDisposable
     {
         var crossing = layout.Crossing;
         MeshBuilder Into(Dictionary<string, MeshBuilder> builders, string key) => builders.TryGetValue(key, out var b) ? b : builders[key] = new MeshBuilder(corner);
+
+        static bool Near(float3 off, float reach) => off.X * off.X + off.Y * off.Y + off.Z * off.Z < reach * reach;
+
+        // (A lens's light from far off: its middle and the way it faces, in its model's axes.)
+        void Light(float3 at, float3 facing, int lamp, float3 foot, float3 xAxis, float3 zAxis)
+        {
+            var (p, way) = (foot + xAxis * at.X + new float3(0f, at.Y, 0f) + zAxis * at.Z, xAxis * facing.X + zAxis * facing.Z);
+            working.Lights.Add((corner.X + p.X, p.Y, corner.Z + p.Z, way, lamp));
+        }
 
         // (A textured part (Body|<texture>) with the models, by its texture; its faces at a lamp (lamps: the model's) with the lenses,
         // each its lamp's.)
@@ -502,7 +552,13 @@ public sealed class CrossingMeshes : IDisposable
             }
 
             foreach (var (part, lamp) in ByLamp(shape, lamps))
+            {
                 Into(lamp == 0 ? models : lenses, texture).Place(part, foot, xAxis, zAxis, new float2(0f, lamp));
+                // (Every head's lens of the lamp's in the one part: those of its lamps with faces there.)
+                foreach (var its in lamps.Where(l => l.Lamp == lamp && part.Indices.Any(i => Near(part.Positions[i] - l.At, LensRadius * 1.5f)
+                             && part.Normals[i].X * l.Facing.X + part.Normals[i].Z * l.Facing.Z > 0f)))
+                    Light(its.At, its.Facing, lamp, foot, xAxis, zAxis);
+            }
         }
 
         // (A builder's plate (SignalMeshes.Plate's, its models the signals'), its face at a place, facing the way given.)
@@ -583,7 +639,10 @@ public sealed class CrossingMeshes : IDisposable
                             Into(models, key).Place(placed, foot, x, z, default);
                         else
                             foreach (var (part, lamp) in MastLenses(placed))
+                            {
                                 Into(lenses, key).Place(part, foot, x, z, new float2(0f, lamp));
+                                Light(part.Indices.Aggregate(default(float3), (sum, i) => sum + part.Positions[i]) / part.Indices.Length, new float3(0f, 0f, 1f), lamp, foot, x, z);
+                            }
                     }
 
                     if (!flasher || crossing.Flashers != "Away")
@@ -824,6 +883,32 @@ public sealed class CrossingMeshes : IDisposable
 
     /// Which of a set's lamps are lit now (a mask: 1 the first, 2 the second; none off), for a crossing's warning: the two in turn.
     private static float LampsLit(bool lit) => !lit ? 0f : (Time.Now * FlashesAMinute / 60.0 % 1.0) < 0.5 ? 1f : 2f;
+
+    /// How far off a flasher's seen, day and night (metres), and how: they light nothing.
+    private const float LightsReach = 4000f;
+    private static readonly FarLight FlasherFar = new(LightsReach, 0.1f, 1f, 0.94f, 0.5f, Day: true);
+
+    /// The flashers lit now (their places the world's metres, from the terrain's origin tile, as the camera's), for their lights from far
+    /// off (FarLights): of the crossings warning, in the tiles near enough to the camera (cx, cz: the same metres).
+    public IEnumerable<Lamp> Lamps(Tile origin, double cx, double cz)
+    {
+        var (ox, oz) = (origin.I * Tiles.Size, -origin.J * Tiles.Size);
+        foreach (var (tile, built) in _tiles)
+        {
+            var (x, z) = ((tile.I - origin.I + 0.5) * Tiles.Size - cx, -(tile.J - origin.J + 0.5) * Tiles.Size - cz);
+            if (built.Working.Count == 0 || Math.Sqrt(x * x + z * z) > LightsReach + Tiles.Size * 0.75)
+                continue;
+            foreach (var working in built.Working)
+            {
+                if (working.Lights.Count == 0 || WarningOf?.Invoke(working.Crossing) is not { Lit: true })
+                    continue;
+                var now = (int)LampsLit(true);
+                foreach (var light in working.Lights)
+                    if (light.Lamp == now)
+                        yield return new Lamp(light.X - ox, light.Y, light.Z - oz, light.Facing, 0f, new float3(1f, 0.01f, 0f), -1f, -1f, -1f, default, Glares: false, Far: FlasherFar);
+            }
+        }
+    }
 
     /// The offset of a tile's corner from the camera, and whether it's near enough (and, as sees says, where it's wanted) to draw (its
     /// crossings' roads may reach a little past its edge).

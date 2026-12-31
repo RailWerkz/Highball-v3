@@ -54,6 +54,8 @@ public sealed class TerrainSource : IDisposable
         public volatile TileEdits? Edits;
         /// The retaining walls near it (SetRetaining), if there are any.
         public volatile WallLine[]? Walls;
+        /// The curbs near it the ground's cut along (SetRoadCuts), if there are any.
+        public volatile GroundCuts[]? Cuts;
     }
 
     /// The route's tiles' edits, read as the tiles are: one for as long as the game runs, whatever sources are opened over it.
@@ -63,6 +65,9 @@ public sealed class TerrainSource : IDisposable
 
     /// Cells of land cover a tile has a side (8 m), and of its splat (16 m).
     public const int CoverCells = TileFiles.CoverCells;
+
+    /// The land cover's class for water.
+    public const byte WaterClass = 80;
     public const int SplatCells = 128;
 
     /// A splat cell's words.
@@ -308,6 +313,7 @@ public sealed class TerrainSource : IDisposable
             if (!_wanted.Contains(tile.Id) || !_known.ContainsKey(tile.Id) || tiles.ContainsKey(tile.Id))
                 continue;
             tile.Walls = RetainingNear(tile.Id);
+            tile.Cuts = CutsNear(tile.Id);
             (changed ??= new Dictionary<Tile, TileData>(tiles))[tile.Id] = tile;
             AddChange(tile.Id);
             DueRound(tile.Id);
@@ -491,7 +497,7 @@ public sealed class TerrainSource : IDisposable
     /// that OSM hasn't, and it isn't the sea (ground at sea level), what most of the land round it is (grassland if none is).
     public static void FollowWater(byte[] cover, WaterTile water, float[] coarse, int coarseSide)
     {
-        var levels = water.Levels(CoverCells, 0, 0.5f);
+        var wet = water.Over(CoverCells, 0.5f).Wet;
         var step = (coarseSide - 1) / CoverCells;
         var was = (byte[])cover.Clone();
         Span<int> counts = stackalloc int[256];
@@ -499,7 +505,7 @@ public sealed class TerrainSource : IDisposable
             for (var x = 0; x < CoverCells; x++)
             {
                 var at = z * CoverCells + x;
-                if (!float.IsNaN(levels[at]))
+                if (wet[at])
                 {
                     cover[at] = 80;
                     continue;
@@ -1082,6 +1088,65 @@ public sealed class TerrainSource : IDisposable
     private WallLine[]? RetainingNear(Tile id) =>
         RetainingNear(id.I * Quads, -(id.J + 1) * Quads, (id.I + 1) * Quads, -id.J * Quads) is { Length: > 0 } near ? near : null;
 
+    // --- Curbs. ---
+
+    /// The curbs the ground's cut along, by the tile of the roads they're of (RoadMeshes.Cuts, as it was given), in samples here.
+    private IReadOnlyDictionary<Tile, GroundCuts>? _cutsGiven;
+    private volatile Dictionary<Tile, (GroundCuts Given, GroundCuts Here)> _cuts = [];
+
+    /// The roads' curbs as they are now: the patches and what grows round those that have come, gone or changed built again. Main thread.
+    public void SetRoadCuts(IReadOnlyDictionary<Tile, GroundCuts> given)
+    {
+        if (ReferenceEquals(given, _cutsGiven))
+            return;
+        _cutsGiven = given;
+        var was = _cuts;
+        var now = new Dictionary<Tile, (GroundCuts Given, GroundCuts Here)>();
+        var (x, z) = FromRoute((0.0, 0.0));
+        foreach (var (tile, cuts) in given)
+            now[tile] = was.TryGetValue(tile, out var had) && ReferenceEquals(had.Given, cuts) ? had : (cuts, cuts.Moved(x, z));
+        _cuts = now;
+        foreach (var tile in _tiles.Values)
+            tile.Cuts = CutsNear(tile.Id);
+        // (Only round the stretches that aren't as they were, a few cells of the ground at a time.)
+        const double Cell = 32.0;
+        var cells = new HashSet<(int I, int J)>();
+        foreach (var tile in was.Keys.Union(now.Keys))
+        {
+            var (before, after) = (was.TryGetValue(tile, out var b) ? b.Here : null, now.TryGetValue(tile, out var a) ? a.Here : null);
+            if (ReferenceEquals(before, after))
+                continue;
+            var changed = new HashSet<GroundCut>(before?.All ?? []);
+            changed.SymmetricExceptWith(after?.All ?? []);
+            foreach (var cut in changed)
+                cells.Add(((int)Math.Floor(cut.A.X / Cell), (int)Math.Floor(cut.A.Z / Cell)));
+        }
+
+        foreach (var (i, j) in cells)
+            HeightsEdited((int)(i * Cell) - RoundCuts, (int)(j * Cell) - RoundCuts, (int)((i + 1) * Cell) + RoundCuts, (int)((j + 1) * Cell) + RoundCuts);
+    }
+
+    /// How far round the start of a stretch of curb the ground's built again (metres: past the longest there is).
+    private const int RoundCuts = 6;
+
+    /// The curbs within reach of a sample rectangle.
+    public GroundCut[] CutsNear(int gx0, int gz0, int gx1, int gz1)
+    {
+        List<GroundCut>? found = null;
+        foreach (var (_, cuts) in _cuts.Values)
+            if (cuts.Meets(gx0 - 2, gz0 - 2, gx1 + 2, gz1 + 2))
+                foreach (var cut in cuts.All)
+                    if (cut.Bounds is var b && b.X1 >= gx0 - 2 && b.X0 <= gx1 + 2 && b.Z1 >= gz0 - 2 && b.Z0 <= gz1 + 2)
+                        (found ??= []).Add(cut);
+        return found is null ? [] : [.. found];
+    }
+
+    private GroundCuts[]? CutsNear(Tile id)
+    {
+        var near = _cuts.Values.Where(c => c.Here.Meets(id.I * Quads - 2, -(id.J + 1) * Quads - 2, (id.I + 1) * Quads + 2, -id.J * Quads + 2)).Select(c => c.Here).ToArray();
+        return near.Length > 0 ? near : null;
+    }
+
     /// The nearest of some walls to a place (samples), if the ground there's shaped by it.
     public static (WallLine Wall, WallLine.Place Place)? NearestWall(WallLine[] walls, double x, double z)
     {
@@ -1162,13 +1227,25 @@ public sealed class TerrainSource : IDisposable
         var fz = z / Spacing;
         var gx = (int)Math.Floor(fx);
         var gz = (int)Math.Floor(fz);
-        var tx = (float)(fx - gx);
-        var tz = (float)(fz - gz);
-        if (!TryHeight(gx, gz, out var a))
+        if (!TryHeight(gx, gz, out _))
             return KnownHeight(gx, gz);
         // (By a retaining wall the samples round it are either side of it: on its own side, the ground right against it.)
         if (_retaining.Length > 0 && Locate(_built, gx, gz, out var id, out _, out _) && _tiles.TryGetValue(id, out var tile) && ByWall(tile.Walls, fx, fz) is { } beside)
             return beside;
+        // (By a curb, as the ground's cut along it.)
+        if (_cuts.Count > 0 && Locate(_built, gx, gz, out var on, out _, out _) && _tiles.TryGetValue(on, out var held) && held.Cuts is { } cuts &&
+            GroundCuts.HeightBy(cuts, fx, fz, false, (px, pz) => BetweenSamples(px, pz) ?? KnownHeight(gx, gz)) is { } cut)
+            return (float)cut;
+        return BetweenSamples(fx, fz) ?? KnownHeight(gx, gz);
+    }
+
+    /// The ground's height at a place (samples) between those round it; null where it isn't in.
+    private float? BetweenSamples(double fx, double fz)
+    {
+        var (gx, gz) = ((int)Math.Floor(fx), (int)Math.Floor(fz));
+        var (tx, tz) = ((float)(fx - gx), (float)(fz - gz));
+        if (!TryHeight(gx, gz, out var a))
+            return null;
         if (!TryHeight(gx + 1, gz, out var b)) b = a;
         if (!TryHeight(gx, gz + 1, out var c)) c = a;
         if (!TryHeight(gx + 1, gz + 1, out var d)) d = a;
@@ -1315,7 +1392,7 @@ public sealed class TerrainSource : IDisposable
                     new GroundMix.Lie(lie, Vegetation.Smooth(0.03f, 0.25f, localMaterials.Z), regionalMaterials.Z), dry);
                 static uint B(float v) => (uint)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
                 splat[(row * SplatCells + column) * SplatWords] = B(MathF.Sqrt(cover.X)) | B(MathF.Sqrt(cover.Y)) << 8 | B(MathF.Sqrt(cover.Z)) << 16 | B(cover.W) << 24;
-                (splat[(row * SplatCells + column) * SplatWords + 1], splat[(row * SplatCells + column) * SplatWords + 2]) = GroundMix.Pack(mix, materials.Z, dry);
+                (splat[(row * SplatCells + column) * SplatWords + 1], splat[(row * SplatCells + column) * SplatWords + 2]) = GroundMix.Pack(mix, materials.Z, dry, land.Main.Y);
             }
 
         return splat;

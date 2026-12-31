@@ -64,7 +64,7 @@ void main()
     if (solid)
         direct = shadeLight(s, sun, SunColor * sunShadow(vRelative, mesh, sun));
     else
-        direct = shadeFoliageSun(s, sun, SunColor * foliageSunShadow(vRelative, foliageShadowNormal(mesh, sun), sun), m.through);
+        direct = shadeFoliageSun(s, sun, SunColor * crownSunShadow(vRelative, foliageShadowNormal(mesh, sun), sun), m.through);
     vec3 color = direct + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
 
     outColor = vec4(applyAir(applyFog(color, away, dist, pc.camera.y + pc.cameraLow.y, sun), vRelative), 1.0);

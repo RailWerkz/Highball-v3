@@ -59,7 +59,7 @@ public sealed partial class RouteWorld
     /// The roads one crosses, the same: how far along, the angle's sine, and how far the road's paved from its middle.
     public List<(double Along, double Sine, double Half)> RoadsAcross((double X, double Z) a, (double X, double Z) b) =>
         [.. Lengths(a, b).SelectMany(l => Roads.SegmentsNear(l.Part.At(0.5), l.Part.Length * 0.5 + 1.0).SelectMany(s => FenceLine.Crossings(l.Part, s.Part)
-            .Select(x => (l.From + l.Part.Length * l.Part.ShareOf(x.At), Math.Sin(x.Angle * Math.PI / 180.0), s.Section.Outer)))).OrderBy(f => f.Item1)];
+            .Select(x => (l.From + l.Part.Length * l.Part.ShareOf(x.At), Math.Sin(x.Angle * Math.PI / 180.0), s.Section.Full)))).OrderBy(f => f.Item1)];
 
     /// A stretch in lengths short enough for what's near each to be looked up.
     private static IEnumerable<(double From, TrackPart Part)> Lengths((double X, double Z) a, (double X, double Z) b)

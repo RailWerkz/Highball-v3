@@ -61,6 +61,17 @@ public static class SteelCenterTrack
         run.Check(spurs.TrackOf(stood).Count > 0 && spurs.Nodes.Values.Count(n => n.Closed) == 1 && spurs.Nodes.Values.Count(TrackNetwork.TakesTrack) == 1,
             $"the warehouse placed: {spurs.TrackOf(stood).Count} pieces of track, one end to lay on from");
 
+        // The dumper house, its track right through it: an end to lay on from each side; the power plant's other pieces bring none.
+        var dumper = buildings.TracksOf("rw_dumper_house");
+        var dumps = Fresh(run, "dumper");
+        dumps.Begin();
+        var dumped = dumps.PlaceBuilding(At("rw_dumper_house", MidX, MidZ, 0.0), dumper);
+        dumps.End();
+        run.Check(dumper is [{ Closed0: false, Closed1: false }] && dumps.TrackOf(dumped).Count > 0 && dumps.Nodes.Values.Count(TrackNetwork.TakesTrack) == 2,
+            $"the dumper house placed: {string.Join("; ", dumper)}, an end each side to lay on from");
+        string[] trackless = ["stacker_blue", "stacker_rust", "plant_shop", "long_shed", "relay_house", "oil_tanks", "ash_silo", "transformer", "generator_set", "substation", "intermodal_garage", "intermodal_canopy"];
+        run.Check(trackless.All(n => buildings.FootprintOf($"rw_{n}") is not null && buildings.TracksOf($"rw_{n}").Count == 0), "the plant's and intermodal yard's other pieces: a footprint each, no track");
+
         // On its own, across a tile's edge: saved, read back.
         var network = Fresh(run, "alone");
         network.Begin();
@@ -155,6 +166,62 @@ public static class SteelCenterTrack
         run.Check(guide is var (on, way) && tracks.Any(t => Math.Abs(t.At(on, TrackNetwork.WayOf(way))[0].From.Z - MidZ) < 0.01), "the engine shed along a track guide: a track of its on it");
     }
 
+    /// The passenger station's track: a No. 11 switch in it, the second track off it running on beside the first, on ties and ballast, three open ends;
+    /// placed turned several ways, and joined on from a track's end, an engine run through the switch each way.
+    private static void Station(Run run, BuildingMeshes buildings)
+    {
+        const string station = "rw_station_pontiac";
+        var tracks = buildings.TracksOf(station);
+        run.Check(tracks.Count == 3 && tracks.All(t => t.Bedded && !t.Paved && t.Rise == 0.0) && tracks[2].Switch is { Number: 11, Hand: Hand.Right, Stand: Hand.Right }, "the station's: three pieces, on ballast, the third off a No. 11 to the right");
+        foreach (var t in tracks)
+            foreach (var (a, b) in t.Parts.Zip(t.Parts.Skip(1)))
+                if (a.DirectionAt(1.0) is var p && b.DirectionAt(0.0) is var q && p.X * q.X + p.Z * q.Z < 0.9999999)
+                    run.Fail($"a kink in {t}");
+        var (first, second) = (tracks[1].End(true), tracks[2].End(true));
+        run.Check(Math.Abs(first.At.X - second.At.X - 13.0 * 0.3048) < 0.01 && Math.Abs(first.At.Z - second.At.Z) < 0.01 && Math.Abs(second.In.X) < 0.0005, $"the second ends beside the first, {(first.At.X - second.At.X) / 0.3048:0.00} ft off it, going the same way");
+        foreach (var heading in new[] { 0.0, 37.0, 200.0 })
+        {
+            var net = Fresh(run, $"station-{heading:0}");
+            net.Begin();
+            var placed = net.PlaceBuilding(At(station, (Home.I + 1) * Tiles.Size + 20.0, MidZ, heading), tracks);
+            net.End();
+            run.Check(net.Nodes.Values.Count(TrackNetwork.TakesTrack) == 3 && net.TrackOf(placed).All(s => s.Bedded) && net.Junctions.Values.ToList() is [{ Number: 11 } j] && net.Whole(j), $"the station placed at {heading}: three open ends, its switch whole");
+        }
+
+        var on = Fresh(run, "station-joined");
+        on.Begin();
+        var west = on.LayChain((_, _) => 100.0, [TrackPart.Straight((MidX - 300.0, MidZ), (MidX - 100.0, MidZ))], null, null, "Yard")[^1];
+        var (at, y, way) = on.BuildingAtEnd(west.To, [tracks[0]], 90.0);
+        var its = on.PlaceBuilding(At(station, at.X, at.Z, way) with { Y = y!.Value }, tracks);
+        on.End();
+        run.Check(west.To.Segments.Count == 2 && on.IsJoined(its), "the station joined on from a track's end");
+        var points = on.TurnoutEnds(on.Junctions.Values.Single()).Single();
+        foreach (var (name, set, last) in new[] { ("straight", 0, points.Normal[^1]), ("off to the second track", 1, points.Reverse[^1]) })
+        {
+            var sim = new Highball.Sim.Simulation(on);
+            var derailed = "";
+            sim.Derailed += (_, _, how, speed) => derailed = $"{how} at {speed:0.0} m/s";
+            if (set != sim.Railway.SetOf(on.Junctions.Keys.Single()) && sim.Apply(new Highball.Sim.ThrowCommand(on.Junctions.Keys.Single()), 0) is { } why)
+                run.Fail($"not thrown: {why}");
+            var placing = sim.Apply(new Highball.Sim.PlaceCommand([new("es44ah", 0, false, 0.0, "", "")], west.Id, true, 100.0), 0);
+            for (var t = 0.0; t < 0.3; t += 0.05)
+                sim.Advance(0.05);
+            if (!run.Check(placing is null && sim.Trains.Count == 1, $"an engine placed {placing}"))
+                return;
+            var train = sim.Trains[0];
+            sim.Apply(new Highball.Sim.HandbrakesCommand(train.Id, Highball.Sim.HandbrakesCommand.AllCars, false), 0);
+            var there = false;
+            for (var t = 0.0; t < 60.0 && derailed.Length == 0 && !there; t += 0.05)
+            {
+                Array.Fill(train.Velocity, 5.0);
+                sim.Advance(0.05);
+                there = train.Path.Legs.Any(l => l.Segment == last);
+            }
+
+            run.Check(there && derailed.Length == 0, $"an engine through the station, {name} {derailed}");
+        }
+    }
+
     /// The bulk plant's two tracks, each in two halves, straight, on ties and ballast, along its x: a node at each end, as high as the route's own track; joined on from two
     /// tracks' ends, by either end; its one surface.
     private static void Plant(Run run, BuildingMeshes buildings)
@@ -163,6 +230,7 @@ public static class SteelCenterTrack
         var tracks = buildings.TracksOf(plant);
         run.Check(tracks.Count == 4 && tracks.All(t => t.Bedded && !t.Paved && t.Rise == 0.0 && t.Open(false) != t.Open(true) && t.Parts is [{ IsStraight: true } p] && Math.Abs(p.Length - 56.388) < 0.01), "the bulk plant's: two tracks in halves, on ballast, open at their far ends");
         run.Check(buildings.SurfacesOf(plant) is [{ Corners.Length: 4 }], "the bulk plant's yard: one surface, four corners");
+        Station(run, buildings);
         foreach (var heading in new[] { 0.0, 37.0, 200.0 })
         {
             var network = Fresh(run, $"plant-{heading:0}");
@@ -366,7 +434,7 @@ public static class SteelCenterTrack
         const string yard = "rw_lumberyard";
         static double Size((double X, double Y, double Z)[] c) => Math.Abs(Enumerable.Range(0, c.Length).Sum(k => c[k].X * c[(k + 1) % c.Length].Z - c[(k + 1) % c.Length].X * c[k].Z)) / 2;
         var its = buildings.SurfacesOf(yard);
-        run.Check(buildings.SurfacesOf(Model).Count == 0 && its.Count == 10 && its.All(s => Crossings.RoadSurfaces.Contains(s.Surface)), $"the yard's surfaces: {string.Join(", ", its.Select(s => $"{s.Surface} {Size(s.Corners):0} m2"))}");
+        run.Check(buildings.SurfacesOf(Model).Count == 0 && its.Count == 10 && its.All(s => s.Surface == Crossings.Levelled), $"the yard's surfaces: {string.Join(", ", its.Select(s => $"{s.Surface} {Size(s.Corners):0} m2"))}");
         foreach (var s in its)
         {
             var triangles = Outline.Triangles(s.Corners);

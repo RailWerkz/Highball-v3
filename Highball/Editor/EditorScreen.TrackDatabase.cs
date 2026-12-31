@@ -41,9 +41,13 @@ public sealed partial class EditorScreen
         if (_world.Terrain is { } terrain && _world.Roads.Touched() is { Count: > 0 } touched)
             _world.Roads.Regrade(touched, terrain.Source.LoadedGroundAtRoute(), _world.CrossingHeightAt(terrain.Source), _world.RoadBridges.RoadLeast());
         var track = _world.Track.End();
-        // (The surfaces of the buildings it put down, moved or took away, with them.)
+        // (The surfaces and the fences of the buildings it put down, moved or took away, with them.)
         if (track is not null && _world.Renderer is { } renderer)
+        {
             _world.Roads.FollowBuildings(track, renderer.Buildings.SurfacesOf);
+            _world.Fences.FollowBuildings(track, renderer.Buildings.FencesOf);
+        }
+
         var cleared = track is null ? null : ClearUnderBuildings(track);
         var (roads, walls, outlines, fences) = (_world.Roads.End(), _world.Walls.End(), _world.Outlines.End(), _world.Fences.End());
         if (track is null && roads is null && walls is null && outlines is null && fences is null)

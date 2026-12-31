@@ -4,7 +4,7 @@ using System.Xml.Linq;
 
 namespace Highball.World;
 
-public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, Bridge, Tunnel, SignalHouse, Derail }
+public enum ObjectKind { Light, Structure, Pole, SignalBridge, Crossing, Sign, Bridge, Tunnel, SignalHouse, Derail, WorkSign }
 
 /// What a bridge is built as: a concrete deck on steel girders, or a Warren through truss with verticals (BridgeMeshes).
 public enum BridgeType { Girder, ThroughTruss, PlateGirder }
@@ -47,6 +47,9 @@ public sealed record RouteObject
 
     /// A pole's spans of wire: the poles it's wired on to (their ids; a span's kept by one of its two poles only).
     public int[] Wires { get; init; } = [];
+
+    /// The building that brought a pole with it (its id; 0: none, put up by itself): it goes where that goes (TrackNetwork.PolesOf).
+    public int Building { get; init; }
 
     /// A signal bridge's length, from one end to the other (metres), and its legs: one at each end (0), or, an L, only the one at the
     /// end it says (+1 the end to the left of the way it faces, -1 the right).
@@ -92,6 +95,13 @@ public sealed record RouteObject
     public string RoadSurface { get; init; } = "";
     public RoadType Preset { get; init; } = RoadType.Collector;
     public string Surface { get; init; } = "";
+
+    /// How worn its road is (Crossings.WearOf).
+    public RoadCondition Condition { get; init; }
+
+    /// Each of its tracks' own panels (Crossings.Surfaces), in the order its road comes to them, where they've been set apart; none, all as
+    /// Surface says (Crossings.PadOf).
+    public string[] Pads { get; init; } = [];
     public bool MastCrossbuck { get; init; }
     public bool MastGate { get; init; }
     public string Flashers { get; init; } = "";
@@ -117,7 +127,7 @@ public sealed record RouteObject
     /// station's or a track's name, a speed. None, none shown.
     public string Text { get; init; } = "";
 
-    /// A derail's: flopped over off its rail as the route's opened (else on it).
+    /// A derail's: flopped over off its rail as the route's opened (else on it). A men at work sign's: down (else up).
     public bool StartsOff { get; init; }
 
     public bool ByTrack => Offset > 0.0;
@@ -144,6 +154,8 @@ public sealed record RouteObject
 ///             Circuits="1834100.000 512300.000 1835200.000 512900.000" />   (where its approach circuits start, set by hand)
 ///     <Object Id="10" Kind="Derail" Model="rw_prop_derail_left" Position="…" Heading="74.0" Off="true" />   (a derail on the rail to the left of
 ///                                                                             the way it faces; Off, flopped over to start with)
+///     <Object Id="11" Kind="WorkSign" Model="work_sign" Position="…" Heading="74.0" />   (a men at work sign on a tie, its front the way
+///                                                                             it faces; Off, down to start with)
 ///   </Objects>
 public sealed partial class TrackNetwork
 {
@@ -175,10 +187,14 @@ public sealed partial class TrackNetwork
         Changed.Touch(routeObject.Tile);
         if (ShapesGround(routeObject))
             Bump();
+        if (routeObject.Kind == ObjectKind.SignalBridge)
+            PadChanged(routeObject.Tile);
         if (routeObject.Kind == ObjectKind.Sign)
             SignsVersion++;
         if (routeObject.Kind == ObjectKind.Derail)
             DerailsVersion++;
+        if (routeObject.Kind == ObjectKind.WorkSign)
+            WorkSignsVersion++;
     }
 
     private void AttachObject(RouteObject routeObject)
@@ -190,6 +206,8 @@ public sealed partial class TrackNetwork
         inTile[routeObject.Id] = routeObject;
         if (routeObject.Kind == ObjectKind.Derail)
             _derails[routeObject.Id] = routeObject;
+        if (routeObject.Kind == ObjectKind.WorkSign)
+            _workSigns[routeObject.Id] = routeObject;
     }
 
     private void DetachObject(RouteObject routeObject)
@@ -199,6 +217,8 @@ public sealed partial class TrackNetwork
             _objects.Remove(routeObject.Id);
         if (_derails.TryGetValue(routeObject.Id, out var derail) && ReferenceEquals(derail, routeObject))
             _derails.Remove(routeObject.Id);
+        if (_workSigns.TryGetValue(routeObject.Id, out var sign) && ReferenceEquals(sign, routeObject))
+            _workSigns.Remove(routeObject.Id);
         if (_tileObjects.TryGetValue(routeObject.Tile, out var inTile) && inTile.TryGetValue(routeObject.Id, out var there) && ReferenceEquals(there, routeObject))
             inTile.Remove(routeObject.Id);
     }
@@ -232,12 +252,17 @@ public sealed partial class TrackNetwork
         return placed;
     }
 
-    /// An object taken away, as part of the change being made: a building's own track and a pole's spans with it (those kept by the poles round it), and a signal
+    /// An object taken away, as part of the change being made: a building's own track and poles, and a pole's spans with it (those kept by the poles round it), and a signal
     /// bridge's signals put on masts of their own.
     public void DeleteObject(RouteObject routeObject)
     {
         if (routeObject.Kind == ObjectKind.Structure)
+        {
             TakeUpOwn(TrackOf(routeObject));
+            foreach (var pole in PolesOf(routeObject))
+                DeleteObject(pole);
+        }
+
         RemoveObject(routeObject);
         if (routeObject.Kind == ObjectKind.SignalBridge)
             foreach (var signal in _signals.Values.Where(s => s.Bridge == routeObject.Id).ToList())
@@ -310,6 +335,15 @@ public sealed partial class TrackNetwork
         return left ? BearingOf((-x, -z)) : BearingOf((x, z));
     }
 
+    /// Which way a light or pole faces once the track by it goes another way (either way along it): turned as much as the track, so it
+    /// keeps whatever angle to it it was set at.
+    private static double TurnedWith(double heading, (double X, double Z) was, (double X, double Z) way)
+    {
+        if (was.X * way.X + was.Z * way.Z < 0.0)
+            way = (-way.X, -way.Z);
+        return ((heading + BearingOf(way) - BearingOf(was)) % 360.0 + 360.0) % 360.0;
+    }
+
     /// The track a light or pole stands beside: the nearest segment (within its offset and FollowReach), how far along it, the way it
     /// goes there, and whether the object's on its left. Null for one that's free, or that's lost its track.
     public (TrackSegment Segment, double T, (double X, double Z) Way, bool Left)? TrackBeside(RouteObject routeObject)
@@ -326,7 +360,7 @@ public sealed partial class TrackNetwork
     }
 
     /// A light or pole slid so far along the track it stands beside (plus: the way the track goes there; minus: back), round its curves
-    /// and through its junctions' straight on: on the same side, as far off, facing as it should. Null if it's free, or the track ends
+    /// and through its junctions' straight on: on the same side, as far off, at the same angle to it. Null if it's free, or the track ends
     /// first.
     public RouteObject? SlidAlong(RouteObject routeObject, double distance)
     {
@@ -340,7 +374,10 @@ public sealed partial class TrackNetwork
         var side = JunctionGeometry.LeftOf(way);
         var k = onLeft ? routeObject.Offset : -routeObject.Offset;
         var (x, z) = (place.At.X + side.X * k, place.At.Z + side.Z * k);
-        return routeObject with { X = x, Z = z, Heading = FacingBy(routeObject.Kind, routeObject.Model, routeObject.Heading, way, onLeft), Tile = Tiles.Under((x, z)) };
+        var heading = routeObject.Kind is ObjectKind.Pole or ObjectKind.Light
+            ? TurnedWith(routeObject.Heading, travel, way)
+            : FacingBy(routeObject.Kind, routeObject.Model, routeObject.Heading, way, onLeft);
+        return routeObject with { X = x, Z = z, Heading = heading, Tile = Tiles.Under((x, z)) };
     }
 
     /// Before a change is saved: every light or pole by track it took away put back beside the track there now (the nearest within
@@ -356,7 +393,7 @@ public sealed partial class TrackNetwork
                         continue;
                     foreach (var routeObject in inTile.Values)
                         if (routeObject.ByTrack && gone.Part.DistanceTo((routeObject.X, routeObject.Z)) < routeObject.Offset + FollowReach
-                            || routeObject.Kind == ObjectKind.Derail && gone.Part.DistanceTo((routeObject.X, routeObject.Z)) < DerailOn)
+                            || routeObject.Kind is ObjectKind.Derail or ObjectKind.WorkSign && gone.Part.DistanceTo((routeObject.X, routeObject.Z)) < DerailOn)
                             moved.Add(routeObject);
                 }
 
@@ -365,9 +402,9 @@ public sealed partial class TrackNetwork
         {
             if (!_objects.TryGetValue(listed.Id, out var routeObject))
                 continue;
-            if (routeObject.Kind == ObjectKind.Derail)
+            if (routeObject.Kind is ObjectKind.Derail or ObjectKind.WorkSign)
             {
-                if (DerailAgain(routeObject) is not { } again)
+                if ((routeObject.Kind == ObjectKind.Derail ? DerailAgain(routeObject) : WorkSignAgain(routeObject)) is not { } again)
                     DeleteObject(routeObject);
                 else if (again.Model != routeObject.Model || Math.Abs(again.X - routeObject.X) + Math.Abs(again.Z - routeObject.Z) > 0.01
                          || Math.Abs(again.Heading - routeObject.Heading) > 0.05)
@@ -389,6 +426,11 @@ public sealed partial class TrackNetwork
             var k = onLeft ? routeObject.Offset : -routeObject.Offset;
             var (x, z) = (foot.X + left.X * k, foot.Z + left.Z * k);
             var heading = FacingBy(routeObject.Kind, routeObject.Model, routeObject.Heading, way, onLeft);
+            // (A light or pole at the angle to the track it had: by the track that was nearest it, if that's gone.)
+            if (routeObject.Kind is ObjectKind.Pole or ObjectKind.Light)
+                heading = change.Removed.MinBy(s => s.Part.DistanceTo(at)) is { } old && (change.Added.Contains(segment) || old.Part.DistanceTo(at) < segment.Part.DistanceTo(at))
+                    ? TurnedWith(routeObject.Heading, old.Part.DirectionAt(old.Part.NearestShare(at)), way)
+                    : routeObject.Heading;
             if (Math.Abs(x - routeObject.X) + Math.Abs(z - routeObject.Z) > 0.01 || Math.Abs(heading - routeObject.Heading) > 0.05)
                 Replace(routeObject, routeObject with { X = x, Z = z, Heading = heading, Tile = Tiles.Under((x, z)) });
         }
@@ -417,6 +459,7 @@ public sealed partial class TrackNetwork
                 Heading = (double?)e.Attribute("Heading") ?? 0.0,
                 Offset = (double?)e.Attribute("Offset") ?? 0.0,
                 Wires = ((string?)e.Attribute("Wires") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => int.Parse(v, c)).ToArray(),
+                Building = (int?)e.Attribute("Building") ?? 0,
                 Span = (double?)e.Attribute("Span") ?? 0.0,
                 Leg = (int?)e.Attribute("Leg") ?? 0,
                 EndX = end?[0] ?? 0.0,
@@ -437,6 +480,8 @@ public sealed partial class TrackNetwork
                 Preset = Enum.TryParse<RoadType>((string?)e.Attribute("Preset"), out var preset) ? preset
                     : RoadSection.CrossableNear((double?)e.Attribute("Width") ?? 7.3),
                 Surface = (string?)e.Attribute("Surface") ?? "",
+                Condition = Enum.TryParse<RoadCondition>((string?)e.Attribute("Condition"), out var condition) ? condition : RoadCondition.Usual,
+                Pads = ((string?)e.Attribute("Pads") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries),
                 MastCrossbuck = mast.Crossbuck,
                 MastGate = mast.Gate,
                 Flashers = mast.Flashers,
@@ -510,7 +555,7 @@ public sealed partial class TrackNetwork
                 if (o.Options.Length > 0)
                     text.Append($" Options=\"{System.Security.SecurityElement.Escape(o.Options)}\"");
                 text.Append(c, $" Position=\"{o.X:0.000} {o.Y:0.000} {-o.Z:0.000}\"");
-                text.Append(c, $" Heading=\"{o.Heading:0.0}\"");
+                text.Append(c, $" Heading=\"{o.Heading:0.0####}\"");
                 if (o.ByTrack)
                     text.Append(c, $" Offset=\"{o.Offset:0.00}\"");
                 if (o.Span > 0.0)
@@ -521,6 +566,8 @@ public sealed partial class TrackNetwork
                     text.Append(" Off=\"true\"");
                 if (o.Wires.Length > 0)
                     text.Append(c, $" Wires=\"{string.Join(' ', o.Wires)}\"");
+                if (o.Building != 0)
+                    text.Append(c, $" Building=\"{o.Building}\"");
                 if (o.Text.Length > 0)
                     text.Append($" Text=\"{System.Security.SecurityElement.Escape(o.Text).Replace("\n", "&#xA;")}\"");
                 if (o.Kind is ObjectKind.Bridge or ObjectKind.Tunnel)
@@ -551,6 +598,10 @@ public sealed partial class TrackNetwork
                     if (o.RoadSurface is not ("" or "Asphalt"))
                         text.Append($" Road=\"{System.Security.SecurityElement.Escape(o.RoadSurface)}\"");
                     text.Append($" Surface=\"{System.Security.SecurityElement.Escape(o.Surface)}\"");
+                    if (o.Condition != RoadCondition.Usual)
+                        text.Append($" Condition=\"{o.Condition}\"");
+                    if (o.Pads.Length > 0)
+                        text.Append($" Pads=\"{System.Security.SecurityElement.Escape(string.Join(' ', o.Pads))}\"");
                     text.Append($" MastCrossbuck=\"{(o.MastCrossbuck ? "true" : "false")}\" MastGate=\"{(o.MastGate ? "true" : "false")}\"");
                     text.Append($" Flashers=\"{System.Security.SecurityElement.Escape(o.Flashers)}\" Cantilever=\"{(o.Cantilever ? "true" : "false")}\"");
                     if (o.Cantilever)

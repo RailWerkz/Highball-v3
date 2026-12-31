@@ -160,6 +160,7 @@ public sealed partial class EditorScreen
             Tool.Tiles => "Map tiles",
             Tool.Board => "Dispatching",
             Tool.Derail => _derailPlace ? "Derail" : "Edit derails",
+            Tool.WorkSign => _workSignPlace ? "Men at work sign" : "Edit men at work signs",
             Tool.Fence => _gateLay ? "Gate" : "Fence",
             _ => null,
         };
@@ -192,6 +193,7 @@ public sealed partial class EditorScreen
         ObjectKind.Crossing => Tool.Roads,
         ObjectKind.Bridge or ObjectKind.Tunnel => Tool.Structures,
         ObjectKind.Derail => Tool.Derail,
+        ObjectKind.WorkSign => Tool.WorkSign,
         _ => Tool.Lineside,
     };
 
@@ -208,6 +210,9 @@ public sealed partial class EditorScreen
                 break;
             case Tool.Derail:
                 _derailPlace = false;
+                break;
+            case Tool.WorkSign:
+                _workSignPlace = false;
                 break;
             case Tool.Roads when _selectedArea is not null:
                 SetRoadsPage(RoadsPage.Surfaces);

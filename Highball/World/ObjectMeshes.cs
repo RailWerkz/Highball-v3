@@ -18,6 +18,7 @@ namespace Highball.World;
 /// as the lamps come on; its lamps its glass's pieces, its wires tied on at its Wire part's markers (not drawn); and, a dense one, at a
 /// coarser level of its detail the further off its tile is (MeshOptimize).
 /// The spans of wire between poles (RouteObject.Wires), hanging from insulator to insulator (WirePoints), a tile's at a time (cable.vert).
+/// The wires a building brings with it (BuildingWire: a mast's guys) are drawn with them.
 /// A tile's copies and wires are worked out in the background (BackgroundBuilds: its models read there the first time, the tile drawn
 /// as it was until it's done), and taken in on the main thread (TakeIn), where their buffers and meshes are made.
 public sealed class ObjectMeshes : IDisposable
@@ -32,6 +33,12 @@ public sealed class ObjectMeshes : IDisposable
     /// track.frag's Cable.
     private const float Cable = 10f;
     private const float Sag = 0.015f;
+
+    /// The same of a building's own wires, pulled tight.
+    private const float TightSag = 0.004f;
+
+    /// The wires a building's model brings with it (WorldRenderer: BuildingMeshes.WiresOf); called in the background.
+    public Func<string, IReadOnlyList<BuildingWire>> WiresOf { get; set; } = _ => [];
 
     /// A light model's kind of lamp (its colour, intensity, reach and beam): the settings' (Settings.LampLights, by its name), or a cobra
     /// head's for one they haven't.
@@ -117,9 +124,9 @@ public sealed class ObjectMeshes : IDisposable
     /// Each tile's wires' mesh (the spans its poles keep).
     private readonly Dictionary<Tile, Mesh> _wires = [];
 
-    /// What's wanted in each tile: its lights and poles (by id), and the spans its poles keep (to tell when they've changed; what its
-    /// copies and wires are being built from, once they differ from what's drawn).
-    private readonly Dictionary<Tile, (List<RouteObject> Objects, List<(RouteObject From, RouteObject To)> Spans)> _wanted = [];
+    /// What's wanted in each tile: its lights and poles (by id), the spans its poles keep, and its buildings, for their own wires (to tell
+    /// when they've changed; what its copies and wires are being built from, once they differ from what's drawn).
+    private readonly Dictionary<Tile, (List<RouteObject> Objects, List<(RouteObject From, RouteObject To)> Spans, List<RouteObject> Buildings)> _wanted = [];
 
     /// A tile built in the background: from what (taken in only if it's still what's wanted there), each model's copies there, and its
     /// wires' vertices and indices (none, if it has none).
@@ -423,12 +430,13 @@ public sealed class ObjectMeshes : IDisposable
     /// How high up a pole's wires are tied on, on the whole (metres; nothing for a model with none).
     public float WireHeight(string model) => ModelOf(model) is { Wires.Count: > 0 } m ? m.Wires.Average(w => w.Y) : 0f;
 
-    /// The route's lights and poles to draw in the tiles given (only), and the spans of wire their poles keep, in place of those there
-    /// before (those with no model of their own aren't). A tile's copies and wires are built again (in the background) only where its
+    /// The route's lights and poles to draw in the tiles given (only), the spans of wire their poles keep and the wires their buildings
+    /// bring, in place of those there before (those with no model of their own aren't). A tile's copies and wires are built again (in the background) only where its
     /// objects have changed, or its spans or the poles at either end of them have; one left with none let go now.
     public void Set(IEnumerable<RouteObject> objects, IEnumerable<(RouteObject From, RouteObject To)> spans, IReadOnlySet<Tile> only)
     {
-        var given = objects.Where(o => o.Kind is ObjectKind.Light or ObjectKind.Pole && only.Contains(o.Tile)).ToList();
+        var all = objects.ToList();
+        var given = all.Where(o => o.Kind is ObjectKind.Light or ObjectKind.Pole && only.Contains(o.Tile)).ToList();
         foreach (var tile in only)
             _objectsIn.Remove(tile);
         foreach (var inTile in given.GroupBy(o => o.Tile))
@@ -437,29 +445,32 @@ public sealed class ObjectMeshes : IDisposable
         var spansBy = spans.Where(s => s.From.Kind == ObjectKind.Pole && s.To.Kind == ObjectKind.Pole && only.Contains(s.From.Tile)).GroupBy(s => s.From.Tile)
             .ToDictionary(g => g.Key, g => g.OrderBy(s => s.From.Id).ThenBy(s => s.To.Id).ToList());
 
-        var due = new List<(Tile Tile, List<RouteObject> Objects, List<(RouteObject From, RouteObject To)> Spans)>();
+        var buildingsBy = all.Where(o => o.Kind == ObjectKind.Structure && only.Contains(o.Tile)).GroupBy(o => o.Tile).ToDictionary(g => g.Key, g => g.OrderBy(o => o.Id).ToList());
+
+        var due = new List<(Tile Tile, List<RouteObject> Objects, List<(RouteObject From, RouteObject To)> Spans, List<RouteObject> Buildings)>();
         foreach (var tile in only)
         {
             var here = objectsBy.TryGetValue(tile, out var o) ? o : [];
             var hung = spansBy.TryGetValue(tile, out var s) ? s : [];
-            if (_wanted.TryGetValue(tile, out var was) && was.Objects.SequenceEqual(here) && was.Spans.Count == hung.Count
+            var buildings = buildingsBy.TryGetValue(tile, out var b) ? b : [];
+            if (_wanted.TryGetValue(tile, out var was) && was.Objects.SequenceEqual(here) && was.Buildings.SequenceEqual(buildings) && was.Spans.Count == hung.Count
                 && was.Spans.Zip(hung).All(p => ReferenceEquals(p.First.From, p.Second.From) && ReferenceEquals(p.First.To, p.Second.To)))
                 continue;
-            if (here.Count == 0 && hung.Count == 0)
+            if (here.Count == 0 && hung.Count == 0 && buildings.Count == 0)
             {
                 _wanted.Remove(tile);
                 Drop(tile);
                 continue;
             }
 
-            _wanted[tile] = (here, hung);
-            due.Add((tile, here, hung));
+            _wanted[tile] = (here, hung, buildings);
+            due.Add((tile, here, hung, buildings));
         }
 
         if (due.Count > 0)
             _builds.Start(() =>
             {
-                var built = due.Select(d => Build(d.Tile, d.Objects, d.Spans)).ToList();
+                var built = due.Select(d => Build(d.Tile, d.Objects, d.Spans, d.Buildings)).ToList();
                 foreach (var texture in built.SelectMany(b => b.Copies).Select(c => c.Model).Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(m => ModelOf(m)?.Painted ?? []).Select(p => p.Texture))
                     _textures.Read(texture, () => ReadTexture(texture));
                 return built;
@@ -468,13 +479,13 @@ public sealed class ObjectMeshes : IDisposable
 
     /// A tile's copies of each model (its lights and poles each placed and turned as it stands, metres from its corner) and its wires
     /// (HangWires), its models read if they haven't been. In the background.
-    private Built Build(Tile tile, List<RouteObject> objects, List<(RouteObject From, RouteObject To)> spans)
+    private Built Build(Tile tile, List<RouteObject> objects, List<(RouteObject From, RouteObject To)> spans, List<RouteObject> buildings)
     {
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         var copies = objects.Where(o => ModelOf(o.Model) is not null).GroupBy(o => o.Model, StringComparer.OrdinalIgnoreCase)
             .Select(m => (m.Key, m.Select(o => TieInstance.At(new float3((float)(o.X - x0), (float)o.Y, (float)(o.Z - z0)), TrackNetwork.WayOf(o.Heading))).ToArray()))
             .ToList();
-        return new Built(tile, objects, spans, copies, HangWires(tile, spans));
+        return new Built(tile, objects, spans, copies, HangWires(tile, spans, buildings));
     }
 
     /// Once a frame: the tiles built in the background taken in, each in place of what was drawn there (if it's still what's wanted):
@@ -619,8 +630,9 @@ public sealed class ObjectMeshes : IDisposable
     /// draw): the insulators on one pole to those on the other
     /// (Paired: row by row down the poles, and across each row as the span sees it, so a pole turned the other way round still wires
     /// straight across; poles of different kinds as far as the one with fewer goes), hanging in a curve. Each wire a ribbon along it, its middle and the way it runs at each point
-    /// (cable.vert turns it to the eye and keeps it at least a pixel wide), in track.frag's black insulated Cable.
-    private (TrackVertex[] Vertices, uint[] Indices)? HangWires(Tile tile, List<(RouteObject From, RouteObject To)> spans)
+    /// (cable.vert turns it to the eye and keeps it at least a pixel wide), in track.frag's black insulated Cable. And its buildings' own
+    /// wires with them, each from its one end to its other.
+    private (TrackVertex[] Vertices, uint[] Indices)? HangWires(Tile tile, List<(RouteObject From, RouteObject To)> spans, List<RouteObject> buildings)
     {
         var (x0, z0) = (tile.I * Tiles.Size, -tile.J * Tiles.Size);
         var vertices = new List<TrackVertex>();
@@ -633,52 +645,100 @@ public sealed class ObjectMeshes : IDisposable
             var flat = Math.Sqrt(dx * dx + dz * dz);
             if (flat < 0.5)
                 continue;
-            var side = (X: -dz / flat, Z: dx / flat);
-            foreach (var (from, end) in Paired(TiedOn(start, a, side, x0, z0), TiedOn(to, b, side, x0, z0)))
-                Hang(from, end, vertices, indices);
+            foreach (var (from, end) in SpanWires(start, a.Wires, to, b.Wires, x0, z0))
+                Hang(from, end, WireRadius, Sag, vertices, indices);
         }
+
+        foreach (var building in buildings)
+            foreach (var wire in WiresOf(building.Whole))
+                Hang(On(building, wire.From, x0, z0), On(building, wire.To, x0, z0), wire.Thick * 0.5f, TightSag, vertices, indices);
 
         return vertices.Count == 0 ? null : ([.. vertices], [.. indices]);
     }
 
-    /// Which of two poles' insulators (TiedOn's: row by row from the top, each across) are wired to which: each row to the other's row
-    /// as far down (the rows past the shorter's left unwired); in a row with fewer, each wired to one of the other's spread evenly across
-    /// it (two to four: its outer two), the rest left unwired, so no wire's doubled up on one insulator.
-    private static IEnumerable<(float3 From, float3 To)> Paired(List<List<float3>> from, List<List<float3>> to)
+    /// How far off a pole's own line a span goes before only the insulators on its side of the pole are wired (the cosine of 50 degrees: a
+    /// pole turned halfway round a square corner still carries both its sides).
+    private const double BothSides = 0.643;
+
+    /// The least a row's wires are apart, seen along the span, metres.
+    private const double WiresApart = 0.1;
+
+    /// A span's wires, each from where it's tied on one pole to where on the other (metres from (x0, z0)). A pole the span leaves across
+    /// its line, rather than along it, is wired on the side toward the other only, so no wire crosses over the pole.
+    public static IEnumerable<(float3 From, float3 To)> SpanWires(RouteObject start, IReadOnlyList<float3> startTies, RouteObject to, IReadOnlyList<float3> toTies, double x0, double z0)
     {
+        var (dx, dz) = (to.X - start.X, to.Z - start.Z);
+        var flat = Math.Sqrt(dx * dx + dz * dz);
+        var way = (X: dx / flat, Z: dz / flat);
+        return Paired(TiedOn(start, startTies, way, 1.0, x0, z0), TiedOn(to, toTies, way, -1.0, x0, z0), (-way.Z, way.X));
+    }
+
+    /// Which of two poles' insulators (TiedOn's: row by row from the top, each across) are wired to which: each row to the other's row
+    /// as far down (the rows past the shorter's left unwired); one on its own to the other's nearest across the span (of two as near, always
+    /// the same side's, so a tower's rows all take the one side); in a row with fewer, each wired to one of the other's spread evenly across
+    /// it (two to four: its outer two), the rest left unwired, so no wire's doubled up on one insulator.
+    private static IEnumerable<(float3 From, float3 To)> Paired(List<List<float3>> from, List<List<float3>> to, (double X, double Z) side)
+    {
+        const double Tie = 0.01;
+        double Across(float3 p) => p.X * side.X + p.Z * side.Z;
         for (var row = 0; row < Math.Min(from.Count, to.Count); row++)
         {
             var (a, b) = (from[row], to[row]);
             var (fewer, more) = a.Count <= b.Count ? (a, b) : (b, a);
             for (var k = 0; k < fewer.Count; k++)
             {
-                var other = more[fewer.Count == 1 ? more.Count / 2 : (int)Math.Round(k * (more.Count - 1) / (double)(fewer.Count - 1))];
+                var other = fewer.Count == 1
+                    ? more.MinBy(p => Math.Abs(Across(p) - Across(fewer[k]) - Tie))
+                    : more[(int)Math.Round(k * (more.Count - 1) / (double)(fewer.Count - 1))];
                 yield return ReferenceEquals(fewer, a) ? (fewer[k], other) : (other, fewer[k]);
             }
         }
     }
 
     /// Where a pole's wires are tied on (metres from a tile's corner): its rows from the top, each across from one side of the span to
-    /// the other.
-    private static List<List<float3>> TiedOn(RouteObject pole, Model model, (double X, double Z) side, double x0, double z0)
+    /// the other. The span goes a way (unit), out from this pole (outward 1) or in to it (-1); where that's across the pole's line, only
+    /// the ties on that side of it (and over its middle), and of those behind one another only the outermost.
+    private static List<List<float3>> TiedOn(RouteObject pole, IReadOnlyList<float3> ties, (double X, double Z) span, double outward, double x0, double z0)
     {
+        const float Middle = 0.05f;
+        var side = (X: -span.Z, Z: span.X);
         var way = TrackNetwork.WayOf(pole.Heading);
         var along = new float3((float)way.X, 0f, (float)way.Z);
         var across = new float3((float)way.Z, 0f, (float)-way.X);
-        return [.. model.Wires.Select(w => across * w.X + new float3(0f, w.Y, 0f) + along * w.Z)
+        var square = Math.Abs(way.X * span.X + way.Z * span.Z);
+        if (square < BothSides)
+        {
+            var toward = (across.X * span.X + across.Z * span.Z) * outward < 0.0 ? -1f : 1f;
+            var near = new List<float3>();
+            foreach (var tie in ties.Where(w => w.X * toward > -Middle).OrderByDescending(w => MathF.Abs(w.X)))
+                if (!near.Any(n => MathF.Round(n.Y * 5f) == MathF.Round(tie.Y * 5f) && Math.Abs(n.X - tie.X) * square < WiresApart))
+                    near.Add(tie);
+            // (A pole with all its ties on the far side, but for any on its middle: they're all there is.)
+            if (near.Any(w => MathF.Abs(w.X) > Middle))
+                ties = near;
+        }
+
+        return [.. ties.Select(w => across * w.X + new float3(0f, w.Y, 0f) + along * w.Z)
             .GroupBy(p => MathF.Round(p.Y * 5f)).OrderByDescending(r => r.Key)
             .Select(r => r.OrderBy(p => p.X * side.X + p.Z * side.Z)
                 .Select(p => new float3((float)(pole.X - x0) + p.X, (float)pole.Y + p.Y, (float)(pole.Z - z0) + p.Z)).ToList())];
     }
 
+    /// Where a point in a building's own axes (x across, z its front's way) is, metres from (x0, z0).
+    public static float3 On(RouteObject building, float3 p, double x0, double z0)
+    {
+        var along = TrackNetwork.WayOf(building.Heading);
+        return new float3((float)(building.X - x0 + along.Z * p.X + along.X * p.Z), (float)building.Y + p.Y, (float)(building.Z - z0 - along.X * p.X + along.Z * p.Z));
+    }
+
     /// One wire from one point to another, sagging at its middle (a parabola, near enough to the catenary at such a sag), as a ribbon of
     /// a point every few metres: each with how far along it it is (metres) and which edge, its material the Cable and its radius.
-    private static void Hang(float3 start, float3 end, List<TrackVertex> vertices, List<uint> indices)
+    public static void Hang(float3 start, float3 end, float radius, float share, List<TrackVertex> vertices, List<uint> indices)
     {
-        var material = new float2(Cable, WireRadius);
+        var material = new float2(Cable, radius);
         var run = end - start;
         var length = MathF.Sqrt(run.X * run.X + run.Y * run.Y + run.Z * run.Z);
-        var sag = Sag * length;
+        var sag = share * length;
         var steps = Math.Clamp((int)MathF.Ceiling(length / 4f), 4, 24);
         for (var i = 0; i <= steps; i++)
         {
@@ -708,6 +768,9 @@ public sealed class ObjectMeshes : IDisposable
             mesh.Draw(cmd);
         }
     }
+
+    /// How a light's lamps are seen from far off.
+    private static readonly FarLight Far = new(4000f, 0.2f, 0.45f);
 
     /// Every light's lamps where they are in the world (its metres, from the terrain's origin tile, as the camera's), each flat lens
     /// tipped up out away from its pole as its kind of lamp's set (LampSetting.Aim).
@@ -745,7 +808,7 @@ public sealed class ObjectMeshes : IDisposable
                 var back = new float2(-at.X, -at.Z);
                 var length = MathF.Sqrt(back.X * back.X + back.Y * back.Y);
                 back = length > 0.05f && !round ? back / length : default;
-                yield return new Lamp(o.X - ox + at.X, o.Y + at.Y, o.Z - oz + at.Z, aim, spec.Range, light, inner, street, pole, back);
+                yield return new Lamp(o.X - ox + at.X, o.Y + at.Y, o.Z - oz + at.Z, aim, spec.Range, light, inner, street, pole, back, Far: Far);
             }
         }
     }

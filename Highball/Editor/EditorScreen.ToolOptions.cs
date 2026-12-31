@@ -43,7 +43,7 @@ public sealed partial class EditorScreen
         OptionFloat("Signage.TrackOffset", () => _signTrackOffset, v => _signTrackOffset = v, 1.5f, 15f),
         OptionBool("Signage.MilepostEvery", () => _milepostEvery, v => _milepostEvery = v),
         OptionFloat("Signage.MilepostCount", () => _milepostCount, v => _milepostCount = v, 2f, 50f),
-        OptionChoice("Roads.Type", () => _roadType, v => _roadType = v),
+        OptionChoice("Roads.Type", () => _roadType, v => (_roadType, _roadSurface) = (v, RoadSection.Of(v).Surface)),
         OptionBool("Roads.BridgesTrack", () => _roadBridgesTrack, v => _roadBridgesTrack = v),
         OptionFloat("Roads.CrossingApproach", () => _crossingApproach, v => _crossingApproach = v, (float)Crossings.MinApproach, (float)Crossings.MaxApproach),
         OptionText("Bays.Angle", () => _bayAngle, v => _bayAngle = v, BayAngles.Contains),

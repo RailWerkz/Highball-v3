@@ -155,8 +155,21 @@ public static class Crossings
     /// each side of each rail, the road between; Asphalt, the road laid on over the track.
     public static readonly string[] Surfaces = ["Concrete", "Timber", "Strips", "Asphalt"];
 
-    /// What a road's made of: asphalt (the first, where none's given), concrete, dirt; each its material library use, Road.{Name}.
-    public static readonly (string Name, string Use)[] Roads = [("Asphalt", "Road.Asphalt"), ("Concrete", "Road.Concrete"), ("Dirt", "Road.Dirt")];
+    /// A track's panels at a crossing (its number along the road, from where the road starts): its own where it's set, else the crossing's.
+    public static string PadOf(RouteObject crossing, int track) =>
+        track < crossing.Pads.Length && Array.IndexOf(Surfaces, crossing.Pads[track]) >= 0 ? crossing.Pads[track] : crossing.Surface;
+
+    /// What a road's made of: asphalt (the first, where none's given), concrete, gravel, dirt; each its material library use, Road.{Name}.
+    public static readonly (string Name, string Use)[] Roads = [("Asphalt", "Road.Asphalt"), ("Concrete", "Road.Concrete"), ("Gravel", "Road.Gravel"), ("Dirt", "Road.Dirt")];
+
+    /// Whether a surface isn't paved (so isn't painted).
+    public static bool Unpaved(string surface) => surface is "Dirt" or "Gravel";
+
+    /// Whether a surface is asphalt (Roads' own, or any of the library's): its edges break up where there's no curb (RoadLips).
+    public static bool IsAsphalt(string surface) => surface is not ("Concrete" or Levelled) && !Unpaved(surface);
+
+    /// What a building's surface is where its model has its own ground there: the land levelled under it as under any, nothing drawn.
+    public const string Levelled = "Levelled";
 
     /// An asphalt of the library's own chosen for a road (the surface "Asphalt {Name}", Name one of the library's Asphalt materials): what
     /// its surface begins with.
@@ -179,6 +192,31 @@ public static class Crossings
     public static float RoadCode(string road) =>
         MaterialLibrary.Code(6, road.StartsWith(AsphaltOf, StringComparison.Ordinal) ? MaterialLibrary.LookOf(road[AsphaltOf.Length..], Roads[0].Use)
             : MaterialLibrary.Look(Array.Find(Roads, r => r.Name == road) is { Use: { } u } ? u : Roads[0].Use));
+
+    /// How far apart a concrete road's joints are sawn across it (15 ft: track.frag's SlabLong, kept the same).
+    public const double SlabLong = 4.572;
+
+    /// What's added to a road's number for its concrete to have joints (track.frag's Road): every SlabLong along it, and along it so far
+    /// apart across it (metres), from where its texture's 0 across; none for any other surface.
+    public static float Joints(string surface, double apart) => surface == "Concrete" ? MathF.Round((float)(apart * 100.0)) : 0f;
+
+    /// What's added to a road's number for how it's laid: concrete's joints (Joints); asphalt's wear (track.frag's: a thousand for each step
+    /// of it, RoadSection.Wear) and its lanes' width (hundredths of a metre; 0: a surface with none), for its seams and patches.
+    public static float Laid(string surface, double lane, int wear) =>
+        IsAsphalt(surface) ? wear * 1000f + MathF.Round((float)(Math.Min(lane, 9.9) * 100.0)) : lane > 0.0 ? Joints(surface, lane) : 0f;
+
+    /// Whether a road of a preset in a surface shows its condition: asphalt does; concrete by its paint, where it has any lines.
+    public static bool ShowsWear(RoadType type, string surface) =>
+        IsAsphalt(surface) || surface == "Concrete" && RoadSection.Of(type) is var section && (section.EdgeLines || section.LanesEach > 1 || section.Centre != CentreLine.None);
+
+    /// How worn a crossing's road is (RoadSection.Wear): as set, else its preset's.
+    public static int WearOf(RouteObject crossing) => crossing.Condition != RoadCondition.Usual ? (int)crossing.Condition : RoadSection.Of(crossing.Preset).Wear;
+
+    /// An asphalt road's material at a place so far in from its pavement's edge (metres), for the cracks and dirt along it: how near, taken
+    /// off its code (track.vert's vToe; nothing past EdgeReach, track.frag's). Any other material as it is.
+    public static float2 ByEdge(float2 material, double edge) =>
+        material.Y >= 1000f ? new(material.X - 0.45f * (1f - (float)Math.Clamp(edge / EdgeReach, 0.0, 1.0)), material.Y) : material;
+    private const double EdgeReach = 12.0;
 
     /// A piece of road's number (0 to 1) by its id, so no two show the same stretch of their surface.
     public static float RoadSeed(int id) => (float)(id * 0.6180339887 % 1.0);

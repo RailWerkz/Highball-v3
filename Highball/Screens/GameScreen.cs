@@ -482,15 +482,19 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
             // (Else the derail under the pointer outlined, as a stand is.)
             var derail = hovered is null && pointing && !handled && !_consist.Placing && _rerailing is null ? DerailUnderPointer(world, terrain.Source, size) : null;
             (world.Renderer.Derails.OnOf, world.Renderer.Derails.Hovered) = (simulation.Railway.Derails.IsOn, derail?.Id);
+            // (Else the men at work sign under it.)
+            var sign = hovered is null && derail is null && pointing && !handled && !_consist.Placing && _rerailing is null ? WorkSignUnderPointer(world, terrain.Source, size) : null;
+            (world.Renderer.WorkSigns.StandsOf, world.Renderer.WorkSigns.Hovered) = (simulation.Railway.WorkSigns.Stands, sign?.Id);
+            world.Renderer.WorkSigns.Turn(dt, placed => simulation.Trains.Any(t => t.Speed != 0.0 && simulation.Railway.WorkSigns.IsUnder(t, placed.Object.Id)));
             // (Else the control point's signal under the pointer outlined, as a stand is.)
-            var pointed = hovered is null && derail is null && pointing && !handled && !_consist.Placing && _rerailing is null ? SignalUnderPointer(world, terrain.Source, size) : null;
+            var pointed = hovered is null && derail is null && sign is null && pointing && !handled && !_consist.Placing && _rerailing is null ? SignalUnderPointer(world, terrain.Source, size) : null;
             world.Renderer.Signals.Outline(pointed is { } over ? world.Track.PlacementOf(over) : null);
             world.Renderer.HoveredSignal = pointed is not null;
             // (Else the gate in a fence under it.)
-            var gate = hovered is null && derail is null && pointed is null && pointing && !handled && !_consist.Placing && _rerailing is null ? GateUnderPointer(world, terrain.Source, size) : null;
+            var gate = hovered is null && derail is null && sign is null && pointed is null && pointing && !handled && !_consist.Placing && _rerailing is null ? GateUnderPointer(world, terrain.Source, size) : null;
             (world.Renderer.Fences.StandsOf, world.Renderer.Fences.Hovered) = (simulation.Railway.Gates.Stands, gate);
             // (Else the turntable's bridge under it, but for a vehicle before it.)
-            var table = hovered is null && derail is null && pointed is null && gate is null && _shown != View.Cab && pointing && !handled && !_consist.Placing && _rerailing is null
+            var table = hovered is null && derail is null && sign is null && pointed is null && gate is null && _shown != View.Cab && pointing && !handled && !_consist.Placing && _rerailing is null
                 ? TurntableUnderPointer(world, terrain.Source, simulation, size) : null;
             world.Renderer.MovingBridges.MovedBy = simulation.Railway.Bridges.Drawn;
             world.Renderer.MovingBridges.Hovered = table;
@@ -514,6 +518,11 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                 else if (derail is not null)
                 {
                     if (link.Send(new DerailCommand(derail.Id, derail.Tile)) is { } why)
+                        _messages.Refused(why);
+                }
+                else if (sign is not null)
+                {
+                    if (link.Send(new WorkSignCommand(sign.Id, sign.Tile)) is { } why)
                         _messages.Refused(why);
                 }
                 else if (gate is var (fenceId, gateId))
@@ -1714,7 +1723,7 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
         _ptcIn = 0f;
     }
 
-    /// A pull lever pulled: the horn blown while it's held, the bell rung (or stopped) as it's pushed; an IFD's F1 the distance counter
+    /// A pull lever pulled: the horn blown while it's held, the bell rung (or stopped) as it's pushed, a sander button's sand switched; an IFD's F1 the distance counter
     /// started or reset, its 1 key switched up or down; a PTC's keys pressed; ENGINE START the engine started (with its engine control switch at start),
     /// EMERGENCY FUEL TRIP it stopped; its sound as it's pulled.
     private void Pulled(Highball.World.Controls.Lever lever)
@@ -1733,6 +1742,10 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
                 break;
             case "CabSignalAck":
                 Driving.Do("Alerter.Acknowledge", Drive(_cabUnit));
+                break;
+            case "Sand":
+                // (A sander button, pushed to switch the sand on or off: held in while it's on.)
+                Driving.Do("Sand", Drive(_cabUnit));
                 break;
             case ['I', 'f', 'd', '1' or '2', '_', .. var key] when RiddenScreens() is { } evo:
                 _screens.Press(lever.Name[3] - '0', key, evo, _counter);
@@ -1938,6 +1951,11 @@ public sealed partial class GameScreen(GameRole role, string route = "", string 
 
         return best?.Derail;
     }
+
+    /// The men at work sign the pointer's over, within SwitchReach of the camera, with no vehicle before it.
+    private RouteObject? WorkSignUnderPointer(RouteWorld world, TerrainSource source, float2 size) =>
+        world.Track.WorkSigns.Count > 0 && world.Renderer!.WorkSigns.Under(source.Origin, _camera.X, _camera.Y, _camera.Z, PointerRay(size), SwitchReach) is var (sign, along) &&
+        (VehicleUnderPointer(source, size) is not { } vehicle || vehicle.Along > along) ? sign : null;
 
     /// The gate in a fence the pointer's over, within SwitchReach of the camera, with no vehicle before it.
     private (int Fence, int Gate)? GateUnderPointer(RouteWorld world, TerrainSource source, float2 size) =>

@@ -10,7 +10,19 @@ public static class ModelFile
 {
     /// Open: how much of the sky's light reaches each corner past what's round it (1 all), where the file has it (_OPEN: a cab's, worked
     /// out when it's built).
-    public sealed record Shape(float3[] Positions, float3[] Normals, float2[] Uvs, uint[] Indices, float[]? Open = null);
+    public sealed record Shape(float3[] Positions, float3[] Normals, float2[] Uvs, uint[] Indices, float[]? Open = null, float2[]? Worn = null);
+
+    /// What a material's name starts with where it weathers (its Shapes' Worn: how much, 0 to 1, and PlacedModels.Weathered's code for its
+    /// kind and which way's down).
+    public const string WornName = "Worn|";
+
+    /// A material that's the track's own (its ties' wood, its plates' and rails' steel), drawn as the track is (track.frag): its Shapes'
+    /// texture places are in metres, their Worn each corner's TrackVertex.Material.
+    public const string TrackName = "Track";
+
+    /// Whether a material's shapes bring what their Worn holds (TEXCOORD_1); in a kit of parts, only the track's.
+    private static bool BringsWorn(JsonElement root, int material, bool kit = false) =>
+        (root.GetProperty("materials")[material].GetProperty("name").GetString() ?? "") is var name && (name == TrackName || !kit && name.StartsWith(WornName, StringComparison.Ordinal));
 
     /// A material as the file has it: its name, its colour (linear; its texture's multiplied by it), its colour texture's image (the
     /// file's bytes, PNG or JPEG) and that image's name if it has one, how rough and how metallic it is (glTF's own, 1 and 1, where it
@@ -128,6 +140,10 @@ public static class ModelFile
         var opens = new Dictionary<List<float3>, List<float>>(ReferenceEqualityComparer.Instance);
         float[]? OpenOf(List<float3> positions) =>
             opens.TryGetValue(positions, out var open) ? [.. open, .. Enumerable.Repeat(1f, positions.Count - open.Count)] : null;
+        // (How weathered it is, and which way's down on its texture, for what's painted to weather: Worn.)
+        var wears = new Dictionary<List<float3>, List<float2>>(ReferenceEqualityComparer.Instance);
+        float2[]? WornOf(List<float3> positions) =>
+            wears.TryGetValue(positions, out var worn) ? [.. worn, .. Enumerable.Repeat(default(float2), positions.Count - worn.Count)] : null;
         string NameOf(int index) => nodes[index].TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
         bool Apart(int index) => apart is not null && NameOf(index) is var name && groupOf(name) is not null && apart(name);
 
@@ -166,6 +182,16 @@ public static class ModelFile
                             opens[positions] = open = [];
                         open.AddRange(Enumerable.Repeat(1f, positions.Count - open.Count));
                         open.AddRange(Floats(root, bytes, binStart, oa.GetInt32(), 1));
+                    }
+
+                    if (material >= 0 && attributes.TryGetProperty("TEXCOORD_1", out var wa) && BringsWorn(root, material))
+                    {
+                        if (!wears.TryGetValue(positions, out var worn))
+                            wears[positions] = worn = [];
+                        worn.AddRange(Enumerable.Repeat(default(float2), positions.Count - worn.Count));
+                        var w = Floats(root, bytes, binStart, wa.GetInt32(), 2);
+                        for (var k = 0; k < count; k++)
+                            worn.Add(new float2(w[k * 2], w[k * 2 + 1]));
                     }
 
                     Matrix4x4.Invert(world, out var inverse);
@@ -238,7 +264,7 @@ public static class ModelFile
                         Gather(child.GetInt32(), basis, byMaterial, childName.StartsWith(group, StringComparison.Ordinal) ? face : null);
                     }
 
-                groups[group] = [.. byMaterial.Select(m => (new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4], OpenOf(m.Value.Item1)), LookOf(root, bytes, binStart, m.Key, images)))];
+                groups[group] = [.. byMaterial.Select(m => (new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4], OpenOf(m.Value.Item1), WornOf(m.Value.Item1)), LookOf(root, bytes, binStart, m.Key, images)))];
                 if (faces is not null && face.Count > 0)
                     faces[group] = (new float2(face.Min(f => f.X), face.Min(f => f.Y)), new float2(face.Max(f => f.X), face.Max(f => f.Y)));
                 return;
@@ -272,6 +298,7 @@ public static class ModelFile
         var nodes = root.GetProperty("nodes");
 
         // (A node's mesh drawn where it, under its parents, puts it.)
+        var wears = new Dictionary<List<float3>, List<float2>>(ReferenceEqualityComparer.Instance);
         void Place(int index, Matrix4x4 parent)
         {
             var node = nodes[index];
@@ -307,6 +334,16 @@ public static class ModelFile
                     var n = attributes.TryGetProperty("NORMAL", out var na) ? Floats(root, bytes, binStart, na.GetInt32(), 3) : null;
                     var uv = attributes.TryGetProperty("TEXCOORD_0", out var ta) ? Floats(root, bytes, binStart, ta.GetInt32(), 2) : null;
                     var count = p.Length / 3;
+                    if (primitive.TryGetProperty("material", out var wi) && attributes.TryGetProperty("TEXCOORD_1", out var wa) && BringsWorn(root, wi.GetInt32(), !byMaterial))
+                    {
+                        if (!wears.TryGetValue(positions, out var worn))
+                            wears[positions] = worn = [];
+                        worn.AddRange(Enumerable.Repeat(default(float2), positions.Count - worn.Count));
+                        var w = Floats(root, bytes, binStart, wa.GetInt32(), 2);
+                        for (var k = 0; k < count; k++)
+                            worn.Add(new float2(w[k * 2], w[k * 2 + 1]));
+                    }
+
                     Matrix4x4.Invert(world, out var inverse);
                     var normalMatrix = Matrix4x4.Transpose(inverse);
                     for (var k = 0; k < count; k++)
@@ -339,13 +376,13 @@ public static class ModelFile
             if (parts is null)
                 continue;
             var name = nodes[top.GetInt32()].TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-            parts[name] = new Shape([.. positions], [.. normals], [.. uvs], [.. indices]);
+            parts[name] = new Shape([.. positions], [.. normals], [.. uvs], [.. indices], Worn: wears.TryGetValue(positions, out var its) && its.Count == positions.Count ? [.. its] : null);
             (positions, normals, uvs, indices) = ([], [], [], []);
         }
 
         if (byMaterial)
             return materials.ToDictionary(m => m.Key.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                m => new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4]));
+                m => new Shape([.. m.Value.Item1], [.. m.Value.Item2], [.. m.Value.Item3], [.. m.Value.Item4], Worn: wears.TryGetValue(m.Value.Item1, out var worn) ? [.. worn, .. Enumerable.Repeat(default(float2), m.Value.Item1.Count - worn.Count)] : null));
         return parts ?? new Dictionary<string, Shape> { [""] = new Shape([.. positions], [.. normals], [.. uvs], [.. indices]) };
     }
 

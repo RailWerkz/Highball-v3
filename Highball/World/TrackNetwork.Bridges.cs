@@ -653,7 +653,7 @@ public sealed partial class TrackNetwork
         for (var s = 0; s < points.Length; s++)
             Look(points[s], TrackClear, null, s);
         foreach (var road in roads)
-            Look(Points(road.Part), road.Section.Outer + RoadClear, road, -1);
+            Look(Points(road.Part), road.Section.Full + RoadClear, road, -1);
         return found;
     }
 

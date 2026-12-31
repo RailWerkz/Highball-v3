@@ -11,9 +11,15 @@ public sealed class RoadArea
     /// The building whose own it is (its object's id; 0: none's): it goes where that goes, and isn't changed by itself (FollowBuildings).
     public int Building;
 
+    /// Whether it's a slab carrying a building's walk on to a sidewalk (RoadMeshes.WalkLinks): never one of the route's own.
+    public bool Links;
+
     public (double X, double Y, double Z)[] Corners => Look.Corners;
     public string Surface => Look.Surface;
     public BayRow[] Bays => Look.Bays;
+
+    /// How worn its asphalt and its paint are (Crossings.Laid): as set, else worn.
+    public int Wear => (int)(Look.Condition != RoadCondition.Usual ? Look.Condition : RoadCondition.Worn);
 }
 
 /// A surface a building brings with it (its model says where: BuildingMeshes.SurfacesOf): what it's surfaced in, and its corners in order
@@ -21,8 +27,9 @@ public sealed class RoadArea
 public sealed record BuildingSurface(string Surface, (double X, double Y, double Z)[] Corners);
 
 /// How a surface looks: its corners in order round it (the route's metres, each at its height: a road node's or crossing road's end's
-/// where it was put on one, else the ground's), what it's surfaced in (Crossings.RoadSurfaces), and its rows of parking bays.
-public sealed record AreaLook((double X, double Y, double Z)[] Corners, string Surface, BayRow[] Bays);
+/// where it was put on one, else the ground's), what it's surfaced in (Crossings.RoadSurfaces), its rows of parking bays,
+/// and its condition.
+public sealed record AreaLook((double X, double Y, double Z)[] Corners, string Surface, BayRow[] Bays, RoadCondition Condition = RoadCondition.Usual);
 
 /// A row of parking bays painted on a surface: its back line from A to B (the route's metres), the bays standing off it on its left (or
 /// its right), or on both sides back to back (Double); each so wide along the row and so deep off it (metres), at an angle to it
@@ -224,9 +231,9 @@ public sealed partial class RoadNetwork
     public IReadOnlyDictionary<Tile, HashSet<RoadArea>> TileAreas => _tileAreas;
 
     /// A surface laid by its outline, as part of the change being made.
-    public RoadArea AddArea((double X, double Y, double Z)[] corners, string surface)
+    public RoadArea AddArea((double X, double Y, double Z)[] corners, string surface, RoadCondition condition = RoadCondition.Usual)
     {
-        var area = new RoadArea { Id = _nextAreaId++, Look = new AreaLook(corners, surface, []), Tile = Tiles.Under((corners[0].X, corners[0].Z)) };
+        var area = new RoadArea { Id = _nextAreaId++, Look = new AreaLook(corners, surface, [], condition), Tile = Tiles.Under((corners[0].X, corners[0].Z)) };
         EnsureLoaded(area.Tile);
         AttachArea(area);
         _change?.AddedAreas.Add(area);

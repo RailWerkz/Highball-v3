@@ -40,12 +40,12 @@ public sealed record WorldClock(int Year, int Month, int Day, float Hour, string
 /// A world saved: its format's version, its route, when; the day and time, the weather, how each turnout's thrown, every train, the
 /// signals, the dispatcher's orders (and the office its clearance numbers come from), the track wrecks have torn up, and the track
 /// warrants out, the schedule (what's run, waiting and on the route), where the player's camera was, the drawbridges and turntables
-/// not as they were placed, the derails worked, and the fences' gates swung or knocked open. Each part kept
+/// not as they were placed, the derails worked, the fences' gates swung or knocked open, and the men at work signs taken down, put up or knocked down. Each part kept
 /// apart, so later ones can be added without older saves failing to load.
 public sealed record WorldSave(int Version, string Route, DateTime Saved, WorldClock Clock, WeatherState? Weather, double WeatherClock,
     (int Junction, int Route)[] Switches, WorldTrain[] Trains, WorldSignals Signals, int Office, TrackOrder[] Orders,
     (int Segment, double Lo, double Hi, int Site)[] Damage, TrackWarrant[]? Warrants = null, ScheduleState? Schedule = null, ExtraBoardPlace? View = null,
-    BridgeState[]? Bridges = null, (int Derail, bool On)[]? Derails = null, (int Fence, int Gate, GateStands Stands)[]? Gates = null);
+    BridgeState[]? Bridges = null, (int Derail, bool On)[]? Derails = null, (int Fence, int Gate, GateStands Stands)[]? Gates = null, (int Sign, SignStands Stands)[]? WorkSigns = null);
 
 /// A world save's name, its route's and when it was saved, as listed.
 public sealed record WorldSaveFile(string Name, DateTime Saved);
@@ -103,7 +103,7 @@ public static class WorldSaves
             [.. signals.TimeWhen.Select(kv => (kv.Key, kv.Value.Ok, kv.Value.Until))]);
         return new WorldSave(Version, Path.GetFileName(route.TrimEnd('/', '\\')), DateTime.Now, new WorldClock(now.SkyYear, now.SkyMonth, now.SkyDay, now.SkyHour, now.SkyRegion),
             simulation.Weather.State, simulation.Weather.Clock, [.. railway.Thrown], trains, saved, signals.Office, [.. signals.Orders.Values], [.. railway.Damage.Spans],
-            [.. signals.Warrants.Values], simulation.Scheduler.Save(), Bridges: [.. railway.Bridges.States], Derails: [.. railway.Derails.States], Gates: [.. railway.Gates.States]);
+            [.. signals.Warrants.Values], simulation.Scheduler.Save(), Bridges: [.. railway.Bridges.States], Derails: [.. railway.Derails.States], Gates: [.. railway.Gates.States], WorkSigns: [.. railway.WorkSigns.States]);
     }
 
     private static WorldTrain TakeTrain(Train train, Interlocking signals)
@@ -231,6 +231,7 @@ public static class WorldSaves
         railway.Bridges.Take(save.Bridges ?? [], 0, []);
         railway.Derails.Take(save.Derails ?? []);
         railway.Gates.Take(save.Gates ?? []);
+        railway.WorkSigns.Take(save.WorkSigns ?? []);
 
         var signals = simulation.Signals;
         var sv = save.Signals;

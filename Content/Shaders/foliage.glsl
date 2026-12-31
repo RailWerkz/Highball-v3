@@ -15,13 +15,18 @@ const float ThroughFloor = 0.01;
 // What the light through a leaf keeps of each colour.
 const vec3 ThroughTint = vec3(1.0, 0.8, 0.7);
 
+// How much of the sun comes through a leaf to the eye.
+float throughLeaf(Surface s, vec3 sun, float lets)
+{
+    vec3 bent = sun + s.normal * ThroughDistortion;
+    return (pow(clamp(dot(s.view, -bent), 0.0, 1.0), ThroughPower) * ThroughScale + ThroughFloor) * lets;
+}
+
 // The sun's light on a leaf, its colour there (shadowed by the caller): as on any surface, and what comes through it seen against
 // the sun (so much of it as the leaf lets through: thin, 1; KSA's leaves, by their thickness maps).
 vec3 shadeFoliageSun(Surface s, vec3 sun, vec3 light, float lets)
 {
-    vec3 bent = sun + s.normal * ThroughDistortion;
-    float through = (pow(clamp(dot(s.view, -bent), 0.0, 1.0), ThroughPower) * ThroughScale + ThroughFloor) * lets;
-    return shadeLight(s, sun, light) + s.albedo * ThroughTint * light * through;
+    return shadeLight(s, sun, light) + s.albedo * ThroughTint * light * throughLeaf(s, sun, lets);
 }
 
 // The normal a leaf's sun shadow's looked up along: turned to the sun, so a leaf lit through from behind is shadowed as one facing it.

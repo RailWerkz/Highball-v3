@@ -2,9 +2,21 @@ using Highball.Tests;
 
 // The test named runs inside the game as it's played: the game started as Highball.exe starts it, the test stepped once a frame on its
 // thread (Runner), till it's done or out of time; what it found in Tests/Results/<test>/.
-var tests = new ITest[] { new LocoPortraits("sd70ac-portraits", "sd70ac"), new LocoViews(), new CabGpu(), new SnowChase(), new DriveAway(), new DriveAway("plow-spray", 0.5f, 8, 30.0), new WaterSpray(), new WeatherCheck(), new CabPlow(), new BareGround(), new CarView("well-car", "wellcar_nsc_53"), new SignalCab(), new PtcCab(), new PtcCab("ptc-cab-curve", 1025035.0, -444457.0), new PoleWires(), new PoleLights(), new UtilityGuidesTest(), new UtilityFetchAll(), new TurnoutPair(), new TurnoutCant(), new TurnoutCant(41), new WyeLook(), new RouteSignals(), new Stage3(), new Board(), new BoardPagesTest(), new SimplifyTest(), new AuditTest(), new MilepostsTest(), new EditingTest(), new EditorV4Look(), new EditorV5Look(), new DriveDash(), new VehicleDetails(), new CouplingDetails(), new WreckDetails(), new EditorWindows(), new MenuScreens(), new MenuSizes(), new ScenarioWorlds(), new SavedTrains(), new PlayWindows(), new PlayWindows("consist"), new PlayWindows("left"), new PlayWindows("lineup"), new PlayWindows("weather"), new PlayWindows("map-keys"), new MapTest(), new PopOutTest(), new PopOutDriving(), new SystemWindowsTest(), new OpsWindows(), new Hoses(), new HoseTops(), new FreightCars(), new BoardTop(), new MaterialsLook(), new GradingCajon(), new JoinCajon(), new CloudSky(), new CloudPictures(), new CloudSky("cloud-storm", true), new CloudEvolve(), new WallsLook(), new FenceLookTest(), new FenceLookTest(true), new FenceLookTest(gates: true), new GateClick(), new OutlinesLook(), new OutlineEnds(), new OutlineTypes(), new GroundLook(false), new GroundLook(true), new OsmWater(), new CabInterior("cab-interior", 0), new CabInterior("cab-interior-early", 1), new CabInterior("cab-interior-csx", 2), new CabInterior("cab-interior-csx-early", 3), new CabScreensLook(), new CabScreensLook("cab-screens-ns", "es44ac", 0), new TravelLag(), new TravelLag("travel-lag-back", true), new GrassCost(), new CarShopLook(), new SteelCenterLook(), new PavedLook(), new RoadTrafficLook(), new IndoorSun(false), new IndoorSun(true), new LampGlow(false), new LampGlow(true), new IndoorLook(false), new IndoorLook(true), new LampLeaks(false), new LampLeaks(true), new LampLeaks(true, time: true) };
+var tests = new ITest[] { new LocoPortraits("sd70ac-portraits", "sd70ac"), new LocoViews(), new CabGpu(), new SnowChase(), new DriveAway(), new DriveAway("plow-spray", 0.5f, 8, 30.0), new WaterSpray(), new WeatherCheck(), new CabPlow(), new BareGround(), new CarView("well-car", "wellcar_nsc_53"), new SignalCab(), new PtcCab(), new PtcCab("ptc-cab-curve", 1025035.0, -444457.0), new PoleWires(), new PoleLights(), new UtilityGuidesTest(), new UtilityFetchAll(), new TurnoutPair(), new TurnoutCant(), new TurnoutCant(41), new WyeLook(), new RouteSignals(), new Stage3(), new Board(), new BoardPagesTest(), new SimplifyTest(), new AuditTest(), new MilepostsTest(), new EditingTest(), new EditorV4Look(), new EditorV5Look(), new DriveDash(), new VehicleDetails(), new CouplingDetails(), new WreckDetails(), new EditorWindows(), new MenuScreens(), new MenuSizes(), new ScenarioWorlds(), new SavedTrains(), new PlayWindows(), new PlayWindows("consist"), new PlayWindows("left"), new PlayWindows("lineup"), new PlayWindows("weather"), new PlayWindows("map-keys"), new MapTest(), new PopOutTest(), new PopOutDriving(), new SystemWindowsTest(), new OpsWindows(), new Hoses(), new HoseTops(), new FreightCars(), new BoardTop(), new MaterialsLook(), new GradingCajon(), new JoinCajon(), new CloudSky(), new CloudPictures(), new CloudSky("cloud-storm", true), new CloudCost(), new CloudEvolve(), new WallsLook(), new FenceLookTest(), new FenceLookTest(true), new FenceLookTest(gates: true), new GateClick(), new OutlinesLook(), new OutlineEnds(), new OutlineTypes(), new GroundLook(false), new GroundLook(true), new OsmWater(), new CabInterior("cab-interior", 0), new CabInterior("cab-interior-early", 1), new CabInterior("cab-interior-csx", 2), new CabInterior("cab-interior-csx-early", 3), new CabScreensLook(), new CabScreensLook("cab-screens-ns", "es44ac", 0), new TravelLag(), new TravelLag("travel-lag-back", true), new GrassCost(), new CarShopLook(), new SteelCenterLook(), new PavedLook(), new RoadTrafficLook(), new IndoorSun(false), new IndoorSun(true), new LampGlow(false), new LampGlow(true), new IndoorLook(false), new IndoorLook(true), new LampLeaks(false), new LampLeaks(true), new LampLeaks(true, time: true) };
 if (args is [RouteRoundTrip.Name])
     return RouteRoundTrip.Check();
+if (args is [AutoRamp.Name])
+    return AutoRamp.Check();
+if (args is [BuildingWires.Name, var wired])
+    return BuildingWires.Check(wired);
+if (args is [PowerPlant.Name])
+    return PowerPlant.Check();
+if (args is [StackSmokeLook.Name, .. var smokes])
+    return StackSmokeLook.Check(smokes);
+if (args is [YardGroundLook.Name, .. var yards])
+    return YardGroundLook.Check(yards);
+if (args is [VehicleLook.Name, .. var looked])
+    return VehicleLook.Check(looked);
 if (args is [ScrapYard.Name])
     return ScrapYard.Check();
 if (args is [IntermodalYard.Name])
@@ -15,14 +27,37 @@ if (args is [VehicleParts.Name])
     return VehicleParts.Check();
 if (args is [SteelCenterTrack.Name])
     return SteelCenterTrack.Check();
+if (args is [TrackLook.Name, .. var trackViews])
+    return TrackLook.Check(trackViews);
+if (args is [FarLightsLook.Name, .. var farViews])
+    return FarLightsLook.Check(farViews);
+if (args is [Frogs.Name])
+    return Frogs.Check();
+
+if (args is [OilMats.Name])
+    return OilMats.Check();
+if (args is [DiamondsCheck.Name])
+    return DiamondsCheck.Check();
+if (args is [TrackEnds.Name])
+    return TrackEnds.Check();
+if (args is [PoleSides.Name])
+    return PoleSides.Check();
+if (args is [SignalPads.Name])
+    return SignalPads.Check();
 if (args is [PavedTrack.Name])
     return PavedTrack.Check();
 if (args is [LevelSwitches.Name])
     return LevelSwitches.Check();
+if (args is [BridgeTrackRuns.Name])
+    return BridgeTrackRuns.Check();
+if (args is [BridgeTrackRuns.Look, .. var bridgeViews])
+    return BridgeTrackRuns.Pictures(bridgeViews);
 if (args is [MovingBridgeRuns.Name])
     return MovingBridgeRuns.Check();
 if (args is [DerailRuns.Name])
     return DerailRuns.Check();
+if (args is [WorkSignRuns.Name])
+    return WorkSignRuns.Check();
 if (args is [GateRuns.Name])
     return GateRuns.Check();
 if (args is [FenceLaying.Name])
@@ -53,6 +88,16 @@ if (args is ["flight-paint"])
     return FlightGrading.Paint();
 if (args is ["building-heights"])
     return BuildingHeights.Check();
+if (args is [GrassLook.Name, .. var times])
+    return GrassLook.Check(times);
+if (args is [RockLook.Name, .. var rocks])
+    return RockLook.Check(rocks);
+if (args is [DeadLook.Name, .. var deadWood])
+    return DeadLook.Check(deadWood);
+if (args is [OakLook.Name, .. var oaks])
+    return OakLook.Check(oaks);
+if (args is [GrassPicturesCheck.Name])
+    return GrassPicturesCheck.Check();
 if (args is ["ground-mix"])
     return GroundMixes.Check();
 if (args is ["outline-shapes"])
@@ -100,6 +145,16 @@ if (args is [PtcBrakes.Name])
     return PtcBrakes.Check();
 if (args is [PtcMap.Name])
     return PtcMap.Check();
+if (args is [RoadCurbs.Name])
+    return RoadCurbs.Check();
+if (args is [RoadCurbs.Name, "look", ..])
+    return RoadCurbs.Look(args[2..]);
+if (args is [RoadTypes.Name])
+    return RoadTypes.Check();
+if (args is [RoadTypes.Name, "look"])
+    return RoadTypes.Look();
+if (args is [RoadTypes.Name, "before"])
+    return RoadTypes.Before();
 if (args is [OneWayRoads.Name])
     return OneWayRoads.Check();
 if (args is [TunnelRoute.Name])
@@ -126,6 +181,8 @@ if (args is [Schedule.Name])
     return Schedule.Check();
 if (args is [Clock.Name])
     return Clock.Check();
+if (args is [GraphicsPresetRuns.Name])
+    return GraphicsPresetRuns.Check();
 if (args is [AiEngineerRuns.Name])
     return AiEngineerRuns.Check();
 if (args is [AiDispatch.Name])

@@ -40,6 +40,9 @@ public sealed record TrackJunction
 
     /// Whether its points are thrown from afar, by a power switch machine (controlled), or on the spot, by a hand throw (manual).
     public bool Controlled { get; init; }
+
+    /// Whether its hand throw's the high stand (its targets up on a mast) and not the low one.
+    public bool HighStand { get; init; }
     public int Set { get; init; }
 
     /// The control point's name it's given (the dispatch board's: N SACO, KERN JCT), if it has one.
@@ -60,7 +63,7 @@ public sealed record TrackJunction
 public sealed record JunctionPlan(JunctionKind Kind, int Number, Hand Hand, Hand Stand, string TrackType,
     List<(TrackSegment Segment, (double X, double Z) At)> Splits, TrackNode? End,
     List<(List<TrackPart> Parts, bool[] Inner, int From, int To)> Chains,
-    (TrackSegment A, TrackSegment B)? Crossing, (double X, double Z) At, double Angle, double Spacing = 0.0, bool Controlled = false);
+    (TrackSegment A, TrackSegment B)? Crossing, (double X, double Z) At, double Angle, double Spacing = 0.0, bool Controlled = false, bool HighStand = false);
 
 /// A connection worked out, not yet placed (TrackNetwork.PlaceConnection): a turnout on each track (each its leg just its curve), and
 /// the curve between their legs' ends, laid as plain track.

@@ -16,7 +16,7 @@ public sealed class TrainSounds : IDisposable
     /// than everything else (Emitter.CabShare), so it's heard well over the rest from its cab.
     private const float EngineInCab = 0.7f;
 
-    private const double EngineReach = 1500.0, CompressorReach = 300.0, FanReach = 400.0, DynamicReach = 800.0, MotorReach = 200.0, LetGo = 1.1;
+    private const double EngineReach = 1500.0, CompressorReach = 300.0, FanReach = 400.0, HepReach = 300.0, DynamicReach = 800.0, MotorReach = 200.0, LetGo = 1.1;
 
     /// How far a horn and a bell are heard (metres: Run8's horn's still heard at 2 km; its bell's gone by 300 m).
     private const double HornReach = 3000.0, BellReach = 300.0;
@@ -95,7 +95,7 @@ public sealed class TrainSounds : IDisposable
     /// One engine's emitters: each there while the camera's within its reach (and what it follows is sounding).
     private sealed class Loco(string set, long key) : IDisposable
     {
-        private Emitter? _start, _shutdown, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell;
+        private Emitter? _start, _shutdown, _engine, _compressor, _fan, _hep, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell;
 
         /// Its horns, bells and compressors let go, sounding out their tails (still placed on it), each let go once it's done.
         private readonly List<(Emitter Emitter, string At)> _tails = [];
@@ -287,6 +287,18 @@ public sealed class TrainSounds : IDisposable
                 fan.Start();
             }
 
+            // (Its head end power's hum while it gives the train power (if its set has one), with its engine's speed, as loud as its engine's
+            // set is.)
+            if (Keep(ref _hep, running && systems.Hep, distance, HepReach, Path("Hep")) is { } hep)
+            {
+                hep.Place(At("Hep"), velocity, f, u);
+                hep.Set("RPM", (float)systems.Rpm);
+                hep.Pitch = pitch;
+                hep.Volume = SoundTuning.Gain(levels.Engine);
+                hep.Set("Dull", dull);
+                hep.Start();
+            }
+
             // (Its blowers driven by the current its grids take, as Run8's are: the brake's effort as a share of its most, which its
             // handle sets but falls away at low speed (as Train has it: its most from DynamicFull up, its grids' power over its speed);
             // on a GE, its own floor on top while it's in dynamic, as Run8's. Spun up and down to it at their own pace, so they don't
@@ -297,7 +309,7 @@ public sealed class TrainSounds : IDisposable
                 ? Math.Min(car.Def.DynamicEffort * Math.Min(mps / Math.Max(car.Def.DynamicFull, 0.1), 1.0), car.Def.DynamicPower / Math.Max(mps, 0.1))
                     / car.Def.DynamicEffort * car.DynamicLoad
                 : 0.0;
-            var ge = car.Def.Sounds.Engine is "7FDL16" or "P42" or "GEVO";
+            var ge = car.Def.Sounds.Engine is "7FDL16" or "P42" or "P42NM" or "GEVO" or "GEVOMLW";
             var floor = tune.Floor + _floorShare * tune.FloorSpread;
             var wanted = inDynamic ? Math.Clamp(effort + (ge ? floor : 0.0), 0.0, 1.0) : 0.0;
             _blower += Math.Clamp(wanted - _blower, -tune.BlowerDown * dt, tune.BlowerUp * dt);
@@ -412,9 +424,9 @@ public sealed class TrainSounds : IDisposable
 
         public void Dispose()
         {
-            foreach (var emitter in new[] { _start, _shutdown, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell })
+            foreach (var emitter in new[] { _start, _shutdown, _engine, _compressor, _fan, _hep, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell })
                 emitter?.Dispose();
-            (_start, _shutdown, _engine, _compressor, _fan, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell) = (null, null, null, null, null, null, null, null, null, null, null);
+            (_start, _shutdown, _engine, _compressor, _fan, _hep, _dynamic, _dynamic2, _frontMotor, _rearMotor, _horn, _bell) = (null, null, null, null, null, null, null, null, null, null, null, null);
             foreach (var (tail, _) in _tails)
                 tail.Dispose();
             _tails.Clear();

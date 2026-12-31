@@ -4,8 +4,8 @@ namespace Highball.Sim;
 
 /// Why an AI train has to stop: a signal at stop, a switch lined against it, a blocked switch or track, track fouled by cars on the
 /// track that meets it, cars on its own track, the end of the track, the end of its authority (track and time), a work zone, track
-/// ahead not read in, a derail that'd put it off, or a shut gate across it.
-public enum StopKind { Signal, Switch, Blocked, Fouled, Cars, EndOfTrack, Authority, WorkZone, Unknown, Derail, Gate }
+/// ahead not read in, a derail that'd put it off, a shut gate across it, or a men at work sign on it.
+public enum StopKind { Signal, Switch, Blocked, Fouled, Cars, EndOfTrack, Authority, WorkZone, Unknown, Derail, Gate, WorkSign }
 
 /// A place an AI train's leading end has to stop at: how far ahead of its leading coupler (metres), why, and the signal's, switch's,
 /// segment's, train's or order's id.
@@ -159,6 +159,13 @@ public sealed class Lookahead
                     var at = s.Leg.Forward ? gate.Along : s.Leg.Length - gate.Along;
                     if (at >= s.From && at <= s.To && railway.Gates.Stands(gate.Fence, gate.Gate) == GateStands.Shut)
                         stops.Add(new AheadStop(D(s.Start + at - s.From) - StopShort, StopKind.Gate, gate.Fence));
+                }
+            if (railway.WorkSigns.Any)
+                foreach (var (sign, far, _) in railway.WorkSigns.On(s.Leg.Segment))
+                {
+                    var at = s.Leg.Forward ? far : s.Leg.Length - far;
+                    if (at >= s.From && at <= s.To && railway.WorkSigns.Stands(sign) == SignStands.Up)
+                        stops.Add(new AheadStop(D(s.Start + at - s.From) - StopShort, StopKind.WorkSign, sign));
                 }
         }
 

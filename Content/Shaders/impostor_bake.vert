@@ -16,7 +16,7 @@ layout(push_constant) uniform Push
     vec4 up;     // w: up it
     vec4 view;   // xyz: towards the viewer; w: how far the cylinder reaches along it
     vec4 centre; // xyz: the cylinder's centre; w: 0 colour, 1 normal and depth
-    vec4 cut;    // x: 1 cut out, 0 solid; y: 1 its cut-out a map of its own (binding 1), 0 its colour map's alpha
+    vec4 cut;    // x: 1 cut out, 0 solid; y: 1 its cut-out a map of its own (binding 1), 0 its colour map's alpha; z: how much its cut-out's raised a mip (plant_maps.glsl's holdCoverage)
 } pc;
 
 void main()

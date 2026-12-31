@@ -38,7 +38,7 @@ public struct BladeInstance
 public sealed partial class Vegetation
 {
     /// Each Grass density setting's (Low to Insane) blades on a half-metre square where the grass is at its thickest, and how far they
-    /// reach (metres: thinning out from BladeThin, shrinking away over the last quarter).
+    /// reach (metres: thinning out from BladeThin, the last of them gone by it).
     private static readonly float[] BladesPerSquare = [140f, 220f, 320f, 480f, 640f];
     private static readonly float[] BladeReaches = [40f, 50f, 60f, 80f, 100f];
     private const float BladeThin = 8f;
@@ -49,13 +49,16 @@ public sealed partial class Vegetation
     /// Where each level of a blade begins (metres): 11 points (5 pieces) near, 7, then 3 (a triangle).
     private static readonly float[] BladeLevelFrom = [0f, 8f, 24f];
     private static readonly int[] BladePieces = [5, 3, 1];
+    /// What makes up for each level's fewer pieces, which cut its sides narrower, most of all by its tip, where a low sun lights it: how much
+    /// wider it's drawn, and how deep in the grass its foot's taken to be, so the grass is as thick and as bright at each as at the first.
+    private static readonly (float Wider, float Deep)[] LevelEven = [(1f, 1f), (1.015f, 0.993f), (1.263f, 0.916f)];
 
     /// How many blades each level has room for this frame.
     private static readonly int[] BladeRoom = [400_000, 800_000, 1_400_000];
 
     /// A field's layout (grass_blades.comp's): 65 x 65 heights (every half metre of a grass cell, its far edges too), then 64 x 64
-    /// squares' two words (the land cover's colour and the grass's kind; how thick and how dry), padded.
-    private const int FieldSide = 64, FieldHeights = FieldSide + 1, FieldInfoAt = FieldHeights * FieldHeights, FieldWords = 12432;
+    /// squares' three words (the land cover's colour and the grass's kind; how thick and how dry; the colour the ground's drawn in), padded.
+    private const int FieldSide = 64, FieldHeights = FieldSide + 1, FieldInfoAt = FieldHeights * FieldHeights, FieldWords = 16516;
     private const double FieldSquare = GrassCell / (double)FieldSide;
 
     /// The kinds of grass (grass_colour.glsl's).
@@ -79,7 +82,7 @@ public sealed partial class Vegetation
 
     /// Most fields grown on in a frame.
     private const int MostFieldsDrawn = 256;
-    private const int BladeFrameWords = 40;
+    private const int BladeFrameWords = 44;
 
     /// A grass cell's field (see the class): its ground's heights every half metre, and each half-metre square's land-cover colour, kind
     /// of grass, how thick it grows there (none on the track's formation) and how dry, as the cell's flowers are grown. Its kind by the
@@ -99,6 +102,13 @@ public sealed partial class Vegetation
                 words[j * FieldHeights + i] = BitConverter.SingleToUInt32Bits(ground.Height(sx0 + i * FieldSquare, sz0 + j * FieldSquare));
         static uint Byte(float v) => (uint)Math.Clamp(v * 255f + 0.5f, 0f, 255f);
         const double BlendCover = 6.0, BlendGround = 1.5;
+        // (The ground's broad light and dark, terrain_ground.glsl's vary, every 4 m.)
+        const int VaryStep = 8;
+        Span<float> vary = stackalloc float[FieldSide / VaryStep * (FieldSide / VaryStep)];
+        var (worldX, worldZ) = (Camera.Wrap(key.X0), Camera.Wrap(key.Z0));
+        for (var k = 0; k < vary.Length; k++)
+            vary[k] = 0.7f + 0.6f * (float)GroundTextures.Broad((worldX + (k % (FieldSide / VaryStep) + 0.5) * VaryStep * FieldSquare) * 0.004,
+                (worldZ + (k / (FieldSide / VaryStep) + 0.5) * VaryStep * FieldSquare) * 0.004, 0);
         for (var j = 0; j < FieldSide; j++)
             for (var i = 0; i < FieldSide; i++)
             {
@@ -126,6 +136,9 @@ public sealed partial class Vegetation
                 float At(int a, int b) => BitConverter.UInt32BitsToSingle(words[b * FieldHeights + a]);
                 var (dx, dz) = (At(hx + 2, hz) - At(hx - 1, hz), At(hx, hz + 2) - At(hx, hz - 1));
                 grows *= 1f - 0.7f * Smooth(0.5f, 1.3f, MathF.Sqrt(dx * dx + dz * dz) / (3f * (float)FieldSquare));
+                // (And thinner under trees: a wood's own is already.)
+                if (cover != 10)
+                    grows *= 1f - 0.5f * ground.Canopy(sx, sz);
                 var uneven = 1f + weedy * (1.3f * ValueNoise(fx / 1.7, fz / 1.7, 63) - 0.75f);
                 var thick = Math.Clamp(grass * GrassPatch(rx, rz) * byTrack * grows * uneven, 0f, 1f);
                 var arid = ground.AridAt(sx, sz);
@@ -142,9 +155,11 @@ public sealed partial class Vegetation
                 };
                 dry = MathF.Max(dry, 0.9f * Smooth(0.2f, 0.7f, dryGrass));
                 var colour = ground.GroundColour(px, pz);
-                var at = FieldInfoAt + (j * FieldSide + i) * 2;
+                var at = FieldInfoAt + (j * FieldSide + i) * 3;
                 words[at] = Byte(MathF.Sqrt(colour.X)) | Byte(MathF.Sqrt(colour.Y)) << 8 | Byte(MathF.Sqrt(colour.Z)) << 16 | (uint)kind << 24;
                 words[at + 1] = Byte(thick) | Byte(dry) << 8;
+                var drawn = ground.DrawnAt(px, pz) * vary[j / VaryStep * (FieldSide / VaryStep) + i / VaryStep];
+                words[at + 2] = Byte(MathF.Sqrt(drawn.X)) | Byte(MathF.Sqrt(drawn.Y)) << 8 | Byte(MathF.Sqrt(drawn.Z)) << 16;
             }
 
         return words;
@@ -185,7 +200,7 @@ public sealed partial class Vegetation
 
     /// The fields copied up, and this frame's blades grown from those within reach (grass_blades.comp) into their levels' places, each
     /// level's indirect draw counting them. Outside any render pass, after the plants' cull.
-    private unsafe void GrowBlades(CommandBuffer cmd, Camera camera, float aspect)
+    private unsafe void GrowBlades(CommandBuffer cmd, Camera camera, float aspect, float3 sun)
     {
         _bladesAny = false;
         var setting = Math.Clamp(RailWerkz.Core.Settings.Settings.Current.GrassDensity, 0, BladesPerSquare.Length - 1);
@@ -288,12 +303,13 @@ public sealed partial class Vegetation
         Vec(24, BladesPerSquare[setting], BladeThin, BladeLevelFrom[1], BladeLevelFrom[2]);
         var (day, hour) = Sim.Weather.Calendar();
         Vec(28, day + hour / 24f, BladeWidest, 0f, 0f);
-        words[32] = (uint)fields;
+        Vec(32, sun.X, sun.Y, sun.Z, 0f);
+        words[36] = (uint)fields;
         var first = 0;
         for (var k = 0; k < 3; k++)
         {
-            words[33 + k] = (uint)BladeRoom[k];
-            words[36 + k] = (uint)first;
+            words[37 + k] = (uint)BladeRoom[k];
+            words[40 + k] = (uint)first;
             first += BladeRoom[k];
         }
 
@@ -332,14 +348,15 @@ public sealed partial class Vegetation
         _wind?.Bind(cmd, layout);
         // (Set 0's the plants' maps; the blades read none, but the layout has it.)
         _levels[0].Texture.Bind(cmd, layout);
-        push.Band = default;
         push.Sun.W = 0f;
         push.CameraLow.W = 0f;
-        cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
         var stride = Marshal.SizeOf<BladeInstance>();
         var first = 0L;
         for (var k = 0; k < 3; k++)
         {
+            // (And how far they reach, for grass_blade.vert and .frag.)
+            push.Band = new float4(LevelEven[k].Wider, LevelEven[k].Deep, BladesReach, 0f);
+            cmd.PushConstants(layout, Stages, ByteSize.Zero, push);
             meshes[k].DrawIndirect(cmd, _blades, first * stride, _bladeDraws, k * 20L);
             first += BladeRoom[k];
         }

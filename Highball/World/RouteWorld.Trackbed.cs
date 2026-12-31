@@ -20,6 +20,9 @@ public sealed partial class RouteWorld
 
     /// The tiles the network's changes have touched since the trackbed last looked for tiles of track read (Track.Changed).
     private readonly HashSet<Tile> _trackbedTileWatch;
+
+    /// The tiles where signals or signal bridges have changed since the trackbed was last looked at: those round them due again, for their pads.
+    private readonly HashSet<Tile> _padWatch;
     private Task<List<(Tile Tile, EditGrid<TrackbedSample> Grid, (int X0, int Z0, int X1, int Z1)? Changed)>>? _trackbedWork;
 
     /// What each tile's trackbed was last worked out from (Trackbed.StampOf), and the trackbed that was: one due again with neither changed
@@ -109,6 +112,8 @@ public sealed partial class RouteWorld
                 if (Track.TileSegments.TryGetValue(tile, out var segments) && segments.Count > 0 && _trackbedLooked.Add(tile))
                     TrackbedDue([tile]);
             _trackbedTileWatch.Clear();
+            _trackbedDue.UnionWith(Round(_padWatch, 1));
+            _padWatch.Clear();
         }
 
         if (_trackbedWork is not null || _trackbedDue.Count == 0)
@@ -119,7 +124,7 @@ public sealed partial class RouteWorld
         var clock = System.Diagnostics.Stopwatch.StartNew();
         // (The nearest within the budget, this batch; the rest in the batches after.)
         var due = TakeNearest(_trackbedDue, ref _trackbedPerTile);
-        var batch = new List<(Tile Tile, List<(int Id, Trackbed.Piece Piece)> Pieces, List<Trackbed.Road> Roads, List<Trackbed.Area> Areas, List<WallLine> Walls, List<OutlineDeck> Decks)>();
+        var batch = new List<(Tile Tile, List<(int Id, Trackbed.Piece Piece)> Pieces, List<Trackbed.Road> Roads, List<Trackbed.Area> Areas, List<WallLine> Walls, List<OutlineDeck> Decks, List<Trackbed.Pad> Pads)>();
         // (Turnouts' reverse routes at their straights' heights, as the track's drawn: the junctions read now, their track worked out
         // in the background.)
         var gathered = GatherJunctions(Round(due, 2));
@@ -134,7 +139,7 @@ public sealed partial class RouteWorld
             // and the ground would be saved dug or heaped to it. Left as it was: marked again once the crossing's laid.)
             if (CrossingWaitingNear(source, tile))
                 continue;
-            batch.Add((tile, pieces, RoadsNear(source, tile), AreasNear(tile), WallsNear(tile), DecksNear(tile)));
+            batch.Add((tile, pieces, RoadsNear(source, tile), AreasNear(tile), WallsNear(tile), DecksNear(tile), Track.PadsNear(tile, source.LoadedGroundAtRoute())));
         }
 
         Took(ref _trackbedPerTile, clock, due.Count);
@@ -150,10 +155,10 @@ public sealed partial class RouteWorld
                 {
                     List<Trackbed.Piece> pieces = [.. t.Pieces.Select(s => clipped.TryGetValue(s.Id, out var c) ? c : s.Piece)];
                     var was = TerrainSource.Edits.Find(t.Tile)?.Trackbed;
-                    var stamp = Trackbed.StampOf(pieces, t.Roads, t.Areas, t.Walls, t.Decks);
+                    var stamp = Trackbed.StampOf(pieces, t.Roads, t.Areas, t.Walls, t.Decks, t.Pads);
                     if (_trackbedBuilt.TryGetValue(t.Tile, out var last) && last.Stamp == stamp && ReferenceEquals(last.Grid, was))
                         return;
-                    var grid = Trackbed.Build(t.Tile, pieces, t.Roads, t.Areas, t.Walls, t.Decks);
+                    var grid = Trackbed.Build(t.Tile, pieces, t.Roads, t.Areas, t.Walls, t.Decks, t.Pads);
                     var changed = was is null ? grid.Bounds() : was.Differs(grid);
                     _trackbedBuilt[t.Tile] = (stamp, changed is null ? was : grid);
                     if (changed is not null)
@@ -300,7 +305,7 @@ public sealed partial class RouteWorld
             _guidesDue.Remove(tile);
             var (ox, oz) = (local.I * Tiles.Size, -local.J * Tiles.Size);
             var laid = Roads.SegmentsNear(source.ToRoute(ox + Tiles.Size * 0.5, oz - Tiles.Size * 0.5), Tiles.Size * 0.75 + 60.0)
-                .Select(r => (r.Part, r.Section.Outer)).ToList();
+                .Select(r => (r.Part, r.Section.Full)).ToList();
             batch.Add((tile, local, laid));
         }
 

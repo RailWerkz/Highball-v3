@@ -112,6 +112,9 @@ public sealed class RoadTraffic
     /// How far right of the road's middle they drive (metres).
     private const double Lane = 1.8;
 
+    /// The same on a crossing's road: past its turning lane, if it has one.
+    private static double LaneOn(RouteObject crossing) => Lane + RoadSection.Of(crossing.Preset).InnerShoulder;
+
     /// How far square off a track's middle a stopped vehicle's front stays at least (metres: a metre behind where the gates stand).
     private const double StopClear = Crossings.MastFromRail + 1.0;
 
@@ -279,7 +282,7 @@ public sealed class RoadTraffic
         // (Its lane, to the right of the way it's going (as Place puts it), across the road: its two edges, the road's left.)
         var (dx, dz) = RoadWay(v.Crossing);
         var side = Math.Sign(v.Way * dz * layout.Left.X - v.Way * dx * layout.Left.Z);
-        var (inner, outer) = (side * (Lane - v.Def.Width * 0.5), side * (Lane + v.Def.Width * 0.5));
+        var (inner, outer) = (side * (LaneOn(v.Crossing) - v.Def.Width * 0.5), side * (LaneOn(v.Crossing) + v.Def.Width * 0.5));
         var need = double.MinValue;
         foreach (var track in layout.Tracks)
         {
@@ -323,8 +326,9 @@ public sealed class RoadTraffic
         var (dx, dz) = RoadWay(v.Crossing);
         // (In the right-hand lane: Lane to the right of the way it's going.)
         var (hx, hz) = (-v.Way * dx, -v.Way * dz);
+        var lane = LaneOn(v.Crossing);
         (double X, double Z) At(double along, double right) =>
-            (v.Crossing.X + dx * along - hz * (Lane + right), v.Crossing.Z + dz * along + hx * (Lane + right));
+            (v.Crossing.X + dx * along - hz * (lane + right), v.Crossing.Z + dz * along + hx * (lane + right));
         if (v.Def.Trailer is { } rig && v.Trailer is { } trailerPart)
         {
             PlaceRig(v, rig, trailerPart, At, (hx, hz));

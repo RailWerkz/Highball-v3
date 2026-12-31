@@ -20,6 +20,10 @@
 // relief, occlusion and roughness from there (set 4, as track.frag has it) under its own colour, once that's loaded.
 // A painted part (its texture has a normal map and an AO/roughness/metal map beside it: ModelMaps; set 0's binding 2's alpha 1) has its
 // relief, occlusion, roughness and metal from them.
+// A painted part that weathers (the drawbridges and turntables: vMaterial.y -2 or less, PlacedModels.Weathered) has rust, drips and grime
+// grown over it (worn.glsl), as much as its normal is longer than 1.
+// A yard's worked ground (vMaterial.x a hundred and its look; y how many metres its map's width covers) is laid by its map (yard_ground.glsl);
+// so's a yard's worn pavement (ten thousand and its look).
 
 layout(location = 0) in vec3 vRelative;
 layout(location = 1) in vec3 vNormal;
@@ -53,12 +57,20 @@ layout(push_constant) uniform Push
     vec4 texOrigin;
 } pc;
 
+#include "yard_ground.glsl"
+#include "worn.glsl"
+
 // How bright a lit lens glows, over its texture's colour.
 const float LensBright = 2.5;
 // How much of the exposure's opening up past 1 (in the dark) a lit lens's glow is spared: its glow over the opening to this power, so at
 // night it's about as bright on the screen as by day (a little brighter, as the dark round it makes a lamp look), not run flat past white
 // over its whole face.
 const float LensSpared = 0.85;
+
+// How bright a lit sign's face glows, over its picture's colour.
+const float SignFaceGlow = 0.9;
+// How bright its lit figures (prices) glow.
+const float FiguresGlow = 3.0;
 
 // A lit lens's colour, rich: a coloured one's (red, yellow, green: well away from grey) with the white in it taken out, its hue and
 // brightness kept, so it glows its own colour rather than going pale; a lunar or white one's as it is.
@@ -73,6 +85,12 @@ vec3 richLens(vec3 c)
     return mix(c, pure, smoothstep(0.35, 0.6, saturation));
 }
 
+// How brightly a tower's red light is lit, so far through its blink (FarLights.cs: TowerBlink.Lit).
+float beaconLit(float t)
+{
+    return smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.54, 0.66, t));
+}
+
 void main()
 {
     vec4 texel = texture(albedoMap, vUv);
@@ -85,8 +103,10 @@ void main()
     float dist = length(vRelative);
     vec3 view = vRelative / max(dist, 1e-3);
     // (Lit on the side seen: the normal turned toward the eye, whichever way the face's corners wind.)
+    // (Not a yard's ground, seen from its top alone: its skyline's normals lean a little past the eye.)
     vec3 n = normalize(vNormal);
-    if (dot(n, view) > 0.0)
+    bool yard = vMaterial.x > 99.5;
+    if (dot(n, view) > 0.0 && !yard)
         n = -n;
 
     // The surface's frame from how its place and texture change across the pixel (no tangents stored), as track.frag works it out,
@@ -95,6 +115,16 @@ void main()
     vec3 dp2 = dFdy(vRelative);
     vec2 duv1 = dFdx(vUv);
     vec2 duv2 = dFdy(vUv);
+    // (A yard's map may be wider than it's high: its frame's in its widths.)
+    vec2 wide = vec2(1.0);
+    if (yard)
+    {
+        vec2 size = vec2(textureSize(albedoMap, 0));
+        wide.y = size.y / size.x;
+        duv1 *= wide;
+        duv2 *= wide;
+    }
+
     vec3 dp2perp = cross(dp2, n);
     vec3 dp1perp = cross(n, dp1);
     vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
@@ -110,8 +140,20 @@ void main()
     // roughness.)
     bool library = false;
     vec2 surface = vec2(1.0);
+    YardGround ground;
+    if (yard)
+    {
+        bool paved = vMaterial.x > 9999.5;
+        int first = int(looks[int(vMaterial.x + 0.5) - (paved ? 10000 : 100)].x);
+        vec2 place = vUv * wide * vMaterial.y, dx = duv1 * vMaterial.y, dy = duv2 * vMaterial.y;
+        ground = paved ? pavedGround(place, dx, dy, first, texel.rgb, tilt, arm.rgb) : yardGround(place, dx, dy, first, texel.rgb, tilt, arm.rgb);
+        if (ground.there < 0.5)
+            discard;
+        tilt = ground.tilt;
+        n = normalize(mat3(t, b, n) * vec3(tilt.x, -tilt.y, sqrt(max(1.0 - min(dot(tilt, tilt), 0.9), 0.0))));
+    }
     // (A painted part's: Painter's OpenGL normal map, in the same frame.)
-    if (painted)
+    else if (painted)
     {
         n = normalize(mat3(t, b, n) * vec3(tilt.x, -tilt.y, sqrt(max(1.0 - dot(tilt, tilt), 0.0))));
     }
@@ -130,7 +172,8 @@ void main()
 
     Surface s;
     s.albedo = texel.rgb;
-    s.metallic = painted ? arm.b : 0.0;
+    float figures = vMaterial.x > 5.5 && !yard && painted ? arm.b : 0.0;
+    s.metallic = painted && figures <= 0.0 ? arm.b : 0.0;
     bool own = vMaterial.y < 0.0;
     s.roughness = painted ? clamp(arm.g, 0.01, 1.0) : library ? clamp(surface.y, 0.01, 1.0) : own ? -vMaterial.y : 0.6;
     s.normal = n;
@@ -138,26 +181,49 @@ void main()
     s.occlusion = (painted ? arm.r : surface.x) * screenOcclusion(vRelative);
     s.specular = painted ? 1.0 : own ? 0.6 * clamp((1.0 - s.roughness) / 0.4, 0.0, 1.0) : 0.6;
 
-    weatherSurface(s, vRelative, vRelative + pc.camera.xyz, ModelKind, s.normal);
+    if (yard)
+    {
+        s.albedo = ground.albedo;
+        s.metallic = 0.0;
+        s.roughness = clamp(ground.roughness, 0.03, 1.0);
+        s.occlusion = ground.occlusion * screenOcclusion(vRelative);
+        s.specular = mix(1.0, 0.5, smoothstep(0.2, 0.6, ground.roughness));
+    }
+
+    if (painted && vMaterial.y < -1.5)
+        wear(s, vUv, duv1, duv2, length(vNormal) - 1.0, -vMaterial.y - 2.0);
+
+    weatherSurface(s, vRelative, vRelative + pc.camera.xyz, yard ? GroundKind : ModelKind, s.normal);
 
     vec3 sun = pc.sun.xyz;
     vec3 color = shadeLight(s, sun, SunColor * sunShadow(vRelative, mesh, sun)) + shadeAmbient(s, sun, vRelative) + shadeLocalLights(s, vRelative);
     int lamp = int(vMaterial.y + 0.5);
-    if (vMaterial.x > 3.5)
+    if (vMaterial.x > 5.5 && !yard)
+    {
+        // (6: a lit sign's face: its own picture lit from behind as the lamps come on, about as bright on the screen as it is by day.)
+        float on = 1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y);
+        // (Its lit figures, where its map's metal says (none's on a sign), day and night, as a lit lens is.)
+        float exposure = max(texelFetch(measured, ivec2(0), 0).a, 1.0);
+        color += texel.rgb * SignFaceGlow * on * (1.0 - figures) / exposure + richLens(texel.rgb) * figures * FiguresGlow / pow(exposure, LensSpared);
+    }
+    else if (vMaterial.x > 3.5 && !yard)
     {
         // (A light pole's glass: lit as the lamps come on, as a flat-painted light's lens is (track.frag).)
         // (5: a building's lamp left on day and night.)
         float on = vMaterial.x > 4.5 ? 1.0 : 1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y);
         color += vec3(1.0, 0.92, 0.80) * LensGlow * on;
     }
-    else if (vMaterial.x > 2.5)
+    else if (vMaterial.x > 2.5 && !yard)
     {
         // (A lamp's glass (a signal house's light): glowing warm once the lamps come on as the sun goes down, as track.frag's lenses.)
         float on = 1.0 - smoothstep(LampSwitchSine - 0.009, LampSwitchSine + 0.009, sky.realSun.y);
+        // (3.1: a tower's red light, blinking, at its own time: vMaterial.y.)
+        if (vMaterial.x > 3.05)
+            on *= beaconLit(fract(pc.texOrigin.w / 0.49 + vMaterial.y));
         float exposure = texelFetch(measured, ivec2(0), 0).a;
         color += texel.rgb * vec3(1.0, 0.82, 0.6) * LensGlow * on / pow(max(exposure, 1.0), LensSpared);
     }
-    else if (vMaterial.x > 0.5 || (lamp > 0 && (lamp & int(pc.texOrigin.w + 0.5)) != 0))
+    else if (!yard && (vMaterial.x > 0.5 || (lamp > 0 && (lamp & int(pc.texOrigin.w + 0.5)) != 0)))
     {
         float exposure = texelFetch(measured, ivec2(0), 0).a;
         color += richLens(texel.rgb) * SignalGlow * LensBright / pow(max(exposure, 1.0), LensSpared);

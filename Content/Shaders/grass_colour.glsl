@@ -31,6 +31,13 @@ vec3 grassColour(vec3 ground, float dry, uint kind)
     return mix(green, StrawColour * sqrt(bright), clamp(dry, 0.0, 1.0));
 }
 
+// Grass so far turned with the season (grass_patches.glsl's turned): a colour's straw, about as light for its kind.
+vec3 inSeason(vec3 colour, float share)
+{
+    float bright = clamp(dot(colour, vec3(0.3, 0.59, 0.11)) / 0.092, 0.6, 1.5);
+    return mix(colour, StrawColour * sqrt(bright), share);
+}
+
 // Real grass is never one green: its sorts, the soil and the wet under it make it bluer here and more olive there. Its colour over the
 // average, by hue (-1 bluest, 0 as it is, 1 yellowest), about as bright either way so a field's average stays the ground's.
 const vec3 CoolGrass = vec3(0.80, 1.00, 1.22);
@@ -46,8 +53,8 @@ vec3 grassHue(float hue)
 const float KindDrift[5] = float[5](1.0, 0.45, 1.0, 0.8, 0.8);
 const vec2 KindDead[5] = vec2[5](vec2(0.05, 0.25), vec2(0.02, 0.15), vec2(0.08, 0.25), vec2(0.05, 0.20), vec2(0.10, 0.25));
 
-// Tall grass's seed stalks, a dull red-brown, and how many of its blades they are.
-const vec3 StalkColour = vec3(0.150, 0.090, 0.055);
-const float Stalks = 0.07;
+// Seed heads and their stalks, a dull brown, and how many of each kind's blades they are.
+const vec3 StalkColour = vec3(0.150, 0.108, 0.064);
+const float KindHeads[5] = float[5](0.02, 0.0, 0.07, 0.03, 0.03);
 
 #endif

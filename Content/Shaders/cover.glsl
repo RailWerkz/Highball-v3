@@ -4,8 +4,8 @@
 // The land cover's splats (TerrainCover): the tile the window's centred on, whether the vegetation's heatmap is shown, then which layer each tile of the window is (its low 16
 // bits, its splat's; its high 16, its paint's; 0: none), and every layer's cells,
 // SplatCells a side, rows north to south, three words each: the ground's colour (square-rooted, in RGB; tree canopy in A); how much of it
-// each of its four materials is, a byte each; then which they are, four bits each, how much of it's water and how dry the land is
-// (0 humid to 1 arid), a byte each.
+// each of its four materials is, a byte each; then which they are, four bits each, how much of it's water, a byte, and how dry the land is
+// (0 humid to 1 arid), a byte whose last two bits are how much of it's lawns.
 layout(std430, set = 3, binding = 0) readonly buffer CoverTiles { uint coverTile[]; };
 layout(std430, set = 3, binding = 1) readonly buffer CoverCells { uint coverCell[]; };
 // The edits of tiles edited in the editor (TileEdits.Pack), in slots (PaintSquares): a tile's table, which slot each PaintSquare-cell square of
@@ -115,6 +115,8 @@ float paintAt(vec2 p, out vec4 more)
 // its own, in the land cover's colour (GroundMix).
 float landOf[MaterialsMost];
 const int LandsOwn = 15;
+// How much of the grass there is lawns (0 to 1).
+float lawnsOf;
 
 // A cell's words added in, weighing w: its colour, and its materials (landOf; water and how dry it is in materials' z and w).
 void takeCell(uint at, float w, inout vec4 cover, inout vec4 materials)
@@ -127,6 +129,7 @@ void takeCell(uint at, float w, inout vec4 cover, inout vec4 materials)
     for (int s = 0; s < 4; s++)
         landOf[(more >> (4 * s)) & 0xFu] += share[s];
     materials.zw += unpackUnorm4x8(more).zw * w;
+    lawnsOf += float((more >> 24) & 3u) / 3.0 * w;
 }
 
 // A cell of the splats (cells east, and south, from the origin), if its tile has one.
@@ -150,6 +153,7 @@ void groundAt(vec2 p, out vec4 cover, out vec4 materials)
     materials = vec4(0.0);
     for (int k = 0; k < MaterialsMost; k++)
         landOf[k] = 0.0;
+    lawnsOf = 0.0;
     float total = 0.0;
     ivec2 inTile = c - ivec2(floor(vec2(c) / float(SplatCells))) * SplatCells;
     if (inTile.x < SplatCells - 1 && inTile.y < SplatCells - 1)
@@ -184,6 +188,7 @@ void groundAt(vec2 p, out vec4 cover, out vec4 materials)
     {
         cover /= total;
         materials.zw /= total;
+        lawnsOf /= total;
         for (int k = 0; k < MaterialsMost; k++)
             landOf[k] /= total;
     }

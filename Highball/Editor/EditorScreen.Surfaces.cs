@@ -15,6 +15,7 @@ public sealed partial class EditorScreen
 {
     private bool _surfaceLay = true;
     private string _surfaceKind = "Asphalt";
+    private RoadCondition _surfaceCondition = RoadCondition.Worn;
 
     /// The corners of the surface being laid so far (the route's metres, each at its height), and where the pointer would put the next.
     private readonly List<(double X, double Y, double Z)> _surfaceCorners = [];
@@ -33,6 +34,8 @@ public sealed partial class EditorScreen
     {
         var surfaces = Crossings.RoadSurfaces;
         Choice("Surface", "##surfacekind", surfaces, ref _surfaceKind, width);
+        if (Crossings.IsAsphalt(_surfaceKind))
+            KindRow("Condition", "##surfacecondition", Conditions, ref _surfaceCondition, width);
     }
 
     /// The selected surface's size, its surface and its parking bays, in the Inspector.
@@ -51,7 +54,15 @@ public sealed partial class EditorScreen
             EndChange();
         }
 
-        if (area.Surface != "Dirt")
+        var condition = (RoadCondition)area.Wear;
+        if ((Crossings.IsAsphalt(area.Surface) || area.Surface == "Concrete" && area.Bays.Length > 0) && KindRow("Condition", "##surfaceconditionedit", Conditions, ref condition, width))
+        {
+            BeginChange();
+            _world.Roads.SetArea(area, area.Look with { Condition = condition });
+            EndChange();
+        }
+
+        if (!Crossings.Unpaved(area.Surface))
             BaySettings(area, width);
     }
 
@@ -92,9 +103,10 @@ public sealed partial class EditorScreen
 
     /// The place on a surface's edge a road can be laid from or to, near a place (within SurfaceEdgeReach of an edge, a corner within
     /// SurfaceCornerReach taken), with the way out of the surface there (a road laid from it runs straight off it); null with none near.
+    /// (Not a building's with a drive: only its drive's end, RoadEndUnderPointer.)
     private RoadEnd? SurfaceEdgeAt((double X, double Z) p)
     {
-        foreach (var area in _world.Roads.AreasNear(p, SurfaceEdgeReach).Where(a => a.Corners.Length >= 3))
+        foreach (var area in _world.Roads.AreasNear(p, SurfaceEdgeReach).Where(a => a.Corners.Length >= 3 && !_world.HasDriveEnds(a)))
         {
             var (edge, t, at, distance) = Outline.Nearest(area.Corners, p);
             if (distance > SurfaceEdgeReach)
@@ -168,7 +180,7 @@ public sealed partial class EditorScreen
         if (_surfaceCorners.Count < 3)
             return;
         BeginChange();
-        _selectedArea = _world.Roads.AddArea([.. _surfaceCorners], _surfaceKind);
+        _selectedArea = _world.Roads.AddArea([.. _surfaceCorners], _surfaceKind, _surfaceCondition);
         EndChange();
         _surfaceCorners.Clear();
     }

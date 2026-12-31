@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace Highball.World;
 
-/// A derail as it's drawn: the tile it's filed in, the object, where its model's origin is (the track's middle at its grade, the route's
+/// A derail (or a men at work sign) as it's drawn: the tile it's filed in, the object, where its model's origin is (the track's middle at its grade, the route's
 /// metres) and how it's turned (its model's +z the way it faces, canted with the track).
 public readonly record struct DerailPlacement(Tile Tile, RouteObject Object, double X, double Y, double Z, Quaternion Turn);
 
@@ -44,28 +44,36 @@ public sealed partial class TrackNetwork
     /// its right, catching wheels running from its From to its To (forward) or back. Why not, if it can't go there. (Not put down yet.)
     public (RouteObject? Derail, string? Why) PlanDerail(TrackSegment segment, double t, bool onLeft, bool forward, bool startsOff = false, int not = 0)
     {
+        var (place, why) = PlaceOnTies(segment, t, false, ObjectKind.Derail, not);
+        if (place is not var (share, x, z))
+            return (null, why);
+        var way = segment.Part.DirectionAt(share);
+        if (!onLeft)
+            way = (-way.X, -way.Z);
+        return (new RouteObject
+        {
+            Id = not, Kind = ObjectKind.Derail, Model = onLeft == forward ? DerailLeft : DerailRight, X = x, Y = ProfileOf(segment).HeightAt(share), Z = z,
+            Heading = BearingOf(way), StartsOff = startsOff, Tile = Tiles.Under((x, z)),
+        }, null);
+    }
+
+    /// The place on a segment nearest a share of the way along it that's on the middle of a tie, or in a gap between two: as a share, and where
+    /// that is. Why not, where nothing of the kind can go on the track there (not: the one being placed).
+    private ((double T, double X, double Z)? Place, string? Why) PlaceOnTies(TrackSegment segment, double t, bool onTie, ObjectKind kind, int not)
+    {
         if (JunctionOfLeg(segment) is not null)
             return (null, "it's in a turnout or crossing");
         if (segment.Paved != Paving.None)
             return (null, "the track's paved");
         if (MovingOf(segment) is not null)
             return (null, "the track moves");
-        // (The ties: TrackMesh's, half a gap in from each end of the run, as near TieSpacing apart as fits it.)
-        var profile = ProfileOf(segment);
-        var ties = (int)Math.Max(1.0, Math.Round(profile.RunLength / TrackMesh.TieSpacing));
-        var spacing = profile.RunLength / ties;
-        var (s0, s1) = (profile.S0, profile.S1);
-        var first = Math.Max((int)Math.Ceiling(Math.Min(s0, s1) / spacing - 1e-6), 1);
-        var last = Math.Min((int)Math.Floor(Math.Max(s0, s1) / spacing + 1e-6), ties - 1);
-        if (first > last || Math.Abs(s1 - s0) < 1e-6)
+        if (NearTie(segment, t, onTie) is not { } near)
             return (null, "the track's too short");
-        var gap = Math.Clamp((int)Math.Round((s0 + (s1 - s0) * t) / spacing), first, last);
-        t = Math.Clamp((gap * spacing - s0) / (s1 - s0), 0.0, 1.0);
+        t = near;
 
         var (x, z) = segment.Part.At(t);
-        var way = segment.Part.DirectionAt(t);
         foreach (var o in ObjectsAround(Tiles.Under((x, z))))
-            if (o.Kind == ObjectKind.Derail && o.Id != not && Math.Abs(o.X - x) + Math.Abs(o.Z - z) < DerailApart)
+            if (o.Kind == kind && o.Id != not && Math.Abs(o.X - x) + Math.Abs(o.Z - z) < DerailApart)
                 return (null, "there's one there already");
             else if (o.Kind == ObjectKind.Crossing)
             {
@@ -75,13 +83,23 @@ public sealed partial class TrackNetwork
                     return (null, "it's in a road crossing");
             }
 
-        if (!onLeft)
-            way = (-way.X, -way.Z);
-        return (new RouteObject
-        {
-            Id = not, Kind = ObjectKind.Derail, Model = onLeft == forward ? DerailLeft : DerailRight, X = x, Y = profile.HeightAt(t), Z = z,
-            Heading = BearingOf(way), StartsOff = startsOff, Tile = Tiles.Under((x, z)),
-        }, null);
+        return ((t, x, z), null);
+    }
+
+    /// The share of the way along a segment of the tie nearest one, its middle, or of the nearest gap between two, as TrackMesh lays them; none
+    /// where it's too short to have one.
+    private double? NearTie(TrackSegment segment, double t, bool onTie)
+    {
+        var profile = ProfileOf(segment);
+        var (start, spacing, ties) = TrackMesh.TiesAlong(profile, TrackMesh.Cast(segment.TiesAre, segment.Look));
+        var (s0, s1) = (profile.S0 - start, profile.S1 - start);
+        var half = onTie ? 0.5 : 0.0;
+        var first = Math.Max((int)Math.Ceiling(Math.Min(s0, s1) / spacing - half - 1e-6), onTie ? 0 : 1);
+        var last = Math.Min((int)Math.Floor(Math.Max(s0, s1) / spacing - half + 1e-6), ties - 1);
+        if (first > last || Math.Abs(s1 - s0) < 1e-6)
+            return null;
+        var at = Math.Clamp((int)Math.Round((s0 + (s1 - s0) * t) / spacing - half), first, last) + half;
+        return Math.Clamp((at * spacing - s0) / (s1 - s0), 0.0, 1.0);
     }
 
     /// A derail put back on the track there now where the track under it was taken away; none if there's none it can be on.

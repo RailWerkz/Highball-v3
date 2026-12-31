@@ -356,6 +356,9 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
                 if (g.Near is { } filed && Math.Abs(filed.I) < 1 << 20 && Math.Abs(filed.J) < 1 << 20)
                     Railway.Gates.Fences?.EnsureLoaded(filed);
                 return Railway.Gates.Work(g.Fence, g.Gate, Trains);
+            case WorkSignCommand w:
+                ReadNear(w.Near);
+                return Railway.WorkSigns.Work(w.Sign, Trains);
             case PutBackCommand b when Worked(b.Train, player) is { } train && b.Car >= 0 && b.Car < train.Cars.Count:
                 if (Moving(train))
                     return "Stop the train first";
@@ -448,6 +451,7 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
         BridgeCommand c => c.Near,
         DerailCommand c => c.Near,
         GateCommand c => c.Near,
+        WorkSignCommand c => c.Near,
         _ => null,
     };
 
@@ -1275,7 +1279,10 @@ public sealed class Simulation(TrackNetwork network, bool remote = false)
 
                 train.Step(Step, Railway);
                 if (!Remote)
+                {
                     Railway.Gates.Met(train);
+                    Railway.WorkSigns.Met(train);
+                }
             }
 
             if (!Remote)

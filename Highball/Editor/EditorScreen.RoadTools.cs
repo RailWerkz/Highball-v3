@@ -32,6 +32,12 @@ public sealed partial class EditorScreen
     private float _drivewayWidth;
     private string _roadSurface = "Asphalt";
 
+    /// The lanes it's laid with, where its preset's can be set (none: its preset's); and whether a one-way road has a divider along its
+    /// traffic's left; and what's set along its edges (its curbs, sidewalks, parking).
+    private int _roadLanes;
+    private bool _roadDivider;
+    private RoadEdges _roadEdges;
+
     /// Whether a road being laid across track is carried over it on a bridge, not across it on a crossing.
     private bool _roadBridgesTrack;
 
@@ -46,8 +52,10 @@ public sealed partial class EditorScreen
 
     /// A place a road can be laid from or to: a road's node, or the end of a crossing's road; and the way a road from it would run on (a
     /// free end's, out of it; a crossing's, out along its road), if it has one.
-    /// On: a place on that laid piece's middle, where it's cut in two to lay a road from or to it.
-    private readonly record struct RoadEnd((double X, double Z) At, RoadNode? Node, (double X, double Z)? Way, RoadSegment? On = null);
+    /// On: a place on that laid piece's middle, where it's cut in two to lay a road from or to it. Drive: a building's drive's end, how wide
+    /// it is (metres): what's laid from or to it is a driveway as wide.
+    private readonly record struct RoadEnd((double X, double Z) At, RoadNode? Node, (double X, double Z)? Way, RoadSegment? On = null, double Drive = 0.0);
+    private double _roadStartDrive;
     private (double X, double Z)? _roadPointer;
     private RoadEnd? _roadPointerEnd;
 
@@ -93,7 +101,10 @@ public sealed partial class EditorScreen
             }
 
             Section("Road");
+            var was = _roadType;
             (_roadType, _roadSurface) = RoadLook(_roadType, _roadSurface, width, "lay");
+            if (_roadType != was)
+                (_roadLanes, _roadDivider, _roadEdges) = (0, false, new RoadEdges(Condition: _roadEdges.Condition));
 
             Section("Over track");
             var half = new float2((width - S(8f)) * 0.5f, 0f);
@@ -113,9 +124,9 @@ public sealed partial class EditorScreen
         {
             ImGui.TextColored(TextDim.Float4, $"{road.Section.Name} · {Units.Length(road.Part.Length)}");
             var (type, surface) = RoadLook(road.Type, road.Surface, width, "edit");
-            // (A new preset brings its own centre line; a divided road's carriageways and a one-way road have none.)
+            // (A new preset brings its own centre line; a divided or one-way road, or one with a turning lane, has none.)
             var centre = type != road.Type ? RoadSection.Of(type).Centre : road.Centre;
-            if (!RoadSection.Of(type).Divided && !RoadSection.Of(type).OneWay)
+            if (RoadSection.Of(type).HasCentre)
             {
                 string? name = RoadSection.CentreNames[(int)centre];
                 ModelList("Centre line", "##roadcentreedit", RoadSection.CentreNames, ref name, width);
@@ -134,29 +145,61 @@ public sealed partial class EditorScreen
                     paved = _drivewayWidth;
             }
 
-            // (A one-way road's lanes, 1 to RoadSection.MostLanes, and its way: a new preset brings its own lanes and runs along the piece.)
-            var (lanes, against) = type != road.Type ? (0, false) : (road.Lanes, road.Against);
-            if (RoadSection.Of(type).OneWay)
+            // (Its lanes, as many as its preset can have; a one-way road's way, and its divider: a new preset brings its own.)
+            var (lanes, against, divider) = type != road.Type ? (0, false, false) : (road.Lanes, road.Against, road.Divider);
+            if (RoadSection.Of(type) is { LanesVary: true } varies)
             {
-                Section("Lanes");
-                var each = new float2((width - S(16f) - ImGui.GetStyle().ItemSpacing.X * (RoadSection.MostLanes - 1)) / RoadSection.MostLanes, 0f);
+                Section(varies.LanesTitle);
+                var count = varies.Most - varies.Fewest + 1;
+                var each = new float2((width - S(16f) - ImGui.GetStyle().ItemSpacing.X * (count - 1)) / count, 0f);
                 var now = RoadSection.Of(type, paved, lanes).LanesEach;
-                for (var n = 1; n <= RoadSection.MostLanes; n++)
+                for (var n = varies.Fewest; n <= varies.Most; n++)
                 {
-                    if (n > 1)
+                    if (n > varies.Fewest)
                         ImGui.SameLine();
-                    if (Segment($"{n}##roadlanes", now == n, each, Accent) && now != n)
+                    if (Segment($"{varies.LanesName(n)}##roadlanes", now == n, each, Accent) && now != n)
                         lanes = n;
                 }
-
-                if (Press("Reverse direction##road", new float2(width - S(16f), 0f)))
-                    against = !against;
             }
 
-            if ((type, surface, centre, paved, lanes, against) != road.Look)
+            if (RoadSection.Of(type).OneWay)
+            {
+                if (Press("Reverse direction##road", new float2(width - S(16f), 0f)))
+                    against = !against;
+                Section("Divider");
+                var half = new float2((width - S(16f) - ImGui.GetStyle().ItemSpacing.X) / 2f, 0f);
+                foreach (var (on, name) in NoneOrLeft)
+                {
+                    if (on)
+                        ImGui.SameLine();
+                    if (Segment($"{name}##roaddivider", divider == on, half, Accent))
+                        divider = on;
+                }
+            }
+
+            // (Its curbs, sidewalks, parking and median, as its preset can have them.)
+            var edges = type != road.Type ? new RoadEdges(Condition: road.Edges.Condition) : road.Edges;
+            void Rows<T>(string title, IReadOnlyList<(T Value, string Name)> options, T now, Action<T> pick)
+            {
+                Section(title);
+                var each = new float2((width - S(16f) - ImGui.GetStyle().ItemSpacing.X * (options.Count - 1)) / options.Count, 0f);
+                foreach (var (value, name) in options)
+                {
+                    if (!Equals(value, options[0].Value))
+                        ImGui.SameLine();
+                    if (Segment($"{name}##road{title}", Equals(value, now), each, Accent) && !Equals(value, now))
+                        pick(value);
+                }
+            }
+
+            RoadEdgeChoices(type, lanes, edges, e => edges = e, Rows, Rows);
+            if (Crossings.ShowsWear(type, surface))
+                Rows("Condition", Conditions, (RoadCondition)RoadSection.Of(type, paved, lanes, edges).Wear, condition => edges = edges with { Condition = condition });
+
+            if (new PieceLook(type, surface, centre, paved, lanes, against, divider, edges) != road.Look)
             {
                 BeginChange();
-                _world.Roads.SetLook(road, type, surface, centre, paved, lanes, against);
+                _world.Roads.SetLook(road, type, surface, centre, paved, lanes, against, divider, edges);
                 EndChange();
             }
 
@@ -217,13 +260,55 @@ public sealed partial class EditorScreen
         return _world.RoadBridges.RoadOf(placed);
     }
 
-    /// A road's preset (a list of them, by name) and surface, chosen; what's chosen now.
+    /// A one-way road's divider: none, or along its traffic's left edge.
+    private delegate void EdgeRow<T>(string title, IReadOnlyList<(T Value, string Name)> options, T now, Action<T> pick);
+
+    /// The choices for a road's edges, those its preset can have, each drawn as a row: what's picked set (set).
+    private static void RoadEdgeChoices(RoadType type, int lanes, RoadEdges edges, Action<RoadEdges> set, EdgeRow<bool> either, EdgeRow<RoadSides> sides)
+    {
+        var section = RoadSection.Of(type, 0.0, lanes, edges);
+        if (section.CanCurb)
+            either("Curbs", NoneOrCurbs, section.Curbs, on => set(edges with { Curbs = on }));
+        if (section.Curbs)
+            sides("Sidewalk", EachSide, section.Walk, on => set(edges with { Walk = on }));
+        if (section.Curbs && section.Walk != RoadSides.None)
+            either("Grass strip", NoneOrGrass, section.Strip, on => set(edges with { Strip = on }));
+        // (A road both ways: both its sides alike, its middle kept where it is.)
+        if (section.CanPark)
+            sides("Parking", section.OneWay ? EachSide : BothSides, section.Parking, on => set(edges with { Parking = on }));
+        if (section.CurbedMedian)
+            either("Median", GrassOrConcrete, section.PavedMedian, on => set(edges with { Paved = on }));
+    }
+
+    /// A road's, a crossing's or a surface's condition, as it's chosen.
+    private static readonly (RoadCondition, string)[] Conditions = [(RoadCondition.New, "New"), (RoadCondition.Worn, "Worn"), (RoadCondition.Old, "Old")];
+
+    private static readonly (bool, string)[] NoneOrCurbs = [(false, "None"), (true, "Both sides")], NoneOrGrass = [(false, "None"), (true, "By the curb")],
+        GrassOrConcrete = [(false, "Grass"), (true, "Concrete")];
+    private static readonly (RoadSides, string)[] EachSide = [(RoadSides.None, "None"), (RoadSides.Left, "Left"), (RoadSides.Right, "Right"), (RoadSides.Both, "Both")],
+        BothSides = [(RoadSides.None, "None"), (RoadSides.Both, "Both")];
+    private static readonly (bool, string)[] NoneOrLeft = [(false, "None"), (true, "Left edge")];
+
+    /// A road's preset (a list of them, by name, under their groups) and surface, chosen; what's chosen now.
     private static (RoadType Type, string Surface) RoadLook(RoadType type, string surface, float width, string id)
     {
-        var names = Enum.GetValues<RoadType>().Select(t => RoadSection.Of(t).Name).ToArray();
-        string? picked = RoadSection.Of(type).Name;
-        ModelList("Preset", $"##roadtype{id}", names, ref picked, width);
-        var chosen = (RoadType)Math.Max(0, Array.IndexOf(names, picked));
+        var chosen = type;
+        Section("Preset");
+        ImGui.SetNextItemWidth(width);
+        if (ImGui.BeginCombo($"##roadtype{id}", RoadSection.Of(type).Name))
+        {
+            var group = "";
+            foreach (var t in RoadSection.Listed)
+            {
+                if (RoadSection.Of(t).Group != group)
+                    ImGui.SeparatorText(group = RoadSection.Of(t).Group);
+                if (ImGui.Selectable(RoadSection.Of(t).Name, t == type))
+                    chosen = t;
+            }
+
+            ImGui.EndCombo();
+        }
+
         if (chosen != type)
             surface = RoadSection.Of(chosen).Surface;
         Choice("Surface", $"##roadsurface{id}", Crossings.RoadSurfaces, ref surface, width);
@@ -232,7 +317,7 @@ public sealed partial class EditorScreen
 
     /// The road being laid let go.
     private void ClearRoad() =>
-        (_roadStart, _roadFrom, _roadStartWay, _roadStartOnRoad, _roadPointer, _roadPointerEnd) = (null, null, null, false, null, null);
+        (_roadStart, _roadFrom, _roadStartWay, _roadStartOnRoad, _roadStartDrive, _roadPointer, _roadPointerEnd) = (null, null, null, false, 0.0, null, null);
 
     /// Once a frame in 3D on the Roads page: laying, the pointer snapped and clicks taken; editing, a click selects a piece and Delete
     /// takes it away.
@@ -303,7 +388,7 @@ public sealed partial class EditorScreen
         {
             if (_roadMode == RoadMode.Join && end?.Way is null)
                 return;
-            (_roadStart, _roadFrom, _roadStartWay, _roadStartOnRoad) = (p, end?.Node, end?.Way, end?.On is not null);
+            (_roadStart, _roadFrom, _roadStartWay, _roadStartOnRoad, _roadStartDrive) = (p, end?.Node, end?.Way, end?.On is not null, end?.Drive ?? 0.0);
             _roadParts.Clear();
             return;
         }
@@ -316,7 +401,7 @@ public sealed partial class EditorScreen
             if (JunctionGeometry.Join(from, away, target.At, Reverse(into)) is { } join)
             {
                 _roadParts.AddRange(join.Parts);
-                LayRoad(source, target.Node);
+                LayRoad(source, target.Node, drive: target.Drive);
             }
 
             return;
@@ -333,7 +418,7 @@ public sealed partial class EditorScreen
         _roadParts.Add(NextPart(from, p));
         // (On to a node, a crossing's end or a laid road, it's laid.)
         if (end is { } reached)
-            LayRoad(source, reached.Node, reached.On is not null);
+            LayRoad(source, reached.Node, reached.On is not null, reached.Drive);
     }
 
     /// The next part of the road being laid, from where it's got to to a place: Curve's, after its first, curving on from the way the
@@ -446,7 +531,8 @@ public sealed partial class EditorScreen
 
     /// A crossing changed (laid out as it was, and as it is now), as part of the change being made: the road node at each of its road's
     /// ends moved to where that end now is, at its road's height there (its pieces laid again to it), and the road on from it (to the
-    /// next junction or end) given the crossing's preset and surface.
+    /// next junction or end) given the crossing's preset and surface (and
+    /// its condition, when that's changed).
     private void FollowCrossing(TerrainSource source, CrossingLayout was, CrossingLayout now)
     {
         if (was.Island || now.Island)
@@ -461,7 +547,12 @@ public sealed partial class EditorScreen
             if (Math.Abs(to.X - node.X) + Math.Abs(to.Z - node.Z) > 1e-3 || Math.Abs(height - node.Y) > 1e-3)
                 RelayRoadNode(source, node, to, height);
             foreach (var segment in _world.Roads.ChainFrom(node))
+            {
                 _world.Roads.SetLook(segment, now.Crossing.Preset, surface);
+                // (Its condition only where that's what changed: the road's own may have been set apart.)
+                if (was.Crossing.Condition != now.Crossing.Condition)
+                    _world.Roads.SetLook(segment, segment.Type, segment.Surface, edges: segment.Edges with { Condition = now.Crossing.Condition });
+            }
         }
     }
 
@@ -483,20 +574,29 @@ public sealed partial class EditorScreen
     /// to its road's ends and on from them; where it comes to the track high on both sides, no crossing: graded up to clear it, and
     /// bridged over it (RoadBridges.TrackLeast, GapsOn). Laid to bridge the track (_roadBridgesTrack), no crossing anywhere: a road bridge
     /// made over each track it crosses instead, the road graded up to it.
-    private void LayRoad(TerrainSource source, RoadNode? to, bool toOnRoad = false)
+    /// From or to a building's drive's end (drive: how wide that is), it's laid as a driveway as wide, in what that's laid in, whatever's chosen.
+    private void LayRoad(TerrainSource source, RoadNode? to, bool toOnRoad = false, double drive = 0.0)
     {
         if (_roadParts.Count == 0)
             return;
+        drive = Math.Max(drive, _roadStartDrive);
+        var (type, surface) = drive > 0.0 ? (RoadType.Driveway, _world.DriveSurfaceAt(_roadParts[0].From, _roadParts[^1].To) ?? RoadSection.Of(RoadType.Driveway).Surface) : (_roadType, _roadSurface);
         BeginChange();
         var from = _roadFrom ?? (_roadStartOnRoad && _roadStart is { } start ? JunctionAt(start) : null);
         to ??= toOnRoad ? JunctionAt(_roadParts[^1].To) : null;
         var ends = _world.CrossingEnds(source);
         var over = new List<(double X, double Z)>();
-        var pieces = CrossingsOver(source, [.. _roadParts], ends, over, _roadBridgesTrack);
+        var pieces = CrossingsOver(source, [.. _roadParts], ends, over, _roadBridgesTrack, type, surface, drive > 0.0 ? RoadCondition.Usual : _roadEdges.Condition);
         var heightAt = WithCrossingEnds(source.GroundAtRoute(), ends);
         var laid = new List<RoadSegment>();
         foreach (var (parts, fromStart, toEnd) in pieces)
-            laid.AddRange(_world.Roads.LayChain(heightAt, parts, fromStart ? from : null, toEnd ? to : null, _roadType, _roadSurface));
+            laid.AddRange(_world.Roads.LayChain(heightAt, parts, fromStart ? from : null, toEnd ? to : null, type, surface));
+        if (drive > 0.0)
+            foreach (var piece in laid)
+                _world.Roads.SetLook(piece, type, surface, width: drive);
+        else if (_roadLanes > 0 || _roadDivider || _roadEdges != default)
+            foreach (var piece in laid)
+                _world.Roads.SetLook(piece, _roadType, _roadSurface, lanes: _roadLanes, divider: _roadDivider, edges: _roadEdges);
         // (Where it passes over track: a bridge made there, the road graded up to it (as Make bridge does), where it's to bridge the
         // track; else graded up to clear it, and bridged there as it's found, RoadBridges.GapsOn.)
         var graded = new HashSet<RoadSegment>();
@@ -587,7 +687,7 @@ public sealed partial class EditorScreen
     /// each crossing's road's ends added to ends. Where it comes to the track with the ground along it PassesOver over the rail on both
     /// sides (OverReach from where it crosses), or anywhere it's bridged, no crossing: where it crosses added to over (to be bridged).
     private List<(List<TrackPart> Parts, bool FromStart, bool ToEnd)> CrossingsOver(TerrainSource source, List<TrackPart> parts,
-        List<((double X, double Z) At, (double X, double Z) Across, double Height)> ends, List<(double X, double Z)> over, bool bridged = false)
+        List<((double X, double Z) At, (double X, double Z) Across, double Height)> ends, List<(double X, double Z)> over, bool bridged, RoadType type, string surface, RoadCondition condition)
     {
         var lengths = parts.Select(p => p.Length).ToArray();
         var total = lengths.Sum();
@@ -641,7 +741,7 @@ public sealed partial class EditorScreen
 
         // (Each crossing put down, and where along the road its road's ends are.)
         var cuts = new List<(double From, (double X, double Z) Near, double To, (double X, double Z) Far)>();
-        var preset = RoadSection.CrossableFor(_roadType);
+        var preset = RoadSection.CrossableFor(type);
         for (var k = 0; k < crossed.Count;)
         {
             var first = k;
@@ -651,8 +751,8 @@ public sealed partial class EditorScreen
             k++;
             var (part, t) = Locate(s);
             // (Never an island: the road it's laid for runs on from its ends.)
-            var crossing = _world.Track.PlaceObject(NewCrossing(source, At(s), TrackNetwork.BearingOf(parts[part].DirectionAt(t)), preset, _roadSurface,
-                Crossings.MinApproach) with { Island = false });
+            var crossing = _world.Track.PlaceObject(NewCrossing(source, At(s), TrackNetwork.BearingOf(parts[part].DirectionAt(t)), preset, surface,
+                Crossings.MinApproach, condition) with { Island = false });
             if (_world.LayCrossing(crossing, source).Layout is not { } layout || layout.Island)
                 continue;
             foreach (var end in (ReadOnlySpan<double>)[layout.RoadFrom, layout.RoadTo])
@@ -760,7 +860,7 @@ public sealed partial class EditorScreen
     }
 
     /// The road node or crossing road's end nearest the pointer on screen, within RoadSnapPixels: a node (a free end's way out of it),
-    /// or a crossing's end (its way out along its road).
+    /// or a crossing's end (its way out along its road), or a building's drive's (its way on out of it).
     private RoadEnd? RoadEndUnderPointer(float2 mouse, TerrainSource source, float2 origin, float2 size)
     {
         if (_pointerGround is not { } ground)
@@ -785,6 +885,10 @@ public sealed partial class EditorScreen
                 (best, nearest) = (new RoadEnd(at, null, (layout.Way.X * out_, layout.Way.Z * out_)), d);
             }
         }
+
+        foreach (var (at, way, width) in _world.DriveEndsNear(here))
+            if (Project(Ground(source, at), origin, size) is { } p && Distance(p, mouse) is var d && d < nearest)
+                (best, nearest) = (new RoadEnd(at, null, way, Drive: width), d);
 
         return best;
     }
@@ -855,6 +959,11 @@ public sealed partial class EditorScreen
                     if (Math.Abs(end.X - centre.X) + Math.Abs(end.Z - centre.Z) < 1500.0 && Project(Ground(source, end), origin, size) is { } at)
                         RingDot(draw, at, false);
                 }
+
+        // (And the buildings' drives' ends.)
+        foreach (var (end, _, _) in _world.DriveEndsNear(centre))
+            if (Project(Ground(source, end), origin, size) is { } at)
+                RingDot(draw, at, false);
 
         // (And the guides' junctions: where the roads they guide along meet.)
         if (_world.Renderer is { } renderer)

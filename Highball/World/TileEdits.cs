@@ -356,8 +356,9 @@ public sealed class TileEdits(Tile tile)
 
     /// What can be painted to grow (stand-ins), a kind each from 1, and None (painted, it thins whatever grows to nothing); LandCover
     /// where what the land cover says grows has been made thinner or thicker (painted lightly at a stroke's edge).
-    public static readonly string[] VegetationKinds = ["Grass", "Brush", "Deciduous trees", "Conifers", "None"];
-    public static readonly byte NoVegetation = (byte)VegetationKinds.Length;
+    /// (Saved by number: a new kind goes on the end. SpeedTree oak and RW Oak: test trees, only where they're painted.)
+    public static readonly string[] VegetationKinds = ["Grass", "Brush", "Deciduous trees", "Conifers", "None", "SpeedTree oak", "RW Oak"];
+    public const byte NoVegetation = 5, SpeedTreeOak = 6, RwOak = 7;
     public const byte LandCover = 255;
 
     /// The route tile.
@@ -423,7 +424,10 @@ public sealed class TileEdits(Tile tile)
                 weights += w;
                 var bed = Trackbed.Get(x * 2 + dx, z * 2 + dz);
                 // (Wandering more the further out: not under the ballast, nor on a pavement.)
-                bed.Distance += wander * (bed.On == 2 ? 0.5f : Math.Clamp((bed.Distance - 3.4f) * 0.6f, 0f, 2f));
+                if (bed is { On: 2, Distance: < 0f })
+                    bed.Distance = MathF.Min(bed.Distance - wander * 0.5f, -0.01f);
+                else
+                    bed.Distance += wander * (bed.On == 2 ? 0.5f : Math.Clamp((bed.Distance - 3.4f) * 0.6f, 0f, 2f));
                 var (a, b, c) = GroundMix.Beside(bed);
                 (gravel, dirt, weeds) = (gravel + a * w, dirt + b * w, weeds + c * w);
             }

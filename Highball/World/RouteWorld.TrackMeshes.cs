@@ -111,7 +111,9 @@ public sealed partial class RouteWorld
         var bridged = moving is { Turntable: false } ? [(0.0, 1.0)] : Terrain is { } terrain ? Track.BridgedOf(segment, terrain.Source.LoadedGroundAtRoute()) : null;
         return new(segment.Part, Track.ProfileOf(segment), Bridged: bridged, Cant: TrackCant.Along(segment), Tunnels: Track.TunnelsOf(segment), Look: segment.Look,
             Decked: moving is null ? Track.DeckedOf(segment, bridged) : null, RailsOnly: segment.Building != 0 && !segment.Bedded || segment.Paved != Paving.None,
-            Paved: segment.Paved, Beyond: segment.Paved != Paving.None ? Track.BeyondOf(segment) : default, Near: Track.NearPaved(segment), Railless: moving is not null);
+            Paved: segment.Paved, Beyond: segment.Paved != Paving.None ? Track.BeyondOf(segment) : default, Near: Track.NearPaved(segment), Railless: moving is not null,
+            Ends: moving is not null ? default : (Track.EndsAt(segment.From), Track.EndsAt(segment.To)), Jointed: segment.RailIs == RailKind.Jointed,
+            Concrete: TrackMesh.Cast(segment.TiesAre, segment.Look));
     }
 
     /// Whether a run of track can be paved: none of it a junction's, a diamond's or a building's, or with a switch's own rails laid over it, or on
@@ -331,8 +333,9 @@ public sealed partial class RouteWorld
     /// on (its part reversed), and its piece so turned.
     private readonly record struct Lying(int Segment, bool Turned, Trackbed.Piece Piece);
 
-    /// A turnout end as gathered: where its points are, each route as it runs from them, its hand.
-    private sealed record GatheredEnd((double X, double Z) Points, List<Lying> Normal, List<Lying> Reverse, Hand Hand);
+    /// A turnout end as gathered: where its points are, each route as it runs from them, its hand; and the track before them, as it runs
+    /// from them, where its last tie can be left out for the turnout's own (null where not: too short, paved, or a moving bridge's).
+    private sealed record GatheredEnd((double X, double Z) Points, List<Lying> Normal, List<Lying> Reverse, Hand Hand, Lying? Before);
 
     /// A diamond group as gathered: its diamonds, and its tracks, each its segments laid end to end (each lying as it runs on, where
     /// along the track it starts, and its part as the network has it, to find a place on it).
@@ -383,7 +386,11 @@ public sealed partial class RouteWorld
                 return route;
             }
 
-            turnouts.Add((junction, [.. ends.Select(end => new GatheredEnd((end.Points.X, end.Points.Z), Route(end.Points, end.Normal), Route(end.Points, end.Reverse), end.Hand))]));
+            Lying? Before(TrackNode points, TrackSegment normal, TrackSegment reverse) =>
+                points.Segments.Find(s => s != normal && s != reverse) is { Paved: Paving.None } before && before.Part.Length > TrackMesh.TieSpacing && Track.MovingOf(before) is null
+                    ? Turned(before, TrackNetwork.Squared(before.Part.From, points) > TrackNetwork.Squared(before.Part.To, points)) : null;
+
+            turnouts.Add((junction, [.. ends.Select(end => new GatheredEnd((end.Points.X, end.Points.Z), Route(end.Points, end.Normal), Route(end.Points, end.Reverse), end.Hand, Before(end.Points, end.Normal[0], end.Reverse[0])))]));
         }
 
         var diamonds = junctions.Where(j => j.Kind == JunctionKind.Diamond && j.Crossing.Length == 2 && j.Crossing.All(Track.Segments.ContainsKey)).ToList();
@@ -491,6 +498,7 @@ public sealed partial class RouteWorld
         JunctionTrack(JunctionsGathered gathered)
     {
         var turnouts = new List<(Tile, TurnoutPlan, SwitchPlan)>();
+        var before = new List<Lying?>();
         var covered = new Dictionary<int, Covered>();
         Covered Cover(int segment) => covered.TryGetValue(segment, out var c) ? c : covered[segment] = new Covered(gathered.Pieces[segment]);
 
@@ -528,14 +536,14 @@ public sealed partial class RouteWorld
             // gets one from each end); then each end built, its reverse route following every one there.)
             var built = new List<(TurnoutPlan Plain, TurnoutZone Zone)>();
             var end = 0;
-            foreach (var (points, normalRoute, reverseRoute, endHand) in routes)
+            foreach (var (points, normalRoute, reverseRoute, endHand, _) in routes)
             {
                 // (Each end's own way to the middle: on curves the outer's is the longer.)
                 half = end++ == 0 ? halves.First : halves.Second;
                 var way = normalRoute[0].Piece.Part.DirectionAt(0.0);
                 (SegmentProfile, double)[] straight = [.. normalRoute.Select(r => (r.Piece.Profile, r.Piece.Part.Length))];
                 var plain = new TurnoutPlan(junction.Number, endHand == Hand.Right ? 1 : -1, junction.Stand, junction.Controlled,
-                    [.. normalRoute.Select(r => r.Piece)], [.. reverseRoute.Select(r => r.Piece)], beside, half);
+                    [.. normalRoute.Select(r => r.Piece)], [.. reverseRoute.Select(r => r.Piece)], beside, half) { High = junction.HighStand };
                 var zone = TurnoutMesh.Zone(plain);
                 var legLength = reverseRoute.Sum(r => r.Piece.Part.Length);
                 var own = Math.Max(zone.BallastReverse + 1.0, Math.Min(zone.BallastReverse + 20.0, legLength));
@@ -560,7 +568,7 @@ public sealed partial class RouteWorld
 
             for (var k = 0; k < routes.Count; k++)
             {
-                var (_, normalRoute, reverseRoute, _) = routes[k];
+                var (_, normalRoute, reverseRoute, _, toe) = routes[k];
                 var (plain, zone) = built[k];
                 var hand = plain.Hand;
                 half = plain.Half;
@@ -572,6 +580,7 @@ public sealed partial class RouteWorld
                 }).ToList();
                 var plan = plain with { Reverse = reversePieces };
                 turnouts.Add((junction.Tile, plan, new SwitchPlan(junction.Id, k, plan)));
+                before.Add(toe);
 
                 // (Over the turnout's stretch of each route: its plain ties and inner rail left out, and its ballast as far as the
                 // turnout's bed reaches; a crossover end's ties and bed on to its middle.)
@@ -632,6 +641,23 @@ public sealed partial class RouteWorld
         }
 
         var diamonds = Diamonds(gathered.Diamonds, Cover);
+
+        // (A low stand's lever comes down on the tie before the points: that one the turnout's too, laid long, the plain track's there left
+        // out; but where another junction's own track is over it.)
+        for (var k = 0; k < turnouts.Count; k++)
+        {
+            var (tile, plan, change) = turnouts[k];
+            if (plan.Throws != StandKind.Low || before[k] is not var (segment, turned, piece))
+                continue;
+            var share = TrackMesh.TieSpacing / piece.Part.Length;
+            var (from, to) = turned ? (1.0 - share, 1.0) : (0.0, share);
+            var cover = Cover(segment);
+            if (cover.Clips.Exists(c => c.To > from && c.From < to))
+                continue;
+            cover.Clips.Add(new Trackbed.Clip(from, to));
+            turnouts[k] = (tile, plan with { TieBefore = true }, change);
+        }
+
         var clipped = covered.ToDictionary(c => c.Key, c => c.Value.Over());
         return (turnouts, diamonds, clipped);
     }
@@ -761,6 +787,7 @@ public sealed partial class RouteWorld
             renderer.Buildings.TakeIn();
             renderer.MovingBridges.TakeIn();
             renderer.Derails.TakeIn();
+            renderer.WorkSigns.TakeIn();
             renderer.Signals.TakeIn();
             renderer.Crossings.TakeIn();
             renderer.Switches.TakeIn();
@@ -794,6 +821,7 @@ public sealed partial class RouteWorld
                 _signalWatch.Clear();
                 renderer.Signals.Set(Track.SignalPlacements(filed, ShowOf), Track.BridgePlacements(filed), Track.HousePlacements(filed), only);
                 renderer.Derails.Set(Track.DerailPlacements(only), only);
+                renderer.WorkSigns.Set(Track.WorkSignPlacements(only), only);
             }
 
             // (What the signals show looked at again whenever it might have changed: each tile where a signal filed in it shows other than

@@ -165,7 +165,16 @@ public static unsafe class MeshOptimize
                     open[remap[i]] = before[i];
         }
 
-        return new ModelFile.Shape(positions, normals, uvs, indices, open);
+        float2[]? worn = null;
+        if (shape.Worn is { } was)
+        {
+            worn = new float2[unique];
+            for (var i = 0; i < remap.Length; i++)
+                if (remap[i] != uint.MaxValue)
+                    worn[remap[i]] = was[i];
+        }
+
+        return new ModelFile.Shape(positions, normals, uvs, indices, open, worn);
     }
 
     // --- The cache. ---

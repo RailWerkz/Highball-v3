@@ -12,6 +12,7 @@
 #include "hash.glsl"
 #include "plant_place.glsl"
 #include "grass_colour.glsl"
+#include "grass_patches.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -42,6 +43,7 @@ layout(std430, set = 0, binding = 3) readonly buffer Frame
     vec4 planes[4]; // the view's sides (relative to the camera), each pointing in
     vec4 params;    // x: blades a square where the grass is at its thickest; y: thinned from; z, w: where levels 1 and 2 begin
     vec4 more;      // x: the day of the year; y: how much wider a blade may be drawn for those left out
+    vec4 sun;       // xyz: towards the sun
     uvec4 counts;   // x: how many fields; y, z, w: each level's places
     uvec4 firsts;   // x, y, z: each level's first place
     vec4 pages[];   // a field's: x, z: its north-west corner (wrapped); y: its page (bits); w: its seed (bits)
@@ -52,11 +54,11 @@ layout(push_constant) uniform Push
     uint mode;
 } pc;
 
-// A field's layout (Vegetation.FieldWords): 65 x 65 heights, then 64 x 64 squares' two words.
+// A field's layout (Vegetation.FieldWords): 65 x 65 heights, then 64 x 64 squares' three words.
 const uint Side = 64u;
 const uint HeightSide = 65u;
 const uint InfoAt = 4225u;
-const uint PageWords = 12432u;
+const uint PageWords = 16516u;
 const float Square = 0.5;
 
 // Each kind's (grass_colour.glsl's kinds): its height (metres), its width at its foot (metres), how many blades (of the most), how far it
@@ -74,28 +76,32 @@ const vec4 KindMore[5] = vec4[5](
     vec4(0.60, 0.0, 0.80, 0.0),
     vec4(0.60, 0.17, 0.95, 0.0));
 
+// The kinds of plant among the grass, drawn as blades of another shape (grass_blade.vert): a broad leaf, a seed head on its stalk, a
+// clover's leaflet on its stem.
+const uint BroadLeaf = 5u, SeedHead = 6u, Clover = 7u;
+// How far off the first of them go, and the last.
+const vec2 PlantsReach = vec2(18.0, 38.0);
+
+// One blade written into its level's place: how far off its level goes by, its foot, its shape (height, width, lean), its colour, the way it
+// leans (turns), its facing (turns) and number, its kind, how thick the grass is about it and how much sun its patch gets.
+void put(float levelAt, vec3 foot, vec3 shape, vec3 colour, float leans, float turn, float number, uint kind, float thick, float sun)
+{
+    uint level = levelAt < f.params.z ? 0u : levelAt < f.params.w ? 1u : 2u;
+    uint i = atomicAdd(draws[level].instanceCount, 1u);
+    if (i >= f.counts[level + 1u])
+        return;
+    vec3 shade = sqrt(clamp(colour / 0.5, 0.0, 1.0));
+    uint look = uint(shade.r * 255.0 + 0.5) | (uint(shade.g * 255.0 + 0.5) << 8) | (uint(shade.b * 255.0 + 0.5) << 16)
+        | ((uint(fract(leans + 1.0) * 255.0 + 0.5) % 256u) << 24);
+    uint bits = uint(turn * 255.0 + 0.5) | (uint(number * 255.0 + 0.5) << 8) | (kind << 16) | (uint(thick * 63.0 + 0.5) << 19)
+        | (uint(sqrt(clamp(sun / 3.0, 0.0, 1.0)) * 31.0 + 0.5) << 25);
+    blades[f.firsts[level] + i] = Blade(vec4(foot, uintBitsToFloat(bits)), vec4(shape, uintBitsToFloat(look)));
+}
+
 float next(inout uint s)
 {
     s = lowbias32(s);
     return float(s >> 8) * (1.0 / 16777216.0);
-}
-
-// Smooth noise over the ground, 0 to 1: a place (wrapped) in cells so many metres a side (a power of two, so whole ones go into
-// plant_place.glsl's period and there's no seam where it wraps).
-float driftAt(vec2 place, float size, uint salt)
-{
-    vec2 p = place / size;
-    vec2 i = floor(p);
-    vec2 t = p - i;
-    t = t * t * (3.0 - 2.0 * t);
-    float side = WrapPeriod / size;
-    vec4 r;
-    for (int k = 0; k < 4; k++)
-    {
-        uvec2 c = uvec2(mod(i + vec2(k & 1, k >> 1), side));
-        r[k] = float(lowbias32(c.x * 73856093u ^ c.y * 19349663u ^ salt) >> 8) * (1.0 / 16777216.0);
-    }
-    return mix(mix(r.x, r.y, t.x), mix(r.z, r.w, t.x), t.y);
 }
 
 // The ground's height at a point of a field (in squares from its north-west corner), between its heights.
@@ -137,7 +143,7 @@ void main()
     vec4 page = f.pages[slot];
     uint base = floatBitsToUint(page.y) * PageWords;
     uvec2 square = uvec2(piece % 8u, piece / 8u) * 8u + gl_LocalInvocationID.xy;
-    uint at = base + InfoAt + (square.y * Side + square.x) * 2u;
+    uint at = base + InfoAt + (square.y * Side + square.x) * 3u;
     uint look = fields[at];
     uint grows = fields[at + 1u];
     float thick = float(grows & 0xFFu) / 255.0;
@@ -163,31 +169,50 @@ void main()
     if (!inView(vec3(middle.x, ground0 + 0.5 * tallest, middle.y), 0.36 + 0.5 * tallest))
         return;
 
-    // (How many of the blades a square could have are kept this far off, each the wider for those left out; all gone by the reach.)
+    // (How many of the blades a square could have are kept this far off, each the wider for those left out. Past half the reach more
+    // go, not made up for, till the last are gone by it: the grass drawn on the ground (grass_far.glsl) shows between them, so where the
+    // blades end is no line.)
     // (As many blades' worth of grass seen however far: those left out made up by the kept ones' width, within reason.)
     float kept = away < f.params.y ? 1.0 : pow(f.params.y / away, 1.3);
     float wider = min(1.0 / kept, f.more.y);
-    float fade = 1.0 - smoothstep(reach * 0.75, reach, away);
-    uint level = away < f.params.z ? 0u : away < f.params.w ? 1u : 2u;
+    float left = 1.0 - smoothstep(reach * 0.45, reach, away);
+    // (And they take the colour the ground's drawn in there.)
+    float even = smoothstep(reach * 0.1, reach * 0.75, away);
 
-    float wanted = f.params.x * thick * shape.z;
-    uint squareSeed = lowbias32(floatBitsToUint(page.w) ^ (square.y * Side + square.x) * 2654435761u);
-    float total = floor(wanted) + (float(lowbias32(squareSeed ^ 0x51u) >> 8) * (1.0 / 16777216.0) < fract(wanted) ? 1.0 : 0.0);
-    float keep = total * kept;
-    uint count = min(uint(ceil(keep)), 1024u);
-    float window = 0.2 * keep + 1.0;
-    float dry = dryness + (1.0 - dryness) * seasonDry(f.more.x);
-    // (Its hue and how dry it is drift over the field, in patches some 16 m across and others some 4 m, each on its own: worked out once a
-    // square, not a blade.)
+    // (Patches taller and shorter, thicker and thinner, and here and there some laid flat, all one way: a mown lawn's hardly.)
     vec2 centre = corner + 0.5 * Square;
     float drift = KindDrift[kind];
+    float stands = standsAt(centre, 0.0);
+    float tallHere = 1.0 + 1.5 * stands * drift;
+    float thickHere = 1.0 + 0.9 * (driftAt(centre, 16.0, 0x78u) - 0.5) * drift;
+    // (The sun on its patch, and on the ground's own slope there, over that on level ground: a bank's grass is lit as the bank is.)
+    vec2 mid = clamp(vec2(square) + 0.5, vec2(2.0), vec2(62.0));
+    vec3 lies = normalize(vec3(heightAt(base, mid - vec2(2.0, 0.0)) - heightAt(base, mid + vec2(2.0, 0.0)), 4.0 * Square,
+        heightAt(base, mid - vec2(0.0, 2.0)) - heightAt(base, mid + vec2(0.0, 2.0))));
+    float lit = reliefSun(centre, stands, f.sun.xyz, 0.0) * max(dot(lies, f.sun.xyz), 0.0) / max(f.sun.y, 0.02);
+    float lodged = kind == Meadow || kind == TallGrass ? smoothstep(0.62, 0.86, driftAt(centre, 8.0, 0x79u) * 0.8 + driftAt(centre, 2.0, 0x7Eu) * 0.2) : 0.0;
+    float lodgedWay = driftAt(centre, 64.0, 0x7Au) * 2.0;
+    float wanted = f.params.x * thick * thickHere * shape.z;
+    uint squareSeed = lowbias32(floatBitsToUint(page.w) ^ (square.y * Side + square.x) * 2654435761u);
+    float total = floor(wanted) + (float(lowbias32(squareSeed ^ 0x51u) >> 8) * (1.0 / 16777216.0) < fract(wanted) ? 1.0 : 0.0);
+    float keep = total * kept * left;
+    uint count = min(uint(ceil(keep)), 1024u);
+    float window = 0.2 * keep + 1.0;
+    uint under = fields[at + 2u];
+    vec3 drawnHere = vec3(float(under & 0xFFu), float((under >> 8) & 0xFFu), float((under >> 16) & 0xFFu)) / 255.0;
+    // (Its hue and how dry it is drift over the field, in patches some 16 m across and others some 4 m, each on its own: worked out once a
+    // square, not a blade. Then the season, the ground's as much: grass_patches.glsl.)
     float patchHue = (driftAt(centre, 16.0, 0x71u) * 0.6 + driftAt(centre, 4.0, 0x72u) * 0.4 - 0.5) * 1.8 * drift;
-    float patchDry = (driftAt(centre, 16.0, 0x73u) * 0.55 + driftAt(centre, 4.0, 0x74u) * 0.45 - 0.5) * 0.9 * drift;
-    dry = clamp(dry + patchDry, 0.0, 1.0);
-    vec3 colour = grassColour(ground, dry, kind);
-    vec3 deadColour = grassColour(ground, 1.0, kind);
-    // (How thick the grass round it is, for the sun's way down through it (grass_blade.vert): thinner as it shrinks away at the reach.)
-    uint deep = uint(thick * fade * 127.0 + 0.5);
+    float patchDry = dryPatch(centre, 0.0);
+    float season = turned(seasonDry(f.more.x), patchDry);
+    float dry = clamp(dryness + patchDry * 0.9 * drift, 0.0, 1.0);
+    float tone = 1.0 + PatchTone * stands;
+    drawnHere = inSeason(drawnHere * drawnHere, season) * tone;
+    vec3 colour = inSeason(grassColour(ground, dry, kind), season) * tone;
+    // (Half of the way to the ground's own as it's drawn, however near, so the blades are never a greener circle in it.)
+    colour = mix(colour, drawnHere, 0.5);
+    vec3 deadColour = grassColour(ground, 1.0, kind) * tone;
+    dry = 1.0 - (1.0 - dry) * (1.0 - season);
     float dead = KindDead[kind].x + KindDead[kind].y * dry;
 
     for (uint b = 0u; b < count; b++)
@@ -195,7 +220,7 @@ void main()
         uint seed = lowbias32(squareSeed + b * 0x9E3779B9u);
         float jx = next(seed), jz = next(seed), tall = next(seed), wide = next(seed), turn = next(seed), lean = next(seed), bright = next(seed),
             number = next(seed);
-        float shrink = clamp((keep - float(b)) / window, 0.0, 1.0) * fade;
+        float shrink = clamp((keep - float(b)) / window, 0.0, 1.0);
 
         vec2 at2 = vec2(square) + vec2(jx, jz);
         vec2 place = page.xz + at2 * Square;
@@ -234,7 +259,7 @@ void main()
         float spin = turn * 6.2831853;
         vec2 leanWay = normalize(mix(outward / max(fromMiddle, 1e-3), vec2(cos(spin * 3.0), sin(spin * 3.0)), 0.45) + vec2(1e-4, 0.0));
 
-        float height = shape.x * (1.0 - 0.5 * more.x + more.x * tall) * clumpTall * shrink;
+        float height = shape.x * (1.0 - 0.5 * more.x + more.x * tall) * clumpTall * tallHere * shrink;
         if (height < 0.015)
             continue;
         float width = shape.y * (0.75 + 0.5 * wide) * wider;
@@ -243,9 +268,8 @@ void main()
         if (!inView(vec3(relative.x, up + 0.5 * height, relative.y), 0.5 * height + 0.05))
             continue;
 
-        uint i = atomicAdd(draws[level].instanceCount, 1u);
-        if (i >= f.counts[level + 1u])
-            continue;
+        // (Each blade goes from level to level a little nearer or further off than the next, so there's no ring where they all do.)
+        float levelAt = away * (0.8 + 0.4 * number);
         // (Each clump its own hue about its patch's, and each blade a little about its clump's; a few blades dead straw among them, and
         // tall grass's seed stalks. Far off, where a blade stands for many, less its own colour and more their average.)
         float clumpHue = float((ch2 >> 16) & 0xFFu) / 255.0 - 0.5;
@@ -254,13 +278,71 @@ void main()
         float sort = next(seed);
         if (sort < dead)
             own = mix(own, deadColour * (0.75 + 0.45 * tall), mix(0.35, 0.6, kept));
-        else if (kind == TallGrass && sort > 1.0 - Stalks)
-            own = mix(own, StalkColour, mix(0.3, 0.8, kept));
-        vec3 shade = sqrt(clamp(own * clumpShade * (0.88 + 0.24 * bright) / 0.5, 0.0, 1.0));
-        uint packed = uint(shade.r * 255.0 + 0.5) | (uint(shade.g * 255.0 + 0.5) << 8) | (uint(shade.b * 255.0 + 0.5) << 16)
-            | ((uint(fract(atan(leanWay.y, leanWay.x) / 6.2831853 + 1.0) * 255.0 + 0.5) % 256u) << 24);
-        uint bits = uint(turn * 1023.0 + 0.5) | (uint(number * 1023.0 + 0.5) << 10) | (kind << 20) | (deep << 23);
-        blades[f.firsts[level] + i] = Blade(vec4(place.x, y, place.y, uintBitsToFloat(bits)),
-            vec4(height, width, shape.w * (0.4 + 1.2 * lean), uintBitsToFloat(packed)));
+        uint sortOf = kind;
+        if (sort > 1.0 - KindHeads[kind])
+        {
+            // (A seed head on its stalk, over the rest.)
+            own = mix(own, StalkColour * tone, mix(0.3, 0.7, kept));
+            sortOf = SeedHead;
+            height *= 1.3;
+        }
+        own = mix(own, drawnHere, even);
+        float leans = atan(leanWay.y, leanWay.x) / 6.2831853;
+        float over = shape.w * (0.4 + 1.2 * lean);
+        // (Laid flat, or not, blade by blade, so the patch has no edge.)
+        bool laid = fract(number * 7.31) < lodged * 0.85;
+        put(levelAt, vec3(place.x, y, place.y), vec3(height, width, laid ? 0.66 + 0.2 * lean : over), own * clumpShade * (0.88 + 0.24 * bright),
+            laid ? lodgedWay + 0.16 * (turn - 0.5) : leans, turn, number, sortOf, thick, lit);
+    }
+
+    // The other plants among it, near the camera: broad-leaved weeds, clover where it's short, and last year's dead stems. Of the field's own
+    // colour about, so where they end shows no line.
+    float plants = 1.0 - smoothstep(PlantsReach.x, PlantsReach.y, away);
+    if (plants <= 0.0 || kind == Bunchgrass)
+        return;
+    uint seed = lowbias32(squareSeed ^ 0xA5u);
+    float weedy = smoothstep(0.35, 0.75, driftAt(centre, 16.0, 0x7Bu)) * thick * (1.0 - 0.8 * season) * (kind == Lawn ? 0.35 : 1.0);
+    if (next(seed) < 0.35 * weedy)
+    {
+        float grow = clamp(plants * 1.5 - next(seed) * 0.5, 0.0, 1.0);
+        vec2 at2 = vec2(square) + vec2(next(seed), next(seed));
+        vec3 foot = vec3(page.x + at2.x * Square, heightAt(base, at2) - 0.01, page.z + at2.y * Square);
+        float size = (kind == Lawn ? 0.09 : 0.17 + 0.16 * next(seed)) * grow;
+        vec3 leaf = mix(colour, drawnHere, 0.5) * vec3(0.80, 1.02, 0.80);
+        float turnFirst = next(seed);
+        uint leaves = 6u + uint(next(seed) * 5.0);
+        if (size > 0.02)
+            for (uint k = 0u; k < leaves; k++)
+            {
+                float way = turnFirst + (float(k) + 0.6 * next(seed)) * 0.381966;
+                float up = float(k) / float(leaves);
+                put(away, foot, vec3(size * (0.8 + 0.5 * up), size * (0.26 + 0.10 * next(seed)), 0.85 - 0.5 * up), leaf * (0.85 + 0.3 * next(seed)), way,
+                    fract(way + 0.25), next(seed), BroadLeaf, thick, lit);
+            }
+    }
+
+    float shortGrass = kind == Lawn ? 1.0 : smoothstep(0.02, -0.12, stands);
+    float clover = smoothstep(0.55, 0.75, driftAt(centre, 4.0, 0x7Cu)) * shortGrass * thick * (1.0 - season) * plants;
+    uint stems = kind == Meadow || kind == Lawn ? uint(clover * 14.0 + next(seed)) : 0u;
+    for (uint k = 0u; k < stems; k++)
+    {
+        vec2 at2 = vec2(square) + vec2(next(seed), next(seed));
+        vec3 foot = vec3(page.x + at2.x * Square, heightAt(base, at2) - 0.01, page.z + at2.y * Square);
+        float tall = (kind == Lawn ? 0.06 : 0.14) * (0.8 + 0.5 * next(seed));
+        float way = next(seed);
+        vec3 leaf = mix(colour, drawnHere, 0.5) * vec3(0.72, 1.04, 0.86) * (0.9 + 0.25 * next(seed));
+        for (uint l = 0u; l < 3u; l++)
+            put(away, foot, vec3(tall, 0.020, 0.42), leaf, way + float(l) / 3.0, fract(way + float(l) / 3.0 + 0.25), next(seed), Clover, thick, lit);
+    }
+
+    if (kind != Lawn && next(seed) < 0.05 * thick * (0.6 + driftAt(centre, 16.0, 0x7Du)))
+    {
+        vec2 at2 = vec2(square) + vec2(next(seed), next(seed));
+        vec3 foot = vec3(page.x + at2.x * Square, heightAt(base, at2) - 0.01, page.z + at2.y * Square);
+        float tall = shape.x * tallHere * (1.3 + 0.7 * next(seed)) * plants;
+        float way = next(seed);
+        for (uint k = 0u; k < 3u; k++)
+            put(away, foot, vec3(tall * (1.0 - 0.18 * float(k)), 0.006, 0.08 + 0.16 * float(k)), mix(deadColour, StalkColour, 0.5) * (0.8 + 0.3 * next(seed)),
+                way + float(k) * 0.4, next(seed), next(seed), SeedHead, thick, lit);
     }
 }

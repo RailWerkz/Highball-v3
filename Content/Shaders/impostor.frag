@@ -40,6 +40,9 @@ layout(set = 0, binding = 3) uniform sampler2D depthMap;
 // Vegetation.LeafLean: how much an impostor's normals lean up, as its leaves' do.
 const float ImpostorLean = 0.35;
 
+// How much light comes through its leaves: about what our trees' maps have it (plant_maps.glsl's through), which isn't baked.
+const float ImpostorThrough = 0.45;
+
 void main()
 {
     vec2 turn = vTurnFade.xy;
@@ -47,15 +50,17 @@ void main()
     vec3 o = intoModel((vRelative - vShift - vCentre) / vSize, turn);
     float footprint = max(length(dFdx(o)), length(dFdy(o)));
     vec3 d = intoModel(normalize(vRelative), turn);
-    float r = pc.sun.w, h = pc.band.w;
+    float r = pc.sun.w, h = abs(pc.band.w), frames = framesOf(pc.band.w);
 
     vec3 weights = vec3(vFrame2.zw, max(1.0 - vFrame2.z - vFrame2.w, 0.0));
-    FrameSample a = sampleFrame(albedoMap, coverageMap, normalMap, depthMap, vFrames01.xy, o, d, r, h, footprint);
-    FrameSample b = sampleFrame(albedoMap, coverageMap, normalMap, depthMap, vFrames01.zw, o, d, r, h, footprint);
-    FrameSample c = sampleFrame(albedoMap, coverageMap, normalMap, depthMap, vFrame2.xy, o, d, r, h, footprint);
+    FrameSample a = sampleFrame(albedoMap, coverageMap, normalMap, depthMap, vFrames01.xy, frames, o, d, r, h, footprint);
+    FrameSample b = sampleFrame(albedoMap, coverageMap, normalMap, depthMap, vFrames01.zw, frames, o, d, r, h, footprint);
+    FrameSample c = sampleFrame(albedoMap, coverageMap, normalMap, depthMap, vFrame2.xy, frames, o, d, r, h, footprint);
 
     vec3 w = weights * vec3(a.coverage, b.coverage, c.coverage);
-    float coverage = (w.x + w.y + w.z) * (1.0 - 0.7 * vLeaves.x);
+    // (As much as the frame weighted most would have alone: an open crown's twigs fall in different places in each, and by their plain
+    // average each twig was only a third there, the crown gone but its trunk, the same in all three, still standing.)
+    float coverage = min((w.x + w.y + w.z) / max(max(weights.x, max(weights.y, weights.z)), 1e-3), 1.0) * (1.0 - 0.7 * vLeaves.x);
     // (Its edge dithered over the frames, which the temporal pass smooths into an edge a pixel soft.)
     if (fadedOut(vTurnFade.zw, gl_FragCoord.xy) || coverage < mix(0.3, 0.7, pixelRandom(gl_FragCoord.xy + vec2(37.0, 17.0), pc.camera.w)))
         discard;
@@ -89,8 +94,8 @@ void main()
     weatherSurface(s, relative, relative + pc.camera.xyz + pc.cameraLow.xyz, PlantKind, s.normal);
 
     vec3 sun = pc.sun.xyz;
-    float shade = foliageSunShadow(relative, foliageShadowNormal(n, sun), sun) * mix(0.6, 1.0, agree);
-    vec3 color = shadeFoliageSun(s, sun, SunColor * shade, 1.0) + shadeSky(s, sun) + shadeLocalLights(s, relative);
+    float shade = crownSunShadow(relative, foliageShadowNormal(n, sun), sun) * mix(0.6, 1.0, agree);
+    vec3 color = shadeFoliageSun(s, sun, SunColor * shade, ImpostorThrough) + shadeSky(s, sun) + shadeLocalLights(s, relative);
 
     outColor = vec4(applyAir(applyFog(color, away, dist, pc.camera.y + pc.cameraLow.y, sun), relative), 1.0);
 }

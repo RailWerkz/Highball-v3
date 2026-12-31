@@ -24,7 +24,7 @@ void main()
 {
     vec4 map = texture(albedoMap, vUv);
     float cutout = pc.cut.y > 0.5 ? texture(cutoutMap, vUv).r : map.a;
-    float alpha = pc.cut.x > 0.5 ? cutout * (1.0 + max(textureQueryLod(albedoMap, vUv).x, 0.0) * 0.25) : 1.0;
+    float alpha = pc.cut.x > 0.5 ? cutout * (1.0 + max(textureQueryLod(albedoMap, vUv).x, 0.0) * pc.cut.z) : 1.0;
     if (alpha < 0.4)
         discard;
 

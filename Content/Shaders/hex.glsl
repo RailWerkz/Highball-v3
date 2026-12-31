@@ -17,6 +17,8 @@ struct Hex
 {
     vec2 uv[3];
     vec2 turn[3]; // each corner's cos and sin
+    vec2 from[3]; // from each corner to the place, unturned (repeats), and each's random offset
+    vec2 shift[3];
     vec3 w;
     vec2 dx, dy;  // the unturned coordinate's footprint, for each read's blur
 };
@@ -57,6 +59,8 @@ Hex hexAt(vec2 p, vec2 wrap, vec2 dx, vec2 dy, bool halfTurns)
         vec2 cs = vec2(cos(angle), sin(angle));
         vec2 d = p - at;
         h.turn[i] = cs;
+        h.from[i] = d;
+        h.shift[i] = offset;
         h.uv[i] = vec2(cs.x * d.x - cs.y * d.y, cs.y * d.x + cs.x * d.y) + offset;
     }
     return h;
@@ -76,6 +80,7 @@ Hex hexPlain(vec2 p, vec2 dx, vec2 dy)
     {
         h.uv[i] = p;
         h.turn[i] = vec2(1.0, 0.0);
+        h.from[i] = h.shift[i] = vec2(0.0);
     }
     h.w = vec3(1.0, 0.0, 0.0);
     h.dx = dx;

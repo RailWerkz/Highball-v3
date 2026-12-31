@@ -71,6 +71,8 @@ public sealed unsafe class SunShadows : IDisposable
         public float4 CabTurn;     // its turn (x, y, z, w)
         public float4 CabHalf;     // xyz: half its size; w: the cab's map's texel (metres)
         public IndoorRooms Rooms;  // the buildings' rooms round the camera
+        public float4x4 TrackLight0, TrackLight1, TrackLight2; // the track's own fine maps, each wider (RenderTrack)
+        public float4 TrackCentre0, TrackCentre1, TrackCentre2; // each's middle relative to the camera; w: its texel (metres), 0 when there's none
     }
 
     /// The light in the buildings' rooms, worked out ahead (indoor.glsl).
@@ -348,6 +350,145 @@ public sealed unsafe class SunShadows : IDisposable
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? TrackBeds;
     public Func<int>? TrackVersion;
 
+    /// The track's rails into the near cascades' kept layers and the fine map, a tile's mesh at a time (its ballast left out: shadow_rails.vert).
+    public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? Rails;
+
+    /// The ties, timbers and plates near the camera into the track's fine map: gathered and copied up first (outside any render pass; how
+    /// near what they are of), then drawn, pushing each tile's offset.
+    public Action<CommandBuffer, float3, float>? GatherTies;
+    public Action<CommandBuffer, Action<float3>>? Ties;
+
+    /// The moving bridges' track into the fine maps, that of those not moving: their rails, or their ties and plates (each its own pipeline;
+    /// pushing each part's place and turn).
+    public Action<CommandBuffer, bool, Func<float3, float, bool>, Action<float4, System.Numerics.Quaternion>>? BridgeTrack;
+
+    /// The loose track parts lying about (LooseParts), as low as the track is, into the fine maps too: pushing each one's tile's offset.
+    public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? LooseParts;
+
+    /// The loose stones on the ballast into it too (shadow_stone.vert), gathered already (TrackMeshes.GatherStones).
+    public Action<CommandBuffer, Action<float3>>? Stones;
+
+    /// The track's own fine maps, three rings of them, each wider and coarser than the last: how far round its middle the first reaches,
+    /// how far ahead of the camera that is, and the steps it moves in (metres: between them it's kept as it was drawn). Ties and plates
+    /// stand 2 to 4 cm tall, as small as a cascade's texel; the first ring's is under a centimetre. The others have the rails only, which
+    /// stand tall enough to show further off: the last as wide as leaves a rail about two of its texels (TrackWidest at most), the middle
+    /// one between; how far ahead they are and their steps wider as they are, so they're seldom drawn.
+    private const float TrackRadius = 10f, TrackAhead = 6f, TrackStep = 1f, TrackWidest = 150f, TrackTexel = 0.1f;
+    private const int TrackRings = 3;
+    private static int TrackMapSize => Quality.ShadowSize * 3 / 4;
+    private ShadowMap _trackMap = new(TrackMapSize, TrackRings);
+    private bool _trackReady;
+    private readonly ((double X, double Y, double Z) Step, float3 Sun, int Version, (double X, double Y, double Z) Centre)?[] _trackDrawn =
+        new ((double X, double Y, double Z) Step, float3 Sun, int Version, (double X, double Y, double Z) Centre)?[TrackRings];
+    private readonly VkPipeline _rails, _ties, _turnedTies, _stones;
+
+    /// The track near the camera drawn into its fine maps, each if it's moved a step, the sun's moved or the track's changed (one of the
+    /// wide ones a frame, but for one not drawn yet: the other read as it was till then); the matrix each is read with from where the
+    /// camera is now, and its middle and texel.
+    private void RenderTrack(CommandBuffer cmd, Camera camera, float3 right, float3 up, float3 sun, bool active, Terrain? terrain, ref Uniforms uniforms)
+    {
+        if (!active || terrain is null || Rails is null || GatherTies is null || Ties is null)
+        {
+            // (Cleared once, so they can be read.)
+            if (!_trackReady)
+            {
+                _trackMap.BeginFrame(cmd);
+                for (var ring = 0; ring < TrackRings; ring++)
+                {
+                    _trackMap.BeginLayer(cmd, ring);
+                    _trackMap.EndLayer(cmd);
+                }
+
+                _trackMap.EndFrame(cmd);
+                _trackReady = true;
+            }
+
+            Array.Clear(_trackDrawn);
+            (uniforms.TrackCentre0, uniforms.TrackCentre1, uniforms.TrackCentre2) = (default, default, default);
+            return;
+        }
+
+        // (On the ground ahead of the camera; high over it, on a bridge or flying, a little under the camera.)
+        var over = camera.Y - terrain.Source.HeightAt(camera.X, camera.Z);
+        var level = camera.Y - (over is >= 0.0 and <= 12.0 ? over : 3.0);
+        var flat = MathF.Max(MathF.Sqrt(camera.Forward.X * camera.Forward.X + camera.Forward.Z * camera.Forward.Z), 1e-3f);
+        var version = TrackVersion?.Invoke() ?? 0;
+        var widest = Math.Clamp(TrackTexel * 0.5f * _trackMap.Size, TrackRadius * 2f, TrackWidest);
+        var (begun, wide) = (false, false);
+        (float4x4 Light, float4 Centre) Ring(int ring, ref bool wide)
+        {
+            var radius = ring == 0 ? TrackRadius : ring == 1 ? MathF.Sqrt(TrackRadius * widest) : widest;
+            var (ahead, stride) = (TrackAhead * radius / TrackRadius, TrackStep * radius / TrackRadius);
+            double Stepped(double v) => Math.Round(v / stride) * stride;
+            var step = (Stepped(camera.X + camera.Forward.X / flat * ahead), Stepped(level), Stepped(camera.Z + camera.Forward.Z / flat * ahead));
+            var texel = radius * 2f / _trackMap.Size;
+            if (_trackDrawn[ring] is not { } had || (had.Step != step || had.Version != version || !Same(had.Sun, sun)) && (ring == 0 || !wide))
+            {
+                wide |= ring > 0;
+                var centre = new float3((float)(step.Item1 - camera.X), (float)(step.Item2 - camera.Y), (float)(step.Item3 - camera.Z));
+                centre += right * Snap(centre, right, camera, texel) + up * Snap(centre, up, camera, texel);
+                var light = Matrix(centre, right, up, sun, radius, radius);
+                if (ring == 0)
+                    GatherTies(cmd, centre, radius + 2f);
+                if (!begun)
+                    _trackMap.BeginFrame(cmd);
+                begun = true;
+                _trackMap.BeginLayer(cmd, ring);
+                void Push(float3 offset) => cmd.PushConstants(_layout, Stages, ByteSize.Zero, new TerrainPush { Light = light, Offset = new float4(offset, 0f) });
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _rails);
+                var within = Within(centre, radius, right, up, sun);
+                Rails(cmd, within, Push);
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _models);
+                LooseParts?.Invoke(cmd, within, Push);
+                void PushTurned(float4 offset, System.Numerics.Quaternion turn) =>
+                    cmd.PushConstants(_layout, Stages, ByteSize.Zero, new VehiclePush { Light = light, Offset = offset, Turn = new float4(turn.X, turn.Y, turn.Z, turn.W) });
+                cmd.BindPipeline(VkPipelineBindPoint.Graphics, _vehicles);
+                BridgeTrack?.Invoke(cmd, false, within, PushTurned);
+                if (ring == 0)
+                {
+                    cmd.BindPipeline(VkPipelineBindPoint.Graphics, _ties);
+                    Ties(cmd, Push);
+                    cmd.BindPipeline(VkPipelineBindPoint.Graphics, _turnedTies);
+                    BridgeTrack?.Invoke(cmd, true, within, PushTurned);
+                    cmd.BindPipeline(VkPipelineBindPoint.Graphics, _stones);
+                    Stones?.Invoke(cmd, Push);
+                }
+
+                _trackMap.EndLayer(cmd);
+                _trackDrawn[ring] = (step, sun, version, (camera.X + centre.X, camera.Y + centre.Y, camera.Z + centre.Z));
+            }
+
+            // (As it was drawn: by the sun it was drawn by.)
+            var ((_, _, _), by, _, (x, y, z)) = _trackDrawn[ring]!.Value;
+            var at = new float3((float)(x - camera.X), (float)(y - camera.Y), (float)(z - camera.Z));
+            var (r, u) = Same(by, sun) ? (right, up) : Across(by);
+            return (Matrix(at, r, u, by, radius, radius), new float4(at, texel));
+        }
+
+        // (The widest first when it's further behind its turn: they take turns when both are due, as the sun moves.)
+        var first = _trackTurn ? 2 : 1;
+        var a = Ring(first, ref wide);
+        var b = Ring(3 - first, ref wide);
+        if (wide)
+            _trackTurn = !_trackTurn;
+        var ((light1, centre1), (light2, centre2)) = first == 1 ? (a, b) : (b, a);
+        (uniforms.TrackLight1, uniforms.TrackCentre1, uniforms.TrackLight2, uniforms.TrackCentre2) = (light1, centre1, light2, centre2);
+        (uniforms.TrackLight0, uniforms.TrackCentre0) = Ring(0, ref wide);
+        if (begun)
+            _trackMap.EndFrame(cmd);
+        _trackReady = true;
+    }
+
+    /// The two ways across a map drawn from the sun.
+    private static (float3 Right, float3 Up) Across(float3 sun)
+    {
+        var right = MathEx.Normalize(MathEx.Cross(MathF.Abs(sun.Y) > 0.99f ? new float3(1f, 0f, 0f) : new float3(0f, 1f, 0f), sun));
+        return (right, MathEx.Cross(sun, right));
+    }
+
+    /// Whether it's the widest ring's turn to be drawn first.
+    private bool _trackTurn;
+
     /// What of those moves (grade crossings' gates' arms): drawn with what moves, every frame, with the models' casters' pipeline bound,
     /// pushing each tile's offset.
     public Action<CommandBuffer, Func<float3, float, bool>, Action<float3>>? MovingModels;
@@ -414,7 +555,7 @@ public sealed unsafe class SunShadows : IDisposable
 
     /// The layout of the shadows' set: their uniforms, the depth array, the horizon map's two images, the clouds' shadow, the ambient
     /// occlusion, the map looking down, the lamps' shadows, the light in the air, the swept map, the snow's normal and height maps, the
-    /// snow field, the depth array's depths themselves, the cab ridden in's map, and the light in the buildings' rooms.
+    /// snow field, the depth array's depths themselves, the cab ridden in's map, the light in the buildings' rooms, and the track's own fine maps.
     public static VkDescriptorSetLayout SetLayout
     {
         get
@@ -424,7 +565,7 @@ public sealed unsafe class SunShadows : IDisposable
 
             // (Read by what's drawn, the particles' vertices, and the light in the air's compute passes.)
             const VkShaderStageFlags stages = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit | VkShaderStageFlags.ComputeBit;
-            var bindings = stackalloc VkDescriptorSetLayoutBinding[16];
+            var bindings = stackalloc VkDescriptorSetLayoutBinding[17];
             bindings[0] = new VkDescriptorSetLayoutBinding { Binding = 0, DescriptorType = VkDescriptorType.UniformBuffer, DescriptorCount = 1, StageFlags = stages };
             for (var i = 1; i < 9; i++)
                 bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = stages };
@@ -432,7 +573,8 @@ public sealed unsafe class SunShadows : IDisposable
             for (var i = 10; i < 15; i++)
                 bindings[i] = new VkDescriptorSetLayoutBinding { Binding = i, DescriptorType = VkDescriptorType.CombinedImageSampler, DescriptorCount = 1, StageFlags = stages };
             bindings[15] = bindings[9] with { Binding = 15 };
-            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 16, Bindings = bindings };
+            bindings[16] = bindings[14] with { Binding = 16 };
+            var info = new VkDescriptorSetLayoutCreateInfo { BindingCount = 17, Bindings = bindings };
             _setLayout = Gpu.Device.CreateDescriptorSetLayout(in info, Gpu.Device.VkAllocator);
             return _setLayout;
         }
@@ -493,6 +635,33 @@ public sealed unsafe class SunShadows : IDisposable
                 InstanceAttributes = [new(4, 4, 0), new(5, 2, 16)], InstanceStride = Marshal.SizeOf<TieInstance>(), Cull = VkCullModeFlags.None, DepthOnly = true,
                 DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
             });
+        using (var railsVert = Shader.Load("shadow_rails.vert"))
+            _rails = Pipelines.Create(new PipelineDesc
+            {
+                Vertex = railsVert, Layout = _layout, Attributes = [new(0, 3, 0), new(3, 2, 32)], Stride = Marshal.SizeOf<TrackVertex>(),
+                Cull = VkCullModeFlags.None, DepthOnly = true, DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
+            });
+        using (var tieVert = Shader.Load("shadow_tie.vert"))
+            _ties = Pipelines.Create(new PipelineDesc
+            {
+                Vertex = tieVert, Layout = _layout, Attributes = [new(0, 3, 0), new(3, 2, 32)], Stride = Marshal.SizeOf<TrackVertex>(),
+                InstanceAttributes = [new(4, 4, 0), new(5, 2, 16), new(6, 2, 24), new(9, 1, 44), new(10, 1, 48)], InstanceStride = Marshal.SizeOf<TieInstance>(), Cull = VkCullModeFlags.None,
+                DepthOnly = true, DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
+            });
+        using (var turnedVert = Shader.Load("shadow_tie_turned.vert"))
+            _turnedTies = Pipelines.Create(new PipelineDesc
+            {
+                Vertex = turnedVert, Layout = _layout, Attributes = [new(0, 3, 0), new(3, 2, 32)], Stride = Marshal.SizeOf<TrackVertex>(),
+                InstanceAttributes = [new(4, 4, 0), new(5, 2, 16), new(6, 2, 24), new(8, 1, 40), new(9, 1, 44)], InstanceStride = Marshal.SizeOf<TieInstance>(), Cull = VkCullModeFlags.None,
+                DepthOnly = true, DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
+            });
+        using (var stoneVert = Shader.Load("shadow_stone.vert"))
+            _stones = Pipelines.Create(new PipelineDesc
+            {
+                Vertex = stoneVert, Layout = _layout, Attributes = [new(0, 3, 0), new(2, 2, 24)], Stride = Marshal.SizeOf<TrackVertex>(),
+                InstanceAttributes = [new(4, 4, 0), new(5, 2, 16), new(6, 2, 24), new(8, 1, 40), new(9, 1, 44), new(10, 1, 48), new(11, 2, 52)], InstanceStride = Marshal.SizeOf<TieInstance>(),
+                Cull = VkCullModeFlags.None, DepthOnly = true, DepthBiasConstant = -60f, DepthBiasSlope = -1.75f,
+            });
         using var vehicleVert = Shader.Load("shadow_vehicle.vert");
         _vehicles = Pipelines.Create(new PipelineDesc
         {
@@ -511,7 +680,7 @@ public sealed unsafe class SunShadows : IDisposable
 
         var sizes = stackalloc VkDescriptorPoolSize[3];
         sizes[0] = new VkDescriptorPoolSize { Type = VkDescriptorType.UniformBuffer, DescriptorCount = 1 };
-        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 13 };
+        sizes[1] = new VkDescriptorPoolSize { Type = VkDescriptorType.CombinedImageSampler, DescriptorCount = 14 };
         sizes[2] = new VkDescriptorPoolSize { Type = VkDescriptorType.StorageBuffer, DescriptorCount = 2 };
         var pool = new VkDescriptorPoolCreateInfo { MaxSets = 1, PoolSizeCount = 3, PoolSizes = sizes };
         _pool = Gpu.Device.CreateDescriptorPool(in pool, Gpu.Device.VkAllocator);
@@ -544,6 +713,7 @@ public sealed unsafe class SunShadows : IDisposable
         var fieldImage = _snowField ?? _noSnowField;
         var snowField = new VkDescriptorImageInfo { Sampler = fieldImage.Sampler, ImageView = fieldImage.View, ImageLayout = VkImageLayout.General };
         var cab = new VkDescriptorImageInfo { Sampler = _cabMap.Sampler, ImageView = _cabMap.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
+        var track = new VkDescriptorImageInfo { Sampler = _trackMap.Sampler, ImageView = _trackMap.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal };
         var indoors = new VkDescriptorBufferInfo { Buffer = Indoors.Buffer.VkBuffer, Offset = ByteSize.Zero, Range = IndoorLight.Bytes };
         VkWriteDescriptorSet[] writes =
         [
@@ -563,6 +733,7 @@ public sealed unsafe class SunShadows : IDisposable
             new() { DstSet = _set, DstBinding = 13, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &depths },
             new() { DstSet = _set, DstBinding = 14, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &cab },
             new() { DstSet = _set, DstBinding = 15, DescriptorCount = 1, DescriptorType = VkDescriptorType.StorageBuffer, BufferInfo = &indoors },
+            new() { DstSet = _set, DstBinding = 16, DescriptorCount = 1, DescriptorType = VkDescriptorType.CombinedImageSampler, ImageInfo = &track },
         ];
         Gpu.Device.UpdateDescriptorSets(writes, []);
     }
@@ -602,6 +773,10 @@ public sealed unsafe class SunShadows : IDisposable
             var oldCab = _cabMap;
             (_cabMap, _cabReady) = (new ShadowMap(Quality.ShadowSize, 1), false);
             Gpu.Defer(oldCab.Dispose);
+            var oldTrack = _trackMap;
+            (_trackMap, _trackReady) = (new ShadowMap(TrackMapSize, TrackRings), false);
+            Array.Clear(_trackDrawn);
+            Gpu.Defer(oldTrack.Dispose);
             MakeSet(_horizon0!, _horizon1!);
         }
 
@@ -616,8 +791,7 @@ public sealed unsafe class SunShadows : IDisposable
                 : default,
         };
 
-        var right = MathEx.Normalize(MathEx.Cross(MathF.Abs(sun.Y) > 0.99f ? new float3(1f, 0f, 0f) : new float3(0f, 1f, 0f), sun));
-        var up = MathEx.Cross(sun, right);
+        var (right, up) = Across(sun);
         var near = camera.Near;
         var texels = new float[Cascades];
 
@@ -655,6 +829,7 @@ public sealed unsafe class SunShadows : IDisposable
         _map.EndFrame(cmd);
 
         (uniforms.CabLight, uniforms.CabCentre, uniforms.CabTurn, uniforms.CabHalf) = RenderCab(cmd, camera, right, up, sun, active);
+        RenderTrack(cmd, camera, right, up, sun, active, terrain, ref uniforms);
         (uniforms.TopDown, uniforms.TopDownArea) = RenderTopDown(cmd, camera, terrain);
         (uniforms.Weather, uniforms.Wind, uniforms.Air) = (Weather, Wind, _airArea);
         uniforms.Screen = new float4(Screen.X, Screen.Y, 1f / Math.Max(Screen.X, 1), 1f / Math.Max(Screen.Y, 1));
@@ -954,6 +1129,7 @@ public sealed unsafe class SunShadows : IDisposable
         DrawModels(Models, Casters.Models, _models);
         DrawModels(ModelCopies, Casters.Models, _copies);
         DrawModels(MovingModels, Casters.MovingModels, _models);
+        DrawModels(Rails, Casters.Rails, _rails);
 
         if (Vehicles is { } vehicles && casters.HasFlag(Casters.Trains))
         {
@@ -976,9 +1152,10 @@ public sealed unsafe class SunShadows : IDisposable
     }
 
     /// The kinds of casters a draw takes: the ground, the models that stand still (signals and their bridges, signs, buildings, the
-    /// crossings' still parts), plants, the models that move (crossing arms), trains, deep snow's surface.
+    /// crossings' still parts), plants, the models that move (crossing arms), trains, deep snow's surface,
+    /// the track's rails.
     [Flags]
-    private enum Casters { Ground = 1, Models = 2, Plants = 4, MovingModels = 8, Trains = 16, Snow = 32 }
+    private enum Casters { Ground = 1, Models = 2, Plants = 4, MovingModels = 8, Trains = 16, Snow = 32, Rails = 64 }
 
     /// The snow field's maps (SnowField), into a map of two layers: the ground (layer 0) and the models that stand still over it (layer 1),
     /// seen from straight above over a square radius each way of a centre (relative to the camera), through TopDownMatrix. Outside any
@@ -1062,7 +1239,7 @@ public sealed unsafe class SunShadows : IDisposable
             var (x, y, z) = cache.Centre;
             drawn = new float3((float)(x - camera.X), (float)(y - camera.Y), (float)(z - camera.Z));
             fits = MathEx.Length(centre - drawn) + radius <= cache.Radius
-                && HashCode.Combine(StillSignature(camera, drawn, cache.Radius, right, up, sun, terrain), ModelsVersion?.Invoke() ?? 0) == cache.Signature;
+                && HashCode.Combine(StillSignature(camera, drawn, cache.Radius, right, up, sun, terrain), ModelsVersion?.Invoke() ?? 0, TrackVersion?.Invoke() ?? 0) == cache.Signature;
         }
 
         Action<CommandBuffer>? still = null;
@@ -1076,7 +1253,7 @@ public sealed unsafe class SunShadows : IDisposable
             still = cmd =>
             {
                 _map.BeginLayer(cmd, c);
-                DrawCasters(cmd, camera, c, stillCentre, right, up, sun, wide, seenTo, terrain, stillLight, Casters.Ground | Casters.Models);
+                DrawCasters(cmd, camera, c, stillCentre, right, up, sun, wide, seenTo, terrain, stillLight, Casters.Ground | Casters.Models | Casters.Rails);
                 _map.EndLayer(cmd);
             };
 
@@ -1085,7 +1262,7 @@ public sealed unsafe class SunShadows : IDisposable
             cache.Texel = texel;
             cache.Sun = sun;
             cache.Map = _map;
-            cache.Signature = HashCode.Combine(StillSignature(camera, drawn, wide, right, up, sun, terrain), ModelsVersion?.Invoke() ?? 0);
+            cache.Signature = HashCode.Combine(StillSignature(camera, drawn, wide, right, up, sun, terrain), ModelsVersion?.Invoke() ?? 0, TrackVersion?.Invoke() ?? 0);
         }
 
         var (at, size) = (drawn, cache.Radius);
@@ -1148,6 +1325,7 @@ public sealed unsafe class SunShadows : IDisposable
         _topDown.Dispose();
         _lampMap.Dispose();
         _cabMap.Dispose();
+        _trackMap.Dispose();
         _noAir.Dispose();
         _noSnowField.Dispose();
         Indoors.Dispose();

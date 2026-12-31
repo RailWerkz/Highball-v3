@@ -10,7 +10,8 @@ namespace Highball.World;
 /// {1K,2K,4K}/{Name}_{Map}.png (or .jpg), what it is in its Material.xml (Kind, Metres: how far one repeat covers, Metal, Maps: its three
 /// maps' names where they aren't Albedo, Normal and AoRoughMetal; Parent: a material whose maps it takes where it has none of its own;
 /// Tint: its colour multiplied by this; Scatter: laid on a road so its repeat never shows, track.frag's readRoad: Any, turned any way;
-/// Along, its grain kept running one way). Adding one is adding a folder: it's read when the game starts.
+/// Along, its grain kept running one way; Relief: how deep its Displacement map's stones are, metres, for what's drawn with real depth:
+/// track.frag's ballast). Adding one is adding a folder: it's read when the game starts.
 ///
 /// What each part of the world is made of, unless set otherwise, is in Content/Materials/Uses.xml: a use (Track.Ballast, Bridge.Steel)
 /// names one material or a set of them. A look is what a mesh is given: a set of materials (one, or several a piece picks between by its
@@ -19,7 +20,7 @@ namespace Highball.World;
 public static class MaterialLibrary
 {
     /// One material: its name, kind and folder, what it's made of and how it's laid.
-    public sealed record Material(int Id, string Name, string Kind, string Folder, string? Parent, float Metres, bool Metal, float3 Tint, string[] Maps, int Scatter);
+    public sealed record Material(int Id, string Name, string Kind, string Folder, string? Parent, float Metres, bool Metal, float3 Tint, string[] Maps, int Scatter, float Relief);
 
     /// One use: its name, its materials, and which texture-size setting it's read at (Road, else Track).
     public sealed record Use(string Name, string[] Materials, bool RoadSize);
@@ -30,6 +31,7 @@ public static class MaterialLibrary
     [
         "Track.Ballast", "Track.Ties", "Track.TiePlates", "Track.RailBase", "Track.RailHead", null, "Road.Asphalt", "Crossing.Timber",
         "Bridge.Deck", "Road.Lines", null, "Pole.Concrete", "Pole.Galvanized", "Track.Oil",
+        null, "Track.RailMarks", "Track.Mat", "Road.Wear",
     ];
 
     /// How many part numbers there are room for (a code's part is its remainder by this).
@@ -93,7 +95,8 @@ public static class MaterialLibrary
                     Number(f.Root, "Metres", 2f), (bool?)f.Root.Attribute("Metal") ?? false,
                     tint is { Length: 3 } ? new float3(tint[0], tint[1], tint[2]) : new float3(1f),
                     maps is { Length: 3 } ? maps : ["Albedo", "Normal", "AoRoughMetal"],
-                    (string?)f.Root.Attribute("Scatter") switch { "Any" => 1, "Along" => 2, _ => 0 });
+                    (string?)f.Root.Attribute("Scatter") switch { "Any" => 1, "Along" => 2, _ => 0 },
+                    Number(f.Root, "Relief", 0f));
             }).ToArray();
 
         var uses = new Dictionary<string, Use>(StringComparer.OrdinalIgnoreCase);
@@ -159,6 +162,16 @@ public static class MaterialLibrary
         }
     }
 
+    /// Which of a set of materials (as LookOf's) a piece's number picks, as track.frag does (materialOf); null if there's none.
+    public static Material? Picked(string? materials, string use, float seed)
+    {
+        Material[] Of(IEnumerable<string>? names) => names?.Select(Find).OfType<Material>().ToArray() ?? [];
+        var of = Of(materials?.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        if (of.Length == 0)
+            of = Of(Uses.TryGetValue(use, out var u) ? u.Materials : null);
+        return of.Length == 0 ? null : of[Math.Min((int)(seed * of.Length), of.Length - 1)];
+    }
+
     /// Every look so far, in their numbers' order from Parts (main thread: what MaterialTextures loads and tells the GPU).
     public static (int[] Materials, bool RoadSize)[] Looks()
     {
@@ -176,7 +189,12 @@ public static class MaterialLibrary
 
     /// A material's map at a size (its folder for that size, else the nearest larger, else the largest smaller; its parent's where it has
     /// none of its own), and the size it's at; null if it has none.
-    public static (string File, int Size)? MapOf(Material material, int map, int size)
+    public static (string File, int Size)? MapOf(Material material, int map, int size) => MapOf(material, material.Maps[map], size);
+
+    /// The same for its height map (Material.Relief).
+    public static (string File, int Size)? HeightOf(Material material, int size) => MapOf(material, "Displacement", size);
+
+    private static (string File, int Size)? MapOf(Material material, string map, int size)
     {
         for (var m = material; m is not null; m = m.Parent is { } parent && !string.Equals(parent, m.Name, StringComparison.OrdinalIgnoreCase) ? Find(parent) : null)
         {
@@ -188,8 +206,8 @@ public static class MaterialLibrary
                 var file = Directory.EnumerateFiles(folder).FirstOrDefault(f =>
                 {
                     var name = Path.GetFileName(f);
-                    return (name.EndsWith($"_{material.Maps[map]}.png", StringComparison.OrdinalIgnoreCase)
-                        || name.EndsWith($"_{material.Maps[map]}.jpg", StringComparison.OrdinalIgnoreCase));
+                    return (name.EndsWith($"_{map}.png", StringComparison.OrdinalIgnoreCase)
+                        || name.EndsWith($"_{map}.jpg", StringComparison.OrdinalIgnoreCase));
                 });
                 if (file is not null)
                     return (file, Math.Min(s, size));

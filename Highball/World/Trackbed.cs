@@ -22,6 +22,8 @@ public struct TrackbedSample
 /// than Distance (there, not a distance: the headwall's or the wing wall's top, rising from it into the hill), and else left whole;
 /// 6 at a tunnel's mouth, in its bore's width either side of its portal, where there's no ground (TerrainSource.IsHole): the cut runs up
 /// to the hill there, and the portal's headwall and lining stand over where they'd meet;
+/// 8 under a curbed road and beside it (Kerb): shaped as a road (2), but nothing laid on it, and, where it's flat, Distance not a distance but
+/// where across the road's edge it is, for its grass (Kerb.Across);
 /// 7 by track climbing back from paved track (TrackNetwork.PavedReach), lower than the ground it's in: the ground filled in round its
 /// ballast, near its top.
 public static class Trackbed
@@ -42,6 +44,12 @@ public static class Trackbed
 
     /// How much a fill's side falls, and a cut's rises, a metre out.
     public const float FillSlope = 0.5f, CutSlope = 1f / 1.5f;
+
+    /// By a curbed road: how far past a pavement's edge the ground's kept low, a curbed road's own and any other's running out through its
+    /// sidewalk; and how far from the other's it's back up to the sidewalk's (RoadMeshes' ramps are over it).
+    /// LowRound: how far round a corner's sidewalk it's as low as under it. NoseIn: how far into a median's round nose it's up, and NoseTurn how much further in from its edges a metre on.
+    /// PastEnd: how far past its own end a curbed road's ground goes (and a little more the further out, so it closes round a bend).
+    private const double PastEnd = 0.5, LowUnder = 0.075, LowBeside = 1.0, LowRound = 0.55, RampedBeside = 1.8, NoseIn = 0.5, NoseTurn = 0.3;
 
     /// How far from a track's centreline the ground's shaped at most (metres): a fill 20 m high, or a cut 27 m deep, meets the ground
     /// within it.
@@ -71,10 +79,13 @@ public static class Trackbed
     /// (Railless: a drawbridge's or a turntable's, its model's own).
     /// What it's paved in (Paved: PavedStrip), what's beyond its ends where it is (Beyond), and, not paved, how far along the track paved
     /// track is from its ends (Near: TrackNetwork.NearPaved).
+    /// Whether its rail's jointed (Jointed), and its ties concrete (Concrete: TrackMesh.Cast).
+    /// Whether the track ends at its start and at its end (Ends: TrackNetwork.EndsAt), its rails closed and its bed finished there.
     public readonly record struct Piece(TrackPart Part, SegmentProfile Profile, Clip[]? Clips = null, (double From, double To)[]? Ballast = null,
         TurnoutFollow[]? Follows = null, Level[]? Levels = null, (double From, double To)[]? Bridged = null, (double T, double Inches)[]? Cant = null,
         Bore[]? Tunnels = null, TrackMaterials? Look = null, (double From, double To)[]? Decked = null, bool RailsOnly = false,
-        Paving Paved = Paving.None, (PavedEnd From, PavedEnd To) Beyond = default, (double From, double To)? Near = null, bool Railless = false)
+        Paving Paved = Paving.None, (PavedEnd From, PavedEnd To) Beyond = default, (double From, double To)? Near = null, bool Railless = false,
+        (bool From, bool To) Ends = default, bool Jointed = false, bool Concrete = false)
     {
         /// How far it's rolled a share t of the way along (radians; plus: its right side up): its cant over the rails' centres.
         public double RollAt(double t) => Cant is { } cant
@@ -295,8 +306,54 @@ public static class Trackbed
     /// that's flat (its half width and its shoulders). The ground's shaped to it as to a track's formation, its sides sloping to the
     /// ground past that; never under a track's ties.
     /// The stretches of it a bridge carries (shares of the way along it), where the ground's left as it is.
-    public sealed record Road(TrackPart Part, float[] Heights, double HalfWidth, (double From, double To)[]? Bridged = null, float[]? Halves = null)
+    /// Beyond: how much of its half width is past its pavement's edge. Curbs: how its curbs shape the ground by it (none: it has none).
+    /// Patch: this a corner of a curbed road's junction, all of it in that (its part, heights and width not looked at).
+    /// Inner: how far from its middle its pavement starts (a divided road's: open ground between, from Open.From along it to Open.To, metres).
+    /// Fan: only the pavement's in this, a junction's corner's: the node, then the points round its kerb. (Neither shapes the ground: Open.)
+    public sealed record Road(TrackPart Part, float[] Heights, double HalfWidth, (double From, double To)[]? Bridged = null, float[]? Halves = null,
+        double Beyond = Crossings.Shoulder, Kerb? Curbs = null, Patch? Patch = null, double Inner = 0.0, (double From, double To) Open = default, (double X, double Z)[]? Fan = null)
     {
+        /// How far a place is from its pavement (0 on it); null where that's another's to say.
+        public double? OffPavement((double X, double Z) p)
+        {
+            if (Fan is { } fan)
+            {
+                var (inside, least) = (false, double.MaxValue);
+                for (var k = 0; k < fan.Length; k++)
+                {
+                    var (a, b) = (fan[k], fan[(k + 1) % fan.Length]);
+                    if (a.Z > p.Z != b.Z > p.Z && p.X < a.X + (b.X - a.X) * (p.Z - a.Z) / (b.Z - a.Z))
+                        inside = !inside;
+                    if (k == 0 || k == fan.Length - 1)
+                        continue;
+                    var (dx, dz) = (b.X - a.X, b.Z - a.Z);
+                    var u = Math.Clamp(((p.X - a.X) * dx + (p.Z - a.Z) * dz) / Math.Max(dx * dx + dz * dz, 1e-12), 0.0, 1.0);
+                    least = Math.Min(least, Math.Sqrt((p.X - a.X - dx * u) * (p.X - a.X - dx * u) + (p.Z - a.Z - dz * u) * (p.Z - a.Z - dz * u)));
+                }
+
+                return inside ? 0.0 : least;
+            }
+
+            if (Patch is not null || Curbs is not null)
+                return null;
+            var t = Part.NearestShare(p);
+            var (x, z) = Part.At(t);
+            var r = Math.Sqrt((p.X - x) * (p.X - x) + (p.Z - z) * (p.Z - z));
+            // (Past an end of it, its pavement stops square there: how far on, and how far across from it.)
+            var (onward, wayAt) = (0.0, Part.DirectionAt(t));
+            if (t is <= 0.0 or >= 1.0)
+            {
+                var size = Math.Sqrt(wayAt.X * wayAt.X + wayAt.Z * wayAt.Z);
+                onward = Math.Abs((p.X - x) * wayAt.X + (p.Z - z) * wayAt.Z) / size;
+                r = Math.Abs((p.X - x) * wayAt.Z - (p.Z - z) * wayAt.X) / size;
+            }
+
+            var off = r - (HalfAt(t) - Beyond);
+            if (Inner > 0.0 && t * Part.Length is var along && along >= Open.From - 1e-6 && along <= Open.To + 1e-6)
+                off = Math.Max(off, Inner - r);
+            return onward > 0.0 ? Math.Sqrt(onward * onward + Math.Max(off, 0.0) * Math.Max(off, 0.0)) : Math.Max(off, 0.0);
+        }
+
         /// Its half width so far along it (a share of the way): its own, or where it narrows, as Halves has it there (one at each
         /// height's place); HalfWidth its widest.
         public double HalfAt(double t)
@@ -316,13 +373,106 @@ public static class Trackbed
         }
     }
 
+    /// A curbed road's ground: low under its pavement (its Heights), rising from its curb's face to near its sidewalk's top (Rise over that, a
+    /// strip's or a median's grass; UnderWalk, under its sidewalk); dug Dug deeper under the pavement within DugIn of it, so from one sample a
+    /// metre to the next it's still under the gutter.
+    /// Each side: where its sidewalk's from and to past its pavement's edge (the same: none), and how much higher its pavement's edge is than the lower of the two. Its median: half its
+    /// width (0: none, or paved), from where to where along it's grass, and how much higher the pavement by it is than the lower edge.
+    /// From where to where along it's dug: not at an end it stops at, toward which what's behind its curbs comes down too. Length: its own.
+    /// Meets0, Meets1: whether it's at a junction at its start and its end.
+    public sealed record Kerb(KerbSide Left, KerbSide Right, double Median, double MedianFrom, double MedianTo, double MedianLift, double DugFrom, double DugTo, double Length, bool Meets0, bool Meets1)
+    {
+        public const double Dug = 0.35, DugIn = 1.6;
+
+        public const double Rise = 0.24, UnderWalk = 0.19, RiseFrom = 0.07, RiseSlope = 50.0;
+
+        /// How far in from where a median's nose is round it's concrete, the ground lower under it.
+        public const double Nose = 1.5;
+
+        /// How much of its height what's behind its curbs has so far along: less and less from where it's dug to an end it stops at.
+        public double Share(double along) => Math.Clamp(Math.Min(DugFrom > 0.0 ? along / DugFrom : 1.0, DugTo < Length ? (Length - along) / (Length - DugTo) : 1.0), 0.0, 1.0);
+
+        /// How high over its Heights the ground is so far past the pavement's edge (y), under a sidewalk or not.
+        public static double Raised(double y, bool walk) => Math.Clamp((y - RiseFrom) * RiseSlope, 0.0, walk ? UnderWalk : Rise);
+
+        /// Where a place so far past the pavement's edge is across the road's edge, as grass takes it (a sample's Distance): 0 to 1 on the
+        /// strip behind the curb, 1 to 2 on the sidewalk, over 2 past it, under 0 on the pavement (all of it evenly between samples).
+        public static double Across(double y, KerbSide side)
+        {
+            var x = y - RoadSection.CurbWide;
+            var (strip, walk) = (side.WalkFrom - RoadSection.CurbWide, side.WalkTo - side.WalkFrom);
+            if (walk < 0.01)
+                return x <= 0.0 ? Math.Max(x, -3.0) : 2.0 + Math.Min(x, 1.5);
+            if (x > strip + walk)
+                return 2.0 + Math.Min(x - strip - walk, 1.5);
+            if (x > strip || strip < 0.01)
+                return x <= 0.0 ? Math.Max(x, -3.0) : 1.0 + Math.Max(x - strip, 0.0) / walk;
+            return Math.Max(x / strip, -3.0);
+        }
+
+        /// Whether grass grows there.
+        public static bool Grassy(double across) => across is > 0.08 and < 0.94 or > 2.08;
+    }
+
+    public readonly record struct KerbSide(double WalkFrom, double WalkTo, double Lift);
+
+    /// A corner of a curbed road's junction: its outline and its triangles, at the heights the ground's shaped to under it: its pavement (Paved), or
+    /// the sidewalk round it, without grass. Open: the curb round it that comes down to another's pavement, and how high its back is, the ground beside eased to that.
+    public sealed record Patch((double X, double Y, double Z)[] Ring, List<(int A, int B, int C)> Triangles, bool Paved, (double X, double Y, double Z)[] Open);
+
     /// A paved surface (RoadArea) as the trackbed shapes the ground under it: its outline, each corner at the height the ground's shaped
     /// to there, its triangles, and how far past its edge the ground's flat (its shoulders). Flat under it and its shoulders, the ground
     /// sloping to meet it past them, as a road's.
     public sealed record Area((double X, double Y, double Z)[] Ring, List<(int A, int B, int C)> Triangles, double Shoulder);
 
+    /// A level pad of gravel by the track, under a signal's mast or a signal bridge's tower (TrackNetwork.PadsNear): from its foot, at the height
+    /// it's level at, a way along it, and how far it runs each way from the foot, across (to the way's right: X0 to X1) and along it (Z0 to Z1). The
+    /// ground slopes to meet it past its edges as past a formation's.
+    public readonly record struct Pad((double X, double Z) Foot, double Y, (double X, double Z) Way, double X0, double X1, double Z0, double Z1)
+    {
+        /// How near its middle its Distance goes (metres, a sample's): on gravel, and further off than a track's guide is covered.
+        private const double Nearest = 2.0;
+
+        private (double X, double Z) Across => (-Way.Z, Way.X);
+
+        private (double X, double Z) At(double x, double z) => (Foot.X + Across.X * x + Way.X * z, Foot.Z + Across.Z * x + Way.Z * z);
+
+        private (double X, double Z) Local((double X, double Z) p) => ((p.X - Foot.X) * Across.X + (p.Z - Foot.Z) * Across.Z, (p.X - Foot.X) * Way.X + (p.Z - Foot.Z) * Way.Z);
+
+        public (double X, double Z) Middle => At((X0 + X1) * 0.5, (Z0 + Z1) * 0.5);
+
+        /// How far a place is from it as from a track's middle: Formation at its edge.
+        public double DistanceTo((double X, double Z) p)
+        {
+            var (x, z) = Local(p);
+            var (dx, dz) = (Math.Max(X0 - x, x - X1), Math.Max(Z0 - z, z - Z1));
+            var past = dx > 0.0 && dz > 0.0 ? Math.Sqrt(dx * dx + dz * dz) : Math.Max(dx, dz);
+            return Math.Max(Formation + past, Nearest);
+        }
+
+        /// It run in to the formation of the track whose nearest place to it is given, straight on from the side toward it, if that's within so far.
+        public Pad JoinedTo((double X, double Z) track, double most)
+        {
+            var (x, z) = Local(track);
+            var (dx, dz) = (x - (X0 + X1) * 0.5, z - (Z0 + Z1) * 0.5);
+            if (Math.Abs(dx) >= Math.Abs(dz))
+                return dx > 0.0 ? x - Formation is var to && to > X1 && to - X1 <= most ? this with { X1 = to } : this
+                    : x + Formation is var from && from < X0 && X0 - from <= most ? this with { X0 = from } : this;
+            return dz > 0.0 ? z - Formation is var on && on > Z1 && on - Z1 <= most ? this with { Z1 = on } : this
+                : z + Formation is var back && back < Z0 && Z0 - back <= most ? this with { Z0 = back } : this;
+        }
+
+        /// The ground it can shape: its corners and Reach's slope past them.
+        public (double MinX, double MinZ, double MaxX, double MaxZ) Bounds()
+        {
+            var corners = new[] { At(X0, Z0), At(X1, Z0), At(X0, Z1), At(X1, Z1) };
+            const double Past = Reach - Formation;
+            return (corners.Min(c => c.X) - Past, corners.Min(c => c.Z) - Past, corners.Max(c => c.X) + Past, corners.Max(c => c.Z) + Past);
+        }
+    }
+
     /// Whether a sample's on a track's or a road's own bed (its flat top).
-    public static bool OnBed(TrackbedSample s) => s.On is 1 or 2 or 7 && s.Distance <= Formation;
+    public static bool OnBed(TrackbedSample s) => s.On is 1 or 2 or 7 or 8 && s.Distance <= Formation;
 
     /// How high round its ballast the ground's filled in at most where track's lower than the ground on its way up from paved track (metres
     /// over its formation: its ballast's top a little over it); where it's in a cutting of its own (the ground FillDeep or more over it),
@@ -366,7 +516,8 @@ public static class Trackbed
     /// over it, running out round its ends.
     /// Under a bridge laid by outline (decks), the ground's kept below its deck all over it, whichever way its tracks cross it; straight
     /// behind its ends it's solid up to them.
-    public static EditGrid<TrackbedSample> Build(Tile tile, List<Piece> pieces, List<Road> roads, List<Area> areas, List<WallLine>? walls = null, List<OutlineDeck>? decks = null)
+    public static EditGrid<TrackbedSample> Build(Tile tile, List<Piece> pieces, List<Road> roads, List<Area> areas, List<WallLine>? walls = null, List<OutlineDeck>? decks = null,
+        List<Pad>? pads = null)
     {
         double Held((double X, double Z) p, (double X, double Z) foot, double d)
         {
@@ -536,8 +687,14 @@ public static class Trackbed
             caps[(sx, sz)] = ((float)most, steepLeast, steepCap);
         }
 
+        // (By curbed roads: which samples are under a pavement, that nothing beside a road raises; which are eased down to one; which are under a corner's sidewalk; and where the others are across a curbed
+        // road's edge, put in their Distance once nothing more's laid over them.)
+        var curbed = roads.Exists(r => r.Curbs is not null);
+        var (under, eased, slab, across) = curbed ? (new bool[(Last + 1) * (Last + 1)], new bool[(Last + 1) * (Last + 1)], new bool[(Last + 1) * (Last + 1)], new float[(Last + 1) * (Last + 1)]) : ([], [], [], []);
         foreach (var road in roads)
         {
+            if (road.Patch is not null)
+                continue;
             var part = road.Part;
             var (sz0, rows) = Rows(part, road.HalfWidth - Formation + Reach, x0, z0, Last);
             for (var sz = sz0; sz < sz0 + rows.Length; sz++)
@@ -561,10 +718,144 @@ public static class Trackbed
                         continue;
                     }
 
-                    if (s.On == 0 || d < s.Distance || s.On is 3 or 4 && height <= s.Level)
-                        s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = 2 };
+                    if (!curbed)
+                    {
+                        if (s.On == 0 || d < s.Distance || s.On is 3 or 4 && height <= s.Level)
+                            s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = 2 };
+                        continue;
+                    }
+
+                    var r = Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz));
+                    var y = r - (road.HalfAt(t) - road.Beyond);
+                    var paved = y <= (road.Curbs is null ? LowBeside : LowUnder);
+                    var at = 0.0;
+                    if (road.Curbs is { } curbs)
+                    {
+                        // (Past its end at a junction, across the road it meets, or where another carries on from it: that road's.)
+                        var along = t * part.Length;
+                        var way = part.DirectionAt(t);
+                        if (d <= Formation && (t <= 0.0 && (curbs.Meets0 || curbs.DugFrom <= 0.0) || t >= 1.0 && (curbs.Meets1 || curbs.DugTo >= curbs.Length)) && Math.Abs((p.Item1 - px) * way.X + (p.Item2 - pz) * way.Z) > PastEnd + r * ((t <= 0.0 ? curbs.Meets0 : curbs.Meets1) ? 0.15 : 0.5))
+                            continue;
+                        if (curbs.Median > 0.0 && along >= curbs.MedianFrom - NoseIn && along <= curbs.MedianTo + NoseIn && curbs.Median - r is var m && m > LowUnder + Math.Max(Math.Max(curbs.MedianFrom - along, along - curbs.MedianTo), 0.0) * NoseTurn)
+                            (paved, height, at) = (false, height + curbs.MedianLift + Kerb.Raised(m, curbs.MedianFrom > 0.0 && along < curbs.MedianFrom + Kerb.Nose || curbs.MedianTo < curbs.Length && along > curbs.MedianTo - Kerb.Nose), 2.0 + Math.Min(m - RoadSection.CurbWide, 1.5));
+                        else
+                        {
+                            var side = LeftOf(part, t, p) ? curbs.Left : curbs.Right;
+                            if (!paved)
+                                height += side.Lift + curbs.Share(along) * Kerb.Raised(y, side.WalkTo > side.WalkFrom && y > side.WalkFrom - 0.1 && y < side.WalkTo + 0.1);
+                            at = Kerb.Across(y, side);
+                            if (paved && along >= curbs.DugFrom && along <= curbs.DugTo && (y > -Kerb.DugIn || curbs.Median > 0.0 && curbs.Median - r > -Kerb.DugIn))
+                                height -= Kerb.Dug;
+                        }
+                    }
+
+                    var k = sz * (Last + 1) + sx;
+                    var lies = road.Curbs is not null;
+                    // (Under two pavements: under the lower.)
+                    if (paved && under[k] && s.On is 2 or 8)
+                    {
+                        s.Level = MathF.Min(s.Level, (float)height);
+                        s.Distance = MathF.Min(s.Distance, (float)d);
+                        continue;
+                    }
+
+                    if (s.On == 0 || s.On is 3 or 4 && height <= s.Level || (s.On is 2 or 8 && under[k] != paved && (lies || s.On == 8) ? paved : d < s.Distance))
+                    {
+                        s = new TrackbedSample { Level = (float)height, Distance = (float)d, On = (byte)(lies ? 8 : 2) };
+                        (under[k], across[k]) = (paved, (float)at);
+                    }
                 }
         }
+
+        // (The corners of curbed roads' junctions: the ground under their sidewalks, then under their pavement.)
+        foreach (var patch in roads.Select(r => r.Patch).OfType<Patch>().OrderBy(q => q.Paved))
+        {
+            var near = patch.Paved ? LowUnder : LowRound;
+            var past = patch.Open.Length > 1 ? RampedBeside : near;
+            var (sx0, sx1) = (Math.Max((int)Math.Ceiling(patch.Ring.Min(p => p.X) - past - x0), 0), Math.Min((int)Math.Floor(patch.Ring.Max(p => p.X) + past - x0), Last));
+            var (sz0, sz1) = (Math.Max((int)Math.Ceiling(patch.Ring.Min(p => p.Z) - past - z0), 0), Math.Min((int)Math.Floor(patch.Ring.Max(p => p.Z) + past - z0), Last));
+            for (var sz = sz0; sz <= sz1; sz++)
+                for (var sx = sx0; sx <= sx1; sx++)
+                {
+                    if (grid.Get(sx, sz) is { On: 1 or 5 or 6 or 7 })
+                        continue;
+                    var p = ((double)(x0 + sx), (double)(z0 + sz));
+                    var (y, level) = (0.0, 0.0);
+                    if (Outline.HeightAt(patch.Ring, patch.Triangles, p) is { } inside)
+                        level = inside;
+                    else
+                    {
+                        var (edge, t, _, distance) = Outline.Nearest(patch.Ring, p);
+                        (y, level) = (distance, Outline.EdgeHeight(patch.Ring, edge, t));
+                    }
+
+                    if (y > past)
+                        continue;
+                    var k = sz * (Last + 1) + sx;
+                    ref var s = ref grid.At(sx, sz, null);
+                    if (y > near)
+                    {
+                        if (s.On is 2 or 8 && s.Distance <= Formation)
+                        {
+                            var (off, low, behind) = (RampedBeside, 0.0, false);
+                            for (var e = 0; e + 1 < patch.Open.Length; e++)
+                            {
+                                var ((ax, ay, az), (bx, by, bz)) = (patch.Open[e], patch.Open[e + 1]);
+                                var u = Math.Clamp(((p.Item1 - ax) * (bx - ax) + (p.Item2 - az) * (bz - az)) / Math.Max((bx - ax) * (bx - ax) + (bz - az) * (bz - az), 1e-9), 0.0, 1.0);
+                                var (qx, qz) = (ax + (bx - ax) * u, az + (bz - az) * u);
+                                if (Math.Sqrt((p.Item1 - qx) * (p.Item1 - qx) + (p.Item2 - qz) * (p.Item2 - qz)) is var d && d < off)
+                                    (off, low, behind) = (d, ay + (by - ay) * u, WallLine.SideOf((ax, az), (bx, bz), p.Item1, p.Item2) * WallLine.SideOf((ax, az), (bx, bz), patch.Ring[0].X, patch.Ring[0].Z) < 0.0);
+                            }
+
+                            // (Behind the curb though within a driveway's shoulder: up by the curb, and grass.)
+                            if (off < RampedBeside && under[k] && behind)
+                            {
+                                (s.Level, s.On, eased[k]) = ((float)(low + (s.Level - low) * off / RampedBeside), 8, true);
+                                if (!slab[k])
+                                    across[k] = (float)(2.0 + Math.Clamp(off - RoadSection.CurbWide, 0.0, 1.5));
+                            }
+                            else if (off < RampedBeside && !under[k] && s.On == 8)
+                                {
+                                // (Under a sidewalk, never up from where it's put for that.)
+                                var to = (float)(low + (s.Level - low) * off / RampedBeside);
+                                (s.Level, eased[k]) = (across[k] is > 1f and < 2f ? MathF.Min(s.Level, to) : to, true);
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    slab[k] |= !patch.Paved;
+                    if (under[k] && !patch.Paved)
+                        continue;
+                    s = new TrackbedSample { Level = under[k] ? MathF.Min(s.Level, (float)level) : (float)level, Distance = 0f, On = 8 };
+                    (under[k], across[k]) = (patch.Paved, patch.Paved ? -1f : 1.5f);
+                }
+        }
+
+        // (A road without curbs running out through one's sidewalk, a driveway: the ground beside it no higher than the sidewalk ramped down to
+        // it.)
+        if (curbed)
+            foreach (var road in roads.Where(r => r.Curbs is null && r.Patch is null))
+            {
+                var part = road.Part;
+                var (sz0, rows) = Rows(part, road.HalfWidth + RampedBeside, x0, z0, Last);
+                for (var sz = sz0; sz < sz0 + rows.Length; sz++)
+                    for (var sx = rows[sz - sz0].X0; sx <= rows[sz - sz0].X1; sx++)
+                    {
+                        if (grid.Get(sx, sz).On != 8 || under[sz * (Last + 1) + sx] || eased[sz * (Last + 1) + sx])
+                            continue;
+                        var p = (x0 + sx, z0 + sz);
+                        var t = part.NearestShare(p);
+                        var (px, pz) = part.At(t);
+                        var y = Math.Sqrt((p.Item1 - px) * (p.Item1 - px) + (p.Item2 - pz) * (p.Item2 - pz)) - (road.HalfAt(t) - road.Beyond);
+                        if (y > RampedBeside || road.Bridged is not null && IsBridged(road.Bridged, t))
+                            continue;
+                        ref var s = ref grid.At(sx, sz, null);
+                        var low = road.HeightAt(t);
+                        s.Level = (float)(low + (s.Level - low) * Math.Clamp(y / RampedBeside, 0.0, 1.0));
+                    }
+            }
 
         // (A surface as a road: inside it, on its formation; outside, so far past its shoulders, at its edge's height there.)
         foreach (var area in areas)
@@ -592,8 +883,32 @@ public static class Trackbed
                         continue;
                     if (s.On == 5)
                         OverTunnel(ref s, sx, sz, level, d);
-                    else if (s.On == 0 || d < s.Distance)
+                    // (Over what's behind a street's curbs and sidewalks too: a house's walk or drive up to them.)
+                    else if (s.On == 0 || d < s.Distance || d <= Formation && s.On == 8 && across[sz * (Last + 1) + sx] > 2f)
                         s = new TrackbedSample { Level = (float)level, Distance = (float)d, On = 2 };
+                }
+        }
+
+        Opened(grid, roads, areas, x0, z0);
+
+        // (A signal's pad, as a track's formation but never over one, or a road's or a surface's own bed; nor under a bridge or round a tunnel.)
+        foreach (var pad in pads ?? [])
+        {
+            var bounds = pad.Bounds();
+            var (sx0, sx1) = (Math.Max((int)Math.Ceiling(bounds.MinX - x0), 0), Math.Min((int)Math.Floor(bounds.MaxX - x0), Last));
+            var (sz0, sz1) = (Math.Max((int)Math.Ceiling(bounds.MinZ - z0), 0), Math.Min((int)Math.Floor(bounds.MaxZ - z0), Last));
+            for (var sz = sz0; sz <= sz1; sz++)
+                for (var sx = sx0; sx <= sx1; sx++)
+                {
+                    if (grid.Get(sx, sz) is { On: > 0 } had && (had.On >= 3 || had.Distance <= Formation))
+                        continue;
+                    var p = ((double)(x0 + sx), (double)(z0 + sz));
+                    var d = pad.DistanceTo(p);
+                    if (d > Reach || (d = Held(p, pad.Middle, d)) > Reach)
+                        continue;
+                    ref var s = ref grid.At(sx, sz, null);
+                    if (s.On == 0 || d < s.Distance)
+                        s = new TrackbedSample { Level = (float)pad.Y, Distance = (float)d, On = 2 };
                 }
         }
 
@@ -605,13 +920,19 @@ public static class Trackbed
             for (var sz = sz0; sz <= sz1; sz++)
                 for (var sx = sx0; sx <= sx1; sx++)
                 {
-                    if (grid.Get(sx, sz) is not { On: 1 or 2 } s || !deck.Contains((x0 + sx, z0 + sz)))
+                    if (grid.Get(sx, sz) is not { On: 1 or 2 or 8 } s || !deck.Contains((x0 + sx, z0 + sz)))
                         continue;
                     var most = deck.Height(x0 + sx, z0 + sz) - UnderBridge;
                     if (s.Level + Math.Max(s.Distance - Formation, 0.0) * CutSlope > most && s.Distance > Formation)
                         grid.At(sx, sz, null) = new TrackbedSample { Level = (float)most, Distance = (float)Formation, On = 3 };
                 }
         }
+
+        // (By a curbed road, where across its edge it is in its Distance, now it's no longer looked at as a distance.)
+        if (curbed)
+            for (var k = 0; k < across.Length; k++)
+                if (grid.Get(k % (Last + 1), k / (Last + 1)) is { On: 8, Distance: <= (float)Formation })
+                    grid.At(k % (Last + 1), k / (Last + 1), null).Distance = across[k];
 
         // (Over a tunnel, the highest it's cut down to put in its Distance, now it's no longer looked at as a distance.)
         foreach (var ((sx, sz), cap) in caps)
@@ -631,6 +952,51 @@ public static class Trackbed
 
         return grid;
     }
+
+    /// The flat ground by roads that isn't under their pavement (a median, inside a junction's corners): how far it is from the nearest
+    /// pavement put in its Distance, below zero, for what lies and grows on it (OffPavement); its height's as it was.
+    private static void Opened(EditGrid<TrackbedSample> grid, List<Road> roads, List<Area> areas, double x0, double z0)
+    {
+        const int Last = TileEdits.HeightSamples - 1;
+        static (double X0, double Z0, double X1, double Z1) Bounds(Road road)
+        {
+            // (Its middle's ends and three places between, out by its width and by what a curve swells between them.)
+            var at = Enumerable.Range(0, 5).Select(k => road.Part.At(k / 4.0)).ToList();
+            var out_ = road.HalfWidth + 4.0 + road.Part.Length * 0.1;
+            return (at.Min(p => p.X) - out_, at.Min(p => p.Z) - out_, at.Max(p => p.X) + out_, at.Max(p => p.Z) + out_);
+        }
+
+        if (!roads.Exists(r => r.Inner > 0.0 || r.Fan is not null))
+            return;
+        var all = roads.Where(r => r.Patch is null && r.Curbs is null).Select(r => (Road: r, Bounds: Bounds(r))).ToList();
+        foreach (var (road, box) in all)
+        {
+            if (road.Inner <= 0.0 && road.Fan is null)
+                continue;
+            var near = all.Where(o => o.Bounds.X0 <= box.X1 && o.Bounds.X1 >= box.X0 && o.Bounds.Z0 <= box.Z1 && o.Bounds.Z1 >= box.Z0).ToList();
+            var beside = areas.Where(a => a.Ring.Length > 2 && a.Ring.Min(p => p.X) <= box.X1 && a.Ring.Max(p => p.X) >= box.X0 && a.Ring.Min(p => p.Z) <= box.Z1 && a.Ring.Max(p => p.Z) >= box.Z0).ToList();
+            var (sz0, rows) = Rows(road.Part, road.HalfWidth, x0, z0, Last);
+            for (var sz = sz0; sz < sz0 + rows.Length; sz++)
+                for (var sx = rows[sz - sz0].X0; sx <= rows[sz - sz0].X1; sx++)
+                {
+                    if (grid.Get(sx, sz) is not { On: 2, Distance: >= 0f and <= (float)Formation } s)
+                        continue;
+                    var p = (X: x0 + sx, Z: z0 + sz);
+                    var off = double.MaxValue;
+                    foreach (var (other, b) in near)
+                        if (off > 0.0 && p.X >= b.X0 && p.X <= b.X1 && p.Z >= b.Z0 && p.Z <= b.Z1 && other.OffPavement(p) is { } its)
+                            off = Math.Min(off, its);
+                    foreach (var area in beside)
+                        if (off > 0.0)
+                            off = Outline.HeightAt(area.Ring, area.Triangles, p) is not null ? 0.0 : Math.Min(off, Outline.Nearest(area.Ring, p).Distance);
+                    if (off is > 0.05 and < double.MaxValue)
+                        grid.At(sx, sz, null).Distance = -(float)off;
+                }
+        }
+    }
+
+    /// How far past a road's or a paved surface's pavement a sample is (On 2), under it less than 0.
+    public static float PastPavement(TrackbedSample s) => s.Distance < 0f ? -s.Distance : s.Distance - (float)(Formation - Crossings.Shoulder);
 
     /// The samples beside track near a bridge's end (a place in samples), each with how near (1, beside it, to 0), the nearest of any.
     private static void NearEnd(Dictionary<(int X, int Z), double> nearEnd, EditGrid<TrackbedSample> grid, double x, double z)
@@ -693,7 +1059,8 @@ public static class Trackbed
     }
 
     /// What a tile's trackbed is worked out from (Build), as one number.
-    public static int StampOf(List<Piece> pieces, List<Road> roads, List<Area> areas, List<WallLine>? walls = null, List<OutlineDeck>? decks = null)
+    public static int StampOf(List<Piece> pieces, List<Road> roads, List<Area> areas, List<WallLine>? walls = null, List<OutlineDeck>? decks = null,
+        List<Pad>? pads = null)
     {
         var stamp = new HashCode();
         void Profile(SegmentProfile profile)
@@ -729,6 +1096,16 @@ public static class Trackbed
         foreach (var road in roads)
         {
             stamp.Add((road.Part, road.HalfWidth));
+            if (road.Curbs is not null)
+                stamp.Add((road.Curbs, road.Beyond));
+            if (road.Inner > 0.0)
+                stamp.Add((road.Inner, road.Open));
+            foreach (var point in road.Fan ?? [])
+                stamp.Add(point);
+            foreach (var corner in road.Patch?.Ring ?? [])
+                stamp.Add((corner, road.Patch!.Paved));
+            foreach (var open in road.Patch?.Open ?? [])
+                stamp.Add(open);
             foreach (var h in road.Halves ?? [])
                 stamp.Add(h);
             foreach (var bridged in road.Bridged ?? [])
@@ -749,6 +1126,8 @@ public static class Trackbed
                 stamp.Add(point);
         foreach (var deck in decks ?? [])
             stamp.Add(deck.Stamp);
+        foreach (var pad in pads ?? [])
+            stamp.Add(pad);
 
         return stamp.ToHashCode();
     }
@@ -759,6 +1138,15 @@ public static class Trackbed
         var (minX, minZ, maxX, maxZ) = Bounds(part);
         var (x0, z0) = (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size);
         return maxX + Reach >= x0 && minX - Reach <= x0 + Tiles.Size && maxZ + Reach >= z0 && minZ - Reach <= z0 + Tiles.Size;
+    }
+
+    /// Whether a pad comes within its reach of a route tile.
+    public static bool Near(Pad pad, Tile tile)
+    {
+        var (minX, minZ, maxX, maxZ) = pad.Bounds();
+        var (x0, z0) = (tile.I * Tiles.Size, -(tile.J + 1) * Tiles.Size);
+        // (And as much further as it can be run in to its track.)
+        return maxX + Formation * 2.0 >= x0 && minX - Formation * 2.0 <= x0 + Tiles.Size && maxZ + Formation * 2.0 >= z0 && minZ - Formation * 2.0 <= z0 + Tiles.Size;
     }
 
     /// How many stretches of 10 m or so a part's taken in.

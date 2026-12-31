@@ -651,6 +651,20 @@ public sealed partial class EditorScreen
 
         ImGui.EndDisabled();
 
+        // (Which hand throw a manual one has.)
+        Heading("Stand height");
+        var manual = standing && !junction!.Controlled;
+        ImGui.BeginDisabled(!manual);
+        foreach (var high in (ReadOnlySpan<bool>)[false, true])
+        {
+            if (high)
+                ImGui.SameLine();
+            if (Segment(high ? "High##junctionheight" : "Low##junctionheight", manual && junction!.HighStand == high, half, Accent) && manual && high != junction!.HighStand)
+                ChangeJunction(junction, junction with { HighStand = high });
+        }
+
+        ImGui.EndDisabled();
+
         Heading("Direction");
         string[] routes = junction?.Kind switch
         {

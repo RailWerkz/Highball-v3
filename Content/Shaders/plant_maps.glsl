@@ -33,10 +33,11 @@ struct PlantSample
 
 // A cut-out's alpha raised with its mip level: averaging thin blades and leaves into a smaller mip thins their alpha out, so with a
 // fixed cut-off far grass and canopies would wear away. A quarter more for every level down keeps them about as full as close to
-// (Golus 2017).
+// (Golus 2017). Hardly a detailed tree's (pc.sun.w 2): its open twigs' smaller mips cover about what they should as they are, and raised as much, each
+// twig would fill in far off to one solid plate.
 float holdCoverage(float alpha, vec2 uv)
 {
-    return alpha * (1.0 + max(textureQueryLod(albedoMap, uv).x, 0.0) * 0.25);
+    return alpha * (1.0 + max(textureQueryLod(albedoMap, uv).x, 0.0) * (pc.sun.w > 1.5 ? 0.06 : 0.25));
 }
 
 PlantSample samplePlant(vec2 uv, vec3 tint, vec3 relative, vec3 meshNormal)

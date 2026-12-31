@@ -403,7 +403,8 @@ public sealed partial class RouteWorld
         }
 
         _roadWatch.Clear();
-        renderer.Roads.Set(Roads.TileSegments, Roads.TileAreas, CrossingEndAt(source), StopSignedAt, only, StripsNear);
+        var gapGround = source.LoadedGroundAtRoute();
+        renderer.Roads.Set(Roads.TileSegments, Roads.TileAreas, CrossingEndAt(source), StopSignedAt, only, StripsNear, piece => RoadBridges.RoadBridged(piece, gapGround));
         renderer.SnowRoads = Roads;
     }
 
@@ -514,17 +515,52 @@ public sealed partial class RouteWorld
     private List<Trackbed.Area> AreasNear(Tile tile)
     {
         var areas = new List<Trackbed.Area>();
+        var streets = Round([tile], 2).SelectMany(t => Roads.TileSegments.TryGetValue(t, out var on) ? on.Where(s => s.Section.Curbs) : []).ToList();
         for (var dj = -1; dj <= 1; dj++)
             for (var di = -1; di <= 1; di++)
             {
                 var round = new Tile(tile.I + di, tile.J + dj);
                 Roads.EnsureLoaded(round);
                 if (Roads.TileAreas.TryGetValue(round, out var filed))
-                    areas.AddRange(filed.Where(a => a.Corners.Length >= 3).Select(RoadMeshes.BedOf));
+                    areas.AddRange(filed.Where(a => a.Corners.Length >= 3).SelectMany(a => RoadMeshes.WalkLinks(a, streets).Prepend(a)).Select(RoadMeshes.BedOf));
             }
 
         return areas;
     }
+
+    /// The ends of the drives of the buildings in the tile a place is in and those round it, that no road's laid to yet: where each is, the
+    /// way on out of it, and how wide it's paved.
+    public IEnumerable<((double X, double Z) At, (double X, double Z) Way, double Width)> DriveEndsNear((double X, double Z) p)
+    {
+        if (Renderer is not { } renderer)
+            yield break;
+        foreach (var building in Track.ObjectsAround(Tiles.Under(p)).Where(o => o.Kind == ObjectKind.Structure))
+            foreach (var end in renderer.Buildings.RoadEndsOf(building.Model))
+            {
+                var (x, z) = TrackNetwork.WayOf(building.Heading);
+                var at = (building.X + z * end.X + x * end.Z, building.Z - x * end.X + z * end.Z);
+                var length = Math.Max(Math.Sqrt(end.WayX * end.WayX + end.WayZ * end.WayZ), 1e-6);
+                if (Roads.NodeAt(at, 0.5) is null)
+                    yield return (at, ((z * end.WayX + x * end.WayZ) / length, (-x * end.WayX + z * end.WayZ) / length), end.Width);
+            }
+    }
+
+    /// What a building's drive that ends at either of two places is laid in (concrete, where its model draws it itself); null where none does.
+    public string? DriveSurfaceAt((double X, double Z) a, (double X, double Z) b)
+    {
+        const double On = 0.75;
+        foreach (var p in (ReadOnlySpan<(double X, double Z)>)[a, b])
+            foreach (var tile in Round([Tiles.Under(p)], 1))
+                if (Roads.TileAreas.TryGetValue(tile, out var filed))
+                    foreach (var area in filed)
+                        if (area.Corners.Length >= 3 && HasDriveEnds(area) && Outline.Nearest(area.Corners, p).Distance <= On)
+                            return area.Surface == Crossings.Levelled ? "Concrete" : area.Surface;
+        return null;
+    }
+
+    /// Whether a surface's a building's that says itself where a road meets it (BuildingMeshes.RoadEndsOf).
+    public bool HasDriveEnds(RoadArea area) =>
+        area.Building != 0 && Track.Objects.TryGetValue(area.Building, out var building) && Renderer?.Buildings.RoadEndsOf(building.Model).Count > 0;
 
     /// The height of a surface's edge at a road's node on it (within a few centimetres), if it's on one.
     public double? SurfaceEdgeHeight((double X, double Z) at)

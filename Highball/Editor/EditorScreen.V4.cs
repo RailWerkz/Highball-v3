@@ -171,6 +171,11 @@ public sealed partial class EditorScreen
                         SetTool(Tool.Derail);
                         _derailPlace = true;
                     }, "Put a derail on a rail"),
+                    M("Men at work sign", "worksign", () => _tool == Tool.WorkSign && _workSignPlace, () =>
+                    {
+                        SetTool(Tool.WorkSign);
+                        _workSignPlace = true;
+                    }, "Put a men at work sign on a tie"),
                 ],
                 [
                     M("Move track", "move", () => VerbOn(Verb.MoveNode), () => SetVerb(Verb.MoveNode), "Drag a track node; Page Up / Down set its height", "Editor.MoveNode"),

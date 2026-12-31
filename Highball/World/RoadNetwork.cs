@@ -7,7 +7,22 @@ using RailWerkz.Core.IO;
 namespace Highball.World;
 
 /// What a road is: its preset (RoadSection.Of: its lanes, their width, its shoulders, any median, and how it's painted).
-public enum RoadType { Freeway, DividedHighway, Arterial, TwoLaneHighway, Collector, Local, Service, Dirt, Driveway, OneWay }
+public enum RoadType { Freeway, DividedHighway, Arterial, TwoLaneHighway, Collector, Local, Service, Dirt, Driveway, OneWay, FreewayDivider, Ramp, TurnLane, OneWayStreet, Alley, Industrial,
+    Gravel, CityStreet, Neighborhood, Boulevard, WideBoulevard }
+
+/// Sides of a road that have something along them: left and right as its part runs, or, a one-way road's, as its traffic does.
+[Flags]
+public enum RoadSides { None = 0, Left = 1, Right = 2, Both = 3 }
+
+/// How worn asphalt and its paint are: as it comes (a road's preset's, RoadSection.Wear; a surface's, worn), or as set. The numbers are
+/// track.frag's (Crossings.Laid).
+public enum RoadCondition { Usual = 0, New = 1, Worn = 2, Old = 3 }
+
+/// What's been set along a road's edges (each none: its preset's): whether it has curbs, which sides a sidewalk, whether a grass strip
+/// lies between the two, and which sides are parked along (a two-way road's: both or neither); and whether a curbed median's paved in
+/// concrete (else grass). And its condition.
+public readonly record struct RoadEdges(bool? Curbs = null, RoadSides? Walk = null, bool? Strip = null, RoadSides? Parking = null, bool Paved = false,
+    RoadCondition Condition = RoadCondition.Usual);
 
 /// How a road's centre's painted: not at all, a dashed yellow line (passing allowed), a double yellow (no passing), or a solid and a
 /// dashed side by side (passing allowed only from the dashed side): SolidDashed the solid on the left of the way the piece runs (its
@@ -20,16 +35,59 @@ public enum CentreLine { None, Dashed, Double, SolidDashed, DashedSolid }
 /// and the radius of its kerbs' corners where it meets another road at a junction (the smaller of the two roads' taken). One way: one
 /// carriageway, all its lanes (LanesEach) the one way, its shoulder on their right Shoulder and on their left InnerShoulder, its edge on
 /// their left painted yellow and on their right white, its lanes dashed white between, its surface falling from their left to their
-/// right (no crown, no centre line).
+/// right (no crown, no centre line). Group: where it's listed (Groups); Rank: how big a road it is where roads meet (the lowest runs
+/// through); Fewest, Most: the lanes (each way; a one-way road's in all) it can be set to have (none: always LanesEach). Turn: a lane
+/// down its middle both ways turn left from, as wide (its InnerShoulder half of it). Barrier: its median a concrete divider, as wide.
+/// GravelEdge: its shoulders gravel, not paved. CanCurb: whether it can have curbs, and Curbs whether it has: each side's pavement (Outer)
+/// ends at a curb's face, the last Gutter of it a concrete gutter, a median's sides the same (its InnerShoulders their gutters);
+/// behind the curb a grass strip (Strip, StripWide wide), then a sidewalk (WalkWide) on the sides that have one (Walk). CanPark, Parking:
+/// the sides parked along, ParkWide of its shoulder there. PavedMedian: a curbed median's concrete, not grass.
 public sealed record RoadSection(string Name, int LanesEach, double Lane, double Shoulder, double InnerShoulder, double Median, CentreLine Centre,
-    bool EdgeLines, string Surface, double Corner, bool OneWay = false, double Mph = 25.0)
+    bool EdgeLines, string Surface, double Corner, bool OneWay = false, double Mph = 25.0, string Group = "", int Rank = 0, int Fewest = 0, int Most = 0,
+    double Turn = 0.0, bool Barrier = false, bool GravelEdge = false, bool CanCurb = false, bool Curbs = false, RoadSides Walk = RoadSides.None, double WalkWide = 1.5,
+    bool Strip = false, double StripWide = 1.8, bool CanPark = false, RoadSides Parking = RoadSides.None, bool PavedMedian = false, RoadCondition Condition = RoadCondition.Usual)
 {
+    /// A curb's width and height over the gutter, the gutter's width, and a parked car's lane's (metres: 6 in., 6 in., 1 ft, 8 ft).
+    public const double CurbWide = 0.15, CurbHigh = 0.15, Gutter = 0.3, ParkWide = 2.4;
+
+    /// Whether a side (1 its left, -1 its right: RoadSides') has a sidewalk; how far past the pavement's edge it starts; how far past it
+    /// the road goes in all there: its curb, its strip and its sidewalk (nothing without curbs).
+    public bool WalkOn(double side) => Curbs && (Walk & (side > 0.0 ? RoadSides.Left : RoadSides.Right)) != 0;
+    public double WalkFrom => CurbWide + (Strip ? StripWide : 0.0);
+    public double Past(double side) => !Curbs ? 0.0 : WalkOn(side) ? WalkFrom + WalkWide : CurbWide;
+
+    /// How far it goes from its middle in all, on the side it goes further: its pavement, curb and sidewalk.
+    public double Full => Outer + Math.Max(Past(1.0), Past(-1.0));
+
+    /// How worn its asphalt and its paint are (Crossings.Laid; RoadCondition's numbers): as set, else worn, the small roads old.
+    public int Wear => (int)(Condition != RoadCondition.Usual ? Condition : Rank >= OldRank ? RoadCondition.Old : RoadCondition.Worn);
+    private const int OldRank = 50;
+
+    /// Whether it's a curbed median down its middle.
+    public bool CurbedMedian => Curbs && Divided && !Barrier;
+
+    /// The same road with its edges as set.
+    private RoadSection Edged(RoadEdges edges)
+    {
+        var curbs = CanCurb && (edges.Curbs ?? Curbs);
+        var parking = CanPark ? edges.Parking ?? Parking : RoadSides.None;
+        double Room(RoadSides side) => ((parking & side) != 0 ? ParkWide : 0.0) - ((Parking & side) != 0 ? ParkWide : 0.0);
+        return this with
+        {
+            Curbs = curbs, Walk = curbs ? edges.Walk ?? Walk : RoadSides.None, Strip = edges.Strip ?? Strip, Parking = parking,
+            Shoulder = Shoulder + Room(RoadSides.Right), InnerShoulder = InnerShoulder + (OneWay ? Room(RoadSides.Left) : 0.0), PavedMedian = edges.Paved, Condition = edges.Condition,
+        };
+    }
+
     /// How far a carriageway's lanes reach from the road's middle: its edge line (the inner shoulder and its lanes).
     public double EdgeLine => Inner + InnerShoulder + LanesEach * Lane;
 
     /// How far a carriageway's paved from the road's middle to its outer edge, and from its middle to its inner edge (a divided road's;
     /// nothing for one carriageway). A one-way road's middle is its pavement's.
     public double Outer => OneWay ? (InnerShoulder + LanesEach * Lane + Shoulder) * 0.5 : Median * 0.5 + InnerShoulder + LanesEach * Lane + Shoulder;
+
+    /// Whether a line's painted down its middle, as chosen for each piece (CentreLine).
+    public bool HasCentre => !Divided && !OneWay && Turn == 0.0;
 
     /// How many lanes a one-way road can have.
     public const int MostLanes = 8;
@@ -64,9 +122,18 @@ public sealed record RoadSection(string Name, int LanesEach, double Lane, double
     /// The worn stripes of the paint's texture (the Road.Lines use's: RoadLines020C's rows, from its top) whole along their length.
     private static readonly int[] SolidStripes = [4, 5, 7];
 
-    /// A line's material (track.frag's Line): yellow or white, its stripe one of SolidStripes picked by a number (a piece's, a line's).
-    public static float2 LineMaterial(bool yellow, int pick) =>
-        new(9f, (SolidStripes[(pick % SolidStripes.Length + SolidStripes.Length) % SolidStripes.Length] + (yellow ? 8 : 0) + 0.5f) / 16f);
+    /// A line's material (track.frag's Line): yellow or white, its stripe one of SolidStripes picked by a number (a piece's, a line's); how
+    /// worn it is (Wear) its number's whole part.
+    public static float2 LineMaterial(bool yellow, int pick, int wear) =>
+        new(9f, wear + (SolidStripes[(pick % SolidStripes.Length + SolidStripes.Length) % SolidStripes.Length] + (yellow ? 8 : 0) + 0.5f) / 16f);
+
+    /// A line's material with which way across the road its left edge is from its right, in what's left of its number past its stripe (an
+    /// even half: none, a mark that's not a line): track.vert widens it that way far off, so it's never thinner than a pixel.
+    public static float2 Across(float2 material, double x, double z)
+    {
+        var turn = Math.Atan2(z, x) / Math.Tau;
+        return new(material.X, (MathF.Floor(material.Y * 16f) + 0.05f + 0.4f * (float)(turn - Math.Floor(turn))) / 16f);
+    }
 
     /// How wide it's paved from edge to edge (a divided road's median and all).
     public double Width => Outer * 2.0;
@@ -79,17 +146,49 @@ public sealed record RoadSection(string Name, int LanesEach, double Lane, double
     /// is: RoadMeshes.Narrowing), in RoadType's order.
     private static readonly RoadSection[] All =
     [
-        new("Freeway", 2, 3.66, 3.0, 1.2, 8.0, CentreLine.None, true, "Asphalt", 15.0, Mph: 65.0),
-        new("Divided highway", 2, 3.66, 2.4, 1.0, 12.0, CentreLine.None, true, "Asphalt", 15.0, Mph: 55.0),
-        new("4-lane arterial", 2, 3.35, 0.6, 0.0, 0.0, CentreLine.Double, true, "Asphalt", 12.0, Mph: 45.0),
-        new("2-lane highway", 1, 3.66, 2.4, 0.0, 0.0, CentreLine.Dashed, true, "Asphalt", 15.0, Mph: 55.0),
-        new("2-lane collector", 1, 3.35, 0.6, 0.0, 0.0, CentreLine.Double, true, "Asphalt", 9.0, Mph: 35.0),
-        new("Local street", 1, 3.0, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt", 7.5, Mph: 25.0),
-        new("Service road", 1, 2.0, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt", 4.5, Mph: 15.0),
-        new("Dirt road", 1, 2.5, 0.0, 0.0, 0.0, CentreLine.None, false, "Dirt", 6.0, Mph: 25.0),
-        new("Driveway", 1, 1.6, 0.0, 0.0, 0.0, CentreLine.None, false, "Concrete", 1.5, Mph: 10.0),
-        new("One-way highway", 2, 3.66, 3.0, 1.2, 0.0, CentreLine.None, true, "Asphalt", 15.0, true, 65.0),
+        new("Freeway", 2, 3.66, 3.0, 1.2, 8.0, CentreLine.None, true, "Asphalt", 15.0, Mph: 65.0, Group: Highways, Rank: 0, Fewest: 2, Most: 6),
+        new("Divided highway", 2, 3.66, 2.4, 1.0, 12.0, CentreLine.None, true, "Asphalt", 15.0, Mph: 55.0, Group: Highways, Rank: 10, Fewest: 2, Most: 4),
+        new("4-lane arterial", 2, 3.35, 0.6, 0.0, 0.0, CentreLine.Double, true, "Asphalt", 12.0, Mph: 45.0, Group: MainRoads, Rank: 20, CanCurb: true),
+        new("2-lane highway", 1, 3.66, 2.4, 0.0, 0.0, CentreLine.Dashed, true, "Asphalt", 15.0, Mph: 55.0, Group: Highways, Rank: 30),
+        new("2-lane collector", 1, 3.35, 0.6, 0.0, 0.0, CentreLine.Double, true, "Asphalt", 9.0, Mph: 35.0, Group: MainRoads, Rank: 40, CanCurb: true),
+        new("Local street", 1, 3.0, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt", 7.5, Mph: 25.0, Group: Streets, Rank: 50, CanCurb: true),
+        new("Service road", 1, 2.0, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt", 4.5, Mph: 15.0, Group: SmallRoads, Rank: 60),
+        new("Dirt road", 1, 2.5, 0.0, 0.0, 0.0, CentreLine.None, false, "Dirt", 6.0, Mph: 25.0, Group: SmallRoads, Rank: 70),
+        new("Driveway", 1, 1.6, 0.0, 0.0, 0.0, CentreLine.None, false, "Concrete", 1.5, Mph: 10.0, Group: SmallRoads, Rank: 80),
+        new("One-way highway", 2, 3.66, 3.0, 1.2, 0.0, CentreLine.None, true, "Asphalt", 15.0, true, 65.0, Group: Highways, Rank: 5, Fewest: 1, Most: MostLanes),
+        new("Freeway with divider", 3, 3.66, 3.0, 3.0, DividerWidth, CentreLine.None, true, "Concrete", 15.0, Mph: 65.0, Group: Highways, Rank: 0, Fewest: 2, Most: 6,
+            Barrier: true),
+        new("Ramp", 1, 4.6, 2.4, 1.2, 0.0, CentreLine.None, true, "Asphalt", 15.0, true, 35.0, Group: Highways, Rank: 45, Fewest: 1, Most: 2),
+        new("Center turn lane road", 2, 3.35, 0.6, TurnWidth * 0.5, 0.0, CentreLine.None, true, "Asphalt", 12.0, Mph: 45.0, Group: MainRoads, Rank: 20, Fewest: 1, Most: 3,
+            Turn: TurnWidth, CanCurb: true, Curbs: true, Walk: RoadSides.Both, Strip: true, StripWide: 1.2),
+        new("One-way street", 2, 3.35, 0.3, 0.3 + ParkWide, 0.0, CentreLine.None, true, "Asphalt", 6.0, true, 30.0, Group: Streets, Rank: 35, Fewest: 1, Most: 4,
+            CanCurb: true, Curbs: true, Walk: RoadSides.Both, WalkWide: 2.4, CanPark: true, Parking: RoadSides.Left),
+        new("Alley", 1, 2.45, 0.0, 0.0, 0.0, CentreLine.None, false, "Concrete", 3.0, Mph: 10.0, Group: Streets, Rank: 58),
+        new("Industrial road", 1, 3.96, 1.8, 0.0, 0.0, CentreLine.Double, false, "Concrete", 12.0, Mph: 30.0, Group: SmallRoads, Rank: 55, GravelEdge: true),
+        new("Gravel road", 1, 2.75, 0.0, 0.0, 0.0, CentreLine.None, false, "Gravel", 6.0, Mph: 25.0, Group: SmallRoads, Rank: 65),
+        new("City street", 1, 3.35, 0.3 + ParkWide, 0.0, 0.0, CentreLine.Dashed, false, "Asphalt", 6.0, Mph: 25.0, Group: Streets, Rank: 34, Fewest: 1, Most: 2,
+            CanCurb: true, Curbs: true, Walk: RoadSides.Both, WalkWide: 3.0, CanPark: true, Parking: RoadSides.Both),
+        new("Neighborhood street", 1, 4.1, 0.3, 0.0, 0.0, CentreLine.None, false, "Asphalt", 6.0, Mph: 25.0, Group: Streets, Rank: 48,
+            CanCurb: true, Curbs: true, Walk: RoadSides.Both, Strip: true),
+        new("Boulevard", 2, 3.35, 0.3, 0.3, 4.3, CentreLine.None, false, "Asphalt", 9.0, Mph: 35.0, Group: MainRoads, Rank: 16, Fewest: 1, Most: 3,
+            CanCurb: true, Curbs: true, Walk: RoadSides.Both, WalkWide: 1.8, Strip: true),
+        new("Wide boulevard", 3, 3.66, 0.3, 0.3, 17.7, CentreLine.None, false, "Asphalt", 12.0, Mph: 45.0, Group: MainRoads, Rank: 14, Fewest: 2, Most: 4,
+            CanCurb: true, Curbs: true, Walk: RoadSides.Both, WalkWide: 1.8, Strip: true),
     ];
+
+    /// The groups the presets are listed in; a concrete divider's width at its foot, and a turning lane's (metres).
+    private const string Highways = "Highways", MainRoads = "Main roads", Streets = "Streets", SmallRoads = "Small roads";
+    public const double DividerWidth = 0.61;
+    private const double TurnWidth = 3.66;
+
+    /// The presets as they're listed: a group after another, the biggest roads of each first.
+    public static readonly RoadType[] Listed = [.. Enum.GetValues<RoadType>().OrderBy(t => Array.IndexOf([Highways, MainRoads, Streets, SmallRoads], Of(t).Group)).ThenBy(t => Of(t).Rank)];
+
+    /// Whether how many lanes it has can be set, and what a number of them (LanesEach) is called: a road with a turning lane's are
+    /// counted with it, both ways together, as they're spoken of.
+    public bool LanesVary => Most > Fewest;
+    public string LanesName(int each) => (Turn > 0.0 ? each * 2 + 1 : each).ToString(CultureInfo.InvariantCulture);
+    public string LanesTitle => OneWay || Turn > 0.0 ? "Lanes" : "Lanes each way";
 
     public static RoadSection Of(RoadType type) => All[(int)type];
 
@@ -97,10 +196,19 @@ public sealed record RoadSection(string Name, int LanesEach, double Lane, double
     public static RoadSection Of(RoadType type, double width) =>
         width > 0.0 ? SizedOnes.GetOrAdd((type, width), k => Of(k.Type).Sized(k.Width)) : Of(type);
 
-    /// A preset paved so wide, and (a one-way road's; none: its preset's) with so many lanes.
+    /// A preset paved so wide, and (one whose lanes can be set; none: its preset's) with so many lanes. (A ramp's one lane is wider than
+    /// each of two.)
     public static RoadSection Of(RoadType type, double width, int lanes) =>
-        lanes > 0 && Of(type).OneWay ? Laned.GetOrAdd((type, lanes), k => Of(k.Type) with { LanesEach = Math.Clamp(k.Lanes, 1, MostLanes) }) : Of(type, width);
+        lanes > 0 && Of(type).LanesVary
+            ? Laned.GetOrAdd((type, lanes), k => Of(k.Type) is var p && Math.Clamp(k.Lanes, p.Fewest, p.Most) is var n
+                ? p with { LanesEach = n, Lane = k.Type == RoadType.Ramp && n > 1 ? 3.66 : p.Lane } : p)
+            : Of(type, width);
 
+    /// The same, its edges as set.
+    public static RoadSection Of(RoadType type, double width, int lanes, RoadEdges edges) =>
+        edges == default ? Of(type, width, lanes) : EdgedOnes.GetOrAdd((type, width, lanes, edges), k => Of(k.Type, k.Width, k.Lanes).Edged(k.Edges));
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(RoadType Type, double Width, int Lanes, RoadEdges Edges), RoadSection> EdgedOnes = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(RoadType Type, double Width), RoadSection> SizedOnes = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(RoadType Type, int Lanes), RoadSection> Laned = new();
 
@@ -111,7 +219,7 @@ public sealed record RoadSection(string Name, int LanesEach, double Lane, double
     public static readonly RoadType[] Crossable = [.. Enum.GetValues<RoadType>().Where(t => !Of(t).Divided && !Of(t).OneWay)];
 
     /// The crossable preset nearest a width (a crossing saved before they had presets).
-    public static RoadType CrossableNear(double width) => Crossable.MinBy(t => Math.Abs(Of(t).Width - width));
+    public static RoadType CrossableNear(double width) => Crossable.Where(t => t <= RoadType.Driveway).MinBy(t => Math.Abs(Of(t).Width - width));
 
     /// The crossable preset for a road of a preset: itself, or a divided road's nearest undivided one (a 4-lane arterial).
     public static RoadType CrossableFor(RoadType type) => Of(type).Divided || Of(type).OneWay ? RoadType.Arterial : type;
@@ -143,6 +251,11 @@ public sealed class RoadNode
 [Flags]
 public enum GuardRails { None = 0, Left = 1, Right = 2, Both = 3 }
 
+/// How a piece of road's built, together: its type, surface, centre line, width, lanes, way, (a one-way road's) whether a concrete
+/// divider runs along its traffic's left edge, and what's set along its edges.
+public readonly record struct PieceLook(RoadType Type, string Surface, CentreLine Centre, double Width, int Lanes, bool Against, bool Divider,
+    RoadEdges Edges = default);
+
 /// A piece of road: a straight or a curve from one node to another, of a type (its preset), a surface (Crossings.RoadSurfaces: Asphalt,
 /// Concrete, Dirt), its centre line (its preset's at first) and its width (none: its preset's; a driveway's set by hand), and its
 /// heights along it as graded (RoadNetwork.Regrade); filed in the tile its middle's in, saved in that tile's file.
@@ -156,24 +269,27 @@ public sealed class RoadSegment
     public CentreLine Centre;
     public double Width;
 
-    /// A one-way road's lanes (none: its preset's), and whether its traffic runs against its part (from its To to its From).
+    /// Its lanes, where they can be set (none: its preset's); whether a one-way road's traffic runs against its part (from its To to its
+    /// From), and whether it has a concrete divider along its traffic's left edge.
     public int Lanes;
-    public bool Against;
+    public bool Against, Divider;
+
+    /// What's set along its edges: curbs, sidewalks, parking (none: its preset's).
+    public RoadEdges Edges;
 
     /// Which of its sides has a guard rail along it (left and right as its part runs).
     public GuardRails Rails;
 
     public Tile Tile;
 
-    /// Its type, surface, centre line, width, lanes and way together.
-    public (RoadType Type, string Surface, CentreLine Centre, double Width, int Lanes, bool Against) Look
+    public PieceLook Look
     {
-        get => (Type, Surface, Centre, Width, Lanes, Against);
-        set => (Type, Surface, Centre, Width, Lanes, Against) = value;
+        get => new(Type, Surface, Centre, Width, Lanes, Against, Divider, Edges);
+        set => (Type, Surface, Centre, Width, Lanes, Against, Divider, Edges) = value;
     }
 
     /// Its cross-section: its preset's, as wide as it's set, with as many lanes as it's set.
-    public RoadSection Section => RoadSection.Of(Type, Width, Lanes);
+    public RoadSection Section => RoadSection.Of(Type, Width, Lanes, Edges);
 
     /// Its heights at its stations (GradeRules.Roads' spacing) along its part, from its part's From (none: not graded yet, its nodes'
     /// joined straight till it is).
@@ -187,8 +303,7 @@ public sealed class RoadChange
 {
     public readonly List<RoadSegment> Added = [], Removed = [];
     public readonly List<RoadNode> AddedNodes = [], RemovedNodes = [];
-    public readonly Dictionary<RoadSegment, ((RoadType Type, string Surface, CentreLine Centre, double Width, int Lanes, bool Against) Before,
-        (RoadType Type, string Surface, CentreLine Centre, double Width, int Lanes, bool Against) After)> Changed = [];
+    public readonly Dictionary<RoadSegment, (PieceLook Before, PieceLook After)> Changed = [];
     public readonly Dictionary<RoadSegment, (GuardRails Before, GuardRails After)> Railed = [];
     public readonly Dictionary<RoadNode, ((double X, double Y, double Z) Before, (double X, double Y, double Z) After)> Moved = [];
     public readonly Dictionary<RoadSegment, (double[] Before, double[] After)> Regraded = [];
@@ -212,7 +327,8 @@ public sealed class RoadChange
 ///     <Node Id="1" Position="1834512.204 31.250 512334.870" />      (east, height, north: the projection's metres)
 ///     <Segment Id="4" From="1" To="2" Type="Local" Surface="Asphalt" Heights="31.250 31.410 …" />   (its heights as laid)
 ///     <Segment Id="5" From="2" To="3" MidPoint="1834600.0 512400.0" Type="Dirt" Surface="Dirt" Heights="…" />   (a curve, through its middle)
-///     (GuardRail="Left", "Right" or "Both": a guard rail along that side of it, as its part runs)
+///     (GuardRail="Left", "Right" or "Both": a guard rail along that side of it, as its part runs; Lanes, Against and Divider: PieceLook's; Curbs, Sidewalk, Strip,
+///     Parking, PavedMedian and Condition: RoadEdges'; an Area's Condition too)
 ///     <Area Id="2" Surface="Concrete" Corners="1834512.2 31.25 512334.8 …">   (a surface: its corners round it, east, height, north)
 ///       <Bays A="1834515.0 512330.0" B="1834560.0 512330.0" Angle="90" Double="true" Left="true" Width="2.74" Depth="5.49" />
 ///     </Area>
@@ -245,8 +361,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
     /// What a tile's file holds, read: its nodes (the route's metres), its pieces (their nodes' ids, the middle a curve runs through,
     /// its type, surface, centre line and heights), and its surfaces (their corners and surface).
     private sealed record TileRoads(List<(int Id, double X, double Y, double Z)> Nodes,
-        List<(int Id, int From, int To, (double X, double Z)? Mid, RoadType Type, string Surface, CentreLine Centre, double Width, int Lanes, bool Against,
-            double[] Heights, GuardRails Rails)> Segments,
+        List<(int Id, int From, int To, (double X, double Z)? Mid, PieceLook Look, double[] Heights, GuardRails Rails)> Segments,
         List<(int Id, AreaLook Look, int Building)> Areas);
 
     /// Counts up whenever the roads change.
@@ -393,15 +508,19 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
             nodes.Add(((int)e.Attribute("Id")!, p[0], p[1], -p[2]));
         }
 
-        var segments = new List<(int, int, int, (double, double)?, RoadType, string, CentreLine, double, int, bool, double[], GuardRails)>();
+        RoadCondition Condition(XElement e) => Enum.TryParse<RoadCondition>((string?)e.Attribute("Condition"), out var condition) ? condition : RoadCondition.Usual;
+        var segments = new List<(int, int, int, (double, double)?, PieceLook, double[], GuardRails)>();
         foreach (var e in root.Elements("Segment"))
         {
             (double, double)? mid = (string?)e.Attribute("MidPoint") is { } text && text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c)).ToArray() is { } m
                 ? (m[0], -m[1]) : null;
             var type = Enum.TryParse<RoadType>((string?)e.Attribute("Type"), out var t) ? t : RoadType.Local;
-            segments.Add(((int)e.Attribute("Id")!, (int)e.Attribute("From")!, (int)e.Attribute("To")!, mid, type, (string?)e.Attribute("Surface") ?? "Asphalt",
+            RoadSides? Sides(string name) => Enum.TryParse<RoadSides>((string?)e.Attribute(name), out var sides) ? sides : null;
+            segments.Add(((int)e.Attribute("Id")!, (int)e.Attribute("From")!, (int)e.Attribute("To")!, mid, new PieceLook(type, (string?)e.Attribute("Surface") ?? "Asphalt",
                 Enum.TryParse<CentreLine>((string?)e.Attribute("Centre"), out var centre) ? centre : RoadSection.Of(type).Centre,
                 (double?)e.Attribute("Width") ?? 0.0, (int?)e.Attribute("Lanes") ?? 0, (bool?)e.Attribute("Against") ?? false,
+                (bool?)e.Attribute("Divider") ?? false,
+                new RoadEdges((bool?)e.Attribute("Curbs"), Sides("Sidewalk"), (bool?)e.Attribute("Strip"), Sides("Parking"), (bool?)e.Attribute("PavedMedian") ?? false, Condition(e))),
                 (string?)e.Attribute("Heights") is { } heights ? [.. heights.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(v => double.Parse(v, c))] : [],
                 Enum.TryParse<GuardRails>((string?)e.Attribute("GuardRail"), out var rails) ? rails : GuardRails.None));
         }
@@ -416,7 +535,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                 (int?)b.Attribute("Angle") ?? 90, (bool?)b.Attribute("Double") ?? false, (bool?)b.Attribute("Left") ?? true,
                 (double?)b.Attribute("Width") ?? BayRow.UsualWidth, (double?)b.Attribute("Depth") ?? BayRow.UsualDepth)).ToArray();
             areas.Add(((int)e.Attribute("Id")!, new AreaLook([.. Enumerable.Range(0, v.Length / 3).Select(k => (v[k * 3], v[k * 3 + 1], -v[k * 3 + 2]))],
-                (string?)e.Attribute("Surface") ?? "Asphalt", bays), (int?)e.Attribute("Building") ?? 0));
+                (string?)e.Attribute("Surface") ?? "Asphalt", bays, Condition(e)), (int?)e.Attribute("Building") ?? 0));
         }
 
         return new TileRoads(nodes, segments, areas);
@@ -428,14 +547,14 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         foreach (var (id, x, y, z) in read.Nodes)
             if (!_nodes.ContainsKey(id))
                 _nodes[id] = new RoadNode { Id = id, X = x, Y = y, Z = z };
-        foreach (var (id, fromId, toId, mid, type, surface, centre, width, lanes, against, heights, rails) in read.Segments)
+        foreach (var (id, fromId, toId, mid, look, heights, rails) in read.Segments)
         {
             if (_segments.ContainsKey(id) || !_nodes.TryGetValue(fromId, out var from) || !_nodes.TryGetValue(toId, out var to))
                 continue;
             var part = mid is { } m ? TrackPart.Through((from.X, from.Z), m, (to.X, to.Z)) : TrackPart.Straight((from.X, from.Z), (to.X, to.Z));
             Attach(new RoadSegment
             {
-                Id = id, From = from, To = to, Part = part, Type = type, Surface = surface, Centre = centre, Width = width, Lanes = lanes, Against = against, Tile = tile,
+                Id = id, From = from, To = to, Part = part, Look = look, Tile = tile,
                 Heights = heights, Rails = rails,
             });
         }
@@ -593,7 +712,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         if (_change is { } change && !change.Added.Remove(segment))
             change.Removed.Add(segment);
         var reshaped = AddSegment(segment.From, segment.To, part, segment.Type, segment.Surface);
-        (reshaped.Centre, reshaped.Width, reshaped.Lanes, reshaped.Against, reshaped.Rails) = (segment.Centre, segment.Width, segment.Lanes, segment.Against, segment.Rails);
+        (reshaped.Look, reshaped.Rails) = (segment.Look, segment.Rails);
         return reshaped;
     }
 
@@ -612,7 +731,7 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         {
             var part = segment.Part.Between(t0, t1);
             var piece = AddSegment(from, to, part, segment.Type, segment.Surface);
-            (piece.Centre, piece.Width, piece.Lanes, piece.Against, piece.Rails) = (segment.Centre, segment.Width, segment.Lanes, segment.Against, segment.Rails);
+            (piece.Look, piece.Rails) = (segment.Look, segment.Rails);
             var n = GradeRules.Roads.Intervals(part.Length);
             piece.Heights = [.. Enumerable.Range(0, n + 1).Select(k => Interpolate(heights, t0 + (t1 - t0) * k / n))];
         }
@@ -631,14 +750,15 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
         Version++;
     }
 
-    /// A piece's look changed, as part of the change being made: its type, its surface, its centre line, its width, its lanes and its way
-    /// (any not given: its own kept while its type is, its new type's otherwise).
+    /// A piece's look changed, as part of the change being made: its type, its surface, its centre line, its width, its lanes, its way,
+    /// its divider and its edges (any not given: its own kept while its type is, its new type's otherwise, but its condition, kept).
     public void SetLook(RoadSegment segment, RoadType type, string surface, CentreLine? centre = null, double? width = null, int? lanes = null,
-        bool? against = null)
+        bool? against = null, bool? divider = null, RoadEdges? edges = null)
     {
         var same = type == segment.Type;
-        var look = (type, surface, centre ?? (same ? segment.Centre : RoadSection.Of(type).Centre), width ?? (same ? segment.Width : 0.0),
-            lanes ?? (same ? segment.Lanes : 0), against ?? (same && segment.Against));
+        var look = new PieceLook(type, surface, centre ?? (same ? segment.Centre : RoadSection.Of(type).Centre), width ?? (same ? segment.Width : 0.0),
+            lanes ?? (same ? segment.Lanes : 0), against ?? (same && segment.Against), divider ?? (same && segment.Divider),
+            edges ?? (same ? segment.Edges : new RoadEdges(Condition: segment.Edges.Condition)));
         if (segment.Look == look)
             return;
         if (_change is { } change)
@@ -799,6 +919,20 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                     text.Append(c, $" Lanes=\"{s.Lanes}\"");
                 if (s.Against)
                     text.Append(" Against=\"true\"");
+                if (s.Divider)
+                    text.Append(" Divider=\"true\"");
+                if (s.Edges.Curbs is { } curbs)
+                    text.Append(curbs ? " Curbs=\"true\"" : " Curbs=\"false\"");
+                if (s.Edges.Walk is { } walk)
+                    text.Append($" Sidewalk=\"{walk}\"");
+                if (s.Edges.Strip is { } strip)
+                    text.Append(strip ? " Strip=\"true\"" : " Strip=\"false\"");
+                if (s.Edges.Parking is { } parking)
+                    text.Append($" Parking=\"{parking}\"");
+                if (s.Edges.Paved)
+                    text.Append(" PavedMedian=\"true\"");
+                if (s.Edges.Condition != RoadCondition.Usual)
+                    text.Append($" Condition=\"{s.Edges.Condition}\"");
                 if (s.Rails != GuardRails.None)
                     text.Append($" GuardRail=\"{s.Rails}\"");
                 if (s.Heights.Length > 1)
@@ -811,6 +945,8 @@ public sealed partial class RoadNetwork(string routeFolder, Regions regions)
                 text.Append(c, $"  <Area Id=\"{a.Id}\" Surface=\"{System.Security.SecurityElement.Escape(a.Surface)}\" Corners=\"{string.Join(' ', a.Corners.Select(p => string.Create(c, $"{p.X:0.000} {p.Y:0.000} {-p.Z:0.000}")))}\"");
                 if (a.Building != 0)
                     text.Append(c, $" Building=\"{a.Building}\"");
+                if (a.Look.Condition != RoadCondition.Usual)
+                    text.Append($" Condition=\"{a.Look.Condition}\"");
                 if (a.Bays.Length == 0)
                 {
                     text.Append(" />\r\n");

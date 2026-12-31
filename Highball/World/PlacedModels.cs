@@ -16,7 +16,10 @@ namespace Highball.World;
 /// material named as one in the material library (a building's siding, brick, shingles) has that one's look go with its vertices
 /// (TrackVertex.Material's x: -1 - the look), its normals, occlusion and roughness read from there under its own colour (model.frag).
 /// With painted (a folder) a material named Body|<x>.png is painted with that texture there and its maps (ModelMaps.Painted), one drawn
-/// for all that share it; Lamp|<x>.png the same, its glass glowing as the lamps come on, and Lit|<x>.png glowing day and night.
+/// for all that share it; Lamp|<x>.png the same, its glass glowing as the lamps come on, Lit|<x>.png glowing day and night, and Beacon|<x>.png as the lamps
+/// come on, in its own colour, blinking (TowerBlink), Sign|<x>.png the same but no brighter than by day (a lit sign's picture). Glass|<x>.png
+/// is seen through as much as its texture's alpha lets it (DrawGlass: after everything else), and throws no shadow. One named Track
+/// (ModelFile.TrackName: old ties, tie plates, rail lying about) is drawn with the track, as it is (DrawTrack).
 public sealed class PlacedModels(string name, float reach, Func<string, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?> looksOf,
     Func<RouteObject, List<(ModelFile.Shape Shape, ModelFile.Look Look)>?>? extrasOf = null, bool ownRoughness = false, string? painted = null) : IDisposable
 {
@@ -26,6 +29,15 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
     /// Each tile's meshes drawn, the models wanted there (those its meshes are being built from, once they differ), and how far from
     /// the tile's middle those drawn reach (metres: a long building stands well out past its tile's edges).
     private readonly Dictionary<Tile, (List<(KeptTexture Texture, Mesh Mesh)> Meshes, List<RouteObject> Placed, float Radius)> _tiles = [];
+
+    /// The meshes that throw no shadow: netting, its look named Net|x.png (a sheet with its gaps cut out would shade as a solid one).
+    private readonly HashSet<Mesh> _nets = [];
+
+    /// The meshes seen through (Glass|x.png), drawn apart from the rest; they throw no shadow either.
+    private readonly HashSet<Mesh> _glass = [];
+
+    /// The meshes of the track's own materials, drawn with the track's pipeline.
+    private readonly HashSet<Mesh> _asTrack = [];
 
     /// How far from its middle a tile's taken to reach at least (metres): past its corners.
     private const float TileRadius = (float)Tiles.Size * 0.75f;
@@ -84,6 +96,16 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
             Free(now);
             _tiles[tile] = ([.. groups.Select(g => (_textures.Of(g.Key, () => Read(g.Look, painted, name)), Mesh.Create<TrackVertex>(g.Vertices, TrackVertex.Layout, g.Indices, later: true, name: "models.mesh")))],
                 placed, radius);
+            foreach (var (g, (_, mesh)) in groups.Zip(_tiles[tile].Meshes))
+            {
+                if (g.Look.Name.StartsWith("Net|", StringComparison.Ordinal))
+                    _nets.Add(mesh);
+                else if (g.Look.Name.StartsWith("Glass|", StringComparison.Ordinal))
+                    _glass.Add(mesh);
+                else if (g.Look.Name == ModelFile.TrackName)
+                    _asTrack.Add(mesh);
+            }
+
             Version++;
         }
 
@@ -116,14 +138,17 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
             foreach (var (shape, look) in looks)
             {
                 var (key, material) = Painted(look, painted, ownRoughness);
+                // (A tower's red light's glass has the tower's own time to blink, as a copy's has already: PlacedParts.)
+                if (material.X == BeaconGlass)
+                    material.Y = TowerBlink.Phase(foot.X, foot.Z);
                 if (!builders.TryGetValue(key, out var b))
                     builders[key] = b = ([], [], look);
                 var first = (uint)b.Vertices.Count;
                 for (var k = 0; k < shape.Positions.Length; k++)
                 {
-                    var (p, n) = (shape.Positions[k], shape.Normals[k]);
+                    var (p, (n, wears)) = (shape.Positions[k], look.Name == ModelFile.TrackName && shape.Worn is { } its ? (shape.Normals[k], its[k]) : Weathered(shape, k, material));
                     b.Vertices.Add(new TrackVertex(foot + xAxis * p.X + new float3(0f, p.Y, 0f) + zAxis * p.Z, xAxis * n.X + new float3(0f, n.Y, 0f) + zAxis * n.Z,
-                        shape.Uvs[k], material));
+                        shape.Uvs[k], wears));
                 }
 
                 foreach (var index in shape.Indices)
@@ -145,8 +170,16 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
         return new Built(tile, placed, generation, MathF.Sqrt(furthest), [.. groups.Select(b => (b.Key, b.Value.Look, b.Value.Vertices.ToArray(), b.Value.Indices.ToArray()))]);
     }
 
-    /// model.frag's lamp glass: glowing as the lamps come on, and day and night.
-    private const float NightGlass = 4f, LitGlass = 5f;
+    /// model.frag's lamp glass: glowing as the lamps come on, and day and night; a tower's red light's, blinking; a lit sign's face.
+    private const float NightGlass = 4f, LitGlass = 5f, BeaconGlass = 3.1f, SignFace = 6f;
+
+    /// model.frag's yard ground (this and its look), and what it's made of, in yard_ground.glsl's order.
+    private const float YardGround = 100f;
+    private const string YardMaterials = "YardCoal YardCoalFine YardCoalPacked YardCinder YardAsh YardTracks";
+
+    /// Its worn pavement, the same.
+    private const float YardPavement = 10000f;
+    private const string PavementMaterials = "PaveWorn PaveDark PaveCracked PaveSlab PaveBroken PaveGravel";
 
     /// A painted look's texture file; null for any other's.
     private static string? PaintedFile(ModelFile.Look look, string? painted) =>
@@ -154,13 +187,27 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
             ? Path.Combine(painted, look.Name[(bar + 1)..])
             : null;
 
+    /// What a weathering part's rust is (model.frag's worn: this look, negated, as a library part's).
+    private const string RustMaterials = "Rust010Dark";
+
+    /// A corner's normal and what goes with it (TrackVertex.Material): one that weathers (ModelFile.Shape's Worn) has how much on its
+    /// normal's length (1 to 2), and its rust's look, its kind and which way's down with it (model.frag); any other's as it was.
+    internal static (float3 Normal, float2 Material) Weathered(ModelFile.Shape shape, int k, float2 material) => shape.Worn is not { } worn
+        ? (shape.Normals[k], material)
+        : (shape.Normals[k] * (1f + Math.Clamp(worn[k].X, 0f, 1f)), new float2(-1f - MaterialLibrary.LookOf(RustMaterials, "Building"), -2f - worn[k].Y));
+
     /// A look's texture's key, and what goes with each of its vertices (TrackVertex.Material).
     internal static (int Key, float2 Material) Painted(ModelFile.Look look, string? painted, bool ownRoughness)
     {
         var file = PaintedFile(look, painted);
+        // (A yard's ground, Ground<how many metres its map's width covers>|<its map>, or its pavement, Paved<the same>: yard_ground.glsl.)
+        var paved = look.Name.StartsWith("Paved", StringComparison.Ordinal);
+        if (file is not null && (paved || look.Name.StartsWith("Ground", StringComparison.Ordinal))
+            && float.TryParse(look.Name.AsSpan(paved ? 5 : 6, look.Name.IndexOf('|') - (paved ? 5 : 6)), System.Globalization.CultureInfo.InvariantCulture, out var metres))
+            return (file.GetHashCode(), new float2(paved ? YardPavement + MaterialLibrary.LookOf(PavementMaterials, "Building") : YardGround + MaterialLibrary.LookOf(YardMaterials, "Building"), metres));
         return (file is not null ? file.GetHashCode() : look.Image is { } image ? image.GetHashCode() : HashCode.Combine(look.Name, look.Colour),
             file is not null
-                ? new float2(look.Name.StartsWith("Lamp|", StringComparison.Ordinal) ? NightGlass : look.Name.StartsWith("Lit|", StringComparison.Ordinal) ? LitGlass : 0f, -0.6f)
+                ? new float2(look.Name.StartsWith("Lamp|", StringComparison.Ordinal) ? NightGlass : look.Name.StartsWith("Lit|", StringComparison.Ordinal) ? LitGlass : look.Name.StartsWith("Beacon|", StringComparison.Ordinal) ? BeaconGlass : look.Name.StartsWith("Sign|", StringComparison.Ordinal) ? SignFace : 0f, -0.6f)
                 : ownRoughness
                 ? new float2(MaterialLibrary.Find(look.Name) is null ? 0f : -1f - MaterialLibrary.LookOf(look.Name, "Building"), -Math.Clamp(look.Roughness, 0.01f, 1f))
                 : default);
@@ -170,10 +217,15 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
     internal static ModelMaps.Maps Read(ModelFile.Look look, string? painted, string name) =>
         PaintedFile(look, painted) is { } file ? ModelMaps.Painted(file) : new ModelMaps.Maps(name, ModelTextures.Decode(look, name));
 
-    private static void Free((List<(KeptTexture Texture, Mesh Mesh)> Meshes, List<RouteObject> Placed, float Radius) built)
+    private void Free((List<(KeptTexture Texture, Mesh Mesh)> Meshes, List<RouteObject> Placed, float Radius) built)
     {
         foreach (var (_, mesh) in built.Meshes)
+        {
+            _nets.Remove(mesh);
+            _glass.Remove(mesh);
+            _asTrack.Remove(mesh);
             mesh.Dispose();
+        }
     }
 
     /// The offset of a tile's corner from the camera, and whether it's near enough (and, as sees says, where it's wanted) to draw.
@@ -185,17 +237,43 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
         return (offset, far <= reach && sees(centre, radius));
     }
 
-    /// Draws them in view within reach, with the models' pipeline bound (its layout's set 0 each texture; push each tile's offset).
-    public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    /// Draws what's of the track's own materials, with the track's pipeline and its materials bound; push each tile's offset.
+    public void DrawTrack(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    {
+        if (_asTrack.Count == 0)
+            return;
+        foreach (var (tile, (meshes, _, radius)) in _tiles)
+        {
+            if (!meshes.Exists(m => _asTrack.Contains(m.Mesh)) || Where(tile, radius, origin, cx, cy, cz, view.Sees) is not { Drawn: true } at)
+                continue;
+            push(at.Offset);
+            foreach (var (_, mesh) in meshes)
+                if (_asTrack.Contains(mesh))
+                    mesh.Draw(cmd);
+        }
+    }
+
+    /// Draws them in view within reach but their glass (and what's drawn with the track), with the models' pipeline bound (its layout's set 0 each texture; push each tile's offset).
+    public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push) =>
+        Draw(cmd, layout, origin, cx, cy, cz, view, push, glass: false);
+
+    /// Their glass, over everything solid, with its own pipeline bound (vehicle_glass.frag).
+    public void DrawGlass(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    {
+        if (_glass.Count > 0)
+            Draw(cmd, layout, origin, cx, cy, cz, view, push, glass: true);
+    }
+
+    private void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push, bool glass)
     {
         foreach (var (tile, (meshes, _, radius)) in _tiles)
         {
-            if (meshes.Count == 0 || Where(tile, radius, origin, cx, cy, cz, view.Sees) is not { Drawn: true } at)
+            if (meshes.Count == 0 || glass && !meshes.Exists(m => _glass.Contains(m.Mesh)) || Where(tile, radius, origin, cx, cy, cz, view.Sees) is not { Drawn: true } at)
                 continue;
             push(at.Offset);
             foreach (var (texture, mesh) in meshes)
             {
-                if (texture.Bind(cmd, layout))
+                if (_glass.Contains(mesh) == glass && !_asTrack.Contains(mesh) && texture.Bind(cmd, layout))
                     mesh.Draw(cmd);
             }
         }
@@ -210,7 +288,8 @@ public sealed class PlacedModels(string name, float reach, Func<string, List<(Mo
                 continue;
             push(at.Offset);
             foreach (var (_, mesh) in meshes)
-                mesh.Draw(cmd);
+                if (!_nets.Contains(mesh) && !_glass.Contains(mesh))
+                    mesh.Draw(cmd);
         }
     }
 
@@ -242,6 +321,10 @@ public sealed class BuildingMeshes : IDisposable
     private readonly ConcurrentDictionary<string, Lazy<List<(ModelFile.Shape Shape, ModelFile.Look Look)>?>> _models = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, IReadOnlyList<BuildingTrack>> _tracks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, IReadOnlyList<BuildingSurface>> _surfaces = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, IReadOnlyList<BuildingPole>> _poles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, IReadOnlyList<BuildingRoadEnd>> _roadEnds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, IReadOnlyList<BuildingFence>> _fences = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, IReadOnlyList<BuildingWire>> _wires = new(StringComparer.OrdinalIgnoreCase);
     private readonly PlacedModels _placed;
 
     /// Each model's lamps, in its own axes, once it's been read.
@@ -250,14 +333,18 @@ public sealed class BuildingMeshes : IDisposable
     /// Each model's rooms, in its own axes, once it's been read.
     private readonly ConcurrentDictionary<string, List<IndoorRooms.Room>> _rooms = new(StringComparer.OrdinalIgnoreCase);
 
+    /// Each model's stacks, in its own axes, once it's been read (nodes in it: smoke_<kind>_1 the middle of its mouth, smoke_<kind>_1b its lip).
+    private readonly ConcurrentDictionary<string, List<(StackKind Kind, float3 Place, float Radius)>> _stacks = new(StringComparer.OrdinalIgnoreCase);
+
     /// A building's lamp: its kind, where it is, the way it faces, and the room it's in (its least and most x and z from the lamp, across
     /// and along the room: IndoorRooms.TurnOf). Its light
     /// gets out of there by the rooms' open ways alone (shadows.glsl's lampReachesOut).
     internal readonly record struct BuildingLamp(LampKind Kind, float3 Place, float3 Facing, float4? Room, float2 Turn);
 
     /// A kind of lamp: its colour (kelvin), its light a metre away, how far it reaches (metres), its beam (degrees off the way it points:
-    /// where it starts to fade, where it ends, and where it ends on the wall's side), and whether it's left on day and night.
-    internal sealed record LampKind(float Kelvin, float Power, float Range, float Inner, float Outer, float WallSide, bool Always = false);
+    /// where it starts to fade, where it ends, and where it ends on the wall's side), and whether it's left on day and night. Tint: its colour, for one
+    /// that's not white; Far: how it's seen from far off, if it is; Blinks: as a tower's red lights do (TowerBlink).
+    internal sealed record LampKind(float Kelvin, float Power, float Range, float Inner, float Outer, float WallSide, bool Always = false, float3? Tint = null, FarLight Far = default, bool Blinks = false);
 
     private static readonly Dictionary<string, LampKind> LampKinds = new()
     {
@@ -265,11 +352,26 @@ public sealed class BuildingMeshes : IDisposable
         ["crane"] = new LampKind(4200f, 450f, 28f, 45f, 75f, 75f, Always: true),
         ["flood"] = new LampKind(4000f, 300f, 35f, 30f, 55f, 34f),
         ["wallpack"] = new LampKind(4000f, 45f, 15f, 35f, 65f, 31f),
-        ["mast"] = new LampKind(2900f, 1800f, 70f, 37f, 62f, 50f),
+        ["mast"] = new LampKind(2900f, 1800f, 70f, 37f, 62f, 50f, Far: new FarLight(4000f, 0.3f, 0.8f)),
+        ["post"] = new LampKind(3000f, 260f, 24f, 48f, 76f, 76f, Far: new FarLight(4000f, 0.2f, 0.45f)),
+        ["downlight"] = new LampKind(3000f, 70f, 13f, 45f, 75f, 75f),
+        ["hung"] = new LampKind(3000f, 24f, 11f, 45f, 80f, 80f),
+        ["bounce"] = new LampKind(2900f, 9f, 12f, 60f, 89f, 89f),
+        // (Close over what they light: a gas station's canopy, a store's ceiling, a billboard's arms.)
+        ["canopy"] = new LampKind(4500f, 36f, 16f, 50f, 82f, 82f),
+        ["store"] = new LampKind(4200f, 18f, 14f, 50f, 88f, 88f, Always: true),
+        ["billboard"] = new LampKind(4000f, 10f, 16f, 5f, 85f, 85f),
+        // (A house's bulb by its door.)
+        ["porch"] = new LampKind(2700f, 5f, 9f, 30f, 88f, 88f),
+        // (A tall structure's red light: to be seen from far off, all round, lighting nothing past its own glass.)
+        ["beacon"] = new LampKind(0f, 12000f, 0.6f, 180f, 180f, 180f, Tint: new float3(1f, 0.05f, 0.02f), Far: new FarLight(FarLight.ViewDistance, 0.2f, 1.2f), Blinks: true),
     };
 
     /// The vehicles, and the props with options (none without the parts to draw them from).
     private readonly PlacedParts? _copies;
+
+    /// The loose track parts, each laid on what's under it.
+    public LooseParts Loose { get; } = new();
 
     public BuildingMeshes(PartModels? parts = null)
     {
@@ -277,7 +379,7 @@ public sealed class BuildingMeshes : IDisposable
         _copies = parts is null ? null : new PlacedParts(parts, DrawReach);
     }
 
-    public int Version => HashCode.Combine(_placed.Version, _copies?.Version);
+    public int Version => HashCode.Combine(_placed.Version, _copies?.Version, Loose.Version);
 
     /// The buildings built in the background taken in (PlacedModels.TakeIn), and the vehicles whose parts are in (PlacedParts.TakeIn).
     public void TakeIn()
@@ -304,7 +406,13 @@ public sealed class BuildingMeshes : IDisposable
     private List<(ModelFile.Shape Shape, ModelFile.Look Look)>? ReadLooks(string name)
     {
         if (ModelKinds.Of(name) is { } whole)
+        {
+            // (One drawn as a building brings its lamps as one does.)
+            if (whole.Kind.AsBuilding && PlacedFiles.Find(whole.Parts[0].Model) is { } its)
+                (_lamps[whole.Kind.Id], _rooms[whole.Kind.Id]) = (ReadLamps(its), IndoorRooms.Read(its));
             return [.. whole.Parts.SelectMany(PartLooks)];
+        }
+
         List<(ModelFile.Shape, ModelFile.Look)>? looks = null;
         try
         {
@@ -313,6 +421,7 @@ public sealed class BuildingMeshes : IDisposable
                 looks = ModelFile.ReadLooks(path);
                 _lamps[name] = ReadLamps(path);
                 _rooms[name] = IndoorRooms.Read(path);
+                _stacks[name] = ReadStacks(path);
             }
         }
         catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
@@ -349,6 +458,9 @@ public sealed class BuildingMeshes : IDisposable
                 ? l.Look with { Name = $"{kind}|{paint}.png" } : l.Look));
     }
 
+    /// How far into its room's walls a lamp's light goes on (metres).
+    private const float IntoWalls = 0.03f;
+
     /// A model's lamps, out of its file (in the background).
     internal static List<BuildingLamp> ReadLamps(string path)
     {
@@ -369,11 +481,39 @@ public sealed class BuildingMeshes : IDisposable
             var room = Between(node[..^1] + "c", node[..^1] + "d") ?? whole;
             var its = IndoorRooms.InRoom(place, turn);
             var inside = room is { } r && its.X > r.X && its.X < r.Z && its.Z > r.Y && its.Z < r.W;
-            var from = new float4(its.X, its.Z, its.X, its.Z);
+            // (A hair into its walls: stopped right in the plane of one's face, the face goes lit and dark as the camera moves.)
+            var from = new float4(its.X + IntoWalls, its.Z + IntoWalls, its.X - IntoWalls, its.Z - IntoWalls);
             lamps.Add(new BuildingLamp(known, place, way, inside ? room!.Value - from : null, turn));
         }
 
         return lamps;
+    }
+
+    /// A model's stacks, out of its file (in the background).
+    private static List<(StackKind Kind, float3 Place, float Radius)> ReadStacks(string path)
+    {
+        var at = new Dictionary<string, float3>();
+        ModelFile.ReadNodes(path, n => n.StartsWith("smoke_", StringComparison.Ordinal), at);
+        var stacks = new List<(StackKind, float3, float)>();
+        foreach (var (node, place) in at)
+            if (node.Split('_') is ["smoke", var kind, _] && Enum.TryParse<StackKind>(kind, true, out var known) && at.TryGetValue(node + "b", out var lip))
+                stacks.Add((known, place, MathF.Sqrt((lip.X - place.X) * (lip.X - place.X) + (lip.Z - place.Z) * (lip.Z - place.Z))));
+        return stacks;
+    }
+
+    /// The buildings' stacks near enough to the camera to be drawn (its place the route's metres), nearest building first.
+    public IEnumerable<Chimney> Chimneys(double cx, double cz)
+    {
+        // (Only models read already, in the background.)
+        foreach (var o in _placed.Placed.Where(o => _stacks.TryGetValue(o.Model, out var its) && its.Count > 0 && Off(o) < DrawReach).OrderBy(Off))
+        {
+            var (way, stacks) = (TrackNetwork.WayOf(o.Heading), _stacks[o.Model]);
+            for (var k = 0; k < stacks.Count; k++)
+                if (stacks[k] is var (kind, p, radius))
+                    yield return new Chimney(((long)o.Id << 8) + k, kind, o.X + way.Z * p.X + way.X * p.Z, o.Y + p.Y, o.Z - way.X * p.X + way.Z * p.Z, radius);
+        }
+
+        double Off(RouteObject o) => Math.Sqrt((o.X - cx) * (o.X - cx) + (o.Z - cz) * (o.Z - cz));
     }
 
     /// The buildings' lamps, and those of the props with options, where they are in the world (its metres, from the terrain's origin tile, as
@@ -389,17 +529,25 @@ public sealed class BuildingMeshes : IDisposable
         {
             var along = new float3((float)way.X, 0f, (float)way.Z);
             var across = new float3((float)way.Z, 0f, (float)-way.X);
+            var blink = -1f;
             foreach (var (kind, place, facing, room, turn) in lamps)
             {
+                // (A tower's all together, at its own time.)
+                if (kind.Blinks && blink < 0f && Tiles.Under((x, z)) is var tile)
+                    blink = TowerBlink.Lit(TowerBlink.Phase((float)(x - tile.I * Tiles.Size), (float)(z + tile.J * Tiles.Size)));
+                var lit_ = kind.Blinks ? blink : 1f;
+                if (lit_ <= 0f)
+                    continue;
                 var at = across * place.X + along * place.Z;
                 var aim = across * facing.X + new float3(0f, facing.Y, 0f) + along * facing.Z;
                 // (Its wall's side: level, the other way from the one it's tipped.)
                 var back = new float2(-aim.X, -aim.Z);
                 var tipped = MathF.Sqrt(back.X * back.X + back.Y * back.Y);
                 back = tipped > 0.05f ? back / tipped : default;
-                yield return new Lamp(x - ox + at.X, y + place.Y, z - oz + at.Z, aim, kind.Range, LocalLights.ColourOf(kind.Kelvin) * kind.Power,
+                yield return new Lamp(x - ox + at.X, y + place.Y, z - oz + at.Z, aim, kind.Range, (kind.Tint ?? LocalLights.ColourOf(kind.Kelvin)) * (kind.Power * lit_),
                     Cosine(kind.Inner), Cosine(kind.Outer), Cosine(kind.WallSide), back, Always: kind.Always, Room: room ?? default,
-                    Across: room is null ? default : IndoorRooms.AcrossOf(new float2(across.X, across.Z), turn));
+                    Across: room is null ? default : IndoorRooms.AcrossOf(new float2(across.X, across.Z), turn),
+                    Far: kind.Far with { Bright = kind.Far.Bright * lit_ });
             }
         }
     }
@@ -503,6 +651,99 @@ public sealed class BuildingMeshes : IDisposable
             .Where(s => s.Corners.Length >= 3)];
     }
 
+    /// The poles a building brings with it, in its own axes (nodes in its model for each: pole_1_pole_lattice, its model after its number, at
+    /// its foot, and pole_1b a way in front of it), in order; none where it has none. Read the first time they're wanted, once.
+    public IReadOnlyList<BuildingPole> PolesOf(string name) => _poles.GetOrAdd(name, ReadPoles);
+
+    private static IReadOnlyList<BuildingPole> ReadPoles(string name)
+    {
+        var at = new Dictionary<string, float3>();
+        try
+        {
+            if (PlacedFiles.Find(name) is { } path)
+                ModelFile.ReadNodes(path, n => n.StartsWith("pole_", StringComparison.Ordinal), at);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
+        {
+            Log.Warn($"Buildings: {name}: {e.Message}");
+        }
+
+        return [.. at.Select(n => (Parts: n.Key.Split('_', 3), At: n.Value)).Where(n => n.Parts.Length == 3).OrderBy(n => int.Parse(n.Parts[1]))
+            .Select(n => (n.Parts, n.At, Way: at.TryGetValue($"pole_{n.Parts[1]}b", out var toward) ? toward - n.At : new float3(0f, 0f, 1f)))
+            .Select(n => new BuildingPole(n.Parts[2], n.At.X, n.At.Y, n.At.Z, n.Way.X, n.Way.Z))];
+    }
+
+    /// Where a building's own drives end, in its own axes (nodes in its model for each: road_1_259, how wide it is in centimetres after its
+    /// number, at its end's middle on top, and road_1b a way out of it), in order; none where it has none: then a road's laid to its
+    /// surfaces' edges. Read the first time they're wanted, once.
+    public IReadOnlyList<BuildingRoadEnd> RoadEndsOf(string name) => _roadEnds.GetOrAdd(name, ReadRoadEnds);
+
+    private static IReadOnlyList<BuildingRoadEnd> ReadRoadEnds(string name)
+    {
+        var at = new Dictionary<string, float3>();
+        try
+        {
+            if (PlacedFiles.Find(name) is { } path)
+                ModelFile.ReadNodes(path, n => n.StartsWith("road_", StringComparison.Ordinal), at);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
+        {
+            Log.Warn($"Buildings: {name}: {e.Message}");
+        }
+
+        return [.. at.Select(n => (Parts: n.Key.Split('_'), At: n.Value)).Where(n => n.Parts.Length == 3).OrderBy(n => int.Parse(n.Parts[1]))
+            .Select(n => (n.Parts, n.At, Way: at.TryGetValue($"road_{n.Parts[1]}b", out var toward) ? toward - n.At : new float3(0f, 0f, 1f)))
+            .Select(n => new BuildingRoadEnd(n.At.X, n.At.Y, n.At.Z, n.Way.X, n.Way.Z, int.Parse(n.Parts[2]) * 0.01))];
+    }
+
+    /// The chain link fences a building brings with it, in its own axes (nodes in its model for each's points, in order: fence_1_1, fence_1_2...;
+    /// and for each road gate in it, open, the point it's on from: fence_1_gate_4; and how high it is, where that's not 6 ft: fence_1_feet_8), in order; none where it has none. Read the first time they're wanted, once.
+    public IReadOnlyList<BuildingFence> FencesOf(string name) => _fences.GetOrAdd(name, ReadFences);
+
+    private static IReadOnlyList<BuildingFence> ReadFences(string name)
+    {
+        var at = new Dictionary<string, float3>();
+        try
+        {
+            if (PlacedFiles.Find(name) is { } path)
+                ModelFile.ReadNodes(path, n => n.StartsWith("fence_", StringComparison.Ordinal), at);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
+        {
+            Log.Warn($"Buildings: {name}: {e.Message}");
+        }
+
+        return [.. at.Select(n => (Parts: n.Key.Split('_'), At: n.Value)).GroupBy(n => int.Parse(n.Parts[1])).OrderBy(g => g.Key)
+            .Select(g => new BuildingFence([.. g.Where(n => n.Parts.Length == 3).OrderBy(n => int.Parse(n.Parts[2])).Select(n => ((double)n.At.X, (double)n.At.Z))],
+                [.. g.Where(n => n.Parts is [_, _, "gate", _]).Select(n => int.Parse(n.Parts[3])).Order().Select((on, k) => new FenceGate(k + 1, on - 1, GateKind.Road, true, true))],
+                g.Where(n => n.Parts is [_, _, "feet", _]).Select(n => int.Parse(n.Parts[3])).Where(FenceSize.Heights.Contains).FirstOrDefault(6)))
+            .Where(f => f.Points.Length >= 2)];
+    }
+
+    /// The wires a building brings with it, in its own axes (two nodes in its model for each, its number and then how thick it is, in
+    /// millimetres: wire_1_6_a and wire_1_6_b), in order; none where it has none. Read the first time they're wanted, once.
+    public IReadOnlyList<BuildingWire> WiresOf(string name) => _wires.GetOrAdd(name, n =>
+    {
+        try
+        {
+            return PlacedFiles.Find(n) is { } path ? WiresIn(path) : [];
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or IndexOutOfRangeException)
+        {
+            Log.Warn($"Buildings: {n}: {e.Message}");
+            return [];
+        }
+    });
+
+    /// A model file's wires (WiresOf).
+    public static IReadOnlyList<BuildingWire> WiresIn(string path)
+    {
+        var at = new Dictionary<string, float3>();
+        ModelFile.ReadNodes(path, n => n.StartsWith("wire_", StringComparison.Ordinal), at);
+        return [.. at.Select(n => (Parts: n.Key.Split('_'), At: n.Value)).Where(n => n.Parts is [_, _, _, "a"]).OrderBy(n => int.Parse(n.Parts[1]))
+            .Select(n => new BuildingWire(n.At, at[$"wire_{n.Parts[1]}_{n.Parts[2]}_b"], int.Parse(n.Parts[2]) * 0.001f))];
+    }
+
     /// A building's footprint in its own axes (x across, z its front's way): its least and most x and z; null where it has no model.
     public (double MinX, double MinZ, double MaxX, double MaxZ)? FootprintOf(string name)
     {
@@ -586,15 +827,31 @@ public sealed class BuildingMeshes : IDisposable
     public void Set(IEnumerable<RouteObject> objects, IReadOnlySet<Tile> only)
     {
         var structures = objects.Where(o => o.Kind == ObjectKind.Structure).ToLookup(o => ModelKinds.PartsOf(o) is not null);
-        _placed.Set(structures[false], only);
+        var loose = structures[false].ToLookup(o => ModelKinds.Find(o.Model) is { OnGround: true });
+        Loose.Set(loose[true], only);
+        _placed.Set(loose[false], only);
         _copies?.Set(structures[true], only);
     }
 
     public void Draw(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push) =>
         _placed.Draw(cmd, layout, origin, cx, cy, cz, view, push);
 
-    public void DrawCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float3> push) =>
+    /// What's of the track's own materials (PlacedModels.DrawTrack).
+    public void DrawTrack(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push)
+    {
+        _placed.DrawTrack(cmd, origin, cx, cy, cz, view, push);
+        Loose.Draw(cmd, origin, cx, cy, cz, view.Sees, push);
+    }
+
+    /// Their glass (PlacedModels.DrawGlass).
+    public void DrawGlass(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push) =>
+        _placed.DrawGlass(cmd, layout, origin, cx, cy, cz, view, push);
+
+    public void DrawCasters(CommandBuffer cmd, Tile origin, double cx, double cy, double cz, Func<float3, float, bool> inCascade, Action<float3> push)
+    {
         _placed.DrawCasters(cmd, origin, cx, cy, cz, inCascade, push);
+        Loose.Draw(cmd, origin, cx, cy, cz, inCascade, push);
+    }
 
     /// Draws the vehicles and the props with options (PlacedParts.Draw), and into the sun's shadows.
     public void DrawCopies(CommandBuffer cmd, VkPipelineLayout layout, Tile origin, double cx, double cy, double cz, ViewCone view, Action<float3> push) =>
@@ -607,5 +864,6 @@ public sealed class BuildingMeshes : IDisposable
     {
         _placed.Dispose();
         _copies?.Dispose();
+        Loose.Dispose();
     }
 }

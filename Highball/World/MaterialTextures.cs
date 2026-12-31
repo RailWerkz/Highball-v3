@@ -23,7 +23,10 @@ public sealed unsafe class MaterialTextures : IDisposable
     /// The most maps the array holds (a material's three).
     public const int MaxMaps = 1024;
 
-    private static readonly BlockCompress.Kind[] Kinds = [BlockCompress.Kind.Color, BlockCompress.Kind.Normal, BlockCompress.Kind.TwoChannels];
+    /// A material's maps in turn: colour, normals, ambient occlusion and roughness; and its heights, where it has a Relief: in the array's
+    /// last places, counted back (each material's in its info: Remake), as few have any.
+    private static readonly BlockCompress.Kind[] Kinds = [BlockCompress.Kind.Color, BlockCompress.Kind.Normal, BlockCompress.Kind.TwoChannels, BlockCompress.Kind.OneChannel];
+    private const int Heights = 3;
 
     private static VkDescriptorSetLayout _setLayout;
 
@@ -97,13 +100,13 @@ public sealed unsafe class MaterialTextures : IDisposable
             {
                 foreach (var (id, size, maps) in baking.Result)
                 {
-                    var made = new Texture2D?[3];
-                    for (var m = 0; m < 3; m++)
+                    var made = new Texture2D?[Kinds.Length];
+                    for (var m = 0; m < made.Length; m++)
                     {
                         if (maps[m] is not { } map)
                             continue;
                         var (width, height) = (map.Levels[0].Width, map.Levels[0].Height);
-                        var format = m == 0 ? Brutal.VulkanApi.VkFormat.Bc1RGBASRGBBlock : Brutal.VulkanApi.VkFormat.Bc5UNormBlock;
+                        var format = m == 0 ? Brutal.VulkanApi.VkFormat.Bc1RGBASRGBBlock : m == Heights ? Brutal.VulkanApi.VkFormat.Bc4UNormBlock : Brutal.VulkanApi.VkFormat.Bc5UNormBlock;
                         made[m] = Texture2D.FromBlockLevels($"material.{MaterialLibrary.Materials[id].Name}.{m}", format, width, height, map.Data, map.Levels, later: false);
                     }
 
@@ -154,13 +157,13 @@ public sealed unsafe class MaterialTextures : IDisposable
     /// Each material's maps from the cache, or compressed from its files (and cached). Worker threads.
     private static List<(int, int, (byte[], (int, int, int)[])?[])> Bake((int Id, int Size)[] wanted)
     {
-        var result = wanted.Select(w => (w.Id, w.Size, new (byte[], (int, int, int)[])?[3])).ToList();
-        Parallel.For(0, wanted.Length * 3, n =>
+        var result = wanted.Select(w => (w.Id, w.Size, new (byte[], (int, int, int)[])?[Kinds.Length])).ToList();
+        Parallel.For(0, wanted.Length * Kinds.Length, n =>
         {
-            var (k, m) = (n / 3, n % 3);
+            var (k, m) = (n / Kinds.Length, n % Kinds.Length);
             var (id, size) = wanted[k];
             var material = MaterialLibrary.Materials[id];
-            if (MaterialLibrary.MapOf(material, m, size) is not { } map)
+            if ((m < Heights ? MaterialLibrary.MapOf(material, m, size) : material.Relief > 0f ? MaterialLibrary.HeightOf(material, size) : null) is not { } map)
                 return;
             try
             {
@@ -202,7 +205,7 @@ public sealed unsafe class MaterialTextures : IDisposable
         if (list.Count == 0)
             list.Add(0);
 
-        // Materials: tint and loaded; metres, metal, scatter.
+        // Materials: tint and loaded; metres, metal, scatter, and its heights' place in the array with its relief as the fraction (0: none).
         var info = new float4[Math.Max(materials.Length, 1) * 2];
         foreach (var m in materials)
         {
@@ -214,6 +217,14 @@ public sealed unsafe class MaterialTextures : IDisposable
         foreach (var (id, (maps, _)) in _loaded)
             if (maps[0] is null)
                 info[id * 2].W = 0f;
+        var heights = new List<(int Slot, Texture2D Map)>();
+        foreach (var (id, (maps, _)) in _loaded)
+            if (maps[Heights] is { } map && MaxMaps - 1 - heights.Count >= materials.Length * Heights)
+            {
+                var slot = MaxMaps - 1 - heights.Count;
+                heights.Add((slot, map));
+                info[id * 2 + 1].W = slot + Math.Clamp(materials[id].Relief, 0f, 0.9f);
+            }
 
         var (oldPool, oldLooks, oldList, oldMaterials) = (_pool, _looks, _list, _materials);
         var (looksBuffer, listBuffer, materialsBuffer) = (Upload(MemoryMarshal.AsBytes(looks.AsSpan()), "materials.looks"),
@@ -250,6 +261,7 @@ public sealed unsafe class MaterialTextures : IDisposable
             }
         }
 
+        images.AddRange(heights.Select(h => (h.Slot, new VkDescriptorImageInfo { Sampler = h.Map.Sampler, ImageView = h.Map.View, ImageLayout = VkImageLayout.ShaderReadOnlyOptimal })));
         var infos = images.Select(i => i.Info).ToArray();
         var lookInfo = new VkDescriptorBufferInfo { Buffer = looksBuffer.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of((long)VK.WHOLE_SIZE) };
         var listInfo = new VkDescriptorBufferInfo { Buffer = listBuffer.VkBuffer, Offset = ByteSize.Zero, Range = ByteSize.Of((long)VK.WHOLE_SIZE) };

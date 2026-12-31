@@ -45,7 +45,7 @@ void main()
     }
 
     vec2 ndc = clip.xy / clip.w;
-    vec2 uv = ndc * 0.5 + 0.5;
+    vec2 uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     vLampUv = uv;
     float distance = length(pc.place.xyz);
     vDistance = distance;

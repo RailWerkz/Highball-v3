@@ -53,6 +53,9 @@ public enum Reading
     MainVolts, MainAmps, GridAmps, GridF,
     /// How many radiator fans are turning; its shutters open (1).
     FansOn, ShuttersOpen,
+    /// Its head end power's volts (its line's while it's giving it, else none) and current (amps: its share of the train's cars' draw, at
+    /// those volts, three phase).
+    HepVolts, HepAmps,
 }
 
 /// Every locomotive's readings (Reading) for this frame, worked out once a frame (Fill) for the poses drawn: kept by the vehicle's key,
@@ -63,6 +66,9 @@ public sealed class CabReadings
 
     /// How long the acceleration's eased over (seconds).
     private const double AccelEase = 1.0;
+
+    /// Head end power's line volts (North America's: 480 V, three phase).
+    private const double HepLine = 480.0;
 
     private const double Mph = RailWerkz.Core.Settings.Units.MphPerMetrePerSecond, Feet = 3.2808399, Gallons = 264.17205, Klb = 1.0 / 4448.2216;
 
@@ -146,6 +152,12 @@ public sealed class CabReadings
         Set(Reading.GridF, s is null ? ambient : Fahrenheit(s.Grid));
         Set(Reading.FansOn, s?.FansOn ?? 0);
         Set(Reading.ShuttersOpen, s?.Shutters == true ? 1 : 0);
+        // (Head end power, as Train.Step shares it: the cars' draw between the engines giving it, each no more than it gives.)
+        var giving = s is { Hep: true, State: EngineState.Running } && car.Def.Engine.HepPower > 0.0;
+        var hepEngines = train.Cars.Count(e => e.Def.Electrical.Hep <= 0.0 && e.Systems is { Hep: true, State: EngineState.Running });
+        var hepEach = giving && hepEngines > 0 ? Math.Min(train.Cars.Sum(e => e.Def.Electrical.Hep) / hepEngines, car.Def.Engine.HepPower) : 0.0;
+        Set(Reading.HepVolts, giving ? HepLine : 0.0);
+        Set(Reading.HepAmps, hepEach / (Math.Sqrt(3.0) * HepLine));
         Set(Reading.RearBP, train.HasEot ? train.Cars[^1].BrakePipe : double.NaN);
         Set(Reading.Flow, train.Air.Flow);
         Set(Reading.MR, car.MainReservoir);

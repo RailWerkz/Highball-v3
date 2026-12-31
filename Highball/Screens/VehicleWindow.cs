@@ -316,6 +316,7 @@ public sealed class VehicleWindow
         StopKind.WorkZone => "WORK ZONE",
         StopKind.Derail => "DERAIL ON",
         StopKind.Gate => "GATE SHUT",
+        StopKind.WorkSign => "MEN AT WORK",
         _ => "TRACK NOT READ IN",
     };
 

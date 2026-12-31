@@ -128,6 +128,9 @@ public sealed class Railway(TrackNetwork network)
     /// The gates in the fences across it, as they stand.
     public Gates Gates { get; } = new(network);
 
+    /// The men at work signs on it, as they stand.
+    public WorkSigns WorkSigns { get; } = new(network);
+
     /// How each turnout's set for trains (by its junction's id): as it's laid (its Set) until a train or a driver throws it.
     private readonly Dictionary<int, int> _set = [];
 

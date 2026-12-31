@@ -10,23 +10,24 @@ public sealed record DiamondPlan(List<List<Trackbed.Piece>> Tracks, List<(int A,
 
 /// What a diamond group lays in place of its tracks' own, by distance along them: where each track's own rails are left out (the
 /// group's laid instead, cut for the flangeways), where its own ties are (the through track's lengthened in their place, or, the other
-/// track's, where they'd run into the through track's), each of the through track's ties lengthened (where, and how far it reaches either
-/// side of its track, to its right), where each keeps to the group's level, and at each crossing which track runs through (and, where
+/// track's, where they'd run into the through track's), each tie the group lays itself (every one where a track's own rails are left out, as
+/// its own ties go with them, and the through track's lengthened: whose, where, and how far it reaches either side of its track, to its right), where each keeps to the group's level, and at each crossing which track runs through (and, where
 /// it's steep, the stretch of the other's rails on slabs: from its last tie before to its first after).
 public sealed record DiamondLayout(List<(int Track, double From, double To)> Rails, List<(int Track, double From, double To)> Ties,
     List<(int Track, double S, double Low, double High)> Timbers, List<(int Track, double From, double To)> Level,
     List<(int Through, int Other, double ST, double SO, (double From, double To)? Slabs)> Crossings);
 
 /// A diamond group's own track, worked out from its tracks as they really run (curves and all), so it can't help but meet them, laid
-/// as real diamonds are. At each crossing the track crossed by the most (one track over several side by side) runs through on its own
+/// as real diamonds are (a bolted crossing with cast inserts). At each crossing the track crossed by the most (one track over several side by side) runs through on its own
 /// ties; the other's ties stop where they'd run into its, and the other's rails cross on the through track's ties: where a crossing's
-/// steep (crossing the through track's ties too near their length to sit on them every tie's width), each on a cast slab from its last
-/// tie before to its first after, and where it's shallow, on plates on the through track's ties, those lengthened out to carry its
-/// rails as far as its own ties are left out. Each
+/// steep (crossing the through track's ties too near their length to sit on them every tie's width), each on a base plate from its last
+/// tie before to its first after, and where it's shallower, on plates on the through track's ties, those lengthened out to carry its
+/// rails as far as its own ties are left out; one long plate under all the rails too close on a tie for one each. Each
 /// track's rails run through the group with a flangeway cut where the other's wheels cross, its ends there slanted along the other's
-/// rail, a guard rail inside each a flangeway off, flared at its ends; rails run on unbroken from one crossing to the next close by
-/// along a track. A cast plate under each place two rails cross (where there's no slab). Its tracks' beds overlapping show as one, but
-/// for where their tops lie flush, so a pad over that: flat, a hair above them.
+/// rail, a guard rail inside each a flangeway off, flared at its ends, a filler between the two and bolts through them; rails run on
+/// unbroken from one crossing to the next close by along a track. Where two rails cross, a casting: its flangeways' floor, and its arms solid
+/// under the rails' heads. Its tracks' beds overlapping show as one, but
+/// for where their tops lie flush, so a pad over that: a hair above them, as dirty at each place as the nearest track makes it.
 public static class DiamondMesh
 {
     private const double RailCentre = 0.7548, HeadHalf = 0.0373, Flangeway = 0.0476, TieLength = 2.5908;
@@ -44,15 +45,24 @@ public static class DiamondMesh
     /// How far a track eases from the group's level back onto its own grade.
     public const double LevelEase = 15.0;
 
-    /// How far a cast plate reaches from where two rails cross, along each; how far a slab reaches either side of its rail.
-    private const double Casting = 0.3, SlabHalf = 0.2;
+    /// How far a base plate reaches from its rail, out from the track and in past its guard rail.
+    private const double SlabOut = 0.2, SlabIn = 0.3;
 
-    /// The steepest crossing whose other track's rails are carried on plates on the through track's ties rather than on slabs (its sine).
-    private const double SlabFrom = 0.7;
+    /// The steepest crossing whose other track's rails are carried on plates on the through track's ties rather than on base plates (its sine).
+    private const double SlabFrom = 0.87;
 
-    /// A casting's or slab's top: a hair under the rails' seat, so a plate of the through track's own ties under it shows where they
+    /// How far past a rail's middle a plate on a tie reaches (one by itself, and a long one), and how far a casting's arms run on along each
+    /// rail past its middle block. How deep the flangeways are over their floors (Turnouts.cs's), and where a casting's underside is over the
+    /// rails' feet; how far to the side its arms fill, a hair inside the rails' heads; how far apart the fillers' bolts are. (By eye, but for the
+    /// flangeways' depth: no published sizes found.)
+    private const double PlateHalf = 0.178, PlateEdge = 0.16, Arm = 0.40, FloorUp = TrackMesh.RailHigh - 0.0495, UnderUp = 0.030, ArmHalf = 0.0362, BoltsApart = 0.55;
+
+    /// A base plate's top: a hair under the rails' seat, so a plate of the through track's own ties under it shows where they
     /// overlap, not the two flickering.
     private const float CastTop = RailFoot - 0.003f;
+
+    /// The shortest a tie's cut to.
+    private const double ShortTie = 0.7;
 
     /// Half a tie's width (along its track).
     private const double TieHalfWidth = 0.115;
@@ -270,29 +280,117 @@ public static class DiamondMesh
             // between its last tie kept before and its first after: past those its own ties carry them.)
             if (sin >= SlabFrom)
                 continue;
+            // (Every one of the through track's ties its rails cross, lengthened or not: the group lays those itself, plates and all.)
             var span = (carry + RailCentre) / sin + TieLength;
             foreach (var s in own.Where(s => Math.Abs(s - st) <= span))
             {
-                var (low, high) = (-TieLength * 0.5, TieLength * 0.5);
+                var ((low, high), crossed) = ((-TieLength * 0.5, TieLength * 0.5), false);
                 foreach (var otherOff in (ReadOnlySpan<double>)[-RailCentre, RailCentre])
                 {
                     var y = Across(track, s, other, otherOff, so);
+                    crossed |= Math.Abs(y) <= TieLength * 0.5;
                     var u = so;
                     Off(other, Beside(track, s, y), ref u);
                     if (Math.Abs(y) <= carry && u > resume[0] && u < resume[1])
                         (low, high) = (Math.Min(low, y - 0.35), Math.Max(high, y + 0.35));
                 }
 
-                if (low < -TieLength * 0.5 || high > TieLength * 0.5)
+                if (crossed || low < -TieLength * 0.5 || high > TieLength * 0.5)
                     timbers[(t, s)] = timbers.TryGetValue((t, s), out var was) ? (Math.Min(was.Low, low), Math.Max(was.High, high)) : (low, high);
             }
         }
 
-        // (Each lengthened tie in place of the through track's own there.)
+        // (And every other tie of each track's where its own rails are left out, but for those left out by the crossings: TrackMesh leaves a
+        // track's ties out wherever its rails are.)
+        var mergedRails = Merged(rails, JoinGap);
+        foreach (var (x, from, to) in mergedRails)
+        {
+            if (!slots.TryGetValue(x, out var own))
+                slots[x] = own = TieSlots(plan.Tracks[x]);
+            foreach (var s in own.Where(s => s >= from && s <= to && !ties.Exists(o => o.Item1 == x && s >= o.Item2 && s <= o.Item3)))
+                timbers.TryAdd((x, s), (-TieLength * 0.5, TieLength * 0.5));
+        }
+
+        // (A lengthened tie no longer than up to another track's own there: that holds the rails past it.)
+        foreach (var ((x, s), (low, high)) in timbers.Where(k => k.Value.Low < -TieLength * 0.5 - 1e-6 || k.Value.High > TieLength * 0.5 + 1e-6).ToList())
+        {
+            var (at, way, _) = On(plan.Tracks[x], s);
+            var near = new List<((double X, double Z) At, (double X, double Z) Way)>();
+            foreach (var (y, own) in slots.Where(k => k.Key != x))
+                foreach (var u in own)
+                    if (!ties.Exists(o => o.Item1 == y && u >= o.Item2 && u <= o.Item3) && On(plan.Tracks[y], u) is var there && Math.Abs(there.At.X - at.X) + Math.Abs(there.At.Z - at.Z) < 12.0)
+                        near.Add((there.At, there.Way));
+            bool Met(double off) => near.Exists(k =>
+            {
+                foreach (var side in (ReadOnlySpan<double>)[-TieHalfWidth, 0.0, TieHalfWidth])
+                {
+                    var d = (X: at.X - way.Z * off + way.X * side - k.At.X, Z: at.Z + way.X * off + way.Z * side - k.At.Z);
+                    if (Math.Abs(Dot(d, k.Way)) < TieHalfWidth + 0.03 && Math.Abs(Dot(d, Right(k.Way))) < TieLength * 0.5 + 0.03)
+                        return true;
+                }
+
+                return false;
+            });
+            double Until(double to)
+            {
+                var off = Math.Sign(to) * TieLength * 0.5;
+                while (Math.Abs(off) < Math.Abs(to) && !Met(off + Math.Sign(to) * 0.03))
+                    off += Math.Sign(to) * 0.03;
+                return Math.Abs(off) < Math.Abs(to) ? off : to;
+            }
+
+            timbers[(x, s)] = (low < -TieLength * 0.5 ? Until(low) : low, high > TieLength * 0.5 ? Until(high) : high);
+        }
+
+        // (Where a track's own ties stop at another's, each cut short instead if enough of it's clear of the others' to stand a rail on: so a
+        // slanting crossing's corners aren't left bare. Its ends held off them, and off those of any other track there.)
+        var kept_ = ties.ToList();
+        var standing = new List<((double X, double Z) At, (double X, double Z) Way, double Low, double High)>();
+        foreach (var (x, own) in slots)
+            foreach (var s in own)
+                if (timbers.TryGetValue((x, s), out var size) || !kept_.Exists(o => o.Item1 == x && s >= o.Item2 && s <= o.Item3))
+                    standing.Add((On(plan.Tracks[x], s).At, On(plan.Tracks[x], s).Way, size.High > size.Low ? size.Low : -TieLength * 0.5, size.High > size.Low ? size.High : TieLength * 0.5));
+        foreach (var (x, from, to) in kept_)
+            foreach (var s in slots[x].Where(s => s >= from && s <= to && !timbers.ContainsKey((x, s))).ToList())
+            {
+                var (at, way, _) = On(plan.Tracks[x], s);
+                var near = standing.Where(k => (k.At.X - at.X) * (k.At.X - at.X) + (k.At.Z - at.Z) * (k.At.Z - at.Z) < 36.0).ToList();
+                bool Clear(double off) => !near.Exists(k =>
+                {
+                    foreach (var side in (ReadOnlySpan<double>)[-TieHalfWidth, 0.0, TieHalfWidth])
+                    {
+                        var d = (X: at.X - way.Z * off + way.X * side - k.At.X, Z: at.Z + way.X * off + way.Z * side - k.At.Z);
+                        if (Math.Abs(Dot(d, k.Way)) < TieHalfWidth + 0.03 && Dot(d, Right(k.Way)) is var across && across > k.Low - 0.03 && across < k.High + 0.03)
+                            return true;
+                    }
+
+                    return false;
+                });
+                var (best, start) = ((Low: 0.0, High: 0.0), double.NaN);
+                const double Step = 0.04;
+                for (var off = -TieLength * 0.5; off <= TieLength * 0.5 + Step; off += Step)
+                {
+                    var clear = off <= TieLength * 0.5 + 1e-6 && Clear(off);
+                    if (clear && double.IsNaN(start))
+                        start = off;
+                    if (!clear && !double.IsNaN(start))
+                    {
+                        if (off - Step - start > best.High - best.Low)
+                            best = (start, off - Step);
+                        start = double.NaN;
+                    }
+                }
+
+                if (best.High - best.Low < ShortTie || !(best.Low < RailCentre - 0.2 && best.High > RailCentre + 0.2 || best.Low < -RailCentre - 0.2 && best.High > -RailCentre + 0.2))
+                    continue;
+                timbers[(x, s)] = best;
+                standing.Add((at, way, best.Low, best.High));
+            }
+
+        // (Each in place of the track's own there.)
         var laid = timbers.Select(k => (k.Key.Track, k.Key.S, k.Value.Low, k.Value.High)).OrderBy(k => k.Track).ThenBy(k => k.S).ToList();
         ties.AddRange(laid.Select(k => (k.Track, k.S - 0.05, k.S + 0.05)));
 
-        var mergedRails = Merged(rails, JoinGap);
         var mergedTies = Merged(ties, 0.0);
         var level = Merged(mergedRails.Concat(mergedTies).Select(r => (r.Track, r.From - 0.5, r.To + 0.5)), 0.0);
         return new DiamondLayout(mergedRails, mergedTies, laid, level, crossings);
@@ -300,13 +398,13 @@ public static class DiamondMesh
 
     /// A diamond group's own track added to a tile's (its corner's place in the route's metres).
     public static void Build(DiamondPlan plan, double x0, double z0, List<TrackVertex> vertices, List<uint> indices, List<TieInstance> timbers,
-        List<TieInstance> plates, float ballastSeed)
+        List<TieInstance> plates, float ballastSeed, List<TieInstance>? fittings = null)
     {
         var layout = Layout(plan);
         float3 Local((double X, double Z) p, double y) => new((float)(p.X - x0), (float)y, (float)(p.Z - z0));
         static float3 Side((double X, double Z) way) => new((float)-way.Z, 0f, (float)way.X);
 
-        // Where every two rails cross (each crossing's four), for its cast plate and to keep plates off it.
+        // Where every two rails cross (each crossing's four), for its casting.
         var corners = new List<(int A, int B, double SA, double SB, double OffA, double OffB, (double X, double Z) At)>();
         foreach (var (a, b, sa, sb) in plan.Crossings)
             foreach (var offA in (ReadOnlySpan<double>)[-RailCentre, RailCentre])
@@ -316,8 +414,30 @@ public static class DiamondMesh
                     corners.Add((a, b, s, t, offA, offB, Beside(plan.Tracks[a], s, offA)));
                 }
 
-        bool NearCorner((double X, double Z) p) =>
-            corners.Exists(c => (c.At.X - p.X) * (c.At.X - p.X) + (c.At.Z - p.Z) * (c.At.Z - p.Z) < (Casting + 0.12) * (Casting + 0.12));
+        // A bolt, a pair of spikes or a block (TrackMesh.Fittings), at a rail's foot, out to one side of it (+1: its right).
+        void Fitting(float shape, float3 at, (double X, double Z) way, int side) =>
+            fittings?.Add(TieInstance.At(at, side < 0 ? way : (-way.X, -way.Z)) with { Shape = shape });
+
+        // A solid along a track from one distance to another, from so far off it to so far, from so high over the rails' feet to so high.
+        void Along(List<Trackbed.Piece> track, double from, double to, double off0, double off1, double under, double top)
+        {
+            if (to - from < 0.02)
+                return;
+            var steps = Math.Max(1, (int)Math.Ceiling((to - from) / 1.0));
+            var rings = new List<float3[]>();
+            for (var k = 0; k <= steps; k++)
+            {
+                var (p, way, height) = On(track, from + (to - from) * k / steps);
+                var (at, side) = (Local(p, height + RailFoot), Side(way));
+                float3 Corner(double off, double up) => at + side * (float)off + new float3(0f, (float)up, 0f);
+                rings.Add([Corner(off0, under), Corner(off1, under), Corner(off1, top), Corner(off0, top)]);
+            }
+
+            TrackMesh.Loft(vertices, indices, rings, 2f);
+        }
+
+        // Each track's guard rails' straight stretches.
+        var guarded = layout.Rails.ConvertAll(r => (r.Track, From: r.From + Tail - GuardTail, To: r.To - Tail + GuardTail));
 
         // Each track's rails over its stretches: its running rails, and its guard rails inside them, each cut where another track's
         // flangeways cross it.
@@ -365,7 +485,7 @@ public static class DiamondMesh
 
             // (A rail along the track from one distance to another, so far off it (flared in at its ends), its ends slanted: sections
             // at its ends, where it starts and stops flaring, and every metre where the track bends.)
-            void Rail(double s0, double s1, Func<double, double> off, float slant0, float slant1, double[] breaks)
+            void Rail(double s0, double s1, Func<double, double> off, float slant0, float slant1, double[] breaks, bool guard)
             {
                 if (s1 - s0 < 0.02)
                     return;
@@ -381,7 +501,8 @@ public static class DiamondMesh
                     rings.Add((Local(p, height + RailFoot) + side * (float)off(s), side, (float)s, 1f, 0f, 1f));
                 }
 
-                TrackMesh.ExtrudeRail(vertices, indices, rings, slant0, slant1);
+                // (A guard rail's top's dull: the wheels don't run on it.)
+                TrackMesh.ExtrudeRail(vertices, indices, rings, slant0, slant1, guard ? [.. rings.Select(_ => 0.08f)] : null);
             }
 
             // (What's left of a stretch outside the cuts, each piece with its ends' slants: none where it's the stretch's own end.)
@@ -392,11 +513,11 @@ public static class DiamondMesh
                 {
                     if (cut1 <= at || cut0 >= s1)
                         continue;
-                    Rail(at, Math.Min(cut0, s1), lateral, slant, cutSlant, breaks);
+                    Rail(at, Math.Min(cut0, s1), lateral, slant, cutSlant, breaks, guard);
                     (at, slant) = (Math.Max(at, cut1), cutSlant);
                 }
 
-                Rail(at, s1, lateral, slant, 0f, breaks);
+                Rail(at, s1, lateral, slant, 0f, breaks, guard);
             }
 
             var (guardFrom, guardTo) = (from + Tail - GuardTail, to - Tail + GuardTail);
@@ -407,113 +528,177 @@ public static class DiamondMesh
                 var guard = off - sign * Guard;
                 double Flared(double s) => guard - sign * FlareIn * Math.Clamp(Math.Max(guardFrom - s, s - guardTo) / Flare, 0.0, 1.0);
                 Pieces(guardFrom - Flare, guardTo + Flare, guard, true, Flared, [guardFrom, guardTo]);
+
+                // (The filler between the two, up to the flangeway's floor (a hair under the castings'), and the bolts through it all, clear of the
+                // castings' own.)
+                Along(track, guardFrom, guardTo, off - sign * 0.006, guard + sign * 0.006, UnderUp, FloorUp - 0.001);
+                var crossed = corners.Where(c => c.A == x && c.OffA == off || c.B == x && c.OffB == off).Select(c => c.A == x ? c.SA : c.SB).ToList();
+                var bolts = Math.Max(1, (int)Math.Round((guardTo - guardFrom - 0.2) / BoltsApart));
+                for (var k = 0; k <= bolts; k++)
+                {
+                    var s = guardFrom + 0.1 + (guardTo - guardFrom - 0.2) * k / bolts;
+                    if (crossed.Exists(c => Math.Abs(c - s) < Arm + 0.35))
+                        continue;
+                    var (p, way, height) = On(track, s);
+                    Fitting(-4f, Local(p, height + RailFoot) + Side(way) * (float)off, way, (int)sign);
+                }
             }
         }
 
-        // Under the other track's rails where a crossing's steep, a cast slab each, from its last tie before to its first after; else a
-        // cast plate where each two rails cross. Their tops the rails' seat (a hair under).
+        // Where two rails cross, a casting: a block under them and their guard rails, up to the flangeways' floor; and its arms on along each rail,
+        // solid from the webs out to just inside the heads on both outer sides, bolted through.
+        foreach (var (a, b, sa, sb, offA, offB, _) in corners)
+        {
+            var (ta, tb) = (plan.Tracks[a], plan.Tracks[b]);
+            var (signA, signB) = (Math.Sign(offA), Math.Sign(offB));
+            var (wa, wb) = (On(ta, sa).Way, On(tb, sb).Way);
+            var sin = Math.Max(Math.Abs(wa.X * wb.Z - wa.Z * wb.X), 0.1);
+            var level_ = On(ta, sa).Height + RailFoot;
+            float3[] Ring(double up) => [.. ((ReadOnlySpan<(double, double)>)[(ArmHalf, ArmHalf), (-Guard - ArmHalf, ArmHalf), (-Guard - ArmHalf, -Guard - ArmHalf), (ArmHalf, -Guard - ArmHalf)]).ToArray()
+                .Select(c => Local(Beside(ta, Meet(ta, offA + signA * c.Item1, tb, offB + signB * c.Item2, sa, sb).S, offA + signA * c.Item1), level_ + up))];
+            TrackMesh.Loft(vertices, indices, [Ring(UnderUp), Ring(FloorUp)], TurnoutMesh.CastSteel);
+            foreach (var (track, s, off, sign, x) in (ReadOnlySpan<(List<Trackbed.Piece>, double, double, int, int)>)[(ta, sa, offA, signA, a), (tb, sb, offB, signB, b)])
+            {
+                var (_, from, to) = guarded.Find(g => g.Track == x && s >= g.From && s <= g.To);
+                var reach = (Guard + ArmHalf) / sin + Arm;
+                var (s0, s1) = (Math.Max(s - reach, from), Math.Min(s + reach, to));
+                // (Each stopped either side of the other track's flangeway: nothing over its floor there.)
+                var (other, otherOff, otherSign, near) = x == a ? (tb, offB, signB, sb) : (ta, offA, signA, sa);
+                foreach (var (in_, out_) in (ReadOnlySpan<(double, double)>)[(off, off + sign * ArmHalf), (off - sign * Guard, off - sign * (Guard + ArmHalf))])
+                {
+                    var (low, high) = (double.MaxValue, double.MinValue);
+                    foreach (var mine in (ReadOnlySpan<double>)[in_, out_])
+                        foreach (var its in (ReadOnlySpan<double>)[otherOff - otherSign * HeadHalf, otherOff - otherSign * (HeadHalf + Flangeway)])
+                        {
+                            var at = Meet(track, mine, other, its, s, near).S;
+                            (low, high) = (Math.Min(low, at - 0.002), Math.Max(high, at + 0.002));
+                        }
+
+                    Along(track, s0, Math.Min(low, s1), in_, out_, UnderUp - 0.004, 0.150);
+                    Along(track, Math.Max(high, s0), s1, in_, out_, UnderUp - 0.004, 0.150);
+                }
+
+                foreach (var d in (ReadOnlySpan<double>)[-reach + 0.08, -reach + 0.27, reach - 0.27, reach - 0.08])
+                    if (s + d > s0 && s + d < s1)
+                    {
+                        var (p, way, height) = On(track, s + d);
+                        Fitting(-1f, Local(p, height + RailFoot) + Side(way) * (float)(off + sign * 0.026), way, sign);
+                    }
+            }
+        }
+
+        // Under the other track's rails where a crossing's steep, a base plate each, from its last tie before to its first after, its top the
+        // rails' seat (a hair under).
         var level = On(plan.Tracks[plan.Crossings[0].A], plan.Crossings[0].SA).Height;
-        var slabbed = new List<(int Other, double From, double To)>();
+        var slabbed = new List<(int Other, int Sign, double From, double To, double Near)>();
         foreach (var (t, o, st, so, slabs) in layout.Crossings)
         {
-            var (through, other) = (plan.Tracks[t], plan.Tracks[o]);
-            foreach (var otherOff in (ReadOnlySpan<double>)[-RailCentre, RailCentre])
+            if (slabs is not var (from, to))
+                continue;
+            foreach (var sign in (ReadOnlySpan<int>)[-1, 1])
             {
-                if (slabs is var (from, to))
-                {
-                    Slab(vertices, indices, [.. ((ReadOnlySpan<(double, double)>)[(-SlabHalf, from), (SlabHalf, from), (SlabHalf, to), (-SlabHalf, to)]).ToArray()
-                        .Select(c => Local(Beside(other, c.Item2, otherOff + c.Item1), level + CastTop))], CastTop - TieTop);
-                    slabbed.Add((o, from, to));
-                    continue;
-                }
-
-                foreach (var throughOff in (ReadOnlySpan<double>)[-RailCentre, RailCentre])
-                {
-                    var (s, u) = Meet(through, throughOff, other, otherOff, st, so);
-                    (double X, double Z) Corner(double dt, double dO) => Beside(through, Meet(through, throughOff + dt, other, otherOff + dO, s, u).S, throughOff + dt);
-                    Slab(vertices, indices, [.. ((ReadOnlySpan<(double, double)>)[(-1, -1), (1, -1), (1, 1), (-1, 1)]).ToArray()
-                        .Select(c => Local(Corner(c.Item1 * Casting, c.Item2 * Casting), level + CastTop))], CastTop - TieTop);
-                }
+                Slab(vertices, indices, [.. ((ReadOnlySpan<(double, double)>)[(SlabOut, from), (-SlabIn, from), (-SlabIn, to), (SlabOut, to)]).ToArray()
+                    .Select(c => Local(Beside(plan.Tracks[o], c.Item2, sign * (RailCentre + c.Item1)), level + CastTop))], CastTop - TieTop);
+                slabbed.Add((o, sign, from, to, so));
             }
         }
 
-        // Where the tracks' beds' tops overlap, a pad a hair above them (so it's what's seen there, not the two flickering), textured
-        // just as the through track's bed under it is, so it's seen as that bed.
+        // Where the tracks' beds' tops overlap, a pad a hair above them (so it's what's seen there, not the two flickering), textured as they are
+        // (by the world), its dirt by how far each place is from the nearest of the tracks: so it runs on into each bed at its edges.
         foreach (var (t, o, st, so, _) in layout.Crossings)
         {
             var (through, other) = (plan.Tracks[t], plan.Tracks[o]);
             var shoulder = (double)TrackMesh.Shoulder;
-            var padCorners = ((ReadOnlySpan<(double, double)>)[(-1, -1), (1, -1), (1, 1), (-1, 1)]).ToArray().Select(c =>
-            {
-                var (s, _) = Meet(through, c.Item1 * shoulder, other, c.Item2 * shoulder, st, so);
-                return (Place: Local(Beside(through, s, c.Item1 * shoulder), level), Uv: new float2((float)BedAlong(through, s), (float)(c.Item1 * shoulder)));
-            }).ToArray();
-            Pad(vertices, indices, padCorners, ballastSeed);
+            const int Cells = 12;
+            var first = (uint)vertices.Count;
+            for (var i = 0; i <= Cells; i++)
+                for (var k = 0; k <= Cells; k++)
+                {
+                    var (a, b) = ((2.0 * i / Cells - 1.0) * shoulder, (2.0 * k / Cells - 1.0) * shoulder);
+                    var (s, _) = Meet(through, a, other, b, st, so);
+                    var p = Beside(through, s, a);
+                    // (Let down to them at its edges.)
+                    var lift = i is 0 or Cells || k is 0 or Cells ? -0.002f : PadLift;
+                    vertices.Add(new TrackVertex(Local(p, level + TrackMesh.Crib + lift), new float3(0f, 1f, 0f),
+                        new float2((float)BedAlong(through, s), (float)Math.Min(Math.Abs(a), Math.Abs(b))), new float2(0f, ballastSeed)));
+                }
+
+            for (var i = 0; i < Cells; i++)
+                for (var k = 0; k < Cells; k++)
+                {
+                    var c = first + (uint)(i * (Cells + 1) + k);
+                    TrackMesh.QuadOut(vertices, indices, c, c + 1, c + Cells + 2, c + Cells + 1);
+                }
         }
 
-        // The through track's ties lengthened, each in place of its own there.
+        // The group's own ties, and on each a plate under every rail that stands on it, square to its rail: or one long one under those too close for
+        // one each (a rail and its guard rail; two tracks' where they come together), spiked outside its outermost. None where a base plate is.
         foreach (var (t, s, low, high) in layout.Timbers)
         {
-            var (at, way, height) = On(plan.Tracks[t], s);
-            timbers.Add(TieInstance.At(Local(at, height + TieTop) + Side(way) * (float)((low + high) * 0.5), way, (float)((high - low) / TieLength)));
-        }
+            var track = plan.Tracks[t];
+            var (at, way, height) = On(track, s);
+            var top = Local(at, height + TieTop);
+            timbers.Add(TieInstance.At(top + Side(way) * (float)((low + high) * 0.5), way, (float)((high - low) / TieLength)));
 
-        // A plate under each of the other track's rails where it crosses a tie of the through track's, turned to its rail (not on a slab,
-        // nor where a cast plate is): the through track's own ties' plates are their own.
-        foreach (var (t, o, st, so, _) in layout.Crossings)
-        {
-            var (through, other) = (plan.Tracks[t], plan.Tracks[o]);
-            var lengthened = layout.Timbers.Where(k => k.Track == t).ToDictionary(k => k.S, k => (k.Low, k.High));
-            foreach (var s in TieSlots(through))
+            // (Each rail on it: how far across it reaches from and to, its outermost rails there, which way they run and whether one plate does.)
+            var on = new List<(double From, double To, double First, double Last, (double X, double Z) FirstWay, (double X, double Z) LastWay, bool Plain)>();
+            void Stand(int x, double off, Func<double, double> acrossAt, double u, (double X, double Z) railWay)
             {
-                var (low, high) = lengthened.TryGetValue(s, out var extent) ? extent : (-TieLength * 0.5, TieLength * 0.5);
-                foreach (var otherOff in (ReadOnlySpan<double>)[-RailCentre, RailCentre])
+                var sign = Math.Sign(off);
+                var guard = guarded.Exists(g => g.Track == x && u >= g.From && u <= g.To);
+                var (rail, last) = (acrossAt(off), acrossAt(guard ? off - sign * Guard : off));
+                var (a, b) = guard ? (acrossAt(off + sign * PlateEdge), acrossAt(off - sign * (Guard + PlateEdge))) : (acrossAt(off - PlateHalf), acrossAt(off + PlateHalf));
+                if (Math.Min(rail, last) < low + 0.08 || Math.Max(rail, last) > high - 0.08)
+                    return;
+                on.Add((Math.Max(Math.Min(a, b), low + 0.02), Math.Min(Math.Max(a, b), high - 0.02), Math.Min(rail, last), Math.Max(rail, last), railWay, railWay, !guard));
+            }
+
+            foreach (var off in (ReadOnlySpan<double>)[-RailCentre, RailCentre])
+            {
+                var p = Beside(track, s, off);
+                if (!slabbed.Exists(b =>
                 {
-                    var y = Across(through, s, other, otherOff, so);
-                    if (y < low + 0.15 || y > high - 0.15)
+                    var u = b.Near;
+                    var y = (Off(plan.Tracks[b.Other], p, ref u) - b.Sign * RailCentre) * b.Sign;
+                    return u > b.From - 0.1 && u < b.To + 0.1 && y < SlabOut + 0.1 && y > -SlabIn - 0.1;
+                }))
+                    Stand(t, off, y => y, s, way);
+            }
+
+            foreach (var (through, o, st, so, slabs) in layout.Crossings)
+            {
+                if (through != t || slabs is not null)
+                    continue;
+                var other = plan.Tracks[o];
+                foreach (var off in (ReadOnlySpan<double>)[-RailCentre, RailCentre])
+                {
+                    var y = Across(track, s, other, off, so);
+                    if (Math.Abs(y) > 20.0)
                         continue;
-                    var p = Beside(through, s, y);
                     var u = so;
-                    Off(other, p, ref u);
-                    if (NearCorner(p) || slabbed.Exists(c => c.Other == o && u >= c.From && u <= c.To))
-                        continue;
-                    plates.Add(TieInstance.At(Local(p, level + TieTop), On(other, u).Way));
+                    Off(other, Beside(track, s, y), ref u);
+                    var railWay = On(other, u).Way;
+                    Stand(o, off, e => Across(track, s, other, e, u), u, Dot(railWay, way) < 0.0 ? (-railWay.X, -railWay.Z) : railWay);
                 }
             }
-        }
-    }
 
-    /// A crossing's pad of ballast: flat over four corners (in order round it, from the tile's corner, at the formation's height, each with
-    /// where the ballast's texture is there), its top a hair over the beds' tops, a lip round it down to them.
-    private static void Pad(List<TrackVertex> vertices, List<uint> indices, (float3 Place, float2 Uv)[] corners, float ballastSeed)
-    {
-        var material = new float2(0f, ballastSeed);
-        var (top, lip) = ((float)TrackMesh.Crib + PadLift, PadLift);
-        var middle = (corners[0].Place + corners[1].Place + corners[2].Place + corners[3].Place) * 0.25f;
-        void Face((float3 P, float2 Uv) a, (float3 P, float2 Uv) b, (float3 P, float2 Uv) c, (float3 P, float2 Uv) d, float3 normal)
-        {
-            var first = (uint)vertices.Count;
-            foreach (var (p, uv) in (ReadOnlySpan<(float3, float2)>)[a, b, c, d])
-                vertices.Add(new TrackVertex(p, normal, uv, material));
-            TrackMesh.Quad(vertices, indices, first, first + 1, first + 2, first + 3);
-        }
+            on.Sort((a, b) => a.From.CompareTo(b.From));
+            for (var k = 0; k < on.Count; k++)
+            {
+                var plate = on[k];
+                for (; k + 1 < on.Count && on[k + 1].From < plate.To + 0.03; k++)
+                    plate = (plate.From, Math.Max(plate.To, on[k + 1].To), Math.Min(plate.First, on[k + 1].First), Math.Max(plate.Last, on[k + 1].Last),
+                        plate.First <= on[k + 1].First ? plate.FirstWay : on[k + 1].FirstWay, plate.Last >= on[k + 1].Last ? plate.LastWay : on[k + 1].LastWay, false);
+                if (plate.Plain)
+                {
+                    plates.Add(TieInstance.At(top + Side(way) * (float)plate.First, plate.FirstWay));
+                    continue;
+                }
 
-        var up = new float3(0f, top, 0f);
-        var raised = corners.Select(c => (P: c.Place + up, c.Uv)).ToArray();
-        Face(raised[0], raised[1], raised[2], raised[3], new float3(0f, 1f, 0f));
-        for (var k = 0; k < 4; k++)
-        {
-            var (a, b) = (raised[k].P, raised[(k + 1) % 4].P);
-            var d = b - a;
-            var normal = new float3(d.Z, 0f, -d.X);
-            var length = MathF.Max(MathF.Sqrt(normal.X * normal.X + normal.Z * normal.Z), 1e-6f);
-            normal *= 1f / length;
-            var away = (a + b) * 0.5f - middle;
-            if (normal.X * away.X + normal.Z * away.Z < 0f)
-                normal *= -1f;
-            var drop = new float3(0f, -lip, 0f);
-            var (ua, ub) = (raised[k].Uv, raised[(k + 1) % 4].Uv);
-            Face((a, ua), (b, ub), (b + drop, ub), (a + drop, ua), normal);
+                TurnoutMesh.PlateOn(vertices, indices, top, way, (float)plate.From, (float)plate.To, TrackMesh.Hash((int)Math.Round((at.X + plate.From) * 41.0) * 73856093 ^ (int)Math.Round(at.Z * 41.0) * 19349663));
+                Fitting(-2f, top + Side(way) * (float)plate.First, plate.FirstWay, -1);
+                Fitting(-2f, top + Side(way) * (float)plate.Last, plate.LastWay, 1);
+            }
         }
     }
 

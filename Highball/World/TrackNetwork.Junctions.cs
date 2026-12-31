@@ -79,6 +79,17 @@ public sealed partial class TrackNetwork
         }
 
         MarkLegs(junction);
+        TouchPoints(junction);
+    }
+
+    /// The tiles of the track at its points marked changed too: its low stand's lever's tie is laid in place of one of theirs.
+    private void TouchPoints(TrackJunction junction)
+    {
+        foreach (var p in junction.Points)
+            if (_nodes.TryGetValue(p, out var node))
+                foreach (var segment in node.Segments)
+                    if (segment.Tile != junction.Tile)
+                        Changed.Touch(segment.Tile);
     }
 
     /// Its legs' marks (TrackSegment.Leg) set as they now are.
@@ -109,6 +120,7 @@ public sealed partial class TrackNetwork
             }
 
         MarkLegs(junction);
+        TouchPoints(junction);
     }
 
     public void AddJunction(TrackJunction junction)
@@ -182,6 +194,7 @@ public sealed partial class TrackNetwork
                 Hand = Enum.TryParse<Hand>((string?)e.Attribute("Hand"), out var hand) ? hand : Hand.Left,
                 Stand = Enum.TryParse<Hand>((string?)e.Attribute("Stand"), out var stand) ? stand : Hand.Left,
                 Controlled = (bool?)e.Attribute("Controlled") ?? false,
+                HighStand = (bool?)e.Attribute("HighStand") ?? false,
                 Name = (string?)e.Attribute("Name") is { Length: > 0 } name ? name : null,
                 Set = (int?)e.Attribute("Set") ?? 0,
                 Crossing = Ids(e, "Crossing"),
@@ -221,6 +234,8 @@ public sealed partial class TrackNetwork
                     text.Append(c, $" Stand=\"{j.Stand}\"");
                 if (j.Controlled)
                     text.Append(" Controlled=\"true\"");
+                if (j.HighStand)
+                    text.Append(" HighStand=\"true\"");
                 if (j.Name is { Length: > 0 } name)
                     text.Append($" Name=\"{System.Security.SecurityElement.Escape(name)}\"");
                 if (j.Set != 0)
@@ -722,6 +737,7 @@ public sealed partial class TrackNetwork
             Hand = plan.Hand,
             Stand = plan.Stand,
             Controlled = plan.Controlled,
+            HighStand = plan.HighStand,
             Set = plan.Kind == JunctionKind.Diamond ? 0 : Math.Clamp(set, 0, 1),
             Crossing = crossing,
             At = crossAt,
@@ -813,7 +829,7 @@ public sealed partial class TrackNetwork
             _ when hand == junction.Hand => PlanCrossover(first!, second!, at, frame.Way, number, junction.Stand),
             _ => PlanCrossover(second!, first!, beside, frame.Way, number, junction.Stand),
         };
-        if (plan is null || Place(plan with { Controlled = junction.Controlled }, heightAt, junction.Id, junction.Set) is not { } placed)
+        if (plan is null || Place(plan with { Controlled = junction.Controlled, HighStand = junction.HighStand }, heightAt, junction.Id, junction.Set) is not { } placed)
             return null;
         // (Its name kept.)
         if (junction.Name is null)

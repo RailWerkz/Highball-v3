@@ -150,7 +150,7 @@ public sealed class RoadBridges(TrackNetwork Track, RoadNetwork Roads)
     {
         var heights = RoadNetwork.HeightsFor(segment);
         var step = count > 1 ? segment.Part.Length / (count - 1) : 0.0;
-        var reach = segment.Section.Outer + TrackTunnel.SideClear;
+        var reach = segment.Section.Full + TrackTunnel.SideClear;
         var over = new List<(int K, double Height)>();
         var tracks = TrackStretches(segment, reach);
         if (tracks.Count == 0)
@@ -317,7 +317,7 @@ public sealed class RoadBridges(TrackNetwork Track, RoadNetwork Roads)
 
             if (points.Count < 2 || Tiles.Under((points[points.Count / 2].X, points[points.Count / 2].Z)) != tile)
                 continue;
-            var half = deck.Max(d => d.Segment.Section.Outer);
+            var half = deck.Max(d => d.Segment.Section.Full);
             var length = 0.0;
             for (var k = 1; k < points.Count; k++)
                 length += Math.Sqrt((points[k].X - points[k - 1].X) * (points[k].X - points[k - 1].X) + (points[k].Z - points[k - 1].Z) * (points[k].Z - points[k - 1].Z));
@@ -362,7 +362,7 @@ public sealed class RoadBridges(TrackNetwork Track, RoadNetwork Roads)
                     if (along is < 0.0 or > 1.0 || distance > OnRoadBridge)
                         continue;
                     points.Add((along, at.X, RoadNetwork.HeightAlong(heights, t), at.Z));
-                    half = Math.Max(half, segment.Section.Outer);
+                    half = Math.Max(half, segment.Section.Full);
                 }
             }
 
@@ -382,7 +382,7 @@ public sealed class RoadBridges(TrackNetwork Track, RoadNetwork Roads)
     {
         if (bridge.Piers is { } set)
             return set;
-        var wide = half ?? RoadOf(bridge).Select(s => s.Section.Outer).DefaultIfEmpty(0.0).Max();
+        var wide = half ?? RoadOf(bridge).Select(s => s.Section.Full).DefaultIfEmpty(0.0).Max();
         var length = Math.Sqrt((bridge.EndX - bridge.X) * (bridge.EndX - bridge.X) + (bridge.EndZ - bridge.Z) * (bridge.EndZ - bridge.Z));
         var spans = Math.Max(1, (int)Math.Ceiling(length / TrackNetwork.BridgeSpanMost));
         var piers = new List<double>();
@@ -424,7 +424,7 @@ public sealed class RoadBridges(TrackNetwork Track, RoadNetwork Roads)
         // (The ground as the track near it cuts it: no higher than a cut's side rising from its formation, Trackbed.CutSlope, but where
         // it's in a tunnel.)
         // (Only the track within reach of each stretch of it looked at there: TrackStretches.)
-        var cutting = TrackStretches(segment, segment.Section.Outer + Trackbed.Reach);
+        var cutting = TrackStretches(segment, segment.Section.Full + Trackbed.Reach);
         var natural = groundAt;
         // (The ground as it lies wherever the road's no more than BridgeAbove over that already: a cut only lowers it, and it's no gap
         // there either way; and a track's tunnel looked for only where its cut would lower it.)
@@ -459,7 +459,7 @@ public sealed class RoadBridges(TrackNetwork Track, RoadNetwork Roads)
         var set = SetBridged(segment);
         var held = RoadLeast()(segment, heights.Length);
         var steps = Math.Max(1, (int)Math.Ceiling(part.Length));
-        var half = segment.Section.Outer;
+        var half = segment.Section.Full;
         var join = TrackNetwork.BridgeGap / Math.Max(part.Length, 1e-6);
         double? start = null;
         var last = 0.0;
@@ -570,7 +570,7 @@ public sealed class RoadBridges(TrackNetwork Track, RoadNetwork Roads)
     public ((double X, double Z) From, (double X, double Z) To, double Height) RoadBridgeOn(RoadSegment segment)
     {
         var part = segment.Part;
-        var half = segment.Section.Outer;
+        var half = segment.Section.Full;
         var heights = RoadNetwork.HeightsFor(segment);
         var steps = Math.Max(1, (int)Math.Ceiling(part.Length));
         var height = double.MinValue;

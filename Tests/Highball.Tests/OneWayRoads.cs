@@ -51,14 +51,14 @@ public static class OneWayRoads
         // (Its mesh, built as the world builds it: each vertex across the piece (left of its part), and its height.)
         var meshes = new RoadMeshes();
         meshes.Set(read.TileSegments, read.TileAreas, _ => null, (_, _) => false);
-        var work = Peek.Field<Task<List<(Tile Tile, int Signature, TrackVertex[] Vertices, uint[] Indices)>>>(meshes, "_work");
-        var (_, _, vertices, indices) = work.Result.Single();
+        var work = Peek.Field<Task<List<(Tile Tile, int Signature, TrackVertex[] Vertices, uint[] Indices, GroundCuts Cuts, Dictionary<(int I, int J), LipPiece[]> Lips)>>>(meshes, "_work");
+        var (_, _, vertices, indices, _, _) = work.Result.Single();
         var origin = (X: back.Tile.I * Tiles.Size, Z: -back.Tile.J * Tiles.Size);
         var left = JunctionGeometry.LeftOf(back.Part.DirectionAt(0.5));
         double Across(TrackVertex v) => (v.Position.X + origin.X - MidX) * left.X + (v.Position.Z + origin.Z - MidZ) * left.Z;
         var section5 = back.Section;
         var paint = vertices.Where(v => v.Material.X == 9f).ToList();
-        bool Yellow(TrackVertex v) => v.Material.Y * 16f >= 8f;
+        bool Yellow(TrackVertex v) => v.Material.Y % 1f * 16f >= 8f;
         // (Each line's middle: its vertices across in pairs, a line's width apart.)
         // (Its paint's vertices across, in order, a line each run of them nearer than half a metre one to the next.)
         var lines = new List<(bool Yellow, double At)>();
@@ -85,7 +85,7 @@ public static class OneWayRoads
         run.Check(whites.Count == 5 && Math.Abs(whites[^1].At - whiteAt) < 0.1, $"one-way: five white lines (its right edge and four between its lanes), its edge at {(whites.Count > 0 ? whites[^1].At : double.NaN):0.00} m ({whiteAt:0.00} m)");
         var gaps = lines.Zip(lines.Skip(1), (p, q) => q.At - p.At).ToList();
         run.Check(gaps.Take(5).All(g => Math.Abs(g - section5.Lane) < 0.1), $"one-way: its lines a lane apart ({string.Join(", ", gaps.Select(g => g.ToString("0.00", CultureInfo.InvariantCulture)))} m)");
-        var surface = vertices.Where(v => v.Material.X == 6f && Math.Abs(Math.Abs(Across(v)) - section5.Outer) < 0.01).ToList();
+        var surface = vertices.Where(v => MathF.Round(v.Material.X) == Crossings.RoadCode("Asphalt") && Math.Abs(Math.Abs(Across(v)) - section5.Outer) < 0.01).ToList();
         var high = surface.Where(v => Across(v) < 0.0).Average(v => v.Position.Y);
         var low = surface.Where(v => Across(v) > 0.0).Average(v => v.Position.Y);
         run.Check(Math.Abs(high - low - Crossings.Crossfall * section5.Width) < 0.01, $"one-way: its traffic's left edge {high - low:0.000} m over its right ({Crossings.Crossfall * section5.Width:0.000} m)");

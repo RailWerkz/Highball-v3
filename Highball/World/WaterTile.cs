@@ -108,24 +108,25 @@ public sealed record WaterTile(List<WaterArea> Areas, List<WaterLine> Lines)
         }
     }
 
-    /// The water's level over a grid of cells a side across the tile, and margin cells more round it (rows north to south, the first the
-    /// margin's): NaN where there's none. Lines first, each cell within half its width (at least minRadius cells) of one taking its level
-    /// where it's nearest (the wider line's where two meet); then lakes, their level over all of them; then the river areas' cells left,
-    /// each the level of the water nearest it through the area. Only cells whose middles are in the water are.
-    public float[] Levels(int cells, int margin, float minRadius) => Levels(cells, margin, minRadius, out _);
-
     /// The narrowest waterway (metres) that spreads to its banks as a lake or river does: a narrower one keeps to about its own width.
     private const float Wide = 15f;
 
-    /// The same, and which of the cells are a narrow waterway's alone (in no lake or river area).
-    public float[] Levels(int cells, int margin, float minRadius, out bool[] narrow)
+    /// The water over a grid of cells: which are in it, the level baked for each (NaN for a river's area away from its lines: its level's
+    /// the ground's, WaterSurface), which are a waterway line's alone (in no lake or river
+    /// area), and which of those a narrow one's.
+    public sealed record Grid(bool[] Wet, float[] Level, bool[] Line, bool[] Narrow);
+
+    /// The water over a grid of cells a side across the tile (rows north to south). Lines first, each cell within half its width (at
+    /// least minRadius cells) of one taking its level where it's nearest (the wider line's where two meet); then lakes, their level over
+    /// all of them; and the river areas. Only cells whose middles are in the water are.
+    public Grid Over(int cells, float minRadius)
     {
-        var side = cells + 2 * margin;
+        var side = cells;
         var size = (float)(Tiles.Size / cells);
         var level = new float[side * side];
         var widest = new float[side * side];
         Array.Fill(level, float.NaN);
-        float Centre(int i) => (i - margin + 0.5f) * size;
+        float Centre(int i) => (i + 0.5f) * size;
 
         foreach (var line in Lines)
         {
@@ -154,47 +155,19 @@ public sealed record WaterTile(List<WaterArea> Areas, List<WaterLine> Lines)
             }
         }
 
-        var thin = new bool[side * side];
-        for (var at = 0; at < thin.Length; at++)
-            thin[at] = !float.IsNaN(level[at]) && widest[at] < Wide;
-        narrow = thin;
-
-        var riverArea = new bool[side * side];
+        var (wet, lined, narrow) = (new bool[side * side], new bool[side * side], new bool[side * side]);
+        for (var at = 0; at < wet.Length; at++)
+            (wet[at], lined[at], narrow[at]) = (!float.IsNaN(level[at]), !float.IsNaN(level[at]), widest[at] is > 0f and < Wide);
         foreach (var area in Areas)
-            Fill(area, (at) =>
+            Fill(area, at =>
             {
-                thin[at] = false;
+                (wet[at], lined[at], narrow[at]) = (true, false, false);
                 if (area.Kind == WaterKind.Lake)
                     level[at] = area.Level;
-                else
-                    riverArea[at] = true;
             });
+        return new Grid(wet, level, lined, narrow);
 
-        // (The river areas' cells without a level: each the level of the nearest with one, spreading through the area.)
-        var queue = new Queue<int>();
-        for (var at = 0; at < level.Length; at++)
-            if (riverArea[at] && !float.IsNaN(level[at]))
-                queue.Enqueue(at);
-        while (queue.Count > 0)
-        {
-            var at = queue.Dequeue();
-            var (x, z) = (at % side, at / side);
-            foreach (var (dx, dz) in (ReadOnlySpan<(int, int)>)[(1, 0), (-1, 0), (0, 1), (0, -1)])
-            {
-                var (nx, nz) = (x + dx, z + dz);
-                if (nx < 0 || nz < 0 || nx >= side || nz >= side)
-                    continue;
-                var next = nz * side + nx;
-                if (!riverArea[next] || !float.IsNaN(level[next]))
-                    continue;
-                level[next] = level[at];
-                queue.Enqueue(next);
-            }
-        }
-
-        return level;
-
-        int Cell(float metres) => (int)MathF.Floor(metres / size) + margin;
+        int Cell(float metres) => (int)MathF.Floor(metres / size);
 
         // (An area's cells: each row's crossings of its rings' edges, sorted, the cells between each pair in.)
         void Fill(WaterArea area, Action<int> cell)
@@ -217,8 +190,8 @@ public sealed record WaterTile(List<WaterArea> Areas, List<WaterLine> Lines)
                 crossings.Sort();
                 for (var c = 0; c + 1 < crossings.Count; c += 2)
                 {
-                    var from = Math.Max((int)MathF.Ceiling(crossings[c] / size - 0.5f) + margin, 0);
-                    var to = Math.Min((int)MathF.Floor(crossings[c + 1] / size - 0.5f) + margin, side - 1);
+                    var from = Math.Max((int)MathF.Ceiling(crossings[c] / size - 0.5f), 0);
+                    var to = Math.Min((int)MathF.Floor(crossings[c + 1] / size - 0.5f), side - 1);
                     for (var i = from; i <= to; i++)
                         cell(j * side + i);
                 }

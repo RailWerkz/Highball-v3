@@ -179,11 +179,12 @@ public static class GroundMix
     }
 
     /// The strongest four of them in a splat's two words (TerrainSource.TileData.Splat): how much of each, a byte each; then which they
-    /// are, four bits each, how much of it's water and how dry the land is, a byte each.
-    public static (uint Amounts, uint More) Pack(Span<float> of, float water, float dry)
+    /// are, four bits each, how much of it's water, a byte, and how dry the land is, six bits over two for how much of it's towns, whose
+    /// grass is lawns.
+    public static (uint Amounts, uint More) Pack(Span<float> of, float water, float dry, float lawns)
     {
         static uint Byte(float v) => (uint)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
-        var (amounts, more) = (0u, Byte(water) << 16 | Byte(dry) << 24);
+        var (amounts, more) = (0u, Byte(water) << 16 | (Byte(dry) & 0xFCu | (uint)Math.Clamp((int)MathF.Round(lawns * 3f), 0, 3)) << 24);
         for (var slot = 0; slot < 4; slot++)
         {
             var most = 0;
@@ -198,6 +199,28 @@ public static class GroundMix
         }
 
         return (amounts, more);
+    }
+
+    /// A material's own colour where the land wears it (linear), drawn toward the land cover's as terrain_ground.glsl does it (its PaintedTint
+    /// and its tints): woods, how much of the land's under trees; dry, how dry it is.
+    public static float3 Drawn(int material, float3 cover, float woods, float dry)
+    {
+        if (material is Grass or LandsOwn)
+            return cover;
+        var toward = MathF.Max((material == DryGrass ? 0.62f : 0.35f) * (1f - woods) + 0.72f * woods, 0.9f * dry);
+        return Painted(material) * (1f - toward) + cover * toward;
+    }
+
+    /// A material's own colour painted (linear).
+    public static float3 Painted(int material)
+    {
+        var tint = material switch
+        {
+            ForestFloor => new float3(0.85f), DryGrass => new float3(0.74f, 0.79f, 0.55f), WeedyGrass => new float3(1f, 1.75f, 2.6f), TilledSoil => new float3(0.72f, 0.95f, 1.6f),
+            Mud => new float3(0.5f, 0.47f, 0.43f), _ => new float3(1f),
+        };
+        var own = GroundTextures.AverageOf(Math.Min(material, GroundTextures.Materials.Length - 1));
+        return new float3(own.X * tint.X, own.Y * tint.Y, own.Z * tint.Z);
     }
 
     /// How thick grass grows on each material, of what the land grows (0 to 1), for the grass's blades.
@@ -227,8 +250,8 @@ public static class GroundMix
     };
 
     /// The gravel, dirt and weeds beside a track (metres from its middle) or a road or paved surface (metres past its pavement), 0 to 255 each:
-    /// gravel under and between tracks and out past the ballast, dirt with it, then weeds before the land's own ground; by a road a
-    /// thin gravel edge, then weeds.
+    /// gravel under and between tracks and out past the ballast, dirt with it, then weeds before the land's own ground; by a road
+    /// gravel along its edge, packed dirt past it, then weeds.
     public static (int Gravel, int Dirt, int Weeds) Beside(TrackbedSample bed)
     {
         static float Down(float from, float to, float v) => 1f - Vegetation.Smooth(from, to, v);
@@ -242,10 +265,10 @@ public static class GroundMix
         }
         else if (bed.On == 2)
         {
-            var d = bed.Distance - (float)(Trackbed.Formation - Crossings.Shoulder);
-            gravel = Down(0.6f, 1.7f, d);
-            dirt = 0f;
-            weeds = 0.65f * Vegetation.Smooth(0.8f, 1.8f, d) * Down(2.4f, 5f, d);
+            var d = Trackbed.PastPavement(bed);
+            gravel = 0.45f * Down(0.2f, 1.3f, d);
+            dirt = 0.95f * Down(1.4f, 3.4f, d) - gravel;
+            weeds = 0.65f * Vegetation.Smooth(1.8f, 3.2f, d) * Down(3.4f, 6f, d);
         }
         else
             return default;

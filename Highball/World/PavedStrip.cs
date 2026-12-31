@@ -65,7 +65,7 @@ public sealed class PavedStrip
     {
         var strip = new PavedStrip(piece);
         var concrete = piece.Paved == Paving.Concrete;
-        var paving = new float2(Crossings.RoadCode(piece.Paved.ToString()), 0.5f);
+        var paving = new float2(Crossings.RoadCode(piece.Paved.ToString()), 0.5f + (piece.Paved == Paving.Asphalt ? Crossings.Laid("Asphalt", 0.0, 2) : 0f));
         var dark = piece.Paved == Paving.Dirt ? paving : new float2(MaterialLibrary.Code(5, 0), TrackMesh.PaintNumber(Array.IndexOf(TrackMesh.Paints, "Black")));
         var (s0, s1) = (piece.Profile.S0, piece.Profile.S1);
         double Along(double t) => s0 + (s1 - s0) * t;

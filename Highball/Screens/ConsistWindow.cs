@@ -10,7 +10,7 @@ using static RailWerkz.UI.Style;
 namespace Highball.Screens;
 
 /// F2 in a game: the Consist Creator, making up a train, across the foot of the screen (FootPanel). Down its left the groups of
-/// vehicles (Locomotives, then each kind of freight car: VehicleLibrary.Groups); beside them the vehicles in the group picked, each its
+/// vehicles (Locomotives, Passenger, then each kind of freight car: VehicleLibrary.Groups); beside them the vehicles in the group picked, each its
 /// picture, one picked with a click and put on behind the car picked in the train with another; along under them the train, front
 /// first, each car its picture. On the right the car picked: its livery, its load (75 to 100% full, at random), its way round, moving
 /// it along the train, another like it put behind it, taking it off; and the picked vehicle put on ahead of it or behind it (at the

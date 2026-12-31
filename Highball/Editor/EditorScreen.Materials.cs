@@ -133,7 +133,7 @@ public sealed partial class EditorScreen
         return S(92f);
     }
 
-    /// A track run's Look rows: its ballast, ties (a set: each tie picks one), tie plates, rail and oil, each set on all of it as one
+    /// A track run's Look rows: its ballast, ties (a set: each tie picks one), tie plates, rail, oil and oil mat, each set on all of it as one
     /// change (TrackMaterials); what's shown the first segment's where they differ.
     private void LookRows(List<TrackSegment> run, float width)
     {
@@ -157,6 +157,16 @@ public sealed partial class EditorScreen
             if (Segment($"{name}##oil{run[0].Id}", now, third, Accent) && !now)
                 Set(l => l with { Oil = grime == Grime.None ? null : grime });
             if (grime != Grime.Heavy)
+                ImGui.SameLine();
+        }
+
+        third = new float2((width - Beside("Oil mat") - S(16f)) / 3f, 0f);
+        foreach (var (mat, name) in (ReadOnlySpan<(OilMat, string)>)[(OilMat.None, "None"), (OilMat.Between, "Between"), (OilMat.Full, "Full")])
+        {
+            var now = run.All(s => (s.Look?.Mat ?? OilMat.None) == mat);
+            if (Segment($"{name}##oilmat{run[0].Id}", now, third, Accent) && !now)
+                Set(l => l with { Mat = mat == OilMat.None ? null : mat });
+            if (mat != OilMat.Full)
                 ImGui.SameLine();
         }
     }

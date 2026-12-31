@@ -211,9 +211,8 @@ vec3 airHaze(vec3 dir, vec3 sun)
     return haze * (1.0 - clamp(sky.groundLit.w * 9000.0, 0.0, 1.0) * 0.4);
 }
 
-// The air between the eye and a surface, with the same scattering as Atmosphere.cs, a little thicker for dust. Blue is lost first
-// and scattered in first, so distant land goes blue, then fades into the horizon's colour, and low in the valleys there's more.
-vec3 applyFog(vec3 color, vec3 dir, float dist, float eyeHeight, vec3 sun)
+// How much light gets through the air from so far off, with the same scattering as Atmosphere.cs, a little thicker for dust.
+vec3 throughHaze(vec3 dir, float dist, float eyeHeight)
 {
     // Less of the blue than the sky's own: past this, ground seen from high up turns the colour of water.
     const vec3 Rayleigh = vec3(5.8e-6, 11.0e-6, 20.0e-6);
@@ -221,7 +220,14 @@ vec3 applyFog(vec3 color, vec3 dir, float dist, float eyeHeight, vec3 sun)
     const float Dust = 1.2;
     vec3 optical = Rayleigh * airAlong(dir, dist, eyeHeight, 1.0 / 8000.0) + vec3(Mie * airAlong(dir, dist, eyeHeight, 1.0 / 1200.0));
     // (The weather's thickening from where the light in the air leaves off: mode.w.)
-    vec3 through = exp(-optical * Dust - vec3(sky.groundLit.w * max(dist - sky.mode.w, 0.0)));
+    return exp(-optical * Dust - vec3(sky.groundLit.w * max(dist - sky.mode.w, 0.0)));
+}
+
+// The air between the eye and a surface. Blue is lost first and scattered in first, so distant land goes blue, then fades into the
+// horizon's colour, and low in the valleys there's more.
+vec3 applyFog(vec3 color, vec3 dir, float dist, float eyeHeight, vec3 sun)
+{
+    vec3 through = throughHaze(dir, dist, eyeHeight);
     // The view distance setting: everything's gone into the haze by there, so nothing's seen to stop.
     if (sky.mode.y > 0.0)
         through *= 1.0 - smoothstep(sky.mode.y * 0.7, sky.mode.y, dist);

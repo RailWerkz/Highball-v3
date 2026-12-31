@@ -158,6 +158,7 @@ public sealed partial class TrackNetwork
     {
         Bump();
         Changed.Touch(signal.Tile);
+        PadChanged(signal.Tile);
         _signals[signal.Id] = signal;
         if (!_tileSignals.TryGetValue(signal.Tile, out var inTile))
             _tileSignals[signal.Tile] = inTile = [];
@@ -171,6 +172,7 @@ public sealed partial class TrackNetwork
     {
         Bump();
         Changed.Touch(signal.Tile);
+        PadChanged(signal.Tile);
         if (_signals.TryGetValue(signal.Id, out var known) && ReferenceEquals(known, signal))
             _signals.Remove(signal.Id);
         if (_tileSignals.TryGetValue(signal.Tile, out var inTile) && inTile.TryGetValue(signal.Id, out var there) && ReferenceEquals(there, signal))

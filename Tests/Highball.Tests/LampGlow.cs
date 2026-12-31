@@ -71,9 +71,9 @@ public sealed class LampGlow(bool plants) : ITest
         void Light(string model, float up, float along = 0f)
         {
             // (As a locomotive's headlight: Settings.LocoLamps.)
-            var kind = Activator.CreateInstance(kindOf, Any, null, [4300f, 12000f, 450f, 3f, 10f, 10f, true], null);
+            var kind = Activator.CreateInstance(kindOf, Any, null, [4300f, 12000f, 450f, 3f, 10f, 10f, true, null], null);
             var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(lampOf))!;
-            list.Add(Activator.CreateInstance(lampOf, Any, null, [kind, new Brutal.Numerics.float3(0f, up, along), new Brutal.Numerics.float3(0f, 0f, 1f), null, false], null));
+            list.Add(Activator.CreateInstance(lampOf, Any, null, [kind, new Brutal.Numerics.float3(0f, up, along), new Brutal.Numerics.float3(0f, 0f, 1f), null, default(Brutal.Numerics.float2)], null));
             lamps[model] = list;
         }
 

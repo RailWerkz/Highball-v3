@@ -33,7 +33,7 @@ public sealed record VehicleDef(string Id, string Name, VehicleKind Kind, string
     double StartingEffort, double ContinuousEffort, double DynamicEffort, double MaxSpeed, string? Trucks, string[] Hide,
     IReadOnlyList<Livery> Liveries, bool Ac, EngineDef Engine, double Sand)
 {
-    /// The group it's listed in (the Consist Creator's): Locomotives, or its folder's under Freight (VehicleLibrary.Groups).
+    /// The group it's listed in (the Consist Creator's): Locomotives, Passenger, or its folder's under Freight (VehicleLibrary.Groups).
     public string Group { get; init; } = "";
 
     /// Whether it carries a load (a car whose loaded mass is more than its empty).
@@ -299,8 +299,8 @@ public static class VehicleLibrary
 
     public static VehicleDef? Find(string id) => All.FirstOrDefault(v => v.Id == id);
 
-    /// The groups vehicles are listed in: Locomotives, then each folder under Freight, by name.
-    public static IReadOnlyList<string> Groups => _groups ??= [Locomotives, .. (Directory.Exists(Path.Combine(Folder, "Freight"))
+    /// The groups vehicles are listed in: Locomotives, Passenger (when there's a Passenger folder), then each folder under Freight, by name.
+    public static IReadOnlyList<string> Groups => _groups ??= [Locomotives, .. (Directory.Exists(Path.Combine(Folder, Passenger)) ? [Passenger] : new string[0]), .. (Directory.Exists(Path.Combine(Folder, "Freight"))
         ? Directory.GetDirectories(Path.Combine(Folder, "Freight")) : []).Select(Path.GetFileName).OfType<string>().Order(StringComparer.OrdinalIgnoreCase)];
 
     /// A group's name as it's shown: its folder's, its words apart (CoveredHoppers: Covered hoppers).

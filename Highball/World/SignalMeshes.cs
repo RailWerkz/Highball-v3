@@ -78,6 +78,9 @@ public sealed class SignalMeshes : IDisposable
     /// middle: full to there, nothing past the edge).
     private const float LensReach = 12f, LensPower = 4f, LensInner = 30f, LensEdge = 70f;
 
+    /// A lit lens from far off, day and night: as far round as its light goes.
+    private static readonly FarLight LensFar = new(5000f, 0.1f, 1f, MathF.Cos(LensInner * MathF.PI / 180f), MathF.Cos(LensEdge * MathF.PI / 180f), Day: true);
+
     /// A signal house's light over its door (a model's Lamp| part, its glass): lit as the sun goes down, down onto the ground round
     /// the door; how far it reaches (metres), how bright, its colour (kelvin), where its beam starts to fade and where it ends (degrees
     /// off straight down).
@@ -297,7 +300,7 @@ public sealed class SignalMeshes : IDisposable
             var along = new float3((float)signal.FaceX, 0f, (float)signal.FaceZ);
             var foot = new float3((float)(signal.X - x0), (float)(signal.Y - (signal.OnBridge ? Floor : 0.0)), (float)(signal.Z - z0));
             if (signal.OnBridge)
-                foot += along * GantryHeadsAhead;
+                foot += along * ((float)GantryFront + GantryHeadsAhead);
             if (heads.Length == 0)
                 continue;
             if (TrackSignal.IsDwarf(heads[0]))
@@ -584,7 +587,7 @@ public sealed class SignalMeshes : IDisposable
             var light = LensLight.GetValueOrDefault(LensOf(colour) ?? "white", LensLight["white"]);
             var (inner, edge) = (MathF.Cos(LensInner * MathF.PI / 180f), MathF.Cos(LensEdge * MathF.PI / 180f));
             var spot = centre + along * 0.05f;
-            lamps.Add(new Lamp(corner.X + spot.X, spot.Y, corner.Y + spot.Z, along, LensReach, light * LensPower * 0.5f, inner, edge, edge, default));
+            lamps.Add(new Lamp(corner.X + spot.X, spot.Y, corner.Y + spot.Z, along, LensReach, light * LensPower * 0.5f, inner, edge, edge, default, Far: LensFar with { Flashes = flashing }));
         }
 
         for (var key = 1; key <= 9; key++)
@@ -701,6 +704,24 @@ public sealed class SignalMeshes : IDisposable
     /// its builder's plate is on it (bridges.py: junction()).
     private const float BridgeDoorX = 7.5936f, BridgeDoorZ = 0.5177f, BridgePlateHeight = 1.55f;
 
+    /// Where a bridge's towers' blocks are from its tower's origin (bridges.py: its piers), as Bridge lays it out: along the truss, and before and
+    /// behind its middle line.
+    public const double TowerFrom = 7.215 - 1.11, TowerTo = 7.215 + 1.11, TowerBack = -1.78, TowerAhead = 0.66;
+
+    /// A bridge's towers (one, or a span's two), as Bridge lays them out: each one's origin (the route's metres), and which way along the truss
+    /// its blocks are from it (1: to the right of the way it faces).
+    public static IEnumerable<((double X, double Z) Origin, int Side)> Towers(BridgePlacement bridge)
+    {
+        var way = TrackNetwork.WayOf(bridge.Heading);
+        var side = bridge.Leg < 0 ? 1 : -1;
+        var length = GantryLength + bridge.Bays * SignalGantry.Bay;
+        // (Right of the way: against Bridge's across.)
+        (double X, double Z) On(double x) => (bridge.X - way.Z * x, bridge.Z + way.X * x);
+        yield return (On(side * (length * 0.5 - GantryEnd)), side);
+        if (bridge.Tracks >= SignalGantry.SpanFrom)
+            yield return (On(-side * (length * 0.5 - GantryEnd)), -side);
+    }
+
     /// A signal bridge laid out from the kit, its middle on the bridge's (its tower at its +x end; mirrored for a bridge whose tower's at
     /// its other end): the tower; the bays from its inner face to the arm's end (or the far tower's inner face), as many as fill it
     /// nearest SignalGantry.Bay each, each stretched that little to fit; the arm's end, or the far tower turned end for end.
@@ -766,7 +787,7 @@ public sealed class SignalMeshes : IDisposable
             var at = foot + across * c.X + new float3(0f, c.Y, 0f) + along * (high.Z + 0.02f);
             var colour = LensLight.FirstOrDefault(l => part.Light.EndsWith(l.Key, StringComparison.Ordinal)).Value;
             var (inner, edge) = (MathF.Cos(LensInner * MathF.PI / 180f), MathF.Cos(LensEdge * MathF.PI / 180f));
-            lamps.Add(new Lamp(corner.X + at.X, at.Y, corner.Y + at.Z, along, LensReach, colour * LensPower, inner, edge, edge, default));
+            lamps.Add(new Lamp(corner.X + at.X, at.Y, corner.Y + at.Z, along, LensReach, colour * LensPower, inner, edge, edge, default, Far: LensFar with { Flashes = how == 2 }));
         }
     }
 
@@ -800,9 +821,10 @@ public sealed class SignalMeshes : IDisposable
     public IEnumerable<Lamp> Lamps(Tile origin)
     {
         var (ox, oz) = (origin.I * Tiles.Size, -origin.J * Tiles.Size);
+        var dark = !FlashLit;
         foreach (var (_, _, _, _, lamps) in _tiles.Values)
             foreach (var lamp in lamps)
-                yield return lamp with { X = lamp.X - ox, Z = lamp.Z - oz };
+                yield return lamp with { X = lamp.X - ox, Z = lamp.Z - oz, Far = dark && lamp.Far.Flashes ? default : lamp.Far };
     }
 
     /// The offset of a tile's corner from the camera, and whether it's near enough (and, as sees says, where it's wanted) to draw.

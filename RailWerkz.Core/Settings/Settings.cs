@@ -189,6 +189,8 @@ public sealed class Settings
     public int AmbientOcclusion { get; set; } = 3;
     /// How fine engines' exhaust smoke is: 0 Low, 1 Medium, 2 High, 3 Ultra (the Volumetric exhaust smoke setting).
     public int SmokeQuality { get; set; } = 2;
+    /// Whether industries' stacks smoke (the Industry smoke setting).
+    public bool IndustrySmoke { get; set; } = true;
     /// How fine and how far off the shimmer of the hot air over engines' stacks is: 0 Low, 1 Medium, 2 High, 3 Ultra (the Volumetric
     /// heat blur setting).
     public int HeatBlurQuality { get; set; } = 2;
@@ -201,6 +203,9 @@ public sealed class Settings
     /// How thick the grass grows: -1 Off (none, nor bushes), 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Insane (the Grass density setting: as it always grew, then a
     /// quarter more each step, to twice as thick).
     public int GrassDensity { get; set; } = 0;
+    /// How far off grass goes on being drawn on the ground past its blades: 0 Low, 1 Medium, 2 High, 3 Ultra (the Grass distance setting: 300 m, 1 km, 3 km
+    /// and the view distance).
+    public int GrassDistance { get; set; } = 3;
     /// The sky's clouds, by its preset's id (World.CloudPreset: Clear, FairWeather, Layered, Storm, Cumulus, Stratocumulus, Altocumulus, Nimbostratus, Cumulonimbus, Cirrus).
     public string Clouds { get; set; } = "FairWeather";
     /// How the picture's edges are smoothed (the Anti-aliasing setting): 0 not at all (Off); built up over jittered frames by 1 our

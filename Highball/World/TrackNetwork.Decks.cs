@@ -173,7 +173,7 @@ public sealed partial class TrackNetwork
         public bool Beneath((double X, double Z) p, double height, double clear)
         {
             foreach (var (_, part, section) in roads)
-                if (part.AtLeast(p) < RoadRound && part.DistanceTo(p) is var d && d < RoadRound && d < section.Outer + clear && d > section.Inner - clear)
+                if (part.AtLeast(p) < RoadRound && part.DistanceTo(p) is var d && d < RoadRound && d < section.Full + clear && d > section.Inner - clear)
                     return true;
             foreach (var (_, part, profile, _) in track)
                 if (part.AtLeast(p) < Trackbed.Formation + clear && part.DistanceTo(p) < Trackbed.Formation + clear && profile.HeightAt(part.NearestShare(p)) < height - DeckLevel)

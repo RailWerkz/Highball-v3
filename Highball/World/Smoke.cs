@@ -37,6 +37,7 @@ public sealed unsafe class Smoke : IDisposable
         public float4 Moved;    // how far the camera's moved since last frame
         public float4 CabCentre, CabTurn, CabHalf; // inside the cab ridden in (CabInside.Packed): none where CabCentre's w is 0
         public float4 HazeColor, SootColor, BlueColor; // what the grey haze, black soot and blue haze give back (ExhaustTuning)
+        public float4 StackNoise; // xyz: the camera's place in the stacks' smoke's noise, that goes with the wind (wrapped further on)
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -45,7 +46,7 @@ public sealed unsafe class Smoke : IDisposable
         public float4 A;    // one end relative to the camera; its radius
         public float4 B;    // the other
         public float4 Look; // density, soot, age, billow
-        public float4 Heat; // x: how hot; y: how blue its haze
+        public float4 Heat; // x: how hot; y: how blue its haze; z: 1 a building's stack's, its billows big
     }
 
     /// The quality levels, Low to Ultra: the smoke's (the Volumetric exhaust smoke setting's: the picture's pixels a side for each marched
@@ -54,7 +55,7 @@ public sealed unsafe class Smoke : IDisposable
     private static readonly (int Scale, int Steps, int Block)[] SmokeLevels = [(4, 16, 1), (2, 24, 2), (2, 32, 2), (1, 40, 2)];
     private static readonly (int Scale, float Reach, bool Ripple)[] HeatLevels = [(4, 150f, false), (2, 300f, true), (2, 600f, true), (1, 600f, true)];
 
-    public const int MaxSegments = Exhaust.MaxPuffs;
+    public const int MaxSegments = Exhaust.MaxPuffs + StackSmoke.MaxPuffs;
     private const int TilesX = 48;
     private const int TilesY = 27;
 
@@ -283,8 +284,8 @@ public sealed unsafe class Smoke : IDisposable
     /// in every tile, and writes them, with where the camera is, for the march; and the patch of the picture they may cover. The plumes
     /// are in the route's metres, the camera's from the terrain's origin tile. Outside any render pass, before the world's drawn (its
     /// target sized for this frame).
-    public void Upload(CommandBuffer cmd, Camera camera, float aspect, RenderTarget target, Clouds clouds, Tile origin, IReadOnlyList<SmokeSegment> segments, Sky sky,
-        CabInside? cab = null)
+    public void Upload(CommandBuffer cmd, Camera camera, float aspect, RenderTarget target, Clouds clouds, Tile origin, IReadOnlyList<SmokeSegment> segments, StackSmoke stacks,
+        Sky sky, CabInside? cab = null)
     {
         // (Where the camera was last frame, and whether there's a last frame to take from: the exhaust drawn then, into these images.)
         var (previousViewProjection, previousCamera, drawnLast) = (_previousViewProjection, _previousCamera, _drawnLast);
@@ -302,9 +303,10 @@ public sealed unsafe class Smoke : IDisposable
         var round = 0;
         var raysMade = false;
         var (tx0, ty0, tx1, ty1) = (TilesX, TilesY, -1, -1);
-        for (var i = 0; i < segments.Count && _count < MaxSegments; i++)
+        for (var i = 0; i < segments.Count + stacks.Segments.Count && _count < MaxSegments; i++)
         {
-            var s = segments[i];
+            var stack = i >= segments.Count;
+            var s = stack ? stacks.Segments[i - segments.Count] : segments[i];
             var a = new float3((float)(s.AX - ox - camera.X), (float)(s.AY - camera.Y), (float)(s.AZ - oz - camera.Z));
             var b = new float3((float)(s.BX - ox - camera.X), (float)(s.BY - camera.Y), (float)(s.BZ - oz - camera.Z));
             var centre = (a + b) * 0.5f;
@@ -363,7 +365,7 @@ public sealed unsafe class Smoke : IDisposable
                 A = new float4(a, s.RadiusA),
                 B = new float4(b, s.RadiusB),
                 Look = new float4(s.Density, s.Soot, s.Age, s.Billow),
-                Heat = new float4(heat, s.Blue, 0f, 0f),
+                Heat = new float4(heat, s.Blue, stack ? 1f : 0f, 0f),
             };
             _covers[index] = (x0, y0, x1, y1);
             (tx0, ty0, tx1, ty1) = (Math.Min(tx0, x0), Math.Min(ty0, y0), Math.Max(tx1, x1), Math.Max(ty1, y1));
@@ -425,6 +427,8 @@ public sealed unsafe class Smoke : IDisposable
         _rect = (px0, py0, Math.Max(px1 - px0, 1), Math.Max(py1 - py0, 1));
 
         static float Wrap(double v) => (float)((v - Math.Floor(v / NoiseWrap) * NoiseWrap) / NoiseTile);
+        // (Read at a few hundredths of the noise's scale, so wrapped only where even that's whole.)
+        static float Far(double v) => (float)((v - Math.Floor(v / (NoiseWrap * 100.0)) * (NoiseWrap * 100.0)) / NoiseTile);
         var tune = ExhaustTuning.Current;
         var uniforms = new Uniforms
         {
@@ -449,6 +453,7 @@ public sealed unsafe class Smoke : IDisposable
             HazeColor = new float4(tune.HazeR, tune.HazeG, tune.HazeB, 0f),
             SootColor = new float4(tune.SootR, tune.SootG, tune.SootB, 0f),
             BlueColor = new float4(tune.BlueR, tune.BlueG, tune.BlueB, 0f),
+            StackNoise = new float4(Far(camera.X + ox - stacks.Drift.X), Far(camera.Y - stacks.Drift.Y), Far(camera.Z + oz - stacks.Drift.Z), 0f),
         };
         cmd.UpdateBuffer(_uniforms.VkBuffer, ByteSize.Zero, MemoryMarshal.AsBytes(new ReadOnlySpan<Uniforms>(in uniforms)));
         Write(cmd, _segments, MemoryMarshal.AsBytes(_gpu.AsSpan(0, _count)));

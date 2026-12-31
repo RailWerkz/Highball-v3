@@ -22,6 +22,7 @@ public sealed partial class RouteWorld : IDisposable
         Track = new TrackNetwork(folder, Regions);
         (_crossingWatch, _roadSignWatch, _signalWatch, _objectWatch) = (Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen());
         _gateTrackWatch = Track.Changed.Listen();
+        _padWatch = Track.PadsChanged.Listen();
         (_trackbedTileWatch, _meshTileWatch, _deckTrackWatch, _pavedWatch) = (Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen(), Track.Changed.Listen());
         Track.Open();
         Roads = new RoadNetwork(folder, Regions);
@@ -166,6 +167,7 @@ public sealed partial class RouteWorld : IDisposable
             UpdateRoads(source);
         UpdateWalls(source, renderer);
         UpdateFences(source, renderer, east, south, seconds);
+        renderer.Buildings.Loose.Update(source, Track, east, south);
         using (MainSteps.Bridges.Begin())
             BuildDecks(source, renderer);
         renderer.Switches.Update(seconds, SetOf);

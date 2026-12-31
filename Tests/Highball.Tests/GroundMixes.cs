@@ -82,7 +82,7 @@ public static class GroundMixes
             return made;
         }
 
-        static double Thick(uint[] field) => Enumerable.Range(0, 4096).Average(k => field[Info + k * 2 + 1] & 0xFF) / 255.0;
+        static double Thick(uint[] field) => Enumerable.Range(0, 4096).Average(k => field[Info + k * 3 + 1] & 0xFF) / 255.0;
         var of = new Dictionary<int, List<double>>();
         for (var z = 1; z < 64; z += 4)
             for (var x = 1; x < 64; x += 4)

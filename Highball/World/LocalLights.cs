@@ -13,9 +13,11 @@ namespace Highball.World;
 /// side (cosines of their angles off the way it points; Street -1 for all round), which way, level, its pole is, and whether it's on its
 /// own switch (a train's headlight: lit day and night, not only as the sun goes down). Always: left on day and night too, but no train's
 /// (a building's, inside). Room: the room it hangs in, whose walls its light stops at (its least and most across and along, from the lamp:
-/// x, z, x, z), and Across the way across it (level, unit; none: no room).
+/// x, z, x, z), and Across the way across it (level, unit; none: no room). Far: how it's seen from far off, if it is (FarLights); one
+/// with no Range is only that, lighting nothing.
 public readonly record struct Lamp(double X, double Y, double Z, float3 Facing, float Range, float3 Light, float Inner, float Street, float Pole, float2 Back,
-    bool Own = false, bool Glares = true, bool Always = false, float4 Room = default, float2 Across = default)
+    bool Own = false, bool Glares = true, bool Always = false, float4 Room = default, float2 Across = default,
+    FarLight Far = default)
 {
     /// Where its beam ends furthest out, whichever side.
     public float Outer => Street <= -0.99f ? -1f : MathF.Min(Street, Pole);
@@ -30,11 +32,12 @@ public readonly record struct Lamp(double X, double Y, double Z, float3 Facing, 
 /// cost no more than the few that light any one place. Lamps come on as the sun goes down.
 public sealed unsafe class LocalLights : IDisposable
 {
-    /// The most lamps lit at once, the depth bands, how far ahead they reach (metres), and a cell's size (pixels; more at very wide
+    /// The most lamps lit at once, the depth bands, how far ahead they reach (metres: as far as the buildings and
+    /// poles they stand on are drawn; their light fades out over the last FadesOver of it), and a cell's size (pixels; more at very wide
     /// screens, so the cells' bits fit MaxCells).
     public const int MaxLights = 2048;
     private const int Bands = 2048, MaxCells = 32400, Words = MaxLights / 32;
-    private const float Reach = 600f, CellPixels = 32f;
+    private const float Reach = 2500f, FadesOver = 300f, CellPixels = 32f;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct GpuLight
@@ -228,8 +231,8 @@ public sealed unsafe class LocalLights : IDisposable
 
     /// The frame's lamps sorted, banded and uploaded, and the cells' bits worked out on the GPU. Outside any render pass, before the
     /// world's drawn; size the target's, in pixels. sky: the frame's, for where the sun is (lamps switching) and how bright the day is
-    /// (InDaylight). rooms: the buildings' rooms as laid out this frame, whose walls the lamps out of doors stop at.
-    public void Upload(CommandBuffer cmd, Camera camera, int2 size, float aspect, Sky sky, IEnumerable<Lamp> lamps, in IndoorRooms rooms)
+    /// (InDaylight). far: given every lamp too, for those seen from far off. rooms: the buildings' rooms as laid out this frame, whose walls the lamps out of doors stop at.
+    public void Upload(CommandBuffer cmd, Camera camera, int2 size, float aspect, Sky sky, IEnumerable<Lamp> lamps, in IndoorRooms rooms, FarLights far)
     {
         var sun = sky.RealSunDirection;
         var (daylight, indoors) = (InDaylight(sky), Indoors(sky));
@@ -251,9 +254,10 @@ public sealed unsafe class LocalLights : IDisposable
             var (rightUnit, upUnit) = (camera.Right, camera.Up);
             foreach (var lamp in lamps)
             {
-                if (!lamp.Lit && on <= 0f)
-                    continue;
                 var place = new float3((float)(lamp.X - camera.X), (float)(lamp.Y - camera.Y), (float)(lamp.Z - camera.Z));
+                far.Add(lamp, place);
+                if (lamp.Range <= 0f || !lamp.Lit && on <= 0f || Dot(place, place) >= Reach * Reach)
+                    continue;
                 var (centre, radius) = Sphere(place, lamp.Facing, lamp.Range, lamp.Outer);
                 var ahead = Dot(centre, forward);
                 if (ahead < -radius || ahead - radius > Reach)
@@ -362,10 +366,11 @@ public sealed unsafe class LocalLights : IDisposable
                 _bandRuns[b] = first > last ? (uint)i | ((uint)i << 16) : Math.Min(first, (uint)i) | (Math.Max(last, (uint)i) << 16);
             }
 
+            var fades = 1f - SmoothStep(Reach - FadesOver, Reach, MathF.Sqrt((float)(lamp.X * lamp.X + lamp.Y * lamp.Y + lamp.Z * lamp.Z)));
             _gpu[i] = new GpuLight
             {
                 PlaceRange = new float4(new float3((float)lamp.X, (float)lamp.Y, (float)lamp.Z), lamp.Range),
-                LightOuter = new float4(lamp.Light * ((lamp.Lit ? 1f : on) * (lamp.Across == default ? daylight : indoors)), lamp.Outer),
+                LightOuter = new float4(lamp.Light * (fades * (lamp.Lit ? 1f : on) * (lamp.Across == default ? daylight : indoors)), lamp.Outer),
                 FacingInner = new float4(lamp.Facing, lamp.Inner),
                 Sides = new float4(lamp.Back.X, lamp.Back.Y, lamp.Street, lamp.Pole),
                 Shadowed = new float4(_shadowLayer.GetValueOrDefault(i), _inBeams.Contains(i) ? 1f : 0f, lamp.Across.X, lamp.Across.Y),

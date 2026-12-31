@@ -26,7 +26,7 @@
          installed (but Trainz packs, .cdp: sources the tools convert, never read by the game). A working build (Debug, Release) copies
          none of it: it reads the repository's Content in place. -->
     <ItemGroup Condition="'$(Packaged)' == 'true'">
-        <None Include="$(RwRoot)Content/**/*" Exclude="$(RwRoot)Content/Route/**;$(RwRoot)Content/Shaders/**;$(RwRoot)Content/**/*.cdp;$(RwRoot)Content/Audio/Project/**" LinkBase="Content" CopyToOutputDirectory="PreserveNewest" />
+        <None Include="$(RwRoot)Content/**/*" Exclude="$(RwRoot)Content/Route/**;$(RwRoot)Content/Shaders/**;$(RwRoot)Content/**/*.cdp;$(RwRoot)Content/Audio/Project/**;$(RwRoot)Content/Meshes/Vegetation/**/speedtree_*" LinkBase="Content" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
     <!-- What the game reads from Vendor: BRUTAL's and FMOD's logos (shown at startup as their licences require) and the FRA's railroad
          mileposts (the editor's Signage tool: FraMileposts), into Content/Vendor: the build's, packaged; the repository's, working. -->

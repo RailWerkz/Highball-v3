@@ -195,3 +195,77 @@ vec3 airLamps(vec3 relative, vec3 view, float g, vec2 pixel, bool beams)
 
     return sum;
 }
+
+#ifdef AIR_SLICES
+// The same for a whole froxel (froxel_inject.comp): the stretch of the ray through its middle (view, unit) from one distance to another,
+// so wide (metres, half of it). Far off a froxel's metres wide and tens deep, and a lamp's light at one place in it says little of the
+// rest: the few that fell right by a lamp came out hundreds of times too bright, and flickered as the places moved each frame. So a lamp's
+// fall with distance is averaged over the stretch exactly (seen from no nearer than the froxel's half width), and its beam, its reach and
+// its shadow looked at where that light's strongest (equiangular; at: 0 to 1, moved each frame).
+vec3 airLampsAlong(vec3 view, float from, float to, float wide, float at, float g, vec2 pixel)
+{
+    // (Every lamp reaching any of the stretch: the runs of the bands along it, close enough together to miss none that lights any of it to speak of.)
+    float facing = dot(view, lighting.forward.xyz);
+    uint first = 0xFFFFu, last = 0u, base = 0u;
+    int looks = clamp(int((to - from) * 0.2) + 2, 2, 24);
+    for (int k = 0; k < looks; k++)
+    {
+        uint f, l, b;
+        if (facing > 0.0 && localLightRun(view * mix(from, to, float(k) / float(looks - 1)), pixel, f, l, b))
+        {
+            first = min(first, f);
+            last = max(last, l);
+            base = b;
+        }
+    }
+    if (first > last)
+        return vec3(0.0);
+
+    // (Near, where a froxel's thin, its one look moves each frame, for the shafts' edges; where it's deep its looks stay where they are.)
+    bool deep = to - from > 1.0;
+    float within = mix(at, 0.5, smoothstep(1.0, 3.0, to - from));
+    vec3 sum = vec3(0.0);
+    for (uint word = first >> 5; word <= (last >> 5); word++)
+    {
+        uint bits = localLightBits(base, word, first, last);
+        while (bits != 0u)
+        {
+            uint bit = uint(findLSB(bits));
+            bits &= bits - 1u;
+            LocalLight light = localLights[word * 32u + bit];
+            // (Those whose beams are worked out for each pixel instead: lamp_beams.frag.)
+            if (light.shadowed.y > 0.5)
+                continue;
+            float closest = dot(light.placeRange.xyz, view);
+            // (Only the stretch within its reach.)
+            float aside2 = max(dot(light.placeRange.xyz, light.placeRange.xyz) - closest * closest, 0.0);
+            float reach2 = light.placeRange.w * light.placeRange.w - aside2;
+            if (reach2 <= 0.0)
+                continue;
+            float reach = sqrt(reach2);
+            float t0 = max(from, closest - reach), t1 = min(to, closest + reach);
+            if (t1 <= t0)
+                continue;
+            float h = max(max(sqrt(aside2), wide), 0.5);
+            float a0 = atan((t0 - closest) / h), a1 = atan((t1 - closest) / h);
+            // (More looks the more of the way round the lamp the stretch goes.)
+            int steps = clamp(int(ceil((a1 - a0) * 5.0)), 1, deep ? 8 : 1);
+            float lit = 0.0;
+            for (int k = 0; k < steps; k++)
+            {
+                vec3 p = view * clamp(closest + h * tan(mix(a0, a1, (float(k) + within) / float(steps))), t0, t1);
+                vec3 l;
+                float strength = localLightStrength(p, vec3(0.0), light, l);
+                if (strength <= 0.0)
+                    continue;
+                // (Its fall there taken out: the stretch's own is put in its place.)
+                vec3 off = light.placeRange.xyz - p;
+                lit += strength * max(dot(off, off), 0.25) * phaseHG(dot(-l, -view), g);
+            }
+            sum += light.colorOuter.rgb * (lit / float(steps) * Pi * (a1 - a0) / (h * (to - from)));
+        }
+    }
+
+    return sum;
+}
+#endif

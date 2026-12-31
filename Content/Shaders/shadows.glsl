@@ -40,6 +40,8 @@ layout(set = 2, binding = 0) uniform ShadowUniforms
     vec4 roomProbeFirst[8]; // its first's, from its middle, in its own axes
     vec4 roomProbeStep[8];  // one over how far apart they are
     vec4 roomLamps;    // x: how much of their light the rooms' lamps have, for how bright the day is
+    mat4 trackLight[3];   // the track's own fine maps, each wider than the last (SunShadows.RenderTrack)
+    vec4 trackCentre[3];  // each's middle relative to the camera; w: its texel (metres), 0 when there's none
 } shadow;
 
 layout(set = 2, binding = 1) uniform sampler2DArrayShadow shadowMap;
@@ -72,6 +74,8 @@ layout(set = 2, binding = 12) uniform sampler2D snowField;
 layout(set = 2, binding = 13) uniform sampler2DArray shadowDepthMap;
 // The cab ridden in's own depth, seen from the sun, only it in it, its glass left out (one layer).
 layout(set = 2, binding = 14) uniform sampler2DArrayShadow cabShadowMap;
+// The rails, ties and plates near the camera, seen from the sun, finely (one layer).
+layout(set = 2, binding = 16) uniform sampler2DArrayShadow trackShadowMap;
 
 // The snow field at a place (x, z relative to the camera), for a field lying where area says (shadow.snowArea's form: given, for what's
 // drawn before this frame's uniforms are); none off it.
@@ -154,6 +158,12 @@ const int SoftTaps = 16;
 bool shadowFoliage = false;
 const float LeafFarSoft = 1.5;
 const int LeafFarTaps = 8;
+
+// How much of the sun the leaves of a tree's crown keep in the last cascade, and past it (crownSunShadow; else 1): its texels are metres
+// wide and it's looked up that far off a surface, so out of the crown, whose own leaves no longer shade each other: without this every
+// crown past it came out lighter, a line across the woods where it begins.
+const float CrownLit = 0.75;
+float lastCascadeLit = 1.0;
 
 // How lit a point is in a shadow layer, 0 to 1: four filtered taps (each the hardware's own 2 x 2 compare) three quarters of a
 // texel off each way, for an edge a couple of texels soft at under half the cost of a 3 x 3 grid. lift: how far off the
@@ -551,11 +561,11 @@ float cascadeShadow(vec3 relative, vec3 n, float nl, float depth)
         float lit = shadowInCascade(c, relative, n, nl);
         float edge = smoothstep(reach * 0.9, reach, depth);
         if (edge > 0.0)
-            lit = mix(lit, c < 3 ? shadowInCascade(c + 1, relative, n, nl) : 1.0, edge);
-        return lit;
+            lit = mix(lit, c < 3 ? shadowInCascade(c + 1, relative, n, nl) * (c == 2 ? lastCascadeLit : 1.0) : 1.0, edge);
+        return c == 3 ? lit * lastCascadeLit : lit;
     }
 
-    return 1.0;
+    return lastCascadeLit;
 }
 
 // How much of the sun gets past the land between it and a point, however far away that land is. Softly, since the map is coarse, the
@@ -648,11 +658,83 @@ float sunShadow(vec3 relative, vec3 n, vec3 sun)
     return groundShadow(relative, n, sun) * horizonShadow(relative, sun) * cloudShadow(relative);
 }
 
+// How much of the sun one of the track's fine maps lets past, softened by a texel or so.
+float trackRing(int ring, vec3 at)
+{
+    vec4 p = shadow.trackLight[ring] * vec4(at, 1.0);
+    vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    vec2 step = vec2(1.0) / vec2(textureSize(trackShadowMap, 0).xy);
+    float lit = 0.0;
+    for (int k = 0; k < 8; k++)
+    {
+        float r = sqrt((float(k) + 0.5) / 8.0) * 1.5;
+        float a = float(k) * 2.39996323;
+        lit += texture(trackShadowMap, vec4(uv + vec2(cos(a), sin(a)) * r * step, float(ring), p.z));
+    }
+    return lit / 8.0;
+}
+
+// How much of the sun the rails, ties and plates let past to a point on the track, 0 to 1: they stand only centimetres tall, too little
+// for the cascades, whose texels are as big. From the finest map the point's in, run on into the next over its last quarter, gone at the
+// last's edge. Past the first there are only the rails in them, so what lies under the rails (bed: ballast, ties, stones) needs no more
+// than a hair's lift off itself, where the texels would lift it past the rails' tops.
+const float TrackBedLift = 0.015;
+float trackShadow(vec3 relative, vec3 n, vec3 sun, bool bed)
+{
+    float nl = dot(n, sun);
+    if (nl <= 0.0)
+        return 1.0;
+    float size = float(textureSize(trackShadowMap, 0).x);
+    float lit = 1.0, left = 1.0;
+    for (int ring = 0; ring < 3 && left > 0.0; ring++)
+    {
+        float texel = shadow.trackCentre[ring].w;
+        float reach = texel * size * 0.5;
+        float off = length(relative - shadow.trackCentre[ring].xyz);
+        if (texel <= 0.0 || off >= reach)
+            continue;
+        float kept = left * (1.0 - smoothstep(0.75, 0.95, off / reach));
+        if (kept > 0.0)
+            lit -= kept * (1.0 - trackRing(ring, relative + n * (bed && ring > 0 ? TrackBedLift : texel * (1.0 + 2.0 * (1.0 - nl)))));
+        left -= kept;
+    }
+    return lit;
+}
+
+// The same to the ground beside the track, which shows between a bed's stones at its toes and past a turnout's long ties: from the finest
+// map only, gone where the ties' shadows are on the bed itself. Only by what's close over it, a long tie's end: past that (GroundShadowNear to
+// GroundShadowFar, metres toward the sun) it's the ties and rails up on the bed, which the bed, not in the map, would keep off the ground.
+const float GroundShadowNear = 0.9, GroundShadowFar = 1.4;
+float trackGroundShadow(vec3 relative, vec3 n, vec3 sun)
+{
+    float texel = shadow.trackCentre[0].w;
+    float reach = texel * float(textureSize(trackShadowMap, 0).x) * 0.5;
+    float off = length(relative - shadow.trackCentre[0].xyz);
+    float nl = dot(n, sun);
+    if (texel <= 0.0 || off >= reach * 0.95 || nl <= 0.0)
+        return 1.0;
+    vec3 at = relative + n * texel * (1.0 + 2.0 * (1.0 - nl));
+    float lit = trackRing(0, at);
+    if (lit >= 1.0)
+        return 1.0;
+    float beyond = 0.5 * (trackRing(0, at + sun * GroundShadowNear) + trackRing(0, at + sun * GroundShadowFar));
+    return mix(1.0 - max(beyond - lit, 0.0), 1.0, smoothstep(0.75, 0.95, off / reach));
+}
+
 // How much of the sun reaches a leaf, 0 to 1: as sunShadow, softened in the far cascades.
 float foliageSunShadow(vec3 relative, vec3 n, vec3 sun)
 {
     shadowFoliage = true;
     float lit = sunShadow(relative, n, sun);
     shadowFoliage = false;
+    return lit;
+}
+
+// The same for a tree's leaves, or its impostor (CrownLit).
+float crownSunShadow(vec3 relative, vec3 n, vec3 sun)
+{
+    lastCascadeLit = CrownLit;
+    float lit = foliageSunShadow(relative, n, sun);
+    lastCascadeLit = 1.0;
     return lit;
 }

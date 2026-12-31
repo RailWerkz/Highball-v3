@@ -110,7 +110,7 @@ void main()
     // shape faces the sun (sunShadow: none to take, facing away), so where a plowed bank's or a lump's back faced just away from a low
     // sun, the grain's bumps that faced it caught it as if in full sun, white and glinting patches in the bank's shadow round the true
     // shadow beside them.)
-    float lit = sunShadow(vRelative, n, sun) * smoothstep(0.0, 0.12, dot(n, sun));
+    float lit = sunShadow(vRelative, n, sun) * trackGroundShadow(vRelative, n, sun) * smoothstep(0.0, 0.12, dot(n, sun));
     vec3 color = shadeLight(s, sun, SunColor * lit) + shadeSky(s, sun) + shadeLocalLights(s, vRelative);
     // (Light scattered inside it: a soft wrap past the edge of its lit side, a little bluer.)
     float nl = dot(face, sun);

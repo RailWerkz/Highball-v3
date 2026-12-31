@@ -13,6 +13,16 @@ public sealed class MeshBuilder((double X, double Z) corner)
 
     public int Count => _indices.Count;
 
+    /// A quad as the other, its first two corners of one material and its last two of another (only what's past a code's whole number, run
+    /// between them).
+    public void Quad(double3 a, double3 b, double3 c, double3 d, double3 hint, float2 ua, float2 ub, float2 uc, float2 ud, float2 near, float2 far)
+    {
+        var first = _vertices.Count;
+        Quad(a, b, c, d, hint, ua, ub, uc, ud, near);
+        for (var k = first + 2; k < _vertices.Count; k++)
+            _vertices[k] = _vertices[k] with { Material = far };
+    }
+
     /// A quad (route metres), its normal the way of hint (its corners' order turned so it faces that way), each corner's texture
     /// place, all of a material.
     public void Quad(double3 a, double3 b, double3 c, double3 d, double3 hint, float2 ua, float2 ub, float2 uc, float2 ud, float2 material)
@@ -38,6 +48,12 @@ public sealed class MeshBuilder((double X, double Z) corner)
             _indices.AddRange([first, first + 1, first + 2, first, first + 2, first + 3]);
     }
 
+    /// The curbs built the ground's to be cut along.
+    public List<GroundCut> Cuts { get; } = [];
+
+    /// The edges of asphalt with no curb in it, for their broken lips (RoadLips).
+    public List<LipPiece> Lips { get; } = [];
+
     /// A triangle (route metres), its normal the way of hint (its corners' order turned so it faces that way), each corner's texture
     /// place, of a material.
     public void Triangle(double3 a, double3 b, double3 c, double3 hint, float2 ua, float2 ub, float2 uc, float2 material)
@@ -57,6 +73,17 @@ public sealed class MeshBuilder((double X, double Z) corner)
         _vertices.Add(new TrackVertex(Local(b), normal, ub, material));
         _vertices.Add(new TrackVertex(Local(c), normal, uc, material));
         _indices.AddRange(flip ? [first, first + 2, first + 1] : [first, first + 1, first + 2]);
+    }
+
+    /// A triangle as the other, each corner of a material of its own (only what's past a code's whole number, run between them).
+    public void Triangle(double3 a, double3 b, double3 c, double3 hint, float2 ua, float2 ub, float2 uc, float2 ma, float2 mb, float2 mc)
+    {
+        var first = _vertices.Count;
+        Triangle(a, b, c, hint, ua, ub, uc, ma);
+        if (_vertices.Count == first)
+            return;
+        _vertices[first + 1] = _vertices[first + 1] with { Material = mb };
+        _vertices[first + 2] = _vertices[first + 2] with { Material = mc };
     }
 
     /// A box standing upright (route metres): its middle, the way its length runs (a unit vector, flat), half its length and width,

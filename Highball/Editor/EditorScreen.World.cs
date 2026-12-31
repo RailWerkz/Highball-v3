@@ -107,6 +107,7 @@ public sealed partial class EditorScreen
             TrackInput(over);
             SignallingInput(over);
             DerailInput(over);
+            WorkSignInput(over);
             BoardInput(over);
             ObjectsInput(over);
             RoadsInput(over);

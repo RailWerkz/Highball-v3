@@ -136,7 +136,7 @@ public sealed partial class EditorScreen
                 DrawSurfacesPage(width);
                 break;
             default:
-                CrossingParts(_crossingKind, width, "place", changed => _crossingKind = changed);
+                CrossingParts(_crossingKind, width, "place", changed => _crossingKind = changed, []);
                 if (!_crossingKind.Island)
                 {
                     Section("Placement");
@@ -182,7 +182,7 @@ public sealed partial class EditorScreen
     }
 
     /// A row of buttons, one of a few kinds (each as saved, and its name), under a small label; whether it changed.
-    private static bool KindRow(string label, string id, (string Kind, string Name)[] options, ref string picked, float width)
+    private static bool KindRow<T>(string label, string id, (T Kind, string Name)[] options, ref T picked, float width)
     {
         ImGui.TextColored(TextDim.Float4, label);
         var (each, perRow) = SegmentFit([.. options.Select(o => o.Name)], width);
@@ -191,7 +191,7 @@ public sealed partial class EditorScreen
         {
             if (k % perRow != 0)
                 ImGui.SameLine();
-            if (Segment($"{options[k].Name}{id}", picked == options[k].Kind, each, Accent) && picked != options[k].Kind)
+            if (Segment($"{options[k].Name}{id}", Equals(picked, options[k].Kind), each, Accent) && !Equals(picked, options[k].Kind))
                 (picked, changed) = (options[k].Kind, true);
         }
 
@@ -214,10 +214,21 @@ public sealed partial class EditorScreen
         return after;
     }
 
+    /// One of a crossing's tracks as the window names it: its number, and, the first's and the last's, which side of the others it's on.
+    private static string TrackName(CrossingTrack[] tracks, int k)
+    {
+        var (first, last) = (tracks[0].At, tracks[^1].At);
+        var way = k == 0 ? (X: first.X - last.X, Z: first.Z - last.Z) : (X: last.X - first.X, Z: last.Z - first.Z);
+        // (z runs south.)
+        var side = Math.Abs(way.X) > Math.Abs(way.Z) ? way.X > 0.0 ? "east" : "west" : way.Z > 0.0 ? "south" : "north";
+        return k == 0 || k == tracks.Length - 1 ? $"track {k + 1} ({side})" : $"track {k + 1}";
+    }
+
     /// A crossing's parts as the window has them, each change handed on as the crossing changed: its surface; its masts' crossbuck and
     /// gate, which way their flashers face, their side; whether it has a cantilever, its crossbuck, which way its pole's and its arm's
     /// flashers face; whether it's only its surface over the tracks.
-    private void CrossingParts(RouteObject c, float width, string id, Action<RouteObject> changed)
+    /// tracks: those it crosses, in order along its road (none for one not placed yet).
+    private void CrossingParts(RouteObject c, float width, string id, Action<RouteObject> changed, CrossingTrack[] tracks)
     {
         if (!_form)
             Section("Road");
@@ -230,14 +241,28 @@ public sealed partial class EditorScreen
         var road = c.RoadSurface is "" ? Crossings.Roads[0].Name : c.RoadSurface;
         if (Choice("Surface", $"##{id}road", Crossings.RoadSurfaces, ref road, width))
             changed(c with { RoadSurface = road });
+        var condition = (RoadCondition)Crossings.WearOf(c);
+        if (Crossings.ShowsWear(c.Preset, road) && KindRow("Condition", $"##{id}condition", Conditions, ref condition, width))
+            changed(c with { Condition = condition });
         var island = c.Island;
         Toggle($"##{id}island", "Island only (no road)", ref island, width);
         if (island != c.Island)
             changed(c with { Island = island });
 
-        var surface = c.Surface;
-        if (Choice("Panels", $"##{id}surface", Crossings.Surfaces, ref surface, width))
-            changed(c with { Surface = surface });
+        // (All its tracks' panels at once; and, where it crosses more than one, each track's own.)
+        var pads = Enumerable.Range(0, Math.Max(tracks.Length, 1)).Select(k => Crossings.PadOf(c, k)).ToArray();
+        var surface = pads.All(p => p == pads[0]) ? pads[0] : "";
+        if (Choice(tracks.Length > 1 ? "Panels, all tracks" : "Panels", $"##{id}surface", Crossings.Surfaces, ref surface, width))
+            changed(c with { Surface = surface, Pads = [] });
+        for (var k = 0; k < tracks.Length && tracks.Length > 1; k++)
+        {
+            var pad = pads[k];
+            if (!Choice($"Panels, {TrackName(tracks, k)}", $"##{id}pad{k}", Crossings.Surfaces, ref pad, width))
+                continue;
+            var after = (string[])pads.Clone();
+            after[k] = pad;
+            changed(c with { Pads = after });
+        }
 
         Section("Mast");
         bool[] mast = [c.MastCrossbuck, c.MastGate];
@@ -279,7 +304,8 @@ public sealed partial class EditorScreen
     /// The selected crossing's settings, each change put in as one change to undo (a slider's when it's let go).
     private void CrossingSettings(RouteObject crossing, float width)
     {
-        CrossingParts(crossing, width, "selected", changed => ChangeCrossing(crossing, changed));
+        CrossingParts(crossing, width, "selected", changed => ChangeCrossing(crossing, changed),
+            _world.Terrain is { } terrain && LayoutOf(crossing, terrain.Source) is { } layout ? layout.Tracks : []);
         if (_crossingDevice == Crossings.HouseDevice && crossing.House.Length == 0)
             _crossingDevice = -1;
 
@@ -322,7 +348,11 @@ public sealed partial class EditorScreen
         }
         Slider("##crossingheading", "Heading", ref _crossingHeadingEdit, 0f, 180f, width, "0°");
         if (ImGui.IsItemDeactivated())
-            ChangeCrossing(crossing, crossing with { Heading = _crossingHeadingEdit });
+        {
+            // (Turned about, its road comes to its tracks the other way round.)
+            var turned = Math.Cos((_crossingHeadingEdit - crossing.Heading) * Math.PI / 180.0) < 0.0;
+            ChangeCrossing(crossing, crossing with { Heading = _crossingHeadingEdit, Pads = turned ? [.. crossing.Pads.Reverse()] : crossing.Pads });
+        }
     }
 
     /// A crossing changed, as one change to undo, the roads at its ends following it (FollowCrossing); it stays selected.
@@ -467,19 +497,19 @@ public sealed partial class EditorScreen
     }
 
     /// A crossing put down, as one change, selected.
-    private void PlaceCrossing(TerrainSource source, (double X, double Z) at, double heading, RoadType preset, string surface)
+    private void PlaceCrossing(TerrainSource source, (double X, double Z) at, double heading, RoadType preset, string surface, RoadCondition condition)
     {
         BeginChange();
-        _selectedObject = _world.Track.PlaceObject(NewCrossing(source, at, heading, preset, surface, _crossingApproach));
+        _selectedObject = _world.Track.PlaceObject(NewCrossing(source, at, heading, preset, surface, _crossingApproach, condition));
         EndChange();
     }
 
     /// A crossing as the Crossings page would place it (its parts as set there), at a place, its road running a way (a bearing), of a
     /// preset and surface, so far past the tracks.
-    private RouteObject NewCrossing(TerrainSource source, (double X, double Z) at, double heading, RoadType preset, string surface, double approach) => new()
+    private RouteObject NewCrossing(TerrainSource source, (double X, double Z) at, double heading, RoadType preset, string surface, double approach, RoadCondition condition) => new()
     {
         Kind = ObjectKind.Crossing, Model = "crossing", X = at.X, Y = HeightAt(source)(at.X, at.Z), Z = at.Z, Heading = heading % 360.0,
-        Preset = preset, Approach = approach, Island = _crossingKind.Island, RoadSurface = surface,
+        Preset = preset, Approach = approach, Island = _crossingKind.Island, RoadSurface = surface, Condition = condition,
         Surface = _crossingKind.Surface,
         MastCrossbuck = _crossingKind.MastCrossbuck, MastGate = _crossingKind.MastGate, Flashers = _crossingKind.Flashers,
         Cantilever = _crossingKind.Cantilever, CantileverCrossbuck = _crossingKind.CantileverCrossbuck, PoleFlashers = _crossingKind.PoleFlashers,
@@ -581,7 +611,7 @@ public sealed partial class EditorScreen
                     heading = TrackNetwork.BearingOf((dx / length, dz / length));
             }
 
-            PlaceCrossing(source, drag.At, heading, _crossingKind.Preset, _crossingKind.RoadSurface);
+            PlaceCrossing(source, drag.At, heading, _crossingKind.Preset, _crossingKind.RoadSurface, _crossingKind.Condition);
             return;
         }
 
@@ -596,9 +626,9 @@ public sealed partial class EditorScreen
             if (clicked)
             {
                 if (LaidRoadAt((spot.X, spot.Z)) is ({ } laid, var along))
-                    PlaceCrossing(source, (spot.X, spot.Z), TrackNetwork.BearingOf(laid.Part.DirectionAt(along)), RoadSection.CrossableFor(laid.Type), laid.Surface);
+                    PlaceCrossing(source, (spot.X, spot.Z), TrackNetwork.BearingOf(laid.Part.DirectionAt(along)), RoadSection.CrossableFor(laid.Type), laid.Surface, laid.Edges.Condition);
                 else
-                    PlaceCrossing(source, (spot.X, spot.Z), spot.Heading, RoadSection.CrossableFor(RoadSection.FromOsm(spot.Way)), _crossingKind.RoadSurface);
+                    PlaceCrossing(source, (spot.X, spot.Z), spot.Heading, RoadSection.CrossableFor(RoadSection.FromOsm(spot.Way)), _crossingKind.RoadSurface, _crossingKind.Condition);
             }
 
             return;

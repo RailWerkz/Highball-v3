@@ -420,6 +420,9 @@ public sealed class Terrain : IDisposable
         // (And its squares cut along the retaining walls through it.)
         var retaining = k.Level == 0 ? _source.RetainingNear(x0, z0, x0 + Quads, z0 + Quads) : [];
 
+        // (And opened along the roads' curbs.)
+        var curbs = k.Level == 0 ? _source.CutsNear(x0, z0, x0 + Quads, z0 + Quads) : [];
+
         for (var z = 0; z < width; z++)
         {
             for (var x = 0; x < width; x++)
@@ -444,6 +447,10 @@ public sealed class Terrain : IDisposable
                     foreach (var wall in retaining)
                         if (wall.Bounds is var b && gx >= b.X0 && gx <= b.X1 && gz >= b.Z0 && gz <= b.Z1 && wall.Crosses((gx, gz), (nx, nz)))
                             return false;
+                    // (Nor in under a curb's pavement, dug out there.)
+                    foreach (var cut in curbs)
+                        if (cut.Bounds is var c && nx >= c.X0 && nx <= c.X1 && nz >= c.Z0 && nz <= c.Z1 && cut.Contains(nx, nz))
+                            return false;
                     return true;
                 }
 
@@ -465,6 +472,7 @@ public sealed class Terrain : IDisposable
         }
 
         var cuts = retaining.Length > 0 ? TerrainCuts.Cut(vertices, valid, Quads, x0, z0, retaining) : null;
+        cuts = GroundCuts.Open(vertices, valid, Quads, x0, z0, curbs, cuts);
         return new Built(k, origin, cuts?.Vertices ?? vertices, valid, Diagonals(vertices, spacing), cuts, epoch);
     }
 

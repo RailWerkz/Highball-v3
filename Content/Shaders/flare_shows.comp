@@ -35,7 +35,7 @@ void main()
     float seen = 0.0;
     if (clip.w > pc.place.w)
     {
-        vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+        vec2 uv = vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
         // (Its radius on the picture, over the picture's height: the view's scale up it is its second row's length.)
         float scale = length(vec3(pc.viewProjection[0][1], pc.viewProjection[1][1], pc.viewProjection[2][1]));
         float metre = scale / clip.w * 0.5;

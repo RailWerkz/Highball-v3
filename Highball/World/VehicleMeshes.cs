@@ -1189,7 +1189,8 @@ public sealed partial class VehicleMeshes(PartModels parts) : IDisposable
                     var place = Vector3.Transform(new Vector3(EotLight.X, EotLight.Y, EotLight.Z), turn);
                     var back = Vector3.Transform(-Vector3.UnitZ, turn);
                     yield return new Lamp(hung.X - ox + place.X, hung.Y + place.Y, hung.Z - oz + place.Z, new float3(back.X, back.Y, back.Z), EotReach,
-                        new float3(1f, 0.03f, 0.02f) * EotPower, Cosine(25f), Cosine(80f), Cosine(80f), default);
+                        new float3(1f, 0.03f, 0.02f) * EotPower, Cosine(25f), Cosine(80f), Cosine(80f), default,
+                        Far: new FarLight(4000f, 0.05f, 0.5f, Cosine(25f), Cosine(80f)));
                 }
 
         foreach (var pose in _poses)
@@ -1210,7 +1211,8 @@ public sealed partial class VehicleMeshes(PartModels parts) : IDisposable
                 var facing = Vector3.Normalize(Vector3.Transform(aim, pose.Body.Turn));
                 var place = Vector3.Transform(new Vector3(at.X, at.Y, at.Z + LampAhead * way), pose.Body.Turn);
                 yield return new Lamp(pose.Body.At.X - ox + place.X, pose.Body.At.Y + place.Y, pose.Body.At.Z - oz + place.Z, new float3(facing.X, facing.Y, facing.Z),
-                    lamp.Range, LocalLights.ColourOf(lamp.Kelvin) * (lamp.Power * level), Cosine(lamp.Inner), Cosine(lamp.Outer), Cosine(lamp.Outer), default, Own: true);
+                    lamp.Range, LocalLights.ColourOf(lamp.Kelvin) * (lamp.Power * level), Cosine(lamp.Inner), Cosine(lamp.Outer), Cosine(lamp.Outer), default, Own: true,
+                    Far: new FarLight(FarLight.ViewDistance, 0.1f, (kind == LampKind.Ditch ? 1f : 1.5f) * MathF.Sqrt(level), Cosine(12f), Cosine(75f), Day: true));
             }
         }
     }

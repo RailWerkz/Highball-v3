@@ -23,7 +23,7 @@ namespace Highball.World;
 ///   </Vehicle>
 ///
 /// A choice can also have a Model of its own, an Ending to the model's name, a kind it Carries (At: where, across, up and along), and
-/// numbers in place of the kind's (Mass, Length...). A kind towed or carried has its own options too, but those With sets. For: the
+/// numbers in place of the kind's (Mass, Length...). Drawn="Building": the kind's drawn as a building is (its glass seen through, its worn pavement), not as copies of parts. Lies="Ground" with it: each thing in it's laid on what's under it (LooseParts). A kind towed or carried has its own options too, but those With sets. For: the
 /// choices of an option before it that it's for. Rails="yes": with it, it stands on track (TrackNetwork.OnRails). Shown: how it's written, where that isn't its name. Was's Along: how far ahead of where
 /// the old model stood it goes (metres), where that stood about another middle.
 public static class ModelKinds
@@ -39,7 +39,14 @@ public static class ModelKinds
     public sealed record Option(string Name, string Shown, string? Paint, string? For, string[] ForChoices, Choice[] Choices);
 
     /// A kind: its id, its name, its group, its model (its id's, where it says none), its options, its numbers, and whether it's a trailer.
-    public sealed record Kind(string Id, string Name, PlacedGroup Group, bool Trailer, string Model, Option[] Options, IReadOnlyDictionary<string, double> Numbers);
+    public sealed record Kind(string Id, string Name, PlacedGroup Group, bool Trailer, string Model, Option[] Options, IReadOnlyDictionary<string, double> Numbers)
+    {
+        /// Whether it's drawn as a building is (BuildingMeshes' own), not as copies of its parts (PlacedParts).
+        public bool AsBuilding { get; init; }
+
+        /// Whether each thing in it's laid on what's under it (LooseParts).
+        public bool OnGround { get; init; }
+    }
 
     /// A model it's made of: its name, its painted textures swapped for others (by name, no .png), and where it goes (metres: across, up, along).
     public sealed record Part(string Model, IReadOnlyDictionary<string, string> Paints, float3 At);
@@ -138,8 +145,8 @@ public static class ModelKinds
     public static IEnumerable<Kind> In(PlacedGroup group) => All.Value.Kinds.Values.Where(k => k.Group == group);
 
     /// The parts a placed object's drawn from: a kind's with its options, or, a vehicle with none, its model; none for any other, which is
-    /// drawn with the buildings.
-    public static IReadOnlyList<Part>? PartsOf(RouteObject placed) => placed.Kind != ObjectKind.Structure ? null : Of(placed.Whole)?.Parts
+    /// drawn with the buildings, as a kind that says so is.
+    public static IReadOnlyList<Part>? PartsOf(RouteObject placed) => placed.Kind != ObjectKind.Structure || Find(placed.Model) is { AsBuilding: true } ? null : Of(placed.Whole)?.Parts
         ?? (PlacedFiles.Find(placed.Model) is not null && PlacedFiles.GroupOf(placed.Model) == PlacedGroup.Vehicles
             ? Alone.GetOrAdd(placed.Model, static model => [new Part(model, new Dictionary<string, string>(), default)]) : null);
 
@@ -268,7 +275,7 @@ public static class ModelKinds
     private static Kind KindOf(XElement e, PlacedGroup group)
     {
         var id = Text(e, "Id") ?? "";
-        return new Kind(id, Text(e, "Name") ?? id, group, e.Name.LocalName == "Trailer", Text(e, "Model") ?? id, [.. e.Elements("Option").Select(OptionOf)], NumbersOf(e));
+        return new Kind(id, Text(e, "Name") ?? id, group, e.Name.LocalName == "Trailer", Text(e, "Model") ?? id, [.. e.Elements("Option").Select(OptionOf)], NumbersOf(e)) { AsBuilding = Text(e, "Drawn") == "Building", OnGround = Text(e, "Lies") == "Ground" };
     }
 
     private static Option OptionOf(XElement e)

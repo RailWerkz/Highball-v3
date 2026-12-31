@@ -88,17 +88,17 @@ public sealed partial class EditorScreen
         }
     }
 
-    /// A choice of many, dropped down.
-    private void LineList<T>(string label, IReadOnlyList<(T Value, string Name)> options, T now, Action<T> pick)
+    /// A choice of many, dropped down (group: the heading each is listed under).
+    private void LineList<T>(string label, IReadOnlyList<(T Value, string Name)> options, T now, Action<T> pick, Func<T, string>? group = null)
     {
         var width = MathF.Max(S(142f), options.Count == 0 ? 0f : options.Max(o => Canvas.TextSize(Regular, WordSize(13.5f), o.Name).X) + S(46f));
         width = MathF.Min(width, S(260f));
         ImGui.SetCursorScreenPos(LineSpot(label, width));
-        ListBox($"##line{label}", options, now, pick, width);
+        ListBox($"##line{label}", options, now, pick, width, group);
     }
 
     /// A list dropped down from a well, so wide.
-    private static void ListBox<T>(string id, IReadOnlyList<(T Value, string Name)> options, T now, Action<T> pick, float width)
+    private static void ListBox<T>(string id, IReadOnlyList<(T Value, string Name)> options, T now, Action<T> pick, float width, Func<T, string>? group = null)
     {
         ImGui.BeginDisabled(options.Count == 0);
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new float2(S(10f), (ControlHeight - ImGui.GetFontSize()) * 0.5f));
@@ -112,9 +112,15 @@ public sealed partial class EditorScreen
         ImGui.PopStyleVar(2);
         if (open)
         {
+            var under = "";
             foreach (var (value, label) in options)
+            {
+                if (group?.Invoke(value) is { } heading && heading != under)
+                    ImGui.SeparatorText(under = heading);
                 if (ImGui.Selectable(label, EqualityComparer<T>.Default.Equals(value, now)))
                     pick(value);
+            }
+
             ImGui.EndCombo();
         }
 
@@ -123,7 +129,7 @@ public sealed partial class EditorScreen
     }
 
     /// Something set by sliding it: its slot, filled up to it, and what it's at.
-    private void LineSlider(string label, ref float value, float least, float most, Func<float, string> show)
+    private void LineSlider(string label, ref float value, float least, float most, Func<float, string> show, float step = 0f)
     {
         // (As much room for the figure as its longest, so nothing after it shifts as it's slid.)
         var figure = MathF.Max(Canvas.TextSize(Figures, WordSize(12.5f), show(most)).X, Canvas.TextSize(Figures, WordSize(12.5f), show(least)).X) + S(12f);
@@ -132,8 +138,17 @@ public sealed partial class EditorScreen
         ImGui.SetCursorScreenPos(at);
         ImGui.InvisibleButton($"##line{label}", new float2(slot, ControlHeight));
         var held = ImGui.IsItemActive();
-        if (held)
-            value = Math.Clamp(least + (ImGui.GetIO().MousePos.X - at.X - knob) / (slot - knob * 2f) * (most - least), least, most);
+        var under = least + (ImGui.GetIO().MousePos.X - at.X - knob) / (slot - knob * 2f) * (most - least);
+        if (held && step == 0f)
+            value = Math.Clamp(under, least, most);
+        else if (held)
+        {
+            // (Stepped: a press off its knob puts it there; then each pixel along is one step, finer than the slot has room for.)
+            var by = ImGui.IsItemActivated() ? MathF.Abs(under - value) * (slot - knob * 2f) > knob * (most - least) ? under - value : 0f : ImGui.GetIO().MouseDelta.X * step;
+            if (by != 0f)
+                value = Math.Clamp(MathF.Round((value + by) / step) * step, least, most);
+        }
+
         var lit = held || ImGui.IsItemHovered();
         var list = ImGui.GetWindowDrawList();
         var (middle, half) = (at.Y + MathF.Round(ControlHeight * 0.5f), MathF.Round(S(2f)));
@@ -227,6 +242,7 @@ public sealed partial class EditorScreen
                 case Tool.Track when _trackPage == TrackPage.Junctions: JunctionSettings(); break;
                 case Tool.Measure: MeasureSettings(); break;
                 case Tool.Derail: DerailSettings(); break;
+                case Tool.WorkSign: WorkSignSettings(); break;
                 case Tool.Structures when _structuresPage == StructuresPage.Spans: SpanSettings(); break;
                 case Tool.Structures when _structuresPage == StructuresPage.Outlines: BridgeTypeSetting(_outlineType, type => _outlineType = type); break;
                 case Tool.Signalling: SignalSettings(); break;
@@ -433,14 +449,25 @@ public sealed partial class EditorScreen
                     _roadMode = mode;
                     ClearRoad();
                 });
-                // (A type picked brings its own surface.)
-                LineList("Type", [.. Enum.GetValues<RoadType>().Select(t => (t, RoadSection.Of(t).Name))], _roadType,
-                    type => (_roadType, _roadSurface) = (type, RoadSection.Of(type).Surface));
+                // (A type picked brings its own surface and lanes.)
+                LineList("Type", [.. RoadSection.Listed.Select(t => (t, RoadSection.Of(t).Name))], _roadType,
+                    type => (_roadType, _roadSurface, _roadLanes, _roadDivider, _roadEdges) = (type, RoadSection.Of(type).Surface, 0, false, new RoadEdges(Condition: _roadEdges.Condition)), t => RoadSection.Of(t).Group);
+                if (RoadSection.Of(_roadType) is { LanesVary: true } varies)
+                    LineChoice(varies.LanesTitle, [.. Enumerable.Range(varies.Fewest, varies.Most - varies.Fewest + 1).Select(n => (n, varies.LanesName(n)))],
+                        RoadSection.Of(_roadType, 0.0, _roadLanes).LanesEach, n => _roadLanes = n);
+                if (RoadSection.Of(_roadType).OneWay)
+                    LineChoice("Divider", NoneOrLeft, _roadDivider, on => _roadDivider = on);
+                RoadEdgeChoices(_roadType, _roadLanes, _roadEdges, edges => _roadEdges = edges, (title, options, now, pick) => LineChoice(title, options, now, pick),
+                    (title, options, now, pick) => LineChoice(title, options, now, pick));
                 LineList("Surface", Named(Crossings.RoadSurfaces), _roadSurface, surface => _roadSurface = surface);
+                if (Crossings.ShowsWear(_roadType, _roadSurface))
+                    LineChoice("Condition", Conditions, (RoadCondition)RoadSection.Of(_roadType, 0.0, _roadLanes, _roadEdges).Wear, condition => _roadEdges = _roadEdges with { Condition = condition });
                 LineChoice("Over track", CrossingOrBridge, _roadBridgesTrack, bridges => _roadBridgesTrack = bridges);
                 break;
             case RoadsPage.Surfaces:
                 LineList("Surface", Named(Crossings.RoadSurfaces), _surfaceKind, surface => _surfaceKind = surface);
+                if (Crossings.IsAsphalt(_surfaceKind))
+                    LineChoice("Condition", Conditions, _surfaceCondition, condition => _surfaceCondition = condition);
                 break;
             default:
                 CrossingSettings();
@@ -454,6 +481,8 @@ public sealed partial class EditorScreen
         var c = _crossingKind;
         LineList("Road", [.. RoadSection.Crossable.Select(t => (t, RoadSection.Of(t).Name))], c.Preset, preset => _crossingKind = _crossingKind with { Preset = preset });
         LineList("Surface", Named(Crossings.RoadSurfaces), c.RoadSurface is "" ? Crossings.Roads[0].Name : c.RoadSurface, surface => _crossingKind = _crossingKind with { RoadSurface = surface });
+        if (Crossings.ShowsWear(c.Preset, c.RoadSurface is "" ? Crossings.Roads[0].Name : c.RoadSurface))
+            LineChoice("Condition", Conditions, (RoadCondition)Crossings.WearOf(c), condition => _crossingKind = _crossingKind with { Condition = condition });
         LineChoice("Panels", Named(Crossings.Surfaces), c.Surface, surface => _crossingKind = _crossingKind with { Surface = surface });
         LineChoice("Road laid", [(false, "To each side"), (true, "Island only")], c.Island, island => _crossingKind = _crossingKind with { Island = island });
         if (!c.Island)
@@ -501,10 +530,7 @@ public sealed partial class EditorScreen
         LineChoice("Place", [(BuildingAt.Roadside, "By a road"), (BuildingAt.Free, "Anywhere")], _buildingAt, at => _buildingAt = at);
         if (_buildingAt == BuildingAt.Roadside)
             LineSlider("Past the road's edge", ref _buildingOffset, 0f, 30f, v => Units.Length(v));
-        var turn = _buildingTurn;
-        LineSlider(_buildingAt == BuildingAt.Roadside ? "Turned from the road" : "Facing", ref turn, 0f, 360f, v => v.ToString("0", CultureInfo.InvariantCulture) + "°");
-        if (turn != _buildingTurn)
-            _buildingTurn = MathF.Round(turn);
+        LineSlider(_buildingAt == BuildingAt.Roadside ? "Turned from the road" : "Facing", ref _buildingTurn, 0f, 360f, v => v.ToString("0.0", CultureInfo.InvariantCulture) + "°", 0.5f);
         LineList("Model", Models(_structureModels), _structureModel, model => _structureModel = model);
     }
 
